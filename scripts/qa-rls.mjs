@@ -384,8 +384,24 @@ async function platformChecks(ctx) {
 
 // ── run ───────────────────────────────────────────────────────────────────
 
+/**
+ * Right after `npm run db:reset` PostgREST may still be loading its schema cache
+ * (PGRST002, "Could not query the database for the schema cache"). Wait for it,
+ * up to 60 s, instead of failing on the first request.
+ */
+async function waitForApi() {
+  for (let i = 0; i < 120; i++) {
+    const { error } = await svc.from("organizations").select("id").limit(1);
+    if (!error) return;
+    if (error.code !== "PGRST002" && !/schema cache/i.test(error.message)) throw new Error(`API not usable: ${error.message}`);
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error("API did not become ready within 60 s");
+}
+
 let exitCode = 0;
 try {
+  await waitForApi();
   await sweep();
   const ctx = await setup();
   for (const c of CASES) {

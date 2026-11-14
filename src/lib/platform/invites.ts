@@ -1,0 +1,72 @@
+import "server-only";
+import { createAdminClient } from "@/lib/supabase/admin";
+import {
+  bindSession,
+  enroll,
+  enrollCheck,
+  finishLink,
+  invite,
+  prepareLink,
+  relink,
+  type FinishResult,
+  type InviteActor,
+  type InviteOutcome,
+  type InviteRequest,
+  type PrepareResult,
+  type RelinkOutcome,
+} from "./invite-core";
+
+// Server entry points of the invite flow. The flow itself lives in
+// invite-core.ts and works on the service client created here, the only place
+// that hands it one. Invite and re-link: call only after the caller's guard,
+// with the room id (or, for Task 8, the room just created) and the actor from
+// the session, never from a form. Continue and enrolment run on a link or a
+// link session (src/lib/actions/auth.ts) and act only on the account the
+// presented link or the current session names.
+
+export type { FinishResult, InviteActor, InviteKind, InviteOutcome, InviteRequest, PrepareResult, RelinkOutcome, RoomRef } from "./invite-core";
+export { LINK_TOKEN_RE } from "./invite-core";
+
+/**
+ * Adds a person to a room and issues our one-time link (locks the account down
+ * until the link is used). Throws ActionError: already_member,
+ * member_inactive, invite_unavailable, invite_platform_admin, invite_existing_account,
+ * invite_pending_elsewhere, invite_account_mismatch, invite_retry, invite_failed.
+ */
+export async function inviteToRoom(req: InviteRequest): Promise<InviteOutcome> {
+  return invite(createAdminClient(), req);
+}
+
+/**
+ * A fresh one-time link for a member of `organizationId` (locks the account
+ * down). Throws ActionError: not_found, member_inactive, invite_not_pending,
+ * invite_platform_admin, invite_account_mismatch, invite_failed.
+ */
+export async function issueLinkForMember(input: { organizationId: string; userId: string; actor: InviteActor }): Promise<RelinkOutcome> {
+  return relink(createAdminClient(), input);
+}
+
+/** Continue, step 1. */
+export async function prepareInviteLink(token: string): Promise<PrepareResult> {
+  return prepareLink(createAdminClient(), token);
+}
+
+/** Continue, step 2: opens the account and returns an Auth token to verify at once on the visitor's client. */
+export async function finishInviteLink(token: string): Promise<FinishResult> {
+  return finishLink(createAdminClient(), token);
+}
+
+/** Binds the session Continue created. */
+export async function bindInviteSession(userId: string, sessionId: string): Promise<boolean> {
+  return bindSession(createAdminClient(), userId, sessionId);
+}
+
+/** setInitialPassword, before saving: may this session set the first password? */
+export async function inviteEnrollCheck(userId: string, sessionId: string): Promise<"free" | "bound" | "wrong_session"> {
+  return enrollCheck(createAdminClient(), userId, sessionId);
+}
+
+/** setInitialPassword, after saving on the bound session: enrol, end every other session and token. */
+export async function inviteEnroll(userId: string, sessionId: string): Promise<"free" | "enrolled" | "wrong_session"> {
+  return enroll(createAdminClient(), userId, sessionId);
+}
