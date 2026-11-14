@@ -294,14 +294,7 @@ function ComboControl(
       if (off) return;
       const label = sel?.label ?? "";
       if (t === label) return;
-      if (sameText(t, label)) {
-        // Only case or spacing differ: the label is restored silently and the submission continues.
-        setText(label);
-        setQuery(label);
-        setTyped(false);
-        live.current = { ...live.current, text: label };
-        return;
-      }
+      // Every unsettled submit closes the list and cancels a scheduled or pending search.
       if (timer.current) clearTimeout(timer.current);
       timer.current = null;
       seq.current += 1;
@@ -309,6 +302,13 @@ function ComboControl(
       setOpen(false);
       setActive(-1);
       setTyped(false);
+      if (sameText(t, label)) {
+        // Only case or spacing differ: the label is restored silently and the submission continues.
+        setText(label);
+        setQuery(label);
+        live.current = { ...live.current, text: label };
+        return;
+      }
       if (normalizePickerQuery(t) === "") {
         // Posts the empty field: the hidden input is emptied now, before the form data is read.
         const h = hiddenRef.current;

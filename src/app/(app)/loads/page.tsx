@@ -3,6 +3,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { DataGrid } from "@/components/grid/data-grid";
 import { LoadFooter } from "@/components/loads/load-footer";
+import { LoadFormDialog } from "@/components/loads/load-form-dialog"; // TEMP (Task 7 parallel)
 import { loadColumns } from "@/components/loads/load-columns";
 import { TopBar } from "@/components/shell/top-bar";
 import { buttonClass } from "@/components/ui/button";
@@ -66,7 +67,8 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
   // @/lib/loads/urls), rendered after the grid. Load them with organizationId,
   // gate every edit control with canEdit (billing: accounting edit).
   const card: ReactNode = null;
-  const dialog: ReactNode = null;
+  // TEMP (Task 7 parallel): the load form until LoadDialogs lands; the coordinator replaces this line.
+  const dialog: ReactNode = <LoadFormDialog session={session} searchParams={sp} returnTo={withParams(PATHNAME, sp, {})} closeHref={withParams(PATHNAME, sp, { new: null, edit: null })} />;
   // ── end Task 6 slot ────────────────────────────────────────────────────────
 
   return (

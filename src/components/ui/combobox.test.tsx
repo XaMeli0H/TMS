@@ -937,4 +937,41 @@ describe("Combobox, case and spacing count as settled", () => {
     expect(posted).toEqual([]);
     expect(input().value).toBe("TQL");
   });
+
+  // Task 7 folded fix: the case-and-spacing branch also closes the list and cancels the search.
+  it("a programmatic submit with the list open and \"tql\" typed posts the value and leaves the list closed", () => {
+    const { posted, form } = setup();
+    type("tql");
+    expect(input()).toHaveAttribute("aria-expanded", "true");
+    act(() => form.requestSubmit());
+    expect(posted).toEqual(["tql"]);
+    expect(input()).toHaveAttribute("aria-expanded", "false");
+    expect(popup()).not.toBeVisible();
+  });
+
+  it("on an async picker no search fires after that submit", async () => {
+    vi.useFakeTimers();
+    const search = vi.fn(async () => CUSTOMERS);
+    const posted: string[] = [];
+    const { container } = render(
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          posted.push(String(new FormData(e.currentTarget).get("customer_id") ?? ""));
+        }}
+      >
+        <Combobox name="customer_id" label="Customer" value={CUSTOMERS[0]} search={search} />
+      </form>,
+    );
+    const form = container.querySelector("form") as HTMLFormElement;
+    type("tql");
+    expect(input()).toHaveAttribute("aria-expanded", "true");
+    act(() => form.requestSubmit());
+    expect(posted).toEqual(["tql"]);
+    expect(input()).toHaveAttribute("aria-expanded", "false");
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(search).not.toHaveBeenCalled();
+  });
 });
