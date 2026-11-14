@@ -65,6 +65,17 @@ export function resolveRooms(input: {
   return first ? { memberships, organization: first.organization, member: first.member } : { memberships, organization: null, member: null };
 }
 
+/**
+ * A user whose `banned_until` lies in the future is treated as signed out. The
+ * invite flow bans an account while a one-time link is outstanding, and Auth
+ * still answers GET /auth/v1/user for a banned user's live access token.
+ */
+export function isBanned(bannedUntil: string | null | undefined, now: Date = new Date()): boolean {
+  if (!bannedUntil) return false;
+  const t = Date.parse(bannedUntil);
+  return Number.isFinite(t) && t > now.getTime();
+}
+
 /** Logs the cause on the server and fails the request with a code the client can show. */
 function unavailable(cause: string): never {
   console.error("[session] unavailable:", cause);
@@ -90,6 +101,7 @@ export const getSessionContext = cache(async (): Promise<SessionContext | null> 
     if (isAuthOutage(userError)) unavailable(`auth: ${userError?.message}`);
     return null;
   }
+  if (isBanned((user as { banned_until?: string | null }).banned_until)) return null;
 
   const [profileRes, membersRes, platformRes, cookieStore] = await Promise.all([
     supabase.from("profiles").select("*").eq("id", user.id).maybeSingle(),

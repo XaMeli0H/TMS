@@ -51,3 +51,12 @@ export function navFor(s: SessionContext, modules: readonly ModuleDef[] = MODULE
   groups.push({ key: "settings", label: "Settings", items: [{ key: "settings", label: "Settings", href: "/settings/profile", icon: "settings" }] });
   return groups;
 }
+
+/**
+ * The top bar's neutral "Platform admin view" pill: a platform admin inside a
+ * room he is not a member of (the session has the room but no member row).
+ * Inside a room where he is also a member, or with no room, no pill.
+ */
+export function isPlatformView(s: Pick<SessionContext, "isPlatformAdmin" | "organization" | "member">): boolean {
+  return s.isPlatformAdmin && s.organization !== null && s.member === null;
+}
