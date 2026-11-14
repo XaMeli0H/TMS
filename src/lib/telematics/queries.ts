@@ -20,11 +20,13 @@ import { createClient } from "@/lib/supabase/server";
 import type { TelematicsConnection } from "@/types/database";
 import { deadlineIn } from "./budget";
 import { createDriver } from "./driver";
-import { errorCodeOf } from "./errors";
+import { errorCodeOf, TelematicsError } from "./errors";
 import { matchTrucks, type MatchSummary, type MatchTruck } from "./match";
 import { hasRoomToken, readRoomToken } from "./secrets";
 import type { SyncGate } from "./settings";
-import type { CapabilityReport, TelematicsConfig, TelematicsDriver, TelematicsErrorCode, TelematicsProvider } from "./types";
+import { cacheKey, heldVehicles, holdScreen, markTest, putVehicles, screenWaitUntil, testCooldownLeft } from "./screen-cache";
+import { DEFAULT_RETRY_AFTER_SEC } from "./sync-core";
+import type { CapabilityReport, TelematicsConfig, TelematicsDriver, TelematicsErrorCode, TelematicsProvider, TelematicsVehicle } from "./types";
 import { loadSimWorld } from "./world";
 
 /** The deadline of one live provider call from the settings screen. */
@@ -51,45 +53,80 @@ export async function getTelematicsSettings(organizationId: string): Promise<{ c
   return { connection: data ?? null, hasToken };
 }
 
-type DriverFor = { provider: TelematicsProvider; driver: TelematicsDriver } | { provider: TelematicsProvider | null; error: TelematicsErrorCode | "not_configured" };
+/** The room's saved connection, with the stored provider wait (service-only columns). */
+type Conn = { provider: TelematicsProvider; config: TelematicsConfig | null; last_error_code: TelematicsErrorCode | null; retry_after: string | null };
 
-/** A driver for the room's saved connection: Samsara with its token, or the simulator over the room's own fleet. */
-async function roomDriver(organizationId: string, opts: { fetch?: typeof fetch }): Promise<DriverFor> {
-  const admin = createAdminClient();
-  const { data: conn, error } = await admin
-    .from("telematics_connections")
-    .select("provider, config")
-    .eq("organization_id", organizationId)
-    .maybeSingle<{ provider: TelematicsProvider; config: TelematicsConfig | null }>();
-  if (error) return { provider: null, error: "internal" };
-  if (!conn) return { provider: null, error: "not_configured" };
-  try {
-    let token: string | null = null;
-    if (conn.provider === "samsara") {
-      token = await readRoomToken(organizationId);
-      if (token === null) return { provider: conn.provider, error: "no_token" };
-    }
-    const world = conn.provider === "simulator" ? await loadSimWorld(admin, organizationId) : undefined;
-    const driver = createDriver({ provider: conn.provider, config: conn.config ?? {} }, { token, fetch: opts.fetch, world });
-    token = null;
-    return { provider: conn.provider, driver };
-  } catch (e) {
-    return { provider: conn.provider, error: errorCodeOf(e) };
-  }
+type Opts = { fetch?: typeof fetch; now?: () => Date };
+
+/** Why this screen must not call the provider now, as an instant (ISO), or null. */
+function waitOf(conn: Conn, key: string, nowMs: number): string | null {
+  // The sync's stored 429 wait (the database's hard rule) …
+  if (conn.last_error_code === "rate_limited" && conn.retry_after && Date.parse(conn.retry_after) > nowMs) return conn.retry_after;
+  // … or a 429 this screen met itself (held in this process).
+  const held = screenWaitUntil(key, nowMs);
+  return held === null ? null : new Date(held).toISOString();
 }
 
-/** "Test connection": the saved connection's capability report, or a code. */
-export async function probeRoomConnection(
-  organizationId: string,
-  opts: { fetch?: typeof fetch } = {},
-): Promise<{ provider: TelematicsProvider; report: CapabilityReport } | { provider: TelematicsProvider | null; error: TelematicsErrorCode | "not_configured" }> {
-  const d = await roomDriver(organizationId, opts);
-  if ("error" in d) return d;
+/** A 429 met by this screen: held in this process only, never written to the row (the sync owns that state). */
+function holdAfter429(e: unknown, key: string, nowMs: number): string | null {
+  if (!(e instanceof TelematicsError) || e.kind !== "rate_limited") return null;
+  const until = nowMs + (e.retryAfterSec ?? DEFAULT_RETRY_AFTER_SEC) * 1000;
+  holdScreen(key, until);
+  return new Date(until).toISOString();
+}
+
+async function readConn(organizationId: string): Promise<{ conn: Conn | null } | { error: "internal" }> {
+  const { data, error } = await createAdminClient()
+    .from("telematics_connections")
+    .select("provider, config, last_error_code, retry_after")
+    .eq("organization_id", organizationId)
+    .maybeSingle<Conn>();
+  return error ? { error: "internal" } : { conn: data ?? null };
+}
+
+/** A driver for the room's saved connection: Samsara with its token, or the simulator over the room's own fleet. Throws driver errors. */
+async function roomDriver(organizationId: string, conn: Conn, opts: Opts): Promise<TelematicsDriver | { error: "no_token" }> {
+  let token: string | null = null;
+  if (conn.provider === "samsara") {
+    token = await readRoomToken(organizationId);
+    if (token === null) return { error: "no_token" };
+  }
+  const world = conn.provider === "simulator" ? await loadSimWorld(createAdminClient(), organizationId) : undefined;
+  const driver = createDriver({ provider: conn.provider, config: conn.config ?? {} }, { token, fetch: opts.fetch, now: opts.now, world });
+  token = null;
+  return driver;
+}
+
+export type ProbeResult =
+  | { provider: TelematicsProvider; report: CapabilityReport; probed: { provider: TelematicsProvider; baseUrl: string | null } }
+  | { provider: TelematicsProvider | null; error: TelematicsErrorCode | "not_configured" | "wait" | "test_cooldown"; waitUntil?: string };
+
+/**
+ * "Test connection": the saved connection's capability report, or a code.
+ * No provider call while the provider asks us to wait ("wait", with the
+ * instant), nor within 15 s of this room's last test ("test_cooldown").
+ */
+export async function probeRoomConnection(organizationId: string, opts: Opts = {}): Promise<ProbeResult> {
+  const nowMs = (opts.now ?? (() => new Date()))().getTime();
+  const r = await readConn(organizationId);
+  if ("error" in r) return { provider: null, error: "internal" };
+  const conn = r.conn;
+  if (!conn) return { provider: null, error: "not_configured" };
+  const baseUrl = conn.config?.baseUrl ?? null;
+  const key = cacheKey(organizationId, conn.provider, baseUrl);
+  const waitUntil = waitOf(conn, key, nowMs);
+  if (waitUntil) return { provider: conn.provider, error: "wait", waitUntil };
+  if (testCooldownLeft(organizationId, nowMs) > 0) return { provider: conn.provider, error: "test_cooldown" };
   try {
-    const report = await d.driver.checkCapabilities({ deadline: deadlineIn(SETTINGS_PROVIDER_DEADLINE_MS) });
-    return { provider: d.provider, report: { vehicles: report.vehicles, gps: report.gps, hos: report.hos } };
+    const driver = await roomDriver(organizationId, conn, opts);
+    if ("error" in driver) return { provider: conn.provider, error: driver.error };
+    markTest(organizationId, nowMs);
+    const report = await driver.checkCapabilities({ deadline: deadlineIn(SETTINGS_PROVIDER_DEADLINE_MS) });
+    return { provider: conn.provider, report: { vehicles: report.vehicles, gps: report.gps, hos: report.hos }, probed: { provider: conn.provider, baseUrl } };
   } catch (e) {
-    return { provider: d.provider, error: errorCodeOf(e) };
+    const held = holdAfter429(e, key, nowMs);
+    if (held) return { provider: conn.provider, error: "wait", waitUntil: held };
+    return { provider: conn.provider, error: errorCodeOf(e) };
   }
 }
 
@@ -102,21 +139,53 @@ export type MatchData = MatchSummary & {
   vehicleNames: Record<string, string>;
   /** Truck id → time of its last stored fix. */
   positionsAt: Record<string, string>;
+  /** Set when the provider asks us to wait: the list shown is the one held from before. */
+  waitUntil?: string;
 };
 
+export type MatchError = { error: TelematicsErrorCode | "not_configured" } | { error: "wait"; waitUntil: string };
+
 /**
- * How the provider's vehicles match the room's non-archived trucks, from a
- * live vehicle list (10-second deadline). A simulator vehicle is
- * "sim-<truck id>", matched by that id as the sync does.
+ * How the provider's vehicles match the room's non-archived trucks. The
+ * vehicle list comes from the screen cache (60 s per room, provider and base
+ * URL) or a live call (10-second deadline); the match is recomputed from the
+ * room's current trucks on every view. While the provider asks us to wait, no
+ * call is made: a held list is shown with `waitUntil`, else the wait itself.
+ * A simulator vehicle is "sim-<truck id>", matched by that id as the sync
+ * does; the simulator makes no outside call and is not cached.
  */
-export async function getMatchSummary(
-  organizationId: string,
-  opts: { fetch?: typeof fetch } = {},
-): Promise<MatchData | { error: TelematicsErrorCode | "not_configured" }> {
-  const d = await roomDriver(organizationId, opts);
-  if ("error" in d) return { error: d.error };
+export async function getMatchSummary(organizationId: string, opts: Opts = {}): Promise<MatchData | MatchError> {
+  const nowMs = (opts.now ?? (() => new Date()))().getTime();
+  const r = await readConn(organizationId);
+  if ("error" in r) return { error: "internal" };
+  const conn = r.conn;
+  if (!conn) return { error: "not_configured" };
+  const simulator = conn.provider === "simulator";
+  const key = cacheKey(organizationId, conn.provider, conn.config?.baseUrl ?? null);
   try {
-    const vehicles = await d.driver.listVehicles({ deadline: deadlineIn(SETTINGS_PROVIDER_DEADLINE_MS) });
+    let vehicles: TelematicsVehicle[];
+    let waitUntil: string | undefined;
+    const held = simulator ? null : heldVehicles(key, nowMs);
+    const wait = simulator ? null : waitOf(conn, key, nowMs);
+    if (wait) {
+      if (!held) return { error: "wait", waitUntil: wait };
+      vehicles = held.vehicles;
+      waitUntil = wait;
+    } else if (held?.fresh) {
+      vehicles = held.vehicles;
+    } else {
+      const driver = await roomDriver(organizationId, conn, opts);
+      if ("error" in driver) return { error: driver.error };
+      try {
+        vehicles = await driver.listVehicles({ deadline: deadlineIn(SETTINGS_PROVIDER_DEADLINE_MS) });
+      } catch (e) {
+        const until = holdAfter429(e, key, nowMs);
+        if (until) return { error: "wait", waitUntil: until };
+        throw e;
+      }
+      if (!simulator) putVehicles(key, vehicles, nowMs);
+    }
+
     const admin = createAdminClient();
     const trucks = await readAll<MatchTableTruck>((from, to) =>
       admin
@@ -130,15 +199,15 @@ export async function getMatchSummary(
     const positions = await readAll<{ truck_id: string; located_at: string }>((from, to) =>
       admin.from("truck_positions").select("truck_id, located_at").eq("organization_id", organizationId).order("truck_id").range(from, to),
     );
-    const simulator = d.provider === "simulator";
     const matchable = simulator ? trucks.map((t) => ({ ...t, external_vehicle_id: `sim-${t.id}` })) : trucks;
     const summary = matchTrucks(matchable, vehicles);
     return {
       ...summary,
-      provider: d.provider,
+      provider: conn.provider,
       trucks,
       vehicleNames: Object.fromEntries(vehicles.map((v) => [v.externalId, v.name])),
       positionsAt: Object.fromEntries(positions.map((p) => [p.truck_id, p.located_at])),
+      ...(waitUntil ? { waitUntil } : {}),
     };
   } catch (e) {
     return { error: errorCodeOf(e) };

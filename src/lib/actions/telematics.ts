@@ -22,6 +22,7 @@ import { updateRecord } from "@/lib/masterdata/mutate";
 import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
 import { probeRoomConnection, readSyncGate } from "@/lib/telematics/queries";
+import { clearRoom } from "@/lib/telematics/screen-cache";
 import { putRoomToken, resetSyncState, saveCapabilities } from "@/lib/telematics/secrets";
 import { connectionVersion, parseConnectionForm, safeFormValues, syncRefusalCode, type SyncRunSummary } from "@/lib/telematics/settings";
 import { syncRoomNow } from "@/lib/telematics/sync-server";
@@ -44,6 +45,26 @@ async function audit(organizationId: string, entityId: string, action: string, p
 }
 
 type Written = { id: string; updated_at: string };
+
+/** Attempts of the guarded connection write while only updated_at moved (fix round 1, ruling 6). */
+const WRITE_ATTEMPTS = 3;
+
+/**
+ * Clears the room's sync state, retried once (fix round 1, ruling 2); false
+ * when both tries failed. The user is then told to paste the token again and
+ * save: a token paste always resets.
+ */
+async function resetTwice(org: string): Promise<boolean> {
+  for (let i = 0; i < 2; i++) {
+    try {
+      await resetSyncState(org);
+      return true;
+    } catch {
+      // try once more
+    }
+  }
+  return false;
+}
 type WriteOutcome = { kind: "stale" } | { kind: "failed"; code: string } | { kind: "written"; row: Written; before: ConnectionRow };
 
 /**
@@ -51,8 +72,8 @@ type WriteOutcome = { kind: "stale" } | { kind: "failed"; code: string } | { kin
  * showed: provider, base URL, Enabled) must still be the row's; the update is
  * then bound to the updated_at just read, so a save that commits in between
  * is caught. Every sync also bumps updated_at (claim and finish write the
- * row), so when only that moved, the write is tried once more; a change of
- * the version itself is stale_record.
+ * row), so while only that moved the write is tried again, at most
+ * WRITE_ATTEMPTS times in all; a change of the version itself is stale_record.
  */
 async function writeExisting(
   supabase: Awaited<ReturnType<typeof createClient>>,
@@ -62,7 +83,7 @@ async function writeExisting(
   patch: Record<string, unknown>,
 ): Promise<WriteOutcome> {
   let cur = current;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
     if (posted !== connectionVersion(cur)) return { kind: "stale" };
     const { data, error } = await supabase
       .from("telematics_connections")
@@ -136,6 +157,7 @@ export async function saveTelematicsConnection(_prev: FormState, form: FormData)
     row = w.row;
     reset = w.before.provider !== provider || (w.before.config?.baseUrl ?? "") !== (baseUrl ?? "");
   }
+  const connectionChanged = reset;
   const saved = { id: row.id, updatedAt: row.updated_at };
   revalidatePath(PATH);
 
@@ -144,22 +166,19 @@ export async function saveTelematicsConnection(_prev: FormState, form: FormData)
   if (token !== null) {
     try {
       await putRoomToken(org, token);
-      reset = !created;
+      // Always, on a new row too: a cron run may have claimed between the insert and the token (ruling 3).
+      reset = true;
     } catch {
       tokenFailed = true;
       reset = false;
     }
   }
 
+  // The screen's held vehicle list belonged to the old provider, region or token.
+  if (connectionChanged || (token !== null && !tokenFailed)) clearRoom(org);
+
   // 3. The reset, only after both writes: a sync that claimed in between is dropped.
-  let resetFailed = false;
-  if (reset) {
-    try {
-      await resetSyncState(org);
-    } catch {
-      resetFailed = true;
-    }
-  }
+  const resetFailed = reset ? !(await resetTwice(org)) : false;
 
   // 4. The audit: what changed, never the token.
   const audited = await audit(org, row.id, created ? "create" : "update", {
@@ -198,18 +217,20 @@ export async function removeTelematicsToken(_prev: FormState, form: FormData): P
   } catch {
     return { error: "telematics_token_remove_failed", saved };
   }
-  let resetFailed = false;
-  try {
-    await resetSyncState(org);
-  } catch {
-    resetFailed = true;
-  }
+  clearRoom(org);
+  const resetFailed = !(await resetTwice(org));
   if (!(await audit(org, w.row.id, "update", { token_removed: true }))) return { error: "audit_failed", saved };
   if (resetFailed) return { error: "telematics_reset_failed", saved };
   return { saved };
 }
 
-export type TestState = { provider?: TelematicsProvider; report?: CapabilityReport; error?: TelematicsErrorCode | "not_configured" | "audit_failed" };
+export type TestState = {
+  provider?: TelematicsProvider;
+  report?: CapabilityReport;
+  error?: TelematicsErrorCode | "not_configured" | "audit_failed" | "wait" | "test_cooldown";
+  /** With "wait": until when the provider asked us to wait (ISO). */
+  waitUntil?: string;
+};
 
 /** "Test connection": checks the saved connection and token (save first), stores and audits the report. */
 export async function testTelematicsConnection(): Promise<TestState> {
@@ -217,9 +238,13 @@ export async function testTelematicsConnection(): Promise<TestState> {
   const org = s.organization.id;
   const r = await probeRoomConnection(org);
   if (!r.provider) return { error: r.error };
+  // Refused before any provider call: nothing to store or audit.
+  if ("error" in r && r.error === "wait") return { provider: r.provider, error: "wait", waitUntil: r.waitUntil };
+  if ("error" in r && r.error === "test_cooldown") return { provider: r.provider, error: "test_cooldown" };
   if ("report" in r) {
     try {
-      await saveCapabilities(org, r.report);
+      // Only onto the connection that was probed: a save in between makes it zero rows (ruling 5).
+      await saveCapabilities(org, r.report, r.probed);
     } catch {
       // The report is still shown; the stored one updates with the next sync.
     }
@@ -253,6 +278,15 @@ export async function setTruckExternalId(_prev: FormState, form: FormData): Prom
   if (CONTROL.test(ext)) return { fieldErrors: { external_vehicle_id: "invalid" }, values };
 
   const ctx = { supabase: await createClient(), organizationId: s.organization.id };
+  // An archived truck is not offered by the screen; a crafted post is refused the same way (ruling 4).
+  const { data: truck, error: truckError } = await ctx.supabase
+    .from("trucks")
+    .select("id, archived_at")
+    .eq("id", id)
+    .eq("organization_id", ctx.organizationId)
+    .maybeSingle<{ id: string; archived_at: string | null }>();
+  if (truckError) return { error: "save_failed", values };
+  if (!truck || truck.archived_at !== null) return { error: "not_found", values };
   const result = await updateRecord(ctx, TRUCKS_TABLE, id, updatedAt, { external_vehicle_id: ext === "" ? null : ext });
   if (!result.ok) {
     if (result.state.saved) revalidatePath(PATH);

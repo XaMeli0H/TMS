@@ -45,6 +45,7 @@ vi.mock("./world", () => ({
 }));
 
 import { getMatchSummary, getTelematicsSettings, probeRoomConnection, readSyncGate } from "./queries";
+import { clearRoom, resetScreenCache, screenCacheSnapshot } from "./screen-cache";
 
 function tables(provider: "samsara" | "simulator") {
   return {
@@ -75,6 +76,7 @@ const vehiclesBody = {
 };
 
 beforeEach(() => {
+  resetScreenCache();
   admin = fakeAdmin({ tables: tables("samsara") });
   userRows = [];
   userEqs.length = 0;
@@ -169,7 +171,7 @@ describe("getMatchSummary", () => {
 describe("probeRoomConnection", () => {
   it("reports the simulator's capabilities", async () => {
     admin = fakeAdmin({ tables: tables("simulator") });
-    expect(await probeRoomConnection(ROOM)).toEqual({ provider: "simulator", report: { vehicles: 2, gps: "available", hos: "available" } });
+    expect(await probeRoomConnection(ROOM)).toEqual({ provider: "simulator", report: { vehicles: 2, gps: "available", hos: "available" }, probed: { provider: "simulator", baseUrl: null } });
   });
   it("reports a Samsara refusal as a code", async () => {
     const fetch = vi.fn(async () => new Response("no", { status: 401 }));
@@ -181,5 +183,143 @@ describe("readSyncGate", () => {
   it("reads the room's gate columns only for the room", async () => {
     expect(await readSyncGate(ROOM)).toMatchObject({ is_enabled: true, last_error_code: null });
     expect(admin.queries.every((q) => boundTo(q, ROOM))).toBe(true);
+  });
+});
+
+// ── Fix round 1, ruling 1: provider calls from this screen are bounded ──
+describe("provider calls from the settings screen (fix round 1)", () => {
+  const T0 = Date.parse("2026-11-14T20:00:00Z");
+  let clock = T0;
+  const now = () => new Date(clock);
+  let calls: string[] = [];
+  let answer: () => Response = () => new Response(JSON.stringify(vehiclesBody), { status: 200, headers: { "content-type": "application/json" } });
+  const fetch = (async (url: string | URL | Request) => {
+    calls.push(new URL(String(url)).pathname);
+    return answer();
+  }) as unknown as typeof globalThis.fetch;
+  const vehicleCalls = () => calls.filter((p) => p === "/fleet/vehicles").length;
+  const conn = () => admin.queries.length; // reads are cheap; only provider calls are counted
+
+  beforeEach(() => {
+    resetScreenCache();
+    clock = T0;
+    calls = [];
+    answer = () => new Response(JSON.stringify(vehiclesBody), { status: 200, headers: { "content-type": "application/json" } });
+  });
+
+  it("two views inside a minute make one provider call; the match is recomputed from the room's current trucks", async () => {
+    const first = await getMatchSummary(ROOM, { fetch, now });
+    expect(vehicleCalls()).toBe(1);
+    // A hand-set vehicle id shows at once, without a new provider call.
+    admin = fakeAdmin({ tables: { ...tables("samsara"), trucks: tables("samsara").trucks.map((t) => (t.id === T3 ? { ...t, external_vehicle_id: "v-9" } : t)) } });
+    clock = T0 + 59_000;
+    const second = await getMatchSummary(ROOM, { fetch, now });
+    expect(vehicleCalls()).toBe(1);
+    if ("error" in first || "error" in second) throw new Error("unexpected error");
+    expect(first.matched.map((m) => m.truckId)).toEqual([T1, T2]);
+    expect(second.matched.map((m) => [m.truckId, m.via])).toContainEqual([T3, "external_id"]);
+    expect(conn()).toBeGreaterThan(0);
+    clock = T0 + 60_000;
+    await getMatchSummary(ROOM, { fetch, now });
+    expect(vehicleCalls()).toBe(2);
+  });
+
+  it("a view after a region change makes a new call (another key), and clearRoom forces one too", async () => {
+    await getMatchSummary(ROOM, { fetch, now });
+    admin = fakeAdmin({ tables: { ...tables("samsara"), telematics_connections: tables("samsara").telematics_connections.map((c) => (c.organization_id === ROOM ? { ...c, config: { baseUrl: "https://api.eu.samsara.com" } } : c)) } });
+    await getMatchSummary(ROOM, { fetch, now });
+    expect(vehicleCalls()).toBe(2);
+    expect(calls.length).toBe(2);
+    clearRoom(ROOM);
+    await getMatchSummary(ROOM, { fetch, now });
+    expect(vehicleCalls()).toBe(3);
+  });
+
+  it("one room's list never serves another room", async () => {
+    await getMatchSummary(ROOM, { fetch, now });
+    const other = tables("samsara");
+    admin = fakeAdmin({ tables: { ...other, telematics_connections: [{ ...other.telematics_connections[0], organization_id: OTHER }] } });
+    const r = await getMatchSummary(OTHER, { fetch, now });
+    expect(vehicleCalls()).toBe(2);
+    if ("error" in r) throw new Error(r.error);
+    expect(r.trucks.map((t) => t.id)).toEqual([TX]);
+  });
+
+  it("a rate-limited room makes no call from the page or from Test, and says until when", async () => {
+    const until = "2026-11-14T20:05:00.000Z";
+    const t = tables("samsara");
+    admin = fakeAdmin({ tables: { ...t, telematics_connections: t.telematics_connections.map((c) => (c.organization_id === ROOM ? { ...c, last_error_code: "rate_limited", retry_after: until } : c)) } });
+    expect(await getMatchSummary(ROOM, { fetch, now })).toEqual({ error: "wait", waitUntil: until });
+    expect(await probeRoomConnection(ROOM, { fetch, now })).toEqual({ provider: "samsara", error: "wait", waitUntil: until });
+    expect(calls).toEqual([]);
+    expect(readRoomToken).not.toHaveBeenCalled();
+    // A past retry_after binds nothing.
+    clock = Date.parse(until);
+    await getMatchSummary(ROOM, { fetch, now });
+    expect(vehicleCalls()).toBe(1);
+  });
+
+  it("while rate-limited, a list already held is still shown, with the wait", async () => {
+    await getMatchSummary(ROOM, { fetch, now });
+    const until = "2026-11-14T20:05:00.000Z";
+    const t = tables("samsara");
+    admin = fakeAdmin({ tables: { ...t, telematics_connections: t.telematics_connections.map((c) => (c.organization_id === ROOM ? { ...c, last_error_code: "rate_limited", retry_after: until } : c)) } });
+    clock = T0 + 120_000; // the held list is stale, but still the best there is
+    const r = await getMatchSummary(ROOM, { fetch, now });
+    expect(vehicleCalls()).toBe(1);
+    if ("error" in r) throw new Error(r.error);
+    expect(r.waitUntil).toBe(until);
+    expect(r.matched).toHaveLength(2);
+  });
+
+  it("a 429 met by the page is not written anywhere, and blocks this screen's calls until its Retry-After", async () => {
+    answer = () => new Response("slow down", { status: 429, headers: { "retry-after": "30" } });
+    const r = await getMatchSummary(ROOM, { fetch, now });
+    expect(r).toEqual({ error: "wait", waitUntil: new Date(T0 + 30_000).toISOString() });
+    const afterFirst = calls.length;
+    expect(admin.rpcs).toEqual([]); // no finish, no write: only the sync owns the stored state
+    clock = T0 + 29_000;
+    expect(await getMatchSummary(ROOM, { fetch, now })).toEqual({ error: "wait", waitUntil: new Date(T0 + 30_000).toISOString() });
+    expect(await probeRoomConnection(ROOM, { fetch, now })).toMatchObject({ error: "wait" });
+    expect(calls.length).toBe(afterFirst);
+    answer = () => new Response(JSON.stringify(vehiclesBody), { status: 200, headers: { "content-type": "application/json" } });
+    clock = T0 + 30_000;
+    await getMatchSummary(ROOM, { fetch, now });
+    expect(calls.length).toBe(afterFirst + 1);
+  });
+
+  it("a 429 met by Test holds the page too", async () => {
+    answer = () => new Response("slow down", { status: 429, headers: { "retry-after": "20" } });
+    expect(await probeRoomConnection(ROOM, { fetch, now })).toEqual({ provider: "samsara", error: "wait", waitUntil: new Date(T0 + 20_000).toISOString() });
+    const n = calls.length;
+    clock = T0 + 16_000;
+    expect(await getMatchSummary(ROOM, { fetch, now })).toMatchObject({ error: "wait" });
+    expect(calls.length).toBe(n);
+  });
+
+  it("a second Test inside 15 seconds makes no call", async () => {
+    expect(await probeRoomConnection(ROOM, { fetch, now })).toMatchObject({ provider: "samsara", report: { vehicles: 3 } });
+    const n = calls.length;
+    expect(n).toBeGreaterThan(0);
+    clock = T0 + 14_000;
+    expect(await probeRoomConnection(ROOM, { fetch, now })).toEqual({ provider: "samsara", error: "test_cooldown" });
+    expect(calls.length).toBe(n);
+    clock = T0 + 15_000;
+    await probeRoomConnection(ROOM, { fetch, now });
+    expect(calls.length).toBeGreaterThan(n);
+  });
+
+  it("reports what it probed, so the report is stored only for that connection", async () => {
+    expect(await probeRoomConnection(ROOM, { fetch, now })).toMatchObject({ probed: { provider: "samsara", baseUrl: "https://api.samsara.com" } });
+  });
+
+  it("holds nothing derived from the token or the request", async () => {
+    answer = () =>
+      new Response(JSON.stringify({ ...vehiclesBody, data: vehiclesBody.data.map((v) => ({ ...v, extra: `Bearer ${TOKEN}` })) }), { status: 200, headers: { "content-type": "application/json" } });
+    await getMatchSummary(ROOM, { fetch, now });
+    await probeRoomConnection(ROOM, { fetch, now });
+    const snap = JSON.stringify(screenCacheSnapshot());
+    expect(snap).toContain("Truck 1041");
+    for (const bad of [TOKEN, "Bearer", "authorization", "api.samsara.com/fleet", "DO-NOT-LEAK"]) expect(snap).not.toContain(bad);
   });
 });

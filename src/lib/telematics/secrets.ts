@@ -6,7 +6,7 @@ import "server-only";
 
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getRoomSecret, hasRoomSecret, setRoomSecret, TOKEN_SECRET } from "./secret-store";
-import type { CapabilityReport } from "./types";
+import type { CapabilityReport, TelematicsProvider } from "./types";
 
 /** Saves (trimmed) or, with null or blank, deletes the room's Samsara token. */
 export async function putRoomToken(organizationId: string, token: string | null): Promise<void> {
@@ -34,11 +34,25 @@ export async function resetSyncState(organizationId: string): Promise<void> {
   if (error) throw new Error("sync_reset_failed");
 }
 
-/** Stores the last capability report on the room's connection row (service-only column). */
-export async function saveCapabilities(organizationId: string, report: CapabilityReport): Promise<void> {
-  const { error } = await createAdminClient()
+/**
+ * Stores the last capability report on the room's connection row (service-only
+ * column). With `probed`, only while the row still has that provider and base
+ * URL: a save in between (another provider, its state reset) leaves zero rows,
+ * which is not an error.
+ */
+export async function saveCapabilities(
+  organizationId: string,
+  report: CapabilityReport,
+  probed?: { provider: TelematicsProvider; baseUrl: string | null },
+): Promise<void> {
+  let q = createAdminClient()
     .from("telematics_connections")
     .update({ capabilities: { vehicles: report.vehicles, gps: report.gps, hos: report.hos } })
     .eq("organization_id", organizationId);
+  if (probed) {
+    q = q.eq("provider", probed.provider);
+    q = probed.baseUrl === null ? q.is("config->>baseUrl", null) : q.eq("config->>baseUrl", probed.baseUrl);
+  }
+  const { error } = await q;
   if (error) throw new Error("capabilities_save_failed");
 }

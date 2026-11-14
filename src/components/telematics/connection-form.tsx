@@ -113,7 +113,7 @@ export function ConnectionForm({ provider, region, isEnabled, version, hasToken,
               </Select>
             </Field>
             <Field label="API token" name="token" hint="Use a read-only token from Samsara Settings → API tokens." error={fe.token ? errorMessage(fe.token) : undefined}>
-              <Input type="password" name="token" autoComplete="off" spellCheck={false} defaultValue="" maxLength={512} disabled={readOnly} />
+              <Input type="password" name="token" autoComplete="off" data-1p-ignore="" data-lpignore="true" data-bwignore="" spellCheck={false} defaultValue="" maxLength={512} disabled={readOnly} />
             </Field>
             {hasToken === true ? (
               <p className="m-0 text-secondary text-muted">{readOnly ? "A token is saved." : "A token is saved. Paste a new one to replace it."}</p>

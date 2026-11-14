@@ -14,6 +14,7 @@ import {
   SECRET_FIELDS,
   syncRefusalCode,
   syncResultText,
+  waitText,
 } from "./settings";
 
 describe("the brief's cases", () => {
@@ -196,5 +197,12 @@ describe("syncResultText", () => {
     expect(syncResultText({ ok: false, positions: 0, clocks: 0, code: "auth" })).toBe(errorMessage("telematics_auth"));
     expect(syncResultText({ ok: false, positions: 0, clocks: 0, code: "stale_claim" })).toBe(errorMessage("telematics_stale_claim"));
     expect(syncResultText({ ok: false, positions: 0, clocks: 0 })).toBe(errorMessage("telematics_internal"));
+  });
+});
+
+describe("waitText (fix round 1, ruling 1)", () => {
+  it("says until when, in the room's zone", () => {
+    expect(waitText("2026-11-14T20:05:00.000Z", "America/Chicago")).toBe("Samsara asked us to wait. Try again after Sat 14:05.");
+    expect(waitText("2026-11-14T20:05:00.000Z", "America/New_York")).toBe("Samsara asked us to wait. Try again after Sat 15:05.");
   });
 });

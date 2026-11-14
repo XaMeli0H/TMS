@@ -21,6 +21,10 @@ describe("ConnectionForm", () => {
     expect(input).not.toBeNull();
     expect(input?.type).toBe("password");
     expect(input?.getAttribute("autocomplete")).toBe("off");
+    // Fix round 1, ruling 7: the common password managers are told to keep out.
+    expect(input?.getAttribute("data-1p-ignore")).not.toBeNull();
+    expect(input?.getAttribute("data-lpignore")).toBe("true");
+    expect(input?.getAttribute("data-bwignore")).not.toBeNull();
     expect(input?.value).toBe("");
     expect(input?.hasAttribute("value") && input.getAttribute("value") !== "").toBe(false);
     expect(screen.getByText("A token is saved. Paste a new one to replace it.")).toBeTruthy();

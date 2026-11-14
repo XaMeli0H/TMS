@@ -187,3 +187,8 @@ export function syncResultText(r: SyncRunSummary): string {
   if (r.ok) return `Synced: ${plural(r.positions, "truck position", "truck positions")}, ${plural(r.clocks, "driver clock", "driver clocks")}.`;
   return errorMessage(`telematics_${r.code ?? "internal"}`);
 }
+
+/** The sentence while the provider asks us to wait (a stored 429, or one this screen met), in the room's zone. */
+export function waitText(untilIso: string, tz: string): string {
+  return `Samsara asked us to wait. Try again after ${formatDayTime(untilIso, tz)}.`;
+}

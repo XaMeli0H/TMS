@@ -138,7 +138,10 @@ const MESSAGES: Record<string, string> = {
   telematics_stale_claim: "The settings changed while this sync ran, so its result was not kept. Sync again.",
   telematics_token_save_failed: "The settings were saved, but the token was not. Paste it again and save.",
   telematics_token_remove_failed: "The token could not be removed. Try again.",
-  telematics_reset_failed: "The settings were saved. The old sync status could not be cleared and may show until the next sync.",
+  // Fix round 1, ruling 2: a token paste always resets, so that is the way out.
+  telematics_reset_failed: "The change was saved, but the sync state could not be cleared. Paste the token again and save.",
+  // Fix round 1, ruling 1: Test rests 15 seconds per room.
+  telematics_test_cooldown: "A test just ran. Try again in a few seconds.",
   // ── end Phase 3 Task 6 ──
 };
 

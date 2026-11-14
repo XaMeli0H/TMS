@@ -6,7 +6,7 @@ import { SubmitButton } from "@/components/ui/submit-button";
 import { errorCode } from "@/lib/actions/action-error";
 import { testTelematicsConnection, type TestState } from "@/lib/actions/telematics";
 import { errorMessage } from "@/lib/errors/messages";
-import { capabilityLines } from "@/lib/telematics/settings";
+import { capabilityLines, waitText } from "@/lib/telematics/settings";
 
 async function run(): Promise<TestState | undefined> {
   try {
@@ -18,14 +18,17 @@ async function run(): Promise<TestState | undefined> {
 }
 
 /** The text of a test error: a provider code gets the sync's sentence, anything else its own. */
-function errorText(code: string): string {
+function errorText(state: TestState, tz: string): string {
+  const code = state.error ?? "unknown";
+  if (code === "wait" && state.waitUntil) return waitText(state.waitUntil, tz);
+  if (code === "test_cooldown") return errorMessage("telematics_test_cooldown");
   if (code === "not_configured") return errorMessage("telematics_not_configured");
   if (["auth", "licence", "rate_limited", "unavailable", "bad_response", "no_token", "internal"].includes(code)) return errorMessage(`telematics_${code}`);
   return errorMessage(code);
 }
 
 /** "Test connection" on the saved settings: the capability lines or the error's sentence. */
-export function TestResult({ canEdit }: { canEdit: boolean }) {
+export function TestResult({ canEdit, tz }: { canEdit: boolean; tz: string }) {
   const [state, action] = useActionState(run, undefined);
   const lines = state?.report && state.provider ? capabilityLines(state.report, state.provider) : [];
   return (
@@ -49,7 +52,7 @@ export function TestResult({ canEdit }: { canEdit: boolean }) {
       ) : null}
       {state?.error ? (
         <p role="alert" className="m-0 text-secondary font-semibold text-bad">
-          {errorText(state.error)}
+          {errorText(state, tz)}
         </p>
       ) : null}
     </div>

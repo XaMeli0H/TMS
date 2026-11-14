@@ -5,6 +5,7 @@
 // never comes back (state, audit, other calls, console); the order row →
 // token → reset → audit; a stale form writes nothing; refused syncs get their
 // own sentence; a truck id of another room, or an extra field, is refused.
+import { errorMessage } from "@/lib/errors/messages";
 import { ActionError } from "./action-error";
 
 const ROOM = "11111111-1111-4111-8111-111111111111";
@@ -30,6 +31,8 @@ let version = 0;
 let insertError: PgError | null = null;
 /** Runs once after the next single-row read: another tab committing between the action's read and its write. */
 let afterRead: (() => void) | null = null;
+/** Each of the next N connection reads is followed by a sync writing the row (updated_at only). */
+let syncBumps = 0;
 
 function nextVersion(): string {
   version += 1;
@@ -74,6 +77,10 @@ function from(table: string) {
       const hook = afterRead;
       afterRead = null;
       hook?.();
+      if (table === "telematics_connections" && syncBumps > 0) {
+        syncBumps -= 1;
+        Object.assign(db.telematics_connections[0], { updated_at: nextVersion() });
+      }
       return { data: r.data?.[0] ?? null, error: r.error };
     },
     single: async () => {
@@ -114,6 +121,8 @@ vi.mock("@/lib/telematics/secrets", () => ({
     throw new Error("the actions never read the token");
   },
 }));
+const clearRoom = vi.fn();
+vi.mock("@/lib/telematics/screen-cache", () => ({ clearRoom: (...a: unknown[]) => (order.push("clear"), clearRoom(...a)) }));
 vi.mock("@/lib/telematics/queries", () => ({
   probeRoomConnection: (...a: unknown[]) => (seen.push(a), probeRoomConnection(...a)),
   readSyncGate: (...a: unknown[]) => (seen.push(a), readSyncGate(...a)),
@@ -141,7 +150,8 @@ beforeEach(() => {
   version = 0;
   insertError = null;
   afterRead = null;
-  for (const f of [assertModule, putRoomToken, resetSyncState, saveCapabilities, recordAuditEvent, probeRoomConnection, readSyncGate, syncRoomNow, revalidatePath]) f.mockClear();
+  syncBumps = 0;
+  for (const f of [clearRoom, assertModule, putRoomToken, resetSyncState, saveCapabilities, recordAuditEvent, probeRoomConnection, readSyncGate, syncRoomNow, revalidatePath]) f.mockClear();
   assertModule.mockImplementation(async () => session);
   putRoomToken.mockImplementation(async () => void order.push("token"));
   resetSyncState.mockImplementation(async () => void order.push("reset"));
@@ -275,25 +285,54 @@ describe("saveTelematicsConnection", () => {
     afterRead = () => Object.assign(db.telematics_connections[0], { updated_at: "2026-11-14T12:41:00.000000+00:00" });
     const res = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", token: TOKEN, is_enabled: "on", version: VER }));
     expect(res.error).toBeUndefined();
-    expect(order).toEqual(["update:telematics_connections", "token", "reset", "audit"]);
+    expect(order).toEqual(["update:telematics_connections", "token", "clear", "reset", "audit"]);
   });
 
   it("resets the sync state after a provider change, after both writes, then audits", async () => {
     const res = await saveTelematicsConnection({}, form({ provider: "simulator", is_enabled: "on", version: VER }));
     expect(res.error).toBeUndefined();
-    expect(order).toEqual(["update:telematics_connections", "reset", "audit"]);
+    expect(order).toEqual(["update:telematics_connections", "clear", "reset", "audit"]);
     expect(resetSyncState).toHaveBeenCalledWith(ROOM);
     expect(db.telematics_connections[0]).toMatchObject({ provider: "simulator", config: {} });
   });
 
   it("resets after a region (base URL) change", async () => {
     await saveTelematicsConnection({}, form({ provider: "samsara", region: "ca", is_enabled: "on", version: VER }));
-    expect(order).toEqual(["update:telematics_connections", "reset", "audit"]);
+    expect(order).toEqual(["update:telematics_connections", "clear", "reset", "audit"]);
   });
 
   it("resets after a token paste, in the order row, token, reset, audit", async () => {
     await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", token: TOKEN, is_enabled: "on", version: VER }));
-    expect(order).toEqual(["update:telematics_connections", "token", "reset", "audit"]);
+    expect(order).toEqual(["update:telematics_connections", "token", "clear", "reset", "audit"]);
+  });
+
+  it("clears the room's held vehicle list after a provider or region change and after a token paste, not for Enabled (fix round 1)", async () => {
+    await saveTelematicsConnection({}, form({ provider: "samsara", region: "ca", is_enabled: "on", version: VER }));
+    expect(clearRoom).toHaveBeenCalledWith(ROOM);
+    expect(order).toEqual(["update:telematics_connections", "clear", "reset", "audit"]);
+    clearRoom.mockClear();
+    order.length = 0;
+    await saveTelematicsConnection({}, form({ provider: "samsara", region: "ca", token: TOKEN, is_enabled: "on", version: "samsara|https://api.ca.samsara.com|on" }));
+    expect(order).toEqual(["update:telematics_connections", "token", "clear", "reset", "audit"]);
+    clearRoom.mockClear();
+    await saveTelematicsConnection({}, form({ provider: "samsara", region: "ca", version: "samsara|https://api.ca.samsara.com|on" }));
+    expect(clearRoom).not.toHaveBeenCalled();
+    await removeTelematicsToken({}, form({ version: "samsara|https://api.ca.samsara.com|off" }));
+    expect(clearRoom).toHaveBeenCalledWith(ROOM);
+  });
+
+  it("keeps trying while only updated_at moved (a sync writing the row), at most 3 attempts (fix round 1)", async () => {
+    syncBumps = 2; // a sync wrote the row after the first read and after the first re-read: the third attempt wins
+    const ok = await saveTelematicsConnection({}, form({ provider: "samsara", region: "eu", is_enabled: "on", version: VER }));
+    expect(ok.error).toBeUndefined();
+    expect(db.telematics_connections[0]).toMatchObject({ config: { baseUrl: "https://api.eu.samsara.com" } });
+  });
+
+  it("gives up as stale_record after 3 attempts that each lost to a sync", async () => {
+    syncBumps = 3;
+    const res = await saveTelematicsConnection({}, form({ provider: "samsara", region: "eu", is_enabled: "on", version: VER }));
+    expect(res.error).toBe("stale_record");
+    expect(order).toEqual([]);
   });
 
   it("does not reset on an unchanged save, nor for switching Enabled", async () => {
@@ -311,7 +350,7 @@ describe("saveTelematicsConnection", () => {
     db.telematics_connections = [connection({ id: "c2", organization_id: OTHER_ROOM })];
     const res = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", token: TOKEN, is_enabled: "on", version: "", organization_id: OTHER_ROOM }));
     expect(res.error).toBeUndefined();
-    expect(order).toEqual(["insert:telematics_connections", "token", "audit"]);
+    expect(order).toEqual(["insert:telematics_connections", "token", "clear", "reset", "audit"]);
     const inserted = db.telematics_connections.find((r) => r.id === CONN);
     expect(inserted).toMatchObject({ organization_id: ROOM, provider: "samsara", config: { baseUrl: "https://api.samsara.com" }, is_enabled: true });
     expect(Object.keys(inserted ?? {}).sort()).toEqual(["config", "created_at", "id", "is_enabled", "organization_id", "provider", "updated_at"]);
@@ -351,14 +390,35 @@ describe("saveTelematicsConnection", () => {
     expect(everything(res)).not.toContain(TOKEN);
   });
 
-  it("a failed reset is reported after the audit, with the saved version", async () => {
+  it("a failed reset is retried once; a second failure is reported after the audit, with the saved version", async () => {
     resetSyncState.mockImplementation(async () => {
       throw new Error("sync_reset_failed");
     });
     const res = await saveTelematicsConnection({}, form({ provider: "simulator", version: VER }));
     expect(res.error).toBe("telematics_reset_failed");
     expect(res.saved?.id).toBe(CONN);
+    expect(resetSyncState).toHaveBeenCalledTimes(2);
     expect(recordAuditEvent).toHaveBeenCalledTimes(1);
+    expect(errorMessage("telematics_reset_failed")).toBe("The change was saved, but the sync state could not be cleared. Paste the token again and save.");
+  });
+
+  it("a reset that fails once and then succeeds is a clean save", async () => {
+    resetSyncState.mockImplementationOnce(async () => {
+      throw new Error("sync_reset_failed");
+    });
+    const res = await saveTelematicsConnection({}, form({ provider: "simulator", version: VER }));
+    expect(res.error).toBeUndefined();
+    expect(resetSyncState).toHaveBeenCalledTimes(2);
+    expect(order).toEqual(["update:telematics_connections", "clear", "reset", "audit"]);
+  });
+
+  it("Remove token also retries a failed reset once", async () => {
+    resetSyncState.mockImplementationOnce(async () => {
+      throw new Error("sync_reset_failed");
+    });
+    const res = await removeTelematicsToken({}, form({ version: VER }));
+    expect(res.error).toBeUndefined();
+    expect(resetSyncState).toHaveBeenCalledTimes(2);
   });
 
   it("a failed audit is audit_failed with the saved version, after row, token and reset", async () => {
@@ -368,7 +428,7 @@ describe("saveTelematicsConnection", () => {
     const res = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", token: TOKEN, is_enabled: "on", version: VER }));
     expect(res).toEqual({ error: "audit_failed", saved: { id: CONN, updatedAt: db.telematics_connections[0].updated_at }, values: expect.any(Object) });
     expect(Object.hasOwn(res.values ?? {}, "token")).toBe(false);
-    expect(order).toEqual(["update:telematics_connections", "token", "reset"]);
+    expect(order).toEqual(["update:telematics_connections", "token", "clear", "reset"]);
   });
 
   it("refuses a missing version field as invalid input", async () => {
@@ -384,7 +444,7 @@ describe("removeTelematicsToken", () => {
     const res = await removeTelematicsToken({}, form({ version: VER }));
     expect(res.error).toBeUndefined();
     expect(putRoomToken).toHaveBeenCalledWith(ROOM, null);
-    expect(order).toEqual(["update:telematics_connections", "token", "reset", "audit"]);
+    expect(order).toEqual(["update:telematics_connections", "token", "clear", "reset", "audit"]);
     expect(recordAuditEvent.mock.calls[0][0]).toMatchObject({ organizationId: ROOM, action: "update", payload: { token_removed: true } });
   });
 
@@ -400,11 +460,13 @@ describe("removeTelematicsToken", () => {
 
 describe("testTelematicsConnection", () => {
   it("tests the saved connection, stores the report and audits it", async () => {
-    probeRoomConnection.mockResolvedValue({ provider: "samsara", report: { vehicles: 12, gps: "available", hos: "not_licensed" } });
+    const probed = { provider: "samsara", baseUrl: "https://api.samsara.com" };
+    probeRoomConnection.mockResolvedValue({ provider: "samsara", report: { vehicles: 12, gps: "available", hos: "not_licensed" }, probed });
     const res = await testTelematicsConnection();
     expect(res).toEqual({ provider: "samsara", report: { vehicles: 12, gps: "available", hos: "not_licensed" } });
     expect(probeRoomConnection).toHaveBeenCalledWith(ROOM);
-    expect(saveCapabilities).toHaveBeenCalledWith(ROOM, { vehicles: 12, gps: "available", hos: "not_licensed" });
+    // Stored only for the connection that was probed (fix round 1, ruling 5).
+    expect(saveCapabilities).toHaveBeenCalledWith(ROOM, { vehicles: 12, gps: "available", hos: "not_licensed" }, probed);
     expect(recordAuditEvent.mock.calls[0][0]).toMatchObject({
       organizationId: ROOM,
       entityType: "telematics_connection",
@@ -421,6 +483,15 @@ describe("testTelematicsConnection", () => {
     expect(recordAuditEvent.mock.calls[0][0]).toMatchObject({ action: "test", payload: { provider: "samsara", error: "auth" } });
   });
 
+  it("passes on a provider wait and the test cooldown without storing or auditing (fix round 1)", async () => {
+    probeRoomConnection.mockResolvedValueOnce({ provider: "samsara", error: "wait", waitUntil: "2026-11-14T20:05:00.000Z" });
+    expect(await testTelematicsConnection()).toEqual({ provider: "samsara", error: "wait", waitUntil: "2026-11-14T20:05:00.000Z" });
+    probeRoomConnection.mockResolvedValueOnce({ provider: "samsara", error: "test_cooldown" });
+    expect(await testTelematicsConnection()).toEqual({ provider: "samsara", error: "test_cooldown" });
+    expect(recordAuditEvent).not.toHaveBeenCalled();
+    expect(saveCapabilities).not.toHaveBeenCalled();
+  });
+
   it("asks for a saved connection first, without an audit", async () => {
     probeRoomConnection.mockResolvedValue({ provider: null, error: "not_configured" });
     expect(await testTelematicsConnection()).toEqual({ error: "not_configured" });
@@ -428,7 +499,7 @@ describe("testTelematicsConnection", () => {
   });
 
   it("keeps the report when the capability save or the audit fails", async () => {
-    probeRoomConnection.mockResolvedValue({ provider: "simulator", report: { vehicles: 2, gps: "available", hos: "available" } });
+    probeRoomConnection.mockResolvedValue({ provider: "simulator", report: { vehicles: 2, gps: "available", hos: "available" }, probed: { provider: "simulator", baseUrl: null } });
     saveCapabilities.mockImplementationOnce(async () => {
       throw new Error("capabilities_save_failed");
     });
@@ -515,6 +586,14 @@ describe("setTruckExternalId", () => {
     expect(cleared.error).toBeUndefined();
     expect(db.trucks[0].external_vehicle_id).toBeNull();
     expect(revalidatePath).toHaveBeenCalledWith("/settings/telematics");
+  });
+
+  it("refuses an archived truck of the room as not found, writing nothing (fix round 1)", async () => {
+    db.trucks[0].archived_at = V1;
+    const res = await setTruckExternalId({}, form({ id: TRUCK, external_vehicle_id: "281474977000002", updated_at: V1 }));
+    expect(res.error).toBe("not_found");
+    expect(order).toEqual([]);
+    expect(db.trucks[0].external_vehicle_id).toBeNull();
   });
 
   it("refuses a truck of another room as not found, writing nothing", async () => {

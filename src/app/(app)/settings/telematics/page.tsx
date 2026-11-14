@@ -2,22 +2,15 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { DetailSection } from "@/components/masterdata/detail-blocks";
 import { ConnectionForm } from "@/components/telematics/connection-form";
-import { MatchTable, matchErrorText } from "@/components/telematics/match-table";
 import { SyncStatus } from "@/components/telematics/sync-status";
 import { TestResult } from "@/components/telematics/test-result";
+import { TrucksSection } from "@/components/telematics/trucks-section";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/session";
-import { getMatchSummary, getTelematicsSettings } from "@/lib/telematics/queries";
+import { getTelematicsSettings } from "@/lib/telematics/queries";
 import { connectionStatus, connectionVersion, regionOfBaseUrl } from "@/lib/telematics/settings";
 
 export const metadata: Metadata = { title: "Telematics · Settings · TMS" };
-
-/** The live vehicle list (10-second deadline), streamed in its own boundary so the page never waits on the provider. */
-async function Trucks({ organizationId, tz, canEdit }: { organizationId: string; tz: string; canEdit: boolean }) {
-  const data = await getMatchSummary(organizationId);
-  if ("error" in data) return <p className="m-0 text-text2">{matchErrorText(data.error)}</p>;
-  return <MatchTable data={data} tz={tz} canEdit={canEdit} />;
-}
 
 /**
  * The room's telematics provider: connection, test, status and how the
@@ -48,14 +41,14 @@ export default async function TelematicsPage() {
           </div>
         </DetailSection>
         <DetailSection title="Test">
-          <TestResult canEdit={canEdit && connection !== null} />
+          <TestResult canEdit={canEdit && connection !== null} tz={s.timezone} />
         </DetailSection>
         <DetailSection title="Status">
           <SyncStatus tone={status.tone} text={status.text} canEdit={canEdit && connection !== null} />
         </DetailSection>
         <DetailSection title="Trucks">
           <Suspense fallback={<p className="m-0 text-text2">Checking the provider&apos;s vehicles…</p>}>
-            <Trucks organizationId={org} tz={s.timezone} canEdit={canEdit} />
+            <TrucksSection organizationId={org} tz={s.timezone} canEdit={canEdit} />
           </Suspense>
         </DetailSection>
       </div>
