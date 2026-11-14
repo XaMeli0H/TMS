@@ -84,6 +84,9 @@ const MESSAGES: Record<string, string> = {
   not_cancellable: "Delivered or cancelled loads cannot be cancelled.",
   load_cancelled: "Cancelled loads cannot be changed.",
   // ── end Phase 2 Task 3 ──
+  // ── Phase 2 Task 5: picker searches ──
+  search_failed: "Could not search. Try again.",
+  // ── end Phase 2 Task 5 ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */
