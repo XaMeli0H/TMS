@@ -11,9 +11,10 @@ const ITEMS = [
   { key: "profile", label: "Profile", href: "/settings/profile", admin: false },
   { key: "team", label: "Team", href: "/settings/team", admin: true },
   { key: "company", label: "Company", href: "/settings/company", admin: true },
+  { key: "telematics", label: "Telematics", href: "/settings/telematics", admin: true },
 ];
 
-/** Settings sections: Profile for everyone; Team and Company for room admins (the pages guard themselves too). */
+/** Settings sections: Profile for everyone; Team, Company and Telematics for room admins (the pages guard themselves too). */
 export function SettingsNav({ showAdmin }: { showAdmin: boolean }) {
   const pathname = usePathname();
   const items = ITEMS.filter((i) => showAdmin || !i.admin);

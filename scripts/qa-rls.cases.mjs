@@ -4400,6 +4400,12 @@ async function telematicsSyncCase(ctx) {
       c = claimed(await claimRpc(svc, A, true));
       equals(await finishRpc(svc, A, c, { ok: false, code: "rate_limited", error: "x", retryAfterSec: -5 }), true);
       if (Date.parse((await state(A)).retry_after) > Date.now() + 5_000) throw new Error("negative delay stored ahead");
+      // Restored in Task 6 (review 2, Minor 1): an empty error text is stored as null, not refused by the length check.
+      await setState(A, fresh);
+      c = claimed(await claimRpc(svc, A, true));
+      equals(await finishRpc(svc, A, c, { ok: false, code: "auth", error: "" }), true);
+      const empty = await state(A);
+      if (empty.last_error !== null || empty.last_error_code !== "auth" || empty.sync_claim !== null) throw new Error(`empty text: ${JSON.stringify(empty)}`);
     });
     await check("reset_telematics_sync clears the sync state and makes a running claim stale (for Task 6)", async () => {
       await setState(A, { ...fresh, feed_cursor: "old-org-cursor" });
