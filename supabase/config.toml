@@ -62,5 +62,8 @@ enable_anonymous_sign_ins = false
 minimum_password_length = 10
 
 [auth.email]
-enable_signup = false
+# Turns the email provider on (GOTRUE_EXTERNAL_EMAIL_ENABLED); with `false` password
+# sign-in fails with "Email logins are disabled". Self sign-up stays off through
+# [auth] enable_signup = false (GOTRUE_DISABLE_SIGNUP).
+enable_signup = true
 enable_confirmations = false

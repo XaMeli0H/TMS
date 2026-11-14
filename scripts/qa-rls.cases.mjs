@@ -1,0 +1,269 @@
+// Cases for scripts/qa-rls.mjs. One entry per table; later phases append theirs.
+//
+// Shape: { table, module, insertRow(orgId, ctx), patch, custom?(ctx) }
+//   table      public table name
+//   module     module key whose rights govern the table (spec 5.3)
+//   insertRow  a valid new row for room `orgId`; must not set id or timestamps
+//   patch      a harmless update the owner may make and the viewer may not
+//   custom     replaces the generic matrix for tables with bespoke rules
+//
+// Without `custom`, qa-rls.mjs runs the generic matrix: B reads 0 rows of A; B
+// cannot insert into A; the member without the module reads 0 rows; the viewer
+// reads rows and cannot insert or update; the owner can insert and update;
+// nobody can move a row to the other room; anon reads nothing.
+//
+// ctx: { svc, anon, A, B, u: { ownerA, viewerA, memberA, adminA, ownerB, platform },
+//        check(label, fn), expect: { denied, ok, rows, atLeast, count, none } }
+// Each user is { id, db } where db is a supabase client signed in as that user.
+
+export const CASES = [
+  {
+    table: "organization_members",
+    module: "admin",
+    custom: membersCase,
+  },
+  {
+    table: "audit_log",
+    module: "admin",
+    custom: auditCase,
+  },
+  {
+    table: "user_table_prefs",
+    module: null,
+    custom: prefsCase,
+  },
+];
+
+async function memberRow(ctx, orgId, userId) {
+  const { data, error } = await ctx.svc
+    .from("organization_members")
+    .select("*")
+    .eq("organization_id", orgId)
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data;
+}
+
+async function membersCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, rows, count, none } = ctx.expect;
+  const T = "organization_members";
+  const memberA = await memberRow(ctx, A, u.memberA.id);
+  const ownerA = await memberRow(ctx, A, u.ownerA.id);
+  const adminA = await memberRow(ctx, A, u.adminA.id);
+
+  await check("member reads every member of own room", async () =>
+    rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 4));
+  await check("owner B reads 0 members of A", async () =>
+    rows(await u.ownerB.db.from(T).select("id").eq("organization_id", A), 0));
+  await check("owner B cannot insert themselves into A", async () =>
+    denied(await u.ownerB.db.from(T).insert({ organization_id: A, user_id: u.ownerB.id })));
+  await check("owner B cannot insert themselves into A as owner", async () =>
+    denied(await u.ownerB.db.from(T).insert({ organization_id: A, user_id: u.ownerB.id, is_owner: true })));
+  await check("member cannot add someone to own room", async () =>
+    denied(await u.memberA.db.from(T).insert({ organization_id: A, user_id: u.ownerB.id })));
+  await check("member cannot set is_owner on own row", async () => {
+    count(await u.memberA.db.from(T).update({ is_owner: true }, { count: "exact" }).eq("id", memberA.id), 0);
+    if ((await memberRow(ctx, A, u.memberA.id)).is_owner) throw new Error("is_owner changed");
+  });
+  await check("member cannot give themselves admin", async () => {
+    count(
+      await u.memberA.db.from(T).update({ module_access: { admin: "edit" } }, { count: "exact" }).eq("id", memberA.id),
+      0,
+    );
+    const now = await memberRow(ctx, A, u.memberA.id);
+    if (now.module_access.admin) throw new Error("module_access changed");
+  });
+  await check("viewer cannot raise own rights", async () => {
+    count(
+      await u.viewerA.db
+        .from(T)
+        .update({ module_access: { loads: "edit" } }, { count: "exact" })
+        .eq("user_id", u.viewerA.id),
+      0,
+    );
+    const now = await memberRow(ctx, A, u.viewerA.id);
+    if (now.module_access.loads !== "view") throw new Error(`module_access changed: ${JSON.stringify(now.module_access)}`);
+  });
+  await check("admin edits a member's title", async () =>
+    count(await u.adminA.db.from(T).update({ title: "Dispatcher" }, { count: "exact" }).eq("id", memberA.id), 1));
+  await check("admin (not owner) cannot make themselves owner", async () =>
+    denied(await u.adminA.db.from(T).update({ is_owner: true }).eq("id", adminA.id)));
+  await check("admin (not owner) cannot add an owner", async () =>
+    denied(await u.adminA.db.from(T).insert({ organization_id: A, user_id: u.ownerB.id, is_owner: true })));
+  await check("admin (not owner) cannot deactivate or demote an owner", async () => {
+    // A second owner first, so the refusal comes from the owner guard, not the last-owner guard.
+    const viewer = await memberRow(ctx, A, u.viewerA.id);
+    ok(await svc.from(T).update({ is_owner: true }).eq("id", viewer.id));
+    try {
+      denied(await u.adminA.db.from(T).update({ is_active: false }).eq("id", ownerA.id));
+      denied(await u.adminA.db.from(T).update({ is_owner: false }).eq("id", ownerA.id));
+      denied(await u.adminA.db.from(T).update({ title: "Former owner" }).eq("id", ownerA.id));
+    } finally {
+      ok(await svc.from(T).update({ is_owner: false }).eq("id", viewer.id));
+    }
+  });
+  // Memberships are created only by the server with the service key (no insert grant).
+  await check("admin cannot add a member directly", async () => {
+    denied(await u.adminA.db.from(T).insert({ organization_id: A, user_id: u.ownerB.id, module_access: { loads: "view" } }));
+    if (await memberRow(ctx, A, u.ownerB.id)) throw new Error("membership created");
+  });
+  await check("owner cannot add a member directly", async () => {
+    denied(await u.ownerA.db.from(T).insert({ organization_id: A, user_id: u.ownerB.id }));
+    if (await memberRow(ctx, A, u.ownerB.id)) throw new Error("membership created");
+  });
+  await check("platform admin cannot add a member directly", async () =>
+    denied(await u.platform.db.from(T).insert({ organization_id: A, user_id: u.ownerB.id })));
+  await check("owner cannot insert a member into room B", async () =>
+    denied(await u.ownerA.db.from(T).insert({ organization_id: B, user_id: u.memberA.id })));
+  for (const [label, value] of [
+    ["an unknown access level", { loads: "owner" }],
+    ["an array as access level", { loads: ["edit"] }],
+    ["an object as access level", { loads: {} }],
+    ["a boolean as access level", { loads: true }],
+  ]) {
+    await check(`owner cannot store ${label}`, async () =>
+      denied(await u.ownerA.db.from(T).update({ module_access: value }).eq("id", memberA.id), ["23514"]));
+  }
+  await check("owner can store view and edit levels", async () => {
+    count(
+      await u.ownerA.db.from(T).update({ module_access: { loads: "edit", reports: "view" } }, { count: "exact" }).eq("id", memberA.id),
+      1,
+    );
+    ok(await svc.from(T).update({ module_access: {} }).eq("id", memberA.id));
+  });
+  await check("owner makes another member owner", async () => {
+    count(await u.ownerA.db.from(T).update({ is_owner: true }, { count: "exact" }).eq("id", adminA.id), 1);
+    ok(await svc.from(T).update({ is_owner: false }).eq("id", adminA.id));
+  });
+  await check("last owner cannot demote themselves", async () =>
+    denied(await u.ownerA.db.from(T).update({ is_owner: false }).eq("id", ownerA.id), ["23514"]));
+  await check("last owner cannot deactivate themselves", async () =>
+    denied(await u.ownerA.db.from(T).update({ is_active: false }).eq("id", ownerA.id), ["23514"]));
+  await check("service key cannot remove the last owner either", async () => {
+    denied(await svc.from(T).update({ is_owner: false }).eq("id", ownerA.id), ["23514"]);
+    denied(await svc.from(T).delete().eq("id", ownerA.id), ["23514"]);
+  });
+  await check("owner cannot delete a member", async () => {
+    denied(await u.ownerA.db.from(T).delete().eq("id", memberA.id));
+    if (!(await memberRow(ctx, A, u.memberA.id))) throw new Error("row deleted");
+  });
+  await check("owner cannot repoint a membership to another user", async () =>
+    denied(await u.ownerA.db.from(T).update({ user_id: u.ownerB.id }).eq("id", memberA.id)));
+  await check("owner cannot move a member to room B", async () =>
+    denied(await u.ownerA.db.from(T).update({ organization_id: B }).eq("id", memberA.id)));
+  await check("platform admin cannot move a member to room B", async () =>
+    denied(await u.platform.db.from(T).update({ organization_id: B }).eq("id", memberA.id)));
+  await check("service key cannot move a member to room B (prevent_org_change)", async () =>
+    denied(await svc.from(T).update({ organization_id: B }).eq("id", memberA.id)));
+  await check("platform admin edits a member of a room they are not in", async () =>
+    count(await u.platform.db.from(T).update({ title: "Driver manager" }, { count: "exact" }).eq("id", memberA.id), 1));
+  await check("anon reads nothing", async () => none(await anon.from(T).select("id")));
+}
+
+async function auditCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, rows, atLeast, none } = ctx.expect;
+  const T = "audit_log";
+  const row = (orgId, actorId, extra = {}) => ({
+    organization_id: orgId,
+    entity_type: "qa",
+    entity_id: null,
+    action: "qa.check",
+    actor_id: actorId,
+    payload: { by: "qa-rls" },
+    ...extra,
+  });
+
+  await check("member appends as themselves in own room", async () => ok(await u.memberA.db.from(T).insert(row(A, u.memberA.id))));
+  await check("member cannot append as another user", async () => denied(await u.memberA.db.from(T).insert(row(A, u.ownerA.id))));
+  await check("member cannot append without actor", async () => denied(await u.memberA.db.from(T).insert(row(A, null))));
+  await check("member cannot append into room B", async () => denied(await u.memberA.db.from(T).insert(row(B, u.memberA.id))));
+  await check("owner B cannot append into room A", async () => denied(await u.ownerB.db.from(T).insert(row(A, u.ownerB.id))));
+  await check("payload must be a JSON object", async () => {
+    denied(await u.memberA.db.from(T).insert(row(A, u.memberA.id, { payload: ["x"] })), ["23514"]);
+    denied(await u.memberA.db.from(T).insert(row(A, u.memberA.id, { payload: "x" })), ["23514"]);
+  });
+  await check("member cannot backdate created_at", async () =>
+    denied(await u.memberA.db.from(T).insert(row(A, u.memberA.id, { created_at: "2000-01-01T00:00:00Z" }))));
+  await check("member without admin reads 0 audit rows", async () =>
+    rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 0));
+  await check("viewer reads 0 audit rows", async () =>
+    rows(await u.viewerA.db.from(T).select("id").eq("organization_id", A), 0));
+  await check("owner reads the room's audit rows", async () =>
+    atLeast(await u.ownerA.db.from(T).select("id").eq("organization_id", A), 1));
+  await check("admin reads the room's audit rows", async () =>
+    atLeast(await u.adminA.db.from(T).select("id").eq("organization_id", A), 1));
+  await check("owner B reads 0 audit rows of A", async () =>
+    rows(await u.ownerB.db.from(T).select("id").eq("organization_id", A), 0));
+
+  // A row written by the server, so the checks below do not depend on the ones above.
+  const { data: one, error } = await svc.from(T).insert(row(A, u.ownerA.id)).select("id").single();
+  if (error) throw new Error(`seed audit row: ${error.message}`);
+  await check("owner cannot update an audit row", async () =>
+    denied(await u.ownerA.db.from(T).update({ action: "qa.forged" }).eq("id", one.id)));
+  await check("owner cannot delete an audit row", async () => {
+    denied(await u.ownerA.db.from(T).delete().eq("id", one.id));
+    rows(await svc.from(T).select("id").eq("id", one.id), 1);
+  });
+  await check("service key cannot move an audit row to room B (prevent_org_change)", async () =>
+    denied(await svc.from(T).update({ organization_id: B }).eq("id", one.id)));
+  await check("platform admin appends as themselves in a room they are not in", async () =>
+    ok(await u.platform.db.from(T).insert(row(A, u.platform.id))));
+  await check("platform admin cannot append as another user", async () =>
+    denied(await u.platform.db.from(T).insert(row(A, u.ownerA.id))));
+  await check("platform admin reads audit of a room they are not in", async () =>
+    atLeast(await u.platform.db.from(T).select("id").eq("actor_id", u.platform.id).eq("organization_id", A), 1));
+  await check("anon cannot append", async () => denied(await anon.from(T).insert(row(A, null))));
+  await check("anon reads nothing", async () => none(await anon.from(T).select("id")));
+}
+
+async function prefsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, rows, count, none } = ctx.expect;
+  const T = "user_table_prefs";
+  const pref = (userId, orgId, key = "loads.list") => ({
+    user_id: userId,
+    organization_id: orgId,
+    table_key: key,
+    columns: [{ key: "load_number", visible: true }],
+  });
+
+  await check("member saves own prefs in own room", async () => ok(await u.memberA.db.from(T).insert(pref(u.memberA.id, A))));
+  await check("member reads own prefs", async () => rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 1));
+  await check("member updates own prefs", async () =>
+    count(await u.memberA.db.from(T).update({ columns: [] }, { count: "exact" }).eq("organization_id", A), 1));
+  await check("member cannot save prefs for another user", async () =>
+    denied(await u.memberA.db.from(T).insert(pref(u.ownerA.id, A, "other"))));
+  await check("member cannot save prefs in room B", async () =>
+    denied(await u.memberA.db.from(T).insert(pref(u.memberA.id, B, "other"))));
+  await check("owner of the room reads 0 of another user's prefs", async () =>
+    rows(await u.ownerA.db.from(T).select("id").eq("user_id", u.memberA.id), 0));
+  const memberPrefs = async () => {
+    const { data, error } = await svc.from(T).select("columns").eq("user_id", u.memberA.id).eq("organization_id", A);
+    if (error) throw new Error(error.message);
+    return data;
+  };
+  await check("owner of the room cannot update another user's prefs", async () => {
+    count(await u.ownerA.db.from(T).update({ columns: [{ key: "forged" }] }, { count: "exact" }).eq("user_id", u.memberA.id), 0);
+    const now = await memberPrefs();
+    if (now.length !== 1 || JSON.stringify(now[0].columns).includes("forged")) throw new Error(`prefs changed: ${JSON.stringify(now)}`);
+  });
+  await check("owner of the room cannot delete another user's prefs", async () => {
+    count(await u.ownerA.db.from(T).delete({ count: "exact" }).eq("user_id", u.memberA.id), 0);
+    if ((await memberPrefs()).length !== 1) throw new Error("prefs deleted");
+  });
+  await check("owner B reads 0 prefs of A", async () => rows(await u.ownerB.db.from(T).select("id").eq("organization_id", A), 0));
+  await check("member cannot move own prefs to room B", async () =>
+    denied(await u.memberA.db.from(T).update({ organization_id: B }).eq("user_id", u.memberA.id)));
+  await check("member cannot hand own prefs to another user", async () =>
+    denied(await u.memberA.db.from(T).update({ user_id: u.ownerA.id }).eq("user_id", u.memberA.id)));
+  await check("service key cannot move prefs to room B (prevent_org_change)", async () =>
+    denied(await svc.from(T).update({ organization_id: B }).eq("user_id", u.memberA.id)));
+  await check("platform admin saves own prefs in a room they are not in", async () =>
+    ok(await u.platform.db.from(T).insert(pref(u.platform.id, A))));
+  await check("anon reads nothing", async () => none(await anon.from(T).select("id")));
+  await check("member deletes own prefs", async () =>
+    count(await u.memberA.db.from(T).delete({ count: "exact" }).eq("user_id", u.memberA.id), 1));
+}
