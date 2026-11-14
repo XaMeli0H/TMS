@@ -4,6 +4,7 @@ import { DetailSection } from "@/components/masterdata/detail-blocks";
 import { ConnectionForm } from "@/components/telematics/connection-form";
 import { SyncStatus } from "@/components/telematics/sync-status";
 import { TestResult } from "@/components/telematics/test-result";
+import { TrucksBoundary } from "@/components/telematics/trucks-boundary";
 import { TrucksSection } from "@/components/telematics/trucks-section";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/session";
@@ -47,9 +48,11 @@ export default async function TelematicsPage() {
           <SyncStatus tone={status.tone} text={status.text} canEdit={canEdit && connection !== null} />
         </DetailSection>
         <DetailSection title="Trucks">
-          <Suspense fallback={<p className="m-0 text-text2">Checking the provider&apos;s vehicles…</p>}>
-            <TrucksSection organizationId={org} tz={s.timezone} canEdit={canEdit} />
-          </Suspense>
+          <TrucksBoundary>
+            <Suspense fallback={<p className="m-0 text-text2">Checking the provider&apos;s vehicles…</p>}>
+              <TrucksSection organizationId={org} tz={s.timezone} canEdit={canEdit} />
+            </Suspense>
+          </TrucksBoundary>
         </DetailSection>
       </div>
     </div>

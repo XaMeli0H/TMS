@@ -10,6 +10,8 @@ import {
   markTest,
   putVehicles,
   resetScreenCache,
+  roomGeneration,
+  sharedVehicles,
   screenCacheSnapshot,
   screenWaitUntil,
   testCooldownLeft,
@@ -28,22 +30,22 @@ describe("screen cache", () => {
   it("holds a vehicle list for 60 seconds, as fresh; after that only as stale", () => {
     expect(VEHICLE_TTL_MS).toBe(60_000);
     const k = cacheKey(A, "samsara", "https://api.samsara.com");
-    putVehicles(k, V, T0);
+    putVehicles(k, V, T0, 0);
     expect(heldVehicles(k, T0 + 59_999)).toEqual({ vehicles: V, fresh: true, at: T0 });
     expect(heldVehicles(k, T0 + 60_000)).toEqual({ vehicles: V, fresh: false, at: T0 });
   });
 
   it("keys by room, provider and base URL: another room or region is never served", () => {
-    putVehicles(cacheKey(A, "samsara", "https://api.samsara.com"), V, T0);
+    putVehicles(cacheKey(A, "samsara", "https://api.samsara.com"), V, T0, 0);
     expect(heldVehicles(cacheKey(B, "samsara", "https://api.samsara.com"), T0)).toBeNull();
     expect(heldVehicles(cacheKey(A, "samsara", "https://api.eu.samsara.com"), T0)).toBeNull();
     expect(heldVehicles(cacheKey(A, "simulator", null), T0)).toBeNull();
   });
 
   it("clearRoom drops that room's lists only", () => {
-    putVehicles(cacheKey(A, "samsara", "https://api.samsara.com"), V, T0);
-    putVehicles(cacheKey(A, "samsara", "https://api.eu.samsara.com"), V, T0);
-    putVehicles(cacheKey(B, "samsara", "https://api.samsara.com"), V, T0);
+    putVehicles(cacheKey(A, "samsara", "https://api.samsara.com"), V, T0, 0);
+    putVehicles(cacheKey(A, "samsara", "https://api.eu.samsara.com"), V, T0, 0);
+    putVehicles(cacheKey(B, "samsara", "https://api.samsara.com"), V, T0, 0);
     clearRoom(A);
     expect(heldVehicles(cacheKey(A, "samsara", "https://api.samsara.com"), T0)).toBeNull();
     expect(heldVehicles(cacheKey(A, "samsara", "https://api.eu.samsara.com"), T0)).toBeNull();
@@ -69,9 +71,41 @@ describe("screen cache", () => {
   it("stores only the vehicle fields, copied (nothing else the provider sent)", () => {
     const k = cacheKey(A, "samsara", "https://api.samsara.com");
     const odd = [{ externalId: "v-1", name: "n", vin: null, plate: null, extra: "Bearer secret-token" }];
-    putVehicles(k, odd, T0);
+    putVehicles(k, odd, T0, 0);
     odd[0].name = "changed later";
     expect(heldVehicles(k, T0)?.vehicles).toEqual([{ externalId: "v-1", name: "n", vin: null, plate: null }]);
     expect(JSON.stringify(screenCacheSnapshot())).not.toMatch(/secret-token|Bearer/);
+  });
+});
+
+describe("screen cache generations and shared calls (fix round 2)", () => {
+  it("a list from before a clear is not stored", () => {
+    const k = cacheKey(A, "samsara", "https://api.samsara.com");
+    const gen = roomGeneration(A);
+    clearRoom(A);
+    putVehicles(k, V, T0, gen);
+    expect(heldVehicles(k, T0)).toBeNull();
+    putVehicles(k, V, T0, roomGeneration(A));
+    expect(heldVehicles(k, T0)).not.toBeNull();
+    expect(roomGeneration(B)).toBe(0);
+  });
+
+  it("shares one call per key and generation; a failure reaches every waiter and is not stored", async () => {
+    const k = cacheKey(A, "samsara", "https://api.samsara.com");
+    let release!: (v: typeof V) => void;
+    let fail!: (e: unknown) => void;
+    const load = vi.fn(() => new Promise<typeof V>((res, rej) => ((release = res), (fail = rej))));
+    const a = sharedVehicles(k, 0, load, () => T0);
+    const b = sharedVehicles(k, 0, load, () => T0);
+    expect(load).toHaveBeenCalledTimes(1);
+    fail(new Error("down"));
+    await expect(a).rejects.toThrow("down");
+    await expect(b).rejects.toThrow("down");
+    expect(heldVehicles(k, T0)).toBeNull();
+    const c = sharedVehicles(k, 0, load, () => T0);
+    expect(load).toHaveBeenCalledTimes(2);
+    release(V);
+    await c;
+    expect(heldVehicles(k, T0)?.vehicles).toEqual(V);
   });
 });

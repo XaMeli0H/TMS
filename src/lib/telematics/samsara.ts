@@ -226,9 +226,20 @@ function newer<T>(a: Latest<T>, b: Latest<T>): Latest<T> {
   return b.at >= a.at ? b : a;
 }
 
+/**
+ * Samsara-only options on top of DriverContext. They pass through
+ * createDriver's spread of the context unchanged.
+ * - `retryRateLimit` (default true, the sync's behaviour): wait out a short
+ *   429 once and retry. The settings screen passes false: a 429 is reported
+ *   at once as rate_limited, with the Retry-After it said (Task 6 fix round 2).
+ */
+export interface SamsaraOptions {
+  retryRateLimit?: boolean;
+}
+
 export function createSamsaraDriver(
   config: TelematicsConfig,
-  ctx: Required<Pick<DriverContext, "token">> & DriverContext,
+  ctx: Required<Pick<DriverContext, "token">> & DriverContext & SamsaraOptions,
 ): TelematicsDriver {
   // Both checks run before any request can be made.
   const base = samsaraBaseUrl(config);
@@ -236,6 +247,7 @@ export function createSamsaraDriver(
   if (typeof token !== "string" || !TOKEN_SHAPE.test(token)) throw new TelematicsError("auth");
   const fetchFn = ctx.fetch ?? globalThis.fetch;
   const sleep = ctx.sleep ?? defaultSleep;
+  const retryRateLimit = ctx.retryRateLimit !== false;
   const now = ctx.now ?? (() => new Date());
   /** No call runs without a deadline: the caller's, else a whole sync budget from now. */
   const budget = (d: Deadline | undefined): Deadline => d ?? deadlineIn(SYNC_BUDGET_MS, () => now().getTime());
@@ -283,7 +295,7 @@ export function createSamsaraDriver(
       discard(res);
       // The retry needs time too: never wait into the last RETRY_HEADROOM_MS.
       const fits = !deadline || deadline.remainingMs() - waitMs >= RETRY_HEADROOM_MS;
-      if (waitSec > MAX_RETRY_WAIT_SEC || !fits) {
+      if (!retryRateLimit || waitSec > MAX_RETRY_WAIT_SEC || !fits) {
         throw new TelematicsError("rate_limited", { status: 429, retryAfterSec: said ?? undefined });
       }
       await sleep(waitMs);

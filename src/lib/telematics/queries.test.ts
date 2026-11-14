@@ -323,3 +323,151 @@ describe("provider calls from the settings screen (fix round 1)", () => {
     for (const bad of [TOKEN, "Bearer", "authorization", "api.samsara.com/fleet", "DO-NOT-LEAK"]) expect(snap).not.toContain(bad);
   });
 });
+
+// ── Fix round 2: no retry inside a request; a clear cannot be undone by a view in flight ──
+describe("provider calls from the settings screen (fix round 2)", () => {
+  const T0 = Date.parse("2026-11-14T20:00:00Z");
+  let clock = T0;
+  const now = () => new Date(clock);
+  const ok = () => new Response(JSON.stringify(vehiclesBody), { status: 200, headers: { "content-type": "application/json" } });
+  const altBody = { data: [{ id: "old-1", name: "Old account truck", vin: null }], pagination: { endCursor: "", hasNextPage: false } };
+  const old = () => new Response(JSON.stringify(altBody), { status: 200, headers: { "content-type": "application/json" } });
+
+  /** A fake provider whose answers the test releases by hand. */
+  function manual() {
+    const pending: { path: string; resolve: (r: Response) => void; reject: (e: unknown) => void }[] = [];
+    const fetch = ((url: string | URL | Request) =>
+      new Promise<Response>((resolve, reject) => pending.push({ path: new URL(String(url)).pathname, resolve, reject }))) as unknown as typeof globalThis.fetch;
+    return { fetch, pending };
+  }
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  beforeEach(() => {
+    resetScreenCache();
+    clock = T0;
+  });
+
+  describe("ruling 1: a 429 is never retried inside the request", () => {
+    it.each([
+      ["Retry-After: 2", { "retry-after": "2" }],
+      ["no Retry-After", {}],
+      ["a negative Retry-After", { "retry-after": "-5" }],
+      ["a garbage Retry-After", { "retry-after": "soon" }],
+    ])("one provider call per request from the page and from Test (%s)", async (_what, headers) => {
+      let calls = 0;
+      const fetch = (async () => {
+        calls += 1;
+        return new Response("slow down", { status: 429, headers: headers as Record<string, string> });
+      }) as unknown as typeof globalThis.fetch;
+      expect(await getMatchSummary(ROOM, { fetch, now })).toMatchObject({ error: "wait" });
+      expect(calls).toBe(1);
+      resetScreenCache(); // drop the screen's hold so Test makes its own call
+      expect(await probeRoomConnection(ROOM, { fetch, now })).toMatchObject({ error: "wait" });
+      expect(calls).toBe(2);
+    }, 15_000);
+  });
+
+  describe("ruling 2: a view in flight during a clear cannot put the old list back", () => {
+    it("the next view after a token paste calls the provider again and never shows the old list as fresh", async () => {
+      const p = manual();
+      const inFlight = getMatchSummary(ROOM, { fetch: p.fetch, now }); // read the old token
+      await tick();
+      await tick();
+      expect(p.pending).toHaveLength(1);
+      clearRoom(ROOM); // the save wrote a new token
+      p.pending[0].resolve(old()); // the old view completes after the clear
+      const first = await inFlight;
+      if ("error" in first) throw new Error(first.error);
+      let calls = 0;
+      const fetch = (async () => ((calls += 1), ok())) as unknown as typeof globalThis.fetch;
+      const next = await getMatchSummary(ROOM, { fetch, now });
+      expect(calls).toBe(1);
+      if ("error" in next) throw new Error(next.error);
+      expect(Object.keys(next.vehicleNames)).not.toContain("old-1");
+      expect(JSON.stringify(screenCacheSnapshot())).not.toContain("Old account truck");
+    });
+
+    it("a clear while a shared call is in flight: a view after the clear does not join it", async () => {
+      const p = manual();
+      const a = getMatchSummary(ROOM, { fetch: p.fetch, now });
+      await tick();
+      await tick();
+      clearRoom(ROOM);
+      const b = getMatchSummary(ROOM, { fetch: p.fetch, now });
+      await tick();
+      await tick();
+      expect(p.pending).toHaveLength(2); // b made its own call
+      p.pending[0].resolve(old());
+      p.pending[1].resolve(ok());
+      await Promise.all([a, b]);
+      expect(JSON.stringify(screenCacheSnapshot())).not.toContain("Old account truck");
+      expect(JSON.stringify(screenCacheSnapshot())).toContain("Truck 1041");
+    });
+  });
+
+  describe("ruling 3: shared calls, the Test mark, the 429's moment", () => {
+    it("two simultaneous cold views of a room make one list walk", async () => {
+      const p = manual();
+      const a = getMatchSummary(ROOM, { fetch: p.fetch, now });
+      const b = getMatchSummary(ROOM, { fetch: p.fetch, now });
+      await tick();
+      await tick();
+      expect(p.pending).toHaveLength(1);
+      p.pending[0].resolve(ok());
+      const [ra, rb] = await Promise.all([a, b]);
+      if ("error" in ra || "error" in rb) throw new Error("unexpected error");
+      expect(ra.matched).toEqual(rb.matched);
+    });
+
+    it("a failure shared by two waiters is not cached and does not fail a later view", async () => {
+      const p = manual();
+      const a = getMatchSummary(ROOM, { fetch: p.fetch, now });
+      const b = getMatchSummary(ROOM, { fetch: p.fetch, now });
+      await tick();
+      await tick();
+      expect(p.pending).toHaveLength(1);
+      p.pending[0].resolve(new Response("down", { status: 503 }));
+      expect(await a).toEqual({ error: "unavailable" });
+      expect(await b).toEqual({ error: "unavailable" });
+      let calls = 0;
+      const fetch = (async () => ((calls += 1), ok())) as unknown as typeof globalThis.fetch;
+      const later = await getMatchSummary(ROOM, { fetch, now });
+      expect(calls).toBe(1);
+      expect("error" in later).toBe(false);
+    });
+
+    it("two simultaneous Tests of a room: one calls, the other gets the cooldown", async () => {
+      let calls = 0;
+      const fetch = (async () => ((calls += 1), ok())) as unknown as typeof globalThis.fetch;
+      const [a, b] = await Promise.all([probeRoomConnection(ROOM, { fetch, now }), probeRoomConnection(ROOM, { fetch, now })]);
+      const errors = [a, b].map((r) => ("error" in r ? r.error : "report"));
+      expect(errors.sort()).toEqual(["report", "test_cooldown"]);
+      expect(calls).toBe(3); // one Test's calls: vehicles, the snapshot probe, the clocks probe
+    });
+
+    it("a wait learned from a 429 is timed from the moment the 429 was met", async () => {
+      let calls = 0;
+      const fetch = (async () => {
+        calls += 1;
+        clock = T0 + 8_000; // the walk took 8 seconds before Samsara said 429
+        return new Response("slow down", { status: 429, headers: { "retry-after": "2" } });
+      }) as unknown as typeof globalThis.fetch;
+      expect(await getMatchSummary(ROOM, { fetch, now })).toEqual({ error: "wait", waitUntil: new Date(T0 + 10_000).toISOString() });
+      clock = T0 + 9_000;
+      expect(await getMatchSummary(ROOM, { fetch, now })).toMatchObject({ error: "wait" });
+      expect(calls).toBe(1);
+    });
+
+    it("the cache still holds the vehicle list only (token grep)", async () => {
+      const fetch = (async () =>
+        new Response(JSON.stringify({ ...vehiclesBody, data: vehiclesBody.data.map((v) => ({ ...v, extra: `Bearer ${TOKEN}` })) }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })) as unknown as typeof globalThis.fetch;
+      await Promise.all([getMatchSummary(ROOM, { fetch, now }), getMatchSummary(ROOM, { fetch, now })]);
+      const snap = JSON.stringify(screenCacheSnapshot());
+      expect(snap).toContain("Truck 1041");
+      for (const bad of [TOKEN, "Bearer", "authorization", "DO-NOT-LEAK"]) expect(snap).not.toContain(bad);
+    });
+  });
+});
