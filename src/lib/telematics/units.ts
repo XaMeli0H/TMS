@@ -4,6 +4,14 @@
 
 export const METERS_PER_MILE = 1609.344;
 
+/**
+ * A fix or clock stamped further ahead of now than this is a clock fault and
+ * is dropped, by the driver and by the sync's planning alike. The database
+ * refuses more than 5 minutes; the minute between is margin for clock skew
+ * between this server and the database (fix round 1).
+ */
+export const FUTURE_TOLERANCE_MS = 4 * 60_000;
+
 function finite(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v);
 }

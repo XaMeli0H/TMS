@@ -1,4 +1,4 @@
-// The only caller of public.get_room_secret() / public.set_room_secret()
+// The only caller of public.get_room_secret() / set_room_secret() / has_room_secret()
 // (Vault, service role only). No `server-only`: it receives the service client,
 // so the sync core and the seed (run by tsx) can use it; app code goes through
 // the server-only wrapper ./secrets.ts.
@@ -29,6 +29,14 @@ export async function getRoomSecret(admin: SupabaseClient, organizationId: strin
   if (typeof data !== "string") return null;
   const value = data.trim();
   return value === "" ? null : value;
+}
+
+/** Whether room `organizationId` has secret `name`; asks without decrypting it. */
+export async function hasRoomSecret(admin: SupabaseClient, organizationId: string, name: string): Promise<boolean> {
+  checkName(name);
+  const { data, error } = await admin.rpc("has_room_secret", { p_org: organizationId, p_name: name });
+  if (error) throw new Error("secret_read_failed");
+  return data === true;
 }
 
 /**

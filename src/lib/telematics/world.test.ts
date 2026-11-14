@@ -142,6 +142,21 @@ describe("loadSimWorld", () => {
     for (const q of stops) expect(q.ops.filter((o) => o.name === "order").map((o) => o.args[0])).toEqual(["load_id", "sequence"]);
   });
 
+  it("pages active loads by id (stable while statuses change) and orders them latest-updated first in memory (fix round 1)", async () => {
+    const t = room(A, "aa");
+    t.trucks.push({ id: "aa-t3", organization_id: A, unit_number: "103", vin: null, archived_at: null });
+    t.loads.push(
+      { id: "aa-l90", organization_id: A, status: "assigned", truck_id: "aa-t3", driver_id: "aa-d1", archived_at: null, updated_at: "2026-11-14T10:00:00Z", loaded_mi: null, empty_mi: null, delivered_at: null },
+      { id: "aa-l91", organization_id: A, status: "loaded", truck_id: "aa-t3", driver_id: "aa-d1", archived_at: null, updated_at: "2026-11-14T13:00:00Z", loaded_mi: null, empty_mi: null, delivered_at: null },
+    );
+    const d = fakeAdmin({ tables: t });
+    const world = await loadSimWorld(d.client, A);
+    const active = d.queries.find((q) => q.table === "loads" && q.ops.some((o) => o.name === "in" && o.args[0] === "status"))!;
+    expect(active.ops.filter((o) => o.name === "order").map((o) => o.args)).toEqual([["id"]]);
+    // Latest-updated first: l91 (13:00), l1 (12:00), l90 (10:00).
+    expect(world.loads.map((l) => `${l.truckId}:${l.status}`)).toEqual(["aa-t3:loaded", "aa-t1:en_route_to_receiver", "aa-t3:assigned"]);
+  });
+
   it("never reads the owner-rights views (they return nothing to the service role)", async () => {
     const d = fakeAdmin({ tables: both() });
     await loadSimWorld(d.client, A);

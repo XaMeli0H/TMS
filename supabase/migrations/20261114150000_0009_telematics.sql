@@ -7,9 +7,10 @@
 --   * telematics_connections: read with admin:view (the settings page guards at
 --     view level), inserted and updated by room admins (owner or admin:edit),
 --     and then only provider, config and is_enabled. The sync columns
---     (feed_cursor, sync_started_at, retry_after) are granted to no client,
---     not even for select; last_sync_at, last_error, last_error_code and
---     capabilities are readable, written only by the service role (the sync).
+--     (feed_cursor, sync_started_at, sync_claim, retry_after) are granted to
+--     no client, not even for select; last_sync_at, last_attempt_at,
+--     last_error, last_error_code and capabilities are readable, written only
+--     by the service role (the sync, and reset_telematics_sync for settings).
 --   * truck_positions, driver_hos: read with dispatch:view or loads:view
 --     (10а.6); written only by upsert_truck_positions() / upsert_driver_hos(),
 --     which only the service role may call. No client insert, update, delete.
@@ -91,6 +92,11 @@ create table public.telematics_connections (
   -- Sync state: no client privilege at all.
   feed_cursor text check (length(feed_cursor) between 1 and 2048),
   sync_started_at timestamptz,
+  -- The running sync's claim (claim_telematics_sync); finish names it, so a run
+  -- whose 2-minute lease expired can no longer change the row.
+  sync_claim uuid,
+  -- End of the last sync that held the claim, ok or not: the cooldowns count from it.
+  last_attempt_at timestamptz,
   retry_after timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -270,11 +276,32 @@ begin
 end;
 $$;
 
+-- Whether room p_org has secret p_name: a yes/no question that never decrypts it.
+create or replace function public.has_room_secret(p_org uuid, p_name text)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if p_name is null or p_name !~ '^[a-z_]{1,40}$' then
+    raise exception 'invalid_secret_name';
+  end if;
+  if p_org is null then
+    return false;
+  end if;
+  return exists (select 1 from vault.secrets s where s.name = 'room:' || p_org::text || ':' || p_name);
+end;
+$$;
+
 revoke all on function public.set_room_secret(uuid, text, text) from public, anon, authenticated;
 revoke all on function public.get_room_secret(uuid, text) from public, anon, authenticated;
+revoke all on function public.has_room_secret(uuid, text) from public, anon, authenticated;
 revoke all on function public.drop_room_secrets() from public, anon, authenticated;
 grant execute on function public.set_room_secret(uuid, text, text) to service_role;
 grant execute on function public.get_room_secret(uuid, text) to service_role;
+grant execute on function public.has_room_secret(uuid, text) to service_role;
 
 create trigger organizations_drop_room_secrets
   after delete on public.organizations
@@ -643,7 +670,7 @@ create policy "driver_hos select" on public.driver_hos
 revoke all on table public.telematics_connections, public.truck_positions, public.driver_hos
   from public, anon, authenticated;
 
-grant select (id, organization_id, provider, config, is_enabled, last_sync_at, last_error, last_error_code,
+grant select (id, organization_id, provider, config, is_enabled, last_sync_at, last_attempt_at, last_error, last_error_code,
   capabilities, created_at, updated_at) on table public.telematics_connections to authenticated;
 grant insert (organization_id, provider, config, is_enabled) on table public.telematics_connections to authenticated;
 grant update (provider, config, is_enabled) on table public.telematics_connections to authenticated;
@@ -730,22 +757,22 @@ begin
 
   -- Functions: no client executes any of them; the service role executes the four entry points.
   foreach t in array array[
-    'public.set_room_secret(uuid, text, text)', 'public.get_room_secret(uuid, text)', 'public.drop_room_secrets()',
-    'public.upsert_truck_positions(uuid, jsonb)', 'public.upsert_driver_hos(uuid, jsonb)',
+    'public.set_room_secret(uuid, text, text)', 'public.get_room_secret(uuid, text)', 'public.has_room_secret(uuid, text)',
+    'public.drop_room_secrets()', 'public.upsert_truck_positions(uuid, jsonb)', 'public.upsert_driver_hos(uuid, jsonb)',
     'public.telematics_json_number(jsonb, numeric, numeric, boolean)', 'public.telematics_json_instant(jsonb)',
     'public.telematics_position_problem(jsonb)', 'public.telematics_hos_problem(jsonb)'] loop
     if has_function_privilege('anon', t, 'execute') or has_function_privilege('authenticated', t, 'execute') then
       raise exception '0009: a client role may execute %', t;
     end if;
   end loop;
-  foreach t in array array['public.set_room_secret(uuid, text, text)', 'public.get_room_secret(uuid, text)',
+  foreach t in array array['public.set_room_secret(uuid, text, text)', 'public.get_room_secret(uuid, text)', 'public.has_room_secret(uuid, text)',
                            'public.upsert_truck_positions(uuid, jsonb)', 'public.upsert_driver_hos(uuid, jsonb)'] loop
     if not has_function_privilege('service_role', t, 'execute') then
       raise exception '0009: service_role cannot execute %', t;
     end if;
   end loop;
-  foreach t in array array['public.set_room_secret(uuid, text, text)', 'public.get_room_secret(uuid, text)', 'public.drop_room_secrets()',
-                           'public.upsert_truck_positions(uuid, jsonb)', 'public.upsert_driver_hos(uuid, jsonb)'] loop
+  foreach t in array array['public.set_room_secret(uuid, text, text)', 'public.get_room_secret(uuid, text)', 'public.has_room_secret(uuid, text)',
+                           'public.drop_room_secrets()', 'public.upsert_truck_positions(uuid, jsonb)', 'public.upsert_driver_hos(uuid, jsonb)'] loop
     if not exists (select 1 from pg_proc p where p.oid = t::regprocedure and p.prosecdef and p.proconfig @> array['search_path=""']) then
       raise exception '0009: % must be security definer with search_path = ''''', t;
     end if;
@@ -761,17 +788,17 @@ begin
   end loop;
 
   -- Connection columns: the sync state is not even readable; clients write provider, config, is_enabled only.
-  foreach r in array array['feed_cursor', 'sync_started_at', 'retry_after'] loop
+  foreach r in array array['feed_cursor', 'sync_started_at', 'sync_claim', 'retry_after'] loop
     if has_column_privilege('authenticated', 'public.telematics_connections', r, 'select,insert,update') then
       raise exception '0009: authenticated has a privilege on telematics_connections.%', r;
     end if;
   end loop;
-  foreach r in array array['id', 'organization_id', 'last_sync_at', 'last_error', 'last_error_code', 'capabilities', 'created_at', 'updated_at'] loop
+  foreach r in array array['id', 'organization_id', 'last_sync_at', 'last_attempt_at', 'last_error', 'last_error_code', 'capabilities', 'created_at', 'updated_at'] loop
     if has_column_privilege('authenticated', 'public.telematics_connections', r, 'update') then
       raise exception '0009: authenticated may update telematics_connections.%', r;
     end if;
   end loop;
-  foreach r in array array['id', 'last_sync_at', 'last_error', 'last_error_code', 'capabilities', 'created_at', 'updated_at'] loop
+  foreach r in array array['id', 'last_sync_at', 'last_attempt_at', 'last_error', 'last_error_code', 'capabilities', 'created_at', 'updated_at'] loop
     if has_column_privilege('authenticated', 'public.telematics_connections', r, 'insert') then
       raise exception '0009: authenticated may insert telematics_connections.%', r;
     end if;
@@ -801,8 +828,12 @@ begin
   insert into public.organizations (name) values ('0009 self-test') returning id into v_org;
 
   -- Secrets: round trip, overwrite, blank deletes the Vault row (the preferred path, not the fallback).
+  if public.has_room_secret(v_org, 'samsara_token') then
+    raise exception '0009: has_room_secret is true without a secret';
+  end if;
   perform public.set_room_secret(v_org, 'samsara_token', 'self-test-token');
-  if public.get_room_secret(v_org, 'samsara_token') is distinct from 'self-test-token' then
+  if public.get_room_secret(v_org, 'samsara_token') is distinct from 'self-test-token'
+     or not public.has_room_secret(v_org, 'samsara_token') then
     raise exception '0009: secret round trip failed';
   end if;
   perform public.set_room_secret(v_org, 'samsara_token', 'self-test-token-2');
@@ -862,10 +893,18 @@ end $$;
 
 -- ── 9. Sync ────────────────────────────────────────────────────────────────
 -- The cron sweep and "Sync now" (src/lib/telematics/sync-core.ts) run with the
--- service key across rooms, one room at a time. These three functions are its
--- only handles on the connection row; only the service role may call them.
--- A room counts as enabled when its connection is enabled and the room is not
--- archived: the same rule as the write gate of the upsert functions above.
+-- service key across rooms, one room at a time. These functions are their only
+-- handles on the connection row's sync state; only the service role may call
+-- them. A room counts as enabled when its connection is enabled and the room
+-- is not archived: the same rule as the write gate of the upsert functions.
+--
+-- A run holds the room by a claim id (sync_claim) for at most 2 minutes; its
+-- finish names that id and changes nothing once the claim is no longer the
+-- row's (an expired lease taken over by a newer run, or a settings reset).
+-- Cooldowns count from the last attempt (last_attempt_at, set by every finish
+-- that held the claim, else last_sync_at): 55 seconds for an automatic claim,
+-- 20 seconds for "Sync now". retry_after (a 429's delay; 15 minutes after auth
+-- or no_token) refuses automatic claims, and manual ones only after a 429.
 
 -- The sweep's room list: enabled connections of live rooms, ordered by room.
 create or replace function public.telematics_enabled_rooms()
@@ -882,44 +921,47 @@ as $$
    order by c.organization_id;
 $$;
 
--- Claims room p_org for one sync run; true when this call got it. One update
--- statement: of two racing calls the second waits for the first's row lock,
--- re-reads the row and no longer matches, so exactly one wins. Refused while
--- another run holds the claim (a claim older than 2 minutes counts as
--- abandoned by a crashed run), while retry_after is ahead, and within 55
--- seconds of the last successful sync (automatic) or 20 seconds ("Sync now").
+-- Claims room p_org for one sync run: the new claim id, or null when not
+-- claimed. One update statement: of two racing calls the second waits for the
+-- first's row lock, re-reads the row and no longer matches, so exactly one wins.
 create or replace function public.claim_telematics_sync(p_org uuid, p_manual boolean default false)
-returns boolean
+returns uuid
 language sql
 volatile
 security definer
 set search_path = ''
 as $$
-  with claimed as (
-    update public.telematics_connections c
-       set sync_started_at = pg_catalog.now()
-     where c.organization_id = p_org
-       and c.is_enabled
-       and exists (select 1 from public.organizations o where o.id = p_org and o.archived_at is null)
-       and (c.sync_started_at is null or c.sync_started_at < pg_catalog.now() - interval '2 minutes')
-       and (c.retry_after is null or c.retry_after <= pg_catalog.now())
-       and (coalesce(p_manual, false) or c.last_sync_at is null or c.last_sync_at < pg_catalog.now() - interval '55 seconds')
-       and (not coalesce(p_manual, false) or c.last_sync_at is null or c.last_sync_at < pg_catalog.now() - interval '20 seconds')
-    returning true
-  )
-  select exists (select 1 from claimed);
+  update public.telematics_connections c
+     set sync_started_at = pg_catalog.now(),
+         sync_claim = pg_catalog.gen_random_uuid()
+   where c.organization_id = p_org
+     and c.is_enabled
+     and exists (select 1 from public.organizations o where o.id = p_org and o.archived_at is null)
+     -- Free, or held longer than 2 minutes (abandoned by a crashed run).
+     and (c.sync_claim is null or c.sync_started_at is null or c.sync_started_at < pg_catalog.now() - interval '2 minutes')
+     -- The provider said wait: binding on every automatic claim; on a manual one only after a 429.
+     and (c.retry_after is null or c.retry_after <= pg_catalog.now()
+          or (coalesce(p_manual, false) and c.last_error_code is distinct from 'rate_limited'))
+     and (coalesce(c.last_attempt_at, c.last_sync_at) is null
+          or coalesce(c.last_attempt_at, c.last_sync_at) < pg_catalog.now()
+             - case when coalesce(p_manual, false) then interval '20 seconds' else interval '55 seconds' end)
+  returning c.sync_claim;
 $$;
 
--- Ends a run of room p_org: releases the claim whatever happened. On success:
--- last_sync_at = now, the error cleared, the feed cursor stored (a null or
--- unusable cursor keeps the stored one). On failure: the code (one of the
--- checked list, else 'internal') and the text, cleaned of control characters
--- and cut to 300 characters, so a finish never fails on the table's checks;
--- the cursor is kept. retry_after = now + p_retry_after_sec (0..3600) when
--- given, else cleared. Capabilities are replaced only when given. The text is
--- built by the caller from the code (syncErrorText), never from a provider.
+-- Ends the run holding claim p_claim of room p_org; false (and nothing
+-- changed) when that claim is no longer the row's. Releases the claim and
+-- stamps last_attempt_at. On success: last_sync_at = now, the error cleared.
+-- On failure: the code (one of the checked list, else 'internal') and the text,
+-- cleaned of control characters and cut to 300 characters. The cursor is
+-- stored whenever a usable one is given (the caller passes it only once the
+-- rows it produced are written), else the stored one stays. retry_after: 15
+-- minutes after auth or no_token, else now + p_retry_after_sec (0..3600) when
+-- given, else cleared. Capabilities are replaced only by a report of the
+-- table's shape; anything else is ignored, so a finish never fails on its
+-- inputs. The text is built by the caller from the code, never by a provider.
 create or replace function public.finish_telematics_sync(
   p_org uuid,
+  p_claim uuid,
   p_ok boolean,
   p_code text,
   p_error text,
@@ -927,7 +969,7 @@ create or replace function public.finish_telematics_sync(
   p_retry_after_sec numeric,
   p_capabilities jsonb
 )
-returns void
+returns boolean
 language plpgsql
 volatile
 security definer
@@ -940,27 +982,72 @@ declare
     else 'internal' end;
   v_error text := nullif(pg_catalog.btrim(pg_catalog.left(pg_catalog.regexp_replace(coalesce(p_error, ''), '[[:cntrl:]]+', ' ', 'g'), 300)), '');
   v_cursor text := case when pg_catalog.length(p_cursor) between 1 and 2048 then p_cursor end;
-  v_wait numeric := case when p_retry_after_sec is null or p_retry_after_sec = 'NaN'::numeric then null
-                         else least(greatest(p_retry_after_sec, 0), 3600) end;
+  v_wait numeric;
+  -- The same shape as telematics_connections_capabilities_shape.
+  v_caps jsonb := case
+    when p_capabilities is not null and pg_catalog.jsonb_typeof(p_capabilities) = 'object'
+         and (p_capabilities - array['vehicles', 'gps', 'hos']) = '{}'::jsonb
+         and p_capabilities ?& array['vehicles', 'gps', 'hos']
+         and coalesce(pg_catalog.jsonb_path_match(p_capabilities,
+               'strict $.vehicles.type() == "number" && $.vehicles >= 0 && $.vehicles == $.vehicles.floor()
+                && ($.gps == "available" || $.gps == "not_licensed" || $.gps == "not_supported")
+                && ($.hos == "available" || $.hos == "not_licensed" || $.hos == "not_supported")', '{}', true), false)
+    then p_capabilities end;
 begin
+  if p_claim is null then
+    return false;
+  end if;
+  v_wait := case
+    when not v_ok and v_code in ('auth', 'no_token') then 900
+    when p_retry_after_sec is null or p_retry_after_sec = 'NaN'::numeric then null
+    else least(greatest(p_retry_after_sec, 0), 3600) end;
   update public.telematics_connections c
      set sync_started_at = null,
+         sync_claim = null,
+         last_attempt_at = pg_catalog.now(),
          last_sync_at = case when v_ok then pg_catalog.now() else c.last_sync_at end,
          last_error = case when v_ok then null else v_error end,
          last_error_code = case when v_ok then null else v_code end,
-         feed_cursor = case when v_ok then coalesce(v_cursor, c.feed_cursor) else c.feed_cursor end,
+         feed_cursor = coalesce(v_cursor, c.feed_cursor),
          retry_after = case when v_wait is null then null else pg_catalog.now() + v_wait * interval '1 second' end,
-         capabilities = coalesce(p_capabilities, c.capabilities)
-   where c.organization_id = p_org;
+         capabilities = coalesce(v_caps, c.capabilities)
+   where c.organization_id = p_org
+     and c.sync_claim = p_claim;
+  return found;
 end;
+$$;
+
+-- For the settings screen (through the service client, after its own admin
+-- guard), when the provider, base URL or token changes: forgets the old
+-- provider's cursor, wait, error and capability report, and drops a running
+-- claim so that run's finish changes nothing.
+create or replace function public.reset_telematics_sync(p_org uuid)
+returns void
+language sql
+volatile
+security definer
+set search_path = ''
+as $$
+  update public.telematics_connections c
+     set feed_cursor = null,
+         retry_after = null,
+         last_error = null,
+         last_error_code = null,
+         capabilities = null,
+         last_attempt_at = null,
+         sync_claim = null,
+         sync_started_at = null
+   where c.organization_id = p_org;
 $$;
 
 revoke all on function public.telematics_enabled_rooms() from public, anon, authenticated;
 revoke all on function public.claim_telematics_sync(uuid, boolean) from public, anon, authenticated;
-revoke all on function public.finish_telematics_sync(uuid, boolean, text, text, text, numeric, jsonb) from public, anon, authenticated;
+revoke all on function public.finish_telematics_sync(uuid, uuid, boolean, text, text, text, numeric, jsonb) from public, anon, authenticated;
+revoke all on function public.reset_telematics_sync(uuid) from public, anon, authenticated;
 grant execute on function public.telematics_enabled_rooms() to service_role;
 grant execute on function public.claim_telematics_sync(uuid, boolean) to service_role;
-grant execute on function public.finish_telematics_sync(uuid, boolean, text, text, text, numeric, jsonb) to service_role;
+grant execute on function public.finish_telematics_sync(uuid, uuid, boolean, text, text, text, numeric, jsonb) to service_role;
+grant execute on function public.reset_telematics_sync(uuid) to service_role;
 
 -- Self-tests of this section and of the review fixes, in a throwaway room.
 do $$
@@ -970,10 +1057,13 @@ declare
   v_truck uuid;
   v_driver uuid;
   v_n int;
+  v_a uuid;
+  v_b uuid;
   v_row record;
 begin
   foreach t in array array['public.telematics_enabled_rooms()', 'public.claim_telematics_sync(uuid, boolean)',
-                           'public.finish_telematics_sync(uuid, boolean, text, text, text, numeric, jsonb)'] loop
+                           'public.finish_telematics_sync(uuid, uuid, boolean, text, text, text, numeric, jsonb)',
+                           'public.reset_telematics_sync(uuid)', 'public.has_room_secret(uuid, text)'] loop
     if has_function_privilege('anon', t, 'execute') or has_function_privilege('authenticated', t, 'execute')
        or has_function_privilege('public', t, 'execute') then
       raise exception '0009: a client role may execute %', t;
@@ -1003,34 +1093,70 @@ begin
     raise exception '0009: whole-valued decimal minutes were not stored';
   end if;
 
-  -- Claims: one per run; refused while held; finish releases it and stores the cursor on success only.
+  -- Claims: one per run, named on finish.
   if v_org not in (select public.telematics_enabled_rooms()) then
     raise exception '0009: an enabled room is not listed';
   end if;
-  if not public.claim_telematics_sync(v_org) or public.claim_telematics_sync(v_org, true) then
+  v_a := public.claim_telematics_sync(v_org);
+  if v_a is null or public.claim_telematics_sync(v_org, true) is not null then
     raise exception '0009: claim is not exclusive';
   end if;
-  perform public.finish_telematics_sync(v_org, false, 'rate_limited', 'Slow down', 'not-stored', 30, null);
+  -- The lease expires; a newer run claims; the old run's finish changes nothing.
+  update public.telematics_connections set sync_started_at = pg_catalog.now() - interval '3 minutes' where organization_id = v_org;
+  v_b := public.claim_telematics_sync(v_org);
+  if v_b is null or v_b = v_a then
+    raise exception '0009: an expired lease was not taken over';
+  end if;
+  if public.finish_telematics_sync(v_org, v_a, true, null, null, 'stale-cursor', null, null)
+     or (select c.sync_claim from public.telematics_connections c where c.organization_id = v_org) is distinct from v_b
+     or (select c.feed_cursor from public.telematics_connections c where c.organization_id = v_org) is not null then
+    raise exception '0009: a stale finish changed the row';
+  end if;
+  if not public.finish_telematics_sync(v_org, v_b, false, 'rate_limited', 'Slow down', null, 30, '{"vehicles": "x"}') then
+    raise exception '0009: the holder could not finish';
+  end if;
   select * into v_row from public.telematics_connections c where c.organization_id = v_org;
-  if v_row.sync_started_at is not null or v_row.last_error_code <> 'rate_limited' or v_row.feed_cursor is not null
-     or v_row.retry_after is null or public.claim_telematics_sync(v_org, true) then
+  if v_row.sync_claim is not null or v_row.sync_started_at is not null or v_row.last_error_code <> 'rate_limited'
+     or v_row.retry_after is null or v_row.last_attempt_at is null or v_row.capabilities is not null
+     or public.claim_telematics_sync(v_org, true) is not null then
     raise exception '0009: a failed finish is wrong';
   end if;
-  update public.telematics_connections set retry_after = null where organization_id = v_org;
-  if not public.claim_telematics_sync(v_org) then
-    raise exception '0009: claim refused after retry_after cleared';
-  end if;
-  perform public.finish_telematics_sync(v_org, true, null, null, 'cursor-1', null, '{"vehicles": 1, "gps": "available", "hos": "available"}');
+  -- auth waits 15 minutes for automatic claims, not for "Sync now" (after its 20 seconds).
+  update public.telematics_connections set retry_after = null, last_attempt_at = null where organization_id = v_org;
+  v_a := public.claim_telematics_sync(v_org);
+  perform public.finish_telematics_sync(v_org, v_a, false, 'auth', 'x', 'cursor-0', null, null);
   select * into v_row from public.telematics_connections c where c.organization_id = v_org;
-  if v_row.sync_started_at is not null or v_row.last_sync_at is null or v_row.last_error_code is not null
+  if v_row.retry_after < pg_catalog.now() + interval '14 minutes' or v_row.feed_cursor is distinct from 'cursor-0' then
+    raise exception '0009: auth did not wait 15 minutes, or a failed finish dropped its cursor';
+  end if;
+  update public.telematics_connections set last_attempt_at = pg_catalog.now() - interval '30 seconds' where organization_id = v_org;
+  if public.claim_telematics_sync(v_org) is not null then
+    raise exception '0009: an automatic claim ignored retry_after';
+  end if;
+  v_a := public.claim_telematics_sync(v_org, true);
+  if v_a is null then
+    raise exception '0009: Sync now was refused after auth';
+  end if;
+  perform public.finish_telematics_sync(v_org, v_a, true, null, null, 'cursor-1', null, '{"vehicles": 1, "gps": "available", "hos": "available"}');
+  select * into v_row from public.telematics_connections c where c.organization_id = v_org;
+  if v_row.sync_claim is not null or v_row.last_sync_at is null or v_row.last_error_code is not null or v_row.retry_after is not null
      or v_row.feed_cursor <> 'cursor-1' or v_row.capabilities ->> 'hos' <> 'available' then
     raise exception '0009: a successful finish is wrong';
   end if;
+  -- reset clears the sync state and makes a running claim stale.
+  update public.telematics_connections set last_attempt_at = null, last_sync_at = null where organization_id = v_org;
+  v_a := public.claim_telematics_sync(v_org);
+  perform public.reset_telematics_sync(v_org);
+  select * into v_row from public.telematics_connections c where c.organization_id = v_org;
+  if v_row.feed_cursor is not null or v_row.capabilities is not null or v_row.sync_claim is not null
+     or public.finish_telematics_sync(v_org, v_a, true, null, null, 'after-reset', null, null) then
+    raise exception '0009: reset_telematics_sync is wrong';
+  end if;
 
   -- An archived room is not enabled anywhere.
-  update public.telematics_connections set last_sync_at = null where organization_id = v_org;
+  update public.telematics_connections set last_sync_at = null, last_attempt_at = null where organization_id = v_org;
   update public.organizations set archived_at = pg_catalog.now() where id = v_org;
-  if v_org in (select public.telematics_enabled_rooms()) or public.claim_telematics_sync(v_org, true)
+  if v_org in (select public.telematics_enabled_rooms()) or public.claim_telematics_sync(v_org, true) is not null
      or public.upsert_truck_positions(v_org, pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object(
           'truck_id', v_truck, 'lat', 41.6, 'lng', -88.2, 'located_at', '2026-01-01T16:00:00Z', 'external_vehicle_id', 'st1'))) <> 0
      or public.upsert_driver_hos(v_org, pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object(

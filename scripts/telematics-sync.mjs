@@ -1,40 +1,51 @@
-// Runs the telematics cron sweep against the LOCAL app, as Vercel Cron would:
-// POST <site URL>/api/telematics/sync with `Authorization: Bearer $CRON_SECRET`.
+// Runs the telematics cron sweep against the LOCAL app, as the cron would:
+// POST http://localhost:<port>/api/telematics/sync with `Authorization: Bearer $CRON_SECRET`.
 //
-//   npm run telematics:sync            one sweep
-//   npm run telematics:sync -- --watch one sweep every 60 seconds (Ctrl+C stops)
+//   npm run telematics:sync                     one sweep against localhost:3200
+//   npm run telematics:sync -- --port 3201      the same against 3201 (3200, 3201, 3202 only)
+//   npm run telematics:sync -- --watch          one sweep every 60 seconds (Ctrl+C stops)
+//   npm run telematics:sync -- --dry-run        print the target and stop
 //
-// Reads .env.local (variables already set in the environment win, so
-// NEXT_PUBLIC_SITE_URL=http://localhost:3201 targets another local port).
-// Refuses any host but localhost or 127.0.0.1. Prints one line per room:
+// The target is never taken from an environment variable: other projects on
+// this machine listen on other localhost ports (3000, 3100), and the cron
+// secret must never be posted there. Only CRON_SECRET comes from the
+// environment or .env.local. The target is printed before the call; the
+// secret never is. Prints one line per room:
 //   <room id> ok 12 positions 9 clocks
 //   <room id> auth
 //   <room id> skipped budget
-// The secret is never printed.
+
+const ALLOWED_PORTS = new Set(["3200", "3201", "3202"]);
+
+function refuse(message) {
+  console.error(`telematics:sync refuses: ${message}`);
+  process.exit(1);
+}
+
+const args = process.argv.slice(2);
+let port = "3200";
+const at = args.indexOf("--port");
+if (at !== -1) {
+  const value = args[at + 1];
+  if (value === undefined || value.startsWith("--")) refuse("--port needs a value (3200, 3201 or 3202).");
+  if (!ALLOWED_PORTS.has(value)) refuse(`port ${JSON.stringify(value)} is not 3200, 3201 or 3202.`);
+  port = value;
+}
+for (const a of args) {
+  if (a.startsWith("--") && !["--port", "--watch", "--dry-run"].includes(a)) refuse(`unknown option ${a}.`);
+}
 
 try {
   process.loadEnvFile(".env.local");
 } catch {
-  // No file: the environment alone must carry the values.
+  // No file: the environment alone must carry CRON_SECRET.
 }
-
-const site = process.env.NEXT_PUBLIC_SITE_URL;
 const secret = process.env.CRON_SECRET;
-if (!site || !secret || secret.trim() === "") {
-  console.error("telematics:sync needs NEXT_PUBLIC_SITE_URL and CRON_SECRET (npm run env:local).");
-  process.exit(1);
-}
-let target;
-try {
-  target = new URL("/api/telematics/sync", site);
-} catch {
-  console.error("telematics:sync: NEXT_PUBLIC_SITE_URL is not a URL.");
-  process.exit(1);
-}
-if (target.protocol !== "http:" || (target.hostname !== "localhost" && target.hostname !== "127.0.0.1")) {
-  console.error(`telematics:sync refuses to run against ${target.host}: only http://localhost or http://127.0.0.1.`);
-  process.exit(1);
-}
+if (!secret || secret.trim() === "") refuse("CRON_SECRET is not set (npm run env:local).");
+
+const target = `http://localhost:${port}/api/telematics/sync`;
+console.log(`POST ${target}`);
+if (args.includes("--dry-run")) process.exit(0);
 
 function line(r) {
   if (r.skipped) return `${r.organizationId} skipped ${r.skipped}`;
@@ -49,10 +60,11 @@ async function sweep() {
     res = await fetch(target, {
       method: "POST",
       headers: { authorization: `Bearer ${secret}` },
+      redirect: "error",
       signal: AbortSignal.timeout(90_000),
     });
   } catch {
-    console.error(`telematics:sync: no answer from ${target.origin} (is the app running?)`);
+    console.error(`telematics:sync: no answer from localhost:${port} (is the app running?)`);
     return false;
   }
   const body = await res.json().catch(() => null);
@@ -66,7 +78,7 @@ async function sweep() {
   return true;
 }
 
-if (process.argv.includes("--watch")) {
+if (args.includes("--watch")) {
   for (;;) {
     console.log(`── ${new Date().toISOString()}`);
     await sweep();

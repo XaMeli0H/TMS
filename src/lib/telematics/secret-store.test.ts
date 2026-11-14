@@ -1,4 +1,4 @@
-import { getRoomSecret, setRoomSecret, TOKEN_SECRET } from "./secret-store";
+import { getRoomSecret, hasRoomSecret, setRoomSecret, TOKEN_SECRET } from "./secret-store";
 import { fakeAdmin, type Answer } from "./testing/fake-admin";
 
 const ORG = "00000000-0000-4000-8000-0000000000aa";
@@ -62,6 +62,21 @@ describe("secret-store", () => {
       (x: unknown) => x as Error,
     );
     expect(e?.message).toBe("secret_read_failed");
+  });
+
+  it("asks has_room_secret yes or no, never reading the value (fix round 1)", async () => {
+    for (const [answer, yes] of [
+      [true, true],
+      [false, false],
+      [null, false],
+    ] as const) {
+      const d = client(() => ({ data: answer, error: null }));
+      expect(await hasRoomSecret(d.client, ORG, TOKEN_SECRET)).toBe(yes);
+      expect(d.rpcs).toEqual([{ fn: "has_room_secret", args: { p_org: ORG, p_name: TOKEN_SECRET } }]);
+    }
+    const bad = client(() => ({ data: null, error: { message: "down" } }));
+    await expect(hasRoomSecret(bad.client, ORG, TOKEN_SECRET)).rejects.toThrow("secret_read_failed");
+    await expect(hasRoomSecret(bad.client, ORG, "Bad")).rejects.toThrow("invalid_secret_name");
   });
 
   it("refuses a malformed name before calling the database", async () => {

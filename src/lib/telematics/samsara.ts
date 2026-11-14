@@ -19,7 +19,7 @@ import { deadlineIn, SYNC_BUDGET_MS, TELEMATICS_FETCH_TIMEOUT_MS, type Deadline 
 import type { DriverContext } from "./driver";
 import { TelematicsError } from "./errors";
 import { samsaraBaseUrl } from "./hosts";
-import { metersToMiles, msToMinutes, normalizeHeading } from "./units";
+import { FUTURE_TOLERANCE_MS, metersToMiles, msToMinutes, normalizeHeading } from "./units";
 import type {
   CapabilityState,
   DutyStatus,
@@ -48,8 +48,6 @@ const DEFAULT_RETRY_AFTER_SEC = 1;
 export const MAX_RETRY_AFTER_SEC = 300;
 /** A 429 wait must leave at least this much of the deadline for the retry. */
 const RETRY_HEADROOM_MS = 2_000;
-/** A fix further ahead of now() than this is a clock fault, not a position. */
-const MAX_FIX_AHEAD_MS = 5 * 60_000;
 /** A token is visible ASCII only; anything else cannot be a header value. */
 const TOKEN_SHAPE = /^[\x21-\x7e]+$/;
 
@@ -195,7 +193,7 @@ interface GpsFix {
 
 /**
  * A usable fix, or null. Dropped: missing or out-of-range coordinates, exactly
- * 0,0 (a device without a GPS lock), and a time more than 5 minutes ahead of
+ * 0,0 (a device without a GPS lock), and a time more than 4 minutes ahead of
  * `nowMs` (a device clock fault). Dropped fixes still advance the cursor.
  */
 function gpsFix(p: Obj, at: number, nowMs: number): GpsFix | null {
@@ -203,7 +201,7 @@ function gpsFix(p: Obj, at: number, nowMs: number): GpsFix | null {
   const lng = num(p.longitude);
   if (lat === null || lng === null || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
   if (lat === 0 && lng === 0) return null;
-  if (at > nowMs + MAX_FIX_AHEAD_MS) return null;
+  if (at > nowMs + FUTURE_TOLERANCE_MS) return null;
   const speed = num(p.speedMilesPerHour);
   return {
     lat,

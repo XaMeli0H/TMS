@@ -1,6 +1,7 @@
 import { errorMessage } from "@/lib/errors/messages";
 import type { TruckMatch } from "./match";
 import { clockRows, FUTURE_TOLERANCE_MS, matchClocks, positionRows, rotateRooms, syncErrorText } from "./sync-plan";
+import { FUTURE_TOLERANCE_MS as SHARED_TOLERANCE_MS } from "./units";
 import type { TelematicsErrorCode, TelematicsHosClock, TelematicsPosition } from "./types";
 
 const NOW = new Date("2026-11-14T15:00:00Z");
@@ -28,10 +29,13 @@ const C = (externalDriverId: string, externalVehicleId: string | null): Telemati
 });
 
 describe("positionRows (brief)", () => {
-  it("tolerates 5 minutes ahead and refuses more (Review Focus 3)", () => {
-    expect(positionRows([P({ locatedAt: "2026-11-14T15:05:00Z" })], m, NOW).rows).toHaveLength(1);
-    expect(positionRows([P({ locatedAt: "2026-11-14T15:05:01Z" })], m, NOW)).toMatchObject({ rows: [], rejected: { future: 1 } });
-    expect(FUTURE_TOLERANCE_MS).toBe(300_000);
+  it("tolerates 4 minutes ahead and refuses more (Review Focus 3; fix round 1 ruling 3: the database keeps 5 as the backstop)", () => {
+    expect(positionRows([P({ locatedAt: "2026-11-14T15:03:59.999Z" })], m, NOW).rows).toHaveLength(1);
+    expect(positionRows([P({ locatedAt: "2026-11-14T15:04:00Z" })], m, NOW).rows).toHaveLength(1);
+    expect(positionRows([P({ locatedAt: "2026-11-14T15:04:00.001Z" })], m, NOW)).toMatchObject({ rows: [], rejected: { future: 1 } });
+    expect(positionRows([P({ locatedAt: "2026-11-14T15:05:00Z" })], m, NOW)).toMatchObject({ rows: [], rejected: { future: 1 } });
+    expect(FUTURE_TOLERANCE_MS).toBe(240_000);
+    expect(SHARED_TOLERANCE_MS).toBe(FUTURE_TOLERANCE_MS);
   });
   it("counts 0,0 and NaN as invalid", () => {
     expect(positionRows([P({ lat: 0, lng: 0 }), P({ lat: Number.NaN })], m, NOW).rejected.invalid).toBe(2);
@@ -103,6 +107,13 @@ describe("positionRows: what the database accepts (ruling 2)", () => {
     expect(one({ label: "   " }).rows[0].location_label).toBeNull();
   });
 
+  it("strips format characters and line or paragraph separators from the label (fix round 1)", () => {
+    expect(one({ label: "Main\u2028St\u2029Joliet" }).rows[0].location_label).toBe("Main St Joliet");
+    expect(one({ label: "abc\u202Eevil\u202C" }).rows[0].location_label).toBe("abcevil");
+    expect(one({ label: "\uFEFFJoliet\u200B, IL\u00AD" }).rows[0].location_label).toBe("Joliet, IL");
+    expect(one({ label: "\u202E\u2028" }).rows[0].location_label).toBeNull();
+  });
+
   it("refuses coordinates out of range, a bad or pre-2000 time and an unstorable vehicle id", () => {
     const bad = [
       P({ lat: 90.0001 }),
@@ -110,8 +121,13 @@ describe("positionRows: what the database accepts (ruling 2)", () => {
       P({ lat: Number.POSITIVE_INFINITY }),
       P({ locatedAt: "soon" }),
       P({ locatedAt: "1999-12-31T23:59:59Z" }),
+      // fix round 1: an instant must name its zone
+      P({ locatedAt: "2026-11-14T14:59:00" }),
+      P({ locatedAt: "2026-11-14" }),
+      P({ locatedAt: "Sat, 14 Nov 2026 14:59:00 GMT" }),
     ];
-    expect(positionRows(bad, m, NOW)).toEqual({ rows: [], rejected: { future: 0, invalid: 5, unmatched: 0 } });
+    expect(positionRows(bad, m, NOW)).toEqual({ rows: [], rejected: { future: 0, invalid: 8, unmatched: 0 } });
+    expect(positionRows([P({ locatedAt: "2026-11-14T09:59:00-0500" }), P({ locatedAt: "2026-11-14t14:59:00z" })], m, NOW).rejected.invalid).toBe(0);
     const longId: TruckMatch[] = [{ truckId: "t1", externalId: "v".repeat(65), via: "external_id" }];
     expect(positionRows([P({ externalId: "v".repeat(65) })], longId, NOW).rejected.invalid).toBe(1);
   });
@@ -179,8 +195,9 @@ describe("clockRows: clamps and drops (ruling 2)", () => {
   it("drops a clock with a bad, pre-2000 or future time, and counts it", () => {
     expect(one({ capturedAt: "x" })).toMatchObject({ rows: [], rejected: { invalid: 1 } });
     expect(one({ capturedAt: "1990-01-01T00:00:00Z" })).toMatchObject({ rows: [], rejected: { invalid: 1 } });
-    expect(one({ capturedAt: "2026-11-14T15:05:01Z" })).toMatchObject({ rows: [], rejected: { future: 1 } });
-    expect(one({ capturedAt: "2026-11-14T15:05:00Z" }).rows).toHaveLength(1);
+    expect(one({ capturedAt: "2026-11-14T15:04:00.001Z" })).toMatchObject({ rows: [], rejected: { future: 1 } });
+    expect(one({ capturedAt: "2026-11-14T15:03:59.999Z" }).rows).toHaveLength(1);
+    expect(one({ capturedAt: "2026-11-14T14:59:00" })).toMatchObject({ rows: [], rejected: { invalid: 1 } });
   });
 
   it("counts clocks of no known driver and clocks that collide", () => {

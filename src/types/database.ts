@@ -438,6 +438,8 @@ export type TelematicsConnection = {
   config: { baseUrl?: string };
   is_enabled: boolean;
   last_sync_at: string | null;
+  /** End of the last sync that held the claim, ok or not (the cooldowns count from it). */
+  last_attempt_at: string | null;
   /** Text built by our code from last_error_code; ≤ 300 characters, one line. */
   last_error: string | null;
   last_error_code: TelematicsErrorCode | null;
@@ -451,6 +453,8 @@ export type TelematicsConnection = {
 export type TelematicsConnectionSyncState = {
   feed_cursor: string | null;
   sync_started_at: string | null;
+  /** The running sync's claim id (claim_telematics_sync); null when free. */
+  sync_claim: string | null;
   retry_after: string | null;
 };
 

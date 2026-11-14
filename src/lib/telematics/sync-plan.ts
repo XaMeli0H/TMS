@@ -6,20 +6,21 @@
 //   positions (truck_positions)
 //     unmatched vehicle                          → row dropped, rejected.unmatched
 //     lat/lng not finite, out of range, or 0,0   → row dropped, rejected.invalid
-//     locatedAt unreadable or before 2000        → row dropped, rejected.invalid
-//     locatedAt > now + 5 min                    → row dropped, rejected.future
+//     locatedAt unreadable, zoneless or before 2000 → row dropped, rejected.invalid
+//     locatedAt > now + 4 min                    → row dropped, rejected.future
 //     vehicle id longer than 64 or unprintable   → row dropped, rejected.invalid
 //     lat/lng                                    → rounded to 6 decimals (the column's scale)
 //     heading                                    → rounded and wrapped into 0..359; not finite → null
 //     speed                                      → rounded to 0.1; outside 0..150 or not finite → null
 //     odometer                                   → rounded to 0.1; negative, > 999 999 999 or not finite → null
-//     label                                      → control characters → space, lone surrogates → U+FFFD,
+//     label                                      → control characters, line and paragraph separators → space,
+//                                                  other format characters (\p{Cf}) removed, lone surrogates → U+FFFD,
 //                                                  trimmed, cut to 200 characters; blank → null
 //     several fixes of one truck                 → the latest locatedAt (ties: the later one)
 //   clocks (driver_hos)
 //     no driver (by id, or vehicle → truck → open assignment) → dropped, unmatched
 //     two clocks on one driver                   → both dropped, ambiguous
-//     capturedAt unreadable or before 2000       → dropped, invalid; > now + 5 min → dropped, future
+//     capturedAt unreadable, zoneless or before 2000 → dropped, invalid; > now + 4 min → dropped, future
 //     duty status outside the list               → "unknown"
 //     minutes                                    → floored; negative → 0; > 20 160 or not finite → null
 //
@@ -27,11 +28,11 @@
 
 import { errorMessage } from "@/lib/errors/messages";
 import type { TruckMatch } from "./match";
-import { normalizeHeading } from "./units";
+import { FUTURE_TOLERANCE_MS, normalizeHeading } from "./units";
 import type { DutyStatus, TelematicsErrorCode, TelematicsHosClock, TelematicsPosition } from "./types";
 
-/** A fix further ahead of now than this is a clock fault (the database refuses it too). */
-export const FUTURE_TOLERANCE_MS = 5 * 60_000;
+/** A fix further ahead of now than this is a clock fault: 4 minutes, shared with the driver (the database refuses 5). */
+export { FUTURE_TOLERANCE_MS };
 /** The database refuses instants before this. */
 const EARLIEST_MS = Date.UTC(2000, 0, 1);
 const MAX_SPEED_MPH = 150;
@@ -89,9 +90,12 @@ export interface ClockRejects {
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const round = (v: number, places: number) => Math.round(v * 10 ** places) / 10 ** places;
 
-/** Epoch ms of an ISO instant, or null when unreadable or before 2000. */
+/** An ISO date and time that names its zone, Z or an offset (a zoneless time would be read in the server's zone). */
+const ZONED = /^\d{4}-\d{2}-\d{2}[t ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:z|[+-]\d{2}(?::?\d{2})?)$/i;
+
+/** Epoch ms of an ISO instant with a zone, or null when unreadable, zoneless or before 2000. */
 function instant(v: unknown): number | null {
-  if (typeof v !== "string") return null;
+  if (typeof v !== "string" || !ZONED.test(v.trim())) return null;
   const t = Date.parse(v);
   return Number.isFinite(t) && t >= EARLIEST_MS ? t : null;
 }
@@ -105,9 +109,13 @@ function storable(s: string): string {
   return s.replace(CONTROL, " ").replace(LONE_SURROGATE, "�");
 }
 
+/** Line and paragraph separators read as a space; other format characters (bidi overrides, zero widths) go. */
+const SEPARATORS = /[\p{Zl}\p{Zp}]/gu;
+const FORMAT = /\p{Cf}/gu;
+
 function label(v: unknown): string | null {
   if (typeof v !== "string") return null;
-  const s = storable(v).trim();
+  const s = storable(v).replace(SEPARATORS, " ").replace(FORMAT, "").trim();
   if (s === "") return null;
   const chars = Array.from(s);
   return chars.length > MAX_LABEL ? chars.slice(0, MAX_LABEL).join("").trimEnd() : s;

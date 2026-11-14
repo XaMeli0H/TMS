@@ -1,11 +1,13 @@
-// POST /api/telematics/sync: the once-a-minute cron sweep of every enabled
-// room (Vercel Cron sends `Authorization: Bearer $CRON_SECRET`).
+// GET and POST /api/telematics/sync: the once-a-minute cron sweep of every
+// enabled room. Vercel Cron calls with GET and `Authorization: Bearer
+// $CRON_SECRET`; the local script and a manual trigger POST. Both are the same
+// guarded handler.
 //
 // Public as this exact path only (src/lib/auth/public-paths.ts), because the
 // caller has no session; the shared secret is the only key. A session cookie
 // is never read here and never runs the sweep. The response carries room ids,
 // counts and codes only: no names, no error text, no token. Other methods get
-// Next's own 405.
+// Next's own 405. Every response is no-store.
 
 import { cronSecretMatches } from "@/lib/telematics/cron-auth";
 import type { RoomSyncResult } from "@/lib/telematics/sync-core";
@@ -29,7 +31,7 @@ function publicResult(r: RoomSyncResult): RoomSyncResult {
   return out;
 }
 
-export async function POST(request: Request): Promise<Response> {
+async function handle(request: Request): Promise<Response> {
   const secret = process.env.CRON_SECRET;
   if (!secret || secret.trim() === "") {
     return Response.json({ error: "not_configured" }, { status: 503, headers: NO_STORE });
@@ -44,3 +46,6 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json({ error: "internal" }, { status: 500, headers: NO_STORE });
   }
 }
+
+export const GET = handle;
+export const POST = handle;

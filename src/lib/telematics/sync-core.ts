@@ -38,6 +38,14 @@ export const DEFAULT_RETRY_AFTER_SEC = 60;
 /** Rows per upsert call (the functions take at most 5000). */
 const UPSERT_CHUNK = 1000;
 
+/**
+ * What a room's run ended with: a provider or sync error code, or
+ * "stale_claim" when the run's claim was no longer the room's at finish (its
+ * 2-minute lease was taken over, or settings reset the state): nothing of
+ * that finish was stored.
+ */
+export type SyncResultCode = TelematicsErrorCode | "stale_claim";
+
 export interface RoomSyncResult {
   organizationId: string;
   ok: boolean;
@@ -45,7 +53,7 @@ export interface RoomSyncResult {
   /** Rows the database wrote (a fix older than the stored one counts 0). */
   positions: number;
   clocks: number;
-  code?: TelematicsErrorCode;
+  code?: SyncResultCode;
   /** Provider positions dropped before writing (see sync-plan.ts). */
   rejected?: PositionRejects;
   /** Provider clocks dropped before writing. */
@@ -78,26 +86,41 @@ async function rpcCount(admin: SupabaseClient, fn: "upsert_truck_positions" | "u
   return written;
 }
 
-/** Releases the claim; true when the database took it. Never throws. */
+const CLAIM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Releases claim `claim` of room `org`, once, never retried. "done": stored;
+ * "stale": the claim was no longer the room's, nothing changed; "failed": the
+ * call failed (the claim then expires after 2 minutes). Never throws.
+ * `cursor` must be the cursor of positions already written in this run, or null.
+ */
 async function finish(
   admin: SupabaseClient,
   org: string,
+  claim: string,
   f: { ok: boolean; code?: TelematicsErrorCode; cursor?: string | null; retryAfterSec?: number | null; capabilities?: CapabilityReport | null },
-): Promise<boolean> {
+): Promise<"done" | "stale" | "failed"> {
   try {
-    const { error } = await admin.rpc("finish_telematics_sync", {
+    const { data, error } = await admin.rpc("finish_telematics_sync", {
       p_org: org,
+      p_claim: claim,
       p_ok: f.ok,
       p_code: f.ok ? null : (f.code ?? "internal"),
       p_error: f.ok ? null : syncErrorText(f.code ?? "internal"),
-      p_cursor: f.ok ? (f.cursor ?? null) : null,
+      p_cursor: f.cursor ?? null,
       p_retry_after_sec: f.retryAfterSec ?? null,
       p_capabilities: f.capabilities ?? null,
     });
-    return !error;
+    if (error) return "failed";
+    return data === true ? "done" : "stale";
   } catch {
-    return false;
+    return "failed";
   }
+}
+
+/** The result code after a finish that should have stored `code`. */
+function finishedCode(outcome: "done" | "stale" | "failed", code: TelematicsErrorCode): SyncResultCode {
+  return outcome === "done" ? code : outcome === "stale" ? "stale_claim" : "internal";
 }
 
 /**
@@ -117,16 +140,20 @@ export async function runRoomSync(
 
   // 1. Claim. If the call itself fails we cannot know whether the claim is ours,
   //    so it is not released here; an unreleased claim expires after 2 minutes.
+  let claim: string;
   try {
     const { data, error } = await admin.rpc("claim_telematics_sync", { p_org: org, p_manual: opts.manual === true });
     if (error) return { ...result, code: "internal" };
-    if (data !== true) return { ...result, skipped: "not_claimed" };
+    if (typeof data !== "string" || !CLAIM_ID.test(data)) return { ...result, skipped: "not_claimed" };
+    claim = data;
   } catch {
     return { ...result, code: "internal" };
   }
 
   let code: TelematicsErrorCode = "internal";
   let retryAfterSec: number | null = null;
+  // The cursor of positions this run has written: stored even if a later step fails (ruling 5).
+  let writtenCursor: string | null = null;
   try {
     // 2. The connection, and the token of a Samsara room.
     const { data: conn, error: connError } = await admin
@@ -140,8 +167,7 @@ export async function runRoomSync(
     if (conn.provider === "samsara") {
       token = await getRoomSecret(admin, org, TOKEN_SECRET);
       if (token === null) {
-        const finished = await finish(admin, org, { ok: false, code: "no_token" });
-        return { ...result, code: finished ? "no_token" : "internal" };
+        return { ...result, code: finishedCode(await finish(admin, org, claim, { ok: false, code: "no_token" }), "no_token") };
       }
     }
 
@@ -170,6 +196,8 @@ export async function runRoomSync(
     const planned = positionRows(page.positions, matched, now());
     result.rejected = planned.rejected;
     result.positions = await rpcCount(admin, "upsert_truck_positions", org, planned.rows);
+    // Every row this page produced is written (or there were none): its cursor may be kept.
+    writtenCursor = page.cursor;
 
     // 6. Hours of service, when the provider has them. A 403 is a state, not a failure.
     let hos: CapabilityState = "not_supported";
@@ -206,13 +234,13 @@ export async function runRoomSync(
       }
     }
 
-    // 7. Finish: the cursor and the capabilities are stored only now.
-    const finished = await finish(admin, org, {
+    // 7. Finish: the capabilities are stored only now.
+    const outcome = await finish(admin, org, claim, {
       ok: true,
-      cursor: page.cursor,
+      cursor: writtenCursor,
       capabilities: { vehicles: vehicles.length, gps: "available", hos },
     });
-    if (!finished) return { ...result, ok: false, code: "internal" };
+    if (outcome !== "done") return { ...result, ok: false, code: outcome === "stale" ? "stale_claim" : "internal" };
     return { ...result, ok: true };
   } catch (e) {
     code = errorCodeOf(e);
@@ -221,8 +249,8 @@ export async function runRoomSync(
       retryAfterSec = said ?? DEFAULT_RETRY_AFTER_SEC;
     }
   }
-  const finished = await finish(admin, org, { ok: false, code, retryAfterSec });
-  return { ...result, ok: false, code: finished ? code : "internal" };
+  const outcome = await finish(admin, org, claim, { ok: false, code, retryAfterSec, cursor: writtenCursor });
+  return { ...result, ok: false, code: finishedCode(outcome, code) };
 }
 
 /**

@@ -19,7 +19,7 @@ const CHUNK = 100;
 type TruckRow = { id: string; unit_number: string; vin: string | null };
 type DriverRow = { id: string; driver_number: string; first_name: string; last_name: string };
 type AssignmentRow = { id: string; driver_id: string; truck_id: string | null };
-type ActiveLoadRow = { id: string; truck_id: string | null; driver_id: string | null; status: LoadStatus };
+type ActiveLoadRow = { id: string; truck_id: string | null; driver_id: string | null; status: LoadStatus; updated_at: string };
 type DeliveredLoadRow = { id: string; truck_id: string; loaded_mi: number | null; empty_mi: number | null; delivered_at: string | null };
 type StopRow = { id: string; load_id: string; sequence: number; place_id: string; arrived_at: string | null; departed_at: string | null };
 type PlaceRow = { id: string; lat: number | null; lng: number | null };
@@ -68,18 +68,20 @@ export async function loadSimWorld(admin: SupabaseClient, organizationId: string
       .order("id")
       .range(from, to),
   );
-  // Latest-updated first: the simulator takes a truck's first active load, as live_truck_list does.
-  const active = await readAll<ActiveLoadRow>((from, to) =>
-    admin
-      .from("loads")
-      .select("id, truck_id, driver_id, status")
-      .eq("organization_id", org)
-      .in("status", [...ACTIVE_STATUSES])
-      .is("archived_at", null)
-      .order("updated_at", { ascending: false })
-      .order("id", { ascending: false })
-      .range(from, to),
-  );
+  // Paged by id (updated_at changes while the pages are read), then latest-updated
+  // first in memory: the simulator takes a truck's first active load, as live_truck_list does.
+  const active = (
+    await readAll<ActiveLoadRow>((from, to) =>
+      admin
+        .from("loads")
+        .select("id, truck_id, driver_id, status, updated_at")
+        .eq("organization_id", org)
+        .in("status", [...ACTIVE_STATUSES])
+        .is("archived_at", null)
+        .order("id")
+        .range(from, to),
+    )
+  ).sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
   const delivered = await readAll<DeliveredLoadRow>((from, to) =>
     admin
       .from("loads")

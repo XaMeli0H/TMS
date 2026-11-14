@@ -44,9 +44,37 @@ describe("cronSecretMatches", () => {
   });
 });
 
+describe("GET /api/telematics/sync (Vercel Cron, fix round 1 ruling 2)", () => {
+  const get = (headers: Record<string, string> = {}) => route.GET(new Request(URL_, { method: "GET", headers }));
+
+  it("runs the sweep with the right secret, no-store", async () => {
+    sweep.impl = async () => [{ organizationId: "r1", ok: true, positions: 1, clocks: 0 }];
+    const res = await get({ authorization: `Bearer ${SECRET}` });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual({ rooms: [{ organizationId: "r1", ok: true, positions: 1, clocks: 0 }] });
+    expect(syncAllRooms).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers 401 to a wrong secret and to none, 503 while the secret is unset, and never runs the sweep", async () => {
+    for (const headers of [{}, { authorization: "Bearer nope" }] as Record<string, string>[]) {
+      const res = await get(headers);
+      expect(res.status).toBe(401);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+    }
+    delete process.env.CRON_SECRET;
+    const unset = await get({ authorization: `Bearer ${SECRET}` });
+    expect(unset.status).toBe(503);
+    expect(unset.headers.get("cache-control")).toBe("no-store");
+    expect(syncAllRooms).not.toHaveBeenCalled();
+  });
+});
+
 describe("POST /api/telematics/sync", () => {
   it("exports only POST and its segment config", () => {
-    expect(Object.keys(route).sort()).toEqual(["POST", "dynamic", "maxDuration"]);
+    expect(Object.keys(route).sort()).toEqual(["GET", "POST", "dynamic", "maxDuration"]);
+    // Vercel Cron calls with GET; the script and a manual trigger POST: one guarded handler.
+    expect(route.GET).toBe(route.POST);
     expect(route.dynamic).toBe("force-dynamic");
     expect(route.maxDuration).toBe(60);
   });
@@ -127,7 +155,8 @@ describe("POST /api/telematics/sync", () => {
       },
       rpc: (fn) => {
         if (fn === "telematics_enabled_rooms") return { data: [ORG], error: null };
-        if (fn === "claim_telematics_sync") return { data: true, error: null };
+        if (fn === "claim_telematics_sync") return { data: "c1a1a000-0000-4000-8000-0000000000aa", error: null };
+        if (fn === "finish_telematics_sync") return { data: true, error: null };
         if (fn === "get_room_secret") return { data: TOKEN, error: null };
         return { data: null, error: null };
       },

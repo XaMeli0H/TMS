@@ -41,6 +41,8 @@ const A = "00000000-0000-4000-8000-0000000000aa";
 const B = "00000000-0000-4000-8000-0000000000bb";
 const TOKEN = { [A]: "fake-token-room-a-0001", [B]: "fake-token-room-b-0002" } as Record<string, string>;
 const NOW = new Date("2026-11-14T15:00:00Z");
+/** The claim id the fake database hands out for a room (fix round 1: a claim is a uuid, finish names it). */
+const CLAIM = (org: string) => `c1a1a000-0000-4000-8000-0000000000${org.slice(-2)}`;
 const now = () => NOW;
 
 type Row = Record<string, unknown>;
@@ -79,14 +81,14 @@ function db(tables: Record<string, Row[]>, override: (fn: string, args: Record<s
         case "telematics_enabled_rooms":
           return { data: [...new Set(tables.telematics_connections.map((c) => c.organization_id))], error: null };
         case "claim_telematics_sync":
-          return { data: true, error: null };
+          return { data: CLAIM(args.p_org as string), error: null };
         case "get_room_secret":
           return { data: TOKEN[args.p_org as string] ?? null, error: null };
         case "upsert_truck_positions":
         case "upsert_driver_hos":
           return { data: (args.p_rows as unknown[]).length, error: null };
         case "finish_telematics_sync":
-          return { data: null, error: null };
+          return { data: args.p_claim === CLAIM(args.p_org as string), error: null };
         default:
           throw new Error(`unexpected rpc ${fn}`);
       }
@@ -174,6 +176,7 @@ describe("runRoomSync", () => {
     expect(finishOf(d, A)).toEqual([
       {
         p_org: A,
+        p_claim: CLAIM(A),
         p_ok: true,
         p_code: null,
         p_error: null,
@@ -201,7 +204,7 @@ describe("runRoomSync", () => {
   });
 
   it("does nothing when another run holds the claim (Review Focus 4)", async () => {
-    const d = db(roomRows(A, "samsara"), (fn) => (fn === "claim_telematics_sync" ? { data: false, error: null } : undefined));
+    const d = db(roomRows(A, "samsara"), (fn) => (fn === "claim_telematics_sync" ? { data: null, error: null } : undefined));
     const f = fakeFetch(healthy);
     expect(await runRoomSync(d.client, A, { now, fetch: f.fetch })).toEqual({ organizationId: A, ok: false, skipped: "not_claimed", positions: 0, clocks: 0 });
     expect(hook.calls).toEqual([]);
@@ -276,16 +279,77 @@ describe("runRoomSync", () => {
     }
   });
 
-  it("stores the feed cursor only after a successful run", async () => {
+  it("passes the feed cursor on finish only once the positions it produced are written (fix round 1 ruling 5)", async () => {
     const ok = db(roomRows(A, "samsara"));
     await runRoomSync(ok.client, A, { now, fetch: fakeFetch(healthy).fetch });
     expect(finishOf(ok, A)[0]).toMatchObject({ p_ok: true, p_cursor: "cur-1" });
 
-    // Positions were read (and written), then hours failed: the cursor is not stored.
+    // Positions were read and written, then hours failed: the cursor of the written rows goes with the failure.
     const failed = db(roomRows(A, "samsara"));
     const f = fakeFetch((path, token) => (path === "/fleet/hos/clocks" ? new Response("x", { status: 503 }) : healthy(path, token)));
-    expect(await runRoomSync(failed.client, A, { now, fetch: f.fetch })).toMatchObject({ ok: false, code: "unavailable" });
-    expect(finishOf(failed, A)[0]).toMatchObject({ p_ok: false, p_cursor: null, p_code: "unavailable" });
+    expect(await runRoomSync(failed.client, A, { now, fetch: f.fetch })).toMatchObject({ ok: false, code: "unavailable", positions: 1 });
+    expect(finishOf(failed, A)[0]).toMatchObject({ p_ok: false, p_cursor: "cur-1", p_code: "unavailable" });
+
+    // Positions read but their write failed: no cursor.
+    const unwritten = db(roomRows(A, "samsara"), (fn) =>
+      fn === "upsert_truck_positions" ? { data: null, error: { code: "08006", message: "connection lost" } } : undefined,
+    );
+    await runRoomSync(unwritten.client, A, { now, fetch: fakeFetch(healthy).fetch });
+    expect(finishOf(unwritten, A)[0]).toMatchObject({ p_ok: false, p_cursor: null, p_code: "internal" });
+
+    // The write of a later chunk failed: the cursor is not passed either (not every row was written).
+    const many = roomRows(A, "samsara") as Record<string, Row[]>;
+    many.trucks = Array.from({ length: 1001 }, (_, i) => ({ id: `aa-t${i}`, organization_id: A, unit_number: `U${i}`, vin: null, external_vehicle_id: `v${i}`, archived_at: null }));
+    let calls = 0;
+    const partial = db(many, (fn) => (fn === "upsert_truck_positions" && ++calls === 2 ? { data: null, error: { message: "boom" } } : undefined));
+    const big = fakeFetch((path, token) =>
+      path === "/fleet/vehicles"
+        ? page(many.trucks.map((t) => ({ id: t.external_vehicle_id, name: t.unit_number, vin: null })))
+        : path === "/fleet/vehicles/stats/feed"
+          ? page(many.trucks.map((t) => ({ id: t.external_vehicle_id, gps: [{ time: "2026-11-14T14:59:00Z", latitude: 41.8, longitude: -87.6 }] })), "cur-big")
+          : healthy(path, token),
+    );
+    await runRoomSync(partial.client, A, { now, fetch: big.fetch });
+    expect(partial.calls("upsert_truck_positions")).toHaveLength(2);
+    expect(finishOf(partial, A)[0]).toMatchObject({ p_ok: false, p_cursor: null });
+  });
+
+  it("keeps positions flowing when hours fail run after run: the cursor advances every run (fix round 1 ruling 5)", async () => {
+    const tables = roomRows(A, "samsara");
+    const conn = tables.telematics_connections[0];
+    // The fake finish stores a cursor it is given, as the SQL does.
+    const d = db(tables, (fn, args) => {
+      if (fn !== "finish_telematics_sync") return undefined;
+      if (typeof args.p_cursor === "string") conn.feed_cursor = args.p_cursor;
+      return { data: true, error: null };
+    });
+    const f = fakeFetch((path, token) => {
+      if (path === "/fleet/hos/clocks") return new Response("down", { status: 502 });
+      return healthy(path, token);
+    });
+    const seenAfter: (string | null)[] = [];
+    let n = 0;
+    f.fn.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/fleet/vehicles/stats/feed") {
+        seenAfter.push(url.searchParams.get("after"));
+        n++;
+        return page([{ id: "v1", gps: [{ time: `2026-11-14T14:5${n}:00Z`, latitude: 41.8, longitude: -87.6 }] }], `cur-${n}`);
+      }
+      void init;
+      return url.pathname === "/fleet/vehicles" ? VEHICLES() : new Response("down", { status: 502 });
+    });
+    for (let run = 1; run <= 3; run++) {
+      const r = await runRoomSync(d.client, A, { now, fetch: f.fetch });
+      expect(r).toMatchObject({ ok: false, code: "unavailable", positions: 1 });
+    }
+    expect(seenAfter).toEqual([null, "cur-1", "cur-2"]);
+    expect(conn.feed_cursor).toBe("cur-3");
+    expect(finishOf(d, A).map((c) => [c.p_code, c.p_cursor])).toEqual([
+      ["unavailable", "cur-1"],
+      ["unavailable", "cur-2"],
+      ["unavailable", "cur-3"],
+    ]);
   });
 
   it("passes a deadline to every driver call", async () => {
@@ -342,6 +406,42 @@ describe("runRoomSync", () => {
     const d = db(roomRows(A, "samsara"), (fn) => (fn === "claim_telematics_sync" ? { data: null, error: { message: "down" } } : undefined));
     expect(await runRoomSync(d.client, A, { now, fetch: fakeFetch(healthy).fetch })).toEqual({ organizationId: A, ok: false, code: "internal", positions: 0, clocks: 0 });
     expect(finishOf(d, A)).toEqual([]);
+  });
+
+  it("reports internal without finishing when the claim call throws (fix round 1)", async () => {
+    const d = db(roomRows(A, "samsara"), (fn) => {
+      if (fn === "claim_telematics_sync") throw new Error("socket hang up");
+      return undefined;
+    });
+    const f = fakeFetch(healthy);
+    expect(await runRoomSync(d.client, A, { now, fetch: f.fetch })).toEqual({ organizationId: A, ok: false, code: "internal", positions: 0, clocks: 0 });
+    expect(d.rpcs.map((c) => c.fn)).toEqual(["claim_telematics_sync"]);
+    expect(f.fn).not.toHaveBeenCalled();
+  });
+
+  it("treats a claim answer that is not a claim id as not claimed", async () => {
+    for (const data of [true, false, "", 42, { id: "x" }]) {
+      const d = db(roomRows(A, "samsara"), (fn) => (fn === "claim_telematics_sync" ? { data, error: null } : undefined));
+      expect(await runRoomSync(d.client, A, { now, fetch: fakeFetch(healthy).fetch })).toMatchObject({ skipped: "not_claimed" });
+      expect(finishOf(d, A)).toEqual([]);
+    }
+  });
+
+  it("names its claim on finish, and reports stale_claim without retrying when the claim is no longer ours (fix round 1 ruling 1)", async () => {
+    for (const failing of [false, true]) {
+      const d = db(roomRows(A, "samsara"), (fn) => (fn === "finish_telematics_sync" ? { data: false, error: null } : undefined));
+      const f = fakeFetch((path, token) => (failing && path === "/fleet/hos/clocks" ? new Response("x", { status: 500 }) : healthy(path, token)));
+      const r = await runRoomSync(d.client, A, { now, fetch: f.fetch });
+      expect(r).toMatchObject({ organizationId: A, ok: false, code: "stale_claim", positions: 1 });
+      expect(finishOf(d, A)).toHaveLength(1);
+      expect(finishOf(d, A)[0].p_claim).toBe(CLAIM(A));
+    }
+    // no_token finishes through the same path.
+    const nt = db(roomRows(A, "samsara"), (fn) =>
+      fn === "get_room_secret" ? { data: null, error: null } : fn === "finish_telematics_sync" ? { data: false, error: null } : undefined,
+    );
+    expect(await runRoomSync(nt.client, A, { now })).toMatchObject({ code: "stale_claim" });
+    expect(finishOf(nt, A)).toHaveLength(1);
   });
 
   it("counts what it drops: an unmatched vehicle and a fix from the future", async () => {

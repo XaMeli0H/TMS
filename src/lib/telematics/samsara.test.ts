@@ -360,8 +360,10 @@ describe("Samsara driver: positions feed", () => {
       expect.objectContaining({ externalId: "v1", lat: 41.5, locatedAt: "2026-11-14T14:59:00.000Z" }),
     ]);
 
-    const edge = harness({ [FEED]: [page([{ time: "2026-11-14T15:10:00Z", ...ok }])] });
-    expect((await edge.d.getPositions()).positions[0].locatedAt).toBe("2026-11-14T15:10:00.000Z"); // exactly 5 min ahead is kept
+    const edge = harness({ [FEED]: [page([{ time: "2026-11-14T15:09:00Z", ...ok }])] });
+    expect((await edge.d.getPositions()).positions[0].locatedAt).toBe("2026-11-14T15:09:00.000Z"); // exactly 4 min ahead is kept (fix round 1)
+    const over = harness({ [FEED]: [page([{ time: "2026-11-14T15:09:00.001Z", ...ok }])] });
+    expect((await over.d.getPositions()).positions).toEqual([]); // 4 min + 1 ms is dropped
 
     const zeroOnly = harness({ [FEED]: [page([{ time: "2026-11-14T15:00:00Z", latitude: 0, longitude: 0 }], "after-dropped")] });
     // Only lat 0 AND lng 0 is dropped; a dropped fix still advances the cursor.

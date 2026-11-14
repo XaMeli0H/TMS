@@ -3051,19 +3051,25 @@ async function liveTruckListCase(ctx) {
 // ── end Phase 3 Task 1 ──
 
 // ── Phase 3 Task 5 ──
-// The sync's own functions, service role only: claim_telematics_sync (one
-// atomic update: two racing sweeps give the room to one; an abandoned claim
-// expires after 2 minutes; automatic runs at most once a minute, "Sync now"
-// after 20 seconds; nothing while retry_after is ahead), finish_telematics_sync
-// (releases the claim; stores the cursor only on success; error text cleaned),
-// telematics_enabled_rooms (the sweep's room list). An archived room is not
-// enabled anywhere: not listed, not claimed, not written to. And the review fix:
+// The sync's own functions, service role only:
+//   claim_telematics_sync(p_org, p_manual) → the claim's uuid, or null. One atomic
+//     update: racing sweeps give the room to one; a claim older than 2 minutes is
+//     abandoned. Cooldowns count from the last attempt (fix round 1): 55 s
+//     automatic, 20 s manual. retry_after refuses automatic claims always, manual
+//     claims only after rate_limited.
+//   finish_telematics_sync(p_org, p_claim, …) → true when the claim was still
+//     ours; a stale finish changes nothing. Stores the cursor whenever given
+//     (the core passes it only once its rows are written); auth / no_token wait
+//     15 minutes; a malformed capability report is ignored, never an error.
+//   telematics_enabled_rooms(), has_room_secret(p_org, p_name), reset_telematics_sync(p_org).
+// An archived room is not enabled anywhere. And the review fix of Task 1:
 // a whole-valued decimal (359.0, 60.0) is accepted by the upsert functions.
 
 const claimRpc = (db, org, manual) => db.rpc("claim_telematics_sync", manual === undefined ? { p_org: org } : { p_org: org, p_manual: manual });
-const finishRpc = (db, org, o = {}) =>
+const finishRpc = (db, org, claim, o = {}) =>
   db.rpc("finish_telematics_sync", {
     p_org: org,
+    p_claim: claim,
     p_ok: o.ok ?? true,
     p_code: o.code ?? null,
     p_error: o.error ?? null,
@@ -3071,7 +3077,9 @@ const finishRpc = (db, org, o = {}) =>
     p_retry_after_sec: o.retryAfterSec ?? null,
     p_capabilities: o.capabilities ?? null,
   });
-const SYNC_COLUMNS = "is_enabled, last_sync_at, last_error, last_error_code, capabilities, feed_cursor, sync_started_at, retry_after";
+const SYNC_COLUMNS =
+  "is_enabled, last_sync_at, last_attempt_at, last_error, last_error_code, capabilities, feed_cursor, sync_started_at, sync_claim, retry_after";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** POST a raw JSON text to an rpc with the service key: JSON.stringify would write 359.0 as 359. */
 async function rawServiceRpc(fn, bodyText) {
@@ -3086,13 +3094,34 @@ async function rawServiceRpc(fn, bodyText) {
 }
 
 async function telematicsSyncCase(ctx) {
-  const { svc, anon, A, u, check } = ctx;
+  const { svc, anon, A, B, u, check } = ctx;
   const { denied, rows, equals } = ctx.expect;
   const T = "telematics_connections";
   const state = async (org) => tmMust(await svc.from(T).select(SYNC_COLUMNS).eq("organization_id", org).single(), "read sync state");
   const setState = async (org, patch) => tmMust(await svc.from(T).update(patch).eq("organization_id", org).select("organization_id").single(), "set sync state");
   const ago = (sec) => new Date(Date.now() - sec * 1000).toISOString();
-  const fresh = { sync_started_at: null, retry_after: null, last_sync_at: null, last_error: null, last_error_code: null, feed_cursor: null };
+  const shift = (iso, sec) => (iso === null ? null : new Date(Date.parse(iso) - sec * 1000).toISOString());
+  /** Moves every stored time of A's row `sec` seconds into the past: as if `sec` seconds had gone by. */
+  const age = async (org, sec) => {
+    const s = await state(org);
+    await setState(org, {
+      last_sync_at: shift(s.last_sync_at, sec),
+      last_attempt_at: shift(s.last_attempt_at, sec),
+      retry_after: shift(s.retry_after, sec),
+      sync_started_at: shift(s.sync_started_at, sec),
+    });
+  };
+  const fresh = {
+    sync_started_at: null, sync_claim: null, retry_after: null, last_sync_at: null, last_attempt_at: null,
+    last_error: null, last_error_code: null, feed_cursor: null,
+  };
+  /** A claim id, or a thrown error naming what came back. */
+  const claimed = (res) => {
+    if (res.error) throw new Error(`claim: ${res.error.code} ${res.error.message}`);
+    if (typeof res.data !== "string" || !UUID.test(res.data)) throw new Error(`expected a claim id, got ${JSON.stringify(res.data)}`);
+    return res.data;
+  };
+  const notClaimed = (res) => equals(res, null);
   const roomsOf = async () => {
     const res = await svc.rpc("telematics_enabled_rooms");
     if (res.error) throw new Error(`rooms: ${res.error.code} ${res.error.message}`);
@@ -3103,76 +3132,159 @@ async function telematicsSyncCase(ctx) {
   await setState(A, fresh);
   let C = null;
   try {
-    await check("two racing claims give the room to exactly one", async () => {
+    await check("racing claims give the room to exactly one, as a claim id", async () => {
       const results = await Promise.all([claimRpc(svc, A), claimRpc(svc, A), claimRpc(svc, A, true)]);
       for (const r of results) if (r.error) throw new Error(`${r.error.code} ${r.error.message}`);
-      const won = results.filter((r) => r.data === true).length;
-      if (won !== 1) throw new Error(`${won} claims won`);
-      if ((await state(A)).sync_started_at === null) throw new Error("claim not recorded");
+      const won = results.filter((r) => r.data !== null);
+      if (won.length !== 1) throw new Error(`${won.length} claims won`);
+      const id = claimed(won[0]);
+      const s = await state(A);
+      if (s.sync_claim !== id || s.sync_started_at === null) throw new Error(JSON.stringify(s));
     });
     await check("a held claim refuses another, automatic or manual", async () => {
-      equals(await claimRpc(svc, A), false);
-      equals(await claimRpc(svc, A, true), false);
+      notClaimed(await claimRpc(svc, A));
+      notClaimed(await claimRpc(svc, A, true));
     });
-    await check("finish after a 429 releases the claim, records the error and blocks claims for the delay; the cursor is kept", async () => {
-      await setState(A, { feed_cursor: "kept-cursor" });
-      equals(await finishRpc(svc, A, { ok: false, code: "rate_limited", error: "Samsara asked us to slow down. The next sync waits and tries again.", cursor: "not-stored", retryAfterSec: 60 }), null);
+    await check("a finish naming no claim, or another one, changes nothing and returns false", async () => {
+      const before = await state(A);
+      equals(await finishRpc(svc, A, null), false);
+      equals(await finishRpc(svc, A, "00000000-0000-4000-8000-000000000000"), false);
+      if (JSON.stringify(await state(A)) !== JSON.stringify(before)) throw new Error("row changed");
+      equals(await finishRpc(svc, A, before.sync_claim, { ok: false, code: "internal", error: "x" }), true);
+    });
+    await check("a run whose lease expired cannot touch the next run's claim, cursor or times (review Important 1)", async () => {
+      // Three connections: the shared service client (run A), two more (run B, run C).
+      const { createClient } = await import("@supabase/supabase-js");
+      const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+      const opts = { auth: { persistSession: false, autoRefreshToken: false } };
+      const runB = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, key, opts);
+      const runC = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, key, opts);
+      await setState(A, { ...fresh, feed_cursor: "cur-0" });
+      const a = claimed(await claimRpc(svc, A));
+      // The lease expires by the function's own clock rule: the stored start is set back 3 minutes (service role).
+      await setState(A, { sync_started_at: ago(180) });
+      const b = claimed(await claimRpc(runB, A));
+      if (a === b) throw new Error("same claim id twice");
+      notClaimed(await claimRpc(runC, A, true)); // B holds a live lease
+      const held = await state(A);
+      equals(await finishRpc(svc, A, a, { cursor: "cur-A-old", capabilities: { vehicles: 9, gps: "available", hos: "available" } }), false);
+      equals(await finishRpc(svc, A, a, { ok: false, code: "auth", error: "late failure" }), false);
+      if (JSON.stringify(await state(A)) !== JSON.stringify(held)) throw new Error(`stale finish changed the row: ${JSON.stringify(await state(A))}`);
+      notClaimed(await claimRpc(runC, A, true)); // still B's
+      equals(await finishRpc(runB, A, b, { cursor: "cur-B-new" }), true);
       const s = await state(A);
-      if (s.sync_started_at !== null || s.last_error_code !== "rate_limited" || s.feed_cursor !== "kept-cursor" || s.last_sync_at !== null) throw new Error(JSON.stringify(s));
+      if (s.sync_claim !== null || s.sync_started_at !== null || s.feed_cursor !== "cur-B-new" || s.last_sync_at === null || s.last_attempt_at === null) throw new Error(JSON.stringify(s));
+      equals(await finishRpc(runB, A, b), false); // a second finish of the same claim is stale too
+    });
+    await check("finish after a 429 releases the claim, records the error and blocks claims for the delay", async () => {
+      await setState(A, { ...fresh, feed_cursor: "kept-cursor" });
+      const c = claimed(await claimRpc(svc, A));
+      equals(await finishRpc(svc, A, c, { ok: false, code: "rate_limited", error: "Samsara asked us to slow down. The next sync waits and tries again.", retryAfterSec: 60 }), true);
+      const s = await state(A);
+      if (s.sync_claim !== null || s.sync_started_at !== null || s.last_error_code !== "rate_limited" || s.feed_cursor !== "kept-cursor" || s.last_sync_at !== null || s.last_attempt_at === null)
+        throw new Error(JSON.stringify(s));
       const wait = Date.parse(s.retry_after) - Date.now();
       if (wait < 50_000 || wait > 70_000) throw new Error(`retry_after in ${wait} ms`);
-      equals(await claimRpc(svc, A), false);
-      equals(await claimRpc(svc, A, true), false);
     });
-    await check("a successful finish stores the time, the cursor and capabilities and clears the error", async () => {
-      await setState(A, { retry_after: null });
-      equals(await claimRpc(svc, A), true);
-      equals(await finishRpc(svc, A, { cursor: "cur-2", capabilities: { vehicles: 3, gps: "available", hos: "not_licensed" } }), null);
+    await check("a failed finish stores a cursor it is given (rows already written), and keeps the stored one without (ruling 5)", async () => {
+      await setState(A, { ...fresh, feed_cursor: "c-0" });
+      let c = claimed(await claimRpc(svc, A));
+      equals(await finishRpc(svc, A, c, { ok: false, code: "unavailable", error: "Samsara is not answering. The next sync will try again.", cursor: "c-1" }), true);
+      if ((await state(A)).feed_cursor !== "c-1") throw new Error("cursor not stored on failure");
+      await setState(A, { last_attempt_at: null });
+      c = claimed(await claimRpc(svc, A));
+      equals(await finishRpc(svc, A, c, { ok: false, code: "unavailable", error: "x" }), true);
+      if ((await state(A)).feed_cursor !== "c-1") throw new Error("cursor lost");
+    });
+    await check("a successful finish stores the times, the cursor and capabilities and clears the error", async () => {
+      await setState(A, fresh);
+      const c = claimed(await claimRpc(svc, A));
+      equals(await finishRpc(svc, A, c, { cursor: "cur-2", capabilities: { vehicles: 3, gps: "available", hos: "not_licensed" } }), true);
       const s = await state(A);
-      if (s.sync_started_at !== null || s.last_sync_at === null || s.last_error !== null || s.last_error_code !== null || s.feed_cursor !== "cur-2" || s.retry_after !== null)
+      if (s.sync_claim !== null || s.last_sync_at === null || s.last_attempt_at !== s.last_sync_at || s.last_error !== null || s.last_error_code !== null || s.feed_cursor !== "cur-2" || s.retry_after !== null)
         throw new Error(JSON.stringify(s));
       if (JSON.stringify(s.capabilities) !== JSON.stringify({ gps: "available", hos: "not_licensed", vehicles: 3 })) throw new Error(JSON.stringify(s.capabilities));
     });
-    await check("an automatic sync waits a minute, Sync now 20 seconds", async () => {
-      equals(await claimRpc(svc, A), false);
-      equals(await claimRpc(svc, A, true), false);
-      await setState(A, { last_sync_at: ago(30) });
-      equals(await claimRpc(svc, A), false);
-      equals(await claimRpc(svc, A, true), true);
-      equals(await finishRpc(svc, A), null);
-      await setState(A, { last_sync_at: ago(60) });
-      equals(await claimRpc(svc, A), true);
-      equals(await finishRpc(svc, A), null);
+    await check("a malformed capability report is ignored: the claim is released and the stored report stays (fold-in)", async () => {
+      for (const bad of [{ vehicles: "lots", gps: "available", hos: "available" }, { vehicles: 1 }, [1, 2], "x", { vehicles: 1, gps: "on", hos: "available" }]) {
+        await setState(A, { last_attempt_at: null, last_sync_at: null });
+        const c = claimed(await claimRpc(svc, A));
+        equals(await finishRpc(svc, A, c, { capabilities: bad }), true);
+        const s = await state(A);
+        if (s.sync_claim !== null || JSON.stringify(s.capabilities) !== JSON.stringify({ gps: "available", hos: "not_licensed", vehicles: 3 })) throw new Error(JSON.stringify([bad, s]));
+      }
     });
+    await check("auth and no_token make automatic sync wait 15 minutes (ruling 4)", async () => {
+      for (const code of ["auth", "no_token"]) {
+        await setState(A, fresh);
+        const c = claimed(await claimRpc(svc, A));
+        equals(await finishRpc(svc, A, c, { ok: false, code, error: "x" }), true);
+        const wait = Date.parse((await state(A)).retry_after) - Date.now();
+        if (wait < 14 * 60_000 || wait > 16 * 60_000) throw new Error(`${code}: retry_after in ${wait} ms`);
+      }
+    });
+    // Ruling 4, the truth table: after an attempt with this outcome and this many seconds, is a claim granted?
+    const TABLE = {
+      ok: { auto30: false, auto60: true, auto960: true, manual10: false, manual25: true },
+      auth: { auto30: false, auto60: false, auto960: true, manual10: false, manual25: true },
+      no_token: { auto30: false, auto60: false, auto960: true, manual10: false, manual25: true },
+      rate_limited: { auto30: false, auto60: true, auto960: true, manual10: false, manual25: false },
+      unavailable: { auto30: false, auto60: true, auto960: true, manual10: false, manual25: true },
+    };
+    for (const [outcome, cells] of Object.entries(TABLE)) {
+      await check(`claims after an attempt that ended ${outcome}: ${JSON.stringify(cells)} (ruling 4)`, async () => {
+        const got = {};
+        for (const cell of Object.keys(cells)) {
+          const manual = cell.startsWith("manual");
+          const sec = Number(cell.replace(/\D/g, ""));
+          await setState(A, fresh);
+          const c = claimed(await claimRpc(svc, A));
+          const f = outcome === "ok" ? {} : { ok: false, code: outcome, error: "x", retryAfterSec: outcome === "rate_limited" ? 60 : null };
+          equals(await finishRpc(svc, A, c, f), true);
+          await age(A, sec);
+          got[cell] = (await claimRpc(svc, A, manual)).data !== null;
+        }
+        if (JSON.stringify(got) !== JSON.stringify(cells)) throw new Error(`got ${JSON.stringify(got)}`);
+      });
+    }
     await check("a claim abandoned by a crashed run expires after 2 minutes, not before", async () => {
-      await setState(A, { sync_started_at: ago(60), last_sync_at: null });
-      equals(await claimRpc(svc, A), false);
+      await setState(A, fresh);
+      claimed(await claimRpc(svc, A));
+      await setState(A, { sync_started_at: ago(60) });
+      notClaimed(await claimRpc(svc, A));
       await setState(A, { sync_started_at: ago(121) });
-      equals(await claimRpc(svc, A), true);
-      equals(await finishRpc(svc, A), null);
-    });
-    await check("finish without a cursor keeps the stored one; a failed finish keeps it too", async () => {
-      await setState(A, { feed_cursor: "c-keep" });
-      equals(await finishRpc(svc, A), null);
-      equals(await finishRpc(svc, A, { ok: false, code: "unavailable", error: "Samsara is not answering. The next sync will try again.", cursor: "c-new" }), null);
-      if ((await state(A)).feed_cursor !== "c-keep") throw new Error("cursor changed");
+      claimed(await claimRpc(svc, A));
     });
     await check("finish cleans what the checks refuse: an unknown code is internal, control characters and length are cut", async () => {
-      equals(await finishRpc(svc, A, { ok: false, code: "teapot", error: `line one\nline two ${"x".repeat(400)}` }), null);
+      await setState(A, fresh);
+      let c = claimed(await claimRpc(svc, A));
+      equals(await finishRpc(svc, A, c, { ok: false, code: "teapot", error: `line one\nline two ${"x".repeat(400)}` }), true);
       const s = await state(A);
-      if (s.last_error_code !== "internal" || /[\n\r]/.test(s.last_error) || s.last_error.length !== 300 || s.sync_started_at !== null) throw new Error(JSON.stringify(s));
-      equals(await finishRpc(svc, A, { ok: false, code: "auth", error: "" }), null);
-      const s2 = await state(A);
-      if (s2.last_error_code !== "auth" || s2.last_error !== null) throw new Error(JSON.stringify(s2));
-      equals(await finishRpc(svc, A, { ok: false, code: "rate_limited", error: "x", retryAfterSec: -5 }), null);
+      if (s.last_error_code !== "internal" || /[\n\r]/.test(s.last_error) || s.last_error.length !== 300 || s.sync_claim !== null) throw new Error(JSON.stringify(s));
+      await setState(A, { last_attempt_at: null });
+      c = claimed(await claimRpc(svc, A, true));
+      equals(await finishRpc(svc, A, c, { ok: false, code: "rate_limited", error: "x", retryAfterSec: -5 }), true);
       if (Date.parse((await state(A)).retry_after) > Date.now() + 5_000) throw new Error("negative delay stored ahead");
-      await setState(A, { retry_after: null });
+    });
+    await check("reset_telematics_sync clears the sync state and makes a running claim stale (for Task 6)", async () => {
+      await setState(A, { ...fresh, feed_cursor: "old-org-cursor" });
+      const c = claimed(await claimRpc(svc, A));
+      await setState(A, { retry_after: new Date(Date.now() + 600_000).toISOString(), last_error: "Paste a Samsara API token to connect.", last_error_code: "no_token" });
+      equals(await svc.rpc("reset_telematics_sync", { p_org: A }), null);
+      const s = await state(A);
+      for (const k of ["feed_cursor", "retry_after", "last_error", "last_error_code", "sync_claim", "sync_started_at", "last_attempt_at", "capabilities"]) {
+        if (s[k] !== null) throw new Error(`${k} kept: ${JSON.stringify(s)}`);
+      }
+      equals(await finishRpc(svc, A, c, { cursor: "old-org-cursor" }), false);
+      if ((await state(A)).feed_cursor !== null) throw new Error("stale run stored its cursor");
+      claimed(await claimRpc(svc, A, true));
+      await setState(A, fresh);
     });
     await check("a disabled connection is neither claimed nor listed; enabled again, it is", async () => {
       await setState(A, fresh);
       await tmConnection(svc, A, false);
-      equals(await claimRpc(svc, A), false);
-      equals(await claimRpc(svc, A, true), false);
+      notClaimed(await claimRpc(svc, A));
+      notClaimed(await claimRpc(svc, A, true));
       if ((await roomsOf()).includes(A)) throw new Error("disabled room listed");
       await tmConnection(svc, A, true);
       if (!(await roomsOf()).includes(A)) throw new Error("enabled room not listed");
@@ -3192,8 +3304,8 @@ async function telematicsSyncCase(ctx) {
       equals(await upPositions(svc, C, [tmFix(truck.id, "2026-01-14T15:00:00Z")]), 1);
       tmMust(await svc.from("organizations").update({ archived_at: new Date().toISOString() }).eq("id", C).select("id").single(), "archive C");
       if ((await roomsOf()).includes(C)) throw new Error("archived room listed");
-      equals(await claimRpc(svc, C), false);
-      equals(await claimRpc(svc, C, true), false);
+      notClaimed(await claimRpc(svc, C));
+      notClaimed(await claimRpc(svc, C, true));
       equals(await upPositions(svc, C, [tmFix(truck.id, "2026-01-14T16:00:00Z")]), 0);
       equals(await upHos(svc, C, [tmHos(driver.id, "2026-01-14T16:00:00Z")]), 0);
       const p = tmMust(await svc.from("truck_positions").select("located_at").eq("organization_id", C).eq("truck_id", truck.id).single(), "C position");
@@ -3216,7 +3328,6 @@ async function telematicsSyncCase(ctx) {
       const p = tmMust(await svc.from("truck_positions").select("heading_deg").eq("organization_id", A).eq("truck_id", truck.id).single(), "read heading");
       const h = tmMust(await svc.from("driver_hos").select("drive_remaining_min, shift_remaining_min").eq("organization_id", A).eq("driver_id", driver.id).single(), "read minutes");
       if (p.heading_deg !== 359 || h.drive_remaining_min !== 60 || h.shift_remaining_min !== 120) throw new Error(JSON.stringify([p, h]));
-      // A fraction is still refused.
       denied(
         await rawServiceRpc(
           "upsert_truck_positions",
@@ -3225,12 +3336,33 @@ async function telematicsSyncCase(ctx) {
         ["22023"],
       );
     });
-    await check("no client may call the three sync functions (42501)", async () => {
-      for (const db of [u.ownerA.db, u.adminA.db, u.viewerA.db, u.platform.db, anon]) {
-        denied(await claimRpc(db, A));
-        denied(await finishRpc(db, A, { ok: false, code: "internal", error: "x" }));
-        denied(await db.rpc("telematics_enabled_rooms"));
+    await check("has_room_secret answers yes or no for the service role, per room", async () => {
+      try {
+        equals(await svc.rpc("set_room_secret", { p_org: A, p_name: "samsara_token", p_secret: "qa-fake-token-has-0001" }), null);
+        equals(await svc.rpc("has_room_secret", { p_org: A, p_name: "samsara_token" }), true);
+        equals(await svc.rpc("has_room_secret", { p_org: B, p_name: "samsara_token" }), false);
+        equals(await svc.rpc("has_room_secret", { p_org: A, p_name: "other_name" }), false);
+        equals(await svc.rpc("has_room_secret", { p_org: null, p_name: "samsara_token" }), false);
+        denied(await svc.rpc("has_room_secret", { p_org: A, p_name: "../x" }), ["P0001"]);
+      } finally {
+        await svc.rpc("set_room_secret", { p_org: A, p_name: "samsara_token", p_secret: null });
       }
+      equals(await svc.rpc("has_room_secret", { p_org: A, p_name: "samsara_token" }), false);
+    });
+    await check("no client may call the sync functions or has_room_secret: owner A, admin A, viewer A, member A, owner B, platform admin, anon (42501)", async () => {
+      for (const db of [u.ownerA.db, u.adminA.db, u.viewerA.db, u.memberA.db, u.ownerB.db, u.platform.db, anon]) {
+        denied(await claimRpc(db, A));
+        denied(await finishRpc(db, A, "00000000-0000-4000-8000-000000000000", { ok: false, code: "internal", error: "x" }));
+        denied(await db.rpc("telematics_enabled_rooms"));
+        denied(await db.rpc("has_room_secret", { p_org: A, p_name: "samsara_token" }));
+        denied(await db.rpc("reset_telematics_sync", { p_org: A }));
+      }
+    });
+    await check("clients read last_attempt_at with the other status columns, never the claim; they write neither", async () => {
+      rows(await u.ownerA.db.from(T).select("last_attempt_at").eq("organization_id", A), 1);
+      denied(await u.ownerA.db.from(T).select("sync_claim").eq("organization_id", A));
+      denied(await u.ownerA.db.from(T).update({ last_attempt_at: null }).eq("organization_id", A));
+      denied(await u.ownerA.db.from(T).update({ sync_claim: null }).eq("organization_id", A));
     });
   } finally {
     await setState(A, fresh);
