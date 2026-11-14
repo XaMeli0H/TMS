@@ -126,3 +126,33 @@ describe("parseLoadForm (the window is read in the place's zone, not the room's)
     expect(parseLoadForm(fd, tz)).toMatchObject({ ok: true, value: { charges: [{ amount_cents: 650000 }] } });
   });
 });
+
+describe("parseLoadForm keeps the good values when another field fails (review P1)", () => {
+  it("probes: exactly the broken field is reported", () => {
+    expect(parseLoadForm({ ...f, driver_id: "abc" }, tz)).toEqual({ ok: false, fieldErrors: { driver_id: "invalid" } });
+    expect(parseLoadForm({ ...f, notes: "x".repeat(2001) }, tz)).toEqual({ ok: false, fieldErrors: { notes: "too_long" } });
+    expect(parseLoadForm({ ...f, "stops.1.reference": "x".repeat(101) }, tz)).toEqual({ ok: false, fieldErrors: { "stops.1.reference": "too_long" } });
+    expect(parseLoadForm({ ...f, "stops.0.notes": "x".repeat(2001) }, tz)).toEqual({ ok: false, fieldErrors: { "stops.0.notes": "too_long" } });
+  });
+  it("an unknown place is an error on the place, not on the times", () => {
+    expect(parseLoadForm({ ...f, "stops.0.place_id": CHI_ID }, tz)).toEqual({ ok: false, fieldErrors: { "stops.0.place_id": "invalid_choice" } });
+  });
+  it("a broken stop type does not invent route errors", () => {
+    expect(parseLoadForm({ ...f, "stops.1.stop_type": "relay" }, tz)).toEqual({ ok: false, fieldErrors: { "stops.1.stop_type": "invalid" } });
+  });
+  it("exact key sets of the earlier error cases", () => {
+    expect(parseLoadForm({ ...f, "stops.0.start_local": "11/16/2026 7:00" }, tz)).toEqual({ ok: false, fieldErrors: { "stops.0.start_local": "invalid" } });
+    expect(parseLoadForm({ ...f, "stops.0.start_local": "" }, tz)).toEqual({ ok: false, fieldErrors: { "stops.0.start_local": "required" } });
+    expect(parseLoadForm({ ...f, "stops.0.stop_type": "" }, tz)).toEqual({ ok: false, fieldErrors: { "stops.0.stop_type": "required" } });
+    expect(parseLoadForm({ ...f, "stops.1.end_local": "2027-03-14T02:30" }, tz)).toEqual({ ok: false, fieldErrors: { "stops.1.end_local": "nonexistent_time" } });
+    expect(parseLoadForm({ ...f, customer_id: "", load_type: "charter", weight_lb: "100001", loaded_mi: "abc" }, tz)).toEqual({
+      ok: false,
+      fieldErrors: { customer_id: "required", load_type: "invalid", weight_lb: "out_of_range", loaded_mi: "invalid" },
+    });
+    expect(parseLoadForm({ ...f, "charges.0.amount": "6,500.005", "charges.1.kind": "lumper", "charges.1.amount": "-5" }, tz)).toEqual({
+      ok: false,
+      fieldErrors: { "charges.0.amount": "invalid_money", "charges.1.amount": "invalid_money" },
+    });
+    expect(parseLoadForm({ ...f, "charges.1.kind": "lumper", "charges.1.description": "Receipt 44" }, tz)).toEqual({ ok: false, fieldErrors: { "charges.1.amount": "required" } });
+  });
+});

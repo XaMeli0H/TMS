@@ -45,11 +45,23 @@ export function currentStopIndex(stops: readonly MachineStop[]): number | null {
   return i === -1 ? null : i;
 }
 
-/** Milliseconds of an ISO instant; a RangeError for anything else (a programming error, not a user's input). */
+/** An ISO instant with an explicit Z or offset: without one, Date.parse would read it in the server's own zone. */
+export const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}(?::?\d{2})?)$/i;
+
+/** Milliseconds of an ISO instant with an offset; a RangeError for anything else (a programming error, not a user's input). */
 function ms(iso: string): number {
-  const t = Date.parse(iso);
+  const t = ISO_INSTANT.test(iso) ? Date.parse(iso) : Number.NaN;
   if (Number.isNaN(t)) throw new RangeError(`Invalid instant: ${JSON.stringify(iso)}`);
   return t;
+}
+
+/**
+ * The route a load can travel (review P3): at least one stop, a pickup first
+ * and a delivery last. From assigned on, a load whose stops are not such a
+ * route does not move and does not step back: the state is refused, not repaired.
+ */
+export function routeIsValid(stops: readonly { stop_type: StopType }[]): boolean {
+  return stops.length >= 2 && stops[0].stop_type === "pickup" && stops[stops.length - 1].stop_type === "delivery";
 }
 
 const enRouteTo = (t: StopType): LoadStatus => (t === "pickup" ? "en_route_to_shipper" : "en_route_to_receiver");
@@ -57,6 +69,7 @@ const atStop = (t: StopType): LoadStatus => (t === "pickup" ? "at_shipper" : "at
 
 export function nextStep(l: MachineLoad): Step | null {
   if (l.status === "booked") return { action: "assign", label: "Mark assigned", to: "assigned", stopId: null, stamp: null };
+  if (!routeIsValid(l.stops)) return null; // a route that is not pickup first … delivery last does not move
   if (l.status === "assigned") return { action: "start", label: "Start trip", to: "en_route_to_shipper", stopId: null, stamp: null };
   const i = currentStopIndex(l.stops);
   if (i === null) return null; // delivered, or a state its stops contradict
@@ -64,7 +77,7 @@ export function nextStep(l: MachineLoad): Step | null {
   switch (l.status) {
     case "en_route_to_shipper":
     case "en_route_to_receiver":
-      if (stop.arrived_at !== null) return null;
+      if (stop.arrived_at !== null || enRouteTo(stop.stop_type) !== l.status) return null;
       return {
         action: "arrive",
         label: stop.stop_type === "pickup" ? "Arrived at shipper" : "Arrived at receiver",
@@ -79,6 +92,7 @@ export function nextStep(l: MachineLoad): Step | null {
     case "at_receiver": {
       if (stop.arrived_at === null || stop.stop_type !== (l.status === "loaded" ? "pickup" : "delivery")) return null;
       const next = l.stops[i + 1];
+      if (next === undefined && stop.stop_type !== "delivery") return null; // a load is delivered at a delivery
       const label = next === undefined ? "Mark delivered" : l.status === "loaded" ? "Departed shipper" : "Departed receiver";
       return { action: "depart", label, to: next === undefined ? "delivered" : enRouteTo(next.stop_type), stopId: stop.id, stamp: "departed_at" };
     }
@@ -150,6 +164,7 @@ export function stepBack(l: MachineLoad): Back {
     },
   });
   if (l.status === "assigned") return back("booked", null, null);
+  if (!routeIsValid(l.stops)) return NO_PREVIOUS; // only a valid route is ever on the road
 
   const i = currentStopIndex(l.stops);
   switch (l.status) {
@@ -219,7 +234,9 @@ export function lockedStopCount(l: MachineLoad): number {
  * same order (no removal, no insertion before the current stop): otherwise
  * `{ stops: "stop_locked" }` alone. Each of them keeps its type, and a stop
  * already arrived at keeps its place: `stops.<i>.stop_type` / `.place_id`.
- * A delivered or cancelled load takes no new stop.
+ * A delivered or cancelled load takes no new stop. A locked stop's id may not
+ * appear at another position (`{ stops: "stop_locked" }`); an id the load does
+ * not have, or the same id twice, is `{ stops: "stops_invalid" }`.
  */
 export function validateStopEdit(
   before: MachineLoad & { stops: (MachineStop & { place_id: string })[] },
@@ -229,6 +246,17 @@ export function validateStopEdit(
   const closed = before.status === "delivered" || before.status === "cancelled";
   if (after.length < n || (closed && after.length !== n)) return { stops: "stop_locked" };
   for (let i = 0; i < n; i++) if (after[i].id !== before.stops[i].id) return { stops: "stop_locked" };
+  // A locked stop appears only at its own position (review P2).
+  const lockedIds = new Set(before.stops.slice(0, n).map((s) => s.id));
+  for (let i = n; i < after.length; i++) if (after[i].id !== null && lockedIds.has(after[i].id as string)) return { stops: "stop_locked" };
+  // Every posted id is one of this load's stops, at most once; non-locked ones may move among the non-locked positions.
+  const known = new Set(before.stops.map((s) => s.id));
+  const seen = new Set<string>();
+  for (const a of after) {
+    if (a.id === null) continue;
+    if (!known.has(a.id) || seen.has(a.id)) return { stops: "stops_invalid" };
+    seen.add(a.id);
+  }
   const errors: Record<string, string> = {};
   for (let i = 0; i < n; i++) {
     const was = before.stops[i];

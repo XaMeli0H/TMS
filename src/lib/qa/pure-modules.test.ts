@@ -14,6 +14,8 @@ import { dirname, join, normalize } from "node:path";
 import ts from "typescript";
 
 const EXTRA_PURE = ["src/lib/masterdata/expiry.ts", "src/lib/masterdata/pg-errors.ts", "src/lib/masterdata/diff.ts", "src/lib/masterdata/types.ts"];
+/** Files of src/lib/loads that are server-only by design. */
+const LOADS_SERVER_ONLY = new Set(["queries.ts"]);
 const SERVER_PACKAGES = new Set(["server-only", "next/headers", "next/cache"]);
 
 type Read = (path: string) => string | null;
@@ -85,6 +87,8 @@ function pureModules(dir = "src/lib", out: string[] = []): string[] {
     const full = join(dir, e.name).split("\\").join("/");
     if (e.isDirectory()) pureModules(full, out);
     else if (/^(model|form|list)\.ts$/.test(e.name)) out.push(full);
+    // Every module of src/lib/loads is pure except the server-only ones by design (review P5).
+    else if (dir === "src/lib/loads" && /\.ts$/.test(e.name) && !/\.test\.ts$/.test(e.name) && !LOADS_SERVER_ONLY.has(e.name)) out.push(full);
   }
   return out;
 }
@@ -122,6 +126,9 @@ describe("pure modules", () => {
   it("model, form and list modules reach nothing server-only", () => {
     const entries = [...pureModules(), ...EXTRA_PURE];
     expect(entries).toEqual(expect.arrayContaining(["src/lib/masterdata/form.ts", "src/lib/masterdata/list.ts", "src/lib/trucks/model.ts"]));
+    // Every file under src/lib/loads except the server-only ones by design (review P5).
+    expect(entries).toEqual(expect.arrayContaining(["src/lib/loads/status-machine.ts", "src/lib/loads/billing.ts", "src/lib/loads/validate.ts", "src/lib/loads/miles.ts"]));
+    expect(entries).not.toContain("src/lib/loads/queries.ts");
     const bad = entries.flatMap((f) => purityViolations(f, disk));
     expect(bad, "Move the type into a pure file (e.g. src/lib/masterdata/types.ts).").toEqual([]);
   });

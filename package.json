@@ -15,7 +15,7 @@
     "db:status": "node scripts/supabase.mjs status",
     "env:local": "node scripts/env-local.mjs",
     "seed": "tsx scripts/seed.ts",
-    "qa:rls": "node scripts/qa-rls.mjs",
+    "qa:rls": "node scripts/qa-rls.mjs && tsx scripts/qa-loads-parity.ts",
     "e2e": "playwright test",
     "qa": "npm run lint && npm run typecheck && npm run test && npm run build && npm run qa:rls && npm run e2e"
   },

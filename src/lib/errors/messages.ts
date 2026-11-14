@@ -75,6 +75,15 @@ const MESSAGES: Record<string, string> = {
   asset_taken: "This unit is with another driver. Confirm take over to move it.",
   // driver_inactive and asset_archived: one key each, defined in the Phase 2 block above.
   // ── end Phase 1 Task 4 ──
+  // ── Phase 2 Task 3: load functions and their database rules ──
+  // crew_required, no_next_step, no_previous_step, billing_started, not_delivered, invalid_transition,
+  // driver_inactive and asset_archived: defined above with the brief's wording.
+  stops_invalid: "Check the stops: a pickup first, a delivery last.",
+  charges_locked: "Charges are locked once the load is billed.",
+  note_required: "Add a note.",
+  not_cancellable: "Delivered or cancelled loads cannot be cancelled.",
+  load_cancelled: "Cancelled loads cannot be changed.",
+  // ── end Phase 2 Task 3 ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

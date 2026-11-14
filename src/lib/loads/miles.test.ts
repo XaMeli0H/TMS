@@ -37,3 +37,13 @@ describe("miles estimate (spec 10а.2, 5.8: great circle × 1.2)", () => {
     expect(estimateEmptyMiles(CHI, CHI)).toBe(0);
   });
 });
+
+describe("estimates above the schema's 10,000-mile limit (review P5)", () => {
+  it("a loaded estimate over the limit is unknown, not a value the form would refuse", () => {
+    const zigzag = Array.from({ length: 8 }, (_, i) => (i % 2 === 0 ? { lat: 25.8, lng: -80.2 } : { lat: 47.6, lng: -122.3 }));
+    expect(estimateLoadedMiles(zigzag)).toEqual({ miles: null, missing: [] });
+  });
+  it("empty miles over the limit are unknown", () => {
+    expect(estimateEmptyMiles({ lat: 25.8, lng: -80.2 }, { lat: -33.9, lng: 151.2 })).toBeNull();
+  });
+});

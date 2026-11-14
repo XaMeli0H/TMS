@@ -108,3 +108,11 @@ describe("validateLoadInput", () => {
     expect(validateLoadInput({ ...ok, weight_lb: 1.5 })).toEqual({ weight_lb: "invalid" });
   });
 });
+
+describe("instants carry an offset (review P5)", () => {
+  it("an appointment without Z or an offset is invalid, like garbage", () => {
+    expect(validateLoadInput({ ...ok, stops: [S("pickup", "2026-11-16T13:00"), S("delivery", "2026-11-18T15:00:00Z")] })).toEqual({ "stops.0.appointment_start": "invalid" });
+    expect(validateLoadInput({ ...ok, stops: [S("pickup", "2026-11-16T13:00:00Z"), S("delivery", "2026-11-18T15:00:00Z", "2026-11-18")] })).toEqual({ "stops.1.appointment_end": "invalid" });
+    expect(validateLoadInput({ ...ok, stops: [S("pickup", "2026-11-16T08:00:00-05:00"), S("delivery", "2026-11-18T15:00:00+00:00")] })).toEqual({});
+  });
+});

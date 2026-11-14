@@ -1,0 +1,78 @@
+import "server-only";
+import { cache } from "react";
+import { isUuid } from "@/lib/shell/choices";
+import { readAll } from "@/lib/supabase/paged";
+import { createClient } from "@/lib/supabase/server";
+import type { LoadCharge, LoadEventView, LoadListRow, LoadStopView } from "@/types/database";
+import type { LoadDetail, LoadFormOptions, PlaceOption } from "./types";
+
+// Reads of the load screens, as the signed-in user (RLS and the views' own
+// gates apply). Every read is bound to the active room: views and tables carry
+// .eq("organization_id", organizationId), functions take p_org = organizationId.
+// A failed read throws (the page's error boundary shows it); actions catch.
+
+type DbError = { code?: string; message: string };
+
+function fail(what: string, error: DbError): never {
+  console.error(`[loads] ${what} failed:`, error.code, error.message);
+  throw new Error(`${what} failed`);
+}
+
+/** The load `id` of room `organizationId` with its stops, charges and history; null when it is not in that room (or not visible, or archived). */
+export async function getLoadDetail(organizationId: string, id: string): Promise<LoadDetail | null> {
+  if (!isUuid(id)) return null;
+  const supabase = await createClient();
+  const { data: load, error } = await supabase.from("load_list").select("*").eq("organization_id", organizationId).eq("id", id).maybeSingle();
+  if (error) fail("load read", error);
+  if (!load) return null;
+
+  // At most 20 stops and 20 charges per load (MAX_STOPS, MAX_CHARGES); one request each.
+  const stops = await supabase.from("load_stop_list").select("*").eq("organization_id", organizationId).eq("load_id", id).order("sequence").limit(100);
+  if (stops.error) fail("stops read", stops.error);
+  const charges = await supabase.from("load_charges").select("*").eq("organization_id", organizationId).eq("load_id", id).order("created_at").order("id").limit(100);
+  if (charges.error) fail("charges read", charges.error);
+  // The history grows with every step: read page by page, newest first.
+  const events = await readAll<LoadEventView>((from, to) =>
+    supabase
+      .from("load_event_list")
+      .select("*")
+      .eq("organization_id", organizationId)
+      .eq("load_id", id)
+      .order("occurred_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(from, to),
+  ).catch((e: unknown) => fail("events read", { message: e instanceof Error ? e.message : String(e) }));
+
+  return {
+    load: load as LoadListRow,
+    stops: (stops.data ?? []) as LoadStopView[],
+    charges: (charges.data ?? []) as LoadCharge[],
+    events,
+  };
+}
+
+/** The load form's small lists of the room (load_form_options); one read per request. */
+export const getLoadFormOptions = cache(async (organizationId: string): Promise<LoadFormOptions> => {
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("load_form_options", { p_org: organizationId });
+  if (error) fail("form options read", error);
+  return data as LoadFormOptions;
+});
+
+/** The given places of the room (archived ones too), at most 100; ids that are not uuids are ignored. */
+export async function getPlacesById(organizationId: string, ids: string[]): Promise<PlaceOption[]> {
+  const unique = [...new Set(ids.filter(isUuid).map((x) => x.toLowerCase()))].slice(0, 100);
+  if (unique.length === 0) return [];
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("load_places_by_id", { p_org: organizationId, p_ids: unique });
+  if (error) fail("places read", error);
+  return (data ?? []) as PlaceOption[];
+}
+
+/** Customers the room's live loads refer to, for the grid's Customer filter (500 by name). */
+export async function getLoadFilterCustomers(organizationId: string): Promise<{ id: string; name: string }[]> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("load_filter_customers", { p_org: organizationId });
+  if (error) fail("filter customers read", error);
+  return (data ?? []) as { id: string; name: string }[];
+}
