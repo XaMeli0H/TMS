@@ -81,6 +81,11 @@ export const CASES = [
   { table: "load_documents", module: "loads", custom: loadStorageCase, sweep: true },
   { table: "load_number_counters", module: "loads", custom: loadCountersCase, sweep: true },
   // ── end Phase 2 Task 1 ──
+  // ── Phase 1 Task 4: equipment assignments (last: sweep() walks the cases in reverse, so its rows go before drivers and units) ──
+  { table: "equipment_assignments", module: "drivers", custom: equipmentAssignmentsCase, sweep: true },
+  { table: "equipment_assignments", module: "drivers", custom: equipmentConcurrencyCase, sweep: true },
+  { table: "equipment_assignments", module: "drivers", custom: equipmentRoomScopeCase, sweep: true },
+  // ── end Phase 1 Task 4 ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -1848,3 +1853,470 @@ async function loadStorageCase(ctx) {
   }
 }
 // ── end Phase 2 Task 1 ──
+
+// ── Phase 1 Task 4: equipment assignments ───────────────────────────────────
+
+let eqSeq = 0;
+const eqMust = ({ data, error }, what) => {
+  if (error) throw new Error(`${what}: ${error.code} ${error.message}`);
+  return data;
+};
+/** Fixtures of the equipment cases: fresh unit and driver numbers on every call. */
+const eqFixture = {
+  truck: async (db, org) => eqMust(await db.from("trucks").insert({ organization_id: org, unit_number: `QA-EQT${++eqSeq}` }).select("id, unit_number").single(), "truck"),
+  trailer: async (db, org) => eqMust(await db.from("trailers").insert({ organization_id: org, unit_number: `QA-EQR${++eqSeq}` }).select("id, unit_number").single(), "trailer"),
+  driver: async (db, org) =>
+    eqMust(
+      await db.from("drivers").insert({ organization_id: org, driver_number: `QA-EQD${++eqSeq}`, first_name: "Eq", last_name: `Driver ${eqSeq}`, status: "active" }).select("id").single(),
+      "driver",
+    ),
+};
+const STABLE = ["asset_taken", "driver_inactive", "asset_archived", "not_found", "already_closed"];
+const assignRpc = (db, org, driverId, type, assetId, takeOver = false) =>
+  db.rpc("assign_equipment", { p_organization_id: org, p_driver_id: driverId, p_asset_type: type, p_asset_id: assetId, p_take_over: takeOver });
+const releaseRpc = (db, org, assignmentId) => db.rpc("release_equipment", { p_organization_id: org, p_assignment_id: assignmentId });
+
+/** The refusal `code` with exactly `message` (the functions' stable codes travel in the message). */
+function refusedWith(expect, res, code, message) {
+  expect.denied(res, [code]);
+  if (res.error.message !== message) throw new Error(`expected "${message}", got "${res.error.message}"`);
+}
+/** Success, or one of the stable codes: nothing else may reach a caller. */
+function okOrStable(res) {
+  if (!res.error) return;
+  if (res.error.code !== "P0001" || !STABLE.includes(res.error.message)) throw new Error(`unexpected error ${res.error.code} ${res.error.message}`);
+}
+
+// Review Focus 2 and 3 of the brief: the RPCs, the guard, the automatic
+// release, the rights (written with drivers:edit only; read with any of
+// drivers|trucks|trailers view), the rooms. As owner A unless stated.
+async function equipmentAssignmentsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, rows, none } = ctx.expect;
+  const T = "equipment_assignments";
+  const db = u.ownerA.db;
+  const read = async (id) => eqMust(await svc.from(T).select("*").eq("id", id).single(), "read assignment");
+  const openOf = async (column, id) => eqMust(await svc.from(T).select("id, driver_id").eq(column, id).is("ended_at", null), "open rows");
+
+  const [t1, t2, t3, t4, t6] = [await eqFixture.truck(db, A), await eqFixture.truck(db, A), await eqFixture.truck(db, A), await eqFixture.truck(db, A), await eqFixture.truck(db, A)];
+  const r2 = await eqFixture.trailer(db, A);
+  const drivers = [];
+  for (let i = 0; i < 7; i++) drivers.push(await eqFixture.driver(db, A));
+  const [D1, D2, D3, D4, D5, D6, D7] = drivers;
+
+  // ── assign, idempotence, take-over, release ──
+  const first = await assignRpc(db, A, D1.id, "truck", t1.id);
+  await check("assign T1 → D1 returns an id", async () => {
+    ok(first);
+    if (typeof first.data !== "string") throw new Error(JSON.stringify(first.data));
+  });
+  await check("assign T1 → D1 again returns the same id", async () => {
+    const again = await assignRpc(db, A, D1.id, "truck", t1.id);
+    ok(again);
+    if (again.data !== first.data) throw new Error(`${again.data} ≠ ${first.data}`);
+    if ((await openOf("truck_id", t1.id)).length !== 1) throw new Error("more than one open row");
+  });
+  await check("assign T1 → D2 without take-over fails asset_taken", async () => {
+    refusedWith(ctx.expect, await assignRpc(db, A, D2.id, "truck", t1.id), "P0001", "asset_taken");
+    const open = await openOf("truck_id", t1.id);
+    if (open.length !== 1 || open[0].driver_id !== D1.id) throw new Error(JSON.stringify(open));
+  });
+  const taken = await assignRpc(db, A, D2.id, "truck", t1.id, true);
+  await check("with take-over D1's row has ended_at and D2's is open", async () => {
+    ok(taken);
+    if ((await read(first.data)).ended_at === null) throw new Error("D1's row still open");
+    const open = await openOf("truck_id", t1.id);
+    if (open.length !== 1 || open[0].id !== taken.data || open[0].driver_id !== D2.id) throw new Error(JSON.stringify(open));
+  });
+  await check("release_equipment closes D2's row; assigning T1 → D1 again makes a third row; the closed rows are unchanged", async () => {
+    const before = await read(first.data);
+    ok(await releaseRpc(db, A, taken.data));
+    const releasedRow = await read(taken.data);
+    if (releasedRow.ended_at === null) throw new Error("not closed");
+    const third = await assignRpc(db, A, D1.id, "truck", t1.id);
+    ok(third);
+    if (third.data === first.data || third.data === taken.data) throw new Error("not a new row");
+    const [a, b] = [await read(first.data), await read(taken.data)];
+    if (a.ended_at !== before.ended_at || a.updated_at !== before.updated_at || b.ended_at !== releasedRow.ended_at || b.updated_at !== releasedRow.updated_at)
+      throw new Error("a closed row changed");
+  });
+  await check("releasing a closed row again is not_found", async () => refusedWith(ctx.expect, await releaseRpc(db, A, taken.data), "P0001", "not_found"));
+
+  // ── append-only for clients ──
+  await check("direct update setting ended_at = null on a closed row: already_closed, row unchanged", async () => {
+    const before = await read(first.data);
+    refusedWith(ctx.expect, await db.from(T).update({ ended_at: null }).eq("id", first.data), "P0001", "already_closed");
+    if ((await read(first.data)).ended_at !== before.ended_at) throw new Error("row changed");
+  });
+  await check("direct update moving the end of a closed row: already_closed", async () => {
+    const before = await read(first.data);
+    refusedWith(ctx.expect, await db.from(T).update({ ended_at: new Date().toISOString() }).eq("id", first.data), "P0001", "already_closed");
+    if ((await read(first.data)).ended_at !== before.ended_at) throw new Error("row changed");
+  });
+  await check("direct update of started_at: no column grant (42501), row unchanged", async () => {
+    const before = await read(first.data);
+    denied(await db.from(T).update({ started_at: "2020-01-01T00:00:00Z" }).eq("id", first.data));
+    if ((await read(first.data)).started_at !== before.started_at) throw new Error("row changed");
+  });
+  await check("direct delete: no grant (42501), row still there", async () => {
+    denied(await db.from(T).delete().eq("id", first.data));
+    await read(first.data);
+  });
+  await check("closing an open row back-dated or in the future: ended_at_not_now (22023), still open", async () => {
+    const open = (await openOf("truck_id", t1.id))[0];
+    refusedWith(ctx.expect, await db.from(T).update({ ended_at: "2020-01-01T00:00:00Z" }).eq("id", open.id), "22023", "ended_at_not_now");
+    refusedWith(ctx.expect, await db.from(T).update({ ended_at: new Date(Date.now() + 3_600_000).toISOString() }).eq("id", open.id), "22023", "ended_at_not_now");
+    if ((await read(open.id)).ended_at !== null) throw new Error("closed");
+  });
+  await check("a direct insert naming started_at fails 42501", async () =>
+    denied(await db.from(T).insert({ organization_id: A, driver_id: D6.id, asset_type: "truck", truck_id: t6.id, started_at: "2020-01-01T00:00:00Z" })));
+  await check("a direct insert without it stores started_at within 5 s of now and created_by = the caller", async () => {
+    const res = await db.from(T).insert({ organization_id: A, driver_id: D6.id, asset_type: "truck", truck_id: t6.id }).select("id").single();
+    ok(res);
+    const r = await read(res.data.id);
+    if (Math.abs(new Date(r.started_at).getTime() - Date.now()) > 5000 || r.created_by !== u.ownerA.id || r.ended_at !== null) throw new Error(JSON.stringify(r));
+  });
+  await check("a direct insert of a second open row for a held truck fails 23505", async () =>
+    denied(await db.from(T).insert({ organization_id: A, driver_id: D7.id, asset_type: "truck", truck_id: t6.id }), ["23505"]));
+  await check("a direct insert whose type does not match the id is refused (23514)", async () =>
+    denied(await db.from(T).insert({ organization_id: A, driver_id: D7.id, asset_type: "trailer", truck_id: t6.id }), ["23514"]));
+
+  // ── concurrency: two assigns of the same unit ──
+  await check("two concurrent assigns of T3 (to D3 and D4, no take-over): exactly one succeeds, one open row", async () => {
+    const res = await Promise.all([assignRpc(db, A, D3.id, "truck", t3.id), assignRpc(db, A, D4.id, "truck", t3.id)]);
+    res.forEach(okOrStable);
+    const okCount = res.filter((r) => !r.error).length;
+    if (okCount !== 1) throw new Error(`${okCount} succeeded: ${res.map((r) => r.error?.message ?? "ok").join(", ")}`);
+    if (res.find((r) => r.error).error.message !== "asset_taken") throw new Error("the loser did not get asset_taken");
+    if ((await openOf("truck_id", t3.id)).length !== 1) throw new Error("not exactly one open row");
+  });
+
+  // ── driver exit ──
+  await check("D2 holds T2 and trailer R2; terminating D2 closes both; assigning T2 → D2 then fails driver_inactive", async () => {
+    ok(await assignRpc(db, A, D2.id, "truck", t2.id));
+    ok(await assignRpc(db, A, D2.id, "trailer", r2.id));
+    eqMust(await db.from("drivers").update({ status: "terminated", terminated_on: "2026-11-14" }).eq("id", D2.id).eq("organization_id", A).select("id").single(), "terminate D2");
+    if ((await openOf("driver_id", D2.id)).length !== 0) throw new Error("D2 still holds equipment");
+    refusedWith(ctx.expect, await assignRpc(db, A, D2.id, "truck", t2.id), "P0001", "driver_inactive");
+  });
+  await check("a direct insert for a terminated driver fails driver_inactive", async () =>
+    refusedWith(ctx.expect, await db.from(T).insert({ organization_id: A, driver_id: D2.id, asset_type: "truck", truck_id: t2.id }), "P0001", "driver_inactive"));
+  await check("archiving a driver closes the driver's rows", async () => {
+    const d = await eqFixture.driver(db, A);
+    const t = await eqFixture.truck(db, A);
+    ok(await assignRpc(db, A, d.id, "truck", t.id));
+    eqMust(await db.from("drivers").update({ archived_at: new Date().toISOString() }).eq("id", d.id).eq("organization_id", A).select("id").single(), "archive driver");
+    if ((await openOf("driver_id", d.id)).length !== 0) throw new Error("still open");
+  });
+
+  // ── unit archive ──
+  await check("D5 holds T4; archiving T4 closes the row; assigning T4 → D5 then fails asset_archived", async () => {
+    const res = await assignRpc(db, A, D5.id, "truck", t4.id);
+    ok(res);
+    eqMust(await db.from("trucks").update({ archived_at: new Date().toISOString() }).eq("id", t4.id).eq("organization_id", A).select("id").single(), "archive T4");
+    if ((await read(res.data)).ended_at === null) throw new Error("still open");
+    refusedWith(ctx.expect, await assignRpc(db, A, D5.id, "truck", t4.id), "P0001", "asset_archived");
+  });
+  await check("archiving a held trailer closes its row", async () => {
+    const d = await eqFixture.driver(db, A);
+    const r = await eqFixture.trailer(db, A);
+    const res = await assignRpc(db, A, d.id, "trailer", r.id);
+    ok(res);
+    eqMust(await db.from("trailers").update({ archived_at: new Date().toISOString() }).eq("id", r.id).eq("organization_id", A).select("id").single(), "archive trailer");
+    if ((await read(res.data)).ended_at === null) throw new Error("still open");
+  });
+  await check("an unknown asset type is invalid_input (22023); an unknown driver or unit is not_found", async () => {
+    refusedWith(ctx.expect, await assignRpc(db, A, D5.id, "tractor", t1.id), "22023", "invalid_input");
+    refusedWith(ctx.expect, await assignRpc(db, A, crypto.randomUUID(), "truck", t1.id), "P0001", "not_found");
+    refusedWith(ctx.expect, await assignRpc(db, A, D5.id, "truck", crypto.randomUUID()), "P0001", "not_found");
+    refusedWith(ctx.expect, await assignRpc(db, A, D5.id, "trailer", t1.id), "P0001", "not_found");
+  });
+
+  // ── rights ──
+  await check("viewer A reads rows; assign and release fail forbidden (42501)", async () => {
+    rows(await u.viewerA.db.from(T).select("id").eq("organization_id", A).eq("id", first.data), 1);
+    refusedWith(ctx.expect, await assignRpc(u.viewerA.db, A, D5.id, "truck", t1.id, true), "42501", "forbidden");
+    const open = (await openOf("truck_id", t1.id))[0];
+    refusedWith(ctx.expect, await releaseRpc(u.viewerA.db, A, open.id), "42501", "forbidden");
+    if ((await read(open.id)).ended_at !== null) throw new Error("closed by the viewer");
+  });
+  await check("viewer A cannot close a row directly (0 rows)", async () => {
+    const open = (await openOf("truck_id", t1.id))[0];
+    const res = await u.viewerA.db.from(T).update({ ended_at: new Date().toISOString() }, { count: "exact" }).eq("id", open.id);
+    ctx.expect.count(res, 0);
+  });
+  const setMember = async (access) => eqMust(await svc.from("organization_members").update({ module_access: access }).eq("organization_id", A).eq("user_id", u.memberA.id).select("id"), "member access");
+  try {
+    await check("member A with { trucks: view } reads truck rows (not trailer rows) and cannot assign", async () => {
+      await setMember({ trucks: "view" });
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A).eq("id", first.data), 1);
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A).eq("asset_type", "trailer"), 0);
+      refusedWith(ctx.expect, await assignRpc(u.memberA.db, A, D5.id, "truck", t1.id, true), "42501", "forbidden");
+    });
+    await check("member A with { trucks: view } gets the driver's name and the unit through the labels", async () => {
+      const res = await u.memberA.db.rpc("equipment_assignment_labels", { p_organization_id: A, p_assignment_ids: [first.data] });
+      ok(res);
+      if (res.data.length !== 1 || !res.data[0].driver_name?.startsWith("Eq Driver") || res.data[0].unit_number !== t1.unit_number) throw new Error(JSON.stringify(res.data));
+    });
+    await check("member A with { drivers: edit } only: the unit is invisible, assign is not_found", async () => {
+      await setMember({ drivers: "edit" });
+      refusedWith(ctx.expect, await assignRpc(u.memberA.db, A, D5.id, "truck", t1.id, true), "P0001", "not_found");
+    });
+    await check("member A with { drivers: view }: driver_list keeps the row with empty truck cells; labels give no unit", async () => {
+      await setMember({ drivers: "view" });
+      const r = await u.memberA.db.from("driver_list").select("id, truck_id, truck_unit, truck_since").eq("organization_id", A).eq("id", D1.id).single();
+      ok(r);
+      if (r.data.truck_id !== null || r.data.truck_unit !== null || r.data.truck_since !== null) throw new Error(JSON.stringify(r.data));
+      const owner = await db.from("driver_list").select("truck_id, truck_unit, truck_since").eq("organization_id", A).eq("id", D1.id).single();
+      ok(owner);
+      if (owner.data.truck_id !== t1.id || owner.data.truck_unit !== t1.unit_number || owner.data.truck_since === null) throw new Error(JSON.stringify(owner.data));
+      const res = await u.memberA.db.rpc("equipment_assignment_labels", { p_organization_id: A, p_assignment_ids: [first.data] });
+      ok(res);
+      if (res.data.length !== 1 || res.data[0].unit_number !== null || !res.data[0].driver_name) throw new Error(JSON.stringify(res.data));
+    });
+    await check("member A with { drivers: edit, trucks: view } assigns successfully", async () => {
+      await setMember({ drivers: "edit", trucks: "view" });
+      const t = await eqFixture.truck(db, A);
+      const res = await assignRpc(u.memberA.db, A, D7.id, "truck", t.id);
+      ok(res);
+      if ((await read(res.data)).created_by !== u.memberA.id) throw new Error("created_by is not the member");
+    });
+    await check("member A without modules reads nothing and gets no labels", async () => {
+      await setMember({});
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 0);
+      const res = await u.memberA.db.rpc("equipment_assignment_labels", { p_organization_id: A, p_assignment_ids: [first.data] });
+      ok(res);
+      if (res.data.length !== 0) throw new Error(JSON.stringify(res.data));
+    });
+  } finally {
+    await setMember({});
+  }
+
+  // ── rooms ──
+  const tB = await eqFixture.truck(u.ownerB.db, B);
+  const dB = await eqFixture.driver(u.ownerB.db, B);
+  await check("owner B cannot assign A's truck (forbidden in room A, not_found from room B)", async () => {
+    refusedWith(ctx.expect, await assignRpc(u.ownerB.db, A, D5.id, "truck", t1.id, true), "42501", "forbidden");
+    refusedWith(ctx.expect, await assignRpc(u.ownerB.db, B, dB.id, "truck", t1.id, true), "P0001", "not_found");
+    refusedWith(ctx.expect, await assignRpc(u.ownerB.db, B, D5.id, "truck", tB.id), "P0001", "not_found");
+  });
+  await check("A cannot assign B's truck to A's driver", async () => {
+    refusedWith(ctx.expect, await assignRpc(db, A, D5.id, "truck", tB.id), "P0001", "not_found");
+    refusedWith(ctx.expect, await assignRpc(db, B, dB.id, "truck", tB.id), "42501", "forbidden");
+  });
+  await check("even the service key cannot store a row pointing at another room's truck (23503)", async () =>
+    denied(await svc.from(T).insert({ organization_id: A, driver_id: D5.id, asset_type: "truck", truck_id: tB.id }), ["23503"]));
+  await check("owner B reads 0 rows of A; anon reads nothing and cannot call the functions", async () => {
+    rows(await u.ownerB.db.from(T).select("id").eq("organization_id", A), 0);
+    none(await anon.from(T).select("id"));
+    denied(await anon.rpc("assign_equipment", { p_organization_id: A, p_driver_id: D5.id, p_asset_type: "truck", p_asset_id: t1.id }));
+    denied(await anon.rpc("release_equipment", { p_organization_id: A, p_assignment_id: first.data }));
+    denied(await anon.rpc("equipment_assignment_labels", { p_organization_id: A, p_assignment_ids: [first.data] }));
+  });
+  await check("owner B gets no labels of A's rows", async () => {
+    const res = await u.ownerB.db.rpc("equipment_assignment_labels", { p_organization_id: A, p_assignment_ids: [first.data] });
+    ok(res);
+    if (res.data.length !== 0) throw new Error(JSON.stringify(res.data));
+  });
+}
+
+// Ruling 8: races. Each runs a few rounds on fresh fixtures (both orders get a
+// chance); after each, the three open-row rules hold and every error is a
+// stable code. Outcomes are tallied in the check's label output on failure.
+async function equipmentConcurrencyCase(ctx) {
+  const { svc, A, u, check } = ctx;
+  const db = u.ownerA.db;
+  const T = "equipment_assignments";
+  const ROUNDS = 4;
+  const openOf = async (column, id) => eqMust(await svc.from(T).select("id, driver_id, truck_id, trailer_id").eq(column, id).is("ended_at", null), "open rows");
+  /** The three open-row rules over the room's open rows. */
+  const rulesHold = async () => {
+    const open = eqMust(await svc.from(T).select("driver_id, asset_type, truck_id, trailer_id").eq("organization_id", A).is("ended_at", null), "open rows");
+    const seen = new Set();
+    for (const r of open) {
+      for (const key of [`d:${r.driver_id}:${r.asset_type}`, r.truck_id ? `t:${r.truck_id}` : null, r.trailer_id ? `r:${r.trailer_id}` : null]) {
+        if (!key) continue;
+        if (seen.has(key)) throw new Error(`two open rows for ${key}`);
+        seen.add(key);
+      }
+    }
+  };
+  const tally = (res) => res.map((r) => r.error?.message ?? "ok").join("+");
+
+  await check("two concurrent assigns of two trucks to one driver: both succeed in turn, one open truck row, the other closed", async () => {
+    for (let i = 0; i < ROUNDS; i++) {
+      const d = await eqFixture.driver(db, A);
+      const [ta, tb] = [await eqFixture.truck(db, A), await eqFixture.truck(db, A)];
+      const res = await Promise.all([assignRpc(db, A, d.id, "truck", ta.id), assignRpc(db, A, d.id, "truck", tb.id)]);
+      res.forEach(okOrStable);
+      if (res.some((r) => r.error)) throw new Error(`round ${i}: ${tally(res)}`);
+      const open = await openOf("driver_id", d.id);
+      if (open.length !== 1) throw new Error(`round ${i}: ${open.length} open rows`);
+      await rulesHold();
+    }
+  });
+  await check("an assign racing a release of the driver's row: the row ends closed, the driver holds only the new unit", async () => {
+    for (let i = 0; i < ROUNDS; i++) {
+      const d = await eqFixture.driver(db, A);
+      const [ta, tb] = [await eqFixture.truck(db, A), await eqFixture.truck(db, A)];
+      const held = eqMust(await assignRpc(db, A, d.id, "truck", ta.id), "assign");
+      const res = await Promise.all([releaseRpc(db, A, held), assignRpc(db, A, d.id, "truck", tb.id)]);
+      res.forEach(okOrStable);
+      if (res[1].error) throw new Error(`round ${i}: the assign failed: ${tally(res)}`);
+      const open = await openOf("driver_id", d.id);
+      if (open.length !== 1 || open[0].truck_id !== tb.id) throw new Error(`round ${i}: ${JSON.stringify(open)}`);
+      await rulesHold();
+    }
+  });
+  await check("a take-over racing a release of the holder's row: one open row for the unit, the new driver's", async () => {
+    for (let i = 0; i < ROUNDS; i++) {
+      const [d1, d2] = [await eqFixture.driver(db, A), await eqFixture.driver(db, A)];
+      const t = await eqFixture.truck(db, A);
+      const held = eqMust(await assignRpc(db, A, d1.id, "truck", t.id), "assign");
+      const res = await Promise.all([releaseRpc(db, A, held), assignRpc(db, A, d2.id, "truck", t.id, true)]);
+      res.forEach(okOrStable);
+      if (res[1].error) throw new Error(`round ${i}: the take-over failed: ${tally(res)}`);
+      const open = await openOf("truck_id", t.id);
+      if (open.length !== 1 || open[0].driver_id !== d2.id) throw new Error(`round ${i}: ${JSON.stringify(open)}`);
+      await rulesHold();
+    }
+  });
+  await check("an assign racing the driver's termination: the driver ends with no open row; the assign succeeds or gets driver_inactive", async () => {
+    for (let i = 0; i < ROUNDS; i++) {
+      const d = await eqFixture.driver(db, A);
+      const t = await eqFixture.truck(db, A);
+      const [res, term] = await Promise.all([
+        assignRpc(db, A, d.id, "truck", t.id),
+        db.from("drivers").update({ status: "terminated", terminated_on: "2026-11-14" }).eq("id", d.id).eq("organization_id", A).select("id"),
+      ]);
+      okOrStable(res);
+      if (res.error && res.error.message !== "driver_inactive") throw new Error(`round ${i}: ${res.error.message}`);
+      eqMust(term, "terminate");
+      if ((await openOf("driver_id", d.id)).length !== 0) throw new Error(`round ${i}: the terminated driver holds a unit`);
+      await rulesHold();
+    }
+  });
+  await check("an assign racing the unit's archive: the unit ends with no open row; the assign succeeds or gets asset_archived", async () => {
+    for (let i = 0; i < ROUNDS; i++) {
+      const d = await eqFixture.driver(db, A);
+      const t = await eqFixture.truck(db, A);
+      const [res, arch] = await Promise.all([
+        assignRpc(db, A, d.id, "truck", t.id),
+        db.from("trucks").update({ archived_at: new Date().toISOString() }).eq("id", t.id).eq("organization_id", A).select("id"),
+      ]);
+      okOrStable(res);
+      if (res.error && res.error.message !== "asset_archived") throw new Error(`round ${i}: ${res.error.message}`);
+      eqMust(arch, "archive");
+      if ((await openOf("truck_id", t.id)).length !== 0) throw new Error(`round ${i}: the archived unit is held`);
+      await rulesHold();
+    }
+  });
+  await check("a take-over racing another take-over: both succeed in turn, exactly one open row (the later driver's), the first holder's closed", async () => {
+    for (let i = 0; i < ROUNDS; i++) {
+      const [d0, d1, d2] = [await eqFixture.driver(db, A), await eqFixture.driver(db, A), await eqFixture.driver(db, A)];
+      const t = await eqFixture.trailer(db, A);
+      const held = eqMust(await assignRpc(db, A, d0.id, "trailer", t.id), "assign");
+      const res = await Promise.all([assignRpc(db, A, d1.id, "trailer", t.id, true), assignRpc(db, A, d2.id, "trailer", t.id, true)]);
+      res.forEach(okOrStable);
+      if (res.some((r) => r.error)) throw new Error(`round ${i}: ${tally(res)}`);
+      const open = await openOf("trailer_id", t.id);
+      if (open.length !== 1 || ![d1.id, d2.id].includes(open[0].driver_id)) throw new Error(`round ${i}: ${JSON.stringify(open)}`);
+      if (eqMust(await svc.from(T).select("ended_at").eq("id", held).single(), "first holder").ended_at === null) throw new Error("first holder still open");
+      // The unit's history does not overlap: each row ends no later than the next one starts.
+      const history = eqMust(await svc.from(T).select("started_at, ended_at").eq("trailer_id", t.id).order("started_at").order("id"), "history");
+      for (let k = 0; k + 1 < history.length; k++) {
+        if (history[k].ended_at === null || new Date(history[k].ended_at) > new Date(history[k + 1].started_at)) throw new Error(`round ${i}: overlap ${JSON.stringify(history)}`);
+      }
+      await rulesHold();
+    }
+  });
+  await check("a driver exit racing an archive of the driver's unit and a take-over of the driver's trailer: nothing open, no deadlock", async () => {
+    for (let i = 0; i < ROUNDS; i++) {
+      const [d, other] = [await eqFixture.driver(db, A), await eqFixture.driver(db, A)];
+      const [t, r] = [await eqFixture.truck(db, A), await eqFixture.trailer(db, A)];
+      eqMust(await assignRpc(db, A, d.id, "truck", t.id), "assign truck");
+      eqMust(await assignRpc(db, A, d.id, "trailer", r.id), "assign trailer");
+      const [exit, arch, take] = await Promise.all([
+        db.from("drivers").update({ status: "terminated", terminated_on: "2026-11-14" }).eq("id", d.id).eq("organization_id", A).select("id"),
+        db.from("trucks").update({ archived_at: new Date().toISOString() }).eq("id", t.id).eq("organization_id", A).select("id"),
+        assignRpc(db, A, other.id, "trailer", r.id, true),
+      ]);
+      eqMust(exit, "terminate");
+      eqMust(arch, "archive");
+      okOrStable(take);
+      if (take.error) throw new Error(`round ${i}: take-over ${take.error.message}`);
+      if ((await openOf("driver_id", d.id)).length !== 0 || (await openOf("truck_id", t.id)).length !== 0) throw new Error(`round ${i}: rows left open`);
+      await rulesHold();
+    }
+  });
+}
+
+// Ruling 2: the functions act only inside the room they are given, and the
+// screens' reads are bound to the active room. One member with drivers:edit
+// and trucks:view in A and B.
+async function equipmentRoomScopeCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const { ok } = ctx.expect;
+  const { createClient } = await import("@supabase/supabase-js");
+  const opts = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } };
+  const email = `qa-rls-tworooms-equipment-${crypto.randomUUID()}@example.test`;
+  const password = `qa-rls-${crypto.randomUUID()}`;
+  const T = "equipment_assignments";
+  const user = eqMust(await svc.auth.admin.createUser({ email, password, email_confirm: true }), "create two-room user").user;
+  try {
+    eqMust(
+      await svc.from("organization_members").insert([
+        { organization_id: A, user_id: user.id, module_access: { drivers: "edit", trucks: "view" } },
+        { organization_id: B, user_id: user.id, module_access: { drivers: "edit", trucks: "view" } },
+      ]),
+      "memberships",
+    );
+    const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, opts);
+    eqMust(await db.auth.signInWithPassword({ email, password }), "sign in two-room user");
+    const [dA, tA] = [await eqFixture.driver(u.ownerA.db, A), await eqFixture.truck(u.ownerA.db, A)];
+    const [dB, tB] = [await eqFixture.driver(u.ownerB.db, B), await eqFixture.truck(u.ownerB.db, B)];
+    const rowA = eqMust(await assignRpc(db, A, dA.id, "truck", tA.id), "assign in A");
+    const rowB = eqMust(await assignRpc(db, B, dB.id, "truck", tB.id), "assign in B (the member may, acting in B)");
+
+    await check("acting in room A, the two-room member cannot assign B's truck (to A's or B's driver)", async () => {
+      refusedWith(ctx.expect, await assignRpc(db, A, dA.id, "truck", tB.id, true), "P0001", "not_found");
+      refusedWith(ctx.expect, await assignRpc(db, A, dB.id, "truck", tB.id, true), "P0001", "not_found");
+      refusedWith(ctx.expect, await assignRpc(db, A, dB.id, "truck", tA.id, true), "P0001", "not_found");
+    });
+    await check("acting in room A, the two-room member cannot release B's assignment; it stays open", async () => {
+      refusedWith(ctx.expect, await releaseRpc(db, A, rowB), "P0001", "not_found");
+      if (eqMust(await svc.from(T).select("ended_at").eq("id", rowB).single(), "row B").ended_at !== null) throw new Error("closed");
+    });
+    await check("without the room filter the member sees both rooms' rows (why the reads bind it)", async () => {
+      const r = await db.from(T).select("id").in("id", [rowA, rowB]);
+      ok(r);
+      if (r.data.length !== 2) throw new Error(`expected 2, got ${r.data.length}`);
+    });
+    // listAssignments({ truckId }) and listAssignableAssets("truck") of src/lib/equipment/queries.ts, bound to room A.
+    await check("A's lists show nothing of B: history by B's truck or driver, the open rows, the assignable trucks, the labels", async () => {
+      for (const [column, id] of [["truck_id", tB.id], ["driver_id", dB.id]]) {
+        const r = await db.from(T).select("id").eq("organization_id", A).eq(column, id).order("started_at", { ascending: false }).order("id", { ascending: false }).limit(20);
+        ok(r);
+        if (r.data.length !== 0) throw new Error(`${column}: ${JSON.stringify(r.data)}`);
+      }
+      const open = await db.from(T).select("id").eq("organization_id", A).eq("asset_type", "truck").is("ended_at", null).order("id").range(0, 499);
+      ok(open);
+      if (open.data.some((x) => x.id === rowB)) throw new Error("B's open row in A's list");
+      const units = await db.from("trucks").select("id").eq("organization_id", A).is("archived_at", null).order("unit_number").order("id").range(0, 499);
+      ok(units);
+      if (units.data.some((x) => x.id === tB.id)) throw new Error("B's truck in A's picker");
+      const labels = await db.rpc("equipment_assignment_labels", { p_organization_id: A, p_assignment_ids: [rowA, rowB] });
+      ok(labels);
+      if (labels.data.length !== 1 || labels.data[0].assignment_id !== rowA) throw new Error(JSON.stringify(labels.data));
+    });
+    await check("driver_list bound to A shows A's truck on A's driver and nothing of B", async () => {
+      const r = await db.from("driver_list").select("id, truck_id").eq("organization_id", A).in("id", [dA.id, dB.id]);
+      ok(r);
+      if (r.data.length !== 1 || r.data[0].truck_id !== tA.id) throw new Error(JSON.stringify(r.data));
+    });
+  } finally {
+    await svc.from("organization_members").delete().eq("user_id", user.id);
+    await svc.auth.admin.deleteUser(user.id);
+  }
+}
+// ── end Phase 1 Task 4 ──

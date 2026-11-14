@@ -6,11 +6,14 @@ import { DetailSection, KeyValues } from "@/components/masterdata/detail-blocks"
 import { ExpiryValue } from "@/components/masterdata/expiry-value";
 import type { DetailCtx, FormCtx } from "@/components/masterdata/master-list-page";
 import { StatusLabel } from "@/components/masterdata/status-label";
+import { UnitDriverSections } from "@/components/equipment/equipment-section";
 import { DetailPanel } from "@/components/shell/detail-panel";
 import { buttonClass } from "@/components/ui/button";
 import { Pill } from "@/components/ui/pill";
 import { setTruckArchived } from "@/lib/actions/trucks";
 import { formatMiles } from "@/lib/format/distance";
+import { requireModule } from "@/lib/auth/guards";
+import { hasModuleAccess } from "@/lib/auth/module-access";
 import { createClient } from "@/lib/supabase/server";
 import { TRUCK_LIST } from "@/lib/trucks/list";
 import { OWNERSHIP_OPTIONS, TRUCK_FIELDS, TRUCK_STATUSES, TRUCKS_TABLE } from "@/lib/trucks/model";
@@ -34,6 +37,8 @@ const dash = (v: ReactNode) => (v === null || v === undefined || v === "" ? <spa
 export async function renderTruckDetail(id: string, c: DetailCtx): Promise<ReactNode> {
   const t = await loadTruck(id, c.organizationId);
   if (!t) return null;
+  // Assign and Release belong to the drivers module: Release shows with drivers:edit, not this page's canEdit.
+  const s = await requireModule("trucks", "view");
   const archived = t.archived_at !== null;
   const subtitle = [t.year, t.make, t.model].filter(Boolean).join(" ");
   return (
@@ -81,6 +86,14 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
           ]}
         />
       </DetailSection>
+      <UnitDriverSections
+        organizationId={c.organizationId}
+        type="truck"
+        unitId={t.id}
+        tz={c.tz}
+        canRelease={hasModuleAccess(s, "drivers", "edit")}
+        canOpenDrivers={hasModuleAccess(s, "drivers", "view")}
+      />
       {t.notes ? (
         <DetailSection title="Notes">
           <p className="m-0 whitespace-pre-wrap break-words text-text2">{t.notes}</p>

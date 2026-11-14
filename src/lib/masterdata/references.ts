@@ -22,3 +22,17 @@ export function checkOffered(
   }
   return errors;
 }
+
+/**
+ * The name shown for a member reference (a driver's fleet manager, a team's
+ * manager) in grids, exports and panels: the readable name; "Inactive member"
+ * when the id is set but no name is readable (a deactivated member's profile
+ * is hidden by RLS), as the edit forms say; null when there is no reference.
+ * An active member whose profile has an empty name reads "Unnamed member", as
+ * in the pickers.
+ */
+export function memberReferenceName(id: string | null, name: string | null): string | null {
+  if (name) return name;
+  if (!id) return null;
+  return name === "" ? "Unnamed member" : "Inactive member";
+}

@@ -71,6 +71,10 @@ const MESSAGES: Record<string, string> = {
   driver_inactive: "This driver is terminated or archived.",
   asset_archived: "This unit is archived.",
   // ── end Phase 2 Task 2 ──
+  // ── Phase 1 Task 4: equipment assignments ──
+  asset_taken: "This unit is with another driver. Confirm take over to move it.",
+  // driver_inactive and asset_archived: one key each, defined in the Phase 2 block above.
+  // ── end Phase 1 Task 4 ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

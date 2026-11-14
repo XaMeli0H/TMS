@@ -16,6 +16,7 @@ import { TEAM_LIST } from "@/lib/teams/list";
 import { TEAM_FIELDS, TEAMS_TABLE } from "@/lib/teams/model";
 import type { Driver, TeamListRow } from "@/types/database";
 import { TeamForm } from "./team-form";
+import { memberReferenceName } from "@/lib/masterdata/references";
 
 /** The panel lists at most this many drivers, then says how many more. */
 const DRIVERS_SHOWN = 100;
@@ -85,7 +86,7 @@ export async function renderTeamDetail(id: string, c: DetailCtx): Promise<ReactN
       <DetailSection title="Details">
         <KeyValues
           rows={[
-            { label: TEAM_FIELDS.manager_member_id.label, value: t.manager_name ?? <span className="text-muted">—</span> },
+            { label: TEAM_FIELDS.manager_member_id.label, value: memberReferenceName(t.manager_member_id, t.manager_name) ?? <span className="text-muted">—</span> },
             { label: "Drivers", value: t.driver_count },
           ]}
         />

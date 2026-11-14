@@ -18,7 +18,15 @@ import { formatUsPhone } from "@/lib/format/us";
 import { listMemberOptions } from "@/lib/masterdata/member-options";
 import { createClient } from "@/lib/supabase/server";
 import type { DriverListRow } from "@/types/database";
+import { AssignDialog } from "@/components/equipment/assign-dialog";
+import { DriverEquipmentSections } from "@/components/equipment/equipment-section";
+import { requireModule } from "@/lib/auth/guards";
+import { hasModuleAccess } from "@/lib/auth/module-access";
+import { isAssetType } from "@/lib/equipment/assignments";
+import { listAssignableAssets } from "@/lib/equipment/queries";
+import type { AssetType } from "@/types/database";
 import { DriverForm } from "./driver-form";
+import { memberReferenceName } from "@/lib/masterdata/references";
 
 /** One driver of the active room from driver_list (with the team and fleet manager names), or null: another room's driver is not found. */
 async function loadDriver(id: string, organizationId: string): Promise<DriverListRow | null> {
@@ -38,7 +46,7 @@ const day = (v: string | null) => dash(v ? formatDate(v) : null);
  * The panel's sections, in order. Each is its own entry, so a later section
  * (Task 4: the current truck and trailer) is one more entry here.
  */
-function driverSections(d: DriverListRow, c: DetailCtx): { key: string; node: ReactNode }[] {
+function driverSections(d: DriverListRow, c: DetailCtx, equipment: EquipmentRights): { key: string; node: ReactNode }[] {
   const home = [d.home_city, d.home_state].filter(Boolean).join(", ");
   return [
     {
@@ -78,13 +86,26 @@ function driverSections(d: DriverListRow, c: DetailCtx): { key: string; node: Re
               { label: DRIVER_FIELDS.status.label, value: <StatusLabel value={d.status} options={DRIVER_STATUSES} /> },
               { label: DRIVER_FIELDS.driver_type.label, value: driverTypeText(d.driver_type) },
               { label: DRIVER_FIELDS.team_id.label, value: dash(d.team_id ? <Link href={`/drivers/teams?id=${d.team_id}`}>{d.team_name ?? "Team"}</Link> : null) },
-              { label: DRIVER_FIELDS.fleet_manager_member_id.label, value: dash(d.fleet_manager_name) },
+              { label: DRIVER_FIELDS.fleet_manager_member_id.label, value: dash(memberReferenceName(d.fleet_manager_member_id, d.fleet_manager_name)) },
               { label: DRIVER_FIELDS.hired_on.label, value: day(d.hired_on) },
               ...(d.terminated_on ? [{ label: DRIVER_FIELDS.terminated_on.label, value: day(d.terminated_on) }] : []),
               { label: DRIVER_FIELDS.external_driver_id.label, value: dash(d.external_driver_id) },
             ]}
           />
         </DetailSection>
+      ),
+    },
+    {
+      // Task 4: the current truck and trailer, and the closed assignments.
+      key: "equipment",
+      node: (
+        <DriverEquipmentSections
+          organizationId={c.organizationId}
+          driverId={d.id}
+          tz={c.tz}
+          canRelease={equipment.canRelease}
+          assignHref={(type) => (equipment.canAssign(type) ? c.href({ assign: type, edit: null, new: null }) : null)}
+        />
       ),
     },
     {
@@ -102,39 +123,70 @@ function driverSections(d: DriverListRow, c: DetailCtx): { key: string; node: Re
   ];
 }
 
-/** The driver's DetailPanel for `?id=`: Contact, License and medical, Employment, Notes, Changes. */
+/** Who may assign and release here: drivers:edit (not the page's canEdit alone), plus view of the unit's module to pick it; never for a terminated or archived driver. */
+interface EquipmentRights {
+  canRelease: boolean;
+  canAssign: (type: AssetType) => boolean;
+}
+
+async function equipmentRights(d: DriverListRow): Promise<EquipmentRights> {
+  const s = await requireModule("drivers", "view");
+  const edit = hasModuleAccess(s, "drivers", "edit");
+  const active = d.archived_at === null && d.status !== "terminated";
+  return {
+    canRelease: edit,
+    canAssign: (type) => edit && active && hasModuleAccess(s, type === "truck" ? "trucks" : "trailers", "view"),
+  };
+}
+
+/** The assign dialog of `?assign=truck|trailer`, or null when the user may not assign that type to this driver. */
+async function assignDialog(d: DriverListRow, c: DetailCtx, equipment: EquipmentRights): Promise<ReactNode> {
+  const raw = c.searchParams.assign;
+  const type = Array.isArray(raw) ? raw[0] : raw;
+  if (!isAssetType(type) || !equipment.canAssign(type)) return null;
+  const current = type === "truck" ? d.truck_id : d.trailer_id;
+  const options = (await listAssignableAssets(c.organizationId, type)).filter((o) => o.id !== current);
+  return <AssignDialog key={type} driverId={d.id} driverName={driverName(d)} type={type} options={options} closeHref={c.href({ assign: null })} />;
+}
+
+/** The driver's DetailPanel for `?id=`: Contact, License and medical, Employment, Equipment, Equipment history, Notes, Changes. */
 export async function renderDriverDetail(id: string, c: DetailCtx): Promise<ReactNode> {
   const d = await loadDriver(id, c.organizationId);
   if (!d) return null;
   const archived = d.archived_at !== null;
+  const equipment = await equipmentRights(d);
+  const dialog = await assignDialog(d, c, equipment);
   return (
-    <DetailPanel
-      key={d.id}
-      title={
-        <>
-          <span className="truncate">{driverName(d)}</span>
-          {archived ? <Pill tone="neutral">Archived</Pill> : null}
-        </>
-      }
-      closeHref={c.closeHref}
-      footer={
-        c.canEdit ? (
+    <>
+      <DetailPanel
+        key={d.id}
+        title={
           <>
-            {!archived ? (
-              <Link href={c.href({ edit: d.id, new: null })} scroll={false} className={buttonClass("primary")}>
-                Edit
-              </Link>
-            ) : null}
-            <ArchiveButton id={d.id} archived={archived} action={setDriverArchived} />
+            <span className="truncate">{driverName(d)}</span>
+            {archived ? <Pill tone="neutral">Archived</Pill> : null}
           </>
-        ) : undefined
-      }
-    >
-      <p className="m-0 text-text2">{[d.driver_number, driverTypeText(d.driver_type)].join(" · ")}</p>
-      {driverSections(d, c).map((s) => (
-        <Fragment key={s.key}>{s.node}</Fragment>
-      ))}
-    </DetailPanel>
+        }
+        closeHref={c.closeHref}
+        footer={
+          c.canEdit ? (
+            <>
+              {!archived ? (
+                <Link href={c.href({ edit: d.id, new: null })} scroll={false} className={buttonClass("primary")}>
+                  Edit
+                </Link>
+              ) : null}
+              <ArchiveButton id={d.id} archived={archived} action={setDriverArchived} />
+            </>
+          ) : undefined
+        }
+      >
+        <p className="m-0 text-text2">{[d.driver_number, driverTypeText(d.driver_type)].join(" · ")}</p>
+        {driverSections(d, c, equipment).map((s) => (
+          <Fragment key={s.key}>{s.node}</Fragment>
+        ))}
+      </DetailPanel>
+      {dialog}
+    </>
   );
 }
 

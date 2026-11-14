@@ -6,10 +6,13 @@ import { DetailSection, KeyValues } from "@/components/masterdata/detail-blocks"
 import { ExpiryValue } from "@/components/masterdata/expiry-value";
 import type { DetailCtx, FormCtx } from "@/components/masterdata/master-list-page";
 import { StatusLabel } from "@/components/masterdata/status-label";
+import { UnitDriverSections } from "@/components/equipment/equipment-section";
 import { DetailPanel } from "@/components/shell/detail-panel";
 import { buttonClass } from "@/components/ui/button";
 import { Pill } from "@/components/ui/pill";
 import { setTrailerArchived } from "@/lib/actions/trailers";
+import { requireModule } from "@/lib/auth/guards";
+import { hasModuleAccess } from "@/lib/auth/module-access";
 import { createClient } from "@/lib/supabase/server";
 import { TRAILER_LIST } from "@/lib/trailers/list";
 import { equipmentTypeText, TRAILER_FIELDS, TRAILER_STATUSES, TRAILERS_TABLE } from "@/lib/trailers/model";
@@ -34,6 +37,8 @@ const dash = (v: ReactNode) => (v === null || v === undefined || v === "" ? <spa
 export async function renderTrailerDetail(id: string, c: DetailCtx): Promise<ReactNode> {
   const t = await loadTrailer(id, c.organizationId);
   if (!t) return null;
+  // Assign and Release belong to the drivers module: Release shows with drivers:edit, not this page's canEdit.
+  const s = await requireModule("trailers", "view");
   const archived = t.archived_at !== null;
   const subtitle = [t.length_ft === null ? null : `${t.length_ft} ft`, equipmentTypeText(t.equipment_type), [t.year, t.make].filter(Boolean).join(" ")]
     .filter(Boolean)
@@ -83,6 +88,14 @@ export async function renderTrailerDetail(id: string, c: DetailCtx): Promise<Rea
           ]}
         />
       </DetailSection>
+      <UnitDriverSections
+        organizationId={c.organizationId}
+        type="trailer"
+        unitId={t.id}
+        tz={c.tz}
+        canRelease={hasModuleAccess(s, "drivers", "edit")}
+        canOpenDrivers={hasModuleAccess(s, "drivers", "view")}
+      />
       {t.notes ? (
         <DetailSection title="Notes">
           <p className="m-0 whitespace-pre-wrap break-words text-text2">{t.notes}</p>

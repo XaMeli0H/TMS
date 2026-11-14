@@ -164,8 +164,8 @@ export type Driver = {
   updated_at: string;
 };
 
-/** A row of the driver_list view; Task 4 appends the current truck and trailer. */
-export type DriverListRow = Driver & { team_name: string | null; fleet_manager_name: string | null };
+/** A row of the driver_list view; Task 4 appends the current truck and trailer (DriverCurrentEquipment). */
+export type DriverListRow = Driver & { team_name: string | null; fleet_manager_name: string | null } & DriverCurrentEquipment;
 // ── end Phase 1 Task 3 ──
 
 // ── Phase 1 Task 5: customers (migration 0006) ──
@@ -391,3 +391,32 @@ export type LoadStopView = LoadStop & {
 /** A row of the view load_event_list. */
 export type LoadEventView = LoadStatusEvent & { actor_name: string | null };
 // ── end Phase 2 Task 1 ──
+
+// ── Phase 1 Task 4: equipment assignments (migration 0005) ──
+export type AssetType = "truck" | "trailer";
+
+export type EquipmentAssignment = {
+  id: string;
+  organization_id: string;
+  driver_id: string;
+  asset_type: AssetType;
+  truck_id: string | null;
+  trailer_id: string | null;
+  started_at: string;
+  ended_at: string | null;
+  created_by: string | null;
+  note: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** The columns driver_list appends: the driver's open truck and trailer (null when none, or when the caller cannot view that unit's module). */
+export type DriverCurrentEquipment = {
+  truck_id: string | null;
+  truck_unit: string | null;
+  truck_since: string | null;
+  trailer_id: string | null;
+  trailer_unit: string | null;
+  trailer_since: string | null;
+};
+// ── end Phase 1 Task 4 ──
