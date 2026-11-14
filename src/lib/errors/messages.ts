@@ -125,8 +125,21 @@ const MESSAGES: Record<string, string> = {
   telematics_bad_response: "Samsara sent an answer we could not read.",
   telematics_no_token: "Paste a Samsara API token to connect.",
   telematics_internal: "The sync failed. The next sync will try again.",
-  telematics_cooldown: "A sync just ran. Try again in a few seconds.",
+  // Phase 3 Task 6 ruling 3: the manual 20-second window (a refused "Sync now").
+  telematics_cooldown: "Synced a moment ago. Try again in a few seconds.",
   // ── end Phase 3 Task 5 ──
+  // ── Phase 3 Task 6: Settings → Telematics ──
+  invalid_region: "Choose a Samsara region.",
+  invalid_token: "Paste the token exactly as Samsara shows it.",
+  telematics_wait: "Samsara asked us to wait. Try again later.",
+  telematics_running: "A sync is running. Try again in a moment.",
+  telematics_disabled: "Turn on the connection and save it first.",
+  telematics_not_configured: "Save the connection first.",
+  telematics_stale_claim: "The settings changed while this sync ran, so its result was not kept. Sync again.",
+  telematics_token_save_failed: "The settings were saved, but the token was not. Paste it again and save.",
+  telematics_token_remove_failed: "The token could not be removed. Try again.",
+  telematics_reset_failed: "The settings were saved. The old sync status could not be cleared and may show until the next sync.",
+  // ── end Phase 3 Task 6 ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

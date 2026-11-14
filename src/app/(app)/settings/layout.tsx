@@ -6,7 +6,7 @@ import { SettingsAction, SettingsNav } from "./settings-nav";
 
 /**
  * Settings: one top bar and a small section strip for every settings page.
- * Team and Company show for room admins (the admin module); each page still
+ * Team, Company and Telematics show for room admins (the admin module); each page still
  * runs its own guard.
  */
 export default async function SettingsLayout({ children }: { children: ReactNode }) {

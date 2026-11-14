@@ -1,0 +1,57 @@
+"use client";
+
+import { unstable_rethrow } from "next/navigation";
+import { useActionState } from "react";
+import { SubmitButton } from "@/components/ui/submit-button";
+import { errorCode } from "@/lib/actions/action-error";
+import { testTelematicsConnection, type TestState } from "@/lib/actions/telematics";
+import { errorMessage } from "@/lib/errors/messages";
+import { capabilityLines } from "@/lib/telematics/settings";
+
+async function run(): Promise<TestState | undefined> {
+  try {
+    return await testTelematicsConnection();
+  } catch (e) {
+    unstable_rethrow(e);
+    return { error: errorCode(e) as TestState["error"] };
+  }
+}
+
+/** The text of a test error: a provider code gets the sync's sentence, anything else its own. */
+function errorText(code: string): string {
+  if (code === "not_configured") return errorMessage("telematics_not_configured");
+  if (["auth", "licence", "rate_limited", "unavailable", "bad_response", "no_token", "internal"].includes(code)) return errorMessage(`telematics_${code}`);
+  return errorMessage(code);
+}
+
+/** "Test connection" on the saved settings: the capability lines or the error's sentence. */
+export function TestResult({ canEdit }: { canEdit: boolean }) {
+  const [state, action] = useActionState(run, undefined);
+  const lines = state?.report && state.provider ? capabilityLines(state.report, state.provider) : [];
+  return (
+    <div className="flex flex-col gap-2">
+      {canEdit ? (
+        <form action={action} className="flex flex-col gap-2">
+          <p className="m-0 text-secondary text-muted">Tests the saved settings. Save changes first.</p>
+          <div>
+            <SubmitButton variant="secondary">Test connection</SubmitButton>
+          </div>
+        </form>
+      ) : (
+        <p className="m-0 text-secondary text-muted">An admin with edit rights can test the connection.</p>
+      )}
+      {lines.length > 0 ? (
+        <ul role="status" className="m-0 flex list-none flex-col gap-1 p-0 text-text2">
+          {lines.map((l) => (
+            <li key={l}>{l}</li>
+          ))}
+        </ul>
+      ) : null}
+      {state?.error ? (
+        <p role="alert" className="m-0 text-secondary font-semibold text-bad">
+          {errorText(state.error)}
+        </p>
+      ) : null}
+    </div>
+  );
+}

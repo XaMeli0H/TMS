@@ -1,0 +1,200 @@
+// The settings screen's pure rules: parsing the connection form (the token is
+// trimmed, kept out of the refill values), the region shown back from the
+// stored base URL, and the sentences of capabilities, ambiguity, status and
+// refused syncs.
+import { errorMessage } from "@/lib/errors/messages";
+import {
+  ambiguityLabel,
+  capabilityLines,
+  connectionStatus,
+  connectionVersion,
+  parseConnectionForm,
+  regionOfBaseUrl,
+  safeFormValues,
+  SECRET_FIELDS,
+  syncRefusalCode,
+  syncResultText,
+} from "./settings";
+
+describe("the brief's cases", () => {
+  it("parses, keeps the token out of the values and words capabilities, ambiguity and status", () => {
+    expect(parseConnectionForm({ provider: "samsara", region: "eu", token: "  abc123  ", is_enabled: "on" })).toEqual({
+      ok: true,
+      value: { provider: "samsara", baseUrl: "https://api.eu.samsara.com", isEnabled: true, token: "abc123" },
+    });
+    expect(parseConnectionForm({ provider: "samsara", region: "us", token: "" })).toMatchObject({ ok: true, value: { token: null, isEnabled: false } });
+    expect(parseConnectionForm({ provider: "geotab", region: "mars", token: "a b" })).toEqual({
+      ok: false,
+      fieldErrors: { provider: "invalid", region: "invalid_region", token: "invalid_token" },
+    });
+    const fd = new FormData();
+    fd.set("provider", "samsara");
+    fd.set("token", "tok-123");
+    expect(safeFormValues(fd)).toEqual({ provider: "samsara" });
+    expect(capabilityLines({ vehicles: 12, gps: "available", hos: "not_licensed" }, "samsara")).toEqual([
+      "12 vehicles found",
+      "Truck locations: available",
+      "Driver hours: not licensed, or the token lacks access",
+    ]);
+    for (const reason of ["duplicate_vehicle_name", "duplicate_truck_unit", "unit_vin_conflict", "duplicate_vehicle_vin"] as const)
+      expect(ambiguityLabel({ externalId: "s", name: "1044", reason, truckIds: [] })).not.toBe("");
+    const NOW = new Date("2026-11-14T20:10:00Z");
+    expect(connectionStatus({ is_enabled: true, last_sync_at: "2026-11-14T20:02:00Z", last_error_code: "auth" }, NOW, "America/Chicago")).toEqual({
+      tone: "bad",
+      text: "Last sync failed: Samsara did not accept the token. Create a new read-only API token and paste it here.",
+    });
+  });
+});
+
+describe("parseConnectionForm", () => {
+  it("maps each region to its canonical host and the simulator to no base URL", () => {
+    const base = (region: string) => {
+      const r = parseConnectionForm({ provider: "samsara", region });
+      return r.ok ? r.value.baseUrl : null;
+    };
+    expect(base("us")).toBe("https://api.samsara.com");
+    expect(base("ca")).toBe("https://api.ca.samsara.com");
+    expect(base("eu")).toBe("https://api.eu.samsara.com");
+    expect(parseConnectionForm({ provider: "simulator", region: "mars", token: "x y" })).toEqual({
+      ok: true,
+      value: { provider: "simulator", baseUrl: null, isEnabled: false, token: null },
+    });
+  });
+
+  it("refuses a custom or missing region for Samsara: it must be replaced by a listed one", () => {
+    for (const region of ["", "custom", "US", "https://api.samsara.com", "api.samsara.com"])
+      expect(parseConnectionForm({ provider: "samsara", region })).toEqual({ ok: false, fieldErrors: { region: "invalid_region" } });
+  });
+
+  it("trims the token and refuses inner whitespace, control characters and over 512 characters", () => {
+    const tok = (token: string) => parseConnectionForm({ provider: "samsara", region: "us", token });
+    expect(tok("\t samsara_api_ABC.def-123 \n")).toMatchObject({ ok: true, value: { token: "samsara_api_ABC.def-123" } });
+    expect(tok("   ")).toMatchObject({ ok: true, value: { token: null } });
+    expect(tok("x".repeat(512))).toMatchObject({ ok: true });
+    for (const bad of ["x".repeat(513), "ab\ncd", "ab\u0000cd", "ab​cd", "ab cd", "ab\u007fcd", "ab\tcd"])
+      expect(tok(bad)).toEqual({ ok: false, fieldErrors: { token: "invalid_token" } });
+  });
+
+  it("never puts the token, or anything derived from it, into an error", () => {
+    const r = parseConnectionForm({ provider: "samsara", region: "mars", token: "tok-123 secret" });
+    expect(JSON.stringify(r)).not.toMatch(/tok-123|secret|14/);
+  });
+
+  it("reads a FormData the same way, and Enabled from on or true", () => {
+    const fd = new FormData();
+    fd.set("provider", "samsara");
+    fd.set("region", "ca");
+    fd.set("is_enabled", "true");
+    expect(parseConnectionForm(fd)).toEqual({ ok: true, value: { provider: "samsara", baseUrl: "https://api.ca.samsara.com", isEnabled: true, token: null } });
+  });
+});
+
+describe("safeFormValues", () => {
+  it("leaves out every secret field and Next's own fields", () => {
+    expect(SECRET_FIELDS).toEqual(["token"]);
+    const fd = new FormData();
+    fd.set("provider", "samsara");
+    fd.set("region", "us");
+    fd.set("token", "tok-123");
+    fd.set("$ACTION_ID_abc", "");
+    const v = safeFormValues(fd);
+    expect(v).toEqual({ provider: "samsara", region: "us" });
+    expect(Object.hasOwn(v, "token")).toBe(false);
+  });
+});
+
+describe("connectionVersion", () => {
+  it("is what the form showed (provider, base URL, Enabled), never updated_at; empty without a row", () => {
+    expect(connectionVersion(null)).toBe("");
+    expect(connectionVersion({ provider: "samsara", config: { baseUrl: "https://api.eu.samsara.com" }, is_enabled: true })).toBe("samsara|https://api.eu.samsara.com|on");
+    expect(connectionVersion({ provider: "simulator", config: {}, is_enabled: false })).toBe("simulator||off");
+    expect(connectionVersion({ provider: "simulator", config: null, is_enabled: false })).toBe("simulator||off");
+  });
+});
+
+describe("regionOfBaseUrl", () => {
+  it("shows the region back from a canonical stored URL; empty is the default (US) host; anything else is custom", () => {
+    expect(regionOfBaseUrl("https://api.samsara.com")).toBe("us");
+    expect(regionOfBaseUrl("https://api.eu.samsara.com")).toBe("eu");
+    expect(regionOfBaseUrl("https://api.ca.samsara.com")).toBe("ca");
+    expect(regionOfBaseUrl("")).toBe("us");
+    expect(regionOfBaseUrl(undefined)).toBe("us");
+    expect(regionOfBaseUrl("https://API.samsara.com/")).toBe("custom");
+    expect(regionOfBaseUrl("https://evil.example")).toBe("custom");
+  });
+});
+
+describe("capabilityLines", () => {
+  it("words every state and the count", () => {
+    expect(capabilityLines({ vehicles: 1, gps: "available", hos: "not_supported" }, "simulator")).toEqual([
+      "1 vehicle found",
+      "Truck locations: available",
+      "Driver hours: not available from this provider",
+    ]);
+    expect(capabilityLines({ vehicles: 0, gps: "not_licensed", hos: "available" }, "samsara")).toEqual([
+      "0 vehicles found",
+      "Truck locations: not licensed, or the token lacks access",
+      "Driver hours: available",
+    ]);
+  });
+});
+
+describe("ambiguityLabel", () => {
+  it("has the brief's sentence for each reason", () => {
+    const v = (reason: Parameters<typeof ambiguityLabel>[0]["reason"]) => ambiguityLabel({ externalId: "s", name: "1044", reason, truckIds: [] });
+    expect(v("duplicate_vehicle_name")).toBe("Two vehicles are named 1044");
+    expect(v("duplicate_truck_unit")).toBe("More than one truck claims this vehicle");
+    expect(v("unit_vin_conflict")).toBe("Unit number and VIN point to different trucks");
+    expect(v("duplicate_vehicle_vin")).toBe("Another vehicle reports the same VIN");
+  });
+});
+
+describe("connectionStatus", () => {
+  const NOW = new Date("2026-11-14T20:10:00Z");
+  const tz = "America/Chicago";
+  it("is Off when disabled, whatever else is stored", () => {
+    expect(connectionStatus({ is_enabled: false, last_sync_at: "2026-11-14T20:09:00Z", last_error_code: "auth" }, NOW, tz)).toEqual({ tone: "idle", text: "Off" });
+  });
+  it("shows the last sync in the room's zone", () => {
+    expect(connectionStatus({ is_enabled: true, last_sync_at: "2026-11-14T20:02:00Z", last_error_code: null }, NOW, tz)).toEqual({ tone: "ok", text: "Last sync Sat 14:02" });
+  });
+  it("warns after more than 10 minutes without a sync", () => {
+    expect(connectionStatus({ is_enabled: true, last_sync_at: "2026-11-14T19:55:00Z", last_error_code: null }, NOW, tz)).toEqual({ tone: "warn", text: "No sync for 15 minutes" });
+    expect(connectionStatus({ is_enabled: true, last_sync_at: "2026-11-14T20:00:00Z", last_error_code: null }, NOW, tz).tone).toBe("ok");
+    expect(connectionStatus({ is_enabled: true, last_sync_at: "2026-11-14T16:10:00Z", last_error_code: null }, NOW, tz).text).toBe("No sync for 4 hours");
+    expect(connectionStatus({ is_enabled: true, last_sync_at: "2026-11-11T20:10:00Z", last_error_code: null }, NOW, tz).text).toBe("No sync for 3 days");
+  });
+  it("says when no sync has run yet", () => {
+    expect(connectionStatus({ is_enabled: true, last_sync_at: null, last_error_code: null }, NOW, tz)).toEqual({ tone: "idle", text: "Not synced yet" });
+  });
+});
+
+describe("syncRefusalCode (why a manual claim was refused)", () => {
+  const NOW = new Date("2026-11-14T20:10:00Z");
+  const row = { is_enabled: true, last_error_code: null, retry_after: null, sync_started_at: null };
+  it("names each case of the truth table, and each has its sentence", () => {
+    expect(syncRefusalCode(null, NOW)).toBe("telematics_not_configured");
+    expect(syncRefusalCode({ ...row, is_enabled: false }, NOW)).toBe("telematics_disabled");
+    expect(syncRefusalCode({ ...row, last_error_code: "rate_limited", retry_after: "2026-11-14T20:11:00Z" }, NOW)).toBe("telematics_wait");
+    // A pending wait binds a manual claim only after a 429.
+    expect(syncRefusalCode({ ...row, last_error_code: "auth", retry_after: "2026-11-14T20:20:00Z" }, NOW)).toBe("telematics_cooldown");
+    expect(syncRefusalCode({ ...row, sync_started_at: "2026-11-14T20:09:00Z" }, NOW)).toBe("telematics_running");
+    // An abandoned lease (over 2 minutes) no longer holds the room: the cooldown is the reason.
+    expect(syncRefusalCode({ ...row, sync_started_at: "2026-11-14T20:07:00Z" }, NOW)).toBe("telematics_cooldown");
+    expect(syncRefusalCode(row, NOW)).toBe("telematics_cooldown");
+    expect(errorMessage("telematics_cooldown")).toBe("Synced a moment ago. Try again in a few seconds.");
+    expect(errorMessage("telematics_wait")).toBe("Samsara asked us to wait. Try again later.");
+    for (const c of ["telematics_not_configured", "telematics_disabled", "telematics_running", "telematics_stale_claim"])
+      expect(errorMessage(c)).not.toBe(errorMessage("no_such_code"));
+  });
+});
+
+describe("syncResultText", () => {
+  it("words a finished run, a failed run (the stored sentence) and a run that lost its claim", () => {
+    expect(syncResultText({ ok: true, positions: 3, clocks: 1 })).toBe("Synced: 3 truck positions, 1 driver clock.");
+    expect(syncResultText({ ok: true, positions: 1, clocks: 0 })).toBe("Synced: 1 truck position, 0 driver clocks.");
+    expect(syncResultText({ ok: false, positions: 0, clocks: 0, code: "auth" })).toBe(errorMessage("telematics_auth"));
+    expect(syncResultText({ ok: false, positions: 0, clocks: 0, code: "stale_claim" })).toBe(errorMessage("telematics_stale_claim"));
+    expect(syncResultText({ ok: false, positions: 0, clocks: 0 })).toBe(errorMessage("telematics_internal"));
+  });
+});
