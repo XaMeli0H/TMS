@@ -1,0 +1,150 @@
+import Link from "next/link";
+import { Fragment, type ReactNode } from "react";
+import { ArchiveButton } from "@/components/masterdata/archive-button";
+import { AuditFeed } from "@/components/masterdata/audit-feed";
+import { DetailSection, KeyValues } from "@/components/masterdata/detail-blocks";
+import { ExpiryValue } from "@/components/masterdata/expiry-value";
+import type { DetailCtx, FormCtx } from "@/components/masterdata/master-list-page";
+import { StatusLabel } from "@/components/masterdata/status-label";
+import { DetailPanel } from "@/components/shell/detail-panel";
+import { buttonClass } from "@/components/ui/button";
+import { Pill } from "@/components/ui/pill";
+import { setDriverArchived } from "@/lib/actions/drivers";
+import { listTeamOptions } from "@/lib/drivers/filters";
+import { DRIVER_LIST_COLUMNS } from "@/lib/drivers/list";
+import { DRIVER_FIELDS, DRIVER_STATUSES, DRIVERS_TABLE, driverName, driverTypeText } from "@/lib/drivers/model";
+import { formatDate } from "@/lib/format/datetime";
+import { formatUsPhone } from "@/lib/format/us";
+import { listMemberOptions } from "@/lib/masterdata/member-options";
+import { createClient } from "@/lib/supabase/server";
+import type { DriverListRow } from "@/types/database";
+import { DriverForm } from "./driver-form";
+
+/** One driver of the active room from driver_list (with the team and fleet manager names), or null: another room's driver is not found. */
+async function loadDriver(id: string, organizationId: string): Promise<DriverListRow | null> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.from("driver_list").select(DRIVER_LIST_COLUMNS).eq("id", id).eq("organization_id", organizationId).maybeSingle();
+  if (error) {
+    console.error("[drivers] load failed:", error.code, error.message);
+    throw new Error("driver load failed");
+  }
+  return (data as unknown as DriverListRow | null) ?? null;
+}
+
+const dash = (v: ReactNode) => (v === null || v === undefined || v === "" ? <span className="text-muted">—</span> : v);
+const day = (v: string | null) => dash(v ? formatDate(v) : null);
+
+/**
+ * The panel's sections, in order. Each is its own entry, so a later section
+ * (Task 4: the current truck and trailer) is one more entry here.
+ */
+function driverSections(d: DriverListRow, c: DetailCtx): { key: string; node: ReactNode }[] {
+  const home = [d.home_city, d.home_state].filter(Boolean).join(", ");
+  return [
+    {
+      key: "contact",
+      node: (
+        <DetailSection title="Contact">
+          <KeyValues
+            rows={[
+              { label: DRIVER_FIELDS.phone.label, value: dash(d.phone ? <a href={`tel:${d.phone}`}>{formatUsPhone(d.phone)}</a> : null) },
+              { label: DRIVER_FIELDS.email.label, value: dash(d.email ? <a href={`mailto:${d.email}`}>{d.email}</a> : null) },
+              { label: "Home", value: dash(home) },
+            ]}
+          />
+        </DetailSection>
+      ),
+    },
+    {
+      key: "license",
+      node: (
+        <DetailSection title="License and medical">
+          <KeyValues
+            rows={[
+              { label: "CDL", value: dash([d.cdl_number, d.cdl_state].filter(Boolean).join(" · ")) },
+              { label: DRIVER_FIELDS.cdl_expires_on.label, value: <ExpiryValue date={d.cdl_expires_on} today={c.today} /> },
+              { label: DRIVER_FIELDS.medical_card_expires_on.label, value: <ExpiryValue date={d.medical_card_expires_on} today={c.today} /> },
+            ]}
+          />
+        </DetailSection>
+      ),
+    },
+    {
+      key: "employment",
+      node: (
+        <DetailSection title="Employment">
+          <KeyValues
+            rows={[
+              { label: DRIVER_FIELDS.status.label, value: <StatusLabel value={d.status} options={DRIVER_STATUSES} /> },
+              { label: DRIVER_FIELDS.driver_type.label, value: driverTypeText(d.driver_type) },
+              { label: DRIVER_FIELDS.team_id.label, value: dash(d.team_id ? <Link href={`/drivers/teams?id=${d.team_id}`}>{d.team_name ?? "Team"}</Link> : null) },
+              { label: DRIVER_FIELDS.fleet_manager_member_id.label, value: dash(d.fleet_manager_name) },
+              { label: DRIVER_FIELDS.hired_on.label, value: day(d.hired_on) },
+              ...(d.terminated_on ? [{ label: DRIVER_FIELDS.terminated_on.label, value: day(d.terminated_on) }] : []),
+              { label: DRIVER_FIELDS.external_driver_id.label, value: dash(d.external_driver_id) },
+            ]}
+          />
+        </DetailSection>
+      ),
+    },
+    {
+      key: "notes",
+      node: d.notes ? (
+        <DetailSection title="Notes">
+          <p className="m-0 whitespace-pre-wrap break-words text-text2">{d.notes}</p>
+        </DetailSection>
+      ) : null,
+    },
+    {
+      key: "changes",
+      node: <AuditFeed organizationId={c.organizationId} entityType={DRIVERS_TABLE.entityType} entityId={d.id} tz={c.tz} fields={DRIVER_FIELDS} />,
+    },
+  ];
+}
+
+/** The driver's DetailPanel for `?id=`: Contact, License and medical, Employment, Notes, Changes. */
+export async function renderDriverDetail(id: string, c: DetailCtx): Promise<ReactNode> {
+  const d = await loadDriver(id, c.organizationId);
+  if (!d) return null;
+  const archived = d.archived_at !== null;
+  return (
+    <DetailPanel
+      key={d.id}
+      title={
+        <>
+          <span className="truncate">{driverName(d)}</span>
+          {archived ? <Pill tone="neutral">Archived</Pill> : null}
+        </>
+      }
+      closeHref={c.closeHref}
+      footer={
+        c.canEdit ? (
+          <>
+            {!archived ? (
+              <Link href={c.href({ edit: d.id, new: null })} scroll={false} className={buttonClass("primary")}>
+                Edit
+              </Link>
+            ) : null}
+            <ArchiveButton id={d.id} archived={archived} action={setDriverArchived} />
+          </>
+        ) : undefined
+      }
+    >
+      <p className="m-0 text-text2">{[d.driver_number, driverTypeText(d.driver_type)].join(" · ")}</p>
+      {driverSections(d, c).map((s) => (
+        <Fragment key={s.key}>{s.node}</Fragment>
+      ))}
+    </DetailPanel>
+  );
+}
+
+/** The create/edit dialog with the room's live teams and active members; an edit of a driver that is gone or archived renders nothing. */
+export async function renderDriverForm(mode: { kind: "new" } | { kind: "edit"; id: string }, c: FormCtx): Promise<ReactNode> {
+  const [row, teams, members] = await Promise.all([
+    mode.kind === "edit" ? loadDriver(mode.id, c.organizationId) : Promise.resolve(null),
+    listTeamOptions(c.organizationId),
+    listMemberOptions(c.organizationId),
+  ]);
+  if (mode.kind === "edit" && (!row || row.archived_at !== null)) return null;
+  return <DriverForm row={row} closeHref={c.closeHref} teams={teams} members={members} />;
+}

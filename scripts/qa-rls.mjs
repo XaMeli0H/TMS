@@ -97,10 +97,13 @@ function must({ data, error }, what) {
 // ── setup and cleanup ─────────────────────────────────────────────────────
 
 async function sweep() {
-  // Leftovers of an interrupted run: rooms first (cascades members, audit, prefs), then users.
-  for (const c of CASES.filter((x) => !x.custom)) {
-    const rooms = must(await svc.from("organizations").select("id").like("name", `${PREFIX} %`), "list rooms");
-    if (rooms.length) must(await svc.from(c.table).delete().in("organization_id", rooms.map((r) => r.id)), `clean ${c.table}`);
+  // Leftovers of an interrupted run: module tables, then rooms (cascades members, audit, prefs), then users.
+  // Tables in reverse case order, so a referencing table (drivers) is emptied before the one it references (teams);
+  // custom cases take part when marked `sweep: true`.
+  const rooms = must(await svc.from("organizations").select("id").like("name", `${PREFIX} %`), "list rooms");
+  const tables = [...new Set(CASES.filter((x) => !x.custom || x.sweep).map((c) => c.table).reverse())];
+  for (const table of tables) {
+    if (rooms.length) must(await svc.from(table).delete().in("organization_id", rooms.map((r) => r.id)), `clean ${table}`);
   }
   must(await svc.from("organizations").delete().like("name", `${PREFIX} %`), "delete rooms");
   for (let page = 1; ; page++) {

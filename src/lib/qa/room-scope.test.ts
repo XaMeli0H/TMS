@@ -21,6 +21,11 @@ const ROOM_TABLES = new Set<string>([
   "trucks",
   // ── Phase 1 Task 2 ──
   "trailers",
+  // ── Phase 1 Task 3 ──
+  "teams",
+  "drivers",
+  "driver_list",
+  "team_list",
 ]);
 
 /** Generic-layer files that may call `.from(<expression>)`, each with the unit test that proves the room filter. */
@@ -172,10 +177,40 @@ function roomRelations(sql: string): Set<string> {
   for (const m of sql.matchAll(new RegExp(String.raw`alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?${T}[^;]*add\s+column\s+(?:if\s+not\s+exists\s+)?organization_id\b`, "gi"))) {
     out.add(m[1].toLowerCase());
   }
+  const views: [string, string][] = [];
   for (const m of sql.matchAll(new RegExp(String.raw`create\s+(?:or\s+replace\s+)?(?:materialized\s+)?view\s+${T}[^;]*?\bas\b([^;]*)`, "gi"))) {
     if (/\borganization_id\b/i.test(m[2])) out.add(m[1].toLowerCase());
+    else views.push([m[1].toLowerCase(), m[2]]);
+  }
+  // Phase 1 Task 3: a view that never names organization_id but selects `*` or `alias.*`
+  // of a room relation carries its organization_id all the same (repeated for views on views).
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [name, body] of views) {
+      if (!out.has(name) && starOfRoomRelation(body, out)) {
+        out.add(name);
+        grew = true;
+      }
+    }
   }
   return out;
+}
+
+/** True when `body` (a view's query) selects `*`, or `x.*` where `x` is a room relation or its alias in a from/join. */
+function starOfRoomRelation(body: string, room: Set<string>): boolean {
+  const aliases = new Map<string, string>();
+  const KEYWORDS = /^(on|where|join|left|right|inner|full|cross|natural|lateral|group|order|limit|union|using)$/i;
+  for (const m of body.matchAll(/\b(?:from|join)\s+(?:only\s+)?(?:public\.)?"?(\w+)"?(?:\s+(?:as\s+)?"?(\w+)"?)?/gi)) {
+    const rel = m[1].toLowerCase();
+    aliases.set(rel, rel);
+    if (m[2] && !KEYWORDS.test(m[2])) aliases.set(m[2].toLowerCase(), rel);
+  }
+  if (/\bselect\s+(?:distinct\s+)?\*/i.test(body) && [...aliases.values()].some((r) => room.has(r))) return true;
+  for (const m of body.matchAll(/(?:^|[\s,(])"?(\w+)"?\.\*/g)) {
+    const rel = aliases.get(m[1].toLowerCase());
+    if (rel && room.has(rel)) return true;
+  }
+  return false;
 }
 
 describe("registry completeness", () => {
@@ -190,6 +225,21 @@ describe("registry completeness", () => {
       -- create table public.ghost (organization_id uuid);
     `);
     expect([...roomRelations(sample)].sort()).toEqual(["a", "b", "v_room"]);
+  });
+
+  // Phase 1 Task 3: views that carry organization_id through `*` without naming it.
+  it("the parser finds views that select alias.* or * of a room relation, also views on views (non-vacuity)", () => {
+    const sample = stripSql(`
+      create table public.a (id uuid, organization_id uuid not null, x_id uuid);
+      create table public.x (id uuid, name text);
+      create view public.v_alias with (security_invoker = true) as
+        select d.*, t.name as x_name from public.a d left join public.x t on t.id = d.x_id;
+      create view public.v_plain_star as select * from public.a;
+      create view public.v_on_view as select v.* from public.v_alias v;
+      create view public.v_other_star as select t.* from public.x t join public.a d on d.x_id = t.id;
+      create view public.v_no_room as select * from public.x;
+    `);
+    expect([...roomRelations(sample)].sort()).toEqual(["a", "v_alias", "v_on_view", "v_plain_star"]);
   });
 
   it("every table and view with organization_id is in ROOM_TABLES or ROOM_EXEMPT (with a reason)", () => {

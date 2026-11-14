@@ -1,5 +1,5 @@
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { DataGrid } from "@/components/grid/data-grid";
 import { TopBar } from "@/components/shell/top-bar";
 import { buttonClass } from "@/components/ui/button";
@@ -135,7 +135,9 @@ export async function MasterListPage<Row extends { id: string }>(p: {
         />
         {detail}
       </div>
-      {form}
+      {/* Keyed per row ("new" or the edited id): moving from one row's edit to another's remounts the
+          form, so EntityForm's memory of a saved row never carries over to the next row. */}
+      {form && mode ? <Fragment key={mode.kind === "new" ? "new" : mode.id}>{form}</Fragment> : null}
     </>
   );
 }

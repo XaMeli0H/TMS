@@ -33,6 +33,11 @@ const MESSAGES: Record<string, string> = {
   restore_duplicate: "Another active record already uses this number. Change or archive it first, then restore.",
   too_many_rows: "Too many rows to export. Narrow the list with filters and try again.",
   // ── end Phase 1 Task 1 ──
+  // ── Phase 1 Task 3: drivers and teams ──
+  before_hire: "Must be on or after the hire date.",
+  invalid_choice: "Choose one of the listed options.",
+  restore_duplicate_name: "Another active team already uses this name. Rename or archive it first, then restore.",
+  // ── end Phase 1 Task 3 ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

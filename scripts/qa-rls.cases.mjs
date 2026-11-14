@@ -47,6 +47,14 @@ export const CASES = [
   { table: "trailers", module: "trailers", custom: trailersRulesCase },
   { table: "trailers", module: "trailers", custom: trailersRoomScopeCase },
   // ── end Phase 1 Task 2 ──
+  // ── Phase 1 Task 3: teams and drivers (teams first: drivers reference them; sweep() walks the cases in reverse) ──
+  { table: "teams", module: "drivers", insertRow: teamRow, patch: { name: "QA renamed team" } },
+  { table: "drivers", module: "drivers", insertRow: driverRow, patch: { notes: "qa" } },
+  { table: "drivers", module: "drivers", custom: driversRulesCase },
+  { table: "drivers", module: "drivers", custom: driversReferencesCase },
+  { table: "drivers", module: "drivers", custom: driversViewsCase },
+  { table: "drivers", module: "drivers", custom: driversRoomScopeCase },
+  // ── end Phase 1 Task 3 ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -627,3 +635,281 @@ async function trailersRoomScopeCase(ctx) {
   }
 }
 // ── end Phase 1 Task 2 ──
+
+// ── Phase 1 Task 3: teams and drivers ───────────────────────────────────────
+
+let teamSeq = 0;
+/** A fresh name on every call: the matrix inserts several teams per room. */
+function teamRow(orgId) {
+  teamSeq += 1;
+  return { organization_id: orgId, name: `QA team ${teamSeq}` };
+}
+
+let driverSeq = 0;
+/** A fresh driver number on every call: the matrix inserts several drivers per room. */
+function driverRow(orgId) {
+  driverSeq += 1;
+  return { organization_id: orgId, driver_number: `QA-D${driverSeq}`, first_name: "Quinn", last_name: `Tester ${driverSeq}` };
+}
+
+/** The membership id of `userId` in `orgId` (service key). */
+async function memberIdOf(ctx, orgId, userId) {
+  const { data, error } = await ctx.svc.from("organization_members").select("id").eq("organization_id", orgId).eq("user_id", userId).single();
+  if (error) throw new Error(`member of ${userId}: ${error.message}`);
+  return data.id;
+}
+
+// Driver numbers and team names: normalised, unique per room among live rows,
+// the same in another room is fine, restoring over a reused one is refused.
+// The column checks (status, type, states, phone, email, termination dates),
+// the default status, no delete, no timestamps, no user_id from clients.
+async function driversRulesCase(ctx) {
+  const { A, B, u, check } = ctx;
+  const { denied, ok, count } = ctx.expect;
+  const insert = (db, T, row) => db.from(T).insert(row).select("id").single();
+  const driver = (row) => ({ organization_id: A, first_name: "Ray", last_name: "Okafor", ...row });
+
+  const first = await insert(u.ownerA.db, "drivers", driver({ driver_number: "D-107" }));
+  await check("owner A inserts driver D-107", async () => ok(first));
+  await check("a second live D-107 in room A is refused", async () => denied(await insert(u.ownerA.db, "drivers", driver({ driver_number: "D-107" })), ["23505"]));
+  await check("an untrimmed or lower-case driver number is refused", async () => {
+    denied(await insert(u.ownerA.db, "drivers", driver({ driver_number: " D-107" })), ["23514"]);
+    denied(await insert(u.ownerA.db, "drivers", driver({ driver_number: "d-108" })), ["23514"]);
+  });
+  await check("owner B inserts D-107 in room B", async () =>
+    ok(await insert(u.ownerB.db, "drivers", { organization_id: B, driver_number: "D-107", first_name: "Ray", last_name: "Okafor" })));
+  await check("archive A's D-107, insert a new one, restoring the old one is refused", async () => {
+    count(await u.ownerA.db.from("drivers").update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 1);
+    ok(await insert(u.ownerA.db, "drivers", driver({ driver_number: "D-107" })));
+    denied(await u.ownerA.db.from("drivers").update({ archived_at: null }).eq("id", first.data.id), ["23505"]);
+  });
+  for (const [label, row] of [
+    ["an unknown driver status", { status: "retired" }],
+    ["an unknown driver type", { driver_type: "lease" }],
+    ["an unknown CDL state", { cdl_state: "XX" }],
+    ["a lower-case home state", { home_state: "il" }],
+    ["a phone not stored as +1XXXXXXXXXX", { phone: "312-555-0143" }],
+    ["an upper-case email", { email: "Ray@Example.test" }],
+    ["terminated without a date", { status: "terminated" }],
+    ["a termination before the hire date", { hired_on: "2026-05-01", terminated_on: "2026-04-30" }],
+  ]) {
+    await check(`${label} is refused`, async () => denied(await insert(u.ownerA.db, "drivers", driver({ driver_number: "QA-DCHK", ...row })), ["23514"]));
+  }
+  await check("a full valid driver is accepted; status defaults to pre_hire, type to company", async () => {
+    ok(
+      await insert(
+        u.ownerA.db,
+        "drivers",
+        driver({ driver_number: "QA-DOK", phone: "+13125550143", email: "ray@example.test", cdl_state: "IL", home_state: "IN", status: "terminated", hired_on: "2024-01-02", terminated_on: "2026-01-02" }),
+      ),
+    );
+    const r = await insert(u.ownerA.db, "drivers", driver({ driver_number: "QA-DDEF" }));
+    ok(r);
+    const row = await u.ownerA.db.from("drivers").select("status, driver_type").eq("id", r.data.id).eq("organization_id", A).single();
+    ok(row);
+    if (row.data.status !== "pre_hire" || row.data.driver_type !== "company") throw new Error(JSON.stringify(row.data));
+  });
+  await check("viewer cannot archive a driver", async () =>
+    count(await u.viewerA.db.from("drivers").update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 0));
+  await check("owner cannot delete a driver or a team", async () => {
+    denied(await u.ownerA.db.from("drivers").delete().eq("id", first.data.id));
+    denied(await u.ownerA.db.from("teams").delete().eq("organization_id", A));
+  });
+  await check("owner cannot set a driver's timestamps or user_id", async () => {
+    denied(await insert(u.ownerA.db, "drivers", driver({ driver_number: "QA-DTS", created_at: "2000-01-01T00:00:00Z" })));
+    denied(await u.ownerA.db.from("drivers").update({ updated_at: "2000-01-01T00:00:00Z" }).eq("id", first.data.id));
+    denied(await insert(u.ownerA.db, "drivers", driver({ driver_number: "QA-DUID", user_id: u.ownerA.id })));
+    denied(await u.ownerA.db.from("drivers").update({ user_id: u.ownerA.id }).eq("id", first.data.id));
+  });
+
+  const north = await insert(u.ownerA.db, "teams", { organization_id: A, name: "North" });
+  await check("owner A inserts team North", async () => ok(north));
+  await check("a second live team named north (any case) in room A is refused", async () =>
+    denied(await insert(u.ownerA.db, "teams", { organization_id: A, name: "north" }), ["23505"]));
+  await check("an untrimmed team name is refused", async () => denied(await insert(u.ownerA.db, "teams", { organization_id: A, name: " North" }), ["23514"]));
+  await check("owner B inserts team North in room B", async () => ok(await insert(u.ownerB.db, "teams", { organization_id: B, name: "North" })));
+  await check("archive North, create another North, restoring the old one is refused", async () => {
+    count(await u.ownerA.db.from("teams").update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", north.data.id), 1);
+    ok(await insert(u.ownerA.db, "teams", { organization_id: A, name: "NORTH" }));
+    denied(await u.ownerA.db.from("teams").update({ archived_at: null }).eq("id", north.data.id), ["23505"]);
+  });
+  await check("viewer cannot insert or rename a team", async () => {
+    denied(await insert(u.viewerA.db, "teams", { organization_id: A, name: "Viewer team" }));
+    count(await u.viewerA.db.from("teams").update({ name: "x" }, { count: "exact" }).eq("id", north.data.id), 0);
+  });
+}
+
+// References stay in the room: a driver (or team) of room A cannot point at a
+// team or a member of room B, also with the key of a user who is in both
+// rooms; references inside the room are accepted.
+async function driversReferencesCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const { denied, ok } = ctx.expect;
+  const insert = (db, T, row) => db.from(T).insert(row).select("id").single();
+  const teamB = (await insert(svc, "teams", { organization_id: B, name: "QA ref team B" })).data;
+  const teamA = (await insert(svc, "teams", { organization_id: A, name: "QA ref team A" })).data;
+  const memberB = await memberIdOf(ctx, B, u.ownerB.id);
+  const memberA = await memberIdOf(ctx, A, u.viewerA.id);
+  const base = { organization_id: A, first_name: "Ref", last_name: "Driver" };
+
+  await check("a driver in room A cannot reference a team of room B", async () =>
+    denied(await insert(u.ownerA.db, "drivers", { ...base, driver_number: "QA-REF1", team_id: teamB.id }), ["23503"]));
+  await check("a driver in room A cannot reference a member of room B", async () =>
+    denied(await insert(u.ownerA.db, "drivers", { ...base, driver_number: "QA-REF2", fleet_manager_member_id: memberB }), ["23503"]));
+  await check("a team in room A cannot have a manager of room B", async () =>
+    denied(await insert(u.ownerA.db, "teams", { organization_id: A, name: "QA ref bad", manager_member_id: memberB }), ["23503"]));
+  await check("even the service key cannot point a driver of A at B's team", async () =>
+    denied(await insert(svc, "drivers", { ...base, driver_number: "QA-REF3", team_id: teamB.id }), ["23503"]));
+  const good = await insert(u.ownerA.db, "drivers", { ...base, driver_number: "QA-REF4", team_id: teamA.id, fleet_manager_member_id: memberA });
+  await check("a driver in room A may reference A's team and A's member", async () => ok(good));
+  await check("moving that driver to B's team by update is refused", async () =>
+    denied(await u.ownerA.db.from("drivers").update({ team_id: teamB.id }).eq("id", good.data.id), ["23503"]));
+  await check("a team in room A may have A's member as manager", async () =>
+    ok(await insert(u.ownerA.db, "teams", { organization_id: A, name: "QA ref good", manager_member_id: memberA })));
+}
+
+// The views: security_invoker (the caller's RLS applies), names of the team
+// and the fleet manager, the live-driver count of the same room, a
+// deactivated manager's name read as null without an error, read-only.
+async function driversViewsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none, ok } = ctx.expect;
+  const must = ({ data, error }, what) => {
+    if (error) throw new Error(`${what}: ${error.message}`);
+    return data;
+  };
+  const email = `qa-rls-manager-${crypto.randomUUID()}@example.test`;
+  const manager = must(await svc.auth.admin.createUser({ email, password: `qa-rls-${crypto.randomUUID()}`, email_confirm: true, user_metadata: { full_name: "Dana Whitfield" } }), "create manager").user;
+  try {
+    const managerMember = must(await svc.from("organization_members").insert({ organization_id: A, user_id: manager.id, module_access: {} }).select("id").single(), "manager membership").id;
+    const team = must(await svc.from("teams").insert({ organization_id: A, name: "QA view team", manager_member_id: managerMember }).select("id").single(), "team");
+    const teamB = must(await svc.from("teams").insert({ organization_id: B, name: "QA view team" }).select("id").single(), "team B");
+    const d = (n, row = {}) => ({ organization_id: A, driver_number: `QA-V${n}`, first_name: "View", last_name: `Driver ${n}`, team_id: team.id, ...row });
+    const d1 = must(await svc.from("drivers").insert(d(1, { fleet_manager_member_id: managerMember })).select("id").single(), "driver 1");
+    must(await svc.from("drivers").insert([d(2), d(3, { archived_at: new Date().toISOString() })]), "drivers 2 and 3");
+    must(await svc.from("drivers").insert({ organization_id: B, driver_number: "QA-V1", first_name: "B", last_name: "Driver", team_id: teamB.id }), "driver B");
+
+    await check("viewer reads driver_list with the team and fleet manager names", async () => {
+      const r = await u.viewerA.db.from("driver_list").select("id, team_name, fleet_manager_name").eq("organization_id", A).eq("id", d1.id).single();
+      ok(r);
+      if (r.data.team_name !== "QA view team" || r.data.fleet_manager_name !== "Dana Whitfield") throw new Error(JSON.stringify(r.data));
+    });
+    await check("team_list counts the room's live drivers only (2 of 3; B's driver not counted) and names the manager", async () => {
+      const r = await u.viewerA.db.from("team_list").select("driver_count, manager_name").eq("organization_id", A).eq("id", team.id).single();
+      ok(r);
+      if (r.data.driver_count !== 2 || r.data.manager_name !== "Dana Whitfield") throw new Error(JSON.stringify(r.data));
+    });
+    await check("member without the module reads 0 rows of both views", async () => {
+      rows(await u.memberA.db.from("driver_list").select("id").eq("organization_id", A), 0);
+      rows(await u.memberA.db.from("team_list").select("id").eq("organization_id", A), 0);
+    });
+    await check("owner B reads 0 rows of A through both views", async () => {
+      rows(await u.ownerB.db.from("driver_list").select("id").eq("organization_id", A), 0);
+      rows(await u.ownerB.db.from("team_list").select("id").eq("organization_id", A), 0);
+    });
+    await check("anon reads nothing from both views", async () => {
+      none(await anon.from("driver_list").select("id"));
+      none(await anon.from("team_list").select("id"));
+    });
+    // No insert or update grant on the views (0004 self-test); Postgres may first answer that a joined view is not updatable (55000).
+    await check("the views are read-only for the owner", async () => {
+      denied(await u.ownerA.db.from("driver_list").update({ notes: "x" }).eq("id", d1.id), ["42501", "55000"]);
+      denied(await u.ownerA.db.from("team_list").insert({ organization_id: A, name: "x" }), ["42501", "55000"]);
+    });
+    await check("a deactivated manager's name reads as null in both views, without an error", async () => {
+      must(await svc.from("organization_members").update({ is_active: false }).eq("id", managerMember), "deactivate");
+      const dl = await u.viewerA.db.from("driver_list").select("fleet_manager_name, fleet_manager_member_id").eq("organization_id", A).eq("id", d1.id).single();
+      ok(dl);
+      if (dl.data.fleet_manager_name !== null || dl.data.fleet_manager_member_id !== managerMember) throw new Error(JSON.stringify(dl.data));
+      const tl = await u.viewerA.db.from("team_list").select("manager_name").eq("organization_id", A).eq("id", team.id).single();
+      ok(tl);
+      if (tl.data.manager_name !== null) throw new Error(JSON.stringify(tl.data));
+    });
+  } finally {
+    await svc.from("drivers").delete().like("driver_number", "QA-V%").in("organization_id", [A, B]);
+    await svc.from("teams").delete().eq("name", "QA view team").in("organization_id", [A, B]);
+    await svc.from("organization_members").delete().eq("user_id", manager.id);
+    await svc.auth.admin.deleteUser(manager.id);
+  }
+}
+
+// Room binding for drivers and teams, as trucksRoomScopeCase, on the views the
+// screens read: one member with drivers view in A and B, the same driver
+// number and team name in each. The page query reproduces the filter set
+// runList emits for the "all" tab (without the search's or()); the detail
+// lookups are driver-detail.tsx's loadDriver and team-detail.tsx's loadTeam.
+async function driversRoomScopeCase(ctx) {
+  const { svc, A, B, check } = ctx;
+  const { ok } = ctx.expect;
+  const { createClient } = await import("@supabase/supabase-js");
+  const opts = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } };
+  const email = `qa-rls-tworooms-drivers-${crypto.randomUUID()}@example.test`;
+  const password = `qa-rls-${crypto.randomUUID()}`;
+  const number = "QA-DROOM";
+  const teamName = "QA room team";
+  const must = ({ data, error }, what) => {
+    if (error) throw new Error(`${what}: ${error.message}`);
+    return data;
+  };
+
+  const user = must(await svc.auth.admin.createUser({ email, password, email_confirm: true }), "create two-room user").user;
+  try {
+    must(
+      await svc.from("organization_members").insert([
+        { organization_id: A, user_id: user.id, module_access: { drivers: "view" } },
+        { organization_id: B, user_id: user.id, module_access: { drivers: "view" } },
+      ]),
+      "memberships",
+    );
+    const [tA, tB] = [
+      must(await svc.from("teams").insert({ organization_id: A, name: teamName }).select("id").single(), "team A"),
+      must(await svc.from("teams").insert({ organization_id: B, name: teamName }).select("id").single(), "team B"),
+    ];
+    const [dA, dB] = [
+      must(await svc.from("drivers").insert({ organization_id: A, driver_number: number, first_name: "Room", last_name: "A", team_id: tA.id }).select("id").single(), "driver A"),
+      must(await svc.from("drivers").insert({ organization_id: B, driver_number: number, first_name: "Room", last_name: "B", team_id: tB.id }).select("id").single(), "driver B"),
+    ];
+    const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, opts);
+    must(await db.auth.signInWithPassword({ email, password }), "sign in two-room user");
+
+    for (const [view, column, value, sortColumn, idA, idB] of [
+      ["driver_list", "driver_number", number, "last_name", dA.id, dB.id],
+      ["team_list", "name", teamName, "name", tA.id, tB.id],
+    ]) {
+      const page = (bound) => {
+        let q = db.from(view).select("id", { count: "exact" });
+        if (bound) q = q.eq("organization_id", A);
+        return q.is("archived_at", null).eq(column, value).order(sortColumn, { ascending: true }).order("id", { ascending: true }).range(0, 49);
+      };
+      await check(`${view}: without the room filter a two-room member sees both rooms (why the layer binds it)`, async () => {
+        const r = await page(false);
+        ok(r);
+        if (r.data.length !== 2) throw new Error(`expected 2 rows, got ${r.data.length}`);
+      });
+      await check(`${view}: the list layer's room-A query returns only A's row, count 1`, async () => {
+        const r = await page(true);
+        ok(r);
+        if (r.data.length !== 1 || r.count !== 1 || r.data[0].id !== idA) throw new Error(JSON.stringify({ rows: r.data, count: r.count }));
+      });
+      await check(`${view}: the detail lookup of B's row under room A finds nothing`, async () => {
+        const r = await db.from(view).select("id").eq("id", idB).eq("organization_id", A).maybeSingle();
+        ok(r);
+        if (r.data !== null) throw new Error(`found ${JSON.stringify(r.data)}`);
+      });
+    }
+    await check("the team options and the team panel's drivers, bound to room A, hold only A's rows", async () => {
+      const teams = await db.from("teams").select("id").eq("organization_id", A).is("archived_at", null).eq("name", teamName);
+      ok(teams);
+      if (teams.data.length !== 1 || teams.data[0].id !== tA.id) throw new Error(JSON.stringify(teams.data));
+      const drivers = await db.from("drivers").select("id").eq("organization_id", A).eq("team_id", tB.id).is("archived_at", null);
+      ok(drivers);
+      if (drivers.data.length !== 0) throw new Error(JSON.stringify(drivers.data));
+    });
+  } finally {
+    await svc.from("drivers").delete().eq("driver_number", number).in("organization_id", [A, B]);
+    await svc.from("teams").delete().eq("name", teamName).in("organization_id", [A, B]);
+    await svc.from("organization_members").delete().eq("user_id", user.id);
+    await svc.auth.admin.deleteUser(user.id);
+  }
+}
+// ── end Phase 1 Task 3 ──
