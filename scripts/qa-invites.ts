@@ -1,0 +1,595 @@
+// The invite flow against the LOCAL Supabase stack (Task 7, fix round 3).
+//
+// Runs the real functions of src/lib/platform/invite-core.ts (the ones
+// src/lib/platform/invites.ts calls with its service client) and checks what
+// they leave in the database and in Auth. Continue and set-password are server
+// actions bound to cookies; this script replays them with the same core calls
+// in the same order (prepareLink, finishLink, verifyOtp on the visitor's own
+// client, bindSession; enrollCheck, updateUser, enroll). To keep the run short
+// the waits between Continue's steps are skipped by moving link_issued_at /
+// prepared_at back with the service client; one check really waits.
+// Throwaway rooms and users are removed afterwards; exits non-zero on any failure.
+import { createHash, randomBytes } from "node:crypto";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { isFreshLinkSession } from "@/lib/auth/link-session";
+import { bindSession, enroll, enrollCheck, finishLink, invite, prepareLink, relink, type InviteRequest } from "@/lib/platform/invite-core";
+import { LINK_DELTA_S } from "@/lib/team/link-timing";
+
+process.loadEnvFile(".env.local");
+const URL_ = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+const PUBLISHABLE = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!;
+const SERVICE = process.env.SUPABASE_SERVICE_ROLE_KEY!;
+if (!URL_ || !PUBLISHABLE || !SERVICE || !process.env.NEXT_PUBLIC_SITE_URL) {
+  console.error("qa-invites needs the Supabase keys and NEXT_PUBLIC_SITE_URL in .env.local (npm run env:local).");
+  process.exit(1);
+}
+const host = new URL(URL_).hostname;
+if (host !== "localhost" && host !== "127.0.0.1") {
+  console.error(`qa-invites refuses to run against ${host}: only localhost or 127.0.0.1.`);
+  process.exit(1);
+}
+
+const PREFIX = "qa-inv";
+const RUN = randomBytes(4).toString("hex");
+const PASSWORD = `${PREFIX}-${randomBytes(12).toString("hex")}`;
+const opts = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } };
+const svc: SupabaseClient = createClient(URL_, SERVICE, opts);
+const email = (tag: string) => `${PREFIX}-${RUN}-${tag}@example.test`;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+let passed = 0;
+const failures: string[] = [];
+async function check(label: string, fn: () => Promise<void>) {
+  try {
+    await fn();
+    passed++;
+    console.log(`PASS invites: ${label}`);
+  } catch (e) {
+    failures.push(label);
+    console.log(`FAIL invites: ${label} — ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+function assert(cond: unknown, msg: string): asserts cond {
+  if (!cond) throw new Error(msg);
+}
+async function refused(p: Promise<unknown>, code: string) {
+  try {
+    await p;
+  } catch (e) {
+    const got = (e as { code?: string }).code;
+    assert(got === code, `expected ${code}, got ${got ?? (e as Error).message}`);
+    return;
+  }
+  throw new Error(`expected ${code}, got success`);
+}
+function must<T>(r: { data: T; error: { message: string } | null }, what: string): T {
+  if (r.error) throw new Error(`${what}: ${r.error.message}`);
+  return r.data;
+}
+
+// ── facts read back ───────────────────────────────────────────────────────
+async function userIdOf(e: string): Promise<string | null> {
+  return must(await svc.rpc("auth_user_by_email", { p_email: e }), "lookup") as string | null;
+}
+async function roomsOf(userId: string | null): Promise<string[]> {
+  if (!userId) return [];
+  const rows = must(await svc.from("organization_members").select("organization_id").eq("user_id", userId), "memberships") as { organization_id: string }[];
+  return rows.map((r) => r.organization_id).sort();
+}
+type ClaimRow = { email: string; organization_id: string; user_id: string | null; link_hash: string | null; enrolled_at: string | null; enroll_session_id: string | null };
+async function claimOf(userId: string): Promise<ClaimRow | null> {
+  return must(await svc.from("invite_claims").select("email, organization_id, user_id, link_hash, enrolled_at, enroll_session_id").eq("user_id", userId).maybeSingle(), "claim") as ClaimRow | null;
+}
+async function claimsByEmail(e: string): Promise<ClaimRow[]> {
+  return must(await svc.from("invite_claims").select("email, organization_id, user_id, link_hash, enrolled_at, enroll_session_id").eq("email", e), "claims") as ClaimRow[];
+}
+async function claimState(room: string, userId: string): Promise<string> {
+  const rows = must(await svc.rpc("team_auth_directory", { p_org: room, p_user_ids: [userId] }), "directory") as { claim_state: string }[];
+  assert(rows.length === 1, `directory rows ${rows.length}`);
+  return rows[0].claim_state;
+}
+async function bannedNow(userId: string): Promise<boolean> {
+  const u = await svc.auth.admin.getUserById(userId);
+  const b = (u.data.user as { banned_until?: string } | null)?.banned_until;
+  return !!b && Date.parse(b) > Date.now();
+}
+async function signIn(e: string, password: string) {
+  return createClient(URL_, PUBLISHABLE, opts).auth.signInWithPassword({ email: e, password });
+}
+async function alive(client: SupabaseClient): Promise<boolean> {
+  return !!(await client.auth.getUser()).data.user;
+}
+/** What a raw access token can do through PostgREST in room `room`: rows read, rows written. */
+async function tokenPower(token: string, room: string): Promise<{ read: number; wrote: number }> {
+  const db = createClient(URL_, PUBLISHABLE, { ...opts, global: { headers: { Authorization: `Bearer ${token}` } } });
+  const r = await db.from("organization_members").select("id").eq("organization_id", room);
+  const w = await db.from("organization_members").update({ title: "qa-inv forged" }, { count: "exact" }).eq("organization_id", room);
+  return { read: r.data?.length ?? 0, wrote: w.count ?? 0 };
+}
+function tokenOf(link: string): string {
+  const u = new URL(link);
+  assert(u.pathname === "/auth/callback" && u.searchParams.get("type") === "invite", `unexpected link ${u.pathname}`);
+  return u.searchParams.get("token_hash")!;
+}
+const sha = (t: string) => createHash("sha256").update(t).digest("hex");
+/** Skips the δ waits: moves the link's issue (and preparation) back in time. */
+async function age(token: string, field: "link_issued_at" | "prepared_at", seconds: number) {
+  const row = must(await svc.from("invite_claims").select(field).eq("link_hash", sha(token)).single(), "age read") as Record<string, string>;
+  must(await svc.from("invite_claims").update({ [field]: new Date(Date.parse(row[field]) - seconds * 1000).toISOString() }).eq("link_hash", sha(token)), "age write");
+}
+
+type Session = { client: SupabaseClient; accessToken: string; sessionId: string; userId: string };
+const sessionIdOf = (t: string) => JSON.parse(Buffer.from(t.split(".")[1], "base64url").toString()).session_id as string;
+
+/** Continue (both steps) as finishFromLink does it; `hook` runs between the steps (race checks). */
+async function continueWithLink(link: string, opts2: { wait?: boolean; hook?: () => Promise<void> } = {}): Promise<Session> {
+  const token = tokenOf(link);
+  if (opts2.wait) await sleep(LINK_DELTA_S * 1000 + 300);
+  else await age(token, "link_issued_at", LINK_DELTA_S + 1);
+  const p = await prepareLink(svc, token);
+  assert(p.status === "ok", `prepare ${p.status}`);
+  await opts2.hook?.();
+  if (opts2.wait) await sleep(LINK_DELTA_S * 1000 + 300);
+  else await age(token, "prepared_at", LINK_DELTA_S + 1);
+  await opts2.hook?.();
+  const f = await finishLink(svc, token);
+  assert(f.status === "ok", `finish ${f.status}`);
+  const client = createClient(URL_, PUBLISHABLE, opts);
+  const v = await client.auth.verifyOtp({ type: "magiclink", token_hash: f.authTokenHash });
+  assert(!v.error && v.data.session && v.data.user?.id === f.userId, `verify: ${v.error?.message}`);
+  const sessionId = sessionIdOf(v.data.session.access_token);
+  assert(await bindSession(svc, f.userId, sessionId), "session not bound");
+  return { client, accessToken: v.data.session.access_token, sessionId, userId: f.userId };
+}
+/** Set-password on our page, as setInitialPassword does it. */
+async function setPasswordOnPage(s: Session, password: string): Promise<"enrolled" | "wrong_session" | "free"> {
+  const binding = await enrollCheck(svc, s.userId, s.sessionId);
+  if (binding === "wrong_session") return "wrong_session";
+  const upd = await s.client.auth.updateUser({ password });
+  assert(!upd.error, `update password: ${upd.error?.message}`);
+  return binding === "bound" ? ((await enroll(svc, s.userId, s.sessionId)) as "enrolled") : "free";
+}
+
+// ── setup and cleanup ─────────────────────────────────────────────────────
+async function sweep() {
+  must(await svc.from("organizations").delete().like("name", `${PREFIX} %`), "delete rooms");
+  for (let page = 1; ; page++) {
+    const { data, error } = await svc.auth.admin.listUsers({ page, perPage: 1000 });
+    if (error) throw new Error(`list users: ${error.message}`);
+    for (const user of data.users) {
+      if (user.email?.startsWith(`${PREFIX}-`) && user.email.endsWith("@example.test")) {
+        const del = await svc.auth.admin.deleteUser(user.id);
+        if (del.error) throw new Error(`delete user: ${del.error.message}`);
+      }
+    }
+    if (data.users.length < 1000) break;
+  }
+}
+async function established(tag: string): Promise<string> {
+  const { data, error } = await svc.auth.admin.createUser({ email: email(tag), password: PASSWORD, email_confirm: true });
+  if (error) throw new Error(`create ${tag}: ${error.message}`);
+  return data.user.id;
+}
+async function signedInClient(e: string, password: string): Promise<{ client: SupabaseClient; accessToken: string }> {
+  const client = createClient(URL_, PUBLISHABLE, opts);
+  const s = await client.auth.signInWithPassword({ email: e, password });
+  assert(!s.error, `sign in ${e}: ${s.error?.message}`);
+  return { client, accessToken: s.data.session!.access_token };
+}
+
+/** Everything that left the flow (outcomes, links): checked at the end for tokens outside the link itself. */
+const emitted: { outcome: string; token: string }[] = [];
+
+async function main() {
+  const [A, B] = (must(await svc.from("organizations").insert([{ name: `${PREFIX} ${RUN} A` }, { name: `${PREFIX} ${RUN} B` }]).select("id, name").order("name"), "rooms") as { id: string }[]).map((r) => r.id);
+  const memberOfA = await established("member-a");
+  must(await svc.from("organization_members").insert({ organization_id: A, user_id: memberOfA, module_access: { admin: "edit" } }), "member of A");
+  const adminOfB = await established("admin-b");
+  must(await svc.from("organization_members").insert({ organization_id: B, user_id: adminOfB, module_access: { admin: "edit" } }), "admin of B");
+  const platform = await established("platform");
+  must(await svc.from("platform_admins").insert({ user_id: platform }), "platform admin");
+  const loner = await established("loner");
+
+  const req = (room: string, e: string, actor: InviteRequest["actor"], addExisting = false, isOwner = false): InviteRequest => ({
+    organizationId: room,
+    email: e,
+    fullName: "QA Person",
+    title: null,
+    moduleAccess: { loads: "view" },
+    isOwner,
+    actor,
+    addExisting,
+  });
+  const roomAdminA = { kind: "room_admin" as const, userId: memberOfA };
+  const roomAdminB = { kind: "room_admin" as const, userId: adminOfB };
+  const platformActor = { kind: "platform" as const, userId: platform };
+  const inviteNoted = async (r: InviteRequest) => {
+    const out = await invite(svc, r);
+    emitted.push({ outcome: JSON.stringify({ ...out, inviteLink: undefined }), token: tokenOf(out.inviteLink) });
+    return out;
+  };
+  const relinkNoted = async (input: Parameters<typeof relink>[1]) => {
+    const out = await relink(svc, input);
+    emitted.push({ outcome: JSON.stringify({ ...out, inviteLink: undefined }), token: tokenOf(out.inviteLink) });
+    return out;
+  };
+
+  // (a), (b): a room never attaches an existing account
+  await check("(a) room B invites the email of room A's member: invite_unavailable, nothing created", async () => {
+    await refused(inviteNoted(req(B, email("member-a"), roomAdminB)), "invite_unavailable");
+    await refused(inviteNoted(req(B, email("member-a"), roomAdminB, true)), "invite_unavailable");
+    assert(JSON.stringify(await roomsOf(memberOfA)) === JSON.stringify([A]), "memberships changed");
+    assert((await claimsByEmail(email("member-a"))).length === 0, "a claim was created");
+    assert(!(await bannedNow(memberOfA)), "the account was locked");
+  });
+  await check("(b) a platform admin's email and an established account in no room: the same refusal, nothing touched", async () => {
+    await refused(inviteNoted(req(B, email("platform"), roomAdminB)), "invite_unavailable");
+    await refused(inviteNoted(req(B, email("loner").toUpperCase(), roomAdminB, true)), "invite_unavailable");
+    assert((await roomsOf(platform)).length === 0 && (await roomsOf(loner)).length === 0, "added to a room");
+    assert(!(await signIn(email("loner"), PASSWORD)).error, "the established account was voided");
+  });
+
+  // (c), (d): claims arbitrate between rooms
+  await check("(c) A's new invite locks the account until Continue; B is refused; A's link works", async () => {
+    const e = email("pending-a");
+    const res = await inviteNoted(req(A, e, roomAdminA));
+    assert(res.kind === "created", `got ${res.kind}`);
+    assert(await bannedNow(res.userId), "the new account is not locked before Continue");
+    await refused(inviteNoted(req(B, e, roomAdminB)), "invite_unavailable");
+    assert(JSON.stringify(await roomsOf(res.userId)) === JSON.stringify([A]), "memberships");
+    const s = await continueWithLink(res.inviteLink);
+    assert(!(await bannedNow(res.userId)), "still banned after Continue");
+    assert((await claimState(A, res.userId)) === "pending_here", "should be Invited until a password is set");
+    const claims = JSON.parse(Buffer.from(s.accessToken.split(".")[1], "base64url").toString());
+    assert(isFreshLinkSession(claims, Math.floor(Date.now() / 1000)), "Continue's session would not reach set-password");
+  });
+  await check("(d) the same new email invited by A and B at once, 6 rounds: one claim, one membership, one working link", async () => {
+    for (let round = 0; round < 6; round++) {
+      const e = email(`race-${round}`);
+      const results = await Promise.allSettled([inviteNoted(req(A, e, roomAdminA)), inviteNoted(req(B, e, roomAdminB))]);
+      const won = results.filter((r) => r.status === "fulfilled");
+      const lost = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+      assert(won.length === 1 && lost.length === 1, `round ${round}: ${won.length} won`);
+      assert((lost[0].reason as { code?: string }).code === "invite_unavailable", `round ${round}: loser got ${(lost[0].reason as { code?: string }).code}`);
+      const winner = (won[0] as PromiseFulfilledResult<Awaited<ReturnType<typeof invite>>>).value;
+      const winnerRoom = results[0].status === "fulfilled" ? A : B;
+      const claims = await claimsByEmail(e);
+      assert(claims.length === 1 && claims[0].organization_id === winnerRoom && claims[0].user_id === winner.userId, `round ${round}: claims`);
+      assert(JSON.stringify(await roomsOf(winner.userId)) === JSON.stringify([winnerRoom]), `round ${round}: memberships`);
+      await continueWithLink(winner.inviteLink);
+    }
+  });
+
+  // resumes
+  await check("a half-finished create (claim, then an unbound unconfirmed user) resumes for its own room; another room is refused", async () => {
+    const e = email("half-done");
+    must(await svc.from("invite_claims").insert({ email: e, organization_id: A, created_by: memberOfA }), "claim");
+    const made = await svc.auth.admin.createUser({ email: e, email_confirm: false });
+    assert(!made.error, "create user");
+    await refused(inviteNoted(req(B, e, roomAdminB)), "invite_unavailable");
+    const res = await inviteNoted(req(A, e, roomAdminA));
+    assert(res.kind === "resumed" && res.userId === made.data.user!.id, `got ${res.kind}`);
+    await continueWithLink(res.inviteLink);
+  });
+  for (const [label, mutate] of [
+    ["created before the claim", async (id: string) => void id],
+    ["already signed in once", async (id: string) => void (await svc.auth.admin.updateUserById(id, { password: PASSWORD, email_confirm: true }), await signIn(email("half-signed"), PASSWORD))],
+    ["confirmed", async (id: string) => void (await svc.auth.admin.updateUserById(id, { email_confirm: true }))],
+  ] as const) {
+    await check(`the half-finished shape is established (refused) when the user was ${label}`, async () => {
+      const tag = label === "already signed in once" ? "half-signed" : `half-${label.split(" ")[0]}`;
+      const e = email(tag);
+      const before = label === "created before the claim";
+      let id = "";
+      if (before) id = (await svc.auth.admin.createUser({ email: e, email_confirm: false })).data.user!.id;
+      if (before) await sleep(20);
+      must(await svc.from("invite_claims").insert({ email: e, organization_id: A, created_by: memberOfA }), "claim");
+      if (!before) id = (await svc.auth.admin.createUser({ email: e, email_confirm: false })).data.user!.id;
+      await mutate(id);
+      await refused(inviteNoted(req(A, e, roomAdminA)), "invite_unavailable");
+      assert((await roomsOf(id)).length === 0 && !(await bannedNow(id)), "the account was touched");
+    });
+  }
+  await check("a create that died before the Auth user is finished by the same room", async () => {
+    const e = email("no-user-yet");
+    must(await svc.from("invite_claims").insert({ email: e, organization_id: A, created_by: memberOfA }), "claim");
+    await refused(inviteNoted(req(B, e, roomAdminB)), "invite_unavailable");
+    assert((await userIdOf(e)) === null, "B created the account");
+    const res = await inviteNoted(req(A, e, roomAdminA));
+    assert(res.kind === "resumed", `got ${res.kind}`);
+    await continueWithLink(res.inviteLink);
+  });
+  await check("a create that died before the membership is resumed; the first link dies", async () => {
+    const e = email("no-member-yet");
+    const first = await inviteNoted(req(A, e, roomAdminA));
+    must(await svc.from("organization_members").delete().eq("user_id", first.userId), "drop membership");
+    const again = await inviteNoted(req(A, e, roomAdminA));
+    assert(again.kind === "resumed" && again.userId === first.userId, `got ${again.kind}`);
+    assert((await prepareLink(svc, tokenOf(first.inviteLink))).status === "invalid", "the first link still works");
+    await continueWithLink(again.inviteLink);
+  });
+  await check("an already-member email gets already_member; the platform issues again for an existing membership", async () => {
+    await refused(inviteNoted(req(A, email("member-a"), roomAdminA)), "already_member");
+    await refused(inviteNoted(req(A, email("member-a"), platformActor)), "already_member");
+  });
+
+  // Continue's refusals
+  await check("Continue: wrong token, too young, step 2 before step 1, step 2 too soon, idempotent step 1, spent, expired", async () => {
+    const res = await inviteNoted(req(A, email("steps"), roomAdminA));
+    const token = tokenOf(res.inviteLink);
+    assert((await prepareLink(svc, randomBytes(32).toString("base64url"))).status === "invalid", "wrong token accepted");
+    assert((await prepareLink(svc, "short")).status === "invalid", "malformed token accepted");
+    assert((await prepareLink(svc, token)).status === "too_young", "a fresh link was prepared");
+    assert((await finishLink(svc, token)).status === "not_prepared", "finish without prepare");
+    await age(token, "link_issued_at", LINK_DELTA_S + 1);
+    const p1 = await prepareLink(svc, token);
+    assert(p1.status === "ok", `prepare ${p1.status}`);
+    assert((await finishLink(svc, token)).status === "too_young", "finish right after prepare");
+    await sleep(1100);
+    const p2 = await prepareLink(svc, token);
+    assert(p2.status === "ok" && p2.preparedAt === p1.preparedAt, "a second press moved prepared_at");
+    await age(token, "prepared_at", LINK_DELTA_S + 1);
+    const f = await finishLink(svc, token);
+    assert(f.status === "ok", `finish ${f.status}`);
+    assert((await prepareLink(svc, token)).status === "invalid" && (await finishLink(svc, token)).status === "invalid", "a spent link was accepted");
+    const old = await relinkNoted({ organizationId: A, userId: res.userId, actor: roomAdminA });
+    await age(tokenOf(old.inviteLink), "link_issued_at", 7 * 24 * 3600 + 5);
+    assert((await prepareLink(svc, tokenOf(old.inviteLink))).status === "expired", "a link older than 7 days was accepted");
+  });
+  await check("Continue really waits δ between the steps (no clock tricks)", async () => {
+    const res = await inviteNoted(req(A, email("real-wait"), roomAdminA));
+    const t0 = Date.now();
+    const s = await continueWithLink(res.inviteLink, { wait: true });
+    assert(Date.now() - t0 >= 2 * LINK_DELTA_S * 1000, "finished early");
+    assert(await alive(s.client), "no session");
+  });
+
+  // Enrolment (D4)
+  await check("Continue alone leaves the account un-enrolled and re-linkable; re-linking locks it and kills the session and the old link", async () => {
+    const e = email("continue-only");
+    const res = await inviteNoted(req(A, e, roomAdminA));
+    const s = await continueWithLink(res.inviteLink);
+    assert((await claimState(A, res.userId)) === "pending_here", "not Invited");
+    const again = await relinkNoted({ organizationId: A, userId: res.userId, actor: roomAdminA });
+    assert(again.kind === "relinked", `got ${again.kind}`);
+    assert(!(await alive(s.client)) && (await tokenPower(s.accessToken, A)).read === 0, "the Continue session survived the re-link");
+    assert(await bannedNow(res.userId), "not locked after the re-link");
+    assert((await prepareLink(svc, tokenOf(res.inviteLink))).status === "invalid", "the old link survived");
+    await continueWithLink(again.inviteLink);
+  });
+  await check("a password set through our page on the bound session enrols; other sessions end; the room can no longer re-link", async () => {
+    const e = email("page-password");
+    const res = await inviteNoted(req(A, e, roomAdminA));
+    const s = await continueWithLink(res.inviteLink);
+    const binding = await enrollCheck(svc, res.userId, s.sessionId);
+    assert(binding === "bound", `binding ${binding}`);
+    assert(!(await s.client.auth.updateUser({ password: PASSWORD })).error, "update password");
+    const other = await signedInClient(e, PASSWORD); // a second session before enrolment completes
+    assert((await enroll(svc, res.userId, s.sessionId)) === "enrolled", "not enrolled");
+    assert(!(await alive(other.client)), "another session survived enrolment");
+    assert(await alive(s.client), "the bound session was ended");
+    assert((await claimState(A, res.userId)) === "enrolled", "still Invited");
+    await refused(relinkNoted({ organizationId: A, userId: res.userId, actor: roomAdminA }), "invite_not_pending");
+  });
+  await check("set-password from a session that is not the bound one is refused; from the bound one it enrols", async () => {
+    const e = email("wrong-session");
+    const res = await inviteNoted(req(A, e, roomAdminA));
+    const bound = await continueWithLink(res.inviteLink);
+    assert(!(await bound.client.auth.updateUser({ password: PASSWORD })).error, "api password");
+    const other = await signedInClient(e, PASSWORD);
+    const otherSession: Session = { client: other.client, accessToken: other.accessToken, sessionId: sessionIdOf(other.accessToken), userId: res.userId };
+    assert((await setPasswordOnPage(otherSession, `${PASSWORD}-x`)) === "wrong_session", "an unbound session may enrol");
+    assert((await enroll(svc, res.userId, otherSession.sessionId)) === "wrong_session", "enrol from another session");
+    assert((await setPasswordOnPage(bound, `${PASSWORD}-final`)) === "enrolled", "the bound session cannot enrol");
+    assert(!(await alive(other.client)), "the other session survived enrolment");
+    assert(!(await signIn(e, `${PASSWORD}-final`)).error && !!(await signIn(e, `${PASSWORD}-x`)).error, "wrong password state");
+  });
+  await check("a password set directly through the Auth API from the bound session does not enrol; the room can still re-link, which voids it", async () => {
+    const e = email("api-password");
+    const res = await inviteNoted(req(A, e, roomAdminA));
+    const s = await continueWithLink(res.inviteLink);
+    assert(!(await s.client.auth.updateUser({ password: PASSWORD })).error, "api password");
+    assert((await claimState(A, res.userId)) === "pending_here", "an API password enrolled the account");
+    await relinkNoted({ organizationId: A, userId: res.userId, actor: roomAdminA });
+    assert(!!(await signIn(e, PASSWORD)).error, "the API password survived the re-link");
+  });
+
+  // Platform add and reset
+  await check("platform: box off → invite_existing_account; platform admin's own account → invite_platform_admin; claim without user → invite_pending_elsewhere", async () => {
+    await refused(inviteNoted(req(A, email("loner"), platformActor)), "invite_existing_account");
+    await refused(inviteNoted(req(A, email("platform"), platformActor, true)), "invite_platform_admin");
+    const e = email("claim-only-b");
+    must(await svc.from("invite_claims").insert({ email: e, organization_id: B, created_by: adminOfB }), "claim");
+    await refused(inviteNoted(req(A, e, platformActor, true)), "invite_pending_elsewhere");
+    assert(!(await signIn(email("platform"), PASSWORD)).error, "the platform admin was voided");
+  });
+  await check("platform add of a seeded-style account (password, no claim): voided, claim created, owner of A", async () => {
+    const res = await inviteNoted(req(A, email("loner"), platformActor, true, true));
+    assert(res.kind === "takeover" && res.voided && res.userId === loner, `got ${res.kind}`);
+    assert(!!(await signIn(email("loner"), PASSWORD)).error, "old password works");
+    const c = await claimOf(loner);
+    assert(c?.organization_id === A && c.enrolled_at === null && c.link_hash !== null, "claim");
+    const again = await inviteNoted(req(A, email("loner"), platformActor, true, true)); // issuing again for the existing membership
+    assert(again.kind === "takeover" && again.memberId === res.memberId, "re-issue made another membership");
+    await continueWithLink(again.inviteLink);
+  });
+  await check("platform Reset access on an established member: voided, membership unchanged; refused to a room admin", async () => {
+    const staff = await established("staff");
+    must(await svc.from("organization_members").insert({ organization_id: A, user_id: staff, module_access: { loads: "edit" } }), "staff");
+    const before = await signedInClient(email("staff"), PASSWORD);
+    await refused(relinkNoted({ organizationId: A, userId: staff, actor: roomAdminA }), "invite_not_pending");
+    const res = await relinkNoted({ organizationId: A, userId: staff, actor: platformActor });
+    assert(res.kind === "reset", `got ${res.kind}`);
+    const m = must(await svc.from("organization_members").select("module_access, is_active").eq("user_id", staff).single(), "m") as { module_access: unknown; is_active: boolean };
+    assert(JSON.stringify(m.module_access) === JSON.stringify({ loads: "edit" }) && m.is_active, "membership changed");
+    assert(!!(await signIn(email("staff"), PASSWORD)).error && !(await alive(before.client)), "old credentials survive");
+    assert((await tokenPower(before.accessToken, A)).read === 0, "the pre-reset token still reads");
+    await continueWithLink(res.inviteLink);
+  });
+
+  // Mismatch (D7) and phone (F4)
+  await check("mismatch: a room admin gets the neutral refusal and nothing is touched; a platform issue re-syncs the claim", async () => {
+    const e = email("tamper");
+    const res = await inviteNoted(req(A, e, roomAdminA));
+    const s = await continueWithLink(res.inviteLink);
+    const moved = email("tamper-moved");
+    assert(!(await svc.auth.admin.updateUserById(res.userId, { email: moved, email_confirm: true })).error, "rename");
+    assert((await claimState(A, res.userId)) === "mismatch", "directory");
+    await refused(relinkNoted({ organizationId: A, userId: res.userId, actor: roomAdminA }), "invite_not_pending");
+    await refused(inviteNoted(req(B, e, roomAdminB)), "invite_unavailable");
+    assert(await alive(s.client), "a room admin's refusal ended the account's session");
+    const out = await relinkNoted({ organizationId: A, userId: res.userId, actor: platformActor });
+    assert(out.kind === "reset", `got ${out.kind}`);
+    assert((await claimOf(res.userId))?.email === moved, "claim not re-synced");
+    assert((await userIdOf(e)) === null, "an account appeared at the old address");
+    await continueWithLink(out.inviteLink);
+  });
+  await check("a self-set phone is refused (SMS confirmations on); an admin-set phone and its identity are cleared by a reset", async () => {
+    const e = email("phone");
+    const id = await established("phone");
+    must(await svc.from("organization_members").insert({ organization_id: A, user_id: id, module_access: {} }), "member");
+    const me = await signedInClient(e, PASSWORD);
+    const self = await me.client.auth.updateUser({ phone: "+15555550111" });
+    assert(!!self.error, "a signed-in user set a phone");
+    assert(!(await svc.auth.admin.updateUserById(id, { phone: "+15555550112", phone_confirm: true })).error, "admin phone");
+    const u1 = (await svc.auth.admin.getUserById(id)).data.user!;
+    assert(!!u1.phone && (u1.identities ?? []).some((i) => i.provider === "phone"), `phone identity not set up: ${JSON.stringify(u1.identities?.map((i) => i.provider))}`);
+    await relinkNoted({ organizationId: A, userId: id, actor: platformActor });
+    const u2 = (await svc.auth.admin.getUserById(id)).data.user!;
+    assert(!u2.phone && !(u2.identities ?? []).some((i) => i.provider !== "email"), `phone or identity left: ${u2.phone} ${JSON.stringify(u2.identities?.map((i) => i.provider))}`);
+  });
+
+  // The race (F1): requests accepted before our commits must not survive them.
+  const race = async (label: string, rounds: number, prepare: (n: number) => Promise<{ e: string; userId: string; room: string; password: string; run: () => Promise<{ inviteLink: string }> }>) => {
+    for (let n = 0; n < rounds; n++) {
+      await check(`race (${label}), round ${n + 1}: nothing accepted before the issue survives it`, async () => {
+        const ctx = await prepare(n);
+        const s0 = await signedInClient(ctx.e, ctx.password);
+        const oldLink = await svc.auth.admin.generateLink({ type: "recovery", email: ctx.e }); // an unused Auth link held by the attacker
+        assert(!oldLink.error, "old link");
+        const tried = new Set<string>([ctx.password]);
+        const tokens = new Set<string>([s0.accessToken]);
+        const gotSessions: SupabaseClient[] = [s0.client];
+        let stop = false;
+        const pw = () => {
+          const p = `${PASSWORD}-loop-${randomBytes(4).toString("hex")}`;
+          tried.add(p);
+          return p;
+        };
+        const loops = [
+          ...[0, 1, 2].map(async () => {
+            while (!stop) for (const c of [...gotSessions]) await c.auth.updateUser({ password: pw() }).catch(() => null);
+          }),
+          (async () => {
+            while (!stop) {
+              for (const p of [...tried].slice(-3)) {
+                const c = createClient(URL_, PUBLISHABLE, opts);
+                const r = await c.auth.signInWithPassword({ email: ctx.e, password: p }).catch(() => null);
+                if (r?.data.session) {
+                  gotSessions.push(c);
+                  tokens.add(r.data.session.access_token);
+                }
+              }
+            }
+          })(),
+          (async () => {
+            while (!stop) {
+              const c = createClient(URL_, PUBLISHABLE, opts);
+              const r = await c.auth.verifyOtp({ type: "recovery", token_hash: oldLink.data.properties!.hashed_token }).catch(() => null);
+              if (r?.data.session) {
+                gotSessions.push(c);
+                tokens.add(r.data.session.access_token);
+              }
+              await sleep(20);
+            }
+          })(),
+        ];
+        await sleep(150);
+        const out = await ctx.run();
+        await sleep(1500); // requests in flight at the issue finish
+        const noPower = async (stage: string) => {
+          for (const t of tokens) {
+            const p = await tokenPower(t, ctx.room);
+            assert(p.read === 0 && p.wrote === 0, `${stage}: a pre-issue or loop token reads ${p.read} / writes ${p.wrote}`);
+          }
+        };
+        assert(await bannedNow(ctx.userId), "not banned after the issue");
+        await noPower("after the issue");
+        const bound = await continueWithLink(out.inviteLink, { hook: () => noPower("between Continue's steps") });
+        stop = true;
+        await Promise.all(loops);
+        const final = `${PASSWORD}-final-${n}`;
+        assert((await setPasswordOnPage(bound, final)) === "enrolled", "bound session could not enrol");
+        await noPower("after enrolment");
+        assert(!(await signIn(ctx.e, final)).error, "the final password does not sign in");
+        for (const p of tried) assert(!!(await signIn(ctx.e, p)).error, "a password tried by the loops signs in");
+        for (const c of gotSessions) assert(!(await alive(c)), "a loop or pre-issue session is alive");
+        assert(await alive(bound.client), "the bound session is gone");
+      });
+    }
+  };
+  await race("platform add, owner", 8, async (n) => {
+    const e = email(`victim-${n}`);
+    const id = await established(`victim-${n}`);
+    must(await svc.from("organization_members").insert({ organization_id: B, user_id: id, module_access: {} }), "in B");
+    return { e, userId: id, room: A, password: PASSWORD, run: () => inviteNoted(req(A, e, platformActor, true, true)) };
+  });
+  await race("platform Reset access", 3, async (n) => {
+    const e = email(`reset-victim-${n}`);
+    const id = await established(`reset-victim-${n}`);
+    must(await svc.from("organization_members").insert({ organization_id: A, user_id: id, module_access: { admin: "edit" } }), "in A");
+    return { e, userId: id, room: A, password: PASSWORD, run: () => relinkNoted({ organizationId: A, userId: id, actor: platformActor }) };
+  });
+  await race("room re-link", 3, async (n) => {
+    const e = email(`relink-victim-${n}`);
+    const res = await inviteNoted(req(A, e, roomAdminA));
+    const s = await continueWithLink(res.inviteLink);
+    assert(!(await s.client.auth.updateUser({ password: PASSWORD })).error, "attacker password");
+    return { e, userId: res.userId, room: A, password: PASSWORD, run: () => relinkNoted({ organizationId: A, userId: res.userId, actor: roomAdminA }) };
+  });
+
+  await check("tokens appear only in their own link: never in an outcome, and only their hash is stored", async () => {
+    assert(emitted.length > 20, `too little to check: ${emitted.length}`);
+    for (const { outcome, token } of emitted) {
+      for (const other of emitted) assert(!outcome.includes(other.token), "a token appeared in an outcome");
+      assert(!outcome.includes(sha(token)), "a link hash appeared in an outcome");
+    }
+    const stored = must(await svc.from("invite_claims").select("link_hash"), "hashes") as { link_hash: string | null }[];
+    for (const { token } of emitted) assert(!stored.some((r) => r.link_hash === token), "a token is stored in clear");
+  });
+}
+
+/** Right after `npm run db:reset` PostgREST may still be loading its schema cache (PGRST002): wait up to 60 s. */
+async function waitForApi() {
+  for (let i = 0; i < 120; i++) {
+    const { error } = await svc.from("organizations").select("id").limit(1);
+    if (!error) return;
+    if (error.code !== "PGRST002" && !/schema cache/i.test(error.message)) throw new Error(`API not usable: ${error.message}`);
+    await sleep(500);
+  }
+  throw new Error("API did not become ready within 60 s");
+}
+
+async function run() {
+  let exitCode = 0;
+  try {
+    await waitForApi();
+    await sweep();
+    await main();
+  } catch (e) {
+    console.error(`qa-invites stopped: ${e instanceof Error ? e.message : String(e)}`);
+    exitCode = 1;
+  } finally {
+    try {
+      await sweep();
+    } catch (e) {
+      console.error(`qa-invites cleanup failed: ${e instanceof Error ? e.message : String(e)}`);
+      exitCode = 1;
+    }
+  }
+  console.log(`\n${passed} passed, ${failures.length} failed`);
+  for (const f of failures) console.log(`  FAIL ${f}`);
+  process.exit(failures.length || exitCode ? 1 : 0);
+}
+
+void run();

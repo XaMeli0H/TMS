@@ -18,6 +18,28 @@ const MESSAGES: Record<string, string> = {
   self_demote: "You can't reduce your own access.",
   link_expired: "This link has expired. Ask your admin for a new one.",
   save_failed: "We could not save that. Try again.",
+  // Team and company settings (Task 7).
+  owner_only: "Only an owner can change an owner or make someone an owner.",
+  cannot_deactivate_self: "You can't deactivate yourself.",
+  member_inactive: "This member is deactivated. Activate them first.",
+  already_member: "This person is already on the team. Find them in the list.",
+  invite_failed: "We could not create the invite. Try again.",
+  invite_not_pending: "A new link can't be made for this person here. Ask the platform administrator if they can't sign in.",
+  invalid_email: "Enter a valid email address.",
+  name_required: "Enter the person's name.",
+  name_too_long: "Keep the name under 120 characters.",
+  title_too_long: "Keep the title under 80 characters.",
+  company_name_required: "Enter the company name.",
+  company_name_too_long: "Keep the company name under 120 characters.",
+  invalid_timezone: "Choose a time zone from the list.",
+  // Task 7, fix round 1.
+  invite_unavailable: "This email can't be invited from this room. Ask the platform administrator to add this person.",
+  invite_platform_admin: "This is a platform administrator's account. Platform administrators enter every company without being added.",
+  invite_existing_account: "An account with this email already exists. Tick Add existing account to add it to this company.",
+  invite_account_mismatch: "This account's email no longer matches the invited address. It can't be added or re-linked from here.",
+  invite_retry: "Something changed while this was being saved. Try again.",
+  invite_pending_elsewhere: "Another company's invite for this email is not finished yet. Try again later.",
+  record_changed: "This was changed by someone else. Reload and try again.",
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

@@ -1,0 +1,317 @@
+// The invite flow itself (spec 5.3; Task 7 rulings R1–R3, D1–D7). It works on a
+// service client handed in by the caller: src/lib/platform/invites.ts is the
+// only place that creates one for it, and scripts/qa-invites.ts runs these very
+// functions against the local stack. Not server-only for that reason; nothing
+// here reads cookies or the session. Callers have passed their guard and pass
+// the room id and the actor from the session.
+//
+// Every link is ours (D2): 32 random bytes, only their sha256 stored on the
+// claim, valid 7 days and once. Issuing it locks the account down in one
+// transaction (migration 0001c, invite_issue: random password, ban, no
+// sessions, tokens, factors or other sign-in routes). The account opens again
+// only through Continue (prepareLink, then finishLink no earlier than δ later),
+// which signs the holder in and binds that session; only that session may set
+// the first password (enroll). The decisions are the pure functions in
+// src/lib/team/invite-policy.ts and src/lib/team/link-timing.ts. A link or token
+// is never stored in clear, logged or audited.
+import { createHash, randomBytes } from "node:crypto";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { ActionError } from "@/lib/actions/action-error";
+import type { ModuleAccess } from "@/lib/rights/modules";
+import { normalizeEmail } from "@/lib/team/invite";
+import { inviteDecision, relinkDecision, type AccountState, type ActorKind } from "@/lib/team/invite-policy";
+import { LINK_DELTA_S, LINK_MAX_AGE_S } from "@/lib/team/link-timing";
+
+type Svc = SupabaseClient;
+
+/** Our link token: base64url of 32 random bytes. */
+export const LINK_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+
+/** Who acts: derived from the session by the caller, never from a form. */
+export type InviteActor = { kind: ActorKind; userId: string };
+
+export type InviteRequest = {
+  /** The acting room (session.organization.id, or the room Task 8 just created). */
+  organizationId: string;
+  email: string;
+  /** Profile name of a new account; an existing account keeps its own. */
+  fullName: string;
+  title: string | null;
+  /** Already sanitised and grant-checked by the caller. */
+  moduleAccess: ModuleAccess;
+  isOwner: boolean;
+  actor: InviteActor;
+  /** The platform-only "Add existing account" box; ignored for a room admin. */
+  addExisting: boolean;
+};
+
+/** What the invite did; recorded in the audit as `outcome`. */
+export type InviteKind = "created" | "resumed" | "takeover";
+
+export type RoomRef = { id: string; name: string };
+
+export type InviteOutcome = {
+  kind: InviteKind;
+  memberId: string;
+  userId: string;
+  /** Always set: our one-time link (7 days, single use). */
+  inviteLink: string;
+  /** An existing account's password, sessions and links were voided (every takeover). */
+  voided: boolean;
+  /** Takeover: the room whose claim the account had before, if any and not this one. */
+  firstInvitedBy: RoomRef | null;
+  /** Takeover: the other rooms the account is a member of (left as they are). */
+  otherRooms: RoomRef[];
+};
+
+/** A re-issued link: "relinked" for this room's own invite, "reset" for any other account (platform only). */
+export type RelinkOutcome = { kind: "relinked" | "reset"; inviteLink: string };
+
+type Facts = { account: AccountState; userId: string | null; claimId: string | null };
+
+type StateRow = {
+  user_id: string | null;
+  claim_id: string | null;
+  claim_organization_id: string | null;
+  claim_user_id: string | null;
+  enrolled: boolean;
+  email_mismatch: boolean;
+  half_finished: boolean;
+  is_platform_admin: boolean;
+  rooms: string[] | null;
+};
+
+const SQL_CODES = ["invite_unavailable", "invite_not_pending", "invite_platform_admin", "invite_account_mismatch", "invalid_input"];
+
+function fail(where: string, detail: unknown): never {
+  console.error(`[invites] ${where}:`, detail);
+  throw new ActionError("invite_failed");
+}
+
+/** A race lost to another request: neutral for a platform admin, R1's refusal for a room admin. */
+function lostRace(actor: ActorKind): never {
+  throw new ActionError(actor === "platform" ? "invite_retry" : "invite_unavailable");
+}
+
+/** sha256 (hex) of a presented token: the only form in which a token reaches the database. */
+export function linkHash(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+function newLink(): { token: string; hash: string; url: string } {
+  const site = process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/+$/, "");
+  if (!site) fail("config", "NEXT_PUBLIC_SITE_URL is not set");
+  const token = randomBytes(32).toString("base64url");
+  return { token, hash: linkHash(token), url: `${site}/auth/callback?${new URLSearchParams({ token_hash: token, type: "invite" }).toString()}` };
+}
+
+async function readFacts(svc: Svc, by: { email?: string; userId?: string }): Promise<Facts> {
+  const { data, error } = await svc.rpc("invite_account_state", { p_email: by.email ?? null, p_user_id: by.userId ?? null });
+  if (error) fail("account state", error.message);
+  const r = ((data ?? []) as StateRow[])[0];
+  if (!r) fail("account state", "no row");
+  return {
+    account: {
+      authUser: r.user_id !== null,
+      claim: r.claim_id ? { organizationId: r.claim_organization_id!, userId: r.claim_user_id } : null,
+      enrolled: r.enrolled,
+      emailMismatch: r.email_mismatch,
+      halfFinished: r.half_finished,
+      isPlatformAdmin: r.is_platform_admin,
+      rooms: r.rooms ?? [],
+    },
+    userId: r.user_id,
+    claimId: r.claim_id,
+  };
+}
+
+/**
+ * D1: locks the account down and gives its claim to `room` with a new link.
+ * Returns the link (shown once) and the room of the previous claim.
+ */
+async function issue(svc: Svc, input: { userId: string; room: string; actor: InviteActor; purpose: "invite" | "relink" }): Promise<{ url: string; previous: string | null }> {
+  const link = newLink();
+  const { data, error } = await svc.rpc("invite_issue", {
+    p_user_id: input.userId,
+    p_org: input.room,
+    p_by: input.actor.userId,
+    p_actor: input.actor.kind,
+    p_purpose: input.purpose,
+    p_link_hash: link.hash,
+  });
+  if (error) {
+    const code = SQL_CODES.find((c) => error.message.includes(c));
+    if (code) {
+      if (code === "invite_account_mismatch") console.error("[invites] an account's email does not match its invite claim; refused", { userId: input.userId });
+      throw new ActionError(code);
+    }
+    fail("issue", error.message);
+  }
+  return { url: link.url, previous: ((data ?? []) as { previous_organization_id: string | null }[])[0]?.previous_organization_id ?? null };
+}
+
+async function membership(svc: Svc, req: InviteRequest, userId: string): Promise<string> {
+  const { data, error } = await svc
+    .from("organization_members")
+    .insert({ organization_id: req.organizationId, user_id: userId, is_owner: req.isOwner, is_active: true, title: req.title, module_access: req.moduleAccess })
+    .select("id")
+    .single();
+  if (!error && data) return (data as { id: string }).id;
+  if (error?.code !== "23505") fail("insert membership", error?.message ?? "no row");
+  // Already a member (a platform admin issuing again, or a concurrent request): keep that row.
+  const existing = await svc.from("organization_members").select("id").eq("organization_id", req.organizationId).eq("user_id", userId).single();
+  if (existing.error || !existing.data) fail("read membership", existing.error?.message ?? "no row");
+  return (existing.data as { id: string }).id;
+}
+
+/** Creates the Auth user for a claim of the acting room (no password; the issue binds it). */
+async function createUser(svc: Svc, req: InviteRequest, email: string, claimId: string, ownClaim: boolean): Promise<string> {
+  const created = await svc.auth.admin.createUser({ email, email_confirm: false, user_metadata: { full_name: req.fullName } });
+  if (created.error || !created.data.user) {
+    if (created.error?.code === "email_exists") {
+      // An account appeared at this address meanwhile, made outside our flow: this request's own claim goes.
+      if (ownClaim) await svc.from("invite_claims").delete().eq("id", claimId).is("user_id", null);
+      lostRace(req.actor.kind);
+    }
+    // The claim stays: the same room can invite this email again to finish.
+    fail("create account", created.error?.code ?? created.error?.status ?? "no user");
+  }
+  return created.data.user.id;
+}
+
+async function roomRefs(svc: Svc, ids: string[]): Promise<RoomRef[]> {
+  if (ids.length === 0) return [];
+  const { data, error } = await svc.from("organizations").select("id, name").in("id", ids).order("name").order("id");
+  if (error) fail("room names", error.message);
+  return (data ?? []) as RoomRef[];
+}
+
+/**
+ * Adds a person to `req.organizationId` as ruled (inviteDecision): a new email
+ * gets a claim, an account and a link; a half-done invite of the same room is
+ * finished; a platform admin who ticks "Add existing account" takes an
+ * existing account over (locked down, new link; again even for an existing
+ * membership). Throws ActionError: already_member, invite_unavailable,
+ * invite_platform_admin, invite_existing_account, invite_pending_elsewhere,
+ * invite_account_mismatch, invite_retry, invite_failed.
+ */
+export async function invite(svc: Svc, req: InviteRequest): Promise<InviteOutcome> {
+  const email = normalizeEmail(req.email);
+  const room = req.organizationId;
+  const actor = req.actor;
+  const facts = await readFacts(svc, { email });
+  const decision = inviteDecision({ account: facts.account, room, actor: actor.kind, addExisting: actor.kind === "platform" && req.addExisting });
+
+  const finish = async (userId: string, kind: InviteKind, previous: string | null, url: string): Promise<InviteOutcome> => {
+    const memberId = await membership(svc, req, userId);
+    if (kind !== "takeover") return { kind, memberId, userId, inviteLink: url, voided: false, firstInvitedBy: null, otherRooms: [] };
+    const [first] = previous && previous !== room ? await roomRefs(svc, [previous]) : [];
+    return { kind, memberId, userId, inviteLink: url, voided: true, firstInvitedBy: first ?? null, otherRooms: await roomRefs(svc, facts.account.rooms.filter((r) => r !== room)) };
+  };
+
+  switch (decision.kind) {
+    case "refuse":
+      throw new ActionError(decision.code);
+    case "already_member":
+      throw new ActionError("already_member");
+    case "create": {
+      const ins = await svc.from("invite_claims").insert({ email, organization_id: room, created_by: actor.userId }).select("id").single();
+      // Someone claimed this email first: it is an existing account now (R1).
+      if (ins.error?.code === "23505") lostRace(actor.kind);
+      if (ins.error || !ins.data) fail("insert claim", ins.error?.message ?? "no row");
+      const userId = await createUser(svc, req, email, (ins.data as { id: string }).id, true);
+      const { url, previous } = await issue(svc, { userId, room, actor, purpose: "invite" });
+      return finish(userId, "created", previous, url);
+    }
+    case "resume": {
+      const userId = decision.step === "create_user" ? await createUser(svc, req, email, facts.claimId!, false) : facts.userId!;
+      const { url, previous } = await issue(svc, { userId, room, actor, purpose: "invite" });
+      return finish(userId, "resumed", previous, url);
+    }
+    case "takeover": {
+      const userId = facts.userId!;
+      const { url, previous } = await issue(svc, { userId, room, actor, purpose: "invite" });
+      return finish(userId, "takeover", previous, url);
+    }
+  }
+}
+
+/**
+ * A fresh link for a member of `organizationId` (relinkDecision, re-checked
+ * under the issue's locks). A platform admin: any active member who is not a
+ * platform admin ("reset" unless it is this room's own invite). A room admin:
+ * only its own not-enrolled invite in no other room. Throws ActionError:
+ * not_found, member_inactive, invite_not_pending, invite_platform_admin,
+ * invite_account_mismatch, invite_failed.
+ */
+export async function relink(svc: Svc, input: { organizationId: string; userId: string; actor: InviteActor }): Promise<RelinkOutcome> {
+  const room = input.organizationId;
+  const member = await svc.from("organization_members").select("is_active").eq("organization_id", room).eq("user_id", input.userId).maybeSingle();
+  if (member.error) fail("read member", member.error.message);
+  if (!member.data) throw new ActionError("not_found");
+  const facts = await readFacts(svc, { userId: input.userId });
+  const verdict = relinkDecision({ account: facts.account, room, actor: input.actor.kind, memberActive: (member.data as { is_active: boolean }).is_active });
+  if (!verdict.ok) throw new ActionError(verdict.code);
+  const { url } = await issue(svc, { userId: input.userId, room, actor: input.actor, purpose: "relink" });
+  return { kind: verdict.kind, inviteLink: url };
+}
+
+// ── Continue and enrolment ────────────────────────────────────────────────
+
+export type PrepareResult = { status: "ok" | "invalid" | "too_young" | "expired"; preparedAt: string | null };
+
+/** Continue, step 1 (no earlier than δ after the issue): ends any session again, keeps the ban. */
+export async function prepareLink(svc: Svc, token: string): Promise<PrepareResult> {
+  if (!LINK_TOKEN_RE.test(token)) return { status: "invalid", preparedAt: null };
+  const { data, error } = await svc.rpc("invite_prepare", { p_link_hash: linkHash(token), p_min_age_s: LINK_DELTA_S, p_max_age_s: LINK_MAX_AGE_S });
+  if (error) fail("prepare", error.message);
+  const r = ((data ?? []) as { status: PrepareResult["status"]; prepared_at: string | null }[])[0];
+  return { status: r?.status ?? "invalid", preparedAt: r?.prepared_at ?? null };
+}
+
+export type FinishResult =
+  | { status: "ok"; userId: string; authTokenHash: string }
+  | { status: "invalid" | "expired" | "not_prepared" | "too_young" | "failed" };
+
+/**
+ * Continue, step 2 (no earlier than δ after step 1): spends our link, opens the
+ * account (fresh random password, no sessions, ban lifted) and mints an Auth
+ * magic-link token for it, which the caller verifies at once on the visitor's
+ * own client. That Auth token goes nowhere else. "failed" after the database
+ * step leaves an account nobody can enter; a new link must be issued.
+ */
+export async function finishLink(svc: Svc, token: string): Promise<FinishResult> {
+  if (!LINK_TOKEN_RE.test(token)) return { status: "invalid" };
+  const { data, error } = await svc.rpc("invite_finish", { p_link_hash: linkHash(token), p_min_age_s: LINK_DELTA_S, p_max_age_s: LINK_MAX_AGE_S });
+  if (error) fail("finish", error.message);
+  const r = ((data ?? []) as { status: string; user_id: string | null; email: string | null }[])[0];
+  if (!r || r.status !== "ok") return { status: (r?.status ?? "invalid") as "invalid" };
+  const minted = await svc.auth.admin.generateLink({ type: "magiclink", email: r.email! });
+  const hashed = minted.data?.properties?.hashed_token;
+  if (minted.error || !hashed || minted.data.user?.id !== r.user_id) {
+    console.error("[invites] could not open the account after Continue:", minted.error?.code ?? minted.error?.status ?? "user mismatch");
+    return { status: "failed" };
+  }
+  return { status: "ok", userId: r.user_id!, authTokenHash: hashed };
+}
+
+/** Binds the session Continue just created; only it may set the first password. */
+export async function bindSession(svc: Svc, userId: string, sessionId: string): Promise<boolean> {
+  const { data, error } = await svc.rpc("invite_bind_session", { p_user_id: userId, p_session_id: sessionId });
+  if (error) fail("bind session", error.message);
+  return data === true;
+}
+
+/** Before a first password is saved: "free" (no pending claim), "bound" (the session Continue created) or "wrong_session". */
+export async function enrollCheck(svc: Svc, userId: string, sessionId: string): Promise<"free" | "bound" | "wrong_session"> {
+  const { data, error } = await svc.rpc("invite_enroll_check", { p_user_id: userId, p_session_id: sessionId });
+  if (error) fail("enrol check", error.message);
+  return data as "free" | "bound" | "wrong_session";
+}
+
+/** After the first password was saved on the bound session: enrols the account; every other session and token goes. */
+export async function enroll(svc: Svc, userId: string, sessionId: string): Promise<"free" | "enrolled" | "wrong_session"> {
+  const { data, error } = await svc.rpc("invite_enroll", { p_user_id: userId, p_session_id: sessionId });
+  if (error) fail("enrol", error.message);
+  return data as "free" | "enrolled" | "wrong_session";
+}

@@ -1,0 +1,85 @@
+"use client";
+
+import { cx } from "@/components/ui/cx";
+import type { AccessLevel, ModuleAccess, ModuleKey } from "@/lib/rights/modules";
+import type { LevelChoice } from "@/lib/team/rules";
+
+export type MatrixRow = { key: ModuleKey; label: string; hint?: string };
+
+const CHOICES: { value: LevelChoice; label: string }[] = [
+  { value: "none", label: "None" },
+  { value: "view", label: "View" },
+  { value: "edit", label: "Edit" },
+];
+
+/**
+ * One row per module (built or future), three choices: None, View, Edit.
+ * Choices the actor may not give are disabled (allowedLevels); the server
+ * checks again. Controlled: the form posts `value` as one JSON field.
+ */
+export function RightsMatrix({
+  rows,
+  value,
+  onChange,
+  allowed,
+  disabled,
+}: {
+  rows: MatrixRow[];
+  value: ModuleAccess;
+  onChange: (next: ModuleAccess) => void;
+  allowed: Record<ModuleKey, Record<LevelChoice, boolean>>;
+  disabled?: boolean;
+}) {
+  const pick = (key: ModuleKey, choice: LevelChoice) => {
+    const next: ModuleAccess = { ...value };
+    if (choice === "none") delete next[key];
+    else next[key] = choice as AccessLevel;
+    onChange(next);
+  };
+
+  return (
+    <table className="w-full border-collapse">
+      <thead>
+        <tr>
+          <th scope="col" className="border-b border-line py-1.5 pr-2 text-left text-label font-normal uppercase tracking-[.06em] text-muted">
+            Module
+          </th>
+          {CHOICES.map((c) => (
+            <th key={c.value} scope="col" className="w-[64px] border-b border-line py-1.5 text-center text-label font-normal uppercase tracking-[.06em] text-muted">
+              {c.label}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((r) => {
+          const current: LevelChoice = value[r.key] ?? "none";
+          return (
+            <tr key={r.key}>
+              <th scope="row" className="border-b border-line2 py-1.5 pr-2 text-left font-normal">
+                <span className="text-text">{r.label}</span>
+                {r.hint ? <span className="ml-2 text-secondary text-muted">{r.hint}</span> : null}
+              </th>
+              {CHOICES.map((c) => {
+                const off = disabled || !allowed[r.key][c.value];
+                return (
+                  <td key={c.value} className="border-b border-line2 py-1.5 text-center">
+                    <input
+                      type="radio"
+                      name={`rights-${r.key}`}
+                      aria-label={`${r.label}: ${c.label}`}
+                      checked={current === c.value}
+                      disabled={off}
+                      onChange={() => pick(r.key, c.value)}
+                      className={cx("size-3.5 accent-[var(--btn-bg)]", off ? "cursor-not-allowed opacity-50" : "cursor-pointer")}
+                    />
+                  </td>
+                );
+              })}
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
