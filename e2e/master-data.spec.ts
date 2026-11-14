@@ -1,0 +1,451 @@
+// The master-data screens end to end (Phase 1, Task 7): trucks, trailers,
+// drivers and their equipment, customers and places, for people with
+// different rights, against the production build and the seeded local stack
+// (scripts/seed-data/master-data.ts). Run with `npm run e2e`, which resets and
+// seeds first.
+//
+// Reruns. Every test also passes on a database an earlier run has used:
+// - rows a test creates have unique names (unique()), and the trucks it makes
+//   are archived again at its end, so the tab counts stay the seed's;
+// - counts are read relative to what the page shows (seeded rows by number,
+//   the badge against the grid's own total), never as a bare literal that a
+//   leftover could move;
+// - the tests that must change a seeded row (truck 1032's vendor, truck 1040,
+//   D-101's truck, D-102's termination) first bring the rows they depend on
+//   to the seed's state (values taken from DEMO_MASTER_DATA, not "whatever was
+//   there"), through the screens, and put the seed's state back in a
+//   `finally`, so a failure at any line leaves the next run passing.
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { DEMO_MASTER_DATA, OTHER_ROOM_MASTER_DATA } from "../scripts/seed-data/master-data";
+import { todayIn } from "../src/lib/format/datetime";
+import { alertWith, expectAccessibleBasics, expectRefused, HOMES, parseCsv, PROFILE, sidebarGroups, signIn, unique, watchPage } from "./helpers";
+
+const TZ = "America/Chicago"; // Demo Carrier's zone (scripts/seed-data/foundation.ts)
+const SEEDED_TRUCKS = DEMO_MASTER_DATA.trucks.map((t) => t.unit_number);
+const SEEDED_ACTIVE_TRUCKS = DEMO_MASTER_DATA.trucks.filter((t) => t.status === "active").map((t) => t.unit_number);
+
+/** A unit number no other run has used: upper case, at most 20 characters. */
+const uniqueUnit = (prefix: string) => unique(prefix).toUpperCase().slice(0, 20);
+
+/** The grid's rows (tr[data-row]) and the footer's total ("1–14 of 14"). */
+const rows = (page: Page) => page.locator("tr[data-row]");
+async function gridTotal(page: Page): Promise<number> {
+  const text = await page.getByText(/^\d+–\d+ of \d+$|^0 of 0$/).first().innerText();
+  return Number(/of (\d+)/.exec(text)![1]);
+}
+/** The number on a tab of the "Views" strip ("Active10" → 10). */
+async function tabCount(page: Page, label: string): Promise<number> {
+  const text = await page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: new RegExp(`^${label}\\d+$`) }).innerText();
+  return Number(text.replace(/\D/g, ""));
+}
+/** The first cells (unit numbers) of the rows shown. */
+async function firstCells(page: Page): Promise<string[]> {
+  return (await rows(page).locator("td:first-child").allInnerTexts()).map((t) => t.trim());
+}
+
+/** Opens a list searched for `q` (all non-archived rows) and returns the one row containing `text`. */
+async function rowOf(page: Page, path: string, q: string, text = q): Promise<Locator> {
+  await page.goto(`${path}?tab=all&q=${encodeURIComponent(q)}`);
+  const row = rows(page).filter({ hasText: text });
+  await expect(row).toHaveCount(1);
+  return row;
+}
+/** Opens a record's panel from its row; returns the panel. */
+async function openPanel(page: Page, row: Locator, title: string | RegExp): Promise<Locator> {
+  await row.getByRole("link").first().click();
+  const panel = page.getByRole("complementary", { name: title });
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
+const driverName = (number: string) => {
+  const d = DEMO_MASTER_DATA.drivers.find((x) => x.fields.driver_number === number)!;
+  return `${d.fields.first_name} ${d.fields.last_name}`;
+};
+/** A seeded driver's panel (searched by number on the All tab). */
+async function driverPanel(page: Page, number: string): Promise<Locator> {
+  return openPanel(page, await rowOf(page, "/drivers", number), driverName(number));
+}
+/** The text of the driver's Truck or Trailer cell in the drivers grid. */
+async function driverCell(page: Page, number: string, column: "Truck" | "Trailer"): Promise<string> {
+  const row = await rowOf(page, "/drivers", number);
+  const headers = (await page.locator("thead th").allInnerTexts()).map((t) => t.trim());
+  return (await row.locator("td").nth(headers.indexOf(column)).innerText()).trim();
+}
+
+/**
+ * In the driver's open panel: Assign (or Change) `type`, choose `unit`, tick
+ * "Take it from …" when asked to, and Assign. Returns the dialog's alert text
+ * when the server refused, else null (the dialog closed).
+ */
+async function assignUnit(page: Page, panel: Locator, type: "truck" | "trailer", unit: string, opts: { takeOver: boolean }): Promise<string | null> {
+  await panel.getByRole("link", { name: new RegExp(`^(Assign|Change) ${type}$`) }).click();
+  const dialog = page.getByRole("dialog", { name: new RegExp(`^Assign ${type} to `) });
+  await expect(dialog).toBeVisible();
+  const select = dialog.getByLabel(type === "truck" ? "Truck" : "Trailer");
+  const value = await select.locator("option").evaluateAll((os, u) => (os as HTMLOptionElement[]).find((o) => o.text === u || o.text.startsWith(`${u} · `))?.value ?? null, unit);
+  expect(value, `${unit} is offered`).not.toBeNull();
+  await select.selectOption(value!);
+  const box = dialog.getByRole("checkbox", { name: /^Take it from / });
+  if (opts.takeOver && (await box.count()) > 0) await box.check();
+  await dialog.getByRole("button", { name: "Assign" }).click();
+  const refusal = dialog.getByRole("alert");
+  await expect(async () => {
+    expect((await dialog.count()) === 0 || (await refusal.count()) > 0).toBe(true);
+  }).toPass();
+  return (await dialog.count()) === 0 ? null : (await refusal.innerText()).trim();
+}
+
+/** Gives `unit` to the seeded driver unless they hold it already (a take-over when someone else does). */
+async function ensureHolds(page: Page, number: string, type: "truck" | "trailer", unit: string): Promise<void> {
+  if ((await driverCell(page, number, type === "truck" ? "Truck" : "Trailer")) === unit) return;
+  const panel = await driverPanel(page, number);
+  expect(await assignUnit(page, panel, type, unit, { takeOver: true })).toBeNull();
+  expect(await driverCell(page, number, type === "truck" ? "Truck" : "Trailer")).toBe(unit);
+}
+
+/** Releases whatever `number` holds (truck and trailer), through the driver's panel. */
+async function releaseAll(page: Page, number: string): Promise<void> {
+  for (const type of ["truck", "trailer"] as const) {
+    if ((await driverCell(page, number, type === "truck" ? "Truck" : "Trailer")) === "—") continue;
+    const panel = await driverPanel(page, number);
+    await panel.getByRole("button", { name: `Release ${type}` }).click();
+    await expect(panel.getByRole("button", { name: `Release ${type}` })).toHaveCount(0);
+  }
+}
+
+/** The seed's holders of the units these tests move: D-101 with 1031 and 27721, D-110 (pre-hire) with nothing, so 1040 is free. */
+async function restoreHolders(page: Page): Promise<void> {
+  await releaseAll(page, "D-110");
+  await ensureHolds(page, "D-101", "truck", "1031");
+  await ensureHolds(page, "D-101", "trailer", "27721");
+}
+
+/** The seed's vendor of a truck (DEMO_MASTER_DATA). */
+const seedVendor = (unit: string) => DEMO_MASTER_DATA.trucks.find((t) => t.unit_number === unit)!.vendor ?? "";
+
+/** Edits the seeded driver's status (and termination date) through the form. */
+async function setDriverStatus(page: Page, number: string, status: "Active" | "Terminated", terminatedOn = ""): Promise<void> {
+  const panel = await driverPanel(page, number);
+  await panel.getByRole("link", { name: "Edit" }).click();
+  const dialog = page.getByRole("dialog", { name: `Edit driver ${driverName(number)}` });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel("Status").selectOption({ label: status });
+  await dialog.getByLabel("Terminated").fill(terminatedOn);
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toHaveCount(0);
+}
+
+/** Back to the seed's state: D-102 active with truck 1032 and trailer 27722. */
+async function restoreD102(page: Page): Promise<void> {
+  await page.goto(`/drivers?tab=all&q=D-102`);
+  if ((await rows(page).filter({ hasText: "D-102" }).innerText()).includes("Terminated")) await setDriverStatus(page, "D-102", "Active");
+  await ensureHolds(page, "D-102", "truck", "1032");
+  await ensureHolds(page, "D-102", "trailer", "27722");
+}
+
+test.describe("the dispatcher (edit on the master-data modules)", () => {
+  test("sees Customers, Places, Drivers, Trucks and Trailers; a member without rights is refused /trucks, never with a server error", async ({ page, browser }) => {
+    const health = watchPage(page);
+    await signIn(page, "dispatch");
+    const nav = page.getByRole("navigation", { name: "Main" });
+    for (const name of ["Drivers", "Trucks", "Trailers", "Customers", "Places"]) await expect(nav.getByRole("link", { name, exact: true })).toBeVisible();
+    for (const path of ["/drivers", "/trucks", "/trailers", "/customers", "/places"]) {
+      await page.goto(path);
+      await expect(rows(page).first()).toBeVisible();
+      await expectAccessibleBasics(page);
+    }
+    health.expectClean();
+
+    const other = await browser.newContext();
+    const nomodules = await other.newPage();
+    await signIn(nomodules, "nomodules");
+    await expectRefused(nomodules, "/trucks", { redirectTo: HOMES.nomodules });
+    expect(HOMES.nomodules).toBe(PROFILE);
+    await other.close();
+  });
+
+  test("trucks: tab counts match the seed; 1031 shows its expired inspection", async ({ page }) => {
+    await signIn(page, "dispatch");
+    await page.goto("/trucks");
+    const active = await firstCells(page);
+    // Every seeded active truck, none of the others; anything else is a leftover of an earlier run and counted as such.
+    expect(active).toEqual(expect.arrayContaining(SEEDED_ACTIVE_TRUCKS));
+    for (const u of SEEDED_TRUCKS.filter((u) => !SEEDED_ACTIVE_TRUCKS.includes(u))) expect(active).not.toContain(u);
+    const activeExtra = active.filter((u) => !SEEDED_TRUCKS.includes(u)).length;
+    expect(await tabCount(page, "Active")).toBe(await gridTotal(page));
+    expect((await tabCount(page, "Active")) - activeExtra).toBe(10);
+
+    await page.goto("/trucks?tab=all");
+    const all = await firstCells(page);
+    expect(all).toEqual(expect.arrayContaining(SEEDED_TRUCKS));
+    expect(await tabCount(page, "All")).toBe(await gridTotal(page));
+    expect((await tabCount(page, "All")) - all.filter((u) => !SEEDED_TRUCKS.includes(u)).length).toBe(14);
+
+    // 1031: inspection expired 12 days ago (seed offset -12): the grid's pill says so.
+    const row = await rowOf(page, "/trucks", "1031");
+    await expect(row).toContainText(/12 days ago|Expired/i);
+  });
+
+  test("trucks: a duplicate unit number is refused under Unit number, keeping the typed VIN; a new truck opens, archives and restores", async ({ page }) => {
+    await signIn(page, "dispatch");
+    await page.goto("/trucks?new=1");
+    let dialog = page.getByRole("dialog", { name: "New truck" });
+    await expect(dialog).toBeVisible();
+    const vin = "7TMSXA00000001041";
+    await dialog.getByLabel("Unit number").fill(" 1041 ");
+    await dialog.getByLabel("VIN").fill(vin);
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(dialog.getByText("Already used by another record in your company.")).toBeVisible();
+    await expect(dialog.getByLabel("Unit number")).toHaveAttribute("aria-invalid", "true");
+    await expect(dialog.getByLabel("VIN")).toHaveValue(vin);
+
+    // A unit number of its own (the brief's "1099", unique per run so a rerun does not collide).
+    const unit = uniqueUnit("q");
+    await page.goto("/trucks?new=1");
+    dialog = page.getByRole("dialog", { name: "New truck" });
+    await dialog.getByLabel("Unit number").fill(unit);
+    await dialog.getByLabel("Make").fill("Volvo");
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page).toHaveURL(/[?&]id=[0-9a-f-]{36}/);
+    const panel = page.getByRole("complementary", { name: `Truck ${unit}` });
+    await expect(panel).toBeVisible();
+
+    await panel.getByRole("button", { name: "Archive" }).click();
+    await expect(panel.getByRole("button", { name: "Restore" })).toBeVisible();
+    await page.goto(`/trucks?tab=archived&q=${unit}`);
+    await expect(rows(page).filter({ hasText: unit })).toHaveCount(1);
+    await page.goto(`/trucks?tab=all&q=${unit}`);
+    await expect(rows(page).filter({ hasText: unit })).toHaveCount(0);
+
+    const archived = await openPanel(page, (await (async () => {
+      await page.goto(`/trucks?tab=archived&q=${unit}`);
+      return rows(page).filter({ hasText: unit });
+    })()), `Truck ${unit}`);
+    await archived.getByRole("button", { name: "Restore" }).click();
+    await expect(archived.getByRole("button", { name: "Archive" })).toBeVisible();
+    await expect(await rowOf(page, "/trucks", unit)).toContainText(unit);
+
+    // Leave the seed's counts as they were.
+    const again = await openPanel(page, await rowOf(page, "/trucks", unit), `Truck ${unit}`);
+    await again.getByRole("button", { name: "Archive" }).click();
+    await expect(again.getByRole("button", { name: "Restore" })).toBeVisible();
+  });
+
+  test("trucks: a concurrent edit is refused as stale and keeps the second person's input", async ({ page, browser }) => {
+    await signIn(page, "dispatch");
+    const row = await rowOf(page, "/trucks", "1032");
+    const id = await row.getAttribute("data-row-id");
+    const editUrl = `/trucks?tab=all&id=${id}&edit=${id}`;
+    const ctxB = await browser.newContext();
+    const b = await ctxB.newPage();
+    await signIn(b, "dispatch");
+
+    await page.goto(editUrl);
+    await b.goto(editUrl);
+    const dialogA = page.getByRole("dialog", { name: "Edit truck 1032" });
+    const dialogB = b.getByRole("dialog", { name: "Edit truck 1032" });
+    // Values of this run, so a rerun changes the row again (an unchanged save would not be stale).
+    const vendorA = `Vendor A ${unique("a")}`;
+    const vendorB = `Vendor B ${unique("b")}`;
+    try {
+      await dialogA.getByLabel("Vendor").fill(vendorA);
+      await dialogA.getByRole("button", { name: "Save" }).click();
+      await expect(dialogA).toHaveCount(0);
+
+      await dialogB.getByLabel("Vendor").fill(vendorB);
+      await dialogB.getByRole("button", { name: "Save" }).click();
+      await expect(alertWith(dialogB, "Someone else changed this record. Reload it and try again.")).toBeVisible();
+      await expect(dialogB.getByLabel("Vendor")).toHaveValue(vendorB);
+
+      // The first save stands.
+      await page.goto(editUrl);
+      await expect(dialogA.getByLabel("Vendor")).toHaveValue(vendorA);
+    } finally {
+      await ctxB.close();
+      // The seed's vendor goes back, whatever happened above.
+      await page.goto(editUrl);
+      if ((await dialogA.getByLabel("Vendor").inputValue()) !== seedVendor("1032")) {
+        await dialogA.getByLabel("Vendor").fill(seedVendor("1032"));
+        await dialogA.getByRole("button", { name: "Save" }).click();
+        await expect(dialogA).toHaveCount(0);
+      }
+    }
+  });
+
+  test("trucks: the filtered export has a header and exactly the rows the grid shows", async ({ page }) => {
+    await signIn(page, "dispatch");
+    await page.goto("/trucks?q=103");
+    await page.locator('summary[aria-label="Ownership filter"]').click();
+    await page.getByRole("link", { name: /^Owned\b.*not selected$/ }).click();
+    await expect(page).toHaveURL(/f\.ownership=owned/);
+    await expect(page.getByText(/Ownership:/)).toBeVisible();
+    const total = await gridTotal(page);
+    expect(total).toBeGreaterThan(0);
+    const shown = await firstCells(page);
+    expect(shown.every((u) => u.includes("103"))).toBe(true);
+
+    const download = page.waitForEvent("download");
+    await page.getByRole("link", { name: "Export" }).click();
+    const file = await (await download).path();
+    const csv = parseCsv(readFileSync(file, "utf8"));
+    expect(csv[0].join(",")).toMatch(/Unit/);
+    expect(csv).toHaveLength(total + 1);
+    for (const u of shown) expect(csv.slice(1).some((r) => r[0] === u)).toBe(true);
+  });
+
+  test("drivers: D-101 shows truck and trailer; truck 1040 (held by nobody) goes to pre-hire D-110", async ({ page }) => {
+    await signIn(page, "dispatch");
+    // From the seed's state, whatever an earlier (failed) run left.
+    await restoreHolders(page);
+    try {
+      expect(await driverCell(page, "D-101", "Truck")).toBe("1031");
+      expect(await driverCell(page, "D-101", "Trailer")).toBe("27721");
+
+      const panel = await driverPanel(page, "D-110");
+      expect(await assignUnit(page, panel, "truck", "1040", { takeOver: false })).toBeNull();
+      expect(await driverCell(page, "D-110", "Truck")).toBe("1040");
+
+      const again = await driverPanel(page, "D-110");
+      await again.getByRole("button", { name: "Release truck" }).click();
+      await expect(again.getByRole("button", { name: "Release truck" })).toHaveCount(0);
+      expect(await driverCell(page, "D-110", "Truck")).toBe("—");
+    } finally {
+      // Back to the seed: 1040 free, D-110 without units, D-101 with his own.
+      await restoreHolders(page);
+    }
+  });
+
+  test("drivers: D-101's truck goes to D-110 only with an explicit take-over; the truck's history lists both", async ({ page }) => {
+    await signIn(page, "dispatch");
+    // From the seed's state, whatever an earlier (failed) run left: D-101 holds 1031, D-110 nothing.
+    await restoreHolders(page);
+    try {
+      const panel = await driverPanel(page, "D-110");
+      const refused = await assignUnit(page, panel, "truck", "1031", { takeOver: false });
+      expect(refused).toBe("This unit is with another driver. Confirm take over to move it.");
+      const dialog = page.getByRole("dialog", { name: /^Assign truck to / });
+      await dialog.getByRole("checkbox", { name: `Take it from ${driverName("D-101")}` }).check();
+      await dialog.getByRole("button", { name: "Assign" }).click();
+      await expect(dialog).toHaveCount(0);
+
+      expect(await driverCell(page, "D-101", "Truck")).toBe("—");
+      expect(await driverCell(page, "D-110", "Truck")).toBe("1031");
+      const truck = await openPanel(page, await rowOf(page, "/trucks", "1031"), "Truck 1031");
+      const now = truck.getByRole("listitem").filter({ hasText: /^Now/ });
+      await expect(now).toContainText(driverName("D-110"));
+      await expect(truck).toContainText("Driver history");
+      await expect(truck.getByRole("link", { name: driverName("D-101") })).not.toHaveCount(0);
+    } finally {
+      // Back to the seed: 1031 with D-101, D-110 without a truck.
+      await restoreHolders(page);
+    }
+    const after = await driverPanel(page, "D-110");
+    await expect(after.getByRole("button", { name: "Release truck" })).toHaveCount(0);
+  });
+
+  test("drivers: terminating D-102 today frees his truck: its panel shows no driver and no Release", async ({ page }) => {
+    await signIn(page, "dispatch");
+    // From the seed's state, whatever an earlier run left: D-102 active with 1032.
+    await restoreD102(page);
+    try {
+      await setDriverStatus(page, "D-102", "Terminated", todayIn(TZ));
+      await expect(await rowOf(page, "/drivers", "D-102")).toContainText("Terminated");
+      const truck = await openPanel(page, await rowOf(page, "/trucks", "1032"), "Truck 1032");
+      const now = truck.getByRole("listitem").filter({ hasText: /^Now/ });
+      await expect(now).toContainText("—");
+      await expect(now).not.toContainText(driverName("D-102"));
+      await expect(truck.getByRole("button", { name: /^Release/ })).toHaveCount(0);
+      // Now in the history (after earlier runs, more than once).
+      await expect(truck.getByRole("link", { name: driverName("D-102") }).first()).toBeVisible();
+    } finally {
+      await restoreD102(page);
+    }
+  });
+
+  test("places: a place without coordinates gets its state's zone, says it has no ETA, and is listed as missing coordinates", async ({ page }) => {
+    await signIn(page, "dispatch");
+    const name = `QA Dock ${unique("p")}`;
+    await page.goto("/places?new=1");
+    const dialog = page.getByRole("dialog", { name: "New place" });
+    await dialog.getByLabel("Name", { exact: true }).fill(name);
+    await dialog.getByLabel("Address").fill("100 Test Dock Rd");
+    await dialog.getByLabel("City").fill("Laredo");
+    await dialog.getByLabel("State").selectOption({ label: "TX · Texas" });
+    await expect(dialog.getByLabel("Time zone").locator("option:checked")).toHaveText("Central");
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(dialog).toHaveCount(0);
+    const panel = page.getByRole("complementary", { name });
+    await expect(panel).toContainText("No coordinates. Stops at this place will show no ETA.");
+    await expect(panel).toContainText("Central");
+    await page.goto(`/places?tab=missing_coordinates&q=${encodeURIComponent(name)}`);
+    await expect(rows(page).filter({ hasText: name })).toHaveCount(1);
+  });
+
+  test("customers: an MC number typed with its prefix is stored as digits; terms default to Net 30", async ({ page }) => {
+    await signIn(page, "dispatch");
+    const name = `QA Broker ${unique("c")}`;
+    // MC numbers are unique among live customers: one of this run's own (eight digits, above any real docket).
+    const mc = String(90_000_000 + Math.floor(Math.random() * 9_999_999));
+    await page.goto("/customers?new=1");
+    const dialog = page.getByRole("dialog", { name: "New customer" });
+    await dialog.getByLabel("Name", { exact: true }).fill(name);
+    await dialog.getByLabel("MC number").fill(`MC-${mc}`);
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(dialog).toHaveCount(0);
+    const panel = page.getByRole("complementary", { name });
+    await expect(panel).toContainText(`MC ${mc}`);
+    await expect(panel).toContainText("Net 30");
+  });
+});
+
+test("accounting (view on loads and customers) sees Customers without editing, and no Trucks", async ({ page }) => {
+  const health = watchPage(page);
+  await signIn(page, "accounting");
+  await expect(page).toHaveURL(HOMES.accounting);
+  await page.goto("/customers");
+  await expect(page.getByRole("heading", { level: 1, name: "Customers" })).toBeVisible();
+  await expect(rows(page).filter({ hasText: "TQL" })).toHaveCount(1);
+  await expect(page.getByRole("link", { name: "New customer", includeHidden: true })).toHaveCount(0);
+  await page.goto("/customers?new=1");
+  await expect(page.getByRole("heading", { level: 1, name: "Customers" })).toBeVisible();
+  await expect(rows(page).filter({ hasText: "TQL" })).toHaveCount(1);
+  await expect(page.getByRole("dialog", { includeHidden: true })).toHaveCount(0);
+  const nav = page.getByRole("navigation", { name: "Main" });
+  await expect(nav.getByRole("link", { name: "Customers" })).toBeVisible();
+  await expect(nav.locator('a[href^="/trucks"]')).toHaveCount(0);
+  expect(await sidebarGroups(page)).not.toContain("Fleet");
+  // A record panel opens read-only.
+  await openPanel(page, rows(page).filter({ hasText: "TQL" }), "TQL");
+  const panel = page.getByRole("complementary", { name: "TQL" });
+  await expect(panel).toContainText("Net 30");
+  await expect(panel.getByRole("link", { name: "Edit", includeHidden: true })).toHaveCount(0);
+  health.expectClean();
+});
+
+test("the other room's owner sees their own truck 1041 and nothing of Demo Carrier's trucks, drivers or places", async ({ page }) => {
+  await signIn(page, "otherOwner");
+  const own = OTHER_ROOM_MASTER_DATA.trucks.find((t) => t.unit_number === "1041")!;
+  const row = await rowOf(page, "/trucks", "1041");
+  await expect(row).toContainText(own.make!);
+  await page.goto("/trucks?tab=all");
+  const units = await firstCells(page);
+  for (const u of SEEDED_TRUCKS.filter((u) => !OTHER_ROOM_MASTER_DATA.trucks.some((t) => t.unit_number === u))) expect(units).not.toContain(u);
+  // The same number in two rooms: only this room's truck, with this room's VIN.
+  await openPanel(page, rows(page).filter({ hasText: "1041" }), "Truck 1041");
+  await expect(page.getByRole("complementary", { name: "Truck 1041" })).toContainText(own.vin!);
+
+  // Their own driver and places first (the page is the real list, not an error shell), then none of Demo Carrier's.
+  await page.goto("/drivers?tab=all");
+  const ownDriver = OTHER_ROOM_MASTER_DATA.drivers[0].fields;
+  await expect(rows(page).filter({ hasText: `${ownDriver.first_name} ${ownDriver.last_name}` })).toHaveCount(1);
+  expect(await gridTotal(page)).toBe(OTHER_ROOM_MASTER_DATA.drivers.length);
+  const body = page.locator("main");
+  for (const d of DEMO_MASTER_DATA.drivers) await expect(body).not.toContainText(`${d.fields.first_name} ${d.fields.last_name}`);
+  await page.goto("/places?tab=all");
+  for (const p of OTHER_ROOM_MASTER_DATA.places) await expect(rows(page).filter({ hasText: p.name })).toHaveCount(1);
+  for (const p of DEMO_MASTER_DATA.places) await expect(rows(page).filter({ hasText: p.name })).toHaveCount(0);
+  await expect(page.locator("main")).not.toContainText("Demo Carrier");
+});

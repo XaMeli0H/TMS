@@ -4,10 +4,14 @@
 // the results of the steps before it. See supabase/seed/README.md.
 import { openLocalSeed } from "./seed-steps/context";
 import { seedFoundation } from "./seed-steps/foundation";
+import { seedLoadsStep } from "./seed-steps/loads";
+import { seedMasterDataStep } from "./seed-steps/master-data";
 
 async function main() {
   const seed = await openLocalSeed();
-  await seedFoundation(seed);
+  const foundation = await seedFoundation(seed);
+  await seedMasterDataStep(seed, foundation);
+  await seedLoadsStep(seed, foundation);
   console.log(seed.summary());
 }
 

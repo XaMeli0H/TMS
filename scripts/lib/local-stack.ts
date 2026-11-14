@@ -8,8 +8,9 @@
 // Before any SQL is sent, checkStack() confirms that the API URL in the
 // environment and the container's published database port both belong to that
 // stack; otherwise SQL would reach one stack while the API calls reach another.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { parseEnv } from "node:util";
 
 export type LocalStack = { workdir: string; configPath: string; projectId: string; apiPort: number; dbPort: number; dbContainer: string };
 
@@ -70,4 +71,65 @@ export function stackMismatch(stack: LocalStack, apiUrl: string, containerDbPort
 export function publishedPort(dockerPortOutput: string): number | null {
   const m = /:(\d+)\s*$/m.exec(dockerPortOutput.trim().split("\n")[0] ?? "");
   return m ? Number(m[1]) : null;
+}
+
+/**
+ * The one check before anything destructive (`npm run seed`, `npm run e2e`'s
+ * reset): null when the API URL in `env` (NEXT_PUBLIC_SUPABASE_URL, from
+ * .env.local) is a local host and belongs to the stack `npm run db:*` would
+ * act on, and that stack's container publishes its database port; otherwise
+ * why not. `dockerDbPort` reads the container's published port and is called
+ * only after the API port has matched, so on a mismatch no container is touched.
+ */
+export function preflightProblem(
+  opts: { env: Record<string, string | undefined>; cwd: string; repoRoot: string },
+  dockerDbPort: (container: string) => number | null,
+): string | null {
+  const apiUrl = opts.env.NEXT_PUBLIC_SUPABASE_URL;
+  if (!apiUrl) return "NEXT_PUBLIC_SUPABASE_URL is not set (locally: npm run env:local).";
+  let host: string;
+  try {
+    host = new URL(apiUrl).hostname;
+  } catch {
+    return `The API URL ${apiUrl} is not a URL.`;
+  }
+  if (host !== "localhost" && host !== "127.0.0.1" && host !== "[::1]") return `The API URL ${apiUrl} is not the local stack (localhost or 127.0.0.1).`;
+  let stack: LocalStack;
+  try {
+    stack = resolveStack(opts);
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
+  const early = stackMismatch(stack, apiUrl, stack.dbPort);
+  if (early) return early;
+  return stackMismatch(stack, apiUrl, dockerDbPort(stack.dbContainer));
+}
+
+/**
+ * Env files that `next build` and `next start` read besides .env.local:
+ * .env.production.local even wins over .env.local. The app under test gets
+ * the vetted values in its process environment (playwright.config.ts), which
+ * beats every file; this check refuses the confusing case anyway.
+ */
+export const OTHER_ENV_FILES = [".env.production.local", ".env.production", ".env"] as const;
+
+/**
+ * Null when none of OTHER_ENV_FILES in `dir` sets NEXT_PUBLIC_SUPABASE_URL to
+ * something other than `vettedUrl`; otherwise why not (the file and its URL).
+ */
+export function envFileConflict(dir: string, vettedUrl: string): string | null {
+  for (const name of OTHER_ENV_FILES) {
+    const path = resolve(dir, name);
+    if (!existsSync(path)) continue;
+    let url: string | undefined;
+    try {
+      url = parseEnv(readFileSync(path, "utf8")).NEXT_PUBLIC_SUPABASE_URL;
+    } catch {
+      return `${path} cannot be read as an env file.`;
+    }
+    if (url !== undefined && url !== vettedUrl) {
+      return `${path} sets NEXT_PUBLIC_SUPABASE_URL=${url}, not the checked ${vettedUrl}: the built app could talk to another project. Remove it or make it match.`;
+    }
+  }
+  return null;
 }

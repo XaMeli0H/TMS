@@ -3,21 +3,29 @@
 // unique names for anything a test creates (unique), the "refused, never a
 // server error" check (expectRefused), the browser-health watcher (watchPage),
 // and the invite-link walk with its two real 20-second waits (walkInviteLink).
+// Where people land and what their menu shows (HOMES, homeFor, menuFor) come
+// from the app's own pure rules over the seeded rights and the room's modules,
+// so they follow as modules get built.
 //
 // The accounts come from the seed (scripts/seed-data/foundation.ts); the
 // password is the seed's one local password. Nothing here reads or writes the
 // database directly: every step goes through the screens.
 import { expect, type Browser, type Locator, type Page, type Response } from "@playwright/test";
-import { DEMO_PASSWORD } from "../scripts/seed-data/foundation";
+import { DEMO_ACCOUNTS, DEMO_PASSWORD, DEMO_ROOMS } from "../scripts/seed-data/foundation";
+import { homePath } from "../src/lib/auth/home";
+import type { SessionContext } from "../src/lib/auth/session";
+import { DEFAULT_ENABLED_MODULES, type ModuleAccess, type ModuleKey } from "../src/lib/rights/modules";
+import { navFor } from "../src/lib/shell/nav";
 import { LINK_DELTA_S } from "../src/lib/team/link-timing";
 
-export type Who = "owner" | "dispatch" | "accounting" | "nomodules" | "platform" | "otherOwner";
+export type Who = "owner" | "dispatch" | "accounting" | "billing" | "nomodules" | "platform" | "otherOwner";
 
 /** The seeded accounts (supabase/seed/README.md). `room` is the only room each one belongs to. */
 export const USERS: Record<Who, { email: string; name: string; room: string | null }> = {
   owner: { email: "owner@demo.tms.local", name: "Dana Whitfield", room: "Demo Carrier" },
   dispatch: { email: "dispatch@demo.tms.local", name: "Luis Ortega", room: "Demo Carrier" },
   accounting: { email: "accounting@demo.tms.local", name: "Priya Nair", room: "Demo Carrier" },
+  billing: { email: "billing@demo.tms.local", name: "Elena Marsh", room: "Demo Carrier" },
   nomodules: { email: "nomodules@demo.tms.local", name: "Sam Brennan", room: "Demo Carrier" },
   platform: { email: "admin@tms.local", name: "Morgan Platt", room: null },
   otherOwner: { email: "owner@other.tms.local", name: "Jordan Reyes", room: "Other Carrier" },
@@ -25,8 +33,56 @@ export const USERS: Record<Who, { email: string; name: string; room: string | nu
 
 export const PASSWORD = DEMO_PASSWORD;
 
-/** Home of every seeded room member in this phase: no module screen is built yet (homePath). */
-export const HOME = "/settings/profile";
+/** Where the app sends a user with no module to show: the profile. */
+export const PROFILE = "/settings/profile";
+
+/** Who someone is, as far as landing and the menu go: platform admin or not, the room's modules, their membership. */
+export type Standing = {
+  platformAdmin?: boolean;
+  /** The active room's switched-on modules; null when the person is in no room. */
+  enabledModules: readonly ModuleKey[] | null;
+  member: { isOwner: boolean; moduleAccess: ModuleAccess } | null;
+};
+
+/** The smallest session the app's pure landing and menu rules read. */
+function sessionOf(x: Standing): SessionContext {
+  const organization = x.enabledModules ? ({ id: "room", name: "room", enabled_modules: [...x.enabledModules] } as unknown as SessionContext["organization"]) : null;
+  const member = x.member ? ({ is_owner: x.member.isOwner, is_active: true, module_access: x.member.moduleAccess } as unknown as SessionContext["member"]) : null;
+  return { isPlatformAdmin: x.platformAdmin === true, organization, member, memberships: [], timezone: "America/Chicago" } as unknown as SessionContext;
+}
+
+/**
+ * The page a person lands on after sign-in, and where a refused page sends
+ * them: the app's own rule (homePath: the first built module that is switched
+ * on in the room and viewable, else the profile) over their standing.
+ */
+export function homeFor(x: Standing): string {
+  return homePath(sessionOf(x));
+}
+
+/** The sidebar groups the app's own menu rule (navFor) gives that standing. */
+export function menuFor(x: Standing): string[] {
+  return navFor(sessionOf(x)).map((g) => g.label);
+}
+
+/** A seeded account's standing, from the seed data itself (rights and the room's modules). */
+export function standingOf(who: Who): Standing {
+  const account = DEMO_ACCOUNTS.find((a) => a.email === USERS[who].email)!;
+  if (!account.membership) return { platformAdmin: account.platformAdmin === true, enabledModules: null, member: null };
+  const room = DEMO_ROOMS.find((r) => r.key === account.membership!.room)!;
+  return { platformAdmin: account.platformAdmin === true, enabledModules: room.enabledModules, member: { isOwner: account.membership.isOwner, moduleAccess: account.membership.moduleAccess } };
+}
+
+/** Landing page of each seeded account. */
+export const HOMES = Object.fromEntries((Object.keys(USERS) as Who[]).map((w) => [w, homeFor(standingOf(w))])) as Record<Who, string>;
+
+/** A room member created by a test in a seeded room (all modules on) or a new room (the default modules), with these rights. */
+export function memberStanding(moduleAccess: ModuleAccess, isOwner = false, enabledModules: readonly ModuleKey[] = DEFAULT_ENABLED_MODULES): Standing {
+  return { enabledModules, member: { isOwner, moduleAccess } };
+}
+
+/** The app's address under test: playwright.config.ts's baseURL (E2E_PORT, 3200 by default). */
+export const BASE_URL = `http://localhost:${Number(process.env.E2E_PORT || 3200)}`;
 
 /** The app's own alert with this text (Next's empty route announcer also has role=alert). */
 export function alertWith(scope: Page | Locator, text: string | RegExp) {
@@ -186,12 +242,51 @@ export async function expectAccessibleBasics(page: Page): Promise<void> {
   expect(unnamed, "form controls without an accessible name").toEqual([]);
 }
 
+/**
+ * The rows of a CSV file (RFC 4180): quoted fields may hold commas, doubled
+ * quotes and line breaks. A leading byte-order mark is dropped; a trailing
+ * line break ends the last row, it does not start an empty one.
+ */
+export function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let quoted = false;
+  const src = text.replace(/^\uFEFF/, "");
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (quoted) {
+      if (c === '"' && src[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else if (c === '"') quoted = false;
+      else field += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ",") {
+      row.push(field);
+      field = "";
+    } else if (c === "\n" || c === "\r") {
+      if (c === "\r" && src[i + 1] === "\n") i++;
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = "";
+    } else field += c;
+  }
+  if (field !== "" || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
+}
+
 /** The one-time link a dialog shows once after an invite or a reset. */
 export async function readOneTimeLink(page: Page): Promise<string> {
   const box = page.getByRole("textbox", { name: "One-time link" });
   await expect(box).toBeVisible();
   const link = await box.inputValue();
-  expect(link).toMatch(/^http:\/\/localhost:3200\/auth\/callback\?token_hash=[A-Za-z0-9_-]{43}&type=invite$/);
+  expect(link.startsWith(`${BASE_URL}/auth/callback?`), link).toBe(true);
+  expect(link.slice(BASE_URL.length)).toMatch(/^\/auth\/callback\?token_hash=[A-Za-z0-9_-]{43}&type=invite$/);
   return link;
 }
 
@@ -204,10 +299,12 @@ const STEP_WAIT_MS = (LINK_DELTA_S + 25) * 1000;
  * that), press Continue until the link is active (the first presses within
  * 20 s of the issue are told to wait), let "Preparing your account" count down
  * and move on by itself, and set the password. Ends on the page the app sends
- * the person to afterwards. Waits by state only: the press that is no longer
- * refused, then the redirect to set-password.
+ * the person to afterwards. Waits by state only: each press's own answer (the
+ * redirect the server action returns: the notice, or step=finish), then the
+ * redirect to set-password. `notYetIssuedAt` (when the link was read) asks for
+ * the early refusal to be shown first, while the link is safely young.
  */
-export async function walkInviteLink(page: Page, link: string, password: string, opts: { expectNotYet?: boolean } = {}): Promise<void> {
+export async function walkInviteLink(page: Page, link: string, password: string, opts: { notYetIssuedAt?: number } = {}): Promise<void> {
   await page.goto(link);
   await expect(page.getByRole("heading", { level: 1, name: "Set your password" })).toBeVisible();
   await page.reload();
@@ -215,18 +312,37 @@ export async function walkInviteLink(page: Page, link: string, password: string,
 
   const notYet = alertWith(page, "This link is not active yet. Try again in a few seconds.");
   const preparing = page.getByRole("heading", { level: 1, name: "Preparing your account" });
-  if (opts.expectNotYet) {
+  const onFinish = (u: URL) => u.pathname === "/auth/callback" && u.searchParams.get("step") === "finish";
+  /** Presses Continue and reads where the server sends the press (Next's action redirect): the finish step, or the notice. */
+  const press = async (): Promise<"accepted" | "refused"> => {
+    const posted = page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/auth/callback");
     await page.getByRole("button", { name: "Continue" }).click();
+    const target = (await posted).headers()["x-action-redirect"] ?? "";
+    if (/[?&]step=finish/.test(target)) return "accepted";
+    expect(target, "a refused press comes back with the notice").toMatch(/[?&]notice=not_yet/);
+    await page.waitForURL((u) => u.searchParams.get("notice") === "not_yet");
     await expect(notYet).toBeVisible();
-    await expect(preparing).toHaveCount(0);
+    return "refused";
+  };
+
+  // "Not active yet" is asserted only while the issue is safely younger than the gap (a busy machine may be slower).
+  if (opts.notYetIssuedAt !== undefined) {
+    const age = Date.now() - opts.notYetIssuedAt;
+    if (age < (LINK_DELTA_S - 8) * 1000) {
+      expect(await press()).toBe("refused");
+      await expect(preparing).toHaveCount(0);
+    } else {
+      // A slow machine must not hide a regression of the early refusal: say so and fail.
+      throw new Error(`"not active yet" cannot be asserted: the link was already ${Math.round(age / 1000)} s old at the first press (limit ${LINK_DELTA_S - 8} s). The machine is too busy for this check; run it again.`);
+    }
   }
-  // Each refused press comes back to this page with the notice; the first accepted one shows "Preparing".
+  // Each refused press comes back to this page with the notice; the first accepted one goes to step=finish.
   await expect(async () => {
-    if (await preparing.isVisible()) return;
-    await page.getByRole("button", { name: "Continue" }).click();
-    await expect(preparing.or(notYet)).toBeVisible({ timeout: 10_000 });
-    await expect(preparing).toBeVisible({ timeout: 1_000 });
+    if (onFinish(new URL(page.url()))) return;
+    expect(await press()).toBe("accepted");
   }).toPass({ timeout: STEP_WAIT_MS, intervals: [2_000] });
+  await page.waitForURL(onFinish);
+  await expect(preparing).toBeVisible();
 
   await expect(page.getByRole("status")).toContainText(/Continuing/);
   await page.waitForURL((u) => u.pathname === "/auth/set-password", { timeout: STEP_WAIT_MS });

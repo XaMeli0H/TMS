@@ -1,0 +1,565 @@
+// The loads screens end to end (Phase 2, Task 8): the list with its tabs,
+// totals and export; the create dialog; the card's next step, status dialog
+// with an entered time, step back and cancel; two pages on one load; the
+// edit of a load on the road; and what people with other rights see. Against
+// the production build and the seeded local stack (scripts/seed-data/loads.ts);
+// `npm run e2e` resets and seeds first.
+//
+// Reruns, and any order of the spec files:
+// - loads a test creates carry a reference of this run (unique());
+// - the tab counts and footer totals are compared with the seed's own numbers
+//   (computed from DEMO_LOADS) only on a fresh database: when the All tab
+//   holds exactly the seeded loads and every Needs billing load is one the seed
+//   left there. Otherwise the test says so and checks what still must hold
+//   (each badge equals its grid's total, the tabs add up);
+// - tests that change SEEDED loads (the five-stop load's next step and its last
+//   window, a Needs billing load's billing) read the state they start from and
+//   put it back in a `finally`; each run adds history lines to those loads but
+//   leaves their status, billing and windows as the seed made them. Cancelling
+//   cannot be undone, so the cancel test cancels a load it creates.
+// - nothing here depends on D-101 or D-102 (the master-data checks move D-101's
+//   truck and terminate D-102 for a while); the new load uses D-109.
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { DEMO_LOADS, OTHER_ROOM_LOADS, type SeedLoad } from "../scripts/seed-data/loads";
+import { addDays, DEMO_MASTER_DATA } from "../scripts/seed-data/master-data";
+import { formatDayTime, todayIn, utcToZonedLocal, zonedTimeToUtc } from "../src/lib/format/datetime";
+import { formatMiles } from "../src/lib/format/distance";
+import { formatCents } from "../src/lib/format/money";
+import { BILLING_TRANSITIONS, billingNoteRequired } from "../src/lib/loads/billing";
+import { zoneLabel } from "../src/lib/loads/card";
+import { estimateLoadedMiles } from "../src/lib/loads/miles";
+import { ACTIVE_STATUSES, BILLING_STATUSES } from "../src/lib/loads/model";
+import { timezoneForState } from "../src/lib/places/timezone";
+import type { BillingStatus } from "../src/types/database";
+import { alertWith, expectAccessibleBasics, expectRefused, HOMES, parseCsv, signIn, unique, watchPage } from "./helpers";
+
+const ROOM_TZ = "America/Chicago";
+const EASTERN = "America/New_York";
+const STALE = "Someone else changed this record. Reload it and try again.";
+const STEP_LABELS = ["Mark assigned", "Start trip", "Arrived at shipper", "Loaded", "Departed shipper", "Arrived at receiver", "Departed receiver", "Mark delivered"];
+const STEP_BUTTON = new RegExp(`^(${STEP_LABELS.join("|")})$`);
+const RESTORE_NOTE = "Put back by the end-to-end check.";
+const FIVE_STOP = DEMO_LOADS.find((l) => l.stops.length === 5)!;
+
+// ── Page helpers ────────────────────────────────────────────────────────────
+
+const rows = (page: Page) => page.locator("tr[data-row]");
+/** The grid's footer total ("1–14 of 14"). */
+async function gridTotal(page: Page): Promise<number> {
+  const text = await page.getByText(/^\d+–\d+ of \d+$|^0 of 0$/).first().innerText();
+  return Number(/of (\d+)/.exec(text)![1]);
+}
+/** The number on a tab of the "Views" strip ("Needs billing8" → 8). */
+async function tabCount(page: Page, label: string): Promise<number> {
+  const text = await page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: new RegExp(`^${label}\\d+$`) }).innerText();
+  return Number(text.replace(/\D/g, ""));
+}
+/** The totals line of the footer ("7 loads · $12,350 linehaul · …"). */
+const footer = (page: Page) => page.getByText(/^\d[\d,]* loads? · /);
+
+/** The open load card (the list's detail panel). */
+const card = (page: Page) => page.getByRole("complementary");
+/** The card's heading: the load number, then its status (and billing once delivered). */
+const cardHeading = (page: Page) => card(page).getByRole("heading", { level: 2 });
+/** The card's "Status history" lines. */
+const historyItems = (page: Page) => card(page).locator("section").filter({ has: page.getByRole("heading", { level: 3, name: "Status history" }) }).getByRole("listitem");
+/** A stop row of the card, by its place name. */
+const stopRow = (page: Page, placeName: string) => card(page).locator("li[data-stop]").filter({ hasText: placeName });
+
+/** The rows a search for `ref` finds in `tab` (search covers the customer reference, a hidden column). */
+async function searchRef(page: Page, ref: string, tab = "all"): Promise<Locator> {
+  await page.goto(`/loads?tab=${tab}&q=${encodeURIComponent(ref)}`);
+  await expect(page.getByRole("heading", { level: 1, name: "Loads" })).toBeVisible();
+  await expect(page.getByText(`Search: ${ref}`)).toBeVisible();
+  return rows(page);
+}
+
+/** Opens the card of the load with customer reference `ref` from the All tab (or `tab`); returns its URL. */
+async function openLoad(page: Page, ref: string, tab = "all"): Promise<string> {
+  const row = await searchRef(page, ref, tab);
+  await expect(row).toHaveCount(1);
+  await row.getByRole("link").first().click();
+  await expect(page).toHaveURL(/[?&]id=[0-9a-f-]{36}/);
+  await expect(cardHeading(page)).toBeVisible();
+  return page.url();
+}
+
+/** The status label the card shows. */
+async function cardStatus(page: Page): Promise<string> {
+  const text = await cardHeading(page).innerText();
+  const statuses = ["Booked", "Assigned", "En route to shipper", "At shipper", "Loaded", "En route to receiver", "At receiver", "Delivered", "Cancelled"];
+  return statuses.filter((s) => text.includes(s)).sort((a, b) => b.length - a.length)[0];
+}
+
+/** The billing label the card shows (delivered loads). */
+async function cardBilling(page: Page): Promise<BillingStatus> {
+  const text = await cardHeading(page).innerText();
+  const b = BILLING_STATUSES.find((x) => text.includes(x.label));
+  expect(b, `billing in "${text}"`).toBeDefined();
+  return b!.value;
+}
+
+/** Picks an option of an async picker by typing, ArrowDown and Enter. */
+async function pick(scope: Locator, label: string, typed: string, option: string | RegExp): Promise<void> {
+  const box = scope.getByRole("combobox", { name: label });
+  await box.fill(typed);
+  await expect(scope.page().getByRole("option", { name: option }).first()).toBeVisible();
+  await box.press("ArrowDown");
+  await box.press("Enter");
+  await expect(box).toHaveValue(typeof option === "string" ? option : /.+/);
+}
+
+/** "YYYY-MM-DDTHH:mm" of an instant in `tz`. */
+const local = (ms: number, tz: string) => utcToZonedLocal(new Date(ms).toISOString(), tz);
+
+/**
+ * Creates a load through the New load dialog: TQL, the Groveport place two
+ * days ahead 07:00–14:00, the Portland place four days ahead, linehaul
+ * $6,500, and the driver when given. Returns the new card's load number.
+ */
+async function createLoad(page: Page, ref: string, opts: { driver?: { search: string; name: string } } = {}): Promise<string> {
+  await page.goto("/loads");
+  await page.getByRole("link", { name: "New load" }).click();
+  const dialog = page.getByRole("dialog", { name: "New load" });
+  await expect(dialog).toBeVisible();
+  await pick(dialog, "Customer", "tq", "TQL");
+  // The load's own Reference comes first; each stop has one too.
+  await dialog.getByRole("textbox", { name: "Reference", exact: true }).first().fill(ref);
+
+  const pickup = dialog.getByRole("group", { name: /^Stop 1 of 2/ });
+  await pick(pickup, "Place", "grove", "Buckeye Home Goods");
+  const eastToday = todayIn(EASTERN);
+  await pickup.getByLabel("Window start (Eastern time)").fill(`${addDays(eastToday, 2)}T07:00`);
+  await pickup.getByLabel("Window end (Eastern time)").fill(`${addDays(eastToday, 2)}T14:00`);
+  const delivery = dialog.getByRole("group", { name: /^Stop 2 of 2/ });
+  await pick(delivery, "Place", "portland", "Columbia River Lumber");
+  await delivery.getByLabel("Window start (Pacific time)").fill(`${addDays(todayIn("America/Los_Angeles"), 4)}T08:00`);
+
+  // Loaded miles: the estimate from the two places' coordinates.
+  await expect(dialog.getByLabel("Loaded miles")).toHaveValue("2443.6");
+  await expect(dialog.getByText("Estimate: straight line × 1.2").first()).toBeVisible();
+
+  if (opts.driver) {
+    await pick(dialog, "Driver", opts.driver.search, opts.driver.name);
+    await expect(dialog.getByRole("combobox", { name: "Truck" })).toHaveValue("1039");
+    await expect(dialog.getByRole("combobox", { name: "Trailer" })).toHaveValue("27729");
+  }
+  await dialog.getByLabel("Amount ($)").first().fill("6,500");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page).toHaveURL(/[?&]id=[0-9a-f-]{36}/);
+  await expect(cardHeading(page)).toBeVisible();
+  return (await cardHeading(page).locator("span").first().innerText()).trim();
+}
+
+/** Opens "Update status" on the open card and returns the dialog. */
+async function openStatusDialog(page: Page): Promise<Locator> {
+  await card(page).getByRole("link", { name: "Update status" }).click();
+  const dialog = page.getByRole("dialog", { name: "Update status" });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+/** Steps the open card back once, with a note. */
+async function stepBack(page: Page, note: string): Promise<void> {
+  const dialog = await openStatusDialog(page);
+  await dialog.getByLabel("Note", { exact: true }).fill(note);
+  await dialog.getByRole("button", { name: /^Step back to / }).click();
+  await expect(dialog).toHaveCount(0);
+}
+
+/** Presses the card's quick next-step button `label` and waits until the card has moved on. */
+async function quickStep(page: Page, label: string): Promise<void> {
+  const before = await historyItems(page).count();
+  await card(page).getByRole("button", { name: label, exact: true }).click();
+  await expect(historyItems(page)).toHaveCount(before + 1);
+}
+
+/** Sets the open card's billing status through the dialog, one allowed move at a time (with a note where one is needed). */
+async function moveBilling(page: Page, target: BillingStatus): Promise<void> {
+  for (let guard = 0; guard < 5; guard++) {
+    const now = await cardBilling(page);
+    if (now === target) return;
+    // The shortest way along BILLING_TRANSITIONS.
+    const prev = new Map<BillingStatus, BillingStatus>();
+    const queue: BillingStatus[] = [now];
+    while (queue.length) {
+      const b = queue.shift()!;
+      for (const n of BILLING_TRANSITIONS[b]) {
+        if (prev.has(n) || n === now) continue;
+        prev.set(n, b);
+        queue.push(n);
+      }
+    }
+    let next = target;
+    while (prev.get(next) !== now) next = prev.get(next)!;
+    const dialog = await openStatusDialog(page);
+    const label = BILLING_STATUSES.find((b) => b.value === next)!.label;
+    await dialog.getByLabel("Billing").selectOption({ label: billingNoteRequired(now, next) ? `Back to ${label}` : label });
+    if (billingNoteRequired(now, next)) await dialog.getByLabel("Note (required)").fill(RESTORE_NOTE);
+    await dialog.getByRole("button", { name: "Change billing" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(cardHeading(page)).toContainText(label);
+  }
+  throw new Error(`billing did not reach ${target}`);
+}
+
+// ── The seed's own numbers ──────────────────────────────────────────────────
+
+const placeCoords = (name: string) => {
+  const p = DEMO_MASTER_DATA.places.find((x) => x.name === name)!;
+  return { lat: Number(p.lat), lng: Number(p.lng), timezone: p.timezone || timezoneForState(p.state)! };
+};
+const centsOf = (dollars: string) => Math.round(Number(dollars.replace(/,/g, "")) * 100);
+const TAB_RULES: Record<string, (l: SeedLoad) => boolean> = {
+  Active: (l) => ACTIVE_STATUSES.includes(l.target),
+  Booked: (l) => l.target === "booked",
+  Delivered: (l) => l.target === "delivered",
+  "Needs billing": (l) => l.target === "delivered" && ["not_ready", "missing_paperwork", "ready_to_bill"].includes(l.billing),
+  All: () => true,
+  Cancelled: (l) => l.target === "cancelled",
+};
+const TAB_KEYS: Record<string, string> = { Active: "active", Booked: "booked", Delivered: "delivered", "Needs billing": "needs_billing", All: "all", Cancelled: "cancelled" };
+
+/** The footer line the seed's loads of a tab give: count, linehaul, total, loaded miles. */
+function seededFooter(loads: SeedLoad[]): string {
+  const sum = (f: (l: SeedLoad) => number) => loads.reduce((a, l) => a + f(l), 0);
+  const linehaul = sum((l) => l.charges.filter((c) => c.kind === "linehaul").reduce((a, c) => a + centsOf(c.dollars), 0));
+  const total = sum((l) => l.charges.reduce((a, c) => a + centsOf(c.dollars), 0));
+  const tenths = sum((l) => Math.round(estimateLoadedMiles(l.stops.map((s) => placeCoords(s.place))).miles! * 10));
+  return `${loads.length} ${loads.length === 1 ? "load" : "loads"} · ${formatCents(linehaul, { cents: false })} linehaul · ${formatCents(total, { cents: false })} total · ${formatMiles(tenths / 10)} loaded mi`;
+}
+
+// ── The dispatcher ──────────────────────────────────────────────────────────
+
+test.describe("the dispatcher (edit on loads)", () => {
+  test("sees Loads; the tabs and footer totals are the seed's", async ({ page }) => {
+    const health = watchPage(page);
+    await signIn(page, "dispatch");
+    await expect(page).toHaveURL(HOMES.dispatch);
+    await expect(page.getByRole("heading", { level: 1, name: "Loads" })).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Loads", exact: true })).toBeVisible();
+    await expect(rows(page).first()).toBeVisible();
+    await expectAccessibleBasics(page);
+
+    await page.goto("/loads?tab=all");
+    const all = await tabCount(page, "All");
+    const counts = Object.fromEntries(await Promise.all(Object.keys(TAB_RULES).map(async (t) => [t, await tabCount(page, t)] as const)));
+    // Fresh: exactly the seeded loads, none created, cancelled, delivered or billed by a test since.
+    const fresh = all === DEMO_LOADS.length && counts["Needs billing"] === DEMO_LOADS.filter(TAB_RULES["Needs billing"]).length && counts.Cancelled === DEMO_LOADS.filter(TAB_RULES.Cancelled).length;
+    if (fresh) {
+      expect(counts).toEqual({ Active: 7, Booked: 8, Delivered: 12, "Needs billing": 8, All: 30, Cancelled: 3 });
+      for (const tab of Object.keys(TAB_RULES)) {
+        await page.goto(`/loads?tab=${TAB_KEYS[tab]}`);
+        await expect(footer(page)).toHaveText(seededFooter(DEMO_LOADS.filter(TAB_RULES[tab])));
+      }
+    } else {
+      test.info().annotations.push({ type: "not a fresh database", description: `All holds ${all} loads (seed: ${DEMO_LOADS.length}): counts checked against the grids, not the seed` });
+      expect(counts.Active + counts.Booked + counts.Delivered + counts.Cancelled).toBe(all);
+      for (const tab of Object.keys(TAB_RULES)) {
+        await page.goto(`/loads?tab=${TAB_KEYS[tab]}`);
+        expect(await gridTotal(page), tab).toBe(counts[tab]);
+        await expect(footer(page)).toContainText(`${counts[tab]} ${counts[tab] === 1 ? "load" : "loads"} · `);
+      }
+    }
+    health.expectClean();
+  });
+
+  test("creates a load and walks it to delivered: entered times, a refused future time, a step back with a note", async ({ page }) => {
+    test.setTimeout(240_000);
+    await signIn(page, "dispatch");
+    const ref = unique("e2e-walk").toUpperCase();
+    const number = await createLoad(page, ref, { driver: { search: "Whitlock", name: "Andre Whitlock" } });
+    expect(number).toMatch(/^\d{4}-\d{5}$/);
+    expect(number.slice(0, 4)).toBe(todayIn(ROOM_TZ).slice(2, 4) + todayIn(ROOM_TZ).slice(5, 7));
+    // Saved with a driver and a truck: assigned at once.
+    await expect(cardHeading(page)).toContainText("Assigned");
+    await expect(card(page).locator('dt:text-is("Total") + dd')).toHaveText("$6,500.00");
+    await expect(historyItems(page)).toHaveCount(1);
+
+    // Closing a dialog leaves the card open, with a clean URL.
+    await openStatusDialog(page);
+    await page.getByRole("dialog", { name: "Update status" }).getByRole("link", { name: "Close", exact: true }).last().click();
+    await expect(page.getByRole("dialog", { name: "Update status" })).toHaveCount(0);
+    await expect(page).toHaveURL(/[?&]id=[0-9a-f-]{36}$/);
+    await expect(cardHeading(page)).toBeVisible();
+
+    await quickStep(page, "Start trip");
+    await expect(cardHeading(page)).toContainText("En route to shipper");
+
+    // Arrived at shipper, entered in the Groveport place's zone: an hour ahead is refused, 20 minutes ago is taken.
+    let dialog = await openStatusDialog(page);
+    const time = dialog.getByLabel("Time (Eastern time)");
+    const ahead = local(Date.now() + 60 * 60_000, EASTERN);
+    await time.fill(ahead);
+    await dialog.getByRole("button", { name: "Arrived at shipper" }).click();
+    await expect(dialog.getByText("This time is in the future.")).toBeVisible();
+    await expect(time).toHaveValue(ahead);
+    await expect(cardHeading(page)).toContainText("En route to shipper");
+    const entered = local(Date.now() - 20 * 60_000, EASTERN);
+    await time.fill(entered);
+    await dialog.getByRole("button", { name: "Arrived at shipper" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(cardHeading(page)).toContainText("At shipper");
+    const at = zonedTimeToUtc(entered, EASTERN)!;
+    await expect(stopRow(page, "Buckeye Home Goods")).toContainText(`Arrived ${formatDayTime(at, EASTERN)}`);
+    // Entered 20 minutes after it happened: the history says when it was recorded.
+    await expect(historyItems(page).filter({ hasText: /^At shipper/ })).toContainText(` · ${formatDayTime(at, EASTERN)}`);
+    await expect(historyItems(page).filter({ hasText: /^At shipper/ })).toContainText("recorded");
+
+    await quickStep(page, "Loaded");
+    await quickStep(page, "Departed shipper");
+    await quickStep(page, "Arrived at receiver");
+    await expect(cardHeading(page)).toContainText("At receiver");
+
+    // Step back: a note is required.
+    dialog = await openStatusDialog(page);
+    await dialog.getByRole("button", { name: "Step back to En route to receiver" }).click();
+    await expect(dialog.getByText("Add a note.")).toBeVisible();
+    await dialog.getByLabel("Note", { exact: true }).fill("Wrong button");
+    await dialog.getByRole("button", { name: "Step back to En route to receiver" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(cardHeading(page)).toContainText("En route to receiver");
+
+    await quickStep(page, "Arrived at receiver");
+    await quickStep(page, "Mark delivered");
+    await expect(cardHeading(page)).toContainText("Delivered");
+    // Assigned, en route, at shipper, loaded, en route, at receiver, back, at receiver, delivered.
+    await expect(historyItems(page)).toHaveCount(9);
+    await expect(historyItems(page).filter({ hasText: "Back to En route to receiver" })).toContainText("Wrong button");
+
+    await expect(await searchRef(page, ref, "delivered")).toHaveCount(1);
+  });
+
+  test("two pages on the five-stop load: the second press is refused as stale; after a reload it shows the first page's step once", async ({ page, browser }) => {
+    await signIn(page, "dispatch");
+    const url = await openLoad(page, FIVE_STOP.ref);
+    const start = await cardStatus(page);
+    const ctxB = await browser.newContext();
+    const b = await ctxB.newPage();
+    try {
+      await signIn(b, "owner");
+      await b.goto(url);
+      await expect(cardHeading(b)).toBeVisible();
+      const historyBefore = await historyItems(b).count();
+      // Whatever the next step is (the seed leaves it at "Arrived at receiver").
+      const stepA = card(page).getByRole("button", { name: STEP_BUTTON });
+      await expect(stepA).toHaveCount(1);
+      const label = (await stepA.innerText()).trim();
+      await stepA.click();
+      await expect(historyItems(page)).toHaveCount(historyBefore + 1);
+      const moved = await cardStatus(page);
+      expect(moved).not.toBe(start);
+
+      // Page B still shows the old version and presses its button.
+      await card(b).getByRole("button", { name: label, exact: true }).click();
+      await expect(alertWith(card(b), STALE)).toBeVisible();
+      await b.reload();
+      await expect(cardHeading(b)).toContainText(moved);
+      await expect(historyItems(b)).toHaveCount(historyBefore + 1);
+    } finally {
+      await ctxB.close();
+      // Back to where it started, whatever happened above.
+      await page.goto(url);
+      for (let i = 0; i < 3 && (await cardStatus(page)) !== start; i++) await stepBack(page, RESTORE_NOTE);
+      expect(await cardStatus(page)).toBe(start);
+    }
+  });
+
+  test("editing the five-stop load: reached pickups are fixed; the last delivery's window moves and saves", async ({ page }) => {
+    await signIn(page, "dispatch");
+    const url = await openLoad(page, FIVE_STOP.ref);
+    const last = FIVE_STOP.stops.at(-1)!;
+    const lastZone = placeCoords(last.place).timezone;
+    const lastName = `Window start (${zoneLabel(lastZone)})`;
+    const openEdit = async () => {
+      await page.goto(url);
+      await card(page).getByRole("link", { name: "Edit" }).click();
+      const dialog = page.getByRole("dialog", { name: /^Edit \d{4}-\d{5}/ });
+      await expect(dialog).toBeVisible();
+      return dialog;
+    };
+    let dialog = await openEdit();
+    for (const n of [1, 2]) {
+      const stop = dialog.getByRole("group", { name: new RegExp(`^Stop ${n} of 5: Pickup`) });
+      await expect(stop.getByText("Reached")).toBeVisible();
+      await expect(stop.getByRole("button", { name: `Remove stop ${n}`, includeHidden: true })).toHaveCount(0);
+      await expect(stop.getByRole("combobox", { name: "Place", includeHidden: true })).toHaveCount(0);
+    }
+    const fifth = dialog.getByRole("group", { name: /^Stop 5 of 5: Delivery/ });
+    await expect(fifth.getByRole("button", { name: "Remove stop 5" })).toBeVisible();
+    const original = await fifth.getByLabel(lastName).inputValue();
+    expect(original).toMatch(/T\d\d:\d\d$/);
+    const moved = original.slice(0, 11) + "13:30";
+    try {
+      await fifth.getByLabel(lastName).fill(moved);
+      await dialog.getByRole("button", { name: "Save" }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(stopRow(page, last.place)).toContainText(`Appointment ${formatDayTime(zonedTimeToUtc(moved, lastZone)!, lastZone)}`);
+    } finally {
+      // The seed's window again.
+      dialog = await openEdit();
+      const field = dialog.getByRole("group", { name: /^Stop 5 of 5: Delivery/ }).getByLabel(lastName);
+      if ((await field.inputValue()) !== original) {
+        await field.fill(original);
+        await dialog.getByRole("button", { name: "Save" }).click();
+        await expect(dialog).toHaveCount(0);
+      }
+    }
+    await page.goto(url);
+    await expect(stopRow(page, last.place)).toContainText(`Appointment ${formatDayTime(zonedTimeToUtc(original, lastZone)!, lastZone)}`);
+  });
+
+  test("cancels a booked load with a reason; a delivered load offers no Cancel", async ({ page }) => {
+    await signIn(page, "dispatch");
+    // A booked load of this run (cancelling cannot be undone, so never a seeded one).
+    const ref = unique("e2e-cancel").toUpperCase();
+    const number = await createLoad(page, ref);
+    await expect(cardHeading(page)).toContainText("Booked");
+    await expect(card(page).getByRole("link", { name: "Assign crew" })).toBeVisible();
+    await card(page).getByRole("link", { name: "Cancel", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: `Cancel load ${number}` });
+    await expect(dialog).toBeVisible();
+    await dialog.getByLabel("Reason").fill("Broker cancelled");
+    await dialog.getByRole("button", { name: "Cancel load" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(cardHeading(page)).toContainText("Cancelled");
+    await expect(historyItems(page).filter({ hasText: /^Cancelled/ })).toContainText("Broker cancelled");
+    // Nothing left to do on it.
+    await expect(card(page).getByRole("link", { name: /^(Edit|Cancel|Update status)$/, includeHidden: true })).toHaveCount(0);
+    await expect(await searchRef(page, ref, "cancelled")).toHaveCount(1);
+
+    // A delivered load (any seeded one): its card is there, without Cancel.
+    const delivered = DEMO_LOADS.find((l) => l.target === "delivered" && l.billing === "paid")!;
+    await openLoad(page, delivered.ref, "delivered");
+    await expect(cardHeading(page)).toContainText("Delivered");
+    await expect(card(page).getByRole("link", { name: "Cancel", exact: true, includeHidden: true })).toHaveCount(0);
+  });
+
+  test("filters by customer and exports exactly the rows the footer counts", async ({ page }) => {
+    await signIn(page, "dispatch");
+    await page.goto("/loads?tab=all");
+    await page.locator('summary[aria-label="Customer filter"]').click();
+    await page.getByRole("link", { name: /^TQL\b.*not selected$/ }).click();
+    await expect(page).toHaveURL(/f\.customer=/);
+    await expect(page.getByText(/Customer:/)).toBeVisible();
+    const total = await gridTotal(page);
+    expect(total).toBeGreaterThanOrEqual(DEMO_LOADS.filter((l) => l.customer === "TQL").length);
+    await expect(footer(page)).toContainText(`${total} ${total === 1 ? "load" : "loads"} · `);
+
+    const download = page.waitForEvent("download");
+    await page.getByRole("link", { name: "Export" }).click();
+    const csv = parseCsv(readFileSync(await (await download).path(), "utf8"));
+    expect(csv).toHaveLength(total + 1);
+    const customer = csv[0].indexOf("Customer");
+    expect(customer).toBeGreaterThanOrEqual(0);
+    expect(csv.slice(1).every((r) => r[customer] === "TQL")).toBe(true);
+  });
+});
+
+// ── Other rights ────────────────────────────────────────────────────────────
+
+test("accounting (loads view only) sees loads and cards but no New load, Edit, Update status, Cancel or next step", async ({ page }) => {
+  const health = watchPage(page);
+  await signIn(page, "accounting");
+  await expect(page).toHaveURL(HOMES.accounting);
+  await expect(page.getByRole("heading", { level: 1, name: "Loads" })).toBeVisible();
+  await expect(rows(page).first()).toBeVisible();
+  await expect(page.getByRole("link", { name: "New load", includeHidden: true })).toHaveCount(0);
+
+  // An active load and a delivered one: the card is there, its controls are not.
+  for (const [ref, tab] of [[DEMO_LOADS.find((l) => l.target === "at_receiver")!.ref, "active"], [DEMO_LOADS.find((l) => l.target === "delivered" && l.billing === "not_ready")!.ref, "needs_billing"]] as const) {
+    const url = await openLoad(page, ref, tab);
+    await expect(card(page).getByRole("heading", { level: 3, name: "Stops" })).toBeVisible();
+    await expect(card(page).getByRole("link", { name: /^(Edit|Cancel|Update status|Assign crew|Assign|Change)$/, includeHidden: true })).toHaveCount(0);
+    await expect(card(page).getByRole("button", { name: STEP_BUTTON, includeHidden: true })).toHaveCount(0);
+    // Dialog URLs typed by hand render no dialog: the card stays, nothing opens.
+    for (const param of ["status=1", "cancel=1", "assign=1"]) {
+      await page.goto(`${url}&${param}`);
+      await expect(cardHeading(page)).toBeVisible();
+      await expect(page.getByRole("dialog", { includeHidden: true })).toHaveCount(0);
+    }
+  }
+  await page.goto("/loads?new=1");
+  await expect(page.getByRole("heading", { level: 1, name: "Loads" })).toBeVisible();
+  await expect(rows(page).first()).toBeVisible();
+  await expect(page.getByRole("dialog", { includeHidden: true })).toHaveCount(0);
+  health.expectClean();
+});
+
+test("billing (loads view, accounting edit): on a Needs billing load only Billing is offered; Ready to bill, then Billed takes it out of Needs billing", async ({ page }) => {
+  await signIn(page, "billing");
+  await expect(page).toHaveURL(HOMES.billing);
+  // The first Needs billing load of the list, whatever earlier runs left (each run puts its load back).
+  await page.goto("/loads?tab=needs_billing");
+  await expect(rows(page).first()).toBeVisible();
+  await rows(page).first().getByRole("link").first().click();
+  await expect(cardHeading(page)).toBeVisible();
+  const url = page.url();
+  // Its customer reference, from the card's lane line ("TQL · ref 3146630 · …").
+  const sub = await card(page).locator(".num.text-muted").first().innerText();
+  const loadRef = /ref ([^ ·]+)/.exec(sub)?.[1] ?? null;
+  const start = await cardBilling(page);
+  try {
+    // Only billing: no next step, no step back, no time.
+    await expect(card(page).getByRole("link", { name: /^(Edit|Cancel)$/, includeHidden: true })).toHaveCount(0);
+    const dialog = await openStatusDialog(page);
+    await expect(dialog.getByLabel("Billing")).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Change billing" })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: /^Step back to |^Mark |^Arrived |^Departed /, includeHidden: true })).toHaveCount(0);
+    await expect(dialog.getByLabel(/^Time \(/)).toHaveCount(0);
+    // The footer's Close (the header has an icon link of the same name).
+    await dialog.getByRole("link", { name: "Close", exact: true }).last().click();
+    await expect(dialog).toHaveCount(0);
+
+    await moveBilling(page, "ready_to_bill");
+    await moveBilling(page, "billed");
+    await expect(cardHeading(page)).toContainText("Billed");
+    // Out of Needs billing, still in All.
+    expect(loadRef).not.toBeNull();
+    await expect(await searchRef(page, loadRef!, "all")).toHaveCount(1);
+    await expect(await searchRef(page, loadRef!, "needs_billing")).toHaveCount(0);
+  } finally {
+    // Back to the billing status it had (corrections backwards carry a note).
+    await page.goto(url);
+    await moveBilling(page, start);
+  }
+});
+
+test("a member without modules has no Loads and is sent home from /loads, never with a server error", async ({ page }) => {
+  await signIn(page, "nomodules");
+  const nav = page.getByRole("navigation", { name: "Main" });
+  await expect(nav).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Profile" }).or(nav.getByRole("link", { name: "Settings" })).first()).toBeVisible();
+  await expect(nav.locator('a[href^="/loads"]')).toHaveCount(0);
+  await expectRefused(page, "/loads", { redirectTo: HOMES.nomodules });
+  await expectRefused(page, "/loads?new=1", { redirectTo: HOMES.nomodules });
+});
+
+test("the other room's owner sees exactly their three loads, numbered from the same first number as Demo Carrier", async ({ page, browser }) => {
+  await signIn(page, "otherOwner");
+  for (const l of OTHER_ROOM_LOADS) await expect(await searchRef(page, l.ref)).toHaveCount(1);
+  for (const l of DEMO_LOADS.slice(0, 6)) await expect(await searchRef(page, l.ref)).toHaveCount(0);
+  await page.goto("/loads?tab=all&sort=load");
+  await expect(rows(page)).toHaveCount(OTHER_ROOM_LOADS.length);
+  expect(await tabCount(page, "All")).toBe(OTHER_ROOM_LOADS.length);
+  const otherFirst = (await rows(page).first().locator("td").first().innerText()).trim();
+
+  const ctx = await browser.newContext();
+  const demo = await ctx.newPage();
+  try {
+    await signIn(demo, "dispatch");
+    await demo.goto("/loads?tab=all&sort=load");
+    const demoFirst = (await rows(demo).first().locator("td").first().innerText()).trim();
+    expect(otherFirst).toMatch(/^\d{4}-\d{5}$/);
+    expect(otherFirst).toBe(demoFirst);
+    // The other room's load id typed into the demo room: no card of it.
+    await openLoad(page, OTHER_ROOM_LOADS[0].ref);
+    const otherId = new URL(page.url()).searchParams.get("id");
+    await demo.goto(`/loads?id=${otherId}`);
+    await expect(card(demo).getByText("This record no longer exists.")).toBeVisible();
+  } finally {
+    await ctx.close();
+  }
+});
