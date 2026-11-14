@@ -1,0 +1,18 @@
+{
+  "data": [
+    {
+      "id": "281474977075001",
+      "name": "1031",
+      "gps": {
+        "time": "2026-11-14T15:00:00Z",
+        "latitude": 41.8781,
+        "longitude": -87.6298,
+        "headingDegrees": 152,
+        "speedMilesPerHour": 55,
+        "isEcuSpeed": true,
+        "reverseGeo": { "formattedLocation": "I-65 S, Lowell, IN" }
+      }
+    }
+  ],
+  "pagination": { "endCursor": "", "hasNextPage": false }
+}

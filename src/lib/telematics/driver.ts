@@ -1,12 +1,12 @@
 // Driver factory: the only code that names a provider implementation.
 // Everything else works through TelematicsDriver.
 //
-// Placeholders: Task 3 replaces `createSamsaraDriver` with the import from
-// ./samsara and Task 4 replaces `createSimulatorDriver` and `SimWorld` with
+// Placeholder: Task 4 replaces `createSimulatorDriver` and `SimWorld` with
 // the imports from ./simulator (keep `export type { SimWorld }` here). Until
-// then both build a driver whose every call fails with "unavailable".
+// then it builds a driver whose every call fails with "unavailable".
 
 import { TelematicsError } from "./errors";
+import { createSamsaraDriver } from "./samsara";
 import type { TelematicsConfig, TelematicsDriver, TelematicsProvider } from "./types";
 
 /** Placeholder of the simulator's world (Task 4 owns the real shape). */
@@ -30,16 +30,6 @@ export interface DriverContext {
 function unavailableDriver(): TelematicsDriver {
   const fail = () => Promise.reject(new TelematicsError("unavailable"));
   return { listVehicles: fail, getPositions: fail, getHosClocks: fail, checkCapabilities: fail };
-}
-
-// Replaced in Task 3.
-function createSamsaraDriver(
-  config: TelematicsConfig,
-  ctx: Required<Pick<DriverContext, "token">> & DriverContext,
-): TelematicsDriver {
-  void config;
-  void ctx;
-  return unavailableDriver();
 }
 
 // Replaced in Task 4.
