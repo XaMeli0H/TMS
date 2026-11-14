@@ -1,0 +1,80 @@
+// Decision logic of the guards, tested on plain data (no Supabase, no Next).
+import type { Organization, OrganizationMember } from "@/types/database";
+import { MODULES } from "@/lib/rights/modules";
+import { deniedPath, guardVerdict } from "./guards";
+import { homePath } from "./home";
+import type { SessionContext } from "./session";
+
+const room: Organization = {
+  id: "o1",
+  name: "Room",
+  timezone: "America/Chicago",
+  enabled_modules: ["loads"],
+  settings: {},
+  archived_at: null,
+  created_at: "",
+  updated_at: "",
+};
+const me: OrganizationMember = {
+  id: "m1",
+  organization_id: "o1",
+  user_id: "u1",
+  is_owner: false,
+  is_active: true,
+  title: null,
+  module_access: { loads: "view" },
+  created_at: "",
+  updated_at: "",
+};
+
+function s(over: Partial<SessionContext> = {}): SessionContext {
+  return {
+    userId: "u1",
+    email: "",
+    profile: { id: "u1", full_name: "", theme: "system", created_at: "", updated_at: "" },
+    isPlatformAdmin: false,
+    memberships: [{ organization: room, member: me }],
+    organization: room,
+    member: me,
+    timezone: room.timezone,
+    ...over,
+  };
+}
+
+describe("guardVerdict", () => {
+  it("no session: unauthenticated", () => {
+    expect(guardVerdict(null, "loads", "view")).toBe("unauthenticated");
+  });
+
+  it("no room: no_room, even for a platform admin", () => {
+    expect(guardVerdict(s({ organization: null, member: null, memberships: [] }), "loads", "view")).toBe("no_room");
+    expect(guardVerdict(s({ organization: null, member: null, memberships: [], isPlatformAdmin: true }), "loads", "view")).toBe("no_room");
+  });
+
+  it("right level: ok; below it: forbidden", () => {
+    expect(guardVerdict(s(), "loads", "view")).toBe("ok");
+    expect(guardVerdict(s(), "loads", "edit")).toBe("forbidden");
+    expect(guardVerdict(s(), "trucks", "view")).toBe("forbidden");
+  });
+
+  it("platform admin in a foreign room: ok", () => {
+    expect(guardVerdict(s({ isPlatformAdmin: true, member: null, memberships: [] }), "loads", "edit")).toBe("ok");
+  });
+});
+
+describe("deniedPath", () => {
+  const withLoadsBuilt = MODULES.map((m) => ({ ...m, built: m.key === "loads" }));
+
+  it("a view-only user refused edit on their home module goes to the profile, not back to it", () => {
+    expect(homePath(s(), withLoadsBuilt)).toBe("/loads");
+    expect(deniedPath(s(), "loads", withLoadsBuilt)).toBe("/settings/profile");
+  });
+
+  it("refused another module: home", () => {
+    expect(deniedPath(s(), "trucks", withLoadsBuilt)).toBe("/loads");
+  });
+
+  it("no room: /no-room", () => {
+    expect(deniedPath(s({ organization: null, member: null, memberships: [] }), "loads", withLoadsBuilt)).toBe("/no-room");
+  });
+});

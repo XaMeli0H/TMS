@@ -1,0 +1,88 @@
+import type { Organization, OrganizationMember, Profile } from "@/types/database";
+import type { ModuleAccess, ModuleKey } from "@/lib/rights/modules";
+import { MODULES, type ModuleDef } from "@/lib/rights/modules";
+import { homePath } from "./home";
+import type { SessionContext } from "./session";
+
+function org(id: string, enabled: ModuleKey[] = ["loads", "trucks"]): Organization {
+  return {
+    id,
+    name: `Room ${id}`,
+    timezone: "America/Chicago",
+    enabled_modules: enabled,
+    settings: {},
+    archived_at: null,
+    created_at: "2026-11-14T00:00:00Z",
+    updated_at: "2026-11-14T00:00:00Z",
+  };
+}
+
+function member(orgId: string, access: ModuleAccess = {}, isOwner = false): OrganizationMember {
+  return {
+    id: `m-${orgId}`,
+    organization_id: orgId,
+    user_id: "u1",
+    is_owner: isOwner,
+    is_active: true,
+    title: null,
+    module_access: access,
+    created_at: "2026-11-14T00:00:00Z",
+    updated_at: "2026-11-14T00:00:00Z",
+  };
+}
+
+const profile: Profile = { id: "u1", full_name: "Test User", theme: "system", created_at: "", updated_at: "" };
+
+function sessionWith(p: Partial<SessionContext> & Pick<SessionContext, "memberships" | "isPlatformAdmin">): SessionContext {
+  const first = p.memberships[0] ?? null;
+  return {
+    userId: "u1",
+    email: "u1@example.test",
+    profile,
+    organization: first?.organization ?? null,
+    member: first?.member ?? null,
+    timezone: first?.organization.timezone ?? "America/Chicago",
+    ...p,
+  };
+}
+
+/** The real catalogue with `keys` marked as built (every module is `built: false` until its phase). */
+function built(keys: ModuleKey[]): ModuleDef[] {
+  return MODULES.map((m) => ({ ...m, built: keys.includes(m.key) }));
+}
+
+describe("homePath (Review Focus 1)", () => {
+  it("contract values: no room", () => {
+    expect(homePath(sessionWith({ memberships: [], isPlatformAdmin: false }))).toBe("/no-room");
+    expect(homePath(sessionWith({ memberships: [], isPlatformAdmin: true }))).toBe("/platform/rooms");
+  });
+
+  it("the real catalogue is not mutated by these tests", () => {
+    expect(MODULES.every((m) => m.built === false)).toBe(true);
+  });
+
+  it("nothing built yet: profile settings", () => {
+    const o = org("a");
+    expect(homePath(sessionWith({ memberships: [{ organization: o, member: member("a", {}, true) }], isPlatformAdmin: false }))).toBe(
+      "/settings/profile",
+    );
+  });
+
+  it("first built module the member can view, in catalogue order", () => {
+    const o = org("a", ["loads", "trucks"]);
+    const s = sessionWith({ memberships: [{ organization: o, member: member("a", { trucks: "view" }) }], isPlatformAdmin: false });
+    expect(homePath(s, built(["loads", "trucks"]))).toBe("/trucks");
+    expect(homePath(s, built(["loads"]))).toBe("/settings/profile");
+  });
+
+  it("skips a module the room has disabled", () => {
+    const o = org("a", ["trucks"]);
+    const s = sessionWith({ memberships: [{ organization: o, member: member("a", {}, true) }], isPlatformAdmin: false });
+    expect(homePath(s, built(["loads", "trucks"]))).toBe("/trucks");
+  });
+
+  it("a platform admin inside a room he is not a member of lands on the first built module", () => {
+    const s = sessionWith({ memberships: [], isPlatformAdmin: true, organization: org("b"), member: null });
+    expect(homePath(s, built(["loads"]))).toBe("/loads");
+  });
+});
