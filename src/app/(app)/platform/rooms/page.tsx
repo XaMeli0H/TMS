@@ -10,6 +10,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Pill } from "@/components/ui/pill";
 import { StatusDot } from "@/components/ui/status-dot";
 import { requirePlatform } from "@/lib/auth/guards";
+import { formatCsvDateTime } from "@/lib/format/datetime";
 import { loadTablePrefs } from "@/lib/grid/prefs";
 import { gridHref, parseGridState } from "@/lib/grid/url-state";
 import type { ColumnDef } from "@/lib/grid/types";
@@ -33,7 +34,7 @@ function columns(tz: string): ColumnDef<RoomRow>[] {
     { key: "timezone", header: "Time zone", width: 130, sortable: true, cell: (r) => timezoneLabel(r.timezone), csv: (r) => r.timezone },
     { key: "members", header: "Members", width: 100, align: "right", sortable: true, cell: (r) => String(r.memberCount), csv: (r) => String(r.memberCount) },
     { key: "modules", header: "Modules", width: 110, align: "right", sortable: true, cell: (r) => `${r.moduleCount} of ${SWITCHABLE_MODULES.length}`, csv: (r) => String(r.moduleCount) },
-    { key: "created", header: "Created", width: 130, sortable: true, cell: (r) => day(r.createdAt, tz), csv: (r) => r.createdAt },
+    { key: "created", header: "Created", width: 130, sortable: true, cell: (r) => day(r.createdAt, tz), csv: (r) => formatCsvDateTime(r.createdAt, tz) },
     {
       key: "status",
       header: "Status",

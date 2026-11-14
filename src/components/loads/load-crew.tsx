@@ -17,13 +17,7 @@ export function crewTitle(l: LoadListRow): string {
 }
 
 /**
- * The crew section (the mockup's "<driver> · truck · trailer" block): pills
- * for a terminated or archived driver and archived units, the line that
- * blocks the next step, the Assign / Change link (`assign=1`) when offered,
- * then `crewExtra` (Phase 3: hours-of-service tiles).
- */
-/**
- * "Driver suspended · truck out of service": the crew members that are not
+ * "Driver: suspended · truck: out of service": the crew members that are not
  * active, in the pickers' words; null when all are. Terminated and archived
  * have their own pills. A unit's status is read when the row carries it.
  */
@@ -35,12 +29,18 @@ export function crewStatusLine(load: LoadListRow): string | null {
     load.trailer_id !== null ? ["trailer", statusNote("trailer", row.trailer_status)] : null,
   ]
     .filter((p): p is [string, string] => p !== null && p[1] !== null)
-    .map(([who, note]) => `${who} ${note}`);
+    .map(([who, note]) => `${who}: ${note}`);
   if (parts.length === 0) return null;
   const text = parts.join(" · ");
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/**
+ * The crew section (the mockup's "<driver> · truck · trailer" block): pills
+ * for a terminated or archived driver and archived units, the line that
+ * blocks the next step, the Assign / Change link (`assign=1`) when offered,
+ * then `crewExtra` (Phase 3: hours-of-service tiles).
+ */
 export function LoadCrew({ load, offers, assignHref, crewExtra }: { load: LoadListRow; offers: CardOffers; assignHref: string | null; crewExtra?: ReactNode }) {
   const pills: string[] = [];
   if (load.driver_status === "terminated") pills.push("Terminated");

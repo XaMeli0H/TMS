@@ -157,7 +157,11 @@ export function isStepBack(e: { field: string; to_status: string; note: string |
  * Billing is switched off for the room (the Accounting module is not enabled)
  * while this session would otherwise bill: a platform administrator, or an
  * active member with accounting edit (owner and admin edit included). The
- * card then says so on a delivered load instead of showing nothing.
+ * card then says so on a delivered load instead of showing nothing (only
+ * when `can.bill` is false). A platform administrator meets the line once
+ * `hasModuleAccess` makes a switched-off module unavailable to them too (stream
+ * W1b); before that their `can.bill` stays true and they see the billing
+ * controls instead.
  */
 export function billingSwitchedOff(s: {
   isPlatformAdmin: boolean;

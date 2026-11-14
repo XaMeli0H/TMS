@@ -71,7 +71,7 @@ describe("Archive asks first (fix wave W2, item 3)", () => {
     const action = vi.fn(async () => {});
     await show({ action, params: { id: ID, archive: "1" } });
     const dialog = screen.getByRole("dialog", { name: "Archive truck 1041" });
-    expect(dialog).toHaveTextContent("It is released from its driver now. Restore brings the truck back, not the driver assignment.");
+    expect(dialog).toHaveTextContent("If a driver holds it, it is released. It leaves the live map. Restore brings the truck back, not the driver assignment.");
     expect(screen.getByRole("link", { name: "Cancel" })).toHaveAttribute("href", `/trucks?id=${ID}`);
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Archive" }));
@@ -103,7 +103,9 @@ describe("Archive asks first (fix wave W2, item 3)", () => {
   });
 
   it("each kind of record says what archiving it does", () => {
-    expect(ARCHIVE_CONSEQUENCE.driver).toBe("Their truck and trailer are released now. Restore brings the driver back, not the truck and trailer.");
+    // Only what is true: a release happens only when there is something to release (fix round 1, ruling 2).
+    expect(ARCHIVE_CONSEQUENCE.driver).toBe("Any truck or trailer they hold is released. Restore brings the driver back, not the truck and trailer.");
+    expect(ARCHIVE_CONSEQUENCE.trailer).toBe("If a driver holds it, it is released. Restore brings the trailer back, not the driver assignment.");
     expect(ARCHIVE_CONSEQUENCE.customer).toBe("It can no longer be chosen for a load. Loads that name it keep it. Restore brings it back.");
   });
 
