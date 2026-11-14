@@ -87,6 +87,14 @@ export const CASES = [
   { table: "equipment_assignments", module: "drivers", custom: equipmentRoomScopeCase, sweep: true },
   { table: "equipment_assignments", module: "drivers", custom: equipmentPeriodConstraintsCase, sweep: true },
   // ── end Phase 1 Task 4 ──
+
+  // ── Phase 3 Task 1: telematics (last: sweep() walks the cases in reverse, so positions and hours go before trucks and drivers) ──
+  { table: "telematics_connections", module: "admin", custom: telematicsConnectionsCase, sweep: true },
+  { table: "telematics_connections", module: "admin", custom: telematicsSecretsCase, sweep: true },
+  { table: "truck_positions", module: "dispatch", custom: truckPositionsCase, sweep: true },
+  { table: "truck_positions", module: "dispatch", custom: liveTruckListCase, sweep: true },
+  { table: "driver_hos", module: "dispatch", custom: driverHosCase, sweep: true },
+  // ── end Phase 3 Task 1 ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -2445,3 +2453,596 @@ async function equipmentPeriodConstraintsCase(ctx) {
   });
 }
 // ── end Phase 1 Task 4 ──
+
+// ── Phase 3 Task 1: telematics ──────────────────────────────────────────────
+// Connections: read with admin:view, written by room admins (provider, config
+// and is_enabled only); the sync columns are invisible to every client. The
+// token lives in Vault behind two functions only the service key may call.
+// Positions and hours: written only by the service-only upsert functions,
+// read with dispatch or loads view (spec 10а.6). live_truck_list: an
+// owner-rights view gated on dispatch view in the truck's own room.
+
+const tmMust = ({ data, error }, what) => {
+  if (error) throw new Error(`${what}: ${error.code} ${error.message}`);
+  return data;
+};
+let tmSeq = 0;
+/** The columns granted to clients (select * is refused: the sync columns are not granted). */
+const TM_CONN_COLUMNS = "id, organization_id, provider, config, is_enabled, last_sync_at, last_error, last_error_code, capabilities, created_at, updated_at";
+const tmFixture = {
+  truck: async (svc, org, extra = {}) =>
+    tmMust(await svc.from("trucks").insert({ organization_id: org, unit_number: `QA-TMT${++tmSeq}`, ...extra }).select("id, unit_number").single(), "truck"),
+  driver: async (svc, org) => {
+    const n = ++tmSeq;
+    const row = tmMust(
+      await svc.from("drivers").insert({ organization_id: org, driver_number: `QA-TMD${n}`, first_name: "Tess", last_name: `Morrow ${n}`, status: "active" }).select("id").single(),
+      "driver",
+    );
+    return { id: row.id, name: `Tess Morrow ${n}` };
+  },
+  assign: async (svc, org, driverId, truckId) =>
+    tmMust(await svc.from("equipment_assignments").insert({ organization_id: org, driver_id: driverId, asset_type: "truck", truck_id: truckId }).select("id").single(), "assignment"),
+  customer: async (svc, org) => tmMust(await svc.from("customers").insert({ organization_id: org, name: `QA Telematics Freight ${++tmSeq}` }).select("id").single(), "customer").id,
+};
+/** Room `org` has a simulator connection with the given switch (service key). */
+async function tmConnection(svc, org, isEnabled) {
+  tmMust(
+    await svc.from("telematics_connections").upsert({ organization_id: org, provider: "simulator", is_enabled: isEnabled }, { onConflict: "organization_id" }).select("id").single(),
+    "connection",
+  );
+}
+const tmFix = (truckId, at, extra = {}) => ({ truck_id: truckId, lat: 41.8781, lng: -87.6298, located_at: at, external_vehicle_id: "v1", ...extra });
+const tmHos = (driverId, at, extra = {}) => ({
+  driver_id: driverId, duty_status: "driving", drive_remaining_min: 300, shift_remaining_min: 480, cycle_remaining_min: 2400, captured_at: at, ...extra,
+});
+const upPositions = (db, org, rows) => db.rpc("upsert_truck_positions", { p_org: org, p_rows: rows });
+const upHos = (db, org, rows) => db.rpc("upsert_driver_hos", { p_org: org, p_rows: rows });
+const tmSame = (a, b) => Date.parse(a) === Date.parse(b);
+/** The refusal `code` whose message is exactly `message`. */
+function tmRefused(expect, res, code, message) {
+  expect.denied(res, [code]);
+  if (res.error.message !== message) throw new Error(`expected "${message}", got "${res.error.message}"`);
+}
+
+async function telematicsConnectionsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, rows, count, none } = ctx.expect;
+  const T = "telematics_connections";
+  tmMust(await svc.from(T).insert([{ organization_id: A, provider: "simulator" }, { organization_id: B, provider: "simulator" }]).select("id"), "seed connections");
+  const read = async () => tmMust(await svc.from(T).select("*").eq("organization_id", A).single(), "read connection");
+  const readAs = (db) => db.from(T).select(TM_CONN_COLUMNS).eq("organization_id", A);
+  const update = (db, patch) => db.from(T).update(patch, { count: "exact" }).eq("organization_id", A);
+
+  await check("owner A and admin A read A's row", async () => {
+    rows(await readAs(u.ownerA.db), 1);
+    rows(await readAs(u.adminA.db), 1);
+  });
+  await check("viewer A (view on every case module, not admin), member A and owner B read 0 rows of A", async () => {
+    rows(await readAs(u.viewerA.db), 0);
+    rows(await readAs(u.memberA.db), 0);
+    rows(await readAs(u.ownerB.db), 0);
+    rows(await u.ownerB.db.from(T).select("id").eq("id", (await read()).id), 0);
+  });
+  await check("platform admin reads A's row", async () => rows(await readAs(u.platform.db), 1));
+  await check("owner A enables the connection (1 row)", async () => count(await update(u.ownerA.db, { is_enabled: true }), 1));
+  await check("member A cannot update it (0 rows)", async () => {
+    count(await update(u.memberA.db, { is_enabled: false }), 0);
+    if ((await read()).is_enabled !== true) throw new Error("changed");
+  });
+  await check("member A with admin: view reads the row and cannot update it", async () => {
+    try {
+      await setMemberAAccess(ctx, { admin: "view" });
+      rows(await readAs(u.memberA.db), 1);
+      count(await update(u.memberA.db, { is_enabled: false }), 0);
+      if ((await read()).is_enabled !== true) throw new Error("changed");
+    } finally {
+      await setMemberAAccess(ctx, {});
+    }
+  });
+  await check("admin A changes provider, config and is_enabled (1 row)", async () => {
+    count(await update(u.adminA.db, { provider: "samsara", config: { baseUrl: "https://api.eu.samsara.com" }, is_enabled: false }), 1);
+    const r = await read();
+    if (r.provider !== "samsara" || r.config.baseUrl !== "https://api.eu.samsara.com" || r.is_enabled !== false) throw new Error(JSON.stringify(r));
+  });
+  await check("owner B cannot update A's row (0 rows) nor insert one for A (42501)", async () => {
+    count(await update(u.ownerB.db, { is_enabled: true }), 0);
+    denied(await u.ownerB.db.from(T).insert({ organization_id: A, provider: "simulator" }));
+  });
+  await check("the sync columns are not readable by the owner: feed_cursor, sync_started_at, retry_after, select * → 42501", async () => {
+    for (const col of ["feed_cursor", "sync_started_at", "retry_after", "*"]) denied(await u.ownerA.db.from(T).select(col).eq("organization_id", A));
+  });
+  await check("owner A cannot write any column but provider, config, is_enabled (42501); the row is unchanged", async () => {
+    const before = await read();
+    const now = new Date().toISOString();
+    for (const patch of [
+      { last_sync_at: now }, { last_error: "x" }, { last_error_code: "auth" }, { capabilities: { vehicles: 1, gps: "available", hos: "available" } },
+      { feed_cursor: "c" }, { sync_started_at: now }, { retry_after: now }, { id: crypto.randomUUID() }, { created_at: now }, { updated_at: now }, { organization_id: B },
+    ]) denied(await update(u.ownerA.db, patch));
+    if (JSON.stringify(await read()) !== JSON.stringify(before)) throw new Error("row changed");
+  });
+  await check("a second row for A is refused (23505)", async () => denied(await u.ownerA.db.from(T).insert({ organization_id: A, provider: "simulator" }), ["23505"]));
+  await check("nobody deletes the row: owner A and the platform admin get 42501, the row stays", async () => {
+    denied(await u.ownerA.db.from(T).delete().eq("organization_id", A));
+    denied(await u.platform.db.from(T).delete().eq("organization_id", A));
+    await read();
+  });
+  await check("nobody moves the row to room B, not even the service key (42501)", async () => {
+    denied(await update(u.ownerA.db, { organization_id: B }));
+    denied(await svc.from(T).update({ organization_id: B }).eq("organization_id", A));
+  });
+  await check("config accepts only baseUrl, empty or one of the three Samsara hosts", async () => {
+    for (const config of [
+      {}, { baseUrl: "" }, { baseUrl: "https://api.samsara.com" }, { baseUrl: "https://api.eu.samsara.com/" }, { baseUrl: "https://api.ca.samsara.com" },
+      { baseUrl: "https://API.Samsara.com" },
+    ]) count(await update(u.ownerA.db, { config }), 1);
+    for (const config of [
+      { baseUrl: "https://api.samsara.com", token: "x" }, { token: "x" }, { baseUrl: "http://api.samsara.com" }, { baseUrl: "HTTPS://api.samsara.com" },
+      { baseUrl: "https://api.samsara.com.evil.test" }, { baseUrl: "https://evil.test/api.samsara.com" }, { baseUrl: "https://api.samsara.com:8443" },
+      { baseUrl: "https://user@api.samsara.com" }, { baseUrl: "https://api.samsara.com/v1" }, { baseUrl: "https://api.samsara.com\n" },
+      { baseUrl: "https://api.us.samsara.com" }, { baseUrl: 5 }, { baseUrl: null }, ["https://api.samsara.com"], "https://api.samsara.com",
+    ]) denied(await update(u.ownerA.db, { config }), ["23514"]);
+  });
+  await check("provider outside samsara|simulator is refused (23514)", async () => denied(await update(u.ownerA.db, { provider: "geotab" }), ["23514"]));
+  await check("the result columns written by the sync are checked: code list, message ≤ 300 with its code, capabilities of the report's shape", async () => {
+    const svcUpdate = (patch) => svc.from(T).update(patch).eq("organization_id", A);
+    ok(await svcUpdate({ last_error_code: "auth", last_error: "Samsara rejected the token" }));
+    ok(await svcUpdate({ capabilities: { vehicles: 3, gps: "available", hos: "not_licensed" } }));
+    for (const patch of [
+      { last_error_code: null, last_error: "x" }, { last_error_code: "auth", last_error: "x".repeat(301) }, { last_error_code: "auth", last_error: "" },
+      { last_error_code: "auth", last_error: "two\nlines" }, { last_error_code: "teapot" }, { feed_cursor: "c".repeat(2049) },
+      { capabilities: { vehicles: 3, gps: "available", hos: "available", body: "provider text" } }, { capabilities: { vehicles: -1, gps: "available", hos: "available" } },
+      { capabilities: { vehicles: 1.5, gps: "available", hos: "available" } }, { capabilities: { vehicles: "3", gps: "available", hos: "available" } },
+      { capabilities: { vehicles: 3, gps: "yes", hos: "available" } }, { capabilities: { vehicles: 3, gps: "available" } }, { capabilities: [] },
+    ]) denied(await svcUpdate(patch), ["23514"]);
+    ok(await svcUpdate({ last_error_code: null, last_error: null, capabilities: null }));
+  });
+  await check("anon reads nothing and cannot insert", async () => {
+    none(await anon.from(T).select("id"));
+    denied(await anon.from(T).insert({ organization_id: A, provider: "simulator" }));
+  });
+}
+
+async function telematicsSecretsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, equals } = ctx.expect;
+  const TOKEN = "tok-A-qa";
+  const get = (db, org, name = "samsara_token") => db.rpc("get_room_secret", { p_org: org, p_name: name });
+  const set = (db, org, secret, name = "samsara_token") => db.rpc("set_room_secret", { p_org: org, p_name: name, p_secret: secret });
+  const leaks = (value) => JSON.stringify(value ?? null).includes(TOKEN);
+  try {
+    await check("the service key stores and reads A's token", async () => {
+      ok(await set(svc, A, TOKEN));
+      equals(await get(svc, A), TOKEN);
+    });
+    await check("no signed-in user can read it: owner A, admin A, viewer A, member A, owner B, platform admin → 42501", async () => {
+      for (const who of ["ownerA", "adminA", "viewerA", "memberA", "ownerB", "platform"]) {
+        const res = await get(u[who].db, A);
+        denied(res);
+        if (leaks(res)) throw new Error(`${who} got the token`);
+      }
+    });
+    await check("no signed-in user and not anon may call either function (42501); the token is unchanged", async () => {
+      denied(await set(u.memberA.db, A, "x"));
+      denied(await set(u.ownerA.db, A, "x"));
+      denied(await set(u.platform.db, A, "x"));
+      denied(await set(anon, A, "x"));
+      denied(await get(anon, A));
+      equals(await get(svc, A), TOKEN);
+    });
+    await check("the vault schema is not exposed to the API (tables and functions)", async () => {
+      for (const db of [u.ownerA.db, u.platform.db, anon]) {
+        for (const table of ["decrypted_secrets", "secrets"]) denied(await db.schema("vault").from(table).select("*"), ["PGRST106", "42501"]);
+        denied(await db.schema("vault").rpc("create_secret", { new_secret: "x" }), ["PGRST106", "42501"]);
+      }
+    });
+    await check("no client-readable row contains the token (owner A and the platform admin)", async () => {
+      for (const db of [u.ownerA.db, u.platform.db]) {
+        for (const res of [
+          await db.from("telematics_connections").select(TM_CONN_COLUMNS).eq("organization_id", A),
+          await db.from("audit_log").select("*").eq("organization_id", A).order("created_at", { ascending: false }).limit(200),
+          await db.from("organizations").select("*").eq("id", A),
+          await db.from("truck_positions").select("*").eq("organization_id", A),
+          await db.from("driver_hos").select("*").eq("organization_id", A),
+          await db.from("live_truck_list").select("*").eq("organization_id", A),
+        ]) {
+          ok(res);
+          if (leaks(res.data)) throw new Error("token found in a readable row");
+        }
+      }
+    });
+    await check("a malformed name is refused with invalid_secret_name (P0001) on set and get", async () => {
+      for (const name of ["../x", "Samsara_token", "samsara-token", "", "a".repeat(41), "samsara_token\n", "samsara token", "x;select", "room:x"]) {
+        tmRefused(ctx.expect, await set(svc, A, TOKEN, name), "P0001", "invalid_secret_name");
+        tmRefused(ctx.expect, await get(svc, A, name), "P0001", "invalid_secret_name");
+      }
+      denied(await set(svc, A, TOKEN, null), ["P0001"]);
+    });
+    await check("an unknown room is refused on set (invalid_secret_room) and reads as null", async () => {
+      const ghost = "00000000-0000-4000-8000-000000000000";
+      tmRefused(ctx.expect, await set(svc, ghost, TOKEN), "P0001", "invalid_secret_room");
+      equals(await get(svc, ghost), null);
+    });
+    await check("no refusal carries the token in its message, details or hint", async () => {
+      for (const res of [
+        await set(svc, A, TOKEN, "../x"), await set(svc, "00000000-0000-4000-8000-000000000000", TOKEN), await set(u.memberA.db, A, TOKEN),
+        await set(anon, A, TOKEN), await set(svc, A, `${TOKEN}${"x".repeat(5000)}`),
+      ]) {
+        if (!res.error) throw new Error(`expected a refusal, got ${JSON.stringify(res.data)}`);
+        if (leaks(res.error)) throw new Error(`error carries the token: ${res.error.message}`);
+      }
+      equals(await get(svc, A), TOKEN);
+    });
+    await check("names are per room: B's read of the same name is null", async () => equals(await get(svc, B), null));
+    await check("a second set replaces the token", async () => {
+      ok(await set(svc, A, `${TOKEN}-2`));
+      equals(await get(svc, A), `${TOKEN}-2`);
+      ok(await set(svc, A, TOKEN));
+      equals(await get(svc, A), TOKEN);
+    });
+    await check("a blank or null token clears it: get returns null", async () => {
+      for (const blank of ["", "   ", null]) {
+        ok(await set(svc, A, TOKEN));
+        ok(await set(svc, A, blank));
+        equals(await get(svc, A), null);
+      }
+    });
+    await check("deleting a room deletes its secrets", async () => {
+      const room = tmMust(await svc.from("organizations").insert({ name: `qa-rls telematics ${++tmSeq}` }).select("id").single(), "room C").id;
+      try {
+        ok(await set(svc, room, "tok-C-qa"));
+        equals(await get(svc, room, "samsara_token"), "tok-C-qa");
+      } finally {
+        tmMust(await svc.from("organizations").delete().eq("id", room).select("id"), "delete room C");
+      }
+      equals(await get(svc, room), null);
+    });
+  } finally {
+    await set(svc, A, null);
+  }
+}
+
+async function truckPositionsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none, equals } = ctx.expect;
+  const P = "truck_positions";
+  const truck = await tmFixture.truck(svc, A);
+  const truckB = await tmFixture.truck(svc, B);
+  const driver = await tmFixture.driver(svc, A);
+  await tmConnection(svc, A, true);
+  await tmConnection(svc, B, true);
+  const stored = async (id) => tmMust(await svc.from(P).select("*").eq("truck_id", id).maybeSingle(), "read position");
+  const customer = await tmFixture.customer(svc, A);
+  const load = tmMust(
+    await svc.from("loads").insert({ organization_id: A, customer_id: customer, driver_id: driver.id, truck_id: truck.id, status: "assigned" }).select("*").single(),
+    "load",
+  );
+
+  try {
+    await check("the service key writes a fix of A's truck: returns 1", async () => {
+      equals(await upPositions(svc, A, [tmFix(truck.id, "2026-01-14T15:00:00Z")]), 1);
+      const r = await stored(truck.id);
+      if (r.organization_id !== A || r.lat !== 41.8781 || r.lng !== -87.6298 || !tmSame(r.located_at, "2026-01-14T15:00:00Z") || r.external_vehicle_id !== "v1") throw new Error(JSON.stringify(r));
+    });
+    await check("an older fix returns 0 and the stored row keeps 15:00 (Review Focus 3)", async () => {
+      equals(await upPositions(svc, A, [tmFix(truck.id, "2026-01-14T14:00:00Z", { lat: 40 })]), 0);
+      const r = await stored(truck.id);
+      if (!tmSame(r.located_at, "2026-01-14T15:00:00Z") || r.lat !== 41.8781) throw new Error(JSON.stringify(r));
+    });
+    await check("a newer fix replaces every value", async () => {
+      equals(await upPositions(svc, A, [tmFix(truck.id, "2026-01-14T16:00:00Z", { speed_mph: 54.5, heading_deg: 270, odometer_mi: 120345.6, location_label: "2 mi NW of Joliet, IL", external_vehicle_id: "v2" })]), 1);
+      const r = await stored(truck.id);
+      if (!tmSame(r.located_at, "2026-01-14T16:00:00Z") || r.speed_mph !== 54.5 || r.heading_deg !== 270 || r.odometer_mi !== 120345.6 || r.location_label !== "2 mi NW of Joliet, IL" || r.external_vehicle_id !== "v2")
+        throw new Error(JSON.stringify(r));
+    });
+    await check("two fixes of one truck in one call: the latest wins, 1 row written", async () => {
+      equals(await upPositions(svc, A, [tmFix(truck.id, "2026-01-14T16:45:00Z", { lat: 42 }), tmFix(truck.id, "2026-01-14T16:30:00Z", { lat: 43 })]), 1);
+      const r = await stored(truck.id);
+      if (!tmSame(r.located_at, "2026-01-14T16:45:00Z") || r.lat !== 42 || r.speed_mph !== null) throw new Error(JSON.stringify(r));
+    });
+    await check("with A's connection disabled, then absent, nothing is written (0) (Review Focus 4)", async () => {
+      try {
+        await tmConnection(svc, A, false);
+        equals(await upPositions(svc, A, [tmFix(truck.id, "2026-01-14T17:00:00Z")]), 0);
+        tmMust(await svc.from("telematics_connections").delete().eq("organization_id", A).select("id"), "drop connection");
+        equals(await upPositions(svc, A, [tmFix(truck.id, "2026-01-14T17:00:00Z")]), 0);
+      } finally {
+        await tmConnection(svc, A, true);
+      }
+      if (!tmSame((await stored(truck.id)).located_at, "2026-01-14T16:45:00Z")) throw new Error("written while disabled");
+    });
+    await check("a call naming B's truck is refused (23503) and writes nothing, not even A's row", async () => {
+      denied(await upPositions(svc, A, [tmFix(truck.id, "2026-01-14T18:00:00Z"), tmFix(truckB.id, "2026-01-14T18:00:00Z")]), ["23503"]);
+      if (!tmSame((await stored(truck.id)).located_at, "2026-01-14T16:45:00Z")) throw new Error("A's row written");
+      if ((await stored(truckB.id)) !== null) throw new Error("B's row written");
+    });
+    await check("B's truck that already has a position cannot be overwritten through A's call (23503)", async () => {
+      equals(await upPositions(svc, B, [tmFix(truckB.id, "2026-01-14T15:00:00Z")]), 1);
+      denied(await upPositions(svc, A, [tmFix(truckB.id, "2026-01-14T19:00:00Z", { lat: 10 })]), ["23503"]);
+      const r = await stored(truckB.id);
+      if (r.organization_id !== B || r.lat !== 41.8781 || !tmSame(r.located_at, "2026-01-14T15:00:00Z")) throw new Error(JSON.stringify(r));
+    });
+    await check("malformed input is refused whole (22023) and writes nothing", async () => {
+      const good = tmFix(truck.id, "2026-01-14T20:00:00Z");
+      const without = (key) => Object.fromEntries(Object.entries(good).filter(([k]) => k !== key));
+      const future = new Date(Date.now() + 86_400_000).toISOString();
+      for (const bad of [
+        { truck_id: truck.id }, "rows", [42], [null], [without("lat")], [without("lng")], [without("truck_id")], [without("located_at")], [without("external_vehicle_id")],
+        [{ ...good, lat: 91 }], [{ ...good, lng: -181 }], [{ ...good, lat: "41.8" }], [{ ...good, heading_deg: 360 }], [{ ...good, heading_deg: 12.5 }],
+        [{ ...good, speed_mph: -1 }], [{ ...good, speed_mph: 151 }], [{ ...good, odometer_mi: -1 }], [{ ...good, odometer_mi: 1e10 }], [{ ...good, truck_id: "nope" }],
+        [{ ...good, located_at: "yesterday" }], [{ ...good, located_at: "2026-02-30T00:00:00Z" }], [{ ...good, located_at: 1731596400 }], [{ ...good, located_at: future }],
+        [{ ...good, external_vehicle_id: "" }], [{ ...good, external_vehicle_id: "v".repeat(65) }], [{ ...good, location_label: "x".repeat(201) }],
+        [{ ...good, organization_id: B }], [{ ...good, received_at: good.located_at }], [good, { ...good, lat: 100 }],
+      ]) {
+        const res = await upPositions(svc, A, bad);
+        denied(res, ["22023"]);
+        if (!/^invalid_rows/.test(res.error.message)) throw new Error(res.error.message);
+      }
+      denied(await upPositions(svc, null, [good]), ["22023"]);
+      if (!tmSame((await stored(truck.id)).located_at, "2026-01-14T16:45:00Z")) throw new Error("a malformed call wrote");
+    });
+    await check("an empty array writes nothing and returns 0", async () => equals(await upPositions(svc, A, []), 0));
+    await check("the truck's load is untouched by position writes (spec 10а.3)", async () => {
+      equals(await upPositions(svc, A, [tmFix(truck.id, "2026-01-14T21:00:00Z")]), 1);
+      const after = tmMust(await svc.from("loads").select("*").eq("id", load.id).single(), "re-read load");
+      if (JSON.stringify(after) !== JSON.stringify(load)) throw new Error("load changed");
+      rows(await svc.from("load_status_events").select("id").eq("load_id", load.id), 0);
+    });
+    await check("owner A and viewer A read the position", async () => {
+      rows(await u.ownerA.db.from(P).select("*").eq("organization_id", A).eq("truck_id", truck.id), 1);
+      rows(await u.viewerA.db.from(P).select("*").eq("organization_id", A).eq("truck_id", truck.id), 1);
+    });
+    await check("member A without dispatch or loads reads 0", async () => rows(await u.memberA.db.from(P).select("id").eq("organization_id", A), 0));
+    await check("member A with loads: view only, or dispatch: view only, reads it (spec 10а.6)", async () => {
+      try {
+        for (const access of [{ loads: "view" }, { dispatch: "view" }]) {
+          await setMemberAAccess(ctx, access);
+          rows(await u.memberA.db.from(P).select("id").eq("organization_id", A).eq("truck_id", truck.id), 1);
+        }
+        await setMemberAAccess(ctx, { trucks: "edit", drivers: "edit", admin: "view" });
+        rows(await u.memberA.db.from(P).select("id").eq("organization_id", A), 0);
+      } finally {
+        await setMemberAAccess(ctx, {});
+      }
+    });
+    await check("owner B reads 0 of A's positions, with or without the room filter", async () => {
+      rows(await u.ownerB.db.from(P).select("id").eq("organization_id", A), 0);
+      rows(await u.ownerB.db.from(P).select("id").eq("truck_id", truck.id), 0);
+    });
+    await check("anon reads nothing", async () => none(await anon.from(P).select("id")));
+    await check("no client writes positions: owner A and the platform admin insert, update, delete → 42501; the row is unchanged", async () => {
+      const before = await stored(truck.id);
+      for (const db of [u.ownerA.db, u.platform.db]) {
+        denied(await db.from(P).insert({ organization_id: A, ...tmFix(truck.id, "2026-01-14T23:00:00Z") }));
+        denied(await db.from(P).update({ lat: 1 }).eq("truck_id", truck.id));
+        denied(await db.from(P).delete().eq("truck_id", truck.id));
+      }
+      if (JSON.stringify(await stored(truck.id)) !== JSON.stringify(before)) throw new Error("row changed");
+    });
+    await check("clients cannot call the upsert function (42501)", async () => {
+      for (const db of [u.ownerA.db, u.platform.db, anon]) denied(await upPositions(db, A, [tmFix(truck.id, "2026-01-14T23:00:00Z")]));
+    });
+    await check("the service key cannot move a position to room B (42501)", async () => denied(await svc.from(P).update({ organization_id: B }).eq("truck_id", truck.id)));
+  } finally {
+    await tmConnection(svc, A, true);
+  }
+}
+
+async function driverHosCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none, equals } = ctx.expect;
+  const H = "driver_hos";
+  const driver = await tmFixture.driver(svc, A);
+  const driverB = await tmFixture.driver(svc, B);
+  await tmConnection(svc, A, true);
+  await tmConnection(svc, B, true);
+  const stored = async (id) => tmMust(await svc.from(H).select("*").eq("driver_id", id).maybeSingle(), "read hours");
+
+  try {
+    await check("the service key writes a snapshot: returns 1", async () => {
+      equals(await upHos(svc, A, [tmHos(driver.id, "2026-01-14T15:00:00Z")]), 1);
+      const r = await stored(driver.id);
+      if (r.organization_id !== A || r.duty_status !== "driving" || r.drive_remaining_min !== 300 || r.cycle_remaining_min !== 2400 || !tmSame(r.captured_at, "2026-01-14T15:00:00Z")) throw new Error(JSON.stringify(r));
+    });
+    await check("an older snapshot returns 0 and the stored row keeps 15:00", async () => {
+      equals(await upHos(svc, A, [tmHos(driver.id, "2026-01-14T14:00:00Z", { duty_status: "off_duty" })]), 0);
+      const r = await stored(driver.id);
+      if (r.duty_status !== "driving" || !tmSame(r.captured_at, "2026-01-14T15:00:00Z")) throw new Error(JSON.stringify(r));
+    });
+    await check("a newer snapshot replaces it; absent clocks become null", async () => {
+      equals(await upHos(svc, A, [{ driver_id: driver.id, duty_status: "sleeper_berth", captured_at: "2026-01-14T16:00:00Z" }]), 1);
+      const r = await stored(driver.id);
+      if (r.duty_status !== "sleeper_berth" || r.drive_remaining_min !== null || r.shift_remaining_min !== null || r.cycle_remaining_min !== null) throw new Error(JSON.stringify(r));
+    });
+    await check("with A's connection disabled nothing is written (0)", async () => {
+      try {
+        await tmConnection(svc, A, false);
+        equals(await upHos(svc, A, [tmHos(driver.id, "2026-01-14T17:00:00Z")]), 0);
+      } finally {
+        await tmConnection(svc, A, true);
+      }
+      if (!tmSame((await stored(driver.id)).captured_at, "2026-01-14T16:00:00Z")) throw new Error("written while disabled");
+    });
+    await check("a call naming B's driver is refused (23503) and writes nothing; B's own row cannot be overwritten from A", async () => {
+      denied(await upHos(svc, A, [tmHos(driver.id, "2026-01-14T18:00:00Z"), tmHos(driverB.id, "2026-01-14T18:00:00Z")]), ["23503"]);
+      if (!tmSame((await stored(driver.id)).captured_at, "2026-01-14T16:00:00Z")) throw new Error("A's row written");
+      equals(await upHos(svc, B, [tmHos(driverB.id, "2026-01-14T15:00:00Z")]), 1);
+      denied(await upHos(svc, A, [tmHos(driverB.id, "2026-01-14T19:00:00Z", { duty_status: "off_duty" })]), ["23503"]);
+      const r = await stored(driverB.id);
+      if (r.organization_id !== B || r.duty_status !== "driving") throw new Error(JSON.stringify(r));
+    });
+    await check("malformed input is refused whole (22023) and writes nothing", async () => {
+      const good = tmHos(driver.id, "2026-01-14T20:00:00Z");
+      const without = (key) => Object.fromEntries(Object.entries(good).filter(([k]) => k !== key));
+      for (const bad of [
+        good, [7], [without("driver_id")], [without("duty_status")], [without("captured_at")], [{ ...good, duty_status: "racing" }], [{ ...good, duty_status: null }],
+        [{ ...good, drive_remaining_min: -1 }], [{ ...good, shift_remaining_min: 12.5 }], [{ ...good, cycle_remaining_min: "60" }], [{ ...good, cycle_remaining_min: 20161 }],
+        [{ ...good, driver_id: "x" }], [{ ...good, captured_at: "now" }], [{ ...good, captured_at: new Date(Date.now() + 86_400_000).toISOString() }],
+        [{ ...good, driver_name: "Tess" }], [good, { ...good, duty_status: "racing" }],
+      ]) {
+        const res = await upHos(svc, A, bad);
+        denied(res, ["22023"]);
+        if (!/^invalid_rows/.test(res.error.message)) throw new Error(res.error.message);
+      }
+      if (!tmSame((await stored(driver.id)).captured_at, "2026-01-14T16:00:00Z")) throw new Error("a malformed call wrote");
+    });
+    await check("owner A reads the snapshot; member A reads 0; with loads: view only reads it (spec 10а.6)", async () => {
+      rows(await u.ownerA.db.from(H).select("*").eq("organization_id", A).eq("driver_id", driver.id), 1);
+      rows(await u.memberA.db.from(H).select("id").eq("organization_id", A), 0);
+      try {
+        await setMemberAAccess(ctx, { loads: "view" });
+        rows(await u.memberA.db.from(H).select("id").eq("organization_id", A).eq("driver_id", driver.id), 1);
+      } finally {
+        await setMemberAAccess(ctx, {});
+      }
+    });
+    await check("owner B reads 0 of A's snapshots, with or without the room filter; anon nothing", async () => {
+      rows(await u.ownerB.db.from(H).select("id").eq("organization_id", A), 0);
+      rows(await u.ownerB.db.from(H).select("id").eq("driver_id", driver.id), 0);
+      none(await anon.from(H).select("id"));
+    });
+    await check("no client writes hours: insert, update, delete → 42501; clients cannot call the function", async () => {
+      const before = await stored(driver.id);
+      for (const db of [u.ownerA.db, u.platform.db]) {
+        denied(await db.from(H).insert({ organization_id: A, ...tmHos(driver.id, "2026-01-14T23:00:00Z") }));
+        denied(await db.from(H).update({ duty_status: "off_duty" }).eq("driver_id", driver.id));
+        denied(await db.from(H).delete().eq("driver_id", driver.id));
+      }
+      for (const db of [u.ownerA.db, u.platform.db, anon]) denied(await upHos(db, A, [tmHos(driver.id, "2026-01-14T23:00:00Z")]));
+      if (JSON.stringify(await stored(driver.id)) !== JSON.stringify(before)) throw new Error("row changed");
+    });
+    await check("the service key cannot move a snapshot to room B (42501)", async () => denied(await svc.from(H).update({ organization_id: B }).eq("driver_id", driver.id)));
+  } finally {
+    await tmConnection(svc, A, true);
+  }
+}
+
+// live_truck_list: owner rights, gated on dispatch view in the truck's room.
+async function liveTruckListCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, rows, none, equals } = ctx.expect;
+  const V = "live_truck_list";
+  const COLUMNS = [
+    "truck_id", "organization_id", "unit_number", "truck_status", "driver_id", "driver_name", "active_load_id", "is_free",
+    "lat", "lng", "heading_deg", "speed_mph", "located_at", "location_label",
+    "duty_status", "drive_remaining_min", "shift_remaining_min", "cycle_remaining_min", "hos_captured_at",
+  ];
+  await tmConnection(svc, A, true);
+  await tmConnection(svc, B, true);
+  const [t1, t2, t3] = [await tmFixture.truck(svc, A), await tmFixture.truck(svc, A), await tmFixture.truck(svc, A)];
+  const t4 = await tmFixture.truck(svc, A, { archived_at: new Date().toISOString() });
+  const t5 = await tmFixture.truck(svc, A, { status: "needs_repair" });
+  const [d1, d2, d5] = [await tmFixture.driver(svc, A), await tmFixture.driver(svc, A), await tmFixture.driver(svc, A)];
+  await tmFixture.assign(svc, A, d1.id, t1.id);
+  await tmFixture.assign(svc, A, d2.id, t2.id);
+  await tmFixture.assign(svc, A, d5.id, t5.id);
+  const customer = await tmFixture.customer(svc, A);
+  const load = tmMust(await svc.from("loads").insert({ organization_id: A, customer_id: customer, driver_id: d1.id, truck_id: t1.id, status: "assigned" }).select("id").single(), "load").id;
+  tmMust(
+    await svc.from("loads").insert({ organization_id: A, customer_id: customer, driver_id: d2.id, truck_id: t2.id, status: "delivered", delivered_at: new Date().toISOString() }).select("id").single(),
+    "delivered load",
+  );
+  equals(await upPositions(svc, A, [tmFix(t1.id, "2026-01-14T15:00:00Z", { heading_deg: 90, speed_mph: 61.5, location_label: "Joliet, IL" })]), 1);
+  equals(await upHos(svc, A, [tmHos(d1.id, "2026-01-14T15:05:00Z")]), 1);
+  const tB = await tmFixture.truck(svc, B);
+  const dB = await tmFixture.driver(svc, B);
+  await tmFixture.assign(svc, B, dB.id, tB.id);
+  equals(await upPositions(svc, B, [tmFix(tB.id, "2026-01-14T15:00:00Z")]), 1);
+
+  const ids = [t1, t2, t3, t4, t5].map((t) => t.id);
+  const readA = (db) => db.from(V).select("*").eq("organization_id", A).in("truck_id", ids);
+  const modulesA = tmMust(await svc.from("organizations").select("enabled_modules").eq("id", A).single(), "modules").enabled_modules;
+
+  try {
+    await check("owner A sees each live truck of A once, with exactly the listed columns", async () => {
+      const r = await readA(u.ownerA.db);
+      rows(r, 4);
+      for (const row of r.data) {
+        if (JSON.stringify(Object.keys(row).sort()) !== JSON.stringify([...COLUMNS].sort())) throw new Error(`columns: ${Object.keys(row).join(", ")}`);
+        if (row.organization_id !== A) throw new Error(JSON.stringify(row));
+      }
+      if (r.data.some((x) => x.truck_id === t4.id)) throw new Error("archived truck listed");
+    });
+    await check("a truck with a fix, hours, a driver and an assigned load: position set, not free", async () => {
+      const row = tmMust(await u.ownerA.db.from(V).select("*").eq("organization_id", A).eq("truck_id", t1.id).single(), "t1");
+      const want = {
+        unit_number: t1.unit_number, truck_status: "active", driver_id: d1.id, driver_name: d1.name, active_load_id: load, is_free: false,
+        lat: 41.8781, lng: -87.6298, heading_deg: 90, speed_mph: 61.5, location_label: "Joliet, IL",
+        duty_status: "driving", drive_remaining_min: 300, shift_remaining_min: 480, cycle_remaining_min: 2400,
+      };
+      for (const [k, v] of Object.entries(want)) if (row[k] !== v) throw new Error(`${k}: got ${JSON.stringify(row[k])}, want ${JSON.stringify(v)}`);
+      if (!tmSame(row.located_at, "2026-01-14T15:00:00Z") || !tmSame(row.hos_captured_at, "2026-01-14T15:05:00Z")) throw new Error(JSON.stringify(row));
+    });
+    await check("free = active truck with a driver and no active load (spec 10а.5)", async () => {
+      const r = tmMust(await readA(u.ownerA.db), "read");
+      const by = Object.fromEntries(r.map((x) => [x.truck_id, x]));
+      const t2r = by[t2.id], t3r = by[t3.id], t5r = by[t5.id];
+      if (!(t2r.is_free === true && t2r.active_load_id === null && t2r.driver_id === d2.id && t2r.lat === null && t2r.duty_status === null)) throw new Error(`t2 ${JSON.stringify(t2r)}`);
+      if (!(t3r.is_free === false && t3r.driver_id === null && t3r.driver_name === null)) throw new Error(`t3 ${JSON.stringify(t3r)}`);
+      if (!(t5r.is_free === false && t5r.truck_status === "needs_repair" && t5r.driver_id === d5.id)) throw new Error(`t5 ${JSON.stringify(t5r)}`);
+    });
+    await check("viewer A and the platform admin read the 4 trucks", async () => {
+      rows(await readA(u.viewerA.db), 4);
+      rows(await readA(u.platform.db), 4);
+    });
+    await check("member A without modules, with loads: view only, or with every module but dispatch reads 0", async () => {
+      for (const access of [{}, { loads: "view" }, { loads: "edit", drivers: "edit", trucks: "edit", trailers: "edit", customers: "edit", places: "edit", accounting: "edit", admin: "view" }]) {
+        await setMemberAAccess(ctx, access);
+        rows(await readA(u.memberA.db), 0);
+      }
+    });
+    await check("member A with dispatch: view reads the 4 trucks with the driver's name", async () => {
+      await setMemberAAccess(ctx, { dispatch: "view" });
+      const r = await readA(u.memberA.db);
+      rows(r, 4);
+      if (r.data.find((x) => x.truck_id === t1.id).driver_name !== d1.name) throw new Error("no driver name");
+      rows(await u.memberA.db.from("drivers").select("id").eq("organization_id", A), 0);
+    });
+    await check("a deactivated dispatch member reads 0", async () => {
+      tmMust(await svc.from("organization_members").update({ is_active: false }).eq("organization_id", A).eq("user_id", u.memberA.id).select("id").single(), "deactivate");
+      try {
+        rows(await readA(u.memberA.db), 0);
+      } finally {
+        tmMust(await svc.from("organization_members").update({ is_active: true }).eq("organization_id", A).eq("user_id", u.memberA.id).select("id").single(), "reactivate");
+      }
+    });
+    await setMemberAAccess(ctx, {});
+    await check("owner B reads 0 of A's trucks, with or without the room filter", async () => {
+      rows(await readA(u.ownerB.db), 0);
+      rows(await u.ownerB.db.from(V).select("truck_id").in("truck_id", ids), 0);
+    });
+    await check("with dispatch disabled in room A even its owner reads 0", async () => {
+      tmMust(await svc.from("organizations").update({ enabled_modules: modulesA.filter((m) => m !== "dispatch") }).eq("id", A).select("id").single(), "disable dispatch");
+      try {
+        rows(await readA(u.ownerA.db), 0);
+      } finally {
+        tmMust(await svc.from("organizations").update({ enabled_modules: modulesA }).eq("id", A).select("id").single(), "restore modules");
+      }
+    });
+    await check("the service key reads 0 rows from the view (it has no user; service code reads base tables)", async () => rows(await readA(svc), 0));
+    await check("anon reads nothing", async () => none(await anon.from(V).select("truck_id")));
+    await check("the view is read-only", async () => {
+      denied(await u.ownerA.db.from(V).update({ unit_number: "X1" }).eq("truck_id", t1.id), ["42501", "55000"]);
+      denied(await u.ownerA.db.from(V).delete().eq("truck_id", t1.id), ["42501", "55000"]);
+      denied(await u.ownerA.db.from(V).insert({ truck_id: t1.id, organization_id: A }), ["42501", "55000"]);
+    });
+    await check("two rooms: member A with dispatch in A and B sees both without the room filter, only A's with it", async () => {
+      try {
+        await setMemberAAccess(ctx, { dispatch: "view" });
+        tmMust(await svc.from("organization_members").insert({ organization_id: B, user_id: u.memberA.id, module_access: { dispatch: "view" } }).select("id").single(), "membership in B");
+        const bound = await u.memberA.db.from(V).select("truck_id, organization_id").eq("organization_id", A).in("truck_id", [t1.id, tB.id]);
+        ok(bound);
+        if (bound.data.length !== 1 || bound.data[0].truck_id !== t1.id) throw new Error(JSON.stringify(bound.data));
+        rows(await u.memberA.db.from(V).select("truck_id").in("truck_id", [t1.id, tB.id]), 2);
+        await setMemberAAccess(ctx, {});
+        rows(await u.memberA.db.from(V).select("truck_id").eq("organization_id", A).in("truck_id", ids), 0);
+        rows(await u.memberA.db.from(V).select("truck_id").in("truck_id", [t1.id, tB.id]), 1);
+      } finally {
+        await svc.from("organization_members").delete().eq("organization_id", B).eq("user_id", u.memberA.id);
+        await setMemberAAccess(ctx, {});
+      }
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+}
+// ── end Phase 3 Task 1 ──

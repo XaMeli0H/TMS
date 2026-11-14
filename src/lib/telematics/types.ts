@@ -4,27 +4,11 @@
 //
 // No `server-only`: the sync core and the seed script import this from Node.
 
+import type { CapabilityState, DutyStatus, TelematicsProvider } from "@/types/database";
 import type { Deadline } from "./budget";
 
-// Database-facing unions. Phase 3 Task 1 declares the same unions in
-// src/types/database.ts; when it lands these become re-exports from there.
-export type TelematicsProvider = "samsara" | "simulator";
-export type DutyStatus =
-  | "off_duty"
-  | "sleeper_berth"
-  | "driving"
-  | "on_duty"
-  | "yard_move"
-  | "personal_conveyance"
-  | "unknown";
-export type TelematicsErrorCode =
-  | "auth"
-  | "licence"
-  | "rate_limited"
-  | "unavailable"
-  | "bad_response"
-  | "no_token"
-  | "internal";
+// Database-facing unions: declared once in src/types/database.ts (migration 0009), re-exported here.
+export type { TelematicsProvider, DutyStatus, TelematicsErrorCode, CapabilityState } from "@/types/database";
 
 export const PROVIDERS: readonly { value: TelematicsProvider; label: string }[] = [
   { value: "samsara", label: "Samsara" },
@@ -68,9 +52,6 @@ export interface TelematicsHosClock {
   cycleRemainingMin: number | null;
   capturedAt: string;
 }
-
-/** `not_licensed`: the provider plan lacks it; `not_supported`: the driver cannot do it. */
-export type CapabilityState = "available" | "not_licensed" | "not_supported";
 
 export interface CapabilityReport {
   vehicles: number;

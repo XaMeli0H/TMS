@@ -1,4 +1,5 @@
 // Hosts from https://developers.samsara.com/reference/listvehicles ("Servers"), checked 2026-11-14.
+import { readFileSync } from "node:fs";
 import { TelematicsError } from "./errors";
 import { SAMSARA_HOSTS, samsaraBaseUrl, validSamsaraBaseUrl } from "./hosts";
 
@@ -64,5 +65,33 @@ describe("samsaraBaseUrl", () => {
     expect(() => samsaraBaseUrl({ baseUrl: "https://evil.test" })).toThrow(
       expect.objectContaining({ kind: "bad_response" }),
     );
+  });
+});
+
+// Migration 0009 refuses a stored baseUrl outside the list too
+// (telematics_connections_config_shape). Its two patterns are read from the
+// migration and must accept exactly what validSamsaraBaseUrl accepts.
+describe("the database check of config.baseUrl (migration 0009)", () => {
+  const sql = readFileSync("supabase/migrations/20261114150000_0009_telematics.sql", "utf8");
+  const shape = /config ->> 'baseUrl' ~ '(\^https:\/\/\[A-Za-z0-9\.-\]\+\/\?\$)'/.exec(sql);
+  const hosts = /lower\(config ->> 'baseUrl'\) ~ '(\^https:\/\/\(([^)]+)\)\/\?\$)'/.exec(sql);
+
+  it("finds both patterns, and its host list is SAMSARA_HOSTS", () => {
+    expect(shape, "shape pattern").not.toBeNull();
+    expect(hosts, "host pattern").not.toBeNull();
+    expect(hosts![2].split("|").map((h) => h.replace(/\\\./g, "."))).toEqual([...SAMSARA_HOSTS]);
+  });
+
+  it("accepts and refuses the same values as validSamsaraBaseUrl", () => {
+    const dbAccepts = (v: string) => v === "" || (new RegExp(shape![1]).test(v) && new RegExp(hosts![1]).test(v.toLowerCase()));
+    for (const v of [
+      "", "https://api.samsara.com", "https://api.eu.samsara.com/", "https://api.ca.samsara.com", "https://API.Samsara.COM",
+      "http://api.samsara.com", "HTTPS://api.samsara.com", "https://api.samsara.com.evil.test", "https://evil.test/api.samsara.com",
+      "https://api.samsara.com:8443", "https://u:p@api.samsara.com", "https://api.samsara.com/fleet", "https://api.samsara.com.",
+      "https://api%2Esamsara.com", "https://api.samsara.com\\@evil.test", "https://api.samsara.com\n", "https://api.us.samsara.com",
+      " https://api.samsara.com", "https://samsara.com", "https://evil-api.samsara.com", "not a url",
+    ]) {
+      expect(dbAccepts(v), JSON.stringify(v)).toBe(validSamsaraBaseUrl(v));
+    }
   });
 });
