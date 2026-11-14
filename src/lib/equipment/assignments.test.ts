@@ -25,6 +25,20 @@ describe("assignmentErrorCode", () => {
   });
 });
 
+describe("assignmentErrorCode: the period exclusion constraints (fix round 2)", () => {
+  const excl = (name: string) => ({ code: "23P01", message: `conflicting key value violates exclusion constraint "${name}"` });
+  it("an overlap on a unit is asset_taken", () => {
+    expect(assignmentErrorCode(excl("equipment_assignments_truck_period_excl"))).toBe("asset_taken");
+    expect(assignmentErrorCode(excl("equipment_assignments_trailer_period_excl"))).toBe("asset_taken");
+  });
+  it("an overlap in a driver's own history is assignment_conflict", () => {
+    expect(assignmentErrorCode(excl("equipment_assignments_driver_type_period_excl"))).toBe("assignment_conflict");
+  });
+  it("any other 23P01 is not ours", () => {
+    expect(assignmentErrorCode(excl("bookings_room_period_excl"))).toBeNull();
+  });
+});
+
 describe("periodLabel", () => {
   it("contract values", () => {
     expect(periodLabel({ started_at: "2026-03-03T15:00:00Z", ended_at: null }, "America/Chicago")).toBe("Mar 3, 2026 – now");

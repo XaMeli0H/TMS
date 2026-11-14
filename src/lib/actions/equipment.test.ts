@@ -97,6 +97,8 @@ describe("assignEquipment", () => {
     [{ code: "P0001", message: "asset_taken" }, "asset_taken"],
     [{ code: "23505", message: 'duplicate key value violates unique constraint "equipment_assignments_truck_open_key"' }, "asset_taken"],
     [{ code: "P0001", message: "driver_inactive" }, "driver_inactive"],
+    [{ code: "23P01", message: 'conflicting key value violates exclusion constraint "equipment_assignments_truck_period_excl"' }, "asset_taken"],
+    [{ code: "23P01", message: 'conflicting key value violates exclusion constraint "equipment_assignments_driver_type_period_excl"' }, "assignment_conflict"],
     [{ code: "P0001", message: "asset_archived" }, "asset_archived"],
     [{ code: "P0001", message: "not_found" }, "not_found"],
     [{ code: "42501", message: "forbidden" }, "forbidden"],
