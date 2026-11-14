@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useInsertionEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { filterOptions, normalizePickerQuery, PICKER_LIMIT, PICKER_MIN_CHARS } from "@/lib/loads/pickers";
 import { cx } from "./cx";
 import { Field } from "./field";
@@ -44,9 +44,27 @@ type Phase = "short" | "pending" | "done" | "error";
  *
  * Keys: typing opens and filters; ArrowDown/ArrowUp move the active option
  * (wrapping; on a closed list they open it); Enter selects when the list is
- * open and is left to the form when it is closed; Esc closes, a second Esc
- * restores the value's text; Tab leaves without changing the value. Leaving
- * with unmatched text restores it; leaving with the text erased clears the value.
+ * open and is left to the form when it is closed; Esc cancels: it closes the
+ * list and restores the value's label, also over erased text, and never
+ * clears the value (with nothing to undo it is left to a surrounding
+ * dialog); Tab leaves without changing the value.
+ *
+ * The text and the posted value never disagree at the moment of submit:
+ * - Every way of closing the list without choosing (Enter with nothing
+ *   active, a click on the field, Tab, blur) settles the field: erased text
+ *   clears the value (`onChange(null)`), other text is restored to the
+ *   value's label, and a scheduled or pending search is cancelled. Esc also
+ *   cancels the search but always restores the label (see above). Enter with
+ *   the list open never submits, also while a search is pending: it settles.
+ * - A submit of the owning form (Enter, a submit button, requestSubmit) with
+ *   unsettled text is settled first, in a capturing `submit` listener that
+ *   runs before React's own handling. Erased text clears the value and the
+ *   submission continues: the field shows nothing and posts nothing, which is
+ *   exactly what the user asked for. Other text is restored to the label and
+ *   that one submission is stopped (`preventDefault`, and the event does not
+ *   reach React's onSubmit or form action): the user saw "1033" but the
+ *   field holds 1041, so posting either would save something not on screen
+ *   at the moment of the click; they see "1041" and submit again on purpose.
  *
  * The popup is `position: fixed` under the field (above it when there is
  * more room there), so a dialog's overflow does not clip it, and it scrolls
@@ -98,6 +116,7 @@ function ComboControl(
   }
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const hiddenRef = useRef<HTMLInputElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
   const composing = useRef(false);
@@ -105,10 +124,18 @@ function ComboControl(
   const seq = useRef(0);
   const lastQuery = useRef<string | null>(null);
   const searchRef = useRef(props.search);
-  const valueRef = useRef(value);
   useEffect(() => {
     searchRef.current = props.search;
+  });
+  // The value adopted by the latest committed render, and the field's current state, for the
+  // form's native listeners. Insertion effects run in the commit's mutation phase, before
+  // React resets a form after its action (that reset runs at the end of the same phase), so a
+  // value that changes in the same commit as the reset is already here when `reset` fires.
+  const valueRef = useRef(value);
+  const live = useRef({ text, selected, disabled, onChange });
+  useInsertionEffect(() => {
     valueRef.current = value;
+    live.current = { text, selected, disabled, onChange };
   });
 
   // Unmount: no timer fires, no answer lands.
@@ -171,6 +198,18 @@ function ComboControl(
     setActive(-1);
   };
 
+  /** No scheduled search fires and no pending answer lands. */
+  const cancelSearch = () => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    seq.current += 1;
+    lastQuery.current = null;
+    if (isAsync) {
+      setPhase("short");
+      setResults([]);
+    }
+  };
+
   const choose = (o: ComboOption | null) => {
     const changed = (o?.value ?? null) !== (selected?.value ?? null);
     setSelected(o);
@@ -185,6 +224,14 @@ function ComboControl(
     setText(selected?.label ?? "");
     setQuery(selected?.label ?? "");
     setTyped(false);
+  };
+
+  /** Leaves the list without choosing: erased text clears the value, other text is restored. */
+  const settle = () => {
+    close();
+    cancelSearch();
+    if (normalizePickerQuery(text) === "" && selected) choose(null);
+    else restoreText();
   };
 
   const openList = () => {
@@ -203,6 +250,10 @@ function ComboControl(
     const form = inputRef.current?.form;
     if (!form) return;
     const onReset = () => {
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = null;
+      seq.current += 1;
+      lastQuery.current = null;
       const v = valueRef.current;
       setSelected(v);
       setText(v?.label ?? "");
@@ -212,8 +263,45 @@ function ComboControl(
       setActive(-1);
       setResetTick((t) => t + 1);
     };
+    // A submit with unsettled text: see the header comment.
+    const onSubmit = (e: Event) => {
+      const { text: t, selected: sel, disabled: off, onChange: notify } = live.current;
+      if (off) return;
+      const label = sel?.label ?? "";
+      if (t === label) return;
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = null;
+      seq.current += 1;
+      lastQuery.current = null;
+      setOpen(false);
+      setActive(-1);
+      setTyped(false);
+      if (normalizePickerQuery(t) === "") {
+        // Posts the empty field: the hidden input is emptied now, before the form data is read.
+        const h = hiddenRef.current;
+        if (h) h.value = "";
+        setText("");
+        setQuery("");
+        if (sel) {
+          setSelected(null);
+          live.current = { ...live.current, text: "", selected: null };
+          notify?.(null);
+        }
+        return;
+      }
+      setText(label);
+      setQuery(label);
+      live.current = { ...live.current, text: label };
+      if (normalizePickerQuery(t) === normalizePickerQuery(label)) return; // only spacing differed
+      e.preventDefault();
+      e.stopPropagation();
+    };
     form.addEventListener("reset", onReset);
-    return () => form.removeEventListener("reset", onReset);
+    form.addEventListener("submit", onSubmit, true);
+    return () => {
+      form.removeEventListener("reset", onReset);
+      form.removeEventListener("submit", onSubmit, true);
+    };
   }, []);
 
   // The active option stays visible in the scrolled list.
@@ -273,38 +361,32 @@ function ComboControl(
         return;
       }
       case "Enter": {
-        if (!open) return; // the form's own Enter behaviour
+        // Closed and settled: the form's own Enter behaviour (the submit listener settles the rest).
+        if (!open && timer.current === null && phase !== "pending") return;
         e.preventDefault();
-        if (active >= 0 && active < n) choose(shown[active]);
-        else close();
+        if (open && active >= 0 && active < n) choose(shown[active]);
+        else settle();
         return;
       }
       case "Escape": {
-        if (open) {
+        // Cancel: back out of the edit. Never clears the value, never calls onChange.
+        if (open || text !== (selected?.label ?? "")) {
           e.preventDefault();
           e.stopPropagation();
           close();
-        } else if (text !== (selected?.label ?? "")) {
-          e.preventDefault();
-          e.stopPropagation();
+          cancelSearch();
           restoreText();
         }
         return;
       }
       case "Tab": {
-        close();
+        settle();
         return;
       }
     }
   };
 
-  const onBlur = () => {
-    close();
-    if (normalizePickerQuery(text) === "") {
-      if (selected) choose(null);
-      else restoreText();
-    } else restoreText();
-  };
+  const onBlur = () => settle();
 
   // What the list says besides its options (shown in the popup, announced by the live region).
   let message: string | null = null;
@@ -358,10 +440,10 @@ function ComboControl(
           schedule(v);
         }}
         onKeyDown={onKeyDown}
-        onClick={() => (open ? close() : openList())}
+        onClick={() => (open ? settle() : openList())}
         onBlur={onBlur}
       />
-      <input type="hidden" name={name} value={selected?.value ?? ""} disabled={disabled} />
+      <input ref={hiddenRef} type="hidden" name={name} value={selected?.value ?? ""} disabled={disabled} />
       {selected && !disabled ? (
         <button
           type="button"
