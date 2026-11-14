@@ -5,6 +5,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { Icon } from "@/components/ui/icon";
 import { safeNextPath } from "@/lib/auth/safe-next";
+import { errorMessage } from "@/lib/errors/messages";
 import { withParams } from "@/lib/shell/params";
 import { isEditable } from "./menu";
 
@@ -54,5 +55,18 @@ export function DetailPanel({ title, closeHref, children, footer }: { title: Rea
       {children}
       {footer ? <div className="mt-auto flex gap-2 [&>*]:flex-1">{footer}</div> : null}
     </aside>
+  );
+}
+
+/**
+ * The panel for an `?id=` that names nothing this user may see: a record that
+ * is gone, a mistyped id, or another room's record typed in by hand. It says
+ * "not found" in every case (never which), and shows no data.
+ */
+export function MissingRecordPanel({ closeHref }: { closeHref: string }) {
+  return (
+    <DetailPanel title="Not found" closeHref={closeHref}>
+      <p className="m-0 text-text2">{errorMessage("not_found")}</p>
+    </DetailPanel>
   );
 }

@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { DataGrid } from "@/components/grid/data-grid";
 import { ArchiveRoomButton, CreateRoomForm, EditRoomForm, EnterRoomButton } from "@/components/platform/room-form";
-import { DetailPanel } from "@/components/shell/detail-panel";
+import { DetailPanel, MissingRecordPanel } from "@/components/shell/detail-panel";
 import { TopBar } from "@/components/shell/top-bar";
 import { buttonClass } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -163,7 +163,7 @@ export default async function RoomsPage({ searchParams }: { searchParams: Promis
           }
           footer={<span>{plural(list.total, "room", "rooms")}</span>}
         />
-        {open ? <RoomPanel room={open} tz={tz} closeHref={closePanelHref} /> : null}
+        {open ? <RoomPanel room={open} tz={tz} closeHref={closePanelHref} /> : state.id ? <MissingRecordPanel closeHref={closePanelHref} /> : null}
       </div>
       {createOpen ? (
         <Dialog open title="New room" closeHref={listHref} width="lg">

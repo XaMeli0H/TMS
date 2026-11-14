@@ -1,0 +1,246 @@
+// Shared steps of the end-to-end checks. Later phases reuse these: the seeded
+// accounts (USERS), signing in through the real form (signIn, signInAs),
+// unique names for anything a test creates (unique), the "refused, never a
+// server error" check (expectRefused), the browser-health watcher (watchPage),
+// and the invite-link walk with its two real 20-second waits (walkInviteLink).
+//
+// The accounts come from the seed (scripts/seed-data/foundation.ts); the
+// password is the seed's one local password. Nothing here reads or writes the
+// database directly: every step goes through the screens.
+import { expect, type Browser, type Locator, type Page, type Response } from "@playwright/test";
+import { DEMO_PASSWORD } from "../scripts/seed-data/foundation";
+import { LINK_DELTA_S } from "../src/lib/team/link-timing";
+
+export type Who = "owner" | "dispatch" | "accounting" | "nomodules" | "platform" | "otherOwner";
+
+/** The seeded accounts (supabase/seed/README.md). `room` is the only room each one belongs to. */
+export const USERS: Record<Who, { email: string; name: string; room: string | null }> = {
+  owner: { email: "owner@demo.tms.local", name: "Dana Whitfield", room: "Demo Carrier" },
+  dispatch: { email: "dispatch@demo.tms.local", name: "Luis Ortega", room: "Demo Carrier" },
+  accounting: { email: "accounting@demo.tms.local", name: "Priya Nair", room: "Demo Carrier" },
+  nomodules: { email: "nomodules@demo.tms.local", name: "Sam Brennan", room: "Demo Carrier" },
+  platform: { email: "admin@tms.local", name: "Morgan Platt", room: null },
+  otherOwner: { email: "owner@other.tms.local", name: "Jordan Reyes", room: "Other Carrier" },
+};
+
+export const PASSWORD = DEMO_PASSWORD;
+
+/** Home of every seeded room member in this phase: no module screen is built yet (homePath). */
+export const HOME = "/settings/profile";
+
+/** The app's own alert with this text (Next's empty route announcer also has role=alert). */
+export function alertWith(scope: Page | Locator, text: string | RegExp) {
+  return scope.getByRole("alert").filter({ hasText: text });
+}
+
+/** Something no other run has used: `${prefix}-<time>-<random>`, lower case. */
+export function unique(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+/** A fresh address for a person a test invites: its own domain, so it never looks like a seeded Demo Carrier account. */
+export function uniqueEmail(prefix: string): string {
+  return `${unique(prefix)}@e2e.tms.local`;
+}
+
+/**
+ * Signs in through the sign-in form with an email and password and waits until
+ * the app has moved off /login. A successful sign-in clears its own record in
+ * the sign-in limiter, so the suite's many sign-ins never add up against it.
+ */
+export async function signInWith(page: Page, email: string, password: string, opts: { from?: string } = {}): Promise<void> {
+  await page.goto(opts.from ?? "/login");
+  await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.waitForURL((u) => u.pathname !== "/login", { timeout: 45_000 });
+}
+
+/** Signs a seeded account in (USERS) and waits for its first page. */
+export async function signIn(page: Page, who: Who): Promise<void> {
+  await signInWith(page, USERS[who].email, PASSWORD);
+}
+
+/** A sign-in that must fail: the form stays on /login and says so. Counts as one failure in the limiter. */
+export async function expectSignInRefused(page: Page, email: string, password: string): Promise<void> {
+  await page.goto("/login");
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  // Next's route announcer is a role=alert too: look for the form's own message.
+  await expect(page.getByRole("alert").filter({ hasText: "Email or password is incorrect." })).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe("/login");
+}
+
+/** Signs out through the user menu at the foot of the sidebar. */
+export async function signOut(page: Page): Promise<void> {
+  // The menu is a <details>: its <summary> carries the name "Account: <name> · <room>".
+  await page.locator('summary[aria-label^="Account: "]').click();
+  await page.getByRole("group", { name: /^Account: / }).getByRole("button", { name: "Sign out" }).click();
+  await page.waitForURL((u) => u.pathname === "/login");
+}
+
+/** A new, signed-out browser (its own cookies) with one page. */
+export async function freshPage(browser: Browser): Promise<Page> {
+  const context = await browser.newContext();
+  return context.newPage();
+}
+
+/** The sidebar's groups, by their accessible names, in order. */
+export async function sidebarGroups(page: Page): Promise<string[]> {
+  const nav = page.getByRole("navigation", { name: "Main" });
+  await expect(nav).toBeVisible();
+  return nav.getByRole("group").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label") ?? ""));
+}
+
+/** The settings section tabs the page shows (Profile, Team, Company). */
+export async function settingsTabs(page: Page): Promise<string[]> {
+  const strip = page.getByRole("navigation", { name: "Settings sections" });
+  await expect(strip).toBeVisible();
+  return strip.getByRole("link").allInnerTexts();
+}
+
+/**
+ * Opens `path` as the signed-in user and asserts it is refused the way the
+ * guards refuse: a 404 page (platform pages) or a redirect to `redirectTo`.
+ * Never a server error, in the document or in any response on the way.
+ */
+export async function expectRefused(page: Page, path: string, outcome: { notFound: true } | { redirectTo: string }): Promise<void> {
+  const errors: string[] = [];
+  const onResponse = (r: Response) => {
+    if (r.status() >= 500) errors.push(`${r.status()} ${r.url()}`);
+  };
+  page.on("response", onResponse);
+  try {
+    const res = await page.goto(path);
+    expect(res, `no response for ${path}`).not.toBeNull();
+    const status = res!.status();
+    expect(status, `${path} answered ${status}`).toBeLessThan(500);
+    if ("notFound" in outcome) {
+      expect(status, `${path} should be a 404`).toBe(404);
+      await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+      expect(new URL(page.url()).pathname).toBe(new URL(path, "http://x").pathname);
+    } else {
+      await page.waitForURL((u) => u.pathname === outcome.redirectTo);
+      expect(status).toBe(200);
+    }
+  } finally {
+    page.off("response", onResponse);
+  }
+  expect(errors, `server errors while opening ${path}`).toEqual([]);
+}
+
+/**
+ * Collects what a healthy page never produces: console errors, uncaught
+ * exceptions, failed requests and responses of 400 or more. `expectClean()`
+ * asserts there were none. A navigation that cancels a request Next started
+ * itself (a prefetch or an RSC fetch made moot by the navigation, which
+ * Chromium reports as net::ERR_ABORTED) is not a failure and is ignored;
+ * statuses in `allowStatus` are expected answers (for example 404 of a refusal).
+ */
+export function watchPage(page: Page, opts: { allowStatus?: number[] } = {}) {
+  const problems: string[] = [];
+  const allowed = opts.allowStatus ?? [];
+  page.on("console", (m) => {
+    if (m.type() !== "error") return;
+    // Chromium echoes every error response in the console; an allowed status is not a problem there either.
+    const echoed = /the server responded with a status of (\d{3})/.exec(m.text());
+    if (echoed && allowed.includes(Number(echoed[1]))) return;
+    problems.push(`console: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => problems.push(`page error: ${e.message}`));
+  page.on("requestfailed", (r) => {
+    const why = r.failure()?.errorText ?? "";
+    if (why === "net::ERR_ABORTED") return;
+    problems.push(`request failed: ${r.method()} ${r.url()} (${why})`);
+  });
+  page.on("response", (r) => {
+    if (r.status() >= 400 && !allowed.includes(r.status())) problems.push(`response ${r.status()}: ${r.request().method()} ${r.url()}`);
+  });
+  return {
+    problems,
+    expectClean: () => expect(problems, "console errors, failed requests or error responses").toEqual([]),
+  };
+}
+
+/**
+ * The page's basic accessibility: exactly one h1, and every visible form
+ * control (input, select, textarea, button) has an accessible name. Checked
+ * with Playwright's own accessible-name computation, so a label, aria-label
+ * or aria-labelledby all count.
+ */
+export async function expectAccessibleBasics(page: Page): Promise<void> {
+  await expect(page.locator("h1")).toHaveCount(1);
+  const controls = page.locator("input:not([type=hidden]), select, textarea, button");
+  const n = await controls.count();
+  const unnamed: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const c = controls.nth(i);
+    if (!(await c.isVisible())) continue;
+    const role = await c.evaluate((el) => (el.tagName === "BUTTON" ? "button" : el.tagName === "SELECT" ? "combobox" : (el as HTMLInputElement).type || "textbox"));
+    // aria snapshot gives the computed name: `- role "name"`.
+    const snap = await c.ariaSnapshot();
+    if (!/"[^"]+"/.test(snap.split("\n")[0] ?? "")) unnamed.push(`${role}: ${(await c.evaluate((el) => el.outerHTML)).slice(0, 160)}`);
+  }
+  expect(unnamed, "form controls without an accessible name").toEqual([]);
+}
+
+/** The one-time link a dialog shows once after an invite or a reset. */
+export async function readOneTimeLink(page: Page): Promise<string> {
+  const box = page.getByRole("textbox", { name: "One-time link" });
+  await expect(box).toBeVisible();
+  const link = await box.inputValue();
+  expect(link).toMatch(/^http:\/\/localhost:3200\/auth\/callback\?token_hash=[A-Za-z0-9_-]{43}&type=invite$/);
+  return link;
+}
+
+/** The link timing (src/lib/team/link-timing.ts) plus room for a busy machine. */
+const STEP_WAIT_MS = (LINK_DELTA_S + 25) * 1000;
+
+/**
+ * Walks a one-time link as the invited person does, in `page` (a signed-out
+ * browser): open it (the GET changes nothing, so it is reloaded once to show
+ * that), press Continue until the link is active (the first presses within
+ * 20 s of the issue are told to wait), let "Preparing your account" count down
+ * and move on by itself, and set the password. Ends on the page the app sends
+ * the person to afterwards. Waits by state only: the press that is no longer
+ * refused, then the redirect to set-password.
+ */
+export async function walkInviteLink(page: Page, link: string, password: string, opts: { expectNotYet?: boolean } = {}): Promise<void> {
+  await page.goto(link);
+  await expect(page.getByRole("heading", { level: 1, name: "Set your password" })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("heading", { level: 1, name: "Set your password" })).toBeVisible();
+
+  const notYet = alertWith(page, "This link is not active yet. Try again in a few seconds.");
+  const preparing = page.getByRole("heading", { level: 1, name: "Preparing your account" });
+  if (opts.expectNotYet) {
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(notYet).toBeVisible();
+    await expect(preparing).toHaveCount(0);
+  }
+  // Each refused press comes back to this page with the notice; the first accepted one shows "Preparing".
+  await expect(async () => {
+    if (await preparing.isVisible()) return;
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(preparing.or(notYet)).toBeVisible({ timeout: 10_000 });
+    await expect(preparing).toBeVisible({ timeout: 1_000 });
+  }).toPass({ timeout: STEP_WAIT_MS, intervals: [2_000] });
+
+  await expect(page.getByRole("status")).toContainText(/Continuing/);
+  await page.waitForURL((u) => u.pathname === "/auth/set-password", { timeout: STEP_WAIT_MS });
+  await expect(page.getByRole("heading", { level: 1, name: "Set your password" })).toBeVisible();
+  await page.getByLabel("New password").fill(password);
+  await page.getByLabel("Repeat password").fill(password);
+  await page.getByRole("button", { name: "Set password" }).click();
+  await page.waitForURL((u) => u.pathname !== "/auth/set-password");
+}
+
+/** Opens the team screen with a quick search for `text` and returns that member's row. */
+export async function teamRow(page: Page, text: string) {
+  await page.goto(`/settings/team?q=${encodeURIComponent(text)}`);
+  const row = page.locator("tr[data-row]").filter({ hasText: text });
+  await expect(row).toHaveCount(1);
+  return row;
+}

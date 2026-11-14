@@ -45,7 +45,16 @@ export type CreateRoomResult = {
   auditError?: string;
 };
 
-export type UpdateRoomResult = { error?: string; field?: RoomField; saved?: boolean };
+export type UpdateRoomResult = {
+  error?: string;
+  field?: RoomField;
+  saved?: boolean;
+  /** Saved, but its history row could not be written. */
+  auditError?: string;
+};
+
+/** Archive or restore: an empty object, or the change was saved but not recorded. */
+export type ArchiveRoomResult = { auditError?: string };
 
 const ROOMS_PATH = "/platform/rooms";
 
@@ -58,6 +67,21 @@ function codeOf(e: unknown, fallback: string): string {
   if (e instanceof ActionError) return e.code;
   console.error("[platform-rooms] unexpected failure:", e instanceof Error ? e.message : String(e));
   return fallback;
+}
+
+/**
+ * Writes the history row of a change that is already saved. A failure is not
+ * thrown (the change stands, and a thrown error would say it did not): it
+ * comes back as the platform admin's sentence, "saved but not recorded".
+ */
+async function auditSaved(e: Parameters<typeof recordPlatformAuditEvent>[0]): Promise<string | undefined> {
+  try {
+    await recordPlatformAuditEvent(e);
+    return undefined;
+  } catch (err) {
+    if (!(err instanceof ActionError)) console.error("[platform-rooms] audit failed:", err instanceof Error ? err.message : String(err));
+    return errorMessage("platform_audit_failed");
+  }
 }
 
 /** The stored list in the form the validation returns it (catalogue order, no admin, no duplicates). */
@@ -110,17 +134,14 @@ export async function createRoom(_p: unknown, form: FormData): Promise<CreateRoo
 
   // From here on the room exists: every problem is reported in the result, nothing is thrown.
   const result: CreateRoomResult = { roomId: created.id, roomName: created.name };
-  try {
-    await recordPlatformAuditEvent({
-      organizationId: created.id,
-      entityType: "organization",
-      entityId: created.id,
-      action: "organization.created",
-      payload: { after: { name: room.name, timezone: room.timezone, enabled_modules: room.enabledModules } },
-    });
-  } catch (e) {
-    result.auditError = errorMessage(codeOf(e, "audit_failed"));
-  }
+  const roomAudit = await auditSaved({
+    organizationId: created.id,
+    entityType: "organization",
+    entityId: created.id,
+    action: "organization.created",
+    payload: { after: { name: room.name, timezone: room.timezone, enabled_modules: room.enabledModules } },
+  });
+  if (roomAudit) result.auditError = roomAudit;
   if (!owner) return result;
 
   let outcome;
@@ -142,17 +163,14 @@ export async function createRoom(_p: unknown, form: FormData): Promise<CreateRoo
   result.inviteLink = outcome.inviteLink;
   const notice = takeoverNotice(outcome);
   if (notice) result.notice = notice;
-  try {
-    await recordPlatformAuditEvent({
-      organizationId: created.id,
-      entityType: "member",
-      entityId: outcome.memberId,
-      action: "member.invited",
-      payload: inviteAuditPayload(outcome, { is_owner: true, is_active: true, title: null, module_access: {} }),
-    });
-  } catch (e) {
-    result.auditError = errorMessage(codeOf(e, "audit_failed"));
-  }
+  const inviteAudit = await auditSaved({
+    organizationId: created.id,
+    entityType: "member",
+    entityId: outcome.memberId,
+    action: "member.invited",
+    payload: inviteAuditPayload(outcome, { is_owner: true, is_active: true, title: null, module_access: {} }),
+  });
+  if (inviteAudit) result.auditError = inviteAudit;
   return result;
 }
 
@@ -197,12 +215,8 @@ export async function updateRoom(_p: unknown, form: FormData): Promise<UpdateRoo
   }
   if (!data || data.length !== 1) return { error: errorMessage("record_changed") };
   refresh();
-  try {
-    await recordPlatformAuditEvent({ organizationId: id, entityType: "organization", entityId: id, action: "organization.updated", payload: { before, after } });
-  } catch (e) {
-    return { error: errorMessage(codeOf(e, "audit_failed")) };
-  }
-  return { saved: true };
+  const auditError = await auditSaved({ organizationId: id, entityType: "organization", entityId: id, action: "organization.updated", payload: { before, after } });
+  return auditError ? { saved: true, auditError } : { saved: true };
 }
 
 /**
@@ -211,7 +225,7 @@ export async function updateRoom(_p: unknown, form: FormData): Promise<UpdateRoo
  * deactivated: the room's members simply lose it (every helper skips archived
  * rooms) until it is restored.
  */
-export async function setRoomArchived(roomId: string, archived: boolean): Promise<void> {
+export async function setRoomArchived(roomId: string, archived: boolean): Promise<ArchiveRoomResult> {
   await requirePlatform();
   if (!isUuid(roomId) || typeof archived !== "boolean") throw new ActionError("invalid_input");
   const svc = createAdminClient();
@@ -222,7 +236,7 @@ export async function setRoomArchived(roomId: string, archived: boolean): Promis
   }
   if (!cur.data) throw new ActionError("not_found");
   const was = (cur.data as { archived_at: string | null }).archived_at;
-  if ((was !== null) === archived) return;
+  if ((was !== null) === archived) return {};
 
   const stamp = archived ? new Date().toISOString() : null;
   const base = svc.from("organizations").update({ archived_at: stamp }).eq("id", roomId);
@@ -232,15 +246,16 @@ export async function setRoomArchived(roomId: string, archived: boolean): Promis
     console.error("[platform-rooms] archive failed:", error.code, error.message);
     throw new ActionError("save_failed");
   }
-  if (!data || data.length === 0) return;
+  if (!data || data.length === 0) return {};
   refresh();
-  await recordPlatformAuditEvent({
+  const auditError = await auditSaved({
     organizationId: roomId,
     entityType: "organization",
     entityId: roomId,
     action: archived ? "organization.archived" : "organization.restored",
     payload: { before: { archived_at: was }, after: { archived_at: stamp } },
   });
+  return auditError ? { auditError } : {};
 }
 
 /**

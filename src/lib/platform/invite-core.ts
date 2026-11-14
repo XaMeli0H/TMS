@@ -87,7 +87,7 @@ type StateRow = {
   rooms: string[] | null;
 };
 
-const SQL_CODES = ["invite_unavailable", "invite_not_pending", "invite_platform_admin", "invite_account_mismatch", "invalid_input"];
+const SQL_CODES = ["invite_unavailable", "invite_not_pending", "invite_platform_admin", "invite_account_mismatch", "member_inactive", "invalid_input"];
 
 function fail(where: string, detail: unknown): never {
   console.error(`[invites] ${where}:`, detail);
@@ -175,7 +175,8 @@ async function membership(svc: Svc, req: InviteRequest, userId: string): Promise
  * for an active one. A deactivated member is refused before anything is locked
  * (member_inactive, the same answer Reset access gives): activating someone is
  * its own decision, made with Activate on the team screen, not a side effect
- * of an invite.
+ * of an invite. This is the fast path: invite_issue checks the same rule again
+ * under its locks, for a membership deactivated after this read.
  */
 async function assertActiveIfMember(svc: Svc, room: string, userId: string): Promise<void> {
   const { data, error } = await svc.from("organization_members").select("is_active").eq("organization_id", room).eq("user_id", userId).maybeSingle();

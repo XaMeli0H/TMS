@@ -285,10 +285,16 @@ $$;
 --     the same email (or the half-finished shape when not yet bound); for
 --     'relink' an active membership in p_org and none elsewhere, for 'invite'
 --     no membership outside p_org; never a platform admin's account;
---   platform: never a platform admin's account; a claim whose email Auth no
+--   platform: never a platform admin's account; never a deactivated
+--     membership of p_org (member_inactive); a claim whose email Auth no
 --     longer has is re-synced to Auth's email, unless another claim holds it.
+-- The account's membership of p_org, if any, is read under a share lock
+-- (after the user row: lock order user, claim, membership), so a deactivation
+-- either committed before this check (refused) or waits for the issue to
+-- commit; the server's earlier check of the same rule is only a fast path.
 -- Raises invite_unavailable / invite_not_pending (room admin, by purpose),
--- invite_platform_admin, invite_account_mismatch. Returns the previous claim's room.
+-- invite_platform_admin, member_inactive, invite_account_mismatch. Returns the
+-- previous claim's room.
 create or replace function public.invite_issue(p_user_id uuid, p_org uuid, p_by uuid, p_actor text, p_purpose text, p_link_hash text)
 returns table (previous_organization_id uuid)
 language plpgsql volatile security definer set search_path = '' as $$
@@ -296,6 +302,7 @@ declare
   u auth.users%rowtype;
   c public.invite_claims%rowtype;
   v_email text;
+  v_active boolean;
   v_refuse text := case when p_purpose = 'relink' then 'invite_not_pending' else 'invite_unavailable' end;
 begin
   if p_actor not in ('room_admin', 'platform') or p_purpose not in ('invite', 'relink') or p_link_hash !~ '^[0-9a-f]{64}$' then
@@ -314,6 +321,9 @@ begin
   if not found then
     select * into c from public.invite_claims x where x.email = v_email for update;
   end if;
+  -- null: no membership of p_org.
+  select m.is_active into v_active from public.organization_members m
+   where m.user_id = u.id and m.organization_id = p_org for share;
 
   if p_actor = 'room_admin' then
     if c.id is null or c.organization_id <> p_org or c.enrolled_at is not null then
@@ -331,12 +341,13 @@ begin
     if exists (select 1 from public.organization_members m where m.user_id = u.id and m.organization_id <> p_org) then
       raise exception '%', v_refuse using errcode = '42501';
     end if;
-    if p_purpose = 'relink' and not exists (
-      select 1 from public.organization_members m where m.user_id = u.id and m.organization_id = p_org and m.is_active
-    ) then
+    if p_purpose = 'relink' and v_active is not true then
       raise exception '%', v_refuse using errcode = '42501';
     end if;
   else
+    if v_active is false then
+      raise exception 'member_inactive' using errcode = '42501';
+    end if;
     -- A claim on this email bound to another account: that account's email was changed.
     if c.id is not null and c.user_id is not null and c.user_id <> u.id then
       raise exception 'invite_account_mismatch' using errcode = '42501';
