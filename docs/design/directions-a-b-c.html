@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TMS — три направления интерфейса</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,"Helvetica Neue",sans-serif;background:#e9e9ec;color:#18181b;-webkit-font-smoothing:antialiased}
+button{font:inherit;cursor:pointer}
+svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.num{font-variant-numeric:tabular-nums}
+
+/* ---------- companion chrome ---------- */
+.chrome{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:18px;padding:10px 20px;background:#17171a;color:#f4f4f5}
+.chrome h1{margin:0;font-size:14px;font-weight:600;letter-spacing:-.01em}
+.chrome .hint{color:#a1a1aa;font-size:12px}
+.vtabs{display:flex;gap:6px;margin-left:auto}
+.vtab{border:1px solid #3f3f46;background:transparent;color:#d4d4d8;border-radius:8px;padding:7px 14px;font-weight:550}
+.vtab b{font-weight:700;margin-right:6px;color:#a1a1aa}
+.vtab.on{background:#f4f4f5;color:#17171a;border-color:#f4f4f5}
+.vtab.on b{color:#52525b}
+.wrap{padding:16px 20px 28px;overflow-x:auto}
+.variant{display:none;min-width:1180px}
+.variant.on{display:block}
+.stage{height:max(700px,calc(100vh - 150px));border-radius:12px;overflow:hidden;box-shadow:0 1px 2px rgba(0,0,0,.08),0 12px 32px rgba(0,0,0,.10);background:#fff}
+.notes{display:grid;grid-template-columns:1.1fr 1fr 1fr auto;gap:22px;align-items:start;margin-top:16px;padding:16px 18px;background:#fff;border-radius:12px}
+.notes h3{margin:0 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:#71717a;font-weight:600}
+.notes p,.notes ul{margin:0;font-size:13.5px;line-height:1.5;color:#27272a}
+.notes ul{padding-left:18px}
+.notes li{margin-bottom:3px}
+.pick{border:0;border-radius:9px;background:#17171a;color:#fff;padding:11px 18px;font-weight:600;white-space:nowrap}
+.pick.selected{background:#15803d}
+.foot{margin:14px 2px 0;color:#52525b;font-size:13px;line-height:1.5;max-width:980px}
+
+/* ================= VARIANT A — grid + drawer (light, neutral) ================= */
+.a-app{display:grid;grid-template-columns:188px minmax(0,1fr) 320px;height:100%;background:#fff;color:#18181b}
+.a-side{border-right:1px solid #ececee;padding:14px 10px;background:#fafafa;display:flex;flex-direction:column}
+.a-brand{font-weight:700;font-size:15px;letter-spacing:-.02em;padding:2px 8px 10px}
+.a-group{font-size:10.5px;color:#8a8a93;padding:13px 8px 4px;text-transform:uppercase;letter-spacing:.06em}
+.a-nav{padding:6px 8px;border-radius:6px;color:#3f3f46;display:flex;justify-content:space-between}
+.a-nav.on{background:#ececee;color:#111;font-weight:600}
+.a-nav .n{color:#8a8a93}
+.a-user{margin-top:auto;padding:10px 8px 2px;border-top:1px solid #ececee;color:#52525b}
+.a-main{display:flex;flex-direction:column;min-width:0}
+.a-head{display:flex;align-items:center;gap:12px;padding:14px 20px 0}
+.a-title{font-size:18px;font-weight:650;letter-spacing:-.015em;margin:0}
+.a-search{margin-left:auto;display:flex;align-items:center;gap:8px;border:1px solid #e4e4e7;border-radius:7px;padding:6px 10px;color:#8a8a93;width:300px}
+.a-search kbd{margin-left:auto;font:inherit;font-size:11px;border:1px solid #e4e4e7;border-radius:4px;padding:0 5px}
+.a-new{border:0;background:#18181b;color:#fff;border-radius:7px;padding:7px 12px;font-weight:600}
+.a-tabs{display:flex;gap:20px;padding:8px 20px 0;border-bottom:1px solid #ececee}
+.a-tab{padding:8px 0;color:#71717a;border-bottom:2px solid transparent}
+.a-tab.on{color:#111;border-color:#111;font-weight:600}
+.a-tab .n{color:#a1a1aa;margin-left:4px}
+.a-filters{display:flex;gap:8px;padding:10px 20px;align-items:center}
+.a-chip{border:1px solid #e4e4e7;border-radius:6px;padding:4px 9px;color:#3f3f46;white-space:nowrap}
+.a-chip b{font-weight:600}
+.a-chip.ghost{border-style:dashed;color:#8a8a93}
+.a-tools{margin-left:auto;display:flex;gap:14px;color:#71717a}
+.a-scroll{flex:1;overflow:hidden}
+.a-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;table-layout:fixed}
+.a-table th{text-align:left;font-weight:500;color:#8a8a93;font-size:11.5px;padding:7px 8px;border-bottom:1px solid #ececee;white-space:nowrap}
+.a-table td{padding:8px 8px;border-bottom:1px solid #f1f1f3;white-space:nowrap;vertical-align:top;overflow:hidden;text-overflow:ellipsis}
+.a-table th:last-child,.a-table td:last-child{padding-right:20px}
+.a-table th:first-child,.a-table td:first-child{padding-left:20px}
+.a-table .r{text-align:right}
+.a-table tr.sel td{background:#f3f6ff}
+.a-table tr.sel td:first-child{box-shadow:inset 2px 0 0 #2563eb}
+.a-sub{color:#8a8a93;font-size:11.5px}
+.a-id{font-weight:600}
+.st{display:inline-flex;align-items:center;gap:7px}
+.dot{width:7px;height:7px;border-radius:50%;flex:none}
+.g{background:#16a34a}.y{background:#d97706}.b{background:#2563eb}.t{background:#0d9488}.rd{background:#dc2626}
+.ok{color:#15803d}.warn{color:#b45309}.bad{color:#b91c1c;font-weight:650}
+.a-foot{border-top:1px solid #ececee;padding:8px 20px;color:#71717a;display:flex;gap:20px}
+.a-drawer{border-left:1px solid #ececee;padding:16px 18px;display:flex;flex-direction:column;gap:14px;overflow:hidden}
+.a-dh{display:flex;align-items:center;gap:10px}
+.a-dh h2{margin:0;font-size:16px;font-weight:650}
+.pill{font-size:11.5px;border-radius:99px;padding:2px 9px;font-weight:600}
+.pill.bad{background:#fee2e2;color:#991b1b}
+.a-lane{font-size:13.5px}
+.a-sec{font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:#8a8a93;margin-bottom:6px}
+.a-stop{display:grid;grid-template-columns:16px 1fr;gap:8px;padding-bottom:10px;position:relative}
+.a-stop:before{content:"";position:absolute;left:5px;top:14px;bottom:0;width:1px;background:#e4e4e7}
+.a-stop:last-child:before{display:none}
+.a-stop .mk{width:11px;height:11px;border-radius:50%;border:2px solid #16a34a;background:#16a34a;margin-top:3px}
+.a-stop .mk.next{background:#fff;border-color:#b91c1c}
+.kv{display:grid;grid-template-columns:1fr auto;row-gap:5px}
+.kv span:nth-child(odd){color:#52525b}
+.kv .tot{font-weight:650;border-top:1px solid #ececee;padding-top:5px}
+.doc{display:flex;align-items:center;gap:8px;padding:5px 0}
+.doc .s{margin-left:auto;font-size:11.5px}
+.a-actions{margin-top:auto;display:flex;gap:8px}
+.a-btn{flex:1;border:1px solid #e4e4e7;background:#fff;border-radius:7px;padding:7px 10px;font-weight:550;color:#27272a}
+
+/* ================= VARIANT B — planner board (light, warm) ================= */
+.b-app{display:flex;flex-direction:column;height:100%;background:#f6f5f1;color:#1c1b19}
+.b-top{display:flex;align-items:center;gap:24px;padding:0 20px;height:48px;background:#fff;border-bottom:1px solid #e7e5df;flex:none}
+.b-brand{font-weight:700;font-size:15px;letter-spacing:-.02em}
+.b-nav{display:flex;gap:4px}
+.b-nav span{padding:6px 10px;border-radius:6px;color:#5c5a53}
+.b-nav span.on{background:#f0eee9;color:#1c1b19;font-weight:600}
+.b-right{margin-left:auto;display:flex;align-items:center;gap:14px;color:#7a776f}
+.b-sub{display:flex;align-items:center;gap:12px;padding:14px 20px 12px;flex:none}
+.b-sub h2{margin:0;font-size:18px;font-weight:650;letter-spacing:-.015em}
+.b-step{display:flex;border:1px solid #dedbd3;border-radius:7px;overflow:hidden;background:#fff}
+.b-step span{padding:5px 10px;border-right:1px solid #dedbd3}
+.b-step span:last-child{border-right:0}
+.b-sel{border:1px solid #dedbd3;border-radius:7px;padding:5px 10px;background:#fff;color:#45433d}
+.b-legend{margin-left:auto;display:flex;gap:14px;color:#6f6c64;font-size:12px;align-items:center}
+.b-legend i{display:inline-block;width:18px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+.b-seg{display:flex;background:#eceae4;border-radius:7px;padding:2px}
+.b-seg span{padding:4px 10px;border-radius:5px;color:#6f6c64}
+.b-seg span.on{background:#fff;color:#1c1b19;font-weight:600}
+.b-body{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:14px;padding:0 20px 16px;flex:1;min-height:0}
+.b-board{background:#fff;border:1px solid #e7e5df;border-radius:10px;overflow:hidden;display:flex;flex-direction:column}
+.b-days{display:grid;grid-template-columns:216px repeat(7,1fr);border-bottom:1px solid #e7e5df;font-size:11.5px;color:#7a776f;flex:none}
+.b-days div{padding:8px 10px;border-left:1px solid #f0eee9}
+.b-days div:first-child{border-left:0}
+.b-days .today{color:#0f766e;font-weight:650}
+.b-rows{position:relative;flex:1;display:flex;flex-direction:column}
+.b-row{display:grid;grid-template-columns:216px 1fr;border-bottom:1px solid #f0eee9;flex:1;min-height:52px}
+.b-who{padding:8px 12px;border-right:1px solid #f0eee9;display:flex;flex-direction:column;justify-content:center}
+.b-who b{font-weight:600}
+.b-who small{color:#7a776f;font-size:11.5px}
+.b-who .hos{color:#0f766e}
+.b-who .hos.low{color:#b45309}
+.b-lane{display:grid;grid-template-columns:repeat(14,1fr);align-items:center;background-image:linear-gradient(to right,#f0eee9 1px,transparent 1px);background-size:calc(100%/7) 100%}
+.bar{margin:0 3px;height:30px;border-radius:6px;padding:0 9px;display:flex;align-items:center;gap:8px;font-size:11.5px;white-space:nowrap;overflow:hidden}
+.bar span{overflow:hidden;text-overflow:ellipsis}
+.bar em{font-style:normal;margin-left:auto;opacity:.85;padding-left:6px}
+.bar.done{background:#eceae4;color:#6f6c64}
+.bar.live{background:#0f766e;color:#fff}
+.bar.risk{background:#b45309;color:#fff}
+.bar.book{background:#fff;border:1.5px solid #0f766e;color:#0f766e}
+.bar.free{border:1.5px dashed #c9c6bd;color:#8a877e}
+.bar.home{background:repeating-linear-gradient(135deg,#f3f1ec 0 6px,#e9e6df 6px 12px);color:#7a776f}
+.b-now{position:absolute;top:0;bottom:0;left:calc(216px + (100% - 216px) * .655);width:1.5px;background:#dc2626;pointer-events:none}
+.b-now:before{content:"Fri 14:00";position:absolute;top:2px;left:5px;font-size:10.5px;color:#dc2626;font-weight:600;white-space:nowrap}
+.b-pool{display:flex;flex-direction:column;gap:9px;min-height:0}
+.b-pool h3{margin:2px 0 0;font-size:13px;font-weight:650;display:flex;justify-content:space-between}
+.b-pool h3 span{color:#7a776f;font-weight:500}
+.card{background:#fff;border:1px solid #e7e5df;border-radius:9px;padding:10px 12px}
+.card .ln{font-weight:600}
+.card .mt{color:#7a776f;font-size:11.5px;margin-top:2px}
+.card .rw{display:flex;gap:10px;margin-top:6px;align-items:baseline}
+.card .rw b{font-weight:650}
+.card .fit{margin-top:7px;padding-top:7px;border-top:1px dashed #e7e5df;color:#0f766e;font-size:11.5px}
+
+/* ================= VARIANT C — command center (dark) ================= */
+.c-app{display:grid;grid-template-columns:56px 304px minmax(0,1fr) 324px;grid-template-rows:46px minmax(0,1fr);height:100%;background:#0d0f13;color:#e7e9ec}
+.c-top{grid-column:1/-1;display:flex;align-items:center;gap:26px;padding:0 16px;border-bottom:1px solid #20242b}
+.c-brand{font-weight:700;font-size:15px;letter-spacing:-.02em;width:40px}
+.c-kpi{display:flex;flex-direction:column;line-height:1.15}
+.c-kpi small{color:#8b93a1;font-size:10.5px;text-transform:uppercase;letter-spacing:.06em}
+.c-kpi b{font-size:14px;font-weight:650}
+.c-kpi b.bad{color:#f87171}.c-kpi b.warn{color:#fbbf24}
+.c-search{margin-left:auto;display:flex;align-items:center;gap:8px;border:1px solid #2a2f37;border-radius:7px;padding:6px 10px;color:#8b93a1;width:280px}
+.c-search kbd{margin-left:auto;font:inherit;font-size:11px;border:1px solid #2a2f37;border-radius:4px;padding:0 5px}
+.c-rail{border-right:1px solid #20242b;display:flex;flex-direction:column;align-items:center;gap:6px;padding-top:10px;color:#8b93a1}
+.c-rail span{width:36px;height:36px;border-radius:8px;display:grid;place-items:center}
+.c-rail span.on{background:#1b1f26;color:#e7e9ec}
+.c-list{border-right:1px solid #20242b;overflow:hidden;display:flex;flex-direction:column}
+.c-lh{display:flex;align-items:center;gap:10px;padding:12px 14px 8px}
+.c-lh h2{margin:0;font-size:15px;font-weight:650}
+.c-lh span{margin-left:auto;color:#8b93a1;font-size:12px}
+.c-grp{padding:8px 14px 4px;font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;color:#8b93a1;display:flex;gap:6px;align-items:center}
+.c-item{padding:8px 14px;border-left:2px solid transparent;display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:10px;row-gap:2px}
+.c-item.sel{background:#151920;border-left-color:#5eead4}
+.c-item .ln{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.c-item .mt{color:#8b93a1;font-size:11.5px}
+.c-item .bf{font-weight:650;text-align:right}
+.c-item .pr{grid-column:1/-1;height:3px;border-radius:2px;background:#20242b;margin-top:5px;overflow:hidden}
+.c-item .pr i{display:block;height:100%;background:#5eead4}
+.c-item .pr i.w{background:#fbbf24}.c-item .pr i.r{background:#f87171}
+.cg{color:#5eead4}.cw{color:#fbbf24}.cr{color:#f87171}
+.c-map{position:relative;background:#0b0d10;overflow:hidden}
+.c-map svg{width:100%;height:100%;display:block}
+.c-mapbar{position:absolute;left:14px;top:12px;display:flex;gap:6px}
+.c-mapbar span{background:#151920;border:1px solid #262b33;border-radius:6px;padding:4px 9px;color:#aab1bd;font-size:12px}
+.c-mapbar span.on{color:#e7e9ec;border-color:#3a414c}
+.c-trip{position:absolute;left:14px;right:14px;bottom:14px;display:flex;gap:30px;background:#151920;border:1px solid #262b33;border-radius:10px;padding:10px 16px}
+.c-trip small{display:block;color:#8b93a1;font-size:10.5px;text-transform:uppercase;letter-spacing:.06em}
+.c-trip b{font-size:13.5px}
+.c-trip div:last-child{margin-left:auto;text-align:right}
+.c-detail{border-left:1px solid #20242b;padding:14px 16px;display:flex;flex-direction:column;gap:13px;overflow:hidden}
+.c-dh{display:flex;align-items:center;gap:10px}
+.c-dh h2{margin:0;font-size:16px;font-weight:650}
+.c-pill{font-size:11.5px;border-radius:99px;padding:2px 9px;font-weight:600;background:#3b1518;color:#fca5a5}
+.c-sec{font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;color:#8b93a1;margin-bottom:6px}
+.c-stop{display:grid;grid-template-columns:16px 1fr;gap:8px;padding-bottom:10px;position:relative}
+.c-stop:before{content:"";position:absolute;left:5px;top:14px;bottom:0;width:1px;background:#2a2f37}
+.c-stop:last-child:before{display:none}
+.c-stop .mk{width:11px;height:11px;border-radius:50%;background:#5eead4;margin-top:3px}
+.c-stop .mk.next{background:#0d0f13;border:2px solid #f87171}
+.c-sub{color:#8b93a1;font-size:11.5px}
+.c-hos{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.c-hos div{background:#151920;border-radius:8px;padding:8px 10px}
+.c-hos small{display:block;color:#8b93a1;font-size:10.5px;text-transform:uppercase;letter-spacing:.06em}
+.c-hos b{font-size:14px}
+.c-kv{display:grid;grid-template-columns:1fr auto;row-gap:5px}
+.c-kv span:nth-child(odd){color:#aab1bd}
+.c-doc{display:flex;align-items:center;gap:8px;padding:4px 0;color:#cfd3da}
+.c-doc .s{margin-left:auto;font-size:11.5px}
+.c-actions{margin-top:auto;display:flex;gap:8px}
+.c-btn{flex:1;border:1px solid #2a2f37;background:#151920;color:#e7e9ec;border-radius:7px;padding:7px 10px;font-weight:550}
+.c-btn.pri{background:#5eead4;border-color:#5eead4;color:#062b27;font-weight:650}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="i-box" viewBox="0 0 16 16"><path d="M2 5l6-3 6 3v6l-6 3-6-3zM2 5l6 3 6-3M8 8v6"/></symbol>
+  <symbol id="i-cal" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="11" rx="2"/><path d="M2 6.500h12M5 1.500v3M11 1.500v3"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 16 16"><path d="M8 14s4.500-4.200 4.500-7.500a4.500 4.500 0 0 0-9 0C3.500 9.800 8 14 8 14z"/><circle cx="8" cy="6.500" r="1.600"/></symbol>
+  <symbol id="i-user" viewBox="0 0 16 16"><circle cx="8" cy="5.500" r="2.500"/><path d="M3 14c.600-2.600 2.600-4 5-4s4.400 1.400 5 4"/></symbol>
+  <symbol id="i-truck" viewBox="0 0 16 16"><path d="M1.500 4h8v7h-8zM9.500 6.500h3l2 2.500v2h-5z"/><circle cx="4.500" cy="12" r="1.300"/><circle cx="11.500" cy="12" r="1.300"/></symbol>
+  <symbol id="i-dollar" viewBox="0 0 16 16"><path d="M8 1.500v13M11 4.700C10.400 3.600 9.300 3 8 3 6.300 3 5 3.900 5 5.300c0 3.200 6 1.600 6 4.900 0 1.400-1.300 2.300-3 2.300-1.500 0-2.700-.600-3.300-1.700"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 16 16"><path d="M8 1.500l5 2v4c0 3.200-2.100 5.600-5 7-2.900-1.400-5-3.800-5-7v-4z"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 16 16"><path d="M2 14h12M4.500 11V7M8 11V3.500M11.500 11V8.500"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.500"/><path d="M10.500 10.500L14 14"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 16 16"><path d="M4 1.500h5l3 3v10H4zM9 1.500v3h3"/></symbol>
+</svg>
+
+<div class="chrome">
+  <h1>TMS — три направления интерфейса</h1>
+  <span class="hint">Один и тот же экран активных грузов в трёх исполнениях. Клавиши 1 · 2 · 3 переключают варианты.</span>
+  <div class="vtabs">
+    <button class="vtab on" data-tab="a"><b>A</b>Таблица</button>
+    <button class="vtab" data-tab="b"><b>B</b>Доска</button>
+    <button class="vtab" data-tab="c"><b>C</b>Центр управления</button>
+  </div>
+</div>
+
+<div class="wrap">
+
+<!-- ======================= A ======================= -->
+<section class="variant on" id="v-a">
+  <div class="stage">
+    <div class="a-app">
+      <aside class="a-side">
+        <div class="a-brand">TMS</div>
+        <div class="a-group">Operations</div>
+        <div class="a-nav on">Loads <span class="n num">14</span></div>
+        <div class="a-nav">Planner</div>
+        <div class="a-nav">Map</div>
+        <div class="a-group">Fleet</div>
+        <div class="a-nav">Drivers <span class="n num">39</span></div>
+        <div class="a-nav">Trucks <span class="n num">45</span></div>
+        <div class="a-nav">Trailers</div>
+        <div class="a-group">Company</div>
+        <div class="a-nav">Customers</div>
+        <div class="a-nav">Places</div>
+        <div class="a-group">Back office</div>
+        <div class="a-nav">Accounting <span class="n num">7</span></div>
+        <div class="a-nav">Payroll</div>
+        <div class="a-nav">Safety <span class="n num">3</span></div>
+        <div class="a-nav">Maintenance</div>
+        <div class="a-nav">Reports</div>
+        <div class="a-user">Dispatcher · Chicago</div>
+      </aside>
+
+      <div class="a-main">
+        <div class="a-head">
+          <h2 class="a-title">Loads</h2>
+          <div class="a-search"><svg class="i"><use href="#i-search"/></svg>Search loads, drivers, customers<kbd>⌘K</kbd></div>
+          <button class="a-new">New load</button>
+        </div>
+        <div class="a-tabs">
+          <div class="a-tab on">Active<span class="n num">14</span></div>
+          <div class="a-tab">Booked<span class="n num">6</span></div>
+          <div class="a-tab">Delivered<span class="n num">23</span></div>
+          <div class="a-tab">Needs billing<span class="n num">7</span></div>
+          <div class="a-tab">All</div>
+        </div>
+        <div class="a-filters">
+          <div class="a-chip">Dispatcher: <b>All</b></div>
+          <div class="a-chip">Pickup: <b>This week</b></div>
+          <div class="a-chip">Status: <b>Any active</b></div>
+          <div class="a-chip ghost">Add filter</div>
+          <div class="a-tools"><span>Columns</span><span>Export</span></div>
+        </div>
+        <div class="a-scroll">
+          <table class="a-table">
+            <thead><tr>
+              <th style="width:106px">Load</th><th style="width:162px">Status</th><th>Customer</th><th>Driver · Truck</th><th>Pickup</th><th>Delivery</th><th class="r" style="width:98px">ETA buffer</th><th class="r" style="width:100px">Rate</th>
+            </tr></thead>
+            <tbody>
+              <tr class="sel"><td><span class="a-id">2611-0184</span></td><td><span class="st"><i class="dot rd"></i>Late risk</span></td><td>TQL</td><td>Marcus Hill<div class="a-sub">1041</div></td><td>Groveport, OH<div class="a-sub">Wed 14:00</div></td><td>Portland, OR<div class="a-sub">Mon 07:00–14:00</div></td><td class="r"><span class="bad">−0h 20m</span><div class="a-sub">912 mi left</div></td><td class="r">$6,500<div class="a-sub">$2.71/mi</div></td></tr>
+              <tr><td><span class="a-id">2611-0190</span></td><td><span class="st"><i class="dot rd"></i>Late</span></td><td>Arrive Logistics</td><td>Ben Foster<div class="a-sub">1064</div></td><td>Chino, CA<div class="a-sub">Tue 09:00</div></td><td>Joliet, IL<div class="a-sub">Fri 10:00</div></td><td class="r"><span class="bad">−1h 38m</span><div class="a-sub">26 mi left</div></td><td class="r">$4,900<div class="a-sub">$2.43/mi</div></td></tr>
+              <tr><td><span class="a-id">2611-0186</span></td><td><span class="st"><i class="dot y"></i>At shipper</span></td><td>Forward Air</td><td>Dana Kowal<div class="a-sub">1073</div></td><td>Plainfield, IN<div class="a-sub">Fri 07:30</div></td><td>Omaha, NE<div class="a-sub">Sat 08:00–09:00</div></td><td class="r"><span class="ok">+1h 05m</span><div class="a-sub">612 mi left</div></td><td class="r">$2,150<div class="a-sub">$3.51/mi</div></td></tr>
+              <tr><td><span class="a-id">2611-0185</span></td><td><span class="st"><i class="dot b"></i>En route to shipper</span></td><td>OTT Logistics</td><td>Ray Banks<div class="a-sub">1100</div></td><td>Alsip, IL<div class="a-sub">Fri 16:00</div></td><td>Conyers, GA<div class="a-sub">Sat 14:00</div></td><td class="r"><span class="ok">+3h 40m</span><div class="a-sub">742 mi left</div></td><td class="r">$2,400<div class="a-sub">$3.23/mi</div></td></tr>
+              <tr><td><span class="a-id">2611-0181</span></td><td><span class="st"><i class="dot g"></i>En route to receiver</span></td><td>Landstar</td><td>Tom Nguyen<div class="a-sub">1078</div></td><td>Los Angeles, CA<div class="a-sub">Fri 03:50</div></td><td>San Mateo, CA<div class="a-sub">Fri 18:00–22:00</div></td><td class="r"><span class="ok">+2h 10m</span><div class="a-sub">84 mi left</div></td><td class="r">$1,450<div class="a-sub">$3.78/mi</div></td></tr>
+              <tr><td><span class="a-id">2611-0177</span></td><td><span class="st"><i class="dot g"></i>En route to receiver</span></td><td>Schneider</td><td>Luis Ortega<div class="a-sub">1067</div></td><td>Moses Lake, WA<div class="a-sub">Wed 16:00</div></td><td>Fresno, CA<div class="a-sub">Sat 08:00</div></td><td class="r"><span class="ok">+5h 20m</span><div class="a-sub">318 mi left</div></td><td class="r">$3,900<div class="a-sub">$4.02/mi</div></td></tr>
+              <tr><td><span class="a-id">2611-0172</span></td><td><span class="st"><i class="dot g"></i>En route to receiver</span></td><td>Coyote</td><td>Sam Petrov<div class="a-sub">1098</div></td><td>Lansing, MI<div class="a-sub">Thu 09:00</div></td><td>Grandview, WA<div class="a-sub">Mon 03:00</div></td><td class="r"><span class="ok">+17h 00m</span><div class="a-sub">1,804 mi left</div></td><td class="r">$5,800<div class="a-sub">$2.58/mi</div></td></tr>
+              <tr><td><span class="a-id">2611-0170</span></td><td><span class="st"><i class="dot t"></i>At receiver</span></td><td>Echo</td><td>Lee Howard<div class="a-sub">1082</div></td><td>El Paso, TX<div class="a-sub">Tue 08:00</div></td><td>Doral, FL<div class="a-sub">Fri 09:00–16:00</div></td><td class="r"><span class="a-sub">Arrived 08:42</span><div class="a-sub">0 mi left</div></td><td class="r">$4,300<div class="a-sub">$2.21/mi</div></td></tr>
+              <tr><td><span class="a-id">2611-0169</span></td><td><span class="st"><i class="dot b"></i>En route to shipper</span></td><td>Redwood</td><td>Ana Diaz<div class="a-sub">5007 · owner-op</div></td><td>Newnan, GA<div class="a-sub">Fri 15:00</div></td><td>Marianna, FL<div class="a-sub">Sat 07:00</div></td><td class="r"><span class="warn">+0h 45m</span><div class="a-sub">96 mi left</div></td><td class="r">$1,200<div class="a-sub">$3.90/mi</div></td></tr>
+              <tr><td><span class="a-id">2611-0166</span></td><td><span class="st"><i class="dot g"></i>En route to receiver</span></td><td>J.B. Hunt</td><td>Chris Young<div class="a-sub">1106</div></td><td>Nashville, TN<div class="a-sub">Thu 21:00</div></td><td>La Grange, IL<div class="a-sub">Fri 15:00–19:00</div></td><td class="r"><span class="warn">+0h 26m</span><div class="a-sub">48 mi left</div></td><td class="r">$1,650<div class="a-sub">$3.47/mi</div></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="a-foot num"><span>14 loads</span><span>$48,900 linehaul</span><span>8,214 mi left</span><span style="margin-left:auto">Updated from Samsara 20 s ago</span></div>
+      </div>
+
+      <aside class="a-drawer">
+        <div class="a-dh"><h2>2611-0184</h2><span class="pill bad">Late risk · −20m</span></div>
+        <div class="a-lane"><b>Groveport, OH</b> to <b>Portland, OR</b><div class="a-sub">TQL · ref 3142728 · 2,402 mi · dry van</div></div>
+        <div>
+          <div class="a-sec">Stops</div>
+          <div class="a-stop"><i class="mk"></i><div>Pickup · Groveport, OH<div class="a-sub">Arrived Wed 13:42 · departed 15:10 · no detention</div></div></div>
+          <div class="a-stop"><i class="mk next"></i><div>Delivery · Portland, OR<div class="a-sub">Appointment Mon 07:00–14:00 · ETA Mon 14:20</div></div></div>
+        </div>
+        <div>
+          <div class="a-sec">Driver and equipment</div>
+          <div class="kv"><span>Driver</span><span>Marcus Hill</span><span>Truck · trailer</span><span class="num">1041 · 27734</span><span>Drive time left today</span><span class="num">6h 10m</span></div>
+        </div>
+        <div>
+          <div class="a-sec">Documents</div>
+          <div class="doc"><svg class="i"><use href="#i-doc"/></svg>Rate confirmation<span class="s ok">On file</span></div>
+          <div class="doc"><svg class="i"><use href="#i-doc"/></svg>Bill of lading<span class="s ok">On file</span></div>
+          <div class="doc"><svg class="i"><use href="#i-doc"/></svg>Proof of delivery<span class="s a-sub">After delivery</span></div>
+        </div>
+        <div>
+          <div class="a-sec">Charges</div>
+          <div class="kv num"><span>Linehaul</span><span>$6,500.00</span><span>Fuel surcharge</span><span>$0.00</span><span>Detention</span><span>$0.00</span><span class="tot">Total</span><span class="tot">$6,500.00</span></div>
+        </div>
+        <div class="a-actions"><button class="a-btn">Message driver</button><button class="a-btn">Update status</button></div>
+      </aside>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div><h3>Идея</h3><p>Рабочая таблица, как сейчас, только чище. Отдельные страницы Active, Booked, Delivered становятся вкладками одного экрана. Строка открывается карточкой справа — список при этом остаётся на месте.</p></div>
+    <div><h3>Сильные стороны</h3><ul><li>Привыкать после OpenRoad почти не нужно.</li><li>Один и тот же приём работает для водителей, траков, бухгалтерии и safety.</li><li>Всё доступно с клавиатуры, колонки настраиваются.</li></ul></div>
+    <div><h3>Цена</h3><ul><li>Неделю по водителям и карту приходится открывать отдельными экранами.</li><li>Проблемный груз заметен только цветом в строке.</li></ul></div>
+    <button class="pick" data-choice="a">Мне ближе вариант A</button>
+  </div>
+</section>
+
+<!-- ======================= B ======================= -->
+<section class="variant" id="v-b">
+  <div class="stage">
+    <div class="b-app">
+      <div class="b-top">
+        <div class="b-brand">TMS</div>
+        <div class="b-nav"><span>Loads</span><span class="on">Planner</span><span>Map</span><span>Fleet</span><span>Customers</span><span>Accounting</span><span>Safety</span><span>Reports</span></div>
+        <div class="b-right"><svg class="i"><use href="#i-search"/></svg><span>Search ⌘K</span><span>Dispatcher · Chicago</span></div>
+      </div>
+      <div class="b-sub">
+        <h2>Week 46 · Nov 9 – 15</h2>
+        <div class="b-step"><span>‹</span><span>Today</span><span>›</span></div>
+        <div class="b-sel">Team: Operations</div>
+        <div class="b-sel">Dispatcher: All</div>
+        <div class="b-legend">
+          <span><i style="background:#eceae4"></i>Delivered</span>
+          <span><i style="background:#0f766e"></i>In transit</span>
+          <span><i style="background:#b45309"></i>Late risk</span>
+          <span><i style="border:1.5px solid #0f766e"></i>Booked</span>
+          <span><i style="border:1.5px dashed #c9c6bd"></i>Free</span>
+        </div>
+        <div class="b-seg"><span class="on">Board</span><span>Table</span></div>
+      </div>
+      <div class="b-body">
+        <div class="b-board">
+          <div class="b-days"><div>Driver · truck · drive time left</div><div>Mon 9</div><div>Tue 10</div><div>Wed 11</div><div>Thu 12</div><div class="today">Fri 13</div><div>Sat 14</div><div>Sun 15</div></div>
+          <div class="b-rows">
+            <div class="b-now"></div>
+
+            <div class="b-row"><div class="b-who"><b>Marcus Hill</b><small>1041 · <span class="hos num">6h 10m</span></small></div>
+              <div class="b-lane"><div class="bar done" style="grid-column:1/5"><span>Dallas, TX to Groveport, OH</span></div><div class="bar risk" style="grid-column:6/15"><span>Groveport, OH to Portland, OR · due Mon 14:00</span><em class="num">$6,500</em></div></div></div>
+
+            <div class="b-row"><div class="b-who"><b>Dana Kowal</b><small>1073 · <span class="hos num">9h 40m</span></small></div>
+              <div class="b-lane"><div class="bar done" style="grid-column:1/8"><span>Atlanta, GA to Plainfield, IN</span></div><div class="bar live" style="grid-column:9/12"><span>Plainfield, IN to Omaha, NE</span><em class="num">$2,150</em></div><div class="bar free" style="grid-column:12/15"><span>Free Sat 09:00 · Omaha, NE</span></div></div></div>
+
+            <div class="b-row"><div class="b-who"><b>Ray Banks</b><small>1100 · <span class="hos num">11h 00m</span></small></div>
+              <div class="b-lane"><div class="bar done" style="grid-column:1/5"><span>Memphis, TN to Alsip, IL</span></div><div class="bar home" style="grid-column:5/9"><span>Home time</span></div><div class="bar live" style="grid-column:10/13"><span>Alsip, IL to Conyers, GA</span><em class="num">$2,400</em></div><div class="bar free" style="grid-column:13/15"><span>Free Sat 15:00 · Conyers</span></div></div></div>
+
+            <div class="b-row"><div class="b-who"><b>Tom Nguyen</b><small>1078 · <span class="hos low num">2h 15m</span></small></div>
+              <div class="b-lane"><div class="bar done" style="grid-column:2/8"><span>Phoenix, AZ to Los Angeles, CA</span></div><div class="bar live" style="grid-column:9/11"><span>LA to San Mateo</span></div><div class="bar book" style="grid-column:11/15"><span>Oakland, CA to Reno, NV</span><em class="num">$1,300</em></div></div></div>
+
+            <div class="b-row"><div class="b-who"><b>Luis Ortega</b><small>1067 · <span class="hos num">7h 30m</span></small></div>
+              <div class="b-lane"><div class="bar done" style="grid-column:1/5"><span>Boise, ID to Moses Lake, WA</span></div><div class="bar live" style="grid-column:6/12"><span>Moses Lake, WA to Fresno, CA</span><em class="num">$3,900</em></div><div class="bar free" style="grid-column:12/15"><span>Free Sat 09:00 · Fresno, CA</span></div></div></div>
+
+            <div class="b-row"><div class="b-who"><b>Sam Petrov</b><small>1098 · <span class="hos num">8h 05m</span></small></div>
+              <div class="b-lane"><div class="bar done" style="grid-column:1/6"><span>Newark, NJ to Lansing, MI</span></div><div class="bar live" style="grid-column:7/15"><span>Lansing, MI to Grandview, WA · due Mon 03:00</span><em class="num">$5,800</em></div></div></div>
+
+            <div class="b-row"><div class="b-who"><b>Lee Howard</b><small>1082 · <span class="hos num">10h 20m</span></small></div>
+              <div class="b-lane"><div class="bar live" style="grid-column:3/11"><span>El Paso, TX to Doral, FL · at receiver</span><em class="num">$4,300</em></div><div class="bar free" style="grid-column:11/15"><span>Free Fri 16:00 · Doral, FL</span></div></div></div>
+
+            <div class="b-row"><div class="b-who"><b>Ana Diaz</b><small>5007 · owner-op · <span class="hos num">9h 00m</span></small></div>
+              <div class="b-lane"><div class="bar done" style="grid-column:2/7"><span>Savannah, GA to Newnan, GA</span></div><div class="bar live" style="grid-column:10/12"><span>Newnan to Marianna, FL</span></div><div class="bar home" style="grid-column:12/15"><span>Home time</span></div></div></div>
+
+            <div class="b-row"><div class="b-who"><b>Chris Young</b><small>1106 · <span class="hos low num">3h 10m</span></small></div>
+              <div class="b-lane"><div class="bar done" style="grid-column:1/6"><span>Kansas City, MO to Nashville, TN</span></div><div class="bar live" style="grid-column:8/11"><span>Nashville, TN to La Grange, IL</span></div><div class="bar free" style="grid-column:11/15"><span>Free Fri 19:00 · La Grange, IL</span></div></div></div>
+          </div>
+        </div>
+
+        <aside class="b-pool">
+          <h3>Unassigned <span class="num">5 loads · $7,900</span></h3>
+          <div class="card"><div class="ln">Omaha, NE to Denver, CO</div><div class="mt">Echo · pickup Sat 10:00</div><div class="rw num"><b>$1,900</b><span>540 mi</span><span>$3.52/mi</span></div><div class="fit">Best fit: Dana Kowal · free in Omaha, 0 mi empty</div></div>
+          <div class="card"><div class="ln">Doral, FL to Atlanta, GA</div><div class="mt">TQL · pickup Sat 08:00</div><div class="rw num"><b>$1,750</b><span>662 mi</span><span>$2.64/mi</span></div><div class="fit">Best fit: Lee Howard · free in Doral, 0 mi empty</div></div>
+          <div class="card"><div class="ln">Joliet, IL to Columbus, OH</div><div class="mt">Coyote · pickup Sat 06:00</div><div class="rw num"><b>$1,150</b><span>355 mi</span><span>$3.24/mi</span></div><div class="fit">Best fit: Chris Young · 34 mi empty</div></div>
+          <div class="card"><div class="ln">Fresno, CA to Phoenix, AZ</div><div class="mt">Landstar · pickup Sat 13:00</div><div class="rw num"><b>$1,800</b><span>590 mi</span><span>$3.05/mi</span></div><div class="fit">Best fit: Luis Ortega · free in Fresno, 0 mi empty</div></div>
+          <div class="card"><div class="ln">Conyers, GA to Memphis, TN</div><div class="mt">Redwood · pickup Sun 12:00</div><div class="rw num"><b>$1,300</b><span>410 mi</span><span>$3.17/mi</span></div><div class="fit">Best fit: Ray Banks · free in Conyers, 0 mi empty</div></div>
+        </aside>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div><h3>Идея</h3><p>Главный экран — неделя по водителям: кто чем занят, где и когда освободится, какие грузы ещё никому не назначены. Груз назначают перетаскиванием карточки на строку водителя. Таблица остаётся вторым видом того же экрана.</p></div>
+    <div><h3>Сильные стороны</h3><ul><li>Простои и свободные траки видны сразу, без сверки по спискам.</li><li>Для каждого свободного груза подсказан ближайший свободный водитель и порожний пробег.</li><li>Меню сверху отдаёт всю ширину экрана под работу.</li></ul></div>
+    <div><h3>Цена</h3><ul><li>Самый трудоёмкий вариант в разработке.</li><li>Бухгалтерии, safety и справочникам доска не нужна — им всё равно делаем таблицы.</li><li>На 39 водителей нужен вертикальный скролл или группировка по командам.</li></ul></div>
+    <button class="pick" data-choice="b">Мне ближе вариант B</button>
+  </div>
+</section>
+
+<!-- ======================= C ======================= -->
+<section class="variant" id="v-c">
+  <div class="stage">
+    <div class="c-app">
+      <div class="c-top">
+        <div class="c-brand">TMS</div>
+        <div class="c-kpi"><small>Active</small><b class="num">14</b></div>
+        <div class="c-kpi"><small>Late</small><b class="num bad">1</b></div>
+        <div class="c-kpi"><small>At risk</small><b class="num warn">3</b></div>
+        <div class="c-kpi"><small>Free trucks today</small><b class="num">6</b></div>
+        <div class="c-kpi"><small>Linehaul this week</small><b class="num">$248,848</b></div>
+        <div class="c-kpi"><small>$ per loaded mile</small><b class="num">$3.20</b></div>
+        <div class="c-search"><svg class="i"><use href="#i-search"/></svg>Search or jump to<kbd>⌘K</kbd></div>
+      </div>
+
+      <nav class="c-rail">
+        <span class="on"><svg class="i"><use href="#i-box"/></svg></span>
+        <span><svg class="i"><use href="#i-cal"/></svg></span>
+        <span><svg class="i"><use href="#i-user"/></svg></span>
+        <span><svg class="i"><use href="#i-truck"/></svg></span>
+        <span><svg class="i"><use href="#i-dollar"/></svg></span>
+        <span><svg class="i"><use href="#i-shield"/></svg></span>
+        <span><svg class="i"><use href="#i-chart"/></svg></span>
+      </nav>
+
+      <div class="c-list">
+        <div class="c-lh"><h2>Active loads</h2><span>Sorted by risk</span></div>
+
+        <div class="c-grp"><i class="dot" style="background:#f87171"></i>Late · 1</div>
+        <div class="c-item"><div class="ln">Chino, CA to Joliet, IL</div><div class="bf cr num">−1h 38m</div><div class="mt">2611-0190 · Ben Foster · 1064</div><div class="mt num">26 mi</div><div class="pr"><i class="r" style="width:98%"></i></div></div>
+
+        <div class="c-grp"><i class="dot" style="background:#fbbf24"></i>At risk · 3</div>
+        <div class="c-item sel"><div class="ln">Groveport, OH to Portland, OR</div><div class="bf cr num">−0h 20m</div><div class="mt">2611-0184 · Marcus Hill · 1041</div><div class="mt num">912 mi</div><div class="pr"><i class="w" style="width:62%"></i></div></div>
+        <div class="c-item"><div class="ln">Nashville, TN to La Grange, IL</div><div class="bf cw num">+0h 26m</div><div class="mt">2611-0166 · Chris Young · 1106</div><div class="mt num">48 mi</div><div class="pr"><i class="w" style="width:90%"></i></div></div>
+        <div class="c-item"><div class="ln">Newnan, GA to Marianna, FL</div><div class="bf cw num">+0h 45m</div><div class="mt">2611-0169 · Ana Diaz · 5007</div><div class="mt num">96 mi to pickup</div><div class="pr"><i class="w" style="width:8%"></i></div></div>
+
+        <div class="c-grp"><i class="dot" style="background:#5eead4"></i>On time · 10</div>
+        <div class="c-item"><div class="ln">Plainfield, IN to Omaha, NE</div><div class="bf cg num">+1h 05m</div><div class="mt">2611-0186 · Dana Kowal · at shipper</div><div class="mt num">612 mi</div><div class="pr"><i style="width:4%"></i></div></div>
+        <div class="c-item"><div class="ln">Los Angeles, CA to San Mateo, CA</div><div class="bf cg num">+2h 10m</div><div class="mt">2611-0181 · Tom Nguyen · 1078</div><div class="mt num">84 mi</div><div class="pr"><i style="width:78%"></i></div></div>
+        <div class="c-item"><div class="ln">Alsip, IL to Conyers, GA</div><div class="bf cg num">+3h 40m</div><div class="mt">2611-0185 · Ray Banks · 1100</div><div class="mt num">742 mi</div><div class="pr"><i style="width:3%"></i></div></div>
+        <div class="c-item"><div class="ln">Moses Lake, WA to Fresno, CA</div><div class="bf cg num">+5h 20m</div><div class="mt">2611-0177 · Luis Ortega · 1067</div><div class="mt num">318 mi</div><div class="pr"><i style="width:67%"></i></div></div>
+        <div class="c-item"><div class="ln">Lansing, MI to Grandview, WA</div><div class="bf cg num">+17h 00m</div><div class="mt">2611-0172 · Sam Petrov · 1098</div><div class="mt num">1,804 mi</div><div class="pr"><i style="width:18%"></i></div></div>
+      </div>
+
+      <div class="c-map">
+        <svg viewBox="30 70 790 450" preserveAspectRatio="xMidYMid meet">
+          <path d="M70 100L300 100L500 100L560 120L600 130L620 170L660 190L720 170L770 140L790 170L770 210L745 250L730 300L700 360L675 420L700 470L690 500L650 440L600 430L560 420L500 425L440 430L410 490L350 450L300 395L250 400L190 380L110 360L75 290L60 190Z" fill="#14181e" stroke="#272d36" stroke-width="1.2"/>
+          <g stroke="#1f242c" stroke-width="1" fill="none">
+            <path d="M175 102L165 250L190 378"/><path d="M300 100L300 395"/><path d="M430 100L440 430"/><path d="M545 115L560 420"/><path d="M660 190L640 425"/>
+            <path d="M68 180L745 250"/><path d="M75 290L728 305"/>
+          </g>
+          <!-- route of selected load -->
+          <polyline points="650,230 575,205 430,225 305,215 255,220" fill="none" stroke="#fbbf24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <polyline points="255,220 215,225 165,165 85,125" fill="none" stroke="#fbbf24" stroke-width="2.5" stroke-dasharray="3 6" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="650" cy="230" r="4.500" fill="#fbbf24"/>
+          <circle cx="85" cy="125" r="13" fill="none" stroke="#fbbf24" stroke-opacity=".5" stroke-dasharray="2 3"/>
+          <circle cx="85" cy="125" r="4.500" fill="#0b0d10" stroke="#fbbf24" stroke-width="2"/>
+          <g font-family="-apple-system,Segoe UI,sans-serif" font-size="10.500" fill="#8b93a1">
+            <text x="660" y="246">Groveport, OH</text><text x="100" y="118">Portland, OR · due Mon 14:00</text>
+            <text x="583" y="198">Chicago</text><text x="436" y="243">Omaha</text><text x="196" y="245">Salt Lake City</text>
+            <text x="418" y="400">Dallas</text><text x="648" y="378">Atlanta</text><text x="112" y="352">Los Angeles</text><text x="306" y="268">Denver</text><text x="646" y="480">Miami</text>
+          </g>
+          <!-- selected truck -->
+          <circle cx="255" cy="220" r="16" fill="#fbbf24" fill-opacity=".12"/>
+          <circle cx="255" cy="220" r="6.500" fill="#fbbf24" stroke="#0b0d10" stroke-width="2"/>
+          <g font-family="-apple-system,Segoe UI,sans-serif" font-size="11" font-weight="600">
+            <rect x="268" y="200" width="118" height="20" rx="5" fill="#151920" stroke="#3a414c"/>
+            <text x="276" y="214" fill="#e7e9ec">1041 · 64 mph · I-80 W</text>
+          </g>
+          <!-- other trucks -->
+          <g stroke="#0b0d10" stroke-width="2">
+            <circle cx="566" cy="212" r="5.500" fill="#f87171"/>
+            <circle cx="596" cy="262" r="5.500" fill="#fbbf24"/>
+            <circle cx="632" cy="372" r="5.500" fill="#fbbf24"/>
+            <circle cx="610" cy="235" r="5.500" fill="#5eead4"/>
+            <circle cx="98" cy="318" r="5.500" fill="#5eead4"/>
+            <circle cx="112" cy="232" r="5.500" fill="#5eead4"/>
+            <circle cx="520" cy="188" r="5.500" fill="#5eead4"/>
+            <circle cx="690" cy="484" r="5.500" fill="#5eead4"/>
+            <circle cx="588" cy="222" r="5.500" fill="#5eead4"/>
+            <circle cx="404" cy="372" r="5.500" fill="#6b7280"/>
+            <circle cx="292" cy="246" r="5.500" fill="#6b7280"/>
+          </g>
+        </svg>
+        <div class="c-mapbar"><span class="on">Loads</span><span>Free trucks</span><span>Weather</span></div>
+        <div class="c-trip"><div><small>Left</small><b class="num">912 mi</b></div><div><small>Driving time</small><b class="num">14h 20m</b></div><div><small>Rest required</small><b>One 10-hour break</b></div><div><small>ETA · appointment closes Mon 14:00</small><b class="cr num">Mon 14:20</b></div></div>
+      </div>
+
+      <aside class="c-detail">
+        <div class="c-dh"><h2>2611-0184</h2><span class="c-pill">Late risk · −20m</span></div>
+        <div><b>Groveport, OH</b> to <b>Portland, OR</b><div class="c-sub">TQL · ref 3142728 · 2,402 mi · dry van</div></div>
+        <div>
+          <div class="c-sec">Stops</div>
+          <div class="c-stop"><i class="mk"></i><div>Pickup · Groveport, OH<div class="c-sub">Arrived Wed 13:42 · departed 15:10 · no detention</div></div></div>
+          <div class="c-stop"><i class="mk next"></i><div>Delivery · Portland, OR<div class="c-sub">Appointment Mon 07:00–14:00 · ETA Mon 14:20</div></div></div>
+        </div>
+        <div>
+          <div class="c-sec">Marcus Hill · truck 1041 · trailer 27734</div>
+          <div class="c-hos num"><div><small>Drive</small><b>6h 10m</b></div><div><small>Shift</small><b>8h 40m</b></div><div><small>Cycle</small><b>41h</b></div></div>
+        </div>
+        <div>
+          <div class="c-sec">Documents</div>
+          <div class="c-doc"><svg class="i"><use href="#i-doc"/></svg>Rate confirmation<span class="s cg">On file</span></div>
+          <div class="c-doc"><svg class="i"><use href="#i-doc"/></svg>Bill of lading<span class="s cg">On file</span></div>
+          <div class="c-doc"><svg class="i"><use href="#i-doc"/></svg>Proof of delivery<span class="s c-sub">After delivery</span></div>
+        </div>
+        <div>
+          <div class="c-sec">Charges</div>
+          <div class="c-kv num"><span>Linehaul</span><span>$6,500.00</span><span>Detention</span><span>$0.00</span><span>Total</span><span><b>$6,500.00</b></span></div>
+        </div>
+        <div class="c-actions"><button class="c-btn">Message driver</button><button class="c-btn pri">Notify customer</button></div>
+      </aside>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div><h3>Идея</h3><p>Список, карта и карточка груза на одном экране. Грузы отсортированы по риску: сверху опоздания, потом те, у кого запас времени тает. Выбираешь груз — карта показывает маршрут и трак, справа всё по нему.</p></div>
+    <div><h3>Сильные стороны</h3><ul><li>Живой контроль рейсов без переключения между экранами.</li><li>Проблемные грузы поднимаются наверх сами.</li><li>Сверху всегда видны цифры дня.</li></ul></div>
+    <div><h3>Цена</h3><ul><li>На экране меньше 15 дюймов тесно.</li><li>Тёмная тема не всем удобна на целый день; светлую можно сделать второй.</li><li>Для ввода грузов, бухгалтерии и safety всё равно нужны таблицы.</li></ul></div>
+    <button class="pick" data-choice="c">Мне ближе вариант C</button>
+  </div>
+</section>
+
+<p class="foot">Таблица, доска и карта будут в системе в любом случае. Выбор здесь о другом: какой экран считать главным, где жить меню (слева, сверху или узкой полосой) и какой у интерфейса характер (светлый нейтральный, светлый тёплый или тёмный). Варианты можно смешивать — напишите в чате, что взять из каждого. Данные на экранах вымышленные.</p>
+
+</div>
+
+<script>
+(function(){
+  var tabs=[].slice.call(document.querySelectorAll('.vtab'));
+  function show(k){
+    tabs.forEach(function(t){t.classList.toggle('on',t.dataset.tab===k)});
+    ['a','b','c'].forEach(function(x){document.getElementById('v-'+x).classList.toggle('on',x===k)});
+    window.scrollTo(0,0);
+  }
+  tabs.forEach(function(t){t.addEventListener('click',function(){show(t.dataset.tab)})});
+  document.addEventListener('keydown',function(e){
+    if(e.target&&/input|textarea/i.test(e.target.tagName))return;
+    if(e.key==='1')show('a'); if(e.key==='2')show('b'); if(e.key==='3')show('c');
+  });
+  [].slice.call(document.querySelectorAll('.pick')).forEach(function(b){
+    b.addEventListener('click',function(){
+      document.querySelectorAll('.pick').forEach(function(x){x.classList.remove('selected')});
+      b.classList.add('selected');
+    });
+  });
+})();
+</script>
+</body>
+</html>
