@@ -1,4 +1,4 @@
-import { formatDayTime, formatDuration, formatWindow, todayIn, US_TIMEZONES } from "./datetime";
+import { formatDate, formatDateTime, formatDayTime, formatDuration, formatWindow, todayIn, US_TIMEZONES } from "./datetime";
 import { isUsState, US_STATES } from "./us";
 
 describe("todayIn", () => {
@@ -110,5 +110,24 @@ describe("US_STATES", () => {
     expect(isUsState("PR")).toBe(false);
     expect(isUsState("")).toBe(false);
     expect(isUsState("toString")).toBe(false);
+  });
+});
+
+// ── Phase 1 Task 1: calendar dates ──
+describe("formatDate", () => {
+  it("a date column is shown as is, whatever the zone", () => {
+    expect(formatDate("2027-03-04")).toBe("Mar 4, 2027");
+    expect(formatDate("2027-03-04", "Pacific/Honolulu")).toBe("Mar 4, 2027");
+  });
+  it("a timestamp is shown in the zone", () => {
+    expect(formatDate("2026-11-14T03:30:00Z", "America/Chicago")).toBe("Nov 13, 2026");
+    expect(() => formatDate("2026-11-14T03:30:00Z")).toThrow(RangeError);
+    expect(() => formatDate("2027-02-30")).toThrow(RangeError);
+  });
+});
+
+describe("formatDateTime", () => {
+  it("date and 24-hour time in the zone", () => {
+    expect(formatDateTime("2026-11-14T03:30:00Z", "America/Chicago")).toBe("Nov 13, 2026 21:30");
   });
 });

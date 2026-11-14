@@ -18,6 +18,21 @@ const MESSAGES: Record<string, string> = {
   self_demote: "You can't reduce your own access.",
   link_expired: "This link has expired. Ask your admin for a new one.",
   save_failed: "We could not save that. Try again.",
+  // ── Phase 1 Task 1: master-data field codes (parseForm, fieldErrorFromPg) ──
+  required: "Required.",
+  too_long: "Too long.",
+  invalid: "Check this value.",
+  invalid_state: "Use a 2-letter US state code.",
+  invalid_email: "Enter a valid email.",
+  invalid_phone: "Enter a 10-digit US phone number.",
+  invalid_zip: "Use a 5-digit ZIP or ZIP+4.",
+  invalid_vin: "A VIN has 17 letters and digits, without I, O or Q.",
+  invalid_date: "Enter a real date.",
+  out_of_range: "Out of range.",
+  duplicate: "Already used by another record in your company.",
+  restore_duplicate: "Another active record already uses this number. Change or archive it first, then restore.",
+  too_many_rows: "Too many rows to export. Narrow the list with filters and try again.",
+  // ── end Phase 1 Task 1 ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

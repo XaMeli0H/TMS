@@ -1,0 +1,101 @@
+import Link from "next/link";
+import type { ReactNode } from "react";
+import { ArchiveButton } from "@/components/masterdata/archive-button";
+import { AuditFeed } from "@/components/masterdata/audit-feed";
+import { DetailSection, KeyValues } from "@/components/masterdata/detail-blocks";
+import { ExpiryValue } from "@/components/masterdata/expiry-value";
+import type { DetailCtx } from "@/components/masterdata/master-list-page";
+import { StatusLabel } from "@/components/masterdata/status-label";
+import { DetailPanel } from "@/components/shell/detail-panel";
+import { buttonClass } from "@/components/ui/button";
+import { Pill } from "@/components/ui/pill";
+import { setTruckArchived } from "@/lib/actions/trucks";
+import { formatMiles } from "@/lib/format/distance";
+import { createClient } from "@/lib/supabase/server";
+import { TRUCK_LIST } from "@/lib/trucks/list";
+import { OWNERSHIP_OPTIONS, TRUCK_FIELDS, TRUCK_STATUSES } from "@/lib/trucks/model";
+import type { Truck } from "@/types/database";
+import { TruckForm } from "./truck-form";
+
+/** One truck of the active room as RLS shows it, or null. */
+async function loadTruck(id: string): Promise<Truck | null> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.from("trucks").select(TRUCK_LIST.select).eq("id", id).maybeSingle();
+  if (error) {
+    console.error("[trucks] load failed:", error.message);
+    throw new Error("truck load failed");
+  }
+  return (data as unknown as Truck | null) ?? null;
+}
+
+const dash = (v: ReactNode) => (v === null || v === undefined || v === "" ? <span className="text-muted">—</span> : v);
+
+/** The truck's DetailPanel for `?id=`. */
+export async function renderTruckDetail(id: string, c: DetailCtx): Promise<ReactNode> {
+  const t = await loadTruck(id);
+  if (!t) return null;
+  const archived = t.archived_at !== null;
+  const subtitle = [t.year, t.make, t.model].filter(Boolean).join(" ");
+  return (
+    <DetailPanel
+      key={t.id}
+      title={
+        <>
+          <span className="truncate">Truck {t.unit_number}</span>
+          {archived ? <Pill tone="neutral">Archived</Pill> : null}
+        </>
+      }
+      closeHref={c.closeHref}
+      footer={
+        c.canEdit ? (
+          <>
+            {!archived ? (
+              <Link href={c.href({ edit: t.id, new: null })} scroll={false} className={buttonClass("primary")}>
+                Edit
+              </Link>
+            ) : null}
+            <ArchiveButton id={t.id} archived={archived} action={setTruckArchived} />
+          </>
+        ) : undefined
+      }
+    >
+      {subtitle ? <p className="m-0 text-text2">{subtitle}</p> : null}
+      <DetailSection title="Details">
+        <KeyValues
+          rows={[
+            { label: TRUCK_FIELDS.status.label, value: <StatusLabel value={t.status} options={TRUCK_STATUSES} /> },
+            { label: TRUCK_FIELDS.vin.label, value: dash(t.vin) },
+            { label: "Plate", value: dash([t.plate_number, t.plate_state].filter(Boolean).join(" ")) },
+            { label: TRUCK_FIELDS.ownership.label, value: OWNERSHIP_OPTIONS.find((o) => o.value === t.ownership)?.label ?? t.ownership },
+            { label: TRUCK_FIELDS.vendor.label, value: dash(t.vendor) },
+            { label: TRUCK_FIELDS.odometer_mi.label, value: dash(t.odometer_mi === null ? null : `${formatMiles(t.odometer_mi)} mi`) },
+            { label: TRUCK_FIELDS.external_vehicle_id.label, value: dash(t.external_vehicle_id) },
+          ]}
+        />
+      </DetailSection>
+      <DetailSection title="Compliance">
+        <KeyValues
+          rows={[
+            { label: "Annual inspection", value: <ExpiryValue date={t.annual_inspection_expires_on} today={c.today} /> },
+            { label: "Registration", value: <ExpiryValue date={t.registration_expires_on} today={c.today} /> },
+          ]}
+        />
+      </DetailSection>
+      {t.notes ? (
+        <DetailSection title="Notes">
+          <p className="m-0 whitespace-pre-wrap break-words text-text2">{t.notes}</p>
+        </DetailSection>
+      ) : null}
+      <AuditFeed entityType="truck" entityId={t.id} tz={c.tz} fields={TRUCK_FIELDS} />
+    </DetailPanel>
+  );
+}
+
+/** The create/edit dialog; an edit of a truck that is gone or archived renders nothing. */
+export async function renderTruckForm(mode: { kind: "new" } | { kind: "edit"; id: string }, c: { closeHref: string; today: string }): Promise<ReactNode> {
+  const maxYear = Number(c.today.slice(0, 4)) + 1;
+  if (mode.kind === "new") return <TruckForm row={null} closeHref={c.closeHref} maxYear={maxYear} />;
+  const t = await loadTruck(mode.id);
+  if (!t || t.archived_at !== null) return null;
+  return <TruckForm row={t} closeHref={c.closeHref} maxYear={maxYear} />;
+}

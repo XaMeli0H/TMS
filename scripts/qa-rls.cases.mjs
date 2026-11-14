@@ -37,6 +37,10 @@ export const CASES = [
     module: null,
     custom: loginAttemptsCase,
   },
+  // ── Phase 1 Task 1: trucks ──
+  { table: "trucks", module: "trucks", insertRow: truckRow, patch: { notes: "qa" } },
+  { table: "trucks", module: "trucks", custom: trucksUnitNumberCase },
+  // ── end Phase 1 Task 1 ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -358,3 +362,62 @@ async function loginAttemptsCase(ctx) {
     if (r.error || r.data.length !== 0) throw new Error(JSON.stringify(r.data ?? r.error));
   });
 }
+
+// ── Phase 1 Task 1: trucks ──────────────────────────────────────────────────
+
+let truckSeq = 0;
+/** A fresh unit number on every call: the matrix inserts several trucks per room. */
+function truckRow(orgId) {
+  truckSeq += 1;
+  return { organization_id: orgId, unit_number: `QA-${truckSeq}` };
+}
+
+// Review Focus 1: unit numbers are normalised and unique per room among live
+// trucks; the same number in another room is fine; restoring a truck whose
+// number was reused is refused by the database. Plus the column checks, the
+// missing delete right and the state function's grants.
+async function trucksUnitNumberCase(ctx) {
+  const { anon, A, B, u, check } = ctx;
+  const { denied, ok, count, equals } = ctx.expect;
+  const T = "trucks";
+  const insert = (db, row) => db.from(T).insert(row).select("id").single();
+
+  const first = await insert(u.ownerA.db, { organization_id: A, unit_number: "1041" });
+  await check("owner A inserts unit 1041", async () => ok(first));
+  await check("a second live 1041 in room A is refused", async () =>
+    denied(await insert(u.ownerA.db, { organization_id: A, unit_number: "1041" }), ["23505"]));
+  await check("an untrimmed unit number is refused", async () =>
+    denied(await insert(u.ownerA.db, { organization_id: A, unit_number: " 1041" }), ["23514"]));
+  await check("a lower-case unit number is refused", async () =>
+    denied(await insert(u.ownerA.db, { organization_id: A, unit_number: "t-1041" }), ["23514"]));
+  await check("owner B inserts 1041 in room B", async () => ok(await insert(u.ownerB.db, { organization_id: B, unit_number: "1041" })));
+  await check("archive A's 1041, insert a new 1041, restoring the old one is refused", async () => {
+    count(await u.ownerA.db.from(T).update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 1);
+    ok(await insert(u.ownerA.db, { organization_id: A, unit_number: "1041" }));
+    denied(await u.ownerA.db.from(T).update({ archived_at: null }).eq("id", first.data.id), ["23505"]);
+  });
+  for (const [label, row] of [
+    ["a VIN with an O", { vin: "1FUJHHDR2NLMK123O" }],
+    ["an unknown plate state", { plate_state: "XX" }],
+    ["a lower-case plate state", { plate_state: "il" }],
+    ["an unknown status", { status: "parked" }],
+    ["a negative odometer", { odometer_mi: -1 }],
+  ]) {
+    await check(`${label} is refused`, async () =>
+      denied(await insert(u.ownerA.db, { organization_id: A, unit_number: "QA-CHK", ...row }), ["23514"]));
+  }
+  await check("a valid plate state is accepted", async () =>
+    ok(await insert(u.ownerA.db, { organization_id: A, unit_number: "QA-IL", plate_state: "IL" })));
+  await check("viewer cannot archive", async () =>
+    count(await u.viewerA.db.from(T).update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 0));
+  await check("owner cannot delete a truck", async () => denied(await u.ownerA.db.from(T).delete().eq("id", first.data.id)));
+  await check("owner cannot set created_at or updated_at", async () => {
+    denied(await insert(u.ownerA.db, { organization_id: A, unit_number: "QA-TS", created_at: "2000-01-01T00:00:00Z" }));
+    denied(await u.ownerA.db.from(T).update({ updated_at: "2000-01-01T00:00:00Z" }).eq("id", first.data.id));
+  });
+  await check("member calls is_us_state; anon cannot", async () => {
+    equals(await u.memberA.db.rpc("is_us_state", { code: "IL" }), true);
+    denied(await anon.rpc("is_us_state", { code: "IL" }));
+  });
+}
+// ── end Phase 1 Task 1 ──

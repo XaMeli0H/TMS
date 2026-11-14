@@ -66,3 +66,30 @@ export type UserTablePref = {
   created_at: string;
   updated_at: string;
 };
+
+// ── Phase 1 Task 1: trucks (migration 0002) ──
+import type { Ownership, TruckStatus } from "@/lib/trucks/model";
+
+export type Truck = {
+  id: string;
+  organization_id: string;
+  unit_number: string;
+  status: TruckStatus;
+  vin: string | null;
+  make: string | null;
+  model: string | null;
+  year: number | null;
+  plate_number: string | null;
+  plate_state: string | null;
+  ownership: Ownership;
+  vendor: string | null;
+  odometer_mi: number | null;
+  annual_inspection_expires_on: string | null;
+  registration_expires_on: string | null;
+  external_vehicle_id: string | null;
+  notes: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+// ── end Phase 1 Task 1 ──

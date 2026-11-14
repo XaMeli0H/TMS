@@ -99,8 +99,8 @@ describe("navFor", () => {
     expectSettingsOnly(session());
     expectSettingsOnly(session({ member: member({}) }));
     expectSettingsOnly(session({ organization: null, member: null, memberships: [] }));
-    // The real catalogue has no built module yet: Settings alone.
-    expect(keys(navFor(session()))).toEqual(["settings"]);
+    // A catalogue with no built module: Settings alone.
+    expect(keys(navFor(session(), CATALOGUE.map((m) => ({ ...m, built: false }))))).toEqual(["settings"]);
   });
 
   it("shows no module without a room or with an inactive membership", () => {

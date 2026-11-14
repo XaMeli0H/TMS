@@ -46,7 +46,10 @@ function sessionWith(p: Partial<SessionContext> & Pick<SessionContext, "membersh
   };
 }
 
-/** The real catalogue with `keys` marked as built (every module is `built: false` until its phase). */
+/** The real catalogue as imported, to prove the tests below never mutate it. */
+const IMPORTED = structuredClone(MODULES);
+
+/** The real catalogue with exactly `keys` marked as built. */
 function built(keys: ModuleKey[]): ModuleDef[] {
   return MODULES.map((m) => ({ ...m, built: keys.includes(m.key) }));
 }
@@ -58,12 +61,12 @@ describe("homePath (Review Focus 1)", () => {
   });
 
   it("the real catalogue is not mutated by these tests", () => {
-    expect(MODULES.every((m) => m.built === false)).toBe(true);
+    expect(MODULES).toEqual(IMPORTED);
   });
 
   it("nothing built yet: profile settings", () => {
     const o = org("a");
-    expect(homePath(sessionWith({ memberships: [{ organization: o, member: member("a", {}, true) }], isPlatformAdmin: false }))).toBe(
+    expect(homePath(sessionWith({ memberships: [{ organization: o, member: member("a", {}, true) }], isPlatformAdmin: false }), built([]))).toBe(
       "/settings/profile",
     );
   });

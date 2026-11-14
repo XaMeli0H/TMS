@@ -74,3 +74,29 @@ export function formatDuration(minutes: number, opts: { signed?: boolean } = {})
   if (total < 0) return `−${body}`;
   return opts.signed ? `+${body}` : body;
 }
+
+// ── Phase 1 Task 1: calendar dates ──
+
+const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/**
+ * "Mar 4, 2027". A `date` column ("2027-03-04") is a calendar day and is shown
+ * as is, in any zone. A timestamp is shown as its day in `tz` (required for one).
+ */
+export function formatDate(value: string, tz?: string): string {
+  const m = DATE_ONLY.exec(value);
+  if (m) {
+    const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+    if (d.getUTCFullYear() !== Number(m[1]) || d.getUTCMonth() !== Number(m[2]) - 1 || d.getUTCDate() !== Number(m[3])) {
+      throw new RangeError(`Invalid date: ${JSON.stringify(value)}`);
+    }
+    return formatter("UTC", { year: "numeric", month: "short", day: "numeric" }).format(d);
+  }
+  return formatter(tz as string, { year: "numeric", month: "short", day: "numeric" }).format(validDate(new Date(value), value));
+}
+
+/** "Nov 13, 2026 21:30": the day and 24-hour time of a timestamp in `tz`. */
+export function formatDateTime(iso: string, tz: string): string {
+  const { hour, minute } = parts(iso, tz);
+  return `${formatDate(iso, tz)} ${hour}:${minute}`;
+}

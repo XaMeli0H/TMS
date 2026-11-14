@@ -1,0 +1,153 @@
+// Server-side parsing of master-data forms (spec 5.7: "проверка на сервере,
+// ошибки у полей"). One declarative schema per entity; every field gets a
+// normalised value or one error code (errorMessage() turns codes into text).
+// Pure: imported by client forms and by the seed script.
+import { safeNextPath } from "@/lib/auth/safe-next";
+import { normalizeUsPhone, isUsState } from "@/lib/format/us";
+import { isIsoDate } from "@/lib/grid/url-state";
+import { isUuid } from "@/lib/shell/choices";
+
+/** What a form action returns: a code for the whole form, codes per field, and the posted strings to refill the inputs. */
+export interface FormState {
+  error?: string;
+  fieldErrors?: Record<string, string>;
+  values?: Record<string, string>;
+}
+
+export type FieldSpec =
+  | { kind: "text"; required?: boolean; max?: number }
+  | { kind: "code"; required?: boolean; max?: number }
+  | { kind: "enum"; values: readonly string[]; required?: boolean }
+  | { kind: "int"; min: number; max: number; required?: boolean }
+  | { kind: "decimal"; min: number; max: number; scale: number; required?: boolean }
+  | { kind: "date" | "state" | "email" | "phone" | "zip" | "vin" | "digits" | "uuid"; required?: boolean; max?: number }
+  | { kind: "bool" }
+  | { kind: "tags"; maxItems: number; maxLength: number };
+
+export type Parsed<S extends Record<string, FieldSpec>> = { [K in keyof S]: string | number | boolean | string[] | null };
+
+export type ParseResult =
+  | { ok: true; value: Record<string, string | number | boolean | string[] | null> }
+  | { ok: false; fieldErrors: Record<string, string> };
+
+/** Default maximum length of text-like kinds. */
+const DEFAULT_MAX: Partial<Record<FieldSpec["kind"], number>> = { text: 200, code: 20, email: 200, digits: 20 };
+
+const CODE_RE = /^[A-Z0-9-]+$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const ZIP_RE = /^\d{5}(-\d{4})?$/;
+const VIN_RE = /^[A-HJ-NPR-Z0-9]{17}$/;
+const INT_RE = /^-?\d+$/;
+const DECIMAL_RE = /^-?(\d+(\.\d*)?|\.\d+)$/;
+
+type Value = string | number | boolean | string[] | null;
+type Outcome = { value: Value } | { error: string };
+
+function raw(input: FormData | Record<string, string>, key: string): string {
+  const v = input instanceof FormData ? input.get(key) : Object.hasOwn(input, key) ? input[key] : undefined;
+  return typeof v === "string" ? v : "";
+}
+
+function parseField(spec: FieldSpec, input: string): Outcome {
+  if (spec.kind === "bool") return { value: input === "on" || input === "true" };
+
+  if (spec.kind === "tags") {
+    const tags: string[] = [];
+    for (const part of input.split(",")) {
+      const t = part.trim().toLowerCase();
+      if (!t || tags.includes(t)) continue;
+      if (t.length > spec.maxLength) return { error: "too_long" };
+      tags.push(t);
+    }
+    return tags.length > spec.maxItems ? { error: "too_long" } : { value: tags };
+  }
+
+  const s = input.trim();
+  if (s === "") return spec.required ? { error: "required" } : { value: null };
+  const max = spec.kind === "int" || spec.kind === "decimal" || spec.kind === "enum" ? undefined : (spec.max ?? DEFAULT_MAX[spec.kind]);
+  if (max !== undefined && s.length > max) return { error: "too_long" };
+
+  switch (spec.kind) {
+    case "text":
+      return { value: s };
+    case "code": {
+      const v = s.toUpperCase();
+      return CODE_RE.test(v) ? { value: v } : { error: "invalid" };
+    }
+    case "enum":
+      return spec.values.includes(s) ? { value: s } : { error: "invalid" };
+    case "int": {
+      if (!INT_RE.test(s)) return { error: "invalid" };
+      const n = Number(s);
+      return n < spec.min || n > spec.max ? { error: "out_of_range" } : { value: n };
+    }
+    case "decimal": {
+      const t = s.replace(/,/g, "");
+      if (!DECIMAL_RE.test(t)) return { error: "invalid" };
+      const f = 10 ** spec.scale;
+      const n = Math.round(Number(t) * f) / f;
+      return n < spec.min || n > spec.max ? { error: "out_of_range" } : { value: n };
+    }
+    case "date":
+      return isIsoDate(s) ? { value: s } : { error: "invalid_date" };
+    case "state": {
+      const v = s.toUpperCase();
+      return isUsState(v) ? { value: v } : { error: "invalid_state" };
+    }
+    case "email": {
+      const v = s.toLowerCase();
+      return EMAIL_RE.test(v) ? { value: v } : { error: "invalid_email" };
+    }
+    case "phone": {
+      const v = normalizeUsPhone(s);
+      return v ? { value: v } : { error: "invalid_phone" };
+    }
+    case "zip":
+      return ZIP_RE.test(s) ? { value: s } : { error: "invalid_zip" };
+    case "vin": {
+      const v = s.toUpperCase();
+      return VIN_RE.test(v) ? { value: v } : { error: "invalid_vin" };
+    }
+    case "digits":
+      return /^\d+$/.test(s) ? { value: s } : { error: "invalid" };
+    case "uuid":
+      return isUuid(s) ? { value: s.toLowerCase() } : { error: "invalid" };
+  }
+}
+
+/** Every field of `schema` parsed from `input`: all values, or every field's error code. */
+export function parseForm<S extends Record<string, FieldSpec>>(
+  input: FormData | Record<string, string>,
+  schema: S,
+): { ok: true; value: Parsed<S> } | { ok: false; fieldErrors: Record<string, string> } {
+  const value: Record<string, Value> = {};
+  const fieldErrors: Record<string, string> = {};
+  for (const [key, spec] of Object.entries(schema)) {
+    const r = parseField(spec, raw(input, key));
+    if ("error" in r) fieldErrors[key] = r.error;
+    else value[key] = r.value;
+  }
+  return Object.keys(fieldErrors).length > 0 ? { ok: false, fieldErrors } : { ok: true, value: value as Parsed<S> };
+}
+
+/** The posted strings, to refill the form after a failed save (Next's own `$ACTION…` fields and files left out). */
+export function formValues(input: FormData): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of input) if (typeof v === "string" && !k.startsWith("$ACTION")) out[k] = v;
+  return out;
+}
+
+/**
+ * Where a successful save goes: the list the dialog was opened from
+ * (`returnTo`, user input, so only a path under `pathname`) with the dialog
+ * closed and the saved record open.
+ */
+export function savedRecordHref(returnTo: unknown, pathname: string, id: string): string {
+  const back = safeNextPath(returnTo, pathname);
+  const u = new URL(back, "https://tms.internal");
+  const target = u.pathname === pathname ? u : new URL(pathname, "https://tms.internal");
+  target.searchParams.delete("new");
+  target.searchParams.delete("edit");
+  target.searchParams.set("id", id);
+  return `${target.pathname}?${target.searchParams.toString()}`;
+}

@@ -91,7 +91,8 @@ describe("sanitizeModuleAccess", () => {
 describe("module catalogue", () => {
   it("MODULES covers every key once, in a fixed order", () => {
     expect(MODULES.map((m) => m.key).sort()).toEqual([...MODULE_KEYS].sort());
-    expect(MODULES.every((m) => m.built === false)).toBe(true);
+    // Exactly the modules whose screens have landed (each task that lands one adds it here).
+    expect(MODULES.filter((m) => m.built).map((m) => m.key)).toEqual(["trucks"]);
     expect(MODULES.find((m) => m.key === "admin")).toMatchObject({ label: "Settings", group: "settings", href: null });
     expect(MODULES.find((m) => m.key === "dispatch")).toMatchObject({ label: "Live map", href: "/live", icon: "pin" });
   });

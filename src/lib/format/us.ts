@@ -61,3 +61,27 @@ const CODES = new Set(US_STATES.map((s) => s.code));
 export function isUsState(code: string): boolean {
   return CODES.has(code);
 }
+
+// ── Phase 1 Task 1: phones ──
+
+/** Characters a typed US phone number may contain besides digits. */
+const PHONE_CHARS = /^[\d\s().+-]+$/;
+
+/**
+ * A US number as +1XXXXXXXXXX: "(312) 555-0143", "+1 312.555.0143" → "+13125550143".
+ * Ten digits, or eleven starting with 1; area code and exchange start with 2–9
+ * (NANP). Anything else (7 digits, letters, an extension, a foreign number) → null.
+ */
+export function normalizeUsPhone(raw: string): string | null {
+  const s = raw.trim();
+  if (!PHONE_CHARS.test(s)) return null;
+  let d = s.replace(/\D/g, "");
+  if (d.length === 11 && d.startsWith("1")) d = d.slice(1);
+  return /^[2-9]\d{2}[2-9]\d{6}$/.test(d) ? `+1${d}` : null;
+}
+
+/** "+13125550143" → "(312) 555-0143"; anything else is returned unchanged. */
+export function formatUsPhone(e164: string): string {
+  const m = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(e164);
+  return m ? `(${m[1]}) ${m[2]}-${m[3]}` : e164;
+}

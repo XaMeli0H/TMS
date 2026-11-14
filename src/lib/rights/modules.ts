@@ -40,7 +40,7 @@ export const MODULES: readonly ModuleDef[] = [
   { key: "loads", label: "Loads", group: "operations", href: "/loads", icon: "box", built: false },
   { key: "dispatch", label: "Live map", group: "operations", href: "/live", icon: "pin", built: false },
   { key: "drivers", label: "Drivers", group: "fleet", href: "/drivers", icon: "user", built: false },
-  { key: "trucks", label: "Trucks", group: "fleet", href: "/trucks", icon: "truck", built: false },
+  { key: "trucks", label: "Trucks", group: "fleet", href: "/trucks", icon: "truck", built: true },
   { key: "trailers", label: "Trailers", group: "fleet", href: "/trailers", icon: "trailer", built: false },
   { key: "customers", label: "Customers", group: "company", href: "/customers", icon: "building", built: false },
   { key: "places", label: "Places", group: "company", href: "/places", icon: "flag", built: false },
