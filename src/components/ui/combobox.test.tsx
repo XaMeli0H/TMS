@@ -53,16 +53,32 @@ describe("Combobox, fixed list", () => {
     expect(onChange).toHaveBeenCalledWith(UNITS[1]);
   });
 
-  it("closes on Esc and restores the value text on a second Esc", () => {
-    render(<Combobox name="truck_id" label="Truck" value={UNITS[0]} options={UNITS} />);
+  it("Esc cancels: closes the list and restores the value's label, also over erased text, and never clears the value", () => {
+    const onChange = vi.fn();
+    const outer = vi.fn();
+    const { container } = render(
+      <div onKeyDown={(e) => outer(e.key)}>
+        <Combobox name="truck_id" label="Truck" value={UNITS[0]} options={UNITS} onChange={onChange} />
+      </div>,
+    );
     expect(input().value).toBe("1041");
     type("10");
     expect(screen.getByRole("listbox")).toBeInTheDocument();
     key("Escape");
     expect(screen.queryByRole("listbox")).toBeNull();
-    expect(input().value).toBe("10");
-    key("Escape");
     expect(input().value).toBe("1041");
+    expect(hidden(container).value).toBe("1");
+    // Erased text: Esc brings the label back; the value stays, no onChange.
+    type("");
+    expect(fireEvent.keyDown(input(), { key: "Escape" })).toBe(false);
+    expect(input().value).toBe("1041");
+    expect(hidden(container).value).toBe("1");
+    expect(onChange).not.toHaveBeenCalled();
+    expect(outer).not.toHaveBeenCalled();
+    // Nothing left to undo: the next Esc reaches the surrounding dialog.
+    expect(fireEvent.keyDown(input(), { key: "Escape" })).toBe(true);
+    expect(outer).toHaveBeenCalledWith("Escape");
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it("Esc that has something to do does not reach a surrounding dialog; one that has nothing to do does", () => {
@@ -76,10 +92,9 @@ describe("Combobox, fixed list", () => {
     const first = fireEvent.keyDown(input(), { key: "Escape" });
     expect(first).toBe(false); // default prevented: a native <dialog> does not close
     expect(outer).not.toHaveBeenCalled();
-    key("Escape"); // restores the text
-    expect(outer).not.toHaveBeenCalled();
-    const third = fireEvent.keyDown(input(), { key: "Escape" });
-    expect(third).toBe(true);
+    expect(input().value).toBe("1041");
+    const second = fireEvent.keyDown(input(), { key: "Escape" });
+    expect(second).toBe(true);
     expect(outer).toHaveBeenCalledWith("Escape");
   });
 
@@ -236,11 +251,12 @@ describe("Combobox, keyboard and composition inside a form", () => {
     expect(screen.getAllByRole("button").filter((b) => b.getAttribute("type") !== "button").map((b) => b.textContent)).toEqual(["Save"]);
   });
 
-  it("Enter with the list open and nothing active closes the list without submitting", () => {
+  it("Enter with the list open and nothing active closes the list without submitting and settles the text", () => {
     render(<Combobox name="truck_id" label="Truck" value={null} options={UNITS} />);
     type("104");
     expect(fireEvent.keyDown(input(), { key: "Enter" })).toBe(false);
     expect(screen.queryByRole("listbox")).toBeNull();
+    expect(input().value).toBe("");
   });
 
   it("ignores keys and text during IME composition", () => {
@@ -492,5 +508,247 @@ describe("Combobox, async search", () => {
     await act(async () => vi.advanceTimersByTime(500));
     expect(search).not.toHaveBeenCalled();
     expect(within(popup()).getByText("Type at least 2 characters")).toBeInTheDocument();
+  });
+});
+
+// ── Fix round 1: what the form posts is what the field shows ──────────────
+//
+// jsdom has no implicit submission: like a browser, a cancelable Enter keydown
+// that was not prevented submits the form (requestSubmit).
+
+describe("Combobox, what the form posts", () => {
+  type Posted = string | null;
+  /** A form whose onSubmit records what it would post; returns the records (null = submit event never reached React). */
+  function renderForm(el: React.ReactNode) {
+    const posted: Posted[] = [];
+    const utils = render(
+      <form
+        data-testid="form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          posted.push(String(new FormData(e.currentTarget).get("truck_id") ?? ""));
+        }}
+      >
+        {el}
+        <button type="submit">Save</button>
+      </form>,
+    );
+    const form = screen.getByTestId("form") as HTMLFormElement;
+    /** Enter in the field as a browser handles it: not prevented → implicit submission. */
+    const enter = () => {
+      let notPrevented = true;
+      act(() => {
+        notPrevented = fireEvent.keyDown(input(), { key: "Enter" });
+      });
+      if (notPrevented) act(() => form.requestSubmit());
+      return notPrevented;
+    };
+    return { ...utils, posted, form, enter };
+  }
+
+  it("probe 1: typed other text, Enter, Enter → posts the value the field shows", () => {
+    const { posted, enter, container } = renderForm(<Combobox name="truck_id" label="Truck" value={UNITS[0]} options={UNITS} />);
+    type("1033");
+    expect(enter()).toBe(false); // list open, nothing active: closes, does not submit
+    expect(input().value).toBe("1041");
+    expect(enter()).toBe(true);
+    expect(posted).toEqual(["1"]);
+    expect(input().value).toBe("1041");
+    expect(hidden(container).value).toBe("1");
+  });
+
+  it("probe 2: erased text, Enter, Enter → posts no value and the field is empty", () => {
+    const onChange = vi.fn();
+    const { posted, enter } = renderForm(<Combobox name="truck_id" label="Truck" value={UNITS[0]} options={UNITS} onChange={onChange} />);
+    type("");
+    expect(enter()).toBe(false);
+    expect(enter()).toBe(true);
+    expect(posted).toEqual([""]);
+    expect(input().value).toBe("");
+    expect(onChange).toHaveBeenCalledWith(null);
+  });
+
+  it("probe 3 (async): typed text while searching, Enter, Enter → posts the shown value; the search never fires", async () => {
+    vi.useFakeTimers();
+    const search = vi.fn(async () => [{ value: "acme", label: "Acme" }]);
+    const posted: string[] = [];
+    render(
+      <form
+        data-testid="form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          posted.push(String(new FormData(e.currentTarget).get("customer_id") ?? ""));
+        }}
+      >
+        <Combobox name="customer_id" label="Customer" value={{ value: "tql", label: "TQL" }} search={search} />
+      </form>,
+    );
+    const form = screen.getByTestId("form") as HTMLFormElement;
+    type("acme");
+    expect(within(popup()).getByText("Searching…")).toBeInTheDocument();
+    // Enter while the search is pending: settles, never submits.
+    expect(fireEvent.keyDown(input(), { key: "Enter" })).toBe(false);
+    expect(input().value).toBe("TQL");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await act(async () => vi.advanceTimersByTime(1000));
+    expect(search).not.toHaveBeenCalled();
+    const again = fireEvent.keyDown(input(), { key: "Enter" });
+    expect(again).toBe(true);
+    act(() => form.requestSubmit());
+    expect(posted).toEqual(["tql"]);
+  });
+
+  it("Esc with typed text, then Enter → posts the shown value; a scheduled search does not fire", async () => {
+    vi.useFakeTimers();
+    const search = vi.fn(async () => []);
+    const posted: string[] = [];
+    render(
+      <form
+        data-testid="form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          posted.push(String(new FormData(e.currentTarget).get("customer_id") ?? ""));
+        }}
+      >
+        <Combobox name="customer_id" label="Customer" value={{ value: "tql", label: "TQL" }} search={search} />
+      </form>,
+    );
+    type("acme");
+    key("Escape");
+    await act(async () => vi.advanceTimersByTime(1000));
+    expect(search).not.toHaveBeenCalled();
+    expect(input().value).toBe("TQL");
+    expect(fireEvent.keyDown(input(), { key: "Enter" })).toBe(true);
+    act(() => (screen.getByTestId("form") as HTMLFormElement).requestSubmit());
+    expect(posted).toEqual(["tql"]);
+  });
+
+  it("closing the list by clicking the field settles the text too", () => {
+    const { posted, enter } = renderForm(<Combobox name="truck_id" label="Truck" value={UNITS[0]} options={UNITS} />);
+    type("1033");
+    fireEvent.click(input()); // toggles the open list closed
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(input().value).toBe("1041");
+    expect(enter()).toBe(true);
+    expect(posted).toEqual(["1"]);
+  });
+
+  it("a click on Save with other text in the field stops that submission and restores the text; the next one posts it", () => {
+    const { posted, form } = renderForm(<Combobox name="truck_id" label="Truck" value={UNITS[0]} options={UNITS} />);
+    type("1033");
+    const submitted = vi.fn();
+    // Capturing, registered after the picker's own listener: it sees the verdict (a bubbling one is not reached at all).
+    form.addEventListener("submit", (e) => submitted(e.defaultPrevented), true);
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    expect(posted).toEqual([]);
+    expect(submitted).toHaveBeenCalledWith(true);
+    expect(input().value).toBe("1041");
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    expect(posted).toEqual(["1"]);
+  });
+
+  it("a click on Save with the text erased posts no value (the field shows none)", () => {
+    const onChange = vi.fn();
+    const { posted, container } = renderForm(<Combobox name="truck_id" label="Truck" value={UNITS[0]} options={UNITS} onChange={onChange} />);
+    type("");
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    expect(posted).toEqual([""]);
+    expect(input().value).toBe("");
+    expect(hidden(container).value).toBe("");
+    expect(onChange).toHaveBeenCalledWith(null);
+  });
+
+  it("requestSubmit with other text is stopped too (a form action never runs)", async () => {
+    const action = vi.fn(async () => {});
+    render(
+      <form action={action} data-testid="form">
+        <Combobox name="truck_id" label="Truck" value={UNITS[0]} options={UNITS} />
+      </form>,
+    );
+    type("1033");
+    await act(async () => (screen.getByTestId("form") as HTMLFormElement).requestSubmit());
+    expect(action).not.toHaveBeenCalled();
+    expect(input().value).toBe("1041");
+    await act(async () => (screen.getByTestId("form") as HTMLFormElement).requestSubmit());
+    expect(action).toHaveBeenCalledTimes(1);
+    expect((action.mock.calls[0] as unknown as [FormData])[0].get("truck_id")).toBe("1");
+  });
+
+  it("a failed save of a form that derives the value from the returned values without remounting shows and posts the new choice", async () => {
+    type State = { values?: Record<string, string> };
+    const seen: string[] = [];
+    async function action(_prev: State, form: FormData): Promise<State> {
+      seen.push(String(form.get("truck_id")));
+      return { values: { truck_id: String(form.get("truck_id") ?? "") } };
+    }
+    function Host() {
+      const [state, formAction] = useActionState(action, {} as State);
+      const posted = state.values?.truck_id;
+      const value = posted === undefined ? UNITS[0] : (UNITS.find((u) => u.value === posted) ?? null);
+      return (
+        <form action={formAction}>
+          <Combobox name="truck_id" label="Truck" value={value} options={UNITS} />
+          <button type="submit">Save</button>
+        </form>
+      );
+    }
+    const { container } = render(<Host />);
+    type("1033");
+    key("ArrowDown");
+    key("Enter");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    await flush();
+    expect(input().value).toBe("1033");
+    expect(hidden(container).value).toBe("3");
+    // Second failed save, same values.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    await flush();
+    expect(input().value).toBe("1033");
+    expect(hidden(container).value).toBe("3");
+    // A different choice, third save.
+    type("1042");
+    key("ArrowDown");
+    key("Enter");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    await flush();
+    expect(input().value).toBe("1042");
+    expect(hidden(container).value).toBe("2");
+    expect(seen).toEqual(["3", "3", "2"]);
+  });
+
+  it("a native form.reset() still returns to the value prop; a new value prop is still adopted", async () => {
+    const { container, form, rerender } = renderForm(<Combobox name="truck_id" label="Truck" value={UNITS[0]} options={UNITS} />);
+    type("1042");
+    key("ArrowDown");
+    key("Enter");
+    expect(hidden(container).value).toBe("2");
+    await act(async () => form.reset());
+    await flush();
+    expect(input().value).toBe("1041");
+    expect(hidden(container).value).toBe("1");
+    rerender(
+      <form data-testid="form">
+        <Combobox name="truck_id" label="Truck" value={UNITS[2]} options={UNITS} />
+        <button type="submit">Save</button>
+      </form>,
+    );
+    expect(input().value).toBe("1033");
+    expect(hidden(container).value).toBe("3");
+    await act(async () => form.reset());
+    await flush();
+    expect(input().value).toBe("1033");
+    expect(hidden(container).value).toBe("3");
   });
 });
