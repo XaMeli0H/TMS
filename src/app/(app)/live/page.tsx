@@ -9,7 +9,7 @@ import { TopBar } from "@/components/shell/top-bar";
 import { EmptyState } from "@/components/ui/empty-state";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
-import { routeLines } from "@/lib/dispatch/live-model";
+import { routeLines, selectedTrip } from "@/lib/dispatch/live-model";
 import { getLiveData, getLoadLiveInfo } from "@/lib/dispatch/live-queries";
 import { formatCents } from "@/lib/format/money";
 import { currentStopIndex } from "@/lib/loads/status-machine";
@@ -53,22 +53,21 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
   const hrefFor = Object.fromEntries(items.map((it) => [it.loadId, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: it.loadId })]));
   const selected = openId ? (items.find((it) => it.loadId === openId) ?? null) : null;
 
-  // The selected active load: its route from the truck's marker, its trip strip in the current stop's zone.
+  // The selected active load: its route from the truck's marker.
+  const selectedStops = selected ? (data.stopsByLoad[selected.loadId] ?? []) : [];
   let route = null;
-  let trip = null;
   if (selected) {
-    const stops = data.stopsByLoad[selected.loadId] ?? [];
     const truck = selected.truckId ? data.markers.find((m) => m.truckId === selected.truckId) : undefined;
-    route = routeLines(stops, truck ? { lat: truck.lat, lng: truck.lng } : null);
-    const at = currentStopIndex(stops);
-    if (selected.estimate && at !== null) trip = { estimate: selected.estimate, stopTz: stops[at].place_timezone || s.timezone };
+    route = routeLines(selectedStops, truck ? { lat: truck.lat, lng: truck.lng } : null);
   }
 
   let card: ReactNode = null;
+  let cardEstimate = null;
   if (openId) {
     const detail = await getLoadDetail(organizationId, openId);
     if (detail) {
       const info = await getLoadLiveInfo(organizationId, detail.load, detail.stops, now);
+      cardEstimate = info.estimate;
       const at = currentStopIndex(detail.stops);
       const current = at === null ? null : detail.stops[at];
       card = (
@@ -85,6 +84,9 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
       card = <LoadCardMissing pathname={PATHNAME} searchParams={sp} />;
     }
   }
+
+  // The strip shows the card's estimate when the card is open for it, so the two never disagree.
+  const trip = selectedTrip(selected, selectedStops, cardEstimate, s.timezone);
 
   const k = data.kpis;
   return (

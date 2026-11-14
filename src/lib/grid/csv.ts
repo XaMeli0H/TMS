@@ -3,8 +3,11 @@ import type { ColumnDef } from "./types";
 /** Cells starting with one of these are read as formulas by spreadsheets. */
 const FORMULA_START = /^[=+\-@\t\r]/;
 
+/** A plain decimal number ("-254", "12.5"): a spreadsheet reads it as a number, never as a formula. No flags on purpose: `\d` is ASCII only and `$` is the end of the input. */
+const PLAIN_NUMBER = /^-?\d+(?:\.\d+)?$/;
+
 function field(value: string): string {
-  const safe = FORMULA_START.test(value) ? `'${value}` : value;
+  const safe = FORMULA_START.test(value) && !PLAIN_NUMBER.test(value) ? `'${value}` : value;
   return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
@@ -15,7 +18,7 @@ function field(value: string): string {
  */
 export const CSV_BOM = "\uFEFF";
 
-/** RFC 4180 CSV (CRLF after every row) preceded by CSV_BOM once; formula-looking cells are prefixed with an apostrophe. */
+/** RFC 4180 CSV (CRLF after every row) preceded by CSV_BOM once; formula-looking cells (except a plain decimal number) are prefixed with an apostrophe. */
 export function toCsv<Row>(columns: ColumnDef<Row>[], rows: Row[]): string {
   const cellText = (c: ColumnDef<Row>, row: Row): string => {
     if (c.csv) return c.csv(row);

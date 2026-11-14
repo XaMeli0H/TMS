@@ -1,6 +1,6 @@
 import type { LiveTruckRow, LoadListRow, LoadStopView } from "@/types/database";
 import { estimateStop } from "./eta";
-import { buildLiveModel, routeLines, schematicLayout, type LiveModel } from "./live-model";
+import { buildLiveModel, routeLines, schematicLayout, selectedTrip, type LiveModel } from "./live-model";
 
 const NOW = new Date("2026-11-16T15:00:00Z");
 const at = (min: number) => new Date(NOW.getTime() + min * 60_000).toISOString();
@@ -171,7 +171,7 @@ describe("buildLiveModel", () => {
     expect(byId.L1.truckId).toBeNull();
     expect(byId.L1.sub).toBe("2611-001 · Driver 1");
     expect(byId.L2.estimate).toBeNull();
-    expect(byId.L2.buffer).toEqual({ text: "No stops", tone: "idle", uncertain: false });
+    expect(byId.L2.buffer).toEqual({ text: "No live data", tone: "idle", uncertain: false });
     expect(byId.L2.milesText).toBe("No live data");
     expect(byId.L3.estimate).toMatchObject({ state: "no_coordinates" });
     // The hours belong to another driver: the clock is unknown for this load.
@@ -296,5 +296,40 @@ describe("schematicLayout", () => {
       { x: 100, y: 90 },
       { x: 100, y: 10 },
     ]);
+  });
+});
+
+// ── Fix round 1 ──
+describe("an active load without a current stop (minor 4)", () => {
+  it("reads No live data whether it has no stops or every stop departed", () => {
+    const stops = [
+      stop("L1", 1, { stop_type: "pickup", arrived_at: at(-300), departed_at: at(-240) }),
+      stop("L1", 2, { stop_type: "delivery", arrived_at: at(-60), departed_at: at(-30) }),
+    ];
+    const m = buildLiveModel({ now: NOW, loads: [load(1, { status: "at_receiver" }), load(2)], stops, trucks: [truck(1), truck(2)], linehaulWeekCents: 0 });
+    const items = m.groups.find((g) => g.key === "unknown")!.items;
+    expect(items.map((i) => [i.loadId, i.buffer.text, i.milesText, i.estimate])).toEqual([
+      ["L1", "No live data", "No live data", null],
+      ["L2", "No live data", "No live data", null],
+    ]);
+  });
+});
+
+describe("selectedTrip (minor 3: the strip and the card show one estimate)", () => {
+  const stops = trip("L2", endFor(120));
+  const m = buildLiveModel({ now: NOW, loads: [load(2)], stops, trucks: [truck(2, { driver_id: "other driver" })], linehaulWeekCents: 0 });
+  const item = m.groups.flatMap((g) => g.items)[0];
+  const card = estimateStop({ now: NOW, position: { ...TRUCK_PT, located_at: at(0) }, driveRemainingMin: 30, stop: { ...STOP_PT, appointment_start: at(-600), appointment_end: endFor(120), arrived_at: null } });
+
+  it("uses the card's estimate when the card is open for the selected load", () => {
+    expect(item.estimate).toMatchObject({ clockKnown: false });
+    expect(selectedTrip(item, stops, card, "America/New_York")).toEqual({ estimate: card, stopTz: "America/Chicago" });
+  });
+
+  it("falls back to the list's estimate without a card estimate; nothing without a selection or a current stop", () => {
+    expect(selectedTrip(item, stops, null, "America/New_York")).toEqual({ estimate: item.estimate, stopTz: "America/Chicago" });
+    expect(selectedTrip(item, stops.map((s) => ({ ...s, place_timezone: "" })), undefined, "America/New_York")!.stopTz).toBe("America/New_York");
+    expect(selectedTrip(null, stops, card, "America/Chicago")).toBeNull();
+    expect(selectedTrip(item, stops.map((s) => ({ ...s, departed_at: at(-1) })), card, "America/Chicago")).toBeNull();
   });
 });

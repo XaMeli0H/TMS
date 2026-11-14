@@ -6,7 +6,7 @@ import { todayIn } from "@/lib/format/datetime";
 import { toCsv } from "@/lib/grid/csv";
 import { applyColumnPrefs, loadTablePrefs } from "@/lib/grid/prefs";
 import { parseGridState } from "@/lib/grid/url-state";
-import type { FilterDef } from "@/lib/grid/types";
+import type { ColumnPrefs, FilterDef } from "@/lib/grid/types";
 import type { ModuleKey } from "@/lib/rights/modules";
 import { gridSchemaFor, planList, resolveColumns, type ColumnsFor, type ListSpec } from "./list";
 import { runList } from "./run-list";
@@ -23,7 +23,7 @@ export async function csvExportResponse<Row>(o: {
   tableKey: string;
   columns: ColumnsFor<Row>;
   /** Columns that depend on the exported rows (Phase 3: the loads' ETA buffer); replaces `columns` when given. */
-  columnsForRows?: (rows: Row[]) => Promise<ColumnsFor<Row>>;
+  columnsForRows?: (rows: Row[], prefs: ColumnPrefs | null) => Promise<ColumnsFor<Row>>;
   filename: string;
   request: Request;
 }): Promise<Response> {
@@ -39,8 +39,9 @@ export async function csvExportResponse<Row>(o: {
     if (code !== "too_many_rows") throw e;
     return new Response(errorMessage(code), { status: 413, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
   }
-  const source = o.columnsForRows ? await o.columnsForRows(rows) : o.columns;
-  const columns = applyColumnPrefs(resolveColumns(source, { today, tz: session.timezone }), await loadTablePrefs(o.tableKey));
+  const prefs = await loadTablePrefs(o.tableKey);
+  const source = o.columnsForRows ? await o.columnsForRows(rows, prefs) : o.columns;
+  const columns = applyColumnPrefs(resolveColumns(source, { today, tz: session.timezone }), prefs);
   return new Response(toCsv(columns, rows), {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",

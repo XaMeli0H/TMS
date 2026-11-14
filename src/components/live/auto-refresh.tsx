@@ -4,6 +4,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { Pill } from "@/components/ui/pill";
 import { LOAD_DIALOG_PARAMS } from "@/lib/loads/urls";
+import { LIVE_REFRESH_EVENT } from "./events";
 
 const subscribe = (cb: () => void) => {
   window.addEventListener("online", cb);
@@ -43,6 +44,8 @@ export function AutoRefresh({ everyMs = 60_000 }: { everyMs?: number }): ReactNo
       if (document.querySelector("dialog[open]")) return;
       last.current = Date.now();
       router.refresh();
+      // The map retries a failed base map on a tick (its 5-minute back-off).
+      window.dispatchEvent(new Event(LIVE_REFRESH_EVENT));
     };
     const id = window.setInterval(tick, everyMs);
     const onVisible = () => {

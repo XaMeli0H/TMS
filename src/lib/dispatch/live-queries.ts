@@ -1,5 +1,8 @@
 import "server-only";
+import { etaExtension } from "@/components/loads/eta-column";
 import { todayIn } from "@/lib/format/datetime";
+import { isHidden } from "@/lib/grid/prefs";
+import type { ColumnPrefs } from "@/lib/grid/types";
 import { ACTIVE_STATUSES } from "@/lib/loads/model";
 import { currentStopIndex } from "@/lib/loads/status-machine";
 import { readAll } from "@/lib/supabase/paged";
@@ -12,14 +15,15 @@ import { buildLiveModel, estimateStopInput, stopsByLoad, type LiveModel } from "
 // Reads of the live layer, as the signed-in user (RLS and the views' gates
 // apply). Every read names the active room (.eq("organization_id", …)); the
 // growing sets are read page by page with a total order; id lists go in
-// chunks of 100 so request URLs stay short. A failed read throws (the page's
+// chunks of 200 so request URLs stay short. A failed read throws (the page's
 // error boundary shows it).
 //
 // Who reads what: load_list and load_stop_list need loads:view;
 // live_truck_list needs dispatch:view; truck_positions and driver_hos need
 // loads:view or dispatch:view (migration 0009).
 
-const CHUNK = 100;
+/** Ids per `.in()` filter: keeps each request URL well under limits (200 uuids ≈ 7.5 kB). */
+const CHUNK = 200;
 
 type Db = Awaited<ReturnType<typeof createClient>>;
 
@@ -182,4 +186,20 @@ export async function estimatesFor(organizationId: string, rows: readonly LoadLi
     if (e) out.set(l.id, e);
   }
   return out;
+}
+
+/**
+ * The grid's estimates (/loads and its export): none, and no read, when the
+ * member has hidden the ETA column; on a failed read the cells degrade to
+ * "—" and the failure is logged, the list itself still renders. (/live
+ * reads through getLiveData and keeps throwing: it is the screen's data.)
+ */
+export async function gridEstimates(organizationId: string, rows: readonly LoadListRow[], now: Date, prefs: ColumnPrefs | null): Promise<Map<string, StopEstimate>> {
+  if (isHidden(etaExtension(new Map()).columns[0], prefs)) return new Map();
+  try {
+    return await estimatesFor(organizationId, rows, now);
+  } catch (e) {
+    console.error("[live] grid estimates skipped:", e instanceof Error ? e.message : e);
+    return new Map();
+  }
 }

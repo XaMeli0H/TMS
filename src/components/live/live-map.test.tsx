@@ -7,18 +7,28 @@ import type { MapMarker } from "@/lib/dispatch/live-model";
 const lib = vi.hoisted(() => {
   const state = {
     throwOnCreate: false,
+    attempts: 0,
     created: 0,
     removed: 0,
-    maps: [] as { handlers: Record<string, ((e?: unknown) => void)[]>; fire: (t: string, e?: unknown) => void }[],
+    /** Instances alive now, and the most ever alive at once. */
+    alive: 0,
+    maxAlive: 0,
+    styles: [] as string[],
+    maps: [] as { handlers: Record<string, ((e?: unknown) => void)[]>; fire: (t: string, e?: unknown) => void; style: string }[],
     markers: [] as { el: HTMLElement; lngLat: [number, number] | null; removed: boolean }[],
   };
   class FakeMap {
     handlers: Record<string, ((e?: unknown) => void)[]> = {};
     container: HTMLElement;
-    constructor(o: { container: HTMLElement }) {
+    style: string;
+    constructor(o: { container: HTMLElement; style: string }) {
+      state.attempts++;
       if (state.throwOnCreate) throw new Error("WebGL is not supported");
       state.created++;
+      state.alive++;
+      state.maxAlive = Math.max(state.maxAlive, state.alive);
       this.container = o.container;
+      this.style = o.style;
       state.maps.push(this);
     }
     on(t: string, f: (e?: unknown) => void) {
@@ -36,6 +46,7 @@ const lib = vi.hoisted(() => {
     }
     remove() {
       state.removed++;
+      state.alive--;
     }
     getSource() {
       return undefined;
@@ -61,7 +72,8 @@ const lib = vi.hoisted(() => {
     jumpTo() {
       return this;
     }
-    setStyle() {
+    setStyle(url: string) {
+      state.styles.push(url);
       return this;
     }
   }
@@ -100,6 +112,7 @@ vi.mock("maplibre-gl/dist/maplibre-gl.css", () => ({}));
 const push = vi.fn();
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 
+import { LIVE_REFRESH_EVENT } from "./events";
 import { LiveMap } from "./live-map";
 
 const marker = (n: number, o: Partial<MapMarker> = {}): MapMarker => ({
@@ -123,8 +136,13 @@ const props = { markers: five, route: null, layer: "loads" as const, selectedLoa
 let online = true;
 beforeEach(() => {
   lib.state.throwOnCreate = false;
+  lib.state.attempts = 0;
   lib.state.created = 0;
   lib.state.removed = 0;
+  lib.state.alive = 0;
+  lib.state.maxAlive = 0;
+  lib.state.styles.length = 0;
+  document.documentElement.removeAttribute("data-theme");
   lib.state.maps.length = 0;
   lib.state.markers.length = 0;
   online = true;
@@ -197,5 +215,156 @@ describe("LiveMap", () => {
     await waitFor(() => expect(lib.state.created).toBe(1));
     unmount();
     expect(lib.state.removed).toBe(1);
+  });
+});
+
+// ── Fix round 1: the fallback is neither hair-triggered nor sticky ──
+describe("LiveMap fallback rules", () => {
+  const T0 = new Date("2026-11-16T15:00:00Z").getTime();
+  const at = (ms: number) => vi.setSystemTime(T0 + ms);
+  const last = () => lib.state.maps[lib.state.maps.length - 1];
+  const tileError = () => act(() => last().fire("error", { error: new Error("tile 503") }));
+  const tick = () => act(() => void window.dispatchEvent(new Event(LIVE_REFRESH_EVENT)));
+  const goOnline = () =>
+    act(() => {
+      online = true;
+      window.dispatchEvent(new Event("online"));
+    });
+  const SCHEMATIC = /Positions are drawn schematically/;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    at(0);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  /** A map that has loaded its style and tiles once. */
+  async function loadedMap() {
+    const r = render(<LiveMap {...props} />);
+    await waitFor(() => expect(lib.state.created).toBe(1));
+    act(() => last().fire("load"));
+    return r;
+  }
+
+  it("a single tile error after load does not switch to the schematic", async () => {
+    await loadedMap();
+    at(60_000);
+    tileError();
+    expect(screen.queryByText(SCHEMATIC)).toBeNull();
+    expect(screen.getByTestId("live-map")).toBeInTheDocument();
+    expect(lib.state.removed).toBe(0);
+  });
+
+  it("three errors within 30 seconds do; three spread wider do not", async () => {
+    await loadedMap();
+    at(0);
+    tileError();
+    at(20_000);
+    tileError();
+    at(31_000); // the first one is out of the window now
+    tileError();
+    expect(screen.queryByText(SCHEMATIC)).toBeNull();
+    at(40_000);
+    tileError();
+    expect(await screen.findByText(SCHEMATIC)).toBeInTheDocument();
+    expect(screen.getByText("The map will be retried in a few minutes.")).toBeInTheDocument();
+    expect(lib.state.removed).toBe(1);
+    expect(lib.state.alive).toBe(0);
+  });
+
+  it("online restores the map after a tiles failure, never two instances at once", async () => {
+    render(<LiveMap {...props} />);
+    await waitFor(() => expect(lib.state.created).toBe(1));
+    act(() => last().fire("error", { error: new Error("style 404") })); // before load: at once
+    expect(await screen.findByText(SCHEMATIC)).toBeInTheDocument();
+    goOnline();
+    await waitFor(() => expect(lib.state.created).toBe(2));
+    expect(screen.queryByText(SCHEMATIC)).toBeNull();
+    expect(lib.state.maxAlive).toBe(1);
+    expect(lib.state.alive).toBe(1);
+  });
+
+  it("offline during a tiles failure says offline; online then retries the map", async () => {
+    render(<LiveMap {...props} />);
+    await waitFor(() => expect(lib.state.created).toBe(1));
+    act(() => last().fire("error", { error: new Error("style 503") }));
+    await screen.findByText("The map will be retried in a few minutes.");
+    act(() => {
+      online = false;
+      window.dispatchEvent(new Event("offline"));
+    });
+    expect(await screen.findByText("You are offline. Positions are drawn schematically.")).toBeInTheDocument();
+    goOnline();
+    await waitFor(() => expect(lib.state.created).toBe(2));
+    expect(lib.state.maxAlive).toBe(1);
+  });
+
+  it("offline → schematic saying it waits for the network; back online → the map", async () => {
+    await loadedMap();
+    act(() => {
+      online = false;
+      window.dispatchEvent(new Event("offline"));
+    });
+    expect(await screen.findByText("You are offline. Positions are drawn schematically.")).toBeInTheDocument();
+    expect(screen.getByText("The map will be retried when you are back online.")).toBeInTheDocument();
+    expect(lib.state.alive).toBe(0);
+    goOnline();
+    await waitFor(() => expect(lib.state.created).toBe(2));
+    expect(lib.state.maxAlive).toBe(1);
+  });
+
+  it("retries a tiles failure on the first refresh tick 5 minutes on; a failed retry restarts the back-off", async () => {
+    render(<LiveMap {...props} />);
+    await waitFor(() => expect(lib.state.created).toBe(1));
+    act(() => last().fire("error", { error: new Error("style 503") }));
+    await screen.findByText(SCHEMATIC);
+    at(4 * 60_000 + 59_000);
+    tick();
+    expect(lib.state.created).toBe(1);
+    at(5 * 60_000);
+    tick();
+    await waitFor(() => expect(lib.state.created).toBe(2));
+    expect(screen.queryByText(SCHEMATIC)).toBeNull();
+    // The retry fails before load: back to the schematic, and not again for 5 minutes.
+    act(() => last().fire("error", { error: new Error("style 503") }));
+    await screen.findByText(SCHEMATIC);
+    at(6 * 60_000);
+    tick();
+    at(9 * 60_000);
+    tick();
+    expect(lib.state.created).toBe(2);
+    at(10 * 60_000);
+    tick();
+    await waitFor(() => expect(lib.state.created).toBe(3));
+    expect(lib.state.maxAlive).toBe(1);
+  });
+
+  it("a WebGL failure is final for the page view: no retry on online or on a tick", async () => {
+    lib.state.throwOnCreate = true;
+    render(<LiveMap {...props} />);
+    expect(await screen.findByText("Map tiles are unavailable. Positions are drawn schematically.")).toBeInTheDocument();
+    expect(screen.queryByText(/will be retried/)).toBeNull();
+    goOnline();
+    at(60 * 60_000);
+    tick();
+    await act(async () => {});
+    expect(lib.state.attempts).toBe(1);
+  });
+
+  it("theme: the map compares against its own style, also after one made while offline", async () => {
+    await loadedMap();
+    expect(last().style).toMatch(/positron$/);
+    act(() => {
+      online = false;
+      window.dispatchEvent(new Event("offline"));
+    });
+    await screen.findByText(/You are offline/);
+    act(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await act(async () => {});
+    goOnline();
+    await waitFor(() => expect(lib.state.created).toBe(2));
+    expect(last().style).toMatch(/dark$/);
+    act(() => document.documentElement.setAttribute("data-theme", "light"));
+    await waitFor(() => expect(lib.state.styles).toEqual(["https://tiles.openfreemap.org/styles/positron"]));
   });
 });

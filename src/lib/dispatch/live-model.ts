@@ -25,7 +25,7 @@ export interface LiveItem {
   buffer: ReturnType<typeof bufferLabel>;
   /** 0..1 of the trip from the first stop to the last. */
   progress: number;
-  /** Null only for a load without stops (no current stop to estimate). */
+  /** Null for a load without a current stop (no stops, or every stop departed). */
   estimate: StopEstimate | null;
   truckId: string | null;
 }
@@ -69,7 +69,8 @@ const GROUPS: { key: RiskGroupKey; label: string }[] = [
 ];
 
 const MINUTE_MS = 60_000;
-const NO_STOPS = { text: "No stops", tone: "idle", uncertain: false } as const satisfies ReturnType<typeof bufferLabel>;
+/** An active load without a current stop (no stops, or every stop departed): nothing to estimate. */
+const NO_CURRENT_STOP = { text: "No live data", tone: "idle", uncertain: false } as const satisfies ReturnType<typeof bufferLabel>;
 const PARKED: Partial<Record<LoadListRow["status"], string>> = { at_shipper: "at shipper", at_receiver: "at receiver" };
 
 const place = (city: string | null, state: string | null, name: string | null) => (city ? [city, state].filter(Boolean).join(", ") : name);
@@ -143,7 +144,7 @@ export function buildLiveModel(i: { now: Date; loads: LoadListRow[]; stops: Load
       lane: `${from} to ${to}`,
       sub: [l.load_number, l.driver_name, PARKED[l.status] ?? l.truck_unit].filter(Boolean).join(" · "),
       milesText,
-      buffer: estimate ? bufferLabel(estimate) : NO_STOPS,
+      buffer: estimate ? bufferLabel(estimate) : NO_CURRENT_STOP,
       progress: tripProgress(stops.map(stopPoint), at, estimate?.state === "estimated" ? estimate.milesLeft : null),
       estimate,
       truckId: l.truck_id,
@@ -269,4 +270,24 @@ export function schematicLayout(points: readonly LatLng[], box: { width: number;
   const ox = (box.width - dLng * k) / 2;
   const oy = (box.height - dLat * k) / 2;
   return points.map((p) => ({ x: ox + (p.lng - minLng) * k, y: oy + (maxLat - p.lat) * k }));
+}
+
+/**
+ * The trip strip of the selected load: the estimate at its current stop in
+ * that stop's zone (`roomTz` when the place has none). When the card is open
+ * for that load its estimate (the load's own driver's hours) is used, so the
+ * strip and the card's ETA line never disagree; else the list's. Null
+ * without a selection or a current stop.
+ */
+export function selectedTrip(
+  item: LiveItem | null,
+  stops: readonly LoadStopView[],
+  cardEstimate: StopEstimate | null | undefined,
+  roomTz: string,
+): { estimate: StopEstimate; stopTz: string } | null {
+  if (!item) return null;
+  const at = currentStopIndex(stops);
+  if (at === null) return null;
+  const estimate = cardEstimate ?? item.estimate;
+  return estimate ? { estimate, stopTz: stops[at].place_timezone || roomTz } : null;
 }

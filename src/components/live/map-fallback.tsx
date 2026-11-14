@@ -12,7 +12,18 @@ const TEXT = {
   webgl: "Map tiles are unavailable. Positions are drawn schematically.",
 } as const;
 
+/** What happens next: a WebGL failure is final for the page view. */
+const RETRY = {
+  offline: "The map will be retried when you are back online.",
+  tiles: "The map will be retried in a few minutes.",
+  webgl: null,
+} as const;
+
 const DEFAULT_BOX = { width: 800, height: 450 };
+/** Margins of the drawing: the layer bar and the note above, the trip strip below. */
+const TOP = 96;
+const BOTTOM = 96;
+const SIDE = 40;
 
 /**
  * The map without tiles (no WebGL, a style or tile error, offline): an SVG
@@ -47,8 +58,9 @@ export function MapFallback(p: {
   const route = p.route;
   const routePts = route ? [...route.travelled, ...route.remaining, ...(route.destination ? [route.destination] : [])] : [];
   const all = [...shown.map((m) => ({ lat: m.lat, lng: m.lng })), ...routePts.map(([lng, lat]) => ({ lat, lng }))];
-  // Room at the bottom for the trip strip, at the top for the layer bar.
-  const xy = schematicLayout(all, size, 48);
+  // Points stay clear of the layer bar and this note at the top and of the trip strip at the bottom.
+  const inner = { width: Math.max(1, size.width - 2 * SIDE), height: Math.max(1, size.height - TOP - BOTTOM) };
+  const xy = schematicLayout(all, inner, 0).map((q) => ({ x: q.x + SIDE, y: q.y + TOP }));
   const markerXy = xy.slice(0, shown.length);
   const routeXy = xy.slice(shown.length);
   const nT = route?.travelled.length ?? 0;
@@ -99,7 +111,15 @@ export function MapFallback(p: {
           />
         );
       })}
-      <p className="absolute top-12 left-3.5 m-0 text-secondary text-muted">{TEXT[p.reason]}</p>
+      <p className="absolute top-12 left-3.5 m-0 text-secondary text-muted">
+        <span>{TEXT[p.reason]}</span>
+        {RETRY[p.reason] ? (
+          <>
+            {" "}
+            <span>{RETRY[p.reason]}</span>
+          </>
+        ) : null}
+      </p>
     </div>
   );
 }

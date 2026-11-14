@@ -12,9 +12,26 @@ describe("toCsv", () => {
     expect(toCsv(cols, [{ id: "1", name: 'A "quoted", name', note: "=SUM(A1)" }])).toBe(CSV_BOM + 'Name,Note\r\n"A ""quoted"", name",\'=SUM(A1)\r\n');
   });
 
-  it("neutralises + - @ and quotes line breaks", () => {
+  it("neutralises + - @ and quotes line breaks; a plain negative number stays a number", () => {
     const out = toCsv(cols, [{ id: "1", name: "+1", note: "-2" }, { id: "2", name: "@x", note: "a\nb" }]);
-    expect(out).toBe(CSV_BOM + "Name,Note\r\n'+1,'-2\r\n'@x,\"a\nb\"\r\n");
+    expect(out).toBe(CSV_BOM + "Name,Note\r\n'+1,-2\r\n'@x,\"a\nb\"\r\n");
+  });
+
+  it("exempts exactly a plain decimal number (-?digits(.digits)?) from the formula guard", () => {
+    const one = (note: string) => toCsv(cols, [{ id: "1", name: "x", note }]).slice(CSV_BOM.length).split("\r\n")[1];
+    for (const n of ["-254", "-26", "0", "12", "-12.5", "3.25"]) expect(one(n)).toBe(`x,${n}`);
+    // Everything else that starts like a formula keeps its apostrophe.
+    expect(one("-2+3")).toBe("x,'-2+3");
+    expect(one("-1e3")).toBe("x,'-1e3");
+    expect(one("-.5")).toBe("x,'-.5");
+    expect(one("- 2")).toBe("x,'- 2");
+    expect(one("-SUM(A1)")).toBe("x,'-SUM(A1)");
+    expect(one("+2")).toBe("x,'+2");
+    expect(one("=2")).toBe("x,'=2");
+    expect(one("@2")).toBe("x,'@2");
+    expect(one("\t-2")).toBe("x,'\t-2");
+    // A trailing line break is not a plain number: guarded, then quoted.
+    expect(toCsv(cols, [{ id: "1", name: "x", note: "-2\n" }])).toBe(CSV_BOM + "Name,Note\r\nx,\"'-2\n\"\r\n");
   });
 
   it("falls back to a plain text or number cell, else empty", () => {

@@ -109,3 +109,21 @@
   dialog { color: var(--text); }
   dialog::backdrop { background: var(--bg); opacity: .6; }
 }
+
+/* The live map's attribution control (maplibre-gl ships a white box): the
+   theme's surfaces, in both themes. One class more than the package's rules. */
+.maplibregl-map .maplibregl-ctrl-attrib,
+.maplibregl-map .maplibregl-ctrl-attrib.maplibregl-compact {
+  background-color: var(--raised);
+  color: var(--text2);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+.maplibregl-map .maplibregl-ctrl-attrib a { color: var(--text2); }
+/* Transparent: the box behind it is the surface; only the icon is inverted in dark. */
+.maplibregl-map .maplibregl-ctrl-attrib .maplibregl-ctrl-attrib-button { background-color: transparent; }
+/* The package's "i" icon is drawn dark; light it up on the dark surfaces. */
+[data-theme="dark"] .maplibregl-ctrl-attrib-button { filter: invert(1); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .maplibregl-ctrl-attrib-button { filter: invert(1); }
+}

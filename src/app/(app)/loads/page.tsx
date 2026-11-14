@@ -13,7 +13,7 @@ import { buttonClass } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
-import { estimatesFor, getLoadLiveInfo } from "@/lib/dispatch/live-queries";
+import { getLoadLiveInfo, gridEstimates } from "@/lib/dispatch/live-queries";
 import { loadTablePrefs } from "@/lib/grid/prefs";
 import { parseGridState } from "@/lib/grid/url-state";
 import { LOAD_LIST } from "@/lib/loads/list";
@@ -53,9 +53,10 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
     loadTablePrefs("loads"),
   ]);
   const totals = total > 0 ? await loadListTotals(organizationId, plan, total) : null;
-  // Phase 3: the ETA buffer of the visible page's active rows (one chunked read each for stops, positions, hours).
+  // Phase 3: the ETA buffer of the visible page's active rows (one chunked read each for stops, positions, hours;
+  // none when the column is hidden; a failed read leaves the cells at "—").
   const now = new Date();
-  const estimates = await estimatesFor(organizationId, rows, now);
+  const estimates = await gridEstimates(organizationId, rows, now, prefs);
 
   // Shown to editors; opens nothing until Task 7 renders the dialog of `?new=1`.
   const newLoad = canEdit ? (

@@ -10,8 +10,12 @@
 // changes move markers and replace the route's data in place, so a refresh
 // keeps the user's pan and zoom. Colours come from the theme tokens, read at
 // runtime (getComputedStyle) and re-read with the base style when the theme
-// changes. Any failure (no WebGL, a style or tile error, offline) falls back
-// to the schematic, which draws the same markers.
+// changes. The schematic, which draws the same markers, replaces the map
+// when WebGL fails (final for the page view), when the style, worker or
+// first tiles fail before the first `load`, after three errors within 30
+// seconds later on (a single failed tile is ignored), or offline. Online
+// again, or on the first refresh tick 5 minutes after a failure, the map is
+// tried again; a failed retry falls back and restarts the wait.
 
 import "maplibre-gl/dist/maplibre-gl.css";
 import type { GeoJSONSource, Map as MapLibreMap, Marker } from "maplibre-gl";
@@ -19,6 +23,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { MapMarker, RouteLines } from "@/lib/dispatch/live-model";
 import { MAP_STYLES, type MapTheme } from "@/lib/dispatch/map-style";
+import { LIVE_REFRESH_EVENT } from "./events";
 import { MapFallback } from "./map-fallback";
 import { markerAttributes, markerClass } from "./marker";
 
@@ -26,6 +31,13 @@ type Lib = typeof import("maplibre-gl");
 /** GeoJSON as MapLibre takes it (its own type, no extra package). */
 type Geo = Exclude<Parameters<GeoJSONSource["setData"]>[0], string>;
 type Reason = "offline" | "tiles" | "webgl";
+type Failure = { reason: "tiles" | "webgl"; at: number };
+
+/** After the first load, this many errors within BURST_MS make the map give up. */
+const BURST_COUNT = 3;
+const BURST_MS = 30_000;
+/** A tiles failure is retried on the first refresh tick at least this long after it. */
+const RETRY_MS = 5 * 60_000;
 type Props = { markers: MapMarker[]; route: RouteLines | null; layer: "loads" | "free"; selectedLoadId: string | null; hrefFor: Record<string, string> };
 
 /** The worker bundle of maplibre-gl, emitted by the bundler as a static file. */
@@ -96,23 +108,27 @@ function setRoute(map: MapLibreMap, route: RouteLines | null) {
 export function LiveMap(p: Props): ReactNode {
   const router = useRouter();
   const container = useRef<HTMLDivElement>(null);
-  const current = useRef<{ lib: Lib; map: MapLibreMap } | null>(null);
+  /** The one map, its library and the base style theme it was given (minor 1: compared against this, not a closure). */
+  const current = useRef<{ lib: Lib; map: MapLibreMap; theme: MapTheme } | null>(null);
   const markers = useRef(new Map<string, { marker: Marker; el: HTMLButtonElement; data: MapMarker }>());
   const fitted = useRef(false);
   const latest = useRef(p);
   const nav = useRef(router);
-  const [failure, setFailure] = useState<"tiles" | "webgl" | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const failed = useRef<Failure | null>(null);
   const online = useSyncExternalStore(
     onlineEvents,
     () => navigator.onLine,
     () => true,
   );
-  const fallback: Reason | null = failure ?? (online ? null : "offline");
+  // Offline is said as such (it is what the user can act on), except after a WebGL failure, which is final.
+  const fallback: Reason | null = failure?.reason === "webgl" ? "webgl" : !online ? "offline" : (failure?.reason ?? null);
   const [ready, setReady] = useState(0);
 
   useEffect(() => {
     latest.current = p;
     nav.current = router;
+    failed.current = failure;
   });
 
   /** Removes the map and its markers; safe to call twice. */
@@ -125,28 +141,47 @@ export function LiveMap(p: Props): ReactNode {
     c?.map.remove();
   });
 
-  // Create the one map; offline there is none, and coming back online makes it again.
+  // The one map: none offline or after a failure (the cleanup of the previous
+  // run removed it first, so there are never two); made again when online
+  // returns or the failure is cleared for a retry.
   useEffect(() => {
     const stop = teardown.current;
-    if (!online) return;
+    if (!online || failure) return;
     let cancelled = false;
+    const fail = (reason: Failure["reason"]) => {
+      if (!cancelled) setFailure({ reason, at: Date.now() });
+    };
     import("maplibre-gl")
       .then((lib) => {
         if (cancelled || !container.current) return;
         // MapLibre looks for its worker next to its own module, which a bundled
         // chunk is not; the bundler emits the worker file and gives its URL.
         lib.setWorkerUrl?.(WORKER_URL);
+        const theme = currentTheme();
         let map: MapLibreMap;
         try {
-          map = new lib.Map({ container: container.current, style: MAP_STYLES[currentTheme()], ...US_VIEW, attributionControl: false, dragRotate: false, pitchWithRotate: false, touchPitch: false });
+          map = new lib.Map({ container: container.current, style: MAP_STYLES[theme], ...US_VIEW, attributionControl: false, dragRotate: false, pitchWithRotate: false, touchPitch: false });
         } catch {
-          setFailure("webgl");
+          fail("webgl");
           return;
         }
-        current.current = { lib, map };
+        current.current = { lib, map, theme };
         // The OpenFreeMap style carries the attribution (MAP_ATTRIBUTION); compact, away from the layer bar and the trip strip.
         map.addControl(new lib.AttributionControl({ compact: true }), "top-right");
-        map.on("error", () => setFailure("tiles"));
+        // Before the first load an error is the style, the worker or the first
+        // tiles: fall back at once. After it, one failed tile or sprite is
+        // noise; only a burst means the tile host is gone.
+        let loaded = false;
+        let errors: number[] = [];
+        map.on("load", () => {
+          loaded = true;
+        });
+        map.on("error", () => {
+          if (!loaded) return fail("tiles");
+          const now = Date.now();
+          errors = [...errors.filter((t) => now - t < BURST_MS), now];
+          if (errors.length >= BURST_COUNT) fail("tiles");
+        });
         map.on("style.load", () => {
           addRouteLayers(map, latest.current.route);
           paintRoute(map);
@@ -154,28 +189,39 @@ export function LiveMap(p: Props): ReactNode {
         setReady((n) => n + 1);
       })
       .catch(() => {
-        if (!cancelled) setFailure("webgl");
+        fail("webgl");
       });
     return () => {
       cancelled = true;
       stop();
     };
-  }, [online]);
+  }, [online, failure]);
 
-  // A fallback replaces the map: remove the instance behind it.
+  // Recovery of a tiles failure (a WebGL failure is final): at once when the
+  // network returns, else on the first refresh tick RETRY_MS after it.
   useEffect(() => {
-    if (fallback) teardown.current();
-  }, [fallback]);
+    const retry = (force: boolean) => {
+      const f = failed.current;
+      if (f?.reason === "tiles" && (force || Date.now() - f.at >= RETRY_MS)) setFailure(null);
+    };
+    const onOnline = () => retry(true);
+    const onTick = () => retry(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener(LIVE_REFRESH_EVENT, onTick);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener(LIVE_REFRESH_EVENT, onTick);
+    };
+  }, []);
 
   // Theme: the base style and our colours follow html[data-theme] and the system preference.
   useEffect(() => {
-    let theme: MapTheme | null = null;
     const check = () => {
       const c = current.current;
+      if (!c) return; // a map made later starts with the theme of that moment
       const t = currentTheme();
-      if (theme === null) theme = t;
-      if (!c || t === theme) return;
-      theme = t;
+      if (t === c.theme) return;
+      c.theme = t;
       // A full swap fires style.load, which puts our layers back and repaints them.
       c.map.setStyle(MAP_STYLES[t], { diff: false });
     };
