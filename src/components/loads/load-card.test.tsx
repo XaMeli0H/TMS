@@ -399,7 +399,7 @@ describe("StatusDialog", () => {
   });
 
   it("shows the server's time error under the field and keeps the entered time", async () => {
-    vi.mocked(advanceLoad).mockResolvedValue({ fieldErrors: { at_local: "time_in_future" }, values: { id: LOAD_ID, at_local: "2026-11-16T11:00", step: "Arrived at receiver|America/Los_Angeles" } });
+    vi.mocked(advanceLoad).mockResolvedValue({ fieldErrors: { at_local: "time_in_future" }, values: { id: LOAD_ID, at_local: "2026-11-16T11:00" } });
     statusDialog();
     const input = screen.getByLabelText(/Pacific time/);
     fireEvent.change(input, { target: { value: "2026-11-16T11:00" } });
@@ -737,7 +737,7 @@ describe("fix round 1: touched means different from the default (ruling 3) and b
   it("an edited time does not carry over to the next step after audit_failed", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
-    vi.mocked(advanceLoad).mockResolvedValueOnce({ error: "audit_failed", values: { id: LOAD_ID, at_local: "2026-11-16T09:15", step: "Arrived at receiver|America/Los_Angeles" }, saved: { id: LOAD_ID, updatedAt: "2026-11-16T17:15:00+00:00" } });
+    vi.mocked(advanceLoad).mockResolvedValueOnce({ error: "audit_failed", values: { id: LOAD_ID, at_local: "2026-11-16T09:15" }, saved: { id: LOAD_ID, updatedAt: "2026-11-16T17:15:00+00:00" } });
     const d = detail();
     const { rerender } = render(<StatusDialog {...statusDialogProps(d, EDIT, ROOM_TZ, HREFS)} />);
     fireEvent.change(screen.getByLabelText(/Pacific time/), { target: { value: "2026-11-16T09:15" } });

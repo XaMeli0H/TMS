@@ -19,19 +19,36 @@ The second step (`scripts/seed-steps/master-data.ts`, data in `scripts/seed-data
 | Teams | Team North (manager: the dispatcher), Team South (manager: the owner) |
 | Drivers `D-101`–`D-112` | 9 active, `D-110` pre-hire, `D-111` suspended (CDL expired), `D-112` terminated; `D-104`'s medical card due within 30 days |
 | Equipment | `D-101`–`D-109` hold trucks `1031`–`1039` and trailers `27721`–`27729`; 4 earlier periods; truck `1040` is free |
-| Customers | 12: 9 active, 1 potential, 1 inactive, 1 do not use (MC and DOT numbers are made up) |
-| Places | 25 facilities across the US with coordinates; El Paso is Mountain time; one banned |
+| Customers | 12: 9 active, 1 potential, 1 inactive, 1 do not use (MC and DOT numbers are made up; the do-not-use one is "Example Freight Brokers") |
+| Places | 25 facilities across the US with coordinates and invented street addresses; El Paso is Mountain time; one banned |
 
-Other Carrier has trucks `1041` and `1042` and driver `D-101`, the demo room's numbers on purpose (numbers are unique per room only).
+Other Carrier has trucks `1041` and `1042` and driver `D-101`, the demo room's numbers on purpose (numbers are unique per room only), one customer and two places.
 
-Running it again creates nothing. Rows are matched by unit number, driver number or name within the room, and an existing row is never changed: edits made in the app stay. A seeded row someone archived stays archived (the seed says so) and is not created again. Equipment history is written only for a driver who has none.
+Running it again creates nothing. Rows are matched by unit number, driver number or name within the room (team names ignoring case, customers also by MC number), and an existing row is never changed: edits made in the app stay. A seeded row someone archived stays archived (the seed says so) and is not created again. A row the database refuses as a duplicate of one made in the app meanwhile is skipped with a note, never half-seeding the room. Equipment history is written only for a driver who has none.
+
+### Loads
+
+The third step (`scripts/seed-steps/loads.ts`, data and plan in `scripts/seed-data/loads.ts`) gives both rooms fictional loads: a week of a small dry-van carrier. Each load is planned from day offsets of the room's today and local times at its places, then replayed through the status machine, so its stamps and status history are ones the app could have produced. Nothing lies in the future or more than 60 days back. Every load passes the same validation as the load dialog.
+
+| Demo Carrier | Content |
+| --- | --- |
+| Booked (8) | No crew yet, pickups over the next 1–5 days |
+| On the road (7) | One each for `D-101`–`D-107` with their own truck and trailer: assigned, en route to shipper, at shipper, loaded, two en route to receiver (one with five stops, past its second pickup), at receiver. `D-108` and `D-109` are free |
+| Delivered (12) | Billing not ready 4, missing paperwork 2, ready to bill 2, billed 2, paid 2; one hauled by `D-112` before he left; one with detention |
+| Cancelled (3) | Each with its reason in the history |
+
+Other Carrier has three loads (booked, en route to receiver, delivered) with its own driver `D-101`, and the same first load number as Demo Carrier on purpose (numbers count per room and month). Two steps in the demo history were entered later than they happened, so the card shows "recorded …".
+
+The seed writes loads with the service key (the app's own functions stamp everything "now" and cannot write a past week). Running it again creates nothing: a load is matched by its customer reference within the room, and an existing one is never changed, whatever happened to it since (edited, moved on, billed, cancelled). A load whose customer, place, driver or unit has been archived since is skipped with a note.
 
 ## End-to-end checks
 
-`npm run e2e` checks the stack first, then resets and seeds the local database, builds the app and runs Playwright. `npm run qa` ends with it. Two environment variables:
+`npm run e2e` checks the stack first (also that no `.env.production.local`, `.env.production` or `.env` names another API URL), then resets and seeds the local database, builds the app and runs Playwright. `npm run qa` ends with it. Two environment variables:
 
 - `E2E_PORT` (default 3200): the port the app under test is built for and started on. Use another one when this checkout's port is taken, for example by another worktree.
 - `E2E_REUSE_SERVER=1`: test a server you already started on that port from this tree. Without it, a busy port fails the run instead of testing a server of unknown age.
+
+The app under test gets the checked API URL and keys in its environment (playwright.config.ts), which wins over every env file Next reads.
 
 All demo accounts use the password `tms-demo-2026`. It is for the local stack only.
 
@@ -41,6 +58,7 @@ All demo accounts use the password `tms-demo-2026`. It is for the local stack on
 | `owner@demo.tms.local` | Owner | Demo Carrier: owner, full access |
 | `dispatch@demo.tms.local` | Dispatcher | Demo Carrier: edit on Loads, Live map, Customers, Places, Drivers, Trucks and Trailers |
 | `accounting@demo.tms.local` | Accounting | Demo Carrier: view on Loads and Customers |
+| `billing@demo.tms.local` | Billing | Demo Carrier: view on Loads, edit on Accounting (moves the billing status of delivered loads) |
 | `nomodules@demo.tms.local` | No rights | Demo Carrier: member with no module rights |
 | `owner@other.tms.local` | Owner | Other Carrier: owner, full access |
 

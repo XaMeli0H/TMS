@@ -2,7 +2,7 @@
 // trailers, teams, drivers, who holds which unit, customers and places.
 //
 // Every person, facility, street, VIN, plate, CDL and docket number here is
-// invented. The customers carry the names of well-known freight brokers (the
+// invented; street names are made up on purpose (no real industrial street). The customers carry the names of well-known freight brokers (the
 // owner's real counterparties look like these), with made-up MC and DOT
 // numbers of eight digits, above any number the FMCSA has issued, and made-up
 // contacts; the one "Do not use" customer has a made-up name. Phones are in
@@ -223,7 +223,7 @@ const DEMO_DRIVERS: SeedDriver[] = [
   driver(110, "Brian", "Kowalski", "pre_hire", "Team North", { home: ["Naperville", "IL"], notes: "Road test booked; starts after orientation." }),
   // CDL expired: suspended until renewed.
   driver(111, "Hector", "Salinas", "suspended", "Team South", { hired: -830, cdl: -9, home: ["Cicero", "IL"], notes: "CDL renewal pending." }),
-  driver(112, "Wayne", "Tibbs", "terminated", null, { hired: -900, terminated: -60, home: ["Evanston", "IL"] }),
+  driver(112, "Wayne", "Tibbs", "terminated", null, { hired: -900, terminated: -40, home: ["Evanston", "IL"] }),
 ];
 
 const DEMO_ASSIGNMENTS: SeedAssignment[] = [
@@ -235,8 +235,8 @@ const DEMO_ASSIGNMENTS: SeedAssignment[] = [
   // History: D-101 drove 1041 before it broke down; D-103 pulled 27731; D-112 held 1040 and 27730 until he left.
   { driverNumber: "D-101", assetType: "truck", unitNumber: "1041", startedDaysAgo: 700, endedDaysAgo: 41 },
   { driverNumber: "D-103", assetType: "trailer", unitNumber: "27731", startedDaysAgo: 300, endedDaysAgo: 31 },
-  { driverNumber: "D-112", assetType: "truck", unitNumber: "1040", startedDaysAgo: 400, endedDaysAgo: 60 },
-  { driverNumber: "D-112", assetType: "trailer", unitNumber: "27730", startedDaysAgo: 400, endedDaysAgo: 60 },
+  { driverNumber: "D-112", assetType: "truck", unitNumber: "1040", startedDaysAgo: 400, endedDaysAgo: 40 },
+  { driverNumber: "D-112", assetType: "trailer", unitNumber: "27730", startedDaysAgo: 400, endedDaysAgo: 40 },
 ];
 
 const customer = (name: string, status: string, n: number, contact: string, city: string, state: string, terms?: number, notes?: string): SeedCustomer => {
@@ -269,7 +269,7 @@ const DEMO_CUSTOMERS: SeedCustomer[] = [
   customer("Schneider", "active", 9, "Holly Strand", "Green Bay", "WI"),
   customer("Arrive Logistics", "prospect", 10, "Gabe Torrance", "Austin", "TX", undefined, "Rate confirmations requested for Chicago to Dallas lanes."),
   customer("Werner", "inactive", 11, "Jill Amesbury", "Omaha", "NE"),
-  customer("Redline Freight Brokers", "do_not_use", 12, "Vance Doyle", "Hammond", "IN", undefined, "Two unpaid invoices over 90 days. Do not book."),
+  customer("Example Freight Brokers", "do_not_use", 12, "Vance Doyle", "Hammond", "IN", undefined, "Two unpaid invoices over 90 days. Do not book."),
 ];
 
 const place = (
@@ -297,35 +297,35 @@ const place = (
 });
 
 const DEMO_PLACES: SeedPlace[] = [
-  place("Lakeshore Grocers DC", "4400 S Packers Ave", "Chicago", "IL", "60609", 41.8781, -87.6298, { tags: "shipper, receiver", parking: "no" }),
-  place("Demo Carrier Yard", "1800 Channahon Rd", "Joliet", "IL", "60436", 41.525, -88.0817, { tags: "drop yard", parking: "yes" }),
-  place("Buckeye Home Goods", "6100 Rickenbacker Pkwy", "Groveport", "OH", "43125", 39.8784, -82.8838, { tags: "receiver" }),
-  place("Circle City Paper Co", "2900 Kentucky Ave", "Indianapolis", "IN", "46221", 39.7684, -86.1581, { tags: "shipper" }),
-  place("Bluegrass Appliance Plant", "4000 Produce Rd", "Louisville", "KY", "40218", 38.2527, -85.7585, { tags: "shipper", parking: "yes" }),
-  place("Riverbend Fulfillment", "3500 Tchulahoma Rd", "Memphis", "TN", "38118", 35.1495, -90.049, { tags: "receiver", parking: "no" }),
-  place("Peachtree Beverage DC", "1200 Fulton Industrial Blvd", "Atlanta", "GA", "30336", 33.749, -84.388, { tags: "receiver" }),
-  place("Queen City Retail DC", "8800 Westinghouse Blvd", "Charlotte", "NC", "28273", 35.2271, -80.8431, { tags: "receiver" }),
-  place("First Coast Cold Storage", "11200 New Berlin Rd", "Jacksonville", "FL", "32226", 30.3322, -81.6557, { tags: "cold storage, receiver" }),
-  place("Raritan Consumer Goods", "300 Raritan Center Pkwy", "Edison", "NJ", "08837", 40.5187, -74.4121, { tags: "receiver", notes: "Appointments only. Check in at gate 3." }),
-  place("Keystone Crossdock", "5200 Jonestown Rd", "Harrisburg", "PA", "17112", 40.2732, -76.8867, { tags: "cross-dock" }),
-  place("Motor City Parts Depot", "7700 W Fort St", "Detroit", "MI", "48209", 42.3314, -83.0458, { tags: "shipper" }),
-  place("Northwoods Paper Mill", "1500 Mill St", "Green Bay", "WI", "54303", 44.5133, -88.0133, { tags: "shipper", parking: "yes" }),
-  place("North Star Foods", "2700 Broadway St NE", "Minneapolis", "MN", "55413", 44.9778, -93.265, { tags: "shipper, receiver" }),
-  place("Heartland Distribution", "9200 NE Underground Dr", "Kansas City", "MO", "64161", 39.0997, -94.5786, { tags: "receiver" }),
-  place("Trinity Building Supply", "4100 Irving Blvd", "Dallas", "TX", "75247", 32.7767, -96.797, { tags: "receiver" }),
-  place("Border Gateway Warehouse", "8900 Mines Rd", "Laredo", "TX", "78045", 27.5306, -99.4803, {
+  place("Lakeshore Grocers DC", "100 Larkspur Dock Rd", "Chicago", "IL", "60609", 41.8781, -87.6298, { tags: "shipper, receiver", parking: "no" }),
+  place("Demo Carrier Yard", "200 Tallgrass Yard Ln", "Joliet", "IL", "60436", 41.525, -88.0817, { tags: "drop yard", parking: "yes" }),
+  place("Buckeye Home Goods", "300 Quillfeather Pkwy", "Groveport", "OH", "43125", 39.8784, -82.8838, { tags: "receiver" }),
+  place("Circle City Paper Co", "400 Bramblewood Ct", "Indianapolis", "IN", "46221", 39.7684, -86.1581, { tags: "shipper" }),
+  place("Bluegrass Appliance Plant", "500 Thistlecrest Dr", "Louisville", "KY", "40218", 38.2527, -85.7585, { tags: "shipper", parking: "yes" }),
+  place("Riverbend Fulfillment", "600 Pebblemoor Way", "Memphis", "TN", "38118", 35.1495, -90.049, { tags: "receiver", parking: "no" }),
+  place("Peachtree Beverage DC", "700 Windlass Hollow Rd", "Atlanta", "GA", "30336", 33.749, -84.388, { tags: "receiver" }),
+  place("Queen City Retail DC", "800 Copperfinch Ln", "Charlotte", "NC", "28273", 35.2271, -80.8431, { tags: "receiver" }),
+  place("First Coast Cold Storage", "900 Saltmarsh Spur", "Jacksonville", "FL", "32226", 30.3322, -81.6557, { tags: "cold storage, receiver" }),
+  place("Raritan Consumer Goods", "110 Gullwing Terminal Rd", "Edison", "NJ", "08837", 40.5187, -74.4121, { tags: "receiver", notes: "Appointments only. Check in at gate 3." }),
+  place("Keystone Crossdock", "120 Ironvale Spur", "Harrisburg", "PA", "17112", 40.2732, -76.8867, { tags: "cross-dock" }),
+  place("Motor City Parts Depot", "130 Gearwright Ave", "Detroit", "MI", "48209", 42.3314, -83.0458, { tags: "shipper" }),
+  place("Northwoods Paper Mill", "140 Birchpulp Rd", "Green Bay", "WI", "54303", 44.5133, -88.0133, { tags: "shipper", parking: "yes" }),
+  place("North Star Foods", "150 Lodestar Ln", "Minneapolis", "MN", "55413", 44.9778, -93.265, { tags: "shipper, receiver" }),
+  place("Heartland Distribution", "160 Prairiehaven Dr", "Kansas City", "MO", "64161", 39.0997, -94.5786, { tags: "receiver" }),
+  place("Trinity Building Supply", "170 Mortarbrook Way", "Dallas", "TX", "75247", 32.7767, -96.797, { tags: "receiver" }),
+  place("Border Gateway Warehouse", "180 Nowhere Dock Rd", "Laredo", "TX", "78045", 27.5306, -99.4803, {
     tags: "cross-dock",
     banned: true,
     notes: "Detention over six hours on every visit. Do not book.",
   }),
-  place("Franklin Mountain Logistics", "1100 Gateway Blvd W", "El Paso", "TX", "79925", 31.7619, -106.485, { tags: "receiver", timezone: "America/Denver" }),
-  place("Front Range Grocery DC", "5000 Brighton Blvd", "Denver", "CO", "80216", 39.7392, -104.9903, { tags: "receiver" }),
-  place("Wasatch Outdoor Supply", "2200 S 5600 W", "Salt Lake City", "UT", "84120", 40.7608, -111.891, { tags: "shipper" }),
-  place("Sonoran Solar Components", "4300 S 35th Ave", "Phoenix", "AZ", "85041", 33.4484, -112.074, { tags: "shipper" }),
-  place("Inland Empire Fulfillment", "1500 S Milliken Ave", "Ontario", "CA", "91761", 34.0633, -117.6509, { tags: "receiver", parking: "no" }),
-  place("Delta Valley Produce", "3300 Navy Dr", "Stockton", "CA", "95206", 37.9577, -121.2908, { tags: "shipper, cold storage" }),
-  place("Columbia River Lumber", "8500 N Lombard St", "Portland", "OR", "97203", 45.5152, -122.6784, { tags: "shipper", parking: "yes" }),
-  place("Green River Distribution", "21000 72nd Ave S", "Kent", "WA", "98032", 47.3809, -122.2348, { tags: "receiver" }),
+  place("Franklin Mountain Logistics", "190 Ridgelark Rd", "El Paso", "TX", "79925", 31.7619, -106.485, { tags: "receiver", timezone: "America/Denver" }),
+  place("Front Range Grocery DC", "210 Aspenquill Ct", "Denver", "CO", "80216", 39.7392, -104.9903, { tags: "receiver" }),
+  place("Wasatch Outdoor Supply", "220 Trailmoss Way", "Salt Lake City", "UT", "84120", 40.7608, -111.891, { tags: "shipper" }),
+  place("Sonoran Solar Components", "230 Sunwhistle Rd", "Phoenix", "AZ", "85041", 33.4484, -112.074, { tags: "shipper" }),
+  place("Inland Empire Fulfillment", "240 Orangewick Ave", "Ontario", "CA", "91761", 34.0633, -117.6509, { tags: "receiver", parking: "no" }),
+  place("Delta Valley Produce", "250 Tulefen Ln", "Stockton", "CA", "95206", 37.9577, -121.2908, { tags: "shipper, cold storage" }),
+  place("Columbia River Lumber", "260 Cedarlode Rd", "Portland", "OR", "97203", 45.5152, -122.6784, { tags: "shipper", parking: "yes" }),
+  place("Green River Distribution", "270 Fernwater Way", "Kent", "WA", "98032", 47.3809, -122.2348, { tags: "receiver" }),
 ];
 
 /** Demo Carrier: a small dry-van carrier out of the Chicago area. */
@@ -374,6 +374,10 @@ export const OTHER_ROOM_MASTER_DATA: SeedMasterData = {
     },
   ],
   assignments: [{ driverNumber: "D-101", assetType: "truck", unitNumber: "1041", startedDaysAgo: 90, endedDaysAgo: null }],
-  customers: [],
-  places: [],
+  // One customer and two places for the other room's three loads (Phase 2), all invented.
+  customers: [{ ...customer("Kestrel Lane Brokerage", "active", 40, "Ivy Marchetti", "Peoria", "IL"), email: "loads@kestrellane.test", billing_email: "ap@kestrellane.test" }],
+  places: [
+    place("Prairie Junction Grain", "310 Haybale Spur", "Bloomington", "IL", "61704", 40.4842, -88.9937, { tags: "shipper" }),
+    place("Riverside Can Co", "420 Tinplate Landing", "St. Louis", "MO", "63147", 38.627, -90.1994, { tags: "receiver, shipper" }),
+  ],
 };

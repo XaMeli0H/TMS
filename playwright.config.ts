@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { defineConfig, devices } from "@playwright/test";
 
 // End-to-end checks against the production build (E2E_PORT, 3200 by default) and the local
@@ -16,6 +17,19 @@ import { defineConfig, devices } from "@playwright/test";
 const port = Number(process.env.E2E_PORT || 3200);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`E2E_PORT must be a port number, not ${process.env.E2E_PORT}`);
 const baseURL = `http://localhost:${port}`;
+
+// The app under test talks to exactly the stack scripts/check-stack.ts vetted:
+// the same values (process env first, else .env.local) go into the web
+// server's environment, which beats every env file Next reads
+// (.env.production.local included).
+if (existsSync(".env.local")) process.loadEnvFile(".env.local");
+const stackEnv = Object.fromEntries(
+  (["NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY", "SUPABASE_SERVICE_ROLE_KEY"] as const).map((k) => {
+    const v = process.env[k];
+    if (!v) throw new Error(`${k} is not set (locally: npm run env:local)`);
+    return [k, v];
+  }),
+);
 
 export default defineConfig({
   testDir: "e2e",
@@ -37,8 +51,8 @@ export default defineConfig({
   webServer: {
     command: `npm run build && npx next start -p ${port}`,
     url: `${baseURL}/login`,
-    // Inlined by the build: invite links must point at this server.
-    env: { NEXT_PUBLIC_SITE_URL: baseURL },
+    // Inlined by the build: invite links must point at this server, and the app at the checked stack.
+    env: { ...stackEnv, NEXT_PUBLIC_SITE_URL: baseURL },
     reuseExistingServer: process.env.E2E_REUSE_SERVER === "1",
     // A cold production build on a loaded machine.
     timeout: 900_000,

@@ -10,14 +10,16 @@
 // - counts are read relative to what the page shows (seeded rows by number,
 //   the badge against the grid's own total), never as a bare literal that a
 //   leftover could move;
-// - the tests that must change a seeded row (truck 1032's vendor, D-101's
-//   truck, D-102's termination) first bring that row to the state they need,
-//   through the screens, and put the seed's state back at their end.
+// - the tests that must change a seeded row (truck 1032's vendor, truck 1040,
+//   D-101's truck, D-102's termination) first bring the rows they depend on
+//   to the seed's state (values taken from DEMO_MASTER_DATA, not "whatever was
+//   there"), through the screens, and put the seed's state back in a
+//   `finally`, so a failure at any line leaves the next run passing.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { DEMO_MASTER_DATA, OTHER_ROOM_MASTER_DATA } from "../scripts/seed-data/master-data";
 import { todayIn } from "../src/lib/format/datetime";
-import { alertWith, expectAccessibleBasics, expectRefused, HOMES, PROFILE, sidebarGroups, signIn, unique, watchPage } from "./helpers";
+import { alertWith, expectAccessibleBasics, expectRefused, HOMES, parseCsv, PROFILE, sidebarGroups, signIn, unique, watchPage } from "./helpers";
 
 const TZ = "America/Chicago"; // Demo Carrier's zone (scripts/seed-data/foundation.ts)
 const SEEDED_TRUCKS = DEMO_MASTER_DATA.trucks.map((t) => t.unit_number);
@@ -102,6 +104,26 @@ async function ensureHolds(page: Page, number: string, type: "truck" | "trailer"
   expect(await assignUnit(page, panel, type, unit, { takeOver: true })).toBeNull();
   expect(await driverCell(page, number, type === "truck" ? "Truck" : "Trailer")).toBe(unit);
 }
+
+/** Releases whatever `number` holds (truck and trailer), through the driver's panel. */
+async function releaseAll(page: Page, number: string): Promise<void> {
+  for (const type of ["truck", "trailer"] as const) {
+    if ((await driverCell(page, number, type === "truck" ? "Truck" : "Trailer")) === "—") continue;
+    const panel = await driverPanel(page, number);
+    await panel.getByRole("button", { name: `Release ${type}` }).click();
+    await expect(panel.getByRole("button", { name: `Release ${type}` })).toHaveCount(0);
+  }
+}
+
+/** The seed's holders of the units these tests move: D-101 with 1031 and 27721, D-110 (pre-hire) with nothing, so 1040 is free. */
+async function restoreHolders(page: Page): Promise<void> {
+  await releaseAll(page, "D-110");
+  await ensureHolds(page, "D-101", "truck", "1031");
+  await ensureHolds(page, "D-101", "trailer", "27721");
+}
+
+/** The seed's vendor of a truck (DEMO_MASTER_DATA). */
+const seedVendor = (unit: string) => DEMO_MASTER_DATA.trucks.find((t) => t.unit_number === unit)!.vendor ?? "";
 
 /** Edits the seeded driver's status (and termination date) through the form. */
 async function setDriverStatus(page: Page, number: string, status: "Active" | "Terminated", terminatedOn = ""): Promise<void> {
@@ -225,26 +247,32 @@ test.describe("the dispatcher (edit on the master-data modules)", () => {
     await b.goto(editUrl);
     const dialogA = page.getByRole("dialog", { name: "Edit truck 1032" });
     const dialogB = b.getByRole("dialog", { name: "Edit truck 1032" });
-    const original = await dialogA.getByLabel("Vendor").inputValue();
     // Values of this run, so a rerun changes the row again (an unchanged save would not be stale).
     const vendorA = `Vendor A ${unique("a")}`;
     const vendorB = `Vendor B ${unique("b")}`;
-    await dialogA.getByLabel("Vendor").fill(vendorA);
-    await dialogA.getByRole("button", { name: "Save" }).click();
-    await expect(dialogA).toHaveCount(0);
+    try {
+      await dialogA.getByLabel("Vendor").fill(vendorA);
+      await dialogA.getByRole("button", { name: "Save" }).click();
+      await expect(dialogA).toHaveCount(0);
 
-    await dialogB.getByLabel("Vendor").fill(vendorB);
-    await dialogB.getByRole("button", { name: "Save" }).click();
-    await expect(alertWith(dialogB, "Someone else changed this record. Reload it and try again.")).toBeVisible();
-    await expect(dialogB.getByLabel("Vendor")).toHaveValue(vendorB);
-    await ctxB.close();
+      await dialogB.getByLabel("Vendor").fill(vendorB);
+      await dialogB.getByRole("button", { name: "Save" }).click();
+      await expect(alertWith(dialogB, "Someone else changed this record. Reload it and try again.")).toBeVisible();
+      await expect(dialogB.getByLabel("Vendor")).toHaveValue(vendorB);
 
-    // The first save stands; then the seed's vendor goes back.
-    await page.goto(editUrl);
-    await expect(dialogA.getByLabel("Vendor")).toHaveValue(vendorA);
-    await dialogA.getByLabel("Vendor").fill(original === vendorA ? "Lakefront Truck Finance" : original);
-    await dialogA.getByRole("button", { name: "Save" }).click();
-    await expect(dialogA).toHaveCount(0);
+      // The first save stands.
+      await page.goto(editUrl);
+      await expect(dialogA.getByLabel("Vendor")).toHaveValue(vendorA);
+    } finally {
+      await ctxB.close();
+      // The seed's vendor goes back, whatever happened above.
+      await page.goto(editUrl);
+      if ((await dialogA.getByLabel("Vendor").inputValue()) !== seedVendor("1032")) {
+        await dialogA.getByLabel("Vendor").fill(seedVendor("1032"));
+        await dialogA.getByRole("button", { name: "Save" }).click();
+        await expect(dialogA).toHaveCount(0);
+      }
+    }
   });
 
   test("trucks: the filtered export has a header and exactly the rows the grid shows", async ({ page }) => {
@@ -262,54 +290,60 @@ test.describe("the dispatcher (edit on the master-data modules)", () => {
     const download = page.waitForEvent("download");
     await page.getByRole("link", { name: "Export" }).click();
     const file = await (await download).path();
-    const lines = readFileSync(file, "utf8").replace(/^﻿/, "").trim().split(/\r?\n/);
-    expect(lines[0]).toMatch(/Unit/);
-    expect(lines).toHaveLength(total + 1);
-    for (const u of shown) expect(lines.some((l) => l.startsWith(`${u},`) || l.startsWith(`"${u}",`))).toBe(true);
+    const csv = parseCsv(readFileSync(file, "utf8"));
+    expect(csv[0].join(",")).toMatch(/Unit/);
+    expect(csv).toHaveLength(total + 1);
+    for (const u of shown) expect(csv.slice(1).some((r) => r[0] === u)).toBe(true);
   });
 
   test("drivers: D-101 shows truck and trailer; truck 1040 (held by nobody) goes to pre-hire D-110", async ({ page }) => {
     await signIn(page, "dispatch");
-    await page.goto("/drivers?q=D-101");
-    expect(await driverCell(page, "D-101", "Truck")).not.toBe("—");
-    expect(await driverCell(page, "D-101", "Trailer")).not.toBe("—");
+    // From the seed's state, whatever an earlier (failed) run left.
+    await restoreHolders(page);
+    try {
+      expect(await driverCell(page, "D-101", "Truck")).toBe("1031");
+      expect(await driverCell(page, "D-101", "Trailer")).toBe("27721");
 
-    const panel = await driverPanel(page, "D-110");
-    expect(await assignUnit(page, panel, "truck", "1040", { takeOver: false })).toBeNull();
-    expect(await driverCell(page, "D-110", "Truck")).toBe("1040");
+      const panel = await driverPanel(page, "D-110");
+      expect(await assignUnit(page, panel, "truck", "1040", { takeOver: false })).toBeNull();
+      expect(await driverCell(page, "D-110", "Truck")).toBe("1040");
 
-    // Back to the seed: 1040 free again.
-    const again = await driverPanel(page, "D-110");
-    await again.getByRole("button", { name: "Release truck" }).click();
-    await expect(again.getByRole("button", { name: "Release truck" })).toHaveCount(0);
-    expect(await driverCell(page, "D-110", "Truck")).toBe("—");
+      const again = await driverPanel(page, "D-110");
+      await again.getByRole("button", { name: "Release truck" }).click();
+      await expect(again.getByRole("button", { name: "Release truck" })).toHaveCount(0);
+      expect(await driverCell(page, "D-110", "Truck")).toBe("—");
+    } finally {
+      // Back to the seed: 1040 free, D-110 without units, D-101 with his own.
+      await restoreHolders(page);
+    }
   });
 
   test("drivers: D-101's truck goes to D-110 only with an explicit take-over; the truck's history lists both", async ({ page }) => {
     await signIn(page, "dispatch");
-    // From the seed's state, whatever an earlier run left: D-101 holds 1031.
-    await ensureHolds(page, "D-101", "truck", "1031");
+    // From the seed's state, whatever an earlier (failed) run left: D-101 holds 1031, D-110 nothing.
+    await restoreHolders(page);
+    try {
+      const panel = await driverPanel(page, "D-110");
+      const refused = await assignUnit(page, panel, "truck", "1031", { takeOver: false });
+      expect(refused).toBe("This unit is with another driver. Confirm take over to move it.");
+      const dialog = page.getByRole("dialog", { name: /^Assign truck to / });
+      await dialog.getByRole("checkbox", { name: `Take it from ${driverName("D-101")}` }).check();
+      await dialog.getByRole("button", { name: "Assign" }).click();
+      await expect(dialog).toHaveCount(0);
 
-    let panel = await driverPanel(page, "D-110");
-    const refused = await assignUnit(page, panel, "truck", "1031", { takeOver: false });
-    expect(refused).toBe("This unit is with another driver. Confirm take over to move it.");
-    const dialog = page.getByRole("dialog", { name: /^Assign truck to / });
-    await dialog.getByRole("checkbox", { name: `Take it from ${driverName("D-101")}` }).check();
-    await dialog.getByRole("button", { name: "Assign" }).click();
-    await expect(dialog).toHaveCount(0);
-
-    expect(await driverCell(page, "D-101", "Truck")).toBe("—");
-    expect(await driverCell(page, "D-110", "Truck")).toBe("1031");
-    const truck = await openPanel(page, await rowOf(page, "/trucks", "1031"), "Truck 1031");
-    const now = truck.getByRole("listitem").filter({ hasText: /^Now/ });
-    await expect(now).toContainText(driverName("D-110"));
-    await expect(truck).toContainText("Driver history");
-    await expect(truck.getByRole("link", { name: driverName("D-101") })).not.toHaveCount(0);
-
-    // Back to the seed: 1031 with D-101, D-110 without a truck.
-    await ensureHolds(page, "D-101", "truck", "1031");
-    panel = await driverPanel(page, "D-110");
-    await expect(panel.getByRole("button", { name: "Release truck" })).toHaveCount(0);
+      expect(await driverCell(page, "D-101", "Truck")).toBe("—");
+      expect(await driverCell(page, "D-110", "Truck")).toBe("1031");
+      const truck = await openPanel(page, await rowOf(page, "/trucks", "1031"), "Truck 1031");
+      const now = truck.getByRole("listitem").filter({ hasText: /^Now/ });
+      await expect(now).toContainText(driverName("D-110"));
+      await expect(truck).toContainText("Driver history");
+      await expect(truck.getByRole("link", { name: driverName("D-101") })).not.toHaveCount(0);
+    } finally {
+      // Back to the seed: 1031 with D-101, D-110 without a truck.
+      await restoreHolders(page);
+    }
+    const after = await driverPanel(page, "D-110");
+    await expect(after.getByRole("button", { name: "Release truck" })).toHaveCount(0);
   });
 
   test("drivers: terminating D-102 today frees his truck: its panel shows no driver and no Release", async ({ page }) => {
@@ -372,17 +406,22 @@ test("accounting (view on loads and customers) sees Customers without editing, a
   await signIn(page, "accounting");
   await expect(page).toHaveURL(HOMES.accounting);
   await page.goto("/customers");
+  await expect(page.getByRole("heading", { level: 1, name: "Customers" })).toBeVisible();
   await expect(rows(page).filter({ hasText: "TQL" })).toHaveCount(1);
-  await expect(page.getByRole("link", { name: "New customer" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "New customer", includeHidden: true })).toHaveCount(0);
   await page.goto("/customers?new=1");
   await expect(page.getByRole("heading", { level: 1, name: "Customers" })).toBeVisible();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(rows(page).filter({ hasText: "TQL" })).toHaveCount(1);
+  await expect(page.getByRole("dialog", { includeHidden: true })).toHaveCount(0);
   const nav = page.getByRole("navigation", { name: "Main" });
-  await expect(nav.getByRole("link", { name: "Trucks" })).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: "Customers" })).toBeVisible();
+  await expect(nav.locator('a[href^="/trucks"]')).toHaveCount(0);
   expect(await sidebarGroups(page)).not.toContain("Fleet");
   // A record panel opens read-only.
   await openPanel(page, rows(page).filter({ hasText: "TQL" }), "TQL");
-  await expect(page.getByRole("complementary", { name: "TQL" }).getByRole("link", { name: "Edit" })).toHaveCount(0);
+  const panel = page.getByRole("complementary", { name: "TQL" });
+  await expect(panel).toContainText("Net 30");
+  await expect(panel.getByRole("link", { name: "Edit", includeHidden: true })).toHaveCount(0);
   health.expectClean();
 });
 
@@ -398,10 +437,15 @@ test("the other room's owner sees their own truck 1041 and nothing of Demo Carri
   await openPanel(page, rows(page).filter({ hasText: "1041" }), "Truck 1041");
   await expect(page.getByRole("complementary", { name: "Truck 1041" })).toContainText(own.vin!);
 
+  // Their own driver and places first (the page is the real list, not an error shell), then none of Demo Carrier's.
   await page.goto("/drivers?tab=all");
+  const ownDriver = OTHER_ROOM_MASTER_DATA.drivers[0].fields;
+  await expect(rows(page).filter({ hasText: `${ownDriver.first_name} ${ownDriver.last_name}` })).toHaveCount(1);
+  expect(await gridTotal(page)).toBe(OTHER_ROOM_MASTER_DATA.drivers.length);
   const body = page.locator("main");
   for (const d of DEMO_MASTER_DATA.drivers) await expect(body).not.toContainText(`${d.fields.first_name} ${d.fields.last_name}`);
-  await page.goto("/places");
-  for (const p of DEMO_MASTER_DATA.places.slice(0, 5)) await expect(page.locator("main")).not.toContainText(p.name);
+  await page.goto("/places?tab=all");
+  for (const p of OTHER_ROOM_MASTER_DATA.places) await expect(rows(page).filter({ hasText: p.name })).toHaveCount(1);
+  for (const p of DEMO_MASTER_DATA.places) await expect(rows(page).filter({ hasText: p.name })).toHaveCount(0);
   await expect(page.locator("main")).not.toContainText("Demo Carrier");
 });

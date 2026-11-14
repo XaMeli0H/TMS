@@ -162,6 +162,20 @@ describe("demo master data", () => {
     expect(count(d.customers)).toEqual({ active: 9, prospect: 1, inactive: 1, do_not_use: 1 });
   });
 
+  it("has 14 dry vans of 53 ft, one reefer and one flatbed", () => {
+    const kinds = d.trailers.map((t) => `${t.equipment_type} ${t.length_ft}`);
+    expect(kinds.filter((k) => k === "dry_van 53")).toHaveLength(14);
+    expect(kinds.filter((k) => k.startsWith("reefer"))).toHaveLength(1);
+    expect(kinds.filter((k) => k.startsWith("flatbed"))).toHaveLength(1);
+  });
+
+  it("uses invented street names and an unmistakably fictional do-not-use customer", () => {
+    expect(d.customers.find((c) => c.status === "do_not_use")?.name).toBe("Example Freight Brokers");
+    const streets = [...d.places, ...OTHER_ROOM_MASTER_DATA.places].map((p) => p.address_line1);
+    expect(new Set(streets).size).toBe(streets.length);
+    expect(d.places.find((p) => p.is_banned === "on")?.address_line1).toBe("180 Nowhere Dock Rd");
+  });
+
   it("uses only reserved phone numbers and test or local e-mail domains", () => {
     const all = JSON.stringify([DEMO_MASTER_DATA, OTHER_ROOM_MASTER_DATA]);
     for (const m of all.matchAll(/"(?:phone)":"([^"]*)"/g)) expect(m[1].replace(/\D/g, "")).toMatch(/^1?\d{3}55501\d{2}$/);

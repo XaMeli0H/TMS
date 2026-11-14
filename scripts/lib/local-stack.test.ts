@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { preflightProblem, publishedPort, resolveStack, stackMismatch } from "./local-stack";
+import { envFileConflict, preflightProblem, publishedPort, resolveStack, stackMismatch } from "./local-stack";
 
 const config = (id: string, api: number, db: number) =>
   `project_id = "${id}"\n\n[api]\nenabled = true\nport = ${api}\n\n[db]\nport = ${db}\nshadow_port = ${db - 2}\n\n[studio]\nport = ${db + 1}\n`;
@@ -86,5 +86,28 @@ describe("preflightProblem", () => {
     expect(preflightProblem({ env: { NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:55321" }, cwd: root, repoRoot: root }, () => null)).toMatch(/not running/);
     // The right API port, but the container answering is another stack's.
     expect(preflightProblem({ env: { NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:55321" }, cwd: root, repoRoot: root }, () => 56322)).toMatch(/belongs to another stack/);
+  });
+});
+
+describe("envFileConflict", () => {
+  const vetted = "http://127.0.0.1:56321";
+  it("passes when no other env file exists, or the ones that exist agree or say nothing about the URL", () => {
+    expect(envFileConflict(root, vetted)).toBeNull();
+    writeFileSync(join(root, ".env"), `NEXT_PUBLIC_SUPABASE_URL=${vetted}\nCRON_SECRET=x\n`);
+    writeFileSync(join(root, ".env.production"), "TMS_GEOCODER=none\n");
+    expect(envFileConflict(root, vetted)).toBeNull();
+  });
+
+  it.each([".env.production.local", ".env.production", ".env"])("refuses %s naming another API URL", (name) => {
+    writeFileSync(join(root, name), "# another stack\nNEXT_PUBLIC_SUPABASE_URL=\"http://127.0.0.1:55321\"\n");
+    const problem = envFileConflict(root, vetted);
+    expect(problem).toContain(join(root, name));
+    expect(problem).toContain("http://127.0.0.1:55321");
+  });
+
+  it("refuses a hosted project in .env.production.local even when .env agrees", () => {
+    writeFileSync(join(root, ".env"), `NEXT_PUBLIC_SUPABASE_URL=${vetted}\n`);
+    writeFileSync(join(root, ".env.production.local"), "NEXT_PUBLIC_SUPABASE_URL=https://abc.supabase.co\n");
+    expect(envFileConflict(root, vetted)).toMatch(/\.env\.production\.local sets NEXT_PUBLIC_SUPABASE_URL=https:\/\/abc\.supabase\.co/);
   });
 });

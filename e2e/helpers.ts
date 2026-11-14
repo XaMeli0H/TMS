@@ -10,7 +10,7 @@
 // The accounts come from the seed (scripts/seed-data/foundation.ts); the
 // password is the seed's one local password. Nothing here reads or writes the
 // database directly: every step goes through the screens.
-import { expect, test, type Browser, type Locator, type Page, type Response } from "@playwright/test";
+import { expect, type Browser, type Locator, type Page, type Response } from "@playwright/test";
 import { DEMO_ACCOUNTS, DEMO_PASSWORD, DEMO_ROOMS } from "../scripts/seed-data/foundation";
 import { homePath } from "../src/lib/auth/home";
 import type { SessionContext } from "../src/lib/auth/session";
@@ -18,13 +18,14 @@ import { DEFAULT_ENABLED_MODULES, type ModuleAccess, type ModuleKey } from "../s
 import { navFor } from "../src/lib/shell/nav";
 import { LINK_DELTA_S } from "../src/lib/team/link-timing";
 
-export type Who = "owner" | "dispatch" | "accounting" | "nomodules" | "platform" | "otherOwner";
+export type Who = "owner" | "dispatch" | "accounting" | "billing" | "nomodules" | "platform" | "otherOwner";
 
 /** The seeded accounts (supabase/seed/README.md). `room` is the only room each one belongs to. */
 export const USERS: Record<Who, { email: string; name: string; room: string | null }> = {
   owner: { email: "owner@demo.tms.local", name: "Dana Whitfield", room: "Demo Carrier" },
   dispatch: { email: "dispatch@demo.tms.local", name: "Luis Ortega", room: "Demo Carrier" },
   accounting: { email: "accounting@demo.tms.local", name: "Priya Nair", room: "Demo Carrier" },
+  billing: { email: "billing@demo.tms.local", name: "Elena Marsh", room: "Demo Carrier" },
   nomodules: { email: "nomodules@demo.tms.local", name: "Sam Brennan", room: "Demo Carrier" },
   platform: { email: "admin@tms.local", name: "Morgan Platt", room: null },
   otherOwner: { email: "owner@other.tms.local", name: "Jordan Reyes", room: "Other Carrier" },
@@ -241,6 +242,44 @@ export async function expectAccessibleBasics(page: Page): Promise<void> {
   expect(unnamed, "form controls without an accessible name").toEqual([]);
 }
 
+/**
+ * The rows of a CSV file (RFC 4180): quoted fields may hold commas, doubled
+ * quotes and line breaks. A leading byte-order mark is dropped; a trailing
+ * line break ends the last row, it does not start an empty one.
+ */
+export function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let quoted = false;
+  const src = text.replace(/^\uFEFF/, "");
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (quoted) {
+      if (c === '"' && src[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else if (c === '"') quoted = false;
+      else field += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ",") {
+      row.push(field);
+      field = "";
+    } else if (c === "\n" || c === "\r") {
+      if (c === "\r" && src[i + 1] === "\n") i++;
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = "";
+    } else field += c;
+  }
+  if (field !== "" || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
+}
+
 /** The one-time link a dialog shows once after an invite or a reset. */
 export async function readOneTimeLink(page: Page): Promise<string> {
   const box = page.getByRole("textbox", { name: "One-time link" });
@@ -293,7 +332,8 @@ export async function walkInviteLink(page: Page, link: string, password: string,
       expect(await press()).toBe("refused");
       await expect(preparing).toHaveCount(0);
     } else {
-      test.info().annotations.push({ type: "skipped check", description: `"not active yet" not asserted: the link was ${Math.round(age / 1000)} s old` });
+      // A slow machine must not hide a regression of the early refusal: say so and fail.
+      throw new Error(`"not active yet" cannot be asserted: the link was already ${Math.round(age / 1000)} s old at the first press (limit ${LINK_DELTA_S - 8} s). The machine is too busy for this check; run it again.`);
     }
   }
   // Each refused press comes back to this page with the notice; the first accepted one goes to step=finish.

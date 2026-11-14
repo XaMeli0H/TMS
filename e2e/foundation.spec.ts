@@ -35,13 +35,35 @@ import {
   watchPage,
 } from "./helpers";
 
+// The one place that pins where people land and what accounting's menu shows
+// as literals (the helpers compute them with the app's own rules, which
+// cannot catch a wrong rule). Decided for Phase 2, where Loads is the first
+// built module: a later phase that builds another module fails this on
+// purpose, and someone confirms the new landing.
+test("landing pages of the seeded accounts and accounting's menu are the ones decided for this phase", () => {
+  expect(HOMES).toEqual({
+    owner: "/loads",
+    dispatch: "/loads",
+    accounting: "/loads",
+    billing: "/loads",
+    nomodules: "/settings/profile",
+    platform: "/platform/rooms",
+    otherOwner: "/loads",
+  });
+  expect(menuFor(standingOf("accounting"))).toEqual(["Operations", "Company", "Settings"]);
+  expect(menuFor(standingOf("billing"))).toEqual(["Operations", "Settings"]);
+  // The View-on-Loads invitee of the invite path below.
+  expect(homeFor(memberStanding({ loads: "view" }))).toBe("/loads");
+});
+
 test.describe("an ordinary employee (the dispatcher)", () => {
   test("signs in and lands home; the sidebar has no Platform group and no admin settings", async ({ page }) => {
     await signIn(page, "dispatch");
     // Home is the first built module he may view in the room (homePath over his seeded rights).
     await expect(page).toHaveURL(HOMES.dispatch);
     expect(HOMES.dispatch).not.toBe(PROFILE);
-    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    // His home module's own heading (pinned with the landing literals below), not just any page.
+    await expect(page.getByRole("heading", { level: 1, name: "Loads" })).toBeVisible();
     // The menu lists only built modules he may view: his fleet and company modules and Settings, never Platform.
     const groups = await sidebarGroups(page);
     expect(groups).toEqual(menuFor(standingOf("dispatch")));
@@ -135,7 +157,7 @@ test.describe("accessibility and robustness smoke", () => {
     await expect(page.getByRole("button", { name: "Sign in" })).toBeFocused();
     await page.keyboard.press("Enter");
     await page.waitForURL(HOMES.dispatch);
-    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Loads" })).toBeVisible();
     health.expectClean();
   });
 
@@ -219,7 +241,10 @@ test.describe("team", () => {
     const health = watchPage(person, { allowStatus: [404] });
     const secret = `${unique("pw")}-Secret`;
     await walkInviteLink(person, link, secret, { notYetIssuedAt: issuedAt });
-    await expect(await teamRow(page, email)).toContainText(/Invited|Active/);
+    // The password is set: the member is active, no longer invited.
+    const after = await teamRow(page, email);
+    await expect(after).toContainText("Active");
+    await expect(after).not.toContainText("Invited");
     // Exactly the access granted: View on Loads, in a room with every module on.
     const home = homeFor(memberStanding({ loads: "view" }));
     await expect(person).toHaveURL(home);
@@ -405,7 +430,7 @@ test.describe("platform admin", () => {
 async function expectNoDemoCarrier(page: Page): Promise<void> {
   const body = page.locator("body");
   await expect(body).not.toContainText("Demo Carrier");
-  for (const who of ["owner", "dispatch", "accounting", "nomodules"] as const) {
+  for (const who of ["owner", "dispatch", "accounting", "billing", "nomodules"] as const) {
     await expect(body).not.toContainText(USERS[who].email);
     await expect(body).not.toContainText(USERS[who].name);
   }

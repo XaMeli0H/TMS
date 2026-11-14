@@ -59,15 +59,30 @@ type Log = { created(what: string): void; note(what: string): void };
 
 const silent: Log = { created: () => {}, note: () => {} };
 
-type Keyed = { id: string; key: string; archived_at: string | null };
+type Keyed = { id: string; key: string; alt: string | null; archived_at: string | null };
 
-/** All rows of one table in the room, as (id, natural key, archived_at). */
-async function existing(admin: SupabaseClient, table: string, keyColumn: string, organizationId: string): Promise<Keyed[]> {
-  const columns: string = `id, ${keyColumn}, archived_at`;
+/** How one entity's rows are matched: its natural key column, compared through `norm`, and optionally a second unique column. */
+type Entity = {
+  table: string;
+  keyColumn: string;
+  label: string;
+  /** How the database compares the key (teams: lower(name)). Default: as stored. */
+  norm?: (k: string) => string;
+  /** A second column the database keeps unique (customers: the MC number), and how it compares. */
+  alt?: { column: string; norm: (v: string) => string | null };
+};
+
+/** All rows of one table in the room, as (id, natural key, second key, archived_at). */
+async function existing(admin: SupabaseClient, entity: Entity, organizationId: string): Promise<Keyed[]> {
+  const columns: string = `id, ${entity.keyColumn}, archived_at${entity.alt ? `, ${entity.alt.column}` : ""}`;
   const rows = await readAll<Record<string, string | null>>(
-    (from, to) => admin.from(table).select(columns).eq("organization_id", organizationId).order("id").range(from, to) as unknown as PromiseLike<{ data: Record<string, string | null>[] | null; error: { message: string } | null }>,
+    (from, to) => admin.from(entity.table).select(columns).eq("organization_id", organizationId).order("id").range(from, to) as unknown as PromiseLike<{ data: Record<string, string | null>[] | null; error: { message: string } | null }>,
   );
-  return rows.map((r) => ({ id: r.id as string, key: r[keyColumn] as string, archived_at: r.archived_at }));
+  const norm = entity.norm ?? ((k: string) => k);
+  return rows.map((r) => {
+    const altValue = entity.alt ? (r[entity.alt.column] as string | null) : null;
+    return { id: r.id as string, key: norm(r[entity.keyColumn] as string), alt: altValue === null || !entity.alt ? null : entity.alt.norm(altValue), archived_at: r.archived_at };
+  });
 }
 
 function parsed(r: ParseResult, what: string): Record<string, unknown> {
@@ -77,39 +92,80 @@ function parsed(r: ParseResult, what: string): Record<string, unknown> {
 
 /**
  * Creates the missing rows of one entity. `rows` are the seed rows with their
- * natural key (as stored) and a builder of the parsed insert. Returns the ids
- * of live rows by key and the number created.
+ * natural key (as stored), an optional second key (the MC number of a
+ * customer) and a builder of the parsed insert. A row matches an existing one
+ * by its key as the database compares it, or by the second key: a seeded
+ * customer someone renamed is still found by its MC number. A row the
+ * database still refuses as a duplicate (23505: someone made one meanwhile
+ * under another key) is skipped with a note, never thrown, so a room is never
+ * left half-seeded. Returns the ids of live rows by the seed's key and the
+ * number created.
  */
 async function upsertByKey(
   admin: SupabaseClient,
   organizationId: string,
-  entity: { table: string; keyColumn: string; label: string },
-  rows: { key: string; build: () => Record<string, unknown> }[],
+  entity: Entity,
+  rows: { key: string; alt?: string | null; build: () => Record<string, unknown> }[],
   log: Log,
 ): Promise<{ ids: Record<string, string>; created: number }> {
-  const found = await existing(admin, entity.table, entity.keyColumn, organizationId);
+  const found = await existing(admin, entity, organizationId);
+  const norm = entity.norm ?? ((k: string) => k);
   const ids: Record<string, string> = {};
-  for (const r of found) if (r.archived_at === null) ids[r.key] = r.id;
-  const toInsert: Record<string, unknown>[] = [];
-  const keys: string[] = [];
+  const toInsert: { key: string; row: Record<string, unknown> }[] = [];
   for (const row of rows) {
-    if (ids[row.key]) continue;
-    if (found.some((f) => f.key === row.key)) {
+    const k = norm(row.key);
+    const alt = row.alt ?? null;
+    const match = found.find((f) => f.key === k && f.archived_at === null) ?? (alt === null ? undefined : found.find((f) => f.alt === alt && f.archived_at === null));
+    if (match) {
+      ids[row.key] = match.id;
+      continue;
+    }
+    if (found.some((f) => f.key === k || (alt !== null && f.alt === alt))) {
       log.note(`kept ${entity.label} ${row.key} archived (archived rows are not restored)`);
       continue;
     }
-    toInsert.push({ ...row.build(), organization_id: organizationId });
-    keys.push(row.key);
+    toInsert.push({ key: row.key, row: { ...row.build(), organization_id: organizationId } });
   }
   if (toInsert.length === 0) return { ids, created: 0 };
-  const made = must(await admin.from(entity.table).insert(toInsert).select(`id, ${entity.keyColumn}`), `create ${entity.label}s`) as unknown as Record<string, string>[];
-  for (const m of made) ids[m[entity.keyColumn]] = m.id;
-  log.created(`${made.length} ${entity.label}${made.length === 1 ? "" : "s"} (${keys.join(", ")})`);
+  const made: string[] = [];
+  const insert = async (batch: typeof toInsert) => {
+    const res = await admin.from(entity.table).insert(batch.map((b) => b.row)).select(`id, ${entity.keyColumn}`);
+    return res as unknown as { data: Record<string, string>[] | null; error: { code?: string; message: string } | null };
+  };
+  const all = await insert(toInsert);
+  if (!all.error) {
+    for (const m of all.data ?? []) {
+      const seedKey = toInsert.find((b) => norm(b.key) === norm(m[entity.keyColumn]))?.key ?? m[entity.keyColumn];
+      ids[seedKey] = m.id;
+      made.push(seedKey);
+    }
+  } else if (all.error.code === "23505") {
+    // One row clashes with something written meanwhile: insert them one by one and skip the clashing ones.
+    for (const b of toInsert) {
+      const one = await insert([b]);
+      if (one.error?.code === "23505") {
+        log.note(`left ${entity.label} ${b.key} out: the room already has one with the same unique value`);
+        continue;
+      }
+      if (one.error) throw new Error(`create ${entity.label} ${b.key}: ${one.error.message}`);
+      ids[b.key] = one.data![0].id;
+      made.push(b.key);
+    }
+  } else {
+    throw new Error(`create ${entity.label}s: ${all.error.message}`);
+  }
+  if (made.length > 0) log.created(`${made.length} ${entity.label}${made.length === 1 ? "" : "s"} (${made.join(", ")})`);
   return { ids, created: made.length };
 }
 
+/** An MC number as the database keeps it unique: digits, leading zeros dropped (customers_mc_number_key on ltrim(mc_number, '0')). */
+function mcKey(v: string): string | null {
+  const digits = v.replace(/\D/g, "").replace(/^0+/, "");
+  return digits === "" ? null : digits;
+}
+
 /** The membership id of the account `email` in the room; never creates one. */
-async function memberIdByEmail(admin: SupabaseClient, organizationId: string, email: string): Promise<string> {
+export async function memberIdByEmail(admin: SupabaseClient, organizationId: string, email: string): Promise<string> {
   const uid = must(await admin.rpc("auth_user_by_email", { p_email: email }), `look up ${email}`) as string | null;
   if (!uid) throw new Error(`no account ${email}: run the foundation step first`);
   const m = must(
@@ -134,7 +190,7 @@ export async function seedMasterData(
   log: Log = silent,
 ): Promise<RoomMasterData> {
   let created = 0;
-  const run = async (entity: { table: string; keyColumn: string; label: string }, rows: { key: string; build: () => Record<string, unknown> }[]) => {
+  const run = async (entity: Entity, rows: { key: string; alt?: string | null; build: () => Record<string, unknown> }[]) => {
     const r = await upsertByKey(admin, organizationId, entity, rows, log);
     created += r.created;
     return r.ids;
@@ -158,7 +214,7 @@ export async function seedMasterData(
   for (const e of new Set([...data.teams.map((t) => t.managerEmail), ...data.drivers.map((x) => x.fleetManagerEmail)])) if (e) await memberId(e);
 
   const teams = await run(
-    { table: "teams", keyColumn: "name", label: "team" },
+    { table: "teams", keyColumn: "name", label: "team", norm: (k) => k.toLowerCase() },
     data.teams.map((t) => ({
       key: t.name,
       build: () => parsed(parseTeamForm({ name: t.name, manager_member_id: t.managerEmail ? members.get(t.managerEmail)! : "" }), `team ${t.name}`),
@@ -184,8 +240,8 @@ export async function seedMasterData(
   created += await seedAssignments(admin, organizationId, data, { trucks, trailers, drivers }, log);
 
   const customers = await run(
-    { table: "customers", keyColumn: "name", label: "customer" },
-    data.customers.map((c) => ({ key: c.name, build: () => parsed(parseCustomerForm(formFields(c, today)), `customer ${c.name}`) })),
+    { table: "customers", keyColumn: "name", label: "customer", alt: { column: "mc_number", norm: mcKey } },
+    data.customers.map((c) => ({ key: c.name, alt: c.mc_number ? mcKey(c.mc_number) : null, build: () => parsed(parseCustomerForm(formFields(c, today)), `customer ${c.name}`) })),
   );
   const places = await run(
     { table: "places", keyColumn: "name", label: "place" },
