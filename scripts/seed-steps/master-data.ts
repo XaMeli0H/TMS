@@ -1,0 +1,276 @@
+// Seed step 2: master data (Phase 1). Trucks, trailers, teams, drivers, who
+// holds which unit, customers and places of both demo rooms, exactly as
+// scripts/seed-data/master-data.ts lists them.
+//
+// Every row goes through the screens' own parse*Form before it is written, so
+// the seed can hold nothing a user could not have saved. Rows are matched by
+// their natural key within the room (unit number, driver number, team,
+// customer and place name); every read and write names the room.
+//
+// Idempotent, and it never overwrites: a row whose key already exists in the
+// room (live or archived) is left exactly as it is, whatever someone changed
+// in it. An archived seeded row is not brought back: the step says it kept it
+// archived. A missing row is created. Equipment history is written only for a
+// driver who has none at all, so a second run, or a run after people assigned
+// and released units through the screens, adds nothing to it.
+//
+// Equipment history rows are inserted directly with the service key, with
+// explicit started_at / ended_at. assign_equipment() refuses a caller without
+// a session, and the table's guard applies only to signed-in clients (0005).
+// The database's exclusion constraints still forbid overlapping periods.
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { parseCustomerForm } from "@/lib/customers/form";
+import { parseDriverForm } from "@/lib/drivers/form";
+import { todayIn } from "@/lib/format/datetime";
+import type { ParseResult } from "@/lib/masterdata/form";
+import { parsePlaceForm } from "@/lib/places/form";
+import { parseTeamForm } from "@/lib/teams/form";
+import { parseTrailerForm } from "@/lib/trailers/form";
+import { parseTruckForm } from "@/lib/trucks/form";
+import { readAll } from "@/lib/supabase/paged";
+import { DEMO_ROOMS, type RoomKey } from "../seed-data/foundation";
+import { assignmentPeriods, DEMO_MASTER_DATA, formFields, OTHER_ROOM_MASTER_DATA, type SeedMasterData } from "../seed-data/master-data";
+import { must, type SeedContext } from "./context";
+import type { Foundation } from "./foundation";
+
+/** The data each room gets. */
+export const MASTER_DATA_BY_ROOM: Record<RoomKey, SeedMasterData> = { demo: DEMO_MASTER_DATA, other: OTHER_ROOM_MASTER_DATA };
+
+/**
+ * Ids of the room's live rows by natural key, for later seed steps (loads,
+ * telematics): trucks and trailers by unit number, drivers by driver number,
+ * teams, customers and places by name. A seeded row someone archived is absent.
+ */
+export type MasterDataIds = {
+  trucks: Record<string, string>;
+  trailers: Record<string, string>;
+  teams: Record<string, string>;
+  drivers: Record<string, string>;
+  customers: Record<string, string>;
+  places: Record<string, string>;
+};
+
+export type RoomMasterData = { created: number; ids: MasterDataIds };
+
+/** What later steps build on: per room, the ids of its master data. */
+export type MasterData = Record<RoomKey, RoomMasterData>;
+
+type Log = { created(what: string): void; note(what: string): void };
+
+const silent: Log = { created: () => {}, note: () => {} };
+
+type Keyed = { id: string; key: string; archived_at: string | null };
+
+/** All rows of one table in the room, as (id, natural key, archived_at). */
+async function existing(admin: SupabaseClient, table: string, keyColumn: string, organizationId: string): Promise<Keyed[]> {
+  const columns: string = `id, ${keyColumn}, archived_at`;
+  const rows = await readAll<Record<string, string | null>>(
+    (from, to) => admin.from(table).select(columns).eq("organization_id", organizationId).order("id").range(from, to) as unknown as PromiseLike<{ data: Record<string, string | null>[] | null; error: { message: string } | null }>,
+  );
+  return rows.map((r) => ({ id: r.id as string, key: r[keyColumn] as string, archived_at: r.archived_at }));
+}
+
+function parsed(r: ParseResult, what: string): Record<string, unknown> {
+  if (!r.ok) throw new Error(`seed data for ${what} does not pass its form: ${JSON.stringify(r.fieldErrors)}`);
+  return r.value;
+}
+
+/**
+ * Creates the missing rows of one entity. `rows` are the seed rows with their
+ * natural key (as stored) and a builder of the parsed insert. Returns the ids
+ * of live rows by key and the number created.
+ */
+async function upsertByKey(
+  admin: SupabaseClient,
+  organizationId: string,
+  entity: { table: string; keyColumn: string; label: string },
+  rows: { key: string; build: () => Record<string, unknown> }[],
+  log: Log,
+): Promise<{ ids: Record<string, string>; created: number }> {
+  const found = await existing(admin, entity.table, entity.keyColumn, organizationId);
+  const ids: Record<string, string> = {};
+  for (const r of found) if (r.archived_at === null) ids[r.key] = r.id;
+  const toInsert: Record<string, unknown>[] = [];
+  const keys: string[] = [];
+  for (const row of rows) {
+    if (ids[row.key]) continue;
+    if (found.some((f) => f.key === row.key)) {
+      log.note(`kept ${entity.label} ${row.key} archived (archived rows are not restored)`);
+      continue;
+    }
+    toInsert.push({ ...row.build(), organization_id: organizationId });
+    keys.push(row.key);
+  }
+  if (toInsert.length === 0) return { ids, created: 0 };
+  const made = must(await admin.from(entity.table).insert(toInsert).select(`id, ${entity.keyColumn}`), `create ${entity.label}s`) as unknown as Record<string, string>[];
+  for (const m of made) ids[m[entity.keyColumn]] = m.id;
+  log.created(`${made.length} ${entity.label}${made.length === 1 ? "" : "s"} (${keys.join(", ")})`);
+  return { ids, created: made.length };
+}
+
+/** The membership id of the account `email` in the room; never creates one. */
+async function memberIdByEmail(admin: SupabaseClient, organizationId: string, email: string): Promise<string> {
+  const uid = must(await admin.rpc("auth_user_by_email", { p_email: email }), `look up ${email}`) as string | null;
+  if (!uid) throw new Error(`no account ${email}: run the foundation step first`);
+  const m = must(
+    await admin.from("organization_members").select("id").eq("organization_id", organizationId).eq("user_id", uid).maybeSingle(),
+    `membership of ${email}`,
+  ) as { id: string } | null;
+  if (!m) throw new Error(`${email} is not a member of room ${organizationId}`);
+  return m.id;
+}
+
+/**
+ * Seeds one room's master data. `today` is todayIn(room tz): expiry and hire
+ * dates are counted from it. Rows go through the parse*Form functions first;
+ * existing rows (by natural key, live or archived) are never changed. Returns
+ * how many rows it created (0 on a second run) and the live ids by key.
+ */
+export async function seedMasterData(
+  admin: SupabaseClient,
+  organizationId: string,
+  data: SeedMasterData,
+  today: string,
+  log: Log = silent,
+): Promise<RoomMasterData> {
+  let created = 0;
+  const run = async (entity: { table: string; keyColumn: string; label: string }, rows: { key: string; build: () => Record<string, unknown> }[]) => {
+    const r = await upsertByKey(admin, organizationId, entity, rows, log);
+    created += r.created;
+    return r.ids;
+  };
+  const code = (s: string) => s.trim().toUpperCase();
+
+  const trucks = await run(
+    { table: "trucks", keyColumn: "unit_number", label: "truck" },
+    data.trucks.map((t) => ({ key: code(t.unit_number), build: () => parsed(parseTruckForm(formFields(t, today), today), `truck ${t.unit_number}`) })),
+  );
+  const trailers = await run(
+    { table: "trailers", keyColumn: "unit_number", label: "trailer" },
+    data.trailers.map((t) => ({ key: code(t.unit_number), build: () => parsed(parseTrailerForm(formFields(t, today), today), `trailer ${t.unit_number}`) })),
+  );
+
+  const members = new Map<string, string>();
+  const memberId = async (email: string) => {
+    if (!members.has(email)) members.set(email, await memberIdByEmail(admin, organizationId, email));
+    return members.get(email)!;
+  };
+  for (const e of new Set([...data.teams.map((t) => t.managerEmail), ...data.drivers.map((x) => x.fleetManagerEmail)])) if (e) await memberId(e);
+
+  const teams = await run(
+    { table: "teams", keyColumn: "name", label: "team" },
+    data.teams.map((t) => ({
+      key: t.name,
+      build: () => parsed(parseTeamForm({ name: t.name, manager_member_id: t.managerEmail ? members.get(t.managerEmail)! : "" }), `team ${t.name}`),
+    })),
+  );
+  const drivers = await run(
+    { table: "drivers", keyColumn: "driver_number", label: "driver" },
+    data.drivers.map((x) => ({
+      key: code(x.fields.driver_number),
+      build: () =>
+        parsed(
+          parseDriverForm({
+            ...formFields(x.fields, today),
+            // A team someone archived is not pointed at again: the driver starts without one.
+            team_id: (x.team && teams[x.team]) || "",
+            fleet_manager_member_id: x.fleetManagerEmail ? members.get(x.fleetManagerEmail)! : "",
+          }),
+          `driver ${x.fields.driver_number}`,
+        ),
+    })),
+  );
+
+  created += await seedAssignments(admin, organizationId, data, { trucks, trailers, drivers }, log);
+
+  const customers = await run(
+    { table: "customers", keyColumn: "name", label: "customer" },
+    data.customers.map((c) => ({ key: c.name, build: () => parsed(parseCustomerForm(formFields(c, today)), `customer ${c.name}`) })),
+  );
+  const places = await run(
+    { table: "places", keyColumn: "name", label: "place" },
+    data.places.map((p) => ({ key: p.name, build: () => parsed(parsePlaceForm(formFields(p, today)), `place ${p.name}`) })),
+  );
+
+  return { created, ids: { trucks, trailers, teams, drivers, customers, places } };
+}
+
+/**
+ * Equipment history for drivers who have none. Open rows only for a driver
+ * who is active now and a live unit; a period that clashes with what the
+ * screens wrote meanwhile (the database's exclusion constraints) leaves that
+ * driver's history alone, with a note.
+ */
+async function seedAssignments(
+  admin: SupabaseClient,
+  organizationId: string,
+  data: SeedMasterData,
+  ids: Pick<MasterDataIds, "trucks" | "trailers" | "drivers">,
+  log: Log,
+): Promise<number> {
+  if (data.assignments.length === 0) return 0;
+  const driverIds = [...new Set(data.assignments.map((a) => ids.drivers[a.driverNumber]).filter(Boolean))];
+  if (driverIds.length === 0) return 0;
+  const state = must(
+    await admin.from("drivers").select("id, status, archived_at").eq("organization_id", organizationId).in("id", driverIds),
+    "drivers of the history",
+  ) as { id: string; status: string; archived_at: string | null }[];
+  const withHistory = new Set(
+    (must(
+      await admin.from("equipment_assignments").select("driver_id").eq("organization_id", organizationId).in("driver_id", driverIds),
+      "existing history",
+    ) as { driver_id: string }[]).map((r) => r.driver_id),
+  );
+
+  // One clock for the whole history: offsets of 0 are this moment, never later.
+  const periods = assignmentPeriods(data.assignments, new Date());
+  let created = 0;
+  for (const driverNumber of [...new Set(data.assignments.map((a) => a.driverNumber))]) {
+    const driverId = ids.drivers[driverNumber];
+    const driver = state.find((s) => s.id === driverId);
+    if (!driverId || !driver || withHistory.has(driverId)) continue;
+    const canHold = driver.status === "active" && driver.archived_at === null;
+    const rows = periods
+      .filter((p) => p.driverNumber === driverNumber)
+      .flatMap((p) => {
+        const unitId = (p.assetType === "truck" ? ids.trucks : ids.trailers)[p.unitNumber];
+        if (!unitId || (p.endedAt === null && !canHold)) return [];
+        return [
+          {
+            organization_id: organizationId,
+            driver_id: driverId,
+            asset_type: p.assetType,
+            truck_id: p.assetType === "truck" ? unitId : null,
+            trailer_id: p.assetType === "trailer" ? unitId : null,
+            started_at: p.startedAt.toISOString(),
+            ended_at: p.endedAt?.toISOString() ?? null,
+          },
+        ];
+      });
+    if (rows.length === 0) continue;
+    const res = await admin.from("equipment_assignments").insert(rows).select("id");
+    if (res.error) {
+      // 23P01: a period overlaps one written through the screens; 23505: a unit someone else holds now.
+      if (res.error.code === "23P01" || res.error.code === "23505") {
+        log.note(`left the equipment history of ${driverNumber} alone: it would overlap what is recorded now`);
+        continue;
+      }
+      throw new Error(`equipment history of ${driverNumber}: ${res.error.message}`);
+    }
+    created += rows.length;
+    log.created(`${rows.length} equipment history row${rows.length === 1 ? "" : "s"} of ${driverNumber}`);
+  }
+  return created;
+}
+
+/** Seeds both rooms after the foundation; says per room how many rows it created. */
+export async function seedMasterDataStep(ctx: SeedContext, foundation: Foundation): Promise<MasterData> {
+  const out = {} as MasterData;
+  for (const room of DEMO_ROOMS) {
+    const { id, name } = foundation.rooms[room.key];
+    const log: Log = { created: (what) => ctx.created(`${what} in ${name}`), note: (what) => console.log(`  ${what} in ${name}`) };
+    out[room.key] = await seedMasterData(ctx.svc, id, MASTER_DATA_BY_ROOM[room.key], todayIn(room.timezone), log);
+    console.log(`  ${name} master data: created ${out[room.key].created}`);
+  }
+  return out;
+}

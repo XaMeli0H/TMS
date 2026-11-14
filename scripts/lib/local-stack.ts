@@ -71,3 +71,35 @@ export function publishedPort(dockerPortOutput: string): number | null {
   const m = /:(\d+)\s*$/m.exec(dockerPortOutput.trim().split("\n")[0] ?? "");
   return m ? Number(m[1]) : null;
 }
+
+/**
+ * The one check before anything destructive (`npm run seed`, `npm run e2e`'s
+ * reset): null when the API URL in `env` (NEXT_PUBLIC_SUPABASE_URL, from
+ * .env.local) is a local host and belongs to the stack `npm run db:*` would
+ * act on, and that stack's container publishes its database port; otherwise
+ * why not. `dockerDbPort` reads the container's published port and is called
+ * only after the API port has matched, so on a mismatch no container is touched.
+ */
+export function preflightProblem(
+  opts: { env: Record<string, string | undefined>; cwd: string; repoRoot: string },
+  dockerDbPort: (container: string) => number | null,
+): string | null {
+  const apiUrl = opts.env.NEXT_PUBLIC_SUPABASE_URL;
+  if (!apiUrl) return "NEXT_PUBLIC_SUPABASE_URL is not set (locally: npm run env:local).";
+  let host: string;
+  try {
+    host = new URL(apiUrl).hostname;
+  } catch {
+    return `The API URL ${apiUrl} is not a URL.`;
+  }
+  if (host !== "localhost" && host !== "127.0.0.1" && host !== "[::1]") return `The API URL ${apiUrl} is not the local stack (localhost or 127.0.0.1).`;
+  let stack: LocalStack;
+  try {
+    stack = resolveStack(opts);
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
+  const early = stackMismatch(stack, apiUrl, stack.dbPort);
+  if (early) return early;
+  return stackMismatch(stack, apiUrl, dockerDbPort(stack.dbContainer));
+}

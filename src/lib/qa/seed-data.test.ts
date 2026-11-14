@@ -1,0 +1,170 @@
+// The demo master data (scripts/seed-data/master-data.ts) goes through the
+// same form validation as the screens, and its equipment history is one the
+// database and the screens can live with: no unit or driver holds two things
+// at once, nothing ends in the future, nobody terminated holds equipment.
+import { DEMO_MASTER_DATA, OTHER_ROOM_MASTER_DATA, assignmentPeriods, formFields, type SeedMasterData } from "../../../scripts/seed-data/master-data";
+import { parseCustomerForm } from "@/lib/customers/form";
+import { parseDriverForm } from "@/lib/drivers/form";
+import { expiryTone } from "@/lib/masterdata/expiry";
+import { parsePlaceForm } from "@/lib/places/form";
+import { timezoneForState } from "@/lib/places/timezone";
+import { parseTeamForm } from "@/lib/teams/form";
+import { parseTrailerForm } from "@/lib/trailers/form";
+import { parseTruckForm } from "@/lib/trucks/form";
+
+const d = DEMO_MASTER_DATA;
+const today = "2026-11-14";
+const ROOMS: [string, SeedMasterData][] = [
+  ["demo", DEMO_MASTER_DATA],
+  ["other", OTHER_ROOM_MASTER_DATA],
+];
+// A uuid the form accepts in place of the team and manager ids the seed resolves.
+const SOME_ID = "00000000-0000-4000-8000-000000000001";
+
+describe("demo master data", () => {
+  it("has the planned number of rows", () => {
+    expect([d.trucks.length, d.trailers.length, d.teams.length, d.drivers.length, d.customers.length, d.places.length]).toEqual([14, 16, 2, 12, 12, 25]);
+    expect(OTHER_ROOM_MASTER_DATA.trucks.map((t) => t.unit_number)).toEqual(["1041", "1042"]);
+    expect(OTHER_ROOM_MASTER_DATA.drivers).toHaveLength(1);
+  });
+
+  it.each(ROOMS)("passes the same form validation as the screens (%s room)", (_room, data) => {
+    const failures: string[] = [];
+    const check = (what: string, r: { ok: boolean; fieldErrors?: Record<string, string> }) => {
+      if (!r.ok) failures.push(`${what}: ${JSON.stringify(r.fieldErrors)}`);
+    };
+    for (const t of data.trucks) check(`truck ${t.unit_number}`, parseTruckForm(formFields(t, today), today));
+    for (const t of data.trailers) check(`trailer ${t.unit_number}`, parseTrailerForm(formFields(t, today), today));
+    for (const t of data.teams) check(`team ${t.name}`, parseTeamForm({ name: t.name, manager_member_id: t.managerEmail ? SOME_ID : "" }));
+    for (const x of data.drivers) {
+      check(`driver ${x.fields.driver_number}`, parseDriverForm({ ...formFields(x.fields, today), team_id: x.team ? SOME_ID : "", fleet_manager_member_id: x.fleetManagerEmail ? SOME_ID : "" }));
+    }
+    for (const c of data.customers) check(`customer ${c.name}`, parseCustomerForm(formFields(c, today)));
+    for (const p of data.places) check(`place ${p.name}`, parsePlaceForm(formFields(p, today)));
+    expect(failures).toEqual([]);
+  });
+
+  it.each(ROOMS)("has unique unit and driver numbers, team, customer and place names (%s room)", (_room, data) => {
+    const dupes = (xs: string[]) => xs.filter((x, i) => xs.indexOf(x) !== i);
+    expect(dupes(data.trucks.map((t) => t.unit_number.trim().toUpperCase()))).toEqual([]);
+    expect(dupes(data.trailers.map((t) => t.unit_number.trim().toUpperCase()))).toEqual([]);
+    expect(dupes(data.drivers.map((x) => x.fields.driver_number.trim().toUpperCase()))).toEqual([]);
+    expect(dupes(data.teams.map((t) => t.name))).toEqual([]);
+    expect(dupes(data.customers.map((c) => c.name))).toEqual([]);
+    expect(dupes(data.places.map((p) => p.name))).toEqual([]);
+    // MC numbers are unique among live customers of a room.
+    expect(dupes(data.customers.flatMap((c) => (c.mc_number ? [c.mc_number.replace(/\D/g, "").replace(/^0+/, "")] : [])))).toEqual([]);
+  });
+
+  it("references only teams, units and drivers it defines", () => {
+    for (const [, data] of ROOMS) {
+      const teams = new Set(data.teams.map((t) => t.name));
+      for (const x of data.drivers) if (x.team) expect(teams.has(x.team), x.team).toBe(true);
+      const drivers = new Set(data.drivers.map((x) => x.fields.driver_number));
+      const units = { truck: new Set(data.trucks.map((t) => t.unit_number)), trailer: new Set(data.trailers.map((t) => t.unit_number)) };
+      for (const a of data.assignments) {
+        expect(drivers.has(a.driverNumber), a.driverNumber).toBe(true);
+        expect(units[a.assetType].has(a.unitNumber), a.unitNumber).toBe(true);
+      }
+    }
+  });
+
+  it("gives every place a time zone from its state, except El Paso", () => {
+    for (const p of d.places) {
+      const r = parsePlaceForm(formFields(p, today));
+      expect(r.ok).toBe(true);
+      if (!r.ok) continue;
+      const tz = r.value.timezone;
+      expect(tz === timezoneForState(p.state) || (p.city === "El Paso" && tz === "America/Denver"), `${p.name} (${p.city}, ${p.state}): ${String(tz)}`).toBe(true);
+    }
+    expect(d.places.find((p) => p.city === "El Paso")?.timezone).toBe("America/Denver");
+  });
+
+  describe("equipment history", () => {
+    const now = new Date("2026-11-14T15:30:00Z");
+
+    it.each(ROOMS)("never holds one unit twice or equips a terminated driver (%s room)", (_room, data) => {
+      const rows = assignmentPeriods(data.assignments, now);
+      const status = new Map(data.drivers.map((x) => [x.fields.driver_number, x.fields.status]));
+      for (const r of rows) {
+        // Finite, never in the future, never starting after the end.
+        expect(Number.isFinite(r.startedAt.getTime()), `${r.driverNumber} ${r.unitNumber} start`).toBe(true);
+        expect(r.startedAt.getTime()).toBeLessThanOrEqual(now.getTime());
+        if (r.endedAt) {
+          expect(Number.isFinite(r.endedAt.getTime())).toBe(true);
+          expect(r.endedAt.getTime(), `${r.driverNumber} ${r.unitNumber} ends in the future`).toBeLessThanOrEqual(now.getTime());
+          expect(r.startedAt.getTime(), `${r.driverNumber} ${r.unitNumber} starts after its end`).toBeLessThan(r.endedAt.getTime());
+        } else {
+          // Open rows only for active drivers.
+          expect(status.get(r.driverNumber), `${r.driverNumber} holds ${r.unitNumber}`).toBe("active");
+        }
+      }
+      // Half-open periods [start, end), an open row runs on forever: no two rows of one unit,
+      // nor of one driver and type, overlap (closed against closed and against open).
+      const overlap = (a: (typeof rows)[number], b: (typeof rows)[number]) =>
+        a.startedAt.getTime() < (b.endedAt?.getTime() ?? Infinity) && b.startedAt.getTime() < (a.endedAt?.getTime() ?? Infinity);
+      const clashes: string[] = [];
+      for (let i = 0; i < rows.length; i++) {
+        for (let j = i + 1; j < rows.length; j++) {
+          const a = rows[i];
+          const b = rows[j];
+          const sameUnit = a.assetType === b.assetType && a.unitNumber === b.unitNumber;
+          const sameDriver = a.assetType === b.assetType && a.driverNumber === b.driverNumber;
+          if ((sameUnit || sameDriver) && overlap(a, b)) clashes.push(`${a.driverNumber}/${a.unitNumber} × ${b.driverNumber}/${b.unitNumber}`);
+        }
+      }
+      expect(clashes).toEqual([]);
+      for (const x of data.drivers.filter((x) => x.fields.status === "terminated")) {
+        expect(rows.filter((r) => r.driverNumber === x.fields.driver_number && r.endedAt === null)).toEqual([]);
+      }
+    });
+
+    it("an offset of 0 days means now, not later", () => {
+      const [r] = assignmentPeriods([{ driverNumber: "D-1", assetType: "truck", unitNumber: "1", startedDaysAgo: 3, endedDaysAgo: 0 }], now);
+      expect(r.endedAt?.getTime()).toBe(now.getTime());
+    });
+
+    it("demo room: D-101 to D-109 hold trucks 1031 to 1039 and trailers 27721 to 27729, plus four closed rows", () => {
+      const open = assignmentPeriods(d.assignments, now).filter((r) => r.endedAt === null);
+      const held = (type: "truck" | "trailer") =>
+        open
+          .filter((r) => r.assetType === type)
+          .map((r) => `${r.driverNumber}:${r.unitNumber}`)
+          .sort();
+      expect(held("truck")).toEqual(Array.from({ length: 9 }, (_, i) => `D-10${i + 1}:${1031 + i}`));
+      expect(held("trailer")).toEqual(Array.from({ length: 9 }, (_, i) => `D-10${i + 1}:${27721 + i}`));
+      expect(d.assignments.filter((a) => a.endedDaysAgo !== null)).toHaveLength(4);
+      // Truck 1040 is free: the end-to-end checks give it to a pre-hire driver.
+      expect(open.some((r) => r.unitNumber === "1040")).toBe(false);
+    });
+  });
+
+  it("has one expired and two soon-expiring truck inspections", () => {
+    const tones = d.trucks.map((t) => expiryTone(formFields(t, today).annual_inspection_expires_on || null, today));
+    expect(tones.filter((x) => x === "bad")).toHaveLength(1);
+    expect(tones.filter((x) => x === "warn")).toHaveLength(2);
+    expect(expiryTone(formFields(d.trucks.find((t) => t.unit_number === "1031")!, today).annual_inspection_expires_on, today)).toBe("bad");
+  });
+
+  it("has one expired CDL and one medical card that expires within 30 days", () => {
+    const tone = (k: "cdl_expires_on" | "medical_card_expires_on") => d.drivers.map((x) => expiryTone(formFields(x.fields, today)[k] || null, today));
+    expect(tone("cdl_expires_on").filter((x) => x === "bad")).toHaveLength(1);
+    expect(tone("cdl_expires_on").filter((x) => x === "warn")).toHaveLength(0);
+    expect(tone("medical_card_expires_on").filter((x) => x === "warn")).toHaveLength(1);
+    expect(tone("medical_card_expires_on").filter((x) => x === "bad")).toHaveLength(0);
+  });
+
+  it("has the planned statuses", () => {
+    const count = (xs: readonly { status?: string }[]) => xs.reduce<Record<string, number>>((acc, x) => ({ ...acc, [x.status!]: (acc[x.status!] ?? 0) + 1 }), {});
+    expect(count(d.trucks)).toEqual({ active: 10, needs_repair: 1, out_of_service: 1, on_hold: 1, for_sale: 1 });
+    expect(count(d.trailers)).toEqual({ active: 13, needs_repair: 1, inactive: 1, for_sale: 1 });
+    expect(count(d.drivers.map((x) => x.fields))).toEqual({ active: 9, pre_hire: 1, suspended: 1, terminated: 1 });
+    expect(count(d.customers)).toEqual({ active: 9, prospect: 1, inactive: 1, do_not_use: 1 });
+  });
+
+  it("uses only reserved phone numbers and test or local e-mail domains", () => {
+    const all = JSON.stringify([DEMO_MASTER_DATA, OTHER_ROOM_MASTER_DATA]);
+    for (const m of all.matchAll(/"(?:phone)":"([^"]*)"/g)) expect(m[1].replace(/\D/g, "")).toMatch(/^1?\d{3}55501\d{2}$/);
+    for (const m of all.matchAll(/[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+)/g)) expect(m[1]).toMatch(/\.(test|local)$/);
+  });
+});

@@ -1,11 +1,22 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// End-to-end checks against the production build on port 3200 and the local
+// End-to-end checks against the production build (E2E_PORT, 3200 by default) and the local
 // `tms` stack. `npm run e2e` resets and seeds the database first (package.json),
 // so a run never depends on a previous run's leftovers; the tests also create
 // what they change under unique names, so `npx playwright test` on an already
-// seeded database passes too. One worker: the scenarios share the seeded rooms
+// seeded database passes too.
+//
+// E2E_PORT (default 3200) is the app's port: the web server is built and
+// started on it with NEXT_PUBLIC_SITE_URL to match, and baseURL follows, so
+// another worktree with its own stack can run the suite on its own port.
+// A server already listening there is an error, not something to test:
+// E2E_REUSE_SERVER=1 reuses it on purpose (a hand run against a server you
+// started yourself from this tree). One worker: the scenarios share the seeded rooms
 // and the sign-in limiter's bucket, and the machine is often busy.
+const port = Number(process.env.E2E_PORT || 3200);
+if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`E2E_PORT must be a port number, not ${process.env.E2E_PORT}`);
+const baseURL = `http://localhost:${port}`;
+
 export default defineConfig({
   testDir: "e2e",
   workers: 1,
@@ -18,15 +29,17 @@ export default defineConfig({
   reporter: [["list"], ["html", { open: "never" }]],
   use: {
     ...devices["Desktop Chrome"],
-    baseURL: "http://localhost:3200",
+    baseURL,
     actionTimeout: 20_000,
     navigationTimeout: 45_000,
     trace: "retain-on-failure",
   },
   webServer: {
-    command: "npm run build && npm run start",
-    url: "http://localhost:3200/login",
-    reuseExistingServer: true,
+    command: `npm run build && npx next start -p ${port}`,
+    url: `${baseURL}/login`,
+    // Inlined by the build: invite links must point at this server.
+    env: { NEXT_PUBLIC_SITE_URL: baseURL },
+    reuseExistingServer: process.env.E2E_REUSE_SERVER === "1",
     // A cold production build on a loaded machine.
     timeout: 900_000,
     stdout: "ignore",

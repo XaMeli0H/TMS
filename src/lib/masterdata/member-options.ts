@@ -6,8 +6,10 @@ import { readAll } from "@/lib/supabase/paged";
 // manager): the active members of the active room, as the signed-in user sees
 // them. RLS decides visibility (members of the caller's rooms; profiles of
 // active members who share a room); the room filter decides which room.
-// Phase 0's team queries (src/lib/team/queries.ts) live on another branch;
-// once merged, the two can share one member query.
+// Not shared with the team screen's loadTeam (src/lib/team/queries.ts): that
+// one adds emails and sign-in state from Auth through the service key
+// (teamDirectory) and is meant for room admins; this picker is read by anyone
+// with edit on drivers, through RLS only, and needs names alone.
 
 export interface MemberOption {
   value: string;

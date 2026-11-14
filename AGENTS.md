@@ -48,4 +48,4 @@ TMS — система управления перевозками (transportati
 - `npm run db:start` / `db:stop` / `db:reset` / `db:status` — локальный Supabase (лишние сервисы отключены, чтобы не съедать память Docker).
 - Команды Supabase запускать через `npm run db:*` или `node scripts/supabase.mjs <args>`, никогда через голый `npx supabase`.
 - `npm run env:local` — записать `.env.local` из запущенного стека.
-- `npm run qa` — lint, typecheck, test, build, qa:rls, e2e; останавливается на первой ошибке.
+- `npm run qa` — lint, typecheck, test, build, qa:rls, e2e; останавливается на первой ошибке; `npm run e2e` и `npm run qa` сбрасывают локальную базу и заново заполняют её демо-данными.

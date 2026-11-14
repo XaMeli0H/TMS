@@ -173,7 +173,7 @@ const q = (id: string) => {
  * ends the transaction by itself after 8 s idle, so a crashed run cannot leave
  * Auth blocked.
  */
-async function holdLock(lock: string, idleTimeout = "8s"): Promise<{ release: () => Promise<void> }> {
+async function holdLock(lock: string, idleTimeout = "8s"): Promise<{ pid: number; release: () => Promise<void> }> {
   const p = spawn("docker", PSQL, { stdio: ["pipe", "pipe", "pipe"] });
   let out = "";
   let err = "";
@@ -187,9 +187,13 @@ async function holdLock(lock: string, idleTimeout = "8s"): Promise<{ release: ()
     void exited.then((code) => reject(new Error(`lock holder exited (${code}): ${err.trim()}`)));
     setTimeout(() => reject(new Error("lock not taken within 5 s")), 5000);
   });
-  p.stdin.write(`begin;\nset local idle_in_transaction_session_timeout = '${idleTimeout}';\n${lock};\n\\echo LOCKED\n`);
+  // The holder's backend pid comes first: a check can then wait on exactly this holder (pg_blocking_pids).
+  p.stdin.write(`select 'PID ' || pg_backend_pid();\nbegin;\nset local idle_in_transaction_session_timeout = '${idleTimeout}';\n${lock};\n\\echo LOCKED\n`);
   await locked;
+  const pid = Number(/PID (\d+)/.exec(out)?.[1]);
+  if (!Number.isInteger(pid)) throw new Error(`lock holder gave no pid: ${out.trim()}`);
   return {
+    pid,
     release: async () => {
       p.stdin.end("commit;\n");
       await exited;
@@ -728,7 +732,8 @@ async function main() {
         (out) => ({ ok: true as const, out }),
         (e: unknown) => ({ ok: false as const, code: (e as { code?: string }).code ?? String(e) }),
       );
-      await until(() => Number(sql("select count(*) from pg_locks where not granted and locktype = 'transactionid'")) >= 1, "the issue waits on the deactivation");
+      // Waits on this deactivation's own transaction, not on any lock somebody else holds.
+      await until(() => Number(sql(`select count(*) from pg_stat_activity where ${hold.pid} = any(pg_blocking_pids(pid))`)) >= 1, "the issue waits on the deactivation");
     } finally {
       await hold.release();
     }
