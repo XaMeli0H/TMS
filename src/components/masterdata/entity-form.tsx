@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, type ReactNode } from "react";
+import { useActionState, useState, type ReactNode } from "react";
 import { buttonClass } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { SubmitButton } from "@/components/ui/submit-button";
@@ -35,9 +35,14 @@ export function EntityForm({
   children: (s: FormState) => ReactNode;
 }) {
   const [state, formAction] = useActionState(action, EMPTY);
-  // After "saved but not recorded" the row exists: post its id and new updated_at, so Save again is an edit.
-  const postId = state.saved?.id ?? id;
-  const postUpdatedAt = state.saved?.updatedAt ?? updatedAt;
+  // After "saved but not recorded" the row exists: until the form closes, post its id and
+  // new updated_at, so a later Save is an edit of that row, also after a failed validation
+  // in between (whose state carries no `saved`). Kept across states, updated when a newer one arrives.
+  const [saved, setSaved] = useState(state.saved);
+  if (state.saved && state.saved !== saved) setSaved(state.saved);
+  const current = state.saved ?? saved;
+  const postId = current?.id ?? id;
+  const postUpdatedAt = current?.updatedAt ?? updatedAt;
   return (
     <Dialog open title={title} closeHref={closeHref} width="lg">
       <form action={formAction} noValidate className="flex flex-col gap-4">

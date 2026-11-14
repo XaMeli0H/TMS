@@ -73,16 +73,28 @@ describe("runList and tabCounts are bound to the active room (R1)", () => {
   });
 });
 
-describe("a page past the end (R2)", () => {
-  it("shows the last page instead of failing on PGRST103", async () => {
-    const queries = recordingClient((calls) => {
-      if (!isPage(calls)) return { count: 120 };
-      const [from] = rangeOf(calls) as number[];
-      return from >= 120 ? { error: { code: "PGRST103", message: "Requested range not satisfiable" }, status: 416 } : { data: [{ id: "x" }], count: 120 };
-    });
-    expect(await runList(ORG, PLAN, { page: 7 })).toEqual({ rows: [{ id: "x" }], total: 120, page: 3 });
-    const pages = queries.filter(isPage).map(rangeOf);
-    expect(pages).toEqual([
+/**
+ * PostgREST's paging as measured on the local stack (qa-rls pins it): an offset
+ * past the total is 416 PGRST103 without a count; an offset equal to the total
+ * is an empty page with the count; head counts answer the count.
+ */
+function postgrest(totalAt: () => number) {
+  return (calls: Call[]): Result => {
+    const total = totalAt();
+    if (!isPage(calls)) return { count: total };
+    const [from, to] = rangeOf(calls) as number[];
+    if (from > total) return { error: { code: "PGRST103", message: "Requested range not satisfiable" }, status: 416 };
+    const n = Math.max(0, Math.min(to, total - 1) - from + 1);
+    return { data: Array.from({ length: n }, (_, i) => ({ id: `r${from + i}` })), count: total };
+  };
+}
+
+describe("a page past the end (R2, fix round 2)", () => {
+  it("offset past the total (PGRST103): shows the last page", async () => {
+    const queries = recordingClient(postgrest(() => 120));
+    const r = await runList(ORG, PLAN, { page: 7 });
+    expect([r.total, r.page, r.rows.length]).toEqual([120, 3, 20]);
+    expect(queries.filter(isPage).map(rangeOf)).toEqual([
       [300, 349],
       [100, 149],
     ]);
@@ -91,9 +103,36 @@ describe("a page past the end (R2)", () => {
     for (const q of queries) expect(roomBound(q)).toBe(true);
   });
 
+  it("offset equal to the total (206, no rows, count): shows the last page — the only row of page 3 was archived", async () => {
+    const queries = recordingClient(postgrest(() => 100));
+    const r = await runList(ORG, PLAN, { page: 3 });
+    expect([r.total, r.page, r.rows.length]).toEqual([100, 2, 50]);
+    expect(queries.filter(isPage).map(rangeOf)).toEqual([
+      [100, 149],
+      [50, 99],
+    ]);
+  });
+
+  it("page 1 of an empty list stays page 1 without a re-query", async () => {
+    const queries = recordingClient(postgrest(() => 0));
+    expect(await runList(ORG, PLAN, { page: 1 })).toEqual({ rows: [], total: 0, page: 1 });
+    expect(queries.filter(isPage)).toHaveLength(1);
+  });
+
   it("an empty list past the end is page 1 with no rows", async () => {
-    recordingClient((calls) => (isPage(calls) ? { error: { code: "PGRST103", message: "Requested range not satisfiable" }, status: 416 } : { count: 0 }));
+    recordingClient(postgrest(() => 0));
     expect(await runList(ORG, PLAN, { page: 4 })).toEqual({ rows: [], total: 0, page: 1 });
+  });
+
+  it("rows vanishing between the count and the re-query give an empty page 1, not an error", async () => {
+    let total = 120;
+    const answer = postgrest(() => total);
+    recordingClient((calls) => {
+      const r = answer(calls);
+      if (!isPage(calls)) total = 40; // the count saw 120; the re-query of page 3 meets 40
+      return r;
+    });
+    expect(await runList(ORG, PLAN, { page: 7 })).toEqual({ rows: [], total: 0, page: 1 });
   });
 
   it("any other error still fails", async () => {
