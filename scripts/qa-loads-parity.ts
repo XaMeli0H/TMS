@@ -12,7 +12,7 @@
 import { randomBytes } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { canChangeBilling } from "../src/lib/loads/billing";
-import { advance, canCancel, type MachineLoad, stepBack, validateStopEdit } from "../src/lib/loads/status-machine";
+import { advance, canCancel, crewProblem, type MachineLoad, stepBack, validateStopEdit } from "../src/lib/loads/status-machine";
 import type { BillingStatus, LoadStatus, StopType } from "../src/types/database";
 
 process.loadEnvFile(".env.local");
@@ -88,17 +88,45 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
   const t0 = Date.now() - 3 * 3600_000;
 
   /** One advance at `at` (null = now) through both sides. */
+  /** The crew's problem as crewProblem sees it (the function checks it after the machine). */
+  const crewOf = async (id: string) => {
+    const l = must(await svc.from("loads").select("driver_id, truck_id, trailer_id").eq("id", id).single(), "read crew") as { driver_id: string | null; truck_id: string | null; trailer_id: string | null };
+    const row = async (T: string, cols: string, rid: string | null) =>
+      rid === null ? null : (must(await svc.from(T).select(cols).eq("id", rid).single(), `read ${T}`) as unknown as Record<string, string | null>);
+    const d = await row("drivers", "status, archived_at", l.driver_id);
+    const t = await row("trucks", "archived_at", l.truck_id);
+    const r = await row("trailers", "archived_at", l.trailer_id);
+    return crewProblem({ driver_status: d?.status ?? null, driver_archived_at: d?.archived_at ?? null, truck_archived_at: t?.archived_at ?? null, trailer_archived_at: r?.archived_at ?? null });
+  };
+  /** The TypeScript outcome of advancing `before` at `at`: advance's code or state, then the crew's problem; a malformed time is invalid_input (SQL) / RangeError (TS). */
+  const tsAdvance = async (id: string, before: MachineLoad, at: string, now: string) => {
+    let r: ReturnType<typeof advance>;
+    try {
+      r = advance(before, at, now);
+    } catch (e) {
+      if (e instanceof RangeError) return { code: "invalid_input" as string | null, state: before, stamp: null as string | null, stopId: null as string | null };
+      throw e;
+    }
+    if (!r.ok) return { code: r.code as string | null, state: before, stamp: null, stopId: null };
+    const crew = await crewOf(id);
+    if (crew) return { code: crew as string | null, state: before, stamp: null, stopId: null };
+    return { code: null, state: r.load, stamp: r.step.stamp as string | null, stopId: r.step.stopId };
+  };
   const stepForward = async (label: string, id: string, at: string | null) => {
     const before = await read(id);
     const now = new Date().toISOString();
-    const ts = advance(machine(before), at ?? now, now);
+    let want = await tsAdvance(id, machine(before), at ?? now, now);
     const res = (await db.rpc("advance_load", { p_org: org, p_load_id: id, p_expected_updated_at: before.load.updated_at, p_at: at })) as Res;
     const after = await read(id);
-    // A step at "now" stamps the database clock; compare the stamp the database chose.
-    let want: MachineLoad | undefined = ts.ok ? ts.load : machine(before);
-    if (ts.ok && at === null) want = { ...want, stops: machine(after).stops, delivered_at: after.load.delivered_at };
-    compare(label, { code: ts.ok ? null : ts.code, state: want }, res, after);
-    return ts.ok;
+    // A step at "now" stamps the database clock: run the TypeScript step again at
+    // exactly the value the database stamped on that step's stop, and compare
+    // everything else as it is (a stamp on the wrong stop fails).
+    if (want.code === null && at === null && want.stamp !== null) {
+      const stamped = after.stops.find((x) => x.id === want.stopId)?.[want.stamp as "arrived_at" | "departed_at"] ?? null;
+      if (stamped !== null) want = await tsAdvance(id, machine(before), new Date(Date.parse(stamped)).toISOString(), now);
+    }
+    compare(label, { code: want.code, state: want.state }, res, after);
+    return want.code === null;
   };
   const stepBackward = async (label: string, id: string) => {
     const before = await read(id);
@@ -134,6 +162,56 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
   must(await db.rpc("cancel_load", { p_org: org, p_load_id: cancelled, p_expected_updated_at: c0.load.updated_at, p_note: "Parity" }), "cancel");
   await stepForward("advance a cancelled load (no_next_step)", cancelled, null);
   await stepForward("advance a cancelled load 10 minutes ahead (time first)", cancelled, new Date(Date.now() + 10 * 60_000).toISOString());
+
+  // 2b (fix round 1, F1). Entered times: non-finite, zone-less, the 60-day bound on either side of it.
+  const DAY = 24 * 3600_000;
+  const aged = await newLoad();
+  await stepForward("advance at -infinity", aged, "-infinity");
+  await stepForward("advance at infinity", aged, "infinity");
+  await stepForward("advance 60 days and a minute back", aged, new Date(Date.now() - 60 * DAY - 60_000).toISOString());
+  await stepForward("advance 60 days less a minute back", aged, new Date(Date.now() - 60 * DAY + 60_000).toISOString());
+  await stepForward("then a step 59 days back", aged, new Date(Date.now() - 59 * DAY).toISOString());
+
+  // 2c (fix round 1, F5). The crew's problem after the machine's checks.
+  const crewLoad = async (trailer: boolean) => {
+    const driver = (must(await svc.from("drivers").insert({ organization_id: org, driver_number: `PAR-${randomBytes(3).toString("hex").toUpperCase()}`, first_name: "Cre", last_name: "W", status: "active" }).select("id").single(), "driver") as { id: string }).id;
+    const truck = (must(await svc.from("trucks").insert({ organization_id: org, unit_number: `PAR-${randomBytes(3).toString("hex").toUpperCase()}` }).select("id").single(), "truck") as { id: string }).id;
+    const trailerId = trailer ? (must(await svc.from("trailers").insert({ organization_id: org, unit_number: `PAR-${randomBytes(3).toString("hex").toUpperCase()}` }).select("id").single(), "trailer") as { id: string }).id : null;
+    const id = must(await save({ driver_id: driver, truck_id: truck, trailer_id: trailerId }, PD), "save_load") as string;
+    return { id, driver, truck, trailer: trailerId };
+  };
+  const t1 = await crewLoad(false);
+  must(await svc.from("drivers").update({ status: "terminated", terminated_on: "2026-11-01" }).eq("id", t1.driver).select("id"), "terminate");
+  await stepForward("advance with a terminated driver", t1.id, null);
+  const t2 = await crewLoad(false);
+  must(await svc.from("trucks").update({ archived_at: new Date().toISOString() }).eq("id", t2.truck).select("id"), "archive truck");
+  await stepForward("advance with an archived truck", t2.id, null);
+  const t3 = await crewLoad(true);
+  await stepForward("advance with a live trailer", t3.id, null);
+  must(await svc.from("trailers").update({ archived_at: new Date().toISOString() }).eq("id", t3.trailer as string).select("id"), "archive trailer");
+  await stepForward("advance with an archived trailer", t3.id, null);
+  await stepForward("an archived trailer and a time 10 minutes ahead (time first)", t3.id, new Date(Date.now() + 10 * 60_000).toISOString());
+
+  // 2d (fix round 1, F2/F5). Malformed routes written by the service key, from booked (crew set), assigned and en route.
+  const malformed = async (status: LoadStatus, types: StopType[]) => {
+    const id = (must(await svc.from("loads").insert({ organization_id: org, customer_id: fx.customer, ...crew }).select("id").single(), "load") as { id: string }).id;
+    for (const [i, t] of types.entries()) {
+      must(await svc.from("load_stops").insert({ organization_id: org, load_id: id, sequence: i + 1, stop_type: t, place_id: t === "pickup" ? fx.p[0] : fx.d[0], appointment_start: new Date(Date.UTC(2030, 0, 1, i)).toISOString() }).select("id"), "stop");
+    }
+    must(await svc.from("loads").update({ status }).eq("id", id).select("id"), "status");
+    return id;
+  };
+  const SHAPES: [string, StopType[]][] = [["delivery first", ["delivery", "pickup", "delivery"]], ["pickups only", ["pickup", "pickup"]], ["one pickup", ["pickup"]], ["no stops", []], ["pickup last", ["pickup", "delivery", "pickup"]]];
+  for (const [name, types] of SHAPES) {
+    scenarios++;
+    await stepForward(`${name}: advance from booked`, await malformed("booked", types), null);
+    const assigned = await malformed("assigned", types);
+    await stepForward(`${name}: advance from assigned`, assigned, null);
+    await stepBackward(`${name}: step back from assigned`, assigned);
+    const moving = await malformed("en_route_to_shipper", types);
+    await stepForward(`${name}: advance en route`, moving, null);
+    await stepBackward(`${name}: step back en route`, moving);
+  }
 
   // 3. Every refusal of stepBack.
   scenarios++;
@@ -236,13 +314,30 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
 }
 
 let exitCode = 0;
+/** Removes this run's room and user, or (with nulls) every leftover `qa-parity` room and auth user of an interrupted run. */
 const cleanup = async (orgId: string | null, userId: string | null) => {
   const rooms = orgId ? [orgId] : (must(await svc.from("organizations").select("id").like("name", `${PREFIX} %`), "list rooms") as { id: string }[]).map((r) => r.id);
-  for (const T of ["load_status_events", "load_charges", "load_stops", "loads", "equipment_assignments", "drivers", "trucks", "places", "customers"]) {
+  for (const T of ["load_status_events", "load_charges", "load_stops", "loads", "equipment_assignments", "drivers", "trucks", "trailers", "places", "customers"]) {
     if (rooms.length) must(await svc.from(T).delete().in("organization_id", rooms), `clean ${T}`);
   }
   if (rooms.length) must(await svc.from("organizations").delete().in("id", rooms), "delete rooms");
-  if (userId) await svc.auth.admin.deleteUser(userId);
+  if (userId) {
+    const { error } = await svc.auth.admin.deleteUser(userId);
+    if (error) throw new Error(`delete user: ${error.message}`);
+    return;
+  }
+  if (orgId) return;
+  for (let page = 1; ; page++) {
+    const { data, error } = await svc.auth.admin.listUsers({ page, perPage: 1000 });
+    if (error) throw new Error(`list users: ${error.message}`);
+    for (const user of data.users) {
+      if (user.email?.startsWith(`${PREFIX}-`) && user.email.endsWith("@example.test")) {
+        const del = await svc.auth.admin.deleteUser(user.id);
+        if (del.error) throw new Error(`delete user: ${del.error.message}`);
+      }
+    }
+    if (data.users.length < 1000) break;
+  }
 };
 
 async function run(): Promise<void> {

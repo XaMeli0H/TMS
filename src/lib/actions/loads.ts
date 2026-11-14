@@ -8,12 +8,12 @@ import { assertModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import { recordAuditEvent } from "@/lib/audit/log";
 import { zonedTimeToUtc } from "@/lib/format/datetime";
-import { loadErrorCode, loadErrorField } from "@/lib/loads/db-errors";
+import { loadErrorCode, loadFailure } from "@/lib/loads/db-errors";
 import { parseLoadForm, rowIndexes } from "@/lib/loads/form";
 import { estimateEmptyMiles, estimateLoadedMiles } from "@/lib/loads/miles";
-import { BILLING_STATUSES, defaultEquipment } from "@/lib/loads/model";
+import { BILLING_STATUSES, defaultEquipment, MAX_STOPS } from "@/lib/loads/model";
 import { getLoadFormOptions, getPlacesById } from "@/lib/loads/queries";
-import { ISO_INSTANT, validateStopEdit } from "@/lib/loads/status-machine";
+import { isIsoInstant, validateStopEdit } from "@/lib/loads/status-machine";
 import type { LoadFormOptions, PlaceOption } from "@/lib/loads/types";
 import { afterActionHref } from "@/lib/loads/urls";
 import type { LoadInput } from "@/lib/loads/validate";
@@ -62,30 +62,33 @@ type Current = {
   truck_id: string | null;
   delivered_at: string | null;
   updated_at: string;
+  /** The time zone of the current stop's place (the first stop not departed); null without one. */
+  current_stop_tz: string | null;
 };
-const CURRENT = "id, status, billing_status, driver_id, truck_id, delivered_at, updated_at";
+const CURRENT = "id, status, billing_status, driver_id, truck_id, delivered_at, updated_at, current_stop_tz";
 const currentLoad = (supabase: SupabaseClient, organizationId: string, id: string) =>
   readOne<Current>("load read", supabase.from("load_list").select(CURRENT).eq("organization_id", organizationId).eq("id", id).maybeSingle());
 
-/** `id` and `updated_at` of a form on an existing load, or null when either is missing or malformed. */
+/** `id` and `updated_at` (an ISO instant with offset, as the row gave it) of a form on an existing load, or null when either is missing or malformed. */
 function target(form: FormData): { id: string; updatedAt: string } | null {
   const id = form.get("id");
   const updatedAt = form.get("updated_at");
-  if (!isUuid(id) || typeof updatedAt !== "string" || updatedAt === "") return null;
+  if (!isUuid(id) || !isIsoInstant(updatedAt)) return null;
   return { id: id.toLowerCase(), updatedAt };
 }
 
-/** A database error as the form state: a field error when the error names a field the form has, else the form's error. */
-function dbFailure(error: DbError, values: Record<string, string>, what: string, fieldOf?: (field: string) => string | null): FormState {
-  const code = loadErrorCode(error);
-  if (code === null) {
-    console.error(`[loads] ${what} failed:`, error.code, error.message);
-    return { error: "save_failed", values };
-  }
-  const field = loadErrorField(error);
-  const name = field === null ? null : fieldOf ? fieldOf(field) : field;
-  return name ? { fieldErrors: { [name]: code }, values } : { error: code, values };
+/**
+ * A database error as the form state of a dialog with `dialogFields`
+ * (loadFailure): a field error only on a field the dialog has, else the form's
+ * error (fix round 1, F3). An unknown error is logged and becomes save_failed.
+ */
+function dbFailure(error: DbError, values: Record<string, string>, what: string, dialogFields: readonly string[], fieldOf?: (field: string) => string | null): FormState {
+  if (loadErrorCode(error) === null) console.error(`[loads] ${what} failed:`, error.code, error.message);
+  return loadFailure(error, values, dialogFields, fieldOf);
 }
+
+const NOTE_DIALOG = ["note"] as const;
+const CREW_DIALOG = ["driver_id", "truck_id", "trailer_id"] as const;
 
 /**
  * Records the audit row of a write that has already happened. On failure the
@@ -150,7 +153,7 @@ export async function saveLoad(_prev: FormState, form: FormData): Promise<FormSt
   const editing = rawId !== null && rawId !== "";
   const t = editing ? target(form) : null;
   if (editing && t === null) return { error: "invalid_input", values };
-  const stopRows = rowIndexes(form, "stops", 21);
+  const stopRows = rowIndexes(form, "stops", MAX_STOPS + 1);
   const postedPlaces = stopRows.map((n) => form.get(`stops.${n}.place_id`)).filter((v): v is string => typeof v === "string");
 
   let places: PlaceOption[];
@@ -235,7 +238,10 @@ export async function saveLoad(_prev: FormState, form: FormData): Promise<FormSt
     p_stops: v.stops,
     p_charges: v.charges,
   });
-  if (error) return dbFailure(error, values, "save", fieldOf);
+  if (error) {
+    const dialog = ["customer_id", ...LOAD_FIELDS, "stops", ...stopRows.flatMap((n) => [`stops.${n}.stop_type`, `stops.${n}.place_id`])];
+    return dbFailure(error, values, "save", dialog, fieldOf);
+  }
   const loadId = data as string;
 
   let failed: FormState | null;
@@ -297,7 +303,7 @@ export async function assignLoad(_prev: FormState, form: FormData): Promise<Form
     p_truck_id: units.truck_id,
     p_trailer_id: units.trailer_id,
   });
-  if (error) return dbFailure(error, values, "assign");
+  if (error) return dbFailure(error, values, "assign", CREW_DIALOG);
   const failed = await audited(supabase, organizationId, t.id, "assign", { driver_id: chosen.driver_id, truck_id: units.truck_id, trailer_id: units.trailer_id }, values);
   if (failed) return failed;
   revalidate();
@@ -306,46 +312,34 @@ export async function assignLoad(_prev: FormState, form: FormData): Promise<Form
 
 // ── Status ─────────────────────────────────────────────────────────────────
 
-const TIME_CODES = new Set(["time_in_future", "time_before_previous"]);
+const TIME_CODES = new Set(["time_in_future", "time_before_previous", "time_too_old"]);
 
 /**
- * Take the next step. The time is `at` (an ISO instant with offset, the
- * dialog's untouched default), else `at_local` read in the zone `at_tz` (the
- * stop's place), else now. A local time the clocks skip is a field error.
+ * Take the next step. The step's time, from exactly one of:
+ *  - `at`: an ISO instant with an offset (the dialog's untouched default);
+ *  - `at_local` ("YYYY-MM-DDTHH:mm"): read in the time zone of the current
+ *    stop's place, which the server reads itself (fix round 1, F4; the room's
+ *    zone when there is no current stop). A posted `at_tz` is not used: when
+ *    present it must equal that zone, else the form is refused (invalid_input),
+ *    because the dialog then showed the time in another zone;
+ *  - neither: now.
+ * Both `at` and `at_local` → invalid_input (no silent precedence). A local
+ * time the clocks skip is a field error (nonexistent_time). Field errors land
+ * on `at_local` (time codes); every other refusal, a crew problem included,
+ * is the form's error: the dialog has no crew fields (F3).
  */
 export async function advanceLoad(_prev: FormState, form: FormData): Promise<FormState> {
   const s = await assertModule("loads", "edit");
   const values = formValues(form);
   const t = target(form);
   if (!t) return { error: "invalid_input", values };
-
-  let at: string | null = null;
-  const iso = form.get("at");
-  const local = form.get("at_local");
-  if (typeof iso === "string" && iso.trim() !== "") {
-    if (!ISO_INSTANT.test(iso.trim()) || Number.isNaN(Date.parse(iso.trim()))) return { fieldErrors: { at_local: "invalid" }, values };
-    at = iso.trim();
-  } else if (typeof local === "string" && local.trim() !== "") {
-    const tz = form.get("at_tz");
-    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(local.trim()) || typeof tz !== "string") return { fieldErrors: { at_local: "invalid" }, values };
-    let utc: string | null;
-    try {
-      utc = zonedTimeToUtc(local.trim(), tz);
-    } catch {
-      return { fieldErrors: { at_local: "invalid" }, values };
-    }
-    if (utc === null) {
-      const day = (() => {
-        try {
-          return zonedTimeToUtc(`${local.trim().slice(0, 10)}T12:00`, tz);
-        } catch {
-          return null;
-        }
-      })();
-      return { fieldErrors: { at_local: day === null ? "invalid" : "nonexistent_time" }, values };
-    }
-    at = utc;
-  }
+  const isoRaw = form.get("at");
+  const localRaw = form.get("at_local");
+  const iso = typeof isoRaw === "string" ? isoRaw.trim() : "";
+  const local = typeof localRaw === "string" ? localRaw.trim() : "";
+  if (iso !== "" && local !== "") return { error: "invalid_input", values };
+  if (iso !== "" && !isIsoInstant(iso)) return { fieldErrors: { at_local: "invalid" }, values };
+  if (local !== "" && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(local)) return { fieldErrors: { at_local: "invalid" }, values };
 
   const organizationId = s.organization.id;
   const supabase = await createClient();
@@ -358,11 +352,21 @@ export async function advanceLoad(_prev: FormState, form: FormData): Promise<For
   if (!cur) return { error: "not_found", values };
   if (cur.updated_at !== t.updatedAt) return { error: "stale_record", values };
 
+  let at: string | null = iso === "" ? null : iso;
+  if (local !== "") {
+    const tz = cur.current_stop_tz ?? s.timezone;
+    const posted = form.get("at_tz");
+    if (typeof posted === "string" && posted !== "" && posted !== tz) return { error: "invalid_input", values };
+    const utc = zonedTimeToUtc(local, tz);
+    if (utc === null) return { fieldErrors: { at_local: zonedTimeToUtc(`${local.slice(0, 10)}T12:00`, tz) === null ? "invalid" : "nonexistent_time" }, values };
+    at = utc;
+  }
+
   const { data, error } = await supabase.rpc("advance_load", { p_org: organizationId, p_load_id: t.id, p_expected_updated_at: t.updatedAt, p_at: at });
   if (error) {
     const code = loadErrorCode(error);
     if (code !== null && TIME_CODES.has(code)) return { fieldErrors: { at_local: code }, values };
-    return dbFailure(error, values, "advance");
+    return dbFailure(error, values, "advance", []);
   }
   const failed = await audited(supabase, organizationId, t.id, "advance", { from: cur.status, to: data as LoadStatus, note: null }, values);
   if (failed) return failed;
@@ -392,7 +396,7 @@ export async function stepBackLoad(_prev: FormState, form: FormData): Promise<Fo
   const { data, error } = await supabase.rpc("step_back_load", { p_org: organizationId, p_load_id: t.id, p_expected_updated_at: t.updatedAt, p_note: n.note });
   if (error) {
     if (loadErrorCode(error) === "note_required") return { fieldErrors: { note: "note_required" }, values };
-    return dbFailure(error, values, "step back");
+    return dbFailure(error, values, "step back", NOTE_DIALOG);
   }
   const failed = await audited(supabase, organizationId, t.id, "step_back", { from: cur.status, to: data as LoadStatus, note: n.note }, values);
   if (failed) return failed;
@@ -422,7 +426,7 @@ export async function cancelLoad(_prev: FormState, form: FormData): Promise<Form
   const { error } = await supabase.rpc("cancel_load", { p_org: organizationId, p_load_id: t.id, p_expected_updated_at: t.updatedAt, p_note: n.note });
   if (error) {
     if (loadErrorCode(error) === "note_required") return { fieldErrors: { note: "note_required" }, values };
-    return dbFailure(error, values, "cancel");
+    return dbFailure(error, values, "cancel", NOTE_DIALOG);
   }
   const failed = await audited(supabase, organizationId, t.id, "cancel", { from: cur.status, to: "cancelled", note: n.note }, values);
   if (failed) return failed;
@@ -468,7 +472,7 @@ export async function setLoadBillingStatus(_prev: FormState, form: FormData): Pr
   });
   if (error) {
     if (loadErrorCode(error) === "note_required") return { fieldErrors: { note: "note_required" }, values };
-    return dbFailure(error, values, "billing status");
+    return dbFailure(error, values, "billing status", ["note", "to"]);
   }
   const failed = await audited(supabase, organizationId, t.id, "billing_status", { from: cur.billing_status, to, note: n.note === "" ? null : n.note }, values);
   if (failed) return failed;

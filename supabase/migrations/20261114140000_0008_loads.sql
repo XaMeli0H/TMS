@@ -777,11 +777,15 @@ end $$;
 --       constraint trigger: stops_invalid);
 --   (d) sequences are rewritten only inside one call: the deferred unique key
 --       refuses duplicates, check_load_state refuses gaps at commit;
---   (e) references set or changed must be live: an active member as
---       dispatcher or sales rep (check_load_members: invalid_choice), a driver
---       not terminated or archived (driver_inactive), a truck or trailer not
---       archived (asset_archived) (sync_load_assignment); the column name is
---       the error's DETAIL. An unchanged reference is not judged.
+--   (e) references set or changed must be live: a customer of the room,
+--       neither archived nor do-not-use, and an active member as dispatcher or
+--       sales rep (check_load_references: invalid_choice); a place of the room,
+--       not archived, for a new or moved stop (check_load_stop_place:
+--       invalid_choice; a banned place is allowed); a driver not terminated or
+--       archived (driver_inactive), a truck or trailer not archived
+--       (asset_archived) (sync_load_assignment); the column name is the
+--       error's DETAIL (save_load turns a stop's into stops.<i>.place_id). An
+--       unchanged reference is not judged.
 --   A direct write of a stop or charge also bumps the load's updated_at
 --   (touch_load_on_child_change), so a form opened before it is stale.
 --
@@ -795,6 +799,14 @@ end $$;
 --      checks; terminating a driver or archiving a unit takes these rows and
 --      never a load, so no cycle);
 --   3. stop and charge rows (updates, inserts, deletes).
+-- Entered times (advance_load): finite (invalid_input otherwise), at most 5
+-- minutes after the clock (time_in_future), not before the latest stamp
+-- (time_before_previous), at most 60 days (1440 hours, not calendar days)
+-- before the clock (time_too_old), in that order; the same rule as the pure
+-- stepTimeProblem. A timestamptz cannot tell whether the client sent a zone
+-- (a zone-less value is read in the session's zone): the action is the place
+-- that refuses a zone-less string. Earlier than the load's creation or its
+-- assigned event is allowed: loads are entered after the fact.
 -- p_expected_updated_at is compared after the lock. Times (the clock, an
 -- entered time, stamps, occurred_at, recorded_at) are clock_timestamp() read
 -- after the locks and truncated to milliseconds, as JavaScript compares them:
@@ -862,8 +874,8 @@ begin
 end;
 $$;
 
--- Before insert or update of dispatcher_member_id, sales_rep_member_id on loads.
-create or replace function public.check_load_members()
+-- Before insert or update of customer_id, dispatcher_member_id, sales_rep_member_id on loads.
+create or replace function public.check_load_references()
 returns trigger
 language plpgsql
 security definer
@@ -872,6 +884,13 @@ as $$
 begin
   if pg_catalog.current_setting('role', true) is distinct from 'authenticated' then
     return new;
+  end if;
+  -- A customer of the room, neither archived nor do-not-use (an unknown or another room's id included).
+  if (tg_op = 'INSERT' or new.customer_id is distinct from old.customer_id)
+     and not exists (select 1 from public.customers c
+                      where c.organization_id = new.organization_id and c.id = new.customer_id
+                        and c.archived_at is null and c.status <> 'do_not_use') then
+    raise exception 'invalid_choice' using detail = 'customer_id';
   end if;
   if new.dispatcher_member_id is not null
      and (tg_op = 'INSERT' or new.dispatcher_member_id is distinct from old.dispatcher_member_id)
@@ -884,6 +903,27 @@ begin
      and exists (select 1 from public.organization_members m
                   where m.organization_id = new.organization_id and m.id = new.sales_rep_member_id and not m.is_active) then
     raise exception 'invalid_choice' using detail = 'sales_rep_member_id';
+  end if;
+  return new;
+end;
+$$;
+
+-- Before insert or update of place_id on load_stops: a new or moved stop is at
+-- a place of the room that is not archived (banned is allowed: the screens mark it).
+create or replace function public.check_load_stop_place()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if pg_catalog.current_setting('role', true) is distinct from 'authenticated' then
+    return new;
+  end if;
+  if (tg_op = 'INSERT' or new.place_id is distinct from old.place_id)
+     and not exists (select 1 from public.places p
+                      where p.organization_id = new.organization_id and p.id = new.place_id and p.archived_at is null) then
+    raise exception 'invalid_choice' using detail = 'place_id';
   end if;
   return new;
 end;
@@ -1233,7 +1273,8 @@ end;
 $$;
 
 revoke all on function public.sync_load_assignment() from public, anon, authenticated;
-revoke all on function public.check_load_members() from public, anon, authenticated;
+revoke all on function public.check_load_references() from public, anon, authenticated;
+revoke all on function public.check_load_stop_place() from public, anon, authenticated;
 revoke all on function public.guard_load_row() from public, anon, authenticated;
 revoke all on function public.guard_load_stops() from public, anon, authenticated;
 revoke all on function public.guard_load_charges() from public, anon, authenticated;
@@ -1241,9 +1282,10 @@ revoke all on function public.touch_load_on_child_change() from public, anon, au
 revoke all on function public.check_load_state() from public, anon, authenticated;
 revoke all on function public.log_load_status_change() from public, anon, authenticated;
 
-create trigger loads_check_members
-  before insert or update of dispatcher_member_id, sales_rep_member_id on public.loads
-  for each row execute function public.check_load_members();
+-- After loads_assign_load_number (by name), which refuses a caller without loads:edit first.
+create trigger loads_check_references
+  before insert or update of customer_id, dispatcher_member_id, sales_rep_member_id on public.loads
+  for each row execute function public.check_load_references();
 create trigger loads_guard_row
   before update on public.loads
   for each row execute function public.guard_load_row();
@@ -1269,10 +1311,17 @@ create constraint trigger loads_check_state
 create trigger load_stops_guard
   before insert or update or delete on public.load_stops
   for each row execute function public.guard_load_stops();
+-- After load_stops_guard (by name), so a caller without loads:edit is refused before any place is looked up.
+create trigger load_stops_place_check
+  before insert or update of place_id on public.load_stops
+  for each row execute function public.check_load_stop_place();
 create trigger load_stops_touch_load
   after insert or update or delete on public.load_stops
   for each row execute function public.touch_load_on_child_change();
-create constraint trigger load_stops_check_state
+-- Named to sort before the deferred unique key's internal trigger
+-- (Unique_ConstraintTrigger_…): triggers of one event fire in name order, so a
+-- duplicate or a gap is answered stops_invalid, not 23505.
+create constraint trigger "Check_load_stops_state"
   after insert or update or delete on public.load_stops
   deferrable initially deferred
   for each row execute function public.check_load_state();
@@ -1467,19 +1516,26 @@ begin
     end if;
   end loop;
 
-  -- 1. Time (stepTimeProblem).
+  -- 1. Time (stepTimeProblem): finite, then future, before the latest stamp, too old.
+  if not pg_catalog.isfinite(v_at) then
+    raise exception 'invalid_input' using detail = 'p_at';
+  end if;
   if v_at > v_now + interval '5 minutes' then
     raise exception 'time_in_future';
   end if;
   if v_latest is not null and v_at < pg_catalog.date_trunc('milliseconds', v_latest) then
     raise exception 'time_before_previous';
   end if;
+  if v_at < v_now - interval '1440 hours' then
+    raise exception 'time_too_old';
+  end if;
 
-  -- 2. The next step (nextStep).
-  if v.status = 'booked' then
+  -- 2. The next step (nextStep). A route that is not pickup first … delivery
+  -- last does not move from any status, booked included.
+  if not (v_n >= 2 and v_types[1] = 'pickup' and v_types[v_n] = 'delivery') then
+    v_to := null;
+  elsif v.status = 'booked' then
     v_to := 'assigned';
-  elsif not (v_n >= 2 and v_types[1] = 'pickup' and v_types[v_n] = 'delivery') then
-    v_to := null; -- a route that is not pickup first … delivery last does not move
   elsif v.status = 'assigned' then
     v_to := 'en_route_to_shipper';
   elsif v_i is null then
@@ -1753,6 +1809,8 @@ declare
   v_j int;
   v_count int;
   v_charges jsonb := coalesce(p_charges, '[]'::jsonb);
+  v_msg text;
+  v_detail text;
   v_posted jsonb;
   v_stored jsonb;
   e jsonb;
@@ -1911,6 +1969,7 @@ begin
 
   for v_k in 1 .. v_m loop
     e := p_stops -> (v_k - 1);
+    begin
     if v_sid[v_k] is null then
       insert into public.load_stops (organization_id, load_id, sequence, stop_type, place_id, appointment_start, appointment_end, reference, notes)
       values (p_org, v_id, v_k, e ->> 'stop_type', (e ->> 'place_id')::uuid, (e ->> 'appointment_start')::timestamptz,
@@ -1926,6 +1985,14 @@ begin
         raise exception 'stops_invalid' using detail = 'stops';
       end if;
     end if;
+    exception when raise_exception then
+      -- check_load_stop_place names the column; the form needs the row.
+      get stacked diagnostics v_msg = message_text, v_detail = pg_exception_detail;
+      if v_msg = 'invalid_choice' and v_detail = 'place_id' then
+        raise exception 'invalid_choice' using detail = 'stops.' || (v_k - 1) || '.place_id';
+      end if;
+      raise;
+    end;
   end loop;
 
   -- Charges (unchanged while billed or paid: checked above, nothing to write).
@@ -2221,7 +2288,7 @@ begin
   end loop;
   -- Trigger functions and internal helpers: no client role.
   foreach f in array array[
-    'public.sync_load_assignment()', 'public.check_load_members()', 'public.guard_load_row()', 'public.guard_load_stops()',
+    'public.sync_load_assignment()', 'public.check_load_references()', 'public.check_load_stop_place()', 'public.guard_load_row()', 'public.guard_load_stops()',
     'public.guard_load_charges()', 'public.touch_load_on_child_change()', 'public.check_load_state()', 'public.log_load_status_change()',
     'public.lock_load_for_change(uuid, uuid, timestamptz, boolean)', 'public.load_crew_problem(uuid, uuid, uuid, uuid)',
     'public.set_status_intent(uuid, timestamptz, text, uuid)', 'public.load_like_literal(text)'] loop
@@ -2233,7 +2300,7 @@ begin
   if exists (
     select 1 from pg_proc p
      where p.pronamespace = 'public'::regnamespace
-       and p.proname in ('sync_load_assignment', 'check_load_members', 'guard_load_row', 'guard_load_stops', 'guard_load_charges',
+       and p.proname in ('sync_load_assignment', 'check_load_references', 'check_load_stop_place', 'guard_load_row', 'guard_load_stops', 'guard_load_charges',
                          'touch_load_on_child_change', 'check_load_state', 'log_load_status_change', 'lock_load_for_change',
                          'load_crew_problem', 'set_status_intent', 'load_like_literal', 'save_load', 'assign_load', 'advance_load',
                          'step_back_load', 'cancel_load', 'set_load_billing_status', 'load_form_options', 'search_load_customers',
@@ -2246,7 +2313,7 @@ begin
     select 1 from pg_proc p
      where p.pronamespace = 'public'::regnamespace
        and ((p.proname in ('guard_load_row', 'guard_load_stops', 'guard_load_charges', 'save_load', 'load_like_literal') and p.prosecdef)
-         or (p.proname in ('sync_load_assignment', 'check_load_members', 'touch_load_on_child_change', 'check_load_state',
+         or (p.proname in ('sync_load_assignment', 'check_load_references', 'check_load_stop_place', 'touch_load_on_child_change', 'check_load_state',
                            'log_load_status_change', 'lock_load_for_change', 'load_crew_problem', 'set_status_intent', 'assign_load',
                            'advance_load', 'step_back_load', 'cancel_load', 'set_load_billing_status', 'load_form_options',
                            'search_load_customers', 'search_load_places', 'load_places_by_id', 'load_filter_customers') and not p.prosecdef))

@@ -80,6 +80,10 @@ export const CASES = [
   { table: "loads", module: "loads", custom: loadDirectWritesCase, sweep: true },
   { table: "loads", module: "loads", custom: loadEventNamesCase, sweep: true },
   { table: "loads", module: "loads", custom: loadConcurrencyCase, sweep: true },
+  // ── Phase 2 Task 3, fix round 1 ──
+  { table: "loads", module: "loads", custom: loadEnteredTimesCase, sweep: true },
+  { table: "loads", module: "loads", custom: loadMalformedRouteCase, sweep: true },
+  { table: "loads", module: "loads", custom: loadReferencesAtSaveCase, sweep: true },
   { table: "load_stops", module: "loads", prepare: loadFixtures, insertRow: loadStopRow, patch: { notes: "qa" } },
   { table: "load_charges", module: "loads", prepare: loadFixtures, insertRow: loadChargeRow, patch: { description: "qa" } },
   { table: "load_status_events", module: "loads", custom: loadEventsCase, sweep: true },
@@ -1462,9 +1466,12 @@ async function loadColumnsCase(ctx) {
     delete row.appointment_start;
     denied(await u.ownerA.db.from("load_stops").insert(row), ["23502"]);
   });
-  // Both deferred checks run at commit: the unique key (23505) or Task 3's sequence check (P0001 stops_invalid), whichever fires first.
-  await check("two stops with the same sequence on one load are refused (23505 or stops_invalid)", async () =>
-    denied(await u.ownerA.db.from("load_stops").insert([{ ...stopBase, sequence: 30 }, { ...stopBase, sequence: 30 }]), ["23505", "P0001"]));
+  // Task 3's deferred sequence check fires before the unique key's (its trigger name sorts first): stops_invalid, not 23505.
+  await check("two stops with the same sequence on one load are refused (stops_invalid)", async () => {
+    const r = await u.ownerA.db.from("load_stops").insert([{ ...stopBase, sequence: 30 }, { ...stopBase, sequence: 30 }]);
+    denied(r, ["P0001"]);
+    if (r.error.message !== "stops_invalid") throw new Error(`got ${r.error.message}`);
+  });
   for (const [label, row] of [
     ["a negative charge", { amount_cents: -1 }],
     ["an unknown charge kind", { kind: "tip" }],
@@ -1506,8 +1513,13 @@ async function loadReferencesCase(ctx) {
   const memberA = await memberIdOf(ctx, A, u.ownerA.id);
   const insert = (db, row) => db.from("loads").insert({ ...loadRow(A), ...row }).select("id").single();
 
+  // Task 3 fix round 1 (F6): a customer of another room is answered invalid_choice (P0001) before the foreign key.
+  await check("owner A inserts a load with room B's customer → invalid_choice on customer_id", async () => {
+    const r = await insert(u.ownerA.db, { customer_id: b.customer });
+    denied(r, ["P0001"]);
+    if (r.error.message !== "invalid_choice" || r.error.details !== "customer_id") throw new Error(JSON.stringify(r.error));
+  });
   for (const [label, row] of [
-    ["customer", { customer_id: b.customer }],
     ["driver", { driver_id: b.driver }],
     ["truck", { truck_id: b.truck }],
     ["trailer", { trailer_id: b.trailer }],
@@ -1521,12 +1533,12 @@ async function loadReferencesCase(ctx) {
   const good = await insert(u.ownerA.db, { driver_id: a.driver, trailer_id: a.trailer, dispatcher_member_id: memberA, sales_rep_member_id: memberA });
   await check("a load of A with A's driver, trailer and members is accepted", async () => ok(good));
   await check("a booked load of A with A's truck and no driver is accepted", async () => ok(await insert(u.ownerA.db, { truck_id: a.truck })));
-  await check("moving that load to room B's customer or driver by update is refused (23503)", async () => {
-    denied(await u.ownerA.db.from("loads").update({ customer_id: b.customer }).eq("id", good.data.id), ["23503"]);
+  await check("moving that load to room B's customer (invalid_choice) or driver (23503) by update is refused", async () => {
+    denied(await u.ownerA.db.from("loads").update({ customer_id: b.customer }).eq("id", good.data.id), ["P0001"]); // invalid_choice (Task 3 F6)
     denied(await u.ownerA.db.from("loads").update({ driver_id: b.driver }).eq("id", good.data.id), ["23503"]);
   });
   const stop = { organization_id: A, load_id: good.data.id, sequence: 1, stop_type: "pickup", place_id: a.pickup, appointment_start: "2030-03-04T14:00:00Z" };
-  await check("a stop of A at room B's place is refused (23503)", async () => denied(await u.ownerA.db.from("load_stops").insert({ ...stop, place_id: b.pickup }), ["23503"]));
+  await check("a stop of A at room B's place is refused (invalid_choice, Task 3 F6)", async () => denied(await u.ownerA.db.from("load_stops").insert({ ...stop, place_id: b.pickup }), ["P0001"]));
   await check("a stop of A on room B's load is refused (23503)", async () => denied(await u.ownerA.db.from("load_stops").insert({ ...stop, load_id: b.load }), ["23503"]));
   await check("a stop or charge filed under room B is refused for owner A (42501)", async () => {
     denied(await u.ownerA.db.from("load_stops").insert({ ...stop, organization_id: B, load_id: b.load, place_id: b.pickup }));
@@ -1535,9 +1547,9 @@ async function loadReferencesCase(ctx) {
   await check("a charge of A on room B's load is refused (23503)", async () =>
     denied(await u.ownerA.db.from("load_charges").insert({ organization_id: A, load_id: b.load, kind: "misc", amount_cents: 1 }), ["23503"]));
   const placed = await u.ownerA.db.from("load_stops").insert(stop).select("id").single();
-  await check("a stop of A at A's place is accepted; moving it to B's place is refused (23503)", async () => {
+  await check("a stop of A at A's place is accepted; moving it to B's place is refused (invalid_choice, Task 3 F6)", async () => {
     ok(placed);
-    denied(await u.ownerA.db.from("load_stops").update({ place_id: b.pickup }).eq("id", placed.data.id), ["23503"]);
+    denied(await u.ownerA.db.from("load_stops").update({ place_id: b.pickup }).eq("id", placed.data.id), ["P0001"]);
   });
 }
 
@@ -2990,8 +3002,7 @@ async function loadDirectWritesCase(ctx) {
     const [, d] = await ltStops(ctx, id);
     ltRefused(await db.from("load_stops").insert({ organization_id: A, load_id: id, sequence: 4, stop_type: "delivery", place_id: D[1], appointment_start: ltAt(5) }), "stops_invalid");
     ltRefused(await db.from("load_stops").update({ sequence: 5 }).eq("id", d.id), "stops_invalid");
-    const dup = await db.from("load_stops").insert({ organization_id: A, load_id: id, sequence: 2, stop_type: "delivery", place_id: D[1], appointment_start: ltAt(5) });
-    if (!dup.error || !["23505", "P0001"].includes(dup.error.code)) throw new Error(`duplicate: ${JSON.stringify(dup.error ?? dup.data)}`);
+    ltRefused(await db.from("load_stops").insert({ organization_id: A, load_id: id, sequence: 2, stop_type: "delivery", place_id: D[1], appointment_start: ltAt(5) }), "stops_invalid");
     ltOk(await db.from("load_stops").insert({ organization_id: A, load_id: id, sequence: 3, stop_type: "delivery", place_id: D[1], appointment_start: ltAt(5) }).select("id"), "the next number");
   });
 
@@ -3075,7 +3086,7 @@ async function loadConcurrencyCase(ctx) {
   const { svc, A, u, check } = ctx;
   const fx = await ltFixtures(ctx);
   const db = u.ownerA.db;
-  const ROUNDS = 4;
+  const ROUNDS = 6;
   const race = async (label, setup, ops, exactlyOne = true) => {
     await check(label, async () => {
       const outcomes = [];
@@ -3089,6 +3100,8 @@ async function loadConcurrencyCase(ctx) {
           if (okCount !== 1) throw new Error(`round ${r}: ${okCount} succeeded: ${JSON.stringify(rs.map((x) => x.error?.message ?? "ok"))}`);
         }
         await ltAssertConsistent(ctx, id);
+        const after = await ltRow(ctx, id);
+        if (["billed", "paid"].includes(after.billing_status) && (await ltCharges(ctx, id)).some((c) => c.amount_cents === 123456)) throw new Error("a charge changed on a billed load");
         outcomes.push(rs.map((x) => x.error?.message ?? "ok").join(" / "));
       }
       const tally = Object.entries(outcomes.reduce((m, o) => ({ ...m, [o]: (m[o] ?? 0) + 1 }), {})).map(([o, n]) => `${n}× ${o}`).join("; ");
@@ -3110,6 +3123,26 @@ async function loadConcurrencyCase(ctx) {
   await race("assign versus advance (same expected value): exactly one wins", () => ltNew(ctx), [
     adv,
     (id, l) => db.rpc("assign_load", { p_org: A, p_load_id: id, p_expected_updated_at: l.updated_at, p_driver_id: l.driver_id, p_truck_id: null, p_trailer_id: null }),
+  ]);
+  // Fix round 1: the two races the reviewer ran by hand.
+  const delivered = async (billing = "not_ready") => {
+    const id = await ltNew(ctx, { charges: [{ id: null, kind: "linehaul", amount_cents: 100000, description: null }] });
+    await ltWalk(ctx, id, 6);
+    if (billing !== "not_ready") loadMust(await svc.from("loads").update({ billing_status: billing }).eq("id", id).select("id").single(), "set billing");
+    return id;
+  };
+  await race("billing versus step back on a delivered load (same expected value): exactly one wins", () => delivered(), [
+    (id, l) => db.rpc("set_load_billing_status", { p_org: A, p_load_id: id, p_expected_updated_at: l.updated_at, p_to: "ready_to_bill", p_note: null }),
+    (id, l) => db.rpc("step_back_load", { p_org: A, p_load_id: id, p_expected_updated_at: l.updated_at, p_note: "Race" }),
+  ]);
+  await race("a direct charge write versus billing it: exactly one wins, never a changed charge on a billed load", () => delivered("ready_to_bill"), [
+    (id, l) => db.rpc("set_load_billing_status", { p_org: A, p_load_id: id, p_expected_updated_at: l.updated_at, p_to: "billed", p_note: null }),
+    async (id) => {
+      const [c] = await ltCharges(ctx, id);
+      const r = await db.from("load_charges").update({ amount_cents: 123456 }).eq("id", c.id).select("id");
+      if (!r.error && r.data.length === 0) return { data: null, error: { code: "P0001", message: "not_found" } };
+      return r;
+    },
   ]);
   await race(
     "the driver terminated while the load advances: advanced before, or driver_inactive",
@@ -3136,4 +3169,119 @@ async function loadConcurrencyCase(ctx) {
     }],
     false,
   );
+}
+
+// ── Fix round 1 ──────────────────────────────────────────────────────────
+
+// F1: an entered time is finite, at most 5 minutes ahead, not before the
+// latest stamp, and at most 60 days back (time_too_old). Earlier than the load's
+// creation or its assigned event is fine (loads are entered after the fact).
+async function loadEnteredTimesCase(ctx) {
+  const { check } = ctx;
+  const DAY = 24 * 60 * MIN;
+  await check("60 days back plus a minute → time_too_old; 1900 → time_too_old; minus a minute → ok, earlier than the load's creation", async () => {
+    const id = await ltNew(ctx);
+    ltRefused(await ltAdvance(ctx, id, ltIso(-60 * DAY - MIN)), "time_too_old");
+    ltRefused(await ltAdvance(ctx, id, "1900-01-01T00:00:00Z"), "time_too_old");
+    if (ltOk(await ltAdvance(ctx, id, ltIso(-60 * DAY + MIN))) !== "en_route_to_shipper") throw new Error("not advanced");
+    const e = (await ltEvents(ctx, id)).find((x) => x.to_status === "en_route_to_shipper");
+    if (Date.parse(e.occurred_at) > Date.now() - 59 * DAY) throw new Error(`occurred_at ${e.occurred_at}`);
+  });
+  await check("non-finite times are refused (invalid_input), whatever the stamps", async () => {
+    const id = await ltNew(ctx);
+    for (const at of ["-infinity", "infinity"]) ltRefused(await ltAdvance(ctx, id, at), "invalid_input");
+    if ((await ltRow(ctx, id)).status !== "assigned") throw new Error("moved");
+  });
+  await check("order: future before stamp before age", async () => {
+    const id = await ltNew(ctx);
+    for (const at of [ltIso(-50 * DAY), ltIso(-50 * DAY + MIN)]) ltOk(await ltAdvance(ctx, id, at), "walk");
+    ltRefused(await ltAdvance(ctx, id, ltIso(-70 * DAY)), "time_before_previous");
+    ltRefused(await ltAdvance(ctx, id, ltIso(10 * MIN)), "time_in_future");
+  });
+}
+
+// F2: a malformed route does not move from any status, booked included
+// (no_next_step); assigning a crew to it is refused at commit (stops_invalid).
+async function loadMalformedRouteCase(ctx) {
+  const { svc, A, check } = ctx;
+  const fx = await ltFixtures(ctx);
+  const db = ctx.u.ownerA.db;
+  /** A load of A written by the service key: status, crew and the stop types given. */
+  const make = async (status, types, crew = true) => {
+    const id = loadMust(await svc.from("loads").insert({ organization_id: A, customer_id: fx.customer, ...(crew ? { driver_id: fx.drivers[0], truck_id: fx.trucks[0] } : {}) }).select("id").single(), "load").id;
+    for (const [i, t] of types.entries()) {
+      loadMust(await svc.from("load_stops").insert({ organization_id: A, load_id: id, sequence: i + 1, stop_type: t, place_id: t === "pickup" ? fx.pickups[0] : fx.deliveries[0], appointment_start: ltAt(i + 1) }).select("id").single(), "stop");
+    }
+    loadMust(await svc.from("loads").update({ status }).eq("id", id).select("id").single(), "status");
+    return id;
+  };
+  for (const [label, types] of [["delivery first", ["delivery", "pickup", "delivery"]], ["pickups only", ["pickup", "pickup"]], ["one stop", ["pickup"]], ["no stops", []], ["pickup last", ["pickup", "delivery", "pickup"]]]) {
+    await check(`${label}: advance_load answers no_next_step from booked (crew set) and from assigned`, async () => {
+      ltRefused(await ltAdvance(ctx, await make("booked", types)), "no_next_step");
+      ltRefused(await ltAdvance(ctx, await make("assigned", types)), "no_next_step");
+    });
+  }
+  await check("assigning a crew to a booked load with a malformed route: assign_load and a direct write answer stops_invalid", async () => {
+    const id = await make("booked", ["delivery", "pickup"], false);
+    ltRefused(await ltAssign(ctx, id, fx.drivers[0], fx.trucks[0], null), "stops_invalid");
+    ltRefused(await db.from("loads").update({ driver_id: fx.drivers[0], truck_id: fx.trucks[0] }).eq("id", id), "stops_invalid");
+  });
+}
+
+// F6: references at save time, by any route: a customer neither archived nor
+// do-not-use, a place not archived (banned is fine); an id that does not exist
+// or is of another room is invalid_choice on its field, not a foreign-key error;
+// a reference archived since does not block an unrelated edit.
+async function loadReferencesAtSaveCase(ctx) {
+  const { svc, A, B, check } = ctx;
+  const fx = await ltFixtures(ctx);
+  const db = ctx.u.ownerA.db;
+  const one = async (org, T, row) => loadMust(await svc.from(T).insert({ organization_id: org, ...row }).select("id").single(), T).id;
+  const archivedCustomer = await one(A, "customers", { name: "QA Gone Co", archived_at: new Date().toISOString() });
+  const dnu = await one(A, "customers", { name: "QA Never Again", status: "do_not_use" });
+  const otherCustomer = await one(B, "customers", { name: "QA B Customer" });
+  const placeRow = (name, extra = {}) => ({ name, address_line1: "3 Lot Rd", city: "Gary", state: "IN", timezone: "America/Chicago", ...extra });
+  const archivedPlace = await one(A, "places", placeRow("QA Closed Dock", { archived_at: new Date().toISOString() }));
+  const bannedPlace = await one(A, "places", placeRow("QA Banned Dock", { is_banned: true }));
+  const otherPlace = await one(B, "places", placeRow("QA B Dock"));
+  const stops = (deliveryPlace) => [ltStop("pickup", fx.pickups[0], 1), ltStop("delivery", deliveryPlace, 2)];
+  const refusedOn = (res, code, field) => {
+    ltRefused(res, code);
+    if (res.error.details !== field) throw new Error(`field ${res.error.details}, want ${field}`);
+  };
+
+  await check("save_load: an archived, do-not-use, unknown or other room's customer is invalid_choice on customer_id", async () => {
+    for (const c of [archivedCustomer, dnu, otherCustomer, crypto.randomUUID()]) {
+      refusedOn(await ltSave(db, A, null, null, { customer_id: c, load_type: "spot" }, stops(fx.deliveries[0])), "invalid_choice", "customer_id");
+    }
+  });
+  await check("a direct insert or update to such a customer is invalid_choice too", async () => {
+    refusedOn(await db.from("loads").insert({ organization_id: A, customer_id: dnu }), "invalid_choice", "customer_id");
+    const id = await ltNew(ctx, { crew: false });
+    refusedOn(await db.from("loads").update({ customer_id: archivedCustomer }).eq("id", id), "invalid_choice", "customer_id");
+    refusedOn(await db.from("loads").update({ customer_id: otherCustomer }).eq("id", id), "invalid_choice", "customer_id");
+  });
+  await check("save_load: an archived, unknown or other room's place on a new stop is invalid_choice on that stop's place_id; a banned place is fine", async () => {
+    for (const p of [archivedPlace, otherPlace, crypto.randomUUID()]) {
+      refusedOn(await ltSave(db, A, null, null, { customer_id: fx.customer, load_type: "spot" }, stops(p)), "invalid_choice", "stops.1.place_id");
+    }
+    ltOk(await ltSave(db, A, null, null, { customer_id: fx.customer, load_type: "spot" }, stops(bannedPlace)), "banned place");
+  });
+  await check("a direct stop insert or place change to an archived place is invalid_choice on place_id", async () => {
+    const id = await ltNew(ctx, { crew: false });
+    const [, d] = await ltStops(ctx, id);
+    refusedOn(await db.from("load_stops").insert({ organization_id: A, load_id: id, sequence: 3, stop_type: "delivery", place_id: archivedPlace, appointment_start: ltAt(5) }), "invalid_choice", "place_id");
+    refusedOn(await db.from("load_stops").update({ place_id: archivedPlace }).eq("id", d.id), "invalid_choice", "place_id");
+  });
+  await check("a customer and a place archived since do not block an unrelated edit", async () => {
+    const c = await one(A, "customers", { name: "QA Fading Co" });
+    const p = await one(A, "places", placeRow("QA Fading Dock"));
+    const id = await ltNew(ctx, { crew: false, extra: { customer_id: c }, stops: stops(p) });
+    loadMust(await svc.from("customers").update({ archived_at: new Date().toISOString() }).eq("id", c).select("id").single(), "archive customer");
+    loadMust(await svc.from("places").update({ archived_at: new Date().toISOString() }).eq("id", p).select("id").single(), "archive place");
+    const l = await ltRow(ctx, id);
+    const kept = (await ltStops(ctx, id)).map((x) => ({ id: x.id, stop_type: x.stop_type, place_id: x.place_id, appointment_start: x.appointment_start, appointment_end: null, reference: null, notes: null }));
+    ltOk(await ltSave(db, A, id, l.updated_at, { customer_id: c, load_type: "spot", notes: "Still fine" }, kept), "unrelated edit");
+    ltOk(await db.from("loads").update({ notes: "Direct" }).eq("id", id).select("id"), "direct unrelated edit");
+  });
 }

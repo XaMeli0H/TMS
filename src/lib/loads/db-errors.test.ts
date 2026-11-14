@@ -1,4 +1,4 @@
-import { loadErrorCode, loadErrorField } from "./db-errors";
+import { loadErrorCode, loadErrorField, loadFailure } from "./db-errors";
 
 describe("loadErrorCode (database errors of the load functions → stable codes)", () => {
   it("contract values", () => {
@@ -14,7 +14,7 @@ describe("loadErrorCode (database errors of the load functions → stable codes)
 
   it("every code the functions raise by name is recognised; nothing else is", () => {
     for (const c of ["not_found", "forbidden", "load_cancelled", "stops_invalid", "charges_locked", "driver_inactive", "asset_archived", "note_required", "no_next_step",
-      "no_previous_step", "billing_started", "not_cancellable", "not_delivered", "invalid_transition", "time_in_future", "invalid_choice"] as const) {
+      "no_previous_step", "billing_started", "not_cancellable", "not_delivered", "invalid_transition", "time_in_future", "time_too_old", "invalid_choice"] as const) {
       expect(loadErrorCode({ code: "P0001", message: c })).toBe(c);
     }
     expect(loadErrorCode({ code: "P0001", message: "something else" })).toBeNull();
@@ -38,5 +38,28 @@ describe("loadErrorField (the DETAIL of a raised code)", () => {
     expect(loadErrorField({ details: "route" })).toBeNull();
     expect(loadErrorField({ details: null })).toBeNull();
     expect(loadErrorField({})).toBeNull();
+  });
+});
+
+// Fix round 1 (F3): a field-addressed refusal shows on that field only when the dialog has it.
+describe("loadFailure (database error → form state of one dialog)", () => {
+  const values = { id: "x" };
+  const crew = { code: "P0001", message: "driver_inactive", details: "driver_id" };
+  it("the status dialog has no crew fields: driver_inactive and asset_archived are form errors", () => {
+    expect(loadFailure(crew, values, ["at_local"])).toEqual({ error: "driver_inactive", values });
+    expect(loadFailure({ code: "P0001", message: "asset_archived", details: "trailer_id" }, values, ["note"])).toEqual({ error: "asset_archived", values });
+  });
+  it("the assign dialog has them: a field error", () => {
+    expect(loadFailure(crew, values, ["driver_id", "truck_id", "trailer_id"])).toEqual({ fieldErrors: { driver_id: "driver_inactive" }, values });
+  });
+  it("stop keys are mapped to posted names, and dropped to the form error when the row is unknown", () => {
+    const err = { code: "P0001", message: "invalid_choice", details: "stops.1.place_id" };
+    const fieldOf = (f: string) => (f === "stops.1.place_id" ? "stops.4.place_id" : null);
+    expect(loadFailure(err, values, ["stops.4.place_id"], fieldOf)).toEqual({ fieldErrors: { "stops.4.place_id": "invalid_choice" }, values });
+    expect(loadFailure(err, values, [], () => null)).toEqual({ error: "invalid_choice", values });
+  });
+  it("an unknown error is save_failed; a code without DETAIL is the form error", () => {
+    expect(loadFailure({ code: "XX000", message: "boom" }, values, [])).toEqual({ error: "save_failed", values });
+    expect(loadFailure({ code: "P0001", message: "stale_record" }, values, ["note"])).toEqual({ error: "stale_record", values });
   });
 });

@@ -116,3 +116,9 @@ describe("instants carry an offset (review P5)", () => {
     expect(validateLoadInput({ ...ok, stops: [S("pickup", "2026-11-16T08:00:00-05:00"), S("delivery", "2026-11-18T15:00:00+00:00")] })).toEqual({});
   });
 });
+
+describe("calendar-invalid instants (fix round 1)", () => {
+  it("February 30 is invalid, not rolled over to March", () => {
+    expect(validateLoadInput({ ...ok, stops: [S("pickup", "2026-02-30T13:00:00Z"), S("delivery", "2026-03-18T15:00:00Z")] })).toEqual({ "stops.0.appointment_start": "invalid" });
+  });
+});

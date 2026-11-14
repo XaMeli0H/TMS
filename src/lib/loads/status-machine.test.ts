@@ -2,6 +2,8 @@ import type { LoadStatus } from "@/types/database";
 import { LOAD_STATUSES } from "./model";
 import {
   advance,
+  isIsoInstant,
+  MAX_PAST_MS,
   canCancel,
   crewProblem,
   currentStopIndex,
@@ -468,20 +470,12 @@ describe("a load whose route is not pickup first … delivery last does not move
     "pickup last": [P("p1"), D("d1"), P("p2")],
   };
   for (const [name, stops] of Object.entries(shapes)) {
-    it(`${name}: booked → assigned only, never further, never delivered`, () => {
-      let l = fresh(stops);
-      const seen: LoadStatus[] = [];
-      for (let i = 1; i < 30; i++) {
-        const r = advance(l, T(i), T(23));
-        if (!r.ok) {
-          expect(r.code).toBe("no_next_step");
-          break;
-        }
-        l = r.load;
-        seen.push(l.status);
-      }
-      expect(seen).toEqual(["assigned"]);
+    // Fix round 1 (F2): no step from any status, booked included.
+    it(`${name}: no step from booked or assigned (no_next_step)`, () => {
+      expect(nextStep(fresh(stops))).toBeNull();
+      expect(advance(fresh(stops), T(1), T(23))).toEqual({ ok: false, code: "no_next_step" });
       expect(nextStep({ ...fresh(stops), status: "assigned" })).toBeNull();
+      expect(advance({ ...fresh(stops), status: "assigned" }, T(1), T(23))).toEqual({ ok: false, code: "no_next_step" });
     });
   }
   it("arrive requires the en-route status to match the current stop's type", () => {
@@ -509,5 +503,36 @@ describe("instants carry an offset (review P5)", () => {
     const l = { ...fresh([{ ...P("p"), arrived_at: AT }, D("d")]), status: "at_shipper" as const };
     expect(advance(l, AT, AT)).toMatchObject({ ok: true });
     expect(advance(l, "2026-11-16T14:59:59.999Z", AT)).toEqual({ ok: false, code: "time_before_previous" });
+  });
+});
+
+// ── Fix round 1 (F1): entered times are bounded on both sides ──
+
+describe("entered times: finite, with a zone, not too far ahead, not before the latest stamp, not too old (F1)", () => {
+  const NOW = "2026-11-16T15:00:00.000Z";
+  const l = { ...fresh([P("p"), D("d")]), status: "en_route_to_shipper" as const };
+  const ago = (msBack: number) => new Date(Date.parse(NOW) - msBack).toISOString();
+  it("60 days is the limit: exactly 60 days back is fine, one millisecond more is time_too_old", () => {
+    expect(MAX_PAST_MS).toBe(60 * 24 * 60 * 60_000);
+    expect(stepTimeProblem(l, ago(MAX_PAST_MS), NOW)).toBeNull();
+    expect(stepTimeProblem(l, ago(MAX_PAST_MS + 1), NOW)).toBe("time_too_old");
+    expect(advance(l, ago(MAX_PAST_MS + 1), NOW)).toEqual({ ok: false, code: "time_too_old" });
+    expect(advance(l, "1900-01-01T00:00:00Z", NOW)).toEqual({ ok: false, code: "time_too_old" });
+  });
+  it("order: future, then before the latest stamp, then too old", () => {
+    const stamped = { ...fresh([{ ...P("p"), arrived_at: ago(MAX_PAST_MS * 2), departed_at: ago(MAX_PAST_MS * 2) }, D("d")]), status: "en_route_to_receiver" as const };
+    expect(stepTimeProblem(stamped, ago(MAX_PAST_MS * 3), NOW)).toBe("time_before_previous");
+    expect(stepTimeProblem(stamped, ago(MAX_PAST_MS + 60_000), NOW)).toBe("time_too_old");
+  });
+  it("an earlier time than the load's creation or its assigned event is fine (no rule against it)", () => {
+    expect(advance(l, ago(30 * 24 * 60 * 60_000), NOW)).toMatchObject({ ok: true });
+  });
+  it("non-finite, zone-less and calendar-invalid instants are refused like garbage", () => {
+    for (const bad of ["-infinity", "infinity", "Infinity", "2026-11-16T10:00", "2026-02-30T10:00:00Z", "2026-13-01T00:00:00Z", "2026-11-16T24:00:00Z", "2026-11-16T10:60:00Z", "2026-11-16T10:00:00+15:00"]) {
+      expect(isIsoInstant(bad), bad).toBe(false);
+      expect(() => stepTimeProblem(l, bad, NOW), bad).toThrow(RangeError);
+    }
+    for (const good of ["2024-02-29T10:00:00Z", "2026-11-16T10:00:00.123456-05:00", "2026-11-16T10:00Z", "2026-11-16T10:00:00+0530"]) expect(isIsoInstant(good), good).toBe(true);
+    expect(isIsoInstant("2026-02-29T10:00:00Z")).toBe(false);
   });
 });
