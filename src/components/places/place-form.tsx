@@ -84,6 +84,15 @@ export function PlaceForm({ row, closeHref, geocoder }: { row: Place | null; clo
       returnTo={closeHref}
       id={row?.id}
       updatedAt={row?.updated_at}
+      secondaryAction={
+        geocoder ? (
+          // In the footer after Save (tree order), never the default button: Enter saves, and an
+          // address goes to the geocoder only on a click here.
+          <button type="submit" name="intent" value={FIND} formNoValidate className={buttonClass("secondary")}>
+            Find coordinates
+          </button>
+        ) : undefined
+      }
     >
       {(s) => {
         const f = formHelpers(s, initial);
@@ -100,19 +109,12 @@ export function PlaceForm({ row, closeHref, geocoder }: { row: Place | null; clo
             {field("city", <Input name="city" defaultValue={f.value("city")} required maxLength={100} />)}
             {field("zip", <Input name="zip" defaultValue={f.value("zip")} inputMode="numeric" maxLength={10} />)}
             <StateAndTimezone state={f.value("state")} timezone={f.value("timezone")} errors={{ state: f.error("state"), timezone: f.error("timezone") }} />
-            {field("lat", <Input name="lat" defaultValue={f.value("lat")} inputMode="decimal" autoComplete="off" />, "18 to 72, for example 41.8781.")}
-            {field("lng", <Input name="lng" defaultValue={f.value("lng")} inputMode="decimal" autoComplete="off" />, "Negative in the US, for example -87.6298.")}
-            {geocoder ? (
-              <div className="col-span-2">
-                <button type="submit" name="intent" value={FIND} formNoValidate className={buttonClass("secondary")}>
-                  Find coordinates
-                </button>
-              </div>
-            ) : null}
+            {field("lat", <Input name="lat" defaultValue={f.value("lat")} inputMode="text" autoComplete="off" />, "18 to 72, for example 41.8781.")}
+            {field("lng", <Input name="lng" defaultValue={f.value("lng")} inputMode="text" autoComplete="off" />, "Negative in the US, for example -87.6298.")}
             {field(
               "geofence_radius_m",
               <Input name="geofence_radius_m" defaultValue={f.value("geofence_radius_m")} inputMode="numeric" />,
-              `Meters, ${GEOFENCE_RADIUS.min} to ${GEOFENCE_RADIUS.max.toLocaleString("en-US")}. Empty is ${GEOFENCE_RADIUS.default}.`,
+              `Meters, ${GEOFENCE_RADIUS.min} to ${GEOFENCE_RADIUS.max}. Empty is ${GEOFENCE_RADIUS.default}.`,
             )}
             {field(
               "overnight_parking",

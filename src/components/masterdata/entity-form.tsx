@@ -16,6 +16,11 @@ const EMPTY: FormState = {};
  * goes) with the fields; a failed save keeps the dialog open with the posted
  * values and the errors. `children(state)` renders the fields: read defaults
  * and errors through formHelpers(state, row).
+ *
+ * `secondaryAction` (optional) is an extra footer control, such as a second
+ * submit button with its own `name`/`value` intent. It comes after Save in tree
+ * order, so Save stays the form's default button (Enter in a field always
+ * saves), and is shown at the footer's left.
  */
 export function EntityForm({
   action,
@@ -24,6 +29,7 @@ export function EntityForm({
   returnTo,
   id,
   updatedAt,
+  secondaryAction,
   children,
 }: {
   action: (prev: FormState, form: FormData) => Promise<FormState>;
@@ -32,6 +38,7 @@ export function EntityForm({
   returnTo: string;
   id?: string;
   updatedAt?: string;
+  secondaryAction?: ReactNode;
   children: (s: FormState) => ReactNode;
 }) {
   const [state, formAction] = useActionState(action, EMPTY);
@@ -63,6 +70,7 @@ export function EntityForm({
             Cancel
           </Link>
           <SubmitButton>Save</SubmitButton>
+          {secondaryAction ? <div className="order-first mr-auto">{secondaryAction}</div> : null}
         </div>
       </form>
     </Dialog>
