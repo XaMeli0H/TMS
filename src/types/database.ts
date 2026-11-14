@@ -167,3 +167,54 @@ export type Driver = {
 /** A row of the driver_list view; Task 4 appends the current truck and trailer. */
 export type DriverListRow = Driver & { team_name: string | null; fleet_manager_name: string | null };
 // ── end Phase 1 Task 3 ──
+
+// ── Phase 1 Task 5: customers (migration 0006) ──
+import type { CustomerStatus } from "@/lib/customers/model";
+
+export type Customer = {
+  id: string;
+  organization_id: string;
+  name: string;
+  status: CustomerStatus;
+  mc_number: string | null;
+  dot_number: string | null;
+  contact_name: string | null;
+  phone: string | null;
+  email: string | null;
+  billing_email: string | null;
+  address_line1: string | null;
+  city: string | null;
+  state: string | null;
+  zip: string | null;
+  payment_terms_days: number;
+  notes: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+// ── end Phase 1 Task 5 ──
+
+// ── Phase 1 Task 6: places (migration 0007) ──
+import type { OvernightParking } from "@/lib/places/model";
+
+export type Place = {
+  id: string;
+  organization_id: string;
+  name: string;
+  address_line1: string;
+  city: string;
+  state: string;
+  zip: string | null;
+  lat: number | null;
+  lng: number | null;
+  timezone: string;
+  geofence_radius_m: number;
+  is_banned: boolean;
+  overnight_parking: OvernightParking;
+  tags: string[];
+  notes: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+// ── end Phase 1 Task 6 ──

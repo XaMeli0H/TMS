@@ -55,6 +55,16 @@ export const CASES = [
   { table: "drivers", module: "drivers", custom: driversViewsCase },
   { table: "drivers", module: "drivers", custom: driversRoomScopeCase },
   // ── end Phase 1 Task 3 ──
+  // ── Phase 1 Task 5: customers ──
+  { table: "customers", module: "customers", insertRow: customerRow, patch: { notes: "qa" } },
+  { table: "customers", module: "customers", custom: customersMcNumberCase },
+  { table: "customers", module: "customers", custom: customersRoomScopeCase },
+  // ── end Phase 1 Task 5 ──
+  // ── Phase 1 Task 6: places ──
+  { table: "places", module: "places", insertRow: placeRow, patch: { notes: "qa" } },
+  { table: "places", module: "places", custom: placesChecksCase },
+  { table: "places", module: "places", custom: placesRoomScopeCase },
+  // ── end Phase 1 Task 6 ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -913,3 +923,274 @@ async function driversRoomScopeCase(ctx) {
   }
 }
 // ── end Phase 1 Task 3 ──
+
+// ── Phase 1 Task 5: customers ───────────────────────────────────────────────
+
+let customerSeq = 0;
+/** A fresh name on every call and no MC number, so repeated inserts never collide. */
+function customerRow(orgId) {
+  customerSeq += 1;
+  return { organization_id: orgId, name: `QA customer ${customerSeq}` };
+}
+
+// MC numbers are digits only and unique per room among live customers; the
+// same MC number in another room is fine; restoring a customer whose MC number
+// was reused is refused by the database. Plus the column checks and the
+// missing delete right.
+async function customersMcNumberCase(ctx) {
+  const { A, B, u, check } = ctx;
+  const { denied, ok, count } = ctx.expect;
+  const T = "customers";
+  const insert = (db, row) => db.from(T).insert(row).select("id, payment_terms_days, status").single();
+
+  const first = await insert(u.ownerA.db, { organization_id: A, name: "QA Northline", mc_number: "0451230" });
+  await check("owner A inserts MC 0451230; defaults are Net 30 and active", async () => {
+    ok(first);
+    if (first.data.payment_terms_days !== 30 || first.data.status !== "active") throw new Error(JSON.stringify(first.data));
+  });
+  await check("a second live MC 0451230 in room A is refused", async () =>
+    denied(await insert(u.ownerA.db, { organization_id: A, name: "QA Other", mc_number: "0451230" }), ["23505"]));
+  await check("two customers without an MC number are fine", async () => {
+    ok(await insert(u.ownerA.db, { organization_id: A, name: "QA No MC 1" }));
+    ok(await insert(u.ownerA.db, { organization_id: A, name: "QA No MC 2" }));
+  });
+  await check("owner B inserts MC 0451230 in room B", async () =>
+    ok(await insert(u.ownerB.db, { organization_id: B, name: "QA Northline", mc_number: "0451230" })));
+  await check("leading zeros do not make another MC: 451230 next to a live 0451230 in room A is refused; 000777 in A and 777 in B are fine", async () => {
+    denied(await insert(u.ownerA.db, { organization_id: A, name: "QA Unpadded", mc_number: "451230" }), ["23505"]);
+    ok(await insert(u.ownerA.db, { organization_id: A, name: "QA Padded 777", mc_number: "000777" }));
+    ok(await insert(u.ownerB.db, { organization_id: B, name: "QA Unpadded 777", mc_number: "777" }));
+  });
+  await check("archive A's customer, insert a new one with its MC, restoring the old one is refused", async () => {
+    count(await u.ownerA.db.from(T).update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 1);
+    ok(await insert(u.ownerA.db, { organization_id: A, name: "QA Northline 2", mc_number: "0451230" }));
+    denied(await u.ownerA.db.from(T).update({ archived_at: null }).eq("id", first.data.id), ["23505"]);
+  });
+  for (const [label, row] of [
+    ["an MC number with a prefix", { mc_number: "MC-123456" }],
+    ["an MC number of 9 digits", { mc_number: "123456789" }],
+    ["a DOT number with letters", { dot_number: "12A" }],
+    ["an unknown status", { status: "potential" }],
+    ["payment terms of 181 days", { payment_terms_days: 181 }],
+    ["negative payment terms", { payment_terms_days: -1 }],
+    ["a 4-digit ZIP", { zip: "4312" }],
+    ["a lower-case state", { state: "oh" }],
+    ["a phone not in +1XXXXXXXXXX form", { phone: "(614) 555-0188" }],
+    ["an email without a domain", { billing_email: "ap@" }],
+    ["an untrimmed name", { name: " QA " }],
+    ["an empty name", { name: "" }],
+  ]) {
+    await check(`${label} is refused`, async () => denied(await insert(u.ownerA.db, { organization_id: A, name: "QA-CHK", ...row }), ["23514"]));
+  }
+  await check("a full valid customer is accepted", async () =>
+    ok(
+      await insert(u.ownerA.db, {
+        organization_id: A,
+        name: "QA Full",
+        status: "prospect",
+        dot_number: "2213456",
+        phone: "+16145550188",
+        email: "dispatch@example.test",
+        billing_email: "ap@example.test",
+        state: "OH",
+        zip: "43125-1234",
+        payment_terms_days: 0,
+      }),
+    ));
+  await check("viewer cannot archive", async () =>
+    count(await u.viewerA.db.from(T).update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 0));
+  await check("owner cannot delete a customer", async () => denied(await u.ownerA.db.from(T).delete().eq("id", first.data.id)));
+  await check("owner cannot set created_at or updated_at", async () => {
+    denied(await insert(u.ownerA.db, { organization_id: A, name: "QA-TS", created_at: "2000-01-01T00:00:00Z" }));
+    denied(await u.ownerA.db.from(T).update({ updated_at: "2000-01-01T00:00:00Z" }).eq("id", first.data.id));
+  });
+}
+
+// Every read is bound to the active room: one member with customers view in A
+// and B, a customer of the same name in each. The queries reproduce the filter
+// set run-list.ts emits for a page of the "all" tab (the search's or() replaced
+// by an eq on name), and the detail lookup of customer-detail.tsx's loadCustomer.
+async function customersRoomScopeCase(ctx) {
+  const { svc, A, B, check } = ctx;
+  const { ok } = ctx.expect;
+  const { createClient } = await import("@supabase/supabase-js");
+  const opts = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } };
+  const email = `qa-rls-tworooms-customers-${crypto.randomUUID()}@example.test`;
+  const password = `qa-rls-${crypto.randomUUID()}`;
+  const T = "customers";
+  const name = "QA Room Customer";
+  const must = ({ data, error }, what) => {
+    if (error) throw new Error(`${what}: ${error.message}`);
+    return data;
+  };
+
+  const user = must(await svc.auth.admin.createUser({ email, password, email_confirm: true }), "create two-room user").user;
+  try {
+    must(
+      await svc.from("organization_members").insert([
+        { organization_id: A, user_id: user.id, module_access: { customers: "view" } },
+        { organization_id: B, user_id: user.id, module_access: { customers: "view" } },
+      ]),
+      "memberships",
+    );
+    const [cA, cB] = [
+      must(await svc.from(T).insert({ organization_id: A, name }).select("id").single(), "customer A"),
+      must(await svc.from(T).insert({ organization_id: B, name }).select("id").single(), "customer B"),
+    ];
+    const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, opts);
+    must(await db.auth.signInWithPassword({ email, password }), "sign in two-room user");
+
+    const page = (bound) => {
+      let q = db.from(T).select("id", { count: "exact" });
+      if (bound) q = q.eq("organization_id", A);
+      return q.is("archived_at", null).eq("name", name).order("name", { ascending: true }).order("id", { ascending: true }).range(0, 49);
+    };
+    await check("without the room filter a two-room member sees both rooms", async () => {
+      const r = await page(false);
+      ok(r);
+      if (r.data.length !== 2) throw new Error(`expected 2 rows, got ${r.data.length}`);
+    });
+    await check("the list layer's room-A query returns only A's customer, count 1", async () => {
+      const r = await page(true);
+      ok(r);
+      if (r.data.length !== 1 || r.count !== 1 || r.data[0].id !== cA.id) throw new Error(JSON.stringify({ rows: r.data, count: r.count }));
+    });
+    await check("the detail lookup of B's customer under room A finds nothing", async () => {
+      const r = await db.from(T).select("id").eq("id", cB.id).eq("organization_id", A).maybeSingle();
+      ok(r);
+      if (r.data !== null) throw new Error(`found ${JSON.stringify(r.data)}`);
+    });
+  } finally {
+    await svc.from(T).delete().eq("name", name).in("organization_id", [A, B]);
+    await svc.from("organization_members").delete().eq("user_id", user.id);
+    await svc.auth.admin.deleteUser(user.id);
+  }
+}
+// ── end Phase 1 Task 5 ──
+
+// ── Phase 1 Task 6: places ──────────────────────────────────────────────────
+
+let placeSeq = 0;
+/** A fresh name on every call; address and time zone are required, coordinates are not. */
+function placeRow(orgId) {
+  placeSeq += 1;
+  return { organization_id: orgId, name: `QA place ${placeSeq}`, address_line1: "1200 W Fulton St", city: "Chicago", state: "IL", timezone: "America/Chicago" };
+}
+
+// Coordinates come in pairs and inside the US bounds; the time zone is one of
+// the seven US zones; the defaults; the column checks and the missing delete right.
+async function placesChecksCase(ctx) {
+  const { A, u, check } = ctx;
+  const { denied, ok, count } = ctx.expect;
+  const T = "places";
+  const base = { organization_id: A, name: "QA Prairie Foods DC", address_line1: "1200 W Fulton St", city: "Chicago", state: "IL", timezone: "America/Chicago" };
+  const insert = (row) => u.ownerA.db.from(T).insert(row).select("id, lat, lng, geofence_radius_m, is_banned, overnight_parking, tags").single();
+
+  const first = await insert(base);
+  await check("owner A inserts a place without coordinates; defaults are 500 m, not banned, parking unknown, no tags", async () => {
+    ok(first);
+    const d = first.data;
+    if (d.lat !== null || d.lng !== null || d.geofence_radius_m !== 500 || d.is_banned !== false || d.overnight_parking !== "unknown" || d.tags.length !== 0) {
+      throw new Error(JSON.stringify(d));
+    }
+  });
+  await check("a place with both coordinates is accepted", async () => ok(await insert({ ...base, lat: 41.8781, lng: -87.6298, tags: ["lumper", "drop yard"] })));
+  for (const [label, row] of [
+    ["latitude without longitude", { lat: 41.8781 }],
+    ["longitude without latitude", { lng: -87.6298 }],
+    ["a longitude east of Greenwich (87.63)", { lat: 41.88, lng: 87.63 }],
+    ["a latitude south of 18", { lat: 17.9, lng: -87.63 }],
+    ["a time zone outside the US list", { timezone: "Europe/Berlin" }],
+    ["a lower-case state", { state: "il" }],
+    ["a 4-digit ZIP", { zip: "6060" }],
+    ["a geofence radius of 49 m", { geofence_radius_m: 49 }],
+    ["a geofence radius of 5001 m", { geofence_radius_m: 5001 }],
+    ["an unknown overnight parking value", { overnight_parking: "maybe" }],
+    ["11 tags", { tags: Array.from({ length: 11 }, (_, i) => `t${i}`) }],
+    ["a tag of 31 characters", { tags: ["x".repeat(31)] }],
+    ["an empty tag", { tags: [""] }],
+    ["a tag with a comma", { tags: ["a,b"] }],
+    ["an empty address", { address_line1: "" }],
+    ["an untrimmed name", { name: " QA " }],
+  ]) {
+    await check(`${label} is refused`, async () => denied(await insert({ ...base, ...row }), ["23514"]));
+  }
+  await check("a place without a time zone is refused", async () => {
+    const noTz = { ...base };
+    delete noTz.timezone;
+    denied(await insert(noTz), ["23502"]);
+  });
+  await check("setting only one coordinate on an existing place is refused", async () =>
+    denied(await u.ownerA.db.from(T).update({ lat: 41.8781 }).eq("id", first.data.id), ["23514"]));
+  await check("viewer cannot archive", async () =>
+    count(await u.viewerA.db.from(T).update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 0));
+  await check("owner archives and restores a place", async () => {
+    count(await u.ownerA.db.from(T).update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 1);
+    count(await u.ownerA.db.from(T).update({ archived_at: null }, { count: "exact" }).eq("id", first.data.id), 1);
+  });
+  await check("owner cannot delete a place", async () => denied(await u.ownerA.db.from(T).delete().eq("id", first.data.id)));
+  await check("owner cannot set created_at or updated_at", async () => {
+    denied(await insert({ ...base, name: "QA-TS", created_at: "2000-01-01T00:00:00Z" }));
+    denied(await u.ownerA.db.from(T).update({ updated_at: "2000-01-01T00:00:00Z" }).eq("id", first.data.id));
+  });
+}
+
+// Every read is bound to the active room: one member with places view in A and
+// B, a place of the same name in each. The queries reproduce the filter set
+// run-list.ts emits for a page of the "missing_coordinates" tab (the search's
+// or() replaced by an eq on name), and the lookup of place-detail.tsx's loadPlace.
+async function placesRoomScopeCase(ctx) {
+  const { svc, A, B, check } = ctx;
+  const { ok } = ctx.expect;
+  const { createClient } = await import("@supabase/supabase-js");
+  const opts = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } };
+  const email = `qa-rls-tworooms-places-${crypto.randomUUID()}@example.test`;
+  const password = `qa-rls-${crypto.randomUUID()}`;
+  const T = "places";
+  const name = "QA Room Place";
+  const row = (orgId) => ({ organization_id: orgId, name, address_line1: "500 Industrial Pkwy", city: "Joliet", state: "IL", timezone: "America/Chicago" });
+  const must = ({ data, error }, what) => {
+    if (error) throw new Error(`${what}: ${error.message}`);
+    return data;
+  };
+
+  const user = must(await svc.auth.admin.createUser({ email, password, email_confirm: true }), "create two-room user").user;
+  try {
+    must(
+      await svc.from("organization_members").insert([
+        { organization_id: A, user_id: user.id, module_access: { places: "view" } },
+        { organization_id: B, user_id: user.id, module_access: { places: "view" } },
+      ]),
+      "memberships",
+    );
+    const [pA, pB] = [must(await svc.from(T).insert(row(A)).select("id").single(), "place A"), must(await svc.from(T).insert(row(B)).select("id").single(), "place B")];
+    const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, opts);
+    must(await db.auth.signInWithPassword({ email, password }), "sign in two-room user");
+
+    const page = (bound) => {
+      let q = db.from(T).select("id", { count: "exact" });
+      if (bound) q = q.eq("organization_id", A);
+      return q.is("archived_at", null).is("lat", null).eq("name", name).order("name", { ascending: true }).order("id", { ascending: true }).range(0, 49);
+    };
+    await check("without the room filter a two-room member sees both rooms' places", async () => {
+      const r = await page(false);
+      ok(r);
+      if (r.data.length !== 2) throw new Error(`expected 2 rows, got ${r.data.length}`);
+    });
+    await check("the list layer's room-A query returns only A's place, count 1", async () => {
+      const r = await page(true);
+      ok(r);
+      if (r.data.length !== 1 || r.count !== 1 || r.data[0].id !== pA.id) throw new Error(JSON.stringify({ rows: r.data, count: r.count }));
+    });
+    await check("the detail lookup of B's place under room A finds nothing", async () => {
+      const r = await db.from(T).select("id").eq("id", pB.id).eq("organization_id", A).maybeSingle();
+      ok(r);
+      if (r.data !== null) throw new Error(`found ${JSON.stringify(r.data)}`);
+    });
+  } finally {
+    await svc.from(T).delete().eq("name", name).in("organization_id", [A, B]);
+    await svc.from("organization_members").delete().eq("user_id", user.id);
+    await svc.auth.admin.deleteUser(user.id);
+  }
+}
+// ── end Phase 1 Task 6 ──

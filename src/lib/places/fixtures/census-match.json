@@ -1,0 +1,35 @@
+{
+  "result": {
+    "input": {
+      "address": { "street": "1200 W Fulton St", "city": "Chicago", "state": "IL", "zip": "60607" },
+      "benchmark": { "isDefault": true, "benchmarkDescription": "Public Address Ranges - Current Benchmark", "id": "4", "benchmarkName": "Public_AR_Current" }
+    },
+    "addressMatches": [
+      {
+        "tigerLine": { "side": "L", "tigerLineId": "000000000" },
+        "coordinates": { "x": -87.6298, "y": 41.8781 },
+        "addressComponents": {
+          "zip": "60607",
+          "streetName": "FULTON",
+          "preType": "",
+          "city": "CHICAGO",
+          "preDirection": "W",
+          "suffixDirection": "",
+          "fromAddress": "1200",
+          "state": "IL",
+          "suffixType": "ST",
+          "toAddress": "1298",
+          "suffixQualifier": "",
+          "preQualifier": ""
+        },
+        "matchedAddress": "1200 W FULTON ST, CHICAGO, IL, 60607"
+      },
+      {
+        "tigerLine": { "side": "R", "tigerLineId": "000000001" },
+        "coordinates": { "x": -87.7, "y": 41.9 },
+        "addressComponents": { "zip": "60607", "city": "CHICAGO", "state": "IL" },
+        "matchedAddress": "1200 W FULTON BLVD, CHICAGO, IL, 60607"
+      }
+    ]
+  }
+}
