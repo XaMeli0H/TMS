@@ -1,21 +1,12 @@
 // Driver factory: the only code that names a provider implementation.
 // Everything else works through TelematicsDriver.
-//
-// Placeholder: Task 4 replaces `createSimulatorDriver` and `SimWorld` with
-// the imports from ./simulator (keep `export type { SimWorld }` here). Until
-// then it builds a driver whose every call fails with "unavailable".
 
 import { TelematicsError } from "./errors";
 import { createSamsaraDriver } from "./samsara";
+import { createSimulatorDriver, type SimWorld } from "./simulator";
 import type { TelematicsConfig, TelematicsDriver, TelematicsProvider } from "./types";
 
-/** Placeholder of the simulator's world (Task 4 owns the real shape). */
-export interface SimWorld {
-  trucks: { id: string; unit_number: string; vin: string | null }[];
-  drivers: { id: string; driver_number: string; name: string; truckId: string | null }[];
-  loads: unknown[];
-  lastDrops: Record<string, { lat: number; lng: number }>;
-}
+export type { SimWorld };
 
 export interface DriverContext {
   /** Provider token; never logged, never put in an error. */
@@ -25,18 +16,6 @@ export interface DriverContext {
   /** Simulator only: the room's trucks, drivers and loads. */
   world?: SimWorld;
   sleep?: (ms: number) => Promise<void>;
-}
-
-function unavailableDriver(): TelematicsDriver {
-  const fail = () => Promise.reject(new TelematicsError("unavailable"));
-  return { listVehicles: fail, getPositions: fail, getHosClocks: fail, checkCapabilities: fail };
-}
-
-// Replaced in Task 4.
-function createSimulatorDriver(world: SimWorld, now: () => Date): TelematicsDriver {
-  void world;
-  void now;
-  return unavailableDriver();
 }
 
 export function createDriver(
