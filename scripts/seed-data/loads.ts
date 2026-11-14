@@ -374,8 +374,31 @@ export function planLoad(load: SeedLoad, today: string, tz: string, now: Date, f
   }
 
   // 3. Nothing after now: pull late times back, keeping order and a gap.
+  const planned = [...times];
   times[times.length - 1] = Math.min(times[times.length - 1], nowMs - LAST_STEP_MARGIN);
   for (let i = times.length - 2; i >= 0; i--) times[i] = Math.min(times[i], times[i + 1] - PULLED_GAP);
+
+  // 3b. Today's windows move with today's pulled-back steps (review minor 3): a
+  //     day-0 stop the truck reached keeps its arrival where it was planned
+  //     against the window (the arrival's pull-back moves the window too), and
+  //     the day-0 stop the truck is heading for or standing at moves with the
+  //     load's latest step. So an "at receiver" load is never shown hours away
+  //     from its window, whatever the hour the seed runs. Later days and
+  //     earlier days are not moved (nothing on them is pulled back that far).
+  const onTheRoad = load.target !== "booked" && load.target !== "delivered" && load.target !== "cancelled";
+  const currentStop = m.stops.findIndex((x) => x.departed_at === null);
+  const shiftOf = (stop: number): number => {
+    if (load.stops[stop].day !== 0) return 0;
+    const arrive = steps.findIndex((st) => st.action === "arrive" && st.stopId === String(stop));
+    // times[k] is the time of steps[k - 1]; times[steps.length] the latest status step.
+    const k = arrive >= 0 ? arrive + 1 : onTheRoad && stop === currentStop ? steps.length : -1;
+    return k < 0 ? 0 : Math.min(0, times[k] - planned[k]);
+  };
+  for (let i = 0; i < windows.length; i++) {
+    const d = shiftOf(i);
+    if (d === 0) continue;
+    windows[i] = { start: windows[i].start + d, end: windows[i].end === null ? null : windows[i].end! + d };
+  }
 
   // 4. Replay for real with those times: the machine checks order, the future and the 60 days.
   m = { ...m, status: "booked", billing_status: "not_ready", delivered_at: null, stops: machineStops };

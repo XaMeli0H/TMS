@@ -24,9 +24,14 @@
 // already exists in the room (live, archived, cancelled, edited, moved on by
 // the screens or the end-to-end checks) is left exactly as it is. Only a
 // missing reference is created. A load whose customer, place, driver or units
-// are gone (archived since) is skipped with a note. A load that fails half
-// way is removed again (its events, then the load with its stops and
-// charges), so a rerun can create it whole.
+// are gone (archived since) is skipped with a note, except in a room that had
+// none of the seed's loads before the run: there every load must be written,
+// and a skip stops the seed with an error. A load that fails half way is
+// removed again (its events, then the load with its stops and charges; both
+// deletes checked, and an error names the load's id when that fails too), so
+// a rerun can create it whole; a load with the reference but without stops
+// (such a leftover; no screen can save one) does not count as seeded and is
+// removed and written again by the next run.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { todayIn } from "@/lib/format/datetime";
 import { readAll } from "@/lib/supabase/paged";
@@ -113,14 +118,37 @@ async function readFleet(admin: SupabaseClient, organizationId: string) {
   return { fleet, ids };
 }
 
-/** Removes a load this run started to write (never one that existed before). */
+/**
+ * Removes a load the seed started to write and could not finish: its events,
+ * then the load (stops and charges go with it). Both deletes are checked; it
+ * throws, naming the load's id, when the load is still there afterwards.
+ */
 async function undo(admin: SupabaseClient, organizationId: string, loadId: string): Promise<void> {
-  await admin.from("load_status_events").delete().eq("organization_id", organizationId).eq("load_id", loadId);
-  await admin.from("loads").delete().eq("organization_id", organizationId).eq("id", loadId);
+  const events = await admin.from("load_status_events").delete().eq("organization_id", organizationId).eq("load_id", loadId);
+  const load = await admin.from("loads").delete().eq("organization_id", organizationId).eq("id", loadId).select("id");
+  if (events.error || load.error || (load.data ?? []).length !== 1) {
+    throw new Error(`the half-written load ${loadId} could not be removed and is left in the room without all its rows`);
+  }
 }
 
-/** Writes one planned load; returns its id. */
-async function writeLoad(
+/** Ids among `loadIds` that have no stop at all. */
+async function withoutStops(admin: SupabaseClient, organizationId: string, loadIds: string[]): Promise<Set<string>> {
+  const withStops = new Set<string>();
+  for (let i = 0; i < loadIds.length; i += 100) {
+    const rows = must(
+      await admin.from("load_stops").select("load_id").eq("organization_id", organizationId).in("load_id", loadIds.slice(i, i + 100)).eq("sequence", 1),
+      "stops of the seeded loads",
+    ) as { load_id: string }[];
+    for (const r of rows) withStops.add(r.load_id);
+  }
+  return new Set(loadIds.filter((id) => !withStops.has(id)));
+}
+
+/**
+ * Writes one planned load; returns its id. Also used by the telematics step
+ * for its three live loads (scripts/seed-steps/telematics.ts).
+ */
+export async function writeLoad(
   admin: SupabaseClient,
   organizationId: string,
   p: PlannedLoad,
@@ -218,8 +246,13 @@ async function writeLoad(
       "history",
     );
   } catch (err) {
-    await undo(admin, organizationId, made.id);
-    throw new Error(`load ${p.ref}: ${err instanceof Error ? err.message : String(err)} (removed again)`);
+    const why = err instanceof Error ? err.message : String(err);
+    try {
+      await undo(admin, organizationId, made.id);
+    } catch (cleanup) {
+      throw new Error(`load ${p.ref}: ${why}; ${cleanup instanceof Error ? cleanup.message : String(cleanup)}`);
+    }
+    throw new Error(`load ${p.ref}: ${why} (removed again)`);
   }
   return made.id;
 }
@@ -246,9 +279,23 @@ export async function seedLoads(
       await admin.from("loads").select("id, customer_ref, status, driver_id, truck_id, trailer_id").eq("organization_id", organizationId).in("customer_ref", refs).order("created_at").order("id"),
       "existing loads",
     ) as Existing[];
-  const before = await existing();
+  const found = await existing();
+  // A load without stops is the seed's own half-written leftover (no screen can
+  // save one): it does not count as seeded; it is removed and written again.
+  const stopless = await withoutStops(admin, organizationId, found.map((l) => l.id));
+  for (const id of stopless) {
+    await undo(admin, organizationId, id);
+    log.note(`removed a half-written load (${found.find((l) => l.id === id)!.customer_ref}) left by an earlier run`);
+  }
+  const before = found.filter((l) => !stopless.has(l.id));
   const have = new Set(before.map((l) => l.customer_ref));
   const missing = loads.filter((l) => !have.has(l.ref));
+  // A room with none of these loads yet must get every one: a skip there is a seed error, not a note.
+  const freshRoom = before.length === 0;
+  const skip = (what: string) => {
+    if (freshRoom) throw new Error(`${what} (in a room that had none of the seed's loads)`);
+    log.note(what);
+  };
 
   let created = 0;
   if (missing.length > 0) {
@@ -256,7 +303,15 @@ export async function seedLoads(
     const members = new Map<string, string | null>();
     const memberId = async (email: string | null) => {
       if (email === null) return null;
-      if (!members.has(email)) members.set(email, await memberIdByEmail(admin, organizationId, email).catch(() => null));
+      if (!members.has(email)) {
+        members.set(
+          email,
+          await memberIdByEmail(admin, organizationId, email).catch(() => {
+            log.note(`${email} is not a member of the room: its loads are written without a dispatcher`);
+            return null;
+          }),
+        );
+      }
       return members.get(email)!;
     };
     // A load the room can no longer carry (a place archived since, a driver without a truck) is skipped, not thrown.
@@ -266,7 +321,7 @@ export async function seedLoads(
         planLoad(l, today, tz, now, fleet);
         return true;
       } catch (err) {
-        if (!have.has(l.ref)) log.note(`skipped load ${l.ref}: ${err instanceof Error ? err.message : String(err)}`);
+        if (!have.has(l.ref)) skip(`skipped load ${l.ref}: ${err instanceof Error ? err.message : String(err)}`);
         return false;
       }
     });
@@ -282,7 +337,7 @@ export async function seedLoads(
         p.trailer === null || ids.trailers[p.trailer] ? null : `trailer ${p.trailer}`,
       ].filter((x): x is string => x !== null);
       if (gone.length > 0) {
-        log.note(`skipped load ${p.ref}: ${gone.join(", ")} is not available (archived or do not use)`);
+        skip(`skipped load ${p.ref}: ${gone.join(", ")} is not available (archived or do not use)`);
         continue;
       }
       await writeLoad(admin, organizationId, p, {

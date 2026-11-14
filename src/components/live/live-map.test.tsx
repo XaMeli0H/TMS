@@ -80,6 +80,8 @@ const lib = vi.hoisted(() => {
   class FakeMarker {
     rec: { el: HTMLElement; lngLat: [number, number] | null; removed: boolean };
     constructor(o: { element: HTMLElement }) {
+      // As MapLibre does: its own classes position the element on the map (position: absolute).
+      o.element.classList.add("maplibregl-marker", "maplibregl-marker-anchor-center");
       this.rec = { el: o.element, lngLat: null, removed: false };
       state.markers.push(this.rec);
     }
@@ -194,6 +196,17 @@ describe("LiveMap", () => {
     expect(lib.state.markers).toHaveLength(5);
     expect(lib.state.markers[0].lngLat).toEqual([-91, 41.5]);
     expect(lib.state.markers[0].el).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("keeps MapLibre's own marker classes when it restyles a marker (else markers lose their position on the map)", async () => {
+    const { rerender } = render(<LiveMap {...props} />);
+    await waitFor(() => expect(lib.state.markers).toHaveLength(5));
+    rerender(<LiveMap {...props} selectedLoadId="L2" markers={five.map((m) => ({ ...m, tone: "bad" as const, stale: true }))} />);
+    await waitFor(() => expect(lib.state.markers[1].el).toHaveAttribute("aria-pressed", "true"));
+    for (const m of lib.state.markers) {
+      expect(m.el).toHaveClass("maplibregl-marker", "maplibregl-marker-anchor-center", "bg-d-bad", "opacity-60");
+      expect(m.el).not.toHaveClass("bg-d-ok");
+    }
   });
 
   it("shows only the chosen layer's markers; the free layer's trucks open no load", async () => {

@@ -84,6 +84,26 @@ export function memberStanding(moduleAccess: ModuleAccess, isOwner = false, enab
 /** The app's address under test: playwright.config.ts's baseURL (E2E_PORT, 3200 by default). */
 export const BASE_URL = `http://localhost:${Number(process.env.E2E_PORT || 3200)}`;
 
+/**
+ * Runs the telematics sweep once, as the cron does: POST /api/telematics/sync
+ * with the local CRON_SECRET (from .env.local, loaded by playwright.config.ts)
+ * and expects 200. Sent with Node's own fetch from the test process, not
+ * Playwright's request context, so the secret is in no trace and no report.
+ * The sweep syncs every enabled room: call it only while every enabled room is
+ * a simulator room (the seed's Demo Carrier; the settings checks put it back
+ * to the simulator in a `finally`).
+ */
+export async function syncTelematics(): Promise<void> {
+  const secret = process.env.CRON_SECRET;
+  if (!secret) throw new Error("CRON_SECRET is not set (locally: npm run env:local)");
+  const res = await fetch(`${BASE_URL}/api/telematics/sync`, { method: "POST", headers: { authorization: `Bearer ${secret}` } });
+  expect(res.status, "the telematics sweep answered").toBe(200);
+  const body = (await res.json()) as { rooms?: { ok: boolean; skipped?: string; code?: string }[] };
+  // A room synced moments ago (the seed, Sync now) is skipped by the once-a-minute rule: its data is fresh anyway.
+  const failed = (body.rooms ?? []).filter((r) => !r.ok && !r.skipped);
+  expect(failed, "rooms whose sync failed").toEqual([]);
+}
+
 /** The app's own alert with this text (Next's empty route announcer also has role=alert). */
 export function alertWith(scope: Page | Locator, text: string | RegExp) {
   return scope.getByRole("alert").filter({ hasText: text });

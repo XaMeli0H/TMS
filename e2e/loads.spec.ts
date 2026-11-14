@@ -7,21 +7,26 @@
 //
 // Reruns, and any order of the spec files:
 // - loads a test creates carry a reference of this run (unique());
-// - the tab counts and footer totals are compared with the seed's own numbers
-//   (computed from DEMO_LOADS) only on a fresh database: when the All tab
-//   holds exactly the seeded loads and every Needs billing load is one the seed
-//   left there. Otherwise the test says so and checks what still must hold
-//   (each badge equals its grid's total, the tabs add up);
+// - the tab counts and footer totals are always exact. The seeded loads are
+//   DEMO_LOADS plus the live demo's three (scripts/seed-data/live.ts); whether
+//   the database is fresh is decided apart from the numbers under test: no
+//   load with the e2e reference prefix (E2E-, from unique()) exists. Fresh:
+//   every tab's count and footer equal the seeded loads'. Used: every tab
+//   equals its seeded loads plus the E2E- loads the same tab finds; a
+//   difference fails and says to reset (npm run e2e) when an earlier run
+//   left a seeded load moved;
 // - tests that change SEEDED loads (the five-stop load's next step and its last
-//   window, a Needs billing load's billing) read the state they start from and
-//   put it back in a `finally`; each run adds history lines to those loads but
+//   window, a Needs billing load's billing) put back the SEED's values (status,
+//   the planned 12:00 window, the planned billing) in a `finally`, and bring
+//   the load to them first; each run adds history lines to those loads but
 //   leaves their status, billing and windows as the seed made them. Cancelling
 //   cannot be undone, so the cancel test cancels a load it creates.
 // - nothing here depends on D-101 or D-102 (the master-data checks move D-101's
 //   truck and terminate D-102 for a while); the new load uses D-109.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { DEMO_LOADS, OTHER_ROOM_LOADS, type SeedLoad } from "../scripts/seed-data/loads";
+import { LIVE_FLEET, LIVE_LOADS } from "../scripts/seed-data/live";
+import { DEMO_LOADS, OTHER_ROOM_LOADS } from "../scripts/seed-data/loads";
 import { addDays, DEMO_MASTER_DATA } from "../scripts/seed-data/master-data";
 import { formatDayTime, todayIn, utcToZonedLocal, zonedTimeToUtc } from "../src/lib/format/datetime";
 import { formatMiles } from "../src/lib/format/distance";
@@ -31,7 +36,7 @@ import { zoneLabel } from "../src/lib/loads/card";
 import { estimateLoadedMiles } from "../src/lib/loads/miles";
 import { ACTIVE_STATUSES, BILLING_STATUSES } from "../src/lib/loads/model";
 import { timezoneForState } from "../src/lib/places/timezone";
-import type { BillingStatus } from "../src/types/database";
+import type { BillingStatus, LoadStatus } from "../src/types/database";
 import { alertWith, expectAccessibleBasics, expectRefused, HOMES, parseCsv, signIn, unique, watchPage } from "./helpers";
 
 const ROOM_TZ = "America/Chicago";
@@ -41,6 +46,9 @@ const STEP_LABELS = ["Mark assigned", "Start trip", "Arrived at shipper", "Loade
 const STEP_BUTTON = new RegExp(`^(${STEP_LABELS.join("|")})$`);
 const RESTORE_NOTE = "Put back by the end-to-end check.";
 const FIVE_STOP = DEMO_LOADS.find((l) => l.stops.length === 5)!;
+const STATUS_ORDER = ["Booked", "Assigned", "En route to shipper", "At shipper", "Loaded", "En route to receiver", "At receiver", "Delivered"];
+/** The five-stop load's status as the seed leaves it ("En route to receiver"). */
+const FIVE_STOP_STATUS = STATUS_ORDER[["booked", "assigned", "en_route_to_shipper", "at_shipper", "loaded", "en_route_to_receiver", "at_receiver", "delivered"].indexOf(FIVE_STOP.target)];
 
 // ── Page helpers ────────────────────────────────────────────────────────────
 
@@ -150,8 +158,24 @@ async function createLoad(page: Page, ref: string, opts: { driver?: { search: st
   await expect(dialog).toHaveCount(0);
   await expect(page).toHaveURL(/[?&]id=[0-9a-f-]{36}/);
   await expect(cardHeading(page)).toBeVisible();
-  return (await cardHeading(page).locator("span").first().innerText()).trim();
+  return cardNumber(page);
 }
+
+/** The load number at the head of the open card ("2611-00028"). */
+async function cardNumber(page: Page): Promise<string> {
+  const text = await cardHeading(page).innerText();
+  const n = /^\s*(\d{4}-\d{5})\b/.exec(text)?.[1];
+  expect(n, `a load number at the head of "${text}"`).toBeDefined();
+  return n!;
+}
+
+/** The value of the card's "Total" charge line. */
+const cardTotal = (page: Page) =>
+  card(page)
+    .locator("div")
+    .filter({ has: page.getByRole("term").filter({ hasText: /^Total$/ }) })
+    .last()
+    .getByRole("definition");
 
 /** Opens "Update status" on the open card and returns the dialog. */
 async function openStatusDialog(page: Page): Promise<Locator> {
@@ -208,28 +232,60 @@ async function moveBilling(page: Page, target: BillingStatus): Promise<void> {
 // ── The seed's own numbers ──────────────────────────────────────────────────
 
 const placeCoords = (name: string) => {
-  const p = DEMO_MASTER_DATA.places.find((x) => x.name === name)!;
+  const p = [...DEMO_MASTER_DATA.places, ...LIVE_FLEET.places].find((x) => x.name === name)!;
   return { lat: Number(p.lat), lng: Number(p.lng), timezone: p.timezone || timezoneForState(p.state)! };
 };
 const centsOf = (dollars: string) => Math.round(Number(dollars.replace(/,/g, "")) * 100);
-const TAB_RULES: Record<string, (l: SeedLoad) => boolean> = {
-  Active: (l) => ACTIVE_STATUSES.includes(l.target),
-  Booked: (l) => l.target === "booked",
-  Delivered: (l) => l.target === "delivered",
-  "Needs billing": (l) => l.target === "delivered" && ["not_ready", "missing_paperwork", "ready_to_bill"].includes(l.billing),
+/** A seeded load of the demo room as the list sees it: where it is and what its footer adds. */
+type Seeded = { ref: string; status: LoadStatus; billing: BillingStatus; linehaulCents: number; totalCents: number; loadedTenths: number };
+const tenthsOf = (places: string[]) => Math.round(estimateLoadedMiles(places.map(placeCoords)).miles! * 10);
+/** Every load the seed leaves in the demo room: DEMO_LOADS and the three live loads. */
+const SEEDED: Seeded[] = [
+  ...DEMO_LOADS.map((l) => ({
+    ref: l.ref,
+    status: l.target,
+    billing: l.billing,
+    linehaulCents: l.charges.filter((c) => c.kind === "linehaul").reduce((a, c) => a + centsOf(c.dollars), 0),
+    totalCents: l.charges.reduce((a, c) => a + centsOf(c.dollars), 0),
+    loadedTenths: tenthsOf(l.stops.map((s) => s.place)),
+  })),
+  ...LIVE_LOADS.map((l) => ({
+    ref: l.ref,
+    status: "en_route_to_receiver" as const,
+    billing: "not_ready" as const,
+    linehaulCents: centsOf(l.linehaul),
+    totalCents: centsOf(l.linehaul) + centsOf(l.fuel),
+    loadedTenths: tenthsOf([l.from, l.to]),
+  })),
+];
+const TAB_RULES: Record<string, (l: Pick<Seeded, "status" | "billing">) => boolean> = {
+  Active: (l) => ACTIVE_STATUSES.includes(l.status),
+  Booked: (l) => l.status === "booked",
+  Delivered: (l) => l.status === "delivered",
+  "Needs billing": (l) => l.status === "delivered" && ["not_ready", "missing_paperwork", "ready_to_bill"].includes(l.billing),
   All: () => true,
-  Cancelled: (l) => l.target === "cancelled",
+  Cancelled: (l) => l.status === "cancelled",
 };
 const TAB_KEYS: Record<string, string> = { Active: "active", Booked: "booked", Delivered: "delivered", "Needs billing": "needs_billing", All: "all", Cancelled: "cancelled" };
 
-/** The footer line the seed's loads of a tab give: count, linehaul, total, loaded miles. */
-function seededFooter(loads: SeedLoad[]): string {
-  const sum = (f: (l: SeedLoad) => number) => loads.reduce((a, l) => a + f(l), 0);
-  const linehaul = sum((l) => l.charges.filter((c) => c.kind === "linehaul").reduce((a, c) => a + centsOf(c.dollars), 0));
-  const total = sum((l) => l.charges.reduce((a, c) => a + centsOf(c.dollars), 0));
-  const tenths = sum((l) => Math.round(estimateLoadedMiles(l.stops.map((s) => placeCoords(s.place))).miles! * 10));
-  return `${loads.length} ${loads.length === 1 ? "load" : "loads"} · ${formatCents(linehaul, { cents: false })} linehaul · ${formatCents(total, { cents: false })} total · ${formatMiles(tenths / 10)} loaded mi`;
+/** A footer line's numbers: count, whole dollars of linehaul and total, loaded miles. */
+type Footer = { count: number; linehaul: number; total: number; miles: number };
+function parseFooter(text: string): Footer {
+  const m = /^([\d,]+) loads? · \$([\d,]+) linehaul · \$([\d,]+) total · ([\d,.]+) loaded mi$/.exec(text.trim());
+  expect(m, `a footer line: "${text}"`).not.toBeNull();
+  const n = (x: string) => Number(x.replace(/,/g, ""));
+  return { count: n(m![1]), linehaul: n(m![2]), total: n(m![3]), miles: n(m![4]) };
 }
+
+/** The footer line the seeded loads of a tab give, as the list formats it. */
+function seededFooter(loads: Seeded[]): string {
+  const sum = (f: (l: Seeded) => number) => loads.reduce((a, l) => a + f(l), 0);
+  return `${loads.length} ${loads.length === 1 ? "load" : "loads"} · ${formatCents(sum((l) => l.linehaulCents), { cents: false })} linehaul · ${formatCents(sum((l) => l.totalCents), { cents: false })} total · ${formatMiles(sum((l) => l.loadedTenths) / 10)} loaded mi`;
+}
+
+/** The prefix of every reference a test of this suite gives a load it creates (unique("e2e-…").toUpperCase()). */
+const E2E_REF = "E2E-";
+const RESET_HINT = "an earlier run left a seeded load moved or a load behind; reset the database (npm run e2e resets and seeds) and run again";
 
 // ── The dispatcher ──────────────────────────────────────────────────────────
 
@@ -243,25 +299,38 @@ test.describe("the dispatcher (edit on loads)", () => {
     await expect(rows(page).first()).toBeVisible();
     await expectAccessibleBasics(page);
 
+    // Fresh or used, decided apart from the counts under test: does any load of an e2e run exist?
+    const e2eTotal = async (tab: string) => {
+      await page.goto(`/loads?tab=${TAB_KEYS[tab]}&q=${encodeURIComponent(E2E_REF)}`);
+      await expect(page.getByText(`Search: ${E2E_REF}`)).toBeVisible();
+      return gridTotal(page);
+    };
+    const fresh = (await e2eTotal("All")) === 0;
+    test.info().annotations.push({ type: "database", description: fresh ? "fresh: no load of an earlier e2e run" : "used: counts are the seed's plus the E2E- loads of each tab" });
     await page.goto("/loads?tab=all");
-    const all = await tabCount(page, "All");
     const counts = Object.fromEntries(await Promise.all(Object.keys(TAB_RULES).map(async (t) => [t, await tabCount(page, t)] as const)));
-    // Fresh: exactly the seeded loads, none created, cancelled, delivered or billed by a test since.
-    const fresh = all === DEMO_LOADS.length && counts["Needs billing"] === DEMO_LOADS.filter(TAB_RULES["Needs billing"]).length && counts.Cancelled === DEMO_LOADS.filter(TAB_RULES.Cancelled).length;
-    if (fresh) {
-      expect(counts).toEqual({ Active: 7, Booked: 8, Delivered: 12, "Needs billing": 8, All: 30, Cancelled: 3 });
-      for (const tab of Object.keys(TAB_RULES)) {
+    if (fresh) expect(counts).toEqual({ Active: 10, Booked: 8, Delivered: 12, "Needs billing": 8, All: 33, Cancelled: 3 });
+    for (const tab of Object.keys(TAB_RULES)) {
+      const seeded = SEEDED.filter(TAB_RULES[tab]);
+      if (fresh) {
+        expect(counts[tab], `${tab}: the seeded loads`).toBe(seeded.length);
         await page.goto(`/loads?tab=${TAB_KEYS[tab]}`);
-        await expect(footer(page)).toHaveText(seededFooter(DEMO_LOADS.filter(TAB_RULES[tab])));
+        expect(await gridTotal(page), `${tab}: the grid's total`).toBe(seeded.length);
+        await expect(footer(page)).toHaveText(seededFooter(seeded));
+        continue;
       }
-    } else {
-      test.info().annotations.push({ type: "not a fresh database", description: `All holds ${all} loads (seed: ${DEMO_LOADS.length}): counts checked against the grids, not the seed` });
-      expect(counts.Active + counts.Booked + counts.Delivered + counts.Cancelled).toBe(all);
-      for (const tab of Object.keys(TAB_RULES)) {
-        await page.goto(`/loads?tab=${TAB_KEYS[tab]}`);
-        expect(await gridTotal(page), tab).toBe(counts[tab]);
-        await expect(footer(page)).toContainText(`${counts[tab]} ${counts[tab] === 1 ? "load" : "loads"} · `);
-      }
+      const extra = (await e2eTotal(tab)) === 0 ? null : parseFooter(await footer(page).innerText());
+      const plus = extra ?? { count: 0, linehaul: 0, total: 0, miles: 0 };
+      expect(counts[tab], `${tab}: ${seeded.length} seeded + ${plus.count} E2E- loads (if not: ${RESET_HINT})`).toBe(seeded.length + plus.count);
+      await page.goto(`/loads?tab=${TAB_KEYS[tab]}`);
+      expect(await gridTotal(page), `${tab}: the grid's total`).toBe(counts[tab]);
+      const shown = parseFooter(await footer(page).innerText());
+      const want = parseFooter(seededFooter(seeded));
+      expect(shown.count, `${tab} footer count (if not: ${RESET_HINT})`).toBe(want.count + plus.count);
+      // Whole dollars and miles are rounded per line: allow one unit per summed line.
+      expect(Math.abs(shown.linehaul - want.linehaul - plus.linehaul), `${tab} footer linehaul`).toBeLessThanOrEqual(1);
+      expect(Math.abs(shown.total - want.total - plus.total), `${tab} footer total`).toBeLessThanOrEqual(1);
+      expect(Math.abs(shown.miles - want.miles - plus.miles), `${tab} footer miles`).toBeLessThanOrEqual(1);
     }
     health.expectClean();
   });
@@ -275,7 +344,7 @@ test.describe("the dispatcher (edit on loads)", () => {
     expect(number.slice(0, 4)).toBe(todayIn(ROOM_TZ).slice(2, 4) + todayIn(ROOM_TZ).slice(5, 7));
     // Saved with a driver and a truck: assigned at once.
     await expect(cardHeading(page)).toContainText("Assigned");
-    await expect(card(page).locator('dt:text-is("Total") + dd')).toHaveText("$6,500.00");
+    await expect(cardTotal(page)).toHaveText("$6,500.00");
     await expect(historyItems(page)).toHaveCount(1);
 
     // Closing a dialog leaves the card open, with a clean URL.
@@ -335,7 +404,14 @@ test.describe("the dispatcher (edit on loads)", () => {
   test("two pages on the five-stop load: the second press is refused as stale; after a reload it shows the first page's step once", async ({ page, browser }) => {
     await signIn(page, "dispatch");
     const url = await openLoad(page, FIVE_STOP.ref);
-    const start = await cardStatus(page);
+    /** Steps the card back (with a note) until it shows the seed's status again. */
+    const backToSeed = async () => {
+      await page.goto(url);
+      for (let i = 0; i < 3 && STATUS_ORDER.indexOf(await cardStatus(page)) > STATUS_ORDER.indexOf(FIVE_STOP_STATUS); i++) await stepBack(page, RESTORE_NOTE);
+      expect(await cardStatus(page), `the five-stop load at the seed's status (if not: ${RESET_HINT})`).toBe(FIVE_STOP_STATUS);
+    };
+    await backToSeed();
+    const start = FIVE_STOP_STATUS;
     const ctxB = await browser.newContext();
     const b = await ctxB.newPage();
     try {
@@ -360,10 +436,8 @@ test.describe("the dispatcher (edit on loads)", () => {
       await expect(historyItems(b)).toHaveCount(historyBefore + 1);
     } finally {
       await ctxB.close();
-      // Back to where it started, whatever happened above.
-      await page.goto(url);
-      for (let i = 0; i < 3 && (await cardStatus(page)) !== start; i++) await stepBack(page, RESTORE_NOTE);
-      expect(await cardStatus(page)).toBe(start);
+      // Back to the seed's status, whatever happened above.
+      await backToSeed();
     }
   });
 
@@ -389,8 +463,10 @@ test.describe("the dispatcher (edit on loads)", () => {
     }
     const fifth = dialog.getByRole("group", { name: /^Stop 5 of 5: Delivery/ });
     await expect(fifth.getByRole("button", { name: "Remove stop 5" })).toBeVisible();
-    const original = await fifth.getByLabel(lastName).inputValue();
-    expect(original).toMatch(/T\d\d:\d\d$/);
+    const shown = await fifth.getByLabel(lastName).inputValue();
+    expect(shown).toMatch(/T\d\d:\d\d$/);
+    // The seed's window: its day as the card shows it (no test moves the day), the seed's planned time.
+    const original = shown.slice(0, 11) + last.start;
     const moved = original.slice(0, 11) + "13:30";
     try {
       await fifth.getByLabel(lastName).fill(moved);
@@ -440,7 +516,7 @@ test.describe("the dispatcher (edit on loads)", () => {
   test("filters by customer and exports exactly the rows the footer counts", async ({ page }) => {
     await signIn(page, "dispatch");
     await page.goto("/loads?tab=all");
-    await page.locator('summary[aria-label="Customer filter"]').click();
+    await page.getByLabel("Customer filter", { exact: true }).first().click();
     await page.getByRole("link", { name: /^TQL\b.*not selected$/ }).click();
     await expect(page).toHaveURL(/f\.customer=/);
     await expect(page.getByText(/Customer:/)).toBeVisible();
@@ -498,9 +574,11 @@ test("billing (loads view, accounting edit): on a Needs billing load only Billin
   await expect(cardHeading(page)).toBeVisible();
   const url = page.url();
   // Its customer reference, from the card's lane line ("TQL · ref 3146630 · …").
-  const sub = await card(page).locator(".num.text-muted").first().innerText();
+  const sub = await card(page).getByText(/ · ref [^ ·]+/).first().innerText();
   const loadRef = /ref ([^ ·]+)/.exec(sub)?.[1] ?? null;
-  const start = await cardBilling(page);
+  // Put back afterwards: the seed's billing for a seeded load, else (a load of an e2e run) what it had.
+  const seededBilling = SEEDED.find((l) => l.ref === loadRef)?.billing;
+  const start = seededBilling ?? (await cardBilling(page));
   try {
     // Only billing: no next step, no step back, no time.
     await expect(card(page).getByRole("link", { name: /^(Edit|Cancel)$/, includeHidden: true })).toHaveCount(0);

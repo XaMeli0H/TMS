@@ -5,6 +5,9 @@
 1. Start the stack and write `.env.local`: `npm run db:start`, then `npm run env:local`.
 2. Empty the database and fill it with demo data: `npm run db:reset && npm run seed`.
 3. Start the app (`npm run dev`) and sign in at http://localhost:3200/login.
+4. For moving trucks on the live map, keep the simulator syncing: `npm run telematics:sync -- --watch` (one sweep a minute against the local app).
+
+Before showing the demo, re-seed: `npm run db:reset && npm run seed`. A run of the end-to-end checks without a reset (`npx playwright test`) leaves its own loads and adds history lines ("Put back by the end-to-end check.") to the seeded loads it walks and puts back.
 
 `npm run seed` only runs against the local stack, and only when `.env.local` points at the stack `npm run db:*` acts on (this checkout's `supabase/config.toml`, or `SUPABASE_WORKDIR`): `scripts/check-stack.ts` runs first and stops on a mismatch. Running it again creates nothing. If someone changed a demo account's rights, archived a demo room or locked an account with an invite link, it puts that back and lists what it restored. A password changed in the app is not restored: run `npm run db:reset && npm run seed` for a clean start.
 
@@ -39,7 +42,23 @@ The third step (`scripts/seed-steps/loads.ts`, data and plan in `scripts/seed-da
 
 Other Carrier has three loads (booked, en route to receiver, delivered) with its own driver `D-101`, and the same first load number as Demo Carrier on purpose (numbers count per room and month). Two steps in the demo history were entered later than they happened, so the card shows "recorded …".
 
-The seed writes loads with the service key (the app's own functions stamp everything "now" and cannot write a past week). Running it again creates nothing: a load is matched by its customer reference within the room, and an existing one is never changed, whatever happened to it since (edited, moved on, billed, cancelled). A load whose customer, place, driver or unit has been archived since is skipped with a note.
+Today's appointment windows move with today's steps when the seed runs earlier in the day than the plan (a step is never in the future): a load at its receiver is shown at its window, whatever the hour of the run.
+
+The seed writes loads with the service key (the app's own functions stamp everything "now" and cannot write a past week). Running it again creates nothing: a load is matched by its customer reference within the room, and an existing one is never changed, whatever happened to it since (edited, moved on, billed, cancelled). A load whose customer, place, driver or unit has been archived since is skipped with a note; in a room that had none of the seed's loads, a load that cannot be written stops the seed with an error instead. A load the seed could not finish writing is removed again; if even that fails the seed names its id, and the next run removes such a load without stops and writes it again.
+
+### Telematics and the live map
+
+The fourth step (`scripts/seed-steps/telematics.ts`, data in `scripts/seed-data/live.ts`) gives Demo Carrier an enabled simulator connection (no token, no outside service), three more trucks and drivers and three loads on the road, then syncs once, so the live map shows moving trucks right away.
+
+| Demo Carrier | Content |
+| --- | --- |
+| Trucks `1045`–`1047` | Active, held by `D-113`–`D-115` (Owen Castellano, Reggie Thornbury, Nadia Petrakis) |
+| Place | Cumberland Bend Distribution, Nashville, TN |
+| `LIVE-LATE` | Chicago, IL to Nashville, TN, `D-113` / `1045`: the delivery window closed an hour before the seed: Late |
+| `LIVE-RISK` | Minneapolis, MN to Chicago, IL, `D-114` / `1046`: the window closes 30 minutes after the estimated arrival: At risk |
+| `LIVE-ONTIME` | Indianapolis, IN to Atlanta, GA, `D-115` / `1047`: the window closes 6 hours after it: On time |
+
+Each truck left its pickup two hours before the seed ran and drives one day's distance (420–520 road miles, no 10-hour break), so the loads stay in their groups while the trucks drive, until they arrive about seven hours after the seed. Running the seed again within two hours creates nothing; later, it archives the three live loads it left en route and writes them again for the new moment (a live load someone moved on is left alone). The groups need fresh positions: a position older than 30 minutes gives no estimate, so keep `npm run telematics:sync -- --watch` running while you look. A connection someone switched to Samsara or off is put back to the simulator (a saved token stays saved, unused).
 
 ## End-to-end checks
 
@@ -48,7 +67,7 @@ The seed writes loads with the service key (the app's own functions stamp everyt
 - `E2E_PORT` (default 3200): the port the app under test is built for and started on. Use another one when this checkout's port is taken, for example by another worktree.
 - `E2E_REUSE_SERVER=1`: test a server you already started on that port from this tree. Without it, a busy port fails the run instead of testing a server of unknown age.
 
-The app under test gets the checked API URL and keys in its environment (playwright.config.ts), which wins over every env file Next reads.
+The app under test gets the checked API URL and keys in its environment (playwright.config.ts), which wins over every env file Next reads. It also runs with a preload (`e2e/support/block-external.mjs`) that refuses every request to a host other than `127.0.0.1` or `localhost` like a network failure and counts the refusals in `test-results/blocked-requests.log`: nothing the app does during the checks reaches Samsara or any other outside service. The browser's map tiles are refused by the tests themselves. `CRON_SECRET` in `.env.local` lets the live-map checks run the telematics sweep once.
 
 All demo accounts use the password `tms-demo-2026`. It is for the local stack only.
 

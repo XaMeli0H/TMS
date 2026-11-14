@@ -39,7 +39,10 @@ import {
 // as literals (the helpers compute them with the app's own rules, which
 // cannot catch a wrong rule). Decided for Phase 2, where Loads is the first
 // built module: a later phase that builds another module fails this on
-// purpose, and someone confirms the new landing.
+// purpose, and someone confirms the new landing. Confirmed for Phase 3 (the
+// live map, module "dispatch", built after Loads in catalogue order): no
+// seeded account's landing changes; only a member with dispatch and without
+// loads lands on /live.
 test("landing pages of the seeded accounts and accounting's menu are the ones decided for this phase", () => {
   expect(HOMES).toEqual({
     owner: "/loads",
@@ -54,6 +57,8 @@ test("landing pages of the seeded accounts and accounting's menu are the ones de
   expect(menuFor(standingOf("billing"))).toEqual(["Operations", "Settings"]);
   // The View-on-Loads invitee of the invite path below.
   expect(homeFor(memberStanding({ loads: "view" }))).toBe("/loads");
+  expect(homeFor(memberStanding({ dispatch: "view" }))).toBe("/live");
+  expect(homeFor(memberStanding({ dispatch: "view", loads: "view" }))).toBe("/loads");
 });
 
 test.describe("an ordinary employee (the dispatcher)", () => {
@@ -334,7 +339,8 @@ test.describe("platform admin", () => {
     await expect(owner).toHaveURL(homeFor(memberStanding({}, true)));
     await expect(owner.locator('summary[aria-label^="Account: "]')).toHaveAttribute("aria-label", `Account: Quinn Archer · ${room}`);
     await owner.goto(PROFILE);
-    expect(await settingsTabs(owner)).toEqual(["Profile", "Team", "Company"]);
+    // Phase 3 added Settings → Telematics for room admins.
+    expect(await settingsTabs(owner)).toEqual(["Profile", "Team", "Company", "Telematics"]);
 
     await enterRoom(page, room);
     await page.goto("/settings/team");

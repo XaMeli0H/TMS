@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { defineConfig, devices } from "@playwright/test";
+import { BLOCK_PRELOAD, BLOCKED_LOG } from "./e2e/support/blocked";
 
 // End-to-end checks against the production build (E2E_PORT, 3200 by default) and the local
 // `tms` stack. `npm run e2e` resets and seeds the database first (package.json),
@@ -31,6 +32,14 @@ const stackEnv = Object.fromEntries(
   }),
 );
 
+// Nothing the app under test does may leave this machine (Samsara, a
+// geocoder, anything): the server runs with a preload that refuses every
+// fetch to a host other than 127.0.0.1 / localhost like a network failure and
+// counts the refusals in BLOCKED_LOG (e2e/support/block-external.mjs). It
+// applies to the build and the server alike; a test that makes the app try a
+// provider asserts the refusal was counted, so removing the block fails it.
+const nodeOptions = [process.env.NODE_OPTIONS, `--import=${BLOCK_PRELOAD}`].filter(Boolean).join(" ");
+
 export default defineConfig({
   testDir: "e2e",
   workers: 1,
@@ -52,7 +61,7 @@ export default defineConfig({
     command: `npm run build && npx next start -p ${port}`,
     url: `${baseURL}/login`,
     // Inlined by the build: invite links must point at this server, and the app at the checked stack.
-    env: { ...stackEnv, NEXT_PUBLIC_SITE_URL: baseURL },
+    env: { ...stackEnv, NEXT_PUBLIC_SITE_URL: baseURL, NODE_OPTIONS: nodeOptions, E2E_BLOCKED_LOG: BLOCKED_LOG },
     reuseExistingServer: process.env.E2E_REUSE_SERVER === "1",
     // A cold production build on a loaded machine.
     timeout: 900_000,

@@ -114,7 +114,7 @@ export function LiveMap(p: Props): ReactNode {
    * `swapping`: a theme's style was asked for and its style.load has not come yet.
    */
   const current = useRef<{ lib: Lib; map: MapLibreMap; theme: MapTheme; swapping: boolean } | null>(null);
-  const markers = useRef(new Map<string, { marker: Marker; el: HTMLButtonElement; data: MapMarker }>());
+  const markers = useRef(new Map<string, { marker: Marker; el: HTMLButtonElement; data: MapMarker; styled: string[] }>());
   const fitted = useRef(false);
   const latest = useRef(p);
   const nav = useRef(router);
@@ -258,7 +258,7 @@ export function LiveMap(p: Props): ReactNode {
         const el = document.createElement("button");
         el.type = "button";
         const marker = new c.lib.Marker({ element: el }).setLngLat([m.lng, m.lat]).addTo(c.map);
-        const made = { marker, el, data: m };
+        const made = { marker, el, data: m, styled: [] as string[] };
         el.addEventListener("click", (e) => {
           e.stopPropagation();
           const id = made.data.loadId;
@@ -274,7 +274,10 @@ export function LiveMap(p: Props): ReactNode {
       const selected = m.loadId !== null && m.loadId === p.selectedLoadId;
       rec.el.removeAttribute("aria-disabled");
       for (const [k, v] of Object.entries(markerAttributes(m, selected))) rec.el.setAttribute(k, v);
-      rec.el.className = markerClass(m, selected);
+      // Only our own classes change: MapLibre's (maplibregl-marker …) position the element on the map.
+      rec.el.classList.remove(...rec.styled);
+      rec.styled = markerClass(m, selected).split(" ").filter(Boolean);
+      rec.el.classList.add(...rec.styled);
     }
     for (const [id, rec] of markers.current) {
       if (keep.has(id)) continue;

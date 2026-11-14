@@ -6,12 +6,14 @@ import { openLocalSeed } from "./seed-steps/context";
 import { seedFoundation } from "./seed-steps/foundation";
 import { seedLoadsStep } from "./seed-steps/loads";
 import { seedMasterDataStep } from "./seed-steps/master-data";
+import { seedTelematicsStep } from "./seed-steps/telematics";
 
 async function main() {
   const seed = await openLocalSeed();
   const foundation = await seedFoundation(seed);
   await seedMasterDataStep(seed, foundation);
   await seedLoadsStep(seed, foundation);
+  await seedTelematicsStep(seed, foundation);
   console.log(seed.summary());
 }
 

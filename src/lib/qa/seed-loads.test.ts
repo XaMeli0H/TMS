@@ -156,6 +156,22 @@ describe.each(MOMENTS)("demo and other room plans on $today at $now", (moment) =
     }
   });
 
+  it("keeps today's arrivals near their windows whatever the hour of the run (windows move with pulled-back steps)", () => {
+    for (const [, plans, loads] of rooms) {
+      for (const p of plans) {
+        const l = loads.find((x) => x.ref === p.ref)!;
+        if (!isActive(l)) continue;
+        p.stops.forEach((s, i) => {
+          if (l.stops[i].day !== 0 || s.arrivedAt === null) return;
+          const offMin = (Date.parse(s.arrivedAt) - Date.parse(s.start)) / 60_000;
+          // The plan's own spread: up to half an hour early, a quarter hour late (ARRIVAL_OFFSET and its jitter).
+          expect(offMin, `${p.ref} stop ${i + 1} arrived ${offMin} min from its window start`).toBeGreaterThanOrEqual(-35);
+          expect(offMin, `${p.ref} stop ${i + 1} arrived ${offMin} min from its window start`).toBeLessThanOrEqual(25);
+        });
+      }
+    }
+  });
+
   it("writes no note on a forward step, and every load past assigned has its trip start", () => {
     for (const [, plans] of rooms) {
       for (const p of plans) {
