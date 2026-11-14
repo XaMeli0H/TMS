@@ -1,7 +1,9 @@
-import { AVG_SPEED_MPH } from "@/lib/dispatch/eta";
+import { AVG_SPEED_MPH, BREAK_MIN, DRIVE_LIMIT_MIN } from "@/lib/dispatch/eta";
 import { greatCircleMiles, ROAD_FACTOR } from "@/lib/dispatch/distance";
 import {
   createSimulatorDriver,
+  SIM_BREAK_MIN,
+  SIM_DRIVE_MIN,
   simDrivingMinutes,
   simulateFleet,
   type SimLoad,
@@ -11,6 +13,7 @@ import {
 const CHI = { lat: 41.8781, lng: -87.6298 };
 const IND = { lat: 39.7684, lng: -86.1581 };
 const DAL = { lat: 32.7767, lng: -96.797 };
+const COL = { lat: 39.9612, lng: -82.9988 };
 
 const T0 = "2026-11-16T12:00:00Z";
 const at = (min: number) => new Date(Date.parse(T0) + min * 60_000);
@@ -314,5 +317,137 @@ describe("createSimulatorDriver", () => {
     expect(page.positions).toEqual(simulateFleet(world, at(60)).positions);
     expect(await driver.getHosClocks!({})).toEqual(simulateFleet(world, at(60)).clocks);
     expect(await driver.checkCapabilities()).toEqual({ vehicles: 3, gps: "available", hos: "available" });
+  });
+});
+
+describe("fix round 1: odometer and cycle never run backwards", () => {
+  const open = (lat: number, lng: number) => ({ lat, lng, arrived_at: null, departed_at: null });
+  const iso = (min: number) => at(min).toISOString();
+  const twoLeg = (status: SimLoad["status"], stops: SimLoad["stops"]): SimWorld => single({ status, startedAt: T0, stops });
+  const leg1 = (greatCircleMiles(CHI, IND) * ROAD_FACTOR * 60) / AVG_SPEED_MPH; // 215.77 min
+  // CHI departed at T0 → IND (arrive 216, depart 360) → COL.
+  const chi = { ...CHI, arrived_at: T0, departed_at: T0 };
+  const ind = (arrived: boolean, departed: boolean) => ({ ...IND, arrived_at: arrived ? iso(216) : null, departed_at: departed ? iso(360) : null });
+  const samples: [string, SimWorld, number][] = [
+    ["moving on leg 1", twoLeg("en_route_to_shipper", [chi, ind(false, false), open(COL.lat, COL.lng)]), 60],
+    ["arrived, still en route", twoLeg("en_route_to_shipper", [chi, ind(false, false), open(COL.lat, COL.lng)]), 240],
+    ["at_shipper", twoLeg("at_shipper", [chi, ind(true, false), open(COL.lat, COL.lng)]), 300],
+    ["loaded", twoLeg("loaded", [chi, ind(true, false), open(COL.lat, COL.lng)]), 330],
+    ["moving on leg 2", twoLeg("en_route_to_receiver", [chi, ind(true, true), open(COL.lat, COL.lng)]), 420],
+    ["arrived on leg 2", twoLeg("en_route_to_receiver", [chi, ind(true, true), open(COL.lat, COL.lng)]), 700],
+    ["at_receiver", twoLeg("at_receiver", [chi, ind(true, true), { ...COL, arrived_at: iso(700), departed_at: null }]), 720],
+  ];
+  const free = simulateFleet(single(null, DAL), at(0));
+  const base = free.positions[0].odometerMi!;
+  const c0 = free.clocks[0].cycleRemainingMin!;
+
+  it("counts every leg of the active load in every status", () => {
+    let lastOdo = -Infinity;
+    let lastCycle = Infinity;
+    const seen: Record<string, { odo: number; cycle: number }> = {};
+    for (const [name, w, min] of samples) {
+      const odo = pos(w, min, "t1")!.odometerMi!;
+      const cycle = simulateFleet(w, at(min)).clocks[0].cycleRemainingMin!;
+      expect(odo, name).toBeGreaterThanOrEqual(lastOdo);
+      expect(cycle, name).toBeLessThanOrEqual(lastCycle);
+      lastOdo = odo;
+      lastCycle = cycle;
+      seen[name] = { odo, cycle };
+    }
+    expect(seen["moving on leg 1"]).toEqual({ odo: Math.round((base + 55) * 10) / 10, cycle: c0 - 60 });
+    expect(seen["at_shipper"]).toEqual({ odo: Math.round((base + 197.789) * 10) / 10, cycle: c0 - Math.ceil(leg1) });
+    expect(seen["moving on leg 2"].odo - seen["at_shipper"].odo).toBeCloseTo(55, 0);
+    const leg2 = greatCircleMiles(IND, COL) * ROAD_FACTOR;
+    expect(seen["at_receiver"].odo).toBeCloseTo(base + 197.789 + leg2, 0);
+  });
+
+  it("counts the empty leg from the last drop, and nothing while assigned", () => {
+    const stops = [ind(true, false), open(COL.lat, COL.lng)];
+    const withDrop = single({ status: "at_shipper", stops }, CHI);
+    const freeAtChi = pos(single(null, CHI), 0, "t1")!.odometerMi!;
+    expect(pos(withDrop, 300, "t1")!.odometerMi).toBeCloseTo(freeAtChi + 197.8, 1);
+    expect(pos(single({ status: "assigned", stops }, CHI), 300, "t1")!.odometerMi).toBe(freeAtChi);
+    // A leg with a missing coordinate adds nothing.
+    const noCoords = single({ status: "at_shipper", stops: [{ lat: null, lng: null, arrived_at: T0, departed_at: null }, open(COL.lat, COL.lng)] }, CHI);
+    expect(simulateFleet(noCoords, at(60)).clocks[0].cycleRemainingMin).toBe(c0);
+  });
+
+  it("adds odometerBaseMi, ignoring a missing or broken value", () => {
+    const w = (b: unknown) => ({ ...single(null, DAL), odometerBaseMi: { t1: b as number } });
+    expect(pos(w(1234.5), 0, "t1")!.odometerMi).toBeCloseTo(base + 1234.5, 1);
+    expect(pos(single(null, DAL), 0, "t1")!.odometerMi).toBe(base);
+    for (const bad of [Number.NaN, Infinity, -10, "12"]) expect(pos(w(bad), 0, "t1")!.odometerMi).toBe(base);
+  });
+});
+
+describe("fix round 1: clocks follow the load's driver", () => {
+  const d2 = { id: "d2", driver_number: "D-102", name: "Lee Park", truckId: null };
+
+  it("gives the moving clock to the load's driver, a free clock to the truck's assigned driver", () => {
+    const w = single({ driverId: "d2" });
+    w.drivers.push(d2);
+    const clocks = simulateFleet(w, at(60)).clocks;
+    expect(clocks.find((c) => c.externalDriverId === "sim-d2")).toMatchObject({
+      externalVehicleId: "sim-t1",
+      dutyStatus: "driving",
+      driveRemainingMin: 600,
+    });
+    expect(clocks.find((c) => c.externalDriverId === "sim-d1")).toMatchObject({
+      externalVehicleId: null,
+      dutyStatus: "off_duty",
+      driveRemainingMin: 660,
+      shiftRemainingMin: 840,
+    });
+    expect(clocks).toHaveLength(2);
+  });
+
+  it("gives the load's clock to a named driver without an assigned truck", () => {
+    const w: SimWorld = { ...single({ driverId: "d2" }), drivers: [d2] };
+    expect(simulateFleet(w, at(60)).clocks).toEqual([
+      expect.objectContaining({ externalDriverId: "sim-d2", externalVehicleId: "sim-t1", dutyStatus: "driving" }),
+    ]);
+  });
+
+  it("gives one clock to a driver named on two loads: the first", () => {
+    const w = single({ driverId: "d2" });
+    w.trucks.push({ id: "t2", unit_number: "1042", vin: null });
+    w.drivers = [d2];
+    w.loads.push({ truckId: "t2", driverId: "d2", status: "at_receiver", startedAt: null, stops: [{ ...DAL, arrived_at: T0, departed_at: null }] });
+    const clocks = simulateFleet(w, at(60)).clocks;
+    expect(clocks).toEqual([expect.objectContaining({ externalDriverId: "sim-d2", externalVehicleId: "sim-t1", dutyStatus: "driving" })]);
+    // The second truck still has its position.
+    expect(pos(w, 60, "t2")).toMatchObject({ lat: DAL.lat, lng: DAL.lng });
+  });
+
+  it("gives no clock for a load whose driver is unknown, but keeps the truck's position", () => {
+    const w: SimWorld = { ...single({ driverId: "ghost" }), drivers: [] };
+    const out = simulateFleet(w, at(60));
+    expect(out.clocks).toEqual([]);
+    expect(pos(w, 60, "t1")).toMatchObject({ speedMph: 55 });
+  });
+});
+
+describe("fix round 1: drive clock boundary", () => {
+  const long = single({ stops: [{ ...CHI, arrived_at: T0, departed_at: T0 }, { ...DAL, arrived_at: null, departed_at: null }] });
+  const clock = (min: number) => simulateFleet(long, at(min)).clocks[0];
+
+  it("never reports driving with 0 minutes left; stops moving when the clock runs out", () => {
+    expect(clock(659)).toMatchObject({ dutyStatus: "driving", driveRemainingMin: 1 });
+    expect(pos(long, 659, "t1")).toMatchObject({ speedMph: 55 });
+    expect(clock(659.5)).toMatchObject({ dutyStatus: "driving", driveRemainingMin: 1 });
+    expect(pos(long, 659.5, "t1")).toMatchObject({ lat: pos(long, 659, "t1")!.lat, speedMph: 55 });
+    expect(clock(660)).toMatchObject({ dutyStatus: "sleeper_berth", driveRemainingMin: 0 });
+    expect(pos(long, 660, "t1")).toMatchObject({ speedMph: 0, headingDeg: null });
+    expect(pos(long, 660.5, "t1")!.lat).toBe(pos(long, 660, "t1")!.lat);
+    expect(pos(long, 700, "t1")!.lat).toBe(pos(long, 660, "t1")!.lat);
+    for (let s = 0; s < 120; s++) {
+      const c = clock(600 + s / 2);
+      if (c.dutyStatus === "driving") expect(c.driveRemainingMin).toBeGreaterThan(0);
+    }
+  });
+
+  it("uses the ETA module's drive limit and break", () => {
+    expect(SIM_DRIVE_MIN).toBe(DRIVE_LIMIT_MIN);
+    expect(SIM_BREAK_MIN).toBe(BREAK_MIN);
   });
 });
