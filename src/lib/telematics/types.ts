@@ -85,12 +85,13 @@ export interface PositionsPage {
 }
 
 export interface TelematicsDriver {
-  listVehicles(): Promise<TelematicsVehicle[]>;
+  /** Stops at the deadline (between pages and in each request's timeout). */
+  listVehicles(opts?: { deadline?: Deadline }): Promise<TelematicsVehicle[]>;
   /** Positions since `after` (a feed cursor); without it, the latest of each vehicle. Stops at the deadline. */
   getPositions(opts?: { after?: string | null; deadline?: Deadline }): Promise<PositionsPage>;
   /** Absent when the provider has no hours of service. */
   getHosClocks?(opts?: { deadline?: Deadline }): Promise<TelematicsHosClock[]>;
-  checkCapabilities(): Promise<CapabilityReport>;
+  checkCapabilities(opts?: { deadline?: Deadline }): Promise<CapabilityReport>;
 }
 
 /** Non-secret part of a connection (the `config` column). The token lives elsewhere. */

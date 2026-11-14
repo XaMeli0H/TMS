@@ -9,10 +9,10 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { deadlineIn, TELEMATICS_FETCH_TIMEOUT_MS, type Deadline } from "./budget";
+import { deadlineIn, SYNC_BUDGET_MS, TELEMATICS_FETCH_TIMEOUT_MS, type Deadline } from "./budget";
 import { createDriver } from "./driver";
 import { TelematicsError } from "./errors";
-import { createSamsaraDriver, MAX_FEED_PAGES, MAX_LIST_PAGES } from "./samsara";
+import { createSamsaraDriver, MAX_FEED_PAGES, MAX_LIST_PAGES, MAX_RETRY_AFTER_SEC } from "./samsara";
 
 const TOKEN = "samsara-secret-TEST-123";
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "samsara");
@@ -39,7 +39,7 @@ type Reply = Response | Error | ((url: URL, init: RequestInit) => Response | Pro
  * Fake fetch routed by path. Each path has a queue of replies; the last reply
  * repeats, so a feed can keep answering the same way.
  */
-function harness(routes: Record<string, Reply[]>, opts: { baseUrl?: string } = {}) {
+function harness(routes: Record<string, Reply[]>, opts: { baseUrl?: string; now?: () => Date } = {}) {
   const calls: { url: URL; init: RequestInit }[] = [];
   const queues = new Map(Object.entries(routes).map(([k, v]) => [k, [...v]]));
   const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -57,7 +57,7 @@ function harness(routes: Record<string, Reply[]>, opts: { baseUrl?: string } = {
   });
   const d = createSamsaraDriver(
     { baseUrl: opts.baseUrl },
-    { token: TOKEN, fetch: fetchFn as unknown as typeof fetch, sleep, now: () => new Date("2026-11-14T15:05:00Z") },
+    { token: TOKEN, fetch: fetchFn as unknown as typeof fetch, sleep, now: opts.now ?? (() => new Date("2026-11-14T15:05:00Z")) },
   );
   return { d, calls, urls: () => calls.map((c) => c.url), sleep, fetchFn };
 }
@@ -177,6 +177,36 @@ describe("Samsara driver: vehicles", () => {
     expect(all).toHaveLength(MAX_LIST_PAGES);
   });
 
+  it("stops listing at the deadline, and applies a sync budget when none is given", async () => {
+    const page = (cursor: string) =>
+      json({ data: [{ id: `v-${cursor}`, name: "x" }], pagination: { endCursor: cursor, hasNextPage: true } });
+    let n = 0;
+    const { deadline, tick } = steppingDeadline(1_000, 2_000);
+    const h = harness({ [VEHICLES]: [() => tick(page(`c${n++}`))()] });
+    expect(await h.d.listVehicles({ deadline })).toHaveLength(1);
+    expect(h.calls).toHaveLength(1);
+
+    // Without a deadline: the internal one is SYNC_BUDGET_MS on ctx.now.
+    let t = Date.parse("2026-11-14T15:05:00Z");
+    let m = 0;
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+    const slow = harness(
+      {
+        [VEHICLES]: [
+          () => {
+            t += SYNC_BUDGET_MS / 2;
+            return page(`s${m++}`);
+          },
+        ],
+      },
+      { now: () => new Date(t) },
+    );
+    expect(await slow.d.listVehicles()).toHaveLength(2);
+    expect(slow.calls).toHaveLength(2);
+    expect(timeoutSpy).toHaveBeenCalledWith(TELEMATICS_FETCH_TIMEOUT_MS);
+    timeoutSpy.mockRestore();
+  });
+
   it("skips vehicles without an id and tolerates missing fields", async () => {
     const { d } = harness({
       [VEHICLES]: [
@@ -201,7 +231,7 @@ describe("Samsara driver: positions feed", () => {
       headingDeg: 152,
       speedMph: 55,
       odometerMi: 300,
-      locatedAt: "2026-11-14T15:00:00Z",
+      locatedAt: "2026-11-14T15:00:00.000Z",
       label: "I-65 S, Lowell, IN",
     });
     // Page 2 has the newer point; odometer comes from page 1's gpsOdometerMeters (no OBD value).
@@ -212,7 +242,7 @@ describe("Samsara driver: positions feed", () => {
       headingDeg: 10,
       speedMph: 62.4,
       odometerMi: 100,
-      locatedAt: "2026-11-14T15:01:00Z",
+      locatedAt: "2026-11-14T15:01:00.000Z",
       label: null,
     });
     expect(r.positions).toHaveLength(2);
@@ -234,7 +264,7 @@ describe("Samsara driver: positions feed", () => {
       headingDeg: 0,
       speedMph: 0,
       odometerMi: 100,
-      locatedAt: "2026-11-14T14:58:00Z",
+      locatedAt: "2026-11-14T14:58:00.000Z",
       label: "Fictional Yard Indianapolis",
     });
   });
@@ -261,7 +291,7 @@ describe("Samsara driver: positions feed", () => {
     });
     const r = await d.getPositions();
     expect(r.positions).toEqual([
-      { externalId: "a", lat: 41.5, lng: -87.5, headingDeg: 270, speedMph: 12.5, odometerMi: 10, locatedAt: "2026-11-14T15:00:00Z", label: null },
+      { externalId: "a", lat: 41.5, lng: -87.5, headingDeg: 270, speedMph: 12.5, odometerMi: 10, locatedAt: "2026-11-14T15:00:00.000Z", label: null },
     ]);
   });
 
@@ -283,6 +313,61 @@ describe("Samsara driver: positions feed", () => {
     const noCursor = harness({ [FEED]: [json(fx("error"), 400)] });
     expect((await caught(noCursor.d.getPositions())).kind).toBe("bad_response");
     expect(noCursor.calls).toHaveLength(1);
+  });
+
+  it("restarts once for any other 4xx on a stored cursor, but not for 401, 403 or 429", async () => {
+    for (const status of [404, 410, 422]) {
+      const h = harness({ [FEED]: [json(fx("error"), status), json(fx("stats-feed-empty"))] });
+      expect(await h.d.getPositions({ after: "expired-cursor" })).toEqual({ positions: [], cursor: "empty-end" });
+      expect(h.urls()).toHaveLength(2);
+      expect(h.urls()[1].searchParams.has("after")).toBe(false);
+
+      const again = harness({ [FEED]: [json(fx("error"), status)] });
+      const e = await caught(again.d.getPositions({ after: "expired-cursor" }));
+      expect(e.kind).toBe("bad_response");
+      expect(e.status).toBe(status);
+      expect(again.calls).toHaveLength(2);
+    }
+    for (const [status, kind] of [
+      [401, "auth"],
+      [403, "licence"],
+      [429, "rate_limited"],
+    ] as const) {
+      const h = harness({ [FEED]: [json(fx("error"), status, { "retry-after": "30" })] });
+      expect((await caught(h.d.getPositions({ after: "stored-cursor" }))).kind).toBe(kind);
+      expect(h.calls).toHaveLength(1);
+    }
+    // A 4xx after the first page is not a stale stored cursor.
+    const later = harness({ [FEED]: [json(fx("stats-feed-page-1")), json(fx("error"), 404)] });
+    expect((await caught(later.d.getPositions({ after: "stored-cursor" }))).kind).toBe("bad_response");
+    expect(later.calls).toHaveLength(2);
+  });
+
+  it("sanitises fixes: ISO time, no fix from the future, no 0,0", async () => {
+    const page = (gps: unknown[], cursor = "next") =>
+      json({ data: [{ id: "v1", gps }], pagination: { endCursor: cursor, hasNextPage: false } });
+    const ok = { latitude: 41.5, longitude: -87.5 };
+    const h = harness({
+      [FEED]: [
+        page([
+          { time: "2026-11-14T09:59:00-05:00", ...ok }, // 14:59Z, oldest valid
+          { time: "2026-11-14T15:04:00Z", latitude: 0, longitude: 0 }, // no GPS lock
+          { time: "2026-11-14T15:10:01Z", ...ok, latitude: 42 }, // 5 min 1 s ahead of now()
+        ]),
+      ],
+    });
+    expect((await h.d.getPositions()).positions).toEqual([
+      expect.objectContaining({ externalId: "v1", lat: 41.5, locatedAt: "2026-11-14T14:59:00.000Z" }),
+    ]);
+
+    const edge = harness({ [FEED]: [page([{ time: "2026-11-14T15:10:00Z", ...ok }])] });
+    expect((await edge.d.getPositions()).positions[0].locatedAt).toBe("2026-11-14T15:10:00.000Z"); // exactly 5 min ahead is kept
+
+    const zeroOnly = harness({ [FEED]: [page([{ time: "2026-11-14T15:00:00Z", latitude: 0, longitude: 0 }], "after-dropped")] });
+    // Only lat 0 AND lng 0 is dropped; a dropped fix still advances the cursor.
+    expect(await zeroOnly.d.getPositions({ after: "stored" })).toEqual({ positions: [], cursor: "after-dropped" });
+    const equator = harness({ [FEED]: [page([{ time: "2026-11-14T15:00:00Z", latitude: 0, longitude: -80 }])] });
+    expect((await equator.d.getPositions()).positions).toHaveLength(1);
   });
 
   it("keeps the stored cursor when the feed returns an empty one", async () => {
@@ -447,6 +532,33 @@ describe("Samsara driver: errors", () => {
     expect((await caught(e.d.checkCapabilities())).kind).toBe("auth");
   });
 
+  it("checks capabilities within the deadline", async () => {
+    // Vehicles use up the deadline: no probe is sent and no report is guessed.
+    const { deadline, tick } = steppingDeadline(1_000, 2_000);
+    const h = harness({
+      [VEHICLES]: [tick(json(fx("vehicles-page-2")))],
+      [SNAPSHOT]: [json(fx("stats-snapshot"))],
+      [CLOCKS]: [json(fx("hos-clocks"))],
+    });
+    expect((await caught(h.d.checkCapabilities({ deadline }))).kind).toBe("unavailable");
+    expect(h.calls.map((c) => c.url.pathname)).toEqual([VEHICLES]);
+
+    // Each request's timeout is bounded by what is left of the deadline.
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+    const ok = harness({
+      [VEHICLES]: [json(fx("vehicles-page-2"))],
+      [SNAPSHOT]: [json(fx("stats-snapshot"))],
+      [CLOCKS]: [json(fx("hos-clocks"))],
+    });
+    expect(await ok.d.checkCapabilities({ deadline: deadlineIn(4_000, () => 0) })).toEqual({
+      vehicles: 1,
+      gps: "available",
+      hos: "available",
+    });
+    expect(timeoutSpy.mock.calls.map((c) => c[0])).toEqual([4_000, 4_000, 4_000]);
+    timeoutSpy.mockRestore();
+  });
+
   it("waits Retry-After once on 429, then reports rate_limited with the delay", async () => {
     const once = harness({
       [FEED]: [json(fx("error"), 429, { "retry-after": "0.40235" }), json(fx("stats-feed-empty"))],
@@ -473,12 +585,63 @@ describe("Samsara driver: errors", () => {
     expect(await noHeader.d.getHosClocks!()).toHaveLength(7);
     expect(noHeader.sleep).toHaveBeenCalledWith(1000);
 
-    let t = 0;
     const tight = harness({ [FEED]: [json(fx("error"), 429, { "retry-after": "0.40235" })] });
-    const eTight = await caught(tight.d.getPositions({ deadline: deadlineIn(300, () => t) }));
+    const eTight = await caught(tight.d.getPositions({ deadline: deadlineIn(300, () => 0) }));
     expect(eTight.kind).toBe("rate_limited");
     expect(tight.sleep).not.toHaveBeenCalled();
-    t = 0;
+  });
+
+  it("waits on 429 only if 2 seconds of the deadline remain after the wait", async () => {
+    const reply = [json(fx("error"), 429, { "retry-after": "0.40235" }), json(fx("stats-feed-empty"))];
+    // Wait is 403 ms: 2403 ms left leaves exactly 2000 ms → waits.
+    const fits = harness({ [FEED]: reply });
+    expect((await fits.d.getPositions({ deadline: deadlineIn(2_403, () => 0) })).cursor).toBe("empty-end");
+    expect(fits.sleep).toHaveBeenCalledWith(403);
+    // 2402 ms left would leave 1999 ms → no wait, rate_limited at once.
+    const short = harness({ [FEED]: reply });
+    const e = await caught(short.d.getPositions({ deadline: deadlineIn(2_402, () => 0) }));
+    expect(e.kind).toBe("rate_limited");
+    expect(e.retryAfterSec).toBe(0.40235);
+    expect(short.sleep).not.toHaveBeenCalled();
+    expect(short.calls).toHaveLength(1);
+  });
+
+  it("caps Retry-After and ignores values it cannot read", async () => {
+    const NOW = new Date("2026-11-14T15:05:00Z");
+    const cases: [string, number | null][] = [
+      ["0.40235", 0.40235],
+      ["30", 30],
+      [".5", null], // waits (≤ 5 s) — checked separately below
+      ["300", 300],
+      ["999999999999", MAX_RETRY_AFTER_SEC],
+      ["Thu, 01 Jan 2099 00:00:00 GMT", MAX_RETRY_AFTER_SEC],
+      ["Sat, 14 Nov 2026 15:05:30 GMT", 30],
+      ["Sat, 14 Nov 2026 15:00:00 GMT", null], // in the past: negative, absent
+      ["-5", null],
+      ["-0.5", null],
+      ["1e9", null],
+      ["Infinity", null],
+      ["NaN", null],
+      ["soon", null],
+      ["2099-01-01", null],
+      ["", null],
+    ];
+    for (const [header, expected] of cases) {
+      if (header === ".5") continue;
+      // Up to 5 s → one wait and the same answer again; "30" and up → no wait; absent → the 1 s default wait.
+      const h = harness(
+        { [FEED]: [json(fx("error"), 429, { "retry-after": header })] },
+        { now: () => NOW },
+      );
+      const e = await caught(h.d.getPositions());
+      expect(e.kind, header).toBe("rate_limited");
+      expect(e.retryAfterSec, header).toBe(expected);
+      expect(e.retryAfterSec ?? 0).toBeLessThanOrEqual(MAX_RETRY_AFTER_SEC);
+      if (expected === null) expect(h.sleep, header).toHaveBeenCalledWith(1000);
+    }
+    const half = harness({ [FEED]: [json(fx("error"), 429, { "retry-after": ".5" }), json(fx("stats-feed-empty"))] });
+    await half.d.getPositions();
+    expect(half.sleep).toHaveBeenCalledWith(500);
   });
 
   it("maps 500, a thrown fetch and a timeout to unavailable, and HTML to bad_response", async () => {
