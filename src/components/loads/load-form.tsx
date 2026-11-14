@@ -1,0 +1,180 @@
+"use client";
+
+import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { EntityForm, formHelpers } from "@/components/masterdata/entity-form";
+import { Combobox, type ComboOption } from "@/components/ui/combobox";
+import { Field } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { searchLoadCustomers } from "@/lib/actions/load-pickers";
+import { saveLoad } from "@/lib/actions/loads";
+import { errorMessage } from "@/lib/errors/messages";
+import { crewChoices, initialLoadFormModel, memberChoices, unplacedErrors, withDriver, withTruck, type LoadFormModel } from "@/lib/loads/form-model";
+import { LOAD_TYPES } from "@/lib/loads/model";
+import type { LoadDetail, LoadFormOptions, PlaceOption } from "@/lib/loads/types";
+import type { FormState } from "@/lib/masterdata/form";
+import { ChargesEditor } from "./charges-editor";
+import { MilesFields } from "./miles-fields";
+import { StopsEditor } from "./stops-editor";
+
+export interface LoadFormProps {
+  /** The room's small lists (getLoadFormOptions). */
+  options: LoadFormOptions;
+  /** The load being edited (its events are not needed), or null for a new load. */
+  detail: LoadDetail | null;
+  /** The detail's places as getPlacesById reads them (with ZIP); the stop view's copy is used for any missing. */
+  places: PlaceOption[];
+  /** The dispatcher of a new load: the signed-in user when an active member of the room, else null. */
+  defaultDispatcherId: string | null;
+  closeHref: string;
+  returnTo: string;
+}
+
+const pick = (list: readonly ComboOption[], id: string) => (id === "" ? null : (list.find((o) => o.value === id) ?? null));
+
+/**
+ * The create and edit dialog of a load (client island). The model — customer,
+ * stops with their places, crew, miles and charges — lives here, above
+ * EntityForm: EntityForm remounts its fields after a failed save, and they
+ * come back from this model exactly as the user left them (every row, every
+ * picked option with its own label, the miles' touched flags). The other
+ * fields are plain inputs refilled from the posted values (formHelpers).
+ */
+export function LoadForm({ options, detail, places, defaultDispatcherId, closeHref, returnTo }: LoadFormProps) {
+  const [model, setModel] = useState<LoadFormModel>(() => initialLoadFormModel(options, detail, undefined, places));
+  const update = useCallback((fn: (m: LoadFormModel) => LoadFormModel) => setModel(fn), []);
+  const crew = useMemo(() => crewChoices(options, detail), [options, detail]);
+  const l = detail?.load ?? null;
+  const dispatchers = useMemo(() => memberChoices(options, l?.dispatcher_member_id ? { id: l.dispatcher_member_id, name: l.dispatcher_name } : null), [options, l]);
+  const salesReps = useMemo(() => memberChoices(options, l?.sales_rep_member_id ? { id: l.sales_rep_member_id, name: null } : null), [options, l]);
+  const row = l ?? { load_type: "spot", dispatcher_member_id: defaultDispatcherId };
+
+  return (
+    <EntityForm action={saveLoad} title={l ? `Edit ${l.load_number}` : "New load"} closeHref={closeHref} returnTo={returnTo} id={l?.id} updatedAt={l?.updated_at}>
+      {(s) => (
+        <Fields
+          state={s}
+          row={row}
+          model={model}
+          update={update}
+          options={options}
+          crew={crew}
+          dispatchers={dispatchers}
+          salesReps={salesReps}
+        />
+      )}
+    </EntityForm>
+  );
+}
+
+function Fields({
+  state,
+  row,
+  model,
+  update,
+  options,
+  crew,
+  dispatchers,
+  salesReps,
+}: {
+  state: FormState;
+  row: object;
+  model: LoadFormModel;
+  update: (fn: (m: LoadFormModel) => LoadFormModel) => void;
+  options: LoadFormOptions;
+  crew: ReturnType<typeof crewChoices>;
+  dispatchers: ComboOption[];
+  salesReps: ComboOption[];
+}): ReactNode {
+  const f = formHelpers(state, row);
+  const leftover = Object.entries(unplacedErrors(state.fieldErrors, model));
+  const field = (name: string, label: string, control: ReactNode, hint?: string) => (
+    <Field label={label} name={name} error={f.error(name)} hint={hint}>
+      {control}
+    </Field>
+  );
+  return (
+    <>
+      {leftover.length > 0 ? (
+        <ul role="alert" className="col-span-2 m-0 list-none rounded-control border border-line bg-pill-bg px-3 py-2 font-semibold text-pill-fg">
+          {leftover.map(([k, code]) => (
+            <li key={k}>{leftoverText(k, code)}</li>
+          ))}
+        </ul>
+      ) : null}
+
+      <Combobox
+        name="customer_id"
+        label="Customer"
+        value={model.customer ? { value: model.customer.id, label: model.customer.name } : null}
+        search={searchLoadCustomers}
+        placeholder="Search by name or MC"
+        error={f.error("customer_id")}
+        onChange={(o) => update((m) => ({ ...m, customer: o ? { id: o.value, name: o.label } : null }))}
+      />
+      {field("customer_ref", "Reference", <Input name="customer_ref" defaultValue={f.value("customer_ref")} maxLength={100} autoComplete="off" />)}
+      <div className="col-span-2 grid grid-cols-3 gap-x-4">
+        {field(
+          "load_type",
+          "Type",
+          <Select name="load_type" defaultValue={f.value("load_type")}>
+            {LOAD_TYPES.map((t) => (
+              <option key={t.value} value={t.value}>
+                {t.label}
+              </option>
+            ))}
+          </Select>,
+        )}
+        <Combobox name="dispatcher_member_id" label="Dispatcher" value={pick(dispatchers, f.value("dispatcher_member_id"))} options={dispatchers} error={f.error("dispatcher_member_id")} />
+        <Combobox name="sales_rep_member_id" label="Sales rep" value={pick(salesReps, f.value("sales_rep_member_id"))} options={salesReps} error={f.error("sales_rep_member_id")} />
+      </div>
+
+      <StopsEditor model={model} update={update} options={options} error={f.error} />
+
+      <h3 className="col-span-2 m-0 text-sm font-semibold">Crew</h3>
+      <div className="col-span-2 grid grid-cols-3 gap-x-4">
+        <Combobox
+          name="driver_id"
+          label="Driver"
+          value={pick(crew.drivers, model.driver_id)}
+          options={crew.drivers}
+          error={f.error("driver_id")}
+          onChange={(o) => update((m) => withDriver(m, o?.value ?? "", options))}
+        />
+        <Combobox
+          name="truck_id"
+          label="Truck"
+          value={pick(crew.trucks, model.truck_id)}
+          options={crew.trucks}
+          error={f.error("truck_id")}
+          onChange={(o) => update((m) => withTruck({ ...m, equipmentTouched: true }, o?.value ?? "", options))}
+        />
+        <Combobox
+          name="trailer_id"
+          label="Trailer"
+          value={pick(crew.trailers, model.trailer_id)}
+          options={crew.trailers}
+          error={f.error("trailer_id")}
+          onChange={(o) => update((m) => ({ ...m, equipmentTouched: true, trailer_id: o?.value ?? "" }))}
+        />
+      </div>
+      <input type="hidden" name="equipment_touched" value={model.equipmentTouched ? "1" : ""} />
+
+      {field("commodity", "Commodity", <Input name="commodity" defaultValue={f.value("commodity")} maxLength={200} autoComplete="off" />)}
+      {field("weight_lb", "Weight (lb)", <Input name="weight_lb" defaultValue={f.value("weight_lb")} inputMode="numeric" autoComplete="off" className="num" />)}
+      <MilesFields model={model} update={update} options={options} error={f.error} />
+
+      <ChargesEditor model={model} update={update} error={f.error} />
+
+      <div className="col-span-2">{field("notes", "Notes", <Textarea name="notes" defaultValue={f.value("notes")} maxLength={2000} rows={2} />)}</div>
+    </>
+  );
+}
+
+/** "Stop 2: Invalid." for a row key, the message alone otherwise. */
+function leftoverText(key: string, code: string): string {
+  const m = /^(stops|charges)\.(\d+)\./.exec(key);
+  const what = m ? `${m[1] === "stops" ? "Stop" : "Charge"} ${Number(m[2]) + 1}: ` : "";
+  return `${what}${errorMessage(code)}`;
+}
