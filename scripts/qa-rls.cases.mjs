@@ -42,6 +42,11 @@ export const CASES = [
   { table: "trucks", module: "trucks", custom: trucksUnitNumberCase },
   { table: "trucks", module: "trucks", custom: trucksRoomScopeCase },
   // ── end Phase 1 Task 1 ──
+  // ── Phase 1 Task 2: trailers ──
+  { table: "trailers", module: "trailers", insertRow: trailerRow, patch: { notes: "qa" } },
+  { table: "trailers", module: "trailers", custom: trailersRulesCase },
+  { table: "trailers", module: "trailers", custom: trailersRoomScopeCase },
+  // ── end Phase 1 Task 2 ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -499,3 +504,126 @@ async function trucksRoomScopeCase(ctx) {
   });
 }
 // ── end Phase 1 Task 1 ──
+
+// ── Phase 1 Task 2: trailers ────────────────────────────────────────────────
+
+let trailerSeq = 0;
+/** A fresh unit number on every call: the matrix inserts several trailers per room. */
+function trailerRow(orgId) {
+  trailerSeq += 1;
+  return { organization_id: orgId, unit_number: `QA-T${trailerSeq}` };
+}
+
+// The trucks rules, for trailers: unit numbers normalised and unique per room
+// among live trailers, the same number in another room is fine, restoring a
+// trailer whose number was reused is refused; the column checks (equipment
+// type, length 10..60 ft, the trailer statuses), no delete, no timestamps.
+async function trailersRulesCase(ctx) {
+  const { A, B, u, check } = ctx;
+  const { denied, ok, count } = ctx.expect;
+  const T = "trailers";
+  const insert = (db, row) => db.from(T).insert(row).select("id").single();
+
+  const first = await insert(u.ownerA.db, { organization_id: A, unit_number: "27734" });
+  await check("owner A inserts trailer 27734", async () => ok(first));
+  await check("a second live trailer 27734 in room A is refused", async () =>
+    denied(await insert(u.ownerA.db, { organization_id: A, unit_number: "27734" }), ["23505"]));
+  await check("an untrimmed trailer unit number is refused", async () =>
+    denied(await insert(u.ownerA.db, { organization_id: A, unit_number: " 27734" }), ["23514"]));
+  await check("a lower-case trailer unit number is refused", async () =>
+    denied(await insert(u.ownerA.db, { organization_id: A, unit_number: "r-27734" }), ["23514"]));
+  await check("owner B inserts trailer 27734 in room B", async () => ok(await insert(u.ownerB.db, { organization_id: B, unit_number: "27734" })));
+  await check("archive A's trailer 27734, insert a new one, restoring the old one is refused", async () => {
+    count(await u.ownerA.db.from(T).update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 1);
+    ok(await insert(u.ownerA.db, { organization_id: A, unit_number: "27734" }));
+    denied(await u.ownerA.db.from(T).update({ archived_at: null }).eq("id", first.data.id), ["23505"]);
+  });
+  for (const [label, row] of [
+    ["a trailer status trucks have but trailers do not (on_hold)", { status: "on_hold" }],
+    ["an unknown equipment type", { equipment_type: "tanker" }],
+    ["a length of 61 ft", { length_ft: 61 }],
+    ["a length of 9 ft", { length_ft: 9 }],
+    ["a trailer VIN with an O", { vin: "1JJV532D8KL12345O" }],
+    ["an unknown trailer plate state", { plate_state: "XX" }],
+  ]) {
+    await check(`${label} is refused`, async () =>
+      denied(await insert(u.ownerA.db, { organization_id: A, unit_number: "QA-TCHK", ...row }), ["23514"]));
+  }
+  await check("a 53 ft reefer with plate state IN is accepted, defaults dry_van otherwise", async () => {
+    ok(await insert(u.ownerA.db, { organization_id: A, unit_number: "QA-TOK", equipment_type: "reefer", length_ft: 53, plate_state: "IN" }));
+    const r = await insert(u.ownerA.db, { organization_id: A, unit_number: "QA-TDEF" });
+    ok(r);
+    const row = await u.ownerA.db.from(T).select("status, equipment_type, ownership").eq("id", r.data.id).eq("organization_id", A).single();
+    ok(row);
+    if (row.data.status !== "active" || row.data.equipment_type !== "dry_van" || row.data.ownership !== "owned") throw new Error(JSON.stringify(row.data));
+  });
+  await check("viewer cannot archive a trailer", async () =>
+    count(await u.viewerA.db.from(T).update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 0));
+  await check("owner cannot delete a trailer", async () => denied(await u.ownerA.db.from(T).delete().eq("id", first.data.id)));
+  await check("owner cannot set a trailer's created_at or updated_at", async () => {
+    denied(await insert(u.ownerA.db, { organization_id: A, unit_number: "QA-TTS", created_at: "2000-01-01T00:00:00Z" }));
+    denied(await u.ownerA.db.from(T).update({ updated_at: "2000-01-01T00:00:00Z" }).eq("id", first.data.id));
+  });
+}
+
+// Room binding for trailers, as trucksRoomScopeCase: one member with trailers
+// view in A and B, the same unit in each. The page query reproduces the filter
+// set runList emits for the "all" tab with a unit search (without the or());
+// the detail lookup is trailer-detail.tsx's loadTrailer.
+async function trailersRoomScopeCase(ctx) {
+  const { svc, A, B, check } = ctx;
+  const { ok } = ctx.expect;
+  const { createClient } = await import("@supabase/supabase-js");
+  const opts = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } };
+  const email = `qa-rls-tworooms-trailers-${crypto.randomUUID()}@example.test`;
+  const password = `qa-rls-${crypto.randomUUID()}`;
+  const T = "trailers";
+  const unit = "QA-TROOM";
+  const must = ({ data, error }, what) => {
+    if (error) throw new Error(`${what}: ${error.message}`);
+    return data;
+  };
+
+  const user = must(await svc.auth.admin.createUser({ email, password, email_confirm: true }), "create two-room user").user;
+  try {
+    must(
+      await svc.from("organization_members").insert([
+        { organization_id: A, user_id: user.id, module_access: { trailers: "view" } },
+        { organization_id: B, user_id: user.id, module_access: { trailers: "view" } },
+      ]),
+      "memberships",
+    );
+    const [tA, tB] = [
+      must(await svc.from(T).insert({ organization_id: A, unit_number: unit }).select("id").single(), "trailer A"),
+      must(await svc.from(T).insert({ organization_id: B, unit_number: unit }).select("id").single(), "trailer B"),
+    ];
+    const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, opts);
+    must(await db.auth.signInWithPassword({ email, password }), "sign in two-room user");
+
+    const page = (bound) => {
+      let q = db.from(T).select("id", { count: "exact" });
+      if (bound) q = q.eq("organization_id", A);
+      return q.is("archived_at", null).eq("unit_number", unit).order("unit_number", { ascending: true }).order("id", { ascending: true }).range(0, 49);
+    };
+    await check("without the room filter a two-room member sees trailers of both rooms (why the layer binds it)", async () => {
+      const r = await page(false);
+      ok(r);
+      if (r.data.length !== 2) throw new Error(`expected 2 rows, got ${r.data.length}`);
+    });
+    await check("the list layer's room-A query returns only A's trailer, count 1", async () => {
+      const r = await page(true);
+      ok(r);
+      if (r.data.length !== 1 || r.count !== 1 || r.data[0].id !== tA.id) throw new Error(JSON.stringify({ rows: r.data, count: r.count }));
+    });
+    await check("the detail lookup of B's trailer under room A finds nothing", async () => {
+      const r = await db.from(T).select("id").eq("id", tB.id).eq("organization_id", A).maybeSingle();
+      ok(r);
+      if (r.data !== null) throw new Error(`found ${JSON.stringify(r.data)}`);
+    });
+  } finally {
+    await svc.from(T).delete().eq("unit_number", unit).in("organization_id", [A, B]);
+    await svc.from("organization_members").delete().eq("user_id", user.id);
+    await svc.auth.admin.deleteUser(user.id);
+  }
+}
+// ── end Phase 1 Task 2 ──

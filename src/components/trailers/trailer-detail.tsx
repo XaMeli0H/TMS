@@ -1,0 +1,103 @@
+import Link from "next/link";
+import type { ReactNode } from "react";
+import { ArchiveButton } from "@/components/masterdata/archive-button";
+import { AuditFeed } from "@/components/masterdata/audit-feed";
+import { DetailSection, KeyValues } from "@/components/masterdata/detail-blocks";
+import { ExpiryValue } from "@/components/masterdata/expiry-value";
+import type { DetailCtx, FormCtx } from "@/components/masterdata/master-list-page";
+import { StatusLabel } from "@/components/masterdata/status-label";
+import { DetailPanel } from "@/components/shell/detail-panel";
+import { buttonClass } from "@/components/ui/button";
+import { Pill } from "@/components/ui/pill";
+import { setTrailerArchived } from "@/lib/actions/trailers";
+import { createClient } from "@/lib/supabase/server";
+import { TRAILER_LIST } from "@/lib/trailers/list";
+import { equipmentTypeText, TRAILER_FIELDS, TRAILER_STATUSES, TRAILERS_TABLE } from "@/lib/trailers/model";
+import { OWNERSHIP_OPTIONS } from "@/lib/trucks/model";
+import type { Trailer } from "@/types/database";
+import { TrailerForm } from "./trailer-form";
+
+/** One trailer of the active room (RLS permitting), or null: a trailer of another room is not found. */
+async function loadTrailer(id: string, organizationId: string): Promise<Trailer | null> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.from("trailers").select(TRAILER_LIST.select).eq("id", id).eq("organization_id", organizationId).maybeSingle();
+  if (error) {
+    console.error("[trailers] load failed:", error.message);
+    throw new Error("trailer load failed");
+  }
+  return (data as unknown as Trailer | null) ?? null;
+}
+
+const dash = (v: ReactNode) => (v === null || v === undefined || v === "" ? <span className="text-muted">—</span> : v);
+
+/** The trailer's DetailPanel for `?id=`. Sections as the truck panel: Details, Compliance, Notes, Changes. */
+export async function renderTrailerDetail(id: string, c: DetailCtx): Promise<ReactNode> {
+  const t = await loadTrailer(id, c.organizationId);
+  if (!t) return null;
+  const archived = t.archived_at !== null;
+  const subtitle = [t.length_ft === null ? null : `${t.length_ft} ft`, equipmentTypeText(t.equipment_type), [t.year, t.make].filter(Boolean).join(" ")]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <DetailPanel
+      key={t.id}
+      title={
+        <>
+          <span className="truncate">Trailer {t.unit_number}</span>
+          {archived ? <Pill tone="neutral">Archived</Pill> : null}
+        </>
+      }
+      closeHref={c.closeHref}
+      footer={
+        c.canEdit ? (
+          <>
+            {!archived ? (
+              <Link href={c.href({ edit: t.id, new: null })} scroll={false} className={buttonClass("primary")}>
+                Edit
+              </Link>
+            ) : null}
+            <ArchiveButton id={t.id} archived={archived} action={setTrailerArchived} />
+          </>
+        ) : undefined
+      }
+    >
+      {subtitle ? <p className="m-0 text-text2">{subtitle}</p> : null}
+      <DetailSection title="Details">
+        <KeyValues
+          rows={[
+            { label: TRAILER_FIELDS.status.label, value: <StatusLabel value={t.status} options={TRAILER_STATUSES} /> },
+            { label: TRAILER_FIELDS.equipment_type.label, value: equipmentTypeText(t.equipment_type) },
+            { label: TRAILER_FIELDS.length_ft.label, value: dash(t.length_ft === null ? null : `${t.length_ft} ft`) },
+            { label: TRAILER_FIELDS.vin.label, value: dash(t.vin) },
+            { label: "Plate", value: dash([t.plate_number, t.plate_state].filter(Boolean).join(" ")) },
+            { label: TRAILER_FIELDS.ownership.label, value: OWNERSHIP_OPTIONS.find((o) => o.value === t.ownership)?.label ?? t.ownership },
+            { label: TRAILER_FIELDS.vendor.label, value: dash(t.vendor) },
+          ]}
+        />
+      </DetailSection>
+      <DetailSection title="Compliance">
+        <KeyValues
+          rows={[
+            { label: "Annual inspection", value: <ExpiryValue date={t.annual_inspection_expires_on} today={c.today} /> },
+            { label: "Registration", value: <ExpiryValue date={t.registration_expires_on} today={c.today} /> },
+          ]}
+        />
+      </DetailSection>
+      {t.notes ? (
+        <DetailSection title="Notes">
+          <p className="m-0 whitespace-pre-wrap break-words text-text2">{t.notes}</p>
+        </DetailSection>
+      ) : null}
+      <AuditFeed organizationId={c.organizationId} entityType={TRAILERS_TABLE.entityType} entityId={t.id} tz={c.tz} fields={TRAILER_FIELDS} />
+    </DetailPanel>
+  );
+}
+
+/** The create/edit dialog; an edit of a trailer that is gone or archived renders nothing. */
+export async function renderTrailerForm(mode: { kind: "new" } | { kind: "edit"; id: string }, c: FormCtx): Promise<ReactNode> {
+  const maxYear = Number(c.today.slice(0, 4)) + 1;
+  if (mode.kind === "new") return <TrailerForm row={null} closeHref={c.closeHref} maxYear={maxYear} />;
+  const t = await loadTrailer(mode.id, c.organizationId);
+  if (!t || t.archived_at !== null) return null;
+  return <TrailerForm row={t} closeHref={c.closeHref} maxYear={maxYear} />;
+}

@@ -93,3 +93,29 @@ export type Truck = {
   updated_at: string;
 };
 // ── end Phase 1 Task 1 ──
+
+// ── Phase 1 Task 2: trailers (migration 0003) ──
+import type { EquipmentType, TrailerStatus } from "@/lib/trailers/model";
+
+export type Trailer = {
+  id: string;
+  organization_id: string;
+  unit_number: string;
+  status: TrailerStatus;
+  equipment_type: EquipmentType;
+  vin: string | null;
+  make: string | null;
+  year: number | null;
+  plate_number: string | null;
+  plate_state: string | null;
+  ownership: Ownership;
+  vendor: string | null;
+  length_ft: number | null;
+  annual_inspection_expires_on: string | null;
+  registration_expires_on: string | null;
+  notes: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+// ── end Phase 1 Task 2 ──
