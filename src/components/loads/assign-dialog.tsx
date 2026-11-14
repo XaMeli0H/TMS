@@ -110,7 +110,7 @@ export function AssignDialog(p: AssignDialogProps) {
         {/* Assign is the first and only submit button, so Enter in a picker with a closed list assigns. */}
         <div className="flex justify-end gap-2 border-t border-line pt-3">
           <Link href={p.closeHref} scroll={false} className={buttonClass("secondary")}>
-            Cancel
+            Close
           </Link>
           <SubmitButton>Assign</SubmitButton>
         </div>

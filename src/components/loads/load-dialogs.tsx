@@ -7,7 +7,7 @@ import { driverOption, unitOption } from "@/lib/loads/pickers";
 import { getLoadDetail, getLoadFormOptions } from "@/lib/loads/queries";
 import { latestStamp } from "@/lib/loads/status-machine";
 import type { LoadDetail } from "@/lib/loads/types";
-import { loadHref } from "@/lib/loads/urls";
+import { LOAD_DIALOG_PARAMS, loadHref } from "@/lib/loads/urls";
 import { isUuid } from "@/lib/shell/choices";
 import { withParams } from "@/lib/shell/params";
 import { AssignDialog } from "./assign-dialog";
@@ -22,8 +22,15 @@ const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v
 const CARD_DIALOGS = ["status", "cancel", "assign"] as const;
 type CardDialog = (typeof CARD_DIALOGS)[number];
 
-/** The status dialog's plain props for `detail` (pure; the server clock is `now`). */
-export function statusDialogProps(detail: LoadDetail, can: CardRights, roomTz: string, hrefs: { closeHref: string; returnTo: string }, now: string): StatusDialogProps {
+/** `href` (a path with a query, every dialog closed) with one more parameter. */
+function withOneParam(href: string, key: string, value: string): string {
+  const u = new URL(href, "https://tms.internal");
+  u.searchParams.set(key, value);
+  return `${u.pathname}?${u.searchParams.toString()}`;
+}
+
+/** The status dialog's plain props for `detail` (pure; nothing depends on the time of the render). */
+export function statusDialogProps(detail: LoadDetail, can: CardRights, roomTz: string, hrefs: { closeHref: string; returnTo: string }): StatusDialogProps {
   const offers = cardOffers(detail, can);
   const l = detail.load;
   const step = offers.next;
@@ -32,7 +39,7 @@ export function statusDialogProps(detail: LoadDetail, can: CardRights, roomTz: s
     loadId: l.id,
     updatedAt: l.updated_at,
     ...hrefs,
-    now,
+    assignCrewHref: offers.assignCrew ? withOneParam(hrefs.closeHref, "assign", "1") : null,
     next: step ? { label: step.label, zone, zoneLabel: zoneLabel(zone), latest: latestStamp(machineLoad(detail)), blocked: offers.nextBlocked } : null,
     routeBroken: can.edit && offers.routeBroken,
     back: offers.back ? statusLabel(offers.back) : null,
@@ -77,13 +84,14 @@ export async function LoadDialogs(p: { session: OrgSessionContext; pathname: str
   if (!detail) return null;
   const offers = cardOffers(detail, can);
   const l = detail.load;
-  const closeHref = loadHref(pathname, searchParams, { [which]: null });
+  // Closing removes every dialog parameter, so a URL naming several never reveals the next one.
+  const closeHref = loadHref(pathname, searchParams, Object.fromEntries(LOAD_DIALOG_PARAMS.map((k) => [k, null])));
   const returnTo = withParams(pathname, searchParams, {});
 
   if (which === "status") {
     // Accounting alone has nothing here before delivery.
     if (!can.edit && offers.billing.length === 0) return null;
-    return <StatusDialog key={l.id} {...statusDialogProps(detail, can, session.timezone, { closeHref, returnTo }, new Date().toISOString())} />;
+    return <StatusDialog key={l.id} {...statusDialogProps(detail, can, session.timezone, { closeHref, returnTo })} />;
   }
   if (which === "cancel") {
     if (!offers.cancel) return null;

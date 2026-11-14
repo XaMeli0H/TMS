@@ -6,6 +6,9 @@ import type { CardOffers } from "@/lib/loads/card";
 import { crewProblem } from "@/lib/loads/status-machine";
 import type { LoadListRow } from "@/types/database";
 
+/** The id of the "Reassign before the next step." line, which the disabled step button refers to. */
+export const crewBlockedId = (loadId: string) => `crew-blocked-${loadId}`;
+
 /** "Marcus Hill · truck 1041 · trailer 27734": the parts the load has; "Crew" without any. */
 export function crewTitle(l: LoadListRow): string {
   const parts = [l.driver_name, l.truck_unit ? `truck ${l.truck_unit}` : null, l.trailer_unit ? `trailer ${l.trailer_unit}` : null].filter(Boolean);
@@ -45,7 +48,11 @@ export function LoadCrew({ load, offers, assignHref, crewExtra }: { load: LoadLi
             ) : null}
           </div>
         ) : null}
-        {blocked ? <p className="m-0 font-semibold text-bad">Reassign before the next step.</p> : null}
+        {blocked ? (
+          <p id={crewBlockedId(load.id)} className="m-0 font-semibold text-bad">
+            Reassign before the next step.
+          </p>
+        ) : null}
         {crewExtra}
       </div>
     </DetailSection>

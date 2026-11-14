@@ -9,7 +9,7 @@ import { formatMiles } from "@/lib/format/distance";
 import { cardOffers } from "@/lib/loads/card";
 import { BILLING_STATUSES, LOAD_STATUSES, LOAD_TYPES } from "@/lib/loads/model";
 import type { LoadDetail } from "@/lib/loads/types";
-import { loadHref } from "@/lib/loads/urls";
+import { LOAD_DIALOG_PARAMS, loadHref } from "@/lib/loads/urls";
 import { withParams } from "@/lib/shell/params";
 import type { LoadListRow, LoadStopView } from "@/types/database";
 import { LoadCharges } from "./load-charges";
@@ -30,8 +30,8 @@ export interface LoadCardSlots {
 
 type SearchParams = Record<string, string | string[] | undefined>;
 
-/** Closing the card closes its dialogs too. */
-const CLOSE = { id: null, status: null, cancel: null, assign: null } as const;
+/** Closing the card closes every dialog of the load too (LOAD_DIALOG_PARAMS) and removes `id`. */
+const CLOSE: Record<string, null> = { id: null, ...Object.fromEntries(LOAD_DIALOG_PARAMS.map((k) => [k, null])) };
 /** Opening one card dialog closes any other. */
 const OPEN = { status: null, cancel: null, assign: null, edit: null, new: null } as const;
 
@@ -106,7 +106,7 @@ export function LoadCard(p: { detail: LoadDetail; can: { edit: boolean; bill: bo
         ) : null}
         <div className="num text-secondary text-muted">{laneSub(l)}</div>
       </div>
-      <LoadStops detail={detail} offers={offers} canEdit={can.edit} returnTo={returnTo} stopExtra={slots?.stopExtra} />
+      <LoadStops detail={detail} offers={offers} canEdit={can.edit} returnTo={returnTo} assignHref={href({ assign: "1" })} stopExtra={slots?.stopExtra} />
       <LoadCrew load={l} offers={offers} assignHref={offers.assign ? href({ assign: "1" }) : null} crewExtra={slots?.crewExtra} />
       <LoadCharges charges={detail.charges} loadedMi={l.loaded_mi} billing={l.billing_status} />
       <LoadHistory events={detail.events} stops={detail.stops} tz={tz} />
