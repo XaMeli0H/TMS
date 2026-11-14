@@ -1,0 +1,64 @@
+{
+  "data": [
+    {
+      "id": "281474977075001",
+      "name": "1031",
+      "externalIds": { "maintenanceId": "fake-m-1031" },
+      "gps": [
+        {
+          "time": "2026-11-14T15:00:00Z",
+          "latitude": 41.8781,
+          "longitude": -87.6298,
+          "headingDegrees": 152,
+          "speedMilesPerHour": 55,
+          "isEcuSpeed": true,
+          "reverseGeo": { "formattedLocation": "I-65 S, Lowell, IN" },
+          "address": { "id": "990001", "name": "Fictional Yard Chicago" }
+        },
+        {
+          "time": "2026-11-14T14:59:30Z",
+          "latitude": 41.8701,
+          "longitude": -87.6251,
+          "headingDegrees": 150,
+          "speedMilesPerHour": 53.5,
+          "isEcuSpeed": true,
+          "reverseGeo": { "formattedLocation": "I-90 E, Chicago, IL" }
+        }
+      ],
+      "obdOdometerMeters": [
+        { "time": "2026-11-14T14:59:30Z", "value": 482700 },
+        { "time": "2026-11-14T15:00:00Z", "value": 482803 }
+      ],
+      "gpsOdometerMeters": [{ "time": "2026-11-14T15:00:00Z", "value": 999999 }]
+    },
+    {
+      "id": "281474977075002",
+      "name": "1032",
+      "gps": [
+        {
+          "time": "2026-11-14T15:00:10Z",
+          "longitude": -86.1581,
+          "headingDegrees": 90,
+          "speedMilesPerHour": 40,
+          "isEcuSpeed": false
+        },
+        {
+          "time": "2026-11-14T14:58:00Z",
+          "latitude": 39.7684,
+          "longitude": -86.1581,
+          "headingDegrees": 359.6,
+          "speedMilesPerHour": 0,
+          "isEcuSpeed": false,
+          "address": { "id": "990002", "name": "Fictional Yard Indianapolis" }
+        }
+      ],
+      "gpsOdometerMeters": [{ "time": "2026-11-14T14:58:00Z", "value": 160934 }]
+    },
+    {
+      "id": "281474977075003",
+      "name": "1033",
+      "obdOdometerMeters": [{ "time": "2026-11-14T14:55:00Z", "value": 1609344 }]
+    }
+  ],
+  "pagination": { "endCursor": "page1-end", "hasNextPage": true }
+}

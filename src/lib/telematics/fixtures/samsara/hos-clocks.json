@@ -1,0 +1,238 @@
+{
+  "data": [
+    {
+      "driver": {
+        "id": "9001",
+        "name": "Test Driver A"
+      },
+      "currentDutyStatus": {
+        "hosStatusType": "offDuty"
+      },
+      "clocks": {
+        "break": {
+          "timeUntilBreakDurationMs": 28800000
+        },
+        "drive": {
+          "driveRemainingDurationMs": 39600000
+        },
+        "shift": {
+          "shiftRemainingDurationMs": 50400000
+        },
+        "cycle": {
+          "cycleRemainingDurationMs": 252000000,
+          "cycleStartedAtTime": "2026-11-10T07:00:00Z",
+          "cycleTomorrowDurationMs": 252000000
+        }
+      },
+      "violations": {
+        "cycleViolationDurationMs": 0,
+        "shiftDrivingViolationDurationMs": 0
+      },
+      "currentVehicle": {
+        "ExternalIds": {
+          "maintenanceId": "fake-m-1031"
+        },
+        "id": "281474977075001",
+        "name": "1031"
+      }
+    },
+    {
+      "driver": {
+        "id": "9002",
+        "name": "Test Driver B"
+      },
+      "currentDutyStatus": {
+        "hosStatusType": "sleeperBed"
+      },
+      "clocks": {
+        "break": {
+          "timeUntilBreakDurationMs": 28800000
+        },
+        "drive": {
+          "driveRemainingDurationMs": 39600000
+        },
+        "shift": {
+          "shiftRemainingDurationMs": 50400000
+        },
+        "cycle": {
+          "cycleRemainingDurationMs": 252000000,
+          "cycleStartedAtTime": "2026-11-10T07:00:00Z",
+          "cycleTomorrowDurationMs": 252000000
+        }
+      },
+      "violations": {
+        "cycleViolationDurationMs": 0,
+        "shiftDrivingViolationDurationMs": 0
+      },
+      "currentVehicle": {
+        "ExternalIds": {
+          "maintenanceId": "fake-m-1032"
+        },
+        "id": "281474977075002",
+        "name": "1032"
+      }
+    },
+    {
+      "driver": {
+        "id": "9003",
+        "name": "Test Driver C"
+      },
+      "currentDutyStatus": {
+        "hosStatusType": "driving"
+      },
+      "clocks": {
+        "break": {
+          "timeUntilBreakDurationMs": 28800000
+        },
+        "drive": {
+          "driveRemainingDurationMs": 22200000
+        },
+        "shift": {
+          "shiftRemainingDurationMs": 30000000
+        },
+        "cycle": {
+          "cycleRemainingDurationMs": 150000000,
+          "cycleStartedAtTime": "2026-11-10T07:00:00Z",
+          "cycleTomorrowDurationMs": 252000000
+        }
+      },
+      "violations": {
+        "cycleViolationDurationMs": 0,
+        "shiftDrivingViolationDurationMs": 0
+      },
+      "currentVehicle": {
+        "ExternalIds": {
+          "maintenanceId": "fake-m-1033"
+        },
+        "id": "281474977075003",
+        "name": "1033"
+      }
+    },
+    {
+      "driver": {
+        "id": "9004",
+        "name": "Test Driver D"
+      },
+      "currentDutyStatus": {
+        "hosStatusType": "onDuty"
+      },
+      "clocks": {
+        "break": {
+          "timeUntilBreakDurationMs": 28800000
+        },
+        "drive": {
+          "driveRemainingDurationMs": 39600000
+        },
+        "shift": {
+          "shiftRemainingDurationMs": 50400000
+        },
+        "cycle": {
+          "cycleRemainingDurationMs": 252000000,
+          "cycleStartedAtTime": "2026-11-10T07:00:00Z",
+          "cycleTomorrowDurationMs": 252000000
+        }
+      },
+      "violations": {
+        "cycleViolationDurationMs": 0,
+        "shiftDrivingViolationDurationMs": 0
+      },
+      "currentVehicle": {
+        "ExternalIds": {
+          "maintenanceId": "fake-m-1031"
+        },
+        "id": "281474977075001",
+        "name": "1031"
+      }
+    },
+    {
+      "driver": {
+        "id": "9005",
+        "name": "Test Driver E"
+      },
+      "currentDutyStatus": {
+        "hosStatusType": "yardMove"
+      },
+      "clocks": {
+        "break": {
+          "timeUntilBreakDurationMs": 28800000
+        },
+        "drive": {
+          "driveRemainingDurationMs": 39600000
+        },
+        "shift": {
+          "shiftRemainingDurationMs": 50400000
+        },
+        "cycle": {
+          "cycleRemainingDurationMs": 252000000,
+          "cycleStartedAtTime": "2026-11-10T07:00:00Z",
+          "cycleTomorrowDurationMs": 252000000
+        }
+      },
+      "violations": {
+        "cycleViolationDurationMs": 0,
+        "shiftDrivingViolationDurationMs": 0
+      },
+      "currentVehicle": {
+        "ExternalIds": {
+          "maintenanceId": "fake-m-1032"
+        },
+        "id": "281474977075002",
+        "name": "1032"
+      }
+    },
+    {
+      "driver": {
+        "id": "9006",
+        "name": "Test Driver F"
+      },
+      "currentDutyStatus": {
+        "hosStatusType": "personalConveyance"
+      },
+      "clocks": {
+        "break": {
+          "timeUntilBreakDurationMs": 28800000
+        },
+        "drive": {
+          "driveRemainingDurationMs": 39600000
+        },
+        "shift": {
+          "shiftRemainingDurationMs": 50400000
+        },
+        "cycle": {
+          "cycleRemainingDurationMs": 252000000,
+          "cycleStartedAtTime": "2026-11-10T07:00:00Z",
+          "cycleTomorrowDurationMs": 252000000
+        }
+      },
+      "violations": {
+        "cycleViolationDurationMs": 0,
+        "shiftDrivingViolationDurationMs": 0
+      },
+      "currentVehicle": {
+        "ExternalIds": {
+          "maintenanceId": "fake-m-1033"
+        },
+        "id": "281474977075003",
+        "name": "1033"
+      }
+    },
+    {
+      "driver": {
+        "id": "9007",
+        "name": "Test Driver G"
+      },
+      "currentDutyStatus": {
+        "hosStatusType": ""
+      },
+      "clocks": {},
+      "violations": {
+        "cycleViolationDurationMs": 0,
+        "shiftDrivingViolationDurationMs": 0
+      }
+    }
+  ],
+  "pagination": {
+    "endCursor": "",
+    "hasNextPage": false
+  }
+}

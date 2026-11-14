@@ -1,0 +1,21 @@
+{
+  "data": [
+    {
+      "id": "281474977075002",
+      "name": "1032",
+      "gps": [
+        {
+          "time": "2026-11-14T15:01:00Z",
+          "latitude": 39.8001,
+          "longitude": -86.2002,
+          "headingDegrees": 10,
+          "speedMilesPerHour": 62.4,
+          "isEcuSpeed": true,
+          "reverseGeo": null,
+          "address": null
+        }
+      ]
+    }
+  ],
+  "pagination": { "endCursor": "", "hasNextPage": false }
+}

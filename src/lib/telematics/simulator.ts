@@ -1,0 +1,293 @@
+// The simulator driver: stands in for a GPS provider until a real token
+// exists. Given the room's trucks, drivers and active loads it computes,
+// deterministically from `now`, where each truck is and what each driver's
+// hours-of-service clock shows. Pure: no database, no network, no clock of
+// its own (time comes only from the `now` argument).
+//
+// The motion model agrees with the ETA module (src/lib/dispatch/eta.ts):
+// 55 mph, great circle × 1.2, an 11-hour driving limit then a 10-hour break.
+// Telematics never stamps arrival: a truck that reaches its stop parks there.
+
+import { greatCircleMiles, isLatLng, ROAD_FACTOR, type LatLng } from "@/lib/dispatch/distance";
+import type { TelematicsDriver, TelematicsHosClock, TelematicsPosition, TelematicsVehicle, DutyStatus } from "./types";
+
+// Becomes a re-export from @/types/database when the loads schema lands.
+export type LoadStatus =
+  | "booked"
+  | "assigned"
+  | "en_route_to_shipper"
+  | "at_shipper"
+  | "loaded"
+  | "en_route_to_receiver"
+  | "at_receiver"
+  | "delivered"
+  | "cancelled";
+
+export const SIM_SPEED_MPH = 55;
+export const SIM_DRIVE_MIN = 660;
+export const SIM_BREAK_MIN = 600;
+export const SIM_SHIFT_MIN = 840;
+export const SIM_CYCLE_MIN = 4200;
+
+const SIM_DAY_MIN = SIM_DRIVE_MIN + SIM_BREAK_MIN; // 1260
+const ODOMETER_BASE_MI = 200_000;
+const ODOMETER_SPREAD_MI = 100_000;
+const CYCLE_USED_BASE_MIN = 1200;
+const CYCLE_USED_SPREAD_MIN = 1200;
+const MINUTE_MS = 60_000;
+
+export interface SimStop {
+  lat: number | null;
+  lng: number | null;
+  arrived_at: string | null;
+  departed_at: string | null;
+}
+
+export interface SimLoad {
+  truckId: string;
+  driverId: string;
+  status: LoadStatus;
+  /** occurred_at of the event to en_route_to_shipper. */
+  startedAt: string | null;
+  stops: SimStop[];
+}
+
+export interface SimWorld {
+  trucks: { id: string; unit_number: string; vin: string | null }[];
+  drivers: { id: string; driver_number: string; name: string; truckId: string | null }[];
+  loads: SimLoad[];
+  /** truckId → last delivery place of its latest delivered load. */
+  lastDrops: Record<string, { lat: number; lng: number }>;
+  /** truckId → miles accumulated on earlier loads (absent, non-finite or negative → 0). */
+  odometerBaseMi?: Record<string, number>;
+}
+
+const INACTIVE: ReadonlySet<LoadStatus> = new Set(["booked", "delivered", "cancelled"]);
+const MOVING: ReadonlySet<LoadStatus> = new Set(["en_route_to_shipper", "en_route_to_receiver"]);
+
+/** Driving minutes after `elapsedMin` minutes on the road: 11 hours on, 10 off. */
+export function simDrivingMinutes(elapsedMin: number): number {
+  if (!Number.isFinite(elapsedMin) || elapsedMin <= 0) return 0;
+  return Math.floor(elapsedMin / SIM_DAY_MIN) * SIM_DRIVE_MIN + Math.min(elapsedMin % SIM_DAY_MIN, SIM_DRIVE_MIN);
+}
+
+/** FNV-1a 32-bit: a stable spread per id. */
+function hash(id: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+const rad = (deg: number) => (deg * Math.PI) / 180;
+
+/** Initial great-circle bearing, whole degrees 0..359. */
+function bearingDeg(a: LatLng, b: LatLng): number {
+  const dLng = rad(b.lng - a.lng);
+  const y = Math.sin(dLng) * Math.cos(rad(b.lat));
+  const x = Math.cos(rad(a.lat)) * Math.sin(rad(b.lat)) - Math.sin(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.cos(dLng);
+  const deg = Math.round((Math.atan2(y, x) * 180) / Math.PI);
+  return ((deg % 360) + 360) % 360;
+}
+
+function point(p: { lat: number | null; lng: number | null } | undefined): LatLng | null {
+  if (!p || !isLatLng(p)) return null;
+  return { lat: p.lat as number, lng: p.lng as number };
+}
+
+/** What one truck is doing at `now`. */
+interface TruckState {
+  at: LatLng | null;
+  speedMph: number;
+  headingDeg: number | null;
+  /** Road miles driven on the active load so far: completed legs plus the current one. */
+  loadMiles: number;
+  duty: DutyStatus;
+  driveMin: number;
+  shiftMin: number;
+}
+
+/** The current leg's part of a truck's state; completed legs are added by the caller. */
+type LegState = Omit<TruckState, "loadMiles"> & { legMiles: number };
+
+function parked(at: LatLng | null, duty: "on_duty" | "off_duty", legMiles = 0): LegState {
+  return { at, speedMph: 0, headingDeg: null, legMiles, duty, driveMin: SIM_DRIVE_MIN, shiftMin: SIM_SHIFT_MIN };
+}
+
+/** Road miles of a leg; 0 when either end lacks coordinates. */
+function legRoadMiles(a: LatLng | null, b: LatLng | null): number {
+  return a && b ? greatCircleMiles(a, b) * ROAD_FACTOR : 0;
+}
+
+/**
+ * Road miles of the legs into stops 0..lastIdx (inclusive): the empty leg from
+ * the last drop to the first stop (only when there is a last drop), then stop
+ * to stop.
+ */
+function legsInto(load: SimLoad, lastDrop: LatLng | null, lastIdx: number): number {
+  let miles = 0;
+  for (let i = 0; i <= lastIdx && i < load.stops.length; i++) {
+    const from = i === 0 ? lastDrop : point(load.stops[i - 1]);
+    miles += legRoadMiles(from, point(load.stops[i]));
+  }
+  return miles;
+}
+
+function moving(load: SimLoad, currentIdx: number, lastDrop: LatLng | null, nowMs: number): LegState {
+  const dest = point(load.stops[currentIdx]);
+  const prev = currentIdx > 0 ? load.stops[currentIdx - 1] : null;
+  const origin = prev ? point(prev) : (lastDrop ?? point(load.stops[0]));
+  const startIso = prev ? prev.departed_at : load.startedAt;
+  if (!dest || !origin) return parked(null, "off_duty");
+
+  const startMs = startIso ? Date.parse(startIso) : Number.NaN;
+  // No usable start, or a start still ahead: waiting at the origin.
+  if (Number.isNaN(startMs) || startMs > nowMs) return parked(origin, "off_duty");
+
+  const legMiles = legRoadMiles(origin, dest);
+  if (legMiles === 0) return parked(dest, "on_duty");
+
+  // The simulated world moves in whole-minute ticks, so position, speed, duty
+  // and the (whole-minute) clocks always describe the same instant: the drive
+  // clock reaches 0 exactly when the truck stops for its break.
+  const elapsed = Math.floor((nowMs - startMs) / MINUTE_MS);
+  const drivenMin = simDrivingMinutes(elapsed);
+  const fraction = Math.min(1, (SIM_SPEED_MPH * drivenMin) / 60 / legMiles);
+  if (fraction >= 1) return parked(dest, "on_duty", legMiles);
+
+  const at = {
+    lat: origin.lat + (dest.lat - origin.lat) * fraction,
+    lng: origin.lng + (dest.lng - origin.lng) * fraction,
+  };
+  const phase = elapsed % SIM_DAY_MIN;
+  const driving = phase < SIM_DRIVE_MIN;
+  return {
+    at,
+    speedMph: driving ? SIM_SPEED_MPH : 0,
+    headingDeg: driving ? bearingDeg(origin, dest) : null,
+    legMiles: (SIM_SPEED_MPH * drivenMin) / 60,
+    duty: driving ? "driving" : "sleeper_berth",
+    driveMin: driving ? SIM_DRIVE_MIN - phase : 0,
+    shiftMin: driving ? Math.max(0, SIM_SHIFT_MIN - phase) : 0,
+  };
+}
+
+function truckState(load: SimLoad | undefined, lastDrop: LatLng | null, nowMs: number): TruckState {
+  const done = (s: LegState, before: number): TruckState => {
+    const { legMiles, ...rest } = s;
+    return { ...rest, loadMiles: before + legMiles };
+  };
+  if (!load || load.stops.length === 0) return done(parked(lastDrop, "off_duty"), 0);
+  // Current stop: first without departed_at; when all have departed, the last.
+  const found = load.stops.findIndex((s) => !s.departed_at);
+  const currentIdx = found === -1 ? load.stops.length - 1 : found;
+
+  // En route: the legs into earlier stops are complete, the current one counts its driven part.
+  if (MOVING.has(load.status)) return done(moving(load, currentIdx, lastDrop, nowMs), legsInto(load, lastDrop, currentIdx - 1));
+  // Assigned: nothing driven on this load yet.
+  if (load.status === "assigned") return done(parked(lastDrop ?? point(load.stops[0]), "off_duty"), 0);
+  // at_shipper, loaded, at_receiver: at the current stop, its leg complete.
+  return done(parked(point(load.stops[currentIdx]), "on_duty"), legsInto(load, lastDrop, currentIdx));
+}
+
+/** Miles on earlier loads: a finite, non-negative number, else 0. */
+function odometerBase(world: SimWorld, truckId: string): number {
+  const v = world.odometerBaseMi?.[truckId];
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0;
+}
+
+const FREE: Pick<TruckState, "duty" | "driveMin" | "shiftMin" | "loadMiles"> = {
+  duty: "off_duty",
+  driveMin: SIM_DRIVE_MIN,
+  shiftMin: SIM_SHIFT_MIN,
+  loadMiles: 0,
+};
+
+export function simulateFleet(
+  world: SimWorld,
+  now: Date,
+): { vehicles: TelematicsVehicle[]; positions: TelematicsPosition[]; clocks: TelematicsHosClock[] } {
+  const vehicles = world.trucks.map((t) => ({ externalId: `sim-${t.id}`, name: t.unit_number, vin: t.vin, plate: null }));
+  const raw = now instanceof Date ? now.getTime() : Number.NaN;
+  if (!Number.isFinite(raw)) return { vehicles, positions: [], clocks: [] };
+  // Whole seconds, like a provider's fix time.
+  const nowMs = Math.floor(raw / 1000) * 1000;
+  const stamp = new Date(nowMs).toISOString();
+
+  const states = new Map<string, TruckState>();
+  /** truckId → its active load (the first active one in array order). */
+  const activeLoad = new Map<string, SimLoad>();
+  for (const t of world.trucks) {
+    const load = world.loads.find((l) => l.truckId === t.id && !INACTIVE.has(l.status));
+    if (load) activeLoad.set(t.id, load);
+    states.set(t.id, truckState(load, point(world.lastDrops[t.id]), nowMs));
+  }
+
+  const positions: TelematicsPosition[] = [];
+  for (const t of world.trucks) {
+    const s = states.get(t.id)!;
+    if (!s.at || !isLatLng(s.at) || (s.at.lat === 0 && s.at.lng === 0)) continue;
+    const odometer = ODOMETER_BASE_MI + (hash(t.id) % ODOMETER_SPREAD_MI) + odometerBase(world, t.id) + s.loadMiles;
+    positions.push({
+      externalId: `sim-${t.id}`,
+      lat: s.at.lat,
+      lng: s.at.lng,
+      headingDeg: s.headingDeg,
+      speedMph: s.speedMph,
+      odometerMi: Math.round(odometer * 10) / 10,
+      locatedAt: stamp,
+      label: null,
+    });
+  }
+
+  // An active load's clock belongs to its driver; the first load in array order wins.
+  const drivenBy = new Map<string, string>(); // driverId → truckId
+  for (const l of world.loads) {
+    if (activeLoad.get(l.truckId) === l && !drivenBy.has(l.driverId)) drivenBy.set(l.driverId, l.truckId);
+  }
+
+  const clocks: TelematicsHosClock[] = [];
+  for (const d of world.drivers) {
+    let truckId: string | null;
+    let s: Pick<TruckState, "duty" | "driveMin" | "shiftMin" | "loadMiles">;
+    const loadTruck = drivenBy.get(d.id);
+    if (loadTruck !== undefined) {
+      truckId = loadTruck;
+      s = states.get(loadTruck)!;
+    } else if (d.truckId != null && states.has(d.truckId)) {
+      const busy = activeLoad.get(d.truckId);
+      // The assigned truck is out on someone else's load: this driver is free, without a vehicle.
+      truckId = busy && busy.driverId !== d.id ? null : d.truckId;
+      s = truckId === null ? FREE : states.get(d.truckId)!;
+    } else {
+      continue; // no truck, no clock
+    }
+    const cycleUsed = CYCLE_USED_BASE_MIN + (hash(d.id) % CYCLE_USED_SPREAD_MIN);
+    const drivenMin = (s.loadMiles * 60) / SIM_SPEED_MPH;
+    clocks.push({
+      externalDriverId: `sim-${d.id}`,
+      driverName: d.name,
+      externalVehicleId: truckId === null ? null : `sim-${truckId}`,
+      dutyStatus: s.duty,
+      driveRemainingMin: s.driveMin,
+      shiftRemainingMin: s.shiftMin,
+      // Floored (less time left, never more); the epsilon keeps float noise from costing a minute.
+      cycleRemainingMin: Math.max(0, Math.floor(SIM_CYCLE_MIN - cycleUsed - drivenMin + 1e-9)),
+      capturedAt: stamp,
+    });
+  }
+
+  return { vehicles, positions, clocks };
+}
+
+export function createSimulatorDriver(world: SimWorld, now: () => Date): TelematicsDriver {
+  // The deadline is accepted for the seam's sake; the simulator does no I/O.
+  return {
+    listVehicles: async () => simulateFleet(world, now()).vehicles,
+    getPositions: async () => ({ positions: simulateFleet(world, now()).positions, cursor: null }),
+    getHosClocks: async () => simulateFleet(world, now()).clocks,
+    checkCapabilities: async () => ({ vehicles: world.trucks.length, gps: "available", hos: "available" }),
+  };
+}
