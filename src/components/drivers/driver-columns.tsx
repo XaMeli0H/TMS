@@ -6,21 +6,24 @@ import { formatUsPhone } from "@/lib/format/us";
 import type { ColumnDef } from "@/lib/grid/types";
 import type { ListContext } from "@/lib/masterdata/list";
 import type { DriverListRow } from "@/types/database";
+import { memberReferenceName } from "@/lib/masterdata/references";
 
 const dash = <span className="text-muted">—</span>;
 
 /**
  * Columns of /drivers and its export, in order; sortable keys match DRIVER_LIST.sort.
- * Task 4 adds Truck and Trailer: append them to this list.
+ * Truck and Trailer (Task 4) are the driver's open assignments; "—" when none or not visible.
  */
 export function driverColumns({ today }: ListContext): ColumnDef<DriverListRow>[] {
   return [
     { key: "name", header: "Name", width: 180, sortable: true, hideable: false, cell: (d) => <span className="font-semibold">{driverName(d)}</span>, csv: driverName },
     { key: "number", header: "Number", width: 96, sortable: true, cell: (d) => d.driver_number, csv: (d) => d.driver_number },
     { key: "status", header: "Status", width: 130, sortable: true, cell: (d) => <StatusLabel value={d.status} options={DRIVER_STATUSES} />, csv: (d) => statusText(d.status, DRIVER_STATUSES) },
+    { key: "truck", header: "Truck", width: 96, sortable: true, cell: (d) => d.truck_unit ?? dash, csv: (d) => d.truck_unit ?? "" },
+    { key: "trailer", header: "Trailer", width: 96, sortable: true, cell: (d) => d.trailer_unit ?? dash, csv: (d) => d.trailer_unit ?? "" },
     { key: "type", header: "Type", width: 130, cell: (d) => driverTypeText(d.driver_type), csv: (d) => driverTypeText(d.driver_type) },
     { key: "team", header: "Team", width: 140, sortable: true, cell: (d) => d.team_name ?? dash, csv: (d) => d.team_name ?? "" },
-    { key: "fleet_manager", header: "Fleet manager", width: 150, cell: (d) => d.fleet_manager_name ?? dash, csv: (d) => d.fleet_manager_name ?? "" },
+    { key: "fleet_manager", header: "Fleet manager", width: 150, cell: (d) => memberReferenceName(d.fleet_manager_member_id, d.fleet_manager_name) ?? dash, csv: (d) => memberReferenceName(d.fleet_manager_member_id, d.fleet_manager_name) ?? "" },
     { key: "phone", header: "Phone", width: 130, cell: (d) => (d.phone ? formatUsPhone(d.phone) : ""), csv: (d) => (d.phone ? formatUsPhone(d.phone) : "") },
     { key: "cdl", header: "CDL expires", sortable: true, cell: (d) => <ExpiryValue date={d.cdl_expires_on} today={today} />, csv: (d) => d.cdl_expires_on ?? "" },
     {

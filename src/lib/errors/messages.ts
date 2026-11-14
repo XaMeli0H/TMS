@@ -46,6 +46,11 @@ const MESSAGES: Record<string, string> = {
   geocoder_off: "Address lookup is off. Enter coordinates by hand.",
   geocode_no_match: "No match for this address.",
   // ── end Phase 1 Task 6 ──
+  // ── Phase 1 Task 4: equipment assignments ──
+  asset_taken: "This unit is with another driver. Confirm take over to move it.",
+  driver_inactive: "Terminated or archived drivers cannot hold equipment.",
+  asset_archived: "This unit is archived.",
+  // ── end Phase 1 Task 4 ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

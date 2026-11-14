@@ -55,7 +55,15 @@ export async function saveDriver(_prev: FormState, form: FormData): Promise<Form
 
   const supabase = await createClient();
   const ctx = { supabase, organizationId: s.organization.id };
-  const refErrors = await referenceErrors(supabase, ctx.organizationId, parsed.value, id);
+  // The option lists and the current references are reads: a failed one ends as a readable
+  // "save_failed" with the posted values, never as a thrown Error (that would reach the error boundary).
+  let refErrors: Record<string, string>;
+  try {
+    refErrors = await referenceErrors(supabase, ctx.organizationId, parsed.value, id);
+  } catch {
+    console.error("[drivers] save: reading the team or member options failed");
+    return { error: "save_failed", values };
+  }
   if (Object.keys(refErrors).length > 0) return { fieldErrors: refErrors, values };
 
   const result = id === null ? await insertRecord(ctx, DRIVERS_TABLE, parsed.value) : await updateRecord(ctx, DRIVERS_TABLE, id, updatedAt as string, parsed.value);
