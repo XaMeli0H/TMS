@@ -155,3 +155,131 @@ it("uses verified_uid(), never auth.uid(), inside policies and helpers", () => {
   const rest = sql.replace(new RegExp(body.source, "gi"), "");
   expect(rest).not.toMatch(/auth\.uid\s*\(/i);
 });
+
+// ── Functions and views (final review D-I4, A-Minor 1) ─────────────────────
+// A security definer function runs with the owner's rights: it must pin an
+// empty search_path (every name qualified) and state who may execute it (a
+// revoke from public, then a grant or an explicit revoke from authenticated).
+// A view without security_invoker reads with the owner's rights: only the
+// allow-listed owner-rights views below may do that, each with its reason and
+// the qa-rls case that proves its room gate.
+
+/** Owner-rights views: why each one bypasses the caller's RLS, and the qa-rls case function that proves its gate. */
+const OWNER_RIGHTS_VIEWS: Record<string, { reason: string; qaCase: string }> = {
+  load_list: { reason: "a loads viewer needs the customer, places, crew and member names of a load without the rights of those modules; gated on module_org_ids('loads')", qaCase: "loadViewsCase" },
+  load_stop_list: { reason: "the stops of a load with their place names and zones for any loads viewer; gated on module_org_ids('loads')", qaCase: "loadViewsCase" },
+  load_event_list: { reason: "status history with the names of current and former members (room_actor_name); gated on module_org_ids('loads')", qaCase: "loadEventNamesCase" },
+  live_truck_list: { reason: "the live map joins trucks, positions, drivers, hours and loads for any dispatch viewer; gated per room on module_org_ids('dispatch')", qaCase: "liveTruckListCase" },
+};
+
+type FnDef = { file: string; name: string; attrs: string };
+
+/** Every `create [or replace] function public.x(...)` with the text outside its body (header and tail): where security, search_path and language are stated. */
+function functionDefs(text: string, file = ""): FnDef[] {
+  const out: FnDef[] = [];
+  const head = /create\s+(?:or\s+replace\s+)?function\s+(?:public\.)?"?(\w+)"?\s*\(/gi;
+  for (let m = head.exec(text); m; m = head.exec(text)) {
+    const start = m.index;
+    const as = /\bas\s+(\$\w*\$)/gi;
+    as.lastIndex = head.lastIndex;
+    const a = as.exec(text);
+    if (!a) continue;
+    const bodyEnd = text.indexOf(a[1], as.lastIndex);
+    if (bodyEnd < 0) continue;
+    const afterBody = bodyEnd + a[1].length;
+    const semi = text.indexOf(";", afterBody);
+    out.push({ file, name: m[1].toLowerCase(), attrs: text.slice(start, a.index) + " " + text.slice(afterBody, semi < 0 ? undefined : semi) });
+    head.lastIndex = afterBody;
+  }
+  return out;
+}
+
+const isDefiner = (f: FnDef) => /\bsecurity\s+definer\b/i.test(f.attrs);
+const pinsEmptyPath = (f: FnDef) => /\bset\s+search_path\s*(?:=|to)\s*''/i.test(f.attrs);
+
+/** Definer functions without `set search_path = ''`, or without a revoke from public plus an explicit decision for authenticated. */
+function definerProblems(text: string, file = ""): string[] {
+  const problems: string[] = [];
+  for (const f of functionDefs(text, file).filter(isDefiner)) {
+    if (!pinsEmptyPath(f)) problems.push(`${f.name}: security definer without set search_path = ''`);
+    const revokes = [...text.matchAll(new RegExp(String.raw`revoke\s+(?:all|execute)[^;]*?\bon\s+function\s+(?:public\.)?${f.name}\s*\([^;]*?\bfrom\s+([^;]*)`, "gi"))].map((m) => m[1]);
+    const fromPublic = revokes.some((r) => /\bpublic\b/i.test(r));
+    const decided =
+      revokes.some((r) => /\bauthenticated\b/i.test(r)) ||
+      new RegExp(String.raw`grant\s+execute\s+on\s+function\s+(?:public\.)?${f.name}\s*\([^;]*\bto\s+[^;]*\b(?:authenticated|service_role)\b`, "i").test(text);
+    if (!fromPublic || !decided) problems.push(`${f.name}: security definer without revoke from public and an explicit grant or revoke for authenticated`);
+  }
+  return problems;
+}
+
+/** Views that are neither security_invoker = true nor on the owner-rights allow-list. */
+function viewProblems(text: string, allow: Record<string, unknown> = OWNER_RIGHTS_VIEWS): string[] {
+  const problems: string[] = [];
+  const re = /create\s+(?:or\s+replace\s+)?view\s+(?:public\.)?"?(\w+)"?\s*(?:with\s*\(([^)]*)\))?\s*as\b/gi;
+  for (const m of text.matchAll(re)) {
+    const name = m[1].toLowerCase();
+    const invoker = /security_invoker\s*=\s*(?:true|on|1)\b/i.test(m[2] ?? "");
+    if (!invoker && !(name in allow)) problems.push(`${name}: owner-rights view not on the allow-list`);
+  }
+  return problems;
+}
+
+describe("functions and views: the scanner itself (non-vacuity)", () => {
+  it("flags a definer without an empty search_path, with search_path = public, or without revokes", () => {
+    const leak = `
+      create function public.zz_leak(p_org uuid) returns setof uuid language sql security definer as $$ select p_org $$;
+      grant execute on function public.zz_leak(uuid) to authenticated;
+      create or replace function public.zz_public() returns int language sql stable security definer set search_path = public as $$ select 1 $$;
+      revoke all on function public.zz_public() from public, anon, authenticated;
+      create or replace function public.zz_norevoke() returns int language sql security definer set search_path = '' as $$ select 1 $$;
+      grant execute on function public.zz_norevoke() to authenticated;
+      create or replace function public.zz_ok() returns int language plpgsql
+      security definer
+      set search_path = ''
+      as $body$ begin return 1; end; $body$;
+      revoke all on function public.zz_ok() from public, anon;
+      grant execute on function public.zz_ok() to authenticated;
+      create or replace function public.zz_tail() returns int as $$ select 1 $$ language sql security definer set search_path = '';
+      revoke all on function public.zz_tail() from public, anon, authenticated;
+      create function public.zz_invoker() returns int language sql as $$ select 1 $$;
+    `;
+    expect(definerProblems(leak)).toEqual([
+      "zz_leak: security definer without set search_path = ''",
+      "zz_leak: security definer without revoke from public and an explicit grant or revoke for authenticated",
+      "zz_public: security definer without set search_path = ''",
+      "zz_norevoke: security definer without revoke from public and an explicit grant or revoke for authenticated",
+    ]);
+  });
+
+  it("flags an owner-rights view that is not allow-listed", () => {
+    const views = `
+      create view public.zz_owner as select 1;
+      create or replace view public.zz_barrier with (security_barrier = true) as select 1;
+      create view public.zz_invoker with (security_invoker = true) as select 1;
+      create view public.load_list with (security_invoker = false, security_barrier = true) as select 1;
+    `;
+    expect(viewProblems(views)).toEqual(["zz_owner: owner-rights view not on the allow-list", "zz_barrier: owner-rights view not on the allow-list"]);
+  });
+});
+
+it("finds the definer functions and views of the migrations", () => {
+  expect(functionDefs(sql).filter(isDefiner).length).toBeGreaterThan(20);
+  expect(functionDefs(sql).some((f) => f.name === "verified_uid" && isDefiner(f))).toBe(true);
+});
+
+it("pins search_path = '' and states execute rights on every security definer function", () => {
+  const problems = files.flatMap((f) => definerProblems(stripComments(raw.get(f)!), f).map((p) => `${f}: ${p}`));
+  expect(problems).toEqual([]);
+});
+
+it("makes every view security_invoker, or lists it as an owner-rights view with a reason and a qa-rls case", () => {
+  expect(viewProblems(sql)).toEqual([]);
+  const cases = readFileSync("scripts/qa-rls.cases.mjs", "utf8");
+  for (const [view, { reason, qaCase }] of Object.entries(OWNER_RIGHTS_VIEWS)) {
+    expect(reason.length, view).toBeGreaterThan(20);
+    expect(sql, `${view} is not created by any migration: drop it from the allow-list`).toMatch(new RegExp(String.raw`create\s+(?:or\s+replace\s+)?view\s+(?:public\.)?${view}\b`, "i"));
+    expect(cases, `${view}: the named qa case ${qaCase} must exist`).toMatch(new RegExp(String.raw`async function ${qaCase}\s*\(`));
+    const body = cases.slice(cases.indexOf(`async function ${qaCase}(`));
+    expect(body.slice(0, body.indexOf("\n}\n")), `${qaCase} must read ${view}`).toContain(view);
+  }
+});

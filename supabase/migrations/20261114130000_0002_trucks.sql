@@ -15,7 +15,7 @@ begin;
 -- same codes). Check constraints run it as the writing role, so authenticated
 -- needs execute; it reads nothing.
 create or replace function public.is_us_state(code text)
-returns boolean language sql immutable set search_path = public as $$
+returns boolean language sql immutable set search_path = '' as $$
   select code = any (array[
     'AL', 'AK', 'AZ', 'AR', 'CA', 'CO', 'CT', 'DE', 'DC', 'FL', 'GA', 'HI', 'ID',
     'IL', 'IN', 'IA', 'KS', 'KY', 'LA', 'ME', 'MD', 'MA', 'MI', 'MN', 'MS', 'MO',
