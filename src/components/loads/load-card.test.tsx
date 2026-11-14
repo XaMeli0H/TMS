@@ -12,7 +12,8 @@ vi.mock("@/lib/actions/loads", () => ({
   saveLoad: vi.fn(async () => ({})),
 }));
 vi.mock("@/components/masterdata/audit-feed", () => ({ AuditFeed: () => null }));
-vi.mock("@/lib/loads/queries", () => ({ getLoadDetail: vi.fn(), getLoadFormOptions: vi.fn() }));
+vi.mock("@/lib/loads/queries", () => ({ getLoadDetail: vi.fn(), getLoadFormOptions: vi.fn(), getPlacesById: vi.fn(async () => []) }));
+vi.mock("@/lib/actions/load-pickers", () => ({ searchLoadCustomers: vi.fn(async () => []), searchLoadPlaces: vi.fn(async () => []) }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
   usePathname: () => "/loads",
@@ -166,6 +167,7 @@ const charge = (id: string, kind: LoadCharge["kind"], amount_cents: number): Loa
   id,
   organization_id: ORG,
   load_id: LOAD_ID,
+  sequence: 1,
   kind,
   amount_cents,
   description: null,
@@ -830,3 +832,42 @@ function cleanupAndDialog() {
   cleanup();
   statusDialog(detail({ load: { driver_status: "terminated" } }));
 }
+
+// ── Task 7 fix round 1, ruling 8: the create and edit dialog in LoadDialogs ──
+describe("LoadDialogs: the create and edit dialog (Task 7 slot)", () => {
+  beforeEach(() => {
+    vi.mocked(getLoadDetail).mockReset().mockResolvedValue(detail({ load: { status: "booked", billing_status: "not_ready" } }));
+    vi.mocked(getLoadFormOptions).mockReset().mockResolvedValue({ drivers: [], trucks: [], trailers: [], members: [] });
+  });
+  const open = async (access: Record<string, "view" | "edit">, params: Record<string, string>) => {
+    const node = await LoadDialogs({ session: session(access), pathname: "/loads", searchParams: { tab: "active", ...params } });
+    return node === null ? null : render(<>{node}</>);
+  };
+
+  it("?edit=<id> opens the edit dialog of the room's load; closing removes every dialog parameter and keeps the card", async () => {
+    await open({ loads: "edit" }, { id: LOAD_ID, edit: LOAD_ID, status: "1" });
+    const d = screen.getByRole("dialog", { name: /^Edit / });
+    expect(within(d).getByRole("link", { name: "Cancel" })).toHaveAttribute("href", `/loads?tab=active&id=${LOAD_ID}`);
+    expect(d.querySelector('input[name="returnTo"]')).toHaveValue(`/loads?tab=active&id=${LOAD_ID}&edit=${LOAD_ID}&status=1`);
+    expect(getLoadDetail).toHaveBeenCalledWith(ORG, LOAD_ID);
+    expect(getLoadFormOptions).toHaveBeenCalledWith(ORG, LOAD_ID);
+  });
+
+  it("?new=1 (also with an empty edit) opens the create dialog; closing goes back to the list", async () => {
+    await open({ loads: "edit" }, { new: "1", edit: "" });
+    const d = screen.getByRole("dialog", { name: "New load" });
+    expect(within(d).getByRole("link", { name: "Cancel" })).toHaveAttribute("href", "/loads?tab=active");
+    expect(getLoadDetail).not.toHaveBeenCalled();
+  });
+
+  it("?edit= renders nothing for a viewer, a billed, paid or cancelled load, or another room's id", async () => {
+    expect(await open({ loads: "view" }, { id: LOAD_ID, edit: LOAD_ID })).toBeNull();
+    expect(getLoadDetail).not.toHaveBeenCalled();
+    for (const load of [{ status: "delivered", billing_status: "billed" }, { status: "delivered", billing_status: "paid" }, { status: "cancelled" }] as const) {
+      vi.mocked(getLoadDetail).mockResolvedValue(detail({ load }));
+      expect(await open({ loads: "edit" }, { id: LOAD_ID, edit: LOAD_ID })).toBeNull();
+    }
+    vi.mocked(getLoadDetail).mockResolvedValue(null);
+    expect(await open({ loads: "edit" }, { edit: LOAD_ID })).toBeNull();
+  });
+});

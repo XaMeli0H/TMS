@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { EntityForm, formHelpers } from "@/components/masterdata/entity-form";
 import { Combobox, type ComboOption } from "@/components/ui/combobox";
 import { Field } from "@/components/ui/field";
@@ -10,7 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { searchLoadCustomers } from "@/lib/actions/load-pickers";
 import { saveLoad } from "@/lib/actions/loads";
 import { errorMessage } from "@/lib/errors/messages";
-import { crewChoices, initialLoadFormModel, memberChoices, unplacedErrors, withDriver, withTruck, type LoadFormModel } from "@/lib/loads/form-model";
+import { crewChoices, initialLoadFormModel, keyRowErrors, memberChoices, rowErrorKey, unplacedErrors, withDriver, withTruck, type LoadFormModel } from "@/lib/loads/form-model";
 import { LOAD_TYPES } from "@/lib/loads/model";
 import type { LoadDetail, LoadFormOptions, PlaceOption } from "@/lib/loads/types";
 import type { FormState } from "@/lib/masterdata/form";
@@ -49,9 +49,25 @@ export function LoadForm({ options, detail, places, defaultDispatcherId, closeHr
   const dispatchers = useMemo(() => memberChoices(options, l?.dispatcher_member_id ? { id: l.dispatcher_member_id, name: l.dispatcher_name } : null), [options, l]);
   const salesReps = useMemo(() => memberChoices(options, l?.sales_rep_member_id ? { id: l.sales_rep_member_id, name: null } : null), [options, l]);
   const row = l ?? { load_type: "spot", dispatcher_member_id: defaultDispatcherId };
+  // The rows as they are on screen, read when a save is sent: that is the posted order.
+  const modelRef = useRef(model);
+  useEffect(() => {
+    modelRef.current = model;
+  });
+  // A create that was saved but not recorded is an edit of the saved load from then on (EntityForm posts its id).
+  const [savedCreate, setSavedCreate] = useState(false);
+  const action = useCallback(async (prev: FormState, form: FormData): Promise<FormState> => {
+    const posted = modelRef.current;
+    const keys = { stops: posted.stops.map((s) => s.key), charges: posted.charges.map((c) => c.key) };
+    const r = await saveLoad(prev, form);
+    if (r.saved) setSavedCreate(true);
+    // Row errors are tied to their row (its stable key) at once, so they follow it when rows move or go.
+    return r.fieldErrors ? { ...r, fieldErrors: keyRowErrors(r.fieldErrors, keys) } : r;
+  }, []);
+  const title = l ? `Edit ${l.load_number}` : savedCreate ? "Edit the saved load" : "New load";
 
   return (
-    <EntityForm action={saveLoad} title={l ? `Edit ${l.load_number}` : "New load"} closeHref={closeHref} returnTo={returnTo} id={l?.id} updatedAt={l?.updated_at}>
+    <EntityForm action={action} title={title} closeHref={closeHref} returnTo={returnTo} id={l?.id} updatedAt={l?.updated_at}>
       {(s) => (
         <Fields
           state={s}
@@ -88,6 +104,7 @@ function Fields({
   salesReps: ComboOption[];
 }): ReactNode {
   const f = formHelpers(state, row);
+  const rowError = (group: "stops" | "charges", key: string, field: string) => f.error(rowErrorKey(group, key, field));
   const leftover = Object.entries(unplacedErrors(state.fieldErrors, model));
   const field = (name: string, label: string, control: ReactNode, hint?: string) => (
     <Field label={label} name={name} error={f.error(name)} hint={hint}>
@@ -130,7 +147,7 @@ function Fields({
         <Combobox name="sales_rep_member_id" label="Sales rep" value={pick(salesReps, f.value("sales_rep_member_id"))} options={salesReps} error={f.error("sales_rep_member_id")} />
       </div>
 
-      <StopsEditor model={model} update={update} options={options} error={f.error} />
+      <StopsEditor model={model} update={update} options={options} listError={f.error("stops")} rowError={(key, field) => rowError("stops", key, field)} />
 
       <h3 className="col-span-2 m-0 text-sm font-semibold">Crew</h3>
       <div className="col-span-2 grid grid-cols-3 gap-x-4">
@@ -165,7 +182,7 @@ function Fields({
       {field("weight_lb", "Weight (lb)", <Input name="weight_lb" defaultValue={f.value("weight_lb")} inputMode="numeric" autoComplete="off" className="num" />)}
       <MilesFields model={model} update={update} options={options} error={f.error} />
 
-      <ChargesEditor model={model} update={update} error={f.error} />
+      <ChargesEditor model={model} update={update} listError={f.error("charges")} rowError={(key, field) => rowError("charges", key, field)} />
 
       <div className="col-span-2">{field("notes", "Notes", <Textarea name="notes" defaultValue={f.value("notes")} maxLength={2000} rows={2} />)}</div>
     </>

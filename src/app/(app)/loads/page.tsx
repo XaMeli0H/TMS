@@ -50,7 +50,7 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
   ]);
   const totals = total > 0 ? await loadListTotals(organizationId, plan, total) : null;
 
-  // Shown to editors; opens nothing until Task 7 renders the dialog of `?new=1`.
+  // Shown to editors; opens the create dialog (`?new=1`, rendered by LoadDialogs).
   const newLoad = canEdit ? (
     <Link href={withParams(PATHNAME, sp, { new: "1", edit: null })} className={buttonClass("primary")}>
       New load

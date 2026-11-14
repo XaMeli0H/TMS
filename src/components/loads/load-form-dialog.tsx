@@ -24,7 +24,7 @@ export function isLoadEditable(l: Pick<LoadDetail["load"], "status" | "billing_s
  * plain data to the client LoadForm. Renders nothing without loads edit,
  * without either parameter, for a malformed or unknown id (another room's,
  * an archived load) and for a load that cannot be edited (isLoadEditable).
- * `edit` wins when both parameters are present.
+ * `edit` wins when both parameters are present; an empty `edit` is absent.
  */
 export async function LoadFormDialog({
   session,
@@ -40,7 +40,8 @@ export async function LoadFormDialog({
   closeHref: string;
 }): Promise<ReactNode> {
   if (!hasModuleAccess(session, "loads", "edit")) return null;
-  const edit = one(searchParams.edit);
+  // An empty `edit` (`?new=1&edit=`) is no edit at all.
+  const edit = one(searchParams.edit) || undefined;
   const create = one(searchParams.new) === "1";
   if (edit === undefined && !create) return null;
   const organizationId = session.organization.id;
@@ -52,7 +53,8 @@ export async function LoadFormDialog({
     if (!detail || !isLoadEditable(detail.load)) return null;
   }
   const [options, places] = await Promise.all([
-    getLoadFormOptions(organizationId),
+    // On an edit a truck's last drop leaves out this load (saveLoad reads the same).
+    getLoadFormOptions(organizationId, detail?.load.id ?? null),
     detail ? getPlacesById(organizationId, detail.stops.map((s) => s.place_id)) : Promise.resolve([]),
   ]);
   // The dispatcher of a new load: the signed-in user only as an active member of this room.

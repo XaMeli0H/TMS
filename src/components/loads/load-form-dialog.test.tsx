@@ -17,8 +17,8 @@ vi.mock("@/lib/loads/queries", () => ({
     calls.push({ fn: "detail", org, arg: id });
     return id === LOAD ? stored : null;
   },
-  getLoadFormOptions: async (org: string) => {
-    calls.push({ fn: "options", org });
+  getLoadFormOptions: async (org: string, exclude: string | null) => {
+    calls.push({ fn: "options", org, arg: exclude });
     return fixtureOptions();
   },
   getPlacesById: async (org: string, ids: string[]) => {
@@ -49,7 +49,7 @@ describe("LoadFormDialog", () => {
   it("new=1: the room's options, the member as dispatcher", async () => {
     const p = await dialog({ new: "1" });
     expect(p).toMatchObject({ detail: null, places: [], defaultDispatcherId: "M-1", closeHref: "/loads", returnTo: "/loads?edit=x" });
-    expect(calls).toEqual([{ fn: "options", org: ROOM }]);
+    expect(calls).toEqual([{ fn: "options", org: ROOM, arg: null }]);
   });
 
   it("no dispatcher default for someone who is not an active member of the room", async () => {
@@ -62,6 +62,7 @@ describe("LoadFormDialog", () => {
     expect(p?.detail?.load.id).toBe(LOAD);
     expect(p?.detail?.events).toEqual([]);
     expect(calls).toContainEqual({ fn: "places", org: ROOM, arg: ["GRV", "PDX"] });
+    expect(calls).toContainEqual({ fn: "options", org: ROOM, arg: LOAD }); // the truck's last drop leaves out this load
     expect(calls.every((c) => c.org === ROOM)).toBe(true);
   });
 
@@ -84,6 +85,11 @@ describe("LoadFormDialog", () => {
     }
     stored = { ...detail, load: loadRow({ id: LOAD, status: "delivered", billing_status: "ready_to_bill" }) };
     expect(await dialog({ edit: LOAD })).not.toBeNull();
+  });
+
+  it("an empty edit parameter is absent: ?new=1&edit= opens the create dialog", async () => {
+    expect((await dialog({ new: "1", edit: "" }))?.detail).toBeNull();
+    expect(await dialog({ edit: "" })).toBeNull();
   });
 
   it("isLoadEditable", () => {

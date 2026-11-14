@@ -289,11 +289,45 @@ const LOAD_KEYS = new Set([
 const STOP_FIELDS = ["stop_type", "place_id", "start_local", "end_local", "reference", "notes"];
 const CHARGE_FIELDS = ["kind", "amount", "description"];
 
-/** Field errors the form has no place for (an unknown key, a row that is not on screen): shown as the form's error list. */
+/** The error key of a row's field by the row's stable key: `stops@<key>.<field>`. */
+export const rowErrorKey = (group: "stops" | "charges", key: string, field: string) => `${group}@${key}.${field}`;
+
+/**
+ * A refused save's field errors with every row key (`stops.<n>.<field>`,
+ * posted index n) turned into the row's stable key, from the rows as they were
+ * posted (`keys`, in posted order). From then on an error belongs to its row:
+ * it moves with it and goes when the row is removed. A row index that was not
+ * posted keeps its key (shown in the form's error list).
+ */
+export function keyRowErrors(fieldErrors: Record<string, string>, keys: { stops: readonly string[]; charges: readonly string[] }): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, code] of Object.entries(fieldErrors)) {
+    const r = /^(stops|charges)\.(\d+)\.(\w+)$/.exec(k);
+    const key = r ? (r[1] === "stops" ? keys.stops : keys.charges)[Number(r[2])] : undefined;
+    out[r && key !== undefined ? rowErrorKey(r[1] as "stops" | "charges", key, r[3]) : k] = code;
+  }
+  return out;
+}
+
+/**
+ * Field errors the form has no place for, for the form's error list: an
+ * unknown key, a row field without a control (`stops.<i>.id`, shown under the
+ * row's current number), a row index that was not posted. Errors of a row
+ * that has been removed since are gone.
+ */
 export function unplacedErrors(fieldErrors: Record<string, string> | undefined, m: LoadFormModel): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, code] of Object.entries(fieldErrors ?? {})) {
     if (LOAD_KEYS.has(k)) continue;
+    const keyed = /^(stops|charges)@(.+)\.(\w+)$/.exec(k);
+    if (keyed) {
+      const stops = keyed[1] === "stops";
+      const i = stops ? m.stops.findIndex((s) => s.key === keyed[2]) : m.charges.findIndex((c) => c.key === keyed[2]);
+      if (i === -1) continue; // the row was removed: its errors went with it
+      if ((stops ? STOP_FIELDS : CHARGE_FIELDS).includes(keyed[3])) continue;
+      out[`${keyed[1]}.${i}.${keyed[3]}`] = code;
+      continue;
+    }
     const r = /^(stops|charges)\.(\d+)\.(\w+)$/.exec(k);
     if (r) {
       const n = Number(r[2]);
@@ -440,8 +474,7 @@ export function initialLoadFormModel(
     return value !== "" && storedEstimated === false;
   };
   m = { ...m, loadedTouched: touched("loaded_mi", m.loaded_mi, le, l?.loaded_mi_estimated), emptyTouched: touched("empty_mi", m.empty_mi, ee, l?.empty_mi_estimated) };
-  // An empty untouched field takes the estimate; a stored or posted value is kept as it is.
-  if (!m.loadedTouched && m.loaded_mi === "" && le.miles !== null) m.loaded_mi = String(le.miles);
-  if (!m.emptyTouched && m.empty_mi === "" && ee.miles !== null) m.empty_mi = String(ee.miles);
+  // Stored or posted miles, an empty value included, are kept as they are: an estimate is made only
+  // once a stop, the stop list or the truck changes (a truck's last drop can be this very load).
   return withHints(m, o);
 }

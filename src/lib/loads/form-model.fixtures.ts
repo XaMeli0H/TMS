@@ -133,7 +133,7 @@ export function stopView(p: PlaceOption, o: Partial<LoadStopView> & Pick<LoadSto
 }
 
 export function charge(o: Partial<LoadCharge> & Pick<LoadCharge, "id" | "kind" | "amount_cents">): LoadCharge {
-  return { organization_id: "ORG", load_id: "L-1", description: null, created_at: "2026-11-10T12:00:00Z", updated_at: "2026-11-10T12:00:00Z", ...o };
+  return { organization_id: "ORG", load_id: "L-1", sequence: 1, description: null, created_at: "2026-11-10T12:00:00Z", updated_at: "2026-11-10T12:00:00Z", ...o };
 }
 
 /** A booked two-stop load: Groveport pickup, Portland delivery Mon 07:00–14:00 Pacific; linehaul and fuel. */
@@ -145,7 +145,7 @@ export const detail: LoadDetail = {
   ],
   charges: [
     charge({ id: "CH-1", kind: "linehaul", amount_cents: 650000 }),
-    charge({ id: "CH-2", kind: "fuel_surcharge", amount_cents: 41250, description: "FSC" }),
+    charge({ id: "CH-2", sequence: 2, kind: "fuel_surcharge", amount_cents: 41250, description: "FSC" }),
   ],
   events: [],
 };

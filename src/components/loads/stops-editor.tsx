@@ -7,6 +7,7 @@ import { cx } from "@/components/ui/cx";
 import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
+import { Pill } from "@/components/ui/pill";
 import { Select } from "@/components/ui/select";
 import { searchLoadPlaces } from "@/lib/actions/load-pickers";
 import {
@@ -27,6 +28,7 @@ import { MAX_STOPS } from "@/lib/loads/model";
 import { placeOption } from "@/lib/loads/pickers";
 import type { LoadFormOptions, PlaceOption } from "@/lib/loads/types";
 import type { StopType } from "@/types/database";
+import { IconButton } from "./row-button";
 
 type Update = (fn: (m: LoadFormModel) => LoadFormModel) => void;
 /** Where focus goes after the next render: a row's first field, one of its move buttons, or the Add buttons. */
@@ -41,7 +43,21 @@ const TYPE_LABEL: Record<StopType, string> = { pickup: "Pickup", delivery: "Deli
  * through hidden inputs; their window, reference and notes stay editable.
  * Every row button is type="button": Enter in a field saves the form.
  */
-export function StopsEditor({ model, update, options, error }: { model: LoadFormModel; update: Update; options: LoadFormOptions; error: (name: string) => string | undefined }) {
+export function StopsEditor({
+  model,
+  update,
+  options,
+  listError,
+  rowError,
+}: {
+  model: LoadFormModel;
+  update: Update;
+  options: LoadFormOptions;
+  /** The message of a list-level error ("stops"). */
+  listError: string | undefined;
+  /** The message of a row's field error, by the row's stable key (errors follow their row). */
+  rowError: (key: string, field: string) => string | undefined;
+}) {
   const root = useRef<HTMLDivElement>(null);
   const focus = useRef<Focus | null>(null);
 
@@ -85,7 +101,6 @@ export function StopsEditor({ model, update, options, error }: { model: LoadForm
       return next;
     });
 
-  const listError = error("stops");
   const canAdd = canAddStop(model);
   return (
     <div ref={root} className="col-span-2 flex flex-col gap-2">
@@ -105,7 +120,7 @@ export function StopsEditor({ model, update, options, error }: { model: LoadForm
               canUp={canMoveStop(model, i, -1)}
               canDown={canMoveStop(model, i, 1)}
               canRemove={canRemoveStop(model, i)}
-              error={error}
+              error={(field) => rowError(s.key, field)}
               onType={(t) => byKey(s.key, (m, j) => setStopType(m, j, t, options))}
               onPlace={(p) => byKey(s.key, (m, j) => setStopPlace(m, j, p, options))}
               onText={(field, value) => byKey(s.key, (m, j) => setStopText(m, j, field, value))}
@@ -140,7 +155,7 @@ function StopRowFields(p: {
   canUp: boolean;
   canDown: boolean;
   canRemove: boolean;
-  error: (name: string) => string | undefined;
+  error: (field: string) => string | undefined;
   onType: (t: StopType) => void;
   onPlace: (p: PlaceOption | null) => void;
   onText: (field: "start_local" | "end_local" | "reference" | "notes", value: string) => void;
@@ -151,8 +166,8 @@ function StopRowFields(p: {
   const n = `stops.${i}`;
   const place = row.place;
   const zone = place ? zoneLabel(place.timezone) : null;
-  const typeError = p.error(`${n}.stop_type`);
-  const placeError = p.error(`${n}.place_id`);
+  const typeError = p.error("stop_type");
+  const placeError = p.error("place_id");
   const ordinal = `stop ${i + 1}`;
   const placeLine = place ? `${place.city}, ${place.state}${place.zip ? ` ${place.zip}` : ""}` : null;
   return (
@@ -185,7 +200,9 @@ function StopRowFields(p: {
             <FixedText label="Place" name={`${n}.place_id`} error={placeError}>
               <span className="font-medium">{place?.name ?? "Unknown place"}</span>
               {placeLine ? <span className="text-muted"> · {placeLine}</span> : null}
-              <span className="ml-2 rounded-pill bg-pill-bg px-1.5 py-px text-secondary font-semibold text-pill-fg">Reached</span>
+              <span className="ml-2">
+                <Pill tone="neutral">Reached</Pill>
+              </span>
             </FixedText>
           ) : (
             <>
@@ -221,16 +238,16 @@ function StopRowFields(p: {
       </div>
 
       <div className="grid grid-cols-2 gap-x-3 gap-y-2 pl-7 pr-[92px]">
-        <Field label={zone ? `Window start (${zone})` : "Window start (choose a place first)"} name={`${n}.start_local`} error={p.error(`${n}.start_local`)}>
+        <Field label={zone ? `Window start (${zone})` : "Window start (choose a place first)"} name={`${n}.start_local`} error={p.error("start_local")}>
           <Input type="datetime-local" name={`${n}.start_local`} value={row.start_local} onChange={(e) => p.onText("start_local", e.target.value)} />
         </Field>
-        <Field label={zone ? `Window end (${zone})` : "Window end (choose a place first)"} name={`${n}.end_local`} error={p.error(`${n}.end_local`)}>
+        <Field label={zone ? `Window end (${zone})` : "Window end (choose a place first)"} name={`${n}.end_local`} error={p.error("end_local")}>
           <Input type="datetime-local" name={`${n}.end_local`} value={row.end_local} onChange={(e) => p.onText("end_local", e.target.value)} />
         </Field>
-        <Field label="Reference" name={`${n}.reference`} error={p.error(`${n}.reference`)}>
+        <Field label="Reference" name={`${n}.reference`} error={p.error("reference")}>
           <Input name={`${n}.reference`} value={row.reference} maxLength={100} autoComplete="off" onChange={(e) => p.onText("reference", e.target.value)} />
         </Field>
-        <Field label="Notes" name={`${n}.notes`} error={p.error(`${n}.notes`)}>
+        <Field label="Notes" name={`${n}.notes`} error={p.error("notes")}>
           <Input name={`${n}.notes`} value={row.notes} maxLength={2000} autoComplete="off" onChange={(e) => p.onText("notes", e.target.value)} />
         </Field>
       </div>
@@ -238,34 +255,18 @@ function StopRowFields(p: {
   );
 }
 
-/** A fixed value shown as text where a control would be, with its own label and error. */
+/** A fixed value shown as text where a control would be, with its own label and error, all real text. */
 function FixedText({ label, name, error, className, children }: { label: string; name: string; error?: string; className?: string; children: ReactNode }) {
   return (
     <div className={cx("flex flex-col gap-1", className)}>
       <span className="font-medium text-text2">{label}</span>
-      <span className="py-1.5" aria-describedby={error ? `${name}-error` : undefined}>
-        {children}
-      </span>
+      {/* Plain text, read in order after its label; the error below is its own alert. */}
+      <p className="m-0 py-1.5">{children}</p>
       {error ? (
         <p id={`${name}-error`} role="alert" className="m-0 text-secondary font-semibold text-bad">
           {error}
         </p>
       ) : null}
     </div>
-  );
-}
-
-/** A small row button; never a submit button. */
-export function IconButton({ label, icon, className, ...rest }: { label: string; icon: "up" | "down" | "x"; disabled?: boolean; onClick: () => void; className?: string; "data-move"?: string }) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      className={cx("inline-flex rounded-small border border-line bg-raised p-1.5 text-text2 hover:bg-hover hover:text-text disabled:opacity-40 disabled:pointer-events-none", className)}
-      {...rest}
-    >
-      <Icon name={icon === "x" ? "x" : "chevron-down"} className={icon === "up" ? "rotate-180" : undefined} />
-    </button>
   );
 }

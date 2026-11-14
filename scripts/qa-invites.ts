@@ -36,7 +36,9 @@ if (host !== "localhost" && host !== "127.0.0.1") {
 }
 
 // The local stack's database container (supabase/config.toml project_id); psql runs inside it.
-const DB_CONTAINER = `supabase_db_${readFileSync("supabase/config.toml", "utf8").match(/^project_id\s*=\s*"([\w-]+)"/m)?.[1] ?? "tms"}`;
+// The stack is the one SUPABASE_WORKDIR selects (as for `npm run db:*`), else the checkout's own config.
+const CONFIG = process.env.SUPABASE_WORKDIR ? `${process.env.SUPABASE_WORKDIR}/supabase/config.toml` : "supabase/config.toml";
+const DB_CONTAINER = `supabase_db_${readFileSync(CONFIG, "utf8").match(/^project_id\s*=\s*"([\w-]+)"/m)?.[1] ?? "tms"}`;
 const PSQL = ["exec", "-i", DB_CONTAINER, "psql", "-U", "supabase_admin", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-Atq"];
 
 const PREFIX = "qa-inv";

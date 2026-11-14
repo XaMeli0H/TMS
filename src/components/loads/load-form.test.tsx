@@ -35,17 +35,28 @@ beforeAll(() => {
 const save = vi.mocked(saveLoad);
 let posted: Record<string, string>[] = [];
 let answers: FormState[] = [];
+/** Every name posted more than once, over all submits of a test (must stay empty). */
+let duplicates: string[] = [];
 
 beforeEach(() => {
   posted = [];
   answers = [];
+  duplicates = [];
   save.mockReset();
   save.mockImplementation(async (_prev: FormState, form: FormData) => {
-    const values = Object.fromEntries([...form.entries()].map(([k, v]) => [k, String(v)]));
+    const entries = [...form.entries()].map(([k, v]) => [k, String(v)] as const);
+    const names = entries.map(([k]) => k);
+    duplicates.push(...names.filter((k, i) => names.indexOf(k) !== i));
+    const values = Object.fromEntries(entries);
     posted.push(values);
     const next = answers.shift() ?? { error: "save_failed" };
     return next.values === undefined && (next.error || next.fieldErrors) ? { ...next, values } : next;
   });
+});
+
+afterEach(() => {
+  // A name posted twice (a hidden input beside a control of the same name) would be read as one value by the server.
+  expect(duplicates).toEqual([]);
 });
 
 const o = fixtureOptions();
@@ -350,5 +361,136 @@ describe("LoadForm buttons", () => {
     expect(screen.getByLabelText("Window start (Pacific time)")).toHaveValue("2026-11-16T07:00");
     expect(byId("stops.1.place_id").value).toBe(placeOption(PDX).label);
     expect(screen.getByText("$6,912.50")).toBeInTheDocument();
+  });
+});
+
+/** The values one stop row shows: type (select or fixed text), place, window, reference, notes. */
+function rowShows(i: number) {
+  const type = byId(`stops.${i}.stop_type`);
+  return [type ? type.value : null, byId(`stops.${i}.place_id`).value, byId(`stops.${i}.start_local`).value, byId(`stops.${i}.end_local`).value, byId(`stops.${i}.reference`).value, byId(`stops.${i}.notes`).value];
+}
+const rowPosted = (p: Record<string, string>, i: number) => ["stop_type", "place_id", "start_local", "end_local", "reference", "notes"].map((f) => p[`stops.${i}.${f}`]);
+
+describe("fix round 1", () => {
+  /** Three rows that differ in every part: Groveport pickup, Portland delivery, a Denver pickup added last. */
+  async function threeDistinctRows() {
+    const r = renderForm();
+    await pickAsync("customer_id", "acme", /Acme Freight/);
+    const fill = async (i: number, q: string, option: RegExp, start: string, end: string, ref: string, notes: string) => {
+      await pickAsync(`stops.${i}.place_id`, q, option);
+      typeIn(byId(`stops.${i}.start_local`), start);
+      typeIn(byId(`stops.${i}.end_local`), end);
+      typeIn(byId(`stops.${i}.reference`), ref);
+      typeIn(byId(`stops.${i}.notes`), notes);
+    };
+    await fill(0, "prairie", /Prairie Foods DC/, "2026-11-16T07:00", "2026-11-16T09:00", "REF-A", "Notes A");
+    await fill(1, "cascade", /Cascade Cold Storage/, "2026-11-18T08:00", "2026-11-18T10:00", "REF-B", "Notes B");
+    fireEvent.click(screen.getByRole("button", { name: "Add pickup" }));
+    await fill(2, "high plains", /High Plains Market/, "2026-11-17T06:00", "2026-11-17T11:00", "REF-C", "Notes C");
+    return r;
+  }
+  const A = ["pickup", "Prairie Foods DC", "2026-11-16T07:00", "2026-11-16T09:00", "REF-A", "Notes A"];
+  const B = ["delivery", "Cascade Cold Storage", "2026-11-18T08:00", "2026-11-18T10:00", "REF-B", "Notes B"];
+  const C = ["pickup", "High Plains Market", "2026-11-17T06:00", "2026-11-17T11:00", "REF-C", "Notes C"];
+  const posted4 = (row: string[]) => [row[0], { "Prairie Foods DC": "GRV", "Cascade Cold Storage": "PDX", "High Plains Market": "DEN" }[row[1]]!, ...row.slice(2)];
+
+  it("ruling 4: every part of a row stays with it after a move and after a remove, shown and posted", async () => {
+    const { form } = await threeDistinctRows();
+    fireEvent.click(screen.getByRole("button", { name: "Move stop 3 up" }));
+    expect([rowShows(0), rowShows(1), rowShows(2)]).toEqual([A, C, B]);
+    await submit(form());
+    expect([0, 1, 2].map((i) => rowPosted(posted[0], i))).toEqual([A, C, B].map(posted4));
+    fireEvent.click(screen.getByRole("button", { name: "Remove stop 1" }));
+    expect([rowShows(0), rowShows(1)]).toEqual([C, B]);
+    await submit(form());
+    expect([0, 1].map((i) => rowPosted(posted[1], i))).toEqual([C, B].map(posted4));
+    expect(posted[1]["stops.2.stop_type"]).toBeUndefined();
+  });
+
+  it("ruling 1: row errors follow their row through a move and go with it on a remove; no stray line", async () => {
+    const { form } = await threeDistinctRows();
+    typeIn(byId("charges.0.amount"), "100");
+    fireEvent.click(screen.getByRole("button", { name: "Add charge" }));
+    typeIn(byId("charges.1.amount"), "2x");
+    answers = [{ fieldErrors: { "stops.1.start_local": "required", "stops.2.place_id": "invalid_choice", "stops.1.id": "invalid", "charges.1.amount": "invalid_money" } }];
+    await submit(form());
+    const err = (id: string) => document.getElementById(`${id}-error`)?.textContent ?? null;
+    expect(err("stops.1.start_local")).toBe("Required.");
+    expect(err("stops.2.place_id")).toBe("Choose one of the listed options.");
+    expect(screen.getByText(`Stop 2: ${errorMessage("invalid")}`)).toBeInTheDocument();
+    // Portland (row 2) moves down below Denver: its error goes with it, Denver's with Denver.
+    fireEvent.click(screen.getByRole("button", { name: "Move stop 2 down" }));
+    expect(rowShows(2)[1]).toBe("Cascade Cold Storage");
+    expect(err("stops.2.start_local")).toBe("Required.");
+    expect(err("stops.1.start_local")).toBeNull();
+    expect(err("stops.1.place_id")).toBe("Choose one of the listed options.");
+    expect(err("stops.2.place_id")).toBeNull();
+    expect(screen.getByText(`Stop 3: ${errorMessage("invalid")}`)).toBeInTheDocument();
+    // Removing Denver drops its error; nothing reappears at the top of the form.
+    fireEvent.click(screen.getByRole("button", { name: "Remove stop 2" }));
+    expect(err("stops.0.place_id")).toBeNull();
+    expect(err("stops.1.place_id")).toBeNull();
+    expect(err("stops.1.start_local")).toBe("Required.");
+    // Charges: removing the first charge keeps the error under its own row; removing that row drops it.
+    fireEvent.click(screen.getByRole("button", { name: "Remove charge 1" }));
+    expect(err("charges.0.amount")).toBe("Enter a dollar amount such as 1,250.00.");
+    fireEvent.click(screen.getByRole("button", { name: "Remove charge 1" }));
+    expect(screen.queryByText("Enter a dollar amount such as 1,250.00.")).toBeNull();
+    expect(screen.queryByText(/^Charge \d+: /)).toBeNull();
+    // Removing Portland drops the window error and the leftover of its id.
+    fireEvent.click(screen.getByRole("button", { name: "Remove stop 2" }));
+    expect(screen.queryByText("Required.")).toBeNull();
+    expect(screen.queryByText(/^Stop \d+: /)).toBeNull();
+  });
+
+  it("ruling 2: an edit with stored empty miles posts them empty; nothing is filled in on open", async () => {
+    const d = { ...detail, load: loadRow({ truck_id: "T1031", driver_id: "D-101", empty_mi: null, empty_mi_estimated: false, loaded_mi: null, loaded_mi_estimated: false }) };
+    const { form } = renderForm(d);
+    expect(byId("empty_mi").value).toBe("");
+    expect(byId("loaded_mi").value).toBe("");
+    await submit(form());
+    expect(posted[0]).toMatchObject({ empty_mi: "", loaded_mi: "", empty_mi_touched: "", loaded_mi_touched: "" });
+  });
+
+  it("ruling 2: an edit estimates once a stop's place changes", async () => {
+    const d = { ...detail, load: loadRow({ truck_id: "T1031", driver_id: "D-101", empty_mi: null, empty_mi_estimated: false }) };
+    renderForm(d);
+    await pickAsync("stops.0.place_id", "high plains", /High Plains Market/);
+    expect(byId("empty_mi").value).toBe(String(estimateEmptyMiles(CHI, DEN)));
+  });
+
+  it("ruling 3: Enter inside an emptied miles field posts the estimate", async () => {
+    const { form } = await fillTwoStops();
+    typeIn(byId("loaded_mi"), "2100");
+    typeIn(byId("loaded_mi"), "");
+    expect(byId("loaded_mi").value).toBe("");
+    await submit(form()); // what Enter in the field does: no blur
+    expect(posted[0]).toMatchObject({ loaded_mi: loaded(GRV, PDX), loaded_mi_touched: "" });
+  });
+
+  it("ruling 3: an emptied field without an estimate posts empty", async () => {
+    const { form } = await fillTwoStops();
+    pickFixed("truck_id", "1032", /1032/);
+    typeIn(byId("empty_mi"), "40");
+    typeIn(byId("empty_mi"), "");
+    await submit(form());
+    expect(posted[0]).toMatchObject({ empty_mi: "", empty_mi_touched: "" });
+  });
+
+  it("minor: after audit_failed on a create the title says the saved load is being edited", async () => {
+    const { form } = await fillTwoStops();
+    answers = [{ error: "audit_failed", saved: { id: "L-NEW", updatedAt: "2026-11-14T10:00:00.5+00:00" } }];
+    await submit(form());
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Edit the saved load");
+  });
+
+  it("minor: a fixed row's type, place and error are real text for assistive technology", () => {
+    renderForm(enRouteDetail);
+    const reached = screen.getAllByRole("group")[0];
+    expect(within(reached).getByText("Reached")).toBeInTheDocument();
+    expect(reached.querySelector("span[aria-describedby]")).toBeNull();
+    expect([...reached.querySelectorAll("p")].map((x) => x.textContent)).toEqual(expect.arrayContaining(["Pickup", expect.stringContaining("Prairie Foods DC")]));
+    expect(document.querySelector("span[aria-label]")).toBeNull();
+    expect(screen.getByText("Reads as", { exact: false })).toHaveClass("sr-only");
   });
 });

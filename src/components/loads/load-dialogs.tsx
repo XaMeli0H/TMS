@@ -12,6 +12,7 @@ import { isUuid } from "@/lib/shell/choices";
 import { withParams } from "@/lib/shell/params";
 import { AssignDialog } from "./assign-dialog";
 import { CancelDialog } from "./cancel-dialog";
+import { LoadFormDialog } from "./load-form-dialog";
 import { StatusDialog, type StatusDialogProps } from "./status-dialog";
 
 type SearchParams = Record<string, string | string[] | undefined>;
@@ -59,7 +60,8 @@ function currentCrew(detail: LoadDetail): { driver: ComboOption | null; truck: C
 }
 
 /**
- * The card dialog the URL names (`status`, `cancel` or `assign` = 1, beside
+ * The create or edit dialog (`new=1`, `edit=<id>`: LoadFormDialog), else the
+ * card dialog the URL names (`status`, `cancel` or `assign` = 1, beside
  * `id`), for the active room only; nothing otherwise. A dialog the member has
  * no right to, or that the load's state cannot take, renders nothing (never an
  * error). Reads happen only for an open dialog the member may use; the
@@ -71,6 +73,15 @@ function currentCrew(detail: LoadDetail): { driver: ComboOption | null; truck: C
 export async function LoadDialogs(p: { session: OrgSessionContext; pathname: string; searchParams: SearchParams }): Promise<ReactNode> {
   const { session, pathname, searchParams } = p;
   // ── Task 7 slot: the create and edit dialog (`?new=1`, `?edit=<id>`) renders here. ──
+  // It checks loads edit itself and renders nothing for a load that cannot be edited; it wins over
+  // the card dialogs when the URL names several. Closing removes every dialog parameter.
+  const form = await LoadFormDialog({
+    session,
+    searchParams,
+    returnTo: withParams(pathname, searchParams, {}),
+    closeHref: loadHref(pathname, searchParams, Object.fromEntries(LOAD_DIALOG_PARAMS.map((k) => [k, null]))),
+  });
+  if (form) return form;
   // ── end Task 7 slot ──
 
   const which: CardDialog | undefined = CARD_DIALOGS.find((k) => first(searchParams[k]) === "1");

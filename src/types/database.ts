@@ -291,6 +291,8 @@ export type LoadCharge = {
   id: string;
   organization_id: string;
   load_id: string;
+  /** Position in the load's charge list, 1-based (Task 7 fix round 1). */
+  sequence: number;
   kind: ChargeKind;
   amount_cents: number;
   description: string | null;

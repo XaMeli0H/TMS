@@ -8,10 +8,12 @@ import {
   chargeAmounts,
   crewChoices,
   initialLoadFormModel,
+  keyRowErrors,
   memberChoices,
   moveStop,
   removeCharge,
   removeStop,
+  rowErrorKey,
   setCharge,
   setStopPlace,
   setStopText,
@@ -315,6 +317,31 @@ describe("choices and errors", () => {
         m,
       ),
     ).toEqual({ "stops.1.id": "invalid", "stops.7.start_local": "required", foo: "invalid" });
+  });
+
+  it("fix round 1: row errors are tied to the posted rows' keys; removed rows lose them, ids show under the current number", () => {
+    let m = initialLoadFormModel(o, null);
+    m = addCharge(addStop(m, "delivery"));
+    const keys = { stops: m.stops.map((s) => s.key), charges: m.charges.map((c) => c.key) };
+    const keyed = keyRowErrors({ customer_id: "required", "stops.1.start_local": "required", "stops.2.id": "invalid", "stops.9.notes": "too_long", "charges.1.amount": "invalid_money" }, keys);
+    expect(keyed).toEqual({
+      customer_id: "required",
+      [rowErrorKey("stops", keys.stops[1], "start_local")]: "required",
+      [rowErrorKey("stops", keys.stops[2], "id")]: "invalid",
+      "stops.9.notes": "too_long",
+      [rowErrorKey("charges", keys.charges[1], "amount")]: "invalid_money",
+    });
+    expect(unplacedErrors(keyed, m)).toEqual({ "stops.2.id": "invalid", "stops.9.notes": "too_long" });
+    const moved = moveStop(m, 2, -1, o);
+    expect(unplacedErrors(keyed, moved)).toEqual({ "stops.1.id": "invalid", "stops.9.notes": "too_long" });
+    expect(unplacedErrors(keyed, removeStop(moved, 1, o))).toEqual({ "stops.9.notes": "too_long" });
+  });
+
+  it("fix round 1: an edit keeps stored miles as stored, an empty value included, until a stop or the truck changes", () => {
+    const d = { ...detail, load: loadRow({ truck_id: "T1031", empty_mi: null, empty_mi_estimated: false, loaded_mi: null, loaded_mi_estimated: false }) };
+    const m = initialLoadFormModel(o, d);
+    expect(m).toMatchObject({ empty_mi: "", loaded_mi: "", emptyTouched: false, loadedTouched: false });
+    expect(withTruck(m, "T1031", o).empty_mi).toBe(String(estimateEmptyMiles({ lat: 41.8781, lng: -87.6298 }, GRV)));
   });
 
   it("zone labels", () => {
