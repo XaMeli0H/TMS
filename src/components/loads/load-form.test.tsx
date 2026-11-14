@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { RoomScope } from "@/components/shell/room-scope";
 import type { ComboOption } from "@/components/ui/combobox";
 import { saveLoad } from "@/lib/actions/loads";
 import { errorMessage } from "@/lib/errors/messages";
@@ -62,7 +63,11 @@ afterEach(() => {
 const o = fixtureOptions();
 
 function renderForm(d: LoadDetail | null = null) {
-  const utils = render(<LoadForm options={o} detail={d} places={[]} defaultDispatcherId="M-1" closeHref="/loads" returnTo="/loads?tab=all" />);
+  const utils = render(
+    <RoomScope roomId="R-1">
+      <LoadForm options={o} detail={d} places={[]} defaultDispatcherId="M-1" closeHref="/loads" returnTo="/loads?tab=all" />
+    </RoomScope>,
+  );
   const form = () => utils.container.ownerDocument.querySelector("form") as HTMLFormElement;
   return { ...utils, form };
 }
@@ -118,6 +123,8 @@ async function fillTwoStops() {
 
 const TWO_STOPS = {
   returnTo: "/loads?tab=all",
+  // The room the form was opened in (final review A-I1), posted by EntityForm.
+  room_id: "R-1",
   customer_id: "C-ACME",
   customer_ref: "3142728",
   load_type: "spot",

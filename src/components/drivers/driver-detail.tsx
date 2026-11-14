@@ -175,7 +175,7 @@ export async function renderDriverDetail(id: string, c: DetailCtx): Promise<Reac
                   Edit
                 </Link>
               ) : null}
-              <ArchiveButton id={d.id} archived={archived} action={setDriverArchived} />
+              <ArchiveButton id={d.id} archived={archived} action={setDriverArchived.bind(null, c.organizationId)} />
             </>
           ) : undefined
         }

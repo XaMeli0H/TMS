@@ -61,7 +61,7 @@ export async function renderTrailerDetail(id: string, c: DetailCtx): Promise<Rea
                 Edit
               </Link>
             ) : null}
-            <ArchiveButton id={t.id} archived={archived} action={setTrailerArchived} />
+            <ArchiveButton id={t.id} archived={archived} action={setTrailerArchived.bind(null, c.organizationId)} />
           </>
         ) : undefined
       }

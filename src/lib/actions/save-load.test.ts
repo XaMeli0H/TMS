@@ -81,6 +81,7 @@ const storedCharges = [
 function editForm(extra: Record<string, string> = {}) {
   const f = new FormData();
   const fields: Record<string, string> = {
+    room_id: ROOM,
     id: LOAD,
     updated_at: UPDATED,
     returnTo: "/loads",

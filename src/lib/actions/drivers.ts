@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { ActionError } from "@/lib/actions/action-error";
 import { assertModule } from "@/lib/auth/guards";
+import { assertRoom, roomChanged } from "@/lib/auth/room";
 import { listTeamOptions } from "@/lib/drivers/filters";
 import { parseDriverForm } from "@/lib/drivers/form";
 import { DRIVERS_TABLE } from "@/lib/drivers/model";
@@ -44,6 +45,7 @@ async function referenceErrors(supabase: SupabaseClient, organizationId: string,
 /** Create (no `id`) or edit (`id` and the row's raw `updated_at`) a driver; on success, back to the list with the driver open. */
 export async function saveDriver(_prev: FormState, form: FormData): Promise<FormState> {
   const s = await assertModule("drivers", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed" };
   const values = formValues(form);
   const parsed = parseDriverForm(form);
   if (!parsed.ok) return { fieldErrors: parsed.fieldErrors, values };
@@ -78,8 +80,9 @@ export async function saveDriver(_prev: FormState, form: FormData): Promise<Form
 }
 
 /** Archive (`archived` true) or restore a driver. Restoring is refused while another live driver has the number. */
-export async function setDriverArchived(id: string, archived: boolean): Promise<void> {
+export async function setDriverArchived(roomId: string, id: string, archived: boolean): Promise<void> {
   const s = await assertModule("drivers", "edit");
+  assertRoom(s, roomId);
   if (!isUuid(id) || typeof archived !== "boolean") throw new ActionError("invalid_input");
   const ctx = { supabase: await createClient(), organizationId: s.organization.id };
   const r = await setArchived(ctx, DRIVERS_TABLE, id, archived);

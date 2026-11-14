@@ -105,11 +105,19 @@ describe("safeFormValues", () => {
 });
 
 describe("connectionVersion", () => {
-  it("is what the form showed (provider, base URL, Enabled), never updated_at; empty without a row", () => {
-    expect(connectionVersion(null)).toBe("");
-    expect(connectionVersion({ provider: "samsara", config: { baseUrl: "https://api.eu.samsara.com" }, is_enabled: true })).toBe("samsara|https://api.eu.samsara.com|on");
-    expect(connectionVersion({ provider: "simulator", config: {}, is_enabled: false })).toBe("simulator||off");
-    expect(connectionVersion({ provider: "simulator", config: null, is_enabled: false })).toBe("simulator||off");
+  const A = "11111111-1111-4111-8111-111111111111";
+  const B = "22222222-2222-4222-8222-222222222222";
+  it("is the room and what the form showed (provider, base URL, Enabled), never updated_at", () => {
+    expect(connectionVersion(A, null)).toBe(`${A}|none`);
+    expect(connectionVersion(A, { provider: "samsara", config: { baseUrl: "https://api.eu.samsara.com" }, is_enabled: true })).toBe(`${A}|samsara|https://api.eu.samsara.com|on`);
+    expect(connectionVersion(A, { provider: "simulator", config: {}, is_enabled: false })).toBe(`${A}|simulator||off`);
+    expect(connectionVersion(A, { provider: "simulator", config: null, is_enabled: false })).toBe(`${A}|simulator||off`);
+  });
+
+  it("differs between two rooms with no connection or the same one (final review A-I1)", () => {
+    expect(connectionVersion(A, null)).not.toBe(connectionVersion(B, null));
+    const same = { provider: "samsara" as const, config: { baseUrl: "https://api.samsara.com" }, is_enabled: true };
+    expect(connectionVersion(A, same)).not.toBe(connectionVersion(B, same));
   });
 });
 

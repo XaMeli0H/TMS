@@ -23,7 +23,7 @@ Both rooms use the Central time zone (America/Chicago) and have every module swi
 
 ## The first platform admin of a deployment
 
-A new deployment has no users. Create the first platform admin with the service key of that project:
+A new deployment has no users. Apply the settings in `docs/deployment.md` first, then create the first platform admin with the service key of that project:
 
 ```sh
 NEXT_PUBLIC_SUPABASE_URL=https://<project>.supabase.co \

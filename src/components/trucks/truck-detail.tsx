@@ -59,7 +59,7 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
                 Edit
               </Link>
             ) : null}
-            <ArchiveButton id={t.id} archived={archived} action={setTruckArchived} />
+            <ArchiveButton id={t.id} archived={archived} action={setTruckArchived.bind(null, c.organizationId)} />
           </>
         ) : undefined
       }

@@ -78,7 +78,7 @@ export async function renderTeamDetail(id: string, c: DetailCtx): Promise<ReactN
                 Edit
               </Link>
             ) : null}
-            <ArchiveButton id={t.id} archived={archived} action={setTeamArchived} />
+            <ArchiveButton id={t.id} archived={archived} action={setTeamArchived.bind(null, c.organizationId)} />
           </>
         ) : undefined
       }

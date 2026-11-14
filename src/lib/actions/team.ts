@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { ActionError } from "@/lib/actions/action-error";
 import { recordAuditEvent } from "@/lib/audit/log";
 import { assertModule } from "@/lib/auth/guards";
+import { assertRoom, roomChanged } from "@/lib/auth/room";
 import type { OrgSessionContext } from "@/lib/auth/session";
 import { errorMessage } from "@/lib/errors/messages";
 import { inviteToRoom, issueLinkForMember } from "@/lib/platform/invites";
@@ -144,6 +145,7 @@ async function writeMember(supabase: Supabase, target: OrganizationMember, patch
  */
 export async function inviteMember(_p: unknown, form: FormData): Promise<InviteResult> {
   const s = await assertModule("admin", "edit");
+  if (roomChanged(s, form)) return { error: errorMessage("room_changed") };
   const email = normalizeEmail(field(form, "email"));
   const fullName = cleanName(field(form, "full_name"));
   const valid = validateInvite({ email, fullName });
@@ -186,6 +188,7 @@ export async function inviteMember(_p: unknown, form: FormData): Promise<InviteR
  */
 export async function updateMember(_p: unknown, form: FormData): Promise<UpdateMemberResult> {
   const s = await assertModule("admin", "edit");
+  if (roomChanged(s, form)) return { error: errorMessage("room_changed") };
   const id = field(form, "member_id");
   if (!isUuid(id)) return { error: errorMessage("invalid_input") };
   const title = cleanTitle(field(form, "title"));
@@ -219,8 +222,9 @@ export async function updateMember(_p: unknown, form: FormData): Promise<UpdateM
 }
 
 /** Deactivates or re-activates a member of the active room. A deactivated member loses access on their next request. */
-export async function setMemberActive(memberId: string, active: boolean): Promise<void> {
+export async function setMemberActive(roomId: string, memberId: string, active: boolean): Promise<void> {
   const s = await assertModule("admin", "edit");
+  assertRoom(s, roomId);
   if (!isUuid(memberId) || typeof active !== "boolean") throw new ActionError("invalid_input");
   const supabase = await createClient();
   const target = await loadMember(supabase, s.organization.id, memberId);
@@ -247,8 +251,9 @@ export async function setMemberActive(memberId: string, active: boolean): Promis
  * member who is not a platform admin, voiding the password first ("Reset
  * access"). The previous link and every session of the account end.
  */
-export async function regenerateInviteLink(memberId: string): Promise<{ inviteLink: string }> {
+export async function regenerateInviteLink(roomId: string, memberId: string): Promise<{ inviteLink: string }> {
   const s = await assertModule("admin", "edit");
+  assertRoom(s, roomId);
   if (!isUuid(memberId)) throw new ActionError("invalid_input");
   const supabase = await createClient();
   const target = await loadMember(supabase, s.organization.id, memberId);

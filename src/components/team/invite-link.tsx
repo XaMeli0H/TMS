@@ -2,6 +2,7 @@
 
 import { unstable_rethrow } from "next/navigation";
 import { useRef, useState, useTransition } from "react";
+import { useRoomId } from "@/components/shell/room-scope";
 import { Button } from "@/components/ui/button";
 import { FIELD_CLASS } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
@@ -64,6 +65,7 @@ export function InviteLink({ link }: { link: string }) {
  * password, sessions and earlier links stop working.
  */
 export function NewLinkButton({ memberId, label, voids, name }: { memberId: string; label: "New invite link" | "Reset access"; voids: boolean; name: string }) {
+  const roomId = useRoomId();
   const [pending, start] = useTransition();
   const [confirming, setConfirming] = useState(false);
   const [link, setLink] = useState<string | null>(null);
@@ -73,7 +75,7 @@ export function NewLinkButton({ memberId, label, voids, name }: { memberId: stri
     setError(null);
     start(async () => {
       try {
-        const res = await regenerateInviteLink(memberId);
+        const res = await regenerateInviteLink(roomId, memberId);
         setConfirming(false);
         setLink(res.inviteLink);
       } catch (e) {

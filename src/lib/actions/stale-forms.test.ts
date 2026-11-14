@@ -86,6 +86,7 @@ beforeEach(() => {
 
 function memberForm(updatedAt: string, access: object) {
   const f = new FormData();
+  f.set("room_id", ROOM);
   f.set("member_id", MEMBER_ID);
   f.set("updated_at", updatedAt);
   f.set("title", "Dispatcher");
@@ -130,6 +131,7 @@ describe("updateMember with a stale form", () => {
 
 function companyForm(updatedAt: string) {
   const f = new FormData();
+  f.set("room_id", ROOM);
   f.set("updated_at", updatedAt);
   f.set("name", "Demo Freight LLC");
   f.set("timezone", "America/Denver");
