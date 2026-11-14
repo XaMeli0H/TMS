@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { ArchiveButton } from "@/components/masterdata/archive-button";
+import { ArchiveControl } from "@/components/masterdata/archive-control";
 import { AuditFeed } from "@/components/masterdata/audit-feed";
 import { DetailSection, KeyValues } from "@/components/masterdata/detail-blocks";
 import { ExpiryValue } from "@/components/masterdata/expiry-value";
@@ -59,7 +59,7 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
                 Edit
               </Link>
             ) : null}
-            <ArchiveButton id={t.id} archived={archived} action={setTruckArchived.bind(null, c.organizationId)} />
+            <ArchiveControl id={t.id} archived={archived} action={setTruckArchived.bind(null, c.organizationId)} entity="truck" name={t.unit_number} table={TRUCKS_TABLE} c={c} />
           </>
         ) : undefined
       }

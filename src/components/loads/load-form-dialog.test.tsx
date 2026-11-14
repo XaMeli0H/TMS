@@ -10,6 +10,8 @@ const LOAD = "55555555-5555-4555-8555-555555555555";
 const calls: { fn: string; org: string; arg?: unknown }[] = [];
 let stored: LoadDetail | null = null;
 let rights: { edit: boolean } = { edit: true };
+let stock = { customers: true, places: true };
+const stockOrgs: string[] = [];
 
 vi.mock("@/lib/auth/module-access", () => ({ hasModuleAccess: (_s: unknown, m: string, level: string) => m === "loads" && (level === "view" || rights.edit) }));
 vi.mock("@/lib/loads/queries", () => ({
@@ -24,6 +26,10 @@ vi.mock("@/lib/loads/queries", () => ({
   getPlacesById: async (org: string, ids: string[]) => {
     calls.push({ fn: "places", org, arg: ids });
     return [];
+  },
+  getPickerStock: async (org: string) => {
+    stockOrgs.push(org);
+    return stock;
   },
 }));
 vi.mock("./load-form", () => ({ LoadForm: () => null }));
@@ -43,6 +49,8 @@ beforeEach(() => {
   calls.length = 0;
   stored = { ...detail, load: loadRow({ id: LOAD }) };
   rights = { edit: true };
+  stock = { customers: true, places: true };
+  stockOrgs.length = 0;
 });
 
 describe("LoadFormDialog", () => {
@@ -95,5 +103,22 @@ describe("LoadFormDialog", () => {
   it("isLoadEditable", () => {
     expect(isLoadEditable({ status: "delivered", billing_status: "missing_paperwork" })).toBe(true);
     expect(isLoadEditable({ status: "booked", billing_status: "paid" })).toBe(false);
+  });
+});
+
+// ── Fix wave W2, item 4 ──
+describe("LoadFormDialog in an empty room", () => {
+  it("tells the customer and place pickers the room has none (read in the session's room); no link without the right", async () => {
+    stock = { customers: false, places: false };
+    const p = await dialog({ new: "1" });
+    expect(stockOrgs).toEqual([ROOM]);
+    // This test's rights give loads edit only: the sentences come without links.
+    expect(p?.empties).toEqual({ customer: { text: "No customers yet." }, place: { text: "No places yet." }, driver: { text: "No drivers yet." }, truck: { text: "No trucks yet." }, trailer: { text: "No trailers yet." } });
+  });
+
+  it("a room with customers and places keeps the pickers as they were", async () => {
+    const p = await dialog({ new: "1" });
+    expect(p?.empties?.customer).toBeUndefined();
+    expect(p?.empties?.place).toBeUndefined();
   });
 });

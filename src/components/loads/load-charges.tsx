@@ -13,7 +13,18 @@ const kindLabel = (k: string) => CHARGE_KINDS.find((c) => c.value === k)?.label 
  * only. The layout of KeyValues, written out because charges may repeat a
  * kind (KeyValues keys rows by label) and the total has its own rule.
  */
-export function LoadCharges({ charges, loadedMi, billing }: { charges: LoadCharge[]; loadedMi: number | null; billing: BillingStatus }) {
+export function LoadCharges({
+  charges,
+  loadedMi,
+  billing,
+  billingOff = false,
+}: {
+  charges: LoadCharge[];
+  loadedMi: number | null;
+  billing: BillingStatus;
+  /** A delivered load shown to someone who would bill if the room had Accounting on (billingSwitchedOff). */
+  billingOff?: boolean;
+}) {
   const linehaul = linehaulCents(charges);
   const rate = loadRatePerMile({ linehaul_cents: linehaul, fuel_surcharge_cents: rateBasisCents(charges) - linehaul, loaded_mi: loadedMi });
   return (
@@ -40,6 +51,7 @@ export function LoadCharges({ charges, loadedMi, billing }: { charges: LoadCharg
           ) : null}
         </dl>
       )}
+      {billingOff ? <p className="m-0 mt-1.5 text-secondary text-muted">Billing is switched off for this company.</p> : null}
       {billingLocked(billing) ? (
         <p className="m-0 mt-1.5 text-secondary text-muted">
           {billing === "paid" ? "Paid: charges, stops and crew are locked." : "Billed: charges, stops and crew are locked until accounting resets the billing status."}

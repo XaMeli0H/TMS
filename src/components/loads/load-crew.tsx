@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { DetailSection } from "@/components/masterdata/detail-blocks";
 import { Pill } from "@/components/ui/pill";
 import type { CardOffers } from "@/lib/loads/card";
+import { statusNote } from "@/lib/loads/pickers";
 import { crewProblem } from "@/lib/loads/status-machine";
 import type { LoadListRow } from "@/types/database";
 
@@ -21,6 +22,25 @@ export function crewTitle(l: LoadListRow): string {
  * blocks the next step, the Assign / Change link (`assign=1`) when offered,
  * then `crewExtra` (Phase 3: hours-of-service tiles).
  */
+/**
+ * "Driver suspended · truck out of service": the crew members that are not
+ * active, in the pickers' words; null when all are. Terminated and archived
+ * have their own pills. A unit's status is read when the row carries it.
+ */
+export function crewStatusLine(load: LoadListRow): string | null {
+  const row = load as LoadListRow & { truck_status?: unknown; trailer_status?: unknown };
+  const parts = [
+    load.driver_id !== null && load.driver_status !== "terminated" ? ["driver", statusNote("driver", load.driver_status)] : null,
+    load.truck_id !== null ? ["truck", statusNote("truck", row.truck_status)] : null,
+    load.trailer_id !== null ? ["trailer", statusNote("trailer", row.trailer_status)] : null,
+  ]
+    .filter((p): p is [string, string] => p !== null && p[1] !== null)
+    .map(([who, note]) => `${who} ${note}`);
+  if (parts.length === 0) return null;
+  const text = parts.join(" · ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 export function LoadCrew({ load, offers, assignHref, crewExtra }: { load: LoadListRow; offers: CardOffers; assignHref: string | null; crewExtra?: ReactNode }) {
   const pills: string[] = [];
   if (load.driver_status === "terminated") pills.push("Terminated");
@@ -29,6 +49,7 @@ export function LoadCrew({ load, offers, assignHref, crewExtra }: { load: LoadLi
   if (load.trailer_archived_at !== null) pills.push("Trailer archived");
   const hasCrew = load.driver_id !== null || load.truck_id !== null || load.trailer_id !== null;
   const blocked = offers.next !== null && crewProblem(load) !== null;
+  const statusLine = crewStatusLine(load);
 
   return (
     <DetailSection title={crewTitle(load)}>
@@ -48,6 +69,7 @@ export function LoadCrew({ load, offers, assignHref, crewExtra }: { load: LoadLi
             ) : null}
           </div>
         ) : null}
+        {statusLine ? <p className="m-0 text-secondary text-muted">{statusLine}</p> : null}
         {blocked ? (
           <p id={crewBlockedId(load.id)} className="m-0 font-semibold text-bad">
             Reassign before the next step.

@@ -66,7 +66,7 @@ function CrewFields({ p, state }: { p: AssignDialogProps; state: FormState }) {
 
   return (
     <>
-      <Combobox name="driver_id" label="Driver" value={driver} onChange={onDriver} options={p.drivers.map((d) => d.option)} placeholder="Choose a driver" error={fieldError(state, "driver_id")} />
+      <Combobox name="driver_id" label="Driver" value={driver} onChange={onDriver} options={p.drivers.map((d) => d.option)} empty={{ text: "No drivers yet." }} placeholder="Choose a driver" error={fieldError(state, "driver_id")} />
       <Combobox
         name="truck_id"
         label="Truck"
@@ -76,6 +76,7 @@ function CrewFields({ p, state }: { p: AssignDialogProps; state: FormState }) {
           setTruckByHand(true);
         }}
         options={p.trucks}
+        empty={{ text: "No trucks yet." }}
         placeholder="The driver's truck"
         error={fieldError(state, "truck_id")}
       />
@@ -88,6 +89,7 @@ function CrewFields({ p, state }: { p: AssignDialogProps; state: FormState }) {
           setTrailerByHand(true);
         }}
         options={p.trailers}
+        empty={{ text: "No trailers yet." }}
         placeholder="The driver's trailer"
         error={fieldError(state, "trailer_id")}
       />

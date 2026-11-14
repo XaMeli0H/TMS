@@ -975,3 +975,58 @@ describe("Combobox, case and spacing count as settled", () => {
     expect(search).not.toHaveBeenCalled();
   });
 });
+
+// ── Fix wave W2, item 4: an empty room explains itself ──
+describe("Combobox, nothing to choose from at all", () => {
+  const EMPTY = { text: "No customers yet.", under: { label: "Customers", href: "/customers?new=1" }, note: "Your entries here are not kept." };
+
+  it("a fixed list with no options says what to do, with a link, instead of No matches", () => {
+    render(<Combobox name="driver_id" label="Driver" value={null} options={[]} empty={{ text: "No drivers yet.", under: { label: "Drivers", href: "/drivers?new=1" } }} />);
+    fireEvent.click(input());
+    expect(popup()).toHaveTextContent("No drivers yet. Add one under Drivers.");
+    expect(within(popup()).getByText("Drivers").closest("a")).toHaveAttribute("href", "/drivers?new=1");
+    expect(within(popup()).queryByText("No matches")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("No drivers yet. Add one under Drivers.");
+  });
+
+  it("without a link the sentence stands alone", () => {
+    render(<Combobox name="driver_id" label="Driver" value={null} options={[]} empty={{ text: "No drivers yet." }} />);
+    fireEvent.click(input());
+    expect(popup()).toHaveTextContent(/^No drivers yet\.$/);
+    expect(popup().querySelector("a")).toBeNull();
+  });
+
+  it("a fixed list that has options still says No matches for what was typed", () => {
+    render(<Combobox name="truck_id" label="Truck" value={null} options={UNITS} empty={{ text: "No trucks yet." }} />);
+    type("zz");
+    expect(within(popup()).getByText("No matches")).toBeInTheDocument();
+    expect(within(popup()).queryByText("No trucks yet.")).toBeNull();
+  });
+
+  it("an async picker told the room has none says so before and after typing", async () => {
+    vi.useFakeTimers();
+    const search = vi.fn(async () => []);
+    render(<Combobox name="customer_id" label="Customer" value={null} search={search} empty={EMPTY} />);
+    fireEvent.click(input());
+    expect(popup()).toHaveTextContent("No customers yet. Add one under Customers. Your entries here are not kept.");
+    expect(within(popup()).queryByText("Type at least 2 characters")).toBeNull();
+    type("tq");
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(popup()).toHaveTextContent("No customers yet. Add one under Customers.");
+    expect(within(popup()).queryByText("No matches")).toBeNull();
+  });
+
+  it("without the prop nothing changes: an async picker asks for text, then says No matches", async () => {
+    vi.useFakeTimers();
+    render(<Combobox name="customer_id" label="Customer" value={null} search={async () => []} />);
+    fireEvent.click(input());
+    expect(within(popup()).getByText("Type at least 2 characters")).toBeInTheDocument();
+    type("tq");
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(within(popup()).getByText("No matches")).toBeInTheDocument();
+  });
+});

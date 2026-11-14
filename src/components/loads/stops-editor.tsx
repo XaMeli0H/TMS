@@ -2,7 +2,7 @@
 
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { Combobox } from "@/components/ui/combobox";
+import { Combobox, type ComboEmpty } from "@/components/ui/combobox";
 import { cx } from "@/components/ui/cx";
 import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
@@ -47,12 +47,15 @@ export function StopsEditor({
   model,
   update,
   options,
+  placeEmpty,
   listError,
   rowError,
 }: {
   model: LoadFormModel;
   update: Update;
   options: LoadFormOptions;
+  /** What the place picker says when the room has no places at all. */
+  placeEmpty?: ComboEmpty;
   /** The message of a list-level error ("stops"). */
   listError: string | undefined;
   /** The message of a row's field error, by the row's stable key (errors follow their row). */
@@ -126,6 +129,7 @@ export function StopsEditor({
               onText={(field, value) => byKey(s.key, (m, j) => setStopText(m, j, field, value))}
               onMove={(d) => move(s.key, d)}
               onRemove={() => remove(s.key)}
+              placeEmpty={placeEmpty}
             />
           </li>
         ))}
@@ -161,6 +165,7 @@ function StopRowFields(p: {
   onText: (field: "start_local" | "end_local" | "reference" | "notes", value: string) => void;
   onMove: (delta: -1 | 1) => void;
   onRemove: () => void;
+  placeEmpty?: ComboEmpty;
 }): ReactNode {
   const { row, index: i } = p;
   const n = `stops.${i}`;
@@ -211,6 +216,7 @@ function StopRowFields(p: {
                 label="Place"
                 value={place ? placeOption(place) : null}
                 search={searchLoadPlaces}
+                empty={p.placeEmpty}
                 placeholder="Search by name, city or ZIP"
                 error={placeError}
                 onChange={(o) => p.onPlace(o ? (o.data as PlaceOption) : null)}

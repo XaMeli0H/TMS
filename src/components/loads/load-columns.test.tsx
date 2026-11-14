@@ -38,6 +38,15 @@ const col = (key: string) => loadColumns().find((c) => c.key === key)!;
 const text = (c: ColumnDef<LoadListRow>, r: LoadListRow) => render(<div>{c.cell(r)}</div>).container.textContent;
 
 describe("loadColumns", () => {
+  // The year is shown only outside the current one: read the cells in November 2026.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("shows the mockup's columns minus ETA; the rest are hidden by default", () => {
     expect(loadColumns().filter((c) => !c.defaultHidden).map((c) => c.key)).toEqual(["load", "status", "customer", "driver", "pickup", "delivery", "rate"]);
     expect(loadColumns().filter((c) => c.defaultHidden).map((c) => c.key)).toEqual(["reference", "billing", "trailer", "dispatcher", "miles", "type"]);
@@ -56,10 +65,31 @@ describe("loadColumns", () => {
   });
 
   it("renders Pickup and Delivery in each place's zone", () => {
-    expect(text(col("pickup"), row)).toBe("Groveport, OHWed 14:00");
-    expect(text(col("delivery"), row)).toBe("Portland, ORMon 07:00–14:00");
-    expect(col("pickup").csv!(row)).toBe("Groveport, OH · 2026-11-18 14:00");
-    expect(col("delivery").csv!(row)).toBe("Portland, OR · 2026-11-23 07:00 – 2026-11-23 14:00");
+    expect(text(col("pickup"), row)).toBe("Groveport, OHWed 11/18 14:00");
+    expect(text(col("delivery"), row)).toBe("Portland, ORMon 11/23 07:00–14:00");
+    expect(col("pickup").csv!(row)).toBe("Groveport, OH · 2026-11-18 14:00 -05:00");
+    expect(col("delivery").csv!(row)).toBe("Portland, OR · 2026-11-23 07:00 -08:00 – 2026-11-23 14:00 -08:00");
+  });
+
+  it("a load of another year shows its year; the CSV always carries the date, time and offset", () => {
+    const old = { ...row, first_pickup_at: "2025-12-30T19:00:00Z", last_delivery_at: "2026-01-02T15:00:00Z", last_delivery_end: null };
+    expect(text(col("pickup"), old)).toBe("Groveport, OHTue 12/30/25 14:00");
+    expect(text(col("delivery"), old)).toBe("Portland, ORFri 1/2 07:00");
+    expect(col("pickup").csv!(old)).toBe("Groveport, OH · 2025-12-30 14:00 -05:00");
+    expect(col("delivery").csv!(old)).toBe("Portland, OR · 2026-01-02 07:00 -08:00");
+  });
+
+  it("a delivery window across two days breaks after the dash, never cut", () => {
+    const r = { ...row, last_delivery_at: "2026-11-24T06:00:00Z", last_delivery_end: "2026-11-24T10:00:00Z" };
+    const { container } = render(<div>{col("delivery").cell(r)}</div>);
+    expect(container.textContent).toBe("Portland, ORMon 11/23 22:00 – Tue 11/24 02:00");
+    const parts = [...container.querySelectorAll("span.whitespace-nowrap")].map((e) => e.textContent);
+    expect(parts).toEqual(["Mon 11/23 22:00 –", "Tue 11/24 02:00"]);
+  });
+
+  it("Pickup and Delivery are wide enough for a dated time; Customer and Driver keep a floor", () => {
+    const w = Object.fromEntries(loadColumns().map((c) => [c.key, c.width]));
+    expect(w).toMatchObject({ customer: 130, driver: 120, pickup: 132, delivery: 170 });
   });
 
   it("CSV money is plain dollars; statuses are their labels", () => {

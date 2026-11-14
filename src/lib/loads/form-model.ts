@@ -16,7 +16,7 @@ import { rowIndexes } from "./form";
 import { estimateEmptyMiles, estimateLoadedMiles } from "./miles";
 import { CHARGE_KINDS, MAX_CHARGES, MAX_STOPS } from "./model";
 import { chargesTotalCents } from "./money";
-import { driverOption, unitOption } from "./pickers";
+import { activeFirst, driverOption, unitOption } from "./pickers";
 import { lockedStopCount } from "./status-machine";
 import type { LoadDetail, LoadFormOptions, PlaceOption } from "./types";
 
@@ -261,9 +261,10 @@ export function chargeAmounts(m: LoadFormModel): { rows: (number | null)[]; tota
  */
 export function crewChoices(o: LoadFormOptions, detail: LoadDetail | null): { drivers: ComboOption[]; trucks: ComboOption[]; trailers: ComboOption[] } {
   const l = detail?.load;
-  const drivers = o.drivers.map(driverOption);
-  const trucks = o.trucks.map(unitOption);
-  const trailers = o.trailers.map(unitOption);
+  // A driver or unit that is not active is marked and comes after the active ones (pickers.ts).
+  const drivers = activeFirst(o.drivers).map(driverOption);
+  const trucks = activeFirst(o.trucks).map(unitOption);
+  const trailers = activeFirst(o.trailers).map(unitOption);
   if (l?.driver_id && !drivers.some((d) => d.value === l.driver_id)) {
     const why = l.driver_status === "terminated" ? "terminated" : "archived";
     drivers.push({ value: l.driver_id, label: `${l.driver_name ?? "Driver"} · ${why}`, detail: l.driver_number ?? undefined, tone: "bad" });

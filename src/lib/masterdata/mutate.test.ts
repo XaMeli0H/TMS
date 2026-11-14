@@ -1,14 +1,25 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ActionError } from "@/lib/actions/action-error";
 import { recordAuditEvent } from "@/lib/audit/log";
+import { CUSTOMERS_TABLE } from "@/lib/customers/model";
+import { DRIVERS_TABLE } from "@/lib/drivers/model";
+import { TRAILERS_TABLE } from "@/lib/trailers/model";
 import { TRUCKS_TABLE } from "@/lib/trucks/model";
-import { archiveError, insertRecord, setArchived, updateRecord, type MutationCtx } from "./mutate";
+import { activeLoadOf, archiveError, insertRecord, LOAD_STATUSES_HOLDING_CREW, setArchived, updateRecord, type MutationCtx } from "./mutate";
 
 vi.mock("@/lib/audit/log", () => ({ recordAuditEvent: vi.fn() }));
 
 // Review Focus 5: optimistic locking and the audit trail, against a stubbed client.
 
-type Query = { table: string; op: "select" | "insert" | "update"; values?: Record<string, unknown>; filters: [string, string, unknown][]; returning?: string };
+type Query = {
+  table: string;
+  op: "select" | "insert" | "update";
+  values?: Record<string, unknown>;
+  filters: [string, string, unknown][];
+  returning?: string;
+  order?: string[];
+  limit?: number;
+};
 type Result = { data: unknown; error: { code?: string; message: string } | null };
 
 /** A chainable stand-in for the query builder: every query is recorded and answered by `answer`. */
@@ -39,6 +50,18 @@ function stubClient(answer: (q: Query) => Result) {
       },
       is(c: string, v: unknown) {
         q.filters.push(["is", c, v]);
+        return b;
+      },
+      in(c: string, v: unknown) {
+        q.filters.push(["in", c, v]);
+        return b;
+      },
+      order(c: string) {
+        (q.order ??= []).push(c);
+        return b;
+      },
+      limit(n: number) {
+        q.limit = n;
         return b;
       },
       maybeSingle: () => Promise.resolve(answer(q)),
@@ -157,8 +180,10 @@ describe("setArchived", () => {
   });
 
   it("archives and records archive", async () => {
-    const { supabase, queries } = stubClient((q) => (q.op === "select" ? { data: ROW, error: null } : { data: [{ id: ID }], error: null }));
+    const { supabase, queries } = stubClient((q) => (q.table === "loads" ? { data: [], error: null } : q.op === "select" ? { data: ROW, error: null } : { data: [{ id: ID }], error: null }));
     expect(await setArchived(ctx(supabase), TRUCKS_TABLE, ID, true)).toEqual({ ok: true, id: ID });
+    expect(queries.map((q) => `${q.op} ${q.table}`)).toEqual(["select trucks", "select loads", "update trucks"]);
+    queries.splice(1, 1);
     expect(typeof queries[1].values!.archived_at).toBe("string");
     // The room filter on both the read and the update (the room scanner allow-lists this file).
     expect(queries[0].filters).toEqual([
@@ -218,5 +243,61 @@ describe("a failed audit after a successful write (R4)", () => {
   it("pressing Save again with the new updated_at and no changes succeeds", async () => {
     const { supabase } = stubClient(() => ({ data: { ...ROW, status: "on_hold", updated_at: NEW_AT }, error: null }));
     expect(await updateRecord(ctx(supabase), TRUCKS_TABLE, ID, NEW_AT, { status: "on_hold" })).toEqual({ ok: true, id: ID });
+  });
+});
+
+// ── Fix wave W2, item 3: a driver, truck or trailer on an active load is not archived ──
+describe("archiving crew that is on an active load", () => {
+  const onLoad = (number: string | null) =>
+    stubClient((q) => (q.table === "loads" ? { data: number ? [{ load_number: number }] : [], error: null } : q.op === "select" ? { data: ROW, error: null } : { data: [{ id: ID }], error: null }));
+
+  it("an active load is one neither delivered nor cancelled: booked counts, it names the unit too", () => {
+    expect(LOAD_STATUSES_HOLDING_CREW).toEqual(["booked", "assigned", "en_route_to_shipper", "at_shipper", "loaded", "en_route_to_receiver", "at_receiver"]);
+  });
+
+  it("refuses a truck on an active load before any write, with the truck's own code", async () => {
+    const { supabase, queries } = onLoad("2611-00007");
+    expect(await setArchived(ctx(supabase), TRUCKS_TABLE, ID, true)).toEqual({ ok: false, state: { error: "truck_on_active_load" } });
+    expect(queries.some((q) => q.op === "update")).toBe(false);
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("the read is bound to the session's room, by the unit's own column, live loads only, in a stable order", async () => {
+    const { supabase, queries } = onLoad("2611-00007");
+    expect(await activeLoadOf(ctx(supabase), TRAILERS_TABLE, ID)).toEqual({ ok: true, loadNumber: "2611-00007" });
+    const read = queries.find((q) => q.table === "loads")!;
+    expect(read.filters).toEqual([
+      ["eq", "organization_id", ORG],
+      ["eq", "trailer_id", ID],
+      ["in", "status", LOAD_STATUSES_HOLDING_CREW],
+      ["is", "archived_at", null],
+    ]);
+    expect(read.order).toEqual(["load_number"]);
+    expect(read.limit).toBe(1);
+  });
+
+  it("drivers and trailers get their own codes; free crew is archived", async () => {
+    expect(await setArchived(ctx(onLoad("2611-00009").supabase), DRIVERS_TABLE, ID, true)).toEqual({ ok: false, state: { error: "driver_on_active_load" } });
+    expect(await setArchived(ctx(onLoad("2611-00009").supabase), TRAILERS_TABLE, ID, true)).toEqual({ ok: false, state: { error: "trailer_on_active_load" } });
+    expect(await setArchived(ctx(onLoad(null).supabase), DRIVERS_TABLE, ID, true)).toEqual({ ok: true, id: ID });
+  });
+
+  it("restore and other records do not ask about loads", async () => {
+    const archived = { ...ROW, archived_at: "2026-11-01T00:00:00+00:00" };
+    const restore = stubClient((q) => (q.op === "select" ? { data: archived, error: null } : { data: [{ id: ID }], error: null }));
+    expect(await setArchived(ctx(restore.supabase), TRUCKS_TABLE, ID, false)).toEqual({ ok: true, id: ID });
+    expect(restore.queries.some((q) => q.table === "loads")).toBe(false);
+    const customer = onLoad("2611-00007");
+    expect(await setArchived(ctx(customer.supabase), CUSTOMERS_TABLE, ID, true)).toEqual({ ok: true, id: ID });
+    expect(customer.queries.some((q) => q.table === "loads")).toBe(false);
+    expect(await activeLoadOf(ctx(customer.supabase), CUSTOMERS_TABLE, ID)).toEqual({ ok: true, loadNumber: null });
+  });
+
+  it("a failed read refuses the archive (logged), never archives blind", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { supabase, queries } = stubClient((q) => (q.table === "loads" ? { data: null, error: { code: "XX000", message: "boom" } } : { data: ROW, error: null }));
+    expect(await setArchived(ctx(supabase), TRUCKS_TABLE, ID, true)).toEqual({ ok: false, state: { error: "save_failed" } });
+    expect(queries.some((q) => q.op === "update")).toBe(false);
+    vi.mocked(console.error).mockRestore();
   });
 });

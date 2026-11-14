@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Fragment, type ReactNode } from "react";
 import { DataGrid } from "@/components/grid/data-grid";
+import { MissingRecordPanel } from "@/components/shell/detail-panel";
 import { TopBar } from "@/components/shell/top-bar";
 import { buttonClass } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -93,11 +94,14 @@ export async function MasterListPage<Row extends { id: string }>(p: {
   const empty = anyRecords ? (
     <EmptyState title={`Nothing in ${tabLabel}`} body="Records in other tabs are not shown here." />
   ) : (
-    <EmptyState title={p.empty.title} body={p.empty.body} action={createLink} />
+    // The first step: add one (editors), or who does (viewers).
+    <EmptyState title={p.empty.title} body={canEdit ? p.empty.body : "Ask someone with edit access to add the first one."} action={createLink} />
   );
 
+  const closeDetail = gridHref(p.pathname, schema, state, { id: null });
+  // An id that is not a record of this room (another room's, mistyped, gone) says so, as the loads and team screens do.
   const detail = state.id
-    ? await p.renderDetail(state.id, { organizationId, canEdit, tz, today, closeHref: gridHref(p.pathname, schema, state, { id: null }), searchParams: p.searchParams, href })
+    ? ((await p.renderDetail(state.id, { organizationId, canEdit, tz, today, closeHref: closeDetail, searchParams: p.searchParams, href })) ?? <MissingRecordPanel key="missing" closeHref={closeDetail} />)
     : null;
 
   const editId = first(p.searchParams.edit);

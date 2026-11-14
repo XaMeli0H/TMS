@@ -165,7 +165,7 @@ describe("connectionStatus", () => {
     expect(connectionStatus({ is_enabled: false, last_sync_at: "2026-11-14T20:09:00Z", last_error_code: "auth" }, NOW, tz)).toEqual({ tone: "idle", text: "Off" });
   });
   it("shows the last sync in the room's zone", () => {
-    expect(connectionStatus({ is_enabled: true, last_sync_at: "2026-11-14T20:02:00Z", last_error_code: null }, NOW, tz)).toEqual({ tone: "ok", text: "Last sync Sat 14:02" });
+    expect(connectionStatus({ is_enabled: true, last_sync_at: "2026-11-14T20:02:00Z", last_error_code: null }, NOW, tz)).toEqual({ tone: "ok", text: "Last sync Sat 11/14 14:02" });
   });
   it("warns after more than 10 minutes without a sync", () => {
     expect(connectionStatus({ is_enabled: true, last_sync_at: "2026-11-14T19:55:00Z", last_error_code: null }, NOW, tz)).toEqual({ tone: "warn", text: "No sync for 15 minutes" });
@@ -210,7 +210,7 @@ describe("syncResultText", () => {
 
 describe("waitText (fix round 1, ruling 1)", () => {
   it("says until when, in the room's zone", () => {
-    expect(waitText("2026-11-14T20:05:00.000Z", "America/Chicago")).toBe("Samsara asked us to wait. Try again after Sat 14:05.");
-    expect(waitText("2026-11-14T20:05:00.000Z", "America/New_York")).toBe("Samsara asked us to wait. Try again after Sat 15:05.");
+    expect(waitText("2026-11-14T20:05:00.000Z", "America/Chicago")).toBe("Samsara asked us to wait. Try again after Sat 11/14 14:05.");
+    expect(waitText("2026-11-14T20:05:00.000Z", "America/New_York")).toBe("Samsara asked us to wait. Try again after Sat 11/14 15:05.");
   });
 });

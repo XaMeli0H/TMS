@@ -12,6 +12,7 @@ import { saveLoad } from "@/lib/actions/loads";
 import { errorMessage } from "@/lib/errors/messages";
 import { crewChoices, initialLoadFormModel, keyRowErrors, memberChoices, rowErrorKey, unplacedErrors, withDriver, withTruck, type LoadFormModel } from "@/lib/loads/form-model";
 import { LOAD_TYPES } from "@/lib/loads/model";
+import type { PickerEmpties } from "@/lib/loads/pickers";
 import type { LoadDetail, LoadFormOptions, PlaceOption } from "@/lib/loads/types";
 import type { FormState } from "@/lib/masterdata/form";
 import { ChargesEditor } from "./charges-editor";
@@ -25,6 +26,8 @@ export interface LoadFormProps {
   detail: LoadDetail | null;
   /** The detail's places as getPlacesById reads them (with ZIP); the stop view's copy is used for any missing. */
   places: PlaceOption[];
+  /** What each picker says when the room has nothing to choose from (pickerEmpties); absent: "No matches" as before. */
+  empties?: PickerEmpties;
   /** The dispatcher of a new load: the signed-in user when an active member of the room, else null. */
   defaultDispatcherId: string | null;
   closeHref: string;
@@ -41,7 +44,7 @@ const pick = (list: readonly ComboOption[], id: string) => (id === "" ? null : (
  * picked option with its own label, the miles' touched flags). The other
  * fields are plain inputs refilled from the posted values (formHelpers).
  */
-export function LoadForm({ options, detail, places, defaultDispatcherId, closeHref, returnTo }: LoadFormProps) {
+export function LoadForm({ options, detail, places, empties, defaultDispatcherId, closeHref, returnTo }: LoadFormProps) {
   const [model, setModel] = useState<LoadFormModel>(() => initialLoadFormModel(options, detail, undefined, places));
   const update = useCallback((fn: (m: LoadFormModel) => LoadFormModel) => setModel(fn), []);
   const crew = useMemo(() => crewChoices(options, detail), [options, detail]);
@@ -78,6 +81,7 @@ export function LoadForm({ options, detail, places, defaultDispatcherId, closeHr
           crew={crew}
           dispatchers={dispatchers}
           salesReps={salesReps}
+          empties={empties}
         />
       )}
     </EntityForm>
@@ -93,6 +97,7 @@ function Fields({
   crew,
   dispatchers,
   salesReps,
+  empties,
 }: {
   state: FormState;
   row: object;
@@ -102,6 +107,7 @@ function Fields({
   crew: ReturnType<typeof crewChoices>;
   dispatchers: ComboOption[];
   salesReps: ComboOption[];
+  empties: PickerEmpties | undefined;
 }): ReactNode {
   const f = formHelpers(state, row);
   const rowError = (group: "stops" | "charges", key: string, field: string) => f.error(rowErrorKey(group, key, field));
@@ -126,6 +132,7 @@ function Fields({
         label="Customer"
         value={model.customer ? { value: model.customer.id, label: model.customer.name } : null}
         search={searchLoadCustomers}
+        empty={empties?.customer}
         placeholder="Search by name or MC"
         error={f.error("customer_id")}
         onChange={(o) => update((m) => ({ ...m, customer: o ? { id: o.value, name: o.label } : null }))}
@@ -147,7 +154,7 @@ function Fields({
         <Combobox name="sales_rep_member_id" label="Sales rep" value={pick(salesReps, f.value("sales_rep_member_id"))} options={salesReps} error={f.error("sales_rep_member_id")} />
       </div>
 
-      <StopsEditor model={model} update={update} options={options} listError={f.error("stops")} rowError={(key, field) => rowError("stops", key, field)} />
+      <StopsEditor model={model} update={update} options={options} placeEmpty={empties?.place} listError={f.error("stops")} rowError={(key, field) => rowError("stops", key, field)} />
 
       <h3 className="col-span-2 m-0 text-sm font-semibold">Crew</h3>
       <div className="col-span-2 grid grid-cols-3 gap-x-4">
@@ -156,6 +163,7 @@ function Fields({
           label="Driver"
           value={pick(crew.drivers, model.driver_id)}
           options={crew.drivers}
+          empty={empties?.driver}
           error={f.error("driver_id")}
           onChange={(o) => update((m) => withDriver(m, o?.value ?? "", options))}
         />
@@ -164,6 +172,7 @@ function Fields({
           label="Truck"
           value={pick(crew.trucks, model.truck_id)}
           options={crew.trucks}
+          empty={empties?.truck}
           error={f.error("truck_id")}
           onChange={(o) => update((m) => withTruck({ ...m, equipmentTouched: true }, o?.value ?? "", options))}
         />
@@ -172,6 +181,7 @@ function Fields({
           label="Trailer"
           value={pick(crew.trailers, model.trailer_id)}
           options={crew.trailers}
+          empty={empties?.trailer}
           error={f.error("trailer_id")}
           onChange={(o) => update((m) => ({ ...m, equipmentTouched: true, trailer_id: o?.value ?? "" }))}
         />

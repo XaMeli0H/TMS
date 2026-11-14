@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { ArchiveButton } from "@/components/masterdata/archive-button";
+import { ArchiveControl } from "@/components/masterdata/archive-control";
 import { AuditFeed } from "@/components/masterdata/audit-feed";
 import { DetailSection, KeyValues } from "@/components/masterdata/detail-blocks";
 import type { DetailCtx, FormCtx } from "@/components/masterdata/master-list-page";
@@ -51,7 +51,7 @@ export async function renderPlaceDetail(id: string, c: DetailCtx): Promise<React
                 Edit
               </Link>
             ) : null}
-            <ArchiveButton id={r.id} archived={archived} action={setPlaceArchived.bind(null, c.organizationId)} />
+            <ArchiveControl id={r.id} archived={archived} action={setPlaceArchived.bind(null, c.organizationId)} entity="place" name={r.name} table={PLACES_TABLE} c={c} />
           </>
         ) : undefined
       }

@@ -1,5 +1,5 @@
 import { accessLevel, checkGrant, isOrgAdmin, sanitizeModuleAccess } from "./access";
-import { DEFAULT_ENABLED_MODULES, MODULE_KEYS, MODULES } from "./modules";
+import { DEFAULT_ENABLED_MODULES, MODULE_KEYS, MODULES, rightsHint, unbuiltModuleLabels } from "./modules";
 
 describe("accessLevel", () => {
   it("contract values", () => {
@@ -129,6 +129,24 @@ describe("module catalogue", () => {
     expect(MODULES.filter((m) => m.built).map((m) => m.key)).toEqual(["loads", "dispatch", "drivers", "trucks", "trailers", "customers", "places"]);
     expect(MODULES.find((m) => m.key === "admin")).toMatchObject({ label: "Settings", group: "settings", href: null });
     expect(MODULES.find((m) => m.key === "dispatch")).toMatchObject({ label: "Live map", href: "/live", icon: "pin" });
+  });
+
+  it("Accounting is a real right without a page of its own: billing status on loads (fix wave W2)", () => {
+    const accounting = MODULES.find((m) => m.key === "accounting")!;
+    expect(accounting.summary).toBe("Billing status on loads");
+    // Not a menu entry and not a landing page: the catalogue's built flag and href stay.
+    expect(accounting).toMatchObject({ built: false, href: "/accounting" });
+    expect(MODULES.filter((m) => m.summary).map((m) => m.key)).toEqual(["accounting"]);
+    expect(unbuiltModuleLabels()).toEqual(["Payroll", "Safety", "Maintenance", "Reports"]);
+  });
+
+  it("the rights matrix says what Accounting covers, and when a module is off for the room", () => {
+    const m = (k: string) => MODULES.find((x) => x.key === k)!;
+    expect(rightsHint(m("accounting"), ["loads", "accounting"])).toBe("Billing status on loads");
+    expect(rightsHint(m("accounting"), ["loads"])).toBe("Billing status on loads · off for this company");
+    expect(rightsHint(m("loads"), ["loads"])).toBeUndefined();
+    expect(rightsHint(m("payroll"), ["loads"])).toBe("Off for this company");
+    expect(rightsHint(m("admin"), [])).toBe("Team, rights and company");
   });
 
   it("DEFAULT_ENABLED_MODULES is every key except admin", () => {

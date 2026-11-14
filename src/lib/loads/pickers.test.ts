@@ -1,4 +1,4 @@
-import { customerOption, driverOption, filterOptions, normalizePickerQuery, PICKER_LIMIT, placeOption, unitOption } from "./pickers";
+import { activeFirst, customerOption, pickerEmpties, driverOption, filterOptions, normalizePickerQuery, PICKER_LIMIT, placeOption, statusNote, unitOption } from "./pickers";
 import type { PlaceOption } from "./types";
 
 const dock: PlaceOption = {
@@ -84,5 +84,99 @@ describe("option helpers", () => {
   it("unitOption: unit number, holder as detail", () => {
     expect(unitOption({ id: "1", unit_number: "1041", holder_name: "Marcus Hill" })).toEqual({ value: "1", label: "1041", detail: "Marcus Hill" });
     expect(unitOption({ id: "2", unit_number: "1042", holder_name: null })).toEqual({ value: "2", label: "1042" });
+  });
+});
+
+// ── Fix wave W2, item 2: what a dispatcher should know ──
+describe("statuses in the pickers", () => {
+  const d = (status?: string) => ({ id: "d", name: "Marcus Hill", driver_number: "D-101", truck_id: null, trailer_id: null, ...(status === undefined ? {} : { status }) });
+
+  it("statusNote: the model's own label in lower case, nothing for active or absent", () => {
+    expect(statusNote("driver", "suspended")).toBe("suspended");
+    expect(statusNote("driver", "pre_hire")).toBe("pre-hire");
+    expect(statusNote("driver", "lead")).toBe("lead");
+    expect(statusNote("truck", "out_of_service")).toBe("out of service");
+    expect(statusNote("truck", "needs_repair")).toBe("needs repair");
+    expect(statusNote("truck", "on_hold")).toBe("on hold");
+    expect(statusNote("trailer", "for_sale")).toBe("for sale");
+    expect(statusNote("trailer", "inactive")).toBe("inactive");
+    expect(statusNote("customer", "prospect")).toBe("potential");
+    expect(statusNote("customer", "inactive")).toBe("inactive");
+    expect(statusNote("truck", "active")).toBeNull();
+    expect(statusNote("truck", undefined)).toBeNull();
+    expect(statusNote("truck", null)).toBeNull();
+    expect(statusNote("truck", 7)).toBeNull();
+    // A value the model does not know yet is still shown, in plain words.
+    expect(statusNote("truck", "in_the_shop")).toBe("in the shop");
+  });
+
+  it("a driver who is not active carries the status after the name, in the label the field keeps", () => {
+    expect(driverOption(d("suspended"))).toEqual({ value: "d", label: "Marcus Hill · suspended", detail: "D-101" });
+    expect(driverOption(d("active"))).toEqual({ value: "d", label: "Marcus Hill", detail: "D-101" });
+    // Absent (the options function before stream W1a's change) means active.
+    expect(driverOption(d())).toEqual({ value: "d", label: "Marcus Hill", detail: "D-101" });
+  });
+
+  it("a unit that is not active carries its status; the holder stays the detail", () => {
+    expect(unitOption({ id: "1", unit_number: "1041", holder_name: "Marcus Hill", status: "out_of_service" })).toEqual({ value: "1", label: "1041 · out of service", detail: "Marcus Hill" });
+    expect(unitOption({ id: "2", unit_number: "27734", holder_name: null, status: "needs_repair" })).toEqual({ value: "2", label: "27734 · needs repair" });
+  });
+
+  it("a potential or inactive customer is marked the same way", () => {
+    expect(customerOption({ id: "c", name: "TQL", mc_number: null, status: "prospect" })).toEqual({ value: "c", label: "TQL · potential" });
+    expect(customerOption({ id: "c", name: "TQL", mc_number: "411122", status: "inactive" })).toMatchObject({ label: "TQL · inactive", detail: "MC 411122" });
+    expect(customerOption({ id: "c", name: "TQL", mc_number: null, status: "active" })).toEqual({ value: "c", label: "TQL" });
+  });
+
+  it("activeFirst: active (or unknown) rows first, each group in its own order", () => {
+    const rows = [
+      { id: "a", status: "suspended" },
+      { id: "b" },
+      { id: "c", status: "active" },
+      { id: "e", status: "pre_hire" },
+      { id: "f", status: "active" },
+    ];
+    expect(activeFirst(rows).map((r) => r.id)).toEqual(["b", "c", "f", "a", "e"]);
+  });
+
+  it("the client filter still matches on the name or the number", () => {
+    const opts = activeFirst([
+      { id: "1", unit_number: "1041", holder_name: null, status: "out_of_service" },
+      { id: "2", unit_number: "1042", holder_name: null, status: "active" },
+    ]).map((u) => unitOption(u));
+    expect(filterOptions(opts, "104").map((o) => o.label)).toEqual(["1042", "1041 · out of service"]);
+    expect(filterOptions(opts, "1041").map((o) => o.value)).toEqual(["1"]);
+    expect(filterOptions([driverOption(d("suspended"))], "marcus").map((o) => o.value)).toEqual(["d"]);
+  });
+});
+
+// ── Fix wave W2, item 4: an empty room explains itself ──
+describe("pickerEmpties", () => {
+  const all = { customers: true, places: true, drivers: true, trucks: true, trailers: true };
+  const none = { customers: false, places: false, drivers: false, trucks: false, trailers: false };
+
+  it("a room without customers or places: the sentence, a link for whoever may add one, and that the form is not kept", () => {
+    const e = pickerEmpties({ hasCustomers: false, hasPlaces: false, canCreate: all });
+    expect(e.customer).toEqual({ text: "No customers yet.", under: { label: "Customers", href: "/customers?new=1" }, note: "Your entries here are not kept." });
+    expect(e.place).toEqual({ text: "No places yet.", under: { label: "Places", href: "/places?new=1" }, note: "Your entries here are not kept." });
+  });
+
+  it("no link (and no note) for a user who may not add one", () => {
+    const e = pickerEmpties({ hasCustomers: false, hasPlaces: false, canCreate: none });
+    expect(e.customer).toEqual({ text: "No customers yet." });
+    expect(e.driver).toEqual({ text: "No drivers yet." });
+  });
+
+  it("customers and places that exist: no empty state (the search says No matches as before)", () => {
+    const e = pickerEmpties({ hasCustomers: true, hasPlaces: true, canCreate: all });
+    expect(e.customer).toBeUndefined();
+    expect(e.place).toBeUndefined();
+  });
+
+  it("crew pickers carry theirs always: a fixed list shows it only while it is empty", () => {
+    const e = pickerEmpties({ hasCustomers: true, hasPlaces: true, canCreate: { ...none, trucks: true } });
+    expect(e.driver).toEqual({ text: "No drivers yet." });
+    expect(e.truck).toEqual({ text: "No trucks yet.", under: { label: "Trucks", href: "/trucks?new=1" }, note: "Your entries here are not kept." });
+    expect(e.trailer).toEqual({ text: "No trailers yet." });
   });
 });

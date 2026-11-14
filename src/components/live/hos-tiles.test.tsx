@@ -27,7 +27,7 @@ describe("HosTiles", () => {
 
   it("a clock from another day says the day and its age in hours", () => {
     render(<HosTiles hos={hos("2026-11-14T17:00:00Z")} tz={TZ} now={NOW} />);
-    expect(screen.getByText(/as of Sat 11:00/)).toBeInTheDocument();
+    expect(screen.getByText(/as of Sat 11\/14 11:00/)).toBeInTheDocument();
     expect(screen.getByText("51h 00m old, not used for ETA")).toBeInTheDocument();
   });
 
