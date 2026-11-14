@@ -23,7 +23,7 @@ export function TruckForm({ row, closeHref, maxYear }: { row: Truck | null; clos
     >
       {(s) => {
         const f = formHelpers(s, row ?? { status: "active", ownership: "owned" });
-        const field = (name: string, control: React.ReactElement, hint?: string) => (
+        const field = (name: keyof typeof TRUCK_FIELDS, control: React.ReactElement, hint?: string) => (
           <Field label={TRUCK_FIELDS[name].label} name={name} error={f.error(name)} hint={hint}>
             {control}
           </Field>

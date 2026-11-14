@@ -5,24 +5,18 @@ import { recordAuditEvent } from "@/lib/audit/log";
 import { diffValues } from "./diff";
 import type { FormState } from "./form";
 import { fieldErrorFromPg } from "./pg-errors";
+import type { EntityTable, MutationResult } from "./types";
+
+export type { EntityTable, MutationResult } from "./types";
 
 // Writes of master-data records through the user's client (RLS applies),
 // each followed by its audit row. Callers have run assertModule(module, "edit").
 // Results are FormState codes, never raw database text.
 
-/** A table of master data: its name, the audit entity type and the constraint → field map for fieldErrorFromPg. */
-export interface EntityTable {
-  table: string;
-  entityType: string;
-  constraints: Record<string, string>;
-}
-
 export interface MutationCtx {
   supabase: SupabaseClient;
   organizationId: string;
 }
-
-export type MutationResult = { ok: true; id: string } | { ok: false; state: FormState };
 
 type PgError = { code?: string; message: string };
 
@@ -33,6 +27,22 @@ function failed(t: EntityTable, error: PgError, what: string): MutationResult {
   const code =
     error.code === "42501" ? "forbidden" : error.code === "23505" ? "conflict" : error.code === "23514" || error.code === "23503" || error.code?.startsWith("22") ? "invalid_input" : "save_failed";
   return { ok: false, state: { error: code } };
+}
+
+/**
+ * Records the audit row of a write that has already happened. If that fails,
+ * the write stands: the result says so ("audit_failed": saved but not
+ * recorded) and carries the row's new updated_at, so the form can be saved
+ * again without a conflict. Logged on the server, never swallowed.
+ */
+async function audited(c: MutationCtx, t: EntityTable, row: { id: string; updated_at: string }, action: string, payload: Record<string, unknown>): Promise<MutationResult> {
+  try {
+    await recordAuditEvent({ organizationId: c.organizationId, entityType: t.entityType, entityId: row.id, action, payload });
+    return { ok: true, id: row.id };
+  } catch (e) {
+    console.error(`[masterdata] ${t.table} ${row.id}: ${action} saved but not audited:`, e instanceof Error ? e.message : e);
+    return { ok: false, state: { error: "audit_failed", saved: { id: row.id, updatedAt: row.updated_at } } };
+  }
 }
 
 /** The row of `id` in the session's room as RLS shows it, or a failed result. */
@@ -48,12 +58,10 @@ export async function insertRecord(c: MutationCtx, t: EntityTable, values: Recor
   const { data, error } = await c.supabase
     .from(t.table)
     .insert({ ...values, organization_id: c.organizationId })
-    .select("id")
+    .select("id, updated_at")
     .single();
   if (error || !data) return failed(t, error ?? { message: "no row returned" }, "insert");
-  const id = (data as { id: string }).id;
-  await recordAuditEvent({ organizationId: c.organizationId, entityType: t.entityType, entityId: id, action: "create", payload: {} });
-  return { ok: true, id };
+  return audited(c, t, data as { id: string; updated_at: string }, "create", {});
 }
 
 /**
@@ -79,11 +87,10 @@ export async function updateRecord(c: MutationCtx, t: EntityTable, id: string, e
     .eq("id", id)
     .eq("organization_id", c.organizationId)
     .eq("updated_at", expectedUpdatedAt)
-    .select("id");
+    .select("id, updated_at");
   if (error) return failed(t, error, "update");
   if (!data || data.length !== 1) return { ok: false, state: { error: "stale_record" } };
-  await recordAuditEvent({ organizationId: c.organizationId, entityType: t.entityType, entityId: id, action: "update", payload: { changes } });
-  return { ok: true, id };
+  return audited(c, t, data[0] as { id: string; updated_at: string }, "update", { changes });
 }
 
 /**
@@ -100,11 +107,10 @@ export async function setArchived(c: MutationCtx, t: EntityTable, id: string, ar
     .update({ archived_at: archived ? new Date().toISOString() : null })
     .eq("id", id)
     .eq("organization_id", c.organizationId)
-    .select("id");
+    .select("id, updated_at");
   if (error) return failed(t, error, archived ? "archive" : "restore");
   if (!data || data.length !== 1) return { ok: false, state: { error: "not_found" } };
-  await recordAuditEvent({ organizationId: c.organizationId, entityType: t.entityType, entityId: id, action: archived ? "archive" : "restore", payload: {} });
-  return { ok: true, id };
+  return audited(c, t, data[0] as { id: string; updated_at: string }, archived ? "archive" : "restore", {});
 }
 
 /**

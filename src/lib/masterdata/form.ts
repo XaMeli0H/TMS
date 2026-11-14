@@ -12,6 +12,12 @@ export interface FormState {
   error?: string;
   fieldErrors?: Record<string, string>;
   values?: Record<string, string>;
+  /**
+   * Set when the row was written but a later step failed (the audit row): the
+   * form then posts this id and updated_at, so Save again is an edit of the
+   * saved row, not a duplicate or a conflict.
+   */
+  saved?: { id: string; updatedAt: string };
 }
 
 export type FieldSpec =

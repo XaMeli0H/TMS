@@ -1,6 +1,6 @@
 import { parseGridState } from "@/lib/grid/url-state";
 import { TRUCK_FILTERS, TRUCK_LIST } from "@/lib/trucks/list";
-import { exportHref, gridSchemaFor, planList, sanitizeSearch, statusTabs } from "./list";
+import { clampPage, exportHref, gridSchemaFor, planList, sanitizeSearch, statusTabs } from "./list";
 
 const UUID = "00000000-0000-4000-8000-000000000001";
 
@@ -59,5 +59,15 @@ describe("list plans (also the CSV export of a filtered list)", () => {
   it("search text cannot break out of the or() expression", () => {
     expect(sanitizeSearch(` a,b(c)*d%e\\f"g'h `)).toBe("abcdefgh");
     expect(sanitizeSearch("x".repeat(80))).toHaveLength(60);
+  });
+});
+
+describe("clampPage (R2)", () => {
+  it("a page past the end becomes the last page; an empty list is page 1", () => {
+    expect(clampPage(7, 120)).toBe(3);
+    expect(clampPage(3, 120)).toBe(3);
+    expect(clampPage(2, 100)).toBe(2);
+    expect(clampPage(3, 100)).toBe(2);
+    expect(clampPage(5, 0)).toBe(1);
   });
 });

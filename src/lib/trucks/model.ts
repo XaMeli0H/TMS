@@ -1,7 +1,8 @@
 // Trucks (spec 5.6 "Парк"): statuses, ownership and the table description.
 // Pure: imported by client forms and the seed script.
-import type { EntityTable } from "@/lib/masterdata/mutate";
 import type { StatusOption } from "@/lib/masterdata/list";
+import type { Truck } from "@/types/database";
+import type { EntityTable } from "@/lib/masterdata/types";
 
 /** In tab order; the first is the default tab. */
 export const TRUCK_STATUSES = [
@@ -31,8 +32,10 @@ export const TRUCKS_TABLE: EntityTable = {
   constraints: { trucks_unit_number_active_key: "unit_number", trucks_external_vehicle_id_active_key: "external_vehicle_id" },
 };
 
-/** Field labels, shared by the form, the detail panel and the change history. */
-export const TRUCK_FIELDS: Record<string, { label: string; options?: readonly { value: string; label: string }[] }> = {
+type FieldLabel = { label: string; options?: readonly { value: string; label: string }[] };
+
+/** Field labels, shared by the form, the detail panel and the change history: one per column, a wrong name fails to compile. */
+export const TRUCK_FIELDS = {
   unit_number: { label: "Unit number" },
   status: { label: "Status", options: TRUCK_STATUSES },
   vin: { label: "VIN" },
@@ -48,4 +51,4 @@ export const TRUCK_FIELDS: Record<string, { label: string; options?: readonly { 
   registration_expires_on: { label: "Registration expires" },
   external_vehicle_id: { label: "Telematics vehicle ID" },
   notes: { label: "Notes" },
-};
+} satisfies Record<keyof Omit<Truck, "id" | "organization_id" | "archived_at" | "created_at" | "updated_at">, FieldLabel>;

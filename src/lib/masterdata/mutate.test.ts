@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { ActionError } from "@/lib/actions/action-error";
 import { recordAuditEvent } from "@/lib/audit/log";
 import { TRUCKS_TABLE } from "@/lib/trucks/model";
 import { archiveError, insertRecord, setArchived, updateRecord, type MutationCtx } from "./mutate";
@@ -55,7 +56,10 @@ const ROW = { id: ID, organization_id: ORG, unit_number: "1041", status: "active
 const ctx = (supabase: SupabaseClient): MutationCtx => ({ supabase, organizationId: ORG });
 const audit = vi.mocked(recordAuditEvent);
 
-beforeEach(() => audit.mockReset());
+beforeEach(() => {
+  // A block body: a function returned from a hook is run as its teardown.
+  audit.mockReset();
+});
 
 describe("updateRecord", () => {
   it("refuses a stale update and records nothing", async () => {
@@ -76,7 +80,11 @@ describe("updateRecord", () => {
       ["eq", "organization_id", ORG],
       ["eq", "updated_at", ROW.updated_at],
     ]);
-    expect(upd.returning).toBe("id");
+    expect(upd.returning).toBe("id, updated_at");
+    expect(queries[0].filters).toEqual([
+      ["eq", "id", ID],
+      ["eq", "organization_id", ORG],
+    ]);
     expect(audit).not.toHaveBeenCalled();
   });
 
@@ -168,5 +176,37 @@ describe("archiveError", () => {
     expect(archiveError({ fieldErrors: { unit_number: "duplicate" } }, false).code).toBe("restore_duplicate");
     expect(archiveError({ error: "not_found" }, true).code).toBe("not_found");
     expect(archiveError({ fieldErrors: { vin: "invalid" } }, true).code).toBe("invalid");
+  });
+});
+
+describe("a failed audit after a successful write (R4)", () => {
+  const NEW_AT = "2026-11-14T15:05:00.000001+00:00";
+  beforeEach(() => {
+    audit.mockImplementation(async () => {
+      throw new ActionError("audit_failed");
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+  afterEach(() => vi.mocked(console.error).mockRestore());
+
+  it("update: says it was saved, and carries the new updated_at so Save again is not a conflict", async () => {
+    const { supabase } = stubClient((q) => (q.op === "select" ? { data: ROW, error: null } : { data: [{ id: ID, updated_at: NEW_AT }], error: null }));
+    expect(await updateRecord(ctx(supabase), TRUCKS_TABLE, ID, ROW.updated_at, { status: "on_hold" })).toEqual({
+      ok: false,
+      state: { error: "audit_failed", saved: { id: ID, updatedAt: NEW_AT } },
+    });
+  });
+
+  it("insert: says it was saved, and turns the form into an edit of the new row", async () => {
+    const { supabase } = stubClient(() => ({ data: { id: ID, updated_at: NEW_AT }, error: null }));
+    expect(await insertRecord(ctx(supabase), TRUCKS_TABLE, { unit_number: "1041" })).toEqual({
+      ok: false,
+      state: { error: "audit_failed", saved: { id: ID, updatedAt: NEW_AT } },
+    });
+  });
+
+  it("pressing Save again with the new updated_at and no changes succeeds", async () => {
+    const { supabase } = stubClient(() => ({ data: { ...ROW, status: "on_hold", updated_at: NEW_AT }, error: null }));
+    expect(await updateRecord(ctx(supabase), TRUCKS_TABLE, ID, NEW_AT, { status: "on_hold" })).toEqual({ ok: true, id: ID });
   });
 });

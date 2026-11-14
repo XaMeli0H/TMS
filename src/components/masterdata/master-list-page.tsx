@@ -20,6 +20,8 @@ type SearchParams = Record<string, string | string[] | undefined>;
 
 /** What an entity's detail renderer gets from the list page. */
 export interface DetailCtx {
+  /** The active room: entity loaders filter by it, so a record of another room is "not found". */
+  organizationId: string;
   canEdit: boolean;
   tz: string;
   /** todayIn(tz): the room's calendar day, for expiry tones. */
@@ -29,6 +31,13 @@ export interface DetailCtx {
   searchParams: SearchParams;
   /** withParams(pathname, searchParams, patch): e.g. href({ edit: id }) for the Edit link. */
   href: (patch: Record<string, string | null>) => string;
+}
+
+/** What an entity's form renderer gets: the room (an edit loads the row with it), where Cancel and Save return, and today. */
+export interface FormCtx {
+  organizationId: string;
+  closeHref: string;
+  today: string;
 }
 
 const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
@@ -52,11 +61,12 @@ export async function MasterListPage<Row extends { id: string }>(p: {
   empty: { title: string; body: string };
   /** The whole DetailPanel (keyed by id), or null when the record is not visible. */
   renderDetail: (id: string, c: DetailCtx) => Promise<ReactNode>;
-  renderForm: (mode: { kind: "new" } | { kind: "edit"; id: string }, c: { closeHref: string; today: string }) => Promise<ReactNode>;
+  renderForm: (mode: { kind: "new" } | { kind: "edit"; id: string }, c: FormCtx) => Promise<ReactNode>;
   extraAction?: ReactNode;
 }): Promise<ReactNode> {
   const session = await requireModule(p.module, "view");
   const canEdit = hasModuleAccess(session, p.module, "edit");
+  const organizationId = session.organization.id;
   const tz = session.timezone;
   const today = todayIn(tz);
   const filters = p.filters ?? [];
@@ -64,9 +74,9 @@ export async function MasterListPage<Row extends { id: string }>(p: {
   const state = parseGridState(p.searchParams, schema);
   const href = (patch: Record<string, string | null>) => withParams(p.pathname, p.searchParams, patch);
 
-  const [{ rows, total }, counts, prefs] = await Promise.all([
-    runList<Row>(planList(p.spec, state), { page: state.page }),
-    tabCounts(p.spec),
+  const [{ rows, total, page }, counts, prefs] = await Promise.all([
+    runList<Row>(organizationId, planList(p.spec, state), { page: state.page }),
+    tabCounts(organizationId, p.spec),
     loadTablePrefs(p.tableKey),
   ]);
 
@@ -76,20 +86,23 @@ export async function MasterListPage<Row extends { id: string }>(p: {
       {p.newLabel}
     </Link>
   ) : null;
+  // A search or filter that matches nothing gets the grid's own "No matches" with "Clear all";
+  // this is only the unfiltered case: the room has no records, or none in this tab.
   const anyRecords = Object.values(counts).some((n) => n > 0);
+  const tabLabel = (state.tab && p.spec.tabs[state.tab]?.label) || "this tab";
   const empty = anyRecords ? (
-    <EmptyState title="Nothing in this view" body="Try another tab." />
+    <EmptyState title={`Nothing in ${tabLabel}`} body="Records in other tabs are not shown here." />
   ) : (
     <EmptyState title={p.empty.title} body={p.empty.body} action={createLink} />
   );
 
   const detail = state.id
-    ? await p.renderDetail(state.id, { canEdit, tz, today, closeHref: gridHref(p.pathname, schema, state, { id: null }), searchParams: p.searchParams, href })
+    ? await p.renderDetail(state.id, { organizationId, canEdit, tz, today, closeHref: gridHref(p.pathname, schema, state, { id: null }), searchParams: p.searchParams, href })
     : null;
 
   const editId = first(p.searchParams.edit);
   const mode = !canEdit ? null : first(p.searchParams.new) === "1" ? ({ kind: "new" } as const) : isUuid(editId) ? ({ kind: "edit", id: editId } as const) : null;
-  const form = mode ? await p.renderForm(mode, { closeHref: href({ new: null, edit: null }), today }) : null;
+  const form = mode ? await p.renderForm(mode, { organizationId, closeHref: href({ new: null, edit: null }), today }) : null;
 
   return (
     <>
@@ -110,7 +123,7 @@ export async function MasterListPage<Row extends { id: string }>(p: {
           pathname={p.pathname}
           searchParams={p.searchParams}
           schema={schema}
-          state={state}
+          state={{ ...state, page }}
           columns={resolveColumns(p.columns, { today, tz })}
           rows={rows}
           total={total}

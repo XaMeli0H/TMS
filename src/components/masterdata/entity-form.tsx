@@ -35,11 +35,14 @@ export function EntityForm({
   children: (s: FormState) => ReactNode;
 }) {
   const [state, formAction] = useActionState(action, EMPTY);
+  // After "saved but not recorded" the row exists: post its id and new updated_at, so Save again is an edit.
+  const postId = state.saved?.id ?? id;
+  const postUpdatedAt = state.saved?.updatedAt ?? updatedAt;
   return (
     <Dialog open title={title} closeHref={closeHref} width="lg">
       <form action={formAction} noValidate className="flex flex-col gap-4">
-        {id ? <input type="hidden" name="id" value={id} /> : null}
-        {updatedAt ? <input type="hidden" name="updated_at" value={updatedAt} /> : null}
+        {postId ? <input type="hidden" name="id" value={postId} /> : null}
+        {postUpdatedAt ? <input type="hidden" name="updated_at" value={postUpdatedAt} /> : null}
         <input type="hidden" name="returnTo" value={returnTo} />
         {state.error ? (
           <p role="alert" className="m-0 rounded-control border border-line bg-pill-bg px-3 py-2 font-semibold text-pill-fg">

@@ -3,30 +3,43 @@ import { ActionError } from "@/lib/actions/action-error";
 import { pageRange } from "@/lib/grid/query";
 import { createClient } from "@/lib/supabase/server";
 import { readAll } from "@/lib/supabase/paged";
-import type { ListPlan, ListSpec, TabRule } from "./list";
+import { clampPage, type ListPlan, type ListSpec, type TabRule } from "./list";
 
-// Runs a ListPlan as the signed-in user (RLS decides the room and the rights).
+// Runs a ListPlan as the signed-in user. RLS decides what the user may see;
+// the active room decides what is on screen: every query here is bound to
+// `organizationId` (a member of two rooms, or a platform admin, would
+// otherwise see rooms mixed). Proven by run-list.test.ts; the room scanner
+// (src/lib/qa/room-scope.test.ts) allow-lists this file for its dynamic `.from()`.
 
 /** The CSV export reads at most this many rows; a larger list is refused, never cut short. */
 export const EXPORT_CAP = 10_000;
 
+/** PostgREST's answer (HTTP 416) to an offset past the last row. */
+const RANGE_NOT_SATISFIABLE = "PGRST103";
+
+type PgError = { code?: string; message: string };
+
 /** The part of the PostgREST builder a plan uses. The table is chosen at run time, so the generated row types cannot help here. */
-interface Query extends PromiseLike<{ data: unknown[] | null; error: { message: string } | null; count: number | null }> {
+interface Query extends PromiseLike<{ data: unknown[] | null; error: PgError | null; count: number | null }> {
+  eq(column: string, value: string | boolean): Query;
   is(column: string, value: null): Query;
   not(column: string, op: string, value: null): Query;
-  eq(column: string, value: string | boolean): Query;
   in(column: string, values: string[]): Query;
   or(filters: string): Query;
   order(column: string, o: { ascending: boolean }): Query;
   range(from: number, to: number): Query;
 }
 
-type SelectFrom = (source: string, columns: string, opts?: { count: "exact"; head?: boolean }) => Query;
+type RoomSelect = (source: string, columns: string, opts?: { count: "exact"; head?: boolean }) => Query;
 
-/** The user's client as a (synchronous) builder factory: a builder is a thenable, so it must never pass through `await` before it is complete. */
-async function selector(): Promise<SelectFrom> {
+/**
+ * The user's client as a builder factory bound to the room. Synchronous on
+ * purpose: a builder is a thenable, so it must never pass through `await`
+ * before it is complete.
+ */
+async function roomSelect(organizationId: string): Promise<RoomSelect> {
   const supabase = await createClient();
-  return (source, columns, opts) => supabase.from(source).select(columns, opts) as unknown as Query;
+  return (source, columns, opts) => (supabase.from(source).select(columns, opts) as unknown as Query).eq("organization_id", organizationId);
 }
 
 function narrow(q: Query, p: Pick<ListPlan, "archived" | "eq" | "isNull"> & Partial<Pick<ListPlan, "in" | "or">>): Query {
@@ -38,45 +51,63 @@ function narrow(q: Query, p: Pick<ListPlan, "archived" | "eq" | "isNull"> & Part
   return r;
 }
 
-function fail(what: string, message: string): never {
-  console.error(`[masterdata] ${what} failed:`, message);
+function fail(what: string, error: PgError): never {
+  console.error(`[masterdata] ${what} failed:`, error.code, error.message);
   throw new Error(`${what} failed`);
 }
 
-/** One page of the list with the total, or (export) every row: refused with too_many_rows above EXPORT_CAP. */
-export async function runList<Row>(plan: ListPlan, range: { page: number } | "all"): Promise<{ rows: Row[]; total: number }> {
-  const selectFrom = await selector();
+/**
+ * One page of the list with the total and the page actually shown, or (export)
+ * every row, refused with too_many_rows above EXPORT_CAP.
+ * A page past the end (PostgREST answers PGRST103) shows the last page: one
+ * count and one re-query of the page, ordered as before (id as tie-breaker).
+ */
+export async function runList<Row>(organizationId: string, plan: ListPlan, range: { page: number } | "all"): Promise<{ rows: Row[]; total: number; page: number }> {
+  const select = await roomSelect(organizationId);
   const query = (count?: "exact") => {
-    let q = narrow(selectFrom(plan.source, plan.select, count ? { count } : undefined), plan);
+    let q = narrow(select(plan.source, plan.select, count ? { count } : undefined), plan);
     for (const o of plan.order) q = q.order(o.column, { ascending: o.ascending });
     return q;
   };
+  const total = async () => {
+    const head = await narrow(select(plan.source, "id", { count: "exact", head: true }), plan);
+    if (head.error) fail(`count ${plan.source}`, head.error);
+    return head.count ?? 0;
+  };
+  const page = async (n: number) => {
+    const { from, to } = pageRange(n);
+    return query("exact").range(from, to);
+  };
 
   if (range === "all") {
-    const head = await narrow(selectFrom(plan.source, "id", { count: "exact", head: true }), plan);
-    if (head.error) fail(`count ${plan.source}`, head.error.message);
-    if ((head.count ?? 0) > EXPORT_CAP) throw new ActionError("too_many_rows");
+    if ((await total()) > EXPORT_CAP) throw new ActionError("too_many_rows");
     const rows = await readAll<unknown>((from, to) => query().range(from, to));
-    return { rows: rows as Row[], total: rows.length };
+    return { rows: rows as Row[], total: rows.length, page: 1 };
   }
 
-  const { from, to } = pageRange(range.page);
-  const { data, error, count } = await query("exact").range(from, to);
-  if (error) fail(`list ${plan.source}`, error.message);
-  return { rows: (data ?? []) as Row[], total: count ?? 0 };
+  let shown = range.page;
+  let res = await page(shown);
+  if (res.error?.code === RANGE_NOT_SATISFIABLE) {
+    const n = await total();
+    shown = clampPage(range.page, n);
+    if (n === 0) return { rows: [], total: 0, page: 1 };
+    res = await page(shown);
+  }
+  if (res.error) fail(`list ${plan.source}`, res.error);
+  return { rows: (res.data ?? []) as Row[], total: res.count ?? 0, page: shown };
 }
 
-/** Rows per tab (head counts), ignoring filters and search. */
-export async function tabCounts(spec: ListSpec): Promise<Record<string, number>> {
-  const selectFrom = await selector();
+/** Rows per tab of the active room (head counts), ignoring filters and search. */
+export async function tabCounts(organizationId: string, spec: ListSpec): Promise<Record<string, number>> {
+  const select = await roomSelect(organizationId);
   const entries = await Promise.all(
     Object.entries(spec.tabs).map(async ([key, tab]: [string, TabRule]) => {
-      const { count, error } = await narrow(selectFrom(spec.source, "id", { count: "exact", head: true }), {
+      const { count, error } = await narrow(select(spec.source, "id", { count: "exact", head: true }), {
         archived: tab.archived,
         eq: Object.entries(tab.eq ?? {}),
         isNull: tab.isNull ?? [],
       });
-      if (error) fail(`count ${spec.source}`, error.message);
+      if (error) fail(`count ${spec.source}`, error);
       return [key, count ?? 0] as const;
     }),
   );

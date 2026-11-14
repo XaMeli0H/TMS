@@ -40,6 +40,7 @@ export const CASES = [
   // ── Phase 1 Task 1: trucks ──
   { table: "trucks", module: "trucks", insertRow: truckRow, patch: { notes: "qa" } },
   { table: "trucks", module: "trucks", custom: trucksUnitNumberCase },
+  { table: "trucks", module: "trucks", custom: trucksRoomScopeCase },
   // ── end Phase 1 Task 1 ──
 ];
 
@@ -418,6 +419,83 @@ async function trucksUnitNumberCase(ctx) {
   await check("member calls is_us_state; anon cannot", async () => {
     equals(await u.memberA.db.rpc("is_us_state", { code: "IL" }), true);
     denied(await anon.rpc("is_us_state", { code: "IL" }));
+  });
+}
+
+// R1 (fix round 1): RLS shows a member every room they may view; the list
+// layer binds each query to the active room. One member with trucks view in A
+// and B, the same unit in each. The queries below reproduce exactly the filter
+// set src/lib/masterdata/run-list.ts emits for a page of the "all" tab with a
+// unit-number search (its unit test with a recording builder proves the layer
+// emits it), and the detail lookup of truck-detail.tsx's loadTruck.
+// Plus R2: the PostgREST answer to a page past the end, which runList handles.
+async function trucksRoomScopeCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const { ok } = ctx.expect;
+  const { createClient } = await import("@supabase/supabase-js");
+  const opts = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } };
+  const email = `qa-rls-tworooms-${crypto.randomUUID()}@example.test`;
+  const password = `qa-rls-${crypto.randomUUID()}`;
+  const T = "trucks";
+  const unit = "QA-ROOM";
+  const must = ({ data, error }, what) => {
+    if (error) throw new Error(`${what}: ${error.message}`);
+    return data;
+  };
+
+  const user = must(await svc.auth.admin.createUser({ email, password, email_confirm: true }), "create two-room user").user;
+  try {
+    must(
+      await svc.from("organization_members").insert([
+        { organization_id: A, user_id: user.id, module_access: { trucks: "view" } },
+        { organization_id: B, user_id: user.id, module_access: { trucks: "view" } },
+      ]),
+      "memberships",
+    );
+    const [tA, tB] = [
+      must(await svc.from(T).insert({ organization_id: A, unit_number: unit }).select("id").single(), "truck A"),
+      must(await svc.from(T).insert({ organization_id: B, unit_number: unit }).select("id").single(), "truck B"),
+    ];
+    const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, opts);
+    must(await db.auth.signInWithPassword({ email, password }), "sign in two-room user");
+
+    // runList(A, planList(TRUCK_LIST, { tab: "all", q: unit }), { page: 1 }) without the search's or(): room, live rows, unit, order, range.
+    const page = (bound) => {
+      let q = db.from(T).select("id", { count: "exact" });
+      if (bound) q = q.eq("organization_id", A);
+      return q.is("archived_at", null).eq("unit_number", unit).order("unit_number", { ascending: true }).order("id", { ascending: true }).range(0, 49);
+    };
+    await check("without the room filter a two-room member sees both rooms (why the layer binds it)", async () => {
+      const r = await page(false);
+      ok(r);
+      if (r.data.length !== 2) throw new Error(`expected 2 rows, got ${r.data.length}`);
+    });
+    await check("the list layer's room-A query returns only A's truck, count 1", async () => {
+      const r = await page(true);
+      ok(r);
+      if (r.data.length !== 1 || r.count !== 1 || r.data[0].id !== tA.id) throw new Error(JSON.stringify({ rows: r.data, count: r.count }));
+    });
+    await check("the detail lookup of B's truck under room A finds nothing", async () => {
+      const r = await db.from(T).select("id").eq("id", tB.id).eq("organization_id", A).maybeSingle();
+      ok(r);
+      if (r.data !== null) throw new Error(`found ${JSON.stringify(r.data)}`);
+    });
+  } finally {
+    await svc.from(T).delete().eq("unit_number", unit).in("organization_id", [A, B]);
+    await svc.from("organization_members").delete().eq("user_id", user.id);
+    await svc.auth.admin.deleteUser(user.id);
+  }
+
+  // R2: what runList meets on a page past the end.
+  const total = (await u.ownerA.db.from(T).select("id", { count: "exact", head: true }).eq("organization_id", A)).count;
+  await check("PostgREST: a range starting past the total is 416 PGRST103 without a count (runList re-queries the last page)", async () => {
+    const r = await u.ownerA.db.from(T).select("id", { count: "exact" }).eq("organization_id", A).order("id").range(total + 50, total + 99);
+    if (r.status !== 416 || r.error?.code !== "PGRST103") throw new Error(`got ${r.status} ${r.error?.code}`);
+  });
+  await check("PostgREST: a range starting at the total is an empty page with the count", async () => {
+    const r = await u.ownerA.db.from(T).select("id", { count: "exact" }).eq("organization_id", A).order("id").range(total, total + 49);
+    ok(r);
+    if (r.data.length !== 0 || r.count !== total) throw new Error(JSON.stringify({ rows: r.data.length, count: r.count }));
   });
 }
 // ── end Phase 1 Task 1 ──

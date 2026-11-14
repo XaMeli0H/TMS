@@ -14,6 +14,12 @@ const humanize = (s: string) => {
   return t.charAt(0).toUpperCase() + t.slice(1);
 };
 
+/** A label inside a sentence: the first word lower-cased unless it is an acronym ("Status" → "status", "VIN" stays). */
+function inSentence(label: string): string {
+  const firstWord = label.split(" ")[0];
+  return firstWord.length > 1 && firstWord === firstWord.toUpperCase() ? label : label.charAt(0).toLowerCase() + label.slice(1);
+}
+
 /** Sentences of one update: enum fields with old and new value, other fields by name. */
 export function changeLines(changes: Record<string, { from: unknown; to: unknown }>, fields: FieldLabels = {}): string[] {
   const lines: string[] = [];
@@ -23,9 +29,9 @@ export function changeLines(changes: Record<string, { from: unknown; to: unknown
     const label = f?.label ?? humanize(key);
     if (f?.options) {
       const name = (v: unknown) => f.options!.find((o) => o.value === v)?.label ?? (v === null ? "none" : String(v));
-      lines.push(`Changed ${label.toLowerCase()} from ${name(c.from)} to ${name(c.to)}`);
+      lines.push(`Changed ${inSentence(label)} from ${name(c.from)} to ${name(c.to)}`);
     } else {
-      plain.push(label.toLowerCase());
+      plain.push(inSentence(label));
     }
   }
   if (plain.length) lines.push(`Changed ${plain.join(", ")}`);
@@ -34,14 +40,27 @@ export function changeLines(changes: Record<string, { from: unknown; to: unknown
 
 /**
  * The record's "Changes" section: the last 20 audit rows, newest first, with
- * who and when (room time zone). audit_log is readable by room admins only
+ * who and when (room time zone), of the active room only. audit_log is readable by room admins only
  * (spec 5.6): for anyone else RLS returns nothing and the section is omitted.
  */
-export async function AuditFeed({ entityType, entityId, tz, fields }: { entityType: string; entityId: string; tz: string; fields?: FieldLabels }) {
+export async function AuditFeed({
+  organizationId,
+  entityType,
+  entityId,
+  tz,
+  fields,
+}: {
+  organizationId: string;
+  entityType: string;
+  entityId: string;
+  tz: string;
+  fields?: FieldLabels;
+}) {
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("audit_log")
     .select("id, action, actor_id, payload, created_at")
+    .eq("organization_id", organizationId)
     .eq("entity_type", entityType)
     .eq("entity_id", entityId)
     .order("created_at", { ascending: false })

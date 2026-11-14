@@ -31,7 +31,11 @@ export async function saveTruck(_prev: FormState, form: FormData): Promise<FormS
     if (!isUuid(id) || typeof updatedAt !== "string" || updatedAt === "") return { error: "invalid_input", values };
     result = await updateRecord(ctx, TRUCKS_TABLE, id, updatedAt, parsed.value);
   }
-  if (!result.ok) return { ...result.state, values };
+  if (!result.ok) {
+    // Saved but not recorded in the history: the list must show the saved row behind the dialog.
+    if (result.state.saved) revalidatePath(PATH);
+    return { ...result.state, values };
+  }
 
   revalidatePath(PATH);
   redirect(savedRecordHref(form.get("returnTo"), PATH, result.id));
@@ -43,6 +47,9 @@ export async function setTruckArchived(id: string, archived: boolean): Promise<v
   if (!isUuid(id) || typeof archived !== "boolean") throw new ActionError("invalid_input");
   const ctx = { supabase: await createClient(), organizationId: s.organization.id };
   const r = await setArchived(ctx, TRUCKS_TABLE, id, archived);
-  if (!r.ok) throw archiveError(r.state, archived);
+  if (!r.ok) {
+    if (r.state.saved) revalidatePath(PATH);
+    throw archiveError(r.state, archived);
+  }
   revalidatePath(PATH);
 }

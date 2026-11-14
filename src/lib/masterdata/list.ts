@@ -2,6 +2,7 @@
 // screen and its CSV export: the URL state (GridState) becomes a ListPlan, a
 // plain description of the query that run-list.ts executes. Pure.
 import type { StatusTone } from "@/components/ui/status-dot";
+import { lastPage } from "@/lib/grid/query";
 import { filterSchemas, gridHref } from "@/lib/grid/url-state";
 import type { ColumnDef, FilterDef, GridSchema, GridState } from "@/lib/grid/types";
 
@@ -107,6 +108,11 @@ export function planList(spec: ListSpec, state: GridState): ListPlan {
     or: q && spec.search.length ? spec.search.map((c) => `${c}.ilike.%${q}%`).join(",") : null,
     order,
   };
+}
+
+/** The page to show for `requested` when the list has `total` rows: a page past the end becomes the last page (page 1 when empty). */
+export function clampPage(requested: number, total: number): number {
+  return Math.min(Math.max(1, requested), lastPage(total));
 }
 
 /** The CSV export of what the grid shows: same tab, filters, search and sort; all pages. */

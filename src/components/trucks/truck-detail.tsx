@@ -4,7 +4,7 @@ import { ArchiveButton } from "@/components/masterdata/archive-button";
 import { AuditFeed } from "@/components/masterdata/audit-feed";
 import { DetailSection, KeyValues } from "@/components/masterdata/detail-blocks";
 import { ExpiryValue } from "@/components/masterdata/expiry-value";
-import type { DetailCtx } from "@/components/masterdata/master-list-page";
+import type { DetailCtx, FormCtx } from "@/components/masterdata/master-list-page";
 import { StatusLabel } from "@/components/masterdata/status-label";
 import { DetailPanel } from "@/components/shell/detail-panel";
 import { buttonClass } from "@/components/ui/button";
@@ -13,14 +13,14 @@ import { setTruckArchived } from "@/lib/actions/trucks";
 import { formatMiles } from "@/lib/format/distance";
 import { createClient } from "@/lib/supabase/server";
 import { TRUCK_LIST } from "@/lib/trucks/list";
-import { OWNERSHIP_OPTIONS, TRUCK_FIELDS, TRUCK_STATUSES } from "@/lib/trucks/model";
+import { OWNERSHIP_OPTIONS, TRUCK_FIELDS, TRUCK_STATUSES, TRUCKS_TABLE } from "@/lib/trucks/model";
 import type { Truck } from "@/types/database";
 import { TruckForm } from "./truck-form";
 
-/** One truck of the active room as RLS shows it, or null. */
-async function loadTruck(id: string): Promise<Truck | null> {
+/** One truck of the active room (RLS permitting), or null: a truck of another room is not found. */
+async function loadTruck(id: string, organizationId: string): Promise<Truck | null> {
   const supabase = await createClient();
-  const { data, error } = await supabase.from("trucks").select(TRUCK_LIST.select).eq("id", id).maybeSingle();
+  const { data, error } = await supabase.from("trucks").select(TRUCK_LIST.select).eq("id", id).eq("organization_id", organizationId).maybeSingle();
   if (error) {
     console.error("[trucks] load failed:", error.message);
     throw new Error("truck load failed");
@@ -32,7 +32,7 @@ const dash = (v: ReactNode) => (v === null || v === undefined || v === "" ? <spa
 
 /** The truck's DetailPanel for `?id=`. */
 export async function renderTruckDetail(id: string, c: DetailCtx): Promise<ReactNode> {
-  const t = await loadTruck(id);
+  const t = await loadTruck(id, c.organizationId);
   if (!t) return null;
   const archived = t.archived_at !== null;
   const subtitle = [t.year, t.make, t.model].filter(Boolean).join(" ");
@@ -86,16 +86,16 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
           <p className="m-0 whitespace-pre-wrap break-words text-text2">{t.notes}</p>
         </DetailSection>
       ) : null}
-      <AuditFeed entityType="truck" entityId={t.id} tz={c.tz} fields={TRUCK_FIELDS} />
+      <AuditFeed organizationId={c.organizationId} entityType={TRUCKS_TABLE.entityType} entityId={t.id} tz={c.tz} fields={TRUCK_FIELDS} />
     </DetailPanel>
   );
 }
 
 /** The create/edit dialog; an edit of a truck that is gone or archived renders nothing. */
-export async function renderTruckForm(mode: { kind: "new" } | { kind: "edit"; id: string }, c: { closeHref: string; today: string }): Promise<ReactNode> {
+export async function renderTruckForm(mode: { kind: "new" } | { kind: "edit"; id: string }, c: FormCtx): Promise<ReactNode> {
   const maxYear = Number(c.today.slice(0, 4)) + 1;
   if (mode.kind === "new") return <TruckForm row={null} closeHref={c.closeHref} maxYear={maxYear} />;
-  const t = await loadTruck(mode.id);
+  const t = await loadTruck(mode.id, c.organizationId);
   if (!t || t.archived_at !== null) return null;
   return <TruckForm row={t} closeHref={c.closeHref} maxYear={maxYear} />;
 }
