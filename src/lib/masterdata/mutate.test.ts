@@ -293,6 +293,24 @@ describe("archiving crew that is on an active load", () => {
     expect(await activeLoadOf(ctx(customer.supabase), CUSTOMERS_TABLE, ID)).toEqual({ ok: true, loadNumber: null });
   });
 
+  it("the database's own refusal (fix round 1: the archive trigger, P0001 with the load number in the detail) keeps its code", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const [table, code] of [
+      [TRUCKS_TABLE, "truck_on_active_load"],
+      [TRAILERS_TABLE, "trailer_on_active_load"],
+      [DRIVERS_TABLE, "driver_on_active_load"],
+    ] as const) {
+      // The pre-check found nothing (a user without loads rights, or a race); the update is refused by the database.
+      const { supabase } = stubClient((q) =>
+        q.table === "loads" ? { data: [], error: null } : q.op === "select" ? { data: ROW, error: null } : { data: null, error: { code: "P0001", message: code, details: "2611-00007" } as { code: string; message: string } },
+      );
+      expect(await setArchived(ctx(supabase), table, ID, true)).toEqual({ ok: false, state: { error: code } });
+      expect(archiveError({ error: code }, true).code).toBe(code);
+    }
+    expect(audit).not.toHaveBeenCalled();
+    vi.mocked(console.error).mockRestore();
+  });
+
   it("a failed read refuses the archive (logged), never archives blind", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { supabase, queries } = stubClient((q) => (q.table === "loads" ? { data: null, error: { code: "XX000", message: "boom" } } : { data: ROW, error: null }));

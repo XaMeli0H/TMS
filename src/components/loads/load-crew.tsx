@@ -19,14 +19,13 @@ export function crewTitle(l: LoadListRow): string {
 /**
  * "Driver: suspended · truck: out of service": the crew members that are not
  * active, in the pickers' words; null when all are. Terminated and archived
- * have their own pills. A unit's status is read when the row carries it.
+ * have their own pills. load_list carries every unit's status.
  */
 export function crewStatusLine(load: LoadListRow): string | null {
-  const row = load as LoadListRow & { truck_status?: unknown; trailer_status?: unknown };
   const parts = [
     load.driver_id !== null && load.driver_status !== "terminated" ? ["driver", statusNote("driver", load.driver_status)] : null,
-    load.truck_id !== null ? ["truck", statusNote("truck", row.truck_status)] : null,
-    load.trailer_id !== null ? ["trailer", statusNote("trailer", row.trailer_status)] : null,
+    load.truck_id !== null ? ["truck", statusNote("truck", load.truck_status)] : null,
+    load.trailer_id !== null ? ["trailer", statusNote("trailer", load.trailer_status)] : null,
   ]
     .filter((p): p is [string, string] => p !== null && p[1] !== null)
     .map(([who, note]) => `${who}: ${note}`);

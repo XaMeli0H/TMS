@@ -361,6 +361,9 @@ export type LoadListRow = Load & {
   truck_archived_at: string | null;
   trailer_unit: string | null;
   trailer_archived_at: string | null;
+  /** The truck's and trailer's status (null without one); appended at the end of the view (fix round 1). */
+  truck_status: Truck["status"] | null;
+  trailer_status: Trailer["status"] | null;
   dispatcher_name: string | null;
   first_pickup_at: string | null;
   first_pickup_end: string | null;

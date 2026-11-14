@@ -18,7 +18,28 @@
 //        check(label, fn), expect: { denied, ok, rows, atLeast, count, none } }
 // Each user is { id, db } where db is a supabase client signed in as that user.
 
+import { execFileSync } from "node:child_process";
+import { publishedPort, resolveStack, stackMismatch } from "./lib/local-stack.ts";
+
+/**
+ * Owner-rights views: why each one bypasses the caller's RLS, and the qa-rls
+ * case that proves its room gate. Every other view must be security_invoker:
+ * src/lib/qa/migrations.test.ts checks the migrations' text, catalogCase below
+ * the live database.
+ */
+export const OWNER_RIGHTS_VIEWS = {
+  load_list: { reason: "a loads viewer needs the customer, places, crew and member names of a load without the rights of those modules; gated on module_org_ids('loads')", qaCase: "loadViewsCase" },
+  load_stop_list: { reason: "the stops of a load with their place names and zones for any loads viewer; gated on module_org_ids('loads')", qaCase: "loadViewsCase" },
+  load_event_list: { reason: "status history with the names of current and former members (room_actor_name); gated on module_org_ids('loads')", qaCase: "loadEventNamesCase" },
+  live_truck_list: { reason: "the live map joins trucks, positions, drivers, hours and loads for any dispatch viewer; gated per room on module_org_ids('dispatch')", qaCase: "liveTruckListCase" },
+};
+
 export const CASES = [
+  {
+    table: "catalog (definer functions and views)",
+    module: null,
+    custom: catalogCase,
+  },
   {
     table: "organization_members",
     module: "admin",
@@ -95,6 +116,7 @@ export const CASES = [
   { table: "loads", module: "loads", custom: loadMalformedRouteCase, sweep: true },
   { table: "loads", module: "loads", custom: loadReferencesAtSaveCase, sweep: true },
   { table: "loads", module: "loads", custom: loadFormFixRoundCase, sweep: true },
+  { table: "loads", module: "loads", custom: crewOnLoadCase, sweep: true },
   { table: "load_stops", module: "loads", prepare: loadFixtures, insertRow: loadStopRow, patch: { notes: "qa" } },
   { table: "load_charges", module: "loads", prepare: loadFixtures, insertRow: loadChargeRow, patch: { description: "qa" } },
   { table: "load_status_events", module: "loads", custom: loadEventsCase, sweep: true },
@@ -432,6 +454,55 @@ async function inviteClaimsCase(ctx) {
   }
 }
 
+// The live catalog (fix round 1, review I4): what src/lib/qa/migrations.test.ts
+// asserts from the migrations' text, asserted on the database itself. Read as
+// the local superuser inside the stack's own container (the stack is checked
+// to be the one the API URL belongs to, as scripts/qa-invites.ts does).
+function catalogSql(statement) {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
+  const stack = resolveStack({ env: process.env, cwd: process.cwd(), repoRoot: process.cwd() });
+  let port = null;
+  if (!stackMismatch(stack, url, stack.dbPort)) {
+    try {
+      port = publishedPort(execFileSync("docker", ["port", stack.dbContainer, "5432/tcp"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
+    } catch {
+      port = null;
+    }
+  }
+  const problem = stackMismatch(stack, url, port);
+  if (problem) throw new Error(problem);
+  return execFileSync("docker", ["exec", "-i", stack.dbContainer, "psql", "-U", "supabase_admin", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-Atq", "-c", statement], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+}
+
+async function catalogCase(ctx) {
+  const { check } = ctx;
+  const lines = (statement) => catalogSql(statement).split("\n").filter(Boolean);
+  await check("no security definer function in public without search_path exactly '' (and there are some)", async () => {
+    const bad = lines(`select p.oid::regprocedure::text from pg_proc p
+                        where p.pronamespace = 'public'::regnamespace and p.prosecdef
+                          and not (coalesce(p.proconfig, '{}') @> array['search_path=""'])`);
+    if (bad.length) throw new Error(bad.join(", "));
+    const other = lines(`select p.oid::regprocedure::text from pg_proc p
+                          where p.pronamespace = 'public'::regnamespace
+                            and exists (select 1 from unnest(coalesce(p.proconfig, '{}')) c where c like 'search_path=%' and c <> 'search_path=""')`);
+    if (other.length) throw new Error(`a search_path other than '': ${other.join(", ")}`);
+    if (Number(catalogSql("select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prosecdef")) < 20) throw new Error("too few definer functions: the query reads the wrong database");
+  });
+  await check("no view or materialized view in public without security_invoker = true outside the owner-rights allow-list", async () => {
+    const allow = Object.keys(OWNER_RIGHTS_VIEWS).map((v) => `'${v}'`).join(", ");
+    const bad = lines(`select c.relname from pg_class c
+                        where c.relnamespace = 'public'::regnamespace and c.relkind in ('v', 'm')
+                          and not (coalesce(c.reloptions, '{}') @> array['security_invoker=true'])
+                          and c.relname not in (${allow})`);
+    if (bad.length) throw new Error(bad.join(", "));
+    const listed = lines(`select c.relname from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'v' and c.relname in (${allow})`);
+    if (listed.length !== Object.keys(OWNER_RIGHTS_VIEWS).length) throw new Error(`allow-listed views missing: ${listed.join(", ")}`);
+  });
+}
+
 // The audit log (final review A-I2): no client inserts into audit_log; rows are
 // written by record_audit_event, which takes the actor from the session and
 // asks for the right the recorded entity needs (audit_required_rights).
@@ -560,12 +631,36 @@ async function auditCase(ctx) {
     auditRefused(await record(u.ownerA.db, A, truck, { p_payload: { big: "x".repeat(33 * 1024) } }), "invalid_input");
     auditRefused(await record(u.ownerA.db, A, truck, { p_payload: ["x"] }), "invalid_input");
     auditRefused(await record(u.ownerA.db, A, truck, { p_payload: "x" }), "invalid_input");
-    ok(await record(u.ownerA.db, A, { entity: "truck", action: "a".repeat(64) }, { p_payload: { fits: "x".repeat(30 * 1024) } }));
+    ok(await record(u.ownerA.db, A, truck, { p_payload: { fits: "x".repeat(30 * 1024) } }));
+  });
+  // Fix round 1 (review I3): only the actions the app records, per entity type.
+  await check("only the actions the app records are accepted: free text, near misses, odd characters and another type's action are refused, even to the owner", async () => {
+    for (const action of ["a".repeat(64), "Sold to Acme for $1", "billing_status ", "Billing_status", "x.billing_status", "billing_status\u200b", "update\u202e",
+      "UPDATE", "__proto__", "constructor", "toString", "*", "qa.check", "member.updated", "equipment_assigned", "advance"]) {
+      auditRefused(await record(u.ownerA.db, A, { entity: "truck", action }), "invalid_input");
+    }
+    auditRefused(await record(u.ownerA.db, A, { entity: "load", action: "archive" }), "invalid_input");
+    auditRefused(await record(u.ownerA.db, A, { entity: "member", action: "update" }), "invalid_input");
+    for (const action of ["create", "update", "archive", "restore"]) ok(await record(u.ownerA.db, A, { entity: "truck", action }));
+  });
+  await check("a loads editor without accounting is refused billing_status and its near misses", async () => {
+    await setMemberAAccess(ctx, { loads: "edit" });
+    try {
+      for (const action of ["billing_status", "billing_status ", "Billing_status", "x.billing_status"]) {
+        const res = await record(u.memberA.db, A, { entity: "load", action });
+        if (!res.error || !["forbidden", "invalid_input"].includes(res.error.message)) throw new Error(`${action}: ${res.error?.message ?? "accepted"}`);
+      }
+      ok(await record(u.memberA.db, A, { entity: "load", action: "advance" }));
+    } finally {
+      await setMemberAAccess(ctx, {});
+    }
   });
   await check("the table itself refuses an oversize action or payload, from the service key too", async () => {
     denied(await svc.from(T).insert(row(A, u.ownerA.id, { action: "a".repeat(65) })), ["23514"]);
     denied(await svc.from(T).insert(row(A, u.ownerA.id, { entity_type: "t".repeat(65) })), ["23514"]);
     denied(await svc.from(T).insert(row(A, u.ownerA.id, { payload: { big: "x".repeat(33 * 1024) } })), ["23514"]);
+    denied(await svc.from(T).insert(row(A, u.ownerA.id, { payload: ["x"] })), ["23514"]);
+    denied(await svc.from(T).insert(row(A, u.ownerA.id, { payload: "x" })), ["23514"]);
   });
   await check("anon cannot call record_audit_event", async () => denied(await record(anon, A, AUDIT_FAMILIES[0])));
   await check("member without admin reads 0 audit rows", async () =>
@@ -607,7 +702,8 @@ async function auditFeedChecks(ctx) {
   const { svc, A, B, u, check } = ctx;
   const entity = "00000000-0000-4000-8000-0000000a0d17";
   const feed = (db, orgId = A) => db.rpc("audit_entity_feed", { p_org: orgId, p_entity_type: "truck", p_entity_id: entity, p_limit: 20 });
-  const write = (db, action) => db.rpc("record_audit_event", { p_org: A, p_entity_type: "truck", p_entity_id: entity, p_action: action, p_payload: {} });
+  // The writer is marked in the payload (only the app's actions are accepted, so every row is an "update").
+  const write = (db, who) => db.rpc("record_audit_event", { p_org: A, p_entity_type: "truck", p_entity_id: entity, p_action: "update", p_payload: { qa: who } });
   await setMemberAAccess(ctx, { trucks: "edit" });
   try {
     await check("audit_entity_feed: a member with trucks: edit, a platform admin and the owner record a truck change", async () => {
@@ -615,7 +711,7 @@ async function auditFeedChecks(ctx) {
       loadMust(await write(u.platform.db, "feed.platform"), "platform admin writes");
       loadMust(await write(u.ownerA.db, "feed.owner"), "owner writes");
     });
-    const names = async (db) => Object.fromEntries(loadMust(await feed(db), "feed").map((r) => [r.action, r.actor_name]));
+    const names = async (db) => Object.fromEntries(loadMust(await feed(db), "feed").map((r) => [r.payload.qa, r.actor_name]));
     await check("audit_entity_feed: names of members, Platform support for a platform admin outside the room", async () => {
       const n = await names(u.ownerA.db);
       if (n["feed.member"] !== "QA Member A" || n["feed.owner"] !== "QA Owner A" || n["feed.platform"] !== "Platform support") throw new Error(JSON.stringify(n));
@@ -631,7 +727,7 @@ async function auditFeedChecks(ctx) {
     });
     await check("audit_entity_feed: newest first, at most p_limit rows, no actor id handed out", async () => {
       const r = loadMust(await u.ownerA.db.rpc("audit_entity_feed", { p_org: A, p_entity_type: "truck", p_entity_id: entity, p_limit: 2 }), "feed");
-      if (r.length !== 2 || r[0].action !== "feed.owner" || "actor_id" in r[0]) throw new Error(JSON.stringify(r));
+      if (r.length !== 2 || r[0].payload.qa !== "feed.owner" || r[0].action !== "update" || "actor_id" in r[0]) throw new Error(JSON.stringify(r));
     });
     await check("audit_entity_feed: nothing for a member without admin, a viewer, room B's owner, or with p_org B", async () => {
       for (const db of [u.memberA.db, u.viewerA.db, u.ownerB.db]) ctx.expect.rows(await feed(db), 0);
@@ -3250,6 +3346,123 @@ async function loadWorkflowCase(ctx) {
       await svc.from("trucks").delete().eq("id", t);
       await svc.from("trailers").delete().eq("id", r);
     }
+  });
+}
+
+// Fix round 1, ruling 8 (asked for by the product stream):
+//   * search_load_customers returns each customer's status (do-not-use stays excluded);
+//   * load_list carries truck_status and trailer_status;
+//   * archiving a driver, truck or trailer that a booked or active load names is
+//     refused by the database for every client (<kind>_on_active_load, the load
+//     number in the detail), whatever the archiver's loads rights; delivered and
+//     cancelled loads do not hold it. An assign racing the archive waits on the
+//     unit's row (sync_load_assignment takes it FOR SHARE, the archive's UPDATE
+//     holds it), so only stable outcomes reach either side.
+async function crewOnLoadCase(ctx) {
+  const { svc, A, u, check } = ctx;
+  const fx = await ltFixtures(ctx);
+  const one = async (T, row) => loadMust(await svc.from(T).insert({ organization_id: A, ...row }).select("id").single(), T).id;
+  const newDriver = () => one("drivers", { driver_number: `QA-AR${++ltSeq}`, first_name: "Arch", last_name: `Ive ${ltSeq}`, status: "active" });
+  const newTruck = () => one("trucks", { unit_number: `QA-ART${++ltSeq}` });
+  const newTrailer = () => one("trailers", { unit_number: `QA-ARR${++ltSeq}` });
+  const archive = (db, T, id) => db.from(T).update({ archived_at: new Date().toISOString() }).eq("organization_id", A).eq("id", id).select("id");
+  const refusedWith = (res, code, loadNumber) => {
+    if (!res.error) throw new Error(`expected ${code}, got success ${JSON.stringify(res.data)}`);
+    if (res.error.message !== code || res.error.details !== loadNumber) throw new Error(`expected ${code} (${loadNumber}), got ${res.error.code} ${res.error.message} (${res.error.details})`);
+  };
+
+  await check("search_load_customers returns each customer's status; prospects and inactive customers are offered, do-not-use is not", async () => {
+    const access = await ltViewerAccess(ctx);
+    await one("customers", { name: "Zed Prospect Co", status: "prospect" });
+    await one("customers", { name: "Zed Idle Co", status: "inactive" });
+    await one("customers", { name: "Zed Live Co" });
+    await one("customers", { name: "Zed Banned Co", status: "do_not_use" });
+    try {
+      await setMemberAAccess(ctx, { loads: "edit" });
+      const r = ltOk(await u.memberA.db.rpc("search_load_customers", { p_org: A, p_q: "zed" }));
+      const got = r.map((c) => `${c.name}:${c.status}`).join(", ");
+      if (got !== "Zed Idle Co:inactive, Zed Live Co:active, Zed Prospect Co:prospect") throw new Error(got);
+      if (Object.keys(r[0]).sort().join(",") !== "id,mc_number,name,status") throw new Error(`keys ${Object.keys(r[0])}`);
+    } finally {
+      await setMemberAAccess(ctx, {});
+      void access;
+    }
+  });
+
+  await check("load_list carries the truck's and the trailer's status (null without one)", async () => {
+    const t = await newTruck();
+    const r = await newTrailer();
+    const withUnits = await ltNew(ctx, { extra: { truck_id: t, trailer_id: r } });
+    const without = await ltNew(ctx, { crew: false });
+    loadMust(await svc.from("trucks").update({ status: "needs_repair" }).eq("id", t).select("id").single(), "truck status");
+    loadMust(await svc.from("trailers").update({ status: "out_of_service" }).eq("id", r).select("id").single(), "trailer status");
+    const rows = ltOk(await u.viewerA.db.from("load_list").select("id, truck_status, trailer_status").eq("organization_id", A).in("id", [withUnits, without]));
+    const by = Object.fromEntries(rows.map((x) => [x.id, x]));
+    if (by[withUnits]?.truck_status !== "needs_repair" || by[withUnits]?.trailer_status !== "out_of_service") throw new Error(JSON.stringify(by[withUnits]));
+    if (by[without]?.truck_status !== null || by[without]?.trailer_status !== null) throw new Error(JSON.stringify(by[without]));
+  });
+
+  for (const [T, kind] of [["drivers", "driver"], ["trucks", "truck"], ["trailers", "trailer"]]) {
+    await check(`archiving a ${kind} on a booked or active load is refused (${kind}_on_active_load, the load number in the detail), for the owner and for a ${T} editor without loads`, async () => {
+      const unit = kind === "driver" ? await newDriver() : kind === "truck" ? await newTruck() : await newTrailer();
+      const booked = await ltNew(ctx, { crew: false, extra: { [`${kind}_id`]: unit } });
+      const number = (await ltRow(ctx, booked)).load_number;
+      refusedWith(await archive(u.ownerA.db, T, unit), `${kind}_on_active_load`, number);
+      await setMemberAAccess(ctx, { [T]: "edit" });
+      try {
+        refusedWith(await archive(u.memberA.db, T, unit), `${kind}_on_active_load`, number);
+      } finally {
+        await setMemberAAccess(ctx, {});
+      }
+      if ((await svc.from(T).select("archived_at").eq("id", unit).single()).data.archived_at !== null) throw new Error("archived");
+    });
+  }
+
+  await check("an active (en route) load holds its crew too; a cancelled or delivered one does not", async () => {
+    const d = await newDriver();
+    const t = await newTruck();
+    const r = await newTrailer();
+    const id = await ltNew(ctx, { extra: { driver_id: d, truck_id: t, trailer_id: r } });
+    await ltWalk(ctx, id, 1);
+    const number = (await ltRow(ctx, id)).load_number;
+    refusedWith(await archive(u.ownerA.db, "trucks", t), "truck_on_active_load", number);
+    ltOk(await ltCancel(ctx, id), "cancel");
+    ltOk(await archive(u.ownerA.db, "trucks", t), "archive after cancel");
+    // Delivered: walk a fresh load to the end.
+    const d2 = await newDriver();
+    const t2 = await newTruck();
+    const id2 = await ltNew(ctx, { extra: { driver_id: d2, truck_id: t2 } });
+    await ltWalk(ctx, id2, 6);
+    if ((await ltRow(ctx, id2)).status !== "delivered") throw new Error(`not delivered: ${(await ltRow(ctx, id2)).status}`);
+    ltOk(await archive(u.ownerA.db, "drivers", d2), "archive driver after delivery");
+    ltOk(await archive(u.ownerA.db, "trucks", t2), "archive truck after delivery");
+    // Restoring is never refused, and an already archived unit's further updates are not judged again.
+    ltOk(await u.ownerA.db.from("trucks").update({ archived_at: null }).eq("id", t2).select("id"), "restore");
+    void r;
+    void d;
+  });
+
+  await check("race, 24 rounds: archiving a truck against assign_load putting it on a booked load — archived and assign refused (asset_archived), or assigned and archive refused (truck_on_active_load)", async () => {
+    const outcomes = { "archived, assign refused": 0, "assigned, archive refused": 0 };
+    for (let round = 0; round < 24; round++) {
+      const t = await newTruck();
+      const id = await ltNew(ctx, { crew: false });
+      const { updated_at } = await ltRow(ctx, id);
+      const [a, z] = await Promise.all([
+        u.ownerA.db.rpc("assign_load", { p_org: A, p_load_id: id, p_expected_updated_at: updated_at, p_driver_id: fx.drivers[2], p_truck_id: t, p_trailer_id: null }),
+        archive(u.ownerA.db, "trucks", t),
+      ]);
+      const assigned = !a.error;
+      const archived = !z.error;
+      if (assigned && archived) throw new Error(`round ${round}: both succeeded`);
+      if (!assigned && !archived) throw new Error(`round ${round}: both refused: ${a.error.message} / ${z.error.message}`);
+      if (assigned && z.error.message !== "truck_on_active_load") throw new Error(`round ${round}: archive refused with ${z.error.code} ${z.error.message}`);
+      if (archived && ltCode(a) !== "asset_archived") throw new Error(`round ${round}: assign refused with ${a.error.code} ${a.error.message}`);
+      outcomes[assigned ? "assigned, archive refused" : "archived, assign refused"]++;
+      // Free the load for the next round's driver: cancel it.
+      if (assigned) ltOk(await ltCancel(ctx, id), "cancel");
+    }
+    console.log(`  race outcomes: ${JSON.stringify(outcomes)}`);
   });
 }
 

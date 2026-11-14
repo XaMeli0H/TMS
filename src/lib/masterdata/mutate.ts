@@ -20,9 +20,16 @@ export interface MutationCtx {
   organizationId: string;
 }
 
-type PgError = { code?: string; message: string };
+type PgError = { code?: string; message: string; details?: string | null };
+
+/** The archive refusals the database itself raises (migration 0008, refuse_archive_on_active_load); the load number is the detail. */
+const DB_ARCHIVE_CODES: readonly string[] = ["driver_on_active_load", "truck_on_active_load", "trailer_on_active_load"];
 
 function failed(t: EntityTable, error: PgError, what: string): MutationResult {
+  if (DB_ARCHIVE_CODES.includes(error.message)) {
+    console.error(`[masterdata] ${what} ${t.table} refused: ${error.message} (load ${error.details ?? "?"})`);
+    return { ok: false, state: { error: error.message } };
+  }
   const f = fieldErrorFromPg(error, t.constraints);
   if (f) return { ok: false, state: { fieldErrors: { [f.field]: f.code } } };
   console.error(`[masterdata] ${what} ${t.table} failed:`, error.code, error.message);

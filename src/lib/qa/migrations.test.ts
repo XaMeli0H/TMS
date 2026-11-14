@@ -3,7 +3,7 @@
 // the same rules by execution; this file catches a forgotten line before that.
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { CASES } from "../../../scripts/qa-rls.cases.mjs";
+import { CASES, OWNER_RIGHTS_VIEWS } from "../../../scripts/qa-rls.cases.mjs";
 
 const DIR = "supabase/migrations";
 const files = existsSync(DIR) ? readdirSync(DIR).filter((f) => f.endsWith(".sql")).sort() : [];
@@ -156,76 +156,151 @@ it("uses verified_uid(), never auth.uid(), inside policies and helpers", () => {
   expect(rest).not.toMatch(/auth\.uid\s*\(/i);
 });
 
-// ── Functions and views (final review D-I4, A-Minor 1) ─────────────────────
-// A security definer function runs with the owner's rights: it must pin an
-// empty search_path (every name qualified) and state who may execute it (a
-// revoke from public, then a grant or an explicit revoke from authenticated).
-// A view without security_invoker reads with the owner's rights: only the
-// allow-listed owner-rights views below may do that, each with its reason and
-// the qa-rls case that proves its room gate.
+// ── Functions and views (final review D-I4, A-Minor 1; fix round 1, review I4) ──
+// A security definer function or procedure runs with the owner's rights: it
+// must pin search_path to exactly '' (every name qualified) and state who may
+// execute it (a revoke from public, then a grant or an explicit revoke from
+// authenticated). Making a function definer, or giving it another path, later
+// with `alter function` is refused outright. A view or materialized view that
+// is not security_invoker reads with the owner's rights: only the allow-listed
+// owner-rights views (OWNER_RIGHTS_VIEWS in scripts/qa-rls.cases.mjs, each with
+// its reason and the qa-rls case that proves its room gate) may do that, in
+// schema public. Any schema is read. The live catalog is asserted the same way
+// by the qa-rls case "catalog" (catalogCase).
 
-/** Owner-rights views: why each one bypasses the caller's RLS, and the qa-rls case function that proves its gate. */
-const OWNER_RIGHTS_VIEWS: Record<string, { reason: string; qaCase: string }> = {
-  load_list: { reason: "a loads viewer needs the customer, places, crew and member names of a load without the rights of those modules; gated on module_org_ids('loads')", qaCase: "loadViewsCase" },
-  load_stop_list: { reason: "the stops of a load with their place names and zones for any loads viewer; gated on module_org_ids('loads')", qaCase: "loadViewsCase" },
-  load_event_list: { reason: "status history with the names of current and former members (room_actor_name); gated on module_org_ids('loads')", qaCase: "loadEventNamesCase" },
-  live_truck_list: { reason: "the live map joins trucks, positions, drivers, hours and loads for any dispatch viewer; gated per room on module_org_ids('dispatch')", qaCase: "liveTruckListCase" },
-};
+/** A possibly schema-qualified, possibly quoted name: [schema or null, name], lower case. */
+const QNAME = String.raw`((?:"[^"]+"|\w+)(?:\s*\.\s*(?:"[^"]+"|\w+))?)`;
+function splitName(q: string): { schema: string | null; name: string } {
+  const parts = q.split(/\s*\.\s*/).map((x) => x.replace(/^"|"$/g, "").toLowerCase());
+  return parts.length === 2 ? { schema: parts[0], name: parts[1] } : { schema: null, name: parts[0] };
+}
+const label = (n: { schema: string | null; name: string }) => (n.schema && n.schema !== "public" ? `${n.schema}.${n.name}` : n.name);
+/** A pattern for one function's name as revoke and grant lines may write it (public is the default schema). */
+function namePattern(n: { schema: string | null; name: string }): string {
+  const schema = n.schema && n.schema !== "public" ? String.raw`"?${n.schema}"?\s*\.\s*` : String.raw`(?:"?public"?\s*\.\s*)?`;
+  return String.raw`${schema}"?${n.name}"?`;
+}
 
-type FnDef = { file: string; name: string; attrs: string };
+type FnDef = { name: { schema: string | null; name: string }; attrs: string };
 
-/** Every `create [or replace] function public.x(...)` with the text outside its body (header and tail): where security, search_path and language are stated. */
-function functionDefs(text: string, file = ""): FnDef[] {
+/** End of a single-quoted literal starting at `i` (the opening quote): the index after its closing quote. */
+function quotedEnd(text: string, i: number): number {
+  for (let j = i + 1; j < text.length; j++) {
+    if (text[j] === "'") {
+      if (text[j + 1] === "'") j++;
+      else return j + 1;
+    }
+  }
+  return text.length;
+}
+
+/**
+ * Every `create [or replace] function|procedure <name>(…)` with the text outside
+ * its body (header and tail), where security, search_path and language are
+ * stated. Bodies may be dollar-quoted, single-quoted or `begin atomic … end`.
+ */
+function functionDefs(text: string): FnDef[] {
   const out: FnDef[] = [];
-  const head = /create\s+(?:or\s+replace\s+)?function\s+(?:public\.)?"?(\w+)"?\s*\(/gi;
+  const head = new RegExp(String.raw`create\s+(?:or\s+replace\s+)?(?:function|procedure)\s+${QNAME}\s*\(`, "gi");
   for (let m = head.exec(text); m; m = head.exec(text)) {
     const start = m.index;
-    const as = /\bas\s+(\$\w*\$)/gi;
-    as.lastIndex = head.lastIndex;
-    const a = as.exec(text);
-    if (!a) continue;
-    const bodyEnd = text.indexOf(a[1], as.lastIndex);
-    if (bodyEnd < 0) continue;
-    const afterBody = bodyEnd + a[1].length;
-    const semi = text.indexOf(";", afterBody);
-    out.push({ file, name: m[1].toLowerCase(), attrs: text.slice(start, a.index) + " " + text.slice(afterBody, semi < 0 ? undefined : semi) });
-    head.lastIndex = afterBody;
+    const rest = text.slice(head.lastIndex);
+    const dollar = /\bas\s+(\$\w*\$)/i.exec(rest);
+    const single = /\bas\s+'/i.exec(rest);
+    const atomic = /\bbegin\s+atomic\b/i.exec(rest);
+    const firstSemi = rest.indexOf(";");
+    const candidates = [dollar, single, atomic].filter((x): x is RegExpExecArray => !!x && (firstSemi < 0 || x.index < firstSemi || x === dollar || x === atomic));
+    const body = candidates.sort((a, b) => a.index - b.index)[0];
+    let bodyStart: number;
+    let bodyEnd: number;
+    if (!body) {
+      bodyStart = bodyEnd = head.lastIndex + (firstSemi < 0 ? rest.length : firstSemi);
+    } else if (body === dollar) {
+      bodyStart = head.lastIndex + body.index;
+      const open = bodyStart + body[0].length;
+      const close = text.indexOf(body[1], open);
+      bodyEnd = close < 0 ? text.length : close + body[1].length;
+    } else if (body === single) {
+      bodyStart = head.lastIndex + body.index;
+      bodyEnd = quotedEnd(text, bodyStart + body[0].length - 1);
+    } else {
+      bodyStart = head.lastIndex + body.index;
+      const end = /\bend\s*;/i.exec(text.slice(bodyStart));
+      bodyEnd = end ? bodyStart + end.index + end[0].length - 1 : text.length;
+    }
+    const semi = text.indexOf(";", bodyEnd);
+    const stop = semi < 0 ? text.length : semi;
+    out.push({ name: splitName(m[1]), attrs: text.slice(start, bodyStart) + " " + text.slice(bodyEnd, stop) });
+    head.lastIndex = Math.max(stop, head.lastIndex);
   }
   return out;
 }
 
 const isDefiner = (f: FnDef) => /\bsecurity\s+definer\b/i.test(f.attrs);
-const pinsEmptyPath = (f: FnDef) => /\bset\s+search_path\s*(?:=|to)\s*''/i.test(f.attrs);
+/** Every value a `set search_path` clause gives, as written ("''", "'', public", "public"). */
+const PATH_VALUE = String.raw`((?:'(?:[^']|'')*'|"[^"]*"|[\w$]+)(?:\s*,\s*(?:'(?:[^']|'')*'|"[^"]*"|[\w$]+))*)`;
+function searchPaths(text: string): string[] {
+  return [...text.matchAll(new RegExp(String.raw`\bset\s+search_path\s*(?:=|\bto\b)\s*${PATH_VALUE}`, "gi"))].map((m) => m[1].replace(/\s+/g, ""));
+}
+const pinsEmptyPath = (f: FnDef) => {
+  const paths = searchPaths(f.attrs);
+  return paths.length > 0 && paths.every((p) => p === "''");
+};
 
-/** Definer functions without `set search_path = ''`, or without a revoke from public plus an explicit decision for authenticated. */
-function definerProblems(text: string, file = ""): string[] {
+/** Definer functions without `set search_path = ''` alone, or without a revoke from public plus an explicit decision for authenticated. */
+function definerProblems(text: string): string[] {
   const problems: string[] = [];
-  for (const f of functionDefs(text, file).filter(isDefiner)) {
-    if (!pinsEmptyPath(f)) problems.push(`${f.name}: security definer without set search_path = ''`);
-    const revokes = [...text.matchAll(new RegExp(String.raw`revoke\s+(?:all|execute)[^;]*?\bon\s+function\s+(?:public\.)?${f.name}\s*\([^;]*?\bfrom\s+([^;]*)`, "gi"))].map((m) => m[1]);
+  for (const f of functionDefs(text).filter(isDefiner)) {
+    const n = label(f.name);
+    if (!pinsEmptyPath(f)) problems.push(`${n}: security definer without set search_path = '' (exactly)`);
+    const name = namePattern(f.name);
+    const revokes = [...text.matchAll(new RegExp(String.raw`revoke\s+(?:all(?:\s+privileges)?|execute)\s+on\s+(?:function|procedure|routine)\s+${name}\s*\([^;]*?\bfrom\s+([^;]*)`, "gi"))].map((m) => m[1]);
     const fromPublic = revokes.some((r) => /\bpublic\b/i.test(r));
     const decided =
       revokes.some((r) => /\bauthenticated\b/i.test(r)) ||
-      new RegExp(String.raw`grant\s+execute\s+on\s+function\s+(?:public\.)?${f.name}\s*\([^;]*\bto\s+[^;]*\b(?:authenticated|service_role)\b`, "i").test(text);
-    if (!fromPublic || !decided) problems.push(`${f.name}: security definer without revoke from public and an explicit grant or revoke for authenticated`);
+      new RegExp(String.raw`grant\s+(?:all(?:\s+privileges)?|execute)\s+on\s+(?:function|procedure|routine)\s+${name}\s*\([^;]*\bto\s+[^;]*\b(?:authenticated|service_role)\b`, "i").test(text);
+    if (!fromPublic || !decided) problems.push(`${n}: security definer without revoke from public and an explicit grant or revoke for authenticated`);
+  }
+  // A function made definer, or given another path, after its creation escapes the checks above.
+  for (const m of text.matchAll(new RegExp(String.raw`alter\s+(?:function|procedure|routine)\s+${QNAME}\s*(?:\([^)]*\))?([^;]*)`, "gi"))) {
+    const n = label(splitName(m[1]));
+    if (/\bsecurity\s+definer\b/i.test(m[2])) problems.push(`${n}: alter … security definer (declare it in create function, where it is checked)`);
+    if (searchPaths(m[2]).some((p) => p !== "''") || /\breset\s+(?:search_path|all)\b/i.test(m[2])) problems.push(`${n}: alter … search_path other than ''`);
   }
   return problems;
 }
 
-/** Views that are neither security_invoker = true nor on the owner-rights allow-list. */
+/** Views and materialized views that are neither security_invoker = true nor on the owner-rights allow-list (schema public only). */
 function viewProblems(text: string, allow: Record<string, unknown> = OWNER_RIGHTS_VIEWS): string[] {
   const problems: string[] = [];
-  const re = /create\s+(?:or\s+replace\s+)?view\s+(?:public\.)?"?(\w+)"?\s*(?:with\s*\(([^)]*)\))?\s*as\b/gi;
-  for (const m of text.matchAll(re)) {
-    const name = m[1].toLowerCase();
-    const invoker = /security_invoker\s*=\s*(?:true|on|1)\b/i.test(m[2] ?? "");
-    if (!invoker && !(name in allow)) problems.push(`${name}: owner-rights view not on the allow-list`);
+  const allowed = (n: { schema: string | null; name: string }) => (n.schema === null || n.schema === "public") && Object.hasOwn(allow, n.name);
+  const head = new RegExp(String.raw`create\s+(?:or\s+replace\s+)?((?:(?:temp|temporary|recursive|materialized)\s+)*)view\s+(?:if\s+not\s+exists\s+)?${QNAME}`, "gi");
+  for (const m of text.matchAll(head)) {
+    const n = splitName(m[2]);
+    // The text between the name and the query's `as` (column list, using, with (…), tablespace).
+    let i = m.index + m[0].length;
+    let depth = 0;
+    for (; i < text.length; i++) {
+      const c = text[i];
+      if (c === "(") depth++;
+      else if (c === ")") depth--;
+      else if (depth === 0 && /\bas\b/i.test(text.slice(i, i + 3)) && /\W/.test(text[i - 1] ?? " ")) break;
+    }
+    const prefix = text.slice(m.index + m[0].length, i);
+    const options = /\bwith\s*\(([^)]*)\)/i.exec(prefix)?.[1] ?? "";
+    const invoker = !/materialized/i.test(m[1]) && /security_invoker\s*(?:=\s*(?:true|on|1|'true'|'on')\b|(?=\s*(?:,|$)))/i.test(options);
+    if (!invoker && !allowed(n)) problems.push(`${label(n)}: owner-rights ${/materialized/i.test(m[1]) ? "materialized view" : "view"} not on the allow-list`);
+  }
+  for (const m of text.matchAll(new RegExp(String.raw`alter\s+(materialized\s+)?view\s+(?:if\s+exists\s+)?${QNAME}\s+(set|reset)\s*\(([^)]*)\)`, "gi"))) {
+    const n = splitName(m[2]);
+    const off = m[3].toLowerCase() === "reset" ? /security_invoker/i.test(m[4]) : /security_invoker\s*=\s*(?:false|off|0|'false'|'off')\b/i.test(m[4]);
+    if (off && !allowed(n)) problems.push(`${label(n)}: alter view turns security_invoker off`);
   }
   return problems;
 }
 
 describe("functions and views: the scanner itself (non-vacuity)", () => {
-  it("flags a definer without an empty search_path, with search_path = public, or without revokes", () => {
+  it("flags a definer without an empty search_path, with search_path = public or '', public, or without revokes", () => {
     const leak = `
       create function public.zz_leak(p_org uuid) returns setof uuid language sql security definer as $$ select p_org $$;
       grant execute on function public.zz_leak(uuid) to authenticated;
@@ -242,40 +317,98 @@ describe("functions and views: the scanner itself (non-vacuity)", () => {
       create or replace function public.zz_tail() returns int as $$ select 1 $$ language sql security definer set search_path = '';
       revoke all on function public.zz_tail() from public, anon, authenticated;
       create function public.zz_invoker() returns int language sql as $$ select 1 $$;
+      create function public.zz_two() returns int language sql security definer set search_path = '', public as $$ select 1 $$;
+      revoke all on function public.zz_two() from public, anon, authenticated;
     `;
     expect(definerProblems(leak)).toEqual([
-      "zz_leak: security definer without set search_path = ''",
+      "zz_leak: security definer without set search_path = '' (exactly)",
       "zz_leak: security definer without revoke from public and an explicit grant or revoke for authenticated",
-      "zz_public: security definer without set search_path = ''",
+      "zz_public: security definer without set search_path = '' (exactly)",
       "zz_norevoke: security definer without revoke from public and an explicit grant or revoke for authenticated",
+      "zz_two: security definer without set search_path = '' (exactly)",
     ]);
   });
 
-  it("flags an owner-rights view that is not allow-listed", () => {
+  it("flags the forms review I4 found unflagged: single-quoted and atomic bodies, procedures, other schemas, quoted names, alter function", () => {
+    const forms = `
+      create function public.zz_quoted() returns int language sql security definer as 'select 1';
+      grant execute on function public.zz_quoted() to authenticated;
+      create function public.zz_quoted_ok() returns int language sql security definer set search_path = '' as 'select ''a''; select 2';
+      revoke all on function public.zz_quoted_ok() from public, anon, authenticated;
+      create function public.zz_atomic() returns int language sql security definer
+      begin atomic select 1; end;
+      grant execute on function public.zz_atomic() to authenticated;
+      create procedure public.zz_proc() language plpgsql security definer as $$ begin null; end; $$;
+      create or replace function private.zz_other() returns int language sql security definer as $$ select 1 $$;
+      create function "public"."ZZ_Quoted_Name"() returns int language sql security definer as $$ select 1 $$;
+      create function public.zz_altered() returns int language sql set search_path = '' as $$ select 1 $$;
+      alter function public.zz_altered() security definer;
+      alter function public.zz_altered() set search_path = public;
+      alter function public.zz_reset() reset search_path;
+      alter function public.zz_fine() set search_path = '';
+    `;
+    expect(definerProblems(forms)).toEqual([
+      "zz_quoted: security definer without set search_path = '' (exactly)",
+      "zz_quoted: security definer without revoke from public and an explicit grant or revoke for authenticated",
+      "zz_atomic: security definer without set search_path = '' (exactly)",
+      "zz_atomic: security definer without revoke from public and an explicit grant or revoke for authenticated",
+      "zz_proc: security definer without set search_path = '' (exactly)",
+      "zz_proc: security definer without revoke from public and an explicit grant or revoke for authenticated",
+      "private.zz_other: security definer without set search_path = '' (exactly)",
+      "private.zz_other: security definer without revoke from public and an explicit grant or revoke for authenticated",
+      "zz_quoted_name: security definer without set search_path = '' (exactly)",
+      "zz_quoted_name: security definer without revoke from public and an explicit grant or revoke for authenticated",
+      "zz_altered: alter … security definer (declare it in create function, where it is checked)",
+      "zz_altered: alter … search_path other than ''",
+      "zz_reset: alter … search_path other than ''",
+    ]);
+  });
+
+  it("flags an owner-rights view that is not allow-listed, in any form", () => {
     const views = `
       create view public.zz_owner as select 1;
       create or replace view public.zz_barrier with (security_barrier = true) as select 1;
       create view public.zz_invoker with (security_invoker = true) as select 1;
+      create view public.zz_cols (a, b) as select 1, 2;
+      create view public.zz_cols_ok (a, b) with (security_invoker = true) as select 1, 2;
+      create view public.zz_false with (security_invoker = false) as select 1;
+      create materialized view public.zz_mat as select 1;
+      create view private.zz_other as select 1;
+      create view private.load_list as select 1;
+      alter view public.zz_invoker set (security_invoker = false);
+      alter view public.zz_cols_ok reset (security_invoker);
+      alter view public.zz_invoker set (security_barrier = true);
       create view public.load_list with (security_invoker = false, security_barrier = true) as select 1;
+      alter view public.load_list set (security_invoker = false);
     `;
-    expect(viewProblems(views)).toEqual(["zz_owner: owner-rights view not on the allow-list", "zz_barrier: owner-rights view not on the allow-list"]);
+    expect(viewProblems(views)).toEqual([
+      "zz_owner: owner-rights view not on the allow-list",
+      "zz_barrier: owner-rights view not on the allow-list",
+      "zz_cols: owner-rights view not on the allow-list",
+      "zz_false: owner-rights view not on the allow-list",
+      "zz_mat: owner-rights materialized view not on the allow-list",
+      "private.zz_other: owner-rights view not on the allow-list",
+      "private.load_list: owner-rights view not on the allow-list",
+      "zz_invoker: alter view turns security_invoker off",
+      "zz_cols_ok: alter view turns security_invoker off",
+    ]);
   });
 });
 
 it("finds the definer functions and views of the migrations", () => {
   expect(functionDefs(sql).filter(isDefiner).length).toBeGreaterThan(20);
-  expect(functionDefs(sql).some((f) => f.name === "verified_uid" && isDefiner(f))).toBe(true);
+  expect(functionDefs(sql).some((f) => f.name.name === "verified_uid" && isDefiner(f))).toBe(true);
 });
 
 it("pins search_path = '' and states execute rights on every security definer function", () => {
-  const problems = files.flatMap((f) => definerProblems(stripComments(raw.get(f)!), f).map((p) => `${f}: ${p}`));
+  const problems = files.flatMap((f) => definerProblems(stripComments(raw.get(f)!)).map((p) => `${f}: ${p}`));
   expect(problems).toEqual([]);
 });
 
 it("makes every view security_invoker, or lists it as an owner-rights view with a reason and a qa-rls case", () => {
   expect(viewProblems(sql)).toEqual([]);
   const cases = readFileSync("scripts/qa-rls.cases.mjs", "utf8");
-  for (const [view, { reason, qaCase }] of Object.entries(OWNER_RIGHTS_VIEWS)) {
+  for (const [view, { reason, qaCase }] of Object.entries(OWNER_RIGHTS_VIEWS as Record<string, { reason: string; qaCase: string }>)) {
     expect(reason.length, view).toBeGreaterThan(20);
     expect(sql, `${view} is not created by any migration: drop it from the allow-list`).toMatch(new RegExp(String.raw`create\s+(?:or\s+replace\s+)?view\s+(?:public\.)?${view}\b`, "i"));
     expect(cases, `${view}: the named qa case ${qaCase} must exist`).toMatch(new RegExp(String.raw`async function ${qaCase}\s*\(`));
