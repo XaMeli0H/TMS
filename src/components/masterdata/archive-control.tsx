@@ -11,14 +11,15 @@ import type { DetailCtx } from "./master-list-page";
 export type ArchiveEntity = "driver" | "truck" | "trailer" | "customer" | "place" | "team";
 
 /**
- * What archiving does to each kind of record, in the confirmation. A driver,
- * truck or trailer loses its open equipment assignments (the database closes
- * them), and Restore does not bring them back.
+ * What archiving does to each kind of record, in the confirmation, and only
+ * what is true: a driver, truck or trailer loses its open equipment
+ * assignments if it has any (the database closes them), and Restore does not
+ * bring them back; an archived truck is not on the live map (live_truck_list).
  */
 export const ARCHIVE_CONSEQUENCE: Record<ArchiveEntity, string> = {
-  driver: "Their truck and trailer are released now. Restore brings the driver back, not the truck and trailer.",
-  truck: "It is released from its driver now. Restore brings the truck back, not the driver assignment.",
-  trailer: "It is released from its driver now. Restore brings the trailer back, not the driver assignment.",
+  driver: "Any truck or trailer they hold is released. Restore brings the driver back, not the truck and trailer.",
+  truck: "If a driver holds it, it is released. It leaves the live map. Restore brings the truck back, not the driver assignment.",
+  trailer: "If a driver holds it, it is released. Restore brings the trailer back, not the driver assignment.",
   customer: "It can no longer be chosen for a load. Loads that name it keep it. Restore brings it back.",
   place: "It can no longer be chosen as a stop. Loads that use it keep it. Restore brings it back.",
   team: "It can no longer be chosen for a driver. Its drivers keep it on file. Restore brings it back.",

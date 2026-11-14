@@ -110,10 +110,28 @@ function sameText(a: string, b: string): boolean {
  * within its own height inside the viewport.
  */
 export function Combobox(props: ComboProps): ReactNode {
-  return (
+  const field = (describedBy?: string) => (
     <Field label={props.label} name={props.name} error={props.error}>
-      <ComboControl {...props} />
+      <ComboControl {...props} aria-describedby={describedBy} />
     </Field>
+  );
+  // Nothing to choose from at all, and the user may add one: the link is also the field's hint, below
+  // the field and outside the popup, so the keyboard and a screen reader can reach it (fix round 1).
+  const e = props.empty;
+  const hint = e?.under && (typeof props.search === "function" || (props.options ?? []).length === 0) ? e.under : null;
+  if (!hint) return field();
+  const hintId = `${props.name}-empty-hint`;
+  return (
+    <div className="flex flex-col gap-1">
+      {field([props.error ? `${props.name}-error` : null, hintId].filter(Boolean).join(" "))}
+      <p id={hintId} className="m-0 text-secondary text-muted">
+        Add one under{" "}
+        <Link href={hint.href} className="font-[550] text-text2 underline underline-offset-2 hover:text-text">
+          {hint.label}
+        </Link>
+        .{e?.note ? ` ${e.note}` : null}
+      </p>
+    </div>
   );
 }
 

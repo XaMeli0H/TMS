@@ -12,7 +12,7 @@ import { Pill } from "@/components/ui/pill";
 import { StatusDot, type StatusTone } from "@/components/ui/status-dot";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess, type OrgSessionContext } from "@/lib/auth/session";
-import { formatDayTime } from "@/lib/format/datetime";
+import { formatCsvDateTime, formatDayTime } from "@/lib/format/datetime";
 import { loadTablePrefs } from "@/lib/grid/prefs";
 import { pageRange } from "@/lib/grid/query";
 import { gridHref, parseGridState } from "@/lib/grid/url-state";
@@ -53,7 +53,7 @@ function columns(tz: string): ColumnDef<TeamMember>[] {
       ),
       csv: (m) => STATUS_LABEL[m.status],
     },
-    { key: "last_sign_in", header: "Last sign-in", width: 160, sortable: true, cell: (m) => lastSignIn(m.lastSignInAt, tz), csv: (m) => m.lastSignInAt ?? "" },
+    { key: "last_sign_in", header: "Last sign-in", width: 160, sortable: true, cell: (m) => lastSignIn(m.lastSignInAt, tz), csv: (m) => (m.lastSignInAt ? formatCsvDateTime(m.lastSignInAt, tz) : "") },
   ];
 }
 

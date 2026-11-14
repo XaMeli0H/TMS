@@ -1030,3 +1030,34 @@ describe("Combobox, nothing to choose from at all", () => {
     expect(within(popup()).getByText("No matches")).toBeInTheDocument();
   });
 });
+
+// ── Fix round 1, ruling 3: the "add one" link is reachable, as the field's hint ──
+describe("Combobox, the empty room's link as the field's hint", () => {
+  const EMPTY = { text: "No customers yet.", under: { label: "Customers", href: "/customers?new=1" }, note: "Your entries here are not kept." };
+
+  it("an async picker told the room has none: a real link below the field, outside the popup, described by the field", () => {
+    render(<Combobox name="customer_id" label="Customer" value={null} search={async () => []} empty={EMPTY} />);
+    const link = screen.getByRole("link", { name: "Customers" });
+    expect(link).toHaveAttribute("href", "/customers?new=1");
+    expect(link).not.toHaveAttribute("tabindex");
+    expect(popup().contains(link)).toBe(false);
+    const hint = link.closest("p") as HTMLElement;
+    expect(hint).toHaveTextContent("Add one under Customers. Your entries here are not kept.");
+    expect(input().getAttribute("aria-describedby")?.split(" ")).toContain(hint.id);
+  });
+
+  it("a fixed list shows it only while it has no options; no right to add, no hint", () => {
+    const { unmount } = render(<Combobox name="truck_id" label="Truck" value={null} options={UNITS} empty={EMPTY} />);
+    expect(screen.queryByRole("link")).toBeNull();
+    unmount();
+    render(<Combobox name="truck_id" label="Truck" value={null} options={[]} empty={{ text: "No trucks to choose from." }} />);
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(input()).not.toHaveAttribute("aria-describedby");
+  });
+
+  it("the popup still says the whole sentence, as before", () => {
+    render(<Combobox name="customer_id" label="Customer" value={null} search={async () => []} empty={EMPTY} />);
+    fireEvent.click(input());
+    expect(popup()).toHaveTextContent("No customers yet. Add one under Customers. Your entries here are not kept.");
+  });
+});

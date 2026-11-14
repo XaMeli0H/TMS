@@ -74,7 +74,7 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
   const empty = anyLoads ? (
     <EmptyState title="Nothing in this view" body="Try another tab." />
   ) : (
-    <LoadsEmpty newLoad={newLoad} stock={stock} canOpen={{ customers: hasModuleAccess(session, "customers", "view"), places: hasModuleAccess(session, "places", "view") }} />
+    <LoadsEmpty newLoad={newLoad} stock={stock} canAdd={{ customers: hasModuleAccess(session, "customers", "edit"), places: hasModuleAccess(session, "places", "edit") }} />
   );
 
   // ── Task 6: the load card and its dialogs ─────────────────────────────────

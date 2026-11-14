@@ -283,14 +283,14 @@ describe("LoadCard", () => {
 
   it("says in one muted line when the crew is not active, without blocking (fix wave W2)", () => {
     const { unmount } = card(detail({ load: { driver_status: "suspended" } }));
-    const line = screen.getByText("Driver suspended");
+    const line = screen.getByText("Driver: suspended");
     expect(line).toHaveClass("text-muted");
     expect(screen.queryByText("Reassign before the next step.")).toBeNull();
     expect(screen.getByRole("button", { name: "Arrived at receiver" })).toBeEnabled();
     unmount();
     // Unit statuses are read when the list row carries them.
     card(detail({ load: { driver_status: "pre_hire", truck_status: "out_of_service", trailer_status: "needs_repair" } as Partial<LoadListRow> }));
-    expect(screen.getByText("Driver pre-hire · truck out of service · trailer needs repair")).toBeInTheDocument();
+    expect(screen.getByText("Driver: pre-hire · truck: out of service · trailer: needs repair")).toBeInTheDocument();
   });
 
   it("no crew line for an active crew, nor beside the Terminated pill", () => {
@@ -298,7 +298,7 @@ describe("LoadCard", () => {
     expect(screen.queryByText(/^Driver /)).toBeNull();
     unmount();
     card(detail({ load: { driver_status: "terminated" } }));
-    expect(screen.queryByText(/^Driver terminated/)).toBeNull();
+    expect(screen.queryByText(/^Driver: terminated/)).toBeNull();
   });
 
   it("a delivered load says billing is switched off to someone who would otherwise bill (fix wave W2)", () => {
@@ -875,6 +875,18 @@ describe("fix round 1: URLs, labels and the posted notes (rulings 8, 9)", () => 
     const b = screen.getByRole("button", { name: "Arrived at receiver" });
     expect(b).toBeDisabled();
     expect(b).toHaveAccessibleDescription(/Reassign before the next step\./);
+  });
+
+  it("empty crew pickers say there is nothing to choose from (fix round 1, ruling 5)", async () => {
+    vi.mocked(getLoadDetail).mockReset().mockResolvedValue(detail({ load: { driver_id: null, driver_name: null, truck_id: null, truck_unit: null, trailer_id: null, trailer_unit: null } }));
+    vi.mocked(getLoadFormOptions).mockReset().mockResolvedValue({ drivers: [], trucks: [], trailers: [], members: [] });
+    await dialogs({ loads: "edit" }, { assign: "1" });
+    for (const [label, text] of [["Driver", "No drivers to choose from."], ["Truck", "No trucks to choose from."], ["Trailer", "No trailers to choose from."]]) {
+      const box = screen.getByRole("combobox", { name: label });
+      fireEvent.click(box);
+      expect(document.getElementById(box.getAttribute("aria-controls")!)!.parentElement).toHaveTextContent(text);
+      fireEvent.click(box);
+    }
   });
 
   it("the assign dialog's footer link reads Close", async () => {

@@ -20,27 +20,39 @@ export interface LoadColumnExtension {
 
 const dash = <span className="text-muted">—</span>;
 
-/** The mockup's cell: a main line and a muted sub-line, each cut with an ellipsis (the widths below fit a dated time). */
-function Lines({ main, sub }: { main: ReactNode; sub?: ReactNode }) {
+/**
+ * The mockup's cell: a main line and a muted sub-line. The main line is cut
+ * with an ellipsis; a time sub-line (`wrap`) is never cut: it wraps (TimeText).
+ */
+function Lines({ main, sub, wrap = false }: { main: ReactNode; sub?: ReactNode; wrap?: boolean }) {
   return (
     <>
       <div className="overflow-hidden text-ellipsis">{main}</div>
-      {sub ? <div className="overflow-hidden text-ellipsis text-secondary text-muted">{sub}</div> : null}
+      {sub ? <div className={wrap ? "text-secondary text-muted" : "overflow-hidden text-ellipsis text-secondary text-muted"}>{sub}</div> : null}
     </>
   );
 }
 
+/** "Mon 11/23 22:00 – Tue 11/24 02:00" → ["Mon 11/23", "22:00 –", "Tue 11/24", "02:00"]: the places a time line may break, before a time and after the dash. */
+export const timePieces = (text: string): string[] => text.split(/ (?=\d{2}:\d{2})|(?<=–) /);
+
 /**
- * A delivery window across two days ("Mon 11/16 22:00 – Tue 11/17 02:00") is
- * too long for the column: it breaks after the dash onto a second line
- * instead of being cut. One day's window stays on one line.
+ * A shown time that wraps instead of being cut (fix round 1, ruling 1). The
+ * columns are sized for the common string ("Wed 11/18 14:00", "Mon 11/23
+ * 07:00–14:00"); a date with a year or a window across two days breaks at the
+ * space before a time or after the dash and takes another line. The date and
+ * the time each stay whole.
  */
-function WindowText({ text }: { text: string }) {
-  const at = text.indexOf(" – ");
-  if (at < 0) return text;
+function TimeText({ text }: { text: string }) {
+  const parts = timePieces(text);
   return (
     <span className="whitespace-normal">
-      <span className="whitespace-nowrap">{text.slice(0, at)} –</span> <span className="whitespace-nowrap">{text.slice(at + 3)}</span>
+      {parts.map((p, i) => (
+        <span key={i}>
+          {i > 0 ? " " : null}
+          <span className="whitespace-nowrap">{p}</span>
+        </span>
+      ))}
     </span>
   );
 }
@@ -80,16 +92,18 @@ const typeText = (l: LoadListRow) => LOAD_TYPES.find((t) => t.value === l.load_t
  */
 export function loadColumns(extensions: readonly LoadColumnExtension[] = []): ColumnDef<LoadListRow>[] {
   const columns: ColumnDef<LoadListRow>[] = [
-    { key: "load", header: "Load", width: 118, sortable: true, hideable: false, cell: (l) => <span className="font-semibold">{l.load_number}</span>, csv: (l) => l.load_number },
-    { key: "status", header: "Status", width: 162, sortable: true, hideable: false, cell: (l) => <StatusLabel value={l.status} options={LOAD_STATUSES} />, csv: (l) => statusText(l.status, LOAD_STATUSES) },
-    // Widths (fix wave W2): Pickup fits "Wed 12/30/25 14:00" and Delivery "Mon 12/28/26 07:00–14:00"
-    // without cutting; Customer and Driver keep a floor so a narrow screen scrolls sideways
-    // instead of squeezing them to nothing (a fixed table gives auto columns only what is left).
-    { key: "customer", header: "Customer", width: 130, sortable: true, cell: (l) => l.customer_name, csv: (l) => l.customer_name },
+    { key: "load", header: "Load", width: 110, sortable: true, hideable: false, cell: (l) => <span className="font-semibold">{l.load_number}</span>, csv: (l) => l.load_number },
+    { key: "status", header: "Status", width: 152, sortable: true, hideable: false, cell: (l) => <StatusLabel value={l.status} options={LOAD_STATUSES} />, csv: (l) => statusText(l.status, LOAD_STATUSES) },
+    // Widths (fix round 1, ruling 1): the default columns plus the ETA buffer (98) fit 928 px, the table
+    // at 1440 px with the full menu and the card open, so the grid never scrolls sideways there. Measured
+    // in a browser: Load fits "2611-00184", Status "En route to receiver", Pickup "Wed 11/18 14:00",
+    // Delivery "Mon 11/23 07:00–14:00"; a rarer one wraps (TimeText). Customer and Driver have a width
+    // because a fixed table gives auto columns only what is left (nothing, on a narrow screen).
+    { key: "customer", header: "Customer", width: 100, sortable: true, cell: (l) => l.customer_name, csv: (l) => l.customer_name },
     {
       key: "driver",
       header: "Driver · Truck",
-      width: 120,
+      width: 100,
       sortable: true,
       cell: (l) => (l.driver_name || l.truck_unit ? <Lines main={l.driver_name ?? dash} sub={l.truck_unit} /> : dash),
       csv: driverCsv,
@@ -97,19 +111,19 @@ export function loadColumns(extensions: readonly LoadColumnExtension[] = []): Co
     {
       key: "pickup",
       header: "Pickup",
-      width: 132,
+      width: 114,
       sortable: true,
-      cell: (l) => (pickupPlace(l) || l.first_pickup_at ? <Lines main={pickupPlace(l) || dash} sub={l.first_pickup_at && l.first_pickup_tz ? formatDayTime(l.first_pickup_at, l.first_pickup_tz) : null} /> : dash),
+      cell: (l) => (pickupPlace(l) || l.first_pickup_at ? <Lines main={pickupPlace(l) || dash} wrap sub={l.first_pickup_at && l.first_pickup_tz ? <TimeText text={formatDayTime(l.first_pickup_at, l.first_pickup_tz)} /> : null} /> : dash),
       csv: pickupCsv,
     },
     {
       key: "delivery",
       header: "Delivery",
-      width: 170,
+      width: 154,
       sortable: true,
       cell: (l) =>
         deliveryPlace(l) || l.last_delivery_at ? (
-          <Lines main={deliveryPlace(l) || dash} sub={l.last_delivery_at && l.last_delivery_tz ? <WindowText text={formatWindow(l.last_delivery_at, l.last_delivery_end, l.last_delivery_tz)} /> : null} />
+          <Lines main={deliveryPlace(l) || dash} wrap sub={l.last_delivery_at && l.last_delivery_tz ? <TimeText text={formatWindow(l.last_delivery_at, l.last_delivery_end, l.last_delivery_tz)} /> : null} />
         ) : (
           dash
         ),

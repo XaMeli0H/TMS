@@ -79,17 +79,37 @@ describe("loadColumns", () => {
     expect(col("delivery").csv!(old)).toBe("Portland, OR · 2026-01-02 07:00 -08:00");
   });
 
-  it("a delivery window across two days breaks after the dash, never cut", () => {
+  // Fix round 1, ruling 1: size for the common string, wrap the rare one — never cut, never scroll.
+  const pieces = (node: ReturnType<ColumnDef<LoadListRow>["cell"]>) => {
+    const { container } = render(<div>{node}</div>);
+    return [...container.querySelectorAll("span.whitespace-nowrap")].map((e) => e.textContent);
+  };
+
+  it("a time wraps only at the space before the time: the date and the time each stay whole", () => {
+    expect(pieces(col("pickup").cell(row))).toEqual(["Wed 11/18", "14:00"]);
+    const old = { ...row, first_pickup_at: "2025-12-30T19:00:00Z", last_delivery_at: "2025-12-29T15:00:00Z", last_delivery_end: "2025-12-29T22:00:00Z" };
+    expect(pieces(col("pickup").cell(old))).toEqual(["Tue 12/30/25", "14:00"]);
+    expect(pieces(col("delivery").cell(old))).toEqual(["Mon 12/29/25", "07:00–14:00"]);
+  });
+
+  it("a delivery window across two days wraps after the dash and before each time, never cut", () => {
     const r = { ...row, last_delivery_at: "2026-11-24T06:00:00Z", last_delivery_end: "2026-11-24T10:00:00Z" };
     const { container } = render(<div>{col("delivery").cell(r)}</div>);
     expect(container.textContent).toBe("Portland, ORMon 11/23 22:00 – Tue 11/24 02:00");
-    const parts = [...container.querySelectorAll("span.whitespace-nowrap")].map((e) => e.textContent);
-    expect(parts).toEqual(["Mon 11/23 22:00 –", "Tue 11/24 02:00"]);
+    expect(pieces(col("delivery").cell(r))).toEqual(["Mon 11/23", "22:00 –", "Tue 11/24", "02:00"]);
+    // The time line itself may wrap: it is never cut with an ellipsis.
+    expect(container.querySelector(".whitespace-normal")?.closest(".text-ellipsis")).toBeNull();
   });
 
-  it("Pickup and Delivery are wide enough for a dated time; Customer and Driver keep a floor", () => {
+  it("the default columns fit the everyday layout: 928 px at 1440 with the full menu and the card open (ETA buffer counted at 98)", () => {
     const w = Object.fromEntries(loadColumns().map((c) => [c.key, c.width]));
-    expect(w).toMatchObject({ customer: 130, driver: 120, pickup: 132, delivery: 170 });
+    // Measured in a browser at 11.5 px (fix round 1): the load number "2611-00184" needs 110, "En route to receiver" 149,
+    // "Wed 11/18 14:00" 113 and "Mon 11/23 07:00–14:00" 151 with the cell padding.
+    expect(w).toMatchObject({ load: 110, status: 152, customer: 100, driver: 100, pickup: 114, delivery: 154, rate: 98 });
+    const shown = loadColumns().filter((c) => !c.defaultHidden);
+    const sum = shown.reduce((n, c) => n + (c.width ?? 0), 0) + 98;
+    expect(shown.every((c) => typeof c.width === "number")).toBe(true);
+    expect(sum).toBeLessThanOrEqual(928);
   });
 
   it("CSV money is plain dollars; statuses are their labels", () => {
