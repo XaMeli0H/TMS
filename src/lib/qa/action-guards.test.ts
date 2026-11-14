@@ -13,14 +13,23 @@
 // 3. The room check (final review A-I1): an action guarded by assertModule
 //    changes or reads the data of the session's room, so its second statement
 //    compares the room the form was opened in with the session's room:
-//    `assertRoom(<session>, …);` or `if (roomChanged(<session>, …)) return …;`
-//    (src/lib/auth/room.ts), unless ROOM_CHECK_EXEMPT names it with a reason.
-//    requirePlatform actions name their room explicitly and requireSession
-//    actions are personal settings (AGENTS.md): neither acts on the session's room.
+//    `assertRoom(<session>, <parameter>);` or
+//    `if (roomChanged(<session>, <parameter>)) return …;` (src/lib/auth/room.ts),
+//    where <parameter> is a parameter of the action itself: the posted form or
+//    the bound room id, never the session's own room or a constant (fix round
+//    1, ruling 3). ROOM_CHECK_EXEMPT names the exceptions with a reason. An
+//    action guarded by requireSession or requirePlatform passes only in a file
+//    on NON_ROOM_FILES (personal settings; the platform's own actions).
+//    What it cannot see: whether the form really carries the room (the
+//    components' tests and RoomIdField do), and what the action does after
+//    the check.
 // 4. Audit reachability (final review D, scanner 1): every exported action
 //    reaches recordAuditEvent, recordPlatformAuditEvent or the master-data
 //    write helpers (insertRecord, updateRecord, setArchived) through calls in
-//    its own file, or ALLOW_UNAUDITED names it with a reason.
+//    its own file, or ALLOW_UNAUDITED names it with a reason. Syntactic: a
+//    call that is reachable in the text counts, even in a branch never taken.
+// 5. `"use server"` appears only as a file's first statement (fix round 1,
+//    Minor 7): an inline action in a component would escape rules 1-4.
 //
 // Parsing uses the TypeScript compiler API, so comments, strings and
 // formatting cannot fool it.
@@ -47,6 +56,17 @@ const ROOM_CHECK_EXEMPT: Record<string, string> = {
     "read-only search of the session's room for a picker; a stale tab sees options of the room it may read now, and saving any of them is refused by saveLoad's own room check",
   "src/lib/actions/load-pickers.ts:searchLoadPlaces": "read-only search, as searchLoadCustomers",
   "src/lib/actions/places.ts:findPlaceCoordinates": "looks up the posted address with the geocoder; reads and writes no room data",
+};
+
+/**
+ * Files whose actions are guarded by requireSession or requirePlatform and act on no session room,
+ * each with its reason (fix round 1, ruling 3). Such a guard anywhere else is a finding: room
+ * actions start with assertModule and the room check.
+ */
+const NON_ROOM_FILES: Record<string, string> = {
+  "src/lib/actions/shell.ts": "personal settings (AGENTS.md): theme, menu mode, active room, own name; requireSession, may run without a room",
+  "src/lib/actions/table-prefs.ts": "the user's own column layout; requireSession, a personal preference kept per room",
+  "src/lib/actions/platform-rooms.ts": "the platform's own actions behind requirePlatform; each names the room it acts on",
 };
 
 /** Exports that change nothing in a room (or nothing at all), each with why it is not audited. */
@@ -85,6 +105,24 @@ function isServerFile(sf: ts.SourceFile): boolean {
     if (st.expression.text === "use server") return true;
   }
   return false;
+}
+
+/**
+ * Every `"use server"` directive that is not the file's first statement (fix round 1, Minor 7): an
+ * inline action inside a function, or a directive after another statement, escapes the rules above,
+ * which read only the file's prologue. Each hit is `file:line`.
+ */
+function misplacedUseServer(file: string, text: string): string[] {
+  const sf = parse(file, text);
+  const out: string[] = [];
+  const visit = (n: ts.Node) => {
+    if (ts.isExpressionStatement(n) && ts.isStringLiteral(n.expression) && n.expression.text === "use server" && n !== sf.statements[0]) {
+      out.push(`${file}:${sf.getLineAndCharacterOfPosition(n.getStart()).line + 1}`);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
 }
 
 function hasModifier(node: ts.Node, kind: ts.SyntaxKind): boolean {
@@ -177,21 +215,49 @@ function isCallOn(e: ts.Expression, name: string, session: string): boolean {
   return !!arg && ts.isIdentifier(arg) && arg.text === session;
 }
 
-/** `assertRoom(s, …);` or `if (roomChanged(s, …)) return …;` (or throw), without an else. */
-function isRoomCheck(st: ts.Statement | undefined, session: string): boolean {
+/** Every name the function's parameters bind. */
+function paramNames(fn: FunctionNode): Set<string> {
+  const out = new Set<string>();
+  const add = (n: ts.BindingName) => {
+    if (ts.isIdentifier(n)) out.add(n.text);
+    else for (const el of n.elements) if (!ts.isOmittedExpression(el)) add(el.name);
+  };
+  for (const p of fn.parameters) add(p.name);
+  return out;
+}
+
+/** The second argument of the check is a parameter of the action itself: the posted form or a bound room id (fix round 1, ruling 3). */
+function comparesParam(e: ts.Expression, params: Set<string>): boolean {
+  const c = unwrap(e);
+  if (!ts.isCallExpression(c) || c.arguments.length !== 2) return false;
+  const v = unwrap(c.arguments[1]);
+  return ts.isIdentifier(v) && params.has(v.text);
+}
+
+/** `assertRoom(s, <param>);` or `if (roomChanged(s, <param>)) return …;` (or throw), without an else. */
+function isRoomCheck(st: ts.Statement | undefined, session: string, params: Set<string>): boolean {
   if (!st) return false;
-  if (ts.isExpressionStatement(st)) return isCallOn(st.expression, "assertRoom", session);
-  if (!ts.isIfStatement(st) || st.elseStatement || !isCallOn(st.expression, "roomChanged", session)) return false;
+  if (ts.isExpressionStatement(st)) return isCallOn(st.expression, "assertRoom", session) && comparesParam(st.expression, params);
+  if (!ts.isIfStatement(st) || st.elseStatement || !isCallOn(st.expression, "roomChanged", session) || !comparesParam(st.expression, params)) return false;
   const then = ts.isBlock(st.thenStatement) && st.thenStatement.statements.length === 1 ? st.thenStatement.statements[0] : st.thenStatement;
   return ts.isReturnStatement(then) || ts.isThrowStatement(then);
 }
 
-/** Null when an assertModule action checks the room right after its guard (or is not an assertModule action); otherwise why not. */
-function roomProblem(fn: FunctionNode): string | null {
+/**
+ * Null when an assertModule action checks the room right after its guard, comparing a parameter of
+ * the action; or when a requireSession / requirePlatform action sits in a NON_ROOM_FILES file.
+ * Otherwise why not. (An action without a guard is the guard rule's finding, not this one's.)
+ */
+function roomProblem(fn: FunctionNode, file: string): string | null {
   const g = guardOf(fn);
-  if (typeof g === "string" || g.guard !== "assertModule") return null;
+  if (typeof g === "string") return null;
+  if (g.guard !== "assertModule") {
+    return Object.hasOwn(NON_ROOM_FILES, file) ? null : `guarded by ${g.guard} outside the files listed in NON_ROOM_FILES: a room action starts with assertModule and the room check`;
+  }
   if (!g.session) return "the guard's session is not kept in a variable, so the room cannot be compared";
-  return isRoomCheck(g.rest[0], g.session) ? null : `second statement is not the room check (assertRoom(${g.session}, …) or if (roomChanged(${g.session}, …)) return …)`;
+  return isRoomCheck(g.rest[0], g.session, paramNames(fn))
+    ? null
+    : `second statement is not the room check on a parameter of the action (assertRoom(${g.session}, roomId) or if (roomChanged(${g.session}, form)) return …)`;
 }
 
 /** True when `fn` calls an audit writer, directly or through functions of its own file. */
@@ -228,7 +294,7 @@ function checkExports(file: string, text: string): ExportCheck[] {
   const out: ExportCheck[] = [];
   const add = (name: string, fn: FunctionNode | null) => {
     if (!fn) out.push({ name, problem: "cannot be resolved to a function in this file", room: null, audited: false });
-    else out.push({ name, problem: guardProblem(fn), room: roomProblem(fn), audited: reachesAudit(fn, scope) });
+    else out.push({ name, problem: guardProblem(fn), room: roomProblem(fn, file), audited: reachesAudit(fn, scope) });
   };
 
   for (const st of sf.statements) {
@@ -379,9 +445,15 @@ describe("the room check (non-vacuity)", () => {
     expect(room('export async function c(roomId: string, id: string) {\n  const s = await assertModule("trucks", "edit");\n  assertRoom(s, roomId);\n  return id;\n}')).toEqual([]);
   });
 
-  it("platform and personal actions are not room actions", () => {
-    expect(room('export async function d(id: string) {\n  await requirePlatform();\n  return id;\n}')).toEqual([]);
-    expect(room('export async function e() {\n  const s = await requireSession();\n  return s;\n}')).toEqual([]);
+  it("platform and personal actions are not room actions, in the files listed for them only (fix round 1)", () => {
+    const platform = '"use server";\nexport async function d(id: string) {\n  await requirePlatform();\n  return id;\n}';
+    const personal = '"use server";\nexport async function e() {\n  const s = await requireSession();\n  return s;\n}';
+    expect(withoutRoomCheck("src/lib/actions/platform-rooms.ts", platform)).toEqual([]);
+    expect(withoutRoomCheck("src/lib/actions/shell.ts", personal)).toEqual([]);
+    expect(withoutRoomCheck("src/lib/actions/table-prefs.ts", personal)).toEqual([]);
+    expect(withoutRoomCheck("src/lib/actions/trucks.ts", platform)).toHaveLength(1);
+    expect(withoutRoomCheck("src/lib/actions/trucks.ts", personal)).toHaveLength(1);
+    expect(withoutRoomCheck("src/app/x/actions.ts", personal)).toHaveLength(1);
   });
 
   const MISSING: Record<string, string> = {
@@ -392,6 +464,13 @@ describe("the room check (non-vacuity)", () => {
     "the check with an else": 'export async function a(_p: unknown, form: FormData) {\n  const s = await assertModule("trucks", "edit");\n  if (roomChanged(s, form)) return 1;\n  else return 2;\n}',
     "the check only computed": 'export async function a(_p: unknown, form: FormData) {\n  const s = await assertModule("trucks", "edit");\n  roomChanged(s, form);\n  return form;\n}',
     "a guard whose session is dropped": 'export async function a(_p: unknown, form: FormData) {\n  await assertModule("trucks", "edit");\n  return form;\n}',
+    // ── fix round 1, ruling 3: the compared value is a parameter of the action ──
+    "assertRoom on the session's own room": 'export async function a(roomId: string, id: string) {\n  const s = await assertModule("trucks", "edit");\n  assertRoom(s, s.organization.id);\n  return id;\n}',
+    "assertRoom on a literal": 'export async function a(id: string) {\n  const s = await assertModule("trucks", "edit");\n  assertRoom(s, "11111111-1111-4111-8111-111111111111");\n  return id;\n}',
+    "assertRoom on nothing": 'export async function a(id: string) {\n  const s = await assertModule("trucks", "edit");\n  assertRoom(s);\n  return id;\n}',
+    "assertRoom on a module-level name": 'export async function a(id: string) {\n  const s = await assertModule("trucks", "edit");\n  assertRoom(s, ROOM);\n  return id;\n}',
+    "roomChanged on a fresh form": 'export async function a(_p: unknown, form: FormData) {\n  const s = await assertModule("trucks", "edit");\n  if (roomChanged(s, new FormData())) return { error: "room_changed" };\n  return form;\n}',
+    "roomChanged on a parameter's property": 'export async function a(ctx: { form: FormData }) {\n  const s = await assertModule("trucks", "edit");\n  if (roomChanged(s, ctx.form)) return { error: "room_changed" };\n  return ctx;\n}',
   };
   for (const [label, src] of Object.entries(MISSING)) {
     it(`flags: ${label}`, () => {
@@ -404,6 +483,26 @@ describe("the room check (non-vacuity)", () => {
     expect(withoutRoomCheck("src/lib/actions/places.ts", src)).toEqual([]);
     expect(withoutRoomCheck("src/lib/actions/trucks.ts", src)).toHaveLength(1);
   });
+});
+
+describe("the directive is the file's first statement (fix round 1, Minor 7)", () => {
+  it("accepts a file that starts with it, and files without it", () => {
+    expect(misplacedUseServer("a.ts", '"use server";\nexport async function a() {}')).toEqual([]);
+    expect(misplacedUseServer("a.ts", '// header\n"use server";\nimport x from "y";')).toEqual([]);
+    expect(misplacedUseServer("a.ts", 'const s = "use server";\nexport const t = ["use server"];')).toEqual([]);
+  });
+
+  const MISPLACED: Record<string, string> = {
+    "inside a component's function": 'export function Form() {\n  async function save(form: FormData) {\n    "use server";\n    await db.insert(form);\n  }\n  return <form action={save} />;\n}',
+    "inside an arrow": 'export const save = async () => {\n  "use server";\n};',
+    "after another directive": '"use client";\n"use server";\nexport async function a() {}',
+    "after an import": 'import x from "y";\n"use server";\nexport async function a() {}',
+  };
+  for (const [label, src] of Object.entries(MISPLACED)) {
+    it(`flags: ${label}`, () => {
+      expect(misplacedUseServer("a.tsx", src).length).toBeGreaterThan(0);
+    });
+  }
 });
 
 describe("audit reachability (non-vacuity)", () => {
@@ -435,6 +534,11 @@ describe("server actions", () => {
     .filter((f) => isServerFile(parse(f, readFileSync(f, "utf8"))));
   const scan = (fn: (file: string, text: string) => string[]) => files.flatMap((f) => fn(f, readFileSync(f, "utf8")));
 
+  it('no "use server" directive anywhere but as a file\'s first statement (inline actions escape every rule here)', () => {
+    const all = sourceFiles(ROOT).map((f) => `${ROOT}/${f}`);
+    expect(all.flatMap((f) => misplacedUseServer(f, readFileSync(f, "utf8")))).toEqual([]);
+  });
+
   it("finds the action files, src/lib/actions and anywhere else under src/", () => {
     expect(files).toEqual(expect.arrayContaining(["src/lib/actions/loads.ts", "src/lib/actions/team.ts", "src/lib/actions/telematics.ts"]));
   });
@@ -449,6 +553,13 @@ describe("server actions", () => {
 
   it("every exported action reaches the audit, or is allow-listed with a reason", () => {
     expect(scan(unaudited), "Record the change with recordAuditEvent (AGENTS.md), or add the export to ALLOW_UNAUDITED with its reason.").toEqual([]);
+  });
+
+  it("NON_ROOM_FILES name existing action files, each with a reason", () => {
+    for (const [file, why] of Object.entries(NON_ROOM_FILES)) {
+      expect(files, file).toContain(file);
+      expect(why.trim().length, file).toBeGreaterThan(10);
+    }
   });
 
   it("allow-list and exemption entries name exports that exist, each with a reason", () => {

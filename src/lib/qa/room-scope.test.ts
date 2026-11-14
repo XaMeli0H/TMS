@@ -6,14 +6,30 @@
 // the rules of roomScopeViolations apply: a room table's chain carries
 // `.eq("organization_id", …)` unless it is an insert or upsert, and a
 // `.from(<expression>)` lives only in the generic-layer files of DYNAMIC_ALLOW,
-// each with a unit test (recording query builder) that proves the filter; a
-// call of a room function (`.rpc("<ROOM_FUNCTIONS entry>", { p_org: … })`)
-// passes its room argument, as a value that is not read from a form (see
-// roomArgProblem). Final review A-I4 / D-I2: src/lib/platform/ is scanned too
-// (service-client code has no RLS behind it), with CROSS_ROOM naming the files
-// that work across rooms by design, and organization_members is a room table
-// exempt only in the session loader (FILE_EXEMPT).
-// The registry tests below keep ROOM_TABLES and ROOM_FUNCTIONS complete against the migrations.
+// each with a unit test (recording query builder) that proves the filter; and
+// a call of a room function (`.rpc("<ROOM_FUNCTIONS entry>", { p_org: … })`)
+// passes its room argument from the session or from a guarded caller.
+// Final review A-I4 / D-I2: src/lib/platform/ is scanned too (service-client
+// code has no RLS behind it; no file is exempt as a whole), and
+// organization_members is a room table exempt only in the session loader
+// (FILE_EXEMPT). The registry tests below keep ROOM_TABLES and ROOM_FUNCTIONS
+// complete against the migrations.
+//
+// What the room-argument rule guarantees (fix round 1, ruling 1): read inside
+// the functions that enclose the call, the room is (a) a parameter of one of
+// them, (b) `<root>.organization.id` or `<root>.organizationId|orgId|org|room|roomId`
+// where <root> is such a parameter or a `const` holding an awaited guard
+// (`const s = await assertModule(…)`), or (c) a `const` initialised with (a)
+// or (b). A request name (params, searchParams, body, form, formData, values,
+// req, request, query, headers, cookies) anywhere on the way fails it, as does
+// a `let`, a name from outside every function, a call, an element access, a
+// literal, a spread or a missing key.
+// What it cannot see: whether the CALLER of a function passed the session's
+// room as that parameter (the guard scanners and the actions' own tests cover
+// the callers); a parameter reassigned inside the function; a parameter whose
+// name is neutral but which the caller filled from the request; and
+// `.eq("organization_id", <value>)` is still not traced (rule 2 checks only
+// that the filter is there).
 //
 // Parsing uses the TypeScript compiler API, so comments and strings cannot fool it.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -94,16 +110,6 @@ const ROOM_FUNCTIONS = new Set<string>([
 /** The parameter names a room function takes its room by. */
 const ROOM_PARAMS = new Set(["p_org", "p_organization_id"]);
 
-/**
- * Files that read or write across rooms by design, each with its reason. Only
- * files under src/lib/platform/ (service-client code behind requirePlatform or
- * an explicit room argument) may be listed; everything else is scanned.
- */
-const CROSS_ROOM: Record<string, string> = {
-  "src/lib/platform/room-queries.ts":
-    "the platform's rooms screen behind requirePlatform(): lists and counts rooms across the installation (platform_room_list, organizations), and its member counts name the room they count",
-};
-
 /** One file, one room table: a read that is room-wide by design, with its reason. */
 const FILE_EXEMPT: Record<string, Record<string, string>> = {
   "src/lib/auth/session.ts": {
@@ -159,14 +165,13 @@ function isStaticFrom(call: ts.CallExpression): boolean {
  *     (the room is in the payload) or contains `.eq("organization_id", …)`; an empty chain
  *     (a helper returning the builder) is flagged too.
  *  3. Literal tables outside ROOM_TABLES are not checked (the registry test keeps that list complete).
- *  4. `.rpc(<anything but a string literal>)` is flagged; `.rpc("<ROOM_FUNCTIONS entry>", args)` is
- *     flagged unless `args` is an object literal whose p_org / p_organization_id property holds a
- *     plain name or a `….organization.id` / `….organizationId` access (roomArgProblem): never a
- *     call (`form.get(…)`), an element access, a literal, a spread or a missing key.
- *  5. A file on CROSS_ROOM is not checked; FILE_EXEMPT lifts rule 2 for one table in one file.
+ *  4. `.rpc(<anything but a string literal>)` is flagged outside DYNAMIC_RPC_ALLOW;
+ *     `.rpc("<ROOM_FUNCTIONS entry>", args)` is flagged unless `args` is an object literal whose
+ *     p_org / p_organization_id property passes roomValueOk (see the header): a parameter, the
+ *     session's room, or a const holding either.
+ *  5. FILE_EXEMPT lifts rule 2 for one table in one file; no file is exempt as a whole.
  */
 function roomScopeViolations(file: string, text: string): string[] {
-  if (Object.hasOwn(CROSS_ROOM, file)) return [];
   const exempt = FILE_EXEMPT[file] ?? {};
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const out: string[] = [];
@@ -177,11 +182,11 @@ function roomScopeViolations(file: string, text: string): string[] {
       if (fn === null) {
         if (!Object.hasOwn(DYNAMIC_RPC_ALLOW, file)) out.push(`${file}:${line}: .rpc(<expression>): name the function`);
         else {
-          const problem = roomArgProblem(node.arguments[1]);
+          const problem = roomArgProblem(node, node.arguments[1]);
           if (problem) out.push(`${file}:${line}: .rpc(<expression>) ${problem}`);
         }
       } else if (ROOM_FUNCTIONS.has(fn)) {
-        const problem = roomArgProblem(node.arguments[1]);
+        const problem = roomArgProblem(node, node.arguments[1]);
         if (problem) out.push(`${file}:${line}: .rpc("${fn}") ${problem}`);
       }
     }
@@ -210,29 +215,109 @@ function bare(e: ts.Expression): ts.Expression {
 
 /** Property names that hold a room id handed down from a guarded caller (`ctx.organizationId`, `input.room`). */
 const ROOM_NAMES = new Set(["organizationId", "orgId", "org", "room", "roomId"]);
+/** Names of what a request carries: never a source of the room, whatever follows. */
+const REQUEST_NAMES = new Set(["params", "searchParams", "body", "form", "formData", "values", "req", "request", "query", "headers", "cookies"]);
+/** Calls whose awaited result is the session. */
+const SESSION_CALLS = new Set(["assertModule", "requireModule", "requirePlatform", "requireSession", "getSessionContext"]);
 
-/** True when the expression contains a call, an element access or a new: something that computes rather than names. */
-function doesCall(e: ts.Node): boolean {
-  if (ts.isCallExpression(e) || ts.isElementAccessExpression(e) || ts.isNewExpression(e)) return true;
-  return ts.forEachChild(e, (c) => (doesCall(c) ? true : undefined)) ?? false;
+/** Strips parentheses, `as`, `!`, `satisfies` and `await` around an expression. */
+function stripped(e: ts.Expression): ts.Expression {
+  while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e) || ts.isAwaitExpression(e)) e = e.expression;
+  return e;
 }
 
-/** Null when the room argument of a room function's call is passed as a session-like value; otherwise why not. */
-function roomArgProblem(args: ts.Expression | undefined): string | null {
+/** The functions around `node`, innermost first. */
+function enclosingFunctions(node: ts.Node): ts.FunctionLikeDeclaration[] {
+  const out: ts.FunctionLikeDeclaration[] = [];
+  for (let n = node.parent; n; n = n.parent) if (ts.isFunctionLike(n) && "body" in n && n.body) out.push(n as ts.FunctionLikeDeclaration);
+  return out;
+}
+
+/** Every name a parameter binds (destructuring included). */
+function bindingNames(name: ts.BindingName, out: Set<string>): Set<string> {
+  if (ts.isIdentifier(name)) out.add(name.text);
+  else for (const el of name.elements) if (!ts.isOmittedExpression(el)) bindingNames(el.name, out);
+  return out;
+}
+
+const isParam = (name: string, fns: ts.FunctionLikeDeclaration[]) => fns.some((f) => f.parameters.some((p) => bindingNames(p.name, new Set()).has(name)));
+
+/** The initialiser of a `const <name> = …` declared in one of the functions (its own scope or a nested block), or undefined. */
+function constInitializer(name: string, fns: ts.FunctionLikeDeclaration[]): ts.Expression | undefined {
+  for (const f of fns) {
+    let found: ts.Expression | undefined;
+    const visit = (n: ts.Node) => {
+      if (found) return;
+      if (n !== f && ts.isFunctionLike(n)) return; // another function's locals are not in scope here
+      if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === name && n.initializer && ts.getCombinedNodeFlags(n) & ts.NodeFlags.Const) found = n.initializer;
+      ts.forEachChild(n, visit);
+    };
+    if (f.body) visit(f.body);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/** A const holding the session: `const s = await assertModule(…)` and the other guards. */
+function isSessionVar(name: string, fns: ts.FunctionLikeDeclaration[]): boolean {
+  const init = constInitializer(name, fns);
+  if (!init) return false;
+  const e = stripped(init);
+  return ts.isCallExpression(e) && ts.isIdentifier(e.expression) && SESSION_CALLS.has(e.expression.text);
+}
+
+/**
+ * `<root>.organization.id` or `<root>.<ROOM_NAMES entry>`, where the root is a
+ * parameter or a session variable of an enclosing function and no name on the
+ * way is a request name. Non-null assertions inside the chain are ignored.
+ */
+function roomPropertyOk(e: ts.Expression, fns: ts.FunctionLikeDeclaration[]): boolean {
+  const names: string[] = [];
+  let cur = stripped(e);
+  while (ts.isPropertyAccessExpression(cur)) {
+    names.unshift(cur.name.text);
+    cur = stripped(cur.expression);
+  }
+  if (!ts.isIdentifier(cur)) return false; // a call, an element access, a literal…
+  const root = cur.text;
+  if (REQUEST_NAMES.has(root) || names.some((n) => REQUEST_NAMES.has(n))) return false;
+  const shape = (names.length === 1 && ROOM_NAMES.has(names[0])) || (names.length === 2 && names[0] === "organization" && names[1] === "id");
+  return shape && (isParam(root, fns) || isSessionVar(root, fns));
+}
+
+/**
+ * Fix round 1, ruling 1: where the room value comes from, read inside the
+ * enclosing functions of the call. Passes:
+ *  - a parameter of an enclosing function (the caller's guard handed it down);
+ *  - a `const` whose initialiser passes roomPropertyOk (`s.organization.id`, `ctx.organizationId`),
+ *    or is itself a name that passes (`const org = organizationId`, a parameter; sync-core.ts does this);
+ *  - roomPropertyOk itself.
+ * Everything else fails: a name from outside every function, a `let`, a const
+ * built from anything else (`String(form.get(…))`), a request name.
+ */
+function roomValueOk(expr: ts.Expression, fns: ts.FunctionLikeDeclaration[], depth = 0): boolean {
+  const e = stripped(expr);
+  if (ts.isIdentifier(e)) {
+    if (REQUEST_NAMES.has(e.text)) return false;
+    if (isParam(e.text, fns)) return true;
+    const init = constInitializer(e.text, fns);
+    if (init === undefined) return false;
+    return roomPropertyOk(init, fns) || (depth < 4 && ts.isIdentifier(stripped(init)) && roomValueOk(init, fns, depth + 1));
+  }
+  return ts.isPropertyAccessExpression(stripped(e)) && roomPropertyOk(e, fns);
+}
+
+/** Null when the room argument of a room function's call comes from the session or a guarded caller; otherwise why not. */
+function roomArgProblem(call: ts.CallExpression, args: ts.Expression | undefined): string | null {
   if (!args || !ts.isObjectLiteralExpression(bare(args))) return "needs an object literal of arguments with the room (p_org or p_organization_id)";
   const props = (bare(args) as ts.ObjectLiteralExpression).properties;
   if (props.some((p) => ts.isSpreadAssignment(p))) return "spreads its arguments: pass the room as its own property";
   const room = props.find((p) => p.name !== undefined && ROOM_PARAMS.has(p.name.getText().replace(/^["']|["']$/g, "")));
   if (!room) return "does not pass its room (p_org or p_organization_id)";
-  if (ts.isShorthandPropertyAssignment(room)) return null;
-  if (!ts.isPropertyAssignment(room)) return "passes its room in an unreadable form";
-  const v = bare(room.initializer);
-  if (ts.isIdentifier(v)) return null;
-  if (ts.isPropertyAccessExpression(v) && !doesCall(v)) {
-    const name = v.name.text;
-    if (ROOM_NAMES.has(name) || (name === "id" && ts.isPropertyAccessExpression(v.expression) && v.expression.name.text === "organization")) return null;
-  }
-  return `passes its room as \`${v.getText()}\`: use the session's room (s.organization.id) or a parameter holding it, never a value read from the request`;
+  const value = ts.isShorthandPropertyAssignment(room) ? room.name : ts.isPropertyAssignment(room) ? room.initializer : null;
+  if (!value) return "passes its room in an unreadable form";
+  if (roomValueOk(value, enclosingFunctions(call))) return null;
+  return `passes its room as \`${value.getText()}\`: pass the session's room (s.organization.id, or a const holding it) or a parameter of the function, never a value read from the request`;
 }
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
@@ -301,20 +386,53 @@ describe("the scanner itself (non-vacuity)", () => {
     expect(scan("await admin.rpc(fn, { p_rows: rows });", "src/lib/telematics/sync-core.ts")).toHaveLength(1);
   });
 
-  it("accepts a room function called with the session's room or a parameter holding it, and other functions", () => {
-    expect(scan('await db.rpc("advance_load", { p_org: s.organization.id, p_load_id: id });')).toEqual([]);
-    expect(scan('await db.rpc("advance_load", { p_org: organizationId, p_load_id: id });')).toEqual([]);
-    expect(scan('await db.rpc("release_equipment", { p_organization_id: ctx.organizationId, p_assignment_id: id });')).toEqual([]);
-    expect(scan('await db.rpc("reset_telematics_sync", { p_org });')).toEqual([]);
-    expect(scan('await svc.rpc("invite_issue", { p_user_id: u, p_org: input.room });')).toEqual([]);
-    expect(scan("await admin.rpc(fn, { p_org: org, p_rows: rows });", "src/lib/telematics/sync-core.ts")).toEqual([]);
-    expect(scan('await db.rpc("platform_room_list", { ...args, p_offset: 0 });')).toEqual([]);
+  // ── Fix round 1, ruling 1: where the room value comes from, inside the enclosing function ──
+  const FROM_REQUEST: Record<string, string> = {
+    "a page's params": 'export default async function P({ params }: Props) {\n  await db.rpc("advance_load", { p_org: params.org });\n}',
+    "searchParams": 'export default async function P({ searchParams }: Props) {\n  const sp = await searchParams;\n  await db.rpc("load_form_options", { p_org: searchParams.room });\n}',
+    "a request body": 'export async function POST(request: Request) {\n  const body = await request.json();\n  await db.rpc("advance_load", { p_org: body.roomId });\n}',
+    "a form value passed on through a const": 'export async function a(_p: unknown, form: FormData) {\n  const s = await assertModule("loads", "edit");\n  const org = String(form.get("org"));\n  await db.rpc("advance_load", { p_org: org });\n}',
+    "a form value cast and passed on": 'export async function a(_p: unknown, form: FormData) {\n  const org = form.get("org") as string;\n  await db.rpc("advance_load", { p_org: org });\n}',
+    "a form value in shorthand": 'export async function a(_p: unknown, form: FormData) {\n  const p_org = form.get("org") as string;\n  await db.rpc("advance_load", { p_org });\n}',
+    "a parameter named like a request": 'export async function a(req: Req) {\n  await db.rpc("advance_load", { p_org: req.organizationId });\n}',
+    "a parameter's form": 'export async function a(ctx: Ctx) {\n  await db.rpc("advance_load", { p_org: ctx.form.org });\n}',
+    "a let that can be reassigned": 'export async function a(organizationId: string, form: FormData) {\n  let org = organizationId;\n  org = String(form.get("org"));\n  await db.rpc("advance_load", { p_org: org });\n}',
+    "a name from outside any function": 'const organizationId = process.argv[2];\nawait db.rpc("advance_load", { p_org: organizationId });',
+    "a const copied from an unknown variable": 'export async function a() {\n  const org = globalRoom;\n  await db.rpc("advance_load", { p_org: org });\n}',
+    "an unrelated property of the session": 'export async function a() {\n  const s = await requireSession();\n  await db.rpc("advance_load", { p_org: s.userId });\n}',
+  };
+  for (const [label, src] of Object.entries(FROM_REQUEST)) {
+    it(`flags a room argument from ${label}`, () => {
+      expect(scan(src)).toHaveLength(1);
+    });
+  }
+
+  it("accepts the room arguments the tree uses: a parameter, the session's room, a parameter's organizationId or room", () => {
+    const ok = [
+      'export async function a(organizationId: string) {\n  await db.rpc("load_form_options", { p_org: organizationId });\n}',
+      'export async function a(org: string) {\n  const run = async () => db.rpc("reset_telematics_sync", { p_org: org });\n  await run();\n}',
+      'export async function a(p_org: string) {\n  await db.rpc("reset_telematics_sync", { p_org });\n}',
+      'export async function a() {\n  const s = await assertModule("loads", "edit");\n  await db.rpc("search_load_places", { p_org: s.organization.id, p_q: q });\n}',
+      'export async function a() {\n  const s = await assertModule("loads", "edit");\n  const organizationId = s.organization.id;\n  await db.rpc("advance_load", { p_org: organizationId });\n}',
+      'export async function a() {\n  const s = await requireModule("loads");\n  await db.rpc("advance_load", { p_org: s.organization!.id });\n}',
+      'export async function a(ctx: Ctx) {\n  await db.rpc("release_equipment", { p_organization_id: ctx.organizationId });\n}',
+      'export async function a(ctx: Ctx) {\n  const organizationId = ctx.organizationId;\n  await db.rpc("release_equipment", { p_organization_id: organizationId });\n}',
+      'export async function a(organizationId: string) {\n  const org = organizationId;\n  await db.rpc("claim_telematics_sync", { p_org: org });\n}',
+      'export async function a(input: Input) {\n  await svc.rpc("invite_issue", { p_user_id: u, p_org: input.room });\n}',
+      'export async function a(session: OrgSessionContext) {\n  await db.rpc("load_filter_customers", { p_org: session.organization.id });\n}',
+    ];
+    for (const src of ok) expect(scan(src), src).toEqual([]);
   });
 
-  it("scans src/lib/platform/ except the files that are cross-room by design", () => {
+  it("accepts other functions, and a dynamic room function in the allowed file with a parameter's room", () => {
+    expect(scan('await db.rpc("platform_room_list", { ...args, p_offset: 0 });')).toEqual([]);
+    expect(scan("async function rpcCount(admin: Db, fn: Fn, org: string) {\n  await admin.rpc(fn, { p_org: org, p_rows: rows });\n}", "src/lib/telematics/sync-core.ts")).toEqual([]);
+  });
+
+  it("scans every file of src/lib/platform/, the rooms screen too (fix round 1: no whole-file exemption)", () => {
     const unbound = 'await svc.from("organization_members").select("id").eq("user_id", uid);';
     expect(scan(unbound, "src/lib/platform/invite-core.ts")).toHaveLength(1);
-    expect(scan(unbound, "src/lib/platform/room-queries.ts")).toEqual([]);
+    expect(scan(unbound, "src/lib/platform/room-queries.ts")).toHaveLength(1);
     expect(sourceFiles("src")).toEqual(expect.arrayContaining(["src/lib/platform/invite-core.ts", "src/lib/platform/team-directory.ts"]));
   });
 
@@ -482,15 +600,10 @@ describe("room function registry", () => {
     expect([...ROOM_FUNCTIONS].filter((f) => !found.includes(f)), "entries that name no function with a room parameter").toEqual([]);
   });
 
-  it("CROSS_ROOM, FILE_EXEMPT and DYNAMIC_RPC_ALLOW name existing files, each with a reason; CROSS_ROOM only under src/lib/platform/", () => {
+  it("FILE_EXEMPT and DYNAMIC_RPC_ALLOW name existing files, each with a reason", () => {
     for (const [file, why] of Object.entries(DYNAMIC_RPC_ALLOW)) {
       expect(existsSync(file), file).toBe(true);
       expect(why.trim().length, `DYNAMIC_RPC_ALLOW ${file} needs a reason`).toBeGreaterThan(10);
-    }
-    for (const [file, why] of Object.entries(CROSS_ROOM)) {
-      expect(existsSync(file), file).toBe(true);
-      expect(file.startsWith("src/lib/platform/"), file).toBe(true);
-      expect(why.trim().length, `CROSS_ROOM ${file} needs a reason`).toBeGreaterThan(10);
     }
     for (const [file, tables] of Object.entries(FILE_EXEMPT)) {
       expect(existsSync(file), file).toBe(true);

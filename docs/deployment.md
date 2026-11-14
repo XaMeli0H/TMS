@@ -14,7 +14,7 @@ The local stack is configured by `supabase/config.toml` and `.env.local`. **Neit
 3. Apply the Auth settings of section 2 **before** anyone signs in.
 4. Set the environment variables of section 3 on the app's host.
 5. Create the first platform administrator (section 6), sign in and create the first room under Platform › Rooms.
-6. Set up the scheduler (section 4) once a room uses a telematics provider.
+6. Create the sync schedule yourself (section 4) once a room uses a telematics provider: the repository ships none.
 
 ## 2. Supabase Auth settings
 
@@ -63,8 +63,20 @@ Keep the env files out of git: `.gitignore` ignores every `.env*` file except `.
 
 The live map's positions and driver hours come from a sweep of every room with an enabled connection: `GET` or `POST /api/telematics/sync` with the header `Authorization: Bearer <CRON_SECRET>`. Both methods run the same guarded handler; the response is `no-store` and names room ids, counts and codes only.
 
+**Nothing in this repository schedules the sync.** There is no `vercel.json` or other host configuration, because the host is not decided. Until the deployer creates a schedule, nothing calls the route and the live map never updates.
+
 - The sweep is meant to run **once a minute**. Each room is claimed for at most one run per 55 seconds by the database, so a faster schedule only adds refused claims; a slower one makes the map staler.
-- On Vercel, a cron job in `vercel.json` sends `GET` with `Authorization: Bearer $CRON_SECRET` when `CRON_SECRET` is set on the project. A per-minute schedule needs a plan that allows it; on a plan that does not, use any external scheduler that can send the header (the route does not care who calls).
+- **On Vercel:** add a cron entry to the project's configuration, for example a `vercel.json` at the repository root that you create for that deployment:
+
+  ```json
+  {
+    "crons": [{ "path": "/api/telematics/sync", "schedule": "* * * * *" }]
+  }
+  ```
+
+  Vercel then calls the path with `GET` and, when the project has a `CRON_SECRET` environment variable, adds `Authorization: Bearer <CRON_SECRET>` itself. A per-minute schedule needs a Vercel plan that allows it; on one that does not, use an external scheduler instead.
+- **Anywhere else:** any scheduler that can call `https://<app address>/api/telematics/sync` once a minute with `GET` or `POST` and the header `Authorization: Bearer <CRON_SECRET>`.
+- **How to tell it works:** in Settings › Telematics, the connection's status line reads "Last sync" with a time that moves on every minute. "Not synced yet" means nothing has called the route since the connection was saved; "No sync for …" means the calls stopped; "Last sync failed: …" means the route ran and the provider answered with an error.
 - Check after setup: without the header the route answers 401; with `CRON_SECRET` unset it answers 503.
 - The route has `maxDuration = 60` seconds; the host must allow a function to run that long.
 - Locally, `npm run telematics:sync` (optionally `-- --watch`) does the same against `localhost:3200`.
@@ -103,7 +115,7 @@ Read-only calls only. Do these against the real account before relying on the li
 8. **Compare with the Samsara dashboard:** a few positions and hours clocks; `locatedAt` is recent, no fixes dropped as `future`, and `rejected.future` stays 0 in the cron output; odometer miles are plausible; drive and shift minutes match.
 9. **The sync:** save the token through Settings › Telematics and run `npm run telematics:sync` locally. Expect `ok N positions M clocks`, with `rejected.unmatched` equal to the number of Samsara vehicles that match no truck. Then check that the feed cursor is stored and that a second run inside a minute is `not_claimed`.
 10. **A backlog:** after a pause of several hours, the feed may need more pages than one run allows. The cursor should advance on every run until the feed is current.
-11. **Production:** set `CRON_SECRET` and the scheduler (section 4); check the route answers 503 while the secret is unset; keep `log_statement` at `ddl` or `none` (section 5).
+11. **Production:** set `CRON_SECRET` and create the schedule (section 4); check the route answers 503 while the secret is unset; keep `log_statement` at `ddl` or `none` (section 5).
 12. **Duplicate VINs:** a vehicle whose VIN appears on several Samsara vehicles is never matched by VIN or unit number and must be linked with a manual vehicle id in Settings › Telematics. If the account has placeholder VINs on many vehicles, raise it: the rule can be relaxed to "treat a duplicated VIN as unknown".
 
 ## 9. What is not built
