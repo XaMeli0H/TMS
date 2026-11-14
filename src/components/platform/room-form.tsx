@@ -1,0 +1,255 @@
+"use client";
+
+import Link from "next/link";
+import { unstable_rethrow } from "next/navigation";
+import { useActionState, useState, useTransition } from "react";
+import { InviteLink } from "@/components/team/invite-link";
+import { Button, buttonClass } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Field } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
+import { SubmitButton } from "@/components/ui/submit-button";
+import { errorCode } from "@/lib/actions/action-error";
+import { createRoom, enterRoom, setRoomArchived, updateRoom, type CreateRoomResult, type UpdateRoomResult } from "@/lib/actions/platform-rooms";
+import { errorMessage } from "@/lib/errors/messages";
+import { US_TIMEZONES } from "@/lib/format/datetime";
+import { DEFAULT_ENABLED_MODULES, type ModuleKey } from "@/lib/rights/modules";
+import { LINK_DELTA_S, LINK_MAX_AGE_S } from "@/lib/team/link-timing";
+import { RoomModules } from "./room-modules";
+
+/** A form action's result, numbered: React resets the form after every action, and keyed controls re-render from state. */
+type Round<R> = (R & { round: number }) | undefined;
+
+/** A thrown ActionError (signed out, no longer a platform admin) becomes a message in the form instead of an error page. */
+function caught<R extends { error?: string }>(action: (prev: unknown, form: FormData) => Promise<R>) {
+  return async (prev: Round<R>, form: FormData): Promise<Round<R>> => {
+    const round = (prev?.round ?? 0) + 1;
+    try {
+      // The previous state stays in the browser: it may hold a link, and the server needs none of it.
+      return { ...(await action(undefined, form)), round };
+    } catch (e) {
+      unstable_rethrow(e);
+      return { error: errorMessage(errorCode(e)), round } as Round<R>;
+    }
+  };
+}
+
+const submitCreate = caught<CreateRoomResult>(createRoom);
+const submitUpdate = caught<UpdateRoomResult>(updateRoom);
+
+function Alert({ message }: { message?: string }) {
+  if (!message) return null;
+  return (
+    <p role="alert" className="m-0 rounded-control bg-pill-bg px-2.5 py-2 text-pill-fg">
+      {message}
+    </p>
+  );
+}
+
+function TimezoneSelect({ value, onChange, round }: { value: string; onChange: (v: string) => void; round: number }) {
+  return (
+    <Select key={round} name="timezone" value={value} onChange={(e) => onChange(e.target.value)}>
+      {US_TIMEZONES.map((z) => (
+        <option key={z.value} value={z.value}>
+          {z.label} ({z.value})
+        </option>
+      ))}
+    </Select>
+  );
+}
+
+/** When a new link starts and stops working, from the link rules themselves. */
+export const LINK_TIMING_NOTE = `The link starts working ${LINK_DELTA_S} seconds after it was made and stays valid for ${Math.round(LINK_MAX_AGE_S / 86400)} days.`;
+
+/**
+ * New room: name, time zone, modules, and optionally its owner. The room is
+ * created even when the owner cannot be invited; the result says so. On
+ * success the form gives way to the owner's one-time link, shown once.
+ */
+export function CreateRoomForm({ closeHref, roomsPath }: { closeHref: string; roomsPath: string }) {
+  const [state, action] = useActionState(submitCreate, undefined);
+  const [name, setName] = useState("");
+  const [timezone, setTimezone] = useState("America/Chicago");
+  const [modules, setModules] = useState<ModuleKey[]>([...DEFAULT_ENABLED_MODULES]);
+  const [ownerEmail, setOwnerEmail] = useState("");
+  const [ownerName, setOwnerName] = useState("");
+  const [addExisting, setAddExisting] = useState(false);
+  const round = state?.round ?? 0;
+
+  if (state?.roomId) {
+    return (
+      <div className="flex flex-col gap-3">
+        <p className="m-0 text-text">
+          <span className="font-semibold">{state.roomName}</span> was created.
+        </p>
+        {state.inviteLink ? (
+          <>
+            <p className="m-0 text-text2">
+              Send this link to <span className="font-semibold">{ownerName}</span>, the owner. {LINK_TIMING_NOTE}
+            </p>
+            {state.notice ? <p className="m-0 text-text2">{state.notice}</p> : null}
+            <InviteLink link={state.inviteLink} />
+          </>
+        ) : null}
+        {state.ownerError ? <Alert message={`The owner could not be invited: ${state.ownerError} Enter the room and invite them from its team page.`} /> : null}
+        {!state.inviteLink && !state.ownerError ? <p className="m-0 text-text2">The room has no owner yet. Enter it and invite one from its team page.</p> : null}
+        {state.auditError ? <Alert message={state.auditError} /> : null}
+        <div className="flex justify-end gap-2">
+          <Link href={`${roomsPath}?id=${encodeURIComponent(state.roomId)}`} className={buttonClass("secondary")}>
+            Open room
+          </Link>
+          <Link href={closeHref} className={buttonClass("primary")}>
+            Done
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  const fieldError = (f: CreateRoomResult["field"]) => (state?.field === f ? state?.error : undefined);
+  return (
+    <form action={action} className="flex flex-col gap-3" noValidate>
+      <Alert message={state?.error && !state.field ? state.error : undefined} />
+      <Field label="Room name" name="name" hint="The company's name, as its people know it." error={fieldError("name")}>
+        <Input name="name" autoComplete="off" required maxLength={120} value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+      </Field>
+      <Field label="Time zone" name="timezone" error={fieldError("timezone")}>
+        <TimezoneSelect value={timezone} onChange={setTimezone} round={round} />
+      </Field>
+      <RoomModules key={round} value={modules} onChange={setModules} />
+      <div className="flex flex-col gap-3 border-t border-line pt-3">
+        <p className="m-0 text-secondary text-muted">Owner, optional. You get a one-time link to send them; without an owner, invite one later from the room&apos;s team page.</p>
+        <Field label="Owner email" name="owner_email" error={fieldError("ownerEmail")}>
+          <Input name="owner_email" type="email" autoComplete="off" maxLength={254} value={ownerEmail} onChange={(e) => setOwnerEmail(e.target.value)} />
+        </Field>
+        <Field label="Owner name" name="owner_name" error={fieldError("ownerName")}>
+          <Input name="owner_name" autoComplete="off" maxLength={120} value={ownerName} onChange={(e) => setOwnerName(e.target.value)} />
+        </Field>
+        <div className="flex flex-col gap-1">
+          <Checkbox key={round} name="add_existing" label="Add existing account" checked={addExisting} onChange={(e) => setAddExisting(e.target.checked)} />
+          <p className="m-0 text-secondary text-muted">For a person who already has an account: their password and sessions are reset, and the account stays locked until they set a new password with the link.</p>
+        </div>
+      </div>
+      <div className="flex justify-end gap-2">
+        <Link href={closeHref} className={buttonClass("secondary")}>
+          Cancel
+        </Link>
+        <SubmitButton>Create room</SubmitButton>
+      </div>
+    </form>
+  );
+}
+
+/**
+ * Edit a room in its panel: name, time zone, modules. Posts the room's
+ * updated_at as rendered; a room changed elsewhere since is not overwritten.
+ */
+export function EditRoomForm({ room }: { room: { id: string; name: string; timezone: string; enabledModules: ModuleKey[]; updatedAt: string } }) {
+  const [state, action] = useActionState(submitUpdate, undefined);
+  const [name, setName] = useState(room.name);
+  const [timezone, setTimezone] = useState(room.timezone);
+  const [modules, setModules] = useState<ModuleKey[]>(room.enabledModules);
+  const round = state?.round ?? 0;
+
+  return (
+    <form action={action} className="flex flex-col gap-3">
+      <input type="hidden" name="room_id" value={room.id} />
+      <input type="hidden" name="updated_at" value={room.updatedAt} />
+      <Alert message={state?.error && !state.field ? state.error : undefined} />
+      <Field label="Room name" name="name" error={state?.field === "name" ? state.error : undefined}>
+        <Input name="name" autoComplete="off" required maxLength={120} value={name} onChange={(e) => setName(e.target.value)} />
+      </Field>
+      <Field label="Time zone" name="timezone" error={state?.field === "timezone" ? state.error : undefined}>
+        <TimezoneSelect value={timezone} onChange={setTimezone} round={round} />
+      </Field>
+      <RoomModules key={round} value={modules} onChange={setModules} />
+      <div className="flex items-center gap-3">
+        <SubmitButton>Save</SubmitButton>
+        {state?.saved ? (
+          <span role="status" className="text-secondary text-ok">
+            Saved
+          </span>
+        ) : null}
+      </div>
+    </form>
+  );
+}
+
+/** "Enter room": the room becomes the active one and its home page opens. */
+export function EnterRoomButton({ roomId }: { roomId: string }) {
+  const [pending, start] = useTransition();
+  const [error, setError] = useState<string | null>(null);
+  const enter = () => {
+    setError(null);
+    start(async () => {
+      try {
+        await enterRoom(roomId);
+      } catch (e) {
+        unstable_rethrow(e);
+        setError(errorMessage(errorCode(e)));
+      }
+    });
+  };
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Button variant="primary" onClick={enter} disabled={pending} aria-busy={pending || undefined}>
+        {pending ? <Spinner label="Entering room" /> : null}
+        Enter room
+      </Button>
+      {error ? (
+        <p role="alert" className="m-0 text-secondary font-semibold text-bad">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** Archive (with a confirmation step) or restore a room. */
+export function ArchiveRoomButton({ roomId, archived, name }: { roomId: string; archived: boolean; name: string }) {
+  const [pending, start] = useTransition();
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = () => {
+    setError(null);
+    start(async () => {
+      try {
+        await setRoomArchived(roomId, !archived);
+        setConfirming(false);
+      } catch (e) {
+        unstable_rethrow(e);
+        setError(errorMessage(errorCode(e)));
+      }
+    });
+  };
+  return (
+    <div className="flex flex-col gap-1.5">
+      {!archived && confirming ? (
+        <>
+          <p className="m-0 text-text2">Everyone in {name} loses access at once. Nothing is deleted, and restoring the room brings it back.</p>
+          <div className="flex gap-2 [&>*]:flex-1">
+            <Button onClick={() => setConfirming(false)} disabled={pending}>
+              Cancel
+            </Button>
+            <Button variant="danger" onClick={run} disabled={pending} aria-busy={pending || undefined}>
+              {pending ? <Spinner label="Working" /> : null}
+              Archive
+            </Button>
+          </div>
+        </>
+      ) : (
+        <Button variant={archived ? "secondary" : "danger"} onClick={archived ? run : () => setConfirming(true)} disabled={pending} aria-busy={pending || undefined}>
+          {pending ? <Spinner label="Working" /> : null}
+          {archived ? "Restore" : "Archive"}
+        </Button>
+      )}
+      {error ? (
+        <p role="alert" className="m-0 text-secondary font-semibold text-bad">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
