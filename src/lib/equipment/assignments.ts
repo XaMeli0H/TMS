@@ -4,7 +4,7 @@ import { formatDate } from "@/lib/format/datetime";
 import { parseForm, savedRecordHref, type FieldSpec } from "@/lib/masterdata/form";
 import type { AssetType } from "@/types/database";
 
-export type AssignmentErrorCode = "asset_taken" | "driver_inactive" | "asset_archived" | "not_found";
+export type AssignmentErrorCode = "asset_taken" | "driver_inactive" | "asset_archived" | "not_found" | "assignment_conflict";
 
 export const ASSET_TYPES: readonly AssetType[] = ["truck", "trailer"];
 export const isAssetType = (v: unknown): v is AssetType => v === "truck" || v === "trailer";
@@ -12,6 +12,8 @@ export const isAssetType = (v: unknown): v is AssetType => v === "truck" || v ==
 export const assetTypeLabel = (t: AssetType): string => (t === "truck" ? "Truck" : "Trailer");
 
 /** The open-row indexes of migration 0005: a duplicate there is another writer's open row, i.e. the unit is taken. */
+const UNIT_PERIOD_EXCL = ["equipment_assignments_truck_period_excl", "equipment_assignments_trailer_period_excl"];
+const DRIVER_PERIOD_EXCL = "equipment_assignments_driver_type_period_excl";
 const OPEN_KEYS = ["equipment_assignments_driver_open_key", "equipment_assignments_truck_open_key", "equipment_assignments_trailer_open_key"];
 
 /**
@@ -20,7 +22,9 @@ const OPEN_KEYS = ["equipment_assignments_driver_open_key", "equipment_assignmen
  * raise their codes as the whole message with SQLSTATE P0001; `already_closed`
  * (the guard, for a row closed meanwhile) reads as not_found, which is what
  * release_equipment itself says about a closed row. A unique violation on an
- * open-row index is asset_taken.
+ * open-row index, or an overlap on a unit's period constraint (23P01), is
+ * asset_taken; an overlap on the driver/type period constraint is
+ * assignment_conflict.
  */
 export function assignmentErrorCode(err: { code?: string; message: string }): AssignmentErrorCode | null {
   if (err.code === "P0001") {
@@ -37,6 +41,12 @@ export function assignmentErrorCode(err: { code?: string; message: string }): As
     }
   }
   if (err.code === "23505" && OPEN_KEYS.some((k) => err.message.includes(`"${k}"`))) return "asset_taken";
+  // The period exclusion constraints (fix round 2): an overlap on a unit means another driver got
+  // it at the same moment; an overlap in the driver's own history means their equipment changed meanwhile.
+  if (err.code === "23P01") {
+    if (UNIT_PERIOD_EXCL.some((k) => err.message.includes(`"${k}"`))) return "asset_taken";
+    if (err.message.includes(`"${DRIVER_PERIOD_EXCL}"`)) return "assignment_conflict";
+  }
   return null;
 }
 

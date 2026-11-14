@@ -50,6 +50,7 @@ const MESSAGES: Record<string, string> = {
   asset_taken: "This unit is with another driver. Confirm take over to move it.",
   driver_inactive: "Terminated or archived drivers cannot hold equipment.",
   asset_archived: "This unit is archived.",
+  assignment_conflict: "This driver's equipment changed at the same moment. Reload and try again.",
   // ── end Phase 1 Task 4 ──
 };
 

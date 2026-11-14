@@ -69,6 +69,7 @@ export const CASES = [
   { table: "equipment_assignments", module: "drivers", custom: equipmentAssignmentsCase, sweep: true },
   { table: "equipment_assignments", module: "drivers", custom: equipmentConcurrencyCase, sweep: true },
   { table: "equipment_assignments", module: "drivers", custom: equipmentRoomScopeCase, sweep: true },
+  { table: "equipment_assignments", module: "drivers", custom: equipmentPeriodConstraintsCase, sweep: true },
   // ── end Phase 1 Task 4 ──
 ];
 
@@ -1712,5 +1713,81 @@ async function equipmentRoomScopeCase(ctx) {
     await svc.from("organization_members").delete().eq("user_id", user.id);
     await svc.auth.admin.deleteUser(user.id);
   }
+}
+// Fix round 2: periods never overlap, declaratively (exclusion constraints on
+// tstzrange(started_at, ended_at)), for every role and in any writer order.
+// Written with the service key and explicit dates: the guard does not apply to
+// the service role by design, the constraints do.
+async function equipmentPeriodConstraintsCase(ctx) {
+  const { svc, A, check } = ctx;
+  const { ok, denied } = ctx.expect;
+  const T = "equipment_assignments";
+  const at = (d) => `2025-${d}T12:00:00Z`;
+  const row = (driver, type, unit, from, to) => ({
+    organization_id: A,
+    driver_id: driver.id,
+    asset_type: type,
+    truck_id: type === "truck" ? unit.id : null,
+    trailer_id: type === "trailer" ? unit.id : null,
+    started_at: at(from),
+    ended_at: to === null ? null : at(to),
+  });
+  const insert = (r) => svc.from(T).insert(r).select("id").single();
+  const overlap = (res, constraint) => {
+    denied(res, ["23P01"]);
+    if (!res.error.message.includes(`"${constraint}"`)) throw new Error(`expected ${constraint}, got ${res.error.message}`);
+  };
+  const driver = () => eqFixture.driver(svc, A);
+
+  await check("two closed periods of one truck that overlap: 23P01 on equipment_assignments_truck_period_excl", async () => {
+    const t = await eqFixture.truck(svc, A);
+    ok(await insert(row(await driver(), "truck", t, "01-01", "01-10")));
+    overlap(await insert(row(await driver(), "truck", t, "01-05", "01-15")), "equipment_assignments_truck_period_excl");
+  });
+  await check("adjacent periods of one truck (one ends when the next starts) are accepted", async () => {
+    const t = await eqFixture.truck(svc, A);
+    ok(await insert(row(await driver(), "truck", t, "01-01", "01-10")));
+    ok(await insert(row(await driver(), "truck", t, "01-10", "01-20")));
+  });
+  await check("a zero-length period inside another period of the truck is accepted (it is empty)", async () => {
+    const t = await eqFixture.truck(svc, A);
+    ok(await insert(row(await driver(), "truck", t, "01-01", "01-10")));
+    ok(await insert(row(await driver(), "truck", t, "01-05", "01-05")));
+  });
+  await check("an open row of a truck and a closed row that overlaps it: 23P01", async () => {
+    const t = await eqFixture.truck(svc, A);
+    ok(await insert(row(await driver(), "truck", t, "02-01", null)));
+    overlap(await insert(row(await driver(), "truck", t, "01-25", "02-05")), "equipment_assignments_truck_period_excl");
+  });
+  await check("two overlapping periods of one trailer: 23P01 on equipment_assignments_trailer_period_excl; an open one overlapping too", async () => {
+    const r = await eqFixture.trailer(svc, A);
+    ok(await insert(row(await driver(), "trailer", r, "03-01", "03-10")));
+    overlap(await insert(row(await driver(), "trailer", r, "03-09", "03-12")), "equipment_assignments_trailer_period_excl");
+    overlap(await insert(row(await driver(), "trailer", r, "03-02", null)), "equipment_assignments_trailer_period_excl");
+    ok(await insert(row(await driver(), "trailer", r, "03-10", null)));
+  });
+  await check("one driver's two trucks with overlapping periods: 23P01 on equipment_assignments_driver_type_period_excl", async () => {
+    const d = await driver();
+    const [t1, t2] = [await eqFixture.truck(svc, A), await eqFixture.truck(svc, A)];
+    ok(await insert(row(d, "truck", t1, "04-01", "04-10")));
+    overlap(await insert(row(d, "truck", t2, "04-09", "04-20")), "equipment_assignments_driver_type_period_excl");
+    ok(await insert(row(d, "truck", t2, "04-10", "04-20")));
+  });
+  await check("one driver's truck and trailer at the same time, and two trucks with two drivers at the same time, are accepted", async () => {
+    const [d1, d2] = [await driver(), await driver()];
+    const [t1, t2] = [await eqFixture.truck(svc, A), await eqFixture.truck(svc, A)];
+    const r = await eqFixture.trailer(svc, A);
+    ok(await insert(row(d1, "truck", t1, "05-01", "05-10")));
+    ok(await insert(row(d1, "trailer", r, "05-01", "05-10")));
+    ok(await insert(row(d2, "truck", t2, "05-01", "05-10")));
+  });
+  await check("closing cannot create an overlap either: an end past a later period of the unit is refused", async () => {
+    const t = await eqFixture.truck(svc, A);
+    const first = eqMust(await insert(row(await driver(), "truck", t, "06-01", null)), "open");
+    // A later closed period can only be stored while the first is still open if it does not overlap: so close it by update instead.
+    eqMust(await svc.from(T).update({ ended_at: at("06-10") }).eq("id", first.id).select("id"), "close at 06-10");
+    ok(await insert(row(await driver(), "truck", t, "06-10", "06-20")));
+    overlap(await svc.from(T).update({ ended_at: at("06-15") }).eq("id", first.id), "equipment_assignments_truck_period_excl");
+  });
 }
 // ── end Phase 1 Task 4 ──

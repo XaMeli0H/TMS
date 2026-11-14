@@ -51,10 +51,12 @@
 --      UPDATE of drivers itself);
 --   2. advisory transaction locks on asset ids,
 --      pg_advisory_xact_lock(hashtextextended(<asset id>::text, 0)), taken in
---      ascending key order when there are several; every writer of an asset's
---      open row holds that asset's lock (assign: the new unit and the unit the
---      driver gives up; take-over: the unit; release: the unit; driver exit:
---      every unit the driver holds; unit archive: every archived unit);
+--      ascending key order when there are several; every writer in this
+--      migration's functions and triggers holds the lock of each unit whose
+--      rows it changes (assign: the new unit and the unit the driver gives up;
+--      take-over: the unit; release: the unit; driver exit: every unit the
+--      driver holds; unit archive: every archived unit). A direct client UPDATE
+--      (a hand-made close) takes no advisory lock;
 --   3. assignment rows (update / insert).
 -- A unit archive locks the unit's row (its own UPDATE) before step 2; nobody
 -- holding an advisory lock waits for a unit row (an assignment's foreign key
@@ -62,6 +64,13 @@
 -- block), so that does not form a cycle. Row locks on assets are not used:
 -- they would need the UPDATE policy of trucks/trailers, i.e. trucks:edit, which
 -- the write rule (drivers:edit) does not demand.
+-- What guarantees what: the one-open-row rules (the *_open_key indexes) and
+-- non-overlapping periods (the *_period_excl exclusion constraints, fix round 2)
+-- hold by themselves, for every role and in any order of writers. The locks
+-- exist so that callers of the functions get a stable code (asset_taken,
+-- driver_inactive, asset_archived, not_found) instead of a constraint error,
+-- and so that no two of this migration's writers deadlock.
+--
 -- A direct client UPDATE of equipment_assignments takes its row locks without
 -- the advisory lock (a before-update trigger runs after the row is locked), so
 -- a hand-crafted multi-row close racing a multi-unit archive can be aborted by
@@ -76,6 +85,11 @@
 -- lock and closes nothing.
 
 begin;
+
+-- btree_gist: equality on uuid and text inside a GiST exclusion constraint.
+-- Supabase keeps extensions in schema "extensions" (supabase/config.toml lists
+-- it in extra_search_path); this is the first extension a migration creates.
+create extension if not exists btree_gist with schema extensions;
 
 -- ── 1. Table ───────────────────────────────────────────────────────────────
 
@@ -116,6 +130,20 @@ create unique index equipment_assignments_trailer_open_key
 create index equipment_assignments_driver_idx on public.equipment_assignments (organization_id, driver_id, started_at desc);
 create index equipment_assignments_truck_idx on public.equipment_assignments (organization_id, truck_id, started_at desc) where truck_id is not null;
 create index equipment_assignments_trailer_idx on public.equipment_assignments (organization_id, trailer_id, started_at desc) where trailer_id is not null;
+
+-- Periods never overlap: per truck, per trailer, and per driver and asset type.
+-- tstzrange(started_at, ended_at) is half-open: a period ending at t and the
+-- next starting at t touch without overlapping; an open row runs to infinity;
+-- a zero-length period is empty and overlaps nothing. These hold for every role
+-- (the service key too) and whatever order concurrent writers run in; the
+-- *_open_key indexes above stay (the brief names them, the error mapping reads them).
+alter table public.equipment_assignments
+  add constraint equipment_assignments_truck_period_excl
+    exclude using gist (truck_id with =, tstzrange(started_at, ended_at) with &&) where (truck_id is not null),
+  add constraint equipment_assignments_trailer_period_excl
+    exclude using gist (trailer_id with =, tstzrange(started_at, ended_at) with &&) where (trailer_id is not null),
+  add constraint equipment_assignments_driver_type_period_excl
+    exclude using gist (driver_id with =, asset_type with =, tstzrange(started_at, ended_at) with &&);
 
 -- ── 2. Guard (clients only) ────────────────────────────────────────────────
 
@@ -703,58 +731,93 @@ begin
   end if;
 end $$;
 
--- Transition-only release (fix round 1), on throwaway rows rolled back at the
--- end: an update of an already archived unit or an already terminated driver
--- takes no advisory lock and closes nothing; the transition does both. Runs as
+-- Transition-only release (fix rounds 1 and 2), on throwaway rows rolled back
+-- at the end: an update of an already archived truck or trailer, or of an
+-- already terminated or archived driver, takes no advisory lock on those units
+-- and closes nothing; each transition (truck archive, trailer archive, driver
+-- termination, driver archive) closes the row, and an archive locks its unit.
+-- Locks are counted per unit key, so only this check's own locks count. Runs as
 -- the migration owner (the guard does not apply), inside a subtransaction that
 -- is undone by raising P0099.
 do $$
 declare
   v_org uuid;
-  v_truck uuid;
+  v_truck_old uuid;
+  v_trailer_old uuid;
+  v_term uuid;
+  v_arch uuid;
+  v_unit uuid;
   v_driver uuid;
   v_row uuid;
-  v_row2 uuid;
-  v_locks integer;
+  v_rows uuid[] := array[]::uuid[];
 begin
   begin
     insert into public.organizations (name) values ('0005 self-test') returning id into v_org;
-    insert into public.trucks (organization_id, unit_number, archived_at) values (v_org, 'ST-1', now()) returning id into v_truck;
+
+    -- Already archived units and already inactive drivers, each holding an open row only the owner could leave.
+    insert into public.trucks (organization_id, unit_number, archived_at) values (v_org, 'ST-T1', now()) returning id into v_truck_old;
+    insert into public.trailers (organization_id, unit_number, archived_at) values (v_org, 'ST-R1', now()) returning id into v_trailer_old;
     insert into public.drivers (organization_id, driver_number, first_name, last_name, status, terminated_on)
-      values (v_org, 'ST-1', 'Self', 'Test', 'terminated', '2026-01-01') returning id into v_driver;
-    -- Open rows that the rules would not allow from a client: only to see that nothing touches them.
-    insert into public.equipment_assignments (organization_id, driver_id, asset_type, truck_id)
-      values (v_org, v_driver, 'truck', v_truck) returning id into v_row;
+      values (v_org, 'ST-D1', 'Self', 'Test', 'terminated', '2026-01-01') returning id into v_term;
+    insert into public.drivers (organization_id, driver_number, first_name, last_name, status, archived_at)
+      values (v_org, 'ST-D2', 'Self', 'Test', 'active', now()) returning id into v_arch;
+    insert into public.equipment_assignments (organization_id, driver_id, asset_type, truck_id) values (v_org, v_term, 'truck', v_truck_old) returning id into v_row;
+    v_rows := v_rows || v_row;
+    insert into public.equipment_assignments (organization_id, driver_id, asset_type, trailer_id) values (v_org, v_arch, 'trailer', v_trailer_old) returning id into v_row;
+    v_rows := v_rows || v_row;
 
-    update public.trucks set notes = 'self-test' where id = v_truck;
-    update public.drivers set notes = 'self-test' where id = v_driver;
-    select count(*) into v_locks from pg_catalog.pg_locks where locktype = 'advisory' and pid = pg_catalog.pg_backend_pid();
-    if v_locks <> 0 then
-      raise exception '0005: an update of an already archived unit or terminated driver took % advisory lock(s)', v_locks;
+    update public.trucks set notes = 'self-test' where id = v_truck_old;
+    update public.trailers set notes = 'self-test' where id = v_trailer_old;
+    update public.drivers set notes = 'self-test' where id in (v_term, v_arch);
+    if exists (
+      select 1 from pg_catalog.pg_locks l
+       where l.locktype = 'advisory' and l.pid = pg_catalog.pg_backend_pid() and l.objsubid = 1
+         and ((l.classid::bigint << 32) | l.objid::bigint) in (
+               pg_catalog.hashtextextended(v_truck_old::text, 0), pg_catalog.hashtextextended(v_trailer_old::text, 0))
+    ) then
+      raise exception '0005: an update of an already archived unit or inactive driver took the unit''s advisory lock';
     end if;
-    if (select ended_at from public.equipment_assignments where id = v_row) is not null then
-      raise exception '0005: an update of an already archived unit or terminated driver closed a row';
-    end if;
-
-    -- The transition: restore and archive the unit again; it is locked and its row closed.
-    update public.trucks set archived_at = null where id = v_truck;
-    update public.trucks set archived_at = now() where id = v_truck;
-    select count(*) into v_locks from pg_catalog.pg_locks
-     where locktype = 'advisory' and pid = pg_catalog.pg_backend_pid()
-       and objid = (pg_catalog.hashtextextended(v_truck::text, 0) & 4294967295)::oid;
-    if v_locks = 0 or (select ended_at from public.equipment_assignments where id = v_row) is null then
-      raise exception '0005: archiving a unit did not lock it or did not close its row';
+    if exists (select 1 from public.equipment_assignments where id = any (v_rows) and ended_at is not null) then
+      raise exception '0005: an update of an already archived unit or inactive driver closed a row';
     end if;
 
-    -- A driver who becomes terminated: his open row closes.
-    update public.drivers set status = 'active', terminated_on = null where id = v_driver;
-    insert into public.trucks (organization_id, unit_number) values (v_org, 'ST-2') returning id into v_truck;
-    insert into public.equipment_assignments (organization_id, driver_id, asset_type, truck_id)
-      values (v_org, v_driver, 'truck', v_truck) returning id into v_row2;
+    -- Transitions. One active driver per check.
+    -- a. truck archive
+    insert into public.drivers (organization_id, driver_number, first_name, last_name, status) values (v_org, 'ST-D3', 'Self', 'Test', 'active') returning id into v_driver;
+    insert into public.trucks (organization_id, unit_number) values (v_org, 'ST-T2') returning id into v_unit;
+    insert into public.equipment_assignments (organization_id, driver_id, asset_type, truck_id) values (v_org, v_driver, 'truck', v_unit) returning id into v_row;
+    update public.trucks set archived_at = now() where id = v_unit;
+    if not exists (select 1 from pg_catalog.pg_locks l where l.locktype = 'advisory' and l.pid = pg_catalog.pg_backend_pid() and l.objsubid = 1
+                    and ((l.classid::bigint << 32) | l.objid::bigint) = pg_catalog.hashtextextended(v_unit::text, 0))
+       or (select ended_at from public.equipment_assignments where id = v_row) is null then
+      raise exception '0005: archiving a truck did not lock it or did not close its row';
+    end if;
+    -- b. trailer archive
+    insert into public.trailers (organization_id, unit_number) values (v_org, 'ST-R2') returning id into v_unit;
+    insert into public.equipment_assignments (organization_id, driver_id, asset_type, trailer_id) values (v_org, v_driver, 'trailer', v_unit) returning id into v_row;
+    update public.trailers set archived_at = now() where id = v_unit;
+    if not exists (select 1 from pg_catalog.pg_locks l where l.locktype = 'advisory' and l.pid = pg_catalog.pg_backend_pid() and l.objsubid = 1
+                    and ((l.classid::bigint << 32) | l.objid::bigint) = pg_catalog.hashtextextended(v_unit::text, 0))
+       or (select ended_at from public.equipment_assignments where id = v_row) is null then
+      raise exception '0005: archiving a trailer did not lock it or did not close its row';
+    end if;
+    -- c. driver termination
+    insert into public.drivers (organization_id, driver_number, first_name, last_name, status) values (v_org, 'ST-D4', 'Self', 'Test', 'active') returning id into v_driver;
+    insert into public.trucks (organization_id, unit_number) values (v_org, 'ST-T3') returning id into v_unit;
+    insert into public.equipment_assignments (organization_id, driver_id, asset_type, truck_id) values (v_org, v_driver, 'truck', v_unit) returning id into v_row;
     update public.drivers set status = 'terminated', terminated_on = '2026-01-02' where id = v_driver;
-    if (select ended_at from public.equipment_assignments where id = v_row2) is null then
+    if (select ended_at from public.equipment_assignments where id = v_row) is null then
       raise exception '0005: terminating a driver did not close the row';
     end if;
+    -- d. driver archive (archived_at from null to a value)
+    insert into public.drivers (organization_id, driver_number, first_name, last_name, status) values (v_org, 'ST-D5', 'Self', 'Test', 'active') returning id into v_driver;
+    insert into public.trailers (organization_id, unit_number) values (v_org, 'ST-R3') returning id into v_unit;
+    insert into public.equipment_assignments (organization_id, driver_id, asset_type, trailer_id) values (v_org, v_driver, 'trailer', v_unit) returning id into v_row;
+    update public.drivers set archived_at = now() where id = v_driver;
+    if (select ended_at from public.equipment_assignments where id = v_row) is null then
+      raise exception '0005: archiving a driver did not close the row';
+    end if;
+
     raise exception '0005_probe_ok' using errcode = 'P0099';
   exception
     when sqlstate 'P0099' then
