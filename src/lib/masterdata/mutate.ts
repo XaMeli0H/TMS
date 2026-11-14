@@ -2,6 +2,8 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ActionError } from "@/lib/actions/action-error";
 import { recordAuditEvent } from "@/lib/audit/log";
+import { ACTIVE_STATUSES } from "@/lib/loads/model";
+import type { LoadStatus } from "@/types/database";
 import { diffValues } from "./diff";
 import type { FormState } from "./form";
 import { fieldErrorFromPg } from "./pg-errors";
@@ -93,14 +95,65 @@ export async function updateRecord(c: MutationCtx, t: EntityTable, id: string, e
   return audited(c, t, data[0] as { id: string; updated_at: string }, "update", { changes });
 }
 
+// ── Fix wave W2, item 3: crew on an active load is not archived ──
+// Archiving a driver, truck or trailer ends its open equipment assignments
+// (0005) and leaves any load that names it unable to take its next step. A
+// load "needs its crew" until it is delivered or cancelled: booked counts as
+// well as ACTIVE_STATUSES, since a booked load that names a driver or a unit
+// has been planned with it. The read runs as the user (RLS applies) and is
+// bound to the session's room; a user who cannot see loads is not stopped
+// here (the database does not refuse the archive either).
+
+/** Statuses of a load that still holds the crew it names: everything but delivered and cancelled. */
+export const LOAD_STATUSES_HOLDING_CREW: readonly LoadStatus[] = ["booked", ...ACTIVE_STATUSES];
+
+/** The loads column that names a record of each crew table, and the code of the refusal. */
+const CREW: Record<string, { column: "driver_id" | "truck_id" | "trailer_id"; code: string }> = {
+  drivers: { column: "driver_id", code: "driver_on_active_load" },
+  trucks: { column: "truck_id", code: "truck_on_active_load" },
+  trailers: { column: "trailer_id", code: "trailer_on_active_load" },
+};
+
+/**
+ * The number of a live load of the session's room that names record `id` of
+ * `t` as its driver, truck or trailer and is neither delivered nor cancelled
+ * (the first by number); null when there is none or `t` is not a crew table.
+ */
+export async function activeLoadOf(c: MutationCtx, t: EntityTable, id: string): Promise<{ ok: true; loadNumber: string | null } | { ok: false; fail: MutationResult }> {
+  const crew = CREW[t.table];
+  if (!crew) return { ok: true, loadNumber: null };
+  const { data, error } = await c.supabase
+    .from("loads")
+    .select("load_number")
+    .eq("organization_id", c.organizationId)
+    .eq(crew.column, id)
+    .in("status", LOAD_STATUSES_HOLDING_CREW as LoadStatus[])
+    .is("archived_at", null)
+    .order("load_number")
+    .limit(1);
+  if (error) {
+    console.error(`[masterdata] active load check of ${t.table} failed:`, error.code, error.message);
+    return { ok: false, fail: { ok: false, state: { error: "save_failed" } } };
+  }
+  const row = (data ?? [])[0] as { load_number: string } | undefined;
+  return { ok: true, loadNumber: row?.load_number ?? null };
+}
+
 /**
  * Archives or restores. A record already in that state is left alone (no audit).
+ * Archiving a driver, truck or trailer that is on an active load is refused
+ * (`<driver|truck|trailer>_on_active_load`) before anything is written.
  * Restoring can hit a unique key that a live record took meanwhile: the field error comes back.
  */
 export async function setArchived(c: MutationCtx, t: EntityTable, id: string, archived: boolean): Promise<MutationResult> {
   const read = await readRow(c, t, id);
   if ("fail" in read) return read.fail;
   if ((read.row.archived_at !== null) === archived) return { ok: true, id };
+  if (archived && CREW[t.table]) {
+    const busy = await activeLoadOf(c, t, id);
+    if (!busy.ok) return busy.fail;
+    if (busy.loadNumber !== null) return { ok: false, state: { error: CREW[t.table].code } };
+  }
 
   const { data, error } = await c.supabase
     .from(t.table)

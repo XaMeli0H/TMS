@@ -66,6 +66,28 @@ export const getLoadFormOptions = cache(async (organizationId: string, excludeLo
   return data as LoadFormOptions;
 });
 
+/**
+ * Whether the room has any customer a load can name and any place a stop can
+ * use: the pickers' own searches (loads:edit) with an empty query, which
+ * match everything. Read for the load form's empty states only: a failed read
+ * counts as "there are some" (the pickers then behave as before) and is logged.
+ */
+export async function getPickerStock(organizationId: string): Promise<{ customers: boolean; places: boolean }> {
+  const supabase = await createClient();
+  const [customers, places] = await Promise.all([
+    supabase.rpc("search_load_customers", { p_org: organizationId, p_q: "" }),
+    supabase.rpc("search_load_places", { p_org: organizationId, p_q: "" }),
+  ]);
+  const some = (r: { data: unknown; error: DbError | null }, what: string) => {
+    if (r.error) {
+      console.error(`[loads] ${what} stock read failed:`, r.error.code, r.error.message);
+      return true;
+    }
+    return Array.isArray(r.data) && r.data.length > 0;
+  };
+  return { customers: some(customers, "customer"), places: some(places, "place") };
+}
+
 /** The given places of the room (archived ones too), at most 100; ids that are not uuids are ignored. */
 export async function getPlacesById(organizationId: string, ids: string[]): Promise<PlaceOption[]> {
   const unique = [...new Set(ids.filter(isUuid).map((x) => x.toLowerCase()))].slice(0, 100);

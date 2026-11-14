@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { StatusLabel, statusText } from "@/components/masterdata/status-label";
-import { formatDayTime, formatWindow, utcToZonedLocal } from "@/lib/format/datetime";
+import { formatCsvDateTime, formatDayTime, formatWindow } from "@/lib/format/datetime";
 import { formatMiles } from "@/lib/format/distance";
 import { formatCents } from "@/lib/format/money";
 import type { ColumnDef } from "@/lib/grid/types";
@@ -20,7 +20,7 @@ export interface LoadColumnExtension {
 
 const dash = <span className="text-muted">—</span>;
 
-/** The mockup's cell: a main line and a muted sub-line, each cut with an ellipsis. */
+/** The mockup's cell: a main line and a muted sub-line, each cut with an ellipsis (the widths below fit a dated time). */
 function Lines({ main, sub }: { main: ReactNode; sub?: ReactNode }) {
   return (
     <>
@@ -30,9 +30,24 @@ function Lines({ main, sub }: { main: ReactNode; sub?: ReactNode }) {
   );
 }
 
+/**
+ * A delivery window across two days ("Mon 11/16 22:00 – Tue 11/17 02:00") is
+ * too long for the column: it breaks after the dash onto a second line
+ * instead of being cut. One day's window stays on one line.
+ */
+function WindowText({ text }: { text: string }) {
+  const at = text.indexOf(" – ");
+  if (at < 0) return text;
+  return (
+    <span className="whitespace-normal">
+      <span className="whitespace-nowrap">{text.slice(0, at)} –</span> <span className="whitespace-nowrap">{text.slice(at + 3)}</span>
+    </span>
+  );
+}
+
 const placeText = (city: string | null, state: string | null, name: string | null) => (city ? [city, state].filter(Boolean).join(", ") : (name ?? ""));
-/** "2026-11-18T19:00:00Z" in New York → "2026-11-18 14:00": the place's wall clock, for CSV. */
-const localText = (iso: string, tz: string) => utcToZonedLocal(iso, tz).replace("T", " ");
+/** "2026-11-18T19:00:00Z" in New York → "2026-11-18 14:00 -05:00": the place's wall clock with its UTC offset, for CSV. */
+const localText = (iso: string, tz: string) => formatCsvDateTime(iso, tz);
 
 const pickupPlace = (l: LoadListRow) => placeText(l.first_pickup_city, l.first_pickup_state, l.first_pickup_place_name);
 const deliveryPlace = (l: LoadListRow) => placeText(l.last_delivery_city, l.last_delivery_state, l.last_delivery_place_name);
@@ -67,10 +82,14 @@ export function loadColumns(extensions: readonly LoadColumnExtension[] = []): Co
   const columns: ColumnDef<LoadListRow>[] = [
     { key: "load", header: "Load", width: 118, sortable: true, hideable: false, cell: (l) => <span className="font-semibold">{l.load_number}</span>, csv: (l) => l.load_number },
     { key: "status", header: "Status", width: 162, sortable: true, hideable: false, cell: (l) => <StatusLabel value={l.status} options={LOAD_STATUSES} />, csv: (l) => statusText(l.status, LOAD_STATUSES) },
-    { key: "customer", header: "Customer", sortable: true, cell: (l) => l.customer_name, csv: (l) => l.customer_name },
+    // Widths (fix wave W2): Pickup fits "Wed 12/30/25 14:00" and Delivery "Mon 12/28/26 07:00–14:00"
+    // without cutting; Customer and Driver keep a floor so a narrow screen scrolls sideways
+    // instead of squeezing them to nothing (a fixed table gives auto columns only what is left).
+    { key: "customer", header: "Customer", width: 130, sortable: true, cell: (l) => l.customer_name, csv: (l) => l.customer_name },
     {
       key: "driver",
       header: "Driver · Truck",
+      width: 120,
       sortable: true,
       cell: (l) => (l.driver_name || l.truck_unit ? <Lines main={l.driver_name ?? dash} sub={l.truck_unit} /> : dash),
       csv: driverCsv,
@@ -78,6 +97,7 @@ export function loadColumns(extensions: readonly LoadColumnExtension[] = []): Co
     {
       key: "pickup",
       header: "Pickup",
+      width: 132,
       sortable: true,
       cell: (l) => (pickupPlace(l) || l.first_pickup_at ? <Lines main={pickupPlace(l) || dash} sub={l.first_pickup_at && l.first_pickup_tz ? formatDayTime(l.first_pickup_at, l.first_pickup_tz) : null} /> : dash),
       csv: pickupCsv,
@@ -85,10 +105,11 @@ export function loadColumns(extensions: readonly LoadColumnExtension[] = []): Co
     {
       key: "delivery",
       header: "Delivery",
+      width: 170,
       sortable: true,
       cell: (l) =>
         deliveryPlace(l) || l.last_delivery_at ? (
-          <Lines main={deliveryPlace(l) || dash} sub={l.last_delivery_at && l.last_delivery_tz ? formatWindow(l.last_delivery_at, l.last_delivery_end, l.last_delivery_tz) : null} />
+          <Lines main={deliveryPlace(l) || dash} sub={l.last_delivery_at && l.last_delivery_tz ? <WindowText text={formatWindow(l.last_delivery_at, l.last_delivery_end, l.last_delivery_tz)} /> : null} />
         ) : (
           dash
         ),

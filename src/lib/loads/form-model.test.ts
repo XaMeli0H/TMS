@@ -284,6 +284,20 @@ describe("initialLoadFormModel", () => {
 });
 
 describe("choices and errors", () => {
+  it("crew pickers: a driver or unit that is not active is marked and sorts after the active ones (fix wave W2)", () => {
+    const base = fixtureOptions();
+    const withStatus = {
+      ...base,
+      drivers: [{ ...base.drivers[0], status: "suspended" }, { ...base.drivers[1], status: "active" }],
+      trucks: [{ ...base.trucks[0], status: "out_of_service" }, base.trucks[1]],
+      trailers: [base.trailers[0], { ...base.trailers[1], status: "needs_repair" }],
+    } as unknown as typeof base;
+    const c = crewChoices(withStatus, null);
+    expect(c.drivers.map((x) => x.label)).toEqual(["Dana Ortiz", "Marcus Hill · suspended"]);
+    expect(c.trucks.map((x) => x.label)).toEqual(["1032", "1031 · out of service"]);
+    expect(c.trailers.map((x) => x.label)).toEqual(["27721", "27722 · needs repair"]);
+  });
+
   it("the current terminated driver and archived units stay selectable, labelled, and are the only such options", () => {
     const d = {
       ...enRouteDetail,

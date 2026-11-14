@@ -6,7 +6,7 @@ import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { enRouteDetail } from "@/lib/loads/form-model.fixtures";
 
 vi.mock("@/lib/auth/guards", () => ({
-  requireModule: vi.fn(async () => ({ organization: { id: "ORG" }, timezone: "America/Chicago", userId: "u1", isPlatformAdmin: false, member: { id: "m1" } })),
+  requireModule: vi.fn(async () => ({ organization: { id: "ORG", enabled_modules: ["loads", "accounting"] }, timezone: "America/Chicago", userId: "u1", isPlatformAdmin: false, member: { id: "m1" } })),
 }));
 vi.mock("@/lib/auth/module-access", () => ({ hasModuleAccess: () => true }));
 vi.mock("@/lib/loads/queries", () => ({
@@ -14,6 +14,7 @@ vi.mock("@/lib/loads/queries", () => ({
   loadFilters: vi.fn(async () => []),
   getLoadFormOptions: vi.fn(),
   getPlacesById: vi.fn(async () => []),
+  getPickerStock: vi.fn(async () => ({ customers: true, places: true })),
 }));
 vi.mock("@/lib/masterdata/run-list", () => ({ runList: vi.fn(async () => ({ rows: [], total: 0, page: 1 })), tabCounts: vi.fn(async () => ({})) }));
 vi.mock("@/lib/grid/prefs", async (orig) => ({ ...(await orig<typeof import("@/lib/grid/prefs")>()), loadTablePrefs: vi.fn(async () => null) }));
@@ -63,6 +64,6 @@ describe("LoadsPage: the open card when the telematics reads fail", () => {
     log.mockRestore();
     render(card!);
     expect(screen.getByRole("heading", { name: new RegExp(enRouteDetail.load.load_number) })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Cancel" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Cancel load" })).toBeInTheDocument();
   });
 });

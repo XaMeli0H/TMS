@@ -12,7 +12,7 @@ vi.mock("@/lib/actions/loads", () => ({
   saveLoad: vi.fn(async () => ({})),
 }));
 vi.mock("@/components/masterdata/audit-feed", () => ({ AuditFeed: () => null }));
-vi.mock("@/lib/loads/queries", () => ({ getLoadDetail: vi.fn(), getLoadFormOptions: vi.fn(), getPlacesById: vi.fn(async () => []) }));
+vi.mock("@/lib/loads/queries", () => ({ getLoadDetail: vi.fn(), getLoadFormOptions: vi.fn(), getPlacesById: vi.fn(async () => []), getPickerStock: vi.fn(async () => ({ customers: true, places: true })) }));
 vi.mock("@/lib/actions/load-pickers", () => ({ searchLoadCustomers: vi.fn(async () => []), searchLoadPlaces: vi.fn(async () => []) }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
@@ -35,6 +35,13 @@ beforeAll(() => {
   HTMLDialogElement.prototype.close = function () {
     this.removeAttribute("open");
   };
+});
+
+// Shown times carry the year only outside the current one: every test reads them in November 2026.
+// A test that needs its own clock sets it again (Date only; timers stay real unless it fakes them).
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
 });
 
 afterEach(() => {
@@ -204,7 +211,7 @@ function detail(patch: { load?: Partial<LoadListRow>; stops?: LoadStopView[]; ch
 
 const EDIT = { edit: true, bill: false };
 
-function card(d: LoadDetail = detail(), can = EDIT, slots?: LoadCardSlots) {
+function card(d: LoadDetail = detail(), can: { edit: boolean; bill: boolean; billingOff?: boolean } = EDIT, slots?: LoadCardSlots) {
   return render(<LoadCard detail={d} can={can} tz={ROOM_TZ} pathname="/loads" searchParams={{ tab: "active", id: LOAD_ID }} slots={slots} />);
 }
 
@@ -219,8 +226,8 @@ describe("LoadCard", () => {
     expect(screen.getByRole("heading", { name: /2611-00184/ })).toBeInTheDocument();
     expect(panel()).toHaveTextContent("Groveport, OH to Portland, OR");
     expect(screen.getByText("TQL · ref 3142728 · 2,402 mi · Spot")).toBeInTheDocument();
-    expect(screen.getByText("Arrived Wed 13:42 · departed 15:10")).toBeInTheDocument();
-    expect(screen.getByText("Appointment Mon 07:00–14:00")).toBeInTheDocument();
+    expect(screen.getByText("Arrived Wed 11/11 13:42 · departed 15:10")).toBeInTheDocument();
+    expect(screen.getByText("Appointment Mon 11/16 07:00–14:00")).toBeInTheDocument();
     expect(screen.getByText("Pickup · Prairie Foods DC, Groveport, OH")).toBeInTheDocument();
     expect(screen.getByText("Total")).toBeInTheDocument();
     expect(screen.getByText("$6,912.50")).toBeInTheDocument();
@@ -273,6 +280,39 @@ describe("LoadCard", () => {
     expect(screen.getByRole("link", { name: "Change" })).toHaveAttribute("href", `/loads?tab=active&id=${LOAD_ID}&assign=1`);
   });
 
+  it("says in one muted line when the crew is not active, without blocking (fix wave W2)", () => {
+    const { unmount } = card(detail({ load: { driver_status: "suspended" } }));
+    const line = screen.getByText("Driver suspended");
+    expect(line).toHaveClass("text-muted");
+    expect(screen.queryByText("Reassign before the next step.")).toBeNull();
+    expect(screen.getByRole("button", { name: "Arrived at receiver" })).toBeEnabled();
+    unmount();
+    // Unit statuses are read when the list row carries them.
+    card(detail({ load: { driver_status: "pre_hire", truck_status: "out_of_service", trailer_status: "needs_repair" } as Partial<LoadListRow> }));
+    expect(screen.getByText("Driver pre-hire · truck out of service · trailer needs repair")).toBeInTheDocument();
+  });
+
+  it("no crew line for an active crew, nor beside the Terminated pill", () => {
+    const { unmount } = card(detail({ load: { driver_status: "active" } }));
+    expect(screen.queryByText(/^Driver /)).toBeNull();
+    unmount();
+    card(detail({ load: { driver_status: "terminated" } }));
+    expect(screen.queryByText(/^Driver terminated/)).toBeNull();
+  });
+
+  it("a delivered load says billing is switched off to someone who would otherwise bill (fix wave W2)", () => {
+    const delivered = detail({ load: { status: "delivered" }, stops: [GROVEPORT, { ...PORTLAND, arrived_at: "2026-11-16T16:00:00Z", departed_at: "2026-11-16T18:00:00Z" }] });
+    const { unmount } = card(delivered, { edit: true, bill: false, billingOff: true });
+    expect(screen.getByText("Billing is switched off for this company.")).toBeInTheDocument();
+    unmount();
+    // Not before delivery, and not for someone who can bill.
+    const { unmount: u2 } = card(detail(), { edit: true, bill: false, billingOff: true });
+    expect(screen.queryByText("Billing is switched off for this company.")).toBeNull();
+    u2();
+    card(delivered, { edit: true, bill: true, billingOff: false });
+    expect(screen.queryByText("Billing is switched off for this company.")).toBeNull();
+  });
+
   it("renders Phase 3 slots", () => {
     card(detail(), EDIT, { headerExtra: "RISK", stopExtra: () => "ETA-X", crewExtra: "HOS" });
     expect(screen.getByText("RISK")).toBeInTheDocument();
@@ -294,17 +334,17 @@ describe("LoadCard", () => {
 
   it("hides Cancel when delivered", () => {
     const { unmount } = card();
-    expect(screen.getByRole("link", { name: "Cancel" })).toHaveAttribute("href", `/loads?tab=active&id=${LOAD_ID}&cancel=1`);
+    expect(screen.getByRole("link", { name: "Cancel load" })).toHaveAttribute("href", `/loads?tab=active&id=${LOAD_ID}&cancel=1`);
     unmount();
     card(detail({ load: { status: "delivered" }, stops: [GROVEPORT, { ...PORTLAND, arrived_at: "2026-11-16T16:00:00Z", departed_at: "2026-11-16T18:00:00Z" }] }));
-    expect(screen.queryByRole("link", { name: "Cancel" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Cancel load" })).toBeNull();
     expect(screen.getByRole("link", { name: "Edit" })).toBeInTheDocument();
   });
 
   it("shows when a late-recorded step was recorded", () => {
     const { unmount } = card(detail({ events: [event("e1", { recorded_at: "2026-11-11T21:42:00Z" })] }));
-    expect(screen.getByText(/recorded Wed 16:42/)).toBeInTheDocument();
-    expect(screen.getByText("At shipper").closest("li")).toHaveTextContent("At shipper · Wed 13:42 · Dana Kowal · recorded Wed 16:42");
+    expect(screen.getByText(/recorded Wed 11\/11 16:42/)).toBeInTheDocument();
+    expect(screen.getByText("At shipper").closest("li")).toHaveTextContent("At shipper · Wed 11/11 13:42 · Dana Kowal · recorded Wed 11/11 16:42");
     unmount();
     card(detail({ events: [event("e1", { recorded_at: "2026-11-11T18:44:00Z" })] }));
     expect(screen.queryByText(/recorded/)).toBeNull();
@@ -319,8 +359,8 @@ describe("LoadCard", () => {
         ],
       }),
     );
-    expect(screen.getByText("Billing: Ready to bill").closest("li")).toHaveTextContent("Billing: Ready to bill · Tue 09:00 · Platform support"); // Chicago
-    expect(screen.getByText("Back to En route to receiver").closest("li")).toHaveTextContent("Mon 08:05 · Dana Kowal"); // Portland
+    expect(screen.getByText("Billing: Ready to bill").closest("li")).toHaveTextContent("Billing: Ready to bill · Tue 11/17 09:00 · Platform support"); // Chicago
+    expect(screen.getByText("Back to En route to receiver").closest("li")).toHaveTextContent("Mon 11/16 08:05 · Dana Kowal"); // Portland
     expect(screen.getByText("Wrong button")).toBeInTheDocument();
   });
 
@@ -351,7 +391,7 @@ describe("LoadCard", () => {
     const { unmount } = card(billed, EDIT);
     // No step back (billing started), no cancel (delivered), no crew change (billed), no Edit (ruling 11).
     expect(screen.queryByRole("link", { name: "Update status" })).toBeNull();
-    expect(screen.queryByRole("link", { name: "Cancel" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Cancel load" })).toBeNull();
     expect(screen.queryByRole("link", { name: /^(Assign|Change)$/ })).toBeNull();
     expect(screen.queryByRole("link", { name: "Edit" })).toBeNull();
     expect(screen.getByText(/Billed: charges, stops and crew are locked/)).toBeInTheDocument();
@@ -564,6 +604,28 @@ describe("LoadDialogs", () => {
     expect(posted.get("truck_id")).toBe("t1");
     expect(posted.get("trailer_id")).toBe("r1");
     expect(within(dialog).getByRole("combobox", { name: "Driver" })).toHaveValue("Marcus Hill");
+  });
+
+  it("marks a crew member that is not active, lists it after the active ones and keeps the mark in the field (fix wave W2)", async () => {
+    vi.mocked(getLoadFormOptions).mockResolvedValue({
+      drivers: [
+        { id: "d1", name: "Marcus Hill", driver_number: "D-104", truck_id: "t1", trailer_id: "r1", status: "suspended" },
+        { id: "d2", name: "Ana Ruiz", driver_number: "D-7", truck_id: "t2", trailer_id: null, status: "active" },
+      ],
+      trucks: [
+        { id: "t1", unit_number: "1041", holder_name: "Marcus Hill", last_drop: null, status: "out_of_service" },
+        { id: "t2", unit_number: "1050", holder_name: "Ana Ruiz", last_drop: null },
+      ],
+      trailers: [{ id: "r1", unit_number: "27734", holder_name: "Marcus Hill" }],
+      members: [],
+    } as unknown as Awaited<ReturnType<typeof getLoadFormOptions>>);
+    await dialogs({ loads: "edit" }, { assign: "1" });
+    const driver = screen.getByRole("combobox", { name: "Driver" });
+    // The load's own driver shows his status; nothing is blocked.
+    expect(driver).toHaveValue("Marcus Hill · suspended");
+    expect(screen.getByRole("combobox", { name: "Truck" })).toHaveValue("1041 · out of service");
+    fireEvent.click(driver);
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Ana RuizD-7", "Marcus Hill · suspendedD-104"]);
   });
 
   it("fills truck and trailer from the chosen driver until one is picked by hand; clearing the driver unassigns", async () => {
@@ -781,9 +843,9 @@ describe("fix round 1: history of steps without a stop in the zone they were ent
         ],
       }),
     );
-    expect(screen.getByText("En route to shipper").closest("li")).toHaveTextContent("Wed 07:00");
-    expect(screen.getByText("Assigned").closest("li")).toHaveTextContent("Wed 06:30");
-    expect(screen.getAllByText("Cancelled").find((e) => e.closest("li"))?.closest("li")).toHaveTextContent("Wed 08:00"); // Chicago
+    expect(screen.getByText("En route to shipper").closest("li")).toHaveTextContent("Wed 11/11 07:00");
+    expect(screen.getByText("Assigned").closest("li")).toHaveTextContent("Wed 11/11 06:30");
+    expect(screen.getAllByText("Cancelled").find((e) => e.closest("li"))?.closest("li")).toHaveTextContent("Wed 11/11 08:00"); // Chicago
   });
 });
 

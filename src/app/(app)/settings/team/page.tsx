@@ -12,11 +12,12 @@ import { Pill } from "@/components/ui/pill";
 import { StatusDot, type StatusTone } from "@/components/ui/status-dot";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess, type OrgSessionContext } from "@/lib/auth/session";
+import { formatDayTime } from "@/lib/format/datetime";
 import { loadTablePrefs } from "@/lib/grid/prefs";
 import { pageRange } from "@/lib/grid/query";
 import { gridHref, parseGridState } from "@/lib/grid/url-state";
 import type { ColumnDef } from "@/lib/grid/types";
-import { MODULES } from "@/lib/rights/modules";
+import { MODULES, rightsHint } from "@/lib/rights/modules";
 import { withParams } from "@/lib/shell/params";
 import { loadTeam } from "@/lib/team/queries";
 import { relinkDecision, type ActorKind } from "@/lib/team/invite-policy";
@@ -30,7 +31,7 @@ const TONE: Record<MemberStatus, StatusTone> = { active: "ok", invited: "blue", 
 
 function lastSignIn(iso: string | null, tz: string): string {
   if (!iso) return "Never";
-  return new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso));
+  return formatDayTime(iso, tz);
 }
 
 function columns(tz: string): ColumnDef<TeamMember>[] {
@@ -63,11 +64,7 @@ function viewerRights(s: OrgSessionContext): MemberRights {
 }
 
 function matrixRows(enabled: readonly string[]): MatrixRow[] {
-  return MODULES.map((m) => ({
-    key: m.key,
-    label: rightsLabel(m.key),
-    hint: m.key === "admin" ? "Team, rights and company" : enabled.includes(m.key) ? undefined : "Off for this company",
-  }));
+  return MODULES.map((m) => ({ key: m.key, label: rightsLabel(m.key), hint: rightsHint(m, enabled) }));
 }
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {

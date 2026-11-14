@@ -1,5 +1,5 @@
 import type { BillingStatus, LoadEventView, LoadListRow, LoadStatus, LoadStopView } from "@/types/database";
-import { cardOffers, eventZone, isRecordedLate, isStepBack, RECORDED_LATE_MS, stepZone, type CardRights } from "./card";
+import { billingSwitchedOff, cardOffers, eventZone, isRecordedLate, isStepBack, RECORDED_LATE_MS, stepZone, type CardRights } from "./card";
 import { advance, nextStep } from "./status-machine";
 import type { LoadDetail } from "./types";
 
@@ -167,5 +167,25 @@ describe("isStepBack and isRecordedLate at their boundaries", () => {
     expect(isRecordedLate(t, plus(RECORDED_LATE_MS))).toBe(false);
     expect(isRecordedLate(t, plus(RECORDED_LATE_MS + 1))).toBe(true);
     expect(isRecordedLate(t, plus(-60_000))).toBe(false);
+  });
+});
+
+// ── Fix wave W2, item 5: billing switched off for the room ──
+describe("billingSwitchedOff", () => {
+  const room = (mods: string[]) => ({ enabled_modules: mods });
+  const member = (access: Record<string, string>, owner = false) => ({ is_owner: owner, is_active: true, module_access: access });
+
+  it("a member who would bill (accounting edit, owner, admin edit) in a room with Accounting off", () => {
+    expect(billingSwitchedOff({ isPlatformAdmin: false, organization: room(["loads"]), member: member({ loads: "view", accounting: "edit" }) })).toBe(true);
+    expect(billingSwitchedOff({ isPlatformAdmin: false, organization: room(["loads"]), member: member({}, true) })).toBe(true);
+    expect(billingSwitchedOff({ isPlatformAdmin: false, organization: room(["loads"]), member: member({ admin: "edit" }) })).toBe(true);
+    expect(billingSwitchedOff({ isPlatformAdmin: true, organization: room(["loads"]), member: null })).toBe(true);
+  });
+
+  it("not when Accounting is on, nor for someone who would not bill anyway", () => {
+    expect(billingSwitchedOff({ isPlatformAdmin: false, organization: room(["loads", "accounting"]), member: member({ accounting: "edit" }) })).toBe(false);
+    expect(billingSwitchedOff({ isPlatformAdmin: false, organization: room(["loads"]), member: member({ loads: "edit", accounting: "view" }) })).toBe(false);
+    expect(billingSwitchedOff({ isPlatformAdmin: false, organization: room(["loads"]), member: { ...member({ accounting: "edit" }), is_active: false } })).toBe(false);
+    expect(billingSwitchedOff({ isPlatformAdmin: false, organization: null, member: null })).toBe(false);
   });
 });

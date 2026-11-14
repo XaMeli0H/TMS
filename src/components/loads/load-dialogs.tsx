@@ -3,7 +3,7 @@ import type { ComboOption } from "@/components/ui/combobox";
 import type { OrgSessionContext } from "@/lib/auth/session";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import { cardOffers, machineLoad, statusLabel, stepZone, zoneLabel, type CardRights } from "@/lib/loads/card";
-import { driverOption, unitOption } from "@/lib/loads/pickers";
+import { activeFirst, driverOption, unitOption } from "@/lib/loads/pickers";
 import { getLoadDetail, getLoadFormOptions } from "@/lib/loads/queries";
 import { latestStamp } from "@/lib/loads/status-machine";
 import type { LoadDetail } from "@/lib/loads/types";
@@ -49,13 +49,17 @@ export function statusDialogProps(detail: LoadDetail, can: CardRights, roomTz: s
   };
 }
 
-/** The assign dialog's current crew: the load's driver and units, also when they are no longer in the pickers' lists. */
-function currentCrew(detail: LoadDetail): { driver: ComboOption | null; truck: ComboOption | null; trailer: ComboOption | null } {
+/**
+ * The assign dialog's current crew: the load's driver and units as the pickers list them (with
+ * a status that is not active), also when they are no longer in the lists.
+ */
+function currentCrew(detail: LoadDetail, lists: { drivers: ComboOption[]; trucks: ComboOption[]; trailers: ComboOption[] }): { driver: ComboOption | null; truck: ComboOption | null; trailer: ComboOption | null } {
   const l = detail.load;
+  const listed = (list: ComboOption[], id: string) => list.find((o) => o.value === id);
   return {
-    driver: l.driver_id ? { value: l.driver_id, label: l.driver_name ?? "Driver", detail: l.driver_number ?? undefined } : null,
-    truck: l.truck_id ? { value: l.truck_id, label: l.truck_unit ?? "Truck" } : null,
-    trailer: l.trailer_id ? { value: l.trailer_id, label: l.trailer_unit ?? "Trailer" } : null,
+    driver: l.driver_id ? (listed(lists.drivers, l.driver_id) ?? { value: l.driver_id, label: l.driver_name ?? "Driver", detail: l.driver_number ?? undefined }) : null,
+    truck: l.truck_id ? (listed(lists.trucks, l.truck_id) ?? { value: l.truck_id, label: l.truck_unit ?? "Truck" }) : null,
+    trailer: l.trailer_id ? (listed(lists.trailers, l.trailer_id) ?? { value: l.trailer_id, label: l.trailer_unit ?? "Trailer" }) : null,
   };
 }
 
@@ -110,6 +114,9 @@ export async function LoadDialogs(p: { session: OrgSessionContext; pathname: str
   }
   if (!offers.assign) return null;
   const options = await getLoadFormOptions(organizationId);
+  const drivers = activeFirst(options.drivers).map((d) => ({ option: driverOption(d), truck_id: d.truck_id, trailer_id: d.trailer_id }));
+  const trucks = activeFirst(options.trucks).map(unitOption);
+  const trailers = activeFirst(options.trailers).map(unitOption);
   return (
     <AssignDialog
       key={l.id}
@@ -118,10 +125,10 @@ export async function LoadDialogs(p: { session: OrgSessionContext; pathname: str
       updatedAt={l.updated_at}
       closeHref={closeHref}
       returnTo={returnTo}
-      drivers={options.drivers.map((d) => ({ option: driverOption(d), truck_id: d.truck_id, trailer_id: d.trailer_id }))}
-      trucks={options.trucks.map(unitOption)}
-      trailers={options.trailers.map(unitOption)}
-      current={currentCrew(detail)}
+      drivers={drivers}
+      trucks={trucks}
+      trailers={trailers}
+      current={currentCrew(detail, { drivers: drivers.map((d) => d.option), trucks, trailers })}
     />
   );
 }

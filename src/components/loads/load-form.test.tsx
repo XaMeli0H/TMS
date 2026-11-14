@@ -542,3 +542,19 @@ describe("LoadForm focus after a refused save", () => {
     expect(document.activeElement?.id).toMatch(/^stops\.\d\./);
   });
 });
+
+// ── Fix wave W2, item 4: the first load in an empty room ──
+describe("LoadForm in an empty room", () => {
+  it("the customer and place pickers say what to do, with links and the note that entries are not kept", async () => {
+    const { pickerEmpties } = await import("@/lib/loads/pickers");
+    const empties = pickerEmpties({ hasCustomers: false, hasPlaces: false, canCreate: { customers: true, places: true, drivers: true, trucks: true, trailers: true } });
+    render(<LoadForm options={o} detail={null} places={[]} empties={empties} defaultDispatcherId="M-1" closeHref="/loads" returnTo="/loads" />);
+    fireEvent.click(screen.getByRole("combobox", { name: "Customer" }));
+    expect(screen.getAllByTestId("combobox-popup").find((p) => !p.hidden)).toHaveTextContent("No customers yet. Add one under Customers. Your entries here are not kept.");
+    const place = screen.getAllByRole("combobox", { name: "Place" })[0];
+    fireEvent.click(place);
+    const open = document.getElementById(place.getAttribute("aria-controls")!)!.parentElement!;
+    expect(open).toHaveTextContent("No places yet. Add one under Places.");
+    expect(within(open).getByText("Places").closest("a")).toHaveAttribute("href", "/places?new=1");
+  });
+});

@@ -12,6 +12,7 @@ import { SubmitButton } from "@/components/ui/submit-button";
 import { Textarea } from "@/components/ui/textarea";
 import { assignEquipment } from "@/lib/actions/equipment";
 import { errorMessage } from "@/lib/errors/messages";
+import { activeFirst, statusNote } from "@/lib/loads/pickers";
 import type { FormState } from "@/lib/masterdata/form";
 import type { AssetType } from "@/types/database";
 
@@ -19,12 +20,17 @@ export interface AssetOption {
   id: string;
   unit_number: string;
   holder: { driverId: string; name: string } | null;
+  /** The unit's status; absent means active. */
+  status?: string;
 }
 
 const EMPTY: FormState = {};
 
-/** "1041", or "1041 · with Marcus Hill" when another driver holds it. */
-const optionLabel = (o: AssetOption) => (o.holder ? `${o.unit_number} · with ${o.holder.name}` : o.unit_number);
+/** "1041", "1041 · with Marcus Hill" when another driver holds it, "1041 · out of service" when not active (the load pickers' words). */
+function optionLabel(o: AssetOption, type: AssetType): string {
+  const note = statusNote(type, o.status);
+  return [o.unit_number, note, o.holder ? `with ${o.holder.name}` : null].filter(Boolean).join(" · ");
+}
 
 /**
  * The unit select, the take-over box and the note. Remounted with the posted
@@ -42,9 +48,10 @@ function Fields({ state, options, type }: { state: FormState; options: AssetOpti
       <Field label={type === "truck" ? "Truck" : "Trailer"} name="asset_id" error={f.error("asset_id")} hint={options.length === 0 ? `No ${type}s to assign.` : undefined}>
         <Select name="asset_id" defaultValue={f.value("asset_id")} required onChange={(e) => setSelected(e.target.value)}>
           <option value="">Choose a {type}</option>
-          {options.map((o) => (
+          {/* Units that are not active come after the active ones; none is blocked (the server's rules decide). */}
+          {activeFirst(options).map((o) => (
             <option key={o.id} value={o.id}>
-              {optionLabel(o)}
+              {optionLabel(o, type)}
             </option>
           ))}
         </Select>
