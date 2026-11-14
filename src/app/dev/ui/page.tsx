@@ -17,6 +17,7 @@ import { StatusDot } from "@/components/ui/status-dot";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { Tabs } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { GridDemo } from "./grid-demo";
 
 const ICONS: IconName[] = [
   "box", "cal", "pin", "user", "truck", "trailer", "building", "flag", "dollar", "wallet", "shield", "wrench", "chart", "search", "doc",
@@ -134,19 +135,28 @@ function Gallery({ theme }: { theme: "light" | "dark" }) {
   );
 }
 
-export default async function UiGalleryPage({ searchParams }: { searchParams: Promise<{ dialog?: string }> }) {
+export default async function UiGalleryPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   if (!devToolsEnabled(process.env.NODE_ENV)) notFound();
-  const { dialog } = await searchParams;
+  const params = await searchParams;
+  const dialog = params.dialog;
   return (
-    <main className="flex gap-0">
+    <main className="flex flex-col">
       <Dialog open={dialog === "1"} title="Edit load" closeHref="/dev/ui">
         <p className="m-0 mb-3 text-text2">Dialog body. Esc, the close link and a click outside return to the gallery.</p>
         <Field label="Load number" name="dialog-load">
           <Input name="dialog-load" defaultValue="L-10482" />
         </Field>
       </Dialog>
-      <Gallery theme="light" />
-      <Gallery theme="dark" />
+      <div className="flex gap-0">
+        <Gallery theme="light" />
+        <Gallery theme="dark" />
+      </div>
+      {(["light", "dark"] as const).map((theme) => (
+        <section key={theme} data-theme={theme} className="flex h-160 flex-col border border-line">
+          <h2 className="m-0 px-[18px] py-3 text-[17px] font-semibold tracking-tight">Data grid, {theme}</h2>
+          <GridDemo searchParams={params} withPanel={theme === "light"} />
+        </section>
+      ))}
     </main>
   );
 }

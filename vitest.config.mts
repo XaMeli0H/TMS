@@ -12,5 +12,7 @@ export default defineConfig({
     environment: "jsdom",
     setupFiles: ["./vitest.setup.ts"],
     globals: true,
+    // Agent worktrees live under .claude/worktrees and carry their own copies of the tests.
+    exclude: ["**/node_modules/**", "**/.next/**", ".claude/**", "e2e/**"],
   },
 });

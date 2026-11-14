@@ -27,6 +27,7 @@ export function Menu({
   triggerClassName,
   label,
   placement,
+  align = "start",
   children,
 }: {
   trigger: ReactNode;
@@ -35,6 +36,8 @@ export function Menu({
   label: string;
   /** "up": the panel opens above the trigger (foot of the sidebar); "down": below it. */
   placement: "up" | "down";
+  /** "end": the panel's right edge lines up with the trigger's (a trigger at the right edge of the screen). */
+  align?: "start" | "end";
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDetailsElement>(null);
@@ -48,7 +51,10 @@ export function Menu({
 
   const show = (focus: "first" | "last" | null) => {
     const r = ref.current?.querySelector("summary")?.getBoundingClientRect();
-    if (r) setPos(placement === "up" ? { left: r.left, bottom: window.innerHeight - r.top + 4 } : { left: r.left, top: r.bottom + 4 });
+    if (r) {
+      const x = align === "end" ? { right: window.innerWidth - r.right } : { left: r.left };
+      setPos(placement === "up" ? { ...x, bottom: window.innerHeight - r.top + 4 } : { ...x, top: r.bottom + 4 });
+    }
     setFocusOnOpen(focus);
     setOpen(true);
   };
