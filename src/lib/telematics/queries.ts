@@ -19,12 +19,13 @@ import { readAll } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
 import type { TelematicsConnection } from "@/types/database";
 import { deadlineIn } from "./budget";
-import { createDriver } from "./driver";
+import { createDriver, type DriverContext } from "./driver";
+import type { SamsaraOptions } from "./samsara";
 import { errorCodeOf, TelematicsError } from "./errors";
 import { matchTrucks, type MatchSummary, type MatchTruck } from "./match";
 import { hasRoomToken, readRoomToken } from "./secrets";
 import type { SyncGate } from "./settings";
-import { cacheKey, heldVehicles, holdScreen, markTest, putVehicles, screenWaitUntil, testCooldownLeft } from "./screen-cache";
+import { cacheKey, heldVehicles, holdScreen, markTest, roomGeneration, screenWaitUntil, sharedVehicles, testCooldownLeft } from "./screen-cache";
 import { DEFAULT_RETRY_AFTER_SEC } from "./sync-core";
 import type { CapabilityReport, TelematicsConfig, TelematicsDriver, TelematicsErrorCode, TelematicsProvider, TelematicsVehicle } from "./types";
 import { loadSimWorld } from "./world";
@@ -67,10 +68,15 @@ function waitOf(conn: Conn, key: string, nowMs: number): string | null {
   return held === null ? null : new Date(held).toISOString();
 }
 
-/** A 429 met by this screen: held in this process only, never written to the row (the sync owns that state). */
-function holdAfter429(e: unknown, key: string, nowMs: number): string | null {
+/**
+ * A 429 met by this screen: held in this process only, never written to the
+ * row (the sync owns that state). Timed from `metMs`, the moment it was met
+ * (read after the call failed), not from the request's start.
+ */
+function holdAfter429(e: unknown, key: string, metMs: number): string | null {
   if (!(e instanceof TelematicsError) || e.kind !== "rate_limited") return null;
-  const until = nowMs + (e.retryAfterSec ?? DEFAULT_RETRY_AFTER_SEC) * 1000;
+  const said = e.retryAfterSec !== null && e.retryAfterSec > 0 ? e.retryAfterSec : DEFAULT_RETRY_AFTER_SEC;
+  const until = metMs + said * 1000;
   holdScreen(key, until);
   return new Date(until).toISOString();
 }
@@ -84,7 +90,20 @@ async function readConn(organizationId: string): Promise<{ conn: Conn | null } |
   return error ? { error: "internal" } : { conn: data ?? null };
 }
 
-/** A driver for the room's saved connection: Samsara with its token, or the simulator over the room's own fleet. Throws driver errors. */
+/** The room has no saved token: answered as "no_token" (thrown inside a shared call). */
+class NoToken extends Error {
+  constructor() {
+    super("no_token");
+    this.name = "NoToken";
+  }
+}
+
+/**
+ * A driver for the room's saved connection: Samsara with its token, or the
+ * simulator over the room's own fleet. Throws driver errors. The screen never
+ * waits out a 429 inside a request (`retryRateLimit: false`, a Samsara option
+ * that createDriver passes through with the rest of the context).
+ */
 async function roomDriver(organizationId: string, conn: Conn, opts: Opts): Promise<TelematicsDriver | { error: "no_token" }> {
   let token: string | null = null;
   if (conn.provider === "samsara") {
@@ -92,7 +111,8 @@ async function roomDriver(organizationId: string, conn: Conn, opts: Opts): Promi
     if (token === null) return { error: "no_token" };
   }
   const world = conn.provider === "simulator" ? await loadSimWorld(createAdminClient(), organizationId) : undefined;
-  const driver = createDriver({ provider: conn.provider, config: conn.config ?? {} }, { token, fetch: opts.fetch, now: opts.now, world });
+  const ctx: DriverContext & SamsaraOptions = { token, fetch: opts.fetch, now: opts.now, world, retryRateLimit: false };
+  const driver = createDriver({ provider: conn.provider, config: conn.config ?? {} }, ctx);
   token = null;
   return driver;
 }
@@ -107,7 +127,8 @@ export type ProbeResult =
  * instant), nor within 15 s of this room's last test ("test_cooldown").
  */
 export async function probeRoomConnection(organizationId: string, opts: Opts = {}): Promise<ProbeResult> {
-  const nowMs = (opts.now ?? (() => new Date()))().getTime();
+  const clock = opts.now ?? (() => new Date());
+  const nowMs = clock().getTime();
   const r = await readConn(organizationId);
   if ("error" in r) return { provider: null, error: "internal" };
   const conn = r.conn;
@@ -117,14 +138,15 @@ export async function probeRoomConnection(organizationId: string, opts: Opts = {
   const waitUntil = waitOf(conn, key, nowMs);
   if (waitUntil) return { provider: conn.provider, error: "wait", waitUntil };
   if (testCooldownLeft(organizationId, nowMs) > 0) return { provider: conn.provider, error: "test_cooldown" };
+  // Marked before the first await: a second Test of the room started meanwhile gets the cooldown.
+  markTest(organizationId, nowMs);
   try {
     const driver = await roomDriver(organizationId, conn, opts);
     if ("error" in driver) return { provider: conn.provider, error: driver.error };
-    markTest(organizationId, nowMs);
     const report = await driver.checkCapabilities({ deadline: deadlineIn(SETTINGS_PROVIDER_DEADLINE_MS) });
     return { provider: conn.provider, report: { vehicles: report.vehicles, gps: report.gps, hos: report.hos }, probed: { provider: conn.provider, baseUrl } };
   } catch (e) {
-    const held = holdAfter429(e, key, nowMs);
+    const held = holdAfter429(e, key, clock().getTime());
     if (held) return { provider: conn.provider, error: "wait", waitUntil: held };
     return { provider: conn.provider, error: errorCodeOf(e) };
   }
@@ -155,7 +177,10 @@ export type MatchError = { error: TelematicsErrorCode | "not_configured" } | { e
  * does; the simulator makes no outside call and is not cached.
  */
 export async function getMatchSummary(organizationId: string, opts: Opts = {}): Promise<MatchData | MatchError> {
-  const nowMs = (opts.now ?? (() => new Date()))().getTime();
+  const clock = opts.now ?? (() => new Date());
+  const nowMs = clock().getTime();
+  // Captured before the token is read: a clear (token paste) after this point keeps this view's list out of the cache.
+  const gen = roomGeneration(organizationId);
   const r = await readConn(organizationId);
   if ("error" in r) return { error: "internal" };
   const conn = r.conn;
@@ -174,16 +199,20 @@ export async function getMatchSummary(organizationId: string, opts: Opts = {}): 
     } else if (held?.fresh) {
       vehicles = held.vehicles;
     } else {
-      const driver = await roomDriver(organizationId, conn, opts);
-      if ("error" in driver) return { error: driver.error };
+      const load = async () => {
+        const driver = await roomDriver(organizationId, conn, opts);
+        if ("error" in driver) throw new NoToken();
+        return driver.listVehicles({ deadline: deadlineIn(SETTINGS_PROVIDER_DEADLINE_MS) });
+      };
       try {
-        vehicles = await driver.listVehicles({ deadline: deadlineIn(SETTINGS_PROVIDER_DEADLINE_MS) });
+        // Simultaneous views of one key share one call; the list is stored only under the generation rule.
+        vehicles = simulator ? await load() : await sharedVehicles(key, gen, load, () => clock().getTime());
       } catch (e) {
-        const until = holdAfter429(e, key, nowMs);
+        if (e instanceof NoToken) return { error: "no_token" };
+        const until = holdAfter429(e, key, clock().getTime());
         if (until) return { error: "wait", waitUntil: until };
         throw e;
       }
-      if (!simulator) putVehicles(key, vehicles, nowMs);
     }
 
     const admin = createAdminClient();

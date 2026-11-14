@@ -16,6 +16,13 @@ import "server-only";
 // Keys start with the room id, so one room's entries never serve another
 // room, and clearRoom drops a room's lists after its provider, region or
 // token changed.
+//
+// Fix round 2: a per-room generation. clearRoom bumps it; a view captures it
+// before it reads the token and calls the provider, and its list is stored
+// only while the generation is unchanged, so a view in flight during a token
+// paste cannot put the old account's list back. Simultaneous views of one
+// key share one call (one in-flight promise per key and generation); a
+// failure is shared by its waiters but never stored.
 
 import type { TelematicsProvider, TelematicsVehicle } from "./types";
 
@@ -27,6 +34,17 @@ type Held = { vehicles: TelematicsVehicle[]; at: number };
 const lists = new Map<string, Held>();
 const waits = new Map<string, number>();
 const tests = new Map<string, number>();
+const generations = new Map<string, number>();
+const inflight = new Map<string, { gen: number; promise: Promise<TelematicsVehicle[]> }>();
+
+function roomOf(key: string): string {
+  return key.slice(0, key.indexOf("|"));
+}
+
+/** The room's generation: bumped by every clearRoom. */
+export function roomGeneration(organizationId: string): number {
+  return generations.get(organizationId) ?? 0;
+}
 
 /** The cache key of a room's connection: room, provider and base URL. */
 export function cacheKey(organizationId: string, provider: TelematicsProvider, baseUrl: string | null | undefined): string {
@@ -40,8 +58,12 @@ export function heldVehicles(key: string, nowMs: number): { vehicles: Telematics
   return { vehicles: h.vehicles.map((v) => ({ ...v })), fresh: nowMs - h.at < VEHICLE_TTL_MS, at: h.at };
 }
 
-/** Holds a successful vehicle list (failed calls are never held). */
-export function putVehicles(key: string, vehicles: readonly TelematicsVehicle[], nowMs: number): void {
+/**
+ * Holds a successful vehicle list (failed calls are never held), only if the
+ * room's generation is still `gen`, the one captured before the call.
+ */
+export function putVehicles(key: string, vehicles: readonly TelematicsVehicle[], nowMs: number, gen: number): void {
+  if (gen !== roomGeneration(roomOf(key))) return;
   lists.set(key, { vehicles: vehicles.map((v) => ({ externalId: v.externalId, name: v.name, vin: v.vin, plate: v.plate })), at: nowMs });
 }
 
@@ -72,10 +94,37 @@ export function markTest(organizationId: string, nowMs: number): void {
   tests.set(organizationId, nowMs);
 }
 
-/** Drops the room's held lists (its provider, region or token changed). Waits stay: they are the provider's. */
+/**
+ * The vehicle list of `key` from one shared call: a view joins a call in
+ * flight for the same key and generation, else starts `load`. The list is
+ * stored under the generation rule; a failure reaches every waiter and is not
+ * stored. `now` is read when the call ends (the moment the list was had).
+ */
+export function sharedVehicles(key: string, gen: number, load: () => Promise<TelematicsVehicle[]>, now: () => number): Promise<TelematicsVehicle[]> {
+  const cur = inflight.get(key);
+  if (cur && cur.gen === gen && gen === roomGeneration(roomOf(key))) return cur.promise;
+  const promise = load().then((vehicles) => {
+    putVehicles(key, vehicles, now(), gen);
+    return vehicles;
+  });
+  const entry = { gen, promise };
+  inflight.set(key, entry);
+  const done = () => {
+    if (inflight.get(key) === entry) inflight.delete(key);
+  };
+  promise.then(done, done);
+  return promise;
+}
+
+/**
+ * Drops the room's held lists and calls in flight, and bumps its generation
+ * (its provider, region or token changed). Waits stay: they are the provider's.
+ */
 export function clearRoom(organizationId: string): void {
   const prefix = `${organizationId}|`;
   for (const k of [...lists.keys()]) if (k.startsWith(prefix)) lists.delete(k);
+  for (const k of [...inflight.keys()]) if (k.startsWith(prefix)) inflight.delete(k);
+  generations.set(organizationId, roomGeneration(organizationId) + 1);
 }
 
 /** Tests only. */
@@ -83,9 +132,11 @@ export function resetScreenCache(): void {
   lists.clear();
   waits.clear();
   tests.clear();
+  generations.clear();
+  inflight.clear();
 }
 
 /** Tests only: everything held, to prove what is (not) stored. */
 export function screenCacheSnapshot(): unknown {
-  return { lists: [...lists.entries()], waits: [...waits.entries()], tests: [...tests.entries()] };
+  return { lists: [...lists.entries()], waits: [...waits.entries()], tests: [...tests.entries()], generations: [...generations.entries()], inflight: [...inflight.keys()] };
 }

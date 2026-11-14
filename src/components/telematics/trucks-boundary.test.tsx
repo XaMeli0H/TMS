@@ -1,0 +1,39 @@
+// Fix round 2, ruling 3: a throw while rendering the Trucks section (not only
+// while fetching) shows the section's error text and never replaces the page.
+import { render, screen } from "@testing-library/react";
+import { matchErrorText } from "./match-table";
+import { TrucksBoundary } from "./trucks-boundary";
+
+function Broken(): never {
+  throw new Error("render failed: secret-detail");
+}
+
+describe("TrucksBoundary", () => {
+  it("shows the section's error text in place of a section that throws while rendering", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      render(
+        <div>
+          <p>Connection</p>
+          <TrucksBoundary>
+            <Broken />
+          </TrucksBoundary>
+        </div>,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(screen.getByText(matchErrorText("internal"))).toBeTruthy();
+    expect(screen.getByText("Connection")).toBeTruthy();
+    expect(document.body.innerHTML).not.toContain("secret-detail");
+  });
+
+  it("renders its children when nothing throws", () => {
+    render(
+      <TrucksBoundary>
+        <p>3 of 3 trucks matched</p>
+      </TrucksBoundary>,
+    );
+    expect(screen.getByText("3 of 3 trucks matched")).toBeTruthy();
+  });
+});

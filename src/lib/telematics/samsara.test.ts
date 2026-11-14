@@ -848,3 +848,33 @@ describe("Samsara driver: errors", () => {
     }
   });
 });
+
+// Task 6 fix round 2, ruling 1: the settings screen's calls never wait out a
+// 429 inside the request. The sync's default (one wait-and-retry) is above.
+describe("retryRateLimit: false (the settings screen)", () => {
+  it.each([
+    ["Retry-After: 2", { "retry-after": "2" }, 2],
+    ["no Retry-After", {}, null],
+    ["a negative Retry-After", { "retry-after": "-5" }, null],
+    ["a garbage Retry-After", { "retry-after": "soon" }, null],
+  ])("makes one call and reports rate_limited at once for %s", async (_what, headers, said) => {
+    const calls: string[] = [];
+    const sleep = vi.fn(async () => undefined);
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      calls.push(new URL(String(input)).pathname);
+      return json(fx("error"), 429, headers as Record<string, string>);
+    });
+    const d = createSamsaraDriver(
+      {},
+      { token: TOKEN, fetch: fetchFn as unknown as typeof fetch, sleep, now: () => new Date("2026-11-14T15:05:00Z"), retryRateLimit: false },
+    );
+    const e = await caught(d.listVehicles());
+    expect(e.kind).toBe("rate_limited");
+    expect(e.retryAfterSec).toBe(said);
+    expect(calls).toEqual([VEHICLES]);
+    expect(sleep).not.toHaveBeenCalled();
+    const e2 = await caught(d.checkCapabilities());
+    expect(e2.kind).toBe("rate_limited");
+    expect(calls).toEqual([VEHICLES, VEHICLES]);
+  });
+});
