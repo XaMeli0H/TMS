@@ -1,0 +1,108 @@
+import type { ReactNode } from "react";
+import type { ComboOption } from "@/components/ui/combobox";
+import type { OrgSessionContext } from "@/lib/auth/session";
+import { hasModuleAccess } from "@/lib/auth/module-access";
+import { cardOffers, machineLoad, statusLabel, stepZone, zoneLabel, type CardRights } from "@/lib/loads/card";
+import { driverOption, unitOption } from "@/lib/loads/pickers";
+import { getLoadDetail, getLoadFormOptions } from "@/lib/loads/queries";
+import { latestStamp } from "@/lib/loads/status-machine";
+import type { LoadDetail } from "@/lib/loads/types";
+import { loadHref } from "@/lib/loads/urls";
+import { isUuid } from "@/lib/shell/choices";
+import { withParams } from "@/lib/shell/params";
+import { AssignDialog } from "./assign-dialog";
+import { CancelDialog } from "./cancel-dialog";
+import { StatusDialog, type StatusDialogProps } from "./status-dialog";
+
+type SearchParams = Record<string, string | string[] | undefined>;
+
+const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+
+/** The card dialogs, in the order one wins when the URL names several. */
+const CARD_DIALOGS = ["status", "cancel", "assign"] as const;
+type CardDialog = (typeof CARD_DIALOGS)[number];
+
+/** The status dialog's plain props for `detail` (pure; the server clock is `now`). */
+export function statusDialogProps(detail: LoadDetail, can: CardRights, roomTz: string, hrefs: { closeHref: string; returnTo: string }, now: string): StatusDialogProps {
+  const offers = cardOffers(detail, can);
+  const l = detail.load;
+  const step = offers.next;
+  const zone = step ? stepZone(detail, step, roomTz) : roomTz;
+  return {
+    loadId: l.id,
+    updatedAt: l.updated_at,
+    ...hrefs,
+    now,
+    next: step ? { label: step.label, zone, zoneLabel: zoneLabel(zone), latest: latestStamp(machineLoad(detail)), blocked: offers.nextBlocked } : null,
+    routeBroken: can.edit && offers.routeBroken,
+    back: offers.back ? statusLabel(offers.back) : null,
+    backRefusal: offers.backRefusal,
+    billing: offers.billing.length > 0 ? { current: l.billing_status, options: offers.billing } : null,
+  };
+}
+
+/** The assign dialog's current crew: the load's driver and units, also when they are no longer in the pickers' lists. */
+function currentCrew(detail: LoadDetail): { driver: ComboOption | null; truck: ComboOption | null; trailer: ComboOption | null } {
+  const l = detail.load;
+  return {
+    driver: l.driver_id ? { value: l.driver_id, label: l.driver_name ?? "Driver", detail: l.driver_number ?? undefined } : null,
+    truck: l.truck_id ? { value: l.truck_id, label: l.truck_unit ?? "Truck" } : null,
+    trailer: l.trailer_id ? { value: l.trailer_id, label: l.trailer_unit ?? "Trailer" } : null,
+  };
+}
+
+/**
+ * The card dialog the URL names (`status`, `cancel` or `assign` = 1, beside
+ * `id`), for the active room only; nothing otherwise. A dialog the member has
+ * no right to, or that the load's state cannot take, renders nothing (never an
+ * error). Reads happen only for an open dialog the member may use; the
+ * crew pickers' lists only for the assign dialog.
+ *
+ * returnTo is the current URL; the actions strip the dialog keys on success,
+ * so the same dialogs work on /loads and on /live.
+ */
+export async function LoadDialogs(p: { session: OrgSessionContext; pathname: string; searchParams: SearchParams }): Promise<ReactNode> {
+  const { session, pathname, searchParams } = p;
+  // ── Task 7 slot: the create and edit dialog (`?new=1`, `?edit=<id>`) renders here. ──
+  // ── end Task 7 slot ──
+
+  const which: CardDialog | undefined = CARD_DIALOGS.find((k) => first(searchParams[k]) === "1");
+  const id = first(searchParams.id);
+  if (!which || !isUuid(id) || !hasModuleAccess(session, "loads", "view")) return null;
+  const can: CardRights = { edit: hasModuleAccess(session, "loads", "edit"), bill: hasModuleAccess(session, "accounting", "edit") };
+  if (which === "status" ? !can.edit && !can.bill : !can.edit) return null;
+
+  const organizationId = session.organization.id;
+  const detail = await getLoadDetail(organizationId, id);
+  if (!detail) return null;
+  const offers = cardOffers(detail, can);
+  const l = detail.load;
+  const closeHref = loadHref(pathname, searchParams, { [which]: null });
+  const returnTo = withParams(pathname, searchParams, {});
+
+  if (which === "status") {
+    // Accounting alone has nothing here before delivery.
+    if (!can.edit && offers.billing.length === 0) return null;
+    return <StatusDialog key={l.id} {...statusDialogProps(detail, can, session.timezone, { closeHref, returnTo }, new Date().toISOString())} />;
+  }
+  if (which === "cancel") {
+    if (!offers.cancel) return null;
+    return <CancelDialog key={l.id} loadId={l.id} loadNumber={l.load_number} updatedAt={l.updated_at} closeHref={closeHref} returnTo={returnTo} />;
+  }
+  if (!offers.assign) return null;
+  const options = await getLoadFormOptions(organizationId);
+  return (
+    <AssignDialog
+      key={l.id}
+      loadId={l.id}
+      loadNumber={l.load_number}
+      updatedAt={l.updated_at}
+      closeHref={closeHref}
+      returnTo={returnTo}
+      drivers={options.drivers.map((d) => ({ option: driverOption(d), truck_id: d.truck_id, trailer_id: d.trailer_id }))}
+      trucks={options.trucks.map(unitOption)}
+      trailers={options.trailers.map(unitOption)}
+      current={currentCrew(detail)}
+    />
+  );
+}

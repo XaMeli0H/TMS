@@ -1,0 +1,98 @@
+import { render } from "@testing-library/react";
+import type { ColumnDef } from "@/lib/grid/types";
+import type { LoadListRow } from "@/types/database";
+import { LoadFooter } from "./load-footer";
+import { loadColumns } from "./load-columns";
+
+const row = {
+  id: "00000000-0000-4000-8000-000000000184",
+  load_number: "2611-0184",
+  status: "en_route_to_receiver",
+  billing_status: "not_ready",
+  load_type: "spot",
+  customer_name: "TQL",
+  customer_ref: "3142728",
+  driver_name: "Marcus Hill",
+  truck_unit: "1041",
+  trailer_unit: "T-220",
+  dispatcher_member_id: "m1",
+  dispatcher_name: "Dana Whitfield",
+  first_pickup_at: "2026-11-18T19:00:00Z",
+  first_pickup_end: null,
+  first_pickup_city: "Groveport",
+  first_pickup_state: "OH",
+  first_pickup_tz: "America/New_York",
+  last_delivery_at: "2026-11-23T15:00:00Z",
+  last_delivery_end: "2026-11-23T22:00:00Z",
+  last_delivery_city: "Portland",
+  last_delivery_state: "OR",
+  last_delivery_tz: "America/Los_Angeles",
+  total_cents: 650000,
+  linehaul_cents: 650000,
+  fuel_surcharge_cents: 0,
+  loaded_mi: 2402,
+  loaded_mi_estimated: false,
+} as LoadListRow;
+
+const col = (key: string) => loadColumns().find((c) => c.key === key)!;
+const text = (c: ColumnDef<LoadListRow>, r: LoadListRow) => render(<div>{c.cell(r)}</div>).container.textContent;
+
+describe("loadColumns", () => {
+  it("shows the mockup's columns minus ETA; the rest are hidden by default", () => {
+    expect(loadColumns().filter((c) => !c.defaultHidden).map((c) => c.key)).toEqual(["load", "status", "customer", "driver", "pickup", "delivery", "rate"]);
+    expect(loadColumns().filter((c) => c.defaultHidden).map((c) => c.key)).toEqual(["reference", "billing", "trailer", "dispatcher", "miles", "type"]);
+    expect(loadColumns().filter((c) => c.hideable === false).map((c) => c.key)).toEqual(["load", "status"]);
+    expect(loadColumns().every((c) => typeof c.csv === "function")).toBe(true);
+  });
+
+  it("takes Phase 3's columns after a named column", () => {
+    const eta: ColumnDef<LoadListRow> = { key: "eta", header: "ETA buffer", cell: () => "", csv: () => "" };
+    expect(
+      loadColumns([{ after: "delivery", columns: [eta] }])
+        .map((c) => c.key)
+        .slice(5, 8),
+    ).toEqual(["delivery", "eta", "rate"]);
+    expect(loadColumns().some((c) => /eta|left/i.test(c.header))).toBe(false);
+  });
+
+  it("renders Pickup and Delivery in each place's zone", () => {
+    expect(text(col("pickup"), row)).toBe("Groveport, OHWed 14:00");
+    expect(text(col("delivery"), row)).toBe("Portland, ORMon 07:00–14:00");
+    expect(col("pickup").csv!(row)).toBe("Groveport, OH · 2026-11-18 14:00");
+    expect(col("delivery").csv!(row)).toBe("Portland, OR · 2026-11-23 07:00 – 2026-11-23 14:00");
+  });
+
+  it("CSV money is plain dollars; statuses are their labels", () => {
+    expect(col("rate").csv!(row)).toBe("6500.00");
+    expect(col("rate").csv!({ ...row, total_cents: 5 })).toBe("0.05");
+    expect(col("status").csv!(row)).toBe("En route to receiver");
+    expect(col("billing").csv!(row)).toBe("Not ready");
+  });
+
+  it("keeps detention out of the rate per mile", () => {
+    const r = { ...row, total_cents: 675000, linehaul_cents: 650000, fuel_surcharge_cents: 0, loaded_mi: 2402 };
+    expect(text(col("rate"), r)).toBe("$6,750$2.71/mi");
+  });
+
+  it("driver and truck, or a dash; loaded miles with est. when estimated", () => {
+    expect(text(col("driver"), row)).toBe("Marcus Hill1041");
+    expect(text(col("driver"), { ...row, driver_name: null, truck_unit: null })).toBe("—");
+    expect(col("driver").csv!({ ...row, driver_name: null, truck_unit: null })).toBe("");
+    expect(text(col("miles"), { ...row, loaded_mi: 2402.4, loaded_mi_estimated: true })).toBe("2,402 mi est.");
+    expect(col("miles").csv!({ ...row, loaded_mi: 2402.4 })).toBe("2402.4");
+    expect(text(col("pickup"), { ...row, first_pickup_at: null, first_pickup_city: null, first_pickup_state: null, first_pickup_tz: null })).toBe("—");
+  });
+
+  it("cells contain no links of their own", () => {
+    for (const c of loadColumns()) expect(render(<div>{c.cell(row)}</div>).container.querySelector("a")).toBeNull();
+  });
+});
+
+describe("LoadFooter", () => {
+  it("count and sums; count only above the export cap", () => {
+    const sums = { linehaulCents: 4890000, totalCents: 5230000, loadedMi: 6210.4 };
+    expect(render(<LoadFooter totals={{ count: 14, sums }} />).container.textContent).toBe("14 loads · $48,900 linehaul · $52,300 total · 6,210 loaded mi");
+    expect(render(<LoadFooter totals={{ count: 1, sums: { linehaulCents: 0, totalCents: 0, loadedMi: 0 } }} />).container.textContent).toBe("1 load · $0 linehaul · $0 total · 0 loaded mi");
+    expect(render(<LoadFooter totals={{ count: 14201, sums: null }} />).container.textContent).toBe("14,201 loads");
+  });
+});

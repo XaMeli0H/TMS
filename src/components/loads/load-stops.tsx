@@ -1,0 +1,92 @@
+import type { ReactNode } from "react";
+import { DetailSection } from "@/components/masterdata/detail-blocks";
+import { cx } from "@/components/ui/cx";
+import { formatDayTime, formatWindow, todayIn } from "@/lib/format/datetime";
+import type { CardOffers } from "@/lib/loads/card";
+import { currentStopIndex } from "@/lib/loads/status-machine";
+import type { LoadDetail } from "@/lib/loads/types";
+import type { LoadStopView } from "@/types/database";
+import { NextStepButton, NextStepMessage, NextStepState } from "./next-step-button";
+
+/** "Arrived Wed 13:42 · departed 15:10" (the day again when it departed another day), or "Appointment Mon 07:00–14:00", in the place's zone. */
+export function stopTimes(s: LoadStopView): string {
+  const tz = s.place_timezone;
+  if (s.arrived_at === null) return `Appointment ${formatWindow(s.appointment_start, s.appointment_end, tz)}`;
+  const arrived = `Arrived ${formatDayTime(s.arrived_at, tz)}`;
+  if (s.departed_at === null) return arrived;
+  const sameDay = todayIn(tz, new Date(s.arrived_at)) === todayIn(tz, new Date(s.departed_at));
+  return `${arrived} · departed ${sameDay ? formatDayTime(s.departed_at, tz).split(" ")[1] : formatDayTime(s.departed_at, tz)}`;
+}
+
+const place = (s: LoadStopView) => `${s.place_name}, ${s.place_city}, ${s.place_state}`;
+
+/**
+ * The "Stops" section (the mockup's `.stop` rows): a marker per stop (done:
+ * departed; current: the first not departed, ringed; later: idle), the
+ * place, its times, then `stopExtra` (Phase 3). With a next step the current
+ * stop carries its button — the first stop for "Mark assigned" and "Start
+ * trip". A route the load cannot travel gets one plain line.
+ */
+export function LoadStops({
+  detail,
+  offers,
+  canEdit,
+  returnTo,
+  stopExtra,
+}: {
+  detail: LoadDetail;
+  offers: CardOffers;
+  canEdit: boolean;
+  returnTo: string;
+  stopExtra?: (stop: LoadStopView) => ReactNode;
+}) {
+  const { load, stops } = detail;
+  const closed = load.status === "cancelled" || load.status === "delivered";
+  const current = closed ? null : currentStopIndex(stops);
+  const step = offers.next;
+  const stepAt = step === null ? null : step.stopId === null ? 0 : stops.findIndex((s) => s.id === step.stopId);
+
+  const rows = (
+    <ol className="m-0 list-none p-0">
+      {stops.map((s, i) => {
+        const done = s.departed_at !== null;
+        const isCurrent = i === current;
+        return (
+          <li key={s.id} data-stop={s.id} className="relative grid grid-cols-[16px_minmax(0,1fr)] gap-2 pb-2.5 before:absolute before:bottom-0 before:left-[5px] before:top-[14px] before:w-px before:bg-line last:before:hidden">
+            <i
+              aria-hidden="true"
+              className={cx("mt-[3px] block size-[11px] rounded-pill", isCurrent ? "border-2 border-d-bad bg-bg" : done ? "bg-d-ok" : "bg-d-idle")}
+            />
+            <div className="min-w-0">
+              <div className="break-words">
+                {s.stop_type === "pickup" ? "Pickup" : "Delivery"} · {place(s)}
+                {isCurrent ? <span className="sr-only"> (current stop)</span> : null}
+              </div>
+              <div className="num text-secondary text-muted">{stopTimes(s)}</div>
+              {stopExtra ? stopExtra(s) : null}
+              {step !== null && i === stepAt ? (
+                <NextStepButton loadId={load.id} updatedAt={load.updated_at} label={step.label} returnTo={returnTo} disabled={offers.nextBlocked !== null} />
+              ) : null}
+            </div>
+          </li>
+        );
+      })}
+    </ol>
+  );
+
+  return (
+    <DetailSection title="Stops">
+      {stops.length === 0 ? <p className="m-0 text-muted">No stops.</p> : null}
+      {/* With the edit right the quick button's answer lives here, at a fixed place, for the whole list. */}
+      {canEdit ? (
+        <NextStepState key={load.id} updatedAt={load.updated_at}>
+          {rows}
+          {step === null ? <NextStepMessage /> : null}
+        </NextStepState>
+      ) : (
+        rows
+      )}
+      {offers.routeBroken ? <p className="m-0 text-secondary text-bad">The stops need fixing before this load can move: a pickup first, a delivery last.</p> : null}
+    </DetailSection>
+  );
+}

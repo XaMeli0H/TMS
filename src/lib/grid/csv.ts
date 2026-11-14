@@ -8,7 +8,14 @@ function field(value: string): string {
   return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
-/** RFC 4180 CSV (CRLF after every row); formula-looking cells are prefixed with an apostrophe. */
+/**
+ * UTF-8 byte-order mark: without it Excel opens a double-clicked file in the
+ * system code page and shows "·" as "Â·". It precedes the first header, after
+ * the formula guard, so it never hides a leading "=" from that guard.
+ */
+export const CSV_BOM = "\uFEFF";
+
+/** RFC 4180 CSV (CRLF after every row) preceded by CSV_BOM once; formula-looking cells are prefixed with an apostrophe. */
 export function toCsv<Row>(columns: ColumnDef<Row>[], rows: Row[]): string {
   const cellText = (c: ColumnDef<Row>, row: Row): string => {
     if (c.csv) return c.csv(row);
@@ -17,5 +24,5 @@ export function toCsv<Row>(columns: ColumnDef<Row>[], rows: Row[]): string {
   };
   const lines = [columns.map((c) => field(c.header)).join(",")];
   for (const row of rows) lines.push(columns.map((c) => field(cellText(c, row))).join(","));
-  return lines.map((l) => `${l}\r\n`).join("");
+  return CSV_BOM + lines.map((l) => `${l}\r\n`).join("");
 }

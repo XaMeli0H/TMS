@@ -742,4 +742,1611 @@ begin
   delete from public.organizations where id = v_org;
 end $$;
 
+-- ══ 9. Behaviour (Task 3): what changes a load ══════════════════════════════
+--
+-- Writers. Clients change a load only through these functions and, where the
+-- column grants of section 5 allow it, by direct PostgREST writes. Every rule
+-- below holds for both routes, because it lives in a trigger or a constraint:
+--   * save_load (SECURITY INVOKER): the form's create and edit; RLS, column
+--     grants and the guards apply to it as to any client statement;
+--   * assign_load, advance_load, step_back_load, cancel_load,
+--     set_load_billing_status (SECURITY DEFINER): they write columns clients
+--     never write (status, stamps, billing status) or check references a
+--     loads editor cannot read; each checks the room and the right itself;
+--   * load_form_options and the pickers (SECURITY DEFINER, read only).
+-- Every function that addresses a load takes the room first (p_org) and acts
+-- only inside it: a load of another room, or an archived one, is not_found,
+-- exactly like an invisible one; the right is checked in p_org.
+--
+-- Guards. Invoker triggers act when current_user = 'authenticated' (a client
+-- statement, direct or through save_load); the definer functions' own
+-- statements run as the owner and pass them (each function applies the same
+-- rule itself). Definer triggers test current_setting('role') =
+-- 'authenticated', which a definer function does not change; the service role
+-- (seed) and migrations pass them. Database rules for authenticated:
+--   (a) reached stops are immutable, the stop-lock rule of lockedStopCount /
+--       validateStopEdit (guard_load_stops, immediate);
+--   (b) money is frozen while billed or paid: charges_locked for charges;
+--       billing_started for any change of the load row or a stop other than
+--       notes (guard_load_charges, guard_load_row, guard_load_stops);
+--   (c) a cancelled load is never changed (load_cancelled, same guards and
+--       every function), and at commit the load is a state the status machine
+--       can produce: sequences 1..n, at most 20 stops, from assigned on a
+--       route of a pickup first and a delivery last, stamps that match the
+--       status and never go back in time (check_load_state, a deferred
+--       constraint trigger: stops_invalid);
+--   (d) sequences are rewritten only inside one call: the deferred unique key
+--       refuses duplicates, check_load_state refuses gaps at commit;
+--   (e) references set or changed must be live: a customer of the room,
+--       neither archived nor do-not-use, and an active member as dispatcher or
+--       sales rep (check_load_references: invalid_choice); a place of the room,
+--       not archived, for a new or moved stop (check_load_stop_place:
+--       invalid_choice; a banned place is allowed); a driver not terminated or
+--       archived (driver_inactive), a truck or trailer not archived
+--       (asset_archived) (sync_load_assignment); the column name is the
+--       error's DETAIL (save_load turns a stop's into stops.<i>.place_id). An
+--       unchanged reference is not judged.
+--   A direct write of a stop or charge also bumps the load's updated_at
+--   (touch_load_on_child_change), so a form opened before it is stale.
+--
+-- Lock order (every function and trigger here):
+--   1. the load row, FOR UPDATE (the functions and save_load lock it first;
+--      a direct stop or charge write locks it in its guard with NOWAIT and
+--      answers stale_record when a function holds it, because that write
+--      already holds its own stop or charge row and must never wait for the
+--      load: a function holding the load may be about to touch that row);
+--   2. the driver, then the truck, then the trailer, FOR SHARE (the crew
+--      checks; terminating a driver or archiving a unit takes these rows and
+--      never a load, so no cycle);
+--   3. stop and charge rows (updates, inserts, deletes).
+-- Entered times (advance_load): finite (invalid_input otherwise), at most 5
+-- minutes after the clock (time_in_future), not before the latest stamp
+-- (time_before_previous), at most 60 days (1440 hours, not calendar days)
+-- before the clock (time_too_old), in that order; the same rule as the pure
+-- stepTimeProblem. A timestamptz cannot tell whether the client sent a zone
+-- (a zone-less value is read in the session's zone): the action is the place
+-- that refuses a zone-less string. Earlier than the load's creation or its
+-- assigned event is allowed: loads are entered after the fact.
+-- p_expected_updated_at is compared after the lock. Times (the clock, an
+-- entered time, stamps, occurred_at, recorded_at) are clock_timestamp() read
+-- after the locks and truncated to milliseconds, as JavaScript compares them:
+-- "not earlier than the latest stamp; equal is fine" means the same on both
+-- sides, and departed_at >= arrived_at cannot fail on microseconds.
+--
+-- History. log_load_status_change() writes one load_status_events row per
+-- changed field. Its intent comes from the transaction-local settings
+-- tms.status_load, tms.status_at, tms.status_note, tms.status_stop_id, set
+-- only by the definer functions right before their update and reset right
+-- after; they apply only to the load named in tms.status_load, so they never
+-- reach another row's event. PostgREST offers clients no way to set a custom
+-- setting (no SQL, set_config is not in an exposed schema), and the trigger
+-- refuses an occurred_at more than 5 minutes after recorded_at.
+
+alter table public.load_charges
+  add constraint load_charges_amount_cents_max check (amount_cents <= 1000000000);
+
+-- ── 9.1 Crew and member references ─────────────────────────────────────────
+
+-- Before insert or update of driver_id, truck_id, trailer_id on loads.
+create or replace function public.sync_load_assignment()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_status text;
+  v_archived timestamptz;
+begin
+  if pg_catalog.current_setting('role', true) = 'authenticated' then
+    -- Lock order 2: driver, truck, trailer. An unknown id is left to the composite foreign key (23503).
+    if new.driver_id is not null and (tg_op = 'INSERT' or new.driver_id is distinct from old.driver_id) then
+      select d.status, d.archived_at into v_status, v_archived
+        from public.drivers d where d.organization_id = new.organization_id and d.id = new.driver_id for share;
+      if found and (v_status = 'terminated' or v_archived is not null) then
+        raise exception 'driver_inactive' using detail = 'driver_id';
+      end if;
+    end if;
+    if new.truck_id is not null and (tg_op = 'INSERT' or new.truck_id is distinct from old.truck_id) then
+      select t.archived_at into v_archived
+        from public.trucks t where t.organization_id = new.organization_id and t.id = new.truck_id for share;
+      if found and v_archived is not null then
+        raise exception 'asset_archived' using detail = 'truck_id';
+      end if;
+    end if;
+    if new.trailer_id is not null and (tg_op = 'INSERT' or new.trailer_id is distinct from old.trailer_id) then
+      select t.archived_at into v_archived
+        from public.trailers t where t.organization_id = new.organization_id and t.id = new.trailer_id for share;
+      if found and v_archived is not null then
+        raise exception 'asset_archived' using detail = 'trailer_id';
+      end if;
+    end if;
+  end if;
+  -- Booked ↔ assigned follows the crew (spec 5.6); later statuses keep loads_crew_required.
+  if tg_op = 'INSERT' or new.driver_id is distinct from old.driver_id or new.truck_id is distinct from old.truck_id then
+    if new.status = 'booked' and new.driver_id is not null and new.truck_id is not null then
+      new.status := 'assigned';
+    elsif new.status = 'assigned' and (new.driver_id is null or new.truck_id is null) then
+      new.status := 'booked';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+-- Before insert or update of customer_id, dispatcher_member_id, sales_rep_member_id on loads.
+create or replace function public.check_load_references()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if pg_catalog.current_setting('role', true) is distinct from 'authenticated' then
+    return new;
+  end if;
+  -- A customer of the room, neither archived nor do-not-use (an unknown or another room's id included).
+  if (tg_op = 'INSERT' or new.customer_id is distinct from old.customer_id)
+     and not exists (select 1 from public.customers c
+                      where c.organization_id = new.organization_id and c.id = new.customer_id
+                        and c.archived_at is null and c.status <> 'do_not_use') then
+    raise exception 'invalid_choice' using detail = 'customer_id';
+  end if;
+  if new.dispatcher_member_id is not null
+     and (tg_op = 'INSERT' or new.dispatcher_member_id is distinct from old.dispatcher_member_id)
+     and exists (select 1 from public.organization_members m
+                  where m.organization_id = new.organization_id and m.id = new.dispatcher_member_id and not m.is_active) then
+    raise exception 'invalid_choice' using detail = 'dispatcher_member_id';
+  end if;
+  if new.sales_rep_member_id is not null
+     and (tg_op = 'INSERT' or new.sales_rep_member_id is distinct from old.sales_rep_member_id)
+     and exists (select 1 from public.organization_members m
+                  where m.organization_id = new.organization_id and m.id = new.sales_rep_member_id and not m.is_active) then
+    raise exception 'invalid_choice' using detail = 'sales_rep_member_id';
+  end if;
+  return new;
+end;
+$$;
+
+-- Before insert or update of place_id on load_stops: a new or moved stop is at
+-- a place of the room that is not archived (banned is allowed: the screens mark it).
+create or replace function public.check_load_stop_place()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if pg_catalog.current_setting('role', true) is distinct from 'authenticated' then
+    return new;
+  end if;
+  if (tg_op = 'INSERT' or new.place_id is distinct from old.place_id)
+     and not exists (select 1 from public.places p
+                      where p.organization_id = new.organization_id and p.id = new.place_id and p.archived_at is null) then
+    raise exception 'invalid_choice' using detail = 'place_id';
+  end if;
+  return new;
+end;
+$$;
+
+-- ── 9.2 Guards for client statements (rules a–c) ──────────────────────────
+
+-- Before update on loads (invoker: the statement's role is current_user).
+create or replace function public.guard_load_row()
+returns trigger
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+begin
+  if current_user is distinct from 'authenticated' then
+    return new;
+  end if;
+  if old.archived_at is not null then
+    raise exception 'not_found';
+  end if;
+  if old.status = 'cancelled' then
+    raise exception 'load_cancelled';
+  end if;
+  if old.billing_status in ('billed', 'paid')
+     and (pg_catalog.to_jsonb(new) - 'notes' - 'updated_at') is distinct from (pg_catalog.to_jsonb(old) - 'notes' - 'updated_at') then
+    raise exception 'billing_started';
+  end if;
+  return new;
+end;
+$$;
+
+-- Before insert, update or delete on load_stops (invoker).
+create or replace function public.guard_load_stops()
+returns trigger
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  v_org uuid := case when tg_op = 'DELETE' then old.organization_id else new.organization_id end;
+  v_load_id uuid := case when tg_op = 'DELETE' then old.load_id else new.load_id end;
+  v_found boolean;
+  v_status text;
+  v_billing text;
+  v_archived timestamptz;
+  v_n int;
+  v_count int;
+begin
+  if current_user is distinct from 'authenticated' then
+    return case when tg_op = 'DELETE' then old else new end;
+  end if;
+  if tg_op = 'UPDATE' and new.load_id is distinct from old.load_id then
+    raise exception 'stop_locked';
+  end if;
+  if v_org is null or not (v_org in (select public.edit_org_ids('loads'))) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  -- Lock order 1 without waiting: this statement already holds its stop row.
+  begin
+    select l.status, l.billing_status, l.archived_at into v_status, v_billing, v_archived
+      from public.loads l where l.id = v_load_id and l.organization_id = v_org
+       for update nowait;
+    v_found := found;
+  exception when lock_not_available then
+    raise exception 'stale_record';
+  end;
+  if not v_found then
+    return new; -- an insert on a load of another room: the composite foreign key answers (23503)
+  end if;
+  if v_archived is not null then
+    raise exception 'not_found';
+  end if;
+  if v_status = 'cancelled' then
+    raise exception 'load_cancelled';
+  end if;
+  if v_billing in ('billed', 'paid') then
+    if tg_op <> 'UPDATE'
+       or (pg_catalog.to_jsonb(new) - 'notes' - 'updated_at') is distinct from (pg_catalog.to_jsonb(old) - 'notes' - 'updated_at') then
+      raise exception 'billing_started';
+    end if;
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    select pg_catalog.count(*) into v_count from public.load_stops s where s.load_id = v_load_id;
+    if v_count >= 20 then
+      raise exception 'stops_invalid';
+    end if;
+  end if;
+  if v_status in ('booked', 'assigned') then
+    return case when tg_op = 'DELETE' then old else new end;
+  end if;
+  -- lockedStopCount: every stop of a delivered load; otherwise up to and including the current stop.
+  if v_status <> 'delivered' then
+    select pg_catalog.min(s.sequence) into v_n from public.load_stops s where s.load_id = v_load_id and s.departed_at is null;
+  end if;
+  v_n := coalesce(v_n, 2147483647);
+  if tg_op = 'INSERT' then
+    if new.sequence <= v_n then
+      raise exception 'stop_locked';
+    end if;
+    return new;
+  end if;
+  if tg_op = 'DELETE' then
+    if old.sequence <= v_n then
+      raise exception 'stop_locked';
+    end if;
+    return old;
+  end if;
+  if old.sequence <= v_n then
+    if new.sequence is distinct from old.sequence or new.stop_type is distinct from old.stop_type then
+      raise exception 'stop_locked';
+    end if;
+    if old.arrived_at is not null and new.place_id is distinct from old.place_id then
+      raise exception 'stop_locked';
+    end if;
+  elsif new.sequence <= v_n then
+    raise exception 'stop_locked';
+  end if;
+  return new;
+end;
+$$;
+
+-- Before insert, update or delete on load_charges (invoker).
+create or replace function public.guard_load_charges()
+returns trigger
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  v_org uuid := case when tg_op = 'DELETE' then old.organization_id else new.organization_id end;
+  v_load_id uuid := case when tg_op = 'DELETE' then old.load_id else new.load_id end;
+  v_found boolean;
+  v_status text;
+  v_billing text;
+  v_archived timestamptz;
+  v_count int;
+begin
+  if current_user is distinct from 'authenticated' then
+    return case when tg_op = 'DELETE' then old else new end;
+  end if;
+  if tg_op = 'UPDATE' and new.load_id is distinct from old.load_id then
+    raise exception 'charges_locked';
+  end if;
+  if v_org is null or not (v_org in (select public.edit_org_ids('loads'))) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  begin
+    select l.status, l.billing_status, l.archived_at into v_status, v_billing, v_archived
+      from public.loads l where l.id = v_load_id and l.organization_id = v_org
+       for update nowait;
+    v_found := found;
+  exception when lock_not_available then
+    raise exception 'stale_record';
+  end;
+  if not v_found then
+    return new;
+  end if;
+  if v_archived is not null then
+    raise exception 'not_found';
+  end if;
+  if v_status = 'cancelled' then
+    raise exception 'load_cancelled';
+  end if;
+  if v_billing in ('billed', 'paid') then
+    raise exception 'charges_locked';
+  end if;
+  if tg_op = 'INSERT' then
+    select pg_catalog.count(*) into v_count from public.load_charges c where c.load_id = v_load_id;
+    if v_count >= 20 then
+      raise exception 'invalid_input';
+    end if;
+  end if;
+  return case when tg_op = 'DELETE' then old else new end;
+end;
+$$;
+
+-- After insert, update or delete on load_stops and load_charges: a client's
+-- change of a stop or charge is a change of the load (its updated_at).
+create or replace function public.touch_load_on_child_change()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if pg_catalog.current_setting('role', true) is distinct from 'authenticated' then
+    return null;
+  end if;
+  update public.loads l set updated_at = pg_catalog.now()
+   where l.id = case when tg_op = 'DELETE' then old.load_id else new.load_id end;
+  return null;
+end;
+$$;
+
+-- Deferred to commit (constraint trigger) on loads and load_stops: the load is
+-- a state the status machine can produce (rules c and d).
+create or replace function public.check_load_state()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_load_id uuid;
+  v_status text;
+  v_driver uuid;
+  v_truck uuid;
+  v_seq int[];
+  v_types text[];
+  v_arr timestamptz[];
+  v_dep timestamptz[];
+  v_n int;
+  v_i int;
+  v_k int;
+  v_prev timestamptz;
+begin
+  if pg_catalog.current_setting('role', true) is distinct from 'authenticated' then
+    return null;
+  end if;
+  if tg_table_name = 'loads' then
+    v_load_id := new.id;
+  elsif tg_op = 'DELETE' then
+    v_load_id := old.load_id;
+  else
+    v_load_id := new.load_id;
+  end if;
+  select l.status, l.driver_id, l.truck_id into v_status, v_driver, v_truck
+    from public.loads l where l.id = v_load_id;
+  if not found or v_status = 'cancelled' then
+    return null;
+  end if;
+  select coalesce(pg_catalog.array_agg(s.sequence order by s.sequence), '{}'),
+         coalesce(pg_catalog.array_agg(s.stop_type order by s.sequence), '{}'),
+         coalesce(pg_catalog.array_agg(s.arrived_at order by s.sequence), '{}'),
+         coalesce(pg_catalog.array_agg(s.departed_at order by s.sequence), '{}')
+    into v_seq, v_types, v_arr, v_dep
+    from public.load_stops s where s.load_id = v_load_id;
+  v_n := coalesce(pg_catalog.array_length(v_seq, 1), 0);
+  if v_n > 20 then
+    raise exception 'stops_invalid' using detail = 'too many stops';
+  end if;
+  for v_k in 1 .. v_n loop
+    if v_seq[v_k] <> v_k then
+      raise exception 'stops_invalid' using detail = 'sequences are not 1..n';
+    end if;
+    -- Stamps never go back in time along the route.
+    if v_arr[v_k] is not null then
+      if v_prev is not null and v_arr[v_k] < v_prev then
+        raise exception 'stops_invalid' using detail = 'stamps out of order';
+      end if;
+      v_prev := v_arr[v_k];
+    end if;
+    if v_dep[v_k] is not null then
+      if v_prev is not null and v_dep[v_k] < v_prev then
+        raise exception 'stops_invalid' using detail = 'stamps out of order';
+      end if;
+      v_prev := v_dep[v_k];
+    end if;
+    if v_i is null and v_dep[v_k] is null then
+      v_i := v_k;
+    end if;
+  end loop;
+  if v_status in ('booked', 'assigned') and v_prev is not null then
+    raise exception 'stops_invalid' using detail = 'stamps before the trip';
+  end if;
+  if v_status = 'booked' then
+    return null; -- a booked load may be incomplete
+  end if;
+  -- From assigned on (ACTIVE_STATUSES and delivered): a route of a pickup first and a delivery last.
+  if v_n < 2 or v_types[1] <> 'pickup' or v_types[v_n] <> 'delivery' then
+    raise exception 'stops_invalid' using detail = 'route';
+  end if;
+  if v_status = 'assigned' then
+    return null;
+  end if;
+  -- Nothing after the current stop is stamped.
+  if v_i is not null then
+    for v_k in v_i + 1 .. v_n loop
+      if v_arr[v_k] is not null or v_dep[v_k] is not null then
+        raise exception 'stops_invalid' using detail = 'stamp after the current stop';
+      end if;
+    end loop;
+  end if;
+  if v_status = 'delivered' then
+    if v_i is not null then
+      raise exception 'stops_invalid' using detail = 'delivered with a stop left';
+    end if;
+    return null;
+  end if;
+  if v_i is null
+     or (v_status = 'en_route_to_shipper' and not (v_types[v_i] = 'pickup' and v_arr[v_i] is null))
+     or (v_status = 'en_route_to_receiver' and not (v_types[v_i] = 'delivery' and v_arr[v_i] is null))
+     or (v_status in ('at_shipper', 'loaded') and not (v_types[v_i] = 'pickup' and v_arr[v_i] is not null))
+     or (v_status = 'at_receiver' and not (v_types[v_i] = 'delivery' and v_arr[v_i] is not null)) then
+    raise exception 'stops_invalid' using detail = 'status does not match the stops';
+  end if;
+  return null;
+end;
+$$;
+
+-- ── 9.3 History ────────────────────────────────────────────────────────────
+
+-- After insert on loads, and after an update that changed status or billing_status.
+create or replace function public.log_load_status_change()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_bound boolean;
+  v_recorded timestamptz := pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp());
+  v_occurred timestamptz;
+  v_note text;
+  v_stop uuid;
+begin
+  if pg_catalog.current_setting('role', true) = 'service_role' then
+    return null; -- the seed writes its replayed history itself
+  end if;
+  v_bound := pg_catalog.current_setting('tms.status_load', true) = new.id::text;
+  if v_bound then
+    v_occurred := nullif(pg_catalog.current_setting('tms.status_at', true), '')::timestamptz;
+    v_note := nullif(pg_catalog.current_setting('tms.status_note', true), '');
+    v_stop := nullif(pg_catalog.current_setting('tms.status_stop_id', true), '')::uuid;
+  end if;
+  v_occurred := coalesce(v_occurred, v_recorded);
+  if v_occurred > v_recorded + interval '5 minutes' then
+    raise exception 'time_in_future';
+  end if;
+  if tg_op = 'INSERT' then
+    insert into public.load_status_events (organization_id, load_id, field, from_status, to_status, stop_id, occurred_at, recorded_at, actor_id, source, note)
+    values (new.organization_id, new.id, 'status', null, new.status, null, v_occurred, v_recorded, public.verified_uid(), 'manual', null);
+    return null;
+  end if;
+  if new.status is distinct from old.status then
+    insert into public.load_status_events (organization_id, load_id, field, from_status, to_status, stop_id, occurred_at, recorded_at, actor_id, source, note)
+    values (new.organization_id, new.id, 'status', old.status, new.status, v_stop, v_occurred, v_recorded, public.verified_uid(), 'manual', v_note);
+  end if;
+  if new.billing_status is distinct from old.billing_status then
+    insert into public.load_status_events (organization_id, load_id, field, from_status, to_status, stop_id, occurred_at, recorded_at, actor_id, source, note)
+    values (new.organization_id, new.id, 'billing_status', old.billing_status, new.billing_status, null, v_occurred, v_recorded, public.verified_uid(), 'manual', v_note);
+  end if;
+  return null;
+end;
+$$;
+
+revoke all on function public.sync_load_assignment() from public, anon, authenticated;
+revoke all on function public.check_load_references() from public, anon, authenticated;
+revoke all on function public.check_load_stop_place() from public, anon, authenticated;
+revoke all on function public.guard_load_row() from public, anon, authenticated;
+revoke all on function public.guard_load_stops() from public, anon, authenticated;
+revoke all on function public.guard_load_charges() from public, anon, authenticated;
+revoke all on function public.touch_load_on_child_change() from public, anon, authenticated;
+revoke all on function public.check_load_state() from public, anon, authenticated;
+revoke all on function public.log_load_status_change() from public, anon, authenticated;
+
+-- After loads_assign_load_number (by name), which refuses a caller without loads:edit first.
+create trigger loads_check_references
+  before insert or update of customer_id, dispatcher_member_id, sales_rep_member_id on public.loads
+  for each row execute function public.check_load_references();
+create trigger loads_guard_row
+  before update on public.loads
+  for each row execute function public.guard_load_row();
+create trigger loads_sync_assignment
+  before insert or update of driver_id, truck_id, trailer_id on public.loads
+  for each row execute function public.sync_load_assignment();
+-- Not "after update of status": a column-specific trigger does not fire when a
+-- BEFORE trigger (sync_load_assignment) changes the column, so the update
+-- trigger compares the values instead.
+create trigger loads_log_status_insert
+  after insert on public.loads
+  for each row execute function public.log_load_status_change();
+create trigger loads_log_status_update
+  after update on public.loads
+  for each row
+  when (old.status is distinct from new.status or old.billing_status is distinct from new.billing_status)
+  execute function public.log_load_status_change();
+create constraint trigger loads_check_state
+  after insert or update on public.loads
+  deferrable initially deferred
+  for each row execute function public.check_load_state();
+
+create trigger load_stops_guard
+  before insert or update or delete on public.load_stops
+  for each row execute function public.guard_load_stops();
+-- After load_stops_guard (by name), so a caller without loads:edit is refused before any place is looked up.
+create trigger load_stops_place_check
+  before insert or update of place_id on public.load_stops
+  for each row execute function public.check_load_stop_place();
+create trigger load_stops_touch_load
+  after insert or update or delete on public.load_stops
+  for each row execute function public.touch_load_on_child_change();
+-- Named to sort before the deferred unique key's internal trigger
+-- (Unique_ConstraintTrigger_…): triggers of one event fire in name order, so a
+-- duplicate or a gap is answered stops_invalid, not 23505.
+create constraint trigger "Check_load_stops_state"
+  after insert or update or delete on public.load_stops
+  deferrable initially deferred
+  for each row execute function public.check_load_state();
+
+create trigger load_charges_guard
+  before insert or update or delete on public.load_charges
+  for each row execute function public.guard_load_charges();
+create trigger load_charges_touch_load
+  after insert or update or delete on public.load_charges
+  for each row execute function public.touch_load_on_child_change();
+
+-- ── 9.4 Status, crew and billing functions ────────────────────────────────
+
+-- Shared start of the definer functions: the load of room p_org (not_found
+-- when invisible there, archived or of another room), the caller's right in
+-- p_org (loads:edit, or for billing loads:view and accounting:edit:
+-- forbidden), the row lock (order 1), then the stale check. Not callable by clients.
+create or replace function public.lock_load_for_change(p_org uuid, p_load_id uuid, p_expected timestamptz, p_billing boolean)
+returns public.loads
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v public.loads;
+begin
+  if public.verified_uid() is null or p_org is null or p_load_id is null
+     or not (p_org in (select public.module_org_ids('loads')))
+     or not exists (select 1 from public.loads l where l.id = p_load_id and l.organization_id = p_org and l.archived_at is null) then
+    raise exception 'not_found';
+  end if;
+  if (not p_billing and not (p_org in (select public.edit_org_ids('loads'))))
+     or (p_billing and not (p_org in (select public.edit_org_ids('accounting')))) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  select * into v from public.loads l where l.id = p_load_id and l.organization_id = p_org and l.archived_at is null for update;
+  if not found then
+    raise exception 'not_found';
+  end if;
+  if p_expected is null or v.updated_at <> p_expected then
+    raise exception 'stale_record';
+  end if;
+  return v;
+end;
+$$;
+
+-- The crew's problem (crewProblem: driver first), locking the rows FOR SHARE (order 2). Not callable by clients.
+create or replace function public.load_crew_problem(p_org uuid, p_driver uuid, p_truck uuid, p_trailer uuid)
+returns text
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_status text;
+  v_archived timestamptz;
+begin
+  if p_driver is not null then
+    select d.status, d.archived_at into v_status, v_archived from public.drivers d
+     where d.organization_id = p_org and d.id = p_driver for share;
+    if not found then
+      return 'invalid_choice:driver_id';
+    end if;
+    if v_status = 'terminated' or v_archived is not null then
+      return 'driver_inactive:driver_id';
+    end if;
+  end if;
+  if p_truck is not null then
+    select t.archived_at into v_archived from public.trucks t where t.organization_id = p_org and t.id = p_truck for share;
+    if not found then
+      return 'invalid_choice:truck_id';
+    end if;
+    if v_archived is not null then
+      return 'asset_archived:truck_id';
+    end if;
+  end if;
+  if p_trailer is not null then
+    select t.archived_at into v_archived from public.trailers t where t.organization_id = p_org and t.id = p_trailer for share;
+    if not found then
+      return 'invalid_choice:trailer_id';
+    end if;
+    if v_archived is not null then
+      return 'asset_archived:trailer_id';
+    end if;
+  end if;
+  return null;
+end;
+$$;
+
+-- The status trigger's intent for one load, and its reset.
+create or replace function public.set_status_intent(p_load uuid, p_at timestamptz, p_note text, p_stop uuid)
+returns void
+language sql
+volatile
+security definer
+set search_path = ''
+as $$
+  select pg_catalog.set_config('tms.status_load', coalesce(p_load::text, ''), true),
+         pg_catalog.set_config('tms.status_at', coalesce(p_at::text, ''), true),
+         pg_catalog.set_config('tms.status_note', coalesce(p_note, ''), true),
+         pg_catalog.set_config('tms.status_stop_id', coalesce(p_stop::text, ''), true);
+$$;
+
+-- Sets driver, truck and trailer (each may be null). Booked ↔ assigned follows
+-- (sync_load_assignment); a later status without driver or truck is refused
+-- (loads_crew_required, 23514). Every given id is checked, changed or not:
+-- driver_inactive / asset_archived / invalid_choice, the column in DETAIL.
+-- Owner rights: the crew check reads drivers, trucks and trailers, which a
+-- loads editor may not see. Raises not_found, forbidden, stale_record,
+-- load_cancelled, billing_started.
+create or replace function public.assign_load(
+  p_org uuid,
+  p_load_id uuid,
+  p_expected_updated_at timestamptz,
+  p_driver_id uuid,
+  p_truck_id uuid,
+  p_trailer_id uuid
+)
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v public.loads;
+  v_problem text;
+begin
+  v := public.lock_load_for_change(p_org, p_load_id, p_expected_updated_at, false);
+  if v.status = 'cancelled' then
+    raise exception 'load_cancelled';
+  end if;
+  if v.billing_status in ('billed', 'paid')
+     and (p_driver_id is distinct from v.driver_id or p_truck_id is distinct from v.truck_id or p_trailer_id is distinct from v.trailer_id) then
+    raise exception 'billing_started';
+  end if;
+  v_problem := public.load_crew_problem(p_org, p_driver_id, p_truck_id, p_trailer_id);
+  if v_problem is not null then
+    raise exception '%', pg_catalog.split_part(v_problem, ':', 1) using detail = pg_catalog.split_part(v_problem, ':', 2);
+  end if;
+  perform public.set_status_intent(v.id, null, null, null);
+  update public.loads l set driver_id = p_driver_id, truck_id = p_truck_id, trailer_id = p_trailer_id where l.id = v.id;
+  perform public.set_status_intent(null, null, null, null);
+end;
+$$;
+
+-- The next step (nextStep), taken at p_at (null = now): time first
+-- (time_in_future beyond now + 5 minutes; time_before_previous before the
+-- latest stamp), then no_next_step, then crew_required, then the crew's
+-- problem (driver_inactive, asset_archived). The stamp, delivered_at and the
+-- event's occurred_at take the time. Returns the new status.
+create or replace function public.advance_load(p_org uuid, p_load_id uuid, p_expected_updated_at timestamptz, p_at timestamptz default null)
+returns text
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v public.loads;
+  v_ids uuid[];
+  v_types text[];
+  v_arr timestamptz[];
+  v_dep timestamptz[];
+  v_n int;
+  v_i int;
+  v_k int;
+  v_now timestamptz;
+  v_at timestamptz;
+  v_latest timestamptz;
+  v_to text;
+  v_stop uuid;
+  v_stamp text;
+  v_problem text;
+begin
+  v := public.lock_load_for_change(p_org, p_load_id, p_expected_updated_at, false);
+  v_now := pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp());
+  v_at := pg_catalog.date_trunc('milliseconds', coalesce(p_at, v_now));
+  select coalesce(pg_catalog.array_agg(s.id order by s.sequence), '{}'),
+         coalesce(pg_catalog.array_agg(s.stop_type order by s.sequence), '{}'),
+         coalesce(pg_catalog.array_agg(s.arrived_at order by s.sequence), '{}'),
+         coalesce(pg_catalog.array_agg(s.departed_at order by s.sequence), '{}')
+    into v_ids, v_types, v_arr, v_dep
+    from public.load_stops s where s.load_id = v.id;
+  v_n := coalesce(pg_catalog.array_length(v_ids, 1), 0);
+  for v_k in 1 .. v_n loop
+    v_latest := greatest(v_latest, v_arr[v_k], v_dep[v_k]);
+    if v_i is null and v_dep[v_k] is null then
+      v_i := v_k;
+    end if;
+  end loop;
+
+  -- 1. Time (stepTimeProblem): finite, then future, before the latest stamp, too old.
+  if not pg_catalog.isfinite(v_at) then
+    raise exception 'invalid_input' using detail = 'p_at';
+  end if;
+  if v_at > v_now + interval '5 minutes' then
+    raise exception 'time_in_future';
+  end if;
+  if v_latest is not null and v_at < pg_catalog.date_trunc('milliseconds', v_latest) then
+    raise exception 'time_before_previous';
+  end if;
+  if v_at < v_now - interval '1440 hours' then
+    raise exception 'time_too_old';
+  end if;
+
+  -- 2. The next step (nextStep). A route that is not pickup first … delivery
+  -- last does not move from any status, booked included.
+  if not (v_n >= 2 and v_types[1] = 'pickup' and v_types[v_n] = 'delivery') then
+    v_to := null;
+  elsif v.status = 'booked' then
+    v_to := 'assigned';
+  elsif v.status = 'assigned' then
+    v_to := 'en_route_to_shipper';
+  elsif v_i is null then
+    v_to := null;
+  elsif v.status in ('en_route_to_shipper', 'en_route_to_receiver') then
+    if v_arr[v_i] is null
+       and v.status = (case when v_types[v_i] = 'pickup' then 'en_route_to_shipper' else 'en_route_to_receiver' end) then
+      v_to := case when v_types[v_i] = 'pickup' then 'at_shipper' else 'at_receiver' end;
+      v_stop := v_ids[v_i];
+      v_stamp := 'arrived_at';
+    end if;
+  elsif v.status = 'at_shipper' then
+    if v_types[v_i] = 'pickup' and v_arr[v_i] is not null then
+      v_to := 'loaded';
+      v_stop := v_ids[v_i];
+    end if;
+  elsif v.status in ('loaded', 'at_receiver') then
+    if v_arr[v_i] is not null and v_types[v_i] = (case when v.status = 'loaded' then 'pickup' else 'delivery' end) then
+      if v_i < v_n then
+        v_to := case when v_types[v_i + 1] = 'pickup' then 'en_route_to_shipper' else 'en_route_to_receiver' end;
+      elsif v_types[v_i] = 'delivery' then
+        v_to := 'delivered';
+      end if;
+      v_stop := v_ids[v_i];
+      v_stamp := 'departed_at';
+    end if;
+  end if;
+  if v_to is null then
+    raise exception 'no_next_step';
+  end if;
+
+  -- 3. Crew (loads_crew_required), 4. its problem (lock order 2).
+  if v.driver_id is null or v.truck_id is null then
+    raise exception 'crew_required';
+  end if;
+  v_problem := public.load_crew_problem(p_org, v.driver_id, v.truck_id, v.trailer_id);
+  if v_problem is not null then
+    raise exception '%', pg_catalog.split_part(v_problem, ':', 1) using detail = pg_catalog.split_part(v_problem, ':', 2);
+  end if;
+
+  -- 5. Writes (order 3: the stop, then the load row already locked).
+  perform public.set_status_intent(v.id, v_at, null, v_stop);
+  if v_stamp = 'arrived_at' then
+    update public.load_stops s set arrived_at = v_at where s.id = v_stop;
+  elsif v_stamp = 'departed_at' then
+    update public.load_stops s set departed_at = v_at where s.id = v_stop;
+  end if;
+  update public.loads l
+     set status = v_to,
+         delivered_at = case when v_to = 'delivered' then v_at else l.delivered_at end
+   where l.id = v.id;
+  perform public.set_status_intent(null, null, null, null);
+  return v_to;
+end;
+$$;
+
+-- Undoes the last step (stepBack), clearing exactly what it stamped:
+-- no_previous_step from booked or cancelled (before the billing check) and
+-- for a state its stops contradict; billing_started once billing moved; then
+-- a non-blank note (note_required). Returns the new status.
+create or replace function public.step_back_load(p_org uuid, p_load_id uuid, p_expected_updated_at timestamptz, p_note text)
+returns text
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v public.loads;
+  v_ids uuid[];
+  v_types text[];
+  v_arr timestamptz[];
+  v_dep timestamptz[];
+  v_n int;
+  v_i int;
+  v_k int;
+  v_to text;
+  v_stop uuid;
+  v_clear text;
+  v_now timestamptz;
+begin
+  v := public.lock_load_for_change(p_org, p_load_id, p_expected_updated_at, false);
+  if v.status in ('booked', 'cancelled') then
+    raise exception 'no_previous_step';
+  end if;
+  if v.billing_status <> 'not_ready' then
+    raise exception 'billing_started';
+  end if;
+  select coalesce(pg_catalog.array_agg(s.id order by s.sequence), '{}'),
+         coalesce(pg_catalog.array_agg(s.stop_type order by s.sequence), '{}'),
+         coalesce(pg_catalog.array_agg(s.arrived_at order by s.sequence), '{}'),
+         coalesce(pg_catalog.array_agg(s.departed_at order by s.sequence), '{}')
+    into v_ids, v_types, v_arr, v_dep
+    from public.load_stops s where s.load_id = v.id;
+  v_n := coalesce(pg_catalog.array_length(v_ids, 1), 0);
+  for v_k in 1 .. v_n loop
+    if v_dep[v_k] is null then
+      v_i := v_k;
+      exit;
+    end if;
+  end loop;
+
+  if v.status = 'assigned' then
+    v_to := 'booked';
+  elsif not (v_n >= 2 and v_types[1] = 'pickup' and v_types[v_n] = 'delivery') then
+    v_to := null;
+  elsif v.status in ('en_route_to_shipper', 'en_route_to_receiver') then
+    if v_i is not null and v_arr[v_i] is null
+       and v_types[v_i] = (case when v.status = 'en_route_to_shipper' then 'pickup' else 'delivery' end) then
+      if v_i = 1 then
+        v_to := 'assigned';
+      else
+        v_to := case when v_types[v_i - 1] = 'pickup' then 'loaded' else 'at_receiver' end;
+        v_stop := v_ids[v_i - 1];
+        v_clear := 'departed_at';
+      end if;
+    end if;
+  elsif v.status in ('at_shipper', 'at_receiver') then
+    if v_i is not null and v_arr[v_i] is not null
+       and v.status = (case when v_types[v_i] = 'pickup' then 'at_shipper' else 'at_receiver' end) then
+      v_to := case when v_types[v_i] = 'pickup' then 'en_route_to_shipper' else 'en_route_to_receiver' end;
+      v_stop := v_ids[v_i];
+      v_clear := 'arrived_at';
+    end if;
+  elsif v.status = 'loaded' then
+    if v_i is not null and v_arr[v_i] is not null and v_types[v_i] = 'pickup' then
+      v_to := 'at_shipper';
+      v_stop := v_ids[v_i];
+    end if;
+  elsif v.status = 'delivered' then
+    if v_i is null and v_n > 0 then
+      v_to := case when v_types[v_n] = 'pickup' then 'loaded' else 'at_receiver' end;
+      v_stop := v_ids[v_n];
+      v_clear := 'departed_at';
+    end if;
+  end if;
+  if v_to is null then
+    raise exception 'no_previous_step';
+  end if;
+  if pg_catalog.btrim(coalesce(p_note, '')) = '' then
+    raise exception 'note_required';
+  end if;
+
+  v_now := pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp());
+  perform public.set_status_intent(v.id, v_now, pg_catalog.btrim(p_note), v_stop);
+  if v_clear = 'arrived_at' then
+    update public.load_stops s set arrived_at = null where s.id = v_stop;
+  elsif v_clear = 'departed_at' then
+    update public.load_stops s set departed_at = null where s.id = v_stop;
+  end if;
+  update public.loads l set status = v_to, delivered_at = null where l.id = v.id;
+  perform public.set_status_intent(null, null, null, null);
+  return v_to;
+end;
+$$;
+
+-- Cancels a load before delivery (canCancel: not_cancellable), with a
+-- non-blank note (note_required). cancelled_at is the clock after the lock.
+create or replace function public.cancel_load(p_org uuid, p_load_id uuid, p_expected_updated_at timestamptz, p_note text)
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v public.loads;
+  v_now timestamptz;
+begin
+  v := public.lock_load_for_change(p_org, p_load_id, p_expected_updated_at, false);
+  if v.status in ('delivered', 'cancelled') then
+    raise exception 'not_cancellable';
+  end if;
+  if pg_catalog.btrim(coalesce(p_note, '')) = '' then
+    raise exception 'note_required';
+  end if;
+  v_now := pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp());
+  perform public.set_status_intent(v.id, v_now, pg_catalog.btrim(p_note), null);
+  update public.loads l set status = 'cancelled', cancelled_at = v_now where l.id = v.id;
+  perform public.set_status_intent(null, null, null, null);
+end;
+$$;
+
+-- Moves the billing status (canChangeBilling / BILLING_TRANSITIONS):
+-- not_delivered, invalid_transition (also for an unknown value), and a
+-- correction backwards (missing_paperwork → not_ready, ready_to_bill →
+-- not_ready, billed → ready_to_bill) needs a non-blank note. Rights: loads
+-- view and accounting edit in p_org (spec 10а.7).
+create or replace function public.set_load_billing_status(p_org uuid, p_load_id uuid, p_expected_updated_at timestamptz, p_to text, p_note text default null)
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v public.loads;
+  v_allowed text[];
+  v_now timestamptz;
+begin
+  v := public.lock_load_for_change(p_org, p_load_id, p_expected_updated_at, true);
+  if v.status <> 'delivered' then
+    raise exception 'not_delivered';
+  end if;
+  v_allowed := case v.billing_status
+    when 'not_ready' then array['missing_paperwork', 'ready_to_bill']
+    when 'missing_paperwork' then array['ready_to_bill', 'not_ready']
+    when 'ready_to_bill' then array['missing_paperwork', 'billed', 'not_ready']
+    when 'billed' then array['paid', 'ready_to_bill']
+    else array[]::text[]
+  end;
+  if p_to is null or not (p_to = any (v_allowed)) then
+    raise exception 'invalid_transition';
+  end if;
+  if (v.billing_status, p_to) in (('missing_paperwork', 'not_ready'), ('ready_to_bill', 'not_ready'), ('billed', 'ready_to_bill'))
+     and pg_catalog.btrim(coalesce(p_note, '')) = '' then
+    raise exception 'note_required';
+  end if;
+  v_now := pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp());
+  perform public.set_status_intent(v.id, v_now, nullif(pg_catalog.btrim(coalesce(p_note, '')), ''), null);
+  update public.loads l set billing_status = p_to where l.id = v.id;
+  perform public.set_status_intent(null, null, null, null);
+end;
+$$;
+
+-- ── 9.5 save_load ──────────────────────────────────────────────────────────
+
+-- Creates (p_load_id null) or edits a load with its stops (in the posted
+-- order, sequence = index + 1) and charges, in one transaction. SECURITY
+-- INVOKER: RLS, column grants and the guards of 9.2 apply. p_load: the form's
+-- columns (customer_id, customer_ref, load_type, dispatcher_member_id,
+-- sales_rep_member_id, driver_id, truck_id, trailer_id, commodity, weight_lb,
+-- loaded_mi, empty_mi, loaded_mi_estimated, empty_mi_estimated, notes; a
+-- missing key is null); an organization_id other than p_org is refused.
+-- p_stops: [{id, stop_type, place_id, appointment_start, appointment_end,
+-- reference, notes}]; p_charges: [{id, kind, amount_cents, description}].
+-- Order of refusals on edit: not_found, forbidden, stale_record,
+-- load_cancelled, the stop-edit rule (validateStopEdit: stop_locked, or
+-- stops_invalid for an id that is not the load's or posted twice; DETAIL is
+-- the form key), charges_locked while billed or paid, then the route
+-- (stops_invalid). Stops and charges missing from the payload are deleted.
+create or replace function public.save_load(
+  p_org uuid,
+  p_load_id uuid,
+  p_expected_updated_at timestamptz,
+  p_load jsonb,
+  p_stops jsonb,
+  p_charges jsonb
+)
+returns uuid
+language plpgsql
+volatile
+security invoker
+set search_path = ''
+as $$
+declare
+  v public.loads;
+  v_id uuid;
+  v_sid uuid[];
+  v_stype text[];
+  v_splace uuid[];
+  v_m int;
+  v_old_ids uuid[];
+  v_old_types text[];
+  v_old_places uuid[];
+  v_old_arr timestamptz[];
+  v_old_dep timestamptz[];
+  v_old_n int;
+  v_locked int;
+  v_k int;
+  v_j int;
+  v_count int;
+  v_charges jsonb := coalesce(p_charges, '[]'::jsonb);
+  v_msg text;
+  v_detail text;
+  v_posted jsonb;
+  v_stored jsonb;
+  e jsonb;
+begin
+  if p_load_id is not null and (
+       p_org is null or not (p_org in (select public.module_org_ids('loads')))
+       or not exists (select 1 from public.loads l where l.id = p_load_id and l.organization_id = p_org and l.archived_at is null)) then
+    raise exception 'not_found';
+  end if;
+  if public.verified_uid() is null or p_org is null or not (p_org in (select public.edit_org_ids('loads'))) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  if p_load is null or pg_catalog.jsonb_typeof(p_load) <> 'object'
+     or p_stops is null or pg_catalog.jsonb_typeof(p_stops) <> 'array'
+     or pg_catalog.jsonb_typeof(v_charges) <> 'array' then
+    raise exception 'invalid_input';
+  end if;
+  if p_load ? 'organization_id' and pg_catalog.lower(p_load ->> 'organization_id') is distinct from p_org::text then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  if pg_catalog.jsonb_array_length(p_stops) > 20 then
+    raise exception 'stops_invalid';
+  end if;
+  if pg_catalog.jsonb_array_length(v_charges) > 20 then
+    raise exception 'invalid_input';
+  end if;
+  select pg_catalog.array_agg((t.e ->> 'id')::uuid order by t.o),
+         pg_catalog.array_agg(t.e ->> 'stop_type' order by t.o),
+         pg_catalog.array_agg((t.e ->> 'place_id')::uuid order by t.o)
+    into v_sid, v_stype, v_splace
+    from pg_catalog.jsonb_array_elements(p_stops) with ordinality as t(e, o);
+  v_m := coalesce(pg_catalog.array_length(v_sid, 1), 0);
+
+  if p_load_id is not null then
+    select * into v from public.loads l where l.id = p_load_id and l.organization_id = p_org and l.archived_at is null for update;
+    if not found then
+      raise exception 'not_found';
+    end if;
+    if p_expected_updated_at is null or v.updated_at <> p_expected_updated_at then
+      raise exception 'stale_record';
+    end if;
+    if v.status = 'cancelled' then
+      raise exception 'load_cancelled';
+    end if;
+
+    -- validateStopEdit.
+    select coalesce(pg_catalog.array_agg(s.id order by s.sequence), '{}'),
+           coalesce(pg_catalog.array_agg(s.stop_type order by s.sequence), '{}'),
+           coalesce(pg_catalog.array_agg(s.place_id order by s.sequence), '{}'),
+           coalesce(pg_catalog.array_agg(s.arrived_at order by s.sequence), '{}'),
+           coalesce(pg_catalog.array_agg(s.departed_at order by s.sequence), '{}')
+      into v_old_ids, v_old_types, v_old_places, v_old_arr, v_old_dep
+      from public.load_stops s where s.load_id = v.id;
+    v_old_n := coalesce(pg_catalog.array_length(v_old_ids, 1), 0);
+    if v.status in ('booked', 'assigned') then
+      v_locked := 0;
+    elsif v.status = 'delivered' then
+      v_locked := v_old_n;
+    else
+      v_locked := v_old_n;
+      for v_k in 1 .. v_old_n loop
+        if v_old_dep[v_k] is null then
+          v_locked := v_k;
+          exit;
+        end if;
+      end loop;
+    end if;
+    if v_m < v_locked or (v.status = 'delivered' and v_m <> v_locked) then
+      raise exception 'stop_locked' using detail = 'stops';
+    end if;
+    for v_k in 1 .. v_locked loop
+      if v_sid[v_k] is distinct from v_old_ids[v_k] then
+        raise exception 'stop_locked' using detail = 'stops';
+      end if;
+    end loop;
+    for v_k in v_locked + 1 .. v_m loop
+      if v_sid[v_k] = any (v_old_ids[1:v_locked]) then
+        raise exception 'stop_locked' using detail = 'stops';
+      end if;
+    end loop;
+    for v_k in 1 .. v_m loop
+      if v_sid[v_k] is not null then
+        if not (v_sid[v_k] = any (v_old_ids)) then
+          raise exception 'stops_invalid' using detail = 'stops';
+        end if;
+        for v_j in 1 .. v_k - 1 loop
+          if v_sid[v_j] = v_sid[v_k] then
+            raise exception 'stops_invalid' using detail = 'stops';
+          end if;
+        end loop;
+      end if;
+    end loop;
+    for v_k in 1 .. v_locked loop
+      if v_stype[v_k] is distinct from v_old_types[v_k] then
+        raise exception 'stop_locked' using detail = 'stops.' || (v_k - 1) || '.stop_type';
+      end if;
+      if v_old_arr[v_k] is not null and v_splace[v_k] is distinct from v_old_places[v_k] then
+        raise exception 'stop_locked' using detail = 'stops.' || (v_k - 1) || '.place_id';
+      end if;
+    end loop;
+
+    -- Money is frozen while billed or paid: the posted charges must be the stored ones.
+    if v.billing_status in ('billed', 'paid') then
+      select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+               'id', x.e ->> 'id', 'kind', x.e ->> 'kind', 'amount_cents', (x.e ->> 'amount_cents')::bigint,
+               'description', nullif(x.e ->> 'description', '')) order by x.e ->> 'id'), '[]'::jsonb)
+        into v_posted from pg_catalog.jsonb_array_elements(v_charges) as x(e);
+      select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+               'id', c.id::text, 'kind', c.kind, 'amount_cents', c.amount_cents, 'description', c.description) order by c.id::text), '[]'::jsonb)
+        into v_stored from public.load_charges c where c.load_id = v.id;
+      if v_posted is distinct from v_stored then
+        raise exception 'charges_locked';
+      end if;
+    end if;
+  end if;
+
+  -- The route: a pickup first, a delivery last.
+  if v_m < 2 or v_stype[1] is distinct from 'pickup' or v_stype[v_m] is distinct from 'delivery' then
+    raise exception 'stops_invalid' using detail = 'stops';
+  end if;
+
+  if p_load_id is null then
+    insert into public.loads (organization_id, customer_id, customer_ref, load_type, dispatcher_member_id, sales_rep_member_id,
+                              driver_id, truck_id, trailer_id, commodity, weight_lb, loaded_mi, empty_mi,
+                              loaded_mi_estimated, empty_mi_estimated, notes)
+    values (p_org, (p_load ->> 'customer_id')::uuid, p_load ->> 'customer_ref', p_load ->> 'load_type',
+            (p_load ->> 'dispatcher_member_id')::uuid, (p_load ->> 'sales_rep_member_id')::uuid,
+            (p_load ->> 'driver_id')::uuid, (p_load ->> 'truck_id')::uuid, (p_load ->> 'trailer_id')::uuid,
+            p_load ->> 'commodity', (p_load ->> 'weight_lb')::int, (p_load ->> 'loaded_mi')::numeric, (p_load ->> 'empty_mi')::numeric,
+            coalesce((p_load ->> 'loaded_mi_estimated')::boolean, false), coalesce((p_load ->> 'empty_mi_estimated')::boolean, false),
+            p_load ->> 'notes')
+    returning id into v_id;
+  else
+    v_id := v.id;
+    -- Always an update, so updated_at moves even when only stops or charges change.
+    update public.loads l
+       set customer_id = (p_load ->> 'customer_id')::uuid,
+           customer_ref = p_load ->> 'customer_ref',
+           load_type = p_load ->> 'load_type',
+           dispatcher_member_id = (p_load ->> 'dispatcher_member_id')::uuid,
+           sales_rep_member_id = (p_load ->> 'sales_rep_member_id')::uuid,
+           driver_id = (p_load ->> 'driver_id')::uuid,
+           truck_id = (p_load ->> 'truck_id')::uuid,
+           trailer_id = (p_load ->> 'trailer_id')::uuid,
+           commodity = p_load ->> 'commodity',
+           weight_lb = (p_load ->> 'weight_lb')::int,
+           loaded_mi = (p_load ->> 'loaded_mi')::numeric,
+           empty_mi = (p_load ->> 'empty_mi')::numeric,
+           loaded_mi_estimated = coalesce((p_load ->> 'loaded_mi_estimated')::boolean, false),
+           empty_mi_estimated = coalesce((p_load ->> 'empty_mi_estimated')::boolean, false),
+           notes = p_load ->> 'notes'
+     where l.id = v_id;
+    delete from public.load_stops s
+     where s.load_id = v_id and not (s.id = any (pg_catalog.array_remove(v_sid, null)));
+  end if;
+
+  for v_k in 1 .. v_m loop
+    e := p_stops -> (v_k - 1);
+    begin
+    if v_sid[v_k] is null then
+      insert into public.load_stops (organization_id, load_id, sequence, stop_type, place_id, appointment_start, appointment_end, reference, notes)
+      values (p_org, v_id, v_k, e ->> 'stop_type', (e ->> 'place_id')::uuid, (e ->> 'appointment_start')::timestamptz,
+              (e ->> 'appointment_end')::timestamptz, e ->> 'reference', e ->> 'notes');
+    else
+      update public.load_stops s
+         set sequence = v_k, stop_type = e ->> 'stop_type', place_id = (e ->> 'place_id')::uuid,
+             appointment_start = (e ->> 'appointment_start')::timestamptz, appointment_end = (e ->> 'appointment_end')::timestamptz,
+             reference = e ->> 'reference', notes = e ->> 'notes'
+       where s.id = v_sid[v_k] and s.load_id = v_id;
+      get diagnostics v_count = row_count;
+      if v_count <> 1 then
+        raise exception 'stops_invalid' using detail = 'stops';
+      end if;
+    end if;
+    exception when raise_exception then
+      -- check_load_stop_place names the column; the form needs the row.
+      get stacked diagnostics v_msg = message_text, v_detail = pg_exception_detail;
+      if v_msg = 'invalid_choice' and v_detail = 'place_id' then
+        raise exception 'invalid_choice' using detail = 'stops.' || (v_k - 1) || '.place_id';
+      end if;
+      raise;
+    end;
+  end loop;
+
+  -- Charges (unchanged while billed or paid: checked above, nothing to write).
+  if p_load_id is null or v.billing_status not in ('billed', 'paid') then
+    if p_load_id is not null then
+      delete from public.load_charges c
+       where c.load_id = v_id
+         and not (c.id::text in (select x.e ->> 'id' from pg_catalog.jsonb_array_elements(v_charges) as x(e) where x.e ->> 'id' is not null));
+    end if;
+    for e in select x.e from pg_catalog.jsonb_array_elements(v_charges) with ordinality as x(e, o) order by x.o loop
+      if e ->> 'id' is null then
+        insert into public.load_charges (organization_id, load_id, kind, amount_cents, description)
+        values (p_org, v_id, e ->> 'kind', (e ->> 'amount_cents')::bigint, e ->> 'description');
+      else
+        update public.load_charges c
+           set kind = e ->> 'kind', amount_cents = (e ->> 'amount_cents')::bigint, description = e ->> 'description'
+         where c.id = (e ->> 'id')::uuid and c.load_id = v_id;
+        get diagnostics v_count = row_count;
+        if v_count <> 1 then
+          raise exception 'invalid_input';
+        end if;
+      end if;
+    end loop;
+  end if;
+  return v_id;
+end;
+$$;
+
+-- ── 9.6 Form options and pickers (owner rights, read only) ─────────────────
+
+-- The small lists of the load form of room p_org (loads:view there, else
+-- forbidden): drivers neither terminated nor archived with their current
+-- units; trucks and trailers not archived with their holder; a truck's last
+-- drop is the last delivery place of its latest non-cancelled live load;
+-- active members by name.
+create or replace function public.load_form_options(p_org uuid)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if p_org is null or not (p_org in (select public.module_org_ids('loads'))) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  return pg_catalog.jsonb_build_object(
+    'drivers', coalesce((
+      select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+               'id', d.id, 'name', d.first_name || ' ' || d.last_name, 'driver_number', d.driver_number,
+               'truck_id', et.truck_id, 'trailer_id', er.trailer_id)
+             order by d.last_name, d.first_name, d.id)
+        from public.drivers d
+        left join public.equipment_assignments et
+          on et.organization_id = d.organization_id and et.driver_id = d.id and et.asset_type = 'truck' and et.ended_at is null
+        left join public.equipment_assignments er
+          on er.organization_id = d.organization_id and er.driver_id = d.id and er.asset_type = 'trailer' and er.ended_at is null
+       where d.organization_id = p_org and d.archived_at is null and d.status <> 'terminated'), '[]'::jsonb),
+    'trucks', coalesce((
+      select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+               'id', t.id, 'unit_number', t.unit_number,
+               'holder_name', (select hd.first_name || ' ' || hd.last_name
+                                 from public.equipment_assignments ea
+                                 join public.drivers hd on hd.organization_id = ea.organization_id and hd.id = ea.driver_id
+                                where ea.organization_id = t.organization_id and ea.truck_id = t.id and ea.ended_at is null),
+               'last_drop', (select case when p.lat is not null then pg_catalog.jsonb_build_object('lat', p.lat, 'lng', p.lng) end
+                               from public.loads l
+                               join lateral (
+                                 select s.place_id, s.appointment_start from public.load_stops s
+                                  where s.organization_id = l.organization_id and s.load_id = l.id and s.stop_type = 'delivery'
+                                  order by s.sequence desc limit 1) ls on true
+                               join public.places p on p.organization_id = l.organization_id and p.id = ls.place_id
+                              where l.organization_id = t.organization_id and l.truck_id = t.id
+                                and l.status <> 'cancelled' and l.archived_at is null
+                              order by ls.appointment_start desc, l.created_at desc
+                              limit 1))
+             order by t.unit_number, t.id)
+        from public.trucks t
+       where t.organization_id = p_org and t.archived_at is null), '[]'::jsonb),
+    'trailers', coalesce((
+      select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+               'id', r.id, 'unit_number', r.unit_number,
+               'holder_name', (select hd.first_name || ' ' || hd.last_name
+                                 from public.equipment_assignments ea
+                                 join public.drivers hd on hd.organization_id = ea.organization_id and hd.id = ea.driver_id
+                                where ea.organization_id = r.organization_id and ea.trailer_id = r.id and ea.ended_at is null))
+             order by r.unit_number, r.id)
+        from public.trailers r
+       where r.organization_id = p_org and r.archived_at is null), '[]'::jsonb),
+    'members', coalesce((
+      select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', x.id, 'name', x.name) order by pg_catalog.lower(x.name), x.id)
+        from (select m.id, coalesce(nullif(pg_catalog.btrim(pr.full_name), ''), nullif(pg_catalog.btrim(m.title), ''), 'Unnamed member') as name
+                from public.organization_members m
+                left join public.profiles pr on pr.id = m.user_id
+               where m.organization_id = p_org and m.is_active) x), '[]'::jsonb)
+  );
+end;
+$$;
+
+-- `p_q` as a literal ilike pattern: %, _ and \ escaped (escape '\').
+create or replace function public.load_like_literal(p_q text)
+returns text
+language sql
+immutable
+security invoker
+set search_path = ''
+as $$
+  select pg_catalog.replace(pg_catalog.replace(pg_catalog.replace(pg_catalog.btrim(coalesce(p_q, '')), '\', '\\'), '%', '\%'), '_', '\_');
+$$;
+
+-- Customers of room p_org for the load form's picker (loads:edit there, else
+-- forbidden): the name contains p_q, or the MC number starts with its digits;
+-- not archived, not do-not-use; 20 by name.
+create or replace function public.search_load_customers(p_org uuid, p_q text)
+returns table (id uuid, name text, mc_number text)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+declare
+  v_like text := '%' || public.load_like_literal(p_q) || '%';
+  v_digits text := pg_catalog.regexp_replace(coalesce(p_q, ''), '\D', '', 'g');
+begin
+  if p_org is null or not (p_org in (select public.edit_org_ids('loads'))) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  return query
+    select c.id, c.name, c.mc_number
+      from public.customers c
+     where c.organization_id = p_org and c.archived_at is null and c.status <> 'do_not_use'
+       and (c.name ilike v_like escape '\' or (v_digits <> '' and c.mc_number like v_digits || '%'))
+     order by c.name, c.id
+     limit 20;
+end;
+$$;
+
+-- Places of room p_org for the stop picker (loads:edit, else forbidden): the
+-- name or city contains p_q, or the ZIP starts with it; not archived; banned
+-- places are included (the form shows the flag); 20 by name.
+create or replace function public.search_load_places(p_org uuid, p_q text)
+returns table (id uuid, name text, city text, state text, zip text, timezone text, lat double precision, lng double precision, is_banned boolean)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+declare
+  v_lit text := public.load_like_literal(p_q);
+begin
+  if p_org is null or not (p_org in (select public.edit_org_ids('loads'))) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  return query
+    select p.id, p.name, p.city, p.state, p.zip, p.timezone, p.lat::double precision, p.lng::double precision, p.is_banned
+      from public.places p
+     where p.organization_id = p_org and p.archived_at is null
+       and (p.name ilike '%' || v_lit || '%' escape '\' or p.city ilike '%' || v_lit || '%' escape '\' or p.zip like v_lit || '%' escape '\')
+     order by p.name, p.id
+     limit 20;
+end;
+$$;
+
+-- The same columns for given places of room p_org (archived ones too: an
+-- existing stop keeps its place), at most 100; for the save action and the
+-- edit form's defaults (loads:edit, else forbidden).
+create or replace function public.load_places_by_id(p_org uuid, p_ids uuid[])
+returns table (id uuid, name text, city text, state text, zip text, timezone text, lat double precision, lng double precision, is_banned boolean)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+begin
+  if p_org is null or not (p_org in (select public.edit_org_ids('loads'))) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  return query
+    select p.id, p.name, p.city, p.state, p.zip, p.timezone, p.lat::double precision, p.lng::double precision, p.is_banned
+      from public.places p
+     where p.organization_id = p_org and p.id = any (coalesce(p_ids, '{}'))
+     order by p.name, p.id
+     limit 100;
+end;
+$$;
+
+-- Customers that live loads of room p_org refer to, for the grid's filter
+-- (loads:view, else forbidden); 500 by name.
+create or replace function public.load_filter_customers(p_org uuid)
+returns table (id uuid, name text)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+begin
+  if p_org is null or not (p_org in (select public.module_org_ids('loads'))) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  return query
+    select c.id, c.name
+      from public.customers c
+     where c.organization_id = p_org
+       and exists (select 1 from public.loads l where l.organization_id = p_org and l.customer_id = c.id and l.archived_at is null)
+     order by c.name, c.id
+     limit 500;
+end;
+$$;
+
+revoke all on function public.lock_load_for_change(uuid, uuid, timestamptz, boolean) from public, anon, authenticated;
+revoke all on function public.load_crew_problem(uuid, uuid, uuid, uuid) from public, anon, authenticated;
+revoke all on function public.set_status_intent(uuid, timestamptz, text, uuid) from public, anon, authenticated;
+revoke all on function public.load_like_literal(text) from public, anon, authenticated;
+revoke all on function public.save_load(uuid, uuid, timestamptz, jsonb, jsonb, jsonb) from public, anon, authenticated;
+revoke all on function public.assign_load(uuid, uuid, timestamptz, uuid, uuid, uuid) from public, anon, authenticated;
+revoke all on function public.advance_load(uuid, uuid, timestamptz, timestamptz) from public, anon, authenticated;
+revoke all on function public.step_back_load(uuid, uuid, timestamptz, text) from public, anon, authenticated;
+revoke all on function public.cancel_load(uuid, uuid, timestamptz, text) from public, anon, authenticated;
+revoke all on function public.set_load_billing_status(uuid, uuid, timestamptz, text, text) from public, anon, authenticated;
+revoke all on function public.load_form_options(uuid) from public, anon, authenticated;
+revoke all on function public.search_load_customers(uuid, text) from public, anon, authenticated;
+revoke all on function public.search_load_places(uuid, text) from public, anon, authenticated;
+revoke all on function public.load_places_by_id(uuid, uuid[]) from public, anon, authenticated;
+revoke all on function public.load_filter_customers(uuid) from public, anon, authenticated;
+grant execute on function public.save_load(uuid, uuid, timestamptz, jsonb, jsonb, jsonb) to authenticated;
+grant execute on function public.assign_load(uuid, uuid, timestamptz, uuid, uuid, uuid) to authenticated;
+grant execute on function public.advance_load(uuid, uuid, timestamptz, timestamptz) to authenticated;
+grant execute on function public.step_back_load(uuid, uuid, timestamptz, text) to authenticated;
+grant execute on function public.cancel_load(uuid, uuid, timestamptz, text) to authenticated;
+grant execute on function public.set_load_billing_status(uuid, uuid, timestamptz, text, text) to authenticated;
+grant execute on function public.load_form_options(uuid) to authenticated;
+grant execute on function public.search_load_customers(uuid, text) to authenticated;
+grant execute on function public.search_load_places(uuid, text) to authenticated;
+grant execute on function public.load_places_by_id(uuid, uuid[]) to authenticated;
+grant execute on function public.load_filter_customers(uuid) to authenticated;
+
+-- ── 9.7 load_event_list: names (ruling 4) ──────────────────────────────────
+-- An actor who is or was a member of the load's room is shown by name; any
+-- other actor (a platform admin acting in a room he is not a member of) as
+-- "Platform support". Membership rows are never deleted by the app (they are
+-- deactivated), so a former member keeps their name.
+
+create or replace view public.load_event_list with (security_invoker = false, security_barrier = true) as
+select
+  e.id,
+  e.organization_id,
+  e.load_id,
+  e.field,
+  e.from_status,
+  e.to_status,
+  e.stop_id,
+  e.occurred_at,
+  e.recorded_at,
+  e.actor_id,
+  e.source,
+  e.note,
+  e.created_at,
+  case
+    when e.actor_id is null then null
+    when exists (select 1 from public.organization_members m where m.organization_id = e.organization_id and m.user_id = e.actor_id) then ap.full_name
+    else 'Platform support'
+  end as actor_name
+from public.load_status_events e
+left join public.profiles ap
+  on ap.id = e.actor_id
+where e.organization_id in (select public.module_org_ids('loads'));
+
+-- ── 9.8 Self-tests of the behaviour ───────────────────────────────────────
+
+do $$
+declare
+  f text;
+  v_org uuid;
+  v_customer uuid;
+  v_l1 uuid;
+  v_l2 uuid;
+  v_event record;
+begin
+  -- The eleven client functions: authenticated only; anon never.
+  foreach f in array array[
+    'public.save_load(uuid, uuid, timestamptz, jsonb, jsonb, jsonb)', 'public.assign_load(uuid, uuid, timestamptz, uuid, uuid, uuid)',
+    'public.advance_load(uuid, uuid, timestamptz, timestamptz)', 'public.step_back_load(uuid, uuid, timestamptz, text)',
+    'public.cancel_load(uuid, uuid, timestamptz, text)', 'public.set_load_billing_status(uuid, uuid, timestamptz, text, text)',
+    'public.load_form_options(uuid)', 'public.search_load_customers(uuid, text)', 'public.search_load_places(uuid, text)',
+    'public.load_places_by_id(uuid, uuid[])', 'public.load_filter_customers(uuid)'] loop
+    if has_function_privilege('anon', f, 'execute') or not has_function_privilege('authenticated', f, 'execute') then
+      raise exception '0008 behaviour: wrong execute grants on %', f;
+    end if;
+  end loop;
+  -- Trigger functions and internal helpers: no client role.
+  foreach f in array array[
+    'public.sync_load_assignment()', 'public.check_load_references()', 'public.check_load_stop_place()', 'public.guard_load_row()', 'public.guard_load_stops()',
+    'public.guard_load_charges()', 'public.touch_load_on_child_change()', 'public.check_load_state()', 'public.log_load_status_change()',
+    'public.lock_load_for_change(uuid, uuid, timestamptz, boolean)', 'public.load_crew_problem(uuid, uuid, uuid, uuid)',
+    'public.set_status_intent(uuid, timestamptz, text, uuid)', 'public.load_like_literal(text)'] loop
+    if has_function_privilege('anon', f, 'execute') or has_function_privilege('authenticated', f, 'execute') then
+      raise exception '0008 behaviour: a client may execute %', f;
+    end if;
+  end loop;
+  -- Every function of this section pins search_path = ''; definer exactly where designed.
+  if exists (
+    select 1 from pg_proc p
+     where p.pronamespace = 'public'::regnamespace
+       and p.proname in ('sync_load_assignment', 'check_load_references', 'check_load_stop_place', 'guard_load_row', 'guard_load_stops', 'guard_load_charges',
+                         'touch_load_on_child_change', 'check_load_state', 'log_load_status_change', 'lock_load_for_change',
+                         'load_crew_problem', 'set_status_intent', 'load_like_literal', 'save_load', 'assign_load', 'advance_load',
+                         'step_back_load', 'cancel_load', 'set_load_billing_status', 'load_form_options', 'search_load_customers',
+                         'search_load_places', 'load_places_by_id', 'load_filter_customers')
+       and not ('search_path=""' = any (coalesce(p.proconfig, array[]::text[])))
+  ) then
+    raise exception '0008 behaviour: a function does not pin search_path to empty';
+  end if;
+  if exists (
+    select 1 from pg_proc p
+     where p.pronamespace = 'public'::regnamespace
+       and ((p.proname in ('guard_load_row', 'guard_load_stops', 'guard_load_charges', 'save_load', 'load_like_literal') and p.prosecdef)
+         or (p.proname in ('sync_load_assignment', 'check_load_references', 'check_load_stop_place', 'touch_load_on_child_change', 'check_load_state',
+                           'log_load_status_change', 'lock_load_for_change', 'load_crew_problem', 'set_status_intent', 'assign_load',
+                           'advance_load', 'step_back_load', 'cancel_load', 'set_load_billing_status', 'load_form_options',
+                           'search_load_customers', 'search_load_places', 'load_places_by_id', 'load_filter_customers') and not p.prosecdef))
+  ) then
+    raise exception '0008 behaviour: security definer flags are not as designed';
+  end if;
+  if not exists (select 1 from pg_class c where c.oid = 'public.load_event_list'::regclass
+                  and 'security_barrier=true' = any (c.reloptions) and 'security_invoker=false' = any (c.reloptions)) then
+    raise exception '0008 behaviour: load_event_list lost its options';
+  end if;
+
+  -- The status intent applies to the load it names only, and a reset clears it.
+  insert into public.organizations (name, timezone) values ('0008 behaviour self-test', 'America/Chicago') returning id into v_org;
+  insert into public.customers (organization_id, name) values (v_org, 'Self-test customer') returning id into v_customer;
+  insert into public.loads (organization_id, customer_id) values (v_org, v_customer) returning id into v_l1;
+  insert into public.loads (organization_id, customer_id) values (v_org, v_customer) returning id into v_l2;
+  perform public.set_status_intent(v_l1, '2001-01-01T00:00:00Z', 'intent of load 1', null);
+  update public.loads set status = 'cancelled', cancelled_at = now() where id = v_l2;
+  select * into v_event from public.load_status_events where load_id = v_l2 and to_status = 'cancelled';
+  if v_event.note is not null or v_event.occurred_at < now() - interval '1 minute' then
+    raise exception '0008 behaviour: the status intent of one load reached another load''s event';
+  end if;
+  perform public.set_status_intent(null, null, null, null);
+  if pg_catalog.current_setting('tms.status_load', true) <> '' or pg_catalog.current_setting('tms.status_at', true) <> '' then
+    raise exception '0008 behaviour: the status intent was not reset';
+  end if;
+  update public.loads set status = 'cancelled', cancelled_at = now() where id = v_l1;
+  select * into v_event from public.load_status_events where load_id = v_l1 and to_status = 'cancelled';
+  if v_event.note is not null or v_event.occurred_at < now() - interval '1 minute' then
+    raise exception '0008 behaviour: a reset intent still applied';
+  end if;
+  delete from public.load_status_events where organization_id = v_org;
+  delete from public.organizations where id = v_org;
+end $$;
+
 commit;

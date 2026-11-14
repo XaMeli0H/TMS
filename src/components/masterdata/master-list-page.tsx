@@ -75,7 +75,7 @@ export async function MasterListPage<Row extends { id: string }>(p: {
   const href = (patch: Record<string, string | null>) => withParams(p.pathname, p.searchParams, patch);
 
   const [{ rows, total, page }, counts, prefs] = await Promise.all([
-    runList<Row>(organizationId, planList(p.spec, state), { page: state.page }),
+    runList<Row>(organizationId, planList(p.spec, state, { tz }), { page: state.page }),
     tabCounts(organizationId, p.spec),
     loadTablePrefs(p.tableKey),
   ]);

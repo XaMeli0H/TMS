@@ -37,7 +37,7 @@ export interface ModuleDef {
 
 /** Catalogue in menu order. Every `MODULE_KEYS` entry appears exactly once. */
 export const MODULES: readonly ModuleDef[] = [
-  { key: "loads", label: "Loads", group: "operations", href: "/loads", icon: "box", built: false },
+  { key: "loads", label: "Loads", group: "operations", href: "/loads", icon: "box", built: true },
   { key: "dispatch", label: "Live map", group: "operations", href: "/live", icon: "pin", built: false },
   { key: "drivers", label: "Drivers", group: "fleet", href: "/drivers", icon: "user", built: true },
   { key: "trucks", label: "Trucks", group: "fleet", href: "/trucks", icon: "truck", built: true },

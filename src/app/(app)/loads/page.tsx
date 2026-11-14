@@ -1,0 +1,112 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import type { ReactNode } from "react";
+import { DataGrid } from "@/components/grid/data-grid";
+import { LoadCard, LoadCardMissing } from "@/components/loads/load-card";
+import { LoadDialogs } from "@/components/loads/load-dialogs";
+import { LoadFooter } from "@/components/loads/load-footer";
+import { loadColumns } from "@/components/loads/load-columns";
+import { TopBar } from "@/components/shell/top-bar";
+import { buttonClass } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
+import { requireModule } from "@/lib/auth/guards";
+import { hasModuleAccess } from "@/lib/auth/module-access";
+import { loadTablePrefs } from "@/lib/grid/prefs";
+import { parseGridState } from "@/lib/grid/url-state";
+import { LOAD_LIST } from "@/lib/loads/list";
+import { getLoadDetail, loadFilters } from "@/lib/loads/queries";
+import { loadListTotals } from "@/lib/loads/totals";
+import { exportHref, gridSchemaFor, planList } from "@/lib/masterdata/list";
+import { runList, tabCounts } from "@/lib/masterdata/run-list";
+import { withParams } from "@/lib/shell/params";
+import type { LoadListRow } from "@/types/database";
+
+export const metadata: Metadata = { title: "Loads · TMS" };
+
+const PATHNAME = "/loads";
+
+/**
+ * The loads list (spec 5.7, 6): tabs with counts, filters, search, sortable
+ * columns, a totals footer and CSV export. Its own page rather than
+ * MasterListPage: it has the footer, and the load card and dialogs (Task 6).
+ * Every read is bound to the active room; the rows, the totals and the export
+ * share one plan, so the footer always describes what the grid shows.
+ */
+export default async function LoadsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const session = await requireModule("loads", "view");
+  const sp = await searchParams;
+  const canEdit = hasModuleAccess(session, "loads", "edit");
+  const organizationId = session.organization.id;
+
+  const filters = await loadFilters(organizationId);
+  const schema = gridSchemaFor(LOAD_LIST, filters);
+  const state = parseGridState(sp, schema);
+  const plan = planList(LOAD_LIST, state, { tz: session.timezone });
+
+  const [{ rows, total, page }, counts, prefs] = await Promise.all([
+    runList<LoadListRow>(organizationId, plan, { page: state.page }),
+    tabCounts(organizationId, LOAD_LIST),
+    loadTablePrefs("loads"),
+  ]);
+  const totals = total > 0 ? await loadListTotals(organizationId, plan, total) : null;
+
+  // Shown to editors; opens nothing until Task 7 renders the dialog of `?new=1`.
+  const newLoad = canEdit ? (
+    <Link href={withParams(PATHNAME, sp, { new: "1", edit: null })} className={buttonClass("primary")}>
+      New load
+    </Link>
+  ) : null;
+  // A search or filter that matches nothing gets the grid's own "No matches" with "Clear all";
+  // this is only the unfiltered case: the room has no loads, or none in this tab.
+  const anyLoads = Object.values(counts).some((n) => n > 0);
+  const empty = anyLoads ? <EmptyState title="Nothing in this view" body="Try another tab." /> : <EmptyState title="No loads here" body="Create a load to start planning the trip." action={newLoad} />;
+
+  // ── Task 6: the load card and its dialogs ─────────────────────────────────
+  // The card is the detail panel of `?id=<load>` (rows link there), beside the
+  // grid; the dialogs (`?status=1`, `?cancel=1`, `?assign=1`, and Task 7's
+  // `?new=1`, `?edit=<id>`) come after it. Both read the active room only.
+  const openId = typeof sp.id === "string" ? sp.id : Array.isArray(sp.id) ? sp.id[0] : undefined;
+  let card: ReactNode = null;
+  if (openId) {
+    const detail = await getLoadDetail(organizationId, openId);
+    card = detail ? (
+      <LoadCard
+        detail={detail}
+        can={{ edit: canEdit, bill: hasModuleAccess(session, "accounting", "edit") }}
+        tz={session.timezone}
+        pathname={PATHNAME}
+        searchParams={sp}
+      />
+    ) : (
+      <LoadCardMissing pathname={PATHNAME} searchParams={sp} />
+    );
+  }
+  const dialog: ReactNode = <LoadDialogs session={session} pathname={PATHNAME} searchParams={sp} />;
+  // ── end Task 6 slot ────────────────────────────────────────────────────────
+
+  return (
+    <>
+      <TopBar title="Loads" action={newLoad ?? undefined} />
+      <div className="flex min-h-0 flex-1">
+        <DataGrid
+          tableKey="loads"
+          pathname={PATHNAME}
+          searchParams={sp}
+          schema={schema}
+          state={{ ...state, page }}
+          columns={loadColumns()}
+          rows={rows}
+          total={total}
+          tabs={Object.entries(LOAD_LIST.tabs).map(([key, t]) => ({ key, label: t.label, count: counts[key] }))}
+          filters={filters}
+          prefs={prefs}
+          empty={empty}
+          exportHref={exportHref(PATHNAME, schema, state)}
+          footer={totals ? <LoadFooter totals={totals} /> : undefined}
+        />
+        {card}
+      </div>
+      {dialog}
+    </>
+  );
+}

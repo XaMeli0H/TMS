@@ -17,6 +17,7 @@ import { StatusDot } from "@/components/ui/status-dot";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { Tabs } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { ComboboxDemo, DialogComboboxDemo, LiveComboboxDemo } from "./combobox-demo";
 import { GridDemo } from "./grid-demo";
 
 const ICONS: IconName[] = [
@@ -89,6 +90,11 @@ function Gallery({ theme }: { theme: "light" | "dark" }) {
         </div>
       </Block>
 
+      <Block title="Combobox">
+        <ComboboxDemo theme={theme} />
+        {theme === "light" ? <LiveComboboxDemo /> : null}
+      </Block>
+
       <Block title="Tabs and segmented">
         <Tabs
           active="open"
@@ -146,6 +152,9 @@ export default async function UiGalleryPage({ searchParams }: { searchParams: Pr
         <Field label="Load number" name="dialog-load">
           <Input name="dialog-load" defaultValue="L-10482" />
         </Field>
+        <div className="mt-3">
+          <DialogComboboxDemo />
+        </div>
       </Dialog>
       <div className="flex gap-0">
         <Gallery theme="light" />

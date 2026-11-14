@@ -2,6 +2,8 @@ import type { LoadStatus } from "@/types/database";
 import { LOAD_STATUSES } from "./model";
 import {
   advance,
+  isIsoInstant,
+  MAX_PAST_MS,
   canCancel,
   crewProblem,
   currentStopIndex,
@@ -414,5 +416,123 @@ describe("stops that were reached are locked (Review Focus 3)", () => {
     expect(currentStopIndex([])).toBeNull();
     expect(currentStopIndex([{ ...P("p"), arrived_at: AT, departed_at: AT }])).toBeNull();
     expect(currentStopIndex([P("p"), D("d")])).toBe(0);
+  });
+});
+
+// ── Pure-logic fixes (Task 2 review, P2, P3, P5) ──
+
+describe("validateStopEdit: ids beyond the locked positions (review P2)", () => {
+  const before = {
+    ...fresh([]),
+    status: "en_route_to_receiver" as const,
+    stops: [
+      { ...P("p1"), place_id: "A", arrived_at: AT, departed_at: AT },
+      { ...D("d1"), place_id: "B" },
+      { ...D("d2"), place_id: "C" },
+      { ...D("d3"), place_id: "E" },
+    ],
+  };
+  const p1 = { id: "p1", stop_type: "pickup", place_id: "A" } as const;
+  const d1 = { id: "d1", stop_type: "delivery", place_id: "B" } as const;
+  const d2 = { id: "d2", stop_type: "delivery", place_id: "C" } as const;
+  const d3 = { id: "d3", stop_type: "delivery", place_id: "E" } as const;
+
+  it("a locked stop's id again at a later position, with another place, is refused", () => {
+    expect(validateStopEdit(before, [p1, d1, { ...p1, place_id: "Z" }])).toEqual({ stops: "stop_locked" });
+    expect(validateStopEdit(before, [p1, d1, { ...d1, place_id: "Z" }])).toEqual({ stops: "stop_locked" });
+  });
+  it("the same id twice is refused", () => {
+    expect(validateStopEdit(before, [p1, d1, d2, d2])).toEqual({ stops: "stops_invalid" });
+  });
+  it("an id the load does not have is refused", () => {
+    expect(validateStopEdit(before, [p1, d1, { id: "elsewhere", stop_type: "delivery", place_id: "C" }])).toEqual({ stops: "stops_invalid" });
+  });
+  it("non-locked stops may move among the non-locked positions", () => {
+    expect(validateStopEdit(before, [p1, d1, d3, d2])).toEqual({});
+    expect(validateStopEdit(before, [p1, d1, { id: null, stop_type: "delivery", place_id: "Q" }, d3])).toEqual({});
+  });
+  it("on a booked load ids still must be the load's own and unique", () => {
+    const booked = { ...before, status: "booked" as const, stops: before.stops.map((s) => ({ ...s, arrived_at: null, departed_at: null })) };
+    expect(validateStopEdit(booked, [d3, d2, d1, p1])).toEqual({});
+    expect(validateStopEdit(booked, [p1, p1, d1])).toEqual({ stops: "stops_invalid" });
+    expect(validateStopEdit(booked, [p1, { id: "x", stop_type: "delivery", place_id: "B" }])).toEqual({ stops: "stops_invalid" });
+  });
+});
+
+describe("a load whose route is not pickup first … delivery last does not move (review P3)", () => {
+  const T = (h: number) => `2026-11-16T${String(h).padStart(2, "0")}:00:00.000Z`;
+  const shapes: Record<string, MachineStop[]> = {
+    "delivery first": [D("d1"), P("p1"), D("d2")],
+    "pickups only": [P("p1"), P("p2")],
+    "a single pickup": [P("p1")],
+    "a single delivery": [D("d1")],
+    "no stops": [],
+    "pickup last": [P("p1"), D("d1"), P("p2")],
+  };
+  for (const [name, stops] of Object.entries(shapes)) {
+    // Fix round 1 (F2): no step from any status, booked included.
+    it(`${name}: no step from booked or assigned (no_next_step)`, () => {
+      expect(nextStep(fresh(stops))).toBeNull();
+      expect(advance(fresh(stops), T(1), T(23))).toEqual({ ok: false, code: "no_next_step" });
+      expect(nextStep({ ...fresh(stops), status: "assigned" })).toBeNull();
+      expect(advance({ ...fresh(stops), status: "assigned" }, T(1), T(23))).toEqual({ ok: false, code: "no_next_step" });
+    });
+  }
+  it("arrive requires the en-route status to match the current stop's type", () => {
+    expect(nextStep({ ...fresh([P("p1"), D("d1")]), status: "en_route_to_receiver" })).toBeNull();
+    const departed = [{ ...P("p1"), arrived_at: AT, departed_at: AT }, D("d1")];
+    expect(nextStep({ ...fresh(departed), status: "en_route_to_shipper" })).toBeNull();
+    expect(nextStep({ ...fresh(departed), status: "en_route_to_receiver" })).toMatchObject({ action: "arrive", to: "at_receiver" });
+  });
+  it("a final depart from a pickup is never offered", () => {
+    const l = { ...fresh([{ ...P("p1"), arrived_at: AT }]), status: "loaded" as const };
+    expect(nextStep(l)).toBeNull();
+  });
+});
+
+describe("instants carry an offset (review P5)", () => {
+  it("advance and stepTimeProblem refuse a time without Z or an offset like garbage", () => {
+    const l = { ...fresh([P("p"), D("d")]), status: "en_route_to_shipper" as const };
+    expect(() => advance(l, "2026-11-16T16:30", AT)).toThrow(RangeError);
+    expect(() => stepTimeProblem(l, AT, "2026-11-16T16:30")).toThrow(RangeError);
+    expect(() => stepTimeProblem(l, "garbage", AT)).toThrow(RangeError);
+    expect(() => advance(l, "2026-11-16", AT)).toThrow(RangeError);
+    expect(advance(l, "2026-11-16T10:00:00-05:00", AT)).toMatchObject({ ok: true });
+  });
+  it("a step entered at exactly the latest stamp is fine", () => {
+    const l = { ...fresh([{ ...P("p"), arrived_at: AT }, D("d")]), status: "at_shipper" as const };
+    expect(advance(l, AT, AT)).toMatchObject({ ok: true });
+    expect(advance(l, "2026-11-16T14:59:59.999Z", AT)).toEqual({ ok: false, code: "time_before_previous" });
+  });
+});
+
+// ── Fix round 1 (F1): entered times are bounded on both sides ──
+
+describe("entered times: finite, with a zone, not too far ahead, not before the latest stamp, not too old (F1)", () => {
+  const NOW = "2026-11-16T15:00:00.000Z";
+  const l = { ...fresh([P("p"), D("d")]), status: "en_route_to_shipper" as const };
+  const ago = (msBack: number) => new Date(Date.parse(NOW) - msBack).toISOString();
+  it("60 days is the limit: exactly 60 days back is fine, one millisecond more is time_too_old", () => {
+    expect(MAX_PAST_MS).toBe(60 * 24 * 60 * 60_000);
+    expect(stepTimeProblem(l, ago(MAX_PAST_MS), NOW)).toBeNull();
+    expect(stepTimeProblem(l, ago(MAX_PAST_MS + 1), NOW)).toBe("time_too_old");
+    expect(advance(l, ago(MAX_PAST_MS + 1), NOW)).toEqual({ ok: false, code: "time_too_old" });
+    expect(advance(l, "1900-01-01T00:00:00Z", NOW)).toEqual({ ok: false, code: "time_too_old" });
+  });
+  it("order: future, then before the latest stamp, then too old", () => {
+    const stamped = { ...fresh([{ ...P("p"), arrived_at: ago(MAX_PAST_MS * 2), departed_at: ago(MAX_PAST_MS * 2) }, D("d")]), status: "en_route_to_receiver" as const };
+    expect(stepTimeProblem(stamped, ago(MAX_PAST_MS * 3), NOW)).toBe("time_before_previous");
+    expect(stepTimeProblem(stamped, ago(MAX_PAST_MS + 60_000), NOW)).toBe("time_too_old");
+  });
+  it("an earlier time than the load's creation or its assigned event is fine (no rule against it)", () => {
+    expect(advance(l, ago(30 * 24 * 60 * 60_000), NOW)).toMatchObject({ ok: true });
+  });
+  it("non-finite, zone-less and calendar-invalid instants are refused like garbage", () => {
+    for (const bad of ["-infinity", "infinity", "Infinity", "2026-11-16T10:00", "2026-02-30T10:00:00Z", "2026-13-01T00:00:00Z", "2026-11-16T24:00:00Z", "2026-11-16T10:60:00Z", "2026-11-16T10:00:00+15:00"]) {
+      expect(isIsoInstant(bad), bad).toBe(false);
+      expect(() => stepTimeProblem(l, bad, NOW), bad).toThrow(RangeError);
+    }
+    for (const good of ["2024-02-29T10:00:00Z", "2026-11-16T10:00:00.123456-05:00", "2026-11-16T10:00Z", "2026-11-16T10:00:00+0530"]) expect(isIsoInstant(good), good).toBe(true);
+    expect(isIsoInstant("2026-02-29T10:00:00Z")).toBe(false);
   });
 });

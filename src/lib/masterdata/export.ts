@@ -31,7 +31,7 @@ export async function csvExportResponse<Row>(o: {
   const today = todayIn(session.timezone);
   let rows: Row[];
   try {
-    rows = (await runList<Row>(session.organization.id, planList(o.spec, state), "all")).rows;
+    rows = (await runList<Row>(session.organization.id, planList(o.spec, state, { tz: session.timezone }), "all")).rows;
   } catch (e) {
     const code = errorCode(e);
     if (code !== "too_many_rows") throw e;

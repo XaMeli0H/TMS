@@ -4,6 +4,7 @@
 // the stop shape in SQL (stops_invalid); the loads table checks the ranges.
 import type { ChargeKind, LoadType, StopType } from "@/types/database";
 import { MAX_CHARGES, MAX_STOPS } from "./model";
+import { isIsoInstant } from "./status-machine";
 
 export interface StopInput {
   id: string | null;
@@ -49,7 +50,9 @@ export const TEXT_LIMITS = { customer_ref: 100, commodity: 200, notes: 2000, ref
 
 const tooLong = (v: string | null, max: number) => v !== null && v.length > max;
 
+/** Milliseconds of an ISO instant with Z or an offset; null otherwise (a string without one would be read in the server's zone). */
 function instant(v: string): number | null {
+  if (!isIsoInstant(v)) return null;
   const t = Date.parse(v);
   return Number.isNaN(t) ? null : t;
 }

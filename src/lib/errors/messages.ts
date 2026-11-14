@@ -103,6 +103,20 @@ const MESSAGES: Record<string, string> = {
   // driver_inactive and asset_archived: one key each, defined in the Phase 2 block above.
   assignment_conflict: "This driver's equipment changed at the same moment. Reload and try again.",
   // ── end Phase 1 Task 4 ──
+  // ── Phase 2 Task 3: load functions and their database rules ──
+  // crew_required, no_next_step, no_previous_step, billing_started, not_delivered, invalid_transition,
+  // driver_inactive and asset_archived: defined above with the brief's wording.
+  // Also said for a stop id posted twice or not of this load, and for more than 20 stops (fix round 1).
+  stops_invalid: "Check the stops: each stop once, a pickup first, a delivery last, at most 20.",
+  time_too_old: "This time is too far in the past.",
+  charges_locked: "Charges are locked once the load is billed.",
+  note_required: "Add a note.",
+  not_cancellable: "Delivered or cancelled loads cannot be cancelled.",
+  load_cancelled: "Cancelled loads cannot be changed.",
+  // ── end Phase 2 Task 3 ──
+  // ── Phase 2 Task 5: picker searches ──
+  search_failed: "Could not search. Try again.",
+  // ── end Phase 2 Task 5 ──
   // ── Phase 3 Task 5: telematics sync (stored as last_error, built from the code, never from a provider) ──
   telematics_auth: "Samsara did not accept the token. Create a new read-only API token and paste it here.",
   telematics_licence: "Samsara data is not licensed, or the token lacks access.",
