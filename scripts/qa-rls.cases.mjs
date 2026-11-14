@@ -91,6 +91,7 @@ export const CASES = [
   { table: "equipment_assignments", module: "drivers", custom: equipmentAssignmentsCase, sweep: true },
   { table: "equipment_assignments", module: "drivers", custom: equipmentConcurrencyCase, sweep: true },
   { table: "equipment_assignments", module: "drivers", custom: equipmentRoomScopeCase, sweep: true },
+  { table: "equipment_assignments", module: "drivers", custom: equipmentPeriodConstraintsCase, sweep: true },
   // ── end Phase 1 Task 4 ──
 ];
 
@@ -1975,11 +1976,59 @@ async function equipmentAssignmentsCase(ctx) {
     denied(await db.from(T).delete().eq("id", first.data));
     await read(first.data);
   });
-  await check("closing an open row back-dated or in the future: ended_at_not_now (22023), still open", async () => {
-    const open = (await openOf("truck_id", t1.id))[0];
-    refusedWith(ctx.expect, await db.from(T).update({ ended_at: "2020-01-01T00:00:00Z" }).eq("id", open.id), "22023", "ended_at_not_now");
-    refusedWith(ctx.expect, await db.from(T).update({ ended_at: new Date(Date.now() + 3_600_000).toISOString() }).eq("id", open.id), "22023", "ended_at_not_now");
-    if ((await read(open.id)).ended_at !== null) throw new Error("closed");
+  // Fix round 1: the database, not the client, decides when a row closes. Whatever end a
+  // client sends (near or far, past or future) is replaced by the database's clock, so the
+  // next period of the unit and of the driver's asset type never overlaps the closed one.
+  const historyOverlap = async (filters) => {
+    let q = svc.from(T).select("started_at, ended_at").eq("organization_id", A);
+    for (const [c, v] of Object.entries(filters)) q = q.eq(c, v);
+    const h = eqMust(await q.order("started_at").order("id"), "history");
+    for (let k = 0; k + 1 < h.length; k++) {
+      if (h[k].ended_at === null || new Date(h[k].ended_at) > new Date(h[k + 1].started_at)) return JSON.stringify(h);
+    }
+    return null;
+  };
+  for (const [label, sent] of [
+    ["4 minutes in the future", () => new Date(Date.now() + 240_000).toISOString()],
+    ["4 minutes in the past", () => new Date(Date.now() - 240_000).toISOString()],
+    ["far in the past (2020)", () => "2020-01-01T00:00:00Z"],
+    ["an hour in the future", () => new Date(Date.now() + 3_600_000).toISOString()],
+  ]) {
+    await check(`a direct close sent ${label} stores the database's time; the unit's and the driver's next periods do not overlap`, async () => {
+      const [da, dn] = [await eqFixture.driver(db, A), await eqFixture.driver(db, A)];
+      const [ta, tn] = [await eqFixture.truck(db, A), await eqFixture.truck(db, A)];
+      const row = eqMust(await assignRpc(db, A, da.id, "truck", ta.id), "assign");
+      ctx.expect.count(await db.from(T).update({ ended_at: sent() }, { count: "exact" }).eq("id", row).eq("organization_id", A), 1);
+      const closed = await read(row);
+      const end = new Date(closed.ended_at).getTime();
+      if (closed.ended_at === null || Math.abs(end - Date.now()) > 5000 || end < new Date(closed.started_at).getTime())
+        throw new Error(`stored ${closed.ended_at} (started ${closed.started_at})`);
+      eqMust(await assignRpc(db, A, dn.id, "truck", ta.id), "next driver of the unit");
+      eqMust(await assignRpc(db, A, da.id, "truck", tn.id), "next truck of the driver");
+      const unit = await historyOverlap({ truck_id: ta.id });
+      if (unit) throw new Error(`the unit's history overlaps: ${unit}`);
+      const driverType = await historyOverlap({ driver_id: da.id, asset_type: "truck" });
+      if (driverType) throw new Error(`the driver's truck history overlaps: ${driverType}`);
+    });
+  }
+  await check("an update of an already archived unit closes nothing (transition-only release)", async () => {
+    const d = await eqFixture.driver(db, A);
+    const t = await eqFixture.truck(db, A);
+    eqMust(await db.from("trucks").update({ archived_at: new Date().toISOString() }).eq("id", t.id).eq("organization_id", A).select("id").single(), "archive");
+    // Only the service key can leave an open row on an archived unit (the guard and the RPC refuse it).
+    const row = eqMust(await svc.from(T).insert({ organization_id: A, driver_id: d.id, asset_type: "truck", truck_id: t.id }).select("id").single(), "service row").id;
+    eqMust(await db.from("trucks").update({ notes: "touched while archived" }).eq("id", t.id).eq("organization_id", A).select("id").single(), "touch");
+    if ((await read(row)).ended_at !== null) throw new Error("closed by an update that archived nothing");
+    eqMust(await svc.from(T).update({ ended_at: new Date().toISOString() }).eq("id", row).select("id"), "tidy");
+  });
+  await check("an update of an already terminated driver closes nothing (transition-only release)", async () => {
+    const d = await eqFixture.driver(db, A);
+    const t = await eqFixture.truck(db, A);
+    eqMust(await db.from("drivers").update({ status: "terminated", terminated_on: "2026-11-14" }).eq("id", d.id).eq("organization_id", A).select("id").single(), "terminate");
+    const row = eqMust(await svc.from(T).insert({ organization_id: A, driver_id: d.id, asset_type: "truck", truck_id: t.id }).select("id").single(), "service row").id;
+    eqMust(await db.from("drivers").update({ notes: "touched while terminated" }).eq("id", d.id).eq("organization_id", A).select("id").single(), "touch");
+    if ((await read(row)).ended_at !== null) throw new Error("closed by an update that terminated nobody");
+    eqMust(await svc.from(T).update({ ended_at: new Date().toISOString() }).eq("id", row).select("id"), "tidy");
   });
   await check("a direct insert naming started_at fails 42501", async () =>
     denied(await db.from(T).insert({ organization_id: A, driver_id: D6.id, asset_type: "truck", truck_id: t6.id, started_at: "2020-01-01T00:00:00Z" })));
@@ -2331,6 +2380,82 @@ async function equipmentRoomScopeCase(ctx) {
     await svc.from("organization_members").delete().eq("user_id", user.id);
     await svc.auth.admin.deleteUser(user.id);
   }
+}
+// Fix round 2: periods never overlap, declaratively (exclusion constraints on
+// tstzrange(started_at, ended_at)), for every role and in any writer order.
+// Written with the service key and explicit dates: the guard does not apply to
+// the service role by design, the constraints do.
+async function equipmentPeriodConstraintsCase(ctx) {
+  const { svc, A, check } = ctx;
+  const { ok, denied } = ctx.expect;
+  const T = "equipment_assignments";
+  const at = (d) => `2025-${d}T12:00:00Z`;
+  const row = (driver, type, unit, from, to) => ({
+    organization_id: A,
+    driver_id: driver.id,
+    asset_type: type,
+    truck_id: type === "truck" ? unit.id : null,
+    trailer_id: type === "trailer" ? unit.id : null,
+    started_at: at(from),
+    ended_at: to === null ? null : at(to),
+  });
+  const insert = (r) => svc.from(T).insert(r).select("id").single();
+  const overlap = (res, constraint) => {
+    denied(res, ["23P01"]);
+    if (!res.error.message.includes(`"${constraint}"`)) throw new Error(`expected ${constraint}, got ${res.error.message}`);
+  };
+  const driver = () => eqFixture.driver(svc, A);
+
+  await check("two closed periods of one truck that overlap: 23P01 on equipment_assignments_truck_period_excl", async () => {
+    const t = await eqFixture.truck(svc, A);
+    ok(await insert(row(await driver(), "truck", t, "01-01", "01-10")));
+    overlap(await insert(row(await driver(), "truck", t, "01-05", "01-15")), "equipment_assignments_truck_period_excl");
+  });
+  await check("adjacent periods of one truck (one ends when the next starts) are accepted", async () => {
+    const t = await eqFixture.truck(svc, A);
+    ok(await insert(row(await driver(), "truck", t, "01-01", "01-10")));
+    ok(await insert(row(await driver(), "truck", t, "01-10", "01-20")));
+  });
+  await check("a zero-length period inside another period of the truck is accepted (it is empty)", async () => {
+    const t = await eqFixture.truck(svc, A);
+    ok(await insert(row(await driver(), "truck", t, "01-01", "01-10")));
+    ok(await insert(row(await driver(), "truck", t, "01-05", "01-05")));
+  });
+  await check("an open row of a truck and a closed row that overlaps it: 23P01", async () => {
+    const t = await eqFixture.truck(svc, A);
+    ok(await insert(row(await driver(), "truck", t, "02-01", null)));
+    overlap(await insert(row(await driver(), "truck", t, "01-25", "02-05")), "equipment_assignments_truck_period_excl");
+  });
+  await check("two overlapping periods of one trailer: 23P01 on equipment_assignments_trailer_period_excl; an open one overlapping too", async () => {
+    const r = await eqFixture.trailer(svc, A);
+    ok(await insert(row(await driver(), "trailer", r, "03-01", "03-10")));
+    overlap(await insert(row(await driver(), "trailer", r, "03-09", "03-12")), "equipment_assignments_trailer_period_excl");
+    overlap(await insert(row(await driver(), "trailer", r, "03-02", null)), "equipment_assignments_trailer_period_excl");
+    ok(await insert(row(await driver(), "trailer", r, "03-10", null)));
+  });
+  await check("one driver's two trucks with overlapping periods: 23P01 on equipment_assignments_driver_type_period_excl", async () => {
+    const d = await driver();
+    const [t1, t2] = [await eqFixture.truck(svc, A), await eqFixture.truck(svc, A)];
+    ok(await insert(row(d, "truck", t1, "04-01", "04-10")));
+    overlap(await insert(row(d, "truck", t2, "04-09", "04-20")), "equipment_assignments_driver_type_period_excl");
+    ok(await insert(row(d, "truck", t2, "04-10", "04-20")));
+  });
+  await check("one driver's truck and trailer at the same time, and two trucks with two drivers at the same time, are accepted", async () => {
+    const [d1, d2] = [await driver(), await driver()];
+    const [t1, t2] = [await eqFixture.truck(svc, A), await eqFixture.truck(svc, A)];
+    const r = await eqFixture.trailer(svc, A);
+    ok(await insert(row(d1, "truck", t1, "05-01", "05-10")));
+    ok(await insert(row(d1, "trailer", r, "05-01", "05-10")));
+    ok(await insert(row(d2, "truck", t2, "05-01", "05-10")));
+  });
+  await check("closing cannot create an overlap either: an end past a later period of the unit is refused", async () => {
+    const t = await eqFixture.truck(svc, A);
+    const first = eqMust(await insert(row(await driver(), "truck", t, "06-01", null)), "open");
+    // A later closed period can only be stored while the first is still open if it does not overlap: so close it by update instead.
+    eqMust(await svc.from(T).update({ ended_at: at("06-10") }).eq("id", first.id).select("id"), "close at 06-10");
+    ok(await insert(row(await driver(), "truck", t, "06-10", "06-20")));
+    overlap(await svc.from(T).update({ ended_at: at("06-15") }).eq("id", first.id), "equipment_assignments_truck_period_excl");
+  });
 }
 // ── end Phase 1 Task 4 ──
 
