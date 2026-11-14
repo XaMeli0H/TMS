@@ -99,6 +99,102 @@ describe("matchTrucks", () => {
     expect(r.unknownVehicles.map((v) => v.externalId)).toEqual(["s-1", "s-2"]);
   });
 
+  describe("a unit match against the VINs", () => {
+    const VIN_A = "AAAAAAAAAAAAAAAAA";
+    const VIN_B = "BBBBBBBBBBBBBBBBB";
+
+    it("does not link by unit when both VINs are present and differ", () => {
+      const r = matchTrucks([T("a", "1041", VIN_A)], [V("s-1", "1041", VIN_B)]);
+      expect(r.matched).toEqual([]);
+      expect(r.ambiguous).toEqual([{ externalId: "s-1", name: "1041", reason: "unit_vin_conflict", truckIds: ["a"] }]);
+      expect(r.unknownVehicles).toEqual([]);
+      expect(r.trucksWithoutVehicle).toEqual([{ truckId: "a", unit: "1041" }]);
+    });
+
+    it("links by unit when the truck has no VIN", () => {
+      for (const vin of [null, "", "   "]) {
+        const r = matchTrucks([T("a", "1041", vin)], [V("s-1", "1041", VIN_B)]);
+        expect(r.matched).toEqual([{ truckId: "a", externalId: "s-1", via: "unit_number" }]);
+        expect(r.ambiguous).toEqual([]);
+      }
+    });
+
+    it("links by unit when the vehicle has no VIN", () => {
+      for (const vin of [null, "", "   "]) {
+        const r = matchTrucks([T("a", "1041", VIN_A)], [V("s-1", "1041", vin)]);
+        expect(r.matched).toEqual([{ truckId: "a", externalId: "s-1", via: "unit_number" }]);
+        expect(r.ambiguous).toEqual([]);
+      }
+    });
+
+    it("links by unit when the VINs are equal ignoring case and spaces", () => {
+      const r = matchTrucks([T("a", "1041", "1fujhhdr2nlmk1234")], [V("s-1", "1041", " 1FUJHHDR2NLMK1234 ")]);
+      expect(r.matched).toEqual([{ truckId: "a", externalId: "s-1", via: "unit_number" }]);
+      expect(r.ambiguous).toEqual([]);
+    });
+  });
+
+  describe("a VIN carried by more than one vehicle", () => {
+    const X1 = "1FUJHHDR2NLMK1234";
+
+    it("is never used for a VIN match and reports every vehicle carrying it", () => {
+      const r = matchTrucks([T("a", "1041"), T("b", "1042", X1)], [V("s1", "1041", X1), V("s2", "Cas", X1)]);
+      expect(r.matched).toEqual([]);
+      expect(r.ambiguous).toEqual([
+        { externalId: "s1", name: "1041", reason: "duplicate_vehicle_vin", truckIds: ["a", "b"] },
+        { externalId: "s2", name: "Cas", reason: "duplicate_vehicle_vin", truckIds: ["b"] },
+      ]);
+      expect(r.unknownVehicles).toEqual([]);
+      expect(r.trucksWithoutVehicle.map((t) => t.truckId)).toEqual(["a", "b"]);
+    });
+
+    it("labels two vehicles reaching one truck by the same VIN as a duplicate VIN, ignoring case", () => {
+      const r = matchTrucks([T("b", "1042", X1)], [V("s1", "Cascadia", X1), V("s2", "Cas", X1.toLowerCase())]);
+      expect(r.matched).toEqual([]);
+      expect(r.ambiguous.map((a) => [a.externalId, a.reason, a.truckIds])).toEqual([
+        ["s1", "duplicate_vehicle_vin", ["b"]],
+        ["s2", "duplicate_vehicle_vin", ["b"]],
+      ]);
+    });
+
+    it("blocks a unit match too, since the provider's data for that VIN is broken", () => {
+      const r = matchTrucks([T("a", "1041")], [V("s1", "1041", X1), V("s2", "Cas", X1)]);
+      expect(r.matched).toEqual([]);
+      expect(r.ambiguous.map((a) => [a.externalId, a.reason, a.truckIds])).toEqual([
+        ["s1", "duplicate_vehicle_vin", ["a"]],
+        ["s2", "duplicate_vehicle_vin", []],
+      ]);
+    });
+
+    it("does not undo a stored-id link", () => {
+      const r = matchTrucks([T("a", "1041", null, "s1")], [V("s1", "1041", X1), V("s2", "Cas", X1)]);
+      expect(r.matched).toEqual([{ truckId: "a", externalId: "s1", via: "external_id" }]);
+      expect(r.ambiguous.map((a) => [a.externalId, a.reason])).toEqual([["s2", "duplicate_vehicle_vin"]]);
+    });
+  });
+
+  it("treats a blank stored vehicle id as absent", () => {
+    for (const ext of ["", "   "]) {
+      const r = matchTrucks([T("a", "1041", null, ext)], [V("s-1", "1041")]);
+      expect(r.matched).toEqual([{ truckId: "a", externalId: "s-1", via: "unit_number" }]);
+      expect(r.unknownVehicles).toEqual([]);
+    }
+  });
+
+  it("keeps the first of vehicles that repeat an externalId", () => {
+    const byStored = matchTrucks([T("a", "1041", null, "s-1")], [V("s-1", "1041"), V("s-1", "1041")]);
+    expect(byStored.matched).toEqual([{ truckId: "a", externalId: "s-1", via: "external_id" }]);
+    expect(byStored.ambiguous).toEqual([]);
+
+    const byUnit = matchTrucks([T("a", "1041")], [V("s-1", "1041"), V("s-1", "1041")]);
+    expect(byUnit.matched).toEqual([{ truckId: "a", externalId: "s-1", via: "unit_number" }]);
+    expect(byUnit.ambiguous).toEqual([]);
+
+    const first = matchTrucks([T("a", "1041"), T("b", "1042")], [V("s-1", "1041"), V("s-1", "1042")]);
+    expect(first.matched).toEqual([{ truckId: "a", externalId: "s-1", via: "unit_number" }]);
+    expect(first.unknownVehicles).toEqual([]);
+  });
+
   it("sorts every output array", () => {
     const r = matchTrucks(
       [T("x", "1100"), T("y", "999"), T("z", "1000")],

@@ -1,7 +1,9 @@
 // Linking the room's trucks to the provider's vehicles.
 //
 // Order: (1) a truck's stored `external_vehicle_id` equal to a vehicle id;
-// (2) among the rest, the vehicle name read as a unit number; (3) the VIN.
+// (2) among the rest, the vehicle name read as a unit number, unless both
+// sides carry a VIN and the VINs differ; (3) the VIN, unless another vehicle
+// carries it too.
 // Anything that could point two ways is reported as ambiguous and matches
 // nothing: a wrong link would put one truck's position on another, which is
 // worse than no position. A truck with a stored id is never re-matched by
@@ -29,13 +31,17 @@ export interface TruckMatch {
  * - `duplicate_vehicle_name`: two provider vehicles carry the name of this unit.
  * - `duplicate_truck_unit`: more than one truck claims the vehicle (the same unit
  *   number, or the same stored vehicle id).
- * - `unit_vin_conflict`: the name and the VIN point at different trucks, or two
- *   vehicles (one by unit, one by VIN) point at the same truck.
+ * - `unit_vin_conflict`: the name and the VIN point at different trucks, the
+ *   name matches a truck whose VIN differs from the vehicle's, or two vehicles
+ *   (one by unit, one by VIN) point at the same truck.
+ * - `duplicate_vehicle_vin`: another provider vehicle carries the same VIN; such
+ *   a vehicle is matched neither by unit nor by VIN. `truckIds` holds the trucks
+ *   its unit or VIN would point at, and may be empty.
  */
 export interface AmbiguousVehicle {
   externalId: string;
   name: string;
-  reason: "duplicate_vehicle_name" | "duplicate_truck_unit" | "unit_vin_conflict";
+  reason: "duplicate_vehicle_name" | "duplicate_truck_unit" | "unit_vin_conflict" | "duplicate_vehicle_vin";
   truckIds: string[];
 }
 
@@ -66,6 +72,11 @@ function vinKey(vin: string | null): string | null {
   return v === "" ? null : v;
 }
 
+/** A stored vehicle id, or null when it is absent or blank. */
+function storedId(t: MatchTruck): string | null {
+  return t.external_vehicle_id && t.external_vehicle_id.trim() !== "" ? t.external_vehicle_id : null;
+}
+
 const COLLATOR = new Intl.Collator("en", { numeric: true });
 
 /** Natural order ("999" before "1041"), code-point order as the tie-break so the result is total. */
@@ -85,7 +96,11 @@ function group<T>(items: readonly T[], key: (t: T) => string | null): Map<string
   return out;
 }
 
-export function matchTrucks(trucks: readonly MatchTruck[], vehicles: readonly TelematicsVehicle[]): MatchSummary {
+export function matchTrucks(trucks: readonly MatchTruck[], allVehicles: readonly TelematicsVehicle[]): MatchSummary {
+  // A provider list that repeats an id would yield duplicate rows: keep the first.
+  const seen = new Set<string>();
+  const vehicles = allVehicles.filter((v) => !seen.has(v.externalId) && seen.add(v.externalId));
+
   const unitOf = new Map(trucks.map((t) => [t.id, t.unit_number]));
   const matched: TruckMatch[] = [];
   const ambiguous: AmbiguousVehicle[] = [];
@@ -97,7 +112,7 @@ export function matchTrucks(trucks: readonly MatchTruck[], vehicles: readonly Te
   };
 
   // (1) Stored vehicle ids.
-  const byStored = group(trucks, (t) => (t.external_vehicle_id ? t.external_vehicle_id : null));
+  const byStored = group(trucks, storedId);
   const rest: TelematicsVehicle[] = [];
   for (const v of vehicles) {
     const owners = byStored.get(v.externalId);
@@ -107,10 +122,12 @@ export function matchTrucks(trucks: readonly MatchTruck[], vehicles: readonly Te
   }
 
   // (2) and (3) only among trucks without a stored id.
-  const free = trucks.filter((t) => !t.external_vehicle_id);
+  const free = trucks.filter((t) => storedId(t) === null);
   const byUnit = group(free, (t) => normalizeUnit(t.unit_number) || null);
   const byVin = group(free, (t) => vinKey(t.vin));
   const namesInUse = group(rest, (v) => normalizeUnit(v.name) || null);
+  // Counted over the whole provider list: one physical VIN on two vehicles is broken data.
+  const vinsInUse = group(vehicles, (v) => vinKey(v.vin));
 
   const claims = new Map<string, { v: TelematicsVehicle; via: MatchVia }[]>();
   const claim = (t: MatchTruck, v: TelematicsVehicle, via: MatchVia) => {
@@ -125,10 +142,16 @@ export function matchTrucks(trucks: readonly MatchTruck[], vehicles: readonly Te
     const vin = vinKey(v.vin);
     const vinTrucks = vin ? (byVin.get(vin) ?? []) : [];
 
-    if (unitTrucks.length > 0) {
+    if (vin && (vinsInUse.get(vin)?.length ?? 0) > 1) {
+      // Matched neither by VIN nor by unit: the provider's data for this VIN is broken.
+      ambiguousAs(v, "duplicate_vehicle_vin", [...unitTrucks, ...vinTrucks]);
+    } else if (unitTrucks.length > 0) {
+      const truckVin = vinKey(unitTrucks[0].vin);
       if ((namesInUse.get(unit)?.length ?? 0) > 1) ambiguousAs(v, "duplicate_vehicle_name", [...unitTrucks, ...vinTrucks]);
       else if (unitTrucks.length > 1) ambiguousAs(v, "duplicate_truck_unit", [...unitTrucks, ...vinTrucks]);
       else if (vinTrucks.some((t) => t.id !== unitTrucks[0].id)) ambiguousAs(v, "unit_vin_conflict", [...unitTrucks, ...vinTrucks]);
+      // Both VINs present and different: another physical truck under a reused or renamed unit.
+      else if (vin && truckVin && vin !== truckVin) ambiguousAs(v, "unit_vin_conflict", unitTrucks);
       else claim(unitTrucks[0], v, "unit_number");
     } else if (vinTrucks.length === 1) {
       claim(vinTrucks[0], v, "vin");

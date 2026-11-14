@@ -23,6 +23,16 @@ describe("deadlineIn", () => {
     expect(d.remainingMs()).toBe(0);
   });
 
+  it.each([NaN, Infinity, -Infinity, -5])("fails closed for an invalid budget (%s): expired at once, nothing left", (ms) => {
+    let t = 1_000;
+    const d = deadlineIn(ms, () => t);
+    expect(d.expired()).toBe(true);
+    expect(d.remainingMs()).toBe(0);
+    t = 2_000;
+    expect(d.expired()).toBe(true);
+    expect(d.remainingMs()).toBe(0);
+  });
+
   it("counts from the moment it is created", () => {
     let t = 10_000;
     const d = deadlineIn(500, () => t);

@@ -26,7 +26,10 @@ function deadlineAt(at: number, now: () => number): Deadline {
   };
 }
 
-/** A deadline `ms` milliseconds from now on the given clock. */
+/**
+ * A deadline `ms` milliseconds from now on the given clock. A non-finite or
+ * negative `ms` fails closed: the deadline is already expired.
+ */
 export function deadlineIn(ms: number, now: () => number = Date.now): Deadline {
-  return deadlineAt(now() + ms, now);
+  return deadlineAt(now() + (Number.isFinite(ms) ? Math.max(0, ms) : 0), now);
 }
