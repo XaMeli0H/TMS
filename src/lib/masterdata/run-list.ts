@@ -59,8 +59,9 @@ function fail(what: string, error: PgError): never {
 /**
  * One page of the list with the total and the page actually shown, or (export)
  * every row, refused with too_many_rows above EXPORT_CAP.
- * A page past the end (PostgREST answers PGRST103) shows the last page: one
- * count and one re-query of the page, ordered as before (id as tie-breaker).
+ * A page past the end shows the last page, ordered as before (id as tie-breaker):
+ * an offset above the total (PGRST103, no count) costs one count and one
+ * re-query; an offset equal to the total (empty page with the count) one re-query.
  */
 export async function runList<Row>(organizationId: string, plan: ListPlan, range: { page: number } | "all"): Promise<{ rows: Row[]; total: number; page: number }> {
   const select = await roomSelect(organizationId);
@@ -85,14 +86,19 @@ export async function runList<Row>(organizationId: string, plan: ListPlan, range
     return { rows: rows as Row[], total: rows.length, page: 1 };
   }
 
-  let shown = range.page;
-  let res = await page(shown);
-  if (res.error?.code === RANGE_NOT_SATISFIABLE) {
-    const n = await total();
-    shown = clampPage(range.page, n);
-    if (n === 0) return { rows: [], total: 0, page: 1 };
-    res = await page(shown);
-  }
+  let res = await page(range.page);
+  if (res.error && res.error.code !== RANGE_NOT_SATISFIABLE) fail(`list ${plan.source}`, res.error);
+  const past = res.error !== null || ((res.data ?? []).length === 0 && (res.count ?? 0) > 0 && range.page > 1);
+  if (!past) return { rows: (res.data ?? []) as Row[], total: res.count ?? 0, page: range.page };
+
+  // Past the end: an offset above the total is PGRST103 without a count; an
+  // offset equal to it is an empty page with the count. Either way, show the last page.
+  const n = res.error ? await total() : (res.count ?? 0);
+  const shown = clampPage(range.page, n);
+  if (n === 0) return { rows: [], total: 0, page: 1 };
+  res = await page(shown);
+  // Rows vanished since the count: show an empty first page rather than fail.
+  if (res.error?.code === RANGE_NOT_SATISFIABLE || (!res.error && (res.data ?? []).length === 0)) return { rows: [], total: 0, page: 1 };
   if (res.error) fail(`list ${plan.source}`, res.error);
   return { rows: (res.data ?? []) as Row[], total: res.count ?? 0, page: shown };
 }

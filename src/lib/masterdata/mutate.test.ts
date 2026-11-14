@@ -160,6 +160,16 @@ describe("setArchived", () => {
     const { supabase, queries } = stubClient((q) => (q.op === "select" ? { data: ROW, error: null } : { data: [{ id: ID }], error: null }));
     expect(await setArchived(ctx(supabase), TRUCKS_TABLE, ID, true)).toEqual({ ok: true, id: ID });
     expect(typeof queries[1].values!.archived_at).toBe("string");
+    // The room filter on both the read and the update (the room scanner allow-lists this file).
+    expect(queries[0].filters).toEqual([
+      ["eq", "id", ID],
+      ["eq", "organization_id", ORG],
+    ]);
+    expect(queries[1].op).toBe("update");
+    expect(queries[1].filters).toEqual([
+      ["eq", "id", ID],
+      ["eq", "organization_id", ORG],
+    ]);
     expect(audit).toHaveBeenCalledWith({ organizationId: ORG, entityType: "truck", entityId: ID, action: "archive", payload: {} });
   });
 

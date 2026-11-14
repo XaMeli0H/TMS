@@ -3,13 +3,11 @@
 // RLS answers "may this user see the row", not "which room is on screen": a
 // member of two rooms, or a platform admin, sees every room RLS allows. So in
 // every non-test file under src/ (outside src/lib/platform/, src/lib/supabase/
-// and src/lib/qa/), a call chain that starts with `.from("<room table>")` and
-// does anything other than a pure `.insert(` must contain
-// `.eq("organization_id", …)` in the same chain.
-//
-// A `.from()` whose table is not a string literal cannot be checked here; it is
-// allowed only in the generic-layer files of DYNAMIC_ALLOW, and each of those
-// has a unit test with a recording query builder that proves the filter.
+// and src/lib/qa/) the rules of roomScopeViolations apply: a room table's chain
+// carries `.eq("organization_id", …)` unless it is an insert or upsert, and a
+// `.from(<expression>)` lives only in the generic-layer files of DYNAMIC_ALLOW,
+// each with a unit test (recording query builder) that proves the filter.
+// The registry test below keeps ROOM_TABLES complete against the migrations.
 //
 // Parsing uses the TypeScript compiler API, so comments and strings cannot fool it.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -30,7 +28,8 @@ const DYNAMIC_ALLOW: Record<string, string> = {
 };
 
 const EXCLUDED = [/^src\/lib\/platform\//, /^src\/lib\/supabase\//, /^src\/lib\/qa\//];
-const QUERY_METHODS = new Set(["select", "insert", "update", "upsert", "delete"]);
+/** Chains that write the room in their payload and need no filter. */
+const WRITES_WITH_ROOM = new Set(["insert", "upsert"]);
 
 type Link = { name: string; args: readonly ts.Expression[] };
 
@@ -51,21 +50,33 @@ function chainAfter(call: ts.CallExpression): Link[] {
 
 const literal = (e: ts.Expression | undefined): string | null => (e && (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) ? e.text : null);
 
+/** `Array.from(…)`, `Buffer.from(…)`: a static on a capitalised global, not a query builder. */
+function isStaticFrom(call: ts.CallExpression): boolean {
+  const recv = (call.expression as ts.PropertyAccessExpression).expression;
+  return ts.isIdentifier(recv) && /^[A-Z]/.test(recv.text);
+}
+
+/**
+ * Rules (fix round 2):
+ *  1. `.from(<anything but a string literal>)` is flagged outside DYNAMIC_ALLOW, whatever follows it.
+ *  2. `.from("<ROOM_TABLES entry>")` is flagged unless its chain starts with `.insert(` or `.upsert(`
+ *     (the room is in the payload) or contains `.eq("organization_id", …)`; an empty chain
+ *     (a helper returning the builder) is flagged too.
+ *  3. Literal tables outside ROOM_TABLES are not checked (the registry test keeps that list complete).
+ */
 function roomScopeViolations(file: string, text: string): string[] {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const out: string[] = [];
   const visit = (node: ts.Node) => {
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "from") {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "from" && !isStaticFrom(node)) {
       const chain = chainAfter(node);
-      if (chain.length > 0 && QUERY_METHODS.has(chain[0].name)) {
-        const line = sf.getLineAndCharacterOfPosition(node.getStart()).line + 1;
-        const table = literal(node.arguments[0]);
-        if (table === null) {
-          if (!Object.hasOwn(DYNAMIC_ALLOW, file)) out.push(`${file}:${line}: .from(<expression>) outside the generic layer`);
-        } else if (ROOM_TABLES.has(table) && chain[0].name !== "insert") {
-          const bound = chain.some((l) => l.name === "eq" && literal(l.args[0]) === "organization_id");
-          if (!bound) out.push(`${file}:${line}: .from("${table}").${chain[0].name}(…) without .eq("organization_id", …)`);
-        }
+      const line = sf.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+      const table = literal(node.arguments[0]);
+      if (table === null) {
+        if (!Object.hasOwn(DYNAMIC_ALLOW, file)) out.push(`${file}:${line}: .from(<expression>) outside the generic layer`);
+      } else if (ROOM_TABLES.has(table) && !WRITES_WITH_ROOM.has(chain[0]?.name ?? "")) {
+        const bound = chain.some((l) => l.name === "eq" && literal(l.args[0]) === "organization_id");
+        if (!bound) out.push(`${file}:${line}: .from("${table}")${chain.map((l) => `.${l.name}(…)`).join("")} without .eq("organization_id", …)`);
       }
     }
     ts.forEachChild(node, visit);
@@ -100,11 +111,99 @@ describe("the scanner itself (non-vacuity)", () => {
     expect(scan("await db.from(table).select('id');", "src/lib/masterdata/run-list.ts")).toEqual([]);
   });
 
+  // ── fix round 2: one fixture per new rule ──
+  it("flags a dynamic .from() outside the allow-list whatever follows it, even nothing", () => {
+    expect(scan("const q = (t: string) => db.from(t);")).toHaveLength(1);
+    expect(scan("const b = db.from(table);\nawait b.select('id');")).toHaveLength(1);
+  });
+
+  it("flags a room table whose chain is empty or ends without the room filter", () => {
+    expect(scan('const trucks = () => db.from("trucks");')).toHaveLength(1);
+    expect(scan('const q = db.from("trucks");\nawait q.select("id").eq("organization_id", org);')).toHaveLength(1);
+    expect(scan('await db.from("trucks").rpc("x");')).toHaveLength(1);
+  });
+
+  it("exempts upsert like insert: the room is in the payload", () => {
+    expect(scan('await db.from("trucks").upsert({ organization_id: org, unit_number: "1" }).select("id");')).toEqual([]);
+  });
+
   it("accepts bound chains, pure inserts, other tables and non-query .from()", () => {
     expect(scan('await db.from("trucks").select("*").eq("id", id).eq("organization_id", org).maybeSingle();')).toEqual([]);
     expect(scan('await db.from("trucks").insert({ organization_id: org }).select("id").single();')).toEqual([]);
     expect(scan('await db.from("profiles").select("id, full_name").in("id", ids);')).toEqual([]);
     expect(scan("const rows = Array.from({ length: 3 }, (_, i) => i);")).toEqual([]);
+    expect(scan("const b = Buffer.from(text, 'utf8');")).toEqual([]);
+  });
+});
+
+// ── Registry completeness (fix round 2) ───────────────────────────────────
+// Derived from the migrations (the text the scanner in migrations.test.ts also
+// reads): every table with an organization_id column, from `create table`
+// bodies or a later `add column`, and every view whose defining query names
+// organization_id. Migrations are what this checkout ships; the live column
+// list would depend on a running stack.
+
+/** Tables with organization_id that are deliberately not in ROOM_TABLES, each with its reason. */
+const ROOM_EXEMPT: Record<string, string> = {
+  organization_members:
+    "the session reads the user's own memberships in every room (by user_id) to choose the active room; writes go through the service client",
+  user_table_prefs:
+    "personal column prefs, always selected by user_id and room; table-prefs.ts binds the room with .match({ …, organization_id }), which the chain rule does not read",
+};
+
+const MIGRATIONS = "supabase/migrations";
+const stripSql = (t: string) => t.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--.*$/gm, "");
+
+function roomRelations(sql: string): Set<string> {
+  const out = new Set<string>();
+  const T = String.raw`(?:public\.)?"?(\w+)"?`;
+  const head = new RegExp(String.raw`create\s+(?:unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?${T}\s*\(`, "gi");
+  for (let m = head.exec(sql); m; m = head.exec(sql)) {
+    let depth = 1;
+    let i = head.lastIndex;
+    for (; i < sql.length && depth > 0; i++) {
+      if (sql[i] === "(") depth++;
+      else if (sql[i] === ")") depth--;
+    }
+    if (/(^|[\s,(])organization_id\b/i.test(sql.slice(head.lastIndex, i))) out.add(m[1].toLowerCase());
+  }
+  for (const m of sql.matchAll(new RegExp(String.raw`alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?${T}[^;]*add\s+column\s+(?:if\s+not\s+exists\s+)?organization_id\b`, "gi"))) {
+    out.add(m[1].toLowerCase());
+  }
+  for (const m of sql.matchAll(new RegExp(String.raw`create\s+(?:or\s+replace\s+)?(?:materialized\s+)?view\s+${T}[^;]*?\bas\b([^;]*)`, "gi"))) {
+    if (/\borganization_id\b/i.test(m[2])) out.add(m[1].toLowerCase());
+  }
+  return out;
+}
+
+describe("registry completeness", () => {
+  it("the parser finds tables (create and add column) and views (non-vacuity)", () => {
+    const sample = stripSql(`
+      create table public.a (id uuid, organization_id uuid not null);
+      create table public.b (id uuid);
+      alter table public.b add column organization_id uuid;
+      create table public.c (id uuid, note text);
+      create or replace view public.v_room as select t.id, t.organization_id from public.a t;
+      create view public.v_plain as select 1 as x;
+      -- create table public.ghost (organization_id uuid);
+    `);
+    expect([...roomRelations(sample)].sort()).toEqual(["a", "b", "v_room"]);
+  });
+
+  it("every table and view with organization_id is in ROOM_TABLES or ROOM_EXEMPT (with a reason)", () => {
+    const files = existsSync(MIGRATIONS) ? readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")) : [];
+    const sql = stripSql(files.map((f) => readFileSync(join(MIGRATIONS, f), "utf8")).join("\n"));
+    const found = [...roomRelations(sql)];
+    expect(found).toEqual(expect.arrayContaining(["trucks", "audit_log"]));
+    const missing = found.filter((t) => !ROOM_TABLES.has(t) && !Object.hasOwn(ROOM_EXEMPT, t));
+    expect(
+      missing,
+      'Register each in src/lib/qa/room-scope.test.ts: add "<name>" to ROOM_TABLES inside your module\'s "── Phase N Task M ──" block, ' +
+        "or, only if it is never read per room, to ROOM_EXEMPT with a one-line reason.",
+    ).toEqual([]);
+    for (const [t, why] of Object.entries(ROOM_EXEMPT)) expect(why.trim().length, `ROOM_EXEMPT.${t} needs a reason`).toBeGreaterThan(10);
+    const stale = [...ROOM_TABLES, ...Object.keys(ROOM_EXEMPT)].filter((t) => !found.includes(t));
+    expect(stale, "entries that name no table or view with organization_id").toEqual([]);
   });
 });
 
