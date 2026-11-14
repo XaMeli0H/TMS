@@ -1,7 +1,7 @@
 import type { SessionContext } from "@/lib/auth/session";
 import type { ModuleAccess, ModuleDef, ModuleKey } from "@/lib/rights/modules";
 import type { Organization, OrganizationMember } from "@/types/database";
-import { isPlatformView, navFor } from "./nav";
+import { isPlatformView, navFor, navModeFor } from "./nav";
 
 const ORG = "00000000-0000-4000-8000-00000000000a";
 
@@ -118,5 +118,22 @@ describe("isPlatformView", () => {
     expect(isPlatformView(session({ isPlatformAdmin: true }))).toBe(false);
     expect(isPlatformView(session({ isPlatformAdmin: true, memberships: [], organization: null, member: null }))).toBe(false);
     expect(isPlatformView(session())).toBe(false);
+  });
+});
+
+describe("navModeFor", () => {
+  it("the saved cookie wins; without one the live map opens with the rail, every other page with the full menu", () => {
+    expect(navModeFor("/live", undefined)).toBe("rail");
+    expect(navModeFor("/live", "full")).toBe("full");
+    expect(navModeFor("/loads", undefined)).toBe("full");
+    expect(navModeFor("/loads", "rail")).toBe("rail");
+    expect(navModeFor("/live/anything", undefined)).toBe("rail");
+  });
+
+  it("an unknown cookie value or path counts as none", () => {
+    expect(navModeFor("/live", "sideways")).toBe("rail");
+    expect(navModeFor("/loads", "sideways")).toBe("full");
+    expect(navModeFor("", undefined)).toBe("full");
+    expect(navModeFor("/lively", undefined)).toBe("full");
   });
 });

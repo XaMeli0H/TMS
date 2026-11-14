@@ -1,0 +1,107 @@
+import type { Metadata } from "next";
+import type { ReactNode } from "react";
+import { AutoRefresh } from "@/components/live/auto-refresh";
+import { liveCardSlots } from "@/components/live/card-slots";
+import { LiveScreen } from "@/components/live/live-screen";
+import { LoadCard, LoadCardMissing } from "@/components/loads/load-card";
+import { LoadDialogs } from "@/components/loads/load-dialogs";
+import { TopBar } from "@/components/shell/top-bar";
+import { EmptyState } from "@/components/ui/empty-state";
+import { requireModule } from "@/lib/auth/guards";
+import { hasModuleAccess } from "@/lib/auth/module-access";
+import { routeLines } from "@/lib/dispatch/live-model";
+import { getLiveData, getLoadLiveInfo } from "@/lib/dispatch/live-queries";
+import { formatCents } from "@/lib/format/money";
+import { currentStopIndex } from "@/lib/loads/status-machine";
+import { getLoadDetail } from "@/lib/loads/queries";
+import { LOAD_DIALOG_PARAMS } from "@/lib/loads/urls";
+import { withParams } from "@/lib/shell/params";
+
+export const metadata: Metadata = { title: "Live map · TMS" };
+
+const PATHNAME = "/live";
+const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+/** Choosing a load closes any open dialog. */
+const CLOSE_DIALOGS = Object.fromEntries(LOAD_DIALOG_PARAMS.map((k) => [k, null])) as Record<string, null>;
+
+/**
+ * The live map (spec 5.7, 10а.5): active loads by risk, the trucks on the
+ * map, the selected load's route and trip strip, and the shared load card.
+ * Guarded by dispatch:view; the trip data lives in the loads views, so
+ * without loads:view the screen says so instead of showing half of it.
+ * Every read is bound to the active room; the page re-reads every minute.
+ */
+export default async function LivePage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const s = await requireModule("dispatch");
+  const sp = await searchParams;
+  if (!hasModuleAccess(s, "loads", "view")) {
+    return (
+      <>
+        <TopBar title="Live map" />
+        <EmptyState title="Live map needs access to Loads" body="Ask an admin to give you view access to Loads." />
+      </>
+    );
+  }
+
+  const organizationId = s.organization.id;
+  const now = new Date();
+  const data = await getLiveData(organizationId, s.timezone, now);
+  const layer = first(sp.layer) === "free" ? "free" : "loads";
+  const openId = first(sp.id) ?? null;
+
+  const items = data.groups.flatMap((g) => g.items);
+  const hrefFor = Object.fromEntries(items.map((it) => [it.loadId, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: it.loadId })]));
+  const selected = openId ? (items.find((it) => it.loadId === openId) ?? null) : null;
+
+  // The selected active load: its route from the truck's marker, its trip strip in the current stop's zone.
+  let route = null;
+  let trip = null;
+  if (selected) {
+    const stops = data.stopsByLoad[selected.loadId] ?? [];
+    const truck = selected.truckId ? data.markers.find((m) => m.truckId === selected.truckId) : undefined;
+    route = routeLines(stops, truck ? { lat: truck.lat, lng: truck.lng } : null);
+    const at = currentStopIndex(stops);
+    if (selected.estimate && at !== null) trip = { estimate: selected.estimate, stopTz: stops[at].place_timezone || s.timezone };
+  }
+
+  let card: ReactNode = null;
+  if (openId) {
+    const detail = await getLoadDetail(organizationId, openId);
+    if (detail) {
+      const info = await getLoadLiveInfo(organizationId, detail.load, detail.stops, now);
+      const at = currentStopIndex(detail.stops);
+      const current = at === null ? null : detail.stops[at];
+      card = (
+        <LoadCard
+          detail={detail}
+          can={{ edit: hasModuleAccess(s, "loads", "edit"), bill: hasModuleAccess(s, "accounting", "edit") }}
+          tz={s.timezone}
+          pathname={PATHNAME}
+          searchParams={sp}
+          slots={liveCardSlots(info, current?.place_timezone ?? s.timezone, current?.id ?? null, s.timezone, now)}
+        />
+      );
+    } else {
+      card = <LoadCardMissing pathname={PATHNAME} searchParams={sp} />;
+    }
+  }
+
+  const k = data.kpis;
+  return (
+    <>
+      <TopBar
+        title="Live map"
+        kpis={[
+          { label: "Active", value: String(k.active) },
+          { label: "Late", value: String(k.late), tone: "bad" },
+          { label: "At risk", value: String(k.atRisk), tone: "warn" },
+          { label: "Free trucks today", value: String(k.freeTrucks) },
+          { label: "Linehaul this week", value: formatCents(k.linehaulWeekCents, { cents: false }) },
+        ]}
+        action={<AutoRefresh />}
+      />
+      <LiveScreen model={data} hrefFor={hrefFor} selectedId={openId} layer={layer} route={route} trip={trip} tz={s.timezone} searchParams={sp} card={card} />
+      <LoadDialogs session={s} pathname={PATHNAME} searchParams={sp} />
+    </>
+  );
+}

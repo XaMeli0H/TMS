@@ -2,6 +2,8 @@
 //
 // 1. Refreshes the Supabase session cookie once per request.
 // 2. Sends a request without a session to /login?next=<path>.
+// 3. Tells the app which path is being rendered: request header
+//    `x-tms-pathname` (the (app) layout picks the sidebar mode from it).
 //
 // This is only the optimistic first layer: pages and server actions check the
 // session and rights themselves (src/lib/auth/guards.ts), and RLS checks again.
@@ -11,7 +13,14 @@ import { isPublicPath } from "@/lib/auth/public-paths";
 import { safeNextPath } from "@/lib/auth/safe-next";
 import { isAuthOutage } from "@/lib/supabase/auth-outage";
 
+/** Request header the (app) layout reads for the path being rendered (navModeFor). */
+const PATHNAME_HEADER = "x-tms-pathname";
+
 export async function proxy(request: NextRequest) {
+  // Always our value, never the client's: set on the request before any
+  // NextResponse.next({ request }) below copies its headers on to the app,
+  // so the plain path and the refreshed-cookie path both carry it.
+  request.headers.set(PATHNAME_HEADER, request.nextUrl.pathname);
   let response = NextResponse.next({ request });
   // Cache headers @supabase/ssr sends with refreshed auth cookies (no-store
   // and friends): a CDN must never serve one user's session cookie to another.

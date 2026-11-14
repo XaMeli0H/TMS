@@ -27,7 +27,7 @@ async function roomChoices(s: SessionContext): Promise<RoomChoice[]> {
  * left, page on the right. Each page renders its own TopBar and, when a record
  * is open, a DetailPanel.
  */
-export async function AppShell({ session, navMode, children }: { session: SessionContext; navMode: "full" | "rail"; children: ReactNode }) {
+export async function AppShell({ session, navMode, navCookie, children }: { session: SessionContext; navMode: "full" | "rail"; navCookie?: string | null; children: ReactNode }) {
   const rooms = await roomChoices(session);
   const room = session.organization ? { id: session.organization.id, name: session.organization.name } : null;
   return (
@@ -41,6 +41,7 @@ export async function AppShell({ session, navMode, children }: { session: Sessio
       <Sidebar
         groups={navFor(session)}
         navMode={navMode}
+        navCookie={navCookie}
         user={{ name: session.profile.full_name || session.email, email: session.email }}
         room={room}
         rooms={rooms}

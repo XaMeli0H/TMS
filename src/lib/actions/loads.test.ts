@@ -31,7 +31,8 @@ function builder(table: string) {
   return b;
 }
 
-vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+const revalidatePath = vi.fn();
+vi.mock("next/cache", () => ({ revalidatePath: (p: string) => revalidatePath(p) }));
 vi.mock("next/navigation", () => ({ redirect: (href: string) => redirect(href) }));
 vi.mock("@/lib/auth/guards", () => ({
   assertModule: async () => ({ userId: "u1", isPlatformAdmin: false, organization: { id: ROOM }, member: { id: "m1" }, timezone: "America/Chicago" }),
@@ -71,6 +72,7 @@ beforeEach(() => {
   rpc.mockClear();
   audit.mockClear();
   redirect.mockClear();
+  revalidatePath.mockClear();
   eqCalls.length = 0;
 });
 
@@ -163,5 +165,29 @@ describe("assignLoad", () => {
     expect(await assignLoad({}, form({ driver_id: DRIVER }))).toMatchObject({ fieldErrors: { truck_id: "asset_archived" } });
     rpcResult = { data: null, error: { code: "P0001", message: "stops_invalid", details: "route" } };
     expect(await assignLoad({}, form({ driver_id: DRIVER }))).toMatchObject({ error: "stops_invalid" });
+  });
+});
+
+describe("revalidation of the page the action came from (Phase 3, /live)", () => {
+  it("an action posted from /live revalidates /live as well as /loads", async () => {
+    tableResults.load_list = [current()];
+    await expect(advanceLoad({}, form({ returnTo: `/live?id=${LOAD}&status=1&layer=free` }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(revalidatePath.mock.calls.map((c) => c[0]).sort()).toEqual(["/live", "/loads"]);
+    expect(redirect).toHaveBeenCalledWith(`/live?id=${LOAD}&layer=free`);
+  });
+
+  it("from /loads it revalidates /loads once", async () => {
+    tableResults.load_list = [current()];
+    await expect(advanceLoad({}, form())).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(revalidatePath.mock.calls).toEqual([["/loads"]]);
+  });
+
+  it("a hostile returnTo revalidates nothing extra", async () => {
+    for (const returnTo of ["https://evil.example/live", "//evil.example/live", "/\\evil.example", "javascript:alert(1)", ""]) {
+      tableResults.load_list = [current()];
+      revalidatePath.mockClear();
+      await expect(advanceLoad({}, form({ returnTo }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+      expect(revalidatePath.mock.calls).toEqual([["/loads"]]);
+    }
   });
 });

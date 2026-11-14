@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { DataGrid } from "@/components/grid/data-grid";
+import { liveCardSlots } from "@/components/live/card-slots";
+import { etaExtension } from "@/components/loads/eta-column";
 import { LoadCard, LoadCardMissing } from "@/components/loads/load-card";
 import { LoadDialogs } from "@/components/loads/load-dialogs";
 import { LoadFooter } from "@/components/loads/load-footer";
@@ -11,10 +13,12 @@ import { buttonClass } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
+import { estimatesFor, getLoadLiveInfo } from "@/lib/dispatch/live-queries";
 import { loadTablePrefs } from "@/lib/grid/prefs";
 import { parseGridState } from "@/lib/grid/url-state";
 import { LOAD_LIST } from "@/lib/loads/list";
 import { getLoadDetail, loadFilters } from "@/lib/loads/queries";
+import { currentStopIndex } from "@/lib/loads/status-machine";
 import { loadListTotals } from "@/lib/loads/totals";
 import { exportHref, gridSchemaFor, planList } from "@/lib/masterdata/list";
 import { runList, tabCounts } from "@/lib/masterdata/run-list";
@@ -49,6 +53,9 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
     loadTablePrefs("loads"),
   ]);
   const totals = total > 0 ? await loadListTotals(organizationId, plan, total) : null;
+  // Phase 3: the ETA buffer of the visible page's active rows (one chunked read each for stops, positions, hours).
+  const now = new Date();
+  const estimates = await estimatesFor(organizationId, rows, now);
 
   // Shown to editors; opens nothing until Task 7 renders the dialog of `?new=1`.
   const newLoad = canEdit ? (
@@ -69,6 +76,9 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
   let card: ReactNode = null;
   if (openId) {
     const detail = await getLoadDetail(organizationId, openId);
+    const live = detail ? await getLoadLiveInfo(organizationId, detail.load, detail.stops, now) : null;
+    const at = detail ? currentStopIndex(detail.stops) : null;
+    const current = detail && at !== null ? detail.stops[at] : null;
     card = detail ? (
       <LoadCard
         detail={detail}
@@ -76,6 +86,7 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
         tz={session.timezone}
         pathname={PATHNAME}
         searchParams={sp}
+        slots={live ? liveCardSlots(live, current?.place_timezone ?? session.timezone, current?.id ?? null, session.timezone, now) : undefined}
       />
     ) : (
       <LoadCardMissing pathname={PATHNAME} searchParams={sp} />
@@ -94,7 +105,7 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
           searchParams={sp}
           schema={schema}
           state={{ ...state, page }}
-          columns={loadColumns()}
+          columns={loadColumns([etaExtension(estimates)])}
           rows={rows}
           total={total}
           tabs={Object.entries(LOAD_LIST.tabs).map(([key, t]) => ({ key, label: t.label, count: counts[key] }))}

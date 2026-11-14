@@ -22,6 +22,8 @@ export async function csvExportResponse<Row>(o: {
   filters: FilterDef[];
   tableKey: string;
   columns: ColumnsFor<Row>;
+  /** Columns that depend on the exported rows (Phase 3: the loads' ETA buffer); replaces `columns` when given. */
+  columnsForRows?: (rows: Row[]) => Promise<ColumnsFor<Row>>;
   filename: string;
   request: Request;
 }): Promise<Response> {
@@ -37,7 +39,8 @@ export async function csvExportResponse<Row>(o: {
     if (code !== "too_many_rows") throw e;
     return new Response(errorMessage(code), { status: 413, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
   }
-  const columns = applyColumnPrefs(resolveColumns(o.columns, { today, tz: session.timezone }), await loadTablePrefs(o.tableKey));
+  const source = o.columnsForRows ? await o.columnsForRows(rows) : o.columns;
+  const columns = applyColumnPrefs(resolveColumns(source, { today, tz: session.timezone }), await loadTablePrefs(o.tableKey));
   return new Response(toCsv(columns, rows), {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",

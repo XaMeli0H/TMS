@@ -3,6 +3,7 @@ import type { IconName } from "@/components/ui/icon";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import type { SessionContext } from "@/lib/auth/session";
 import { MODULES, type ModuleDef, type ModuleKey } from "@/lib/rights/modules";
+import { parseNavMode } from "./choices";
 
 export interface NavItem {
   key: ModuleKey | "platform" | "settings";
@@ -59,4 +60,18 @@ export function navFor(s: SessionContext, modules: readonly ModuleDef[] = MODULE
  */
 export function isPlatformView(s: Pick<SessionContext, "isPlatformAdmin" | "organization" | "member">): boolean {
   return s.isPlatformAdmin && s.organization !== null && s.member === null;
+}
+
+/** Pages that open with the rail when the user has not chosen a menu mode (spec 5.7: the live map). */
+const RAIL_BY_DEFAULT = ["/live"];
+
+/**
+ * The sidebar mode for `pathname`: the saved cookie ("full" or "rail") wins;
+ * without one (or with an unknown value) the live map gets the rail and every
+ * other page the full menu.
+ */
+export function navModeFor(pathname: string, cookie: string | undefined): "full" | "rail" {
+  const saved = parseNavMode(cookie);
+  if (saved) return saved;
+  return RAIL_BY_DEFAULT.some((p) => pathname === p || pathname.startsWith(`${p}/`)) ? "rail" : "full";
 }

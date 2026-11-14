@@ -1,0 +1,300 @@
+import type { LiveTruckRow, LoadListRow, LoadStopView } from "@/types/database";
+import { estimateStop } from "./eta";
+import { buildLiveModel, routeLines, schematicLayout, type LiveModel } from "./live-model";
+
+const NOW = new Date("2026-11-16T15:00:00Z");
+const at = (min: number) => new Date(NOW.getTime() + min * 60_000).toISOString();
+
+// The truck sits one degree of latitude south of the delivery: the driving
+// minutes come from the ETA module itself, so each fixture's buffer is exact.
+const STOP_PT = { lat: 41, lng: -90 };
+const TRUCK_PT = { lat: 40, lng: -90 };
+const D = (() => {
+  const e = estimateStop({ now: NOW, position: { ...TRUCK_PT, located_at: at(0) }, driveRemainingMin: 660, stop: { ...STOP_PT, appointment_start: at(5000), appointment_end: null, arrived_at: null } });
+  if (e.state !== "estimated") throw new Error("fixture");
+  return e.drivingMin;
+})();
+/** The window end that gives `buffer` minutes for a truck at TRUCK_PT with a full clock. */
+const endFor = (buffer: number) => at(D + buffer);
+
+function load(n: number, o: Partial<LoadListRow> = {}): LoadListRow {
+  return {
+    id: `L${n}`,
+    organization_id: "room",
+    load_number: `2611-00${n}`,
+    status: "en_route_to_receiver",
+    customer_name: "TQL",
+    driver_id: `D${n}`,
+    driver_name: `Driver ${n}`,
+    truck_id: `T${n}`,
+    truck_unit: `10${n}`,
+    first_pickup_city: "Groveport",
+    first_pickup_state: "OH",
+    first_pickup_place_name: "DC",
+    last_delivery_city: "Portland",
+    last_delivery_state: "OR",
+    last_delivery_place_name: "Store",
+    linehaul_cents: 100_000,
+    ...o,
+  } as LoadListRow;
+}
+
+function stop(loadId: string, sequence: number, o: Partial<LoadStopView> = {}): LoadStopView {
+  return {
+    id: `${loadId}-S${sequence}`,
+    organization_id: "room",
+    load_id: loadId,
+    sequence,
+    stop_type: sequence === 1 ? "pickup" : "delivery",
+    place_id: "p",
+    appointment_start: at(-600),
+    appointment_end: null,
+    arrived_at: null,
+    departed_at: null,
+    reference: null,
+    notes: null,
+    created_at: at(-9000),
+    updated_at: at(-9000),
+    place_name: "Place",
+    place_city: "City",
+    place_state: "IL",
+    place_timezone: "America/Chicago",
+    place_lat: STOP_PT.lat,
+    place_lng: STOP_PT.lng,
+    place_is_banned: false,
+    ...o,
+  };
+}
+
+/** A departed pickup south of the truck, then the current delivery with its window closing at `end`. */
+const trip = (loadId: string, end: string, current: Partial<LoadStopView> = {}): LoadStopView[] => [
+  stop(loadId, 1, { stop_type: "pickup", place_lat: 39, place_lng: -90, arrived_at: at(-300), departed_at: at(-240) }),
+  stop(loadId, 2, { stop_type: "delivery", appointment_start: at(-600), appointment_end: end, ...current }),
+];
+
+function truck(n: number, o: Partial<LiveTruckRow> = {}): LiveTruckRow {
+  return {
+    truck_id: `T${n}`,
+    organization_id: "room",
+    unit_number: `10${n}`,
+    truck_status: "active",
+    driver_id: `D${n}`,
+    driver_name: `Driver ${n}`,
+    active_load_id: `L${n}`,
+    is_free: false,
+    lat: TRUCK_PT.lat,
+    lng: TRUCK_PT.lng,
+    heading_deg: 0,
+    speed_mph: 61,
+    located_at: at(0),
+    location_label: "I-39 N",
+    duty_status: "driving",
+    drive_remaining_min: 660,
+    shift_remaining_min: 700,
+    cycle_remaining_min: 2400,
+    hos_captured_at: at(-2),
+    ...o,
+  };
+}
+
+const free = (n: number, o: Partial<LiveTruckRow> = {}) => truck(n, { active_load_id: null, is_free: true, speed_mph: 0, lat: 35, lng: -97, ...o });
+
+/** 1 late, 3 at risk (−20, +26, +45, given out of order), 2 on time, 1 without position, 2 free trucks. */
+function fixture(): LiveModel {
+  const buffers: [number, number][] = [
+    [2, 45],
+    [3, -20],
+    [4, 26],
+    [5, 120],
+    [6, 200],
+  ];
+  const loads = [load(1), ...buffers.map(([n]) => load(n)), load(7)];
+  const stops = [
+    ...trip("L1", at(-30)), // window closed, no arrival: late
+    ...buffers.flatMap(([n, b]) => trip(`L${n}`, endFor(b))),
+    ...trip("L7", endFor(300)),
+  ];
+  const trucks = [truck(1), ...buffers.map(([n]) => truck(n)), truck(7, { lat: null, lng: null, located_at: null, location_label: null, speed_mph: null, heading_deg: null }), free(8), free(9)];
+  return buildLiveModel({ now: NOW, loads, stops, trucks, linehaulWeekCents: 24_884_800 });
+}
+
+describe("buildLiveModel", () => {
+  it("groups by risk in the mockup's order and counts the KPIs", () => {
+    const m = fixture();
+    expect(m.kpis).toEqual({ active: 7, late: 1, atRisk: 3, freeTrucks: 2, linehaulWeekCents: 24_884_800 });
+    expect(m.groups.map((g) => g.key)).toEqual(["late", "at_risk", "on_time", "unknown"]);
+    expect(m.groups.map((g) => g.label)).toEqual(["Late", "At risk", "On time", "No live data"]);
+    const atRisk = m.groups.find((g) => g.key === "at_risk")!.items;
+    expect(atRisk.map((i) => (i.estimate?.state === "estimated" ? i.estimate.bufferMin : null))).toEqual([-20, 26, 45]);
+    expect(atRisk.map((i) => i.buffer.text)).toEqual(["−0h 20m", "+0h 26m", "+0h 45m"]);
+    expect(m.groups.find((g) => g.key === "late")!.items.map((i) => i.loadId)).toEqual(["L1"]);
+    expect(m.groups.find((g) => g.key === "on_time")!.items.map((i) => i.loadId)).toEqual(["L5", "L6"]);
+    expect(m.groups.find((g) => g.key === "unknown")!.items.map((i) => i.loadId)).toEqual(["L7"]);
+  });
+
+  it("omits the No live data group when empty", () => {
+    const m = buildLiveModel({ now: NOW, loads: [load(2)], stops: trip("L2", endFor(120)), trucks: [truck(2)], linehaulWeekCents: 0 });
+    expect(m.groups.map((g) => g.key)).toEqual(["late", "at_risk", "on_time"]);
+    expect(m.groups.map((g) => g.items.length)).toEqual([0, 0, 1]);
+  });
+
+  it("puts a truck with a position but a driver without a clock in a group, flagged as assumed", () => {
+    const m = buildLiveModel({ now: NOW, loads: [load(2)], stops: trip("L2", endFor(120)), trucks: [truck(2, { drive_remaining_min: null, duty_status: null })], linehaulWeekCents: 0 });
+    const item = m.groups.find((g) => g.key === "on_time")!.items[0];
+    expect(item.estimate).toMatchObject({ state: "estimated", clockKnown: false });
+    expect(item.buffer.uncertain).toBe(true);
+  });
+
+  it("marks markers of trucks on active loads with the risk tone and free trucks idle on the free layer", () => {
+    const m = fixture();
+    const byUnit = Object.fromEntries(m.markers.map((k) => [k.unit, k]));
+    expect(byUnit["101"]).toMatchObject({ tone: "bad", layer: "loads", loadId: "L1", stale: false });
+    expect(byUnit["103"]).toMatchObject({ tone: "warn", layer: "loads", loadId: "L3" });
+    expect(byUnit["105"]).toMatchObject({ tone: "ok", layer: "loads", loadId: "L5", speedMph: 61, lat: 40, lng: -90 });
+    expect(byUnit["108"]).toMatchObject({ tone: "idle", layer: "free", loadId: null });
+    expect(byUnit["109"]).toMatchObject({ tone: "idle", layer: "free", loadId: null });
+    // The truck without a position has no marker.
+    expect(byUnit["107"]).toBeUndefined();
+    expect(m.markers).toHaveLength(8);
+    expect(byUnit["105"].label).toBe("105 · 61 mph · I-39 N");
+  });
+
+  // ── beyond the brief ──
+  it("nulls: no truck, no stops, a stop without coordinates, the truck's driver is not the load's", () => {
+    const loads = [load(1, { truck_id: null, truck_unit: null }), load(2), load(3), load(4)];
+    const stops = [...trip("L1", endFor(120)), ...trip("L3", endFor(120), { place_lat: null, place_lng: null }), ...trip("L4", endFor(120))];
+    const trucks = [truck(2), truck(3), truck(4, { driver_id: "someone else", drive_remaining_min: 10 })];
+    const m = buildLiveModel({ now: NOW, loads, stops, trucks, linehaulWeekCents: 0 });
+    const unknown = m.groups.find((g) => g.key === "unknown")!.items;
+    const byId = Object.fromEntries(m.groups.flatMap((g) => g.items).map((i) => [i.loadId, i]));
+    expect(byId.L1.estimate).toMatchObject({ state: "no_position", risk: "unknown" });
+    expect(byId.L1.truckId).toBeNull();
+    expect(byId.L1.sub).toBe("2611-001 · Driver 1");
+    expect(byId.L2.estimate).toBeNull();
+    expect(byId.L2.buffer).toEqual({ text: "No stops", tone: "idle", uncertain: false });
+    expect(byId.L2.milesText).toBe("No live data");
+    expect(byId.L3.estimate).toMatchObject({ state: "no_coordinates" });
+    // The hours belong to another driver: the clock is unknown for this load.
+    expect(byId.L4.estimate).toMatchObject({ state: "estimated", clockKnown: false });
+    // A load without stops has no window: it comes last.
+    expect(unknown.map((i) => i.loadId)).toEqual(["L1", "L3", "L2"]);
+    expect(m.kpis.active).toBe(4);
+  });
+
+  it("texts: lane, sub while parked, miles to pickup, progress", () => {
+    const parked = load(1, { status: "at_shipper" });
+    const toPickup = load(2, { status: "en_route_to_shipper" });
+    const stops = [
+      stop("L1", 1, { stop_type: "pickup", appointment_end: endFor(120), arrived_at: at(-10) }),
+      stop("L1", 2, { stop_type: "delivery", appointment_end: endFor(2000), place_lat: 45, place_lng: -90 }),
+      stop("L2", 1, { stop_type: "pickup", appointment_end: endFor(120) }),
+      stop("L2", 2, { stop_type: "delivery", appointment_end: endFor(2000), place_lat: 45, place_lng: -90 }),
+    ];
+    const m = buildLiveModel({ now: NOW, loads: [parked, toPickup], stops, trucks: [truck(1), truck(2)], linehaulWeekCents: 0 });
+    const byId = Object.fromEntries(m.groups.flatMap((g) => g.items).map((i) => [i.loadId, i]));
+    expect(byId.L1.lane).toBe("Groveport, OH to Portland, OR");
+    expect(byId.L1.sub).toBe("2611-001 · Driver 1 · at shipper");
+    expect(byId.L1.milesText).toBe("At pickup");
+    expect(byId.L1.buffer.text).toBe("At stop");
+    expect(byId.L2.sub).toBe("2611-002 · Driver 2 · 102");
+    expect(byId.L2.milesText).toMatch(/^\d+(\.\d)? mi to pickup$/);
+    expect(byId.L2.progress).toBe(0);
+    const lane = buildLiveModel({ now: NOW, loads: [load(3, { first_pickup_city: null, first_pickup_state: null, last_delivery_city: null, last_delivery_place_name: null })], stops: [], trucks: [], linehaulWeekCents: 0 });
+    expect(lane.groups.flatMap((g) => g.items)[0].lane).toBe("DC to —");
+  });
+
+  it("sorting ties: equal buffers by load number; late by window end, earliest first", () => {
+    const loads = [load(4), load(3), load(2), load(1)];
+    const stops = [...trip("L4", endFor(120)), ...trip("L3", endFor(120)), ...trip("L2", at(-10)), ...trip("L1", at(-90))];
+    const m = buildLiveModel({ now: NOW, loads, stops, trucks: [truck(1), truck(2), truck(3), truck(4)], linehaulWeekCents: 0 });
+    expect(m.groups.find((g) => g.key === "on_time")!.items.map((i) => i.loadId)).toEqual(["L3", "L4"]);
+    expect(m.groups.find((g) => g.key === "late")!.items.map((i) => i.loadId)).toEqual(["L1", "L2"]);
+  });
+
+  it("free trucks: only active trucks with a driver and no load; stale fixes say their age; dataAt is the newest fix", () => {
+    const trucks = [
+      free(1, { located_at: at(-42) }),
+      free(2, { driver_id: null, is_free: false, located_at: at(-50) }),
+      free(3, { truck_status: "needs_repair", is_free: false, located_at: at(-50) }),
+      free(4, { lat: 0, lng: 0, located_at: at(-50) }),
+      free(5, { located_at: at(-3) }),
+    ];
+    const m = buildLiveModel({ now: NOW, loads: [], stops: [], trucks, linehaulWeekCents: 0 });
+    expect(m.kpis.freeTrucks).toBe(3);
+    expect(m.markers.map((k) => k.unit)).toEqual(["101", "105"]);
+    expect(m.markers[0]).toMatchObject({ stale: true, label: "101 · 0 mph · I-39 N · 42 min old" });
+    expect(m.markers[1].stale).toBe(false);
+    expect(m.dataAt).toBe(at(-3));
+    expect(m.groups.map((g) => g.items.length)).toEqual([0, 0, 0]);
+    expect(buildLiveModel({ now: NOW, loads: [], stops: [], trucks: [], linehaulWeekCents: 0 }).dataAt).toBeNull();
+  });
+
+  it("a stale position on a load: the marker says its age and the estimate is stale", () => {
+    const m = buildLiveModel({ now: NOW, loads: [load(2)], stops: trip("L2", endFor(120)), trucks: [truck(2, { located_at: at(-42), speed_mph: null, location_label: null })], linehaulWeekCents: 0 });
+    expect(m.markers[0]).toMatchObject({ stale: true, tone: "idle", label: "102 · 42 min old" });
+    expect(m.groups.find((g) => g.key === "unknown")!.items[0].estimate).toMatchObject({ state: "stale_position", ageMin: 42 });
+  });
+});
+
+const visitedGRV = stop("L", 1, { place_lat: 39.8784, place_lng: -82.8838, arrived_at: at(-300), departed_at: at(-240) });
+const currentPDX = stop("L", 2, { place_lat: 45.5152, place_lng: -122.6784 });
+
+describe("routeLines", () => {
+  it("brief cases", () => {
+    expect(routeLines([visitedGRV, currentPDX], { lat: 41, lng: -104 })).toEqual({
+      travelled: [
+        [-82.8838, 39.8784],
+        [-104, 41],
+      ],
+      remaining: [
+        [-104, 41],
+        [-122.6784, 45.5152],
+      ],
+      destination: [-122.6784, 45.5152],
+    });
+    expect(routeLines([visitedGRV, { ...currentPDX, place_lat: null, place_lng: null }], null)).toEqual({ travelled: [[-82.8838, 39.8784]], remaining: [], destination: null });
+  });
+
+  it("degenerate cases: no stops, one stop, no position before the first stop, all stops visited", () => {
+    expect(routeLines([], null)).toEqual({ travelled: [], remaining: [], destination: null });
+    expect(routeLines([], { lat: 41, lng: -104 })).toEqual({ travelled: [[-104, 41]], remaining: [], destination: null });
+    expect(routeLines([currentPDX], null)).toEqual({ travelled: [], remaining: [[-122.6784, 45.5152]], destination: [-122.6784, 45.5152] });
+    // Without a position the remaining line starts at the last visited stop.
+    expect(routeLines([visitedGRV, currentPDX], null).remaining).toEqual([
+      [-82.8838, 39.8784],
+      [-122.6784, 45.5152],
+    ]);
+    const done = routeLines([visitedGRV, { ...currentPDX, departed_at: at(-1) }], { lat: 45.5, lng: -122.6 });
+    expect(done.remaining).toEqual([]);
+    expect(done.travelled).toHaveLength(3);
+    // A position off the globe is no position.
+    expect(routeLines([currentPDX], { lat: Number.NaN, lng: 0 }).travelled).toEqual([]);
+  });
+});
+
+describe("schematicLayout", () => {
+  it("fits the bounding box (brief)", () => {
+    expect(schematicLayout([{ lat: 40, lng: -100 }, { lat: 50, lng: -80 }], { width: 200, height: 100 }, 0)).toEqual([
+      { x: 0, y: 100 },
+      { x: 200, y: 0 },
+    ]);
+  });
+
+  it("keeps the aspect and centres; one point or equal points sit in the middle; no points, no output", () => {
+    expect(schematicLayout([{ lat: 40, lng: -100 }, { lat: 50, lng: -90 }], { width: 200, height: 100 }, 0)).toEqual([
+      { x: 50, y: 100 },
+      { x: 150, y: 0 },
+    ]);
+    expect(schematicLayout([{ lat: 40, lng: -100 }], { width: 200, height: 100 })).toEqual([{ x: 100, y: 50 }]);
+    expect(schematicLayout([{ lat: 40, lng: -100 }, { lat: 40, lng: -100 }], { width: 200, height: 100 }, 10)).toEqual([
+      { x: 100, y: 50 },
+      { x: 100, y: 50 },
+    ]);
+    expect(schematicLayout([], { width: 200, height: 100 })).toEqual([]);
+    // A line along one meridian: x centred, y spread over the padded height.
+    expect(schematicLayout([{ lat: 30, lng: -90 }, { lat: 40, lng: -90 }], { width: 200, height: 100 }, 10)).toEqual([
+      { x: 100, y: 90 },
+      { x: 100, y: 10 },
+    ]);
+  });
+});

@@ -1,0 +1,27 @@
+import type { ReactNode } from "react";
+import { cx } from "@/components/ui/cx";
+import type { StopEstimate } from "@/lib/dispatch/eta";
+import { tripStrip } from "@/lib/dispatch/trip";
+import { formatDayTime } from "@/lib/format/datetime";
+
+const TONE = { ok: "text-ok", warn: "text-warn", bad: "text-bad", idle: "text-muted" } as const;
+
+/**
+ * The current stop's ETA in the card: "ETA Thu 19:26 (estimate)" in the
+ * stop's zone, toned by risk, "assumed hours" when the driver's clock is
+ * unknown; without an estimate the plain reason ("No truck position yet").
+ * Nothing once the truck has arrived (the stop shows its arrival).
+ */
+export function EtaLine({ estimate, stopTz }: { estimate: StopEstimate; stopTz: string }): ReactNode {
+  if (estimate.state === "arrived") return null;
+  if (estimate.state !== "estimated") {
+    return <div className="text-secondary text-muted">{tripStrip(estimate, stopTz).note}</div>;
+  }
+  const tone = estimate.risk === "late" ? "bad" : estimate.risk === "at_risk" ? "warn" : "ok";
+  return (
+    <div className="num text-secondary">
+      <span className={cx("font-semibold", TONE[tone])}>ETA {formatDayTime(estimate.eta, stopTz)}</span>
+      <span className="text-muted"> (estimate{estimate.clockKnown ? "" : ", assumed hours"})</span>
+    </div>
+  );
+}

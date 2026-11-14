@@ -8,7 +8,7 @@ import { Icon } from "@/components/ui/icon";
 import { errorCode } from "@/lib/actions/action-error";
 import { setNavMode } from "@/lib/actions/shell";
 import { errorMessage } from "@/lib/errors/messages";
-import type { NavGroup } from "@/lib/shell/nav";
+import { navModeFor, type NavGroup } from "@/lib/shell/nav";
 import { RoomSwitcher, type RoomChoice } from "./room-switcher";
 import { UserMenu } from "./user-menu";
 
@@ -20,19 +20,27 @@ import { UserMenu } from "./user-menu";
 export function Sidebar({
   groups,
   navMode,
+  navCookie,
   user,
   room,
   rooms,
 }: {
   groups: NavGroup[];
   navMode: "full" | "rail";
+  /**
+   * The saved mode cookie (null: none). When given, the mode follows the path
+   * on client-side navigation too (the layout does not re-render then): the
+   * rail on /live unless the user chose a mode.
+   */
+  navCookie?: string | null;
   user: { name: string; email: string };
   room: RoomChoice | null;
   /** Rooms to switch between; the switcher shows only when there is somewhere else to go. */
   rooms: RoomChoice[];
 }) {
   const pathname = usePathname();
-  const [mode, setMode] = useOptimistic(navMode);
+  const routeMode = navCookie === undefined ? navMode : navModeFor(pathname, navCookie ?? undefined);
+  const [mode, setMode] = useOptimistic(routeMode);
   const [, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const rail = mode === "rail";

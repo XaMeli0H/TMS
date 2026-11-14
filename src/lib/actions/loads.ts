@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import { ActionError } from "@/lib/actions/action-error";
 import { assertModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
+import { safeNextPath } from "@/lib/auth/safe-next";
 import { recordAuditEvent } from "@/lib/audit/log";
 import { zonedTimeToUtc } from "@/lib/format/datetime";
 import { loadErrorCode, loadFailure } from "@/lib/loads/db-errors";
@@ -38,7 +39,16 @@ import type { BillingStatus, LoadStatus, StopType } from "@/types/database";
 const ENTITY = "load";
 const MAX_NOTE = 2000;
 
-const revalidate = () => revalidatePath("/loads");
+/**
+ * Refreshes /loads and the page the action was posted from (`returnTo`, user
+ * input: only its path through safeNextPath, never the raw value), so an
+ * action taken on /live leaves a fresh /live.
+ */
+const revalidate = (returnTo: unknown) => {
+  revalidatePath("/loads");
+  const from = new URL(safeNextPath(returnTo, "/loads"), "https://tms.internal").pathname;
+  if (from !== "/loads") revalidatePath(from);
+};
 
 type DbError = { code?: string; message: string; details?: string | null };
 class ReadFailed extends Error {}
@@ -108,7 +118,7 @@ async function audited(
     return null;
   } catch (e) {
     console.error(`[loads] load ${loadId}: ${action} saved but not audited:`, e instanceof Error ? e.message : e);
-    revalidate();
+    revalidate(values.returnTo);
     const { data } = await supabase.from("load_list").select("updated_at").eq("organization_id", organizationId).eq("id", loadId).maybeSingle();
     const updatedAt = (data as { updated_at?: string } | null)?.updated_at;
     return updatedAt ? { error: "audit_failed", values, saved: { id: loadId, updatedAt } } : { error: "audit_failed", values };
@@ -263,7 +273,7 @@ export async function saveLoad(_prev: FormState, form: FormData): Promise<FormSt
     failed = await audited(supabase, organizationId, loadId, "create", { load_number: (row as { load_number?: string } | null)?.load_number ?? null }, values);
   }
   if (failed) return failed;
-  revalidate();
+  revalidate(form.get("returnTo"));
   redirect(afterActionHref(form.get("returnTo"), loadId));
 }
 
@@ -306,7 +316,7 @@ export async function assignLoad(_prev: FormState, form: FormData): Promise<Form
   if (error) return dbFailure(error, values, "assign", CREW_DIALOG);
   const failed = await audited(supabase, organizationId, t.id, "assign", { driver_id: chosen.driver_id, truck_id: units.truck_id, trailer_id: units.trailer_id }, values);
   if (failed) return failed;
-  revalidate();
+  revalidate(form.get("returnTo"));
   redirect(afterActionHref(form.get("returnTo"), t.id));
 }
 
@@ -370,7 +380,7 @@ export async function advanceLoad(_prev: FormState, form: FormData): Promise<For
   }
   const failed = await audited(supabase, organizationId, t.id, "advance", { from: cur.status, to: data as LoadStatus, note: null }, values);
   if (failed) return failed;
-  revalidate();
+  revalidate(form.get("returnTo"));
   redirect(afterActionHref(form.get("returnTo"), t.id));
 }
 
@@ -400,7 +410,7 @@ export async function stepBackLoad(_prev: FormState, form: FormData): Promise<Fo
   }
   const failed = await audited(supabase, organizationId, t.id, "step_back", { from: cur.status, to: data as LoadStatus, note: n.note }, values);
   if (failed) return failed;
-  revalidate();
+  revalidate(form.get("returnTo"));
   redirect(afterActionHref(form.get("returnTo"), t.id));
 }
 
@@ -430,7 +440,7 @@ export async function cancelLoad(_prev: FormState, form: FormData): Promise<Form
   }
   const failed = await audited(supabase, organizationId, t.id, "cancel", { from: cur.status, to: "cancelled", note: n.note }, values);
   if (failed) return failed;
-  revalidate();
+  revalidate(form.get("returnTo"));
   redirect(afterActionHref(form.get("returnTo"), t.id));
 }
 
@@ -476,6 +486,6 @@ export async function setLoadBillingStatus(_prev: FormState, form: FormData): Pr
   }
   const failed = await audited(supabase, organizationId, t.id, "billing_status", { from: cur.billing_status, to, note: n.note === "" ? null : n.note }, values);
   if (failed) return failed;
-  revalidate();
+  revalidate(form.get("returnTo"));
   redirect(afterActionHref(form.get("returnTo"), t.id));
 }

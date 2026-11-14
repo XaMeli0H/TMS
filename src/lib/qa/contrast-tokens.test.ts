@@ -48,6 +48,13 @@ const mockDark = block(mockup, /\.app\[data-theme=dark\]\{([^}]*)\}/);
 
 // Deliberate departures from the approved mockup, each for a recorded reason.
 const DEVIATIONS: Record<string, Tokens> = { light: { muted: "#6a6a73" }, dark: {} };
+// Tokens the mockup expresses as a component rule instead of a token, added so
+// both dark modes (forced and system) get them (Phase 3 Task 8): the mockup's
+// `.hos div` is panel/line in light and raised/transparent in dark.
+const ADDITIONS: Record<string, Tokens> = {
+  light: { tile: "var(--panel)", "tile-line": "var(--line)" },
+  dark: { tile: "var(--raised)", "tile-line": "transparent" },
+};
 
 describe("the checker itself (non-vacuity)", () => {
   it("reports the mockup's old light muted as failing and black on white as passing", () => {
@@ -72,12 +79,12 @@ describe("token sets agree", () => {
     expect(mediaDark).toEqual(dark);
   });
   it("light and dark define the same names as the approved mockup", () => {
-    expect(Object.keys(light).sort()).toEqual(Object.keys(mockLight).sort());
-    expect(Object.keys(dark).sort()).toEqual(Object.keys(mockDark).sort());
+    expect(Object.keys(light).sort()).toEqual(Object.keys({ ...mockLight, ...ADDITIONS.light }).sort());
+    expect(Object.keys(dark).sort()).toEqual(Object.keys({ ...mockDark, ...ADDITIONS.dark }).sort());
   });
   it("values equal the mockup except the recorded deviations", () => {
-    expect(light).toEqual({ ...mockLight, ...DEVIATIONS.light });
-    expect(dark).toEqual({ ...mockDark, ...DEVIATIONS.dark });
+    expect(light).toEqual({ ...mockLight, ...DEVIATIONS.light, ...ADDITIONS.light });
+    expect(dark).toEqual({ ...mockDark, ...DEVIATIONS.dark, ...ADDITIONS.dark });
   });
 });
 
