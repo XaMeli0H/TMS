@@ -52,8 +52,13 @@ export interface CardOffers {
   routeBroken: boolean;
   /** The status a step back leads to; null when there is none. Offered only with `edit`. */
   back: LoadStatus | null;
-  /** Why a step back is refused although the load has moved (billing has started); shown as a line in the status dialog. */
-  backRefusal: "billing_started" | null;
+  /**
+   * Why a step back is refused although the load has moved: billing has
+   * started, or (a delivered load) its crew can no longer haul it — a
+   * terminated or archived driver, an archived unit (fix round 2, ruling 1).
+   * Shown as a line on the crew section and in the status dialog.
+   */
+  backRefusal: "billing_started" | "driver_inactive" | "asset_archived" | null;
   /** Billing targets (BILLING_TRANSITIONS of the current one), only with `bill` on a delivered load. */
   billing: readonly BillingStatus[];
   /** The status dialog has something to offer (the "Update status" button). */
@@ -64,6 +69,17 @@ export interface CardOffers {
   assign: boolean;
 }
 
+/**
+ * What a user can do when a delivered load cannot step back because of its
+ * crew (fix round 2, ruling 1). A delivered load keeps the crew that hauled
+ * it, so the way out is to make that crew usable again; null for any other code.
+ */
+export function backCrewHint(code: string | null): string | null {
+  if (code === "asset_archived") return "Restore the archived truck or trailer before stepping back.";
+  if (code === "driver_inactive") return "Make the driver active again before stepping back.";
+  return null;
+}
+
 /** Everything the card offers to a member with `can`. Without `edit` and `bill` nothing is offered. */
 export function cardOffers(d: LoadDetail, can: CardRights): CardOffers {
   const l = d.load;
@@ -71,7 +87,7 @@ export function cardOffers(d: LoadDetail, can: CardRights): CardOffers {
   const candidate = can.edit ? nextStep(m) : null;
   const assignCrew = candidate?.action === "assign" && (l.driver_id === null || l.truck_id === null);
   const step = assignCrew ? null : candidate;
-  const b = can.edit ? stepBack(m) : null;
+  const b = can.edit ? stepBack(m, l) : null;
   const billing = can.bill && l.status === "delivered" ? BILLING_TRANSITIONS[l.billing_status] : [];
   const back = b && b.ok ? b.to : null;
   return {
@@ -80,7 +96,7 @@ export function cardOffers(d: LoadDetail, can: CardRights): CardOffers {
     nextBlocked: step ? crewProblem(l) : null,
     routeBroken: l.status !== "delivered" && l.status !== "cancelled" && !routeIsValid(d.stops),
     back,
-    backRefusal: b && !b.ok && b.code === "billing_started" ? "billing_started" : null,
+    backRefusal: b && !b.ok && b.code !== "no_previous_step" ? b.code : null,
     billing,
     status: step !== null || assignCrew || back !== null || billing.length > 0,
     cancel: can.edit && canCancel(l.status),

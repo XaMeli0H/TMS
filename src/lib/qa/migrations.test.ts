@@ -181,7 +181,7 @@ function namePattern(n: { schema: string | null; name: string }): string {
   return String.raw`${schema}"?${n.name}"?`;
 }
 
-type FnDef = { name: { schema: string | null; name: string }; attrs: string };
+type FnDef = { name: { schema: string | null; name: string }; attrs: string; body: [number, number] };
 
 /** End of a single-quoted literal starting at `i` (the opening quote): the index after its closing quote. */
 function quotedEnd(text: string, i: number): number {
@@ -230,9 +230,16 @@ function functionDefs(text: string): FnDef[] {
     }
     const semi = text.indexOf(";", bodyEnd);
     const stop = semi < 0 ? text.length : semi;
-    out.push({ name: splitName(m[1]), attrs: text.slice(start, bodyStart) + " " + text.slice(bodyEnd, stop) });
+    out.push({ name: splitName(m[1]), attrs: text.slice(start, bodyStart) + " " + text.slice(bodyEnd, stop), body: [bodyStart, bodyEnd] });
     head.lastIndex = Math.max(stop, head.lastIndex);
   }
+  return out;
+}
+
+/** `text` with every function body blanked out (same length, so positions hold). */
+function withoutBodies(text: string): string {
+  let out = text;
+  for (const f of functionDefs(text)) out = out.slice(0, f.body[0]) + " ".repeat(f.body[1] - f.body[0]) + out.slice(f.body[1]);
   return out;
 }
 
@@ -262,10 +269,13 @@ function definerProblems(text: string): string[] {
     if (!fromPublic || !decided) problems.push(`${n}: security definer without revoke from public and an explicit grant or revoke for authenticated`);
   }
   // A function made definer, or given another path, after its creation escapes the checks above.
-  for (const m of text.matchAll(new RegExp(String.raw`alter\s+(?:function|procedure|routine)\s+${QNAME}\s*(?:\([^)]*\))?([^;]*)`, "gi"))) {
+  // Read outside function bodies only: a body may mention such a statement in a string.
+  for (const m of withoutBodies(text).matchAll(new RegExp(String.raw`alter\s+(?:function|procedure|routine)\s+${QNAME}\s*(?:\([^)]*\))?([^;]*)`, "gi"))) {
     const n = label(splitName(m[1]));
     if (/\bsecurity\s+definer\b/i.test(m[2])) problems.push(`${n}: alter … security definer (declare it in create function, where it is checked)`);
-    if (searchPaths(m[2]).some((p) => p !== "''") || /\breset\s+(?:search_path|all)\b/i.test(m[2])) problems.push(`${n}: alter … search_path other than ''`);
+    if (searchPaths(m[2]).some((p) => p !== "''") || /\breset\s+(?:search_path|all)\b/i.test(m[2]) || /\bset\s+search_path\s+from\s+current\b/i.test(m[2])) {
+      problems.push(`${n}: alter … search_path other than ''`);
+    }
   }
   return problems;
 }
@@ -288,12 +298,12 @@ function viewProblems(text: string, allow: Record<string, unknown> = OWNER_RIGHT
     }
     const prefix = text.slice(m.index + m[0].length, i);
     const options = /\bwith\s*\(([^)]*)\)/i.exec(prefix)?.[1] ?? "";
-    const invoker = !/materialized/i.test(m[1]) && /security_invoker\s*(?:=\s*(?:true|on|1|'true'|'on')\b|(?=\s*(?:,|$)))/i.test(options);
+    const invoker = !/materialized/i.test(m[1]) && /security_invoker\s*(?:=\s*'?(?:true|on|yes|y|t|1)'?(?![\w'])|(?=\s*(?:,|$)))/i.test(options);
     if (!invoker && !allowed(n)) problems.push(`${label(n)}: owner-rights ${/materialized/i.test(m[1]) ? "materialized view" : "view"} not on the allow-list`);
   }
   for (const m of text.matchAll(new RegExp(String.raw`alter\s+(materialized\s+)?view\s+(?:if\s+exists\s+)?${QNAME}\s+(set|reset)\s*\(([^)]*)\)`, "gi"))) {
     const n = splitName(m[2]);
-    const off = m[3].toLowerCase() === "reset" ? /security_invoker/i.test(m[4]) : /security_invoker\s*=\s*(?:false|off|0|'false'|'off')\b/i.test(m[4]);
+    const off = m[3].toLowerCase() === "reset" ? /security_invoker/i.test(m[4]) : /security_invoker\s*=\s*'?(?:false|off|no|n|f|0)'?(?![\w'])/i.test(m[4]);
     if (off && !allowed(n)) problems.push(`${label(n)}: alter view turns security_invoker off`);
   }
   return problems;
@@ -346,6 +356,8 @@ describe("functions and views: the scanner itself (non-vacuity)", () => {
       alter function public.zz_altered() set search_path = public;
       alter function public.zz_reset() reset search_path;
       alter function public.zz_fine() set search_path = '';
+      alter function public.zz_current() set search_path from current;
+      create function public.zz_body() returns void language plpgsql set search_path = '' as $$ begin execute 'alter function public.zz_x() security definer'; end; $$;
     `;
     expect(definerProblems(forms)).toEqual([
       "zz_quoted: security definer without set search_path = '' (exactly)",
@@ -361,6 +373,7 @@ describe("functions and views: the scanner itself (non-vacuity)", () => {
       "zz_altered: alter … security definer (declare it in create function, where it is checked)",
       "zz_altered: alter … search_path other than ''",
       "zz_reset: alter … search_path other than ''",
+      "zz_current: alter … search_path other than ''",
     ]);
   });
 
@@ -378,6 +391,10 @@ describe("functions and views: the scanner itself (non-vacuity)", () => {
       alter view public.zz_invoker set (security_invoker = false);
       alter view public.zz_cols_ok reset (security_invoker);
       alter view public.zz_invoker set (security_barrier = true);
+      create view public.zz_no with (security_invoker = true) as select 1;
+      alter view public.zz_no set (security_invoker = no);
+      create view public.zz_f with (security_invoker = 'true') as select 1;
+      alter view public.zz_f set (security_invoker = f);
       create view public.load_list with (security_invoker = false, security_barrier = true) as select 1;
       alter view public.load_list set (security_invoker = false);
     `;
@@ -391,6 +408,8 @@ describe("functions and views: the scanner itself (non-vacuity)", () => {
       "private.load_list: owner-rights view not on the allow-list",
       "zz_invoker: alter view turns security_invoker off",
       "zz_cols_ok: alter view turns security_invoker off",
+      "zz_no: alter view turns security_invoker off",
+      "zz_f: alter view turns security_invoker off",
     ]);
   });
 });

@@ -594,6 +594,21 @@ begin
      or pg_catalog.octet_length(v_payload::text) > 32768 then
     raise exception 'invalid_input' using errcode = '22023';
   end if;
+  -- An update's `changes` (fix round 2, ruling 2): an object whose keys are
+  -- column-style names (a lower-case letter, then lower-case letters, digits
+  -- and underscores, at most 63 characters) and whose values are exactly
+  -- {from, to} pairs. Stored text can then never pose as a sentence about a
+  -- field. (src/lib/audit/shape.ts states the same rule for the app's tests.)
+  if v_payload ? 'changes'
+     and (pg_catalog.jsonb_typeof(v_payload -> 'changes') <> 'object'
+          or exists (
+               select 1 from pg_catalog.jsonb_each(v_payload -> 'changes') c (key, value)
+                where c.key !~ '^[a-z][a-z0-9_]{0,62}$'
+                   or pg_catalog.jsonb_typeof(c.value) <> 'object'
+                   or not (c.value ? 'from' and c.value ? 'to')
+                   or (select pg_catalog.count(*) from pg_catalog.jsonb_object_keys(c.value)) <> 2)) then
+    raise exception 'invalid_input' using errcode = '22023';
+  end if;
   for r in select x.module, x.level from public.audit_required_rights(p_entity_type, p_action) x loop
     n := n + 1;
     if (r.level = 'edit' and not (p_org in (select public.edit_org_ids(r.module))))

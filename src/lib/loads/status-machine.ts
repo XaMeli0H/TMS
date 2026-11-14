@@ -167,7 +167,10 @@ export function advance(
   return { ok: true, load: { ...l, status: step.to, delivered_at: step.to === "delivered" ? at : l.delivered_at, stops }, step };
 }
 
-type Back = { ok: true; load: MachineLoad; to: LoadStatus; stopId: string | null } | { ok: false; code: "no_previous_step" | "billing_started" };
+type Back = { ok: true; load: MachineLoad; to: LoadStatus; stopId: string | null } | { ok: false; code: "no_previous_step" | "billing_started" | "driver_inactive" | "asset_archived" };
+
+/** What crewProblem reads: the driver's status and archive, the units' archive. */
+export type CrewState = Parameters<typeof crewProblem>[0];
 
 const NO_PREVIOUS = { ok: false, code: "no_previous_step" } as const;
 
@@ -176,8 +179,15 @@ const NO_PREVIOUS = { ok: false, code: "no_previous_step" } as const;
  * billing has started (billing_status other than not_ready), and from booked
  * or cancelled (cancelling is not a step; spec 5.6 lets a load step back one
  * status, not out of cancelled).
+ *
+ * A delivered load returns to an active status only with crew that can haul
+ * it (fix round 2, ruling 1): with `crew` given, a terminated or archived
+ * driver or an archived unit refuses it with the advance's codes
+ * (crewProblem), after the machine's own refusals — as step_back_load does.
+ * A step back between active statuses, or to booked, is not judged by the
+ * crew: the load is already on the road with it.
  */
-export function stepBack(l: MachineLoad): Back {
+export function stepBack(l: MachineLoad, crew: CrewState | null = null): Back {
   if (l.status === "booked" || l.status === "cancelled") return NO_PREVIOUS;
   if (l.billing_status !== "not_ready") return { ok: false, code: "billing_started" };
   const back = (to: LoadStatus, stopId: string | null, clear: "arrived_at" | "departed_at" | null): Back => ({
@@ -216,6 +226,8 @@ export function stepBack(l: MachineLoad): Back {
     case "delivered": {
       const last = l.stops.at(-1);
       if (i !== null || last === undefined) return NO_PREVIOUS;
+      const problem = crew ? crewProblem(crew) : null;
+      if (problem) return { ok: false, code: problem };
       return back(last.stop_type === "pickup" ? "loaded" : "at_receiver", last.id, "departed_at");
     }
     default:

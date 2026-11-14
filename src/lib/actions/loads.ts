@@ -8,6 +8,7 @@ import { assertModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import { roomChanged } from "@/lib/auth/room";
 import { safeNextPath } from "@/lib/auth/safe-next";
+import { loadUpdatePayload } from "@/lib/audit/load-changes";
 import { recordAuditEvent } from "@/lib/audit/log";
 import { utcToZonedLocal, zonedTimeToUtc } from "@/lib/format/datetime";
 import { loadErrorCode, loadFailure } from "@/lib/loads/db-errors";
@@ -19,7 +20,6 @@ import { isIsoInstant, validateStopEdit } from "@/lib/loads/status-machine";
 import type { LoadFormOptions, PlaceOption } from "@/lib/loads/types";
 import { afterActionHref } from "@/lib/loads/urls";
 import type { LoadInput } from "@/lib/loads/validate";
-import { diffValues } from "@/lib/masterdata/diff";
 import { formValues, type FormState } from "@/lib/masterdata/form";
 import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
@@ -279,22 +279,8 @@ export async function saveLoad(_prev: FormState, form: FormData): Promise<FormSt
 
   let failed: FormState | null;
   if (before) {
-    const changes: Record<string, unknown> = diffValues(
-      Object.fromEntries(LOAD_FIELDS.map((k) => [k, before.load[k] ?? null])),
-      load,
-    );
-    const stopKey = (x: { id: string | null; stop_type: string; place_id: string; appointment_start: string; appointment_end: string | null; reference: string | null; notes: string | null }) =>
-      [x.id, x.stop_type, x.place_id, Date.parse(x.appointment_start), x.appointment_end === null ? null : Date.parse(x.appointment_end), x.reference, x.notes];
-    if (JSON.stringify(before.stops.map(stopKey)) !== JSON.stringify(v.stops.map(stopKey))) changes.stops = { from: before.stops.length, to: v.stops.length };
-    const chargeKey = (x: { id: string | null; kind: string; amount_cents: number; description: string | null }) => [x.id, x.kind, x.amount_cents, x.description];
-    const beforeKeys = before.charges.map((c) => JSON.stringify(chargeKey(c)));
-    const afterKeys = v.charges.map((c) => JSON.stringify(chargeKey(c)));
-    if (JSON.stringify(beforeKeys) !== JSON.stringify(afterKeys)) {
-      // The same charges in another order is a reorder, not a change of money.
-      const sameSet = JSON.stringify([...beforeKeys].sort()) === JSON.stringify([...afterKeys].sort());
-      changes.charges = sameSet ? { reordered: true } : { from: before.charges.reduce((a, c) => a + c.amount_cents, 0), to: v.charges.reduce((a, c) => a + c.amount_cents, 0) };
-    }
-    failed = await audited(supabase, organizationId, loadId, "update", { changes }, values);
+    const payload = loadUpdatePayload(LOAD_FIELDS, { load: before.load as unknown as Record<string, unknown>, stops: before.stops, charges: before.charges }, { load, stops: v.stops, charges: v.charges });
+    failed = await audited(supabase, organizationId, loadId, "update", payload, values);
   } else {
     const { data: row } = await supabase.from("load_list").select("load_number").eq("organization_id", organizationId).eq("id", loadId).maybeSingle();
     failed = await audited(supabase, organizationId, loadId, "create", { load_number: (row as { load_number?: string } | null)?.load_number ?? null }, values);

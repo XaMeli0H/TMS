@@ -12,7 +12,7 @@
 import { randomBytes } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { canChangeBilling } from "../src/lib/loads/billing";
-import { advance, canCancel, crewProblem, type MachineLoad, stepBack, validateStopEdit } from "../src/lib/loads/status-machine";
+import { advance, canCancel, crewProblem, type CrewState, type MachineLoad, stepBack, validateStopEdit } from "../src/lib/loads/status-machine";
 import type { BillingStatus, LoadStatus, StopType } from "../src/types/database";
 
 process.loadEnvFile(".env.local");
@@ -89,15 +89,16 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
 
   /** One advance at `at` (null = now) through both sides. */
   /** The crew's problem as crewProblem sees it (the function checks it after the machine). */
-  const crewOf = async (id: string) => {
+  const crewStateOf = async (id: string): Promise<CrewState> => {
     const l = must(await svc.from("loads").select("driver_id, truck_id, trailer_id").eq("id", id).single(), "read crew") as { driver_id: string | null; truck_id: string | null; trailer_id: string | null };
     const row = async (T: string, cols: string, rid: string | null) =>
       rid === null ? null : (must(await svc.from(T).select(cols).eq("id", rid).single(), `read ${T}`) as unknown as Record<string, string | null>);
     const d = await row("drivers", "status, archived_at", l.driver_id);
     const t = await row("trucks", "archived_at", l.truck_id);
     const r = await row("trailers", "archived_at", l.trailer_id);
-    return crewProblem({ driver_status: d?.status ?? null, driver_archived_at: d?.archived_at ?? null, truck_archived_at: t?.archived_at ?? null, trailer_archived_at: r?.archived_at ?? null });
+    return { driver_status: d?.status ?? null, driver_archived_at: d?.archived_at ?? null, truck_archived_at: t?.archived_at ?? null, trailer_archived_at: r?.archived_at ?? null };
   };
+  const crewOf = async (id: string) => crewProblem(await crewStateOf(id));
   /** The TypeScript outcome of advancing `before` at `at`: advance's code or state, then the crew's problem; a malformed time is invalid_input (SQL) / RangeError (TS). */
   const tsAdvance = async (id: string, before: MachineLoad, at: string, now: string) => {
     let r: ReturnType<typeof advance>;
@@ -130,7 +131,7 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
   };
   const stepBackward = async (label: string, id: string) => {
     const before = await read(id);
-    const ts = stepBack(machine(before));
+    const ts = stepBack(machine(before), await crewStateOf(id));
     const res = (await db.rpc("step_back_load", { p_org: org, p_load_id: id, p_expected_updated_at: before.load.updated_at, p_note: "Parity" })) as Res;
     compare(label, { code: ts.ok ? null : ts.code, state: ts.ok ? ts.load : machine(before) }, res, await read(id));
     return ts.ok;
@@ -222,6 +223,45 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
   for (let i = 1; i <= 6; i++) await stepForward(`to delivered ${i}`, billed, null);
   must(await svc.from("loads").update({ billing_status: "ready_to_bill" }).eq("id", billed).select("id"), "set billing");
   await stepBackward("step back once billing started", billed);
+
+  // 3b (fix round 2, ruling 1). A delivered load whose crew can no longer haul it does not step
+  // back; a step back between active statuses is not judged by the crew; billing comes first.
+  scenarios++;
+  const deliveredWith = async (trailer: boolean, broken: (c: Awaited<ReturnType<typeof crewLoad>>) => Promise<unknown>, steps = 6) => {
+    const c = await crewLoad(trailer);
+    for (let i = 0; i < steps; i++) await stepForward(`crew walk ${i + 1}`, c.id, null);
+    await broken(c);
+    return c;
+  };
+  const archive = async (T: string, id: string) => must(await svc.from(T).update({ archived_at: new Date().toISOString() }).eq("id", id).select("id"), `archive ${T}`);
+  const terminate = async (id: string) => must(await svc.from("drivers").update({ status: "terminated", terminated_on: "2026-11-01" }).eq("id", id).select("id"), "terminate");
+  const truckGone = await deliveredWith(false, (c) => archive("trucks", c.truck));
+  await stepBackward("step back a delivered load whose truck was archived afterwards", truckGone.id);
+  const trailerGone = await deliveredWith(true, (c) => archive("trailers", c.trailer as string));
+  await stepBackward("step back a delivered load whose trailer was archived afterwards", trailerGone.id);
+  const driverGone = await deliveredWith(false, (c) => terminate(c.driver));
+  await stepBackward("step back a delivered load whose driver was terminated afterwards", driverGone.id);
+  const driverArchived = await deliveredWith(true, async (c) => {
+    await archive("drivers", c.driver);
+    await archive("trucks", c.truck);
+  });
+  await stepBackward("step back a delivered load whose driver and truck were archived afterwards (driver first)", driverArchived.id);
+  const billedGone = await deliveredWith(false, async (c) => {
+    must(await svc.from("loads").update({ billing_status: "ready_to_bill" }).eq("id", c.id).select("id"), "set billing");
+    await archive("trucks", c.truck);
+  });
+  await stepBackward("step back a billed delivered load whose truck was archived (billing first)", billedGone.id);
+  const restored = await deliveredWith(false, (c) => archive("trucks", c.truck));
+  must(await svc.from("trucks").update({ archived_at: null }).eq("id", restored.truck).select("id"), "restore truck");
+  await stepBackward("step back a delivered load after its truck was restored", restored.id);
+  for (const [steps, name] of [[5, "at receiver"], [3, "loaded"], [1, "en route to shipper"], [0, "assigned"]] as const) {
+    const active = await deliveredWith(true, async (c) => {
+      await terminate(c.driver);
+      await archive("trucks", c.truck);
+      await archive("trailers", c.trailer as string);
+    }, steps);
+    await stepBackward(`step back from ${name} with a terminated driver and archived units (not judged)`, active.id);
+  }
 
   // 4. canCancel on every status.
   scenarios++;
