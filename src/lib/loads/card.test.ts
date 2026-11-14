@@ -80,6 +80,7 @@ describe("cardOffers: rights × state", () => {
     // [state, load, loads edit, loads view + accounting edit, view only]
     ["booked without a truck", load({ truck_id: null }), "assignCrew status cancel edit assign", "", ""],
     ["booked without a driver", load({ driver_id: null }), "assignCrew status cancel edit assign", "", ""],
+    ["booked without driver and truck (a fresh load)", load({ driver_id: null, truck_id: null }), "assignCrew status cancel edit assign", "", ""],
     ["booked with its crew", load(), "next:Mark assigned status cancel edit assign", "", ""],
     ["assigned", load({ status: "assigned" }), "next:Start trip back:booked status cancel edit assign", "", ""],
     ["en route to shipper", load({ status: "en_route_to_shipper" }), "next:Arrived at shipper back:assigned status cancel edit assign", "", ""],

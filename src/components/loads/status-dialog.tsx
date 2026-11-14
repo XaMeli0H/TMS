@@ -76,48 +76,45 @@ const notBefore = (t: number, latest: number | null) => (latest !== null && late
 /** Which step a time was entered for: an entered time never carries over to another step (fix round 1, ruling 4). */
 const stepKeyOf = (next: NonNullable<StatusDialogProps["next"]>) => `${next.label}|${next.zone}`;
 
+/** The default the field shows at instant `t`: the browser's now, never before the latest stamp, in the step's zone, to the minute. */
+const defaultAt = (t: number, latest: number | null, zone: string) => {
+  const instant = new Date(notBefore(t, latest)).toISOString();
+  return { instant, local: utcToZonedLocal(instant, zone) };
+};
+
 /**
- * The step's time.
+ * The step's time (fix round 2).
  *
- * Untouched, it shows the browser's current time in the stop's zone (live,
- * never before the latest stamp; held still while the field has focus, so a
- * native picker is never changed under the user's hands) and the form posts
- * `at`, an exact instant written from the clock at the moment of submit
- * (NextStepForm), so a time in the repeated hour of a fall-back night is never
- * re-read from a local string.
- *
- * Touched means a value different from the default it showed (fix round 1,
- * ruling 3): then only `at_local` is posted, read by the server in the same
- * zone. Typing the default, or clearing the field, returns to untouched.
- * Never both; never `at_tz`.
+ * Until the user's first input it shows the live default (the browser's now in
+ * the stop's zone, never before the latest stamp) and keeps ticking, focused
+ * or not; the field has no name and the form carries a hidden `at`. From the
+ * first input on it holds what the user entered and posts it as `at_local`;
+ * an empty value while editing (a cleared segment of the native control) is
+ * kept as it is, and only on blur does an empty field return to the live
+ * default. Which of `at` and `at_local` is sent is decided at submit
+ * (NextStepForm's `submit`), never here.
  */
 function StepTime({ next, posted, error }: { next: NonNullable<StatusDialogProps["next"]>; posted: FormState["values"]; error?: string }) {
   const latest = next.latest === null ? null : Date.parse(next.latest);
   const live = useSyncExternalStore(subscribeClock, clockMinute, noClock);
-  const [held, setHeld] = useState<number | null>(null);
-  const [typed, setTyped] = useState<string | null>(() => (posted?.step === stepKeyOf(next) && posted.at_local ? posted.at_local : null));
-
-  const now = held ?? live;
-  const defaultInstant = now === null ? null : new Date(notBefore(now, latest)).toISOString();
-  const defaultLocal = defaultInstant === null ? "" : utcToZonedLocal(defaultInstant, next.zone);
+  const [typed, setTyped] = useState<string | null>(() => (posted?.at_local ? posted.at_local : null));
+  const shown = live === null ? null : defaultAt(live, latest, next.zone);
   const local = (iso: number) => utcToZonedLocal(new Date(iso).toISOString(), next.zone);
 
   return (
     <>
-      {typed === null && defaultInstant !== null ? <input type="hidden" name="at" value={defaultInstant} /> : null}
+      {typed === null && shown !== null ? <input type="hidden" name="at" value={shown.instant} /> : null}
       <Field label={`Time (${next.zoneLabel})`} name="step-at" error={error} hint="Change it when the step happened earlier.">
         <Input
           id="step-at"
           type="datetime-local"
           name={typed === null ? undefined : "at_local"}
-          value={typed ?? defaultLocal}
-          min={now === null ? undefined : local(Math.max(now - MAX_PAST_MS, latest ?? -Infinity))}
-          max={now === null ? undefined : local(now + FUTURE_TOLERANCE_MS)}
-          onFocus={() => setHeld(live)}
-          onBlur={() => setHeld(null)}
-          onChange={(e) => {
-            const v = e.target.value;
-            setTyped(v === "" || v === defaultLocal ? null : v);
+          value={typed ?? shown?.local ?? ""}
+          min={live === null ? undefined : local(Math.max(live - MAX_PAST_MS, latest ?? -Infinity))}
+          max={live === null ? undefined : local(live + FUTURE_TOLERANCE_MS)}
+          onChange={(e) => setTyped(e.target.value)}
+          onBlur={() => {
+            if (typed === "") setTyped(null);
           }}
         />
       </Field>
@@ -129,20 +126,37 @@ function NextStepForm({ p }: { p: StatusDialogProps & { next: NonNullable<Status
   const { state, formAction, version } = useLoadAction(advanceLoad, p.updatedAt);
   const latest = p.next.latest === null ? null : Date.parse(p.next.latest);
   const stepKey = stepKeyOf(p.next);
-  // Every way of submitting (Enter, the button, requestSubmit) runs this: an
-  // untouched time is the clock at this moment, not at the last render.
+  // The step the last answer belongs to: an entered time is restored only for it (fix round 1, ruling 4).
+  const [answeredStep, setAnsweredStep] = useState<string | null>(null);
+  /**
+   * Every way of submitting (the button, Enter in the field or elsewhere,
+   * requestSubmit) runs this, and it decides what is posted from what the
+   * field shows against the live default of this moment (fix round 2,
+   * ruling 1): equal, empty or untouched → `at`, the submit instant (same
+   * clamp), and no `at_local`; anything else → the shown value as `at_local`
+   * and no `at`. Never both; never `at_tz`.
+   */
   const submit = (form: FormData) => {
-    if (form.has("at")) form.set("at", new Date(notBefore(Date.now(), latest)).toISOString());
+    const t = Date.now();
+    const now = defaultAt(t, latest, p.next.zone);
+    const shown = form.get("at_local");
+    if (typeof shown === "string" && shown !== "" && shown !== now.local) {
+      form.delete("at");
+    } else {
+      form.delete("at_local");
+      form.set("at", now.instant);
+    }
+    form.delete("at_tz");
+    setAnsweredStep(stepKey);
     return formAction(form);
   };
   const reasonId = "step-blocked";
   return (
     <form action={submit} noValidate className="flex flex-col gap-3">
       <LoadFormIds loadId={p.loadId} version={version} returnTo={p.returnTo} />
-      <input type="hidden" name="step" value={stepKey} />
       <FormAlert state={state} fields={["at_local"]} />
       <div key={`${stepKey}|${JSON.stringify(state.values ?? null)}`}>
-        <StepTime next={p.next} posted={state.values} error={fieldError(state, "at_local")} />
+        <StepTime next={p.next} posted={answeredStep === stepKey ? state.values : undefined} error={fieldError(state, "at_local")} />
       </div>
       {p.next.blocked ? (
         <p id={reasonId} className="m-0 font-semibold text-bad">
