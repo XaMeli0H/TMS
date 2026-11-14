@@ -23,7 +23,9 @@ export const FUTURE_FIX_TOLERANCE_MIN = 5;
  * A driver's hours-of-service clock captured more than this many minutes ago
  * is unknown: every estimate treats it like a driver without a clock (a full
  * clock assumed, "assumed hours"); the hours tiles still show it with its age.
- * Exactly this old is still known; one millisecond older is not.
+ * Exactly this old is still known; one millisecond older is not. (Positions
+ * age by whole minutes instead — STALE_POSITION_MIN, stale from 31:00 — so a
+ * fix can count up to 59 s longer than a clock; kept as is on purpose.)
  */
 export const STALE_HOS_MIN = 30;
 

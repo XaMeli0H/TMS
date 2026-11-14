@@ -36,6 +36,11 @@ function rank(status: LoadStatus): 0 | 1 | null {
   return status === "assigned" ? 1 : null;
 }
 
+/** Whether the load is under way (en_route_to_shipper … at_receiver). */
+export function isInTransit(status: LoadStatus): boolean {
+  return TRANSIT.has(status);
+}
+
 /** Whether the load can be a truck's load (assigned … at_receiver). */
 export function isTruckLoadCandidate(l: { status: LoadStatus }): boolean {
   return rank(l.status) !== null;

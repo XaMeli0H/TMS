@@ -159,8 +159,11 @@ describe("matchClocks (brief)", () => {
       ).map((r) => r.driver_id),
     ).toEqual(["d1", "d2"]);
   });
-  it("gives neither of two clocks that land on one driver", () => {
-    expect(matchClocks([C("sd1", null), C("sd1b", "v1")], [{ id: "d1", external_driver_id: "sd1" }], new Map([["t1", "d1"]]), m)).toEqual([]);
+  it("of a clock naming a driver and one inferred for him from a vehicle, keeps the one naming him (fix wave W3, follow-up 1)", () => {
+    expect(matchClocks([C("sd1", null), C("sd1b", "v1")], [{ id: "d1", external_driver_id: "sd1" }], new Map([["t1", "d1"]]), m).map((r) => r.driver_id)).toEqual(["d1"]);
+    // Both inferred, or both naming him: neither.
+    expect(matchClocks([C("x1", "v1"), C("x2", "v1")], [{ id: "d1", external_driver_id: "sd1" }], new Map([["t1", "d1"]]), m)).toEqual([]);
+    expect(matchClocks([C("sd1", null), C("sd1", "v1")], [{ id: "d1", external_driver_id: "sd1" }], new Map(), m)).toEqual([]);
   });
 });
 
@@ -202,8 +205,11 @@ describe("clockRows: clamps and drops (ruling 2)", () => {
 
   it("counts clocks of no known driver and clocks that collide", () => {
     const r = clockRows([C("nobody", null), C("sd1", null), C("x", "v1")], drivers, new Map([["t1", "d1"]]), m, NOW);
-    expect(r.rows).toEqual([]);
-    expect(r.rejected).toEqual({ future: 0, invalid: 0, unmatched: 1, ambiguous: 2 });
+    // The clock naming d1 stays; the one inferred for him from v1 is dropped and counted.
+    expect(r.rows.map((x) => x.driver_id)).toEqual(["d1"]);
+    expect(r.rejected).toEqual({ future: 0, invalid: 0, unmatched: 1, ambiguous: 1 });
+    const both = clockRows([C("sd1", null), C("sd1", null)], drivers, new Map(), m, NOW);
+    expect(both).toMatchObject({ rows: [], rejected: { ambiguous: 2 } });
   });
 
   it("matches only drivers given (the caller passes the room's non-archived drivers)", () => {

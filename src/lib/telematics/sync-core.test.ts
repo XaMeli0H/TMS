@@ -496,6 +496,56 @@ describe("runRoomSync: a clock without a known driver id (fix wave W3)", () => {
     expect(await driverOf(tables([load("l2", "assigned", "aa-d1"), load("l3", "en_route_to_receiver", "aa-d3")], [pickup("s2", "l2", "2026-11-13T08:00:00Z"), pickup("s3", "l3", "2026-11-14T08:00:00Z")]))).toEqual(["aa-d3"]);
   });
 
+  // Follow-up 1 (review 1, minor 1): a planned load's driver is not a guess for who is on the truck.
+  describe("two trucks: X under way on T2 with his own clock, T1 held by Y", () => {
+    const VEHICLES2 = () => page([{ id: "v1", name: "Unit 101", vin: null }, { id: "v2", name: "Unit 102", vin: null }]);
+    const FEED2 = () =>
+      page(
+        ["v1", "v2"].map((id) => ({ id, gps: [{ time: "2026-11-14T14:59:00Z", latitude: 41.8781, longitude: -87.6298, headingDegrees: 90, speedMilesPerHour: 52 }] })),
+        "cur-1",
+      );
+    const clock = (driverId: string, vehicle: string, driveMs: number) => ({
+      driver: { id: driverId, name: "Someone" },
+      currentDutyStatus: { hosStatusType: "driving" },
+      currentVehicle: { id: vehicle },
+      clocks: { drive: { driveRemainingDurationMs: driveMs }, shift: { shiftRemainingDurationMs: 7_200_000 }, cycle: { cycleRemainingDurationMs: 100_000_000 } },
+    });
+    // X (aa-d1, provider id sd1) names himself on v2; an unmapped person is logged in on v1.
+    const CLOCKS2 = () => page([clock("sd1", "v2", 36_000_000), clock("sd-unknown", "v1", 3_600_000)]);
+    const route2: Route = (path) => (path === "/fleet/vehicles" ? VEHICLES2() : path === "/fleet/vehicles/stats/feed" ? FEED2() : CLOCKS2());
+    const run = async (t1LoadStatus: string, t1LoadDriver: string) => {
+      const base = tables(
+        [
+          { ...load("l-x", "en_route_to_receiver", "aa-d1"), truck_id: "aa-t2" },
+          load("l-t1", t1LoadStatus, t1LoadDriver),
+        ],
+        [pickup("s-x", "l-x", "2026-11-14T06:00:00Z"), pickup("s-t1", "l-t1", "2026-11-15T08:00:00Z")],
+      );
+      const t = { ...base, trucks: [...base.trucks, { id: "aa-t2", organization_id: A, unit_number: "102", vin: null, external_vehicle_id: null, archived_at: null }] };
+      const d = db(t);
+      const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(route2).fetch });
+      const rows = (d.calls("upsert_driver_hos")[0]?.p_rows ?? []) as { driver_id: string; drive_remaining_min: number }[];
+      return { r, byDriver: Object.fromEntries(rows.map((x) => [x.driver_id, x.drive_remaining_min])) };
+    };
+
+    it("T1's load only planned with X as driver: X keeps exactly his own clock, the unnamed one goes to T1's holder", async () => {
+      const { r, byDriver } = await run("assigned", "aa-d1");
+      expect(byDriver).toEqual({ "aa-d1": 600, "aa-d2": 60 });
+      expect(r.rejectedClocks).toEqual({ future: 0, invalid: 0, unmatched: 0, ambiguous: 0 });
+    });
+
+    it("T1's load in transit with another driver: that driver gets the unnamed clock, X keeps his own", async () => {
+      const { byDriver } = await run("en_route_to_shipper", "aa-d3");
+      expect(byDriver).toEqual({ "aa-d1": 600, "aa-d3": 60 });
+    });
+
+    it("T1's load in transit with X as driver (not expected): X keeps the clock naming him, the inferred one is dropped", async () => {
+      const { r, byDriver } = await run("en_route_to_shipper", "aa-d1");
+      expect(byDriver).toEqual({ "aa-d1": 600 });
+      expect(r.rejectedClocks).toMatchObject({ ambiguous: 1 });
+    });
+  });
+
   it("lands on the truck's holder when the truck has no load under way or planned", async () => {
     expect(await driverOf(tables([load("l4", "delivered", "aa-d3"), load("l5", "booked", "aa-d1")], []))).toEqual(["aa-d2"]);
   });
@@ -528,6 +578,14 @@ describe("runRoomSync: simulator rooms", () => {
       ],
     };
   };
+
+  it("never reads the room's loads for the clock fallback: every simulator clock names its driver (review 1, minor 2)", async () => {
+    const d = db(SIM_TABLES());
+    await runRoomSync(d.client, A, { now });
+    // loadSimWorld reads the active loads once; the clock step does not read them again.
+    const activeReads = d.queries.filter((q) => q.table === "loads" && q.ops.some((o) => o.name === "in" && o.args[0] === "status"));
+    expect(activeReads).toHaveLength(1);
+  });
 
   it("loads the world, never reads a token, and puts the clock on the load's driver", async () => {
     const d = db(SIM_TABLES());
