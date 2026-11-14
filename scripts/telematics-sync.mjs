@@ -16,23 +16,37 @@
 //   <room id> skipped budget
 
 const ALLOWED_PORTS = new Set(["3200", "3201", "3202"]);
+const USAGE = "usage: npm run telematics:sync -- [--port 3200|3201|3202] [--watch] [--dry-run]";
 
 function refuse(message) {
   console.error(`telematics:sync refuses: ${message}`);
+  console.error(USAGE);
   process.exit(1);
 }
 
+// Every argument must be a known option, or the one value of a single --port:
+// a positional, a short flag, `--port=…` or a second --port is refused, never ignored.
 const args = process.argv.slice(2);
 let port = "3200";
-const at = args.indexOf("--port");
-if (at !== -1) {
-  const value = args[at + 1];
-  if (value === undefined || value.startsWith("--")) refuse("--port needs a value (3200, 3201 or 3202).");
-  if (!ALLOWED_PORTS.has(value)) refuse(`port ${JSON.stringify(value)} is not 3200, 3201 or 3202.`);
-  port = value;
-}
-for (const a of args) {
-  if (a.startsWith("--") && !["--port", "--watch", "--dry-run"].includes(a)) refuse(`unknown option ${a}.`);
+let portSeen = false;
+const flags = new Set();
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
+  if (a === "--port") {
+    if (portSeen) refuse("--port is given more than once.");
+    portSeen = true;
+    const value = args[i + 1];
+    if (value === undefined || value.startsWith("--")) refuse("--port needs a value (3200, 3201 or 3202).");
+    if (!ALLOWED_PORTS.has(value)) refuse(`port ${JSON.stringify(value)} is not 3200, 3201 or 3202.`);
+    port = value;
+    i++;
+  } else if (a === "--watch" || a === "--dry-run") {
+    flags.add(a);
+  } else if (a.startsWith("--")) {
+    refuse(`unknown option ${a}.`);
+  } else {
+    refuse(`unexpected argument ${JSON.stringify(a)}.`);
+  }
 }
 
 try {
@@ -45,7 +59,7 @@ if (!secret || secret.trim() === "") refuse("CRON_SECRET is not set (npm run env
 
 const target = `http://localhost:${port}/api/telematics/sync`;
 console.log(`POST ${target}`);
-if (args.includes("--dry-run")) process.exit(0);
+if (flags.has("--dry-run")) process.exit(0);
 
 function line(r) {
   if (r.skipped) return `${r.organizationId} skipped ${r.skipped}`;
@@ -78,7 +92,7 @@ async function sweep() {
   return true;
 }
 
-if (args.includes("--watch")) {
+if (flags.has("--watch")) {
   for (;;) {
     console.log(`── ${new Date().toISOString()}`);
     await sweep();

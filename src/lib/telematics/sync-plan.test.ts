@@ -240,6 +240,6 @@ describe("syncErrorText", () => {
     }
     expect(syncErrorText("unavailable")).toBe("Samsara is not answering. The next sync will try again.");
     expect(syncErrorText("licence")).toMatch(/not licensed, or the token lacks access/);
-    expect(errorMessage("telematics_cooldown")).toBe("A sync just ran. Try again in a few seconds.");
+    expect(errorMessage("telematics_cooldown")).toBe("Synced a moment ago. Try again in a few seconds.");
   });
 });

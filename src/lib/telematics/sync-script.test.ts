@@ -47,4 +47,22 @@ describe("scripts/telematics-sync.mjs", () => {
     const r = run(["--dry-run"], { CRON_SECRET: "  " });
     expect(r.status).toBe(1);
   });
+
+  // Task 6 ruling 10: anything that is not a known option is refused with a usage line, never ignored.
+  it.each([
+    ["a positional argument", ["--dry-run", "http://localhost:3000"]],
+    ["a short flag", ["--dry-run", "-p", "3000"]],
+    ["a second --port", ["--dry-run", "--port", "3200", "--port", "3000"]],
+    ["a second --port with the same value", ["--dry-run", "--port", "3201", "--port", "3201"]],
+    ["--port without a value", ["--dry-run", "--port"]],
+    ["--port followed by an option", ["--dry-run", "--port", "--watch"]],
+    ["an option with a value attached", ["--dry-run", "--port=3201"]],
+  ])("refuses %s with a usage line, before any request", (_what, args) => {
+    const r = run(args);
+    expect(r.status, r.out).toBe(1);
+    expect(r.out).toMatch(/refuses/);
+    expect(r.out).toContain("usage: npm run telematics:sync -- [--port 3200|3201|3202] [--watch] [--dry-run]");
+    expect(r.out).not.toContain("POST ");
+    expect(r.out).not.toContain(SECRET);
+  });
 });

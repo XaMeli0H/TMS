@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { buttonClass } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
@@ -25,8 +25,8 @@ export interface StatusDialogProps {
   updatedAt: string;
   closeHref: string;
   returnTo: string;
-  /** The server's clock when the dialog was rendered (ISO). */
-  now: string;
+  /** A booked load without its driver or truck: the dialog says so and links to the crew (`assign=1`) instead of offering "Mark assigned". */
+  assignCrewHref: string | null;
   /** The next step, its time zone (the stop it acts on) and the latest stamp on the load; null when there is none. */
   next: { label: string; zone: string; zoneLabel: string; latest: string | null; blocked: string | null } | null;
   /** The route cannot be travelled: one plain line instead of a step. */
@@ -40,51 +40,81 @@ export interface StatusDialogProps {
 }
 
 const TICK_MS = 15_000;
+const MINUTE_MS = 60_000;
 const billingLabel = (b: string) => BILLING_STATUSES.find((x) => x.value === b)?.label ?? b;
 
 /**
- * The step's time. Untouched, it shows "now" in the stop's zone (never before
- * the latest stamp, kept current while the dialog is open, corrected for the
- * browser's clock skew) and posts that instant as `at` (ISO with Z), so a time
- * in the repeated hour of a fall-back night is never re-read from a local
- * string. Once edited it posts only `at_local`, which the server reads in the
- * same zone. Never both; never `at_tz`.
+ * The browser's clock, to the minute, as an external store: it ticks every
+ * 15 seconds and whenever the window regains focus, the page becomes visible
+ * again or is restored from the back/forward cache. Nothing comes from the
+ * server's render time (fix round 1, ruling 2). The server snapshot is null:
+ * the server and the hydrating client both render an empty field, then the
+ * client shows its own current time, so a restored or slow page never shows
+ * an old time and never mismatches.
  */
-function StepTime({ next, serverNow, posted, error }: { next: NonNullable<StatusDialogProps["next"]>; serverNow: string; posted: FormState["values"]; error?: string }) {
+function subscribeClock(onChange: () => void): () => void {
+  const t = setInterval(onChange, TICK_MS);
+  const onVisible = () => {
+    if (document.visibilityState === "visible") onChange();
+  };
+  window.addEventListener("focus", onChange);
+  window.addEventListener("pageshow", onChange);
+  document.addEventListener("visibilitychange", onVisible);
+  return () => {
+    clearInterval(t);
+    window.removeEventListener("focus", onChange);
+    window.removeEventListener("pageshow", onChange);
+    document.removeEventListener("visibilitychange", onVisible);
+  };
+}
+const clockMinute = () => Math.floor(Date.now() / MINUTE_MS) * MINUTE_MS;
+const noClock = () => null;
+
+/** "Now", never before the latest stamp on the load. */
+const notBefore = (t: number, latest: number | null) => (latest !== null && latest > t ? latest : t);
+
+/** Which step a time was entered for: an entered time never carries over to another step (fix round 1, ruling 4). */
+const stepKeyOf = (next: NonNullable<StatusDialogProps["next"]>) => `${next.label}|${next.zone}`;
+
+/** The default the field shows at instant `t`: the browser's now, never before the latest stamp, in the step's zone, to the minute. */
+const defaultAt = (t: number, latest: number | null, zone: string) => {
+  const instant = new Date(notBefore(t, latest)).toISOString();
+  return { instant, local: utcToZonedLocal(instant, zone) };
+};
+
+/**
+ * The step's time (fix round 2).
+ *
+ * Until the user's first input it shows the live default (the browser's now in
+ * the stop's zone, never before the latest stamp) and keeps ticking, focused
+ * or not; the field has no name and the form carries a hidden `at`. From the
+ * first input on it holds what the user entered and posts it as `at_local`;
+ * an empty value while editing (a cleared segment of the native control) is
+ * kept as it is, and only on blur does an empty field return to the live
+ * default. Which of `at` and `at_local` is sent is decided at submit
+ * (NextStepForm's `submit`), never here.
+ */
+function StepTime({ next, posted, error }: { next: NonNullable<StatusDialogProps["next"]>; posted: FormState["values"]; error?: string }) {
   const latest = next.latest === null ? null : Date.parse(next.latest);
-  const [now, setNow] = useState(() => Date.parse(serverNow));
-  const [touched, setTouched] = useState(posted?.at_local !== undefined);
-  const [local, setLocal] = useState(posted?.at_local ?? "");
-
-  useEffect(() => {
-    if (touched) return;
-    const skew = Date.parse(serverNow) - Date.now();
-    const tick = () => setNow(Date.now() + skew);
-    tick();
-    const t = setInterval(tick, TICK_MS);
-    return () => clearInterval(t);
-  }, [touched, serverNow]);
-
-  const instant = new Date(latest !== null && latest > now ? latest : now).toISOString();
-  const shown = touched ? local : utcToZonedLocal(instant, next.zone);
-  const max = utcToZonedLocal(new Date(now + FUTURE_TOLERANCE_MS).toISOString(), next.zone);
-  const floor = Math.max(now - MAX_PAST_MS, latest ?? -Infinity);
-  const min = utcToZonedLocal(new Date(floor).toISOString(), next.zone);
+  const live = useSyncExternalStore(subscribeClock, clockMinute, noClock);
+  const [typed, setTyped] = useState<string | null>(() => (posted?.at_local ? posted.at_local : null));
+  const shown = live === null ? null : defaultAt(live, latest, next.zone);
+  const local = (iso: number) => utcToZonedLocal(new Date(iso).toISOString(), next.zone);
 
   return (
     <>
-      {touched ? null : <input type="hidden" name="at" value={instant} />}
+      {typed === null && shown !== null ? <input type="hidden" name="at" value={shown.instant} /> : null}
       <Field label={`Time (${next.zoneLabel})`} name="step-at" error={error} hint="Change it when the step happened earlier.">
         <Input
           id="step-at"
           type="datetime-local"
-          name={touched ? "at_local" : undefined}
-          value={shown}
-          min={min}
-          max={max}
-          onChange={(e) => {
-            setTouched(true);
-            setLocal(e.target.value);
+          name={typed === null ? undefined : "at_local"}
+          value={typed ?? shown?.local ?? ""}
+          min={live === null ? undefined : local(Math.max(live - MAX_PAST_MS, latest ?? -Infinity))}
+          max={live === null ? undefined : local(live + FUTURE_TOLERANCE_MS)}
+          onChange={(e) => setTyped(e.target.value)}
+          onBlur={() => {
+            if (typed === "") setTyped(null);
           }}
         />
       </Field>
@@ -94,17 +124,48 @@ function StepTime({ next, serverNow, posted, error }: { next: NonNullable<Status
 
 function NextStepForm({ p }: { p: StatusDialogProps & { next: NonNullable<StatusDialogProps["next"]> } }) {
   const { state, formAction, version } = useLoadAction(advanceLoad, p.updatedAt);
+  const latest = p.next.latest === null ? null : Date.parse(p.next.latest);
+  const stepKey = stepKeyOf(p.next);
+  // The step the last answer belongs to: an entered time is restored only for it (fix round 1, ruling 4).
+  const [answeredStep, setAnsweredStep] = useState<string | null>(null);
+  /**
+   * Every way of submitting (the button, Enter in the field or elsewhere,
+   * requestSubmit) runs this, and it decides what is posted from what the
+   * field shows against the live default of this moment (fix round 2,
+   * ruling 1): equal, empty or untouched → `at`, the submit instant (same
+   * clamp), and no `at_local`; anything else → the shown value as `at_local`
+   * and no `at`. Never both; never `at_tz`.
+   */
+  const submit = (form: FormData) => {
+    const t = Date.now();
+    const now = defaultAt(t, latest, p.next.zone);
+    const shown = form.get("at_local");
+    if (typeof shown === "string" && shown !== "" && shown !== now.local) {
+      form.delete("at");
+    } else {
+      form.delete("at_local");
+      form.set("at", now.instant);
+    }
+    form.delete("at_tz");
+    setAnsweredStep(stepKey);
+    return formAction(form);
+  };
+  const reasonId = "step-blocked";
   return (
-    <form action={formAction} noValidate className="flex flex-col gap-3">
+    <form action={submit} noValidate className="flex flex-col gap-3">
       <LoadFormIds loadId={p.loadId} version={version} returnTo={p.returnTo} />
       <FormAlert state={state} fields={["at_local"]} />
-      <div key={JSON.stringify(state.values ?? null)}>
-        <StepTime next={p.next} serverNow={p.now} posted={state.values} error={fieldError(state, "at_local")} />
+      <div key={`${stepKey}|${JSON.stringify(state.values ?? null)}`}>
+        <StepTime next={p.next} posted={answeredStep === stepKey ? state.values : undefined} error={fieldError(state, "at_local")} />
       </div>
-      {p.next.blocked ? <p className="m-0 font-semibold text-bad">{errorMessage(p.next.blocked)} Reassign before the next step.</p> : null}
+      {p.next.blocked ? (
+        <p id={reasonId} className="m-0 font-semibold text-bad">
+          {errorMessage(p.next.blocked)} Reassign before the next step.
+        </p>
+      ) : null}
       <div className="flex justify-end">
         {p.next.blocked ? (
-          <button type="submit" disabled className={buttonClass("primary")}>
+          <button type="submit" disabled aria-describedby={reasonId} className={buttonClass("primary")}>
             {p.next.label}
           </button>
         ) : (
@@ -181,6 +242,14 @@ function BillingFields({ billing, state }: { billing: NonNullable<StatusDialogPr
 export function StatusDialog(p: StatusDialogProps) {
   const sections = [
     p.next ? <NextStepForm key="next" p={{ ...p, next: p.next }} /> : null,
+    p.assignCrewHref ? (
+      <div key="assign-crew" className="flex flex-col items-start gap-2">
+        <p className="m-0 text-text2">{errorMessage("crew_required")}</p>
+        <Link href={p.assignCrewHref} scroll={false} className={buttonClass("primary")}>
+          Assign crew
+        </Link>
+      </div>
+    ) : null,
     p.routeBroken ? (
       <p key="route" className="m-0 text-bad">
         The stops need fixing before this load can move: a pickup first, a delivery last.

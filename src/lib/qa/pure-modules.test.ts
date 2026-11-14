@@ -22,6 +22,8 @@ const EXTRA_PURE = [
   "src/lib/telematics/sync-core.ts",
   "src/lib/telematics/secret-store.ts",
   "src/lib/telematics/sync-plan.ts",
+  // Phase 3 Task 6: the settings screen's client components import it.
+  "src/lib/telematics/settings.ts",
 ];
 /** Files of src/lib/loads that are server-only by design. */
 const LOADS_SERVER_ONLY = new Set(["queries.ts", "totals.ts"]);

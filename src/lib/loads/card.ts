@@ -29,14 +29,21 @@ export function machineLoad(d: LoadDetail): MachineLoad {
   };
 }
 
-export const statusLabel = (s: LoadStatus | BillingStatus | string): string => LOAD_STATUSES.find((x) => x.value === s)?.label ?? s;
+export const statusLabel = (s: LoadStatus): string => LOAD_STATUSES.find((x) => x.value === s)?.label ?? s;
 
 /** Billed or paid: the load's money, stops and crew are frozen for everyone (the server answers billing_started / charges_locked). */
 export const billingLocked = (b: BillingStatus): boolean => b === "billed" || b === "paid";
 
 export interface CardOffers {
-  /** The next step (nextStep); null when there is none. Offered only with `edit`. */
+  /** The next step (nextStep); null when there is none. Offered only with `edit`. Never "Mark assigned" without a driver and a truck: see `assignCrew`. */
   next: Step | null;
+  /**
+   * A booked load without its driver or truck: the step would be "Mark
+   * assigned", which the database refuses (crew_required) and which assigning
+   * the crew does by itself (sync_load_assignment). The card leads with
+   * "Assign crew" instead (fix round 1, ruling 1). Offered only with `edit`.
+   */
+  assignCrew: boolean;
   /** Why the next step cannot be taken now: the crew's problem (the button is disabled). */
   nextBlocked: "driver_inactive" | "asset_archived" | null;
   /** The route is not "a pickup first … a delivery last": the load does not move until its stops are fixed. */
@@ -59,28 +66,60 @@ export interface CardOffers {
 export function cardOffers(d: LoadDetail, can: CardRights): CardOffers {
   const l = d.load;
   const m = machineLoad(d);
-  const step = can.edit ? nextStep(m) : null;
+  const candidate = can.edit ? nextStep(m) : null;
+  const assignCrew = candidate?.action === "assign" && (l.driver_id === null || l.truck_id === null);
+  const step = assignCrew ? null : candidate;
   const b = can.edit ? stepBack(m) : null;
   const billing = can.bill && l.status === "delivered" ? BILLING_TRANSITIONS[l.billing_status] : [];
   const back = b && b.ok ? b.to : null;
   return {
     next: step,
+    assignCrew,
     nextBlocked: step ? crewProblem(l) : null,
     routeBroken: l.status !== "delivered" && l.status !== "cancelled" && !routeIsValid(d.stops),
     back,
     backRefusal: b && !b.ok && b.code === "billing_started" ? "billing_started" : null,
     billing,
-    status: step !== null || back !== null || billing.length > 0,
+    status: step !== null || assignCrew || back !== null || billing.length > 0,
     cancel: can.edit && canCancel(l.status),
-    edit: can.edit && l.status !== "cancelled",
+    // Billed or paid: everything but the notes is frozen; the lock line says why (fix round 1, ruling 5).
+    edit: can.edit && l.status !== "cancelled" && !billingLocked(l.billing_status),
     assign: can.edit && l.status !== "cancelled" && !billingLocked(l.billing_status),
   };
 }
 
-/** The zone a step's time is entered in: the place of the stop it acts on; the first stop for "Mark assigned" and "Start trip"; else the room's. */
+/** The place zone of `stopId`, or of the first stop for "first"; null when there is no such stop. */
+function stopZone(stops: LoadDetail["stops"], stopId: string | "first"): string | null {
+  const stop = stopId === "first" ? stops[0] : stops.find((s) => s.id === stopId);
+  return stop?.place_timezone ?? null;
+}
+
+/**
+ * The zone a step's time is entered in: the place of the stop it acts on; the
+ * first stop for "Mark assigned" and "Start trip"; else the room's. The
+ * history shows each event in the same zone (`eventZone`).
+ */
 export function stepZone(d: LoadDetail, step: Step, roomTz: string): string {
-  const stop = step.stopId ? d.stops.find((s) => s.id === step.stopId) : d.stops[0];
-  return stop?.place_timezone ?? d.load.current_stop_tz ?? roomTz;
+  return stopZone(d.stops, step.stopId ?? "first") ?? d.load.current_stop_tz ?? roomTz;
+}
+
+/**
+ * The zone a history line is shown in, by the rule of `stepZone` (fix round 1,
+ * ruling 6): an event at a stop in that stop's zone; "Assigned" and the start
+ * of the trip, which carry no stop, in the first stop's zone where they were
+ * entered; everything else (creation, steps back without a stop, cancel,
+ * billing) in the room's zone.
+ */
+export function eventZone(
+  stops: LoadDetail["stops"],
+  e: { field: string; from_status: string | null; to_status: string; stop_id: string | null; note: string | null },
+  roomTz: string,
+): string {
+  if (e.stop_id) return stopZone(stops, e.stop_id) ?? roomTz;
+  const forward = e.field === "status" && !isStepBack(e);
+  const assigned = forward && e.to_status === "assigned" && (e.from_status === null || e.from_status === "booked");
+  const started = forward && e.to_status === "en_route_to_shipper" && e.from_status === "assigned";
+  return (assigned || started ? stopZone(stops, "first") : null) ?? roomTz;
 }
 
 /** "Pacific time" for America/Los_Angeles; the zone's generic English name otherwise; the IANA name as a last resort. */

@@ -26,7 +26,22 @@ export function NextStepState({ updatedAt, children }: { updatedAt: string; chil
  * no time (the database stamps its own clock). Every refusal is shown under
  * the button. Disabled while the crew cannot take the step.
  */
-export function NextStepButton({ loadId, updatedAt, label, returnTo, disabled = false }: { loadId: string; updatedAt: string; label: string; returnTo: string; disabled?: boolean }) {
+export function NextStepButton({
+  loadId,
+  updatedAt,
+  label,
+  returnTo,
+  disabled = false,
+  describedBy,
+}: {
+  loadId: string;
+  updatedAt: string;
+  label: string;
+  returnTo: string;
+  disabled?: boolean;
+  /** The id of the line that says why the button is disabled. */
+  describedBy?: string;
+}) {
   const own = useLoadAction(advanceLoad, updatedAt);
   const { state, formAction, version } = useContext(Ctx) ?? own;
   const codes = formLevelCodes(state, []);
@@ -34,7 +49,7 @@ export function NextStepButton({ loadId, updatedAt, label, returnTo, disabled = 
     <form action={formAction} className="mt-1.5 flex flex-col items-start gap-1">
       <LoadFormIds loadId={loadId} version={version} returnTo={returnTo} />
       {disabled ? (
-        <Button type="submit" size="sm" disabled>
+        <Button type="submit" size="sm" disabled aria-describedby={describedBy}>
           {label}
         </Button>
       ) : (

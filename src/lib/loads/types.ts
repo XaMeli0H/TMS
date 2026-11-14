@@ -18,7 +18,7 @@ export interface PlaceOption {
 export interface LoadFormOptions {
   /** Neither terminated nor archived; truck_id and trailer_id are the driver's current units (open assignments). */
   drivers: { id: string; name: string; driver_number: string; truck_id: string | null; trailer_id: string | null }[];
-  /** Not archived; holder_name is the driver who holds the truck; last_drop is the last delivery place of its latest non-cancelled load. */
+  /** Not archived; holder_name is the driver who holds the truck; last_drop is the last delivery place of its latest non-cancelled load (other than the load being edited, when one is given). */
   trucks: { id: string; unit_number: string; holder_name: string | null; last_drop: { lat: number; lng: number } | null }[];
   trailers: { id: string; unit_number: string; holder_name: string | null }[];
   /** Active members of the room. */

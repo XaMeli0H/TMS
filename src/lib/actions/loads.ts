@@ -8,7 +8,7 @@ import { assertModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import { safeNextPath } from "@/lib/auth/safe-next";
 import { recordAuditEvent } from "@/lib/audit/log";
-import { zonedTimeToUtc } from "@/lib/format/datetime";
+import { utcToZonedLocal, zonedTimeToUtc } from "@/lib/format/datetime";
 import { loadErrorCode, loadFailure } from "@/lib/loads/db-errors";
 import { parseLoadForm, rowIndexes } from "@/lib/loads/form";
 import { estimateEmptyMiles, estimateLoadedMiles } from "@/lib/loads/miles";
@@ -198,11 +198,12 @@ export async function saveLoad(_prev: FormState, form: FormData): Promise<FormSt
       );
       const charges = await readOne<StoredCharge[]>(
         "charges read",
-        supabase.from("load_charges").select("id, kind, amount_cents, description").eq("organization_id", organizationId).eq("load_id", t.id).order("created_at").order("id").limit(100),
+        supabase.from("load_charges").select("id, kind, amount_cents, description").eq("organization_id", organizationId).eq("load_id", t.id).order("sequence").limit(100),
       );
       before = { load, stops: stops ?? [], charges: charges ?? [] };
     }
-    if (v.empty_mi !== null && v.truck_id !== null) options = await getLoadFormOptions(organizationId);
+    // On an edit the truck's last drop leaves out this load, as the edit dialog's options do.
+    if (v.empty_mi !== null && v.truck_id !== null) options = await getLoadFormOptions(organizationId, t?.id ?? null);
   } catch {
     return { error: "save_failed", values };
   }
@@ -213,6 +214,25 @@ export async function saveLoad(_prev: FormState, form: FormData): Promise<FormSt
     if (Object.keys(errors).length > 0) {
       return { fieldErrors: Object.fromEntries(Object.entries(errors).map(([k, c]) => [fieldOf(k), c])), values };
     }
+  }
+
+  // A stored window the form showed unchanged keeps its instant (fix round 1, ruling 6): the
+  // posted local text of a stop whose place did not change equals the stored instant in that
+  // place's zone, so converting it again could only move it (the repeated fall-back hour
+  // reads back as the earlier instant). The zone is the server's own read of the place.
+  if (before) {
+    const stored = new Map(before.stops.map((st) => [st.id, st]));
+    v.stops.forEach((st, i) => {
+      const was = st.id === null ? undefined : stored.get(st.id);
+      const tz = placeById.get(st.place_id)?.timezone;
+      if (!was || was.place_id !== st.place_id || tz === undefined) return;
+      const posted = (k: "start_local" | "end_local") => {
+        const raw = form.get(`stops.${stopRows[i]}.${k}`);
+        return typeof raw === "string" ? raw.trim() : "";
+      };
+      if (posted("start_local") === utcToZonedLocal(was.appointment_start, tz)) st.appointment_start = was.appointment_start;
+      if (was.appointment_end !== null && posted("end_local") === utcToZonedLocal(was.appointment_end, tz)) st.appointment_end = was.appointment_end;
+    });
   }
 
   // Estimates: the form fills the miles from coordinates; a typed value is not an estimate.
@@ -264,8 +284,12 @@ export async function saveLoad(_prev: FormState, form: FormData): Promise<FormSt
       [x.id, x.stop_type, x.place_id, Date.parse(x.appointment_start), x.appointment_end === null ? null : Date.parse(x.appointment_end), x.reference, x.notes];
     if (JSON.stringify(before.stops.map(stopKey)) !== JSON.stringify(v.stops.map(stopKey))) changes.stops = { from: before.stops.length, to: v.stops.length };
     const chargeKey = (x: { id: string | null; kind: string; amount_cents: number; description: string | null }) => [x.id, x.kind, x.amount_cents, x.description];
-    if (JSON.stringify(before.charges.map(chargeKey)) !== JSON.stringify(v.charges.map(chargeKey))) {
-      changes.charges = { from: before.charges.reduce((a, c) => a + c.amount_cents, 0), to: v.charges.reduce((a, c) => a + c.amount_cents, 0) };
+    const beforeKeys = before.charges.map((c) => JSON.stringify(chargeKey(c)));
+    const afterKeys = v.charges.map((c) => JSON.stringify(chargeKey(c)));
+    if (JSON.stringify(beforeKeys) !== JSON.stringify(afterKeys)) {
+      // The same charges in another order is a reorder, not a change of money.
+      const sameSet = JSON.stringify([...beforeKeys].sort()) === JSON.stringify([...afterKeys].sort());
+      changes.charges = sameSet ? { reordered: true } : { from: before.charges.reduce((a, c) => a + c.amount_cents, 0), to: v.charges.reduce((a, c) => a + c.amount_cents, 0) };
     }
     failed = await audited(supabase, organizationId, loadId, "update", { changes }, values);
   } else {

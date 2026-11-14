@@ -1,31 +1,31 @@
 import { DetailSection } from "@/components/masterdata/detail-blocks";
 import { formatDayTime } from "@/lib/format/datetime";
-import { isRecordedLate, isStepBack, statusLabel } from "@/lib/loads/card";
+import { eventZone, isRecordedLate, isStepBack, statusLabel } from "@/lib/loads/card";
 import { BILLING_STATUSES } from "@/lib/loads/model";
-import type { LoadEventView, LoadStopView } from "@/types/database";
+import type { LoadEventView, LoadStatus, LoadStopView } from "@/types/database";
 
 /** "At shipper", "Back to En route to receiver", "Billing: Ready to bill". */
 export function eventTitle(e: LoadEventView): string {
   if (e.field === "billing_status") return `Billing: ${BILLING_STATUSES.find((b) => b.value === e.to_status)?.label ?? e.to_status}`;
-  const label = statusLabel(e.to_status);
+  const label = statusLabel(e.to_status as LoadStatus);
   return isStepBack(e) ? `Back to ${label}` : label;
 }
 
 /**
  * The "Status history" section, newest first (as getLoadDetail reads it).
- * Each step at the time it happened, in the zone of the stop it acted on (the
- * room's zone for steps without a stop), with who recorded it as the view
+ * Each step at the time it happened, in the zone it was entered in (eventZone:
+ * the stop it acted on; the first stop for "Assigned" and the start of the
+ * trip; the room's zone otherwise), with who recorded it as the view
  * names them; "recorded …" when it was entered more than 5 minutes later;
  * then the note.
  */
 export function LoadHistory({ events, stops, tz }: { events: LoadEventView[]; stops: LoadStopView[]; tz: string }) {
   if (events.length === 0) return null;
-  const zoneOf = (e: LoadEventView) => (e.stop_id ? stops.find((s) => s.id === e.stop_id)?.place_timezone : undefined) ?? tz;
   return (
     <DetailSection title="Status history">
       <ol className="m-0 flex list-none flex-col gap-2 p-0">
         {events.map((e) => {
-          const z = zoneOf(e);
+          const z = eventZone(stops, e, tz);
           const meta = [formatDayTime(e.occurred_at, z), e.actor_name].filter(Boolean).join(" · ");
           return (
             <li key={e.id}>
