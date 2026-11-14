@@ -30,6 +30,16 @@
 // name is neutral but which the caller filled from the request; and
 // `.eq("organization_id", <value>)` is still not traced (rule 2 checks only
 // that the filter is there).
+// Fix round 2: a parameter of an export of a "use server" file is not an
+// accepted source (it comes from the client), and neither is a parameter of a
+// callback, an inner function or an event handler. A function passed straight
+// to the call that initialises a top-level const (`export const x =
+// cache(async (organizationId) => …)`, src/lib/loads/queries.ts) counts as
+// top level: the wrapper is trusted not to supply the room itself. Calls are found only as `<x>.rpc("<name>", …)`: an
+// element access (`db["rpc"](…)`), a destructured `rpc`, `.rpc.bind(…)` or
+// `.call(…)` is not seen. Names are resolved by function, not by block: a
+// `const` in a nested block can stand in for a same-named one elsewhere in the
+// function, and a parameter reassigned in the body still counts.
 //
 // Parsing uses the TypeScript compiler API, so comments and strings cannot fool it.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -245,7 +255,63 @@ function bindingNames(name: ts.BindingName, out: Set<string>): Set<string> {
   return out;
 }
 
-const isParam = (name: string, fns: ts.FunctionLikeDeclaration[]) => fns.some((f) => f.parameters.some((p) => bindingNames(p.name, new Set()).has(name)));
+/** True when the file's first statement is the "use server" directive: its exports are public endpoints. */
+function isActionFile(sf: ts.SourceFile): boolean {
+  const first = sf.statements[0];
+  return !!first && ts.isExpressionStatement(first) && ts.isStringLiteral(first.expression) && first.expression.text === "use server";
+}
+
+/**
+ * The statement that declares `f` at the top of its file, or null when `f` is nested (a callback,
+ * an inner function, a method, an event handler). Fix round 2, addendum: a function passed directly
+ * as an argument to a call that initialises a top-level `const` (`export const x = cache(async
+ * (organizationId) => …)`) counts as top level; the wrapper is trusted not to supply the room itself.
+ */
+function topLevelStatement(f: ts.FunctionLikeDeclaration): ts.Statement | null {
+  const p = f.parent;
+  if (ts.isFunctionDeclaration(f) && ts.isSourceFile(p)) return f;
+  if (ts.isExportAssignment(p) && ts.isSourceFile(p.parent)) return p;
+  // `const x = wrap(fn)`: the declaration is the call's parent.
+  const decl = ts.isCallExpression(p) && p.arguments.includes(f as ts.Expression) ? p.parent : p;
+  const init = decl === p ? f : p;
+  if (ts.isVariableDeclaration(decl) && decl.initializer === init) {
+    const list = decl.parent;
+    const stmt = list?.parent;
+    if (stmt && ts.isVariableStatement(stmt) && ts.isSourceFile(stmt.parent) && (decl === p || ts.getCombinedNodeFlags(list) & ts.NodeFlags.Const)) return stmt;
+  }
+  return null;
+}
+
+/** The function's name as the file exports it: `export function`, `export const`, `export default`, or a later `export { name }`. */
+function isExported(f: ts.FunctionLikeDeclaration, stmt: ts.Statement): boolean {
+  if (ts.isExportAssignment(stmt)) return true;
+  if (ts.canHaveModifiers(stmt) && (ts.getModifiers(stmt) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) return true;
+  const decl = ts.isVariableStatement(stmt) ? stmt.declarationList.declarations[0] : undefined;
+  const name = ts.isFunctionDeclaration(f) ? f.name?.text : decl && ts.isIdentifier(decl.name) ? decl.name.text : undefined;
+  if (!name) return false;
+  return stmt.getSourceFile().statements.some(
+    (st) => ts.isExportDeclaration(st) && !!st.exportClause && ts.isNamedExports(st.exportClause) && st.exportClause.elements.some((e) => (e.propertyName ?? e.name).text === name),
+  );
+}
+
+/**
+ * Fix round 2, item 3 and its addendum: the innermost function that binds the name decides. Its
+ * parameter is an accepted source of the room only when that function is declared at the top of
+ * its file (topLevelStatement: a declaration, a top-level const's function, or a function passed
+ * straight to the call that initialises a top-level const, the cache(fn) shape) and is not an
+ * export of a "use server" file (that parameter comes from the client: a bound room id is only
+ * compared, never passed on). A callback, an inner function or an event handler is refused: the
+ * scanner cannot see what it is called with.
+ */
+function isParam(name: string, fns: ts.FunctionLikeDeclaration[]): boolean {
+  for (const f of fns) {
+    if (!f.parameters.some((p) => bindingNames(p.name, new Set()).has(name))) continue;
+    const stmt = topLevelStatement(f);
+    if (!stmt) return false;
+    return !(isActionFile(stmt.getSourceFile()) && isExported(f, stmt));
+  }
+  return false;
+}
 
 /** The initialiser of a `const <name> = …` declared in one of the functions (its own scope or a nested block), or undefined. */
 function constInitializer(name: string, fns: ts.FunctionLikeDeclaration[]): ts.Expression | undefined {
@@ -405,6 +471,16 @@ describe("the scanner itself (non-vacuity)", () => {
     "a name from outside any function": 'const organizationId = process.argv[2];\nawait db.rpc("advance_load", { p_org: organizationId });',
     "a const copied from an unknown variable": 'export async function a() {\n  const org = globalRoom;\n  await db.rpc("advance_load", { p_org: org });\n}',
     "an unrelated property of the session": 'export async function a() {\n  const s = await requireSession();\n  await db.rpc("advance_load", { p_org: s.userId });\n}',
+    // ── fix round 2, item 3 ──
+    "a parameter of an exported action (it comes from the client)": '"use server";\nexport async function act(orgId: string) {\n  await assertModule("loads", "edit");\n  await db.rpc("advance_load", { p_org: orgId });\n}',
+    "a property of an exported action's parameter": '"use server";\nexport const act = async (ctx: { organizationId: string }) => {\n  await db.rpc("advance_load", { p_org: ctx.organizationId });\n};',
+    "a const copied from an exported action's parameter": '"use server";\nexport default async function act(roomId: string) {\n  const org = roomId;\n  await db.rpc("advance_load", { p_org: org });\n}',
+    // ── fix round 2, addendum: callback and inner-function parameters ──
+    "a parameter of a callback": 'export async function a(rows: string[]) {\n  await Promise.all(rows.map((org) => db.rpc("advance_load", { p_org: org })));\n}',
+    "a parameter of an inner function": 'export async function a(ids: string[]) {\n  async function one(organizationId: string) {\n    await db.rpc("advance_load", { p_org: organizationId });\n  }\n  for (const id of ids) await one(id);\n}',
+    "a parameter of an event handler": 'export function Panel() {\n  const onPick = async (room: { organizationId: string }) => db.rpc("load_form_options", { p_org: room.organizationId });\n  return onPick;\n}',
+    "a function passed to a call that is not a top-level const": 'export function a() {\n  const get = cache(async (organizationId: string) => db.rpc("load_form_options", { p_org: organizationId }));\n  return get;\n}',
+    "a wrapped function exported from an action file": '"use server";\nexport const act = cache(async (organizationId: string) => db.rpc("load_form_options", { p_org: organizationId }));',
   };
   for (const [label, src] of Object.entries(FROM_REQUEST)) {
     it(`flags a room argument from ${label}`, () => {
@@ -423,6 +499,12 @@ describe("the scanner itself (non-vacuity)", () => {
       'export async function a(ctx: Ctx) {\n  await db.rpc("release_equipment", { p_organization_id: ctx.organizationId });\n}',
       'export async function a(ctx: Ctx) {\n  const organizationId = ctx.organizationId;\n  await db.rpc("release_equipment", { p_organization_id: organizationId });\n}',
       'export async function a(organizationId: string) {\n  const org = organizationId;\n  await db.rpc("claim_telematics_sync", { p_org: org });\n}',
+      '"use server";\nasync function helper(organizationId: string) {\n  await db.rpc("load_form_options", { p_org: organizationId });\n}\nexport async function act() {\n  const s = await assertModule("loads", "edit");\n  await helper(s.organization.id);\n}',
+      '"use server";\nexport async function act() {\n  const s = await assertModule("loads", "edit");\n  const organizationId = s.organization.id;\n  await Promise.all([1, 2].map(() => db.rpc("advance_load", { p_org: organizationId })));\n}',
+      'export const helper = async (organizationId: string) => db.rpc("load_form_options", { p_org: organizationId });',
+      // the cache(fn) shape of src/lib/loads/queries.ts: the wrapper is trusted not to supply the room itself
+      'export const getOptions = cache(async (organizationId: string, excludeId: string | null = null) => {\n  return supabase.rpc("load_form_options", { p_org: organizationId, p_exclude_load_id: excludeId });\n});',
+      'const getOptions = cache(async (org: string) => db.rpc("load_filter_customers", { p_org: org }));',
       'export async function a(input: Input) {\n  await svc.rpc("invite_issue", { p_user_id: u, p_org: input.room });\n}',
       'export async function a(session: OrgSessionContext) {\n  await db.rpc("load_filter_customers", { p_org: session.organization.id });\n}',
     ];
