@@ -189,3 +189,18 @@ describe("billingSwitchedOff", () => {
     expect(billingSwitchedOff({ isPlatformAdmin: false, organization: null, member: null })).toBe(false);
   });
 });
+
+describe("cardOffers: a delivered load whose crew can no longer haul it (fix round 2, ruling 1)", () => {
+  const delivered = (patch: Partial<LoadListRow>) => load({ status: "delivered", delivered_at: at(2, "10:00"), ...patch }, onRoute("delivered"));
+
+  it("offers no step back that will be refused, and says why (the crew's code)", () => {
+    expect(offers(delivered({ truck_archived_at: at(3, "09:00") }), EDIT)).toBe("backRefusal:asset_archived edit assign");
+    expect(offers(delivered({ trailer_id: "r1", trailer_archived_at: at(3, "09:00") }), EDIT)).toBe("backRefusal:asset_archived edit assign");
+    expect(offers(delivered({ driver_status: "terminated" }), EDIT)).toBe("backRefusal:driver_inactive edit assign");
+    expect(offers(delivered({}), EDIT)).toBe("back:at_receiver status edit assign");
+  });
+
+  it("billing first: a billed load says billing, not the crew", () => {
+    expect(cardOffers(delivered({ billing_status: "billed", truck_archived_at: at(3, "09:00") }), EDIT).backRefusal).toBe("billing_started");
+  });
+});

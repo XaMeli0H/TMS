@@ -13,6 +13,7 @@ import { advanceLoad, setLoadBillingStatus, stepBackLoad } from "@/lib/actions/l
 import { errorMessage } from "@/lib/errors/messages";
 import { utcToZonedLocal } from "@/lib/format/datetime";
 import { billingNoteRequired } from "@/lib/loads/billing";
+import { backCrewHint } from "@/lib/loads/card";
 import { BILLING_STATUSES } from "@/lib/loads/model";
 import { FUTURE_TOLERANCE_MS, MAX_PAST_MS } from "@/lib/loads/status-machine";
 import type { FormState } from "@/lib/masterdata/form";
@@ -258,7 +259,7 @@ export function StatusDialog(p: StatusDialogProps) {
     p.back ? <StepBackForm key="back" p={p} label={p.back} /> : null,
     p.backRefusal ? (
       <p key="back-refusal" className="m-0 text-text2">
-        {errorMessage(p.backRefusal)}
+        {[errorMessage(p.backRefusal), backCrewHint(p.backRefusal)].filter(Boolean).join(" ")}
       </p>
     ) : null,
     p.billing && p.billing.options.length > 0 ? <BillingForm key="billing" p={p} billing={p.billing} /> : null,

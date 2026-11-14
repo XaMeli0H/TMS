@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { DetailSection } from "@/components/masterdata/detail-blocks";
 import { Pill } from "@/components/ui/pill";
-import type { CardOffers } from "@/lib/loads/card";
+import { backCrewHint, type CardOffers } from "@/lib/loads/card";
 import { statusNote } from "@/lib/loads/pickers";
 import { crewProblem } from "@/lib/loads/status-machine";
 import type { LoadListRow } from "@/types/database";
@@ -74,6 +74,7 @@ export function LoadCrew({ load, offers, assignHref, crewExtra }: { load: LoadLi
             Reassign before the next step.
           </p>
         ) : null}
+        {backCrewHint(offers.backRefusal) ? <p className="m-0 font-semibold text-bad">{backCrewHint(offers.backRefusal)}</p> : null}
         {crewExtra}
       </div>
     </DetailSection>

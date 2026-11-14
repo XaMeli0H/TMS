@@ -2,9 +2,10 @@
 // built from audit rows. Pure. Every function here is total: a payload of any
 // shape (a row written by an older version, by hand, or malformed) gives a
 // plain line, never a throw, so one bad row cannot break a record's panel.
-// Field names and actions are shown in plain English for every entity: a
-// label map where one exists, a humanised name otherwise — never a raw column
-// such as dispatcher_member_id, never a bare verb such as "Advance".
+// Field names and actions are shown in plain English for every entity: the
+// entity's label map names its fields, and a key it does not know is only
+// counted ("and 2 other fields") — never a raw column such as
+// dispatcher_member_id, never stored text, never a bare verb such as "Advance".
 // Stored strings (actions, field keys, kinds) are only ever looked up as own
 // properties or Map keys, so a row whose action is "__proto__" or
 // "constructor" is a plain line too; every line is cut at LINE_MAX characters.
@@ -75,17 +76,6 @@ export function defaultAuditFields(entityType: string): FieldLabels {
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-/** "needs_repair" → "Needs repair"; a column name without its id or unit suffix: "dispatcher_member_id" → "Dispatcher", "odometer_mi" → "Odometer miles". */
-export function humanizeField(key: string): string {
-  const t = key
-    .replace(/_member_id$|_id$/, "")
-    .replace(/_mi$/, "_miles")
-    .replace(/_(cents|lb)$/, "")
-    .replace(/[_.]+/g, " ")
-    .trim();
-  return capitalize(t || key);
-}
-
 /** An action nobody labelled: its last dotted part, humanised ("member.link_issued" → "Link issued"). */
 function humanizeAction(action: string): string {
   const last = action.split(".").filter(Boolean).at(-1) ?? action;
@@ -110,8 +100,9 @@ function scalar(v: unknown): string | null {
 function valueName(f: FieldLabels[string], v: unknown, names: RefNames): string | null {
   if (v === null || v === undefined) return "none";
   if (f.options) {
+    // Only a known option is named: stored text never reads as a value.
     const o = f.options.find((x) => x.value === v);
-    return o ? o.label : scalar(v);
+    return o ? o.label : null;
   }
   if (f.ref) return typeof v === "string" ? (names.get(`${f.ref}:${v}`) ?? null) : null;
   return null;
@@ -119,20 +110,29 @@ function valueName(f: FieldLabels[string], v: unknown, names: RefNames): string 
 
 /**
  * Sentences of one update: enum and reference fields with old and new value
- * ("Changed status from Active to Needs repair"), other fields by name
- * ("Changed odometer, notes"). Any shape is accepted: an entry that is not
- * `{ from, to }` or a value that cannot be named is listed by name only; a
- * payload that is not an object gives one plain line.
+ * ("Changed status from Active to Needs repair"), other labelled fields by
+ * name ("Changed odometer, notes"). Only fields of the entity's label map are
+ * named (fix round 2, ruling 2): any other key of `changes` is counted, never
+ * printed — "Changed notes and 2 other fields", "Changed 1 field" — so stored
+ * text cannot pose as a sentence about a field. Hidden fields are skipped.
+ * Any shape is accepted: an entry that is not `{ from, to }` or a value that
+ * cannot be named is listed by name only; a payload that is not an object
+ * gives one plain line.
  */
 export function changeLines(changes: unknown, fields: FieldLabels = {}, names: RefNames = new Map()): string[] {
   if (!isObject(changes)) return ["Changed details"];
   const lines: string[] = [];
   const plain: string[] = [];
+  let other = 0;
   for (const [key, c] of Object.entries(changes)) {
     const f = Object.hasOwn(fields, key) ? fields[key] : undefined;
-    if (f?.hidden) continue;
-    const label = f?.label ?? humanizeField(key);
-    if (f && (f.options || f.ref) && isObject(c) && "from" in c && "to" in c) {
+    if (!f) {
+      other++;
+      continue;
+    }
+    if (f.hidden) continue;
+    const label = f.label;
+    if ((f.options || f.ref) && isObject(c) && "from" in c && "to" in c) {
       const from = valueName(f, c.from, names);
       const to = valueName(f, c.to, names);
       if (from !== null && to !== null) {
@@ -142,7 +142,9 @@ export function changeLines(changes: unknown, fields: FieldLabels = {}, names: R
     }
     plain.push(inSentence(label));
   }
-  if (plain.length) lines.push(`Changed ${plain.join(", ")}`);
+  const fieldsWord = (n: number, others: boolean) => `${n} ${others ? "other " : ""}field${n === 1 ? "" : "s"}`;
+  if (plain.length) lines.push(`Changed ${plain.join(", ")}${other ? ` and ${fieldsWord(other, true)}` : ""}`);
+  else if (other) lines.push(`Changed ${fieldsWord(other, lines.length > 0)}`);
   return lines.length ? lines.map(clip) : ["Changed details"];
 }
 
@@ -213,8 +215,12 @@ function rowLines(e: { action: unknown; payload: unknown }, fields: FieldLabels,
   switch (action) {
     case "create":
       return typeof p.load_number === "string" && p.load_number ? [`Created load ${p.load_number}`] : ["Created"];
-    case "update":
-      return changeLines(p.changes, fields, names);
+    case "update": {
+      // A load's charges put in another order (src/lib/audit/load-changes.ts): a flag beside `changes`.
+      if (p.charges_reordered !== true) return changeLines(p.changes, fields, names);
+      const empty = isObject(p.changes) && Object.keys(p.changes).length === 0;
+      return empty ? ["Reordered the charges"] : [...changeLines(p.changes, fields, names), "Reordered the charges"];
+    }
     case "member.updated":
       return isObject(p.after) ? changeLines(p.after, fields, names) : ["Changed details"];
     case "advance":

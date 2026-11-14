@@ -281,6 +281,23 @@ describe("LoadCard", () => {
     expect(screen.getByRole("link", { name: "Change" })).toHaveAttribute("href", `/loads?tab=active&id=${LOAD_ID}&assign=1`);
   });
 
+  it("a delivered load with an archived unit or an inactive driver: no step back, and the card says to restore the crew (fix round 2, ruling 1)", () => {
+    const delivered = (patch: Partial<LoadListRow>) =>
+      detail({ load: { status: "delivered", delivered_at: "2026-11-16T18:00:00Z", ...patch }, stops: [GROVEPORT, { ...PORTLAND, arrived_at: "2026-11-16T16:00:00Z", departed_at: "2026-11-16T18:00:00Z" }] });
+    let r = card(delivered({ truck_archived_at: "2026-11-17T09:00:00Z" }));
+    expect(screen.getByText("Truck archived")).toBeInTheDocument();
+    expect(screen.getByText("Restore the archived truck or trailer before stepping back.")).toBeInTheDocument();
+    expect(screen.queryByText("Reassign before the next step.")).toBeNull();
+    r.unmount();
+    r = card(delivered({ driver_status: "terminated" }));
+    expect(screen.getByText("Make the driver active again before stepping back.")).toBeInTheDocument();
+    r.unmount();
+    // With billing rights the status dialog opens for billing; it says the same under the billing form.
+    statusDialog(delivered({ trailer_id: "00000000-0000-4000-8000-0000000000e1", trailer_archived_at: "2026-11-17T09:00:00Z" }), { edit: true, bill: true });
+    expect(screen.queryByRole("button", { name: /Step back/ })).toBeNull();
+    expect(screen.getByText("This unit is archived. Restore the archived truck or trailer before stepping back.")).toBeInTheDocument();
+  });
+
   it("says in one muted line when the crew is not active, without blocking (fix wave W2)", () => {
     const { unmount } = card(detail({ load: { driver_status: "suspended" } }));
     const line = screen.getByText("Driver: suspended");

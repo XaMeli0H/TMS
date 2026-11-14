@@ -643,6 +643,37 @@ async function auditCase(ctx) {
     auditRefused(await record(u.ownerA.db, A, { entity: "member", action: "update" }), "invalid_input");
     for (const action of ["create", "update", "archive", "restore"]) ok(await record(u.ownerA.db, A, { entity: "truck", action }));
   });
+  // Fix round 2, ruling 2: an update's changes are column-style keys with {from, to} pairs; nothing else is stored.
+  await check("record_audit_event refuses a changes object with keys that are not column names or values that are not {from, to} pairs", async () => {
+    const pair = { from: "not_ready", to: "paid" };
+    for (const changes of [
+      { "billing status from Not ready to Paid": 1 },
+      { billing_status_from_Not_ready_to_Paid: 1 },
+      { "billing_status ": pair },
+      { " billing_status": pair },
+      { Billing_status: pair },
+      { "1status": pair },
+      { "_status": pair },
+      { "billing-status": pair },
+      { "billing.status": pair },
+      { "billing_status\u200b": pair },
+      { ["a".repeat(64)]: pair },
+      { notes: 1 },
+      { notes: "x" },
+      { notes: null },
+      { notes: [1, 2] },
+      { notes: { from: 1 } },
+      { notes: { to: 1 } },
+      { notes: { from: 1, to: 2, note: "Paid in full" } },
+    ]) {
+      auditRefused(await record(u.ownerA.db, A, { entity: "load", action: "update" }, { p_payload: { changes } }), "invalid_input");
+    }
+    for (const changes of [[], "x", 1, null]) auditRefused(await record(u.ownerA.db, A, { entity: "truck", action: "update" }, { p_payload: { changes } }), "invalid_input");
+    ok(await record(u.ownerA.db, A, { entity: "load", action: "update" }, { p_payload: { changes: { notes: { from: null, to: "x" }, stops: { from: 2, to: 3 }, ["a".repeat(63)]: { from: 1, to: 2 } } } }));
+    ok(await record(u.ownerA.db, A, { entity: "load", action: "update" }, { p_payload: { changes: {}, charges_reordered: true } }));
+    ok(await record(u.ownerA.db, A, { entity: "truck", action: "archive" }, { p_payload: {} }));
+  });
+
   await check("a loads editor without accounting is refused billing_status and its near misses", async () => {
     await setMemberAAccess(ctx, { loads: "edit" });
     try {
@@ -3440,6 +3471,36 @@ async function crewOnLoadCase(ctx) {
     ltOk(await u.ownerA.db.from("trucks").update({ archived_at: null }).eq("id", t2).select("id"), "restore");
     void r;
     void d;
+  });
+
+  // Fix round 2, ruling 1: a delivered load does not return to an active status with crew that cannot haul it.
+  await check("a delivered load whose truck, trailer or driver became unusable afterwards cannot step back (asset_archived / driver_inactive); restored, it can", async () => {
+    const delivered = async () => {
+      const d = await newDriver();
+      const t = await newTruck();
+      const r = await newTrailer();
+      const id = await ltNew(ctx, { extra: { driver_id: d, truck_id: t, trailer_id: r } });
+      await ltWalk(ctx, id, 6);
+      if ((await ltRow(ctx, id)).status !== "delivered") throw new Error("not delivered");
+      return { id, d, t, r };
+    };
+    const truck = await delivered();
+    ltOk(await archive(u.ownerA.db, "trucks", truck.t), "archive the truck of a delivered load");
+    ltRefused(await ltStepBack(ctx, truck.id), "asset_archived");
+    if ((await ltRow(ctx, truck.id)).status !== "delivered") throw new Error("moved");
+    ltOk(await u.ownerA.db.from("trucks").update({ archived_at: null }).eq("id", truck.t).select("id"), "restore");
+    if (ltOk(await ltStepBack(ctx, truck.id)) !== "at_receiver") throw new Error("restored truck: no step back");
+    const trailer = await delivered();
+    ltOk(await archive(u.ownerA.db, "trailers", trailer.r), "archive the trailer");
+    ltRefused(await ltStepBack(ctx, trailer.id), "asset_archived");
+    const driver = await delivered();
+    ltOk(await u.ownerA.db.from("drivers").update({ status: "terminated", terminated_on: "2026-11-01" }).eq("id", driver.d).select("id"), "terminate");
+    ltRefused(await ltStepBack(ctx, driver.id), "driver_inactive");
+    const archivedDriver = await delivered();
+    ltOk(await archive(u.ownerA.db, "drivers", archivedDriver.d), "archive the driver");
+    const res = await ltStepBack(ctx, archivedDriver.id);
+    ltRefused(res, "driver_inactive");
+    if (res.error.details !== "driver_id") throw new Error(`detail ${res.error.details}`);
   });
 
   await check("race, 24 rounds: archiving a truck against assign_load putting it on a booked load — archived and assign refused (asset_archived), or assigned and archive refused (truck_on_active_load)", async () => {

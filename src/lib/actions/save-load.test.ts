@@ -150,6 +150,8 @@ describe("saveLoad, fix round 1", () => {
       saveLoad({}, editForm({ "charges.0.id": C2, "charges.0.kind": "fuel_surcharge", "charges.0.amount": "300.00", "charges.1.id": C1, "charges.1.kind": "linehaul", "charges.1.amount": "2,500.00" })),
     ).rejects.toThrow("NEXT_REDIRECT");
     expect(orderCalls.filter(([t]) => t === "load_charges")).toEqual([["load_charges", "sequence"]]);
-    expect(audit.mock.calls[0][0].payload.changes.charges).toEqual({ reordered: true });
+    // Fix round 2 (ruling 2): `changes` holds {from, to} pairs only; a reorder is a flag beside it.
+    expect(audit.mock.calls[0][0].payload.changes.charges).toBeUndefined();
+    expect(audit.mock.calls[0][0].payload.charges_reordered).toBe(true);
   });
 });

@@ -1712,6 +1712,7 @@ declare
   v_stop uuid;
   v_clear text;
   v_now timestamptz;
+  v_problem text;
 begin
   v := public.lock_load_for_change(p_org, p_load_id, p_expected_updated_at, false);
   if v.status in ('booked', 'cancelled') then
@@ -1770,6 +1771,18 @@ begin
   end if;
   if v_to is null then
     raise exception 'no_previous_step';
+  end if;
+  -- A delivered load returns to an active status only with crew that can haul
+  -- it (fix round 2, ruling 1): the advance's crew check (lock order 2: the
+  -- driver, truck and trailer FOR SHARE, so an archive racing this waits or is
+  -- seen), after the machine's own refusals and before the note, as stepBack
+  -- in status-machine.ts. A step back between active statuses is not judged:
+  -- the load is already on the road with that crew.
+  if v.status = 'delivered' then
+    v_problem := public.load_crew_problem(p_org, v.driver_id, v.truck_id, v.trailer_id);
+    if v_problem is not null then
+      raise exception '%', pg_catalog.split_part(v_problem, ':', 1) using detail = pg_catalog.split_part(v_problem, ':', 2);
+    end if;
   end if;
   if pg_catalog.btrim(coalesce(p_note, '')) = '' then
     raise exception 'note_required';

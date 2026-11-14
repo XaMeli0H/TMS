@@ -1,5 +1,5 @@
 import { TRUCK_FIELDS } from "@/lib/trucks/model";
-import { changeLines, feedLines, humanizeField, LOAD_AUDIT_FIELDS, refKeys } from "./feed";
+import { changeLines, feedLines, LOAD_AUDIT_FIELDS, refKeys } from "./feed";
 
 const RAW = /\b[a-z]+_[a-z_]+\b/; // a column name such as dispatcher_member_id
 const BARE = /^(Advance|Assign|Step back|Billing status|Cancel|Test|Sync|Update)$/;
@@ -17,7 +17,8 @@ describe("changeLines", () => {
     expect(changeLines({ status: null }, TRUCK_FIELDS)).toEqual(["Changed status"]);
     expect(changeLines({ status: { to: "active" } }, TRUCK_FIELDS)).toEqual(["Changed status"]);
     expect(changeLines({ status: { from: { x: 1 }, to: [1] } }, TRUCK_FIELDS)).toEqual(["Changed status"]);
-    expect(changeLines({ status: { from: "warp", to: "active" } }, TRUCK_FIELDS)).toEqual(["Changed status from warp to Active"]);
+    // A value that is not one of the field's options is not printed (stored text never reads as a value).
+    expect(changeLines({ status: { from: "warp", to: "active" } }, TRUCK_FIELDS)).toEqual(["Changed status"]);
     for (const bad of [null, undefined, "x", 3, ["a"], {}]) expect(changeLines(bad, TRUCK_FIELDS)).toEqual(["Changed details"]);
   });
 
@@ -34,7 +35,8 @@ describe("changeLines", () => {
       LOAD_AUDIT_FIELDS,
       new Map([["customer:c1", "Acme Feed"], ["customer:c2", "Harbor Mills"]]),
     );
-    expect(lines).toEqual(["Changed customer from Acme Feed to Harbor Mills", "Changed dispatcher, loaded miles estimate, stops, fuel, some new column"]);
+    // Keys the load's map does not know are never printed by name (fix round 2, ruling 2).
+    expect(lines).toEqual(["Changed customer from Acme Feed to Harbor Mills", "Changed dispatcher, loaded miles estimate, stops and 2 other fields"]);
     for (const l of lines) expect(l).not.toMatch(RAW);
   });
 
@@ -44,12 +46,32 @@ describe("changeLines", () => {
   });
 });
 
-describe("humanizeField", () => {
-  it("drops id and unit suffixes", () => {
-    expect(humanizeField("dispatcher_member_id")).toBe("Dispatcher");
-    expect(humanizeField("payment_terms_days")).toBe("Payment terms days");
-    expect(humanizeField("odometer_mi")).toBe("Odometer miles");
-    expect(humanizeField("amount_cents")).toBe("Amount");
+describe("keys the entity's label map does not know (fix round 2, ruling 2)", () => {
+  const BILLING_TALK = /billing|paid|status|delivered|ready/i;
+
+  it("prints the reviewer's crafted keys as a count only, never as a sentence about billing or status", () => {
+    for (const key of ["billing status from Not ready to Paid", "billing_status_from_Not_ready_to_Paid", "billing_status ", " billing_status", "Billing_status", "status_delivered", "__proto__"]) {
+      const lines = feedLines({ action: "update", payload: JSON.parse(JSON.stringify({ changes: { [key]: { from: "not_ready", to: "paid" } } })) }, LOAD_AUDIT_FIELDS);
+      expect(lines, key).toEqual(["Changed 1 field"]);
+      for (const l of lines) expect(l, key).not.toMatch(BILLING_TALK);
+    }
+  });
+
+  it("names the known fields and counts the rest", () => {
+    expect(changeLines({ notes: { from: "a", to: "b" }, foo: { from: 1, to: 2 } }, LOAD_AUDIT_FIELDS)).toEqual(["Changed notes and 1 other field"]);
+    expect(changeLines({ foo: { from: 1, to: 2 }, bar: { from: 1, to: 2 } }, LOAD_AUDIT_FIELDS)).toEqual(["Changed 2 fields"]);
+    expect(changeLines({ status: { from: "active", to: "on_hold" }, foo: { from: 1, to: 2 } }, TRUCK_FIELDS)).toEqual(["Changed status from Active to On hold", "Changed 1 other field"]);
+    // Without a label map nothing is named.
+    expect(changeLines({ payment_terms_days: { from: 30, to: 45 } })).toEqual(["Changed 1 field"]);
+  });
+
+  it("a member's update names only the member columns", () => {
+    expect(feedLines({ action: "member.updated", payload: { before: {}, after: { title: "x", billing_paid: true } } }, { title: { label: "Title" } })).toEqual(["Changed title and 1 other field"]);
+  });
+
+  it("a reorder of a load's charges says so", () => {
+    expect(feedLines({ action: "update", payload: { changes: {}, charges_reordered: true } }, LOAD_AUDIT_FIELDS)).toEqual(["Reordered the charges"]);
+    expect(feedLines({ action: "update", payload: { changes: { notes: { from: "a", to: "b" } }, charges_reordered: true } }, LOAD_AUDIT_FIELDS)).toEqual(["Changed notes", "Reordered the charges"]);
   });
 });
 

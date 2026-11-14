@@ -325,6 +325,32 @@ describe("stepBack", () => {
   });
 });
 
+describe("stepBack and the crew (fix round 2, ruling 1)", () => {
+  const delivered = { ...fresh([{ ...P("p"), arrived_at: AT, departed_at: AT }, { ...D("d"), arrived_at: AT, departed_at: AT }]), status: "delivered" as const, delivered_at: AT };
+  const ok = { driver_status: "active", driver_archived_at: null, truck_archived_at: null, trailer_archived_at: null };
+
+  it("a delivered load does not return to an active status with crew that cannot haul it: the advance's codes", () => {
+    expect(stepBack(delivered, { ...ok, truck_archived_at: AT })).toEqual({ ok: false, code: "asset_archived" });
+    expect(stepBack(delivered, { ...ok, trailer_archived_at: AT })).toEqual({ ok: false, code: "asset_archived" });
+    expect(stepBack(delivered, { ...ok, driver_status: "terminated" })).toEqual({ ok: false, code: "driver_inactive" });
+    expect(stepBack(delivered, { ...ok, driver_archived_at: AT, truck_archived_at: AT })).toEqual({ ok: false, code: "driver_inactive" });
+    expect(stepBack(delivered, ok)).toMatchObject({ ok: true, to: "at_receiver" });
+  });
+
+  it("the machine's own refusals come first (billing, no previous step), as in step_back_load", () => {
+    expect(stepBack({ ...delivered, billing_status: "billed" }, { ...ok, truck_archived_at: AT })).toEqual({ ok: false, code: "billing_started" });
+    expect(stepBack({ ...fresh([P("p"), D("d")]), status: "delivered", delivered_at: AT }, { ...ok, truck_archived_at: AT })).toEqual({ ok: false, code: "no_previous_step" });
+  });
+
+  it("a step back between active statuses (or to booked) is not judged by the crew: the load is already on the road", () => {
+    const bad = { ...ok, driver_status: "terminated", truck_archived_at: AT };
+    expect(stepBack({ ...fresh([P("p"), D("d")]), status: "assigned" }, bad)).toMatchObject({ ok: true, to: "booked" });
+    expect(stepBack({ ...fresh([P("p"), D("d")]), status: "en_route_to_shipper" }, bad)).toMatchObject({ ok: true, to: "assigned" });
+    const atReceiver = { ...fresh([{ ...P("p"), arrived_at: AT, departed_at: AT }, { ...D("d"), arrived_at: AT }]), status: "at_receiver" as const };
+    expect(stepBack(atReceiver, bad)).toMatchObject({ ok: true, to: "en_route_to_receiver" });
+  });
+});
+
 describe("cancel and crew", () => {
   it("contract values", () => {
     expect(LOAD_STATUSES.filter((s) => canCancel(s.value)).map((s) => s.value)).toEqual([

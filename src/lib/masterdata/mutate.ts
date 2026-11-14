@@ -109,7 +109,9 @@ export async function updateRecord(c: MutationCtx, t: EntityTable, id: string, e
 // well as ACTIVE_STATUSES, since a booked load that names a driver or a unit
 // has been planned with it. The read runs as the user (RLS applies) and is
 // bound to the session's room; a user who cannot see loads is not stopped
-// here (the database does not refuse the archive either).
+// here, but the database refuses the archive for every client all the same
+// (migration 0008, refuse_archive_on_active_load: the three codes, mapped in
+// failed()). This pre-check gives the dialog its answer before any write.
 
 /** Statuses of a load that still holds the crew it names: everything but delivered and cancelled. */
 export const LOAD_STATUSES_HOLDING_CREW: readonly LoadStatus[] = ["booked", ...ACTIVE_STATUSES];
