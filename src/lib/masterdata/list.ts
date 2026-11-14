@@ -2,6 +2,7 @@
 // screen and its CSV export: the URL state (GridState) becomes a ListPlan, a
 // plain description of the query that run-list.ts executes. Pure.
 import type { StatusTone } from "@/components/ui/status-dot";
+import { zonedTimeToUtc } from "@/lib/format/datetime";
 import { lastPage } from "@/lib/grid/query";
 import { filterSchemas, gridHref } from "@/lib/grid/url-state";
 import type { ColumnDef, FilterDef, GridSchema, GridState } from "@/lib/grid/types";
@@ -13,8 +14,8 @@ export interface StatusOption<S extends string = string> {
   tone: StatusTone;
 }
 
-/** A tab: archived or live rows, narrowed by equalities and IS NULL columns. */
-export type TabRule = { label: string; archived: boolean; eq?: Record<string, string | boolean>; isNull?: string[] };
+/** A tab: archived or live rows, narrowed by equalities, value lists (`in`, Phase 2) and IS NULL columns. */
+export type TabRule = { label: string; archived: boolean; eq?: Record<string, string | boolean>; in?: Record<string, readonly string[]>; isNull?: string[] };
 
 export interface ListSpec {
   /** Table or view read by the list and the export. */
@@ -28,7 +29,11 @@ export interface ListSpec {
   /** Sort key (= column key in the grid) → database column. */
   sort: Record<string, string>;
   defaultSort: { key: string; dir: "asc" | "desc" };
-  /** Enum filter key → column; its values come from the screen's FilterDef[]. */
+  /**
+   * Filter key → column. An enum filter's values come from the screen's
+   * FilterDef[]; a date filter (FilterDef type "date") becomes a half-open
+   * range of instants covering whole days in the room's zone (planList's `tz`).
+   */
   filters: Record<string, { column: string }>;
 }
 
@@ -40,6 +45,8 @@ export interface ListPlan {
   in: [string, string[]][];
   isNull: string[];
   or: string | null;
+  /** Date filters: `column >= gte` and `column < lt` (either side may be absent); [] when none. */
+  range: [string, { gte?: string; lt?: string }][];
   order: { column: string; ascending: boolean }[];
 }
 
@@ -87,12 +94,47 @@ export function sanitizeSearch(q: string): string {
     .trim();
 }
 
-export function planList(spec: ListSpec, state: GridState): ListPlan {
+/** "YYYY-MM-DD" → the next calendar day. */
+function nextDay(date: string): string {
+  const [y, m, d] = date.split("-").map(Number);
+  const t = new Date(Date.UTC(y, m - 1, d + 1));
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${String(t.getUTCFullYear()).padStart(4, "0")}-${pad(t.getUTCMonth() + 1)}-${pad(t.getUTCDate())}`;
+}
+
+/**
+ * The first instant of `date` in `tz`. US midnights always exist; a zone whose
+ * clocks skip midnight starts the day at the first minute that exists.
+ */
+function startOfDay(date: string, tz: string): string {
+  for (const t of ["00:00", "00:30", "01:00"]) {
+    const u = zonedTimeToUtc(`${date}T${t}`, tz);
+    if (u !== null) return u;
+  }
+  throw new RangeError(`No start of day for ${date} in ${tz}`);
+}
+
+/**
+ * The query plan of `state`. Date filters need the room's zone (`opts.tz`):
+ * from → `gte` the start of that day, to → `lt` the start of the next day,
+ * so a day is 23, 24 or 25 hours as the zone's clocks say. A date filter
+ * without a zone is a programming error (RangeError).
+ */
+export function planList(spec: ListSpec, state: GridState, opts: { tz?: string } = {}): ListPlan {
   const tab = (state.tab !== null && Object.hasOwn(spec.tabs, state.tab) ? spec.tabs[state.tab] : undefined) ?? spec.tabs[spec.defaultTab];
-  const inList: [string, string[]][] = [];
+  const inList: [string, string[]][] = Object.entries(tab.in ?? {}).map(([c, v]) => [c, [...v]]);
+  const range: ListPlan["range"] = [];
   for (const [key, f] of Object.entries(spec.filters)) {
-    const values = state.filters.enums[key];
-    if (values?.length) inList.push([f.column, values]);
+    const values = Object.hasOwn(state.filters.enums, key) ? state.filters.enums[key] : undefined;
+    if (values?.length) inList.push([f.column, [...values]]);
+    const dates = Object.hasOwn(state.filters.dates, key) ? state.filters.dates[key] : undefined;
+    if (dates && (dates.from !== null || dates.to !== null)) {
+      if (!opts.tz) throw new RangeError(`planList: date filter "${key}" needs the room's time zone`);
+      const r: { gte?: string; lt?: string } = {};
+      if (dates.from !== null) r.gte = startOfDay(dates.from, opts.tz);
+      if (dates.to !== null) r.lt = startOfDay(nextDay(dates.to), opts.tz);
+      range.push([f.column, r]);
+    }
   }
   const q = sanitizeSearch(state.q);
   const sort = state.sort && Object.hasOwn(spec.sort, state.sort.key) ? state.sort : spec.defaultSort;
@@ -106,6 +148,7 @@ export function planList(spec: ListSpec, state: GridState): ListPlan {
     in: inList,
     isNull: [...(tab.isNull ?? [])],
     or: q && spec.search.length ? spec.search.map((c) => `${c}.ilike.%${q}%`).join(",") : null,
+    range,
     order,
   };
 }

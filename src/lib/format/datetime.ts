@@ -100,3 +100,59 @@ export function formatDateTime(iso: string, tz: string): string {
   const { hour, minute } = parts(iso, tz);
   return `${formatDate(iso, tz)} ${hour}:${minute}`;
 }
+
+// ── Phase 2 Task 2: zoned local time ↔ UTC ──
+// Appointment windows and actual times are typed in a place's zone (a
+// `datetime-local` value, "YYYY-MM-DDTHH:mm") and stored as instants.
+
+const LOCAL_MINUTE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/;
+const DAY_MS = 86_400_000;
+
+/** "YYYY-MM-DDTHH:mm" of the instant `ms` in `tz` (seconds dropped). */
+function localMinute(ms: number, tz: string): string {
+  const p = partsOf(
+    formatter(tz, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }),
+    validDate(new Date(ms), ms),
+  );
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+}
+
+/** Offset of `tz` from UTC at the instant `ms`, in ms (local wall clock − UTC), to the minute. */
+function offsetAt(ms: number, tz: string): number {
+  const m = LOCAL_MINUTE.exec(localMinute(ms, tz))!;
+  const wall = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
+  return wall - Math.floor(ms / 60_000) * 60_000;
+}
+
+/** The inverse of zonedTimeToUtc, for form defaults: "2026-11-01T07:30:00Z" in Chicago → "2026-11-01T01:30". Seconds are dropped. */
+export function utcToZonedLocal(iso: string, tz: string): string {
+  return localMinute(validDate(new Date(iso), iso).getTime(), tz);
+}
+
+/**
+ * "YYYY-MM-DDTHH:mm" read as a wall-clock time in `tz` → ISO UTC.
+ * A time the clocks skip (spring forward, e.g. 02:30 on 2027-03-14 in Chicago)
+ * or a malformed one ("2026-02-30T07:00") is null. A time that occurs twice
+ * (fall back, 01:30 on 2026-11-01 in Chicago) is the earlier instant (CDT).
+ * An invalid zone throws a RangeError, like the rest of this module.
+ */
+export function zonedTimeToUtc(local: string, tz: string): string | null {
+  const m = typeof local === "string" ? LOCAL_MINUTE.exec(local) : null;
+  if (!m) {
+    formatter(tz, {}); // a bad zone is still an error, not a null
+    return null;
+  }
+  const [y, mo, d, h, mi] = m.slice(1).map(Number);
+  const wall = Date.UTC(y, mo - 1, d, h, mi);
+  const t = new Date(wall);
+  if (h > 23 || mi > 59 || t.getUTCFullYear() !== y || t.getUTCMonth() !== mo - 1 || t.getUTCDate() !== d) {
+    formatter(tz, {});
+    return null;
+  }
+  // Every offset the zone has within a day of this wall time; a candidate is
+  // right when it reads back as the same wall time.
+  const offsets = new Set([offsetAt(wall - DAY_MS, tz), offsetAt(wall, tz), offsetAt(wall + DAY_MS, tz)]);
+  const hits = [...offsets].map((o) => wall - o).filter((c) => localMinute(c, tz) === local);
+  return hits.length ? new Date(Math.min(...hits)).toISOString() : null;
+}
+// ── end Phase 2 Task 2 ──

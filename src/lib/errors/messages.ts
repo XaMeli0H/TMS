@@ -46,6 +46,31 @@ const MESSAGES: Record<string, string> = {
   geocoder_off: "Address lookup is off. Enter coordinates by hand.",
   geocode_no_match: "No match for this address.",
   // ── end Phase 1 Task 6 ──
+  // ── Phase 2 Task 2: loads (validate, form, status machine, billing) ──
+  pickup_required: "Add at least one pickup.",
+  delivery_required: "Add at least one delivery.",
+  first_stop_pickup: "The first stop must be a pickup.",
+  last_stop_delivery: "The last stop must be a delivery.",
+  window_end_before_start: "The window ends before it starts.",
+  stops_out_of_order: "Stops must be in time order.",
+  nonexistent_time: "This time does not exist that day because the clocks change.",
+  invalid_money: "Enter a dollar amount such as 1,250.00.",
+  too_many_stops: "A load can have up to 20 stops.",
+  too_many_charges: "A load can have up to 20 charges.",
+  stop_locked: "This stop has been reached already. It cannot be moved, removed or changed to another place.",
+  time_in_future: "This time is in the future.",
+  time_before_previous: "This time is earlier than the last time recorded on this load.",
+  // Returned by the status machine and billing too; wording from the Phase 2 plan (Task 3 step 4).
+  crew_required: "Assign a driver and a truck first.",
+  no_next_step: "There is no next step for this load.",
+  no_previous_step: "There is no step to go back to.",
+  billing_started: "Billing has started for this load. Ask accounting to reset it first.",
+  not_delivered: "Billing status changes after delivery.",
+  invalid_transition: "This change is not allowed.",
+  // Shared with Phase 1 equipment (another branch); merge keeps one key each.
+  driver_inactive: "This driver is terminated or archived.",
+  asset_archived: "This unit is archived.",
+  // ── end Phase 2 Task 2 ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

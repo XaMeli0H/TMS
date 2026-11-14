@@ -19,7 +19,7 @@ function recordingClient(answer: (calls: Call[]) => Result) {
       const calls: Call[] = [["from", table]];
       queries.push(calls);
       const b: Record<string, unknown> = {};
-      for (const m of ["select", "eq", "in", "is", "not", "or", "order", "range"]) {
+      for (const m of ["select", "eq", "in", "is", "not", "or", "order", "range", "gte", "lt"]) {
         b[m] = (...args: unknown[]) => {
           calls.push([m, ...args]);
           return b;
@@ -43,6 +43,7 @@ const PLAN: ListPlan = {
   in: [],
   isNull: [],
   or: null,
+  range: [],
   order: [
     { column: "name", ascending: true },
     { column: "id", ascending: true },
@@ -88,6 +89,69 @@ function postgrest(totalAt: () => number) {
     return { data: Array.from({ length: n }, (_, i) => ({ id: `r${from + i}` })), count: total };
   };
 }
+
+// ── Phase 2 Task 2: date ranges and "in" tabs are room-bound too ──
+describe("date ranges and in-tabs stay bound to the active room (Phase 2)", () => {
+  const RANGED: ListPlan = {
+    ...PLAN,
+    in: [["status", ["assigned", "loaded"]]],
+    range: [
+      ["first_pickup_at", { gte: "2026-11-16T06:00:00.000Z", lt: "2026-11-23T06:00:00.000Z" }],
+      ["last_delivery_at", { lt: "2026-12-01T06:00:00.000Z" }],
+    ],
+  };
+  const IN_SPEC: ListSpec = {
+    ...SPEC,
+    tabs: {
+      active: { label: "Active", archived: false, in: { status: ["assigned", "loaded"] } },
+      needs_billing: { label: "Needs billing", archived: false, eq: { status: "delivered" }, in: { billing_status: ["not_ready", "ready_to_bill"] } },
+    },
+    defaultTab: "active",
+  };
+
+  it("every page, count and export query of a ranged plan filters organization_id and applies gte/lt and in", async () => {
+    const queries = recordingClient((calls) => (isPage(calls) ? { data: [{ id: "a" }], count: 1 } : { count: 1 }));
+    await runList(ORG, RANGED, { page: 1 });
+    await runList(ORG, RANGED, "all");
+    expect(queries.length).toBeGreaterThanOrEqual(3);
+    for (const q of queries) {
+      expect(roomBound(q), JSON.stringify(q)).toBe(true);
+      expect(q).toContainEqual(["gte", "first_pickup_at", "2026-11-16T06:00:00.000Z"]);
+      expect(q).toContainEqual(["lt", "first_pickup_at", "2026-11-23T06:00:00.000Z"]);
+      expect(q).toContainEqual(["lt", "last_delivery_at", "2026-12-01T06:00:00.000Z"]);
+      expect(q.filter((c) => c[0] === "gte")).toHaveLength(1); // no side the plan left open
+      expect(q).toContainEqual(["in", "status", ["assigned", "loaded"]]);
+    }
+  });
+
+  it("a past-the-end re-query keeps the room, the range and the in-list", async () => {
+    const queries = recordingClient(postgrest(() => 120));
+    await runList(ORG, RANGED, { page: 7 });
+    expect(queries.length).toBeGreaterThanOrEqual(3);
+    for (const q of queries) {
+      expect(roomBound(q)).toBe(true);
+      expect(q).toContainEqual(["gte", "first_pickup_at", "2026-11-16T06:00:00.000Z"]);
+      expect(q).toContainEqual(["in", "status", ["assigned", "loaded"]]);
+    }
+  });
+
+  it("tab counts apply each tab's in-lists, bound to the room", async () => {
+    const queries = recordingClient(() => ({ count: 3 }));
+    expect(await tabCounts(ORG, IN_SPEC)).toEqual({ active: 3, needs_billing: 3 });
+    expect(queries).toHaveLength(2);
+    for (const q of queries) expect(roomBound(q), JSON.stringify(q)).toBe(true);
+    expect(queries[0]).toContainEqual(["in", "status", ["assigned", "loaded"]]);
+    expect(queries[1]).toContainEqual(["in", "billing_status", ["not_ready", "ready_to_bill"]]);
+    expect(queries[1]).toContainEqual(["eq", "status", "delivered"]);
+  });
+
+  it("master-data plans without ranges or in-tabs send no gte, lt or in", async () => {
+    const queries = recordingClient((calls) => (isPage(calls) ? { data: [], count: 0 } : { count: 0 }));
+    await runList(ORG, PLAN, { page: 1 });
+    await tabCounts(ORG, SPEC);
+    for (const q of queries) expect(q.filter((c) => ["gte", "lt", "in"].includes(c[0]))).toEqual([]);
+  });
+});
 
 describe("a page past the end (R2, fix round 2)", () => {
   it("offset past the total (PGRST103): shows the last page", async () => {

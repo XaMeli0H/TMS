@@ -1,0 +1,239 @@
+// Where a load is (spec 5.6, 10а.4): one next step at a time, one step back.
+// Pure: "now" is always an argument. The database functions advance_load(),
+// step_back_load() and save_load() apply the same rules step for step; the
+// cases in status-machine.test.ts are their specification.
+//
+// The current stop is the first stop without departed_at. "Arrive" stamps its
+// arrived_at, "depart" its departed_at; after a departure the next stop decides
+// (pickup → en route to shipper, delivery → en route to receiver, none →
+// delivered). Telematics never moves a status or stamps a stop (spec 10а.3).
+import type { BillingStatus, LoadStatus, StopType } from "@/types/database";
+
+export interface MachineStop {
+  id: string;
+  stop_type: StopType;
+  arrived_at: string | null;
+  departed_at: string | null;
+}
+
+export interface MachineLoad {
+  status: LoadStatus;
+  billing_status: BillingStatus;
+  driver_id: string | null;
+  truck_id: string | null;
+  delivered_at: string | null;
+  stops: MachineStop[];
+}
+
+export type StepAction = "assign" | "start" | "arrive" | "load" | "depart";
+
+/** The next step: its button label, the status it leads to, the stop it acts at (null for assign and start) and the stamp it writes there. */
+export interface Step {
+  action: StepAction;
+  label: string;
+  to: LoadStatus;
+  stopId: string | null;
+  stamp: "arrived_at" | "departed_at" | null;
+}
+
+/** An entered step time may be at most this far ahead of now (clock skew, a person typing "now"). */
+export const FUTURE_TOLERANCE_MS = 5 * 60_000;
+
+/** Index of the first stop without departed_at; null when every stop has departed (or there are none). */
+export function currentStopIndex(stops: readonly MachineStop[]): number | null {
+  const i = stops.findIndex((s) => s.departed_at === null);
+  return i === -1 ? null : i;
+}
+
+/** Milliseconds of an ISO instant; a RangeError for anything else (a programming error, not a user's input). */
+function ms(iso: string): number {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) throw new RangeError(`Invalid instant: ${JSON.stringify(iso)}`);
+  return t;
+}
+
+const enRouteTo = (t: StopType): LoadStatus => (t === "pickup" ? "en_route_to_shipper" : "en_route_to_receiver");
+const atStop = (t: StopType): LoadStatus => (t === "pickup" ? "at_shipper" : "at_receiver");
+
+export function nextStep(l: MachineLoad): Step | null {
+  if (l.status === "booked") return { action: "assign", label: "Mark assigned", to: "assigned", stopId: null, stamp: null };
+  if (l.status === "assigned") return { action: "start", label: "Start trip", to: "en_route_to_shipper", stopId: null, stamp: null };
+  const i = currentStopIndex(l.stops);
+  if (i === null) return null; // delivered, or a state its stops contradict
+  const stop = l.stops[i];
+  switch (l.status) {
+    case "en_route_to_shipper":
+    case "en_route_to_receiver":
+      if (stop.arrived_at !== null) return null;
+      return {
+        action: "arrive",
+        label: stop.stop_type === "pickup" ? "Arrived at shipper" : "Arrived at receiver",
+        to: atStop(stop.stop_type),
+        stopId: stop.id,
+        stamp: "arrived_at",
+      };
+    case "at_shipper":
+      if (stop.stop_type !== "pickup" || stop.arrived_at === null) return null;
+      return { action: "load", label: "Loaded", to: "loaded", stopId: stop.id, stamp: null };
+    case "loaded":
+    case "at_receiver": {
+      if (stop.arrived_at === null || stop.stop_type !== (l.status === "loaded" ? "pickup" : "delivery")) return null;
+      const next = l.stops[i + 1];
+      const label = next === undefined ? "Mark delivered" : l.status === "loaded" ? "Departed shipper" : "Departed receiver";
+      return { action: "depart", label, to: next === undefined ? "delivered" : enRouteTo(next.stop_type), stopId: stop.id, stamp: "departed_at" };
+    }
+    default:
+      return null; // delivered, cancelled
+  }
+}
+
+/** The latest arrived_at or departed_at on the load, as stored; null when nothing is stamped. */
+export function latestStamp(l: MachineLoad): string | null {
+  let best: string | null = null;
+  for (const s of l.stops) {
+    for (const v of [s.arrived_at, s.departed_at]) if (v !== null && (best === null || ms(v) > ms(best))) best = v;
+  }
+  return best;
+}
+
+/** Why `at` cannot be a step's time: more than 5 minutes after `now`, or before the latest stamp (equal is fine). */
+export function stepTimeProblem(l: MachineLoad, at: string, now: string): "time_in_future" | "time_before_previous" | null {
+  const t = ms(at);
+  if (t > ms(now) + FUTURE_TOLERANCE_MS) return "time_in_future";
+  const latest = latestStamp(l);
+  if (latest !== null && t < ms(latest)) return "time_before_previous";
+  return null;
+}
+
+/**
+ * The next step taken at `at` (the time a person entered; default now). The
+ * time is checked first, for every step, stamped or not; then that a step
+ * exists; then the crew (every status after booked needs a driver and a truck,
+ * loads_crew_required). The stamp and delivered_at take `at`.
+ */
+export function advance(
+  l: MachineLoad,
+  at: string,
+  now: string,
+): { ok: true; load: MachineLoad; step: Step } | { ok: false; code: "crew_required" | "no_next_step" | "time_in_future" | "time_before_previous" } {
+  const timeProblem = stepTimeProblem(l, at, now);
+  if (timeProblem) return { ok: false, code: timeProblem };
+  const step = nextStep(l);
+  if (step === null) return { ok: false, code: "no_next_step" };
+  if (l.driver_id === null || l.truck_id === null) return { ok: false, code: "crew_required" };
+  const stops = l.stops.map((s) => (step.stamp !== null && s.id === step.stopId ? { ...s, [step.stamp]: at } : { ...s }));
+  return { ok: true, load: { ...l, status: step.to, delivered_at: step.to === "delivered" ? at : l.delivered_at, stops }, step };
+}
+
+type Back = { ok: true; load: MachineLoad; to: LoadStatus; stopId: string | null } | { ok: false; code: "no_previous_step" | "billing_started" };
+
+const NO_PREVIOUS = { ok: false, code: "no_previous_step" } as const;
+
+/**
+ * Undo the last step only, clearing exactly what it stamped. Refused once
+ * billing has started (billing_status other than not_ready), and from booked
+ * or cancelled (cancelling is not a step; spec 5.6 lets a load step back one
+ * status, not out of cancelled).
+ */
+export function stepBack(l: MachineLoad): Back {
+  if (l.status === "booked" || l.status === "cancelled") return NO_PREVIOUS;
+  if (l.billing_status !== "not_ready") return { ok: false, code: "billing_started" };
+  const back = (to: LoadStatus, stopId: string | null, clear: "arrived_at" | "departed_at" | null): Back => ({
+    ok: true,
+    to,
+    stopId,
+    load: {
+      ...l,
+      status: to,
+      delivered_at: null,
+      stops: l.stops.map((s) => (clear !== null && s.id === stopId ? { ...s, [clear]: null } : { ...s })),
+    },
+  });
+  if (l.status === "assigned") return back("booked", null, null);
+
+  const i = currentStopIndex(l.stops);
+  switch (l.status) {
+    case "en_route_to_shipper":
+    case "en_route_to_receiver": {
+      // The step that led here was the departure from the stop before the current one, or "start".
+      if (i === null || l.stops[i].arrived_at !== null || l.stops[i].stop_type !== (l.status === "en_route_to_shipper" ? "pickup" : "delivery")) return NO_PREVIOUS;
+      if (i === 0) return back("assigned", null, null);
+      const prev = l.stops[i - 1];
+      return back(prev.stop_type === "pickup" ? "loaded" : "at_receiver", prev.id, "departed_at");
+    }
+    case "at_shipper":
+    case "at_receiver": {
+      if (i === null || l.stops[i].arrived_at === null || atStop(l.stops[i].stop_type) !== l.status) return NO_PREVIOUS;
+      return back(enRouteTo(l.stops[i].stop_type), l.stops[i].id, "arrived_at");
+    }
+    case "loaded": {
+      if (i === null || l.stops[i].arrived_at === null || l.stops[i].stop_type !== "pickup") return NO_PREVIOUS;
+      return back("at_shipper", l.stops[i].id, null);
+    }
+    case "delivered": {
+      const last = l.stops.at(-1);
+      if (i !== null || last === undefined) return NO_PREVIOUS;
+      return back(last.stop_type === "pickup" ? "loaded" : "at_receiver", last.id, "departed_at");
+    }
+    default:
+      return NO_PREVIOUS;
+  }
+}
+
+/** Cancel is allowed from every status before delivered (spec 5.6). */
+export function canCancel(status: LoadStatus): boolean {
+  return status !== "delivered" && status !== "cancelled";
+}
+
+/**
+ * What stops the load's crew from taking the next step (Review Focus 5): a
+ * terminated or archived driver, else an archived truck or trailer.
+ */
+export function crewProblem(c: {
+  driver_status: string | null;
+  driver_archived_at: string | null;
+  truck_archived_at: string | null;
+  trailer_archived_at: string | null;
+}): "driver_inactive" | "asset_archived" | null {
+  if (c.driver_status === "terminated" || c.driver_archived_at !== null) return "driver_inactive";
+  if (c.truck_archived_at !== null || c.trailer_archived_at !== null) return "asset_archived";
+  return null;
+}
+
+/**
+ * How many leading stops are fixed in position and type (Review Focus 3):
+ * none while booked or assigned; every stop once delivered or cancelled;
+ * otherwise every stop up to and including the current one. Of those, a stop
+ * with arrived_at also keeps its place.
+ */
+export function lockedStopCount(l: MachineLoad): number {
+  if (l.status === "booked" || l.status === "assigned") return 0;
+  if (l.status === "delivered" || l.status === "cancelled") return l.stops.length;
+  const i = currentStopIndex(l.stops);
+  return i === null ? l.stops.length : i + 1;
+}
+
+/**
+ * Field errors of an edit of the stops (`after`, in the posted order) against
+ * the stored load. The first lockedStopCount stops must stay first, in the
+ * same order (no removal, no insertion before the current stop): otherwise
+ * `{ stops: "stop_locked" }` alone. Each of them keeps its type, and a stop
+ * already arrived at keeps its place: `stops.<i>.stop_type` / `.place_id`.
+ * A delivered or cancelled load takes no new stop.
+ */
+export function validateStopEdit(
+  before: MachineLoad & { stops: (MachineStop & { place_id: string })[] },
+  after: readonly { id: string | null; stop_type: StopType; place_id: string }[],
+): Record<string, string> {
+  const n = lockedStopCount(before);
+  const closed = before.status === "delivered" || before.status === "cancelled";
+  if (after.length < n || (closed && after.length !== n)) return { stops: "stop_locked" };
+  for (let i = 0; i < n; i++) if (after[i].id !== before.stops[i].id) return { stops: "stop_locked" };
+  const errors: Record<string, string> = {};
+  for (let i = 0; i < n; i++) {
+    const was = before.stops[i];
+    if (after[i].stop_type !== was.stop_type) errors[`stops.${i}.stop_type`] = "stop_locked";
+    if (was.arrived_at !== null && after[i].place_id !== was.place_id) errors[`stops.${i}.place_id`] = "stop_locked";
+  }
+  return errors;
+}

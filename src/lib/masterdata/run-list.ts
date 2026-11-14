@@ -25,6 +25,8 @@ interface Query extends PromiseLike<{ data: unknown[] | null; error: PgError | n
   is(column: string, value: null): Query;
   not(column: string, op: string, value: null): Query;
   in(column: string, values: string[]): Query;
+  gte(column: string, value: string): Query;
+  lt(column: string, value: string): Query;
   or(filters: string): Query;
   order(column: string, o: { ascending: boolean }): Query;
   range(from: number, to: number): Query;
@@ -42,11 +44,15 @@ async function roomSelect(organizationId: string): Promise<RoomSelect> {
   return (source, columns, opts) => (supabase.from(source).select(columns, opts) as unknown as Query).eq("organization_id", organizationId);
 }
 
-function narrow(q: Query, p: Pick<ListPlan, "archived" | "eq" | "isNull"> & Partial<Pick<ListPlan, "in" | "or">>): Query {
+function narrow(q: Query, p: Pick<ListPlan, "archived" | "eq" | "isNull"> & Partial<Pick<ListPlan, "in" | "or" | "range">>): Query {
   let r = p.archived ? q.not("archived_at", "is", null) : q.is("archived_at", null);
   for (const [c, v] of p.eq) r = r.eq(c, v);
   for (const c of p.isNull) r = r.is(c, null);
   for (const [c, v] of p.in ?? []) r = r.in(c, v);
+  for (const [c, { gte, lt }] of p.range ?? []) {
+    if (gte !== undefined) r = r.gte(c, gte);
+    if (lt !== undefined) r = r.lt(c, lt);
+  }
   if (p.or) r = r.or(p.or);
   return r;
 }
@@ -111,6 +117,7 @@ export async function tabCounts(organizationId: string, spec: ListSpec): Promise
       const { count, error } = await narrow(select(spec.source, "id", { count: "exact", head: true }), {
         archived: tab.archived,
         eq: Object.entries(tab.eq ?? {}),
+        in: Object.entries(tab.in ?? {}).map(([c, v]) => [c, [...v]]),
         isNull: tab.isNull ?? [],
       });
       if (error) fail(`count ${spec.source}`, error);

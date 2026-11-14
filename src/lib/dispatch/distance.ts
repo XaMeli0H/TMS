@@ -2,10 +2,10 @@
 // straight line × 1.2; truck routing (PC*MILER, HERE…) can replace it later
 // without touching the ETA.
 //
-// `greatCircleMiles`, `ROAD_FACTOR` and `EARTH_RADIUS_MI` belong to Phase 2
-// (`src/lib/loads/miles.ts`), which is not built in this branch. They are
-// defined here with the same names, values and formula (haversine, 3958.8 mi);
-// when Phase 2 lands these become re-exports from there.
+// This file is the single source of distance: `greatCircleMiles` (haversine,
+// R = 3958.8 mi), `ROAD_FACTOR` and `EARTH_RADIUS_MI`. The ETA, the simulator
+// and Phase 2's load miles (`src/lib/loads/miles.ts`) import them from here;
+// nothing defines a second haversine.
 
 export type LatLng = { lat: number; lng: number };
 

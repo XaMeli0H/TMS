@@ -1,0 +1,418 @@
+import type { LoadStatus } from "@/types/database";
+import { LOAD_STATUSES } from "./model";
+import {
+  advance,
+  canCancel,
+  crewProblem,
+  currentStopIndex,
+  FUTURE_TOLERANCE_MS,
+  latestStamp,
+  lockedStopCount,
+  type MachineLoad,
+  type MachineStop,
+  nextStep,
+  stepBack,
+  stepTimeProblem,
+  validateStopEdit,
+} from "./status-machine";
+
+const AT = "2026-11-16T15:00:00.000Z";
+const P = (id: string): MachineStop => ({ id, stop_type: "pickup", arrived_at: null, departed_at: null });
+const D = (id: string): MachineStop => ({ ...P(id), stop_type: "delivery" });
+const fresh = (stops: MachineStop[]): MachineLoad => ({ status: "booked", billing_status: "not_ready", driver_id: "d", truck_id: "t", delivered_at: null, stops });
+
+/** The rules of the loads table (0008) that a machine state must satisfy. */
+function satisfiesSchema(l: MachineLoad): void {
+  // loads_crew_required
+  if (l.status !== "booked" && l.status !== "cancelled") expect(l.driver_id !== null && l.truck_id !== null, `crew on ${l.status}`).toBe(true);
+  // loads_delivered_at_check
+  expect(l.status === "delivered", `delivered_at on ${l.status}`).toBe(l.delivered_at !== null);
+  // loads_billing_after_delivery
+  expect(l.billing_status === "not_ready" || l.status === "delivered").toBe(true);
+  // load_stops_departed_after_arrival
+  for (const s of l.stops) {
+    if (s.departed_at !== null) {
+      expect(s.arrived_at).not.toBeNull();
+      expect(Date.parse(s.departed_at)).toBeGreaterThanOrEqual(Date.parse(s.arrived_at!));
+    }
+  }
+}
+
+describe("the status machine (spec 5.6, 10а.4)", () => {
+  it("walks a five-stop load from booked to delivered", () => {
+    let l = fresh([P("p1"), P("p2"), D("d1"), D("d2"), D("d3")]);
+    const seen: string[] = [];
+    for (let r = advance(l, AT, AT); r.ok; r = advance(l, AT, AT)) {
+      l = r.load;
+      seen.push(l.status);
+    }
+    expect(seen).toEqual([
+      "assigned",
+      "en_route_to_shipper",
+      "at_shipper",
+      "loaded",
+      "en_route_to_shipper",
+      "at_shipper",
+      "loaded",
+      "en_route_to_receiver",
+      "at_receiver",
+      "en_route_to_receiver",
+      "at_receiver",
+      "en_route_to_receiver",
+      "at_receiver",
+      "delivered",
+    ]);
+    expect(l.delivered_at).toBe(AT);
+    expect(l.stops.every((s) => s.arrived_at === AT && s.departed_at === AT)).toBe(true);
+    expect(advance(l, AT, AT)).toEqual({ ok: false, code: "no_next_step" });
+  });
+
+  it("steps back one at a time to booked, undoing exactly what each step stamped", () => {
+    let l = fresh([P("p1"), P("p2"), D("d1"), D("d2"), D("d3")]);
+    for (let r = advance(l, AT, AT); r.ok; r = advance(l, AT, AT)) l = r.load;
+    expect(l.status).toBe("delivered");
+    for (let i = 0; i < 14; i++) {
+      const r = stepBack(l);
+      if (!r.ok) throw new Error(`step back ${i} refused: ${r.code}`);
+      l = r.load;
+      satisfiesSchema(l);
+    }
+    expect(l.status).toBe("booked");
+    expect(l.delivered_at).toBeNull();
+    expect(l.stops.every((s) => s.arrived_at === null && s.departed_at === null)).toBe(true);
+    expect(stepBack(l)).toEqual({ ok: false, code: "no_previous_step" });
+  });
+
+  it("entered times: the arrival recorded after the fact", () => {
+    const NOW = "2026-11-16T18:00:00.000Z";
+    const left: MachineLoad = {
+      ...fresh([{ ...P("p"), arrived_at: "2026-11-16T13:42:00.000Z", departed_at: "2026-11-16T15:10:00.000Z" }, D("d")]),
+      status: "en_route_to_receiver",
+    };
+    expect(advance(left, "2026-11-16T16:30:00.000Z", NOW)).toMatchObject({ ok: true, load: { status: "at_receiver", stops: [{}, { arrived_at: "2026-11-16T16:30:00.000Z" }] } });
+    expect(advance(left, "2026-11-16T15:10:00.000Z", NOW).ok).toBe(true); // equal to the departure
+    expect(advance(left, "2026-11-16T15:09:59.000Z", NOW)).toEqual({ ok: false, code: "time_before_previous" });
+    expect(advance(left, "2026-11-16T18:05:00.000Z", NOW).ok).toBe(true); // +5 min allowed
+    expect(advance(left, "2026-11-16T18:05:01.000Z", NOW)).toEqual({ ok: false, code: "time_in_future" });
+    expect(latestStamp(left)).toBe("2026-11-16T15:10:00.000Z");
+  });
+
+  it("time rules compare instants, not strings, and hold for steps without a stamp", () => {
+    const NOW = "2026-11-16T18:00:00.000Z";
+    const atShipper: MachineLoad = { ...fresh([{ ...P("p"), arrived_at: "2026-11-16T13:42:00+00:00" }, D("d")]), status: "at_shipper" };
+    // "Loaded" stamps nothing, but its time is still checked.
+    expect(advance(atShipper, "2026-11-16T13:41:00.000Z", NOW)).toEqual({ ok: false, code: "time_before_previous" });
+    expect(advance(atShipper, "2026-11-16T07:42:00-06:00", NOW).ok).toBe(true); // the same instant, written in another offset
+    expect(advance({ ...fresh([P("p"), D("d")]), status: "assigned" }, "2026-11-16T18:06:00.000Z", NOW)).toEqual({ ok: false, code: "time_in_future" });
+    expect(stepTimeProblem(atShipper, "2026-11-16T13:42:00.000Z", NOW)).toBeNull();
+    expect(FUTURE_TOLERANCE_MS).toBe(300_000);
+    expect(latestStamp(fresh([P("p"), D("d")]))).toBeNull();
+    expect(() => advance(atShipper, "yesterday", NOW)).toThrow(RangeError);
+  });
+
+  it("latestStamp is the latest instant of every arrival and departure", () => {
+    const l = fresh([
+      { ...P("a"), arrived_at: "2026-11-16T10:00:00.000Z", departed_at: "2026-11-16T12:00:00.000Z" },
+      { ...P("b"), arrived_at: "2026-11-16T08:00:00-06:00", departed_at: null }, // 14:00Z
+      D("c"),
+    ]);
+    expect(latestStamp(l)).toBe("2026-11-16T08:00:00-06:00");
+  });
+
+  it("next step labels and targets", () => {
+    expect(nextStep(fresh([P("p"), D("d")]))).toMatchObject({ action: "assign", label: "Mark assigned", to: "assigned" });
+    expect(advance({ ...fresh([P("p"), D("d")]), driver_id: null }, AT, AT)).toEqual({ ok: false, code: "crew_required" });
+    expect(nextStep({ ...fresh([P("p"), D("d")]), status: "assigned" })).toMatchObject({ action: "start", label: "Start trip", to: "en_route_to_shipper", stamp: null });
+    expect(nextStep({ ...fresh([P("p"), D("d")]), status: "en_route_to_shipper" })).toEqual({ action: "arrive", label: "Arrived at shipper", to: "at_shipper", stopId: "p", stamp: "arrived_at" });
+    expect(nextStep({ ...fresh([P("p"), D("d")]), status: "at_shipper", stops: [{ ...P("p"), arrived_at: AT }, D("d")] })).toMatchObject({ action: "load", label: "Loaded", to: "loaded", stamp: null });
+  });
+
+  it("depart labels: Departed shipper; Departed receiver (more stops follow); Mark delivered (last stop)", () => {
+    const here = { arrived_at: AT, departed_at: null };
+    expect(nextStep({ ...fresh([{ ...P("p"), ...here }, D("d")]), status: "loaded" })).toEqual({
+      action: "depart",
+      label: "Departed shipper",
+      to: "en_route_to_receiver",
+      stopId: "p",
+      stamp: "departed_at",
+    });
+    expect(nextStep({ ...fresh([{ ...P("p"), ...here }, P("p2"), D("d")]), status: "loaded" })).toMatchObject({ label: "Departed shipper", to: "en_route_to_shipper" });
+    const done = { arrived_at: AT, departed_at: AT };
+    expect(nextStep({ ...fresh([{ ...P("p"), ...done }, { ...D("d1"), ...here }, D("d2")]), status: "at_receiver" })).toEqual({
+      action: "depart",
+      label: "Departed receiver",
+      to: "en_route_to_receiver",
+      stopId: "d1",
+      stamp: "departed_at",
+    });
+    expect(nextStep({ ...fresh([{ ...P("p"), ...done }, { ...D("d1"), ...here }]), status: "at_receiver" })).toEqual({
+      action: "depart",
+      label: "Mark delivered",
+      to: "delivered",
+      stopId: "d1",
+      stamp: "departed_at",
+    });
+    expect(nextStep({ ...fresh([{ ...P("p"), ...done }, D("d1")]), status: "en_route_to_receiver" })).toEqual({
+      action: "arrive",
+      label: "Arrived at receiver",
+      to: "at_receiver",
+      stopId: "d1",
+      stamp: "arrived_at",
+    });
+  });
+
+  it("assign and start act at no stop; arrive, load and depart at the current one", () => {
+    expect(nextStep(fresh([P("p"), D("d")]))).toEqual({ action: "assign", label: "Mark assigned", to: "assigned", stopId: null, stamp: null });
+    expect(nextStep({ ...fresh([P("p"), D("d")]), status: "assigned" })).toEqual({ action: "start", label: "Start trip", to: "en_route_to_shipper", stopId: null, stamp: null });
+    expect(nextStep({ ...fresh([{ ...P("p"), arrived_at: AT }, D("d")]), status: "at_shipper" })).toMatchObject({ stopId: "p" });
+  });
+
+  it("no next step from delivered, cancelled, or a state that contradicts its stops", () => {
+    expect(nextStep({ ...fresh([P("p"), D("d")]), status: "cancelled" })).toBeNull();
+    expect(nextStep({ ...fresh([P("p"), D("d")]), status: "delivered", delivered_at: AT })).toBeNull();
+    // at shipper, but the current stop has no arrival
+    expect(nextStep({ ...fresh([P("p"), D("d")]), status: "at_shipper" })).toBeNull();
+    // at shipper at a delivery
+    expect(nextStep({ ...fresh([{ ...P("p"), arrived_at: AT, departed_at: AT }, { ...D("d"), arrived_at: AT }]), status: "at_shipper" })).toBeNull();
+    // en route, but the current stop was already reached
+    expect(nextStep({ ...fresh([{ ...P("p"), arrived_at: AT }, D("d")]), status: "en_route_to_shipper" })).toBeNull();
+    // en route with every stop departed
+    expect(nextStep({ ...fresh([{ ...P("p"), arrived_at: AT, departed_at: AT }]), status: "en_route_to_receiver" })).toBeNull();
+    expect(advance({ ...fresh([P("p"), D("d")]), status: "cancelled" }, AT, AT)).toEqual({ ok: false, code: "no_next_step" });
+  });
+
+  it("every forward step needs a driver and a truck (loads_crew_required)", () => {
+    const at = { ...fresh([{ ...P("p"), arrived_at: AT }, D("d")]), status: "at_shipper" as const };
+    expect(advance({ ...at, truck_id: null }, AT, AT)).toEqual({ ok: false, code: "crew_required" });
+    expect(advance({ ...fresh([P("p"), D("d")]), truck_id: null }, AT, AT)).toEqual({ ok: false, code: "crew_required" });
+    const r = advance(fresh([P("p"), D("d")]), AT, AT);
+    expect(r.ok && r.load.driver_id !== null && r.load.truck_id !== null).toBe(true);
+  });
+
+  it("advance does not mutate its input", () => {
+    const l = { ...fresh([P("p"), D("d")]), status: "en_route_to_shipper" as const };
+    const copy = structuredClone(l);
+    advance(l, AT, AT);
+    expect(l).toEqual(copy);
+    const r = advance(l, AT, AT);
+    expect(r.ok && r.step.stopId).toBe("p");
+  });
+});
+
+describe("a two-pickup two-delivery load, step by step, there and back", () => {
+  const T = (h: number) => `2026-11-16T${String(h).padStart(2, "0")}:00:00.000Z`;
+  type Row = [status: LoadStatus, stamps: string, delivered: string | null, action: string];
+  // stamps: per stop "arrived/departed" hours, "-" for null; stops p1 p2 d1 d2
+  const rows: Row[] = [
+    ["booked", "-/- -/- -/- -/-", null, ""],
+    ["assigned", "-/- -/- -/- -/-", null, "assign"],
+    ["en_route_to_shipper", "-/- -/- -/- -/-", null, "start"],
+    ["at_shipper", "3/- -/- -/- -/-", null, "arrive"],
+    ["loaded", "3/- -/- -/- -/-", null, "load"],
+    ["en_route_to_shipper", "3/5 -/- -/- -/-", null, "depart"],
+    ["at_shipper", "3/5 6/- -/- -/-", null, "arrive"],
+    ["loaded", "3/5 6/- -/- -/-", null, "load"],
+    ["en_route_to_receiver", "3/5 6/8 -/- -/-", null, "depart"],
+    ["at_receiver", "3/5 6/8 9/- -/-", null, "arrive"],
+    ["en_route_to_receiver", "3/5 6/8 9/10 -/-", null, "depart"],
+    ["at_receiver", "3/5 6/8 9/10 11/-", null, "arrive"],
+    ["delivered", "3/5 6/8 9/10 11/12", T(12), "depart"],
+  ];
+  const stamps = (l: MachineLoad) =>
+    l.stops.map((s) => [s.arrived_at, s.departed_at].map((v) => (v === null ? "-" : String(new Date(v).getUTCHours()))).join("/")).join(" ");
+
+  it("forward: the full state after each step, with the hour each step takes", () => {
+    let l = fresh([P("p1"), P("p2"), D("d1"), D("d2")]);
+    const states: MachineLoad[] = [l];
+    for (let i = 1; i < rows.length; i++) {
+      const r = advance(l, T(i), T(23));
+      if (!r.ok) throw new Error(`step ${i} refused: ${r.code}`);
+      expect(r.step.action).toBe(rows[i][3]);
+      l = r.load;
+      states.push(l);
+    }
+    states.forEach((s, i) => {
+      expect([s.status, stamps(s), s.delivered_at], `row ${i}`).toEqual(rows[i].slice(0, 3));
+      satisfiesSchema(s);
+    });
+  });
+
+  it("back: each stepBack returns exactly the previous state", () => {
+    let l = fresh([P("p1"), P("p2"), D("d1"), D("d2")]);
+    const states: MachineLoad[] = [l];
+    for (let i = 1; i < rows.length; i++) {
+      const r = advance(l, T(i), T(23));
+      if (!r.ok) throw new Error(r.code);
+      l = r.load;
+      states.push(l);
+    }
+    for (let i = rows.length - 1; i > 0; i--) {
+      const r = stepBack(states[i]);
+      if (!r.ok) throw new Error(`back from ${i}: ${r.code}`);
+      expect(r.load, `back from row ${i}`).toEqual(states[i - 1]);
+      expect(r.to).toBe(states[i - 1].status);
+    }
+  });
+
+  it("property: from every reachable state, advance then stepBack is the identity", () => {
+    const shapes: MachineStop[][] = [
+      [P("p"), D("d")],
+      [P("p1"), P("p2"), D("d1"), D("d2")],
+      [P("p1"), D("d1"), P("p2"), D("d2")],
+      [P("p1"), P("p2"), D("d1"), D("d2"), D("d3")],
+    ];
+    let checked = 0;
+    for (const stops of shapes) {
+      let l = fresh(stops);
+      for (let i = 1; ; i++) {
+        const r = advance(l, T(i), T(23));
+        if (!r.ok) break;
+        const back = stepBack(r.load);
+        expect(back.ok && back.load).toEqual(l);
+        expect(back.ok && back.stopId).toBe(r.step.stopId);
+        satisfiesSchema(r.load);
+        l = r.load;
+        checked++;
+      }
+    }
+    expect(checked).toBe(7 + 12 + 12 + 14); // every step of each shape, booked to delivered
+  });
+
+  it("a pickup after a delivery sends the truck back to a shipper", () => {
+    let l = fresh([P("p1"), D("d1"), P("p2"), D("d2")]);
+    const seen: string[] = [];
+    for (let r = advance(l, AT, AT); r.ok; r = advance(l, AT, AT)) {
+      l = r.load;
+      seen.push(l.status);
+    }
+    expect(seen.slice(5, 9)).toEqual(["at_receiver", "en_route_to_shipper", "at_shipper", "loaded"]);
+  });
+});
+
+describe("stepBack", () => {
+  it("contract values", () => {
+    expect(stepBack({ ...fresh([]), status: "delivered", billing_status: "billed" })).toEqual({ ok: false, code: "billing_started" });
+    expect(stepBack({ ...fresh([]), status: "cancelled" })).toEqual({ ok: false, code: "no_previous_step" });
+  });
+
+  it("refuses once billing has started, on any billing status but not ready", () => {
+    const delivered = { ...fresh([{ ...P("p"), arrived_at: AT, departed_at: AT }, { ...D("d"), arrived_at: AT, departed_at: AT }]), status: "delivered" as const, delivered_at: AT };
+    for (const b of ["missing_paperwork", "ready_to_bill", "billed", "paid"] as const) {
+      expect(stepBack({ ...delivered, billing_status: b })).toEqual({ ok: false, code: "billing_started" });
+    }
+    expect(stepBack(delivered)).toMatchObject({ ok: true, to: "at_receiver", stopId: "d", load: { delivered_at: null, status: "at_receiver" } });
+  });
+
+  it("from en route with nothing departed: back to assigned", () => {
+    expect(stepBack({ ...fresh([P("p"), D("d")]), status: "en_route_to_shipper" })).toEqual({
+      ok: true,
+      to: "assigned",
+      stopId: null,
+      load: { ...fresh([P("p"), D("d")]), status: "assigned" },
+    });
+  });
+
+  it("from assigned: back to booked, crew kept", () => {
+    expect(stepBack({ ...fresh([P("p"), D("d")]), status: "assigned" })).toMatchObject({ ok: true, to: "booked", load: { driver_id: "d", truck_id: "t" } });
+  });
+
+  it("refuses a state that contradicts its stops rather than invent one", () => {
+    expect(stepBack({ ...fresh([P("p"), D("d")]), status: "at_shipper" })).toEqual({ ok: false, code: "no_previous_step" });
+    expect(stepBack({ ...fresh([P("p"), D("d")]), status: "loaded" })).toEqual({ ok: false, code: "no_previous_step" });
+    expect(stepBack({ ...fresh([P("p"), D("d")]), status: "delivered", delivered_at: AT })).toEqual({ ok: false, code: "no_previous_step" });
+  });
+});
+
+describe("cancel and crew", () => {
+  it("contract values", () => {
+    expect(LOAD_STATUSES.filter((s) => canCancel(s.value)).map((s) => s.value)).toEqual([
+      "booked",
+      "assigned",
+      "en_route_to_shipper",
+      "at_shipper",
+      "loaded",
+      "en_route_to_receiver",
+      "at_receiver",
+    ]);
+    expect(crewProblem({ driver_status: "terminated", driver_archived_at: null, truck_archived_at: null, trailer_archived_at: null })).toBe("driver_inactive"); // Review Focus 5
+    expect(crewProblem({ driver_status: "active", driver_archived_at: null, truck_archived_at: AT, trailer_archived_at: null })).toBe("asset_archived");
+  });
+
+  it("an archived driver is inactive; an archived trailer is an archived asset; the driver is named first", () => {
+    expect(crewProblem({ driver_status: "active", driver_archived_at: AT, truck_archived_at: null, trailer_archived_at: null })).toBe("driver_inactive");
+    expect(crewProblem({ driver_status: "active", driver_archived_at: null, truck_archived_at: null, trailer_archived_at: AT })).toBe("asset_archived");
+    expect(crewProblem({ driver_status: "terminated", driver_archived_at: null, truck_archived_at: AT, trailer_archived_at: AT })).toBe("driver_inactive");
+    expect(crewProblem({ driver_status: "active", driver_archived_at: null, truck_archived_at: null, trailer_archived_at: null })).toBeNull();
+    expect(crewProblem({ driver_status: null, driver_archived_at: null, truck_archived_at: null, trailer_archived_at: null })).toBeNull();
+    // Suspended is not terminated: spec 10а / Review Focus 5 name terminated or archived only.
+    expect(crewProblem({ driver_status: "suspended", driver_archived_at: null, truck_archived_at: null, trailer_archived_at: null })).toBeNull();
+  });
+});
+
+describe("stops that were reached are locked (Review Focus 3)", () => {
+  const before = {
+    ...fresh([]),
+    status: "en_route_to_receiver" as const,
+    stops: [
+      { ...P("p1"), place_id: "A", arrived_at: AT, departed_at: AT },
+      { ...D("d1"), place_id: "B" },
+    ],
+  };
+  const p1 = { id: "p1", stop_type: "pickup", place_id: "A" } as const,
+    d1 = { id: "d1", stop_type: "delivery", place_id: "B" } as const;
+
+  it("contract values", () => {
+    expect(validateStopEdit(before, [p1, d1, { id: null, stop_type: "delivery", place_id: "C" }])).toEqual({}); // add after current
+    expect(validateStopEdit(before, [p1, { ...d1, place_id: "C" }])).toEqual({}); // current, not yet arrived
+    expect(validateStopEdit(before, [{ ...p1, place_id: "C" }, d1])).toEqual({ "stops.0.place_id": "stop_locked" });
+    expect(validateStopEdit(before, [d1])).toEqual({ stops: "stop_locked" });
+    expect(validateStopEdit(before, [p1, { id: null, stop_type: "pickup", place_id: "E" }, d1])).toEqual({ stops: "stop_locked" });
+    expect(validateStopEdit(before, [p1, { ...d1, stop_type: "pickup" }])).toEqual({ "stops.1.stop_type": "stop_locked" });
+  });
+
+  it("reordering locked stops, or moving a later stop before the current one, is refused", () => {
+    const b3 = { ...before, stops: [...before.stops, { ...D("d2"), place_id: "C" }] };
+    const d2 = { id: "d2", stop_type: "delivery", place_id: "C" } as const;
+    expect(validateStopEdit(b3, [d1, p1, d2])).toEqual({ stops: "stop_locked" });
+    expect(validateStopEdit(b3, [p1, d2, d1])).toEqual({ stops: "stop_locked" });
+    expect(validateStopEdit(b3, [p1, d1])).toEqual({}); // a later stop may go
+    expect(validateStopEdit(b3, [p1, d1, { ...d2, place_id: "Z", stop_type: "pickup" }, { id: null, stop_type: "delivery", place_id: "Y" }])).toEqual({});
+  });
+
+  it("a reached stop keeps its type and place; both errors are reported", () => {
+    expect(validateStopEdit(before, [{ ...p1, stop_type: "delivery", place_id: "C" }, d1])).toEqual({ "stops.0.stop_type": "stop_locked", "stops.0.place_id": "stop_locked" });
+  });
+
+  it("the current stop, once arrived at, keeps its place too", () => {
+    const arrived = { ...before, status: "at_receiver" as const, stops: [before.stops[0], { ...before.stops[1], arrived_at: AT }] };
+    expect(validateStopEdit(arrived, [p1, { ...d1, place_id: "C" }])).toEqual({ "stops.1.place_id": "stop_locked" });
+  });
+
+  it("lockedStopCount: booked and assigned none; on the road up to the current stop; delivered and cancelled all", () => {
+    const stops = [{ ...P("p"), place_id: "A" }, { ...D("d"), place_id: "B" }];
+    expect(lockedStopCount({ ...fresh(stops) })).toBe(0);
+    expect(lockedStopCount({ ...fresh(stops), status: "assigned" })).toBe(0);
+    expect(lockedStopCount({ ...fresh(stops), status: "en_route_to_shipper" })).toBe(1);
+    expect(lockedStopCount(before)).toBe(2);
+    expect(lockedStopCount({ ...fresh(stops), status: "cancelled" })).toBe(2);
+    expect(lockedStopCount({ ...before, status: "delivered", delivered_at: AT })).toBe(2);
+  });
+
+  it("booked and assigned loads are edited freely", () => {
+    const b = { ...before, status: "assigned" as const, stops: [{ ...P("p1"), place_id: "A" }, { ...D("d1"), place_id: "B" }] };
+    expect(validateStopEdit(b, [d1, { ...p1, place_id: "Q" }])).toEqual({});
+  });
+
+  it("a delivered or cancelled load takes no new stop", () => {
+    const delivered = { ...before, status: "delivered" as const, delivered_at: AT, stops: before.stops.map((s) => ({ ...s, arrived_at: AT, departed_at: AT })) };
+    expect(validateStopEdit(delivered, [p1, d1])).toEqual({});
+    expect(validateStopEdit(delivered, [p1, d1, { id: null, stop_type: "delivery", place_id: "C" }])).toEqual({ stops: "stop_locked" });
+  });
+
+  it("currentStopIndex is the first stop without a departure", () => {
+    expect(currentStopIndex(before.stops)).toBe(1);
+    expect(currentStopIndex([])).toBeNull();
+    expect(currentStopIndex([{ ...P("p"), arrived_at: AT, departed_at: AT }])).toBeNull();
+    expect(currentStopIndex([P("p"), D("d")])).toBe(0);
+  });
+});
