@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState, useState } from "react";
+import { RoomIdField } from "@/components/shell/room-scope";
 import { errorMessage } from "@/lib/errors/messages";
 import type { FormState } from "@/lib/masterdata/form";
 
@@ -63,13 +64,14 @@ export function FormAlert({ state, fields }: { state: FormState; fields: readonl
   );
 }
 
-/** The hidden fields every load form posts. */
+/** The hidden fields every load form posts: the load, its version, where to go back, and the room the form was opened in. */
 export function LoadFormIds({ loadId, version, returnTo }: { loadId: string; version: string; returnTo: string }) {
   return (
     <>
       <input type="hidden" name="id" value={loadId} />
       <input type="hidden" name="updated_at" value={version} />
       <input type="hidden" name="returnTo" value={returnTo} />
+      <RoomIdField />
     </>
   );
 }

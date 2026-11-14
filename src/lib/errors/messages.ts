@@ -10,6 +10,8 @@ const MESSAGES: Record<string, string> = {
   not_found: "This record no longer exists.",
   invalid_input: "Some fields are not valid. Check them and try again.",
   stale_record: "Someone else changed this record. Reload it and try again.",
+  // The form was opened in another room than the session's (another tab switched company).
+  room_changed: "You switched company in another tab. Reload this page.",
   conflict: "This conflicts with an existing record.",
   // The write before the audit insert has already happened; say so honestly.
   audit_failed: "The change was saved but not recorded in the history. Tell your admin.",

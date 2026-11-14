@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { recordAuditEvent } from "@/lib/audit/log";
 import { assertModule } from "@/lib/auth/guards";
+import { roomChanged } from "@/lib/auth/room";
 import { errorMessage } from "@/lib/errors/messages";
 import { US_TIMEZONES } from "@/lib/format/datetime";
 import { cleanName } from "@/lib/shell/choices";
@@ -23,6 +24,7 @@ function field(form: FormData, name: string): string {
 
 export async function updateOrganization(_p: unknown, form: FormData): Promise<UpdateOrganizationResult> {
   const s = await assertModule("admin", "edit");
+  if (roomChanged(s, form)) return { error: errorMessage("room_changed") };
   const name = cleanName(field(form, "name"));
   if (!name) return { error: errorMessage("company_name_required"), field: "name" };
   if (name.length > MAX_NAME) return { error: errorMessage("company_name_too_long"), field: "name" };

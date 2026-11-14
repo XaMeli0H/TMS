@@ -2,6 +2,7 @@
 
 import { unstable_rethrow } from "next/navigation";
 import { startTransition, useActionState, useState, type FormEvent } from "react";
+import { RoomIdField } from "@/components/shell/room-scope";
 import { Spinner } from "@/components/ui/spinner";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -39,7 +40,7 @@ export interface ConnectionFormProps {
   /** The region shown back from the stored base URL; "custom" for a value outside the list. */
   region: Region | "custom";
   isEnabled: boolean;
-  /** connectionVersion of the row the page showed; "" when there is no connection yet. */
+  /** connectionVersion of the room and the row the page showed. */
   version: string;
   /** Whether a token is saved; null when that could not be checked. */
   hasToken: boolean | null;
@@ -76,6 +77,7 @@ export function ConnectionForm({ provider, region, isEnabled, version, hasToken,
   return (
     <div className="flex flex-col gap-3">
       <form onSubmit={onSubmit} className="flex flex-col gap-3" aria-label="Connection">
+        <RoomIdField />
         <input type="hidden" name="version" value={version} />
         {general ? (
           <p role="alert" className="m-0 rounded-control bg-pill-bg px-2.5 py-2 text-pill-fg">
@@ -144,8 +146,9 @@ export function ConnectionForm({ provider, region, isEnabled, version, hasToken,
         )}
       </form>
 
-      {canEdit && hasToken === true && version !== "" ? (
+      {canEdit && hasToken === true && provider !== null ? (
         <form action={removeAction} className="flex flex-wrap items-center gap-2" aria-label="Remove token">
+          <RoomIdField />
           <input type="hidden" name="version" value={version} />
           {confirmRemove ? (
             <>

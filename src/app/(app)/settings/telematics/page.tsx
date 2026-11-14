@@ -35,7 +35,7 @@ export default async function TelematicsPage() {
               provider={connection?.provider ?? null}
               region={regionOfBaseUrl(connection?.config?.baseUrl)}
               isEnabled={connection?.is_enabled ?? false}
-              version={connectionVersion(connection)}
+              version={connectionVersion(org, connection)}
               hasToken={hasToken}
               canEdit={canEdit}
             />

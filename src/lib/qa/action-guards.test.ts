@@ -1,16 +1,26 @@
-// Scanner over server actions: every "use server" file under src/lib/actions
-// (recursively).
+// Scanner over server actions: every file under src/ whose directive prologue
+// says "use server" (final review D, Minor 1: not only src/lib/actions).
 //
 // 1. Every exported function, however it is exported, starts with an awaited
-//    call to assertModule(, requirePlatform( or requireSession(, or is in ALLOW
-//    with a reason. A server action is a public POST endpoint: the proxy and
-//    the page around it do not protect it.
-//    "Starts with": the first statement that is not a plain variable
-//    declaration (one without calls or awaits, e.g. destructuring the
-//    arguments) must be `await guard(...)` or `const x = await guard(...)`.
-//    An export the scanner cannot resolve to a function fails, it is not skipped.
+//    call to assertModule(, requirePlatform( or requireSession( as its FIRST
+//    statement (AGENTS.md: the guard runs before the form is read or any other
+//    work), or is in ALLOW with a reason. A server action is a public POST
+//    endpoint: the proxy and the page around it do not protect it. The first
+//    statement is `await guard(...)` or `const x = await guard(...)`. An export
+//    the scanner cannot resolve to a function fails, it is not skipped.
 // 2. No `throw new Error("code")`: in a production build Next erases the
 //    message, and only ActionError's digest reaches the client.
+// 3. The room check (final review A-I1): an action guarded by assertModule
+//    changes or reads the data of the session's room, so its second statement
+//    compares the room the form was opened in with the session's room:
+//    `assertRoom(<session>, …);` or `if (roomChanged(<session>, …)) return …;`
+//    (src/lib/auth/room.ts), unless ROOM_CHECK_EXEMPT names it with a reason.
+//    requirePlatform actions name their room explicitly and requireSession
+//    actions are personal settings (AGENTS.md): neither acts on the session's room.
+// 4. Audit reachability (final review D, scanner 1): every exported action
+//    reaches recordAuditEvent, recordPlatformAuditEvent or the master-data
+//    write helpers (insertRecord, updateRecord, setArchived) through calls in
+//    its own file, or ALLOW_UNAUDITED names it with a reason.
 //
 // Parsing uses the TypeScript compiler API, so comments, strings and
 // formatting cannot fool it.
@@ -19,20 +29,50 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import ts from "typescript";
 
-const DIR = "src/lib/actions";
+const ROOT = "src";
 const GUARDS = new Set(["assertModule", "requirePlatform", "requireSession"]);
 
-/** `path relative to src/lib/actions:export name` → why it may run without a guard. */
+/** `path from the repository root:export name` → why it may run without a guard. */
 const ALLOW: Record<string, string> = {
-  "auth.ts:signIn": "runs before there is a session: it creates one",
-  "auth.ts:signOut": "ends the caller's own session; harmless without one",
-  "auth.ts:setInitialPassword": "runs on the invite or recovery session from /auth/callback, before the user has a room; checks the session's link freshness itself",
-  "auth.ts:continueFromLink": "runs before there is a session: step 1 of a one-time link (prepares the account it names)",
-  "auth.ts:finishFromLink": "runs before there is a session: step 2 of a one-time link (opens the account it names and creates the session)",
+  "src/lib/actions/auth.ts:signIn": "runs before there is a session: it creates one",
+  "src/lib/actions/auth.ts:signOut": "ends the caller's own session; harmless without one",
+  "src/lib/actions/auth.ts:setInitialPassword": "runs on the invite or recovery session from /auth/callback, before the user has a room; checks the session's link freshness itself",
+  "src/lib/actions/auth.ts:continueFromLink": "runs before there is a session: step 1 of a one-time link (prepares the account it names)",
+  "src/lib/actions/auth.ts:finishFromLink": "runs before there is a session: step 2 of a one-time link (opens the account it names and creates the session)",
 };
 
+/** assertModule actions that need no room check, each with its reason. */
+const ROOM_CHECK_EXEMPT: Record<string, string> = {
+  "src/lib/actions/load-pickers.ts:searchLoadCustomers":
+    "read-only search of the session's room for a picker; a stale tab sees options of the room it may read now, and saving any of them is refused by saveLoad's own room check",
+  "src/lib/actions/load-pickers.ts:searchLoadPlaces": "read-only search, as searchLoadCustomers",
+  "src/lib/actions/places.ts:findPlaceCoordinates": "looks up the posted address with the geocoder; reads and writes no room data",
+};
+
+/** Exports that change nothing in a room (or nothing at all), each with why it is not audited. */
+const ALLOW_UNAUDITED: Record<string, string> = {
+  "src/lib/actions/auth.ts:signIn": "authentication, not room data",
+  "src/lib/actions/auth.ts:signOut": "authentication, not room data",
+  "src/lib/actions/auth.ts:setInitialPassword": "the person's own password, set through the invite flow (which audits the invite)",
+  "src/lib/actions/auth.ts:continueFromLink": "authentication step of a one-time link",
+  "src/lib/actions/auth.ts:finishFromLink": "authentication step of a one-time link",
+  "src/lib/actions/shell.ts:setActiveOrg": "personal setting (AGENTS.md): the active room",
+  "src/lib/actions/shell.ts:setNavMode": "personal setting (AGENTS.md): the menu mode",
+  "src/lib/actions/shell.ts:setTheme": "personal setting (AGENTS.md): the theme",
+  "src/lib/actions/shell.ts:syncThemeCookie": "personal setting (AGENTS.md): the theme cookie",
+  "src/lib/actions/shell.ts:updateProfile": "personal setting (AGENTS.md): the user's own name",
+  "src/lib/actions/table-prefs.ts:saveTablePrefs": "personal setting: the user's own column layout",
+  "src/lib/actions/load-pickers.ts:searchLoadCustomers": "read-only search",
+  "src/lib/actions/load-pickers.ts:searchLoadPlaces": "read-only search",
+  "src/lib/actions/places.ts:findPlaceCoordinates": "writes nothing: returns coordinates to the form",
+  "src/lib/actions/platform-rooms.ts:enterRoom": "the platform administrator's active room, a personal setting (unaudited by ruling, Phase 0)",
+};
+
+/** Calls that write an audit row (directly, or inside the master-data write helpers). */
+const AUDIT_CALLS = new Set(["recordAuditEvent", "recordPlatformAuditEvent", "insertRecord", "updateRecord", "setArchived"]);
+
 type FunctionNode = ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction;
-type ExportCheck = { name: string; problem: string | null };
+type ExportCheck = { name: string; problem: string | null; room: string | null; audited: boolean };
 
 function parse(file: string, text: string): ts.SourceFile {
   return ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
@@ -94,46 +134,90 @@ function resolveFunction(node: ts.FunctionDeclaration | ts.Expression | null | u
   return null;
 }
 
-/** An expression (or anything inside it) that does work: a call, await, construction, assignment. */
-function doesWork(node: ts.Node): boolean {
-  if (
-    ts.isCallExpression(node) ||
-    ts.isAwaitExpression(node) ||
-    ts.isNewExpression(node) ||
-    ts.isTaggedTemplateExpression(node) ||
-    ts.isYieldExpression(node) ||
-    ts.isDeleteExpression(node) ||
-    (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) ||
-    (ts.isPrefixUnaryExpression(node) && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) ||
-    ts.isPostfixUnaryExpression(node)
-  ) {
-    return true;
-  }
-  return ts.forEachChild(node, (c) => (doesWork(c) ? true : undefined)) ?? false;
+/** The guard call of an awaited guard expression, or null. */
+function guardCall(e: ts.Expression | undefined): ts.CallExpression | null {
+  if (!e) return null;
+  const a = unwrap(e);
+  if (!ts.isAwaitExpression(a)) return null;
+  const call = unwrap(a.expression);
+  return ts.isCallExpression(call) && ts.isIdentifier(call.expression) && GUARDS.has(call.expression.text) ? call : null;
 }
 
-function isGuardAwait(e: ts.Expression | undefined): boolean {
-  if (!e) return false;
-  const a = unwrap(e);
-  if (!ts.isAwaitExpression(a)) return false;
-  const call = unwrap(a.expression);
-  return ts.isCallExpression(call) && ts.isIdentifier(call.expression) && GUARDS.has(call.expression.text);
+type Guarded = { guard: string; session: string | null; rest: readonly ts.Statement[] };
+
+/** The function's guard (its first statement), the name its session is kept in, and the statements after it; or why not. */
+function guardOf(fn: FunctionNode): Guarded | string {
+  const body = fn.body;
+  if (!body || !ts.isBlock(body)) return "no block body, so no guard statement";
+  const [first, ...rest] = body.statements;
+  if (!first) return "no guard call";
+  if (ts.isExpressionStatement(first)) {
+    const call = guardCall(first.expression);
+    if (call) return { guard: (call.expression as ts.Identifier).text, session: null, rest };
+  }
+  if (ts.isVariableStatement(first)) {
+    const decls = first.declarationList.declarations;
+    const call = decls.length === 1 ? guardCall(decls[0].initializer) : null;
+    if (call) return { guard: (call.expression as ts.Identifier).text, session: ts.isIdentifier(decls[0].name) ? decls[0].name.text : null, rest };
+  }
+  return `first statement is not an awaited guard: ${first.getText().split("\n")[0].slice(0, 80)}`;
 }
 
 /** Null when the function starts with an awaited guard; otherwise why not. */
 function guardProblem(fn: FunctionNode): string | null {
-  const body = fn.body;
-  if (!body || !ts.isBlock(body)) return "no block body, so no guard statement";
-  for (const st of body.statements) {
-    if (ts.isExpressionStatement(st) && isGuardAwait(st.expression)) return null;
-    if (ts.isVariableStatement(st)) {
-      const decls = st.declarationList.declarations;
-      if (decls.length === 1 && isGuardAwait(decls[0].initializer)) return null;
-      if (decls.every((d) => !d.initializer || !doesWork(d.initializer))) continue; // plain read of the arguments
+  const g = guardOf(fn);
+  return typeof g === "string" ? g : null;
+}
+
+/** `name(<session>, …)` with `name` a plain identifier. */
+function isCallOn(e: ts.Expression, name: string, session: string): boolean {
+  const c = unwrap(e);
+  if (!ts.isCallExpression(c) || !ts.isIdentifier(c.expression) || c.expression.text !== name) return false;
+  const arg = c.arguments[0] ? unwrap(c.arguments[0]) : undefined;
+  return !!arg && ts.isIdentifier(arg) && arg.text === session;
+}
+
+/** `assertRoom(s, …);` or `if (roomChanged(s, …)) return …;` (or throw), without an else. */
+function isRoomCheck(st: ts.Statement | undefined, session: string): boolean {
+  if (!st) return false;
+  if (ts.isExpressionStatement(st)) return isCallOn(st.expression, "assertRoom", session);
+  if (!ts.isIfStatement(st) || st.elseStatement || !isCallOn(st.expression, "roomChanged", session)) return false;
+  const then = ts.isBlock(st.thenStatement) && st.thenStatement.statements.length === 1 ? st.thenStatement.statements[0] : st.thenStatement;
+  return ts.isReturnStatement(then) || ts.isThrowStatement(then);
+}
+
+/** Null when an assertModule action checks the room right after its guard (or is not an assertModule action); otherwise why not. */
+function roomProblem(fn: FunctionNode): string | null {
+  const g = guardOf(fn);
+  if (typeof g === "string" || g.guard !== "assertModule") return null;
+  if (!g.session) return "the guard's session is not kept in a variable, so the room cannot be compared";
+  return isRoomCheck(g.rest[0], g.session) ? null : `second statement is not the room check (assertRoom(${g.session}, …) or if (roomChanged(${g.session}, …)) return …)`;
+}
+
+/** True when `fn` calls an audit writer, directly or through functions of its own file. */
+function reachesAudit(fn: ts.Node, scope: ReturnType<typeof locals>, seen = new Set<string>()): boolean {
+  let found = false;
+  const visit = (n: ts.Node) => {
+    if (found) return;
+    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression)) {
+      const name = n.expression.text;
+      if (AUDIT_CALLS.has(name)) {
+        found = true;
+        return;
+      }
+      if (!seen.has(name) && scope.has(name)) {
+        seen.add(name);
+        const target = resolveFunction(scope.get(name), scope);
+        if (target && reachesAudit(target, scope, seen)) {
+          found = true;
+          return;
+        }
+      }
     }
-    return `first statement is not an awaited guard: ${st.getText().split("\n")[0].slice(0, 80)}`;
-  }
-  return "no guard call";
+    ts.forEachChild(n, visit);
+  };
+  visit(fn);
+  return found;
 }
 
 /** Every export of a "use server" file, resolved to its function and checked. */
@@ -142,32 +226,30 @@ function checkExports(file: string, text: string): ExportCheck[] {
   if (!isServerFile(sf)) return [];
   const scope = locals(sf);
   const out: ExportCheck[] = [];
-  const check = (name: string, target: ts.FunctionDeclaration | ts.Expression | null | undefined) => {
-    const fn = resolveFunction(target, scope);
-    out.push({ name, problem: fn ? guardProblem(fn) : "cannot be resolved to a function in this file" });
+  const add = (name: string, fn: FunctionNode | null) => {
+    if (!fn) out.push({ name, problem: "cannot be resolved to a function in this file", room: null, audited: false });
+    else out.push({ name, problem: guardProblem(fn), room: roomProblem(fn), audited: reachesAudit(fn, scope) });
   };
 
   for (const st of sf.statements) {
     if (ts.isFunctionDeclaration(st) && hasModifier(st, ts.SyntaxKind.ExportKeyword)) {
-      check(hasModifier(st, ts.SyntaxKind.DefaultKeyword) ? "default" : (st.name?.text ?? "default"), st);
+      add(hasModifier(st, ts.SyntaxKind.DefaultKeyword) ? "default" : (st.name?.text ?? "default"), resolveFunction(st, scope));
     } else if (ts.isVariableStatement(st) && hasModifier(st, ts.SyntaxKind.ExportKeyword)) {
-      for (const d of st.declarationList.declarations) check(d.name.getText(), ts.isIdentifier(d.name) ? d.initializer : null);
+      for (const d of st.declarationList.declarations) add(d.name.getText(), ts.isIdentifier(d.name) ? resolveFunction(d.initializer, scope) : null);
     } else if (ts.isExportAssignment(st)) {
-      check("default", st.expression);
+      add("default", resolveFunction(st.expression, scope));
     } else if (ts.isExportDeclaration(st)) {
       if (st.isTypeOnly) continue;
       if (st.moduleSpecifier || !st.exportClause || !ts.isNamedExports(st.exportClause)) {
-        out.push({ name: st.getText(), problem: "re-export from another module cannot be checked" });
+        out.push({ name: st.getText(), problem: "re-export from another module cannot be checked", room: null, audited: false });
         continue;
       }
       for (const spec of st.exportClause.elements) {
         if (spec.isTypeOnly) continue;
-        const local = (spec.propertyName ?? spec.name).getText();
-        const fn = resolveFunction(ts.factory.createIdentifier(local), scope);
-        out.push({ name: spec.name.getText(), problem: fn ? guardProblem(fn) : "cannot be resolved to a function in this file" });
+        add(spec.name.getText(), resolveFunction(ts.factory.createIdentifier((spec.propertyName ?? spec.name).getText()), scope));
       }
     } else if ((ts.isClassDeclaration(st) || ts.isEnumDeclaration(st)) && hasModifier(st, ts.SyntaxKind.ExportKeyword)) {
-      out.push({ name: st.name?.text ?? "default", problem: "not a function" });
+      out.push({ name: st.name?.text ?? "default", problem: "not a function", room: null, audited: false });
     }
   }
   return out;
@@ -177,6 +259,18 @@ function unguarded(file: string, text: string): string[] {
   return checkExports(file, text)
     .filter((c) => c.problem !== null && !(`${file}:${c.name}` in ALLOW))
     .map((c) => `${file}:${c.name} (${c.problem})`);
+}
+
+function withoutRoomCheck(file: string, text: string): string[] {
+  return checkExports(file, text)
+    .filter((c) => c.room !== null && !(`${file}:${c.name}` in ROOM_CHECK_EXEMPT))
+    .map((c) => `${file}:${c.name} (${c.room})`);
+}
+
+function unaudited(file: string, text: string): string[] {
+  return checkExports(file, text)
+    .filter((c) => !c.audited && !(`${file}:${c.name}` in ALLOW_UNAUDITED))
+    .map((c) => `${file}:${c.name}`);
 }
 
 const CODE_ERROR = [/throw new Error\(\s*["'`][A-Za-z0-9_ ]+["'`]\s*\)/g, /throw new Error\((?!\s*["'`][^"'`]*["'`]\s*\))[^;\n]*["'`][a-z][a-z0-9_]*["'`][^;\n]*\)/g];
@@ -204,9 +298,9 @@ const GUARDED = 'export async function next(id: string) {\n  await assertModule(
 const flagged = (src: string) => unguarded("x.ts", `"use server";\n${src}`);
 
 describe("the scanner itself (non-vacuity)", () => {
-  it("accepts a guarded action, also after plain reads of its arguments and through a const", () => {
+  it("accepts a guarded action, also through a const and with destructured arguments", () => {
     expect(flagged(GUARDED)).toEqual([]);
-    expect(flagged('export async function a({ id }: { id: string }, form: FormData) {\n  const x = id;\n  const s = await requirePlatform();\n  return [x, s, form];\n}')).toEqual([]);
+    expect(flagged('export async function a({ id }: { id: string }, form: FormData) {\n  const s = await requirePlatform();\n  return [id, s, form];\n}')).toEqual([]);
     expect(flagged('export const b = async (): Promise<void> => {\n  await requireSession();\n};')).toEqual([]);
     expect(flagged('/* header */\n"use strict";\nexport async function c() {\n  await (assertModule("loads"));\n}')).toEqual([]);
   });
@@ -236,6 +330,8 @@ describe("the scanner itself (non-vacuity)", () => {
     "unresolvable export": "export const del = makeAction();\n",
     "re-export from another module": 'export { del } from "./other";\n',
     "export star": 'export * from "./other";\n',
+    // AGENTS.md: the guard is the first line, before even a plain read of the form.
+    "a plain declaration before the guard": 'export async function del(id: string, form: FormData) {\n  const x = form.get("id");\n  await assertModule("loads", "edit");\n  return [id, x];\n}\n',
   };
   for (const [label, src] of Object.entries(BYPASSES)) {
     it(`flags: ${label}`, () => {
@@ -249,8 +345,8 @@ describe("the scanner itself (non-vacuity)", () => {
   });
 
   it("honours the allow-list", () => {
-    expect(unguarded("auth.ts", '"use server";\nexport async function signIn() {\n  return 1;\n}\n')).toEqual([]);
-    expect(unguarded("auth.ts", '"use server";\nexport async function other() {\n  return 1;\n}\n')).toHaveLength(1);
+    expect(unguarded("src/lib/actions/auth.ts", '"use server";\nexport async function signIn() {\n  return 1;\n}\n')).toEqual([]);
+    expect(unguarded("src/lib/actions/auth.ts", '"use server";\nexport async function other() {\n  return 1;\n}\n')).toHaveLength(1);
   });
 
   it("walks subdirectories", () => {
@@ -274,28 +370,102 @@ describe("the scanner itself (non-vacuity)", () => {
   });
 });
 
-describe("server actions", () => {
-  const files = sourceFiles(DIR);
+describe("the room check (non-vacuity)", () => {
+  const room = (src: string) => withoutRoomCheck("x.ts", `"use server";\n${src}`);
 
-  it("every exported action starts with an awaited guard or is allow-listed with a reason", () => {
-    const bad = files.flatMap((f) => unguarded(f, readFileSync(join(DIR, f), "utf8")));
-    expect(bad, "A server action is a public endpoint. Start it with await assertModule, requirePlatform or requireSession.").toEqual([]);
+  it("accepts both shapes of the check right after the guard", () => {
+    expect(room('export async function a(_p: unknown, form: FormData) {\n  const s = await assertModule("trucks", "edit");\n  if (roomChanged(s, form)) return { error: "room_changed" };\n  return form.get("x");\n}')).toEqual([]);
+    expect(room('export async function b(_p: unknown, form: FormData) {\n  const s = await assertModule("trucks", "edit");\n  if (roomChanged(s, form)) {\n    return { error: errorMessage("room_changed") };\n  }\n  return 1;\n}')).toEqual([]);
+    expect(room('export async function c(roomId: string, id: string) {\n  const s = await assertModule("trucks", "edit");\n  assertRoom(s, roomId);\n  return id;\n}')).toEqual([]);
   });
 
-  it("allow-list entries name exports that exist (once their file exists)", () => {
+  it("platform and personal actions are not room actions", () => {
+    expect(room('export async function d(id: string) {\n  await requirePlatform();\n  return id;\n}')).toEqual([]);
+    expect(room('export async function e() {\n  const s = await requireSession();\n  return s;\n}')).toEqual([]);
+  });
+
+  const MISSING: Record<string, string> = {
+    "no check at all": 'export async function a(_p: unknown, form: FormData) {\n  const s = await assertModule("trucks", "edit");\n  return form.get("x");\n}',
+    "the check after a read of the form": 'export async function a(_p: unknown, form: FormData) {\n  const s = await assertModule("trucks", "edit");\n  const v = form.get("x");\n  if (roomChanged(s, form)) return { error: "room_changed" };\n  return v;\n}',
+    "the check on another value than the session": 'export async function a(roomId: string) {\n  const s = await assertModule("trucks", "edit");\n  assertRoom(other, roomId);\n  return s;\n}',
+    "the check whose refusal does not return": 'export async function a(_p: unknown, form: FormData) {\n  const s = await assertModule("trucks", "edit");\n  if (roomChanged(s, form)) console.log("x");\n  return form;\n}',
+    "the check with an else": 'export async function a(_p: unknown, form: FormData) {\n  const s = await assertModule("trucks", "edit");\n  if (roomChanged(s, form)) return 1;\n  else return 2;\n}',
+    "the check only computed": 'export async function a(_p: unknown, form: FormData) {\n  const s = await assertModule("trucks", "edit");\n  roomChanged(s, form);\n  return form;\n}',
+    "a guard whose session is dropped": 'export async function a(_p: unknown, form: FormData) {\n  await assertModule("trucks", "edit");\n  return form;\n}',
+  };
+  for (const [label, src] of Object.entries(MISSING)) {
+    it(`flags: ${label}`, () => {
+      expect(room(src)).toHaveLength(1);
+    });
+  }
+
+  it("honours the exemptions", () => {
+    const src = '"use server";\nexport async function findPlaceCoordinates(_p: unknown, form: FormData) {\n  await assertModule("places", "edit");\n  return form;\n}';
+    expect(withoutRoomCheck("src/lib/actions/places.ts", src)).toEqual([]);
+    expect(withoutRoomCheck("src/lib/actions/trucks.ts", src)).toHaveLength(1);
+  });
+});
+
+describe("audit reachability (non-vacuity)", () => {
+  const audit = (src: string) => unaudited("x.ts", `"use server";\n${src}`);
+
+  it("accepts an audit call, directly or through local helpers", () => {
+    expect(audit('export async function a() {\n  await requirePlatform();\n  await recordAuditEvent({});\n}')).toEqual([]);
+    expect(audit('async function audited() {\n  await recordAuditEvent({});\n}\nconst helper = async () => audited();\nexport async function b() {\n  await requirePlatform();\n  await helper();\n}')).toEqual([]);
+    expect(audit('export async function c() {\n  await requirePlatform();\n  return insertRecord(ctx, T, v);\n}')).toEqual([]);
+  });
+
+  it("flags an action that writes without reaching the audit", () => {
+    expect(audit('export async function a() {\n  await requirePlatform();\n  await db.from("x").update({});\n}')).toHaveLength(1);
+    expect(audit('function recordAuditEventLater() {}\nexport async function b() {\n  await requirePlatform();\n  recordAuditEventLater();\n}')).toHaveLength(1);
+    expect(audit('export async function c() {\n  await requirePlatform();\n  // recordAuditEvent(\n  return "recordAuditEvent(";\n}')).toHaveLength(1);
+    expect(audit('async function loop() {\n  return loop();\n}\nexport async function d() {\n  await requirePlatform();\n  await loop();\n}')).toHaveLength(1);
+  });
+
+  it("honours ALLOW_UNAUDITED", () => {
+    expect(unaudited("src/lib/actions/shell.ts", '"use server";\nexport async function setTheme() {\n  await requireSession();\n}')).toEqual([]);
+    expect(unaudited("src/lib/actions/shell.ts", '"use server";\nexport async function other() {\n  await requireSession();\n}')).toHaveLength(1);
+  });
+});
+
+describe("server actions", () => {
+  /** Every non-test source file under src/ with the directive, from the repository root. */
+  const files = sourceFiles(ROOT)
+    .map((f) => `${ROOT}/${f}`)
+    .filter((f) => isServerFile(parse(f, readFileSync(f, "utf8"))));
+  const scan = (fn: (file: string, text: string) => string[]) => files.flatMap((f) => fn(f, readFileSync(f, "utf8")));
+
+  it("finds the action files, src/lib/actions and anywhere else under src/", () => {
+    expect(files).toEqual(expect.arrayContaining(["src/lib/actions/loads.ts", "src/lib/actions/team.ts", "src/lib/actions/telematics.ts"]));
+  });
+
+  it("every exported action starts with an awaited guard or is allow-listed with a reason", () => {
+    expect(scan(unguarded), "A server action is a public endpoint. Start it with await assertModule, requirePlatform or requireSession.").toEqual([]);
+  });
+
+  it("every assertModule action checks the room right after its guard, or is exempt with a reason", () => {
+    expect(scan(withoutRoomCheck), "Add `if (roomChanged(s, form)) return …` or `assertRoom(s, roomId)` right after the guard (src/lib/auth/room.ts).").toEqual([]);
+  });
+
+  it("every exported action reaches the audit, or is allow-listed with a reason", () => {
+    expect(scan(unaudited), "Record the change with recordAuditEvent (AGENTS.md), or add the export to ALLOW_UNAUDITED with its reason.").toEqual([]);
+  });
+
+  it("allow-list and exemption entries name exports that exist, each with a reason", () => {
     const stale: string[] = [];
-    for (const key of Object.keys(ALLOW)) {
-      const i = key.lastIndexOf(":");
-      const [file, name] = [key.slice(0, i), key.slice(i + 1)];
-      const path = join(DIR, file);
-      if (!existsSync(path)) continue;
-      if (!checkExports(file, readFileSync(path, "utf8")).some((c) => c.name === name)) stale.push(key);
+    for (const list of [ALLOW, ROOM_CHECK_EXEMPT, ALLOW_UNAUDITED]) {
+      for (const [key, why] of Object.entries(list)) {
+        expect(why.trim().length, `${key} needs a reason`).toBeGreaterThan(10);
+        const i = key.lastIndexOf(":");
+        const [file, name] = [key.slice(0, i), key.slice(i + 1)];
+        if (!existsSync(file) || !checkExports(file, readFileSync(file, "utf8")).some((c) => c.name === name)) stale.push(key);
+      }
     }
     expect(stale).toEqual([]);
   });
 
   it('no throw new Error("code"): the code would not reach the production client', () => {
-    const bad = files.flatMap((f) => codeErrors(readFileSync(join(DIR, f), "utf8")).map((m) => `${f}: ${m}`));
+    const bad = files.flatMap((f) => codeErrors(readFileSync(f, "utf8")).map((m) => `${f}: ${m}`));
     expect(bad, 'Throw new ActionError("code") instead.').toEqual([]);
   });
 });

@@ -51,7 +51,7 @@ export async function renderPlaceDetail(id: string, c: DetailCtx): Promise<React
                 Edit
               </Link>
             ) : null}
-            <ArchiveButton id={r.id} archived={archived} action={setPlaceArchived} />
+            <ArchiveButton id={r.id} archived={archived} action={setPlaceArchived.bind(null, c.organizationId)} />
           </>
         ) : undefined
       }

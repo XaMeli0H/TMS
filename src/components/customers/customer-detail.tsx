@@ -55,7 +55,7 @@ export async function renderCustomerDetail(id: string, c: DetailCtx): Promise<Re
                 Edit
               </Link>
             ) : null}
-            <ArchiveButton id={r.id} archived={archived} action={setCustomerArchived} />
+            <ArchiveButton id={r.id} archived={archived} action={setCustomerArchived.bind(null, c.organizationId)} />
           </>
         ) : undefined
       }

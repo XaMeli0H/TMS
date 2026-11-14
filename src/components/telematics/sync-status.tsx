@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useTransition } from "react";
+import { useRoomId } from "@/components/shell/room-scope";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { StatusDot } from "@/components/ui/status-dot";
@@ -14,6 +15,7 @@ const REST_MS = 20_000;
 
 /** The connection's status line and "Sync now". */
 export function SyncStatus({ tone, text, canEdit }: { tone: "ok" | "warn" | "bad" | "idle"; text: string; canEdit: boolean }) {
+  const roomId = useRoomId();
   const [pending, start] = useTransition();
   const [message, setMessage] = useState<{ text: string; bad: boolean } | null>(null);
   const [resting, setResting] = useState(false);
@@ -27,7 +29,7 @@ export function SyncStatus({ tone, text, canEdit }: { tone: "ok" | "warn" | "bad
   function syncNow() {
     start(async () => {
       try {
-        const r = await syncTelematicsNow();
+        const r = await syncTelematicsNow(roomId);
         if (r.result) {
           setResting(true);
           const line = syncResultText(r.result);

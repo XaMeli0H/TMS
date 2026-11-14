@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { ActionError } from "@/lib/actions/action-error";
 import { assertModule } from "@/lib/auth/guards";
+import { assertRoom, roomChanged } from "@/lib/auth/room";
 import { parseCustomerForm } from "@/lib/customers/form";
 import { CUSTOMERS_TABLE } from "@/lib/customers/model";
 import { formValues, savedRecordHref, type FormState } from "@/lib/masterdata/form";
@@ -16,6 +17,7 @@ const PATH = "/customers";
 /** Create (no `id`) or edit (`id` and the row's raw `updated_at`) a customer; on success, back to the list with the customer open. */
 export async function saveCustomer(_prev: FormState, form: FormData): Promise<FormState> {
   const s = await assertModule("customers", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed" };
   const values = formValues(form);
   const parsed = parseCustomerForm(form);
   if (!parsed.ok) return { fieldErrors: parsed.fieldErrors, values };
@@ -41,8 +43,9 @@ export async function saveCustomer(_prev: FormState, form: FormData): Promise<Fo
 }
 
 /** Archive (`archived` true) or restore a customer. Restoring is refused while another live customer has its MC number. */
-export async function setCustomerArchived(id: string, archived: boolean): Promise<void> {
+export async function setCustomerArchived(roomId: string, id: string, archived: boolean): Promise<void> {
   const s = await assertModule("customers", "edit");
+  assertRoom(s, roomId);
   if (!isUuid(id) || typeof archived !== "boolean") throw new ActionError("invalid_input");
   const ctx = { supabase: await createClient(), organizationId: s.organization.id };
   const r = await setArchived(ctx, CUSTOMERS_TABLE, id, archived);

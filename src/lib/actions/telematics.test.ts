@@ -17,7 +17,9 @@ const FOREIGN_TRUCK = "66666666-6666-4666-8666-666666666666";
 const V1 = "2026-11-14T12:00:00.123456+00:00";
 const TOKEN = "tok-123";
 /** connectionVersion of the room row as the page showed it. */
-const VER = "samsara|https://api.samsara.com|on";
+const VER = `${ROOM}|samsara|https://api.samsara.com|on`;
+/** connectionVersion of the room without a connection. */
+const NONE = `${ROOM}|none`;
 
 type Row = Record<string, unknown>;
 type PgError = { code?: string; message: string };
@@ -131,9 +133,11 @@ vi.mock("@/lib/telematics/sync-server", () => ({ syncRoomNow: (...a: unknown[]) 
 
 import { removeTelematicsToken, saveTelematicsConnection, setTruckExternalId, syncTelematicsNow, testTelematicsConnection } from "./telematics";
 
-function form(fields: Record<string, string>): FormData {
+/** A posted form; it carries the session's room unless `room_id` is given (null leaves it out). */
+function form(fields: Record<string, string | null>): FormData {
   const fd = new FormData();
-  for (const [k, v] of Object.entries(fields)) fd.set(k, v);
+  if (!("room_id" in fields)) fd.set("room_id", ROOM);
+  for (const [k, v] of Object.entries(fields)) if (v !== null) fd.set(k, v);
   return fd;
 }
 
@@ -196,7 +200,7 @@ describe("guard", () => {
     });
     for (const call of [
       (fd: FormData) => saveTelematicsConnection({}, fd),
-      () => testTelematicsConnection(),
+      () => testTelematicsConnection(ROOM),
       (fd: FormData) => setTruckExternalId({}, fd),
       (fd: FormData) => removeTelematicsToken({}, fd),
     ]) {
@@ -204,11 +208,49 @@ describe("guard", () => {
       await expect(call(fd)).rejects.toMatchObject({ code: "forbidden" });
       expect(touched()).toBe(false);
     }
-    await expect(syncTelematicsNow()).rejects.toMatchObject({ code: "forbidden" });
+    await expect(syncTelematicsNow(ROOM)).rejects.toMatchObject({ code: "forbidden" });
     expect(assertModule.mock.calls.every((c) => c[0] === "admin" && c[1] === "edit")).toBe(true);
     expect(assertModule).toHaveBeenCalledTimes(5);
     expect(order).toEqual([]);
     for (const f of [putRoomToken, resetSyncState, probeRoomConnection, syncRoomNow, recordAuditEvent]) expect(f).not.toHaveBeenCalled();
+  });
+});
+
+describe("a form opened in another room (final review A-I1)", () => {
+  // The session is in ROOM; the tab was opened in OTHER_ROOM before another tab switched company.
+  const stale = (room: string | null) => ({ room_id: room });
+  const otherVersion = `${OTHER_ROOM}|samsara|https://api.samsara.com|on`;
+
+  for (const [label, room] of [
+    ["another room", OTHER_ROOM],
+    ["no room", null],
+  ] as const) {
+    it(`a token paste from ${label} is refused: no row, no token, no reset, no audit, and the token is not echoed`, async () => {
+      for (const version of [otherVersion, `${OTHER_ROOM}|none`, VER]) {
+        const res = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", token: TOKEN, is_enabled: "on", version, ...stale(room) }));
+        expect(res).toEqual({ error: "room_changed" });
+        expect(everything(res)).not.toContain(TOKEN);
+      }
+      expect(order).toEqual([]);
+      for (const f of [putRoomToken, resetSyncState, recordAuditEvent, clearRoom]) expect(f).not.toHaveBeenCalled();
+      expect(seen).toEqual([]);
+    });
+
+    it(`Remove token, Set vehicle id, Test and Sync now from ${label} are refused and touch nothing`, async () => {
+      expect(await removeTelematicsToken({}, form({ version: VER, ...stale(room) }))).toEqual({ error: "room_changed" });
+      expect(await setTruckExternalId({}, form({ id: TRUCK, updated_at: V1, external_vehicle_id: "281474977000001", ...stale(room) }))).toEqual({ error: "room_changed" });
+      await expect(testTelematicsConnection(room ?? "")).rejects.toMatchObject({ code: "room_changed" });
+      await expect(syncTelematicsNow(room ?? "")).rejects.toMatchObject({ code: "room_changed" });
+      expect(order).toEqual([]);
+      expect(seen).toEqual([]);
+      for (const f of [putRoomToken, resetSyncState, recordAuditEvent, probeRoomConnection, syncRoomNow]) expect(f).not.toHaveBeenCalled();
+    });
+  }
+
+  it("the version string names the room: a form of another room is stale even if the room check were missing", async () => {
+    const res = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", token: TOKEN, is_enabled: "on", version: otherVersion }));
+    expect(res.error).toBe("stale_record");
+    expect(putRoomToken).not.toHaveBeenCalled();
   });
 });
 
@@ -253,7 +295,7 @@ describe("saveTelematicsConnection", () => {
 
   it("refuses a stale form", async () => {
     // The page showed Europe and Off; another tab has saved US and On since.
-    const res = await saveTelematicsConnection({}, form({ provider: "simulator", token: TOKEN, version: "samsara|https://api.eu.samsara.com|off" }));
+    const res = await saveTelematicsConnection({}, form({ provider: "simulator", token: TOKEN, version: `${ROOM}|samsara|https://api.eu.samsara.com|off` }));
     expect(res.error).toBe("stale_record");
     expect(putRoomToken).not.toHaveBeenCalled();
     expect(resetSyncState).not.toHaveBeenCalled();
@@ -312,12 +354,12 @@ describe("saveTelematicsConnection", () => {
     expect(order).toEqual(["update:telematics_connections", "clear", "reset", "audit"]);
     clearRoom.mockClear();
     order.length = 0;
-    await saveTelematicsConnection({}, form({ provider: "samsara", region: "ca", token: TOKEN, is_enabled: "on", version: "samsara|https://api.ca.samsara.com|on" }));
+    await saveTelematicsConnection({}, form({ provider: "samsara", region: "ca", token: TOKEN, is_enabled: "on", version: `${ROOM}|samsara|https://api.ca.samsara.com|on` }));
     expect(order).toEqual(["update:telematics_connections", "token", "clear", "reset", "audit"]);
     clearRoom.mockClear();
-    await saveTelematicsConnection({}, form({ provider: "samsara", region: "ca", version: "samsara|https://api.ca.samsara.com|on" }));
+    await saveTelematicsConnection({}, form({ provider: "samsara", region: "ca", version: `${ROOM}|samsara|https://api.ca.samsara.com|on` }));
     expect(clearRoom).not.toHaveBeenCalled();
-    await removeTelematicsToken({}, form({ version: "samsara|https://api.ca.samsara.com|off" }));
+    await removeTelematicsToken({}, form({ version: `${ROOM}|samsara|https://api.ca.samsara.com|off` }));
     expect(clearRoom).toHaveBeenCalledWith(ROOM);
   });
 
@@ -348,7 +390,7 @@ describe("saveTelematicsConnection", () => {
 
   it("inserts the first connection for the session's room, then writes the token", async () => {
     db.telematics_connections = [connection({ id: "c2", organization_id: OTHER_ROOM })];
-    const res = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", token: TOKEN, is_enabled: "on", version: "", organization_id: OTHER_ROOM }));
+    const res = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", token: TOKEN, is_enabled: "on", version: NONE, organization_id: OTHER_ROOM }));
     expect(res.error).toBeUndefined();
     expect(order).toEqual(["insert:telematics_connections", "token", "clear", "reset", "audit"]);
     const inserted = db.telematics_connections.find((r) => r.id === CONN);
@@ -360,12 +402,12 @@ describe("saveTelematicsConnection", () => {
 
   it("treats a first save that races another tab's first save as stale", async () => {
     // The page had no row when it rendered (updated_at ""), but one exists now.
-    const res = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", token: TOKEN, version: "" }));
+    const res = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", token: TOKEN, version: NONE }));
     expect(res.error).toBe("stale_record");
     expect(putRoomToken).not.toHaveBeenCalled();
     db.telematics_connections = [];
     insertError = { code: "23505", message: 'duplicate key value violates unique constraint "telematics_connections_organization_id_key"' };
-    const raced = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", token: TOKEN, version: "" }));
+    const raced = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", token: TOKEN, version: NONE }));
     expect(raced.error).toBe("stale_record");
     expect(putRoomToken).not.toHaveBeenCalled();
   });
@@ -449,7 +491,7 @@ describe("removeTelematicsToken", () => {
   });
 
   it("removes nothing from a stale page", async () => {
-    expect((await removeTelematicsToken({}, form({ version: "samsara|https://api.eu.samsara.com|on" }))).error).toBe("stale_record");
+    expect((await removeTelematicsToken({}, form({ version: `${ROOM}|samsara|https://api.eu.samsara.com|on` }))).error).toBe("stale_record");
     afterRead = () => Object.assign(db.telematics_connections[0], { provider: "simulator", updated_at: "2026-11-14T12:30:00.000000+00:00" });
     expect((await removeTelematicsToken({}, form({ version: VER }))).error).toBe("stale_record");
     expect((await removeTelematicsToken({}, form({}))).error).toBe("invalid_input");
@@ -462,7 +504,7 @@ describe("testTelematicsConnection", () => {
   it("tests the saved connection, stores the report and audits it", async () => {
     const probed = { provider: "samsara", baseUrl: "https://api.samsara.com" };
     probeRoomConnection.mockResolvedValue({ provider: "samsara", report: { vehicles: 12, gps: "available", hos: "not_licensed" }, probed });
-    const res = await testTelematicsConnection();
+    const res = await testTelematicsConnection(ROOM);
     expect(res).toEqual({ provider: "samsara", report: { vehicles: 12, gps: "available", hos: "not_licensed" } });
     expect(probeRoomConnection).toHaveBeenCalledWith(ROOM);
     // Stored only for the connection that was probed (fix round 1, ruling 5).
@@ -477,7 +519,7 @@ describe("testTelematicsConnection", () => {
 
   it("reports the provider's error as a code and audits it, without storing capabilities", async () => {
     probeRoomConnection.mockResolvedValue({ provider: "samsara", error: "auth" });
-    const res = await testTelematicsConnection();
+    const res = await testTelematicsConnection(ROOM);
     expect(res).toEqual({ provider: "samsara", error: "auth" });
     expect(saveCapabilities).not.toHaveBeenCalled();
     expect(recordAuditEvent.mock.calls[0][0]).toMatchObject({ action: "test", payload: { provider: "samsara", error: "auth" } });
@@ -485,16 +527,16 @@ describe("testTelematicsConnection", () => {
 
   it("passes on a provider wait and the test cooldown without storing or auditing (fix round 1)", async () => {
     probeRoomConnection.mockResolvedValueOnce({ provider: "samsara", error: "wait", waitUntil: "2026-11-14T20:05:00.000Z" });
-    expect(await testTelematicsConnection()).toEqual({ provider: "samsara", error: "wait", waitUntil: "2026-11-14T20:05:00.000Z" });
+    expect(await testTelematicsConnection(ROOM)).toEqual({ provider: "samsara", error: "wait", waitUntil: "2026-11-14T20:05:00.000Z" });
     probeRoomConnection.mockResolvedValueOnce({ provider: "samsara", error: "test_cooldown" });
-    expect(await testTelematicsConnection()).toEqual({ provider: "samsara", error: "test_cooldown" });
+    expect(await testTelematicsConnection(ROOM)).toEqual({ provider: "samsara", error: "test_cooldown" });
     expect(recordAuditEvent).not.toHaveBeenCalled();
     expect(saveCapabilities).not.toHaveBeenCalled();
   });
 
   it("asks for a saved connection first, without an audit", async () => {
     probeRoomConnection.mockResolvedValue({ provider: null, error: "not_configured" });
-    expect(await testTelematicsConnection()).toEqual({ error: "not_configured" });
+    expect(await testTelematicsConnection(ROOM)).toEqual({ error: "not_configured" });
     expect(recordAuditEvent).not.toHaveBeenCalled();
   });
 
@@ -506,7 +548,7 @@ describe("testTelematicsConnection", () => {
     recordAuditEvent.mockImplementationOnce(async () => {
       throw new ActionError("audit_failed");
     });
-    const res = await testTelematicsConnection();
+    const res = await testTelematicsConnection(ROOM);
     expect(res).toEqual({ provider: "simulator", report: { vehicles: 2, gps: "available", hos: "available" }, error: "audit_failed" });
   });
 });
@@ -517,7 +559,7 @@ describe("syncTelematicsNow", () => {
   it("reports cooldown when the claim is refused", async () => {
     syncRoomNow.mockResolvedValue({ organizationId: ROOM, ok: false, skipped: "not_claimed", positions: 0, clocks: 0 });
     readSyncGate.mockResolvedValue({ is_enabled: true, last_error_code: null, retry_after: null, sync_started_at: null });
-    expect(await syncTelematicsNow()).toEqual({ error: "telematics_cooldown" });
+    expect(await syncTelematicsNow(ROOM)).toEqual({ error: "telematics_cooldown" });
     expect(syncRoomNow).toHaveBeenCalledWith(ROOM);
     expect(readSyncGate).toHaveBeenCalledWith(ROOM);
     expect(recordAuditEvent).not.toHaveBeenCalled();
@@ -527,37 +569,37 @@ describe("syncTelematicsNow", () => {
     syncRoomNow.mockResolvedValue({ organizationId: ROOM, ok: false, skipped: "not_claimed", positions: 0, clocks: 0 });
     const future = new Date(Date.now() + 60_000).toISOString();
     readSyncGate.mockResolvedValueOnce({ is_enabled: true, last_error_code: "rate_limited", retry_after: future, sync_started_at: null });
-    expect(await syncTelematicsNow()).toEqual({ error: "telematics_wait" });
+    expect(await syncTelematicsNow(ROOM)).toEqual({ error: "telematics_wait" });
     readSyncGate.mockResolvedValueOnce({ is_enabled: true, last_error_code: null, retry_after: null, sync_started_at: new Date().toISOString() });
-    expect(await syncTelematicsNow()).toEqual({ error: "telematics_running" });
+    expect(await syncTelematicsNow(ROOM)).toEqual({ error: "telematics_running" });
     readSyncGate.mockResolvedValueOnce({ is_enabled: false, last_error_code: null, retry_after: null, sync_started_at: null });
-    expect(await syncTelematicsNow()).toEqual({ error: "telematics_disabled" });
+    expect(await syncTelematicsNow(ROOM)).toEqual({ error: "telematics_disabled" });
     readSyncGate.mockRejectedValueOnce(new Error("telematics_gate_unavailable"));
-    expect(await syncTelematicsNow()).toEqual({ error: "telematics_cooldown" });
+    expect(await syncTelematicsNow(ROOM)).toEqual({ error: "telematics_cooldown" });
   });
 
   it("returns a finished run and audits it", async () => {
     syncRoomNow.mockResolvedValue(ran());
-    expect(await syncTelematicsNow()).toEqual({ result: { ok: true, positions: 2, clocks: 1 } });
+    expect(await syncTelematicsNow(ROOM)).toEqual({ result: { ok: true, positions: 2, clocks: 1 } });
     expect(recordAuditEvent.mock.calls[0][0]).toMatchObject({ organizationId: ROOM, entityType: "telematics_connection", action: "sync", payload: { ok: true, positions: 2, clocks: 1, code: null } });
     expect(revalidatePath).toHaveBeenCalledWith("/settings/telematics");
   });
 
   it("returns a failed run's code (the stored sentence) and audits it", async () => {
     syncRoomNow.mockResolvedValue(ran({ ok: false, positions: 0, clocks: 0, code: "auth" }));
-    expect(await syncTelematicsNow()).toEqual({ result: { ok: false, positions: 0, clocks: 0, code: "auth" } });
+    expect(await syncTelematicsNow(ROOM)).toEqual({ result: { ok: false, positions: 0, clocks: 0, code: "auth" } });
     expect(recordAuditEvent.mock.calls[0][0]).toMatchObject({ payload: { ok: false, code: "auth" } });
   });
 
   it("treats a run that lost its claim as its own outcome, never as a provider error", async () => {
     syncRoomNow.mockResolvedValue(ran({ ok: false, code: "stale_claim" }));
-    expect(await syncTelematicsNow()).toEqual({ result: { ok: false, positions: 2, clocks: 1, code: "stale_claim" } });
+    expect(await syncTelematicsNow(ROOM)).toEqual({ result: { ok: false, positions: 2, clocks: 1, code: "stale_claim" } });
     expect(recordAuditEvent.mock.calls[0][0]).toMatchObject({ payload: { ok: false, code: "stale_claim" } });
   });
 
   it("a budget skip (never expected for one room) is an internal failure, not audited", async () => {
     syncRoomNow.mockResolvedValue({ organizationId: ROOM, ok: false, skipped: "budget", positions: 0, clocks: 0 });
-    expect(await syncTelematicsNow()).toEqual({ error: "telematics_internal" });
+    expect(await syncTelematicsNow(ROOM)).toEqual({ error: "telematics_internal" });
     expect(recordAuditEvent).not.toHaveBeenCalled();
   });
 
@@ -566,7 +608,7 @@ describe("syncTelematicsNow", () => {
     recordAuditEvent.mockImplementationOnce(async () => {
       throw new ActionError("audit_failed");
     });
-    expect(await syncTelematicsNow()).toEqual({ result: { ok: true, positions: 2, clocks: 1 }, error: "audit_failed" });
+    expect(await syncTelematicsNow(ROOM)).toEqual({ result: { ok: true, positions: 2, clocks: 1 }, error: "audit_failed" });
   });
 });
 

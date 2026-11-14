@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useActionState, useState } from "react";
 import { formHelpers } from "@/components/masterdata/entity-form";
+import { RoomIdField } from "@/components/shell/room-scope";
 import { buttonClass } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog } from "@/components/ui/dialog";
@@ -75,6 +76,7 @@ export function AssignDialog({
   return (
     <Dialog open title={`Assign ${type} to ${driverName}`} closeHref={closeHref}>
       <form action={formAction} noValidate className="flex flex-col gap-4">
+        <RoomIdField />
         <input type="hidden" name="driver_id" value={driverId} />
         <input type="hidden" name="asset_type" value={type} />
         <input type="hidden" name="returnTo" value={closeHref} />

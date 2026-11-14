@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useActionState, useEffect, useRef, useState, type ReactNode } from "react";
 import { buttonClass } from "@/components/ui/button";
+import { RoomIdField } from "@/components/shell/room-scope";
 import { Dialog } from "@/components/ui/dialog";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { errorMessage } from "@/lib/errors/messages";
@@ -12,8 +13,9 @@ const EMPTY: FormState = {};
 
 /**
  * The create/edit dialog of a master-data record. Posts `id` and the row's raw
- * `updated_at` (optimistic locking) and `returnTo` (where a successful save
- * goes) with the fields; a failed save keeps the dialog open with the posted
+ * `updated_at` (optimistic locking), `returnTo` (where a successful save
+ * goes) and the room the dialog was opened in (RoomIdField) with the fields;
+ * a failed save keeps the dialog open with the posted
  * values and the errors. `children(state)` renders the fields: read defaults
  * and errors through formHelpers(state, row).
  *
@@ -72,6 +74,7 @@ export function EntityForm({
         {postId ? <input type="hidden" name="id" value={postId} /> : null}
         {postUpdatedAt ? <input type="hidden" name="updated_at" value={postUpdatedAt} /> : null}
         <input type="hidden" name="returnTo" value={returnTo} />
+        <RoomIdField />
         {state.error ? (
           <p role="alert" tabIndex={-1} className="m-0 rounded-control border border-line bg-pill-bg px-3 py-2 font-semibold text-pill-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-selbar">
             {errorMessage(state.error)}

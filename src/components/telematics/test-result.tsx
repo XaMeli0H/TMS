@@ -2,15 +2,19 @@
 
 import { unstable_rethrow } from "next/navigation";
 import { useActionState } from "react";
+import { RoomIdField } from "@/components/shell/room-scope";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { errorCode } from "@/lib/actions/action-error";
 import { testTelematicsConnection, type TestState } from "@/lib/actions/telematics";
+import { ROOM_FIELD } from "@/lib/auth/room";
 import { errorMessage } from "@/lib/errors/messages";
 import { capabilityLines, waitText } from "@/lib/telematics/settings";
 
-async function run(): Promise<TestState | undefined> {
+/** The form posts only the room it was opened in (RoomIdField); the action compares it with the session's. */
+async function run(_prev: TestState | undefined, form: FormData): Promise<TestState | undefined> {
+  const roomId = form.get(ROOM_FIELD);
   try {
-    return await testTelematicsConnection();
+    return await testTelematicsConnection(typeof roomId === "string" ? roomId : "");
   } catch (e) {
     unstable_rethrow(e);
     return { error: errorCode(e) as TestState["error"] };
@@ -35,6 +39,7 @@ export function TestResult({ canEdit, tz }: { canEdit: boolean; tz: string }) {
     <div className="flex flex-col gap-2">
       {canEdit ? (
         <form action={action} className="flex flex-col gap-2">
+          <RoomIdField />
           <p className="m-0 text-secondary text-muted">Tests the saved settings. Save changes first.</p>
           <div>
             <SubmitButton variant="secondary">Test connection</SubmitButton>

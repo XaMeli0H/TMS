@@ -133,11 +133,31 @@ describe("hasModuleAccess", () => {
     expect(hasModuleAccess(session({ loads: "edit" }, { organization: null, member: null }), "loads")).toBe(false);
   });
 
-  it("platform admin: everything at every level", () => {
+  it("platform admin: every module the room has switched on, at every level, and admin always", () => {
     const s = session({}, { isPlatformAdmin: true, member: null, memberships: [] });
     expect(hasModuleAccess(s, "loads", "edit")).toBe(true);
+    expect(hasModuleAccess(s, "trucks", "view")).toBe(true);
     expect(hasModuleAccess(s, "admin", "edit")).toBe(true);
-    expect(hasModuleAccess(s, "dispatch", "edit")).toBe(true);
+  });
+
+  // Final review A, Minor 10: a module the room has switched off is off for everyone.
+  it("platform admin: a module the room has switched off is off for him too, member of the room or not", () => {
+    for (const s of [
+      session({}, { isPlatformAdmin: true, member: null, memberships: [] }),
+      session({ dispatch: "edit", drivers: "edit" }, { isPlatformAdmin: true }),
+      session({}, { isPlatformAdmin: true, member: member(A, { is_owner: true }) }),
+    ]) {
+      expect(hasModuleAccess(s, "dispatch", "view")).toBe(false);
+      expect(hasModuleAccess(s, "drivers", "edit")).toBe(false);
+      expect(hasModuleAccess(s, "accounting", "edit")).toBe(false);
+      expect(hasModuleAccess(s, "admin", "edit")).toBe(true);
+    }
+  });
+
+  it("platform admin without a room: only admin", () => {
+    const s = session({}, { isPlatformAdmin: true, organization: null, member: null, memberships: [] });
+    expect(hasModuleAccess(s, "loads", "view")).toBe(false);
+    expect(hasModuleAccess(s, "admin", "edit")).toBe(true);
   });
 });
 

@@ -65,14 +65,16 @@ export function parseConnectionForm(
 }
 
 /**
- * The version the connection form posts: what it showed of the row (provider,
- * base URL, Enabled); "" when there was no row. Not updated_at: every sync
- * writes the row (claim and finish), so updated_at moves each minute while
- * an admin is still typing.
+ * The version the connection form posts: the room it was opened in and what it
+ * showed of the row (provider, base URL, Enabled), or "none" when there was no
+ * row. The room makes two rooms' forms differ even when both rooms have no
+ * connection yet or the same provider and region (final review A-I1). Not
+ * updated_at: every sync writes the row (claim and finish), so updated_at moves
+ * each minute while an admin is still typing.
  */
-export function connectionVersion(c: { provider: TelematicsProvider; config: { baseUrl?: string } | null; is_enabled: boolean } | null): string {
-  if (!c) return "";
-  return `${c.provider}|${c.config?.baseUrl ?? ""}|${c.is_enabled ? "on" : "off"}`;
+export function connectionVersion(organizationId: string, c: { provider: TelematicsProvider; config: { baseUrl?: string } | null; is_enabled: boolean } | null): string {
+  if (!c) return `${organizationId}|none`;
+  return `${organizationId}|${c.provider}|${c.config?.baseUrl ?? ""}|${c.is_enabled ? "on" : "off"}`;
 }
 
 /** The posted strings to refill the form after a failed save, without any secret field. */

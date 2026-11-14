@@ -49,3 +49,4 @@ TMS — система управления перевозками (transportati
 - Команды Supabase запускать через `npm run db:*` или `node scripts/supabase.mjs <args>`, никогда через голый `npx supabase`.
 - `npm run env:local` — записать `.env.local` из запущенного стека.
 - `npm run qa` — lint, typecheck, test, build, qa:rls, e2e; останавливается на первой ошибке.
+- Развёртывание в облако: все настройки и причины — `docs/deployment.md` (локальный `supabase/config.toml` в облако сам не попадает).

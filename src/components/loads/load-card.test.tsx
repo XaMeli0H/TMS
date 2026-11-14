@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { RoomScope } from "@/components/shell/room-scope";
 import type { OrgSessionContext } from "@/lib/auth/session";
 import type { LoadDetail } from "@/lib/loads/types";
 import type { LoadCharge, LoadEventView, LoadListRow, LoadStopView } from "@/types/database";
@@ -375,8 +376,14 @@ const HREFS = { closeHref: `/loads?id=${LOAD_ID}`, returnTo: `/loads?id=${LOAD_I
 /** `renderedAt`: when the server rendered the page; the dialog must not depend on it (fix round 1, ruling 2). */
 function statusDialog(d: LoadDetail = detail(), can = EDIT, renderedAt = "2026-11-16T18:00:00.000Z") {
   const props = (statusDialogProps as (...a: unknown[]) => StatusDialogProps)(d, can, ROOM_TZ, HREFS, renderedAt);
-  return render(<StatusDialog {...props} />);
+  return render(
+    <RoomScope roomId={ROOM_ID}>
+      <StatusDialog {...props} />
+    </RoomScope>,
+  );
 }
+/** The room the dialogs are rendered in; every load form posts it (final review A-I1). */
+const ROOM_ID = "99999999-9999-4999-8999-999999999999";
 
 const formOf = (name: string | RegExp) => screen.getByRole("button", { name }).closest("form") as HTMLFormElement;
 
@@ -827,15 +834,20 @@ describe("fix round 1: URLs, labels and the posted notes (rulings 8, 9)", () => 
     expect(posted.get("id")).toBe(LOAD_ID);
     expect(posted.get("updated_at")).toBe("2026-11-11T20:10:00.123456+00:00");
     expect(posted.get("returnTo")).toBe(HREFS.returnTo);
-    expect([...posted.keys()].sort()).toEqual(["id", "note", "returnTo", "updated_at"]);
+    expect(posted.get("room_id")).toBe(ROOM_ID);
+    expect([...posted.keys()].sort()).toEqual(["id", "note", "returnTo", "room_id", "updated_at"]);
   });
 
   it("cancel posts the reason as note", () => {
-    render(<CancelDialog loadId={LOAD_ID} loadNumber="2611-00184" updatedAt="2026-11-11T20:10:00.123456+00:00" closeHref={HREFS.closeHref} returnTo={HREFS.returnTo} />);
+    render(
+      <RoomScope roomId={ROOM_ID}>
+        <CancelDialog loadId={LOAD_ID} loadNumber="2611-00184" updatedAt="2026-11-11T20:10:00.123456+00:00" closeHref={HREFS.closeHref} returnTo={HREFS.returnTo} />
+      </RoomScope>,
+    );
     const form = screen.getByRole("button", { name: "Cancel load" }).closest("form") as HTMLFormElement;
     expect(new FormData(form).get("note")).toBe("");
     fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Customer pulled it" } });
-    expect(Object.fromEntries(new FormData(form))).toEqual({ id: LOAD_ID, updated_at: "2026-11-11T20:10:00.123456+00:00", returnTo: HREFS.returnTo, note: "Customer pulled it" });
+    expect(Object.fromEntries(new FormData(form))).toEqual({ id: LOAD_ID, updated_at: "2026-11-11T20:10:00.123456+00:00", returnTo: HREFS.returnTo, room_id: ROOM_ID, note: "Customer pulled it" });
   });
 });
 

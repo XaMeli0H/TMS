@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { ActionError } from "@/lib/actions/action-error";
 import { assertModule } from "@/lib/auth/guards";
+import { assertRoom, roomChanged } from "@/lib/auth/room";
 import { formValues, parseForm, savedRecordHref, type FormState } from "@/lib/masterdata/form";
 import { archiveError, insertRecord, setArchived, updateRecord } from "@/lib/masterdata/mutate";
 import { PLACE_ADDRESS_SCHEMA, parsePlaceForm } from "@/lib/places/form";
@@ -17,6 +18,7 @@ const PATH = "/places";
 /** Create (no `id`) or edit (`id` and the row's raw `updated_at`) a place; on success, back to the list with the place open. */
 export async function savePlace(_prev: FormState, form: FormData): Promise<FormState> {
   const s = await assertModule("places", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed" };
   const values = formValues(form);
   const parsed = parsePlaceForm(form);
   if (!parsed.ok) return { fieldErrors: parsed.fieldErrors, values };
@@ -42,8 +44,9 @@ export async function savePlace(_prev: FormState, form: FormData): Promise<FormS
 }
 
 /** Archive (`archived` true) or restore a place. Places have no unique key, so a restore is never refused as a duplicate. */
-export async function setPlaceArchived(id: string, archived: boolean): Promise<void> {
+export async function setPlaceArchived(roomId: string, id: string, archived: boolean): Promise<void> {
   const s = await assertModule("places", "edit");
+  assertRoom(s, roomId);
   if (!isUuid(id) || typeof archived !== "boolean") throw new ActionError("invalid_input");
   const ctx = { supabase: await createClient(), organizationId: s.organization.id };
   const r = await setArchived(ctx, PLACES_TABLE, id, archived);
