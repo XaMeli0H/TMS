@@ -15,7 +15,7 @@ import ts from "typescript";
 
 const EXTRA_PURE = ["src/lib/masterdata/expiry.ts", "src/lib/masterdata/pg-errors.ts", "src/lib/masterdata/diff.ts", "src/lib/masterdata/types.ts"];
 /** Files of src/lib/loads that are server-only by design. */
-const LOADS_SERVER_ONLY = new Set(["queries.ts"]);
+const LOADS_SERVER_ONLY = new Set(["queries.ts", "totals.ts"]);
 const SERVER_PACKAGES = new Set(["server-only", "next/headers", "next/cache"]);
 
 type Read = (path: string) => string | null;

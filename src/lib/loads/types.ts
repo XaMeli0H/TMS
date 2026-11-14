@@ -32,3 +32,9 @@ export interface LoadDetail {
   charges: LoadCharge[];
   events: LoadEventView[];
 }
+
+/** The footer of the loads list: the count, and the sums (null above EXPORT_CAP: count only). */
+export interface LoadTotals {
+  count: number;
+  sums: { linehaulCents: number; totalCents: number; loadedMi: number } | null;
+}

@@ -1,9 +1,11 @@
 import "server-only";
 import { cache } from "react";
+import type { FilterDef } from "@/lib/grid/types";
 import { isUuid } from "@/lib/shell/choices";
 import { readAll } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
 import type { LoadCharge, LoadEventView, LoadListRow, LoadStopView } from "@/types/database";
+import { loadFilterDefs } from "./list";
 import type { LoadDetail, LoadFormOptions, PlaceOption } from "./types";
 
 // Reads of the load screens, as the signed-in user (RLS and the views' own
@@ -75,4 +77,10 @@ export async function getLoadFilterCustomers(organizationId: string): Promise<{ 
   const { data, error } = await supabase.rpc("load_filter_customers", { p_org: organizationId });
   if (error) fail("filter customers read", error);
   return (data ?? []) as { id: string; name: string }[];
+}
+
+/** The loads grid's filters of room `organizationId` (dispatchers, customers, statuses, pickup dates); the page and its export share them. */
+export async function loadFilters(organizationId: string): Promise<FilterDef[]> {
+  const [options, customers] = await Promise.all([getLoadFormOptions(organizationId), getLoadFilterCustomers(organizationId)]);
+  return loadFilterDefs({ members: options.members, customers });
 }
