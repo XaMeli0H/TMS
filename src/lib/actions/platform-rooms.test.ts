@@ -115,6 +115,7 @@ const form = (entries: Record<string, string | string[]>) => {
   return f;
 };
 const newRoom = (extra: Record<string, string | string[]> = {}) => form({ name: "South Haul", timezone: "America/Denver", enabled_modules: ["loads", "admin", "trucks"], ...extra });
+const SAVED_NOT_RECORDED = "The change was saved but could not be recorded in the history. The server log has the details.";
 const outcome = { kind: "created", memberId: "m1", userId: "u9", inviteLink: "http://localhost:3200/auth/callback?token_hash=x&type=invite", voided: false, firstInvitedBy: null, otherRooms: [], existingMember: false };
 
 describe("createRoom", () => {
@@ -177,7 +178,8 @@ describe("createRoom", () => {
   it("an audit failure after the room exists is reported, not thrown", async () => {
     audit.mockRejectedValueOnce(new ActionError("audit_failed"));
     const res = await createRoom(undefined, newRoom());
-    expect(res).toMatchObject({ roomId: expect.any(String), auditError: "The change was saved but not recorded in the history. Tell your admin." });
+    expect(res).toMatchObject({ roomId: expect.any(String), auditError: SAVED_NOT_RECORDED });
+    expect(res.auditError).not.toContain("Tell your admin");
   });
 
   it("a failed insert creates nothing and invites nobody", async () => {
@@ -223,6 +225,13 @@ describe("updateRoom", () => {
     expect(tables.organizations[0].name).toBe("Renamed meanwhile");
   });
 
+  it("an audit failure after the save says the change was saved, without an error", async () => {
+    audit.mockRejectedValueOnce(new ActionError("audit_failed"));
+    const res = await updateRoom(undefined, editForm(V1));
+    expect(res).toEqual({ saved: true, auditError: SAVED_NOT_RECORDED });
+    expect(tables.organizations[0]).toMatchObject({ name: "North Freight LLC" });
+  });
+
   it("refuses a malformed id or a missing version without reading", async () => {
     expect((await updateRoom(undefined, editForm(V1, { room_id: "x" }))).error).toBe("Some fields are not valid. Check them and try again.");
     expect((await updateRoom(undefined, editForm(""))).error).toBe("Some fields are not valid. Check them and try again.");
@@ -245,6 +254,17 @@ describe("setRoomArchived", () => {
     await setRoomArchived(ROOM, false);
     expect(tables.organizations[0].archived_at).toBeNull();
     expect(audit.mock.calls[0][0]).toMatchObject({ action: "organization.restored", payload: { before: { archived_at: V1 }, after: { archived_at: null } } });
+  });
+
+  it("an audit failure after the archive is reported, not thrown; the room stays archived", async () => {
+    audit.mockRejectedValueOnce(new ActionError("audit_failed"));
+    expect(await setRoomArchived(ROOM, true)).toEqual({ auditError: SAVED_NOT_RECORDED });
+    expect(tables.organizations[0].archived_at).toEqual(expect.any(String));
+  });
+
+  it("returns an empty result on success and on a repeat", async () => {
+    expect(await setRoomArchived(ROOM, true)).toEqual({});
+    expect(await setRoomArchived(ROOM, true)).toEqual({});
   });
 
   it("refuses bad input and unknown rooms", async () => {

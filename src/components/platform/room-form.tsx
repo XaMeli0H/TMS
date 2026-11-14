@@ -173,6 +173,7 @@ export function EditRoomForm({ room }: { room: { id: string; name: string; timez
           </span>
         ) : null}
       </div>
+      <Alert message={state?.auditError} />
     </form>
   );
 }
@@ -212,11 +213,14 @@ export function ArchiveRoomButton({ roomId, archived, name }: { roomId: string; 
   const [pending, start] = useTransition();
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
   const run = () => {
     setError(null);
+    setWarning(null);
     start(async () => {
       try {
-        await setRoomArchived(roomId, !archived);
+        const res = await setRoomArchived(roomId, !archived);
+        if (res.auditError) setWarning(res.auditError);
         setConfirming(false);
       } catch (e) {
         unstable_rethrow(e);
@@ -250,6 +254,7 @@ export function ArchiveRoomButton({ roomId, archived, name }: { roomId: string; 
           {error}
         </p>
       ) : null}
+      <Alert message={warning ?? undefined} />
     </div>
   );
 }

@@ -86,3 +86,22 @@ describe("homePath (Review Focus 1)", () => {
     expect(homePath(s, built(["loads"]))).toBe("/loads");
   });
 });
+
+describe("homePath for a platform admin entering a room (carried fix f)", () => {
+  // A platform admin has every right everywhere, so the landing page must be chosen by what the room has switched on.
+  const admin = (enabled: ModuleKey[]) => {
+    const room = org("r9", enabled);
+    return sessionWith({ memberships: [], isPlatformAdmin: true, organization: room, member: null, timezone: room.timezone });
+  };
+
+  it("lands on the first catalogue module the room has switched on, not the catalogue's first", () => {
+    expect(MODULES[0].key).toBe("loads");
+    expect(MODULES[1].key).toBe("dispatch");
+    expect(homePath(admin(["dispatch"]), built(["loads", "dispatch"]))).toBe(MODULES[1].href);
+  });
+
+  it("with no built module switched on, the fallback", () => {
+    expect(homePath(admin([]), built(["loads", "dispatch"]))).toBe("/settings/profile");
+    expect(homePath(admin(["trucks"]), built(["loads", "dispatch"]))).toBe("/settings/profile");
+  });
+});

@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { DataGrid } from "@/components/grid/data-grid";
-import { DetailPanel } from "@/components/shell/detail-panel";
+import { DetailPanel, MissingRecordPanel } from "@/components/shell/detail-panel";
 import { NewLinkButton } from "@/components/team/invite-link";
 import { ActiveToggle, InviteForm, MemberForm } from "@/components/team/member-form";
 import type { MatrixRow } from "@/components/team/rights-matrix";
@@ -217,6 +217,9 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
           relink={canEdit && canRelink(viewer, s.isPlatformAdmin ? "platform" : "room_admin", open, s.organization.id)}
           relinkVoids={s.isPlatformAdmin}
         />
+      ) : state.id ? (
+        // An id that is not a member of this room (gone, mistyped, or another room's): not found, nothing else.
+        <MissingRecordPanel closeHref={closePanelHref} />
       ) : null}
       {inviteOpen ? (
         <Dialog open title="Invite member" closeHref={listHref} width="lg">
@@ -230,7 +233,7 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
             member={{ id: open.id, title: open.title, isOwner: open.isOwner, moduleAccess: open.moduleAccess, updatedAt: open.updatedAt }}
             rows={matrixRows(enabled)}
             allowed={allowedLevels(viewer, target)}
-            ownerChoice={viewer.is_owner && viewer.id !== open.id ? "edit" : "fixed"}
+            ownerChoice={viewer.id === open.id && open.isOwner ? "self" : viewer.is_owner && viewer.id !== open.id ? "edit" : "fixed"}
             locked={lockedReason}
             closeHref={listHref}
           />
