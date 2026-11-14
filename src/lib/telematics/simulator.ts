@@ -11,17 +11,9 @@
 import { greatCircleMiles, isLatLng, ROAD_FACTOR, type LatLng } from "@/lib/dispatch/distance";
 import type { TelematicsDriver, TelematicsHosClock, TelematicsPosition, TelematicsVehicle, DutyStatus } from "./types";
 
-// Becomes a re-export from @/types/database when the loads schema lands.
-export type LoadStatus =
-  | "booked"
-  | "assigned"
-  | "en_route_to_shipper"
-  | "at_shipper"
-  | "loaded"
-  | "en_route_to_receiver"
-  | "at_receiver"
-  | "delivered"
-  | "cancelled";
+import type { LoadStatus } from "@/types/database";
+
+export type { LoadStatus } from "@/types/database";
 
 export const SIM_SPEED_MPH = 55;
 export const SIM_DRIVE_MIN = 660;

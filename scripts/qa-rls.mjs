@@ -390,7 +390,10 @@ try {
   const ctx = await setup();
   for (const c of CASES) {
     if (c.custom) await c.custom({ ...ctx, check: checker(c.table) });
-    else await genericCase(c, ctx);
+    else {
+      await c.prepare?.(ctx);
+      await genericCase(c, ctx);
+    }
   }
   await platformChecks(ctx);
 } catch (e) {

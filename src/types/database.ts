@@ -218,3 +218,176 @@ export type Place = {
   updated_at: string;
 };
 // ── end Phase 1 Task 6 ──
+
+// ── Phase 2 Task 1: loads (migration 0008) ──
+// The load unions live here; src/lib/telematics/simulator.ts re-exports LoadStatus.
+// DriverStatus (load_list.driver_status) is imported above, in the Phase 1 Task 3 block.
+
+export type LoadStatus =
+  | "booked"
+  | "assigned"
+  | "en_route_to_shipper"
+  | "at_shipper"
+  | "loaded"
+  | "en_route_to_receiver"
+  | "at_receiver"
+  | "delivered"
+  | "cancelled";
+export type BillingStatus = "not_ready" | "missing_paperwork" | "ready_to_bill" | "billed" | "paid";
+export type LoadType = "spot" | "contract" | "dedicated" | "internal";
+export type StopType = "pickup" | "delivery";
+export type ChargeKind = "linehaul" | "fuel_surcharge" | "detention" | "lumper" | "storage" | "misc";
+export type LoadEventField = "status" | "billing_status";
+export type LoadEventSource = "manual" | "telematics";
+export type LoadDocumentKind = "rate_confirmation" | "bol" | "pod" | "lumper_receipt" | "other";
+export type LoadDocumentReviewStatus = "pending" | "accepted" | "rejected";
+
+export type Load = {
+  id: string;
+  organization_id: string;
+  load_number: string;
+  customer_id: string;
+  customer_ref: string | null;
+  status: LoadStatus;
+  billing_status: BillingStatus;
+  load_type: LoadType;
+  dispatcher_member_id: string | null;
+  sales_rep_member_id: string | null;
+  driver_id: string | null;
+  truck_id: string | null;
+  trailer_id: string | null;
+  commodity: string | null;
+  weight_lb: number | null;
+  loaded_mi: number | null;
+  empty_mi: number | null;
+  loaded_mi_estimated: boolean;
+  empty_mi_estimated: boolean;
+  notes: string | null;
+  delivered_at: string | null;
+  cancelled_at: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type LoadStop = {
+  id: string;
+  organization_id: string;
+  load_id: string;
+  sequence: number;
+  stop_type: StopType;
+  place_id: string;
+  appointment_start: string;
+  appointment_end: string | null;
+  arrived_at: string | null;
+  departed_at: string | null;
+  reference: string | null;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type LoadCharge = {
+  id: string;
+  organization_id: string;
+  load_id: string;
+  kind: ChargeKind;
+  amount_cents: number;
+  description: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** Append-only; the values of from_status and to_status belong to `field` (load_status_events_values). */
+export type LoadStatusEvent = {
+  id: string;
+  organization_id: string;
+  load_id: string;
+  field: LoadEventField;
+  from_status: LoadStatus | BillingStatus | null;
+  to_status: LoadStatus | BillingStatus;
+  stop_id: string | null;
+  occurred_at: string;
+  recorded_at: string;
+  actor_id: string | null;
+  source: LoadEventSource;
+  note: string | null;
+  created_at: string;
+};
+
+export type LoadDocument = {
+  id: string;
+  organization_id: string;
+  load_id: string;
+  kind: LoadDocumentKind;
+  file_path: string;
+  review_status: LoadDocumentReviewStatus;
+  uploaded_by: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** Read and written by next_load_number() only; no client role has a grant. */
+export type LoadNumberCounter = {
+  organization_id: string;
+  period: string;
+  last_value: number;
+};
+
+/** A row of the view load_list (live loads only). */
+export type LoadListRow = Load & {
+  customer_name: string;
+  driver_name: string | null;
+  driver_number: string | null;
+  driver_status: DriverStatus | null;
+  driver_archived_at: string | null;
+  truck_unit: string | null;
+  truck_archived_at: string | null;
+  trailer_unit: string | null;
+  trailer_archived_at: string | null;
+  dispatcher_name: string | null;
+  first_pickup_at: string | null;
+  first_pickup_end: string | null;
+  first_pickup_place_name: string | null;
+  first_pickup_city: string | null;
+  first_pickup_state: string | null;
+  first_pickup_tz: string | null;
+  last_delivery_at: string | null;
+  last_delivery_end: string | null;
+  last_delivery_place_name: string | null;
+  last_delivery_city: string | null;
+  last_delivery_state: string | null;
+  last_delivery_tz: string | null;
+  current_stop_id: string | null;
+  current_stop_sequence: number | null;
+  current_stop_type: StopType | null;
+  current_stop_place_name: string | null;
+  current_stop_city: string | null;
+  current_stop_state: string | null;
+  current_stop_tz: string | null;
+  current_stop_lat: number | null;
+  current_stop_lng: number | null;
+  current_stop_appointment_start: string | null;
+  current_stop_appointment_end: string | null;
+  stop_count: number;
+  total_cents: number;
+  linehaul_cents: number;
+  fuel_surcharge_cents: number;
+  status_rank: number;
+};
+
+/** A row of the view load_stop_list. */
+export type LoadStopView = LoadStop & {
+  place_name: string;
+  place_city: string;
+  place_state: string;
+  place_timezone: string;
+  place_lat: number | null;
+  place_lng: number | null;
+  place_is_banned: boolean;
+};
+
+/** A row of the view load_event_list. */
+export type LoadEventView = LoadStatusEvent & { actor_name: string | null };
+// ── end Phase 2 Task 1 ──
