@@ -1308,11 +1308,59 @@ async function equipmentAssignmentsCase(ctx) {
     denied(await db.from(T).delete().eq("id", first.data));
     await read(first.data);
   });
-  await check("closing an open row back-dated or in the future: ended_at_not_now (22023), still open", async () => {
-    const open = (await openOf("truck_id", t1.id))[0];
-    refusedWith(ctx.expect, await db.from(T).update({ ended_at: "2020-01-01T00:00:00Z" }).eq("id", open.id), "22023", "ended_at_not_now");
-    refusedWith(ctx.expect, await db.from(T).update({ ended_at: new Date(Date.now() + 3_600_000).toISOString() }).eq("id", open.id), "22023", "ended_at_not_now");
-    if ((await read(open.id)).ended_at !== null) throw new Error("closed");
+  // Fix round 1: the database, not the client, decides when a row closes. Whatever end a
+  // client sends (near or far, past or future) is replaced by the database's clock, so the
+  // next period of the unit and of the driver's asset type never overlaps the closed one.
+  const historyOverlap = async (filters) => {
+    let q = svc.from(T).select("started_at, ended_at").eq("organization_id", A);
+    for (const [c, v] of Object.entries(filters)) q = q.eq(c, v);
+    const h = eqMust(await q.order("started_at").order("id"), "history");
+    for (let k = 0; k + 1 < h.length; k++) {
+      if (h[k].ended_at === null || new Date(h[k].ended_at) > new Date(h[k + 1].started_at)) return JSON.stringify(h);
+    }
+    return null;
+  };
+  for (const [label, sent] of [
+    ["4 minutes in the future", () => new Date(Date.now() + 240_000).toISOString()],
+    ["4 minutes in the past", () => new Date(Date.now() - 240_000).toISOString()],
+    ["far in the past (2020)", () => "2020-01-01T00:00:00Z"],
+    ["an hour in the future", () => new Date(Date.now() + 3_600_000).toISOString()],
+  ]) {
+    await check(`a direct close sent ${label} stores the database's time; the unit's and the driver's next periods do not overlap`, async () => {
+      const [da, dn] = [await eqFixture.driver(db, A), await eqFixture.driver(db, A)];
+      const [ta, tn] = [await eqFixture.truck(db, A), await eqFixture.truck(db, A)];
+      const row = eqMust(await assignRpc(db, A, da.id, "truck", ta.id), "assign");
+      ctx.expect.count(await db.from(T).update({ ended_at: sent() }, { count: "exact" }).eq("id", row).eq("organization_id", A), 1);
+      const closed = await read(row);
+      const end = new Date(closed.ended_at).getTime();
+      if (closed.ended_at === null || Math.abs(end - Date.now()) > 5000 || end < new Date(closed.started_at).getTime())
+        throw new Error(`stored ${closed.ended_at} (started ${closed.started_at})`);
+      eqMust(await assignRpc(db, A, dn.id, "truck", ta.id), "next driver of the unit");
+      eqMust(await assignRpc(db, A, da.id, "truck", tn.id), "next truck of the driver");
+      const unit = await historyOverlap({ truck_id: ta.id });
+      if (unit) throw new Error(`the unit's history overlaps: ${unit}`);
+      const driverType = await historyOverlap({ driver_id: da.id, asset_type: "truck" });
+      if (driverType) throw new Error(`the driver's truck history overlaps: ${driverType}`);
+    });
+  }
+  await check("an update of an already archived unit closes nothing (transition-only release)", async () => {
+    const d = await eqFixture.driver(db, A);
+    const t = await eqFixture.truck(db, A);
+    eqMust(await db.from("trucks").update({ archived_at: new Date().toISOString() }).eq("id", t.id).eq("organization_id", A).select("id").single(), "archive");
+    // Only the service key can leave an open row on an archived unit (the guard and the RPC refuse it).
+    const row = eqMust(await svc.from(T).insert({ organization_id: A, driver_id: d.id, asset_type: "truck", truck_id: t.id }).select("id").single(), "service row").id;
+    eqMust(await db.from("trucks").update({ notes: "touched while archived" }).eq("id", t.id).eq("organization_id", A).select("id").single(), "touch");
+    if ((await read(row)).ended_at !== null) throw new Error("closed by an update that archived nothing");
+    eqMust(await svc.from(T).update({ ended_at: new Date().toISOString() }).eq("id", row).select("id"), "tidy");
+  });
+  await check("an update of an already terminated driver closes nothing (transition-only release)", async () => {
+    const d = await eqFixture.driver(db, A);
+    const t = await eqFixture.truck(db, A);
+    eqMust(await db.from("drivers").update({ status: "terminated", terminated_on: "2026-11-14" }).eq("id", d.id).eq("organization_id", A).select("id").single(), "terminate");
+    const row = eqMust(await svc.from(T).insert({ organization_id: A, driver_id: d.id, asset_type: "truck", truck_id: t.id }).select("id").single(), "service row").id;
+    eqMust(await db.from("drivers").update({ notes: "touched while terminated" }).eq("id", d.id).eq("organization_id", A).select("id").single(), "touch");
+    if ((await read(row)).ended_at !== null) throw new Error("closed by an update that terminated nobody");
+    eqMust(await svc.from(T).update({ ended_at: new Date().toISOString() }).eq("id", row).select("id"), "tidy");
   });
   await check("a direct insert naming started_at fails 42501", async () =>
     denied(await db.from(T).insert({ organization_id: A, driver_id: D6.id, asset_type: "truck", truck_id: t6.id, started_at: "2020-01-01T00:00:00Z" })));

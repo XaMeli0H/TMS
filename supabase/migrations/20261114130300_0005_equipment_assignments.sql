@@ -7,8 +7,9 @@
 --   * at most one open row per driver and asset type, and per truck and per
 --     trailer (partial unique indexes *_open_key);
 --   * history is append-only for clients: no delete, no change of any column
---     except closing an open row "now" (ended_at null -> the clock +- 5 minutes),
---     no back-dated start (the guard sets started_at from the clock);
+--     except closing an open row; the guard sets the end itself from the
+--     database's clock (any posted ended_at is replaced), and the start of a
+--     new row too, so a client can neither back-date nor forward-date;
 --   * terminating or archiving a driver, or archiving a unit, closes its open
 --     rows (statement-level after-update triggers on drivers, trucks, trailers);
 --   * a new open row needs an active, non-archived driver and a live unit of
@@ -40,7 +41,9 @@
 -- than that row's start, which another transaction wrote meanwhile (found by
 -- the take-over race in qa-rls). Closing uses greatest(clock, started_at) so a
 -- row seeded with a future start still closes. A row closed and the row that
--- replaces it in one assign get ends and starts microseconds apart.
+-- replaces it in one assign get ends and starts microseconds apart. A direct
+-- client close goes through the guard, which overwrites the posted end with
+-- the same expression: every writer closes rows on the database's one clock.
 --
 -- Lock order (the same in every function and trigger of this migration, so no
 -- deadlock can arise between them):
@@ -59,6 +62,18 @@
 -- block), so that does not form a cycle. Row locks on assets are not used:
 -- they would need the UPDATE policy of trucks/trailers, i.e. trucks:edit, which
 -- the write rule (drivers:edit) does not demand.
+-- A direct client UPDATE of equipment_assignments takes its row locks without
+-- the advisory lock (a before-update trigger runs after the row is locked), so
+-- a hand-crafted multi-row close racing a multi-unit archive can be aborted by
+-- the deadlock detector (40P01); the app never issues such a statement, and the
+-- open-row rules hold either way.
+--
+-- The release triggers act on the transition only (old and new transition
+-- tables): a unit whose archived_at goes from null to a value, a driver whose
+-- status becomes terminated or whose archived_at goes from null to a value.
+-- Such a unit is locked even when nobody holds it, so an assign racing the
+-- archive sees it; an update of an already archived unit or driver takes no
+-- lock and closes nothing.
 
 begin;
 
@@ -166,7 +181,7 @@ begin
     return new;
   end if;
 
-  -- UPDATE: only closing an open row, "now". Compare with IS DISTINCT FROM: `<>` with a NULL is NULL.
+  -- UPDATE: only closing an open row, at the database's clock. Compare with IS DISTINCT FROM: `<>` with a NULL is NULL.
   if new.id is distinct from old.id
      or new.organization_id is distinct from old.organization_id
      or new.driver_id is distinct from old.driver_id
@@ -185,10 +200,10 @@ begin
   if new.ended_at is null then
     return new; -- an open row stays open: nothing changes
   end if;
-  if new.ended_at < pg_catalog.clock_timestamp() - interval '5 minutes'
-     or new.ended_at > pg_catalog.clock_timestamp() + interval '5 minutes' then
-    raise exception 'ended_at_not_now' using errcode = '22023';
-  end if;
+  -- The database, not the client, decides when a row closes: whatever end was sent (past,
+  -- future, the client's own clock) is replaced by the database's clock, the same expression
+  -- every other writer uses, so periods never overlap and nothing is back- or forward-dated.
+  new.ended_at := greatest(pg_catalog.clock_timestamp(), old.started_at);
   return new;
 end;
 $$;
@@ -460,7 +475,10 @@ grant execute on function public.equipment_assignment_labels(uuid, uuid[]) to au
 -- Statement-level, so the advisory locks of several units are taken in one
 -- ascending order (a row-level trigger would take them in scan order).
 
--- A driver who is terminated or archived holds nothing.
+-- A driver who leaves (status becomes terminated, or archived_at goes from
+-- null to a value) holds nothing. Only drivers that make that transition in
+-- this statement are touched: an update of an already terminated or archived
+-- driver locks and closes nothing.
 create or replace function public.close_assignments_on_driver_exit()
 returns trigger
 language plpgsql
@@ -470,12 +488,15 @@ as $$
 declare
   v_key bigint;
 begin
-  -- 1. The driver rows are locked by the UPDATE that fired this. 2. Their units.
+  -- 1. The driver rows are locked by the UPDATE that fired this. 2. The units they hold.
   for v_key in
     select distinct pg_catalog.hashtextextended(coalesce(e.truck_id, e.trailer_id)::text, 0) as k
       from new_rows n
+      join old_rows o on o.id = n.id
       join public.equipment_assignments e on e.organization_id = n.organization_id and e.driver_id = n.id
-     where (n.status = 'terminated' or n.archived_at is not null) and e.ended_at is null
+     where ((n.status = 'terminated' and o.status is distinct from 'terminated')
+            or (n.archived_at is not null and o.archived_at is null))
+       and e.ended_at is null
      order by k
   loop
     perform pg_catalog.pg_advisory_xact_lock(v_key);
@@ -484,14 +505,18 @@ begin
   update public.equipment_assignments e
      set ended_at = greatest(pg_catalog.clock_timestamp(), e.started_at)
     from new_rows n
+    join old_rows o on o.id = n.id
    where e.organization_id = n.organization_id and e.driver_id = n.id and e.ended_at is null
-     and (n.status = 'terminated' or n.archived_at is not null);
+     and ((n.status = 'terminated' and o.status is distinct from 'terminated')
+          or (n.archived_at is not null and o.archived_at is null));
   return null;
 end;
 $$;
 
--- An archived unit is held by nobody. Every archived unit of the statement is
--- locked, held or not: an assign waiting for that lock then sees the archive.
+-- An archived unit is held by nobody. Every unit archived by this statement
+-- (archived_at from null to a value) is locked, held or not: an assign waiting
+-- for that lock then sees the archive. A unit that was already archived is not
+-- locked and nothing of it is closed.
 create or replace function public.close_assignments_on_asset_archive()
 returns trigger
 language plpgsql
@@ -504,7 +529,8 @@ begin
   for v_key in
     select distinct pg_catalog.hashtextextended(n.id::text, 0) as k
       from new_rows n
-     where n.archived_at is not null
+      join old_rows o on o.id = n.id
+     where n.archived_at is not null and o.archived_at is null
      order by k
   loop
     perform pg_catalog.pg_advisory_xact_lock(v_key);
@@ -513,12 +539,16 @@ begin
     update public.equipment_assignments e
        set ended_at = greatest(pg_catalog.clock_timestamp(), e.started_at)
       from new_rows n
-     where n.archived_at is not null and e.organization_id = n.organization_id and e.truck_id = n.id and e.ended_at is null;
+      join old_rows o on o.id = n.id
+     where n.archived_at is not null and o.archived_at is null
+       and e.organization_id = n.organization_id and e.truck_id = n.id and e.ended_at is null;
   else
     update public.equipment_assignments e
        set ended_at = greatest(pg_catalog.clock_timestamp(), e.started_at)
       from new_rows n
-     where n.archived_at is not null and e.organization_id = n.organization_id and e.trailer_id = n.id and e.ended_at is null;
+      join old_rows o on o.id = n.id
+     where n.archived_at is not null and o.archived_at is null
+       and e.organization_id = n.organization_id and e.trailer_id = n.id and e.ended_at is null;
   end if;
   return null;
 end;
@@ -529,18 +559,18 @@ revoke all on function public.close_assignments_on_driver_exit() from public, an
 revoke all on function public.close_assignments_on_asset_archive() from public, anon, authenticated;
 
 -- Transition tables cannot be combined with a column list (`update of`), so
--- these fire on every update statement and filter by the new rows' state.
+-- these fire on every update statement and compare the old and new rows.
 create trigger drivers_close_assignments_on_exit
   after update on public.drivers
-  referencing new table as new_rows
+  referencing old table as old_rows new table as new_rows
   for each statement execute function public.close_assignments_on_driver_exit();
 create trigger trucks_close_assignments_on_archive
   after update on public.trucks
-  referencing new table as new_rows
+  referencing old table as old_rows new table as new_rows
   for each statement execute function public.close_assignments_on_asset_archive();
 create trigger trailers_close_assignments_on_archive
   after update on public.trailers
-  referencing new table as new_rows
+  referencing old table as old_rows new table as new_rows
   for each statement execute function public.close_assignments_on_asset_archive();
 
 -- ── 9. driver_list: the current truck and trailer ──────────────────────────
@@ -671,6 +701,65 @@ begin
   ) then
     raise exception '0005: a function does not pin search_path to empty';
   end if;
+end $$;
+
+-- Transition-only release (fix round 1), on throwaway rows rolled back at the
+-- end: an update of an already archived unit or an already terminated driver
+-- takes no advisory lock and closes nothing; the transition does both. Runs as
+-- the migration owner (the guard does not apply), inside a subtransaction that
+-- is undone by raising P0099.
+do $$
+declare
+  v_org uuid;
+  v_truck uuid;
+  v_driver uuid;
+  v_row uuid;
+  v_row2 uuid;
+  v_locks integer;
+begin
+  begin
+    insert into public.organizations (name) values ('0005 self-test') returning id into v_org;
+    insert into public.trucks (organization_id, unit_number, archived_at) values (v_org, 'ST-1', now()) returning id into v_truck;
+    insert into public.drivers (organization_id, driver_number, first_name, last_name, status, terminated_on)
+      values (v_org, 'ST-1', 'Self', 'Test', 'terminated', '2026-01-01') returning id into v_driver;
+    -- Open rows that the rules would not allow from a client: only to see that nothing touches them.
+    insert into public.equipment_assignments (organization_id, driver_id, asset_type, truck_id)
+      values (v_org, v_driver, 'truck', v_truck) returning id into v_row;
+
+    update public.trucks set notes = 'self-test' where id = v_truck;
+    update public.drivers set notes = 'self-test' where id = v_driver;
+    select count(*) into v_locks from pg_catalog.pg_locks where locktype = 'advisory' and pid = pg_catalog.pg_backend_pid();
+    if v_locks <> 0 then
+      raise exception '0005: an update of an already archived unit or terminated driver took % advisory lock(s)', v_locks;
+    end if;
+    if (select ended_at from public.equipment_assignments where id = v_row) is not null then
+      raise exception '0005: an update of an already archived unit or terminated driver closed a row';
+    end if;
+
+    -- The transition: restore and archive the unit again; it is locked and its row closed.
+    update public.trucks set archived_at = null where id = v_truck;
+    update public.trucks set archived_at = now() where id = v_truck;
+    select count(*) into v_locks from pg_catalog.pg_locks
+     where locktype = 'advisory' and pid = pg_catalog.pg_backend_pid()
+       and objid = (pg_catalog.hashtextextended(v_truck::text, 0) & 4294967295)::oid;
+    if v_locks = 0 or (select ended_at from public.equipment_assignments where id = v_row) is null then
+      raise exception '0005: archiving a unit did not lock it or did not close its row';
+    end if;
+
+    -- A driver who becomes terminated: his open row closes.
+    update public.drivers set status = 'active', terminated_on = null where id = v_driver;
+    insert into public.trucks (organization_id, unit_number) values (v_org, 'ST-2') returning id into v_truck;
+    insert into public.equipment_assignments (organization_id, driver_id, asset_type, truck_id)
+      values (v_org, v_driver, 'truck', v_truck) returning id into v_row2;
+    update public.drivers set status = 'terminated', terminated_on = '2026-01-02' where id = v_driver;
+    if (select ended_at from public.equipment_assignments where id = v_row2) is null then
+      raise exception '0005: terminating a driver did not close the row';
+    end if;
+    raise exception '0005_probe_ok' using errcode = 'P0099';
+  exception
+    when sqlstate 'P0099' then
+      null; -- the probe's rows are rolled back
+  end;
 end $$;
 
 commit;
