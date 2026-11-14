@@ -93,3 +93,29 @@ export type Truck = {
   updated_at: string;
 };
 // ── end Phase 1 Task 1 ──
+
+// ── Phase 1 Task 5: customers (migration 0006) ──
+import type { CustomerStatus } from "@/lib/customers/model";
+
+export type Customer = {
+  id: string;
+  organization_id: string;
+  name: string;
+  status: CustomerStatus;
+  mc_number: string | null;
+  dot_number: string | null;
+  contact_name: string | null;
+  phone: string | null;
+  email: string | null;
+  billing_email: string | null;
+  address_line1: string | null;
+  city: string | null;
+  state: string | null;
+  zip: string | null;
+  payment_terms_days: number;
+  notes: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+// ── end Phase 1 Task 5 ──

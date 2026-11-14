@@ -21,6 +21,8 @@ const ROOM_TABLES = new Set<string>([
   "audit_log",
   // ── Phase 1 Task 1 ──
   "trucks",
+  // ── Phase 1 Task 5 ──
+  "customers",
 ]);
 
 /** Generic-layer files that may call `.from(<expression>)`, each with the unit test that proves the room filter. */
