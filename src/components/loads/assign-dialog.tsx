@@ -1,0 +1,120 @@
+"use client";
+
+import Link from "next/link";
+import { useState } from "react";
+import { buttonClass } from "@/components/ui/button";
+import { Combobox, type ComboOption } from "@/components/ui/combobox";
+import { Dialog } from "@/components/ui/dialog";
+import { SubmitButton } from "@/components/ui/submit-button";
+import { assignLoad } from "@/lib/actions/loads";
+import type { FormState } from "@/lib/masterdata/form";
+import { fieldError, FormAlert, LoadFormIds, useLoadAction } from "./form-state";
+
+/** A driver of the picker with the units of the driver's open assignments. */
+export interface AssignDriver {
+  option: ComboOption;
+  truck_id: string | null;
+  trailer_id: string | null;
+}
+
+/** Plain data from the server (LoadDialogs). */
+export interface AssignDialogProps {
+  loadId: string;
+  loadNumber: string;
+  updatedAt: string;
+  closeHref: string;
+  returnTo: string;
+  drivers: AssignDriver[];
+  trucks: ComboOption[];
+  trailers: ComboOption[];
+  /** The load's crew now; an entry may be outside the lists (a terminated driver, an archived unit). */
+  current: { driver: ComboOption | null; truck: ComboOption | null; trailer: ComboOption | null };
+}
+
+const CREW_FIELDS = ["driver_id", "truck_id", "trailer_id"] as const;
+
+/** The option `id` names: from the list, else the load's current one; never built from a posted label. */
+function pick(id: string | undefined, list: readonly ComboOption[], current: ComboOption | null): ComboOption | null {
+  if (!id) return null;
+  return list.find((o) => o.value === id) ?? (current?.value === id ? current : null);
+}
+
+/**
+ * The three pickers. Truck and trailer follow the chosen driver's units
+ * (defaultEquipment) until the user picks one by hand; clearing the driver
+ * also clears a truck and trailer that only followed (un-assign: the load
+ * becomes booked again). Remounted with the posted ids after a failed submit.
+ */
+function CrewFields({ p, state }: { p: AssignDialogProps; state: FormState }) {
+  const v = state.values;
+  const unitsOf = (driverId: string | undefined) => p.drivers.find((d) => d.option.value === driverId) ?? null;
+  const [driver, setDriver] = useState(() => (v ? pick(v.driver_id, p.drivers.map((d) => d.option), p.current.driver) : p.current.driver));
+  const [truck, setTruck] = useState(() => (v ? pick(v.truck_id, p.trucks, p.current.truck) : p.current.truck));
+  const [trailer, setTrailer] = useState(() => (v ? pick(v.trailer_id, p.trailers, p.current.trailer) : p.current.trailer));
+  // After a failed submit, a unit counts as picked by hand only when it is neither the
+  // load's own nor the posted driver's (a terminated driver is not in the list).
+  const byHand = (posted: string | undefined, own: string | null | undefined, current: ComboOption | null) => !!posted && posted !== (own ?? "") && posted !== (current?.value ?? "");
+  const [truckByHand, setTruckByHand] = useState(() => !!v && byHand(v.truck_id, unitsOf(v.driver_id)?.truck_id, p.current.truck));
+  const [trailerByHand, setTrailerByHand] = useState(() => !!v && byHand(v.trailer_id, unitsOf(v.driver_id)?.trailer_id, p.current.trailer));
+
+  const onDriver = (o: ComboOption | null) => {
+    setDriver(o);
+    const units = o ? unitsOf(o.value) : null;
+    if (!truckByHand) setTruck(o === null ? null : units?.truck_id ? (pick(units.truck_id, p.trucks, null) ?? truck) : truck);
+    if (!trailerByHand) setTrailer(o === null ? null : units?.trailer_id ? (pick(units.trailer_id, p.trailers, null) ?? trailer) : trailer);
+  };
+
+  return (
+    <>
+      <Combobox name="driver_id" label="Driver" value={driver} onChange={onDriver} options={p.drivers.map((d) => d.option)} placeholder="Choose a driver" error={fieldError(state, "driver_id")} />
+      <Combobox
+        name="truck_id"
+        label="Truck"
+        value={truck}
+        onChange={(o) => {
+          setTruck(o);
+          setTruckByHand(true);
+        }}
+        options={p.trucks}
+        placeholder="The driver's truck"
+        error={fieldError(state, "truck_id")}
+      />
+      <Combobox
+        name="trailer_id"
+        label="Trailer"
+        value={trailer}
+        onChange={(o) => {
+          setTrailer(o);
+          setTrailerByHand(true);
+        }}
+        options={p.trailers}
+        placeholder="The driver's trailer"
+        error={fieldError(state, "trailer_id")}
+      />
+    </>
+  );
+}
+
+/** Assign or change the crew of a load (`?assign=1`). */
+export function AssignDialog(p: AssignDialogProps) {
+  const { state, formAction, version } = useLoadAction(assignLoad, p.updatedAt);
+  return (
+    <Dialog open title={`Crew of load ${p.loadNumber}`} closeHref={p.closeHref}>
+      <form action={formAction} noValidate className="flex flex-col gap-4">
+        <LoadFormIds loadId={p.loadId} version={version} returnTo={p.returnTo} />
+        <FormAlert state={state} fields={CREW_FIELDS} />
+        <div key={JSON.stringify(state.values ?? null)} className="flex flex-col gap-3">
+          <CrewFields p={p} state={state} />
+        </div>
+        <p className="m-0 text-secondary text-muted">An empty truck or trailer takes the driver&apos;s own. Clear the driver to unassign the load.</p>
+        {/* Assign is the first and only submit button, so Enter in a picker with a closed list assigns. */}
+        <div className="flex justify-end gap-2 border-t border-line pt-3">
+          <Link href={p.closeHref} scroll={false} className={buttonClass("secondary")}>
+            Cancel
+          </Link>
+          <SubmitButton>Assign</SubmitButton>
+        </div>
+      </form>
+    </Dialog>
+  );
+}

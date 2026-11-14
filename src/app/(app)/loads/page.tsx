@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { DataGrid } from "@/components/grid/data-grid";
+import { LoadCard, LoadCardMissing } from "@/components/loads/load-card";
+import { LoadDialogs } from "@/components/loads/load-dialogs";
 import { LoadFooter } from "@/components/loads/load-footer";
 import { loadColumns } from "@/components/loads/load-columns";
 import { TopBar } from "@/components/shell/top-bar";
@@ -12,7 +14,7 @@ import { hasModuleAccess } from "@/lib/auth/module-access";
 import { loadTablePrefs } from "@/lib/grid/prefs";
 import { parseGridState } from "@/lib/grid/url-state";
 import { LOAD_LIST } from "@/lib/loads/list";
-import { loadFilters } from "@/lib/loads/queries";
+import { getLoadDetail, loadFilters } from "@/lib/loads/queries";
 import { loadListTotals } from "@/lib/loads/totals";
 import { exportHref, gridSchemaFor, planList } from "@/lib/masterdata/list";
 import { runList, tabCounts } from "@/lib/masterdata/run-list";
@@ -48,7 +50,7 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
   ]);
   const totals = total > 0 ? await loadListTotals(organizationId, plan, total) : null;
 
-  // Shown to editors; opens nothing until Task 6 renders the dialog of `?new=1`.
+  // Shown to editors; opens nothing until Task 7 renders the dialog of `?new=1`.
   const newLoad = canEdit ? (
     <Link href={withParams(PATHNAME, sp, { new: "1", edit: null })} className={buttonClass("primary")}>
       New load
@@ -59,14 +61,27 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
   const anyLoads = Object.values(counts).some((n) => n > 0);
   const empty = anyLoads ? <EmptyState title="Nothing in this view" body="Try another tab." /> : <EmptyState title="No loads here" body="Create a load to start planning the trip." action={newLoad} />;
 
-  // ── Task 6 slot: the load card and its dialogs ─────────────────────────────
-  // The card is the detail panel of `?id=<load>` (rows already link there),
-  // rendered beside the grid; the dialogs are `?new=1`, `?edit=<id>` and, on the
-  // card, `?status=1`, `?cancel=1`, `?assign=1` (LOAD_DIALOG_PARAMS in
-  // @/lib/loads/urls), rendered after the grid. Load them with organizationId,
-  // gate every edit control with canEdit (billing: accounting edit).
-  const card: ReactNode = null;
-  const dialog: ReactNode = null;
+  // ── Task 6: the load card and its dialogs ─────────────────────────────────
+  // The card is the detail panel of `?id=<load>` (rows link there), beside the
+  // grid; the dialogs (`?status=1`, `?cancel=1`, `?assign=1`, and Task 7's
+  // `?new=1`, `?edit=<id>`) come after it. Both read the active room only.
+  const openId = typeof sp.id === "string" ? sp.id : Array.isArray(sp.id) ? sp.id[0] : undefined;
+  let card: ReactNode = null;
+  if (openId) {
+    const detail = await getLoadDetail(organizationId, openId);
+    card = detail ? (
+      <LoadCard
+        detail={detail}
+        can={{ edit: canEdit, bill: hasModuleAccess(session, "accounting", "edit") }}
+        tz={session.timezone}
+        pathname={PATHNAME}
+        searchParams={sp}
+      />
+    ) : (
+      <LoadCardMissing pathname={PATHNAME} searchParams={sp} />
+    );
+  }
+  const dialog: ReactNode = <LoadDialogs session={session} pathname={PATHNAME} searchParams={sp} />;
   // ── end Task 6 slot ────────────────────────────────────────────────────────
 
   return (
