@@ -26,7 +26,7 @@ function riskTone(risk: StopEstimate["risk"]): TripTone {
 }
 
 function closesLabel(windowEnd: string, late: boolean, tz: string): string {
-  return `ETA · appointment ${late ? "closed" : "closes"} ${formatDayTime(windowEnd, tz)}`;
+  return `ETA est. · appointment ${late ? "closed" : "closes"} ${formatDayTime(windowEnd, tz)}`;
 }
 
 /** The trip strip of the selected load; `stopTz` is the current stop's place zone. */
@@ -67,11 +67,17 @@ export function tripStrip(
   }
 }
 
-/** "+1h 05m" / "−0h 20m" toned by risk; "No live data" without an estimate (bad if the window closed); "At stop". */
-export function bufferLabel(e: StopEstimate): { text: string; tone: TripTone } {
-  if (e.state === "estimated") return { text: formatDuration(e.bufferMin, { signed: true }), tone: riskTone(e.risk) };
-  if (e.state === "arrived") return { text: "At stop", tone: "ok" };
-  return { text: "No live data", tone: riskTone(e.risk) };
+/**
+ * "+1h 05m" / "−0h 20m" toned by risk; "No live data" without an estimate, or
+ * "Late · no live data" once the window closed; "At stop". `uncertain` is true
+ * when the buffer rests on an assumed (unknown) drive clock: a screen must
+ * mark it, it cannot be dropped silently.
+ */
+export function bufferLabel(e: StopEstimate): { text: string; tone: TripTone; uncertain: boolean } {
+  if (e.state === "estimated") return { text: formatDuration(e.bufferMin, { signed: true }), tone: riskTone(e.risk), uncertain: !e.clockKnown };
+  if (e.state === "arrived") return { text: "At stop", tone: "ok", uncertain: false };
+  if (e.risk === "late") return { text: "Late · no live data", tone: "bad", uncertain: false };
+  return { text: "No live data", tone: "idle", uncertain: false };
 }
 
 /**
@@ -86,7 +92,7 @@ export function tripProgress(
   milesLeft: number | null,
   distance: DistanceSource = straightLineDistance,
 ): number {
-  if (stops.length < 2 || currentIndex <= 0) return 0;
+  if (!Number.isInteger(currentIndex) || stops.length < 2 || currentIndex <= 0) return 0;
   if (!stops.every((s): s is LatLng => s !== null && isLatLng(s))) return 0;
   if (currentIndex >= stops.length) return 1;
 

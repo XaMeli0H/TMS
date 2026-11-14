@@ -17,6 +17,8 @@ export const BREAK_MIN = 600;
 export const AT_RISK_MIN = 60;
 /** A position older than this many minutes gives no ETA. */
 export const STALE_POSITION_MIN = 30;
+/** A fix more than this many minutes ahead of now is a broken clock, not a fresh fix. */
+export const FUTURE_FIX_TOLERANCE_MIN = 5;
 
 export type Risk = "late" | "at_risk" | "on_time" | "unknown";
 
@@ -52,6 +54,8 @@ export type StopEstimate =
       windowEnd: string;
       bufferMin: number;
       clockKnown: boolean;
+      /** Whole minutes since the fix (0 for a fix up to 5 minutes ahead of now). */
+      positionAgeMin: number;
     }
   | { state: "arrived"; risk: "on_time" }
   | { state: "no_position" | "no_coordinates"; risk: "late" | "unknown"; windowEnd: string }
@@ -66,8 +70,16 @@ function instant(iso: string, what: string): number {
 }
 
 const round1 = (x: number) => Math.round(x * 10) / 10;
+/** Whole minutes, rounded up; the epsilon keeps float noise (180.0000000001) from adding a minute. */
+const ceilMin = (x: number) => Math.max(0, Math.ceil(x - 1e-9));
 
-/** Estimate arrival at the current stop. See the algorithm in the Phase 3 plan, Task 7. */
+/**
+ * Estimate arrival at the current stop. The algorithm of the Phase 3 plan,
+ * Task 7, with the review-round-1 rulings: rounding only ever pessimistic
+ * (driving minutes and ETA rounded up, buffer floored), positionAgeMin in the
+ * estimate, a fix more than 5 minutes in the future or at exactly 0,0 is no
+ * usable position.
+ */
 export function estimateStop(i: EstimateInput): StopEstimate {
   const { stop } = i;
   if (stop.arrived_at) return { state: "arrived", risk: "on_time" };
@@ -84,29 +96,35 @@ export function estimateStop(i: EstimateInput): StopEstimate {
   if (!isLatLng({ lat: stop.lat, lng: stop.lng })) return { state: "no_coordinates", risk: noDataRisk, windowEnd };
   const target = { lat: stop.lat as number, lng: stop.lng as number };
 
-  // A fix without a readable time or real coordinates is no fix at all.
+  // A fix without a readable time or real coordinates is no fix at all; 0,0
+  // is a device without a GPS lock; a fix far in the future is a broken clock.
   const p = i.position;
   const locatedAt = p ? Date.parse(p.located_at) : Number.NaN;
-  if (!p || Number.isNaN(locatedAt) || !isLatLng(p)) return { state: "no_position", risk: noDataRisk, windowEnd };
+  if (!p || Number.isNaN(locatedAt) || !isLatLng(p) || (p.lat === 0 && p.lng === 0) || locatedAt - now > FUTURE_FIX_TOLERANCE_MIN * MINUTE_MS) {
+    return { state: "no_position", risk: noDataRisk, windowEnd };
+  }
 
   const ageMin = Math.max(0, Math.floor((now - locatedAt) / MINUTE_MS));
   if (ageMin > STALE_POSITION_MIN) return { state: "stale_position", risk: noDataRisk, ageMin, windowEnd };
 
   const raw = (i.distance ?? straightLineDistance).miles({ lat: p.lat, lng: p.lng }, target);
   if (!Number.isFinite(raw) || raw < 0) throw new RangeError(`Distance source returned ${String(raw)} miles`);
-  const milesLeft = round1(raw) + 0; // + 0 turns -0 into 0
-  const drivingMin = Math.round((milesLeft * 60) / AVG_SPEED_MPH);
+  const milesLeft = round1(raw) + 0; // + 0 turns -0 into 0 (display)
+  // An estimate may err only on the pessimistic side: driving minutes from the
+  // unrounded miles, rounded up; the ETA from the exact now, rounded up to the
+  // minute; the buffer floored.
+  const drivingMin = ceilMin((raw * 60) / AVG_SPEED_MPH);
 
   const clockKnown = typeof i.driveRemainingMin === "number" && Number.isFinite(i.driveRemainingMin);
   // A negative clock (driver over the limit) means a break before any driving.
   const clock = clockKnown ? Math.max(0, i.driveRemainingMin as number) : DRIVE_LIMIT_MIN;
   const breaks = drivingMin <= clock ? 0 : Math.ceil((drivingMin - clock) / DRIVE_LIMIT_MIN);
 
-  const etaMs = Math.floor((now + (drivingMin + breaks * BREAK_MIN) * MINUTE_MS) / MINUTE_MS) * MINUTE_MS; // seconds dropped
+  const etaMs = Math.ceil((now + (drivingMin + breaks * BREAK_MIN) * MINUTE_MS) / MINUTE_MS) * MINUTE_MS;
   const bufferMin = Math.floor((windowEndMs - etaMs) / MINUTE_MS);
   const risk: Risk = closed ? "late" : bufferMin < AT_RISK_MIN ? "at_risk" : "on_time";
 
-  return { state: "estimated", risk, milesLeft, drivingMin, breaks, eta: new Date(etaMs).toISOString(), windowEnd, bufferMin, clockKnown };
+  return { state: "estimated", risk, milesLeft, drivingMin, breaks, eta: new Date(etaMs).toISOString(), windowEnd, bufferMin, clockKnown, positionAgeMin: ageMin };
 }
 
 /**

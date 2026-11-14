@@ -41,7 +41,7 @@ describe("tripStrip", () => {
       left: "2,444 mi",
       driving: "44h 26m",
       rest: "4 10-hour breaks",
-      etaLabel: "ETA · appointment closes Thu 19:00",
+      etaLabel: "ETA est. · appointment closes Thu 19:00",
       etaValue: "Thu 19:26",
       tone: "warn",
       note: null,
@@ -55,7 +55,7 @@ describe("tripStrip", () => {
       left: "600 mi",
       driving: "10h 55m",
       rest: "None",
-      etaLabel: "ETA · appointment closes Mon 21:00",
+      etaLabel: "ETA est. · appointment closes Mon 21:00",
       etaValue: "Mon 19:55",
       tone: "ok",
       note: null,
@@ -63,19 +63,19 @@ describe("tripStrip", () => {
     expect(tripStrip(W2, "America/Chicago")).toMatchObject({ rest: "One 10-hour break", tone: "warn", etaValue: "Tue 05:55" });
   });
   it("late: the appointment already closed", () => {
-    expect(tripStrip(LATE, "America/Chicago")).toMatchObject({ tone: "bad", etaLabel: "ETA · appointment closed Mon 08:00", etaValue: "Mon 09:28" });
+    expect(tripStrip(LATE, "America/Chicago")).toMatchObject({ tone: "bad", etaLabel: "ETA est. · appointment closed Mon 08:00", etaValue: "Mon 09:29" });
   });
   it("without an estimate: no numbers, the state in words", () => {
     expect(tripStrip(NO_POS, "America/Chicago")).toEqual({
       left: "—",
       driving: "—",
       rest: "—",
-      etaLabel: "ETA · appointment closes Mon 21:00",
+      etaLabel: "ETA est. · appointment closes Mon 21:00",
       etaValue: null,
       tone: "idle",
       note: "No truck position yet",
     });
-    expect(tripStrip(NO_POS_LATE, "America/Chicago")).toMatchObject({ tone: "bad", etaValue: null, etaLabel: "ETA · appointment closed Mon 08:00" });
+    expect(tripStrip(NO_POS_LATE, "America/Chicago")).toMatchObject({ tone: "bad", etaValue: null, etaLabel: "ETA est. · appointment closed Mon 08:00" });
     expect(tripStrip(STALE, "America/Chicago")).toMatchObject({ etaValue: null, tone: "idle", note: "Position is 42 min old" });
     expect(tripStrip(NO_COORDS, "America/Chicago")).toMatchObject({ etaValue: null, tone: "idle", note: "This stop has no coordinates, so there is no ETA." });
     expect(tripStrip(ARRIVED, "America/Chicago")).toEqual({ left: "0 mi", driving: "—", rest: "—", etaLabel: "ETA", etaValue: null, tone: "ok", note: "At stop" });
@@ -84,20 +84,23 @@ describe("tripStrip", () => {
 
 describe("bufferLabel", () => {
   it("signed buffer toned by risk", () => {
-    expect(bufferLabel(W1)).toEqual({ text: "+1h 05m", tone: "ok" });
-    expect(bufferLabel(W2)).toEqual({ text: "+0h 35m", tone: "warn" });
-    expect(bufferLabel(W4)).toEqual({ text: "−0h 26m", tone: "warn" });
+    expect(bufferLabel(W1)).toEqual({ text: "+1h 05m", tone: "ok", uncertain: false });
+    expect(bufferLabel(W2)).toEqual({ text: "+0h 35m", tone: "warn", uncertain: false });
+    expect(bufferLabel(W4)).toEqual({ text: "−0h 26m", tone: "warn", uncertain: false });
     expect(bufferLabel(LATE)).toMatchObject({ tone: "bad" });
-    expect(bufferLabel(LATE)).toEqual({ text: "−1h 28m", tone: "bad" });
+    expect(bufferLabel(LATE)).toEqual({ text: "−1h 29m", tone: "bad", uncertain: false });
+  });
+  it("an assumed drive clock is carried as uncertain, it cannot be dropped", () => {
+    expect(bufferLabel(W3)).toEqual({ text: "+1h 05m", tone: "ok", uncertain: true });
   });
   it("no live data, at stop", () => {
-    expect(bufferLabel(NO_POS)).toEqual({ text: "No live data", tone: "idle" });
-    expect(bufferLabel(STALE)).toEqual({ text: "No live data", tone: "idle" });
-    expect(bufferLabel(NO_COORDS)).toEqual({ text: "No live data", tone: "idle" });
-    expect(bufferLabel(ARRIVED)).toEqual({ text: "At stop", tone: "ok" });
+    expect(bufferLabel(NO_POS)).toEqual({ text: "No live data", tone: "idle", uncertain: false });
+    expect(bufferLabel(STALE)).toEqual({ text: "No live data", tone: "idle", uncertain: false });
+    expect(bufferLabel(NO_COORDS)).toEqual({ text: "No live data", tone: "idle", uncertain: false });
+    expect(bufferLabel(ARRIVED)).toEqual({ text: "At stop", tone: "ok", uncertain: false });
   });
   it("late without data is still late", () => {
-    expect(bufferLabel(NO_POS_LATE)).toEqual({ text: "No live data", tone: "bad" });
+    expect(bufferLabel(NO_POS_LATE)).toEqual({ text: "Late · no live data", tone: "bad", uncertain: false });
   });
 });
 
@@ -126,6 +129,9 @@ describe("tripProgress", () => {
     // 2 legs of 100 each; at the second leg with 50 left → (100 + 50) / 200
     expect(tripProgress([GRV, MID, PDX], 2, 50, d)).toBe(0.75);
     expect(tripProgress([GRV, MID, PDX], 1, 50, d)).toBe(0.25);
+  });
+  it("a current index that is not a whole number gives 0, never NaN", () => {
+    for (const k of [0.5, 1.5, Number.NaN, Infinity, -Infinity]) expect(tripProgress([GRV, PDX], k, 10)).toBe(0);
   });
   it("degenerate trips give 0, never NaN", () => {
     expect(tripProgress([], 0, null)).toBe(0);
