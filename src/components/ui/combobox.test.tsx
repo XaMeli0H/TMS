@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { useActionState, useState } from "react";
+import { StrictMode, useActionState, useRef, useState } from "react";
 import { renderToString } from "react-dom/server";
 import { unitOption } from "@/lib/loads/pickers";
 import { Combobox, type ComboOption } from "./combobox";
@@ -750,5 +750,191 @@ describe("Combobox, what the form posts", () => {
     await flush();
     expect(input().value).toBe("1033");
     expect(hidden(container).value).toBe("3");
+  });
+});
+
+// ── Fix round 2: a parent may submit the form from inside onChange ────────
+//
+// The picker brings its own state (hidden input, the text and selection the
+// submit guard reads) up to date before it calls onChange, so such a submit
+// posts the new value once and is not stopped.
+
+describe.each([
+  ["", false],
+  [" (StrictMode)", true],
+])("Combobox, a parent that submits from onChange%s", (_title, strict) => {
+  const wrap = (el: React.ReactNode) => (strict ? <StrictMode>{el}</StrictMode> : el);
+
+  /** A form posting `name`; the picker's onChange optionally sets the parent's state, then submits. */
+  function AutoSubmit(p: { controlled?: boolean; initial: ComboOption | null; source: { options: ComboOption[] } | { search: (q: string) => Promise<ComboOption[]> }; posted: string[]; changes: (ComboOption | null)[]; stopped: boolean[] }) {
+    const formRef = useRef<HTMLFormElement>(null);
+    const [v, setV] = useState<ComboOption | null>(p.initial);
+    return (
+      <form
+        ref={formRef}
+        onSubmit={(e) => {
+          e.preventDefault();
+          p.posted.push(String(new FormData(e.currentTarget).get("pick") ?? ""));
+        }}
+      >
+        <Combobox
+          name="pick"
+          label="Pick"
+          value={p.controlled ? v : p.initial}
+          {...p.source}
+          onChange={(o) => {
+            p.changes.push(o);
+            if (p.controlled) setV(o);
+            formRef.current!.requestSubmit();
+          }}
+        />
+      </form>
+    );
+  }
+
+  function setup(opts: { controlled?: boolean; initial?: ComboOption | null; source?: { options: ComboOption[] } | { search: (q: string) => Promise<ComboOption[]> } } = {}) {
+    const posted: string[] = [];
+    const changes: (ComboOption | null)[] = [];
+    const stopped: boolean[] = [];
+    const utils = render(
+      wrap(<AutoSubmit controlled={opts.controlled} initial={opts.initial === undefined ? UNITS[0] : opts.initial} source={opts.source ?? { options: UNITS }} posted={posted} changes={changes} stopped={stopped} />),
+    );
+    const form = utils.container.querySelector("form") as HTMLFormElement;
+    // Capturing, after the picker's own listener: sees whether the guard stopped the submission.
+    form.addEventListener("submit", (e) => stopped.push(e.defaultPrevented), true);
+    return { ...utils, posted, changes, stopped, form };
+  }
+
+  for (const controlled of [false, true]) {
+    const who = controlled ? "a controlled parent" : "a parent with a fixed value prop";
+    it(`${who}: a click on an option posts the new id once and shows its label`, () => {
+      const { posted, changes, stopped, container } = setup({ controlled });
+      type("103");
+      const opt = screen.getAllByRole("option").find((o) => o.textContent?.startsWith("1033"))!;
+      fireEvent.mouseDown(opt);
+      act(() => {
+        fireEvent.click(opt);
+      });
+      expect(posted).toEqual(["3"]);
+      expect(stopped).toEqual([false]);
+      expect(changes).toEqual([UNITS[2]]);
+      expect(input().value).toBe("1033");
+      expect(hidden(container, "pick").value).toBe("3");
+    });
+
+    it(`${who}: ArrowDown and Enter post the new id once and show its label`, () => {
+      const { posted, changes, stopped, container } = setup({ controlled });
+      type("103");
+      key("ArrowDown");
+      act(() => {
+        key("Enter");
+      });
+      expect(posted).toEqual(["3"]);
+      expect(stopped).toEqual([false]);
+      expect(changes).toEqual([UNITS[2]]);
+      expect(input().value).toBe("1033");
+      expect(hidden(container, "pick").value).toBe("3");
+    });
+  }
+
+  it("erase and Tab: posts an empty value once, onChange(null) once", () => {
+    const { posted, changes, stopped, container } = setup();
+    type("");
+    act(() => {
+      key("Tab");
+    });
+    fireEvent.blur(input()); // the browser blurs after Tab
+    expect(posted).toEqual([""]);
+    expect(stopped).toEqual([false]);
+    expect(changes).toEqual([null]);
+    expect(input().value).toBe("");
+    expect(hidden(container, "pick").value).toBe("");
+  });
+
+  it("erase and Enter: posts an empty value once, onChange(null) once", () => {
+    const { posted, changes, stopped, form } = setup();
+    type("");
+    let notPrevented = true;
+    act(() => {
+      notPrevented = fireEvent.keyDown(input(), { key: "Enter" });
+    });
+    if (notPrevented) act(() => form.requestSubmit());
+    expect(posted).toEqual([""]);
+    expect(stopped).toEqual([false]);
+    expect(changes).toEqual([null]);
+    expect(input().value).toBe("");
+  });
+
+  it("the clear button: posts an empty value once, onChange(null) once", () => {
+    const { posted, changes, stopped, container } = setup();
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Clear Pick" }));
+    });
+    expect(posted).toEqual([""]);
+    expect(stopped).toEqual([false]);
+    expect(changes).toEqual([null]);
+    expect(input().value).toBe("");
+    expect(hidden(container, "pick").value).toBe("");
+  });
+
+  it("an async picker: choosing a result posts its id once", async () => {
+    vi.useFakeTimers();
+    const search = vi.fn(async () => [{ value: "c9", label: "Acme Freight" }]);
+    const { posted, changes, stopped, container } = setup({ initial: { value: "tql", label: "TQL" }, source: { search } });
+    type("acme");
+    await act(async () => vi.advanceTimersByTime(200));
+    await flush();
+    key("ArrowDown");
+    act(() => {
+      key("Enter");
+    });
+    expect(posted).toEqual(["c9"]);
+    expect(stopped).toEqual([false]);
+    expect(changes).toEqual([{ value: "c9", label: "Acme Freight" }]);
+    expect(input().value).toBe("Acme Freight");
+    expect(hidden(container, "pick").value).toBe("c9");
+  });
+});
+
+describe("Combobox, case and spacing count as settled", () => {
+  const CUSTOMERS: ComboOption[] = [
+    { value: "tql", label: "TQL" },
+    { value: "c2", label: "Acme Freight" },
+  ];
+  function setup() {
+    const posted: string[] = [];
+    const utils = render(
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          posted.push(String(new FormData(e.currentTarget).get("customer_id") ?? ""));
+        }}
+      >
+        <Combobox name="customer_id" label="Customer" value={CUSTOMERS[0]} options={CUSTOMERS} />
+      </form>,
+    );
+    const form = utils.container.querySelector("form") as HTMLFormElement;
+    return { ...utils, posted, form };
+  }
+
+  for (const typed of ["tql", "  tql  ", "Tql", "T Q L"]) {
+    const settles = typed !== "T Q L";
+    it(`"${typed}" against "TQL" ${settles ? "posts the value on the first submit" : "really differs: that submission is stopped"}`, () => {
+      const { posted, form } = setup();
+      type(typed);
+      act(() => form.requestSubmit());
+      expect(posted).toEqual(settles ? ["tql"] : []);
+      expect(input().value).toBe("TQL");
+      act(() => form.requestSubmit());
+      expect(posted).toEqual(settles ? ["tql", "tql"] : ["tql"]);
+    });
+  }
+
+  it("text that really differs still stops that one submission", () => {
+    const { posted, form } = setup();
+    type("acme");
+    act(() => form.requestSubmit());
+    expect(posted).toEqual([]);
+    expect(input().value).toBe("TQL");
   });
 });
