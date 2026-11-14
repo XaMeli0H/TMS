@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { isHosCurrent } from "@/lib/dispatch/eta";
 import { formatDayTime, formatDuration, todayIn } from "@/lib/format/datetime";
 import type { DriverHos, DutyStatus } from "@/types/database";
 
@@ -23,10 +24,18 @@ function asOf(iso: string, tz: string, now: Date): string {
   return todayIn(tz, new Date(iso)) === todayIn(tz, now) ? dayTime.slice(dayTime.indexOf(" ") + 1) : dayTime;
 }
 
+/** "0h 42m old, not used for ETA"; a clock from the future only says it is not used. */
+function ageText(iso: string, now: Date): string {
+  const min = Math.floor((now.getTime() - Date.parse(iso)) / 60_000);
+  return min >= 0 ? `${formatDuration(min)} old, not used for ETA` : "Not used for ETA";
+}
+
 /**
  * The driver's hours-of-service clocks under the crew (the mockup's `.hos`):
  * Drive, Shift, Cycle, then the duty status and when the provider reported
- * them. A driver without a clock says so instead of showing zeros.
+ * them. A driver without a clock says so instead of showing zeros. A clock
+ * older than STALE_HOS_MIN (or from the future) still shows its values, with
+ * its age and that the ETA does not use it (it assumes a full clock).
  */
 export function HosTiles({ hos, tz, now }: { hos: DriverHos | null; tz: string; now: Date }): ReactNode {
   if (!hos) return <p className="m-0 text-secondary text-muted">No hours from telematics</p>;
@@ -47,6 +56,12 @@ export function HosTiles({ hos, tz, now }: { hos: DriverHos | null; tz: string; 
       </dl>
       <div className="text-secondary text-muted">
         {DUTY[hos.duty_status]} · as of {asOf(hos.captured_at, tz, now)}
+        {isHosCurrent(hos.captured_at, now) ? null : (
+          <>
+            {" · "}
+            <span className="text-warn">{ageText(hos.captured_at, now)}</span>
+          </>
+        )}
       </div>
     </div>
   );

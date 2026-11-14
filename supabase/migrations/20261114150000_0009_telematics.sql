@@ -684,7 +684,22 @@ grant all on table public.telematics_connections, public.truck_positions, public
 -- Owner rights on purpose (see the header); security_barrier so no caller
 -- filter is evaluated before the where clause. Every non-archived truck of the
 -- room once: its open truck assignment (at most one, equipment_assignments_
--- truck_open_key), that driver's hours, its latest active load and its fix.
+-- truck_open_key), that driver's hours, the load it is on and its fix.
+--
+-- The load a truck is on (active_load_id; fix wave W3, final review B-I2) —
+-- the same rule as src/lib/dispatch/truck-load.ts, which the simulator and the
+-- sync use:
+--   1. loads in assigned … at_receiver only (none: the truck may be free);
+--   2. a load in transit (en_route_to_shipper … at_receiver) before an
+--      assigned (planned) one;
+--   3. then the earliest first pickup (appointment_start of the first pickup
+--      stop by sequence), a load without one last;
+--   4. then the smaller load id (uuid order).
+-- Never updated_at: it is the optimistic lock column and changes on any edit.
+--
+-- The hours columns are the truck holder's (the equipment assignment). No
+-- screen rates a load from them: a load's estimate uses its own driver's
+-- driver_hos row (src/lib/dispatch/load-estimate.ts).
 
 create view public.live_truck_list with (security_invoker = false, security_barrier = true) as
 select
@@ -717,9 +732,16 @@ left join public.drivers d
 left join lateral (
   select l.id
     from public.loads l
+    left join lateral (
+      select s.appointment_start
+        from public.load_stops s
+       where s.organization_id = l.organization_id and s.load_id = l.id and s.stop_type = 'pickup'
+       order by s.sequence
+       limit 1
+    ) fp on true
    where l.organization_id = t.organization_id and l.truck_id = t.id and l.archived_at is null
      and l.status in ('assigned', 'en_route_to_shipper', 'at_shipper', 'loaded', 'en_route_to_receiver', 'at_receiver')
-   order by l.updated_at desc, l.id desc
+   order by (l.status = 'assigned'), fp.appointment_start asc nulls last, l.id
    limit 1
 ) al on true
 left join public.truck_positions p
@@ -891,6 +913,114 @@ begin
   end if;
 end $$;
 
+-- ── 8b. Self-test of the view's truck-load rule (fix wave W3) ──────────────
+-- The view gates on the caller, so this test reads it as a platform
+-- administrator with a real session: a throwaway auth user, its session and
+-- platform_admins row, and request.jwt.claims for this transaction only — all
+-- removed at the end. The fixture is the one of src/lib/dispatch/truck-load.test.ts
+-- and of qa-rls (liveTruckLoadRuleCase). Without the right to write auth.users
+-- and auth.sessions the test is skipped with a warning (qa:rls still covers it).
+do $$
+declare
+  v_org uuid;
+  v_customer uuid;
+  v_place uuid;
+  v_driver uuid;
+  v_ta uuid;
+  v_tb uuid;
+  v_tc uuid;
+  v_td uuid;
+  v_a1 uuid;
+  v_a2 uuid;
+  v_b1 uuid;
+  v_b2 uuid;
+  v_c1 uuid;
+  v_c2 uuid;
+  v_uid uuid := pg_catalog.gen_random_uuid();
+  v_sid uuid := pg_catalog.gen_random_uuid();
+  v_row record;
+begin
+  if not (has_table_privilege('auth.users', 'insert') and has_table_privilege('auth.users', 'delete')
+          and has_table_privilege('auth.sessions', 'insert')) then
+    raise warning '0009: % cannot write auth.users or auth.sessions; the live_truck_list truck-load self-test is skipped', current_user;
+    return;
+  end if;
+
+  insert into public.organizations (name) values ('0009 truck-load self-test') returning id into v_org;
+  insert into public.customers (organization_id, name) values (v_org, 'Self-test customer') returning id into v_customer;
+  insert into public.places (organization_id, name, address_line1, city, state, timezone)
+    values (v_org, 'Self-test place', '1 Main St', 'Joliet', 'IL', 'America/Chicago') returning id into v_place;
+  insert into public.drivers (organization_id, driver_number, first_name, last_name) values (v_org, 'RULETEST1', 'Rule', 'Test') returning id into v_driver;
+  insert into public.trucks (organization_id, unit_number) values (v_org, 'RULE-A') returning id into v_ta;
+  insert into public.trucks (organization_id, unit_number) values (v_org, 'RULE-B') returning id into v_tb;
+  insert into public.trucks (organization_id, unit_number) values (v_org, 'RULE-C') returning id into v_tc;
+  insert into public.trucks (organization_id, unit_number) values (v_org, 'RULE-D') returning id into v_td;
+  insert into public.equipment_assignments (organization_id, driver_id, asset_type, truck_id) values (v_org, v_driver, 'truck', v_td);
+
+  -- Truck A: a load in transit, then a planned one with an earlier first pickup.
+  insert into public.loads (organization_id, customer_id, driver_id, truck_id, status)
+    values (v_org, v_customer, v_driver, v_ta, 'en_route_to_receiver') returning id into v_a1;
+  insert into public.loads (organization_id, customer_id, driver_id, truck_id, status)
+    values (v_org, v_customer, v_driver, v_ta, 'assigned') returning id into v_a2;
+  -- Truck B: two planned loads: the earlier first pickup.
+  insert into public.loads (organization_id, customer_id, driver_id, truck_id, status)
+    values (v_org, v_customer, v_driver, v_tb, 'assigned') returning id into v_b1;
+  insert into public.loads (organization_id, customer_id, driver_id, truck_id, status)
+    values (v_org, v_customer, v_driver, v_tb, 'assigned') returning id into v_b2;
+  -- Truck C: two planned loads with the same first pickup: the smaller id.
+  insert into public.loads (organization_id, customer_id, driver_id, truck_id, status)
+    values (v_org, v_customer, v_driver, v_tc, 'assigned') returning id into v_c1;
+  insert into public.loads (organization_id, customer_id, driver_id, truck_id, status)
+    values (v_org, v_customer, v_driver, v_tc, 'assigned') returning id into v_c2;
+  -- Truck D: only a delivered and a cancelled load, and a driver: free.
+  insert into public.loads (organization_id, customer_id, driver_id, truck_id, status, delivered_at)
+    values (v_org, v_customer, v_driver, v_td, 'delivered', pg_catalog.now());
+  insert into public.loads (organization_id, customer_id, driver_id, truck_id, status, cancelled_at)
+    values (v_org, v_customer, v_driver, v_td, 'cancelled', pg_catalog.now());
+  insert into public.load_stops (organization_id, load_id, sequence, stop_type, place_id, appointment_start) values
+    (v_org, v_a1, 1, 'pickup', v_place, '2026-11-14T08:00:00Z'), (v_org, v_a1, 2, 'delivery', v_place, '2026-11-15T08:00:00Z'),
+    (v_org, v_a2, 1, 'pickup', v_place, '2026-11-13T08:00:00Z'), (v_org, v_a2, 2, 'delivery', v_place, '2026-11-16T08:00:00Z'),
+    (v_org, v_b1, 1, 'pickup', v_place, '2026-11-18T08:00:00Z'), (v_org, v_b1, 2, 'delivery', v_place, '2026-11-19T08:00:00Z'),
+    (v_org, v_b2, 1, 'pickup', v_place, '2026-11-17T08:00:00Z'), (v_org, v_b2, 2, 'delivery', v_place, '2026-11-20T08:00:00Z'),
+    (v_org, v_c1, 1, 'pickup', v_place, '2026-11-17T08:00:00Z'), (v_org, v_c1, 2, 'delivery', v_place, '2026-11-18T08:00:00Z'),
+    (v_org, v_c2, 1, 'pickup', v_place, '2026-11-17T08:00:00Z'), (v_org, v_c2, 2, 'delivery', v_place, '2026-11-18T08:00:00Z');
+
+  insert into auth.users (id, email) values (v_uid, '0009-truck-load-' || v_uid::text || '@example.invalid');
+  insert into auth.sessions (id, user_id) values (v_sid, v_uid);
+  insert into public.platform_admins (user_id) values (v_uid);
+  perform pg_catalog.set_config('request.jwt.claims',
+    pg_catalog.json_build_object('sub', v_uid, 'role', 'authenticated', 'aal', 'aal1', 'session_id', v_sid)::text, true);
+  if public.verified_uid() is distinct from v_uid then
+    raise exception '0009: the truck-load self-test could not sign in';
+  end if;
+
+  for v_row in select v.truck_id, v.active_load_id, v.is_free from public.live_truck_list v where v.organization_id = v_org loop
+    if (v_row.truck_id = v_ta and (v_row.active_load_id is distinct from v_a1 or v_row.is_free))
+       or (v_row.truck_id = v_tb and v_row.active_load_id is distinct from v_b2)
+       or (v_row.truck_id = v_tc and v_row.active_load_id is distinct from least(v_c1, v_c2))
+       or (v_row.truck_id = v_td and (v_row.active_load_id is not null or not v_row.is_free)) then
+      raise exception '0009: live_truck_list chose the wrong load for a truck: %', pg_catalog.row_to_json(v_row);
+    end if;
+  end loop;
+  if (select pg_catalog.count(*) from public.live_truck_list v where v.organization_id = v_org) <> 4 then
+    raise exception '0009: the truck-load self-test did not see its four trucks';
+  end if;
+  -- L1 delivered: the planned load becomes the truck's load.
+  update public.loads set status = 'delivered', delivered_at = pg_catalog.now() where id = v_a1;
+  if (select v.active_load_id from public.live_truck_list v where v.organization_id = v_org and v.truck_id = v_ta) is distinct from v_a2 then
+    raise exception '0009: live_truck_list did not move to the planned load after delivery';
+  end if;
+
+  perform pg_catalog.set_config('request.jwt.claims', '', true);
+  -- Events first: the delivery above names the self-test user as its actor, and events are append-only.
+  delete from public.load_status_events where organization_id = v_org;
+  delete from auth.users where id = v_uid;
+  delete from public.organizations where id = v_org;
+  if exists (select 1 from public.platform_admins a where a.user_id = v_uid) or exists (select 1 from auth.sessions s where s.id = v_sid) then
+    raise exception '0009: the truck-load self-test left its session behind';
+  end if;
+end $$;
+
 -- ── 9. Sync ────────────────────────────────────────────────────────────────
 -- The cron sweep and "Sync now" (src/lib/telematics/sync-core.ts) run with the
 -- service key across rooms, one room at a time. These functions are their only
@@ -1019,8 +1149,13 @@ $$;
 
 -- For the settings screen (through the service client, after its own admin
 -- guard), when the provider, base URL or token changes: forgets the old
--- provider's cursor, wait, error and capability report, and drops a running
--- claim so that run's finish changes nothing.
+-- provider's cursor, wait, error and capability report, drops a running claim
+-- so that run's finish changes nothing, and deletes room p_org's truck
+-- positions and driver hours (fix wave W3, final review B-I3): they were
+-- written under the old provider or account and must never be mixed with the
+-- new one's (an old fix would also hold back a new provider's older one).
+-- Until the next sync the room's live screens read "No live data". Only that
+-- room's rows; no other room is touched.
 create or replace function public.reset_telematics_sync(p_org uuid)
 returns void
 language sql
@@ -1038,6 +1173,8 @@ as $$
          sync_claim = null,
          sync_started_at = null
    where c.organization_id = p_org;
+  delete from public.truck_positions p where p.organization_id = p_org;
+  delete from public.driver_hos h where h.organization_id = p_org;
 $$;
 
 revoke all on function public.telematics_enabled_rooms() from public, anon, authenticated;
@@ -1060,6 +1197,9 @@ declare
   v_a uuid;
   v_b uuid;
   v_row record;
+  v_other uuid;
+  v_other_truck uuid;
+  v_other_driver uuid;
 begin
   foreach t in array array['public.telematics_enabled_rooms()', 'public.claim_telematics_sync(uuid, boolean)',
                            'public.finish_telematics_sync(uuid, uuid, boolean, text, text, text, numeric, jsonb)',
@@ -1144,6 +1284,21 @@ begin
     raise exception '0009: a successful finish is wrong';
   end if;
   -- reset clears the sync state and makes a running claim stale.
+  -- It also deletes the room's positions and hours, and only that room's (fix wave W3).
+  insert into public.organizations (name) values ('0009 sync self-test other room') returning id into v_other;
+  insert into public.trucks (organization_id, unit_number) values (v_other, 'SYNCTEST2') returning id into v_other_truck;
+  insert into public.drivers (organization_id, driver_number, first_name, last_name) values (v_other, 'SYNCTEST2', 'Other', 'Room') returning id into v_other_driver;
+  insert into public.telematics_connections (organization_id, provider, is_enabled) values (v_other, 'simulator', true);
+  if public.upsert_truck_positions(v_other, pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object(
+       'truck_id', v_other_truck, 'lat', 41.5, 'lng', -88.1, 'located_at', '2026-01-01T15:00:00Z', 'external_vehicle_id', 'st2'))) <> 1
+     or public.upsert_driver_hos(v_other, pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object(
+       'driver_id', v_other_driver, 'duty_status', 'driving', 'captured_at', '2026-01-01T15:00:00Z'))) <> 1 then
+    raise exception '0009: the other room''s position or hours were not written';
+  end if;
+  if (select pg_catalog.count(*) from public.truck_positions p where p.organization_id = v_org) <> 1
+     or (select pg_catalog.count(*) from public.driver_hos h where h.organization_id = v_org) <> 1 then
+    raise exception '0009: the reset test needs a position and an hours row in its room';
+  end if;
   update public.telematics_connections set last_attempt_at = null, last_sync_at = null where organization_id = v_org;
   v_a := public.claim_telematics_sync(v_org);
   perform public.reset_telematics_sync(v_org);
@@ -1152,6 +1307,20 @@ begin
      or public.finish_telematics_sync(v_org, v_a, true, null, null, 'after-reset', null, null) then
     raise exception '0009: reset_telematics_sync is wrong';
   end if;
+  if exists (select 1 from public.truck_positions p where p.organization_id = v_org)
+     or exists (select 1 from public.driver_hos h where h.organization_id = v_org) then
+    raise exception '0009: reset_telematics_sync kept the room''s positions or hours';
+  end if;
+  if (select pg_catalog.count(*) from public.truck_positions p where p.organization_id = v_other) <> 1
+     or (select pg_catalog.count(*) from public.driver_hos h where h.organization_id = v_other) <> 1 then
+    raise exception '0009: reset_telematics_sync touched another room';
+  end if;
+  -- After the reset an older fix than the dropped one is accepted again (no stale row holds it back).
+  if public.upsert_truck_positions(v_org, pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object(
+       'truck_id', v_truck, 'lat', 41.4, 'lng', -88.0, 'located_at', '2025-12-31T15:00:00Z', 'external_vehicle_id', 'new-provider-1'))) <> 1 then
+    raise exception '0009: after a reset a new provider''s fix was refused';
+  end if;
+  delete from public.organizations where id = v_other;
 
   -- An archived room is not enabled anywhere.
   update public.telematics_connections set last_sync_at = null, last_attempt_at = null where organization_id = v_org;

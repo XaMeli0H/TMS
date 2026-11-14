@@ -1,15 +1,23 @@
 // The live map's model (spec 10а.5): the risk list, the KPIs and the truck
-// markers, built from the room's active loads, their stops and the
-// live_truck_list view. Pure: the clock is a parameter, every ETA comes from
-// estimateStop(), every text from trip.ts. Expect nulls everywhere: a truck
-// without a fix, a driver without a clock, a stop without coordinates.
+// markers. Pure: the clock is a parameter, every text comes from trip.ts.
+// Expect nulls everywhere: a truck without a fix, a driver without a clock, a
+// stop without coordinates.
+//
+// Two sources, each for one thing (fix wave W3, final review B-I1):
+//   * a load's rating (list, KPIs, marker tone) comes from loadEstimates() —
+//     the load's truck's fix and the load's driver's clock, the same inputs as
+//     the card and the loads grid;
+//   * the map's trucks (markers, free trucks) come from live_truck_list.
 
 import { formatMiles } from "@/lib/format/distance";
 import { currentStopIndex } from "@/lib/loads/status-machine";
-import type { LiveTruckRow, LoadListRow, LoadStopView } from "@/types/database";
+import type { DriverHos, LiveTruckRow, LoadListRow, LoadStopView, TruckPosition } from "@/types/database";
 import { isLatLng, type LatLng } from "./distance";
-import { estimateStop, isFreeTruck, STALE_POSITION_MIN, type Risk, type StopEstimate } from "./eta";
+import { isFreeTruck, STALE_POSITION_MIN, type Risk, type StopEstimate } from "./eta";
+import { estimateStopInput, loadEstimates } from "./load-estimate";
 import { bufferLabel, tripProgress, type TripTone } from "./trip";
+
+export { estimateStopInput };
 
 export type RiskGroupKey = Risk;
 
@@ -90,17 +98,6 @@ const stopPoint = (s: LoadStopView): LatLng | null => {
   return isLatLng(p) ? p : null;
 };
 
-/** The ETA input's stop: the current stop's place and window (spec 10а.4). */
-export function estimateStopInput(s: LoadStopView) {
-  return {
-    lat: s.place_lat === null ? null : Number(s.place_lat),
-    lng: s.place_lng === null ? null : Number(s.place_lng),
-    appointment_start: s.appointment_start,
-    appointment_end: s.appointment_end,
-    arrived_at: s.arrived_at,
-  };
-}
-
 /** Stops grouped by load, each in sequence order. */
 export function stopsByLoad(stops: readonly LoadStopView[]): Record<string, LoadStopView[]> {
   const out: Record<string, LoadStopView[]> = {};
@@ -115,20 +112,31 @@ function markerLabel(unit: string, speedMph: number | null, where: string | null
 
 type Sorted = LiveItem & { windowEndMs: number };
 
-export function buildLiveModel(i: { now: Date; loads: LoadListRow[]; stops: LoadStopView[]; trucks: LiveTruckRow[]; linehaulWeekCents: number }): LiveModel {
+/**
+ * `positions` are truck_positions rows of the loads' trucks, `clocks`
+ * driver_hos rows of the loads' drivers (the same reads as the card and the
+ * grid); `trucks` (live_truck_list) only places the markers and counts the
+ * free trucks.
+ */
+export function buildLiveModel(i: {
+  now: Date;
+  loads: LoadListRow[];
+  stops: LoadStopView[];
+  trucks: LiveTruckRow[];
+  positions: readonly TruckPosition[];
+  clocks: readonly DriverHos[];
+  linehaulWeekCents: number;
+}): LiveModel {
   const { now } = i;
   const byLoad = stopsByLoad(i.stops);
   const trucks = new Map(i.trucks.map((t) => [t.truck_id, t]));
+  const estimates = loadEstimates({ loads: i.loads, stops: i.stops, positions: i.positions, clocks: i.clocks, now });
 
   const items: Sorted[] = i.loads.map((l) => {
     const stops = byLoad[l.id] ?? [];
-    const truck = l.truck_id ? (trucks.get(l.truck_id) ?? null) : null;
-    const fix = truck ? fixOf(truck) : null;
-    // The view carries the hours of the truck's assigned driver; they count only when he is the load's driver.
-    const clock = truck && truck.driver_id !== null && truck.driver_id === l.driver_id ? truck.drive_remaining_min : null;
     const at = stops.length ? (currentStopIndex(stops) ?? stops.length) : 0;
     const current = stops[at] ?? null;
-    const estimate = current ? estimateStop({ now, position: fix, driveRemainingMin: clock, stop: estimateStopInput(current) }) : null;
+    const estimate = estimates.get(l.id) ?? null;
 
     let milesText = "No live data";
     if (estimate?.state === "estimated") milesText = `${formatMiles(estimate.milesLeft)} mi${current?.stop_type === "pickup" ? " to pickup" : ""}`;

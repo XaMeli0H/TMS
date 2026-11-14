@@ -532,7 +532,7 @@ export type LiveTruckRow = {
   /** Driver of the open truck assignment. */
   driver_id: string | null;
   driver_name: string | null;
-  /** Latest-updated load of the truck in assigned … at_receiver. */
+  /** The load the truck is on: in transit before planned, then the earliest first pickup, then the id (src/lib/dispatch/truck-load.ts). */
   active_load_id: string | null;
   /** Active truck with a driver and no active load (spec 10а.5). */
   is_free: boolean;

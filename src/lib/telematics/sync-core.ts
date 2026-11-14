@@ -31,7 +31,8 @@ import type {
   TelematicsHosClock,
   TelematicsProvider,
 } from "./types";
-import { loadSimWorld } from "./world";
+import { truckLoads } from "@/lib/dispatch/truck-load";
+import { loadSimWorld, readActiveLoads } from "./world";
 
 /** Without a Retry-After from the provider, wait this long after a 429. */
 export const DEFAULT_RETRY_AFTER_SEC = 60;
@@ -224,10 +225,16 @@ export async function runRoomSync(
             .order("id")
             .range(from, to),
         );
+        // A clock that names no known driver lands on the truck's driver: the driver of the
+        // truck's load by the truck-load rule (in transit first, then the earliest first
+        // pickup, then the id), else the holder of its open assignment (fix wave W3).
         const truckDriver = new Map<string, string>();
         for (const a of assignments) if (a.truck_id) truckDriver.set(a.truck_id, a.driver_id);
-        // Task 4 ruling: a simulator clock is "sim-<driver id>", so it lands on the load's driver.
-        const matchable = simulator ? drivers.map((d) => ({ id: d.id, external_driver_id: d.external_driver_id ?? `sim-${d.id}` })) : drivers;
+        const { loads } = await readActiveLoads(admin, org);
+        for (const [truckId, l] of truckLoads(loads.map((x) => ({ ...x, truckId: x.truck_id })))) if (l.driver_id) truckDriver.set(truckId, l.driver_id);
+        // Task 4 ruling: a simulator clock is "sim-<driver id>", so it lands on the load's driver —
+        // for every driver, a provider id stored for later use or not (final review B, minor 4).
+        const matchable = simulator ? drivers.map((d) => ({ id: d.id, external_driver_id: `sim-${d.id}` })) : drivers;
         const plannedClocks = clockRows(clocks, matchable, truckDriver, matched, now());
         result.rejectedClocks = plannedClocks.rejected;
         result.clocks = await rpcCount(admin, "upsert_driver_hos", org, plannedClocks.rows);

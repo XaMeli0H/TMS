@@ -119,6 +119,10 @@ export const CASES = [
   // ── Phase 3 Task 5: sync claims, the room list, archived rooms, whole-valued decimals ──
   { table: "telematics_connections", module: "admin", custom: telematicsSyncCase, sweep: true },
   // ── end Phase 3 Task 5 ──
+  // ── Fix wave W3: the load a truck is on; a reset drops the room's positions and hours ──
+  { table: "truck_positions", module: "dispatch", custom: liveTruckLoadRuleCase, sweep: true },
+  { table: "driver_hos", module: "admin", custom: telematicsResetDropsLiveDataCase, sweep: true },
+  // ── end Fix wave W3 ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -4511,3 +4515,132 @@ async function telematicsSyncCase(ctx) {
   }
 }
 // ── end Phase 3 Task 5 ──
+
+// ── Fix wave W3 ─────────────────────────────────────────────────────────────
+// live_truck_list.active_load_id follows one rule (the same as
+// src/lib/dispatch/truck-load.ts and the 0009 self-test, same fixture): a
+// load in transit before a planned one; then the earliest first pickup; then
+// the smaller load id; never updated_at. A truck with only delivered or
+// cancelled loads has none (and is free with a driver).
+// reset_telematics_sync (the settings screen's reset on a provider, base URL
+// or token change) also deletes that room's truck_positions and driver_hos —
+// another room's rows stay — and keeps its rights (service role only).
+
+async function liveTruckLoadRuleCase(ctx) {
+  const { svc, A, u, check } = ctx;
+  const { rows } = ctx.expect;
+  const V = "live_truck_list";
+  const customer = await tmFixture.customer(svc, A);
+  const place = tmMust(
+    await svc.from("places").insert({ organization_id: A, name: `QA rule place ${++tmSeq}`, address_line1: "1 Main St", city: "Joliet", state: "IL", timezone: "America/Chicago" }).select("id").single(),
+    "place",
+  ).id;
+  const [tA, tB, tC, tD] = [await tmFixture.truck(svc, A), await tmFixture.truck(svc, A), await tmFixture.truck(svc, A), await tmFixture.truck(svc, A)];
+  const driver = await tmFixture.driver(svc, A);
+  await tmFixture.assign(svc, A, driver.id, tD.id);
+  /** A load of the truck with a pickup at `pickup` and a delivery a day later; created now, so newer than every load before it. */
+  const newLoad = async (truck, status, pickup, extra = {}) => {
+    const id = tmMust(
+      await svc.from("loads").insert({ organization_id: A, customer_id: customer, driver_id: driver.id, truck_id: truck.id, status, ...extra }).select("id").single(),
+      "load",
+    ).id;
+    if (pickup) {
+      const next = new Date(Date.parse(pickup) + 86_400_000).toISOString();
+      tmMust(
+        await svc.from("load_stops").insert([
+          { organization_id: A, load_id: id, sequence: 1, stop_type: "pickup", place_id: place, appointment_start: pickup },
+          { organization_id: A, load_id: id, sequence: 2, stop_type: "delivery", place_id: place, appointment_start: next },
+        ]).select("id"),
+        "stops",
+      );
+    }
+    return id;
+  };
+  // Created in this order on purpose: under the old rule (latest updated_at) the wrong load would win each time.
+  const a1 = await newLoad(tA, "en_route_to_receiver", "2026-11-14T08:00:00Z");
+  const a2 = await newLoad(tA, "assigned", "2026-11-13T08:00:00Z");
+  const b2 = await newLoad(tB, "assigned", "2026-11-17T08:00:00Z");
+  await newLoad(tB, "assigned", "2026-11-18T08:00:00Z");
+  const c1 = await newLoad(tC, "assigned", "2026-11-17T08:00:00Z");
+  const c2 = await newLoad(tC, "assigned", "2026-11-17T08:00:00Z");
+  await newLoad(tD, "delivered", "2026-11-10T08:00:00Z", { delivered_at: new Date().toISOString() });
+  await newLoad(tD, "cancelled", "2026-11-11T08:00:00Z", { cancelled_at: new Date().toISOString() });
+  const read = async () =>
+    Object.fromEntries(
+      tmMust(await u.ownerA.db.from(V).select("truck_id, active_load_id, is_free").eq("organization_id", A).in("truck_id", [tA.id, tB.id, tC.id, tD.id]), "read view").map((r) => [r.truck_id, r]),
+    );
+
+  await check("a truck with a load in transit and a planned one (newer, earlier pickup) names the load in transit", async () => {
+    const by = await read();
+    if (by[tA.id].active_load_id !== a1 || by[tA.id].is_free !== false) throw new Error(JSON.stringify(by[tA.id]));
+  });
+  await check("editing the load in transit or the planned one does not move the truck (updated_at is not a key)", async () => {
+    tmMust(await svc.from("loads").update({ notes: "QA planned edit" }).eq("id", a2).select("id").single(), "edit planned");
+    if ((await read())[tA.id].active_load_id !== a1) throw new Error("the planned load's edit moved the truck");
+  });
+  await check("two planned loads and none in transit: the earliest first pickup", async () => {
+    if ((await read())[tB.id].active_load_id !== b2) throw new Error(JSON.stringify((await read())[tB.id]));
+  });
+  await check("two planned loads with the same first pickup: the smaller load id", async () => {
+    const want = c1 < c2 ? c1 : c2;
+    if ((await read())[tC.id].active_load_id !== want) throw new Error(JSON.stringify((await read())[tC.id]));
+  });
+  await check("a truck with only delivered and cancelled loads has none, and with a driver it is free", async () => {
+    const r = (await read())[tD.id];
+    if (r.active_load_id !== null || r.is_free !== true) throw new Error(JSON.stringify(r));
+  });
+  await check("once the load in transit is delivered, the planned load is the truck's load", async () => {
+    tmMust(await svc.from("loads").update({ status: "delivered", delivered_at: new Date().toISOString() }).eq("id", a1).select("id").single(), "deliver a1");
+    if ((await read())[tA.id].active_load_id !== a2) throw new Error(JSON.stringify((await read())[tA.id]));
+  });
+  await check("one row per truck, however many loads it has", async () => {
+    rows(await u.ownerA.db.from(V).select("truck_id").eq("organization_id", A).in("truck_id", [tA.id, tB.id, tC.id, tD.id]), 4);
+  });
+}
+
+async function telematicsResetDropsLiveDataCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, equals } = ctx.expect;
+  await tmConnection(svc, A, true);
+  await tmConnection(svc, B, true);
+  const [tA, tB] = [await tmFixture.truck(svc, A), await tmFixture.truck(svc, B)];
+  const [dA, dB] = [await tmFixture.driver(svc, A), await tmFixture.driver(svc, B)];
+  await tmFixture.assign(svc, A, dA.id, tA.id);
+  const fresh = new Date(Date.now() - 60_000).toISOString();
+  equals(await upPositions(svc, A, [tmFix(tA.id, fresh)]), 1);
+  equals(await upHos(svc, A, [tmHos(dA.id, fresh)]), 1);
+  equals(await upPositions(svc, B, [tmFix(tB.id, fresh)]), 1);
+  equals(await upHos(svc, B, [tmHos(dB.id, fresh)]), 1);
+  const countOf = async (table, org) => tmMust(await svc.from(table).select("id").eq("organization_id", org), `count ${table}`).length;
+  const bBefore = { positions: await countOf("truck_positions", B), hours: await countOf("driver_hos", B) };
+
+  await check("no client may call reset_telematics_sync, the room's own admins included (its rights are kept)", async () => {
+    for (const db of [u.ownerA.db, u.adminA.db, u.viewerA.db, u.memberA.db, u.ownerB.db, u.platform.db, anon]) denied(await db.rpc("reset_telematics_sync", { p_org: A }));
+    if ((await countOf("truck_positions", A)) < 1 || (await countOf("driver_hos", A)) < 1) throw new Error("a refused call deleted rows");
+  });
+  await check("reset_telematics_sync deletes the room's positions and hours", async () => {
+    equals(await svc.rpc("reset_telematics_sync", { p_org: A }), null);
+    rows(await svc.from("truck_positions").select("id").eq("organization_id", A), 0);
+    rows(await svc.from("driver_hos").select("id").eq("organization_id", A), 0);
+  });
+  await check("another room's positions and hours are untouched", async () => {
+    if ((await countOf("truck_positions", B)) !== bBefore.positions || (await countOf("driver_hos", B)) !== bBefore.hours) throw new Error("room B lost rows");
+  });
+  await check("after the reset the live view reads no position and no hours for the room's trucks (No live data until the next sync)", async () => {
+    const r = tmMust(await u.ownerA.db.from("live_truck_list").select("truck_id, lat, lng, located_at, drive_remaining_min, hos_captured_at").eq("organization_id", A).eq("truck_id", tA.id).single(), "view row");
+    if (r.lat !== null || r.lng !== null || r.located_at !== null || r.drive_remaining_min !== null || r.hos_captured_at !== null) throw new Error(JSON.stringify(r));
+    rows(await u.ownerA.db.from("truck_positions").select("id").eq("organization_id", A), 0);
+    rows(await u.ownerA.db.from("driver_hos").select("id").eq("organization_id", A), 0);
+  });
+  await check("the next provider's fixes are written, even older than the dropped ones", async () => {
+    const older = new Date(Date.now() - 3_600_000).toISOString();
+    equals(await upPositions(svc, A, [tmFix(tA.id, older, { external_vehicle_id: "new-provider-v1" })]), 1);
+    equals(await upHos(svc, A, [tmHos(dA.id, older)]), 1);
+  });
+  await check("a reset of a room without rows, or of no room, changes nothing elsewhere", async () => {
+    equals(await svc.rpc("reset_telematics_sync", { p_org: "00000000-0000-4000-8000-000000000000" }), null);
+    equals(await svc.rpc("reset_telematics_sync", { p_org: null }), null);
+    if ((await countOf("truck_positions", B)) !== bBefore.positions || (await countOf("truck_positions", A)) !== 1) throw new Error("rows changed");
+  });
+}
+// ── end Fix wave W3 ──
