@@ -44,7 +44,7 @@ grant select, insert, delete on table public.login_attempts to service_role;
 create or replace function public.login_attempt_reserve(
   p_email_hash text, p_ip text, p_since timestamptz, p_pair_limit int, p_ip_limit int
 )
-returns table (attempt_id uuid, refused text) language plpgsql volatile security invoker set search_path = public as $$
+returns table (attempt_id uuid, refused text) language plpgsql volatile security invoker set search_path = '' as $$
 declare
   v_ip_count bigint;
   v_pair_count bigint;
@@ -76,14 +76,14 @@ $$;
 
 -- Gives back a reservation whose attempt never reached a credential check.
 create or replace function public.login_attempt_release(p_attempt_id uuid)
-returns void language sql volatile security invoker set search_path = public as $$
+returns void language sql volatile security invoker set search_path = '' as $$
   delete from public.login_attempts where id = p_attempt_id;
 $$;
 
 -- A successful sign-in forgets the pair's attempts, its own reservation included
 -- (the IP's other pairs stay counted).
 create or replace function public.login_failures_clear(p_email_hash text, p_ip text)
-returns void language sql volatile security invoker set search_path = public as $$
+returns void language sql volatile security invoker set search_path = '' as $$
   delete from public.login_attempts where email_hash = p_email_hash and ip = p_ip;
 $$;
 

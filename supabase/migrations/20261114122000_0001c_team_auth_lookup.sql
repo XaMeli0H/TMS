@@ -510,6 +510,88 @@ begin
 end;
 $$;
 
+-- ── Deactivation: the unused link dies with the membership ─────────────────
+-- Deactivates member p_member_id of p_org for actor p_by (the server passes the
+-- session's user after its own guard and rules) and, in the same transaction,
+-- voids that room's un-enrolled claim of the person: the link, the Continue
+-- session binding and the preparation go, every session and one-time token of
+-- the account ends, and the account is locked again (banned), as after an
+-- issue with no link outstanding. The claim stays this room's and pending, so
+-- after a re-activation the room can issue a new link; the old one never works
+-- again. An enrolled claim, another room's claim, or no claim: untouched.
+--
+-- Lock order of the invite functions: the auth.users row, then the claim, then
+-- the membership (the membership's own triggers follow: guard_last_owner locks
+-- the room row when a live owner would go). A deactivation and an issue on the
+-- same account therefore queue instead of deadlocking, and neither can see the
+-- other half-done.
+--
+-- The service key bypasses RLS and guard_member_owner, so their rules are
+-- re-checked here: the room is not archived; the actor is a platform admin or
+-- an active owner or admin:edit member of p_org; an owner's row is changed
+-- only by an active owner or a platform admin; nobody deactivates himself.
+-- guard_last_owner still runs (last_owner). Raises invalid_input, forbidden,
+-- not_found, stale_record (p_expected_updated_at is not the row's version),
+-- cannot_deactivate_self, owner_only, last_owner. Returns true when a link was
+-- voided. A member who is already inactive keeps that state; the claim is
+-- still voided (idempotent).
+create or replace function public.member_deactivate(p_org uuid, p_member_id uuid, p_expected_updated_at timestamptz, p_by uuid)
+returns boolean
+language plpgsql volatile security definer set search_path = '' as $$
+declare
+  v_user uuid;
+  v_platform boolean;
+  a public.organization_members%rowtype;
+  m public.organization_members%rowtype;
+  c public.invite_claims%rowtype;
+begin
+  if p_org is null or p_member_id is null or p_expected_updated_at is null or p_by is null then
+    raise exception 'invalid_input' using errcode = '22023';
+  end if;
+  if not exists (select 1 from public.organizations o where o.id = p_org and o.archived_at is null) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  v_platform := exists (select 1 from public.platform_admins pa where pa.user_id = p_by);
+  select * into a from public.organization_members x where x.organization_id = p_org and x.user_id = p_by and x.is_active;
+  if not v_platform and not (a.id is not null and (a.is_owner or (a.module_access ->> 'admin') = 'edit')) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+
+  -- Whose membership (unlocked: the user row is locked first).
+  select x.user_id into v_user from public.organization_members x where x.id = p_member_id and x.organization_id = p_org;
+  if v_user is null then
+    raise exception 'not_found' using errcode = 'P0002';
+  end if;
+  perform 1 from auth.users u where u.id = v_user for update;
+  select * into c from public.invite_claims x where x.user_id = v_user for update;
+  select * into m from public.organization_members x where x.id = p_member_id and x.organization_id = p_org for update;
+  if not found or m.user_id <> v_user then
+    raise exception 'not_found' using errcode = 'P0002';
+  end if;
+  if m.updated_at <> p_expected_updated_at then
+    raise exception 'stale_record';
+  end if;
+  if m.user_id = p_by then
+    raise exception 'cannot_deactivate_self' using errcode = '42501';
+  end if;
+  if m.is_owner and not v_platform and not coalesce(a.is_owner, false) then
+    raise exception 'owner_only' using errcode = '42501';
+  end if;
+
+  if m.is_active then
+    update public.organization_members x set is_active = false where x.id = m.id;
+  end if;
+
+  if c.id is not null and c.organization_id = p_org and c.enrolled_at is null then
+    update public.invite_claims x set link_hash = null, prepared_at = null, enroll_session_id = null where x.id = c.id;
+    perform public.invite_end_sessions(v_user);
+    update auth.users u set banned_until = now() + interval '100 years' where u.id = v_user;
+    return true;
+  end if;
+  return false;
+end;
+$$;
+
 revoke all on function public.auth_user_by_email(text) from public, anon, authenticated;
 revoke all on function public.invite_account_state(text, uuid) from public, anon, authenticated;
 revoke all on function public.team_auth_directory(uuid, uuid[], boolean) from public, anon, authenticated;
@@ -528,5 +610,31 @@ grant execute on function public.invite_finish(text, integer, integer) to servic
 grant execute on function public.invite_bind_session(uuid, uuid) to service_role;
 grant execute on function public.invite_enroll_check(uuid, uuid) to service_role;
 grant execute on function public.invite_enroll(uuid, uuid) to service_role;
+revoke all on function public.member_deactivate(uuid, uuid, timestamptz, uuid) from public, anon, authenticated;
+grant execute on function public.member_deactivate(uuid, uuid, timestamptz, uuid) to service_role;
+
+-- ── Self-test ─────────────────────────────────────────────────────────────
+-- Every function here: security definer, search_path = '', no client may execute it.
+do $$
+declare
+  f text;
+begin
+  foreach f in array array[
+    'public.invite_end_sessions(uuid)', 'public.invite_random_password(uuid)', 'public.invite_strip_routes(uuid)',
+    'public.auth_user_by_email(text)', 'public.invite_account_state(text, uuid)', 'public.team_auth_directory(uuid, uuid[], boolean)',
+    'public.invite_issue(uuid, uuid, uuid, text, text, text)', 'public.invite_prepare(text, integer, integer)',
+    'public.invite_finish(text, integer, integer)', 'public.invite_bind_session(uuid, uuid)', 'public.invite_enroll_check(uuid, uuid)',
+    'public.invite_enroll(uuid, uuid)', 'public.member_deactivate(uuid, uuid, timestamptz, uuid)'] loop
+    if not exists (select 1 from pg_proc p where p.oid = f::regprocedure and p.prosecdef and p.proconfig @> array['search_path=""']) then
+      raise exception '0001c: % must be security definer with search_path = ''''', f;
+    end if;
+    if has_function_privilege('anon', f, 'execute') or has_function_privilege('authenticated', f, 'execute') then
+      raise exception '0001c: a client may execute %', f;
+    end if;
+  end loop;
+  if not has_function_privilege('service_role', 'public.member_deactivate(uuid, uuid, timestamptz, uuid)', 'execute') then
+    raise exception '0001c: the server cannot deactivate members';
+  end if;
+end $$;
 
 commit;

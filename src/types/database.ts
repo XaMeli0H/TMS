@@ -13,6 +13,7 @@ export type Organization = {
   timezone: string;
   /** "admin" is always enabled whether listed or not. */
   enabled_modules: ModuleKey[];
+  /** Not writable by clients (no column grant until a feature uses it). */
   settings: { [key: string]: Json };
   archived_at: string | null;
   created_at: string;
@@ -45,6 +46,7 @@ export type PlatformAdmin = {
   created_at: string;
 };
 
+/** Written only by record_audit_event (clients: actor = the caller, entity type from audit_required_rights) or the service key. */
 export type AuditLogRow = {
   id: string;
   organization_id: string;
@@ -54,6 +56,17 @@ export type AuditLogRow = {
   /** NULL only after the actor's account was deleted. */
   actor_id: string | null;
   payload: { [key: string]: Json };
+  created_at: string;
+};
+
+/** A row of audit_entity_feed(p_org, p_entity_type, p_entity_id, p_limit): room admins only; the actor by name (room_actor_name), never by id. */
+export type AuditFeedRow = {
+  id: string;
+  action: string;
+  /** A current or former member's name, "Platform support" for anyone else, null without an actor. */
+  actor_name: string | null;
+  /** jsonb object; its shape depends on the action and is not trusted by the reader. */
+  payload: Json;
   created_at: string;
 };
 

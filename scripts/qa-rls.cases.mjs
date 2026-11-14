@@ -393,6 +393,10 @@ async function inviteClaimsCase(ctx) {
       ["invite_end_sessions", { p_user_id: u.ownerA.id }],
       ["invite_random_password", { p_user_id: u.ownerA.id }],
       ["invite_strip_routes", { p_user_id: u.ownerA.id }],
+      // Deactivation with the claim's link (W1a item 4): service key only.
+      ["member_deactivate", { p_org: A, p_member_id: u.ownerA.id, p_expected_updated_at: new Date().toISOString(), p_by: u.ownerA.id }],
+      // The audit mapping is internal to record_audit_event.
+      ["audit_required_rights", { p_entity_type: "truck", p_action: "update" }],
       // The platform's cross-room list (0001d): service key only, a platform admin's own client included.
       ["platform_room_list", { p_archived: false, p_q: "", p_sort: "name", p_desc: false, p_limit: 50, p_offset: 0 }],
     ];
@@ -428,31 +432,142 @@ async function inviteClaimsCase(ctx) {
   }
 }
 
+// The audit log (final review A-I2): no client inserts into audit_log; rows are
+// written by record_audit_event, which takes the actor from the session and
+// asks for the right the recorded entity needs (audit_required_rights).
+// One entity of each family the app records, with the right that guards it.
+const AUDIT_FAMILIES = [
+  { entity: "truck", action: "update", module: "trucks" },
+  { entity: "trailer", action: "update", module: "trailers" },
+  { entity: "driver", action: "equipment_assigned", module: "drivers" },
+  { entity: "team", action: "update", module: "drivers" },
+  { entity: "customer", action: "update", module: "customers" },
+  { entity: "place", action: "update", module: "places" },
+  { entity: "load", action: "advance", module: "loads" },
+  { entity: "load", action: "billing_status", module: "accounting" },
+  { entity: "member", action: "member.updated", module: "admin" },
+  { entity: "organization", action: "organization.updated", module: "admin" },
+  { entity: "telematics_connection", action: "update", module: "admin" },
+];
+/** A refusal whose message is exactly the stable code `want`. */
+function auditRefused(res, want) {
+  if (!res.error) throw new Error(`expected ${want}, got success`);
+  if (res.error.message !== want) throw new Error(`expected ${want}, got ${res.error.code} ${res.error.message}`);
+}
+
 async function auditCase(ctx) {
   const { svc, anon, A, B, u, check } = ctx;
   const { denied, ok, rows, atLeast, none } = ctx.expect;
   const T = "audit_log";
   const row = (orgId, actorId, extra = {}) => ({
     organization_id: orgId,
-    entity_type: "qa",
+    entity_type: "truck",
     entity_id: null,
     action: "qa.check",
     actor_id: actorId,
     payload: { by: "qa-rls" },
     ...extra,
   });
+  const record = (db, orgId, f, extra = {}) =>
+    db.rpc("record_audit_event", { p_org: orgId, p_entity_type: f.entity, p_entity_id: null, p_action: f.action, p_payload: { by: "qa-rls" }, ...extra });
+  const marker = () => `qa-${Math.random().toString(16).slice(2)}`;
+  /** The one row written with payload marker `m`: its actor and room. */
+  const written = async (m) => loadMust(await svc.from(T).select("actor_id, organization_id, entity_type, action").eq("payload->>m", m), "read audit row");
 
-  await check("member appends as themselves in own room", async () => ok(await u.memberA.db.from(T).insert(row(A, u.memberA.id))));
+  for (const [who, db, actor] of [["member", u.memberA.db, u.memberA.id], ["owner", u.ownerA.db, u.ownerA.id], ["platform admin", u.platform.db, u.platform.id]]) {
+    await check(`${who} cannot insert into audit_log directly (as themselves, in their own room)`, async () => denied(await db.from(T).insert(row(A, actor))));
+  }
   await check("member cannot append as another user", async () => denied(await u.memberA.db.from(T).insert(row(A, u.ownerA.id))));
-  await check("member cannot append without actor", async () => denied(await u.memberA.db.from(T).insert(row(A, null))));
-  await check("member cannot append into room B", async () => denied(await u.memberA.db.from(T).insert(row(B, u.memberA.id))));
   await check("owner B cannot append into room A", async () => denied(await u.ownerB.db.from(T).insert(row(A, u.ownerB.id))));
-  await check("payload must be a JSON object", async () => {
-    denied(await u.memberA.db.from(T).insert(row(A, u.memberA.id, { payload: ["x"] })), ["23514"]);
-    denied(await u.memberA.db.from(T).insert(row(A, u.memberA.id, { payload: "x" })), ["23514"]);
+  await check("anon cannot append", async () => denied(await anon.from(T).insert(row(A, null))));
+
+  // Each family: no rights, view only, another room's owner → forbidden; the owner → one row, actor = caller.
+  for (const f of AUDIT_FAMILIES) {
+    await check(`record_audit_event ${f.entity}/${f.action}: member without rights, viewer and room B's owner are refused`, async () => {
+      auditRefused(await record(u.memberA.db, A, f), "forbidden");
+      auditRefused(await record(u.viewerA.db, A, f), "forbidden");
+      auditRefused(await record(u.ownerB.db, A, f), "forbidden");
+      auditRefused(await record(u.memberA.db, B, f), "forbidden");
+    });
+    await check(`record_audit_event ${f.entity}/${f.action}: the owner writes one row as himself`, async () => {
+      const m = marker();
+      ok(await record(u.ownerA.db, A, f, { p_payload: { m } }));
+      const r = await written(m);
+      if (r.length !== 1 || r[0].actor_id !== u.ownerA.id || r[0].organization_id !== A || r[0].entity_type !== f.entity || r[0].action !== f.action) throw new Error(JSON.stringify(r));
+    });
+  }
+
+  // The right itself, one module at a time (member A's rights changed per step).
+  const asMemberWith = async (access, f, want) => {
+    await setMemberAAccess(ctx, access);
+    const res = await record(u.memberA.db, A, f, { p_payload: { m: marker() } });
+    if (want === "ok") ok(res);
+    else auditRefused(res, want);
+  };
+  try {
+    await check("a member with trucks: edit records a truck and nothing of another module", async () => {
+      await asMemberWith({ trucks: "edit" }, AUDIT_FAMILIES[0], "ok");
+      for (const f of AUDIT_FAMILIES.slice(1)) await asMemberWith({ trucks: "edit" }, f, "forbidden");
+    });
+    await check("each family is accepted from a member holding exactly its edit right", async () => {
+      for (const f of AUDIT_FAMILIES.filter((x) => x.module !== "accounting")) await asMemberWith({ [f.module]: "edit" }, f, "ok");
+    });
+    await check("a load's billing status needs accounting edit and loads view; loads edit alone is refused", async () => {
+      const billing = AUDIT_FAMILIES.find((x) => x.action === "billing_status");
+      await asMemberWith({ loads: "view", accounting: "edit" }, billing, "ok");
+      await asMemberWith({ loads: "edit" }, billing, "forbidden");
+      await asMemberWith({ accounting: "edit" }, billing, "forbidden");
+      await asMemberWith({ loads: "edit", accounting: "view" }, billing, "forbidden");
+    });
+    await check("a deactivated member with the right is refused", async () => {
+      await setMemberAAccess(ctx, { trucks: "edit" });
+      loadMust(await svc.from("organization_members").update({ is_active: false }).eq("organization_id", A).eq("user_id", u.memberA.id).select("id").single(), "deactivate");
+      try {
+        auditRefused(await record(u.memberA.db, A, AUDIT_FAMILIES[0]), "forbidden");
+      } finally {
+        await svc.from("organization_members").update({ is_active: true }).eq("organization_id", A).eq("user_id", u.memberA.id);
+      }
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+
+  await check("the admin (admin: edit) records a member change", async () => ok(await record(u.adminA.db, A, AUDIT_FAMILIES.find((x) => x.entity === "member"))));
+  await check("a platform admin outside the room records as himself", async () => {
+    const m = marker();
+    ok(await record(u.platform.db, A, AUDIT_FAMILIES.find((x) => x.entity === "load"), { p_payload: { m } }));
+    const r = await written(m);
+    if (r.length !== 1 || r[0].actor_id !== u.platform.id) throw new Error(JSON.stringify(r));
   });
-  await check("member cannot backdate created_at", async () =>
-    denied(await u.memberA.db.from(T).insert(row(A, u.memberA.id, { created_at: "2000-01-01T00:00:00Z" }))));
+  await check("an archived room: refused to its owner and to a platform admin (as before: only the service key writes there)", async () => {
+    ok(await svc.from("organizations").update({ archived_at: new Date().toISOString() }).eq("id", B));
+    try {
+      auditRefused(await record(u.ownerB.db, B, AUDIT_FAMILIES[0]), "forbidden");
+      auditRefused(await record(u.platform.db, B, AUDIT_FAMILIES[0]), "forbidden");
+    } finally {
+      ok(await svc.from("organizations").update({ archived_at: null }).eq("id", B));
+    }
+  });
+  await check("an unknown entity type is refused, even to the owner", async () => {
+    auditRefused(await record(u.ownerA.db, A, { entity: "qa", action: "qa.check" }), "invalid_input");
+    auditRefused(await record(u.ownerA.db, A, { entity: "TRUCK", action: "update" }), "invalid_input");
+  });
+  await check("oversize or malformed values are refused: entity type and action over 64 characters, a payload over 32 KB or not an object", async () => {
+    const truck = AUDIT_FAMILIES[0];
+    auditRefused(await record(u.ownerA.db, A, { entity: "truck", action: "a".repeat(65) }), "invalid_input");
+    auditRefused(await record(u.ownerA.db, A, { entity: "t".repeat(65), action: "update" }), "invalid_input");
+    auditRefused(await record(u.ownerA.db, A, { entity: "truck", action: "" }), "invalid_input");
+    auditRefused(await record(u.ownerA.db, A, truck, { p_payload: { big: "x".repeat(33 * 1024) } }), "invalid_input");
+    auditRefused(await record(u.ownerA.db, A, truck, { p_payload: ["x"] }), "invalid_input");
+    auditRefused(await record(u.ownerA.db, A, truck, { p_payload: "x" }), "invalid_input");
+    ok(await record(u.ownerA.db, A, { entity: "truck", action: "a".repeat(64) }, { p_payload: { fits: "x".repeat(30 * 1024) } }));
+  });
+  await check("the table itself refuses an oversize action or payload, from the service key too", async () => {
+    denied(await svc.from(T).insert(row(A, u.ownerA.id, { action: "a".repeat(65) })), ["23514"]);
+    denied(await svc.from(T).insert(row(A, u.ownerA.id, { entity_type: "t".repeat(65) })), ["23514"]);
+    denied(await svc.from(T).insert(row(A, u.ownerA.id, { payload: { big: "x".repeat(33 * 1024) } })), ["23514"]);
+  });
+  await check("anon cannot call record_audit_event", async () => denied(await record(anon, A, AUDIT_FAMILIES[0])));
   await check("member without admin reads 0 audit rows", async () =>
     rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 0));
   await check("viewer reads 0 audit rows", async () =>
@@ -475,14 +590,66 @@ async function auditCase(ctx) {
   });
   await check("service key cannot move an audit row to room B (prevent_org_change)", async () =>
     denied(await svc.from(T).update({ organization_id: B }).eq("id", one.id)));
-  await check("platform admin appends as themselves in a room they are not in", async () =>
-    ok(await u.platform.db.from(T).insert(row(A, u.platform.id))));
   await check("platform admin cannot append as another user", async () =>
     denied(await u.platform.db.from(T).insert(row(A, u.ownerA.id))));
   await check("platform admin reads audit of a room they are not in", async () =>
     atLeast(await u.platform.db.from(T).select("id").eq("actor_id", u.platform.id).eq("organization_id", A), 1));
-  await check("anon cannot append", async () => denied(await anon.from(T).insert(row(A, null))));
   await check("anon reads nothing", async () => none(await anon.from(T).select("id")));
+
+  await auditFeedChecks(ctx);
+}
+
+// The Changes feed (final review B-I4 / C-I3): audit_entity_feed names the
+// actor by the rule of load_event_list (room_actor_name): a current or former
+// member of the room by name, anyone else (a platform admin outside the room)
+// as "Platform support". Room admins only, bound to p_org.
+async function auditFeedChecks(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const entity = "00000000-0000-4000-8000-0000000a0d17";
+  const feed = (db, orgId = A) => db.rpc("audit_entity_feed", { p_org: orgId, p_entity_type: "truck", p_entity_id: entity, p_limit: 20 });
+  const write = (db, action) => db.rpc("record_audit_event", { p_org: A, p_entity_type: "truck", p_entity_id: entity, p_action: action, p_payload: {} });
+  await setMemberAAccess(ctx, { trucks: "edit" });
+  try {
+    await check("audit_entity_feed: a member with trucks: edit, a platform admin and the owner record a truck change", async () => {
+      loadMust(await write(u.memberA.db, "feed.member"), "member writes");
+      loadMust(await write(u.platform.db, "feed.platform"), "platform admin writes");
+      loadMust(await write(u.ownerA.db, "feed.owner"), "owner writes");
+    });
+    const names = async (db) => Object.fromEntries(loadMust(await feed(db), "feed").map((r) => [r.action, r.actor_name]));
+    await check("audit_entity_feed: names of members, Platform support for a platform admin outside the room", async () => {
+      const n = await names(u.ownerA.db);
+      if (n["feed.member"] !== "QA Member A" || n["feed.owner"] !== "QA Owner A" || n["feed.platform"] !== "Platform support") throw new Error(JSON.stringify(n));
+    });
+    await check("audit_entity_feed: a former (deactivated) member keeps their name for the room admin", async () => {
+      loadMust(await svc.from("organization_members").update({ is_active: false }).eq("organization_id", A).eq("user_id", u.memberA.id).select("id").single(), "deactivate");
+      try {
+        const n = await names(u.adminA.db);
+        if (n["feed.member"] !== "QA Member A") throw new Error(JSON.stringify(n));
+      } finally {
+        await svc.from("organization_members").update({ is_active: true }).eq("organization_id", A).eq("user_id", u.memberA.id);
+      }
+    });
+    await check("audit_entity_feed: newest first, at most p_limit rows, no actor id handed out", async () => {
+      const r = loadMust(await u.ownerA.db.rpc("audit_entity_feed", { p_org: A, p_entity_type: "truck", p_entity_id: entity, p_limit: 2 }), "feed");
+      if (r.length !== 2 || r[0].action !== "feed.owner" || "actor_id" in r[0]) throw new Error(JSON.stringify(r));
+    });
+    await check("audit_entity_feed: nothing for a member without admin, a viewer, room B's owner, or with p_org B", async () => {
+      for (const db of [u.memberA.db, u.viewerA.db, u.ownerB.db]) ctx.expect.rows(await feed(db), 0);
+      ctx.expect.rows(await feed(u.ownerA.db, B), 0);
+      ctx.expect.rows(await feed(u.ownerB.db, B), 0);
+    });
+    await check("room_actor_name: a member's name only for the room's loads viewers and admins", async () => {
+      if (loadMust(await u.viewerA.db.rpc("room_actor_name", { p_org: A, p_user: u.memberA.id }), "viewer") !== "QA Member A") throw new Error("viewer");
+      if (loadMust(await u.memberA.db.rpc("room_actor_name", { p_org: A, p_user: u.ownerA.id }), "member without loads") !== null) throw new Error("member without rights read a name");
+      if (loadMust(await u.ownerB.db.rpc("room_actor_name", { p_org: A, p_user: u.ownerA.id }), "owner B") !== null) throw new Error("owner B read a name of A");
+    });
+    await check("anon cannot call audit_entity_feed or room_actor_name", async () => {
+      ctx.expect.denied(await feed(ctx.anon));
+      ctx.expect.denied(await ctx.anon.rpc("room_actor_name", { p_org: A, p_user: u.ownerA.id }));
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
 }
 
 async function prefsCase(ctx) {
@@ -3064,6 +3231,25 @@ async function loadWorkflowCase(ctx) {
     if (!o.members.some((m) => m.name === "QA Owner A")) throw new Error("members missing");
     const t = o.trucks.find((x) => x.id === fx.trucks[0]);
     if (!("last_drop" in t) || !("holder_name" in t)) throw new Error(JSON.stringify(t));
+  });
+
+  await check("load_form_options: every driver, truck and trailer option carries its status (interface for the pickers); the exact keys", async () => {
+    const d = loadMust(await svc.from("drivers").insert({ organization_id: A, driver_number: `QA-LS${++ltSeq}`, first_name: "Held", last_name: "Driver", status: "suspended" }).select("id").single(), "suspended").id;
+    const t = loadMust(await svc.from("trucks").insert({ organization_id: A, unit_number: `QA-LS${ltSeq}`, status: "needs_repair" }).select("id").single(), "truck").id;
+    const r = loadMust(await svc.from("trailers").insert({ organization_id: A, unit_number: `QA-LS${ltSeq}`, status: "out_of_service" }).select("id").single(), "trailer").id;
+    try {
+      const o = ltOk(await u.viewerA.db.rpc("load_form_options", { p_org: A }));
+      const keys = (x) => Object.keys(x).sort().join(",");
+      if (o.drivers.find((x) => x.id === d)?.status !== "suspended" || o.trucks.find((x) => x.id === t)?.status !== "needs_repair" || o.trailers.find((x) => x.id === r)?.status !== "out_of_service") throw new Error("status missing");
+      if (o.drivers.find((x) => x.id === fx.drivers[0])?.status !== "active") throw new Error("active driver");
+      if (keys(o.drivers[0]) !== "driver_number,id,name,status,trailer_id,truck_id") throw new Error(`driver keys ${keys(o.drivers[0])}`);
+      if (keys(o.trucks[0]) !== "holder_name,id,last_drop,status,unit_number") throw new Error(`truck keys ${keys(o.trucks[0])}`);
+      if (keys(o.trailers[0]) !== "holder_name,id,status,unit_number") throw new Error(`trailer keys ${keys(o.trailers[0])}`);
+    } finally {
+      await svc.from("drivers").delete().eq("id", d);
+      await svc.from("trucks").delete().eq("id", t);
+      await svc.from("trailers").delete().eq("id", r);
+    }
   });
 }
 

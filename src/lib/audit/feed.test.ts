@@ -1,0 +1,112 @@
+import { TRUCK_FIELDS } from "@/lib/trucks/model";
+import { changeLines, feedLines, humanizeField, LOAD_AUDIT_FIELDS, refKeys } from "./feed";
+
+const RAW = /\b[a-z]+_[a-z_]+\b/; // a column name such as dispatcher_member_id
+const BARE = /^(Advance|Assign|Step back|Billing status|Cancel|Test|Sync|Update)$/;
+
+describe("changeLines", () => {
+  it("names enum changes with their labels and lists other fields", () => {
+    expect(changeLines({ status: { from: "active", to: "needs_repair" } }, TRUCK_FIELDS)).toEqual(["Changed status from Active to Needs repair"]);
+    expect(changeLines({ status: { from: "active", to: "on_hold" }, odometer_mi: { from: 1, to: 2 }, notes: { from: null, to: "x" } }, TRUCK_FIELDS)).toEqual([
+      "Changed status from Active to On hold",
+      "Changed odometer, notes",
+    ]);
+  });
+
+  it("is total: a null entry, a missing from/to, an object value, an unknown option, or no object at all", () => {
+    expect(changeLines({ status: null }, TRUCK_FIELDS)).toEqual(["Changed status"]);
+    expect(changeLines({ status: { to: "active" } }, TRUCK_FIELDS)).toEqual(["Changed status"]);
+    expect(changeLines({ status: { from: { x: 1 }, to: [1] } }, TRUCK_FIELDS)).toEqual(["Changed status"]);
+    expect(changeLines({ status: { from: "warp", to: "active" } }, TRUCK_FIELDS)).toEqual(["Changed status from warp to Active"]);
+    for (const bad of [null, undefined, "x", 3, ["a"], {}]) expect(changeLines(bad, TRUCK_FIELDS)).toEqual(["Changed details"]);
+  });
+
+  it("never prints a raw column name for the load's fields, labelled or not", () => {
+    const lines = changeLines(
+      {
+        customer_id: { from: "c1", to: "c2" },
+        dispatcher_member_id: { from: null, to: "m1" },
+        loaded_mi_estimated: { from: true, to: false },
+        stops: { from: 2, to: 3 },
+        fuel_cents: { from: 1, to: 2 },
+        some_new_column_id: { from: 1, to: 2 },
+      },
+      LOAD_AUDIT_FIELDS,
+      new Map([["customer:c1", "Acme Feed"], ["customer:c2", "Harbor Mills"]]),
+    );
+    expect(lines).toEqual(["Changed customer from Acme Feed to Harbor Mills", "Changed dispatcher, loaded miles estimate, stops, fuel, some new column"]);
+    for (const l of lines) expect(l).not.toMatch(RAW);
+  });
+
+  it("names a reference it cannot resolve by its field only", () => {
+    expect(changeLines({ driver_id: { from: "d1", to: "d2" } }, LOAD_AUDIT_FIELDS, new Map([["driver:d1", "Ana Ruiz"]]))).toEqual(["Changed driver"]);
+    expect(changeLines({ driver_id: { from: null, to: "d2" } }, LOAD_AUDIT_FIELDS, new Map([["driver:d2", "Bo Li"]]))).toEqual(["Changed driver from none to Bo Li"]);
+  });
+});
+
+describe("humanizeField", () => {
+  it("drops id and unit suffixes", () => {
+    expect(humanizeField("dispatcher_member_id")).toBe("Dispatcher");
+    expect(humanizeField("payment_terms_days")).toBe("Payment terms days");
+    expect(humanizeField("odometer_mi")).toBe("Odometer miles");
+    expect(humanizeField("amount_cents")).toBe("Amount");
+  });
+});
+
+describe("feedLines", () => {
+  const names = new Map([
+    ["driver:d1", "Ana Ruiz"],
+    ["truck:t1", "101"],
+  ]);
+
+  it("states the load's actions with their from and to, and the note", () => {
+    expect(feedLines({ action: "advance", payload: { from: "booked", to: "assigned", note: null } })).toEqual(["Moved from Booked to Assigned"]);
+    expect(feedLines({ action: "step_back", payload: { from: "loaded", to: "at_shipper", note: "Wrong stop" } })).toEqual(["Stepped back from Loaded to At shipper", "Note: Wrong stop"]);
+    expect(feedLines({ action: "cancel", payload: { from: "booked", to: "cancelled", note: "Customer called" } })).toEqual(["Cancelled (was Booked)", "Note: Customer called"]);
+    expect(feedLines({ action: "billing_status", payload: { from: "not_ready", to: "ready_to_bill", note: null } })).toEqual(["Changed billing status from Not ready to Ready to bill"]);
+    expect(feedLines({ action: "assign", payload: { driver_id: "d1", truck_id: "t1", trailer_id: null } }, LOAD_AUDIT_FIELDS, names)).toEqual(["Assigned driver Ana Ruiz, truck 101, no trailer"]);
+    expect(feedLines({ action: "assign", payload: { driver_id: "dx", truck_id: null, trailer_id: null } }, LOAD_AUDIT_FIELDS, names)).toEqual(["Assigned a driver, no truck, no trailer"]);
+    expect(feedLines({ action: "create", payload: { load_number: "2611-00007" } })).toEqual(["Created load 2611-00007"]);
+  });
+
+  it("states the equipment actions with the unit", () => {
+    expect(feedLines({ action: "equipment_assigned", payload: { asset_type: "truck", asset_id: "t1", unit_number: "101", took_over_from: null } })).toEqual(["Assigned truck 101"]);
+    expect(feedLines({ action: "equipment_assigned", payload: { asset_type: "trailer", unit_number: "5301", took_over_from: "d9" } })).toEqual(["Assigned trailer 5301 (taken over from another driver)"]);
+    expect(feedLines({ action: "equipment_released", payload: { asset_type: "trailer", unit_number: "5301" } })).toEqual(["Released trailer 5301"]);
+  });
+
+  it("never prints a bare verb or a raw name for any action the app records", () => {
+    const actions = ["create", "update", "archive", "restore", "advance", "step_back", "cancel", "billing_status", "assign", "equipment_assigned", "equipment_released",
+      "member.invited", "member.updated", "member.activated", "member.deactivated", "member.link_issued", "organization.updated", "test", "sync"];
+    for (const action of actions) {
+      for (const l of feedLines({ action, payload: {} }, LOAD_AUDIT_FIELDS)) {
+        expect(l, action).not.toMatch(BARE);
+        expect(l, action).not.toMatch(RAW);
+      }
+    }
+  });
+
+  it("is total: any payload and any action give lines, never a throw", () => {
+    const payloads = [null, undefined, 1, "x", [], [1, 2], {}, { changes: null }, { changes: "x" }, { changes: { status: null } }, { from: {}, to: [] }, { after: 5 }, { driver_id: 7 }, { note: { x: 1 } }];
+    for (const action of ["update", "advance", "step_back", "cancel", "billing_status", "assign", "equipment_assigned", "member.updated", "create", "x".repeat(50), "", null, 3]) {
+      for (const payload of payloads) {
+        const lines = feedLines({ action, payload }, LOAD_AUDIT_FIELDS, names);
+        expect(lines.length).toBeGreaterThan(0);
+        for (const l of lines) expect(typeof l).toBe("string");
+      }
+    }
+  });
+
+  it("humanises an unknown action", () => {
+    expect(feedLines({ action: "member.something_new", payload: {} })).toEqual(["Something new"]);
+  });
+});
+
+describe("refKeys", () => {
+  it("collects the crew of an assign and the referenced ids of an update", () => {
+    expect(refKeys("assign", { driver_id: "d1", truck_id: "t1", trailer_id: null }, LOAD_AUDIT_FIELDS)).toEqual(["driver:d1", "truck:t1"]);
+    expect(refKeys("update", { changes: { customer_id: { from: "c1", to: "c2" }, notes: { from: "a", to: "b" } } }, LOAD_AUDIT_FIELDS)).toEqual(["customer:c1", "customer:c2"]);
+    expect(refKeys("update", { changes: null }, LOAD_AUDIT_FIELDS)).toEqual([]);
+    expect(refKeys("update", "x", LOAD_AUDIT_FIELDS)).toEqual([]);
+  });
+});
