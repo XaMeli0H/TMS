@@ -32,6 +32,19 @@ describe("parseForm", () => {
     expect(read("")).toEqual({ ok: true, value: { x: null } });
   });
 
+  it("grouped thousands start with 1–9: a leading-zero group is invalid (fix round 1, ruling 2)", () => {
+    const d = { x: { kind: "decimal", min: -1e9, max: 1e9, scale: 2 } } as const;
+    for (const input of ["0,500", "01,250", "-0,500", "00,125.5"]) expect(parseForm({ x: input }, d), input).toEqual({ ok: false, fieldErrors: { x: "invalid" } });
+    for (const [input, value] of [["1,000,000", 1000000], ["0.5", 0.5], ["0", 0], ["0500", 500], ["412,345.67", 412345.67]] as const) expect(parseForm({ x: input }, d), input).toEqual({ ok: true, value: { x: value } });
+  });
+
+  it("int: grouped thousands under the same rule; a misplaced comma is invalid (fix round 1, ruling 3)", () => {
+    const n = { x: { kind: "int", min: -1e9, max: 1e9 } } as const;
+    for (const [input, value] of [["42,000", 42000], ["1,250", 1250], ["1,000,000", 1000000], ["-1,250", -1250], ["1250", 1250], ["-5", -5], ["0", 0]] as const)
+      expect(parseForm({ x: input }, n), input).toEqual({ ok: true, value: { x: value } });
+    for (const input of ["4,12", "1,2,3", "0,500", "01,250", ",5", "1,25", "1 250", "1,250.00", "2.5", "42,000,"]) expect(parseForm({ x: input }, n), input).toEqual({ ok: false, fieldErrors: { x: "invalid" } });
+  });
+
   it("normalises valid input", () => {
     expect(
       parseForm({ unit: " t-1041 ", st: " il ", y: "2022", odo: "412,345.67", vin: "1fujhhdr2nlmk1234", d: "2027-02-28", ph: "(312) 555-0143", tg: "Dock, dock , Night" }, s),

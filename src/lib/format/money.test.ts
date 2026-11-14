@@ -25,6 +25,13 @@ describe("formatCents", () => {
 });
 
 describe("parseDollarsToCents", () => {
+  it("grouped thousands start with 1–9 (fix round 1, ruling 2)", () => {
+    for (const x of ["0,500", "01,250", "$0,500", "00,125.50"]) expect(parseDollarsToCents(x), x).toBeNull();
+    expect(parseDollarsToCents("1,000,000")).toBe(100000000);
+    expect(parseDollarsToCents("0.50")).toBe(50);
+    expect(parseDollarsToCents("0500")).toBe(50000);
+  });
+
   it("refuses a misplaced comma and reads grouped thousands (polish A, item 7: already strict, pinned)", () => {
     for (const x of ["4,12", "1,2,3", ",5", "1,25", "1 250", "1,2500"]) expect(parseDollarsToCents(x), x).toBeNull();
     expect(parseDollarsToCents("1,250")).toBe(125000);

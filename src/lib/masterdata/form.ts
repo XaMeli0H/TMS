@@ -43,9 +43,10 @@ const CODE_RE = /^[A-Z0-9-]+$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ZIP_RE = /^\d{5}(-\d{4})?$/;
 const VIN_RE = /^[A-HJ-NPR-Z0-9]{17}$/;
-const INT_RE = /^-?\d+$/;
-/** A comma only between groups of three digits in the whole part ("12,500.5"); "4,12" is not a number. */
-const DECIMAL_RE = /^-?((\d{1,3}(,\d{3})+|\d+)(\.\d*)?|\.\d+)$/;
+/** Whole numbers; a comma only between groups of three, the first group starting with 1–9 ("42,000"; not "4,12" or "0,500"). */
+const INT_RE = /^-?([1-9]\d{0,2}(,\d{3})+|\d+)$/;
+/** A comma only between groups of three digits in the whole part, the first group starting with 1–9 ("12,500.5"); "4,12" and "0,500" are not numbers. */
+const DECIMAL_RE = /^-?(([1-9]\d{0,2}(,\d{3})+|\d+)(\.\d*)?|\.\d+)$/;
 
 type Value = string | number | boolean | string[] | null;
 type Outcome = { value: Value } | { error: string };
@@ -85,7 +86,7 @@ function parseField(spec: FieldSpec, input: string): Outcome {
       return spec.values.includes(s) ? { value: s } : { error: "invalid" };
     case "int": {
       if (!INT_RE.test(s)) return { error: "invalid" };
-      const n = Number(s);
+      const n = Number(s.replace(/,/g, ""));
       return n < spec.min || n > spec.max ? { error: "out_of_range" } : { value: n };
     }
     case "decimal": {

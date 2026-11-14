@@ -14,8 +14,8 @@ export function formatCents(cents: number, opts: { cents?: boolean } = {}): stri
   return USD_WHOLE.format(dollars === 0 ? 0 : dollars);
 }
 
-/** Dollars with optional `$`, comma grouping and up to two decimals. */
-const DOLLARS = /^\$?(\d{1,3}(?:,\d{3})+|\d+)?(?:\.(\d{0,2}))?$/;
+/** Dollars with optional `$`, comma grouping (the first group starting with 1–9: "0,500" is refused) and up to two decimals. */
+const DOLLARS = /^\$?([1-9]\d{0,2}(?:,\d{3})+|\d+)?(?:\.(\d{0,2}))?$/;
 
 /**
  * "6,500.5" → 650050. Null for anything that is not a non-negative dollar

@@ -20,7 +20,6 @@ import { createClient } from "@/lib/supabase/server";
 import type { TelematicsConnection } from "@/types/database";
 import { deadlineIn } from "./budget";
 import { createDriver, type DriverContext } from "./driver";
-import type { SamsaraOptions } from "./samsara";
 import { errorCodeOf, TelematicsError } from "./errors";
 import { matchTrucks, type MatchSummary, type MatchTruck } from "./match";
 import { hasRoomToken, readRoomToken } from "./secrets";
@@ -101,8 +100,8 @@ class NoToken extends Error {
 /**
  * A driver for the room's saved connection: Samsara with its token, or the
  * simulator over the room's own fleet. Throws driver errors. The screen never
- * waits out a 429 inside a request (`retryRateLimit: false`, a Samsara option
- * that createDriver passes through with the rest of the context).
+ * waits out a 429 inside a request (`retryRateLimit: false`, declared on
+ * DriverContext; the sync leaves it out).
  */
 async function roomDriver(organizationId: string, conn: Conn, opts: Opts): Promise<TelematicsDriver | { error: "no_token" }> {
   let token: string | null = null;
@@ -111,7 +110,7 @@ async function roomDriver(organizationId: string, conn: Conn, opts: Opts): Promi
     if (token === null) return { error: "no_token" };
   }
   const world = conn.provider === "simulator" ? await loadSimWorld(createAdminClient(), organizationId) : undefined;
-  const ctx: DriverContext & SamsaraOptions = { token, fetch: opts.fetch, now: opts.now, world, retryRateLimit: false };
+  const ctx: DriverContext = { token, fetch: opts.fetch, now: opts.now, world, retryRateLimit: false };
   const driver = createDriver({ provider: conn.provider, config: conn.config ?? {} }, ctx);
   token = null;
   return driver;

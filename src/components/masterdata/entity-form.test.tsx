@@ -179,6 +179,14 @@ describe("EntityForm focus after a refused save", () => {
     expect(document.activeElement).toBe(screen.getByRole("alert"));
   });
 
+  it("the focused form alert keeps role=alert and has a token-based focus-visible ring (fix round 1, ruling 4)", async () => {
+    setup([{ error: "stale_record", values: {} }]);
+    await submit();
+    const alert = screen.getByRole("alert");
+    expect(document.activeElement).toBe(alert);
+    expect(alert).toHaveClass("focus-visible:outline-2", "focus-visible:outline-offset-2", "focus-visible:outline-selbar");
+  });
+
   it("does not move focus after a successful save", async () => {
     setup([{}]);
     const notes = document.getElementById("notes") as HTMLInputElement;

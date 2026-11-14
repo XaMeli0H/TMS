@@ -73,7 +73,7 @@ export function EntityForm({
         {postUpdatedAt ? <input type="hidden" name="updated_at" value={postUpdatedAt} /> : null}
         <input type="hidden" name="returnTo" value={returnTo} />
         {state.error ? (
-          <p role="alert" tabIndex={-1} className="m-0 rounded-control border border-line bg-pill-bg px-3 py-2 font-semibold text-pill-fg">
+          <p role="alert" tabIndex={-1} className="m-0 rounded-control border border-line bg-pill-bg px-3 py-2 font-semibold text-pill-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-selbar">
             {errorMessage(state.error)}
           </p>
         ) : null}

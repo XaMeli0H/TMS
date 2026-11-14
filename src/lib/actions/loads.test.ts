@@ -170,16 +170,37 @@ describe("assignLoad", () => {
   });
 });
 
-describe("assignLoad with the crew the load already has (polish A, item 8)", () => {
+describe("assignLoad with the crew the load already has (polish A, item 8; fix round 1, ruling 1)", () => {
   const TRUCK = "66666666-6666-4666-8666-666666666666";
   const TRAILER = "77777777-7777-4777-8777-777777777777";
   const crew = (patch: Record<string, unknown> = {}) => ({ data: { driver_id: DRIVER, truck_id: TRUCK, trailer_id: TRAILER, updated_at: UPDATED, ...patch }, error: null });
   const posted = (extra: Record<string, string> = {}) => form({ driver_id: DRIVER, truck_id: TRUCK, trailer_id: TRAILER, ...extra });
 
-  it("closes the dialog as after a save, without the database function and without an audit row", async () => {
+  it("the same crew with a driver terminated since: the function is called and driver_inactive lands on the driver field", async () => {
+    tableResults.load_list = [crew()];
+    rpcResult = { data: null, error: { code: "P0001", message: "driver_inactive", details: "driver_id" } };
+    expect(await assignLoad({}, posted())).toMatchObject({ fieldErrors: { driver_id: "driver_inactive" } });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(redirect).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("the same crew with the truck or the trailer archived since: asset_archived on that field", async () => {
+    for (const field of ["truck_id", "trailer_id"]) {
+      rpc.mockClear();
+      tableResults.load_list = [crew()];
+      rpcResult = { data: null, error: { code: "P0001", message: "asset_archived", details: field } };
+      expect(await assignLoad({}, posted())).toMatchObject({ fieldErrors: { [field]: "asset_archived" } });
+      expect(rpc).toHaveBeenCalledTimes(1);
+      expect(audit).not.toHaveBeenCalled();
+    }
+  });
+
+  it("an unchanged valid crew: one call, the dialog closes as after a save, no audit row; the before-read is room-bound", async () => {
     tableResults.load_list = [crew()];
     await expect(assignLoad({}, posted())).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
-    expect(rpc).not.toHaveBeenCalled();
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledWith("assign_load", { p_org: ROOM, p_load_id: LOAD, p_expected_updated_at: UPDATED, p_driver_id: DRIVER, p_truck_id: TRUCK, p_trailer_id: TRAILER });
     expect(audit).not.toHaveBeenCalled();
     expect(revalidatePath).toHaveBeenCalled();
     expect(redirect).toHaveBeenCalledTimes(1);
@@ -188,25 +209,25 @@ describe("assignLoad with the crew the load already has (polish A, item 8)", () 
     expect(roomFilters.every(([, v]) => v === ROOM)).toBe(true);
   });
 
-  it("an empty crew on a load without one is unchanged too", async () => {
+  it("an empty crew on a load without one: one call, no audit row", async () => {
     tableResults.load_list = [crew({ driver_id: null, truck_id: null, trailer_id: null })];
     await expect(assignLoad({}, form({ driver_id: "", truck_id: "", trailer_id: "" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
-    expect(rpc).not.toHaveBeenCalled();
+    expect(rpc).toHaveBeenCalledTimes(1);
     expect(audit).not.toHaveBeenCalled();
   });
 
-  it("any one unit different goes through the database function and is audited", async () => {
+  it("a changed crew (any one unit): one call, one audit row", async () => {
     for (const extra of [{ trailer_id: "" }, { truck_id: "" }, { driver_id: "" }, { trailer_id: "88888888-8888-4888-8888-888888888888" }] as Record<string, string>[]) {
       rpc.mockClear();
       audit.mockClear();
       tableResults.load_list = [crew()];
       await expect(assignLoad({}, posted(extra))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
-      expect(rpc).toHaveBeenCalledWith("assign_load", expect.objectContaining({ p_load_id: LOAD, p_expected_updated_at: UPDATED }));
+      expect(rpc).toHaveBeenCalledTimes(1);
       expect(audit).toHaveBeenCalledTimes(1);
     }
   });
 
-  it("a stale form with the same crew still reaches the database function (its stale check answers)", async () => {
+  it("a stale form: the function answers stale_record", async () => {
     tableResults.load_list = [crew({ updated_at: "2026-11-16T15:05:00.000001+00:00" })];
     rpcResult = { data: null, error: { code: "P0001", message: "stale_record" } };
     expect(await assignLoad({}, posted())).toMatchObject({ error: "stale_record" });
@@ -214,10 +235,17 @@ describe("assignLoad with the crew the load already has (polish A, item 8)", () 
     expect(audit).not.toHaveBeenCalled();
   });
 
-  it("a failed read changes nothing: the database function is called as before", async () => {
+  it("when the before-crew is not known (failed read, or read at another version) the save is audited as before", async () => {
     tableResults.load_list = [{ data: null, error: { message: "boom" } }];
     await expect(assignLoad({}, posted())).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
     expect(rpc).toHaveBeenCalledTimes(1);
+    expect(audit).toHaveBeenCalledTimes(1);
+    rpc.mockClear();
+    audit.mockClear();
+    tableResults.load_list = [crew({ updated_at: "2026-11-16T15:05:00.000001+00:00" })];
+    await expect(assignLoad({}, posted())).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(audit).toHaveBeenCalledTimes(1);
   });
 });
 

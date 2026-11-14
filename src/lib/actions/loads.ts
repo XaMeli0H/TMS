@@ -329,19 +329,18 @@ export async function assignLoad(_prev: FormState, form: FormData): Promise<Form
   const units = defaultEquipment(driverUnits, { truck_id: chosen.truck_id, trailer_id: chosen.trailer_id });
 
   const supabase = await createClient();
-  // The crew the load already has, unchanged since the form was opened, is not a change: the
-  // dialog closes as after a save, with no call and no audit row (polish A, item 8). A failed
-  // read, a stale form or any other crew goes through the database function as before.
+  // The crew before the call, read in the room. The database function is called on every
+  // submit, so every refusal (driver_inactive, asset_archived, stale_record, …) comes back as
+  // before; only the audit row depends on the read: when the function wrote the crew the load
+  // already had at the posted version, nothing changed and no row is written (polish A, item 8,
+  // fix round 1). A failed read or a read at another version keeps the audit row.
   let had: { driver_id: string | null; truck_id: string | null; trailer_id: string | null; updated_at: string } | null = null;
   try {
     had = await readOne("load read", supabase.from("load_list").select("driver_id, truck_id, trailer_id, updated_at").eq("organization_id", organizationId).eq("id", t.id).maybeSingle());
   } catch {
     had = null;
   }
-  if (had && had.updated_at === t.updatedAt && had.driver_id === chosen.driver_id && had.truck_id === units.truck_id && had.trailer_id === units.trailer_id) {
-    revalidate(form.get("returnTo"));
-    redirect(afterActionHref(form.get("returnTo"), t.id));
-  }
+  const unchanged = had !== null && had.updated_at === t.updatedAt && had.driver_id === chosen.driver_id && had.truck_id === units.truck_id && had.trailer_id === units.trailer_id;
 
   const { error } = await supabase.rpc("assign_load", {
     p_org: organizationId,
@@ -352,7 +351,7 @@ export async function assignLoad(_prev: FormState, form: FormData): Promise<Form
     p_trailer_id: units.trailer_id,
   });
   if (error) return dbFailure(error, values, "assign", CREW_DIALOG);
-  const failed = await audited(supabase, organizationId, t.id, "assign", { driver_id: chosen.driver_id, truck_id: units.truck_id, trailer_id: units.trailer_id }, values);
+  const failed = unchanged ? null : await audited(supabase, organizationId, t.id, "assign", { driver_id: chosen.driver_id, truck_id: units.truck_id, trailer_id: units.trailer_id }, values);
   if (failed) return failed;
   revalidate(form.get("returnTo"));
   redirect(afterActionHref(form.get("returnTo"), t.id));
