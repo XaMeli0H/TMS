@@ -3,7 +3,7 @@
 import type { ComboOption } from "@/components/ui/combobox";
 import { ActionError } from "@/lib/actions/action-error";
 import { assertModule } from "@/lib/auth/guards";
-import { customerOption, normalizePickerQuery, PICKER_LIMIT, PICKER_MIN_CHARS, placeOption } from "@/lib/loads/pickers";
+import { activeFirst, customerOption, normalizePickerQuery, PICKER_LIMIT, PICKER_MIN_CHARS, placeOption } from "@/lib/loads/pickers";
 import type { PlaceOption } from "@/lib/loads/types";
 import { createClient } from "@/lib/supabase/server";
 
@@ -34,8 +34,9 @@ export async function searchLoadCustomers(q: string): Promise<ComboOption[]> {
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("search_load_customers", { p_org: s.organization.id, p_q: query });
   if (error) failed("customer search", error);
-  const rows = (data ?? []) as { id: string; name: string; mc_number: string | null }[];
-  return rows.slice(0, PICKER_LIMIT).map(customerOption);
+  // Active customers first (a potential or inactive one is marked and listed after them); `status` is optional until the function returns it.
+  const rows = (data ?? []) as { id: string; name: string; mc_number: string | null; status?: string }[];
+  return activeFirst(rows).slice(0, PICKER_LIMIT).map(customerOption);
 }
 
 /** Places of the session's room for a stop (not archived; banned ones marked), at most 20 by name. */

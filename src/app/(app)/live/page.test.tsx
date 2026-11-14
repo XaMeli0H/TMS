@@ -1,12 +1,21 @@
 // Polish A, fix round 1 (ruling 5): /live keeps throwing on a failed telematics
 // read; its data is the screen's purpose, so it must not degrade silently like
 // the /loads card does (pinned in src/app/(app)/loads/page.test.tsx).
+import { isValidElement, type ReactNode } from "react";
+import { LoadCard } from "@/components/loads/load-card";
 import { enRouteDetail } from "@/lib/loads/form-model.fixtures";
 
 let failTables: string[] = [];
 
+let enabledModules = ["loads", "dispatch", "accounting"];
 vi.mock("@/lib/auth/guards", () => ({
-  requireModule: vi.fn(async () => ({ organization: { id: "ORG" }, timezone: "America/Chicago", userId: "u1", isPlatformAdmin: false, member: { id: "m1" } })),
+  requireModule: vi.fn(async () => ({
+    organization: { id: "ORG", enabled_modules: enabledModules },
+    timezone: "America/Chicago",
+    userId: "u1",
+    isPlatformAdmin: false,
+    member: { id: "m1", is_owner: false, is_active: true, module_access: { loads: "edit", dispatch: "view", accounting: "edit" } },
+  })),
 }));
 vi.mock("@/lib/auth/module-access", () => ({ hasModuleAccess: () => true }));
 vi.mock("@/lib/loads/queries", () => ({ getLoadDetail: vi.fn(async () => enRouteDetail), getLoadFormOptions: vi.fn(), getPlacesById: vi.fn(async () => []) }));
@@ -54,5 +63,43 @@ describe("LivePage on a failed telematics read", () => {
   it("throws when the live trucks read fails", async () => {
     failTables = ["live_truck_list"];
     await expect(open()).rejects.toThrow("live trucks read failed");
+  });
+});
+
+/** The first element of `type` anywhere in a rendered tree's props. */
+function find(node: ReactNode, type: unknown): React.ReactElement | null {
+  if (Array.isArray(node)) {
+    for (const n of node) {
+      const f = find(n, type);
+      if (f) return f;
+    }
+    return null;
+  }
+  if (!isValidElement(node)) return null;
+  if (node.type === type) return node;
+  const p = node.props as Record<string, unknown>;
+  for (const k of Object.keys(p)) {
+    const f = find(p[k] as ReactNode, type);
+    if (f) return f;
+  }
+  return null;
+}
+
+// Integration of fix wave W2 (C-I1): /live hands the card the same "billing is switched off" input as /loads.
+describe("LivePage: the card's billing switch", () => {
+  afterEach(() => {
+    enabledModules = ["loads", "dispatch", "accounting"];
+  });
+
+  it("with Accounting off, a would-be biller's card is told billing is switched off", async () => {
+    enabledModules = ["loads", "dispatch"];
+    const card = find(await open(), LoadCard);
+    expect(card).not.toBeNull();
+    expect((card!.props as { can: { billingOff?: boolean } }).can.billingOff).toBe(true);
+  });
+
+  it("with Accounting on, it is not", async () => {
+    const card = find(await open(), LoadCard);
+    expect((card!.props as { can: { billingOff?: boolean } }).can.billingOff).toBe(false);
   });
 });

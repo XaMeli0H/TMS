@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { isHosCurrent } from "@/lib/dispatch/eta";
-import { formatDayTime, formatDuration, formatTime, todayIn } from "@/lib/format/datetime";
+import { formatDayTime, formatDuration } from "@/lib/format/datetime";
 import type { DriverHos, DutyStatus } from "@/types/database";
 
 const DUTY: Record<DutyStatus, string> = {
@@ -18,9 +18,9 @@ const dash = "—";
 const hours = (min: number | null) => (min === null ? dash : `${Math.floor(min / 60)}h`);
 const hm = (min: number | null) => (min === null ? dash : formatDuration(min));
 
-/** "14:02" today in `tz`, "Sat 11/14 14:02" on another day (the shared day-and-time format). */
+/** "Tue 11/17 14:02": the one day-and-time format, today included (a time is never shown without its date). */
 function asOf(iso: string, tz: string, now: Date): string {
-  return todayIn(tz, new Date(iso)) === todayIn(tz, now) ? formatTime(iso, tz) : formatDayTime(iso, tz, now);
+  return formatDayTime(iso, tz, now);
 }
 
 /** "0h 42m old, not used for ETA"; a clock from the future only says it is not used. */

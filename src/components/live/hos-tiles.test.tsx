@@ -14,14 +14,14 @@ describe("HosTiles", () => {
   it("a current clock: values and the time it was reported, nothing more", () => {
     render(<HosTiles hos={hos("2026-11-16T19:30:00Z")} tz={TZ} now={NOW} />);
     expect(screen.getByText("2h 05m")).toBeInTheDocument();
-    expect(screen.getByText("Driving · as of 13:30")).toBeInTheDocument();
+    expect(screen.getByText("Driving · as of Mon 11/16 13:30")).toBeInTheDocument();
     expect(screen.queryByText(/not used for ETA/)).toBeNull();
   });
 
   it("an old clock: the stored values stay, with their age and that the ETA does not use them", () => {
     render(<HosTiles hos={hos("2026-11-16T19:29:59.999Z")} tz={TZ} now={NOW} />);
     expect(screen.getByText("2h 05m")).toBeInTheDocument();
-    expect(screen.getByText(/^Driving · as of 13:29/)).toBeInTheDocument();
+    expect(screen.getByText(/^Driving · as of Mon 11\/16 13:29/)).toBeInTheDocument();
     expect(screen.getByText("0h 30m old, not used for ETA")).toBeInTheDocument();
   });
 

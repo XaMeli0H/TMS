@@ -151,7 +151,7 @@ export function connectionStatus(
   if (!c.last_sync_at) return { tone: "idle", text: "Not synced yet" };
   const since = now.getTime() - new Date(c.last_sync_at).getTime();
   if (since > LATE_MS) return { tone: "warn", text: `No sync for ${ago(since)}` };
-  return { tone: "ok", text: `Last sync ${formatDayTime(c.last_sync_at, tz)}` };
+  return { tone: "ok", text: `Last sync ${formatDayTime(c.last_sync_at, tz, now)}` };
 }
 
 /** The connection's claim gate, as the service role reads it after a refused manual claim. */

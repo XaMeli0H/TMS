@@ -12,6 +12,7 @@ import { hasModuleAccess } from "@/lib/auth/module-access";
 import { routeLines, selectedTrip } from "@/lib/dispatch/live-model";
 import { getLiveData, getLoadLiveInfo } from "@/lib/dispatch/live-queries";
 import { formatCents } from "@/lib/format/money";
+import { billingSwitchedOff } from "@/lib/loads/card";
 import { currentStopIndex } from "@/lib/loads/status-machine";
 import { getLoadDetail } from "@/lib/loads/queries";
 import { LOAD_DIALOG_PARAMS } from "@/lib/loads/urls";
@@ -73,7 +74,7 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
       card = (
         <LoadCard
           detail={detail}
-          can={{ edit: hasModuleAccess(s, "loads", "edit"), bill: hasModuleAccess(s, "accounting", "edit") }}
+          can={{ edit: hasModuleAccess(s, "loads", "edit"), bill: hasModuleAccess(s, "accounting", "edit"), billingOff: billingSwitchedOff(s) }}
           tz={s.timezone}
           pathname={PATHNAME}
           searchParams={sp}

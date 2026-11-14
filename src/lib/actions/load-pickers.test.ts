@@ -50,6 +50,20 @@ describe("searchLoadCustomers", () => {
     expect(rpc).toHaveBeenCalledWith("search_load_customers", { p_org: ROOM, p_q: "100% fr" });
   });
 
+  it("lists active customers first; a potential or inactive one follows, marked (stream W2's ordering)", async () => {
+    rpcResult = {
+      data: [
+        { id: "c1", name: "Acme", mc_number: null, status: "inactive" },
+        { id: "c2", name: "Blue Line", mc_number: null, status: "active" },
+        { id: "c3", name: "Cobalt", mc_number: null, status: "prospect" },
+        { id: "c4", name: "Delta", mc_number: null },
+      ],
+      error: null,
+    };
+    const out = await searchLoadCustomers("freight");
+    expect(out.map((o) => o.label)).toEqual(["Blue Line", "Delta", "Acme · inactive", "Cobalt · potential"]);
+  });
+
   it("returns [] for a blank query without calling the database", async () => {
     await expect(searchLoadCustomers("   ")).resolves.toEqual([]);
     await expect(searchLoadCustomers("")).resolves.toEqual([]);

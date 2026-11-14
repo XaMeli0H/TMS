@@ -14,6 +14,15 @@ async function click() {
   });
 }
 
+// Integration of fix wave W2: a dated time omits the year only in the current year, so the clock is
+// frozen (Date only: the tests await findByText) (the 2026 expectations would read "…/26" from 2027 on).
+beforeAll(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-14T18:00:00Z") });
+});
+afterAll(() => {
+  vi.useRealTimers();
+});
+
 describe("TestResult", () => {
   it("says until when the provider asked us to wait", async () => {
     test.mockResolvedValue({ provider: "samsara", error: "wait", waitUntil: "2026-11-14T20:05:00.000Z" });

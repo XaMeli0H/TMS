@@ -252,6 +252,14 @@ describe("estimateStop — explicit states", () => {
 });
 
 describe("estimateStop — daylight saving (UTC arithmetic, zone only for display)", () => {
+  // Integration of fix wave W2: the labels omit the year only in the current year; frozen in 2026.
+  beforeAll(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-16T15:00:00Z") });
+  });
+  afterAll(() => {
+    vi.useRealTimers();
+  });
+
   it("fall back 2026-11-01 in Chicago — 180 min of driving across the change", () => {
     const dst = estimateStop({
       now: new Date("2026-11-01T05:30:00Z"),
