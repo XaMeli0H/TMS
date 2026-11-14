@@ -21,7 +21,7 @@ export function etaExtension(estimates: ReadonlyMap<string, StopEstimate>): Load
       {
         key: "eta",
         header: "ETA buffer",
-        width: 110,
+        width: 98,
         align: "right",
         hideable: true,
         cell: (l: LoadListRow) => {
