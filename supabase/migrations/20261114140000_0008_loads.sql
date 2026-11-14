@@ -129,11 +129,16 @@ create table public.load_charges (
   id uuid primary key default gen_random_uuid(),
   organization_id uuid not null references public.organizations (id) on delete cascade,
   load_id uuid not null,
+  -- The order the charges were entered in (Task 7 fix round 1): save_load sets it from the posted
+  -- order; a direct insert without it takes the next free one (assign_load_charge_sequence).
+  sequence smallint not null check (sequence >= 1),
   kind text not null check (kind in ('linehaul', 'fuel_surcharge', 'detention', 'lumper', 'storage', 'misc')),
   amount_cents bigint not null check (amount_cents >= 0),
   description text check (length(description) <= 200),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
+  -- Deferred, like load_stops_sequence_key, so an edit may renumber charges inside one transaction.
+  constraint load_charges_sequence_key unique (load_id, sequence) deferrable initially deferred,
   constraint load_charges_load_fk foreign key (organization_id, load_id)
     references public.loads (organization_id, id) on delete cascade
 );
@@ -387,8 +392,8 @@ grant update (sequence, stop_type, place_id, appointment_start, appointment_end,
   on table public.load_stops to authenticated;
 
 grant select, delete on table public.load_charges to authenticated;
-grant insert (organization_id, load_id, kind, amount_cents, description) on table public.load_charges to authenticated;
-grant update (kind, amount_cents, description) on table public.load_charges to authenticated;
+grant insert (organization_id, load_id, sequence, kind, amount_cents, description) on table public.load_charges to authenticated;
+grant update (sequence, kind, amount_cents, description) on table public.load_charges to authenticated;
 
 grant select on table public.load_status_events to authenticated;
 grant select on table public.load_documents to authenticated;
@@ -687,6 +692,8 @@ begin
           and has_column_privilege('authenticated', 'public.load_stops', 'appointment_start', 'update')
           and has_table_privilege('authenticated', 'public.load_stops', 'delete')
           and has_column_privilege('authenticated', 'public.load_charges', 'amount_cents', 'update')
+          and has_column_privilege('authenticated', 'public.load_charges', 'sequence', 'insert')
+          and has_column_privilege('authenticated', 'public.load_charges', 'sequence', 'update')
           and has_table_privilege('authenticated', 'public.load_charges', 'delete')) then
     raise exception '0008: a form column or delete right is missing for authenticated';
   end if;
@@ -1102,6 +1109,24 @@ begin
 end;
 $$;
 
+-- Before insert on load_charges (invoker), after load_charges_guard (by name),
+-- which has locked the load for a client: a charge posted without a sequence
+-- takes the next free one of its load, so direct inserts keep working.
+create or replace function public.assign_load_charge_sequence()
+returns trigger
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+begin
+  if new.sequence is null then
+    select coalesce(pg_catalog.max(c.sequence), 0) + 1 into new.sequence
+      from public.load_charges c where c.load_id = new.load_id;
+  end if;
+  return new;
+end;
+$$;
+
 -- After insert, update or delete on load_stops and load_charges: a client's
 -- change of a stop or charge is a change of the load (its updated_at).
 create or replace function public.touch_load_on_child_change()
@@ -1278,6 +1303,7 @@ revoke all on function public.check_load_stop_place() from public, anon, authent
 revoke all on function public.guard_load_row() from public, anon, authenticated;
 revoke all on function public.guard_load_stops() from public, anon, authenticated;
 revoke all on function public.guard_load_charges() from public, anon, authenticated;
+revoke all on function public.assign_load_charge_sequence() from public, anon, authenticated;
 revoke all on function public.touch_load_on_child_change() from public, anon, authenticated;
 revoke all on function public.check_load_state() from public, anon, authenticated;
 revoke all on function public.log_load_status_change() from public, anon, authenticated;
@@ -1329,6 +1355,10 @@ create constraint trigger "Check_load_stops_state"
 create trigger load_charges_guard
   before insert or update or delete on public.load_charges
   for each row execute function public.guard_load_charges();
+-- After load_charges_guard (by name): the guard locks the load first for a client.
+create trigger load_charges_sequence
+  before insert on public.load_charges
+  for each row execute function public.assign_load_charge_sequence();
 create trigger load_charges_touch_load
   after insert or update or delete on public.load_charges
   for each row execute function public.touch_load_on_child_change();
@@ -1771,7 +1801,8 @@ $$;
 -- loaded_mi, empty_mi, loaded_mi_estimated, empty_mi_estimated, notes; a
 -- missing key is null); an organization_id other than p_org is refused.
 -- p_stops: [{id, stop_type, place_id, appointment_start, appointment_end,
--- reference, notes}]; p_charges: [{id, kind, amount_cents, description}].
+-- reference, notes}]; p_charges: [{id, kind, amount_cents, description}], in
+-- the order they are shown (load_charges.sequence = position).
 -- Order of refusals on edit: not_found, forbidden, stale_record,
 -- load_cancelled, the stop-edit rule (validateStopEdit: stop_locked, or
 -- stops_invalid for an id that is not the load's or posted twice; DETAIL is
@@ -2002,13 +2033,15 @@ begin
        where c.load_id = v_id
          and not (c.id::text in (select x.e ->> 'id' from pg_catalog.jsonb_array_elements(v_charges) as x(e) where x.e ->> 'id' is not null));
     end if;
-    for e in select x.e from pg_catalog.jsonb_array_elements(v_charges) with ordinality as x(e, o) order by x.o loop
+    -- In the posted order: sequence = position (the deferred unique key allows the renumbering).
+    for v_k in 1 .. pg_catalog.jsonb_array_length(v_charges) loop
+      e := v_charges -> (v_k - 1);
       if e ->> 'id' is null then
-        insert into public.load_charges (organization_id, load_id, kind, amount_cents, description)
-        values (p_org, v_id, e ->> 'kind', (e ->> 'amount_cents')::bigint, e ->> 'description');
+        insert into public.load_charges (organization_id, load_id, sequence, kind, amount_cents, description)
+        values (p_org, v_id, v_k, e ->> 'kind', (e ->> 'amount_cents')::bigint, e ->> 'description');
       else
         update public.load_charges c
-           set kind = e ->> 'kind', amount_cents = (e ->> 'amount_cents')::bigint, description = e ->> 'description'
+           set sequence = v_k, kind = e ->> 'kind', amount_cents = (e ->> 'amount_cents')::bigint, description = e ->> 'description'
          where c.id = (e ->> 'id')::uuid and c.load_id = v_id;
         get diagnostics v_count = row_count;
         if v_count <> 1 then
@@ -2026,9 +2059,11 @@ $$;
 -- The small lists of the load form of room p_org (loads:view there, else
 -- forbidden): drivers neither terminated nor archived with their current
 -- units; trucks and trailers not archived with their holder; a truck's last
--- drop is the last delivery place of its latest non-cancelled live load;
+-- drop is the last delivery place of its latest non-cancelled live load other
+-- than p_exclude_load_id (the load being edited: the form and saveLoad pass
+-- it, so neither estimates empty miles from the load's own delivery);
 -- active members by name.
-create or replace function public.load_form_options(p_org uuid)
+create or replace function public.load_form_options(p_org uuid, p_exclude_load_id uuid default null)
 returns jsonb
 language plpgsql
 stable
@@ -2067,6 +2102,7 @@ begin
                                join public.places p on p.organization_id = l.organization_id and p.id = ls.place_id
                               where l.organization_id = t.organization_id and l.truck_id = t.id
                                 and l.status <> 'cancelled' and l.archived_at is null
+                                and l.id is distinct from p_exclude_load_id
                               order by ls.appointment_start desc, l.created_at desc
                               limit 1))
              order by t.unit_number, t.id)
@@ -2216,7 +2252,7 @@ revoke all on function public.advance_load(uuid, uuid, timestamptz, timestamptz)
 revoke all on function public.step_back_load(uuid, uuid, timestamptz, text) from public, anon, authenticated;
 revoke all on function public.cancel_load(uuid, uuid, timestamptz, text) from public, anon, authenticated;
 revoke all on function public.set_load_billing_status(uuid, uuid, timestamptz, text, text) from public, anon, authenticated;
-revoke all on function public.load_form_options(uuid) from public, anon, authenticated;
+revoke all on function public.load_form_options(uuid, uuid) from public, anon, authenticated;
 revoke all on function public.search_load_customers(uuid, text) from public, anon, authenticated;
 revoke all on function public.search_load_places(uuid, text) from public, anon, authenticated;
 revoke all on function public.load_places_by_id(uuid, uuid[]) from public, anon, authenticated;
@@ -2227,7 +2263,7 @@ grant execute on function public.advance_load(uuid, uuid, timestamptz, timestamp
 grant execute on function public.step_back_load(uuid, uuid, timestamptz, text) to authenticated;
 grant execute on function public.cancel_load(uuid, uuid, timestamptz, text) to authenticated;
 grant execute on function public.set_load_billing_status(uuid, uuid, timestamptz, text, text) to authenticated;
-grant execute on function public.load_form_options(uuid) to authenticated;
+grant execute on function public.load_form_options(uuid, uuid) to authenticated;
 grant execute on function public.search_load_customers(uuid, text) to authenticated;
 grant execute on function public.search_load_places(uuid, text) to authenticated;
 grant execute on function public.load_places_by_id(uuid, uuid[]) to authenticated;
@@ -2280,7 +2316,7 @@ begin
     'public.save_load(uuid, uuid, timestamptz, jsonb, jsonb, jsonb)', 'public.assign_load(uuid, uuid, timestamptz, uuid, uuid, uuid)',
     'public.advance_load(uuid, uuid, timestamptz, timestamptz)', 'public.step_back_load(uuid, uuid, timestamptz, text)',
     'public.cancel_load(uuid, uuid, timestamptz, text)', 'public.set_load_billing_status(uuid, uuid, timestamptz, text, text)',
-    'public.load_form_options(uuid)', 'public.search_load_customers(uuid, text)', 'public.search_load_places(uuid, text)',
+    'public.load_form_options(uuid, uuid)', 'public.search_load_customers(uuid, text)', 'public.search_load_places(uuid, text)',
     'public.load_places_by_id(uuid, uuid[])', 'public.load_filter_customers(uuid)'] loop
     if has_function_privilege('anon', f, 'execute') or not has_function_privilege('authenticated', f, 'execute') then
       raise exception '0008 behaviour: wrong execute grants on %', f;
@@ -2289,7 +2325,7 @@ begin
   -- Trigger functions and internal helpers: no client role.
   foreach f in array array[
     'public.sync_load_assignment()', 'public.check_load_references()', 'public.check_load_stop_place()', 'public.guard_load_row()', 'public.guard_load_stops()',
-    'public.guard_load_charges()', 'public.touch_load_on_child_change()', 'public.check_load_state()', 'public.log_load_status_change()',
+    'public.guard_load_charges()', 'public.assign_load_charge_sequence()', 'public.touch_load_on_child_change()', 'public.check_load_state()', 'public.log_load_status_change()',
     'public.lock_load_for_change(uuid, uuid, timestamptz, boolean)', 'public.load_crew_problem(uuid, uuid, uuid, uuid)',
     'public.set_status_intent(uuid, timestamptz, text, uuid)', 'public.load_like_literal(text)'] loop
     if has_function_privilege('anon', f, 'execute') or has_function_privilege('authenticated', f, 'execute') then
@@ -2301,7 +2337,7 @@ begin
     select 1 from pg_proc p
      where p.pronamespace = 'public'::regnamespace
        and p.proname in ('sync_load_assignment', 'check_load_references', 'check_load_stop_place', 'guard_load_row', 'guard_load_stops', 'guard_load_charges',
-                         'touch_load_on_child_change', 'check_load_state', 'log_load_status_change', 'lock_load_for_change',
+                         'assign_load_charge_sequence', 'touch_load_on_child_change', 'check_load_state', 'log_load_status_change', 'lock_load_for_change',
                          'load_crew_problem', 'set_status_intent', 'load_like_literal', 'save_load', 'assign_load', 'advance_load',
                          'step_back_load', 'cancel_load', 'set_load_billing_status', 'load_form_options', 'search_load_customers',
                          'search_load_places', 'load_places_by_id', 'load_filter_customers')
@@ -2312,7 +2348,7 @@ begin
   if exists (
     select 1 from pg_proc p
      where p.pronamespace = 'public'::regnamespace
-       and ((p.proname in ('guard_load_row', 'guard_load_stops', 'guard_load_charges', 'save_load', 'load_like_literal') and p.prosecdef)
+       and ((p.proname in ('guard_load_row', 'guard_load_stops', 'guard_load_charges', 'assign_load_charge_sequence', 'save_load', 'load_like_literal') and p.prosecdef)
          or (p.proname in ('sync_load_assignment', 'check_load_references', 'check_load_stop_place', 'touch_load_on_child_change', 'check_load_state',
                            'log_load_status_change', 'lock_load_for_change', 'load_crew_problem', 'set_status_intent', 'assign_load',
                            'advance_load', 'step_back_load', 'cancel_load', 'set_load_billing_status', 'load_form_options',
@@ -2345,6 +2381,18 @@ begin
   if v_event.note is not null or v_event.occurred_at < now() - interval '1 minute' then
     raise exception '0008 behaviour: a reset intent still applied';
   end if;
+  -- Charges (Task 7 fix round 1): a charge without a sequence takes the next free one of its load.
+  insert into public.load_charges (organization_id, load_id, kind, amount_cents) values (v_org, v_l1, 'linehaul', 100), (v_org, v_l1, 'misc', 200);
+  insert into public.load_charges (organization_id, load_id, kind, amount_cents) values (v_org, v_l2, 'misc', 300);
+  if (select pg_catalog.array_agg(c.sequence order by c.amount_cents) from public.load_charges c where c.load_id = v_l1) <> array[1, 2]::smallint[]
+     or (select c.sequence from public.load_charges c where c.load_id = v_l2) <> 1 then
+    raise exception '0008 behaviour: charges are not numbered per load';
+  end if;
+  -- One function signature only (the exclusion is a defaulted second parameter).
+  if (select pg_catalog.count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = 'load_form_options') <> 1 then
+    raise exception '0008 behaviour: load_form_options has more than one signature';
+  end if;
+  delete from public.load_charges where organization_id = v_org;
   delete from public.load_status_events where organization_id = v_org;
   delete from public.organizations where id = v_org;
 end $$;

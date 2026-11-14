@@ -28,10 +28,10 @@ export async function getLoadDetail(organizationId: string, id: string): Promise
   if (error) fail("load read", error);
   if (!load) return null;
 
-  // At most 20 stops and 20 charges per load (MAX_STOPS, MAX_CHARGES); one request each.
+  // At most 20 stops and 20 charges per load (MAX_STOPS, MAX_CHARGES); one request each, each in its entered order.
   const stops = await supabase.from("load_stop_list").select("*").eq("organization_id", organizationId).eq("load_id", id).order("sequence").limit(100);
   if (stops.error) fail("stops read", stops.error);
-  const charges = await supabase.from("load_charges").select("*").eq("organization_id", organizationId).eq("load_id", id).order("created_at").order("id").limit(100);
+  const charges = await supabase.from("load_charges").select("*").eq("organization_id", organizationId).eq("load_id", id).order("sequence").limit(100);
   if (charges.error) fail("charges read", charges.error);
   // The history grows with every step: read page by page, newest first.
   const events = await readAll<LoadEventView>((from, to) =>
@@ -53,10 +53,15 @@ export async function getLoadDetail(organizationId: string, id: string): Promise
   };
 }
 
-/** The load form's small lists of the room (load_form_options); one read per request. */
-export const getLoadFormOptions = cache(async (organizationId: string): Promise<LoadFormOptions> => {
+/**
+ * The load form's small lists of the room (load_form_options); one read per
+ * request and arguments. `excludeLoadId` is the load being edited: a truck's
+ * last drop then leaves it out, so empty miles are never measured from the
+ * load's own delivery (the edit dialog and saveLoad pass the same id).
+ */
+export const getLoadFormOptions = cache(async (organizationId: string, excludeLoadId: string | null = null): Promise<LoadFormOptions> => {
   const supabase = await createClient();
-  const { data, error } = await supabase.rpc("load_form_options", { p_org: organizationId });
+  const { data, error } = await supabase.rpc("load_form_options", { p_org: organizationId, p_exclude_load_id: excludeLoadId });
   if (error) fail("form options read", error);
   return data as LoadFormOptions;
 });

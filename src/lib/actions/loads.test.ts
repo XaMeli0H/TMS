@@ -99,7 +99,9 @@ describe("advanceLoad", () => {
     tableResults.load_list = [current("America/Denver")];
     await expect(advanceLoad({}, form({ at_local: "2026-11-16T08:00" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
     expect(rpc).toHaveBeenCalledWith("advance_load", { p_org: ROOM, p_load_id: LOAD, p_expected_updated_at: UPDATED, p_at: "2026-11-16T15:00:00.000Z" });
-    expect(eqCalls.filter(([c]) => c === "organization_id").every(([, v]) => v === ROOM)).toBe(true);
+    const roomFilters = eqCalls.filter(([c]) => c === "organization_id");
+    expect(roomFilters.length).toBeGreaterThan(0);
+    expect(roomFilters.every(([, v]) => v === ROOM)).toBe(true);
   });
 
   it("F4: a posted at_tz equal to the stop's zone is accepted; a different one is invalid_input", async () => {

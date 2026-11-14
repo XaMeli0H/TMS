@@ -37,6 +37,12 @@ const EDGE_PX = 8;
 
 type Phase = "short" | "pending" | "done" | "error";
 
+/** Equal ignoring case and surrounding or repeated whitespace (no length cap, unlike a search query). */
+function sameText(a: string, b: string): boolean {
+  const norm = (x: string) => x.replace(/\s+/g, " ").trim().toLowerCase();
+  return norm(a) === norm(b);
+}
+
 /**
  * Searchable picker (WAI-ARIA combobox with a listbox popup). Posts a hidden
  * input `name` = the value's `value` (nothing when disabled, like a native
@@ -65,6 +71,17 @@ type Phase = "short" | "pending" | "done" | "error";
  *   reach React's onSubmit or form action): the user saw "1033" but the
  *   field holds 1041, so posting either would save something not on screen
  *   at the moment of the click; they see "1041" and submit again on purpose.
+ *   Text equal to the label ignoring case and surrounding or repeated spaces
+ *   ("tql", "  TQL ") counts as settled: the label is restored silently and
+ *   the submission continues.
+ * - The guard stops a form's `onSubmit` and its action, but a form's
+ *   `onSubmitCapture` runs before the guard (React's root capture listener
+ *   fires first): a form that needs to know whether a submission went ahead
+ *   uses `onSubmit` or its action.
+ * - A parent may submit the form from inside `onChange` (an auto-submitting
+ *   filter): the picker updates its hidden input and the state the guard
+ *   reads before it calls `onChange`, so that submission posts the new value,
+ *   once, and is not stopped.
  *
  * The popup is `position: fixed` under the field (above it when there is
  * more room there), so a dialog's overflow does not clip it, and it scrolls
@@ -210,13 +227,21 @@ function ComboControl(
     }
   };
 
+  /**
+   * Takes `o` as the value. The picker is consistent before the parent hears of it: the hidden
+   * input and the state the submit guard reads are updated synchronously, then `onChange` runs,
+   * so a parent that submits the form from inside `onChange` posts `o` once and is not stopped.
+   */
   const choose = (o: ComboOption | null) => {
-    const changed = (o?.value ?? null) !== (selected?.value ?? null);
+    const changed = (o?.value ?? null) !== (live.current.selected?.value ?? null);
+    const label = o?.label ?? "";
     setSelected(o);
-    setText(o?.label ?? "");
-    setQuery(o?.label ?? "");
+    setText(label);
+    setQuery(label);
     setTyped(false);
     close();
+    live.current = { ...live.current, text: label, selected: o };
+    if (hiddenRef.current && !disabled) hiddenRef.current.value = o?.value ?? "";
     if (changed) onChange?.(o);
   };
 
@@ -269,6 +294,7 @@ function ComboControl(
       if (off) return;
       const label = sel?.label ?? "";
       if (t === label) return;
+      // Every unsettled submit closes the list and cancels a scheduled or pending search.
       if (timer.current) clearTimeout(timer.current);
       timer.current = null;
       seq.current += 1;
@@ -276,6 +302,13 @@ function ComboControl(
       setOpen(false);
       setActive(-1);
       setTyped(false);
+      if (sameText(t, label)) {
+        // Only case or spacing differ: the label is restored silently and the submission continues.
+        setText(label);
+        setQuery(label);
+        live.current = { ...live.current, text: label };
+        return;
+      }
       if (normalizePickerQuery(t) === "") {
         // Posts the empty field: the hidden input is emptied now, before the form data is read.
         const h = hiddenRef.current;
@@ -292,7 +325,6 @@ function ComboControl(
       setText(label);
       setQuery(label);
       live.current = { ...live.current, text: label };
-      if (normalizePickerQuery(t) === normalizePickerQuery(label)) return; // only spacing differed
       e.preventDefault();
       e.stopPropagation();
     };

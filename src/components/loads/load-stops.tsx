@@ -1,4 +1,6 @@
+import Link from "next/link";
 import type { ReactNode } from "react";
+import { buttonClass } from "@/components/ui/button";
 import { DetailSection } from "@/components/masterdata/detail-blocks";
 import { cx } from "@/components/ui/cx";
 import { formatDayTime, formatWindow, todayIn } from "@/lib/format/datetime";
@@ -6,6 +8,7 @@ import type { CardOffers } from "@/lib/loads/card";
 import { currentStopIndex } from "@/lib/loads/status-machine";
 import type { LoadDetail } from "@/lib/loads/types";
 import type { LoadStopView } from "@/types/database";
+import { crewBlockedId } from "./load-crew";
 import { NextStepButton, NextStepMessage, NextStepState } from "./next-step-button";
 
 /** "Arrived Wed 13:42 · departed 15:10" (the day again when it departed another day), or "Appointment Mon 07:00–14:00", in the place's zone. */
@@ -32,12 +35,15 @@ export function LoadStops({
   offers,
   canEdit,
   returnTo,
+  assignHref,
   stopExtra,
 }: {
   detail: LoadDetail;
   offers: CardOffers;
   canEdit: boolean;
   returnTo: string;
+  /** Where "Assign crew" leads (`assign=1`), for a booked load without its crew. */
+  assignHref: string;
   stopExtra?: (stop: LoadStopView) => ReactNode;
 }) {
   const { load, stops } = detail;
@@ -45,6 +51,8 @@ export function LoadStops({
   const current = closed ? null : currentStopIndex(stops);
   const step = offers.next;
   const stepAt = step === null ? null : step.stopId === null ? 0 : stops.findIndex((s) => s.id === step.stopId);
+  // A booked load without its driver or truck leads with "Assign crew" where "Mark assigned" would be (fix round 1, ruling 1).
+  const assignAt = offers.assignCrew ? 0 : null;
 
   const rows = (
     <ol className="m-0 list-none p-0">
@@ -65,7 +73,19 @@ export function LoadStops({
               <div className="num text-secondary text-muted">{stopTimes(s)}</div>
               {stopExtra ? stopExtra(s) : null}
               {step !== null && i === stepAt ? (
-                <NextStepButton loadId={load.id} updatedAt={load.updated_at} label={step.label} returnTo={returnTo} disabled={offers.nextBlocked !== null} />
+                <NextStepButton
+                  loadId={load.id}
+                  updatedAt={load.updated_at}
+                  label={step.label}
+                  returnTo={returnTo}
+                  disabled={offers.nextBlocked !== null}
+                  describedBy={offers.nextBlocked !== null ? crewBlockedId(load.id) : undefined}
+                />
+              ) : null}
+              {i === assignAt ? (
+                <Link href={assignHref} scroll={false} className={buttonClass("secondary", "sm", "mt-1.5")}>
+                  Assign crew
+                </Link>
               ) : null}
             </div>
           </li>

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { OrgSessionContext } from "@/lib/auth/session";
 import type { LoadDetail } from "@/lib/loads/types";
 import type { LoadCharge, LoadEventView, LoadListRow, LoadStopView } from "@/types/database";
@@ -12,7 +12,8 @@ vi.mock("@/lib/actions/loads", () => ({
   saveLoad: vi.fn(async () => ({})),
 }));
 vi.mock("@/components/masterdata/audit-feed", () => ({ AuditFeed: () => null }));
-vi.mock("@/lib/loads/queries", () => ({ getLoadDetail: vi.fn(), getLoadFormOptions: vi.fn() }));
+vi.mock("@/lib/loads/queries", () => ({ getLoadDetail: vi.fn(), getLoadFormOptions: vi.fn(), getPlacesById: vi.fn(async () => []) }));
+vi.mock("@/lib/actions/load-pickers", () => ({ searchLoadCustomers: vi.fn(async () => []), searchLoadPlaces: vi.fn(async () => []) }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
   usePathname: () => "/loads",
@@ -23,7 +24,8 @@ import { advanceLoad, assignLoad, setLoadBillingStatus } from "@/lib/actions/loa
 import { getLoadDetail, getLoadFormOptions } from "@/lib/loads/queries";
 import { LoadCard, type LoadCardSlots } from "./load-card";
 import { LoadDialogs, statusDialogProps } from "./load-dialogs";
-import { StatusDialog } from "./status-dialog";
+import { CancelDialog } from "./cancel-dialog";
+import { StatusDialog, type StatusDialogProps } from "./status-dialog";
 
 beforeAll(() => {
   // jsdom has no <dialog> methods.
@@ -165,6 +167,7 @@ const charge = (id: string, kind: LoadCharge["kind"], amount_cents: number): Loa
   id,
   organization_id: ORG,
   load_id: LOAD_ID,
+  sequence: 1,
   kind,
   amount_cents,
   description: null,
@@ -334,11 +337,11 @@ describe("LoadCard", () => {
       stops: [GROVEPORT, { ...PORTLAND, arrived_at: "2026-11-16T16:00:00Z", departed_at: "2026-11-16T18:00:00Z" }],
     });
     const { unmount } = card(billed, EDIT);
-    // No step back (billing started), no cancel (delivered), no crew change (billed); Edit stays for notes.
+    // No step back (billing started), no cancel (delivered), no crew change (billed), no Edit (ruling 11).
     expect(screen.queryByRole("link", { name: "Update status" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Cancel" })).toBeNull();
     expect(screen.queryByRole("link", { name: /^(Assign|Change)$/ })).toBeNull();
-    expect(screen.getByRole("link", { name: "Edit" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Edit" })).toBeNull();
     expect(screen.getByText(/Billed: charges, stops and crew are locked/)).toBeInTheDocument();
     expect(within(panel()).queryAllByRole("button")).toHaveLength(0);
     unmount();
@@ -357,8 +360,10 @@ describe("LoadCard", () => {
 
 const HREFS = { closeHref: `/loads?id=${LOAD_ID}`, returnTo: `/loads?id=${LOAD_ID}&status=1` };
 
-function statusDialog(d: LoadDetail = detail(), can = EDIT, now = "2026-11-16T18:00:00.000Z") {
-  return render(<StatusDialog {...statusDialogProps(d, can, ROOM_TZ, HREFS, now)} />);
+/** `renderedAt`: when the server rendered the page; the dialog must not depend on it (fix round 1, ruling 2). */
+function statusDialog(d: LoadDetail = detail(), can = EDIT, renderedAt = "2026-11-16T18:00:00.000Z") {
+  const props = (statusDialogProps as (...a: unknown[]) => StatusDialogProps)(d, can, ROOM_TZ, HREFS, renderedAt);
+  return render(<StatusDialog {...props} />);
 }
 
 const formOf = (name: string | RegExp) => screen.getByRole("button", { name }).closest("form") as HTMLFormElement;
@@ -394,7 +399,7 @@ describe("StatusDialog", () => {
   });
 
   it("shows the server's time error under the field and keeps the entered time", async () => {
-    vi.mocked(advanceLoad).mockResolvedValue({ fieldErrors: { at_local: "time_in_future" }, values: { id: LOAD_ID, at_local: "2026-11-16T11:00" } });
+    vi.mocked(advanceLoad).mockResolvedValue({ fieldErrors: { at_local: "time_in_future" }, values: { id: LOAD_ID, at_local: "2026-11-16T11:00", step: "Arrived at receiver|America/Los_Angeles" } });
     statusDialog();
     const input = screen.getByLabelText(/Pacific time/);
     fireEvent.change(input, { target: { value: "2026-11-16T11:00" } });
@@ -610,5 +615,376 @@ describe("LoadDialogs", () => {
   it("renders no cancel dialog for a delivered load", async () => {
     vi.mocked(getLoadDetail).mockResolvedValue(detail({ load: { status: "delivered" } }));
     expect(await dialogs({ loads: "edit" }, { cancel: "1" })).toBeNull();
+  });
+});
+
+// ── Fix round 1 ──────────────────────────────────────────────────────────────
+
+const bookedNoTruck = () => detail({ load: { status: "booked", truck_id: null, truck_unit: null }, stops: [{ ...GROVEPORT, arrived_at: null, departed_at: null }, PORTLAND] });
+const bookedWithCrew = () => detail({ load: { status: "booked" }, stops: [{ ...GROVEPORT, arrived_at: null, departed_at: null }, PORTLAND] });
+const postedAt = (call: number) => (vi.mocked(advanceLoad).mock.calls[call][1] as FormData);
+
+describe("fix round 1: a booked load without a full crew leads with Assign crew (ruling 1)", () => {
+  it("card: Assign crew instead of Mark assigned on the first stop; a viewer sees neither", () => {
+    const { unmount } = card(bookedNoTruck());
+    const first = row(/^Pickup · .*Groveport, OH$/);
+    expect(within(first).getByRole("link", { name: "Assign crew" })).toHaveAttribute("href", `/loads?tab=active&id=${LOAD_ID}&assign=1`);
+    expect(screen.queryByRole("button", { name: "Mark assigned" })).toBeNull();
+    unmount();
+    card(bookedNoTruck(), { edit: false, bill: false });
+    expect(screen.queryByRole("link", { name: "Assign crew" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Mark assigned" })).toBeNull();
+  });
+
+  it("card: Mark assigned stays for a booked load with driver and truck", () => {
+    card(bookedWithCrew());
+    expect(within(row(/^Pickup · .*Groveport, OH$/)).getByRole("button", { name: "Mark assigned" })).toBeEnabled();
+    expect(screen.queryByRole("link", { name: "Assign crew" })).toBeNull();
+  });
+
+  it("status dialog: one line with the Assign crew link, no step and no Time field", () => {
+    statusDialog(bookedNoTruck());
+    expect(screen.getByText("Assign a driver and a truck first.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Assign crew" })).toHaveAttribute("href", `/loads?id=${LOAD_ID}&assign=1`);
+    expect(screen.queryByRole("button", { name: "Mark assigned" })).toBeNull();
+    expect(screen.queryByLabelText(/time\)/)).toBeNull();
+  });
+
+  it("status dialog: Mark assigned with its Time for a booked load with its crew", () => {
+    statusDialog(bookedWithCrew());
+    expect(screen.getByRole("button", { name: "Mark assigned" })).toBeInTheDocument();
+    expect(screen.getByLabelText(/Eastern time/)).toBeInTheDocument();
+  });
+});
+
+describe("fix round 1: the untouched time is the browser's current time (ruling 2)", () => {
+  it("ignores an old server render: the field and the posted at follow the browser clock, also 10 minutes later", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date("2026-11-16T18:30:00Z"));
+    statusDialog(detail(), EDIT, "2026-11-16T18:00:00.000Z"); // rendered 30 minutes ago
+    const input = () => screen.getByLabelText(/Pacific time/) as HTMLInputElement;
+    expect(input().value).toBe("2026-11-16T10:30");
+    await act(async () => {
+      fireEvent.submit(formOf("Arrived at receiver"));
+    });
+    expect(postedAt(0).get("at")).toBe("2026-11-16T18:30:00.000Z");
+    expect(postedAt(0).has("at_local")).toBe(false);
+    act(() => {
+      vi.advanceTimersByTime(10 * 60_000);
+    });
+    expect(input().value).toBe("2026-11-16T10:40");
+    await act(async () => {
+      fireEvent.submit(formOf("Arrived at receiver"));
+    });
+    expect(postedAt(1).get("at")).toBe("2026-11-16T18:40:00.000Z");
+  });
+
+  it("writes at from the clock at the moment of submit, even between refreshes", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
+    statusDialog();
+    vi.setSystemTime(new Date("2026-11-16T18:07:30Z")); // no tick yet
+    await act(async () => {
+      formOf("Arrived at receiver").requestSubmit();
+    });
+    expect(postedAt(0).get("at")).toBe("2026-11-16T18:07:30.000Z");
+  });
+
+  it("never posts a default before the latest stamp", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-11T20:08:00Z")); // two minutes before the departure stamp 20:10
+    statusDialog();
+    await act(async () => {
+      fireEvent.submit(formOf("Arrived at receiver"));
+    });
+    expect(postedAt(0).get("at")).toBe("2026-11-11T20:10:00.000Z");
+  });
+
+  it("keeps ticking while the field has focus and is untouched (fix round 2 replaces the hold at focus)", () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
+    statusDialog();
+    const input = screen.getByLabelText(/Pacific time/) as HTMLInputElement;
+    fireEvent.focus(input);
+    act(() => {
+      vi.advanceTimersByTime(5 * 60_000);
+    });
+    expect(input.value).toBe("2026-11-16T10:05");
+  });
+});
+
+describe("fix round 1: touched means different from the default (ruling 3) and belongs to its step (ruling 4)", () => {
+  it("a value equal to the live default posts at; clearing an edit and leaving the field returns to the live default", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
+    statusDialog();
+    const input = screen.getByLabelText(/Pacific time/) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "2026-11-16T10:00" } });
+    await act(async () => {
+      formOf("Arrived at receiver").requestSubmit();
+    });
+    expect(timeEntries(0)).toEqual([["at", "2026-11-16T18:00:00.000Z"]]);
+    fireEvent.change(input, { target: { value: "2026-11-16T09:15" } });
+    expect(new FormData(formOf("Arrived at receiver")).get("at_local")).toBe("2026-11-16T09:15");
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.blur(input);
+    const posted = new FormData(formOf("Arrived at receiver"));
+    expect(posted.has("at_local")).toBe(false);
+    expect(posted.get("at")).toBe("2026-11-16T18:00:00.000Z");
+    expect(input.value).toBe("2026-11-16T10:00");
+  });
+
+  it("an edited time does not carry over to the next step after audit_failed", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
+    vi.mocked(advanceLoad).mockResolvedValueOnce({ error: "audit_failed", values: { id: LOAD_ID, at_local: "2026-11-16T09:15", step: "Arrived at receiver|America/Los_Angeles" }, saved: { id: LOAD_ID, updatedAt: "2026-11-16T17:15:00+00:00" } });
+    const d = detail();
+    const { rerender } = render(<StatusDialog {...statusDialogProps(d, EDIT, ROOM_TZ, HREFS)} />);
+    fireEvent.change(screen.getByLabelText(/Pacific time/), { target: { value: "2026-11-16T09:15" } });
+    await act(async () => {
+      fireEvent.submit(formOf("Arrived at receiver"));
+    });
+    // The refreshed dialog now offers the next step at the same stop.
+    const after = detail({ load: { status: "at_receiver", updated_at: "2026-11-16T17:15:00+00:00" }, stops: [GROVEPORT, { ...PORTLAND, arrived_at: "2026-11-16T17:15:00Z" }] });
+    rerender(<StatusDialog {...statusDialogProps(after, EDIT, ROOM_TZ, HREFS)} />);
+    const input = screen.getByLabelText(/Pacific time/) as HTMLInputElement;
+    expect(input.value).toBe("2026-11-16T10:00");
+    const posted = new FormData(formOf("Mark delivered"));
+    expect(posted.has("at_local")).toBe(false);
+    expect(posted.get("at")).toBe("2026-11-16T18:00:00.000Z");
+  });
+});
+
+describe("fix round 1: history of steps without a stop in the zone they were entered in (ruling 6)", () => {
+  it("Assigned and the start of the trip read in the first stop's zone; cancel in the room's", () => {
+    // Chicago room, first stop in New York; start trip entered at 07:00 Eastern.
+    card(
+      detail({
+        load: { status: "cancelled" },
+        stops: [{ ...GROVEPORT, arrived_at: null, departed_at: null }, PORTLAND],
+        events: [
+          event("e3", { from_status: "en_route_to_shipper", to_status: "cancelled", stop_id: null, note: "Gone", occurred_at: "2026-11-11T14:00:00Z", recorded_at: "2026-11-11T14:00:00Z" }),
+          event("e2", { from_status: "assigned", to_status: "en_route_to_shipper", stop_id: null, occurred_at: "2026-11-11T12:00:00Z", recorded_at: "2026-11-11T12:00:00Z" }),
+          event("e1", { from_status: "booked", to_status: "assigned", stop_id: null, occurred_at: "2026-11-11T11:30:00Z", recorded_at: "2026-11-11T11:30:00Z" }),
+        ],
+      }),
+    );
+    expect(screen.getByText("En route to shipper").closest("li")).toHaveTextContent("Wed 07:00");
+    expect(screen.getByText("Assigned").closest("li")).toHaveTextContent("Wed 06:30");
+    expect(screen.getAllByText("Cancelled").find((e) => e.closest("li"))?.closest("li")).toHaveTextContent("Wed 08:00"); // Chicago
+  });
+});
+
+describe("fix round 1: URLs, labels and the posted notes (rulings 8, 9)", () => {
+  it("closing the card removes every dialog parameter and id; closing a dialog removes every dialog parameter", async () => {
+    render(<LoadCard detail={detail()} can={EDIT} tz={ROOM_TZ} pathname="/loads" searchParams={{ tab: "active", id: LOAD_ID, status: "1", cancel: "1", assign: "1", edit: LOAD_ID, new: "1" }} />);
+    expect(within(panel()).getAllByRole("link", { name: "Close" })[0]).toHaveAttribute("href", "/loads?tab=active");
+    vi.mocked(getLoadDetail).mockReset().mockResolvedValue(detail());
+    const node = await LoadDialogs({ session: session({ loads: "edit" }), pathname: "/loads", searchParams: { tab: "active", id: LOAD_ID, status: "1", cancel: "1", assign: "1" } });
+    render(<>{node}</>);
+    const dialog = screen.getByRole("dialog", { name: "Update status" });
+    for (const a of within(dialog).getAllByRole("link", { name: "Close" })) expect(a).toHaveAttribute("href", `/loads?tab=active&id=${LOAD_ID}`);
+  });
+
+  it("ties the reason of a disabled step button to it", () => {
+    card(detail({ load: { driver_status: "terminated" } }));
+    const button = screen.getByRole("button", { name: "Arrived at receiver" });
+    expect(button).toHaveAccessibleDescription("Reassign before the next step.");
+    cleanupAndDialog();
+    const b = screen.getByRole("button", { name: "Arrived at receiver" });
+    expect(b).toBeDisabled();
+    expect(b).toHaveAccessibleDescription(/Reassign before the next step\./);
+  });
+
+  it("the assign dialog's footer link reads Close", async () => {
+    vi.mocked(getLoadDetail).mockReset().mockResolvedValue(detail());
+    vi.mocked(getLoadFormOptions).mockReset().mockResolvedValue({ drivers: [], trucks: [], trailers: [], members: [] });
+    await dialogs({ loads: "edit" }, { assign: "1" });
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).queryByRole("link", { name: "Cancel" })).toBeNull();
+    expect(within(dialog).getAllByRole("link", { name: "Close" }).length).toBe(2);
+  });
+
+  it("step back posts its note, also an empty one", async () => {
+    statusDialog();
+    const form = formOf("Step back to Loaded");
+    expect(new FormData(form).get("note")).toBe("");
+    fireEvent.change(within(form).getByLabelText("Note"), { target: { value: "Pressed too early" } });
+    const posted = new FormData(form);
+    expect(posted.get("note")).toBe("Pressed too early");
+    expect(posted.get("id")).toBe(LOAD_ID);
+    expect(posted.get("updated_at")).toBe("2026-11-11T20:10:00.123456+00:00");
+    expect(posted.get("returnTo")).toBe(HREFS.returnTo);
+    expect([...posted.keys()].sort()).toEqual(["id", "note", "returnTo", "updated_at"]);
+  });
+
+  it("cancel posts the reason as note", () => {
+    render(<CancelDialog loadId={LOAD_ID} loadNumber="2611-00184" updatedAt="2026-11-11T20:10:00.123456+00:00" closeHref={HREFS.closeHref} returnTo={HREFS.returnTo} />);
+    const form = screen.getByRole("button", { name: "Cancel load" }).closest("form") as HTMLFormElement;
+    expect(new FormData(form).get("note")).toBe("");
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Customer pulled it" } });
+    expect(Object.fromEntries(new FormData(form))).toEqual({ id: LOAD_ID, updated_at: "2026-11-11T20:10:00.123456+00:00", returnTo: HREFS.returnTo, note: "Customer pulled it" });
+  });
+});
+
+/** Replaces the rendered card with the status dialog of the same terminated-driver load. */
+function cleanupAndDialog() {
+  cleanup();
+  statusDialog(detail({ load: { driver_status: "terminated" } }));
+}
+
+// ── Task 7 fix round 1, ruling 8: the create and edit dialog in LoadDialogs ──
+describe("LoadDialogs: the create and edit dialog (Task 7 slot)", () => {
+  beforeEach(() => {
+    vi.mocked(getLoadDetail).mockReset().mockResolvedValue(detail({ load: { status: "booked", billing_status: "not_ready" } }));
+    vi.mocked(getLoadFormOptions).mockReset().mockResolvedValue({ drivers: [], trucks: [], trailers: [], members: [] });
+  });
+  const open = async (access: Record<string, "view" | "edit">, params: Record<string, string>) => {
+    const node = await LoadDialogs({ session: session(access), pathname: "/loads", searchParams: { tab: "active", ...params } });
+    return node === null ? null : render(<>{node}</>);
+  };
+
+  it("?edit=<id> opens the edit dialog of the room's load; closing removes every dialog parameter and keeps the card", async () => {
+    await open({ loads: "edit" }, { id: LOAD_ID, edit: LOAD_ID, status: "1" });
+    const d = screen.getByRole("dialog", { name: /^Edit / });
+    expect(within(d).getByRole("link", { name: "Cancel" })).toHaveAttribute("href", `/loads?tab=active&id=${LOAD_ID}`);
+    expect(d.querySelector('input[name="returnTo"]')).toHaveValue(`/loads?tab=active&id=${LOAD_ID}&edit=${LOAD_ID}&status=1`);
+    expect(getLoadDetail).toHaveBeenCalledWith(ORG, LOAD_ID);
+    expect(getLoadFormOptions).toHaveBeenCalledWith(ORG, LOAD_ID);
+  });
+
+  it("?new=1 (also with an empty edit) opens the create dialog; closing goes back to the list", async () => {
+    await open({ loads: "edit" }, { new: "1", edit: "" });
+    const d = screen.getByRole("dialog", { name: "New load" });
+    expect(within(d).getByRole("link", { name: "Cancel" })).toHaveAttribute("href", "/loads?tab=active");
+    expect(getLoadDetail).not.toHaveBeenCalled();
+  });
+
+  it("?edit= renders nothing for a viewer, a billed, paid or cancelled load, or another room's id", async () => {
+    expect(await open({ loads: "view" }, { id: LOAD_ID, edit: LOAD_ID })).toBeNull();
+    expect(getLoadDetail).not.toHaveBeenCalled();
+    for (const load of [{ status: "delivered", billing_status: "billed" }, { status: "delivered", billing_status: "paid" }, { status: "cancelled" }] as const) {
+      vi.mocked(getLoadDetail).mockResolvedValue(detail({ load }));
+      expect(await open({ loads: "edit" }, { id: LOAD_ID, edit: LOAD_ID })).toBeNull();
+    }
+    vi.mocked(getLoadDetail).mockResolvedValue(null);
+    expect(await open({ loads: "edit" }, { edit: LOAD_ID })).toBeNull();
+  });
+});
+
+// ── Fix round 2 ──────────────────────────────────────────────────────────────
+
+/** Every time-related entry the action received on call `n` (a real form, through the form's action). */
+const timeEntries = (n: number) => [...(vi.mocked(advanceLoad).mock.calls[n][1] as FormData).entries()].filter(([k]) => k === "at" || k === "at_local" || k === "at_tz");
+
+describe("fix round 2: what is posted is decided at submit from what the field shows (rulings 1–4)", () => {
+  const field = () => screen.getByLabelText(/Pacific time/) as HTMLInputElement;
+  const enter = async () => {
+    await act(async () => {
+      formOf("Arrived at receiver").requestSubmit(); // what Enter in the field does (implicit submission)
+    });
+  };
+
+  it("open at 10:00 and focus; at 10:10 type 10:00 and press Enter → at_local 10:00, no at", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
+    statusDialog();
+    fireEvent.focus(field());
+    act(() => {
+      vi.advanceTimersByTime(10 * 60_000);
+    });
+    fireEvent.change(field(), { target: { value: "2026-11-16T10:00" } });
+    expect(field().value).toBe("2026-11-16T10:00");
+    await enter();
+    expect(timeEntries(0)).toEqual([["at_local", "2026-11-16T10:00"]]);
+  });
+
+  it("focused and untouched for 10 minutes: shows 10:10 and Enter posts at = the submit instant", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
+    statusDialog();
+    fireEvent.focus(field());
+    act(() => {
+      vi.advanceTimersByTime(10 * 60_000 + 20_000);
+    });
+    expect(field().value).toBe("2026-11-16T10:10");
+    await enter();
+    expect(timeEntries(0)).toEqual([["at", "2026-11-16T18:10:20.000Z"]]);
+  });
+
+  it("typing the current minute exactly posts at", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
+    statusDialog();
+    act(() => {
+      vi.advanceTimersByTime(4 * 60_000 + 30_000);
+    });
+    fireEvent.change(field(), { target: { value: "2026-11-16T10:04" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Arrived at receiver" }));
+    });
+    expect(timeEntries(0)).toEqual([["at", "2026-11-16T18:04:30.000Z"]]);
+  });
+
+  it("a cleared segment while editing never snaps; blur while empty brings the live default back", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
+    statusDialog();
+    fireEvent.focus(field());
+    fireEvent.change(field(), { target: { value: "2026-11-16T09:15" } });
+    fireEvent.change(field(), { target: { value: "" } }); // one segment cleared in the native control
+    expect(field().value).toBe("");
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(field().value).toBe("");
+    fireEvent.change(field(), { target: { value: "2026-11-16T09:20" } });
+    expect(field().value).toBe("2026-11-16T09:20");
+    fireEvent.change(field(), { target: { value: "" } });
+    fireEvent.blur(field());
+    expect(field().value).toBe("2026-11-16T10:01");
+    await enter();
+    expect(timeEntries(0)).toEqual([["at", "2026-11-16T18:01:00.000Z"]]);
+  });
+
+  it("an empty value at submit posts at", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
+    statusDialog();
+    fireEvent.change(field(), { target: { value: "2026-11-16T09:15" } });
+    fireEvent.change(field(), { target: { value: "" } });
+    vi.setSystemTime(new Date("2026-11-16T18:02:05Z"));
+    await enter();
+    expect(timeEntries(0)).toEqual([["at", "2026-11-16T18:02:05.000Z"]]);
+  });
+
+  it("the repeated fall-back hour, untouched: the exact instant", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-01T06:30:15Z")); // 01:30:15 EST, the second 01:30 in New York
+    statusDialog(detail({ load: { status: "assigned" }, stops: [{ ...GROVEPORT, arrived_at: null, departed_at: null }, PORTLAND] }));
+    expect((screen.getByLabelText(/Eastern time/) as HTMLInputElement).value).toBe("2026-11-01T01:30");
+    await act(async () => {
+      formOf("Start trip").requestSubmit();
+    });
+    expect(timeEntries(0)).toEqual([["at", "2026-11-01T06:30:15.000Z"]]);
+  });
+
+  it("the step key is not posted", async () => {
+    statusDialog();
+    await enter();
+    expect((vi.mocked(advanceLoad).mock.calls[0][1] as FormData).has("step")).toBe(false);
+  });
+});
+
+describe("fix round 2: a fresh load without driver and truck (m-a)", () => {
+  const fresh = () => detail({ load: { status: "booked", driver_id: null, driver_name: null, driver_number: null, truck_id: null, truck_unit: null, trailer_id: null, trailer_unit: null }, stops: [{ ...GROVEPORT, arrived_at: null, departed_at: null }, PORTLAND] });
+  it("card leads with Assign crew; the dialog says assign first", () => {
+    const { unmount } = card(fresh());
+    expect(within(row(/^Pickup · .*Groveport, OH$/)).getByRole("link", { name: "Assign crew" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Mark assigned" })).toBeNull();
+    unmount();
+    statusDialog(fresh());
+    expect(screen.getByText("Assign a driver and a truck first.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Mark assigned" })).toBeNull();
   });
 });
