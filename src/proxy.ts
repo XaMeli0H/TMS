@@ -7,15 +7,9 @@
 // session and rights themselves (src/lib/auth/guards.ts), and RLS checks again.
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { isPublicPath } from "@/lib/auth/public-paths";
 import { safeNextPath } from "@/lib/auth/safe-next";
 import { isAuthOutage } from "@/lib/supabase/auth-outage";
-
-/** Reachable without a session; matched on whole path segments (`/login/x` yes, `/loginx` no). */
-const PUBLIC_PREFIXES = ["/login", "/auth"];
-
-function isPublic(pathname: string): boolean {
-  return PUBLIC_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
-}
 
 export async function proxy(request: NextRequest) {
   let response = NextResponse.next({ request });
@@ -55,7 +49,7 @@ export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
   // An Auth outage is not "signed out": let the request through, the page's
   // own guard decides, instead of throwing everyone onto the login form.
-  if (signedIn || outage || isPublic(pathname)) return response;
+  if (signedIn || outage || isPublicPath(pathname, process.env.NODE_ENV)) return response;
 
   const login = request.nextUrl.clone();
   login.pathname = "/login";
