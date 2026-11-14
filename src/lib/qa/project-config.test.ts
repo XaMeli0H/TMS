@@ -35,3 +35,11 @@ it("docs/deployment.md is linked from AGENTS.md and covers every env variable an
   for (const v of vars) expect(doc, v).toContain(`\`${v}\``);
   for (const s of ["sign up", "Anonymous", "OTP length", "OTP expiry", "request time limit", "log_statement", "pg_graphql", "CRON_SECRET", "bootstrap", "Samsara token"]) expect(doc, s).toContain(s);
 });
+// Fix round 1, ruling 2: the repository ships no schedule; the document must not say it does.
+it("docs/deployment.md says the deployer creates the sync schedule, and how to tell it runs", () => {
+  const doc = readFileSync("docs/deployment.md", "utf8");
+  expect(doc).toContain("Nothing in this repository schedules the sync");
+  expect(doc).toContain('"path": "/api/telematics/sync"');
+  expect(doc).toContain("Last sync");
+  expect(doc).not.toMatch(/a cron job in `vercel\.json` sends/i);
+});
