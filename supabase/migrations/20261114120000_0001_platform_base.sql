@@ -368,7 +368,13 @@ $$;
 
 -- Rejects an update or delete that leaves a room with no active owner. A delete
 -- cascading from the room itself is allowed. Locks the room row so two
--- concurrent demotions cannot both pass.
+-- concurrent demotions cannot both pass: FOR NO KEY UPDATE (fix round 1,
+-- review I2), which two owner removals and the room's archive (an UPDATE of a
+-- non-key column) still take against each other, but which does not conflict
+-- with the KEY SHARE a foreign-key check takes on the room. So a member's own
+-- insert that references the room and then his user row (audit_log,
+-- load_status_events) cannot deadlock with a deactivation that holds that user
+-- row (member_deactivate) and then reaches this lock.
 create or replace function public.guard_last_owner()
 returns trigger language plpgsql security definer set search_path = '' as $$
 begin
@@ -378,7 +384,7 @@ begin
   if tg_op = 'UPDATE' and new.is_owner and new.is_active then
     return new;
   end if;
-  perform 1 from public.organizations o where o.id = old.organization_id for update;
+  perform 1 from public.organizations o where o.id = old.organization_id for no key update;
   if not found then
     return coalesce(new, old);
   end if;
@@ -507,51 +513,57 @@ create policy "user_table_prefs all" on public.user_table_prefs
 -- asking for the right the recorded entity needs, from the one mapping below.
 
 -- The rights an audit row of (entity type, action) needs: every row returned
--- must hold. '*' is any action without a row of its own. Each entry names the
--- guard of the server actions that record it (src/lib/audit/mapping.test.ts
--- fails when an entity type the app records is missing here). No rows: the
--- entity type is unknown and refused.
+-- must hold. The list is exactly the pairs the app records (fix round 1,
+-- review I3): free text, near-miss names and odd characters are refused at the
+-- source, because a pair that is not listed returns no rows and is refused.
+-- Each block names the guard of the server actions that record it;
+-- src/lib/audit/mapping.test.ts fails when a call site records a pair missing
+-- here, or when a pair here is recorded nowhere.
 create or replace function public.audit_required_rights(p_entity_type text, p_action text)
 returns table (module text, level text)
 language sql
 immutable
 set search_path = ''
 as $$
-  with map (entity_type, action, module, level) as (values
-    -- src/lib/actions/customers.ts: assertModule("customers", "edit")
-    ('customer', '*', 'customers', 'edit'),
-    -- src/lib/actions/places.ts: assertModule("places", "edit")
-    ('place', '*', 'places', 'edit'),
-    -- src/lib/actions/trucks.ts: assertModule("trucks", "edit")
-    ('truck', '*', 'trucks', 'edit'),
-    -- src/lib/actions/trailers.ts: assertModule("trailers", "edit")
-    ('trailer', '*', 'trailers', 'edit'),
-    -- src/lib/actions/drivers.ts and equipment.ts: assertModule("drivers", "edit")
-    ('driver', '*', 'drivers', 'edit'),
-    -- src/lib/actions/teams.ts: assertModule("drivers", "edit")
-    ('team', '*', 'drivers', 'edit'),
-    -- src/lib/actions/loads.ts: assertModule("loads", "edit")
-    ('load', '*', 'loads', 'edit'),
-    -- setLoadBillingStatus: assertModule("loads", "view") and accounting edit
-    ('load', 'billing_status', 'loads', 'view'),
-    ('load', 'billing_status', 'accounting', 'edit'),
-    -- src/lib/actions/team.ts: assertModule("admin", "edit")
-    ('member', '*', 'admin', 'edit'),
-    -- src/lib/actions/organization.ts: assertModule("admin", "edit")
-    ('organization', '*', 'admin', 'edit'),
-    -- src/lib/actions/telematics.ts: assertModule("admin", "edit")
-    ('telematics_connection', '*', 'admin', 'edit')
-  )
   select m.module, m.level
-    from map m
-   where m.entity_type = p_entity_type
-     and (m.action = p_action
-          or (m.action = '*' and not exists (
-                select 1 from map x where x.entity_type = p_entity_type and x.action = p_action)));
+    from (values
+      -- src/lib/masterdata/mutate.ts (insertRecord, updateRecord, setArchived) behind each module's
+      -- assertModule(<module>, "edit"): customers, places, trucks, trailers, drivers (teams: drivers).
+      ('customer', 'create', 'customers', 'edit'), ('customer', 'update', 'customers', 'edit'),
+      ('customer', 'archive', 'customers', 'edit'), ('customer', 'restore', 'customers', 'edit'),
+      ('place', 'create', 'places', 'edit'), ('place', 'update', 'places', 'edit'),
+      ('place', 'archive', 'places', 'edit'), ('place', 'restore', 'places', 'edit'),
+      ('truck', 'create', 'trucks', 'edit'), ('truck', 'update', 'trucks', 'edit'),
+      ('truck', 'archive', 'trucks', 'edit'), ('truck', 'restore', 'trucks', 'edit'),
+      ('trailer', 'create', 'trailers', 'edit'), ('trailer', 'update', 'trailers', 'edit'),
+      ('trailer', 'archive', 'trailers', 'edit'), ('trailer', 'restore', 'trailers', 'edit'),
+      ('team', 'create', 'drivers', 'edit'), ('team', 'update', 'drivers', 'edit'),
+      ('team', 'archive', 'drivers', 'edit'), ('team', 'restore', 'drivers', 'edit'),
+      ('driver', 'create', 'drivers', 'edit'), ('driver', 'update', 'drivers', 'edit'),
+      ('driver', 'archive', 'drivers', 'edit'), ('driver', 'restore', 'drivers', 'edit'),
+      -- src/lib/actions/equipment.ts: assertModule("drivers", "edit")
+      ('driver', 'equipment_assigned', 'drivers', 'edit'), ('driver', 'equipment_released', 'drivers', 'edit'),
+      -- src/lib/actions/loads.ts: assertModule("loads", "edit")
+      ('load', 'create', 'loads', 'edit'), ('load', 'update', 'loads', 'edit'), ('load', 'assign', 'loads', 'edit'),
+      ('load', 'advance', 'loads', 'edit'), ('load', 'step_back', 'loads', 'edit'), ('load', 'cancel', 'loads', 'edit'),
+      -- setLoadBillingStatus: assertModule("loads", "view") and accounting edit
+      ('load', 'billing_status', 'loads', 'view'), ('load', 'billing_status', 'accounting', 'edit'),
+      -- src/lib/actions/team.ts: assertModule("admin", "edit")
+      ('member', 'member.invited', 'admin', 'edit'), ('member', 'member.updated', 'admin', 'edit'),
+      ('member', 'member.activated', 'admin', 'edit'), ('member', 'member.deactivated', 'admin', 'edit'),
+      ('member', 'member.link_issued', 'admin', 'edit'),
+      -- src/lib/actions/organization.ts: assertModule("admin", "edit")
+      ('organization', 'organization.updated', 'admin', 'edit'),
+      -- src/lib/actions/telematics.ts: assertModule("admin", "edit")
+      ('telematics_connection', 'create', 'admin', 'edit'), ('telematics_connection', 'update', 'admin', 'edit'),
+      ('telematics_connection', 'test', 'admin', 'edit'), ('telematics_connection', 'sync', 'admin', 'edit')
+    ) as m (entity_type, action, module, level)
+   where m.entity_type = p_entity_type and m.action = p_action;
 $$;
 
 -- Appends one audit row in room p_org as the caller (verified_uid(); never an
--- argument). Refuses with 'invalid_input' (22023) an unknown entity type, an
+-- argument). Refuses with 'invalid_input' (22023) an unknown (entity type,
+-- action) pair, an
 -- entity type or action outside 1..64 characters, a payload that is not an
 -- object or is over 32 KB; with 'forbidden' (42501) a caller without every
 -- right audit_required_rights lists in p_org. The rights helpers decide as
@@ -739,7 +751,12 @@ begin
        <> array['accounting:edit', 'loads:view']
      or (select pg_catalog.array_agg(x.module || ':' || x.level) from public.audit_required_rights('load', 'advance') x) <> array['loads:edit']
      or exists (select 1 from public.audit_required_rights('qa', 'update'))
-     or exists (select 1 from public.audit_required_rights(null, 'update')) then
+     or exists (select 1 from public.audit_required_rights(null, 'update'))
+     -- Only listed actions: free text and near misses are refused.
+     or exists (select 1 from public.audit_required_rights('truck', 'Sold to Acme for $1'))
+     or exists (select 1 from public.audit_required_rights('load', 'billing_status '))
+     or exists (select 1 from public.audit_required_rights('truck', 'constructor'))
+     or exists (select 1 from public.audit_required_rights('truck', '*')) then
     raise exception '0001: audit_required_rights is not as designed';
   end if;
 end $$;

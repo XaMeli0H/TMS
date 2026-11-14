@@ -457,12 +457,26 @@ end;
 $$;
 
 -- Binds the session Continue just created; only it may set the first password.
+-- Lock order: the user row first. A banned account is refused (fix round 1,
+-- review C2): finish lifts the ban, so a ban here means the claim was voided
+-- (member_deactivate) or re-issued after this Continue began; a session Auth
+-- created for it after that commit is ended here, not bound.
 create or replace function public.invite_bind_session(p_user_id uuid, p_session_id uuid)
 returns boolean
 language plpgsql volatile security definer set search_path = '' as $$
 declare
   n integer;
+  v_banned boolean;
 begin
+  select (u.banned_until is not null and u.banned_until > now()) into v_banned
+    from auth.users u where u.id = p_user_id for update;
+  if not found then
+    return false;
+  end if;
+  if v_banned then
+    perform public.invite_end_sessions(p_user_id);
+    return false;
+  end if;
   update public.invite_claims x
      set enroll_session_id = p_session_id
    where x.user_id = p_user_id and x.enrolled_at is null and x.link_hash is null
@@ -490,17 +504,23 @@ $$;
 
 -- After the password was set on the bound session: 'enrolled' (and every other
 -- session and all tokens of the account are gone), 'free', 'wrong_session'.
+-- A banned account (a voided or re-issued claim) is 'wrong_session' (fix round
+-- 1, review C2); the user row is read under a share lock first (lock order:
+-- the user, then the claim), so a deactivation in flight is waited for.
 create or replace function public.invite_enroll(p_user_id uuid, p_session_id uuid)
 returns text
 language plpgsql volatile security definer set search_path = '' as $$
 declare
   c public.invite_claims%rowtype;
+  v_banned boolean;
 begin
+  select (u.banned_until is not null and u.banned_until > now()) into v_banned
+    from auth.users u where u.id = p_user_id for share;
   select * into c from public.invite_claims x where x.user_id = p_user_id for update;
   if not found or c.enrolled_at is not null then
     return 'free';
   end if;
-  if c.enroll_session_id is null or c.enroll_session_id <> p_session_id then
+  if c.enroll_session_id is null or c.enroll_session_id <> p_session_id or coalesce(v_banned, false) then
     return 'wrong_session';
   end if;
   update public.invite_claims x set enrolled_at = now(), enroll_session_id = null where x.id = c.id;
@@ -533,8 +553,8 @@ $$;
 -- guard_last_owner still runs (last_owner). Raises invalid_input, forbidden,
 -- not_found, stale_record (p_expected_updated_at is not the row's version),
 -- cannot_deactivate_self, owner_only, last_owner. Returns true when a link was
--- voided. A member who is already inactive keeps that state; the claim is
--- still voided (idempotent).
+-- voided (a link was outstanding or a Continue session bound). A member who
+-- is already inactive keeps that state; the claim is still voided (idempotent).
 create or replace function public.member_deactivate(p_org uuid, p_member_id uuid, p_expected_updated_at timestamptz, p_by uuid)
 returns boolean
 language plpgsql volatile security definer set search_path = '' as $$
@@ -544,6 +564,7 @@ declare
   a public.organization_members%rowtype;
   m public.organization_members%rowtype;
   c public.invite_claims%rowtype;
+  v_voided boolean := false;
 begin
   if p_org is null or p_member_id is null or p_expected_updated_at is null or p_by is null then
     raise exception 'invalid_input' using errcode = '22023';
@@ -553,7 +574,8 @@ begin
   end if;
   v_platform := exists (select 1 from public.platform_admins pa where pa.user_id = p_by);
   select * into a from public.organization_members x where x.organization_id = p_org and x.user_id = p_by and x.is_active;
-  if not v_platform and not (a.id is not null and (a.is_owner or (a.module_access ->> 'admin') = 'edit')) then
+  -- A missing `admin` key (null) must never pass: coalesce to false (fix round 1, review C1).
+  if not v_platform and not coalesce(a.id is not null and (a.is_owner or (a.module_access ->> 'admin') = 'edit'), false) then
     raise exception 'forbidden' using errcode = '42501';
   end if;
 
@@ -569,7 +591,8 @@ begin
     raise exception 'not_found' using errcode = 'P0002';
   end if;
   if m.updated_at <> p_expected_updated_at then
-    raise exception 'stale_record';
+    -- An explicit code like the other refusals; P0001, not 40001 (a serialization failure did not reach the client with its message).
+    raise exception 'stale_record' using errcode = 'P0001';
   end if;
   if m.user_id = p_by then
     raise exception 'cannot_deactivate_self' using errcode = '42501';
@@ -583,10 +606,12 @@ begin
   end if;
 
   if c.id is not null and c.organization_id = p_org and c.enrolled_at is null then
+    -- True only when a link was outstanding or a Continue session was bound (fix round 1, Minor 1).
+    v_voided := c.link_hash is not null or c.enroll_session_id is not null;
     update public.invite_claims x set link_hash = null, prepared_at = null, enroll_session_id = null where x.id = c.id;
     perform public.invite_end_sessions(v_user);
     update auth.users u set banned_until = now() + interval '100 years' where u.id = v_user;
-    return true;
+    return v_voided;
   end if;
   return false;
 end;

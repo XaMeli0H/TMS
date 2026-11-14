@@ -110,3 +110,46 @@ describe("refKeys", () => {
     expect(refKeys("update", "x", LOAD_AUDIT_FIELDS)).toEqual([]);
   });
 });
+
+// ── Fix round 1 (review I1, I3) ──────────────────────────────────────────
+const PROTO_NAMES = ["__proto__", "constructor", "toString", "valueOf", "hasOwnProperty", "isPrototypeOf", "toLocaleString", "propertyIsEnumerable", "__defineGetter__"];
+
+describe("feedLines and changeLines for names of Object.prototype (review I1)", () => {
+  it("returns strings for any action named like a property of Object.prototype", () => {
+    for (const action of PROTO_NAMES) {
+      const lines = feedLines({ action, payload: {} }, LOAD_AUDIT_FIELDS);
+      expect(lines.length, action).toBeGreaterThan(0);
+      for (const l of lines) expect(typeof l, action).toBe("string");
+    }
+  });
+
+  it("returns strings for such names as field keys, payload keys and option values", () => {
+    for (const k of PROTO_NAMES) {
+      const changes = JSON.parse(`{"${k}": {"from": "${k}", "to": "${k}"}, "load_type": {"from": "${k}", "to": "spot"}}`);
+      for (const l of changeLines(changes, LOAD_AUDIT_FIELDS)) expect(typeof l, k).toBe("string");
+      for (const l of feedLines({ action: "assign", payload: JSON.parse(`{"driver_id": "${k}", "truck_id": "${k}"}`) }, LOAD_AUDIT_FIELDS, new Map())) expect(typeof l, k).toBe("string");
+    }
+  });
+});
+
+describe("long stored texts are cut for display (review I1)", () => {
+  it("cuts a 50,000-character action and a 30 KB note at 300 characters with an ellipsis", () => {
+    const [action] = feedLines({ action: "a".repeat(50_000), payload: {} });
+    expect(action.length).toBeLessThanOrEqual(300);
+    expect(action.endsWith("…")).toBe(true);
+    const lines = feedLines({ action: "step_back", payload: { from: "loaded", to: "at_shipper", note: "n".repeat(30 * 1024) } });
+    for (const l of lines) expect(l.length).toBeLessThanOrEqual(300);
+    expect(lines[1].endsWith("…")).toBe(true);
+    expect(feedLines({ action: "advance", payload: { from: "booked", to: "assigned" } })).toEqual(["Moved from Booked to Assigned"]);
+  });
+});
+
+describe("a load's update row cannot speak about status or billing (review I3)", () => {
+  it("prints nothing about status or billing from an update's changes", () => {
+    const forged = feedLines({ action: "update", payload: { changes: { billing_status: { from: "not_ready", to: "paid" }, status: { from: "booked", to: "delivered" } } } }, LOAD_AUDIT_FIELDS);
+    expect(forged).toEqual(["Changed details"]);
+    for (const l of forged) expect(l).not.toMatch(/billing|paid|status|delivered/i);
+    const mixed = feedLines({ action: "update", payload: { changes: { billing_status: { from: "not_ready", to: "paid" }, notes: { from: "a", to: "b" } } } }, LOAD_AUDIT_FIELDS);
+    expect(mixed).toEqual(["Changed notes"]);
+  });
+});

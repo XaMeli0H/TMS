@@ -1,4 +1,4 @@
-import { DEFAULT_AUDIT_FIELDS, feedLines, refKeys, type FieldLabels, type RefKind, type RefNames } from "@/lib/audit/feed";
+import { defaultAuditFields, feedLines, refKeys, type FieldLabels, type RefKind, type RefNames } from "@/lib/audit/feed";
 import { formatDateTime } from "@/lib/format/datetime";
 import { createClient } from "@/lib/supabase/server";
 import type { AuditFeedRow } from "@/types/database";
@@ -11,7 +11,7 @@ const LIMIT = 20;
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
 
-const UUID = /^[0-9a-f-]{36}$/i;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** One kind's rows by id in the active room, under the reader's RLS (at most 100 ids). */
 function readRefs(supabase: Supabase, organizationId: string, kind: RefKind, ids: string[]) {
@@ -90,7 +90,7 @@ export async function AuditFeed({
   const rows = (data ?? []) as AuditFeedRow[];
   if (rows.length === 0) return null;
 
-  const labels = fields ?? DEFAULT_AUDIT_FIELDS[entityType] ?? {};
+  const labels = fields ?? defaultAuditFields(entityType);
   const names = await refNames(supabase, organizationId, rows.flatMap((e) => refKeys(e.action, e.payload, labels)));
 
   return (

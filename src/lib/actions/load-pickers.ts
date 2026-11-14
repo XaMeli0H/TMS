@@ -6,6 +6,7 @@ import { assertModule } from "@/lib/auth/guards";
 import { activeFirst, customerOption, normalizePickerQuery, PICKER_LIMIT, PICKER_MIN_CHARS, placeOption } from "@/lib/loads/pickers";
 import type { PlaceOption } from "@/lib/loads/types";
 import { createClient } from "@/lib/supabase/server";
+import type { Customer } from "@/types/database";
 
 // Searches of the load form's pickers (migration 0008: search_load_customers,
 // search_load_places). Read-only: guarded, never audited. The room is the
@@ -34,8 +35,8 @@ export async function searchLoadCustomers(q: string): Promise<ComboOption[]> {
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("search_load_customers", { p_org: s.organization.id, p_q: query });
   if (error) failed("customer search", error);
-  // Active customers first (a potential or inactive one is marked and listed after them); `status` is optional until the function returns it.
-  const rows = (data ?? []) as { id: string; name: string; mc_number: string | null; status?: string }[];
+  // Active customers first (a potential or inactive one is marked and listed after them); search_load_customers returns each one's status.
+  const rows = (data ?? []) as { id: string; name: string; mc_number: string | null; status: Customer["status"] }[];
   return activeFirst(rows).slice(0, PICKER_LIMIT).map(customerOption);
 }
 

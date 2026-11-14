@@ -76,6 +76,8 @@ export function loadRow(o: Partial<LoadListRow> = {}): LoadListRow {
     truck_archived_at: null,
     trailer_unit: null,
     trailer_archived_at: null,
+    truck_status: null,
+    trailer_status: null,
     dispatcher_name: "Dana Kowal",
     first_pickup_at: null,
     first_pickup_end: null,

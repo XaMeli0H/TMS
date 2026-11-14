@@ -473,7 +473,10 @@ select
   array_position(array[
     'booked', 'assigned', 'en_route_to_shipper', 'at_shipper', 'loaded',
     'en_route_to_receiver', 'at_receiver', 'delivered', 'cancelled'
-  ]::text[], l.status) as status_rank
+  ]::text[], l.status) as status_rank,
+  -- Appended (fix round 1): the card says when a load's unit is not active.
+  t.status as truck_status,
+  tr.status as trailer_status
 from public.loads l
 join public.customers c
   on c.organization_id = l.organization_id and c.id = l.customer_id
@@ -1307,6 +1310,69 @@ revoke all on function public.assign_load_charge_sequence() from public, anon, a
 revoke all on function public.touch_load_on_child_change() from public, anon, authenticated;
 revoke all on function public.check_load_state() from public, anon, authenticated;
 revoke all on function public.log_load_status_change() from public, anon, authenticated;
+
+-- ── 9.1b A unit or driver on a live load is not archived (fix round 1) ──────
+-- Archiving a driver, truck or trailer that a non-archived load of its room
+-- names while booked or under way (anything but delivered and cancelled) is
+-- refused: driver_on_active_load / truck_on_active_load /
+-- trailer_on_active_load, the load number (the first by number) in DETAIL.
+-- Whatever the archiver's rights on loads: the function reads loads as its
+-- owner, bound to the row's own room. For client writes only (role
+-- authenticated), like check_load_references and sync_load_assignment: the
+-- server key can still build any state, which the qa checks rely on.
+--   Race-free against a crew change: the archive's UPDATE locks the unit's or
+-- driver's row before this BEFORE trigger runs; a client setting the crew
+-- (save_load, assign_load: sync_load_assignment) takes that row FOR SHARE. So
+-- one waits for the other, and this function's query (a fresh snapshot,
+-- volatile) sees a crew change that committed meanwhile, as the crew check
+-- sees an archive. (assign_load takes no advisory lock; the unit-id advisory
+-- locks of 0005 serialise the equipment assignments, which are not involved.)
+-- Lock order: the unit's row only, then reads; nothing here waits for a load.
+create or replace function public.refuse_archive_on_active_load()
+returns trigger
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_number text;
+begin
+  if pg_catalog.current_setting('role', true) is distinct from 'authenticated'
+     or old.archived_at is not null or new.archived_at is null then
+    return new;
+  end if;
+  select l.load_number into v_number
+    from public.loads l
+   where l.organization_id = new.organization_id
+     and l.archived_at is null
+     and l.status in ('booked', 'assigned', 'en_route_to_shipper', 'at_shipper', 'loaded', 'en_route_to_receiver', 'at_receiver')
+     and case tg_table_name
+           when 'drivers' then l.driver_id = new.id
+           when 'trucks' then l.truck_id = new.id
+           else l.trailer_id = new.id
+         end
+   order by l.load_number
+   limit 1;
+  if v_number is not null then
+    raise exception '%', case tg_table_name when 'drivers' then 'driver_on_active_load' when 'trucks' then 'truck_on_active_load' else 'trailer_on_active_load' end
+      using detail = v_number;
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function public.refuse_archive_on_active_load() from public, anon, authenticated;
+
+create trigger drivers_refuse_archive_on_active_load
+  before update of archived_at on public.drivers
+  for each row execute function public.refuse_archive_on_active_load();
+create trigger trucks_refuse_archive_on_active_load
+  before update of archived_at on public.trucks
+  for each row execute function public.refuse_archive_on_active_load();
+create trigger trailers_refuse_archive_on_active_load
+  before update of archived_at on public.trailers
+  for each row execute function public.refuse_archive_on_active_load();
 
 -- After loads_assign_load_number (by name), which refuses a caller without loads:edit first.
 create trigger loads_check_references
@@ -2142,9 +2208,11 @@ $$;
 
 -- Customers of room p_org for the load form's picker (loads:edit there, else
 -- forbidden): the name contains p_q, or the MC number starts with its digits;
--- not archived, not do-not-use; 20 by name.
+-- not archived, not do-not-use; 20 by name; with each one's status (the
+-- picker marks a prospect or an inactive customer and lists it after the
+-- active ones).
 create or replace function public.search_load_customers(p_org uuid, p_q text)
-returns table (id uuid, name text, mc_number text)
+returns table (id uuid, name text, mc_number text, status text)
 language plpgsql
 stable
 security definer
@@ -2159,7 +2227,7 @@ begin
     raise exception 'forbidden' using errcode = '42501';
   end if;
   return query
-    select c.id, c.name, c.mc_number
+    select c.id, c.name, c.mc_number, c.status
       from public.customers c
      where c.organization_id = p_org and c.archived_at is null and c.status <> 'do_not_use'
        and (c.name ilike v_like escape '\' or (v_digits <> '' and c.mc_number like v_digits || '%'))
@@ -2323,7 +2391,7 @@ begin
     'public.sync_load_assignment()', 'public.check_load_references()', 'public.check_load_stop_place()', 'public.guard_load_row()', 'public.guard_load_stops()',
     'public.guard_load_charges()', 'public.assign_load_charge_sequence()', 'public.touch_load_on_child_change()', 'public.check_load_state()', 'public.log_load_status_change()',
     'public.lock_load_for_change(uuid, uuid, timestamptz, boolean)', 'public.load_crew_problem(uuid, uuid, uuid, uuid)',
-    'public.set_status_intent(uuid, timestamptz, text, uuid)', 'public.load_like_literal(text)'] loop
+    'public.set_status_intent(uuid, timestamptz, text, uuid)', 'public.load_like_literal(text)', 'public.refuse_archive_on_active_load()'] loop
     if has_function_privilege('anon', f, 'execute') or has_function_privilege('authenticated', f, 'execute') then
       raise exception '0008 behaviour: a client may execute %', f;
     end if;
@@ -2336,7 +2404,7 @@ begin
                          'assign_load_charge_sequence', 'touch_load_on_child_change', 'check_load_state', 'log_load_status_change', 'lock_load_for_change',
                          'load_crew_problem', 'set_status_intent', 'load_like_literal', 'save_load', 'assign_load', 'advance_load',
                          'step_back_load', 'cancel_load', 'set_load_billing_status', 'load_form_options', 'search_load_customers',
-                         'search_load_places', 'load_places_by_id', 'load_filter_customers')
+                         'search_load_places', 'load_places_by_id', 'load_filter_customers', 'refuse_archive_on_active_load')
        and not ('search_path=""' = any (coalesce(p.proconfig, array[]::text[])))
   ) then
     raise exception '0008 behaviour: a function does not pin search_path to empty';
@@ -2348,7 +2416,8 @@ begin
          or (p.proname in ('sync_load_assignment', 'check_load_references', 'check_load_stop_place', 'touch_load_on_child_change', 'check_load_state',
                            'log_load_status_change', 'lock_load_for_change', 'load_crew_problem', 'set_status_intent', 'assign_load',
                            'advance_load', 'step_back_load', 'cancel_load', 'set_load_billing_status', 'load_form_options',
-                           'search_load_customers', 'search_load_places', 'load_places_by_id', 'load_filter_customers') and not p.prosecdef))
+                           'search_load_customers', 'search_load_places', 'load_places_by_id', 'load_filter_customers',
+                           'refuse_archive_on_active_load') and not p.prosecdef))
   ) then
     raise exception '0008 behaviour: security definer flags are not as designed';
   end if;

@@ -5,10 +5,21 @@
 // Field names and actions are shown in plain English for every entity: a
 // label map where one exists, a humanised name otherwise — never a raw column
 // such as dispatcher_member_id, never a bare verb such as "Advance".
+// Stored strings (actions, field keys, kinds) are only ever looked up as own
+// properties or Map keys, so a row whose action is "__proto__" or
+// "constructor" is a plain line too; every line is cut at LINE_MAX characters.
 import { BILLING_STATUSES, LOAD_STATUSES, LOAD_TYPES } from "@/lib/loads/model";
 
-/** Field labels, enum value labels, and (`ref`) the kind of record an id field points at. */
-export type FieldLabels = Record<string, { label: string; options?: readonly { value: string; label: string }[]; ref?: RefKind }>;
+/**
+ * Field labels, enum value labels, (`ref`) the kind of record an id field
+ * points at, and (`hidden`) a key an update row must never speak about.
+ */
+export type FieldLabels = Record<string, { label: string; options?: readonly { value: string; label: string }[]; ref?: RefKind; hidden?: boolean }>;
+
+/** The longest line the feed shows; a longer one (an old free-text action, a long note) ends with "…". */
+export const LINE_MAX = 300;
+
+const clip = (line: string) => (line.length > LINE_MAX ? `${line.slice(0, LINE_MAX - 1)}…` : line);
 
 /** Records whose ids the feed resolves to a name or unit number (the room's own rows only). */
 export type RefKind = "driver" | "truck" | "trailer" | "customer";
@@ -35,8 +46,11 @@ export const LOAD_AUDIT_FIELDS: FieldLabels = {
   notes: { label: "Notes" },
   stops: { label: "Stops" },
   charges: { label: "Charges" },
-  status: { label: "Status", options: LOAD_STATUSES },
-  billing_status: { label: "Billing status", options: BILLING_STATUSES },
+  // Recorded only by their own actions (advance, step_back, cancel, billing_status), whose
+  // rights differ; an update row naming them (a loads editor without accounting could write
+  // one) is not believed: these keys are skipped.
+  status: { label: "Status", hidden: true },
+  billing_status: { label: "Billing status", hidden: true },
 };
 
 /** A team member's row (Settings → Team) as its audit rows name the columns. */
@@ -48,7 +62,15 @@ const MEMBER_AUDIT_FIELDS: FieldLabels = {
 };
 
 /** Labels an entity type brings when its panel passes none. */
-export const DEFAULT_AUDIT_FIELDS: Record<string, FieldLabels> = { load: LOAD_AUDIT_FIELDS, member: MEMBER_AUDIT_FIELDS };
+const DEFAULT_AUDIT_FIELDS = new Map<string, FieldLabels>([
+  ["load", LOAD_AUDIT_FIELDS],
+  ["member", MEMBER_AUDIT_FIELDS],
+]);
+
+/** The labels of `entityType` when its panel passes none (empty for a type without a map). */
+export function defaultAuditFields(entityType: string): FieldLabels {
+  return DEFAULT_AUDIT_FIELDS.get(entityType) ?? {};
+}
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -108,6 +130,7 @@ export function changeLines(changes: unknown, fields: FieldLabels = {}, names: R
   const plain: string[] = [];
   for (const [key, c] of Object.entries(changes)) {
     const f = Object.hasOwn(fields, key) ? fields[key] : undefined;
+    if (f?.hidden) continue;
     const label = f?.label ?? humanizeField(key);
     if (f && (f.options || f.ref) && isObject(c) && "from" in c && "to" in c) {
       const from = valueName(f, c.from, names);
@@ -120,7 +143,7 @@ export function changeLines(changes: unknown, fields: FieldLabels = {}, names: R
     plain.push(inSentence(label));
   }
   if (plain.length) lines.push(`Changed ${plain.join(", ")}`);
-  return lines.length ? lines : ["Changed details"];
+  return lines.length ? lines.map(clip) : ["Changed details"];
 }
 
 const statusName = (v: unknown) => LOAD_STATUSES.find((s) => s.value === v)?.label ?? scalar(v) ?? "unknown";
@@ -162,25 +185,29 @@ export function refKeys(action: string, payload: unknown, fields: FieldLabels): 
   return out;
 }
 
-/** Fixed sentences of actions without a payload worth reading. */
-const ACTION_LINES: Record<string, string> = {
-  create: "Created",
-  archive: "Archived",
-  restore: "Restored",
-  "member.invited": "Invited to the company",
-  "member.activated": "Activated",
-  "member.deactivated": "Deactivated",
-  "member.link_issued": "Issued a new sign-in link",
-  "organization.updated": "Changed company settings",
-  test: "Tested the connection",
-  sync: "Synced with the provider",
-};
+/** Fixed sentences of actions without a payload worth reading (a Map: no inherited keys). */
+const ACTION_LINES = new Map<string, string>([
+  ["create", "Created"],
+  ["archive", "Archived"],
+  ["restore", "Restored"],
+  ["member.invited", "Invited to the company"],
+  ["member.activated", "Activated"],
+  ["member.deactivated", "Deactivated"],
+  ["member.link_issued", "Issued a new sign-in link"],
+  ["organization.updated", "Changed company settings"],
+  ["test", "Tested the connection"],
+  ["sync", "Synced with the provider"],
+]);
 
 /**
  * The lines of one audit row. Never throws: an unknown action is humanised, a
  * payload of an unexpected shape falls back to the action's plain sentence.
  */
 export function feedLines(e: { action: unknown; payload: unknown }, fields: FieldLabels = {}, names: RefNames = new Map()): string[] {
+  return rowLines(e, fields, names).map(clip);
+}
+
+function rowLines(e: { action: unknown; payload: unknown }, fields: FieldLabels, names: RefNames): string[] {
   const action = typeof e.action === "string" && e.action !== "" ? e.action : "changed";
   const p = isObject(e.payload) ? e.payload : {};
   switch (action) {
@@ -209,6 +236,6 @@ export function feedLines(e: { action: unknown; payload: unknown }, fields: Fiel
       return [`${verb} ${kind}${unit}${taken}`];
     }
     default:
-      return [ACTION_LINES[action] ?? humanizeAction(action)];
+      return [ACTION_LINES.get(action) ?? humanizeAction(action)];
   }
 }
