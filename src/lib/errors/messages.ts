@@ -36,6 +36,11 @@ const MESSAGES: Record<string, string> = {
   // ── Phase 1 Task 5: customers ──
   restore_duplicate_mc: "Another active customer already uses this MC number. Change or archive it first, then restore.",
   // ── end Phase 1 Task 5 ──
+  // ── Phase 1 Task 6: places ──
+  coordinates_incomplete: "Enter both latitude and longitude, or neither.",
+  geocoder_off: "Address lookup is off. Enter coordinates by hand.",
+  geocode_no_match: "No match for this address.",
+  // ── end Phase 1 Task 6 ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

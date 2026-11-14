@@ -4,7 +4,7 @@
 -- Rights: read with customers:view, insert and update with customers:edit (the
 -- 0001 helpers). No delete: a customer is archived (archived_at) and restored.
 -- MC numbers are stored as digits only and are unique per room among
--- non-archived customers, so restoring a customer whose MC number was reused
+-- non-archived customers, leading zeros ignored ("0451230" = "451230"), so restoring a customer whose MC number was reused
 -- fails with 23505 on customers_mc_number_active_key. Loads (Phase 2) point at
 -- a customer through (organization_id, customer_id), hence unique (organization_id, id).
 
@@ -37,8 +37,10 @@ create table public.customers (
   unique (organization_id, id)
 );
 
+-- A docket number is a number: "0451230" and "451230" are the same MC, so the
+-- key ignores leading zeros while the stored form stays as entered.
 create unique index customers_mc_number_active_key
-  on public.customers (organization_id, mc_number) where archived_at is null and mc_number is not null;
+  on public.customers (organization_id, ltrim(mc_number, '0')) where archived_at is null and mc_number is not null;
 -- The list's default order (name) within a room.
 create index customers_organization_id_name_idx on public.customers (organization_id, name);
 

@@ -43,7 +43,7 @@ export const MODULES: readonly ModuleDef[] = [
   { key: "trucks", label: "Trucks", group: "fleet", href: "/trucks", icon: "truck", built: true },
   { key: "trailers", label: "Trailers", group: "fleet", href: "/trailers", icon: "trailer", built: false },
   { key: "customers", label: "Customers", group: "company", href: "/customers", icon: "building", built: true },
-  { key: "places", label: "Places", group: "company", href: "/places", icon: "flag", built: false },
+  { key: "places", label: "Places", group: "company", href: "/places", icon: "flag", built: true },
   { key: "accounting", label: "Accounting", group: "backOffice", href: "/accounting", icon: "dollar", built: false },
   { key: "payroll", label: "Payroll", group: "backOffice", href: "/payroll", icon: "wallet", built: false },
   { key: "safety", label: "Safety", group: "backOffice", href: "/safety", icon: "shield", built: false },

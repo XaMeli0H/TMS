@@ -119,3 +119,28 @@ export type Customer = {
   updated_at: string;
 };
 // ── end Phase 1 Task 5 ──
+
+// ── Phase 1 Task 6: places (migration 0007) ──
+import type { OvernightParking } from "@/lib/places/model";
+
+export type Place = {
+  id: string;
+  organization_id: string;
+  name: string;
+  address_line1: string;
+  city: string;
+  state: string;
+  zip: string | null;
+  lat: number | null;
+  lng: number | null;
+  timezone: string;
+  geofence_radius_m: number;
+  is_banned: boolean;
+  overnight_parking: OvernightParking;
+  tags: string[];
+  notes: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+// ── end Phase 1 Task 6 ──

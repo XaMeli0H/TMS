@@ -92,7 +92,7 @@ describe("module catalogue", () => {
   it("MODULES covers every key once, in a fixed order", () => {
     expect(MODULES.map((m) => m.key).sort()).toEqual([...MODULE_KEYS].sort());
     // Exactly the modules whose screens have landed (each task that lands one adds it here).
-    expect(MODULES.filter((m) => m.built).map((m) => m.key)).toEqual(["trucks", "customers"]);
+    expect(MODULES.filter((m) => m.built).map((m) => m.key)).toEqual(["trucks", "customers", "places"]);
     expect(MODULES.find((m) => m.key === "admin")).toMatchObject({ label: "Settings", group: "settings", href: null });
     expect(MODULES.find((m) => m.key === "dispatch")).toMatchObject({ label: "Live map", href: "/live", icon: "pin" });
   });
