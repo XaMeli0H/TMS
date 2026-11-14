@@ -68,6 +68,17 @@ describe("screen cache", () => {
     expect(testCooldownLeft(B, T0 + 1)).toBe(0);
   });
 
+  it("clearRoom drops that room's Test mark only; the 429 waits stay (polish A, item 3)", () => {
+    const k = cacheKey(A, "samsara", "https://api.samsara.com");
+    markTest(A, T0);
+    markTest(B, T0);
+    holdScreen(k, T0 + 30_000);
+    clearRoom(A);
+    expect(testCooldownLeft(A, T0 + 1)).toBe(0);
+    expect(testCooldownLeft(B, T0 + 1)).toBe(TEST_COOLDOWN_MS - 1);
+    expect(screenWaitUntil(k, T0 + 1)).toBe(T0 + 30_000);
+  });
+
   it("stores only the vehicle fields, copied (nothing else the provider sent)", () => {
     const k = cacheKey(A, "samsara", "https://api.samsara.com");
     const odd = [{ externalId: "v-1", name: "n", vin: null, plate: null, extra: "Bearer secret-token" }];

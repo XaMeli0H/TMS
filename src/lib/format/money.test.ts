@@ -25,6 +25,13 @@ describe("formatCents", () => {
 });
 
 describe("parseDollarsToCents", () => {
+  it("refuses a misplaced comma and reads grouped thousands (polish A, item 7: already strict, pinned)", () => {
+    for (const x of ["4,12", "1,2,3", ",5", "1,25", "1 250", "1,2500"]) expect(parseDollarsToCents(x), x).toBeNull();
+    expect(parseDollarsToCents("1,250")).toBe(125000);
+    expect(parseDollarsToCents("12,500.5")).toBe(1250050);
+    expect(parseDollarsToCents("1,250.00")).toBe(125000);
+  });
+
   it("contract values", () => {
     expect(parseDollarsToCents("6,500.5")).toBe(650050);
     expect(parseDollarsToCents("-5")).toBeNull();

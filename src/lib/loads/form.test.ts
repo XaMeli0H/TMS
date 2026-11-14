@@ -106,6 +106,11 @@ describe("parseLoadForm (the window is read in the place's zone, not the room's)
     });
   });
 
+  it("miles with a misplaced comma are refused, grouped thousands are read (polish A, item 7)", () => {
+    expect(parseLoadForm({ ...f, loaded_mi: "4,12", empty_mi: "1,25" }, tz)).toMatchObject({ ok: false, fieldErrors: { loaded_mi: "invalid", empty_mi: "invalid" } });
+    expect(parseLoadForm({ ...f, loaded_mi: "2,443.6", empty_mi: "412" }, tz)).toMatchObject({ ok: true, value: { loaded_mi: 2443.6, empty_mi: 412 } });
+  });
+
   it("missing stops are a form error on stops", () => {
     const g: Record<string, string> = { customer_id: UUID, load_type: "spot" };
     expect(parseLoadForm(g, tz)).toEqual({ ok: false, fieldErrors: { stops: "pickup_required" } });

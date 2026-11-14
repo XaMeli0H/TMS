@@ -280,6 +280,18 @@ describe("LoadCard", () => {
     expect(screen.getAllByText("ETA-X")).toHaveLength(2);
   });
 
+  it("never ellipsizes the load number; the pills wrap beside or below it (polish A, item 1)", () => {
+    card(detail(), EDIT, { headerExtra: <span>Late by 2h 15m</span> });
+    const heading = screen.getByRole("heading", { name: /2611-00184/ });
+    const number = within(heading).getByText("2611-00184");
+    expect(number).not.toHaveClass("truncate");
+    expect(number).toHaveClass("whitespace-nowrap", "flex-none");
+    // Number and pills share one wrapping row, so the pills drop to a second line when they do not fit.
+    const row = number.parentElement as HTMLElement;
+    expect(row).toHaveClass("flex", "flex-wrap");
+    expect(within(row).getByText("Late by 2h 15m")).toBeInTheDocument();
+  });
+
   it("hides Cancel when delivered", () => {
     const { unmount } = card();
     expect(screen.getByRole("link", { name: "Cancel" })).toHaveAttribute("href", `/loads?tab=active&id=${LOAD_ID}&cancel=1`);
@@ -737,7 +749,7 @@ describe("fix round 1: touched means different from the default (ruling 3) and b
   it("an edited time does not carry over to the next step after audit_failed", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
-    vi.mocked(advanceLoad).mockResolvedValueOnce({ error: "audit_failed", values: { id: LOAD_ID, at_local: "2026-11-16T09:15", step: "Arrived at receiver|America/Los_Angeles" }, saved: { id: LOAD_ID, updatedAt: "2026-11-16T17:15:00+00:00" } });
+    vi.mocked(advanceLoad).mockResolvedValueOnce({ error: "audit_failed", values: { id: LOAD_ID, at_local: "2026-11-16T09:15" }, saved: { id: LOAD_ID, updatedAt: "2026-11-16T17:15:00+00:00" } });
     const d = detail();
     const { rerender } = render(<StatusDialog {...statusDialogProps(d, EDIT, ROOM_TZ, HREFS)} />);
     fireEvent.change(screen.getByLabelText(/Pacific time/), { target: { value: "2026-11-16T09:15" } });

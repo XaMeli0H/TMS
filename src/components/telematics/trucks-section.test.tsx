@@ -1,7 +1,7 @@
 // Fix round 1: the Trucks section never replaces the page (ruling 8) and,
 // while the provider asks us to wait, says until when, in the room's zone,
 // with a held list still shown (ruling 1).
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 
 const getMatchSummary = vi.fn();
 vi.mock("@/lib/telematics/queries", () => ({ getMatchSummary: (...a: unknown[]) => getMatchSummary(...a) }));
@@ -36,8 +36,19 @@ describe("TrucksSection", () => {
       throw new Error("Missing the service key: secret-env-value");
     });
     await show();
-    expect(screen.getByText("The sync failed. The next sync will try again.")).toBeTruthy();
+    expect(screen.getByText("Could not load the vehicle list. Reload the page to try again.")).toBeTruthy();
     expect(document.body.innerHTML).not.toContain("secret-env-value");
+  });
+
+  it("has its own sentence for an internal failure; provider errors keep theirs (polish A, item 5)", async () => {
+    getMatchSummary.mockResolvedValue({ error: "internal" });
+    await show();
+    expect(screen.getByText("Could not load the vehicle list. Reload the page to try again.")).toBeTruthy();
+    expect(screen.queryByText("The sync failed. The next sync will try again.")).toBeNull();
+    cleanup();
+    getMatchSummary.mockResolvedValue({ error: "auth" });
+    await show();
+    expect(screen.getByText("Samsara did not accept the token. Create a new read-only API token and paste it here.")).toBeTruthy();
   });
 
   it("says until when the provider asked us to wait, when no list is held", async () => {

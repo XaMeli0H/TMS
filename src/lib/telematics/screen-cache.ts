@@ -11,7 +11,7 @@ import "server-only";
 //   header, a URL or anything else of the request or the response.
 // - A 429 met by this screen holds that key until its Retry-After passes.
 //   It is not written to the connection row: only the sync owns that state.
-// - Test rests 15 s per room.
+// - Test rests 15 s per room; clearRoom (a new token, provider or region) ends the rest.
 //
 // Keys start with the room id, so one room's entries never serve another
 // room, and clearRoom drops a room's lists after its provider, region or
@@ -117,13 +117,15 @@ export function sharedVehicles(key: string, gen: number, load: () => Promise<Tel
 }
 
 /**
- * Drops the room's held lists and calls in flight, and bumps its generation
- * (its provider, region or token changed). Waits stay: they are the provider's.
+ * Drops the room's held lists, calls in flight and Test mark, and bumps its
+ * generation (its provider, region or token changed). Waits stay: they are the provider's.
  */
 export function clearRoom(organizationId: string): void {
   const prefix = `${organizationId}|`;
   for (const k of [...lists.keys()]) if (k.startsWith(prefix)) lists.delete(k);
   for (const k of [...inflight.keys()]) if (k.startsWith(prefix)) inflight.delete(k);
+  // A Test that met the old token (no_token, auth) must not make the fixed one wait (polish A, item 3).
+  tests.delete(organizationId);
   generations.set(organizationId, roomGeneration(organizationId) + 1);
 }
 

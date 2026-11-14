@@ -309,6 +309,21 @@ describe("provider calls from the settings screen (fix round 1)", () => {
     expect(calls.length).toBeGreaterThan(n);
   });
 
+  it("a Test right after the token is fixed calls the provider: clearing the room clears its Test mark (polish A, item 3)", async () => {
+    readRoomToken.mockResolvedValueOnce(null);
+    expect(await probeRoomConnection(ROOM, { fetch, now })).toMatchObject({ error: "no_token" });
+    const n = calls.length;
+    clock = T0 + 2_000;
+    clearRoom(ROOM); // the save wrote a new token
+    expect(await probeRoomConnection(ROOM, { fetch, now })).toMatchObject({ provider: "samsara", report: { vehicles: 3 } });
+    expect(calls.length).toBeGreaterThan(n);
+    // The rest stays: a second Test inside 15 s still rests.
+    const m = calls.length;
+    clock = T0 + 3_000;
+    expect(await probeRoomConnection(ROOM, { fetch, now })).toEqual({ provider: "samsara", error: "test_cooldown" });
+    expect(calls.length).toBe(m);
+  });
+
   it("reports what it probed, so the report is stored only for that connection", async () => {
     expect(await probeRoomConnection(ROOM, { fetch, now })).toMatchObject({ probed: { provider: "samsara", baseUrl: "https://api.samsara.com" } });
   });

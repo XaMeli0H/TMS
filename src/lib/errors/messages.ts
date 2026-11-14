@@ -133,6 +133,8 @@ const MESSAGES: Record<string, string> = {
   invalid_token: "Paste the token exactly as Samsara shows it.",
   telematics_wait: "Samsara asked us to wait. Try again later.",
   telematics_running: "A sync is running. Try again in a moment.",
+  // Polish A, item 5: the Trucks section's own sentence for an internal failure (not the sync's).
+  telematics_trucks_internal: "Could not load the vehicle list. Reload the page to try again.",
   telematics_disabled: "Turn on the connection and save it first.",
   telematics_not_configured: "Save the connection first.",
   telematics_stale_claim: "The settings changed while this sync ran, so its result was not kept. Sync again.",

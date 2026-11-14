@@ -16,6 +16,8 @@ export interface DriverContext {
   /** Simulator only: the room's trucks, drivers and loads. */
   world?: SimWorld;
   sleep?: (ms: number) => Promise<void>;
+  /** Samsara: false reports a 429 at once instead of waiting a short one out and retrying (the settings screen); the sync leaves it out. */
+  retryRateLimit?: boolean;
 }
 
 export function createDriver(

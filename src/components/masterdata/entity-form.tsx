@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useState, type ReactNode } from "react";
+import { useActionState, useEffect, useRef, useState, type ReactNode } from "react";
 import { buttonClass } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { SubmitButton } from "@/components/ui/submit-button";
@@ -21,6 +21,12 @@ const EMPTY: FormState = {};
  * submit button with its own `name`/`value` intent. It comes after Save in tree
  * order, so Save stays the form's default button (Enter in a field always
  * saves), and is shown at the footer's left.
+ *
+ * After a refused save focus goes to the first control marked invalid
+ * (`aria-invalid="true"`, as Field and Combobox mark them) in DOM order; with
+ * none (a form-level error, or errors shown only as text) to the first alert
+ * in the form. Only when a new answer arrives: never on the first render,
+ * after a successful save or on another re-render.
  */
 export function EntityForm({
   action,
@@ -50,14 +56,24 @@ export function EntityForm({
   const current = state.saved ?? saved;
   const postId = current?.id ?? id;
   const postUpdatedAt = current?.updatedAt ?? updatedAt;
+  const formRef = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    const form = formRef.current;
+    if (!form || state === EMPTY) return;
+    if (!state.error && !(state.fieldErrors && Object.keys(state.fieldErrors).length > 0)) return;
+    const target = form.querySelector<HTMLElement>('[aria-invalid="true"]:not(:disabled)') ?? form.querySelector<HTMLElement>('[role="alert"]');
+    if (!target) return;
+    if (target.getAttribute("role") === "alert" && !target.hasAttribute("tabindex")) target.tabIndex = -1;
+    target.focus();
+  }, [state]);
   return (
     <Dialog open title={title} closeHref={closeHref} width="lg">
-      <form action={formAction} noValidate className="flex flex-col gap-4">
+      <form ref={formRef} action={formAction} noValidate className="flex flex-col gap-4">
         {postId ? <input type="hidden" name="id" value={postId} /> : null}
         {postUpdatedAt ? <input type="hidden" name="updated_at" value={postUpdatedAt} /> : null}
         <input type="hidden" name="returnTo" value={returnTo} />
         {state.error ? (
-          <p role="alert" className="m-0 rounded-control border border-line bg-pill-bg px-3 py-2 font-semibold text-pill-fg">
+          <p role="alert" tabIndex={-1} className="m-0 rounded-control border border-line bg-pill-bg px-3 py-2 font-semibold text-pill-fg">
             {errorMessage(state.error)}
           </p>
         ) : null}

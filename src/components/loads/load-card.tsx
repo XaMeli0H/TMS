@@ -86,14 +86,14 @@ export function LoadCard(p: { detail: LoadDetail; can: { edit: boolean; bill: bo
     <DetailPanel
       key={l.id}
       title={
-        <>
-          <span className="truncate">{l.load_number}</span>
+        <span className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+          <span className="flex-none whitespace-nowrap">{l.load_number}</span>
           <span className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] font-normal">
             <StatusLabel value={l.status} options={LOAD_STATUSES} />
             {l.status === "delivered" ? <StatusLabel value={l.billing_status} options={BILLING_STATUSES} /> : null}
             {slots?.headerExtra}
           </span>
-        </>
+        </span>
       }
       closeHref={loadHref(pathname, searchParams, CLOSE)}
       footer={actions.length ? <>{actions}</> : undefined}

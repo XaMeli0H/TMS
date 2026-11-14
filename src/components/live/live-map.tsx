@@ -12,7 +12,8 @@
 // runtime (getComputedStyle) and re-read with the base style when the theme
 // changes. The schematic, which draws the same markers, replaces the map
 // when WebGL fails (final for the page view), when the style, worker or
-// first tiles fail before the first `load`, after three errors within 30
+// first tiles fail before the first `load` (or a theme's new style fails
+// before its `style.load`), after three errors within 30
 // seconds later on (a single failed tile is ignored), or offline. Online
 // again, or on the first refresh tick 5 minutes after a failure, the map is
 // tried again; a failed retry falls back and restarts the wait.
@@ -108,8 +109,11 @@ function setRoute(map: MapLibreMap, route: RouteLines | null) {
 export function LiveMap(p: Props): ReactNode {
   const router = useRouter();
   const container = useRef<HTMLDivElement>(null);
-  /** The one map, its library and the base style theme it was given (minor 1: compared against this, not a closure). */
-  const current = useRef<{ lib: Lib; map: MapLibreMap; theme: MapTheme } | null>(null);
+  /**
+   * The one map, its library and the base style theme it was given (minor 1: compared against this, not a closure).
+   * `swapping`: a theme's style was asked for and its style.load has not come yet.
+   */
+  const current = useRef<{ lib: Lib; map: MapLibreMap; theme: MapTheme; swapping: boolean } | null>(null);
   const markers = useRef(new Map<string, { marker: Marker; el: HTMLButtonElement; data: MapMarker }>());
   const fitted = useRef(false);
   const latest = useRef(p);
@@ -165,24 +169,28 @@ export function LiveMap(p: Props): ReactNode {
           fail("webgl");
           return;
         }
-        current.current = { lib, map, theme };
+        const entry = { lib, map, theme, swapping: false };
+        current.current = entry;
         // The OpenFreeMap style carries the attribution (MAP_ATTRIBUTION); compact, away from the layer bar and the trip strip.
         map.addControl(new lib.AttributionControl({ compact: true }), "top-right");
         // Before the first load an error is the style, the worker or the first
         // tiles: fall back at once. After it, one failed tile or sprite is
-        // noise; only a burst means the tile host is gone.
+        // noise; only a burst means the tile host is gone. An error while a
+        // theme's style is being swapped in is the style failing: there is no
+        // base map left to show, so it falls back at once like an early error.
         let loaded = false;
         let errors: number[] = [];
         map.on("load", () => {
           loaded = true;
         });
         map.on("error", () => {
-          if (!loaded) return fail("tiles");
+          if (!loaded || entry.swapping) return fail("tiles");
           const now = Date.now();
           errors = [...errors.filter((t) => now - t < BURST_MS), now];
           if (errors.length >= BURST_COUNT) fail("tiles");
         });
         map.on("style.load", () => {
+          entry.swapping = false;
           addRouteLayers(map, latest.current.route);
           paintRoute(map);
         });
@@ -222,6 +230,7 @@ export function LiveMap(p: Props): ReactNode {
       const t = currentTheme();
       if (t === c.theme) return;
       c.theme = t;
+      c.swapping = true;
       // A full swap fires style.load, which puts our layers back and repaints them.
       c.map.setStyle(MAP_STYLES[t], { diff: false });
     };

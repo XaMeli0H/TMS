@@ -203,3 +203,18 @@ export async function gridEstimates(organizationId: string, rows: readonly LoadL
     return new Map();
   }
 }
+
+/**
+ * The card's live data on /loads (polish A, item 10): getLoadLiveInfo, or
+ * null when a telematics read fails (logged), so the card renders without its
+ * live additions and every other part of it still works. /live calls
+ * getLoadLiveInfo itself and keeps throwing.
+ */
+export async function cardLiveInfo(organizationId: string, load: LoadListRow, stops: LoadStopView[], now: Date): Promise<Awaited<ReturnType<typeof getLoadLiveInfo>> | null> {
+  try {
+    return await getLoadLiveInfo(organizationId, load, stops, now);
+  } catch (e) {
+    console.error("[live] card live info skipped:", e instanceof Error ? e.message : e);
+    return null;
+  }
+}

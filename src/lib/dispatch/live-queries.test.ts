@@ -33,7 +33,7 @@ vi.mock("@/lib/supabase/server", () => ({
   },
 }));
 
-import { gridEstimates } from "./live-queries";
+import { cardLiveInfo, getLiveData, getLoadLiveInfo, gridEstimates } from "./live-queries";
 
 const ROOM = "11111111-1111-4111-8111-111111111111";
 const rows = Array.from({ length: 450 }, (_, i) => ({ id: `L${i}`, status: "en_route_to_receiver", truck_id: `T${i}`, driver_id: `D${i}` }) as LoadListRow);
@@ -69,6 +69,45 @@ describe("gridEstimates", () => {
     const m = await gridEstimates(ROOM, rows.slice(0, 3), NOW, null);
     expect(m.size).toBe(0);
     expect(log).toHaveBeenCalled();
+    log.mockRestore();
+  });
+});
+
+// Polish A, item 10: the card on /loads degrades like the grid; item 12: /live keeps throwing.
+const ACTIVE = { id: "L1", status: "en_route_to_receiver", truck_id: "T1", driver_id: "D1" } as LoadListRow;
+
+describe("cardLiveInfo (the card on /loads)", () => {
+  it("is null, logged, when the position or hours read fails: the card renders without its live additions", async () => {
+    for (const t of ["truck_positions", "driver_hos"]) {
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      failTable = t;
+      expect(await cardLiveInfo(ROOM, ACTIVE, [], NOW)).toBeNull();
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("[live]"), expect.anything());
+      log.mockRestore();
+    }
+  });
+
+  it("is the live info when the reads succeed, bound to the room", async () => {
+    expect(await cardLiveInfo(ROOM, ACTIVE, [], NOW)).toEqual({ estimate: null, hos: null, position: null });
+    expect(calls.map((c) => c.table).sort()).toEqual(["driver_hos", "truck_positions"]);
+    expect(calls.every((c) => c.eq.some(([k, v]) => k === "organization_id" && v === ROOM))).toBe(true);
+  });
+});
+
+describe("/live keeps throwing on a failed telematics read (it is that screen's data)", () => {
+  it("getLiveData rejects when the live trucks read fails", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    failTable = "live_truck_list";
+    await expect(getLiveData(ROOM, "America/Chicago", NOW)).rejects.toThrow("live trucks read failed");
+    log.mockRestore();
+  });
+
+  it("getLoadLiveInfo (the card on /live) rejects when the position or hours read fails", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    failTable = "truck_positions";
+    await expect(getLoadLiveInfo(ROOM, ACTIVE, [], NOW)).rejects.toThrow("position read failed");
+    failTable = "driver_hos";
+    await expect(getLoadLiveInfo(ROOM, ACTIVE, [], NOW)).rejects.toThrow("hours read failed");
     log.mockRestore();
   });
 });

@@ -13,7 +13,8 @@ const TD = "border-b border-line2 px-2 py-1.5 align-top";
 
 /** The Trucks section's text when the live vehicle list could not be read. */
 export function matchErrorText(code: string): string {
-  return code === "not_configured" ? "Save a connection to see how your trucks match the provider's vehicles." : errorMessage(`telematics_${code}`);
+  if (code === "not_configured") return "Save a connection to see how your trucks match the provider's vehicles.";
+  return errorMessage(code === "internal" ? "telematics_trucks_internal" : `telematics_${code}`);
 }
 
 /**

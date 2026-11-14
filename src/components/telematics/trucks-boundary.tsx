@@ -18,7 +18,7 @@ export class TrucksBoundary extends Component<{ children: ReactNode }, { failed:
   }
 
   render(): ReactNode {
-    if (this.state.failed) return <p className="m-0 text-text2">{errorMessage("telematics_internal")}</p>;
+    if (this.state.failed) return <p className="m-0 text-text2">{errorMessage("telematics_trucks_internal")}</p>;
     return this.props.children;
   }
 }

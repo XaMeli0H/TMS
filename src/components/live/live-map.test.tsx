@@ -367,4 +367,30 @@ describe("LiveMap fallback rules", () => {
     act(() => document.documentElement.setAttribute("data-theme", "light"));
     await waitFor(() => expect(lib.state.styles).toEqual(["https://tiles.openfreemap.org/styles/positron"]));
   });
+  it("a style that fails to load after a theme change falls back like an early error; the retry uses the current theme (polish A, item 11)", async () => {
+    await loadedMap();
+    act(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await waitFor(() => expect(lib.state.styles).toEqual(["https://tiles.openfreemap.org/styles/dark"]));
+    // MapLibre reports the failed style fetch as one error event; style.load never comes.
+    act(() => last().fire("error", { error: new Error("style fetch failed") }));
+    expect(await screen.findByText(SCHEMATIC)).toBeInTheDocument();
+    expect(screen.getByText("The map will be retried in a few minutes.")).toBeInTheDocument();
+    expect(lib.state.alive).toBe(0);
+    // The same retry rules: online at once (or the tick 5 minutes on), with one instance, in the theme of that moment.
+    goOnline();
+    await waitFor(() => expect(lib.state.created).toBe(2));
+    expect(last().style).toMatch(/dark$/);
+    expect(lib.state.maxAlive).toBe(1);
+  });
+
+  it("after the swapped style loads, a single tile error is noise again", async () => {
+    await loadedMap();
+    act(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await waitFor(() => expect(lib.state.styles).toHaveLength(1));
+    act(() => last().fire("style.load"));
+    at(60_000);
+    tileError();
+    expect(screen.queryByText(SCHEMATIC)).toBeNull();
+    expect(lib.state.removed).toBe(0);
+  });
 });

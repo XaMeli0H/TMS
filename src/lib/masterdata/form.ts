@@ -44,7 +44,8 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ZIP_RE = /^\d{5}(-\d{4})?$/;
 const VIN_RE = /^[A-HJ-NPR-Z0-9]{17}$/;
 const INT_RE = /^-?\d+$/;
-const DECIMAL_RE = /^-?(\d+(\.\d*)?|\.\d+)$/;
+/** A comma only between groups of three digits in the whole part ("12,500.5"); "4,12" is not a number. */
+const DECIMAL_RE = /^-?((\d{1,3}(,\d{3})+|\d+)(\.\d*)?|\.\d+)$/;
 
 type Value = string | number | boolean | string[] | null;
 type Outcome = { value: Value } | { error: string };
@@ -88,8 +89,8 @@ function parseField(spec: FieldSpec, input: string): Outcome {
       return n < spec.min || n > spec.max ? { error: "out_of_range" } : { value: n };
     }
     case "decimal": {
+      if (!DECIMAL_RE.test(s)) return { error: "invalid" };
       const t = s.replace(/,/g, "");
-      if (!DECIMAL_RE.test(t)) return { error: "invalid" };
       const f = 10 ** spec.scale;
       const n = Math.round(Number(t) * f) / f;
       return n < spec.min || n > spec.max ? { error: "out_of_range" } : { value: n };

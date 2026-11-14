@@ -170,6 +170,57 @@ describe("assignLoad", () => {
   });
 });
 
+describe("assignLoad with the crew the load already has (polish A, item 8)", () => {
+  const TRUCK = "66666666-6666-4666-8666-666666666666";
+  const TRAILER = "77777777-7777-4777-8777-777777777777";
+  const crew = (patch: Record<string, unknown> = {}) => ({ data: { driver_id: DRIVER, truck_id: TRUCK, trailer_id: TRAILER, updated_at: UPDATED, ...patch }, error: null });
+  const posted = (extra: Record<string, string> = {}) => form({ driver_id: DRIVER, truck_id: TRUCK, trailer_id: TRAILER, ...extra });
+
+  it("closes the dialog as after a save, without the database function and without an audit row", async () => {
+    tableResults.load_list = [crew()];
+    await expect(assignLoad({}, posted())).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(rpc).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
+    expect(revalidatePath).toHaveBeenCalled();
+    expect(redirect).toHaveBeenCalledTimes(1);
+    const roomFilters = eqCalls.filter(([c]) => c === "organization_id");
+    expect(roomFilters.length).toBeGreaterThan(0);
+    expect(roomFilters.every(([, v]) => v === ROOM)).toBe(true);
+  });
+
+  it("an empty crew on a load without one is unchanged too", async () => {
+    tableResults.load_list = [crew({ driver_id: null, truck_id: null, trailer_id: null })];
+    await expect(assignLoad({}, form({ driver_id: "", truck_id: "", trailer_id: "" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(rpc).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("any one unit different goes through the database function and is audited", async () => {
+    for (const extra of [{ trailer_id: "" }, { truck_id: "" }, { driver_id: "" }, { trailer_id: "88888888-8888-4888-8888-888888888888" }] as Record<string, string>[]) {
+      rpc.mockClear();
+      audit.mockClear();
+      tableResults.load_list = [crew()];
+      await expect(assignLoad({}, posted(extra))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+      expect(rpc).toHaveBeenCalledWith("assign_load", expect.objectContaining({ p_load_id: LOAD, p_expected_updated_at: UPDATED }));
+      expect(audit).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("a stale form with the same crew still reaches the database function (its stale check answers)", async () => {
+    tableResults.load_list = [crew({ updated_at: "2026-11-16T15:05:00.000001+00:00" })];
+    rpcResult = { data: null, error: { code: "P0001", message: "stale_record" } };
+    expect(await assignLoad({}, posted())).toMatchObject({ error: "stale_record" });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("a failed read changes nothing: the database function is called as before", async () => {
+    tableResults.load_list = [{ data: null, error: { message: "boom" } }];
+    await expect(assignLoad({}, posted())).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(rpc).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("revalidation of the page the action came from (Phase 3, /live)", () => {
   it("an action posted from /live revalidates /live as well as /loads", async () => {
     tableResults.load_list = [current()];

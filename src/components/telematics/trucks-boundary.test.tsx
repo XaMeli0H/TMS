@@ -24,8 +24,30 @@ describe("TrucksBoundary", () => {
       spy.mockRestore();
     }
     expect(screen.getByText(matchErrorText("internal"))).toBeTruthy();
+    expect(screen.getByText("Could not load the vehicle list. Reload the page to try again.")).toBeTruthy();
     expect(screen.getByText("Connection")).toBeTruthy();
     expect(document.body.innerHTML).not.toContain("secret-detail");
+  });
+
+  it("gives the section a fresh try when the page re-renders it under a new key (polish A, item 2)", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let view: ReturnType<typeof render>;
+    try {
+      view = render(
+        <TrucksBoundary key="v1">
+          <Broken />
+        </TrucksBoundary>,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(screen.getByText(matchErrorText("internal"))).toBeTruthy();
+    view.rerender(
+      <TrucksBoundary key="v2">
+        <p>3 of 3 trucks matched</p>
+      </TrucksBoundary>,
+    );
+    expect(screen.getByText("3 of 3 trucks matched")).toBeTruthy();
   });
 
   it("renders its children when nothing throws", () => {

@@ -13,7 +13,7 @@ import { buttonClass } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
-import { getLoadLiveInfo, gridEstimates } from "@/lib/dispatch/live-queries";
+import { cardLiveInfo, gridEstimates } from "@/lib/dispatch/live-queries";
 import { loadTablePrefs } from "@/lib/grid/prefs";
 import { parseGridState } from "@/lib/grid/url-state";
 import { LOAD_LIST } from "@/lib/loads/list";
@@ -77,7 +77,8 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
   let card: ReactNode = null;
   if (openId) {
     const detail = await getLoadDetail(organizationId, openId);
-    const live = detail ? await getLoadLiveInfo(organizationId, detail.load, detail.stops, now) : null;
+    // A failed telematics read leaves the card without its live additions (logged), like the grid's cells.
+    const live = detail ? await cardLiveInfo(organizationId, detail.load, detail.stops, now) : null;
     const at = detail ? currentStopIndex(detail.stops) : null;
     const current = detail && at !== null ? detail.stops[at] : null;
     card = detail ? (

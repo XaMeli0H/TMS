@@ -494,3 +494,51 @@ describe("fix round 1", () => {
     expect(screen.getByText("Reads as", { exact: false })).toHaveClass("sr-only");
   });
 });
+
+// Polish A, item 6: EntityForm moves focus to the first field with an error (DOM order)
+// after a refused save; the load form's rows and pickers take part without opting out.
+describe("LoadForm focus after a refused save", () => {
+  it("a row field before a later one: the first error in DOM order", async () => {
+    const { form } = renderForm();
+    answers = [{ fieldErrors: { "charges.0.amount": "invalid_money", weight_lb: "invalid", "stops.1.end_local": "window_end_before_start" } }];
+    await submit(form());
+    expect(document.activeElement).toBe(byId("stops.1.end_local"));
+  });
+
+  it("the customer picker when it comes first", async () => {
+    const { form } = renderForm();
+    answers = [{ fieldErrors: { weight_lb: "invalid", "stops.0.place_id": "required", customer_id: "required" } }];
+    await submit(form());
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Customer" }));
+  });
+
+  it("a row picker (a stop's place)", async () => {
+    const { form } = renderForm();
+    answers = [{ fieldErrors: { "charges.0.amount": "invalid_money", "stops.0.place_id": "required" } }];
+    await submit(form());
+    expect(document.activeElement).toBe(byId("stops.0.place_id"));
+  });
+
+  it("a plain text input (weight)", async () => {
+    const { form } = renderForm();
+    answers = [{ fieldErrors: { weight_lb: "invalid" } }];
+    await submit(form());
+    expect(document.activeElement).toBe(byId("weight_lb"));
+  });
+
+  it("only errors without a field: the alert that lists them", async () => {
+    const { form } = renderForm();
+    answers = [{ fieldErrors: { "stops.1.id": "invalid" } }];
+    await submit(form());
+    expect(document.activeElement).toBe(screen.getByText(`Stop 2: ${errorMessage("invalid")}`).closest("[role=alert]"));
+  });
+
+  it("a stop added after a refused save takes focus as before (the editor's own focus is not fought)", async () => {
+    const { form } = renderForm();
+    answers = [{ fieldErrors: { weight_lb: "invalid" } }];
+    await submit(form());
+    expect(document.activeElement).toBe(byId("weight_lb"));
+    fireEvent.click(screen.getByRole("button", { name: "Add delivery" }));
+    expect(document.activeElement?.id).toMatch(/^stops\.\d\./);
+  });
+});

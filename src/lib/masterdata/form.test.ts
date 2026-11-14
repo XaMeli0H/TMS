@@ -13,6 +13,25 @@ const s = {
 } as const;
 
 describe("parseForm", () => {
+  it("decimal: a comma only as a thousands separator in groups of three; anything else is invalid (polish A, item 7)", () => {
+    const d = { x: { kind: "decimal", min: -1e9, max: 1e9, scale: 2 } } as const;
+    const read = (x: string) => parseForm({ x }, d);
+    for (const [input, value] of [
+      ["1,250", 1250],
+      ["12,500.5", 12500.5],
+      ["1250", 1250],
+      ["1,250.00", 1250],
+      ["1,234,567.8", 1234567.8],
+      ["-1,250", -1250],
+      ["-5", -5],
+      [".5", 0.5],
+      ["5.", 5],
+    ] as const)
+      expect(read(input), input).toEqual({ ok: true, value: { x: value } });
+    for (const input of ["4,12", "1,2,3", ",5", "1,25", "1 250", "12,50.5", "1250,000", "1,250,", "1,,250", "1,2500"]) expect(read(input), input).toEqual({ ok: false, fieldErrors: { x: "invalid" } });
+    expect(read("")).toEqual({ ok: true, value: { x: null } });
+  });
+
   it("normalises valid input", () => {
     expect(
       parseForm({ unit: " t-1041 ", st: " il ", y: "2022", odo: "412,345.67", vin: "1fujhhdr2nlmk1234", d: "2027-02-28", ph: "(312) 555-0143", tg: "Dock, dock , Night" }, s),

@@ -1,6 +1,10 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { FormState } from "@/lib/masterdata/form";
-import { EntityForm } from "./entity-form";
+import { Combobox } from "@/components/ui/combobox";
+import { Field } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
+import { EntityForm, formHelpers } from "./entity-form";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 
@@ -94,5 +98,114 @@ describe("EntityForm under a per-row key", () => {
     view.rerender(form("row-2", "row-2", "u0"));
     await submit();
     expect(posted[1]).toEqual({ id: "row-2", updatedAt: "u0" });
+  });
+});
+
+// Polish A, item 6: after a refused save focus goes to the first field with an error
+// (DOM order); a form-level error without a field error focuses the alert. Never on the
+// first render, never after a successful save, never on an unrelated re-render.
+describe("EntityForm focus after a refused save", () => {
+  function Fields({ s }: { s: FormState }) {
+    const f = formHelpers(s);
+    return (
+      <>
+        <Field label="Name" name="name" error={f.error("name")}>
+          <Input name="name" defaultValue={f.value("name")} />
+        </Field>
+        <Field label="Status" name="status" error={f.error("status")}>
+          <Select name="status" defaultValue={f.value("status")}>
+            <option value="active">Active</option>
+            <option value="inactive">Inactive</option>
+          </Select>
+        </Field>
+        <Combobox name="home_id" label="Home" value={null} options={[{ value: "h1", label: "Columbus" }]} error={f.error("home_id")} />
+        <Field label="Notes" name="notes" error={f.error("notes")}>
+          <Input name="notes" defaultValue={f.value("notes")} />
+        </Field>
+      </>
+    );
+  }
+
+  function setup(answers: FormState[], extra?: string) {
+    const action = vi.fn(async (): Promise<FormState> => answers.shift() ?? {});
+    const ui = (label: string) => (
+      <EntityForm action={action} title={label} closeHref="/things" returnTo="/things">
+        {(s) => <Fields s={s} />}
+      </EntityForm>
+    );
+    const view = render(ui(extra ?? "Thing"));
+    return { view, ui };
+  }
+
+  async function submit() {
+    await act(async () => {
+      fireEvent.submit(screen.getByRole("button", { name: "Save" }).closest("form")!);
+    });
+  }
+
+  it("does not move focus on the first render", () => {
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    outside.focus();
+    setup([]);
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
+  });
+
+  it("a text input: the first field with an error in DOM order, not the first key", async () => {
+    setup([{ fieldErrors: { notes: "too_long", name: "required" }, values: { name: "", notes: "x" } }]);
+    await submit();
+    expect(document.activeElement).toBe(document.getElementById("name"));
+  });
+
+  it("a select", async () => {
+    setup([{ fieldErrors: { notes: "too_long", status: "invalid" }, values: {} }]);
+    await submit();
+    expect(document.activeElement).toBe(document.getElementById("status"));
+    expect(document.activeElement?.tagName).toBe("SELECT");
+  });
+
+  it("a picker: its text box, without opening the list", async () => {
+    setup([{ fieldErrors: { notes: "too_long", home_id: "required" }, values: {} }]);
+    await submit();
+    const box = screen.getByRole("combobox", { name: "Home" });
+    expect(document.activeElement).toBe(box);
+    expect(box).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("a form-level error without a field error focuses the alert", async () => {
+    setup([{ error: "stale_record", values: {} }]);
+    await submit();
+    expect(document.activeElement).toBe(screen.getByRole("alert"));
+  });
+
+  it("does not move focus after a successful save", async () => {
+    setup([{}]);
+    const notes = document.getElementById("notes") as HTMLInputElement;
+    notes.focus();
+    await submit();
+    expect(document.activeElement).toBe(notes);
+  });
+
+  it("does not take focus back on an unrelated re-render while the user types in another field", async () => {
+    const { view, ui } = setup([{ fieldErrors: { name: "required" }, values: {} }]);
+    await submit();
+    expect(document.activeElement).toBe(document.getElementById("name"));
+    const notes = document.getElementById("notes") as HTMLInputElement;
+    notes.focus();
+    fireEvent.change(notes, { target: { value: "typing" } });
+    view.rerender(ui("Thing, re-rendered"));
+    expect(document.activeElement).toBe(notes);
+  });
+
+  it("moves focus again on each refused save", async () => {
+    setup([
+      { fieldErrors: { name: "required" }, values: {} },
+      { fieldErrors: { status: "invalid" }, values: {} },
+    ]);
+    await submit();
+    expect(document.activeElement).toBe(document.getElementById("name"));
+    await submit();
+    expect(document.activeElement).toBe(document.getElementById("status"));
   });
 });
