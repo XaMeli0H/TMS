@@ -1,0 +1,69 @@
+// The team table's rows, filters and order. Pure: the page loads the room's
+// members (a short list) and shapes them here; the URL holds the state (spec 5.7).
+import { filterSchemas } from "@/lib/grid/url-state";
+import type { FilterDef, GridSchema, GridState } from "@/lib/grid/types";
+import type { ModuleAccess } from "@/lib/rights/modules";
+import type { AccountState } from "./invite-policy";
+
+export type MemberStatus = "active" | "invited" | "deactivated";
+
+export type TeamMember = {
+  /** organization_members.id */
+  id: string;
+  userId: string;
+  name: string;
+  email: string;
+  title: string | null;
+  isOwner: boolean;
+  isActive: boolean;
+  moduleAccess: ModuleAccess;
+  status: MemberStatus;
+  lastSignInAt: string | null;
+  updatedAt: string;
+  /** Invite facts for "New invite link" (relinkDecision), from the directory. */
+  account: AccountState;
+};
+
+export const STATUS_LABEL: Record<MemberStatus, string> = { active: "Active", invited: "Invited", deactivated: "Deactivated" };
+
+export const TEAM_FILTERS: FilterDef[] = [
+  { key: "status", label: "Status", type: "enum", options: (Object.keys(STATUS_LABEL) as MemberStatus[]).map((v) => ({ value: v, label: STATUS_LABEL[v] })) },
+];
+
+export const TEAM_SCHEMA: GridSchema = {
+  sortable: ["name", "email", "title", "status", "last_sign_in"],
+  filters: filterSchemas(TEAM_FILTERS),
+  defaultSort: { key: "name", dir: "asc" },
+};
+
+/** Deactivated wins; then "invited" while this room holds the account's pending claim (isInvitePending). */
+export function memberStatus(isActive: boolean, invitePending: boolean): MemberStatus {
+  if (!isActive) return "deactivated";
+  return invitePending ? "invited" : "active";
+}
+
+const ORDER: Record<MemberStatus, number> = { active: 0, invited: 1, deactivated: 2 };
+
+function sortValue(m: TeamMember, key: string): string | number {
+  if (key === "email") return m.email.toLowerCase();
+  if (key === "title") return (m.title ?? "").toLowerCase();
+  if (key === "status") return ORDER[m.status];
+  if (key === "last_sign_in") return m.lastSignInAt ? Date.parse(m.lastSignInAt) : 0;
+  return (m.name || m.email).toLowerCase();
+}
+
+/** Rows matching the state's status filter and quick search, in its order (ties by email, then id). */
+export function viewTeam(rows: TeamMember[], state: GridState): TeamMember[] {
+  const statuses = state.filters.enums.status;
+  const q = state.q.trim().toLowerCase();
+  const out = rows.filter((m) => (!statuses || statuses.includes(m.status)) && (!q || `${m.name} ${m.email} ${m.title ?? ""}`.toLowerCase().includes(q)));
+  const key = state.sort?.key ?? "name";
+  const dir = state.sort?.dir === "desc" ? -1 : 1;
+  return out.sort((a, b) => {
+    const x = sortValue(a, key);
+    const y = sortValue(b, key);
+    if (x < y) return -dir;
+    if (x > y) return dir;
+    return a.email < b.email ? -1 : a.email > b.email ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+}

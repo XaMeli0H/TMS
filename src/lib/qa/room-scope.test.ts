@@ -172,6 +172,8 @@ const ROOM_EXEMPT: Record<string, string> = {
     "the session reads the user's own memberships in every room (by user_id) to choose the active room; writes go through the service client",
   user_table_prefs:
     "personal column prefs, always selected by user_id and room; table-prefs.ts binds the room with .match({ …, organization_id }), which the chain rule does not read",
+  invite_claims:
+    "service key only (no grants to signed-in users); read by claim id, email or link hash inside the invite flow in src/lib/platform/ and the 0001c functions, never listed per room",
 };
 
 const MIGRATIONS = "supabase/migrations";

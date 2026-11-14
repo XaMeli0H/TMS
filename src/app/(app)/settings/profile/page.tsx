@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import { TopBar } from "@/components/shell/top-bar";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { signOut } from "@/lib/actions/auth";
 import { requireSession } from "@/lib/auth/guards";
@@ -16,27 +15,24 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
-/** The user's own settings; the landing page until modules exist. */
+/** The user's own settings; the landing page until modules exist. The top bar comes from the settings layout. */
 export default async function ProfilePage() {
   const s = await requireSession();
   return (
-    <>
-      <TopBar title="Settings" />
-      <div className="min-h-0 flex-1 overflow-auto px-[18px] py-2">
-        <div className="flex max-w-[480px] flex-col">
-          <Section title="Profile">
-            <ProfileForm fullName={s.profile.full_name} email={s.email} />
-          </Section>
-          <Section title="Theme">
-            <ThemePicker value={s.profile.theme} />
-          </Section>
-          <Section title="Session">
-            <form action={signOut}>
-              <SubmitButton variant="secondary">Sign out</SubmitButton>
-            </form>
-          </Section>
-        </div>
+    <div className="min-h-0 flex-1 overflow-auto px-[18px] py-2">
+      <div className="flex max-w-[480px] flex-col">
+        <Section title="Profile">
+          <ProfileForm fullName={s.profile.full_name} email={s.email} />
+        </Section>
+        <Section title="Theme">
+          <ThemePicker value={s.profile.theme} />
+        </Section>
+        <Section title="Session">
+          <form action={signOut}>
+            <SubmitButton variant="secondary">Sign out</SubmitButton>
+          </form>
+        </Section>
       </div>
-    </>
+    </div>
   );
 }

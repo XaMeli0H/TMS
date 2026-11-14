@@ -7,6 +7,7 @@ import { ActionError } from "@/lib/actions/action-error";
 import { COOKIE } from "@/lib/auth/cookies";
 import { requireSession } from "@/lib/auth/guards";
 import { cleanName, isThemeChoice, parseNavMode, roomVerdict } from "@/lib/shell/choices";
+import { cookieOptions, writeActiveRoomCookie } from "@/lib/shell/cookie-options";
 import { createClient } from "@/lib/supabase/server";
 import type { ThemeChoice } from "@/lib/theme/theme";
 
@@ -14,13 +15,7 @@ import type { ThemeChoice } from "@/lib/theme/theme";
 // and the profile name. Personal preferences, not room data: they run under
 // requireSession and are not audited (AGENTS.md).
 
-const YEAR = 60 * 60 * 24 * 365;
 const MAX_NAME = 120;
-
-/** UI cookies (sidebar, theme) are read by nothing but the server render; not httpOnly is acceptable. */
-function cookieOptions(httpOnly: boolean) {
-  return { path: "/", sameSite: "lax" as const, maxAge: YEAR, secure: process.env.NODE_ENV === "production", httpOnly };
-}
 
 /** Only a room the user is an active member of, or any non-archived room for a platform admin. */
 export async function setActiveOrg(organizationId: string): Promise<void> {
@@ -38,7 +33,7 @@ export async function setActiveOrg(organizationId: string): Promise<void> {
   if (verdict === "invalid") throw new ActionError("invalid_input");
   if (verdict !== "ok") throw new ActionError("forbidden");
 
-  (await cookies()).set(COOKIE.activeOrg, organizationId, cookieOptions(true));
+  await writeActiveRoomCookie(organizationId);
   // The page in hand may not exist in the new room: start from its home.
   redirect("/");
 }

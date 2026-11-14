@@ -27,7 +27,8 @@ const ALLOW: Record<string, string> = {
   "auth.ts:signIn": "runs before there is a session: it creates one",
   "auth.ts:signOut": "ends the caller's own session; harmless without one",
   "auth.ts:setInitialPassword": "runs on the invite or recovery session from /auth/callback, before the user has a room; checks the session's link freshness itself",
-  "auth.ts:continueFromLink": "runs before there is a session: it verifies an invite or recovery token and creates one",
+  "auth.ts:continueFromLink": "runs before there is a session: step 1 of a one-time link (prepares the account it names)",
+  "auth.ts:finishFromLink": "runs before there is a session: step 2 of a one-time link (opens the account it names and creates the session)",
 };
 
 type FunctionNode = ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction;

@@ -71,6 +71,40 @@ describe("checkGrant", () => {
   it("reports the first offending module in catalogue order", () => {
     expect(checkGrant({ is_owner: false, module_access: {} }, { reports: "view", loads: "view" })).toEqual({ ok: false, module: "loads" });
   });
+
+  describe("with the member's previous rights", () => {
+    const granter = { is_owner: false, module_access: { loads: "view" as const } };
+
+    it("keeping a level above the granter's own is a harmless re-save", () => {
+      expect(checkGrant(granter, { loads: "edit", payroll: "edit" }, { loads: "edit", payroll: "edit" })).toEqual({ ok: true });
+    });
+
+    it("lowering or removing is always allowed", () => {
+      expect(checkGrant(granter, { loads: "view" }, { loads: "edit", payroll: "edit" })).toEqual({ ok: true });
+      expect(checkGrant(granter, {}, { loads: "edit", admin: "edit" })).toEqual({ ok: true });
+    });
+
+    it("an increase is still checked against the granter's ceiling", () => {
+      expect(checkGrant(granter, { loads: "edit", payroll: "edit" }, { payroll: "edit" })).toEqual({ ok: false, module: "loads" });
+      expect(checkGrant(granter, { payroll: "edit" }, { payroll: "view" })).toEqual({ ok: false, module: "payroll" });
+      expect(checkGrant(granter, { loads: "view", trucks: "view" }, { loads: "edit" })).toEqual({ ok: false, module: "trucks" });
+    });
+
+    it("an increase up to the granter's level is fine", () => {
+      expect(checkGrant(granter, { loads: "view", payroll: "edit" }, { payroll: "edit" })).toEqual({ ok: true });
+    });
+
+    it("no previous behaves as before (everything requested counts as new)", () => {
+      expect(checkGrant(granter, { loads: "edit" }, undefined)).toEqual({ ok: false, module: "loads" });
+      expect(checkGrant(granter, { loads: "edit" }, {})).toEqual({ ok: false, module: "loads" });
+    });
+
+    it("owner and admin:edit still grant anything", () => {
+      const all = Object.fromEntries(MODULE_KEYS.map((k) => [k, "edit"]));
+      expect(checkGrant({ is_owner: true, module_access: {} }, all, {})).toEqual({ ok: true });
+      expect(checkGrant({ is_owner: false, module_access: { admin: "edit" } }, all, {})).toEqual({ ok: true });
+    });
+  });
 });
 
 describe("sanitizeModuleAccess", () => {

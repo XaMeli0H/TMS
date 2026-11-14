@@ -10,6 +10,7 @@ export const metadata: Metadata = { title: "Sign in · TMS" };
 
 const NOTICES: Record<string, string> = {
   link_invalid: "This link is invalid or has expired. Ask your admin for a new one.",
+  link_failed: "This link could not be used. Ask your admin for a new one.",
 };
 const OUTAGE = "We could not check your session right now. You can still try to sign in.";
 
