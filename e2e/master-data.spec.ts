@@ -19,7 +19,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { DEMO_MASTER_DATA, OTHER_ROOM_MASTER_DATA } from "../scripts/seed-data/master-data";
 import { todayIn } from "../src/lib/format/datetime";
-import { alertWith, expectAccessibleBasics, expectRefused, HOMES, parseCsv, PROFILE, sidebarGroups, signIn, unique, watchPage } from "./helpers";
+import { alertWith, enterRoomAsPlatformAdmin, expectAccessibleBasics, expectRefused, HOMES, parseCsv, PROFILE, sidebarGroups, signIn, unique, USERS, watchPage } from "./helpers";
 
 const TZ = "America/Chicago"; // Demo Carrier's zone (scripts/seed-data/foundation.ts)
 const SEEDED_TRUCKS = DEMO_MASTER_DATA.trucks.map((t) => t.unit_number);
@@ -122,6 +122,31 @@ async function restoreHolders(page: Page): Promise<void> {
   await ensureHolds(page, "D-101", "trailer", "27721");
 }
 
+/**
+ * Archive through the panel's confirmation (final review C-I5): Archive is a
+ * link that opens the dialog named after the record; its Archive button
+ * archives, and the panel then offers Restore.
+ */
+async function archiveConfirmed(page: Page, panel: Locator, title: string): Promise<void> {
+  await panel.getByRole("link", { name: "Archive", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: title });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Archive" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "Restore" })).toBeVisible();
+}
+
+/** What archiving a truck does, as the confirmation says it (src/components/masterdata/archive-control.tsx). */
+const TRUCK_ARCHIVE_CONSEQUENCE = "If a driver holds it, it is released. It leaves the live map. Restore brings the truck back, not the driver assignment.";
+
+/**
+ * A truck on a seeded load under way that no test moves: D-104's own truck
+ * (D-104 is on the road in the seed, scripts/seed-data/loads.ts; the tests
+ * here move only D-101's, D-102's and D-110's units).
+ */
+const BUSY_DRIVER = "D-104";
+const BUSY_TRUCK = DEMO_MASTER_DATA.assignments.find((a) => a.driverNumber === BUSY_DRIVER && a.assetType === "truck" && a.endedDaysAgo === null)!.unitNumber;
+
 /** The seed's vendor of a truck (DEMO_MASTER_DATA). */
 const seedVendor = (unit: string) => DEMO_MASTER_DATA.trucks.find((t) => t.unit_number === unit)!.vendor ?? "";
 
@@ -213,8 +238,7 @@ test.describe("the dispatcher (edit on the master-data modules)", () => {
     const panel = page.getByRole("complementary", { name: `Truck ${unit}` });
     await expect(panel).toBeVisible();
 
-    await panel.getByRole("button", { name: "Archive" }).click();
-    await expect(panel.getByRole("button", { name: "Restore" })).toBeVisible();
+    await archiveConfirmed(page, panel, `Archive truck ${unit}`);
     await page.goto(`/trucks?tab=archived&q=${unit}`);
     await expect(rows(page).filter({ hasText: unit })).toHaveCount(1);
     await page.goto(`/trucks?tab=all&q=${unit}`);
@@ -224,14 +248,61 @@ test.describe("the dispatcher (edit on the master-data modules)", () => {
       await page.goto(`/trucks?tab=archived&q=${unit}`);
       return rows(page).filter({ hasText: unit });
     })()), `Truck ${unit}`);
+    // Restore needs no confirmation (final review C-I5): one click, and Archive is offered again.
     await archived.getByRole("button", { name: "Restore" }).click();
-    await expect(archived.getByRole("button", { name: "Archive" })).toBeVisible();
+    await expect(archived.getByRole("link", { name: "Archive", exact: true })).toBeVisible();
     await expect(await rowOf(page, "/trucks", unit)).toContainText(unit);
 
     // Leave the seed's counts as they were.
     const again = await openPanel(page, await rowOf(page, "/trucks", unit), `Truck ${unit}`);
-    await again.getByRole("button", { name: "Archive" }).click();
-    await expect(again.getByRole("button", { name: "Restore" })).toBeVisible();
+    await archiveConfirmed(page, again, `Archive truck ${unit}`);
+  });
+
+  test("archive asks first: Cancel keeps the truck, the confirmation archives it; a truck on an active seeded load is refused with the load's number", async ({ page }) => {
+    await signIn(page, "dispatch");
+    const unit = uniqueUnit("arc");
+    await page.goto("/trucks?new=1");
+    const form = page.getByRole("dialog", { name: "New truck" });
+    await form.getByLabel("Unit number").fill(unit);
+    await form.getByRole("button", { name: "Save" }).click();
+    await expect(form).toHaveCount(0);
+    const panel = page.getByRole("complementary", { name: `Truck ${unit}` });
+
+    // Archive opens the confirmation (archive=1) with what archiving a truck does; Cancel leaves it active.
+    await panel.getByRole("link", { name: "Archive", exact: true }).click();
+    await expect(page).toHaveURL(/[?&]archive=1/);
+    const dialog = page.getByRole("dialog", { name: `Archive truck ${unit}` });
+    await expect(dialog).toContainText(TRUCK_ARCHIVE_CONSEQUENCE);
+    await dialog.getByRole("link", { name: "Cancel", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page).not.toHaveURL(/[?&]archive=1/);
+    await expect(panel.getByRole("button", { name: "Restore" })).toHaveCount(0);
+    await expect(await rowOf(page, "/trucks", unit)).toContainText("Active");
+
+    // Confirmed: archived (gone from All, listed under Archived).
+    const again = await openPanel(page, await rowOf(page, "/trucks", unit), `Truck ${unit}`);
+    await archiveConfirmed(page, again, `Archive truck ${unit}`);
+    await page.goto(`/trucks?tab=all&q=${unit}`);
+    await expect(rows(page).filter({ hasText: unit })).toHaveCount(0);
+    await page.goto(`/trucks?tab=archived&q=${unit}`);
+    await expect(rows(page).filter({ hasText: unit })).toHaveCount(1);
+
+    // A truck on a seeded load under way: the dialog names that load and offers only Close; the truck stays.
+    const busy = await openPanel(page, await rowOf(page, "/trucks", BUSY_TRUCK), `Truck ${BUSY_TRUCK}`);
+    await busy.getByRole("link", { name: "Archive", exact: true }).click();
+    const refusal = page.getByRole("dialog", { name: `Archive truck ${BUSY_TRUCK}` });
+    const sentence = refusal.getByRole("alert");
+    await expect(sentence).toHaveText(/^This truck is on load \d{4}-\d{5}\. Reassign the load first\.$/);
+    await expect(refusal.getByRole("button", { name: "Archive", includeHidden: true })).toHaveCount(0);
+    const loadNumber = /load (\d{4}-\d{5})/.exec(await sentence.innerText())![1];
+    await refusal.getByRole("link", { name: "Close", exact: true }).last().click();
+    await expect(refusal).toHaveCount(0);
+    await expect(await rowOf(page, "/trucks", BUSY_TRUCK)).toContainText("Active");
+    // The load it names is the truck's own load under way.
+    await page.goto(`/loads?tab=active&q=${loadNumber}`);
+    await expect(rows(page)).toHaveCount(1);
+    await expect(rows(page)).toContainText(loadNumber);
+    await expect(rows(page)).toContainText(BUSY_TRUCK);
   });
 
   test("trucks: a concurrent edit is refused as stale and keeps the second person's input", async ({ page, browser }) => {
@@ -399,6 +470,70 @@ test.describe("the dispatcher (edit on the master-data modules)", () => {
     await expect(panel).toContainText(`MC ${mc}`);
     await expect(panel).toContainText("Net 30");
   });
+});
+
+/** A day and time as every screen shows one: "Tue 11/17 09:00", with the year outside the current one ("Tue 11/17/25 09:00"). */
+const DAY_TIME = String.raw`(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2}\/\d{1,2}(?:\/\d{2})? \d{2}:\d{2}`;
+
+test("the Changes feed names the change and the editor in plain English (owner, a truck of this run)", async ({ page }) => {
+  await signIn(page, "owner");
+  const unit = uniqueUnit("feed");
+  await page.goto("/trucks?new=1");
+  const form = page.getByRole("dialog", { name: "New truck" });
+  await form.getByLabel("Unit number").fill(unit);
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(form).toHaveCount(0);
+  const panel = page.getByRole("complementary", { name: `Truck ${unit}` });
+  await panel.getByRole("link", { name: "Edit" }).click();
+  const edit = page.getByRole("dialog", { name: `Edit truck ${unit}` });
+  await edit.getByLabel("Status").selectOption({ label: "Needs repair" });
+  await edit.getByRole("button", { name: "Save" }).click();
+  await expect(edit).toHaveCount(0);
+
+  const feed = panel.locator("section").filter({ has: page.getByRole("heading", { name: "Changes" }) });
+  const latest = feed.getByRole("listitem").first();
+  await expect(latest).toContainText("Changed status from Active to Needs repair");
+  await expect(latest).toContainText(new RegExp(`${USERS.owner.name} · ${DAY_TIME}$`));
+  await expect(feed.getByRole("listitem").last()).toContainText("Created");
+  // Never a raw column or value, never an unnamed editor.
+  await expect(feed).not.toContainText(/needs_repair|_id\b|_mi\b/);
+  await expect(feed).not.toContainText("Unknown user");
+
+  // Leave the active list as the seed has it.
+  await archiveConfirmed(page, panel, `Archive truck ${unit}`);
+});
+
+test("a stale tab cannot write into another company: a New truck form opened in Demo Carrier and sent after a switch to Other Carrier is refused, and neither room gets the truck", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  try {
+    const a = await ctx.newPage();
+    await signIn(a, "platform");
+    await enterRoomAsPlatformAdmin(a, "Demo Carrier");
+    const unit = uniqueUnit("stale");
+    await a.goto("/trucks?new=1");
+    const dialog = a.getByRole("dialog", { name: "New truck" });
+    await dialog.getByLabel("Unit number").fill(unit);
+
+    // A second page of the same browser switches the session to Other Carrier.
+    const b = await ctx.newPage();
+    await enterRoomAsPlatformAdmin(b, "Other Carrier");
+
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(alertWith(dialog, "You switched company in another tab. Reload this page.")).toBeVisible();
+    // The dialog stays open with the refusal (the page must be reloaded; nothing of the form is read or kept).
+    await expect(dialog).toBeVisible();
+
+    // Nothing was written in either room (searched on All, which lists every non-archived truck).
+    for (const room of ["Other Carrier", "Demo Carrier"]) {
+      if (room === "Demo Carrier") await enterRoomAsPlatformAdmin(b, room);
+      await b.goto(`/trucks?tab=all&q=${encodeURIComponent(unit)}`);
+      await expect(b.getByText(`Search: ${unit}`)).toBeVisible();
+      await expect(b.locator('summary[aria-label^="Account: "]')).toHaveAttribute("aria-label", `Account: ${USERS.platform.name} · ${room}`);
+      await expect(rows(b)).toHaveCount(0);
+    }
+  } finally {
+    await ctx.close();
+  }
 });
 
 test("accounting (view on loads and customers) sees Customers without editing, and no Trucks", async ({ page }) => {

@@ -12,14 +12,18 @@
 // attempt to list Samsara's vehicles was refused and counted.
 //
 // Reruns, and any order of the spec files:
-// - `beforeAll` runs the cron sweep once, so positions and drivers' hours are
-//   fresh whenever the suite runs (the groups hold for about six hours after
-//   the seed; `npm run seed` re-creates the live loads when they are older);
+// - `beforeAll` first runs the seed (`npm run seed`: the stack check, then
+//   the seed's own steps, local only), whose telematics step re-creates the
+//   three live loads when they are older than two hours, then the cron sweep
+//   once; so the groups asserted below were made fresh for this run whatever
+//   the age of the last seed (LIVE-RISK leaves At risk about 6 h 15 min after
+//   it), and positions and drivers' hours are fresh;
 // - only simulator rooms are ever enabled when a sweep runs: the Samsara
 //   connection is saved switched off, and the seed's simulator connection is
 //   put back in a `finally`, before any other test can sweep;
 // - the checks read the live loads by their drivers (D-113–D-115), whom no
 //   other spec touches, and assert patterns, never minutes or miles.
+import { spawnSync } from "node:child_process";
 import { expect, test, type Page } from "@playwright/test";
 import { LIVE_LOADS, liveDriverName } from "../scripts/seed-data/live";
 import { formatDayTime } from "../src/lib/format/datetime";
@@ -39,7 +43,22 @@ const group = (page: Page, label: string) => page.getByRole("region", { name: ne
 /** The list item of a live load, found by its driver (the item's sub line names him). */
 const itemOf = (page: Page, ref: string) => page.locator("a[data-live-item]").filter({ hasText: liveDriverName(live(ref).driver) });
 
+/**
+ * Brings the live loads up to date through the seed itself (`npm run seed`:
+ * scripts/check-stack.ts refuses anything but this checkout's local stack,
+ * then every idempotent step; the telematics step refreshes live loads older
+ * than two hours). Fails first, with what to do, when it cannot run.
+ */
+function refreshLiveLoads(): void {
+  const r = spawnSync("npm", ["run", "--silent", "seed"], { encoding: "utf8", env: process.env, timeout: 240_000 });
+  if (r.status === 0) return;
+  const said = `${r.stdout ?? ""}${r.stderr ?? ""}`.trim().split("\n").slice(-3).join(" / ");
+  throw new Error(`The live loads could not be brought up to date: npm run seed failed (${r.error?.message ?? said}). Run npm run seed against the local stack, then run the checks again.`);
+}
+
 test.beforeAll(async () => {
+  test.setTimeout(300_000);
+  refreshLiveLoads();
   await syncTelematics();
 });
 
@@ -121,6 +140,8 @@ test.describe("the dispatcher (dispatch and loads, an ordinary employee)", () =>
         return el.scrollTop;
       }, scrollTo);
     const scrolled = await scrollBox(40);
+    // It really scrolled: an unchanged 0 after the refresh would prove nothing.
+    expect(scrolled).toBeGreaterThan(0);
     await page.evaluate(() => {
       (window as unknown as { refreshes: number }).refreshes = 0;
       window.addEventListener("tms:live-refresh", () => ((window as unknown as { refreshes: number }).refreshes += 1));

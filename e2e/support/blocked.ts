@@ -10,6 +10,9 @@ import { pathToFileURL } from "node:url";
 /** The preload's file URL, for NODE_OPTIONS=--import. */
 export const BLOCK_PRELOAD = pathToFileURL(resolve(__dirname, "block-external.mjs")).href;
 
+/** Where the preload of each process it armed writes its marker (`<nonce>-<pid>.json`); the output directory is emptied at the start of every run. */
+export const ARMED_DIR = resolve(__dirname, "..", "..", "test-results", "armed");
+
 /** One line per refused request: {"host":"api.samsara.com","at":"…","pid":…}. */
 export const BLOCKED_LOG = resolve(__dirname, "..", "..", "test-results", "blocked-requests.log");
 

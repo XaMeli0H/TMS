@@ -494,7 +494,7 @@ test.describe("the dispatcher (edit on loads)", () => {
     const number = await createLoad(page, ref);
     await expect(cardHeading(page)).toContainText("Booked");
     await expect(card(page).getByRole("link", { name: "Assign crew" })).toBeVisible();
-    await card(page).getByRole("link", { name: "Cancel", exact: true }).click();
+    await card(page).getByRole("link", { name: "Cancel load", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: `Cancel load ${number}` });
     await expect(dialog).toBeVisible();
     await dialog.getByLabel("Reason").fill("Broker cancelled");
@@ -503,14 +503,14 @@ test.describe("the dispatcher (edit on loads)", () => {
     await expect(cardHeading(page)).toContainText("Cancelled");
     await expect(historyItems(page).filter({ hasText: /^Cancelled/ })).toContainText("Broker cancelled");
     // Nothing left to do on it.
-    await expect(card(page).getByRole("link", { name: /^(Edit|Cancel|Update status)$/, includeHidden: true })).toHaveCount(0);
+    await expect(card(page).getByRole("link", { name: /^(Edit|Cancel(?: load)?|Update status)$/, includeHidden: true })).toHaveCount(0);
     await expect(await searchRef(page, ref, "cancelled")).toHaveCount(1);
 
     // A delivered load (any seeded one): its card is there, without Cancel.
     const delivered = DEMO_LOADS.find((l) => l.target === "delivered" && l.billing === "paid")!;
     await openLoad(page, delivered.ref, "delivered");
     await expect(cardHeading(page)).toContainText("Delivered");
-    await expect(card(page).getByRole("link", { name: "Cancel", exact: true, includeHidden: true })).toHaveCount(0);
+    await expect(card(page).getByRole("link", { name: /^Cancel(?: load)?$/, includeHidden: true })).toHaveCount(0);
   });
 
   test("filters by customer and exports exactly the rows the footer counts", async ({ page }) => {
@@ -534,6 +534,66 @@ test.describe("the dispatcher (edit on loads)", () => {
   });
 });
 
+// ── What the fix wave changed (final review C-I2, C-I4) ─────────────────────
+
+/** A day and time as every screen shows one: "Tue 11/17 09:00", with the year outside the current one ("Tue 11/17/25 09:00"). */
+const DAY_TIME = String.raw`(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2}\/\d{1,2}(?:\/\d{2})? \d{2}:\d{2}`;
+
+test("a time is never shown without its date: the list's pickups, a card's stops and its status history", async ({ page }) => {
+  await signIn(page, "dispatch");
+  await page.goto("/loads?tab=all");
+  await expect(rows(page).first()).toBeVisible();
+  const headers = (await page.locator("thead th").allInnerTexts()).map((t) => t.trim());
+  const pickup = headers.findIndex((h) => h.startsWith("Pickup"));
+  expect(pickup, `a Pickup column in ${JSON.stringify(headers)}`).toBeGreaterThanOrEqual(0);
+  const n = await rows(page).count();
+  expect(n).toBeGreaterThan(0);
+  // Each cell ("Groveport, OH" then "Wed 11/18 07:00–14:00"): at least one day and time, and no time left over once
+  // every day-and-time (with a same-day window's end, "–14:00") is taken out: no time without its date.
+  for (let i = 0; i < n; i++) {
+    const text = (await rows(page).nth(i).locator("td").nth(pickup).innerText()).replace(/\s+/g, " ");
+    expect(text, `row ${i + 1}'s pickup`).toMatch(new RegExp(DAY_TIME));
+    expect(text.replace(new RegExp(`${DAY_TIME}(?:–\\d{2}:\\d{2})?`, "g"), ""), `row ${i + 1}'s pickup: "${text}"`).not.toMatch(/\d{1,2}:\d{2}/);
+  }
+
+  // The five-stop load: its first pickup was reached, its last delivery is ahead.
+  await openLoad(page, FIVE_STOP.ref);
+  await expect(stopRow(page, FIVE_STOP.stops[0].place)).toContainText(new RegExp(`Arrived ${DAY_TIME}`));
+  await expect(stopRow(page, FIVE_STOP.stops.at(-1)!.place)).toContainText(new RegExp(`Appointment ${DAY_TIME}`));
+  await expect(historyItems(page).first()).toContainText(new RegExp(` · ${DAY_TIME} · `));
+});
+
+test("the load form's driver picker marks a driver who is not active and lists him after the active ones; the field keeps the mark", async ({ page }) => {
+  await signIn(page, "dispatch");
+  await page.goto("/loads?new=1");
+  const dialog = page.getByRole("dialog", { name: "New load" });
+  await expect(dialog).toBeVisible();
+  // "D-11" finds the live drivers D-113–D-115 (active), pre-hire D-110 and suspended D-111 (terminated D-112 is not offered).
+  const box = dialog.getByRole("combobox", { name: "Driver" });
+  await box.fill("D-11");
+  // The picker's own list (the page's selects have options too).
+  const options = page.locator(`[id="${await box.getAttribute("aria-controls")}"]`).getByRole("option");
+  const active = DEMO_MASTER_DATA.drivers.concat(LIVE_FLEET.drivers).filter((d) => d.fields.driver_number.startsWith("D-11") && d.fields.status === "active");
+  await expect(options).toHaveCount(active.length + 2);
+  const texts = await options.allInnerTexts();
+  const at = (text: string) => texts.findIndex((t) => t.includes(text));
+  const suspended = at("Hector Salinas · suspended");
+  const preHire = at("Brian Kowalski · pre-hire");
+  expect(suspended, JSON.stringify(texts)).toBeGreaterThanOrEqual(active.length);
+  expect(preHire, JSON.stringify(texts)).toBeGreaterThanOrEqual(active.length);
+  for (const d of active) {
+    const i = at(`${d.fields.first_name} ${d.fields.last_name}`);
+    expect(i, `${d.fields.driver_number} among the first, unmarked`).toBeLessThan(active.length);
+    expect(texts[i]).not.toMatch(/ · (suspended|pre-hire|inactive|terminated)/);
+  }
+  // Nothing is blocked: the suspended driver can be chosen, and the field says what he is.
+  await options.nth(suspended).click();
+  await expect(box).toHaveValue("Hector Salinas · suspended");
+  // Nothing saved: the dialog closes without a write.
+  await page.goto("/loads");
+  await expect(dialog).toHaveCount(0);
+});
+
 // ── Other rights ────────────────────────────────────────────────────────────
 
 test("accounting (loads view only) sees loads and cards but no New load, Edit, Update status, Cancel or next step", async ({ page }) => {
@@ -548,7 +608,7 @@ test("accounting (loads view only) sees loads and cards but no New load, Edit, U
   for (const [ref, tab] of [[DEMO_LOADS.find((l) => l.target === "at_receiver")!.ref, "active"], [DEMO_LOADS.find((l) => l.target === "delivered" && l.billing === "not_ready")!.ref, "needs_billing"]] as const) {
     const url = await openLoad(page, ref, tab);
     await expect(card(page).getByRole("heading", { level: 3, name: "Stops" })).toBeVisible();
-    await expect(card(page).getByRole("link", { name: /^(Edit|Cancel|Update status|Assign crew|Assign|Change)$/, includeHidden: true })).toHaveCount(0);
+    await expect(card(page).getByRole("link", { name: /^(Edit|Cancel(?: load)?|Update status|Assign crew|Assign|Change)$/, includeHidden: true })).toHaveCount(0);
     await expect(card(page).getByRole("button", { name: STEP_BUTTON, includeHidden: true })).toHaveCount(0);
     // Dialog URLs typed by hand render no dialog: the card stays, nothing opens.
     for (const param of ["status=1", "cancel=1", "assign=1"]) {
@@ -581,7 +641,7 @@ test("billing (loads view, accounting edit): on a Needs billing load only Billin
   const start = seededBilling ?? (await cardBilling(page));
   try {
     // Only billing: no next step, no step back, no time.
-    await expect(card(page).getByRole("link", { name: /^(Edit|Cancel)$/, includeHidden: true })).toHaveCount(0);
+    await expect(card(page).getByRole("link", { name: /^(Edit|Cancel(?: load)?)$/, includeHidden: true })).toHaveCount(0);
     const dialog = await openStatusDialog(page);
     await expect(dialog.getByLabel("Billing")).toBeVisible();
     await expect(dialog.getByRole("button", { name: "Change billing" })).toBeVisible();

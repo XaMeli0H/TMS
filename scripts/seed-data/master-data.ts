@@ -63,10 +63,17 @@ export type SeedMasterData = {
   readonly places: readonly SeedPlace[];
 };
 
-/** `today` ("YYYY-MM-DD") plus `days` calendar days. */
+/**
+ * `today` ("YYYY-MM-DD", the room's todayIn(tz)) plus `days` calendar days.
+ * Pure calendar arithmetic on that date: the UTC getters read back the
+ * calendar date that Date.UTC built, never the current moment's UTC day.
+ */
 export function addDays(today: string, days: number): string {
-  const [y, m, d] = today.split("-").map(Number);
-  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(today);
+  if (!m) throw new Error(`addDays: not a calendar date: ${today}`);
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + days));
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${String(d.getUTCFullYear()).padStart(4, "0")}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
 }
 
 /** The strings a form would post for `row`: day offsets become dates from `today`. */

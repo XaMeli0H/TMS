@@ -11,16 +11,20 @@
 // Unlike the loads of Phase 2 (day offsets and wall-clock windows), these
 // windows are counted in minutes from the seed's "now": each truck left its
 // pickup two hours ago, and the delivery window ends where the risk group
-// needs it. Late: the window closed an hour ago. At risk and on time: the
-// estimated arrival of the simulated truck at seed time plus 30 minutes and
-// plus 6 hours. The simulator (55 mph on the straight line × 1.2) and the ETA
-// (the same speed and distance) agree, so the estimate barely moves while the
-// truck drives and the buffer stays put; the lanes are one driving day long
-// (400–520 road miles), so no 10-hour break falls inside the trip and each
-// load stays in its group until its truck arrives, about seven hours after
-// the seed. src/lib/qa/seed-live.test.ts checks that at seed time, 20 minutes,
-// 3 hours and 6 hours later; scripts/seed-steps/telematics.ts writes them and
-// re-creates them when they are older than LIVE_REFRESH_AFTER_MS.
+// needs it. Late: a one-hour window from the pickup's departure, closed an
+// hour ago. At risk and on time: the estimated arrival of the simulated truck
+// at seed time plus 30 minutes and plus 6 hours. The simulator (55 mph on the
+// straight line × 1.2) and the ETA (the same speed and distance) agree, so the
+// estimate barely moves while the truck drives and the buffer stays put; the
+// lanes are one driving day long (400–520 road miles), so no 10-hour break
+// falls inside the trip. How long the groups hold: LIVE-LATE stays Late;
+// LIVE-RISK's truck reaches its receiver about 5 h 45 min after the seed and,
+// with nobody stamping the arrival, the load turns Late about 6 h 15 min after
+// it; LIVE-ONTIME's truck arrives about 7 h 20 min after it. Re-seed before
+// showing the demo. src/lib/qa/seed-live.test.ts checks the groups at seed
+// time, 20 minutes, 3 hours and 6 hours later (LIVE-RISK until 5 h 30 min);
+// scripts/seed-steps/telematics.ts writes them and re-creates them when they
+// are older than LIVE_REFRESH_AFTER_MS.
 import { estimateStop } from "@/lib/dispatch/eta";
 import { parseDollarsToCents } from "@/lib/format/money";
 import { estimateLoadedMiles } from "@/lib/loads/miles";
@@ -159,6 +163,13 @@ export function liveDriverName(driverNumber: string): string {
 
 /** How long ago the truck left its pickup when the load is seeded. */
 export const DEPARTED_AGO_MS = 2 * HOUR;
+/**
+ * A live load is booked exactly this long before its pickup's departure (46 h
+ * 25 min): the builder's fixed signature, one of the marks by which a seed run
+ * knows its own row (isSeedsLiveLoad). A load made in the app is stamped when
+ * it is made, so it never has it.
+ */
+export const LIVE_CREATED_BEFORE_DEPARTURE_MS = 46 * HOUR + 25 * MIN;
 /** The at-risk window closes this long after the estimated arrival at seed time. */
 export const AT_RISK_MARGIN_MS = 30 * MIN;
 /** The on-time window closes this long after it. */
@@ -167,8 +178,9 @@ export const ON_TIME_MARGIN_MS = 6 * HOUR;
 export const LATE_BY_MS = 60 * MIN;
 /**
  * A live load seeded longer ago than this is re-created by the next seed run
- * (when nobody moved it on): its groups hold for about seven hours, so a run
- * at any time leaves the demo right for at least five more.
+ * (when nobody moved it on): LIVE-RISK leaves At risk about 6 h 15 min after
+ * the seed (its truck waits at the receiver, unstamped), so a run at any time
+ * leaves the demo right for at least about 4 h 15 min more.
  */
 export const LIVE_REFRESH_AFTER_MS = 2 * HOUR;
 
@@ -243,12 +255,14 @@ export function buildLiveSeed(now: Date): { loads: PlannedLoad[]; world: SimWorl
   const loads = LIVE_LOADS.map((l): PlannedLoad => {
     const a = placeOf(l.from);
     const b = placeOf(l.to);
+    // Late: a one-hour window from the pickup's departure, closed LATE_BY_MS before the seed (it never opens before the
+    // truck left the pickup, review Minor 4). At risk and on time: two and four hours ending at the margin after the ETA.
     const windowEnd = l.group === "late" ? base - LATE_BY_MS : etaAt(l) + (l.group === "at_risk" ? AT_RISK_MARGIN_MS : ON_TIME_MARGIN_MS);
-    const windowStart = windowEnd - (l.group === "on_time" ? 4 : 2) * HOUR;
+    const windowStart = windowEnd - (l.group === "on_time" ? 4 : l.group === "at_risk" ? 2 : 1) * HOUR;
     const pickup = { start: base - 4 * HOUR, end: base - 2 * HOUR };
 
-    // Replay: booked, assigned, start, arrive, load, depart.
-    const times = [base - 48 * HOUR - 25 * MIN, base - 26 * HOUR - 10 * MIN, base - 6 * HOUR, base - 230 * MIN, base - 140 * MIN, departed];
+    // Replay: booked, assigned, start, arrive, load, depart. Booked LIVE_CREATED_BEFORE_DEPARTURE_MS before the departure.
+    const times = [departed - LIVE_CREATED_BEFORE_DEPARTURE_MS, base - 26 * HOUR - 10 * MIN, base - 6 * HOUR, base - 230 * MIN, base - 140 * MIN, departed];
     let m: MachineLoad = {
       status: "booked",
       billing_status: "not_ready",
@@ -326,6 +340,35 @@ export function buildLiveSeed(now: Date): { loads: PlannedLoad[]; world: SimWorl
 export function liveSeededAt(pickupDepartedAt: string | null): number | null {
   const t = pickupDepartedAt === null ? Number.NaN : Date.parse(pickupDepartedAt);
   return Number.isNaN(t) ? null : t + DEPARTED_AGO_MS;
+}
+
+/** A load of the room as the seed reads it to decide whether it is its own live load. */
+export interface LiveLoadRow {
+  customer_ref: string | null;
+  driver_id: string | null;
+  truck_id: string | null;
+  created_at: string;
+  /** The pickup's (stop 1's) departure. */
+  pickupDepartedAt: string | null;
+}
+
+/**
+ * Whether `row` is one the seed wrote for the live reference `ids.ref`, not
+ * merely a load with that reference (a reference is not unique: anyone may
+ * type "LIVE-RISK"). All of: the exact reference, the live driver and truck
+ * the seed gave it, and the builder's fixed offset between the row's creation
+ * and its pickup's departure (LIVE_CREATED_BEFORE_DEPARTURE_MS), which only
+ * the builder produces. Edits that leave these alone (notes, windows,
+ * commodity) keep it the seed's row, and a refresh discards them; a user who
+ * changed its crew or a stamp made it theirs, and the seed leaves it alone.
+ */
+export function isSeedsLiveLoad(row: LiveLoadRow, ids: { ref: string; driverId: string; truckId: string }): boolean {
+  if (row.customer_ref !== ids.ref || row.driver_id !== ids.driverId || row.truck_id !== ids.truckId) return false;
+  if (row.pickupDepartedAt === null) return false;
+  const created = Date.parse(row.created_at);
+  const departed = Date.parse(row.pickupDepartedAt);
+  if (Number.isNaN(created) || Number.isNaN(departed)) return false;
+  return departed - created === LIVE_CREATED_BEFORE_DEPARTURE_MS;
 }
 
 /**

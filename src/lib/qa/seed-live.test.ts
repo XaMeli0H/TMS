@@ -7,6 +7,8 @@
 import { DEMO_LOADS, OTHER_ROOM_LOADS } from "../../../scripts/seed-data/loads";
 import {
   buildLiveSeed,
+  isSeedsLiveLoad,
+  LIVE_CREATED_BEFORE_DEPARTURE_MS,
   LIVE_FLEET,
   LIVE_LOADS,
   LIVE_REFRESH_AFTER_MS,
@@ -94,6 +96,27 @@ describe("buildLiveSeed", () => {
       if (risk.state === "estimated") expect(risk.bufferMin).toBeGreaterThanOrEqual(20);
       if (risk.state === "estimated") expect(risk.bufferMin).toBeLessThan(45);
       if (ontime.state === "estimated") expect(ontime.bufferMin).toBeGreaterThan(5 * 60);
+    }
+  });
+
+  it("never opens a delivery window before its pickup departed (LIVE-LATE: a one-hour window from the departure)", () => {
+    for (const seedNow of SEED_MOMENTS) {
+      for (const p of buildLiveSeed(seedNow).loads) {
+        expect(Date.parse(p.stops[1].start), `${p.ref} seeded ${seedNow.toISOString()}`).toBeGreaterThanOrEqual(Date.parse(p.stops[0].departedAt!));
+      }
+    }
+    const late = loads.find((l) => l.ref === "LIVE-LATE")!;
+    expect(late.stops[1].start).toBe(late.stops[0].departedAt);
+    expect(Date.parse(late.stops[1].end!) - Date.parse(late.stops[1].start)).toBe(HOUR);
+  });
+
+  it("keeps LIVE-LATE late for 16 hours after the seed, and LIVE-RISK at risk for at least 5 h 30 min (the documented demo period)", () => {
+    for (const seedNow of SEED_MOMENTS) {
+      for (let after = 0; after <= 16 * HOUR; after += 30 * MIN) {
+        const [late, risk] = estimatesAt(seedNow, new Date(seedNow.getTime() + after));
+        expect(late.risk, `LIVE-LATE at +${after / MIN} min`).toBe("late");
+        if (after <= 5.5 * HOUR) expect(risk.risk, `LIVE-RISK at +${after / MIN} min`).toBe("at_risk");
+      }
     }
   });
 
@@ -190,5 +213,42 @@ describe("liveLoadAction (what a seed run does about a live reference)", () => {
 
   it("leaves a load someone moved on while it is still under way", () => {
     for (const status of ["at_receiver", "assigned", "loaded"] as const) expect(liveLoadAction({ status, pickupDepartedAt: seeded(24 * HOUR) }, now)).toBe("leave");
+  });
+});
+
+describe("isSeedsLiveLoad (which rows a seed run may refresh)", () => {
+  const seedNow = new Date("2026-11-14T18:37:00Z");
+  const plan = buildLiveSeed(seedNow).loads.find((l) => l.ref === "LIVE-RISK")!;
+  const ids = { ref: "LIVE-RISK", driverId: "driver-114", truckId: "truck-1046" };
+  const seedRow = { customer_ref: plan.ref, driver_id: ids.driverId, truck_id: ids.truckId, created_at: plan.createdAt, pickupDepartedAt: plan.stops[0].departedAt };
+
+  it("the builder's rows carry its fixed offset between creation and the pickup's departure", () => {
+    for (const p of buildLiveSeed(seedNow).loads) expect(Date.parse(p.stops[0].departedAt!) - Date.parse(p.createdAt)).toBe(LIVE_CREATED_BEFORE_DEPARTURE_MS);
+  });
+
+  it("recognises the seed's own row, as stored (timestamps in the database's own spelling too)", () => {
+    expect(isSeedsLiveLoad(seedRow, ids)).toBe(true);
+    const pg = (iso: string) => iso.replace("T", " ").replace(".000Z", "+00:00");
+    expect(isSeedsLiveLoad({ ...seedRow, created_at: pg(seedRow.created_at), pickupDepartedAt: pg(seedRow.pickupDepartedAt!) }, ids)).toBe(true);
+  });
+
+  it("still recognises it after a user edited its notes or its delivery window (neither moves the identity; the refresh discards such edits)", () => {
+    // Notes and windows are not part of the row passed here: an edit of them leaves every identifying field as it was.
+    expect(isSeedsLiveLoad({ ...seedRow }, ids)).toBe(true);
+  });
+
+  it("never takes a user's load with the same reference", () => {
+    const madeNow = new Date(seedNow.getTime() + 3 * HOUR).toISOString();
+    // Created in the app: stamped when it was made, with whatever crew.
+    expect(isSeedsLiveLoad({ ...seedRow, created_at: madeNow, pickupDepartedAt: null }, ids)).toBe(false);
+    expect(isSeedsLiveLoad({ ...seedRow, created_at: madeNow }, ids)).toBe(false);
+    expect(isSeedsLiveLoad({ ...seedRow, driver_id: "someone-else" }, ids)).toBe(false);
+    expect(isSeedsLiveLoad({ ...seedRow, truck_id: "truck-1001" }, ids)).toBe(false);
+    expect(isSeedsLiveLoad({ ...seedRow, truck_id: null }, ids)).toBe(false);
+    expect(isSeedsLiveLoad({ ...seedRow, customer_ref: "LIVE-RISK " }, ids)).toBe(false);
+    expect(isSeedsLiveLoad({ ...seedRow, customer_ref: "LIVE-LATE" }, ids)).toBe(false);
+    // A pickup departure moved by a minute (someone corrected the stamp) is not the builder's.
+    expect(isSeedsLiveLoad({ ...seedRow, pickupDepartedAt: new Date(Date.parse(seedRow.pickupDepartedAt!) + MIN).toISOString() }, ids)).toBe(false);
+    expect(isSeedsLiveLoad({ ...seedRow, created_at: "not a time" }, ids)).toBe(false);
   });
 });

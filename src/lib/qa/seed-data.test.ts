@@ -2,7 +2,7 @@
 // same form validation as the screens, and its equipment history is one the
 // database and the screens can live with: no unit or driver holds two things
 // at once, nothing ends in the future, nobody terminated holds equipment.
-import { DEMO_MASTER_DATA, OTHER_ROOM_MASTER_DATA, assignmentPeriods, formFields, type SeedMasterData } from "../../../scripts/seed-data/master-data";
+import { DEMO_MASTER_DATA, OTHER_ROOM_MASTER_DATA, addDays, assignmentPeriods, formFields, type SeedMasterData } from "../../../scripts/seed-data/master-data";
 import { parseCustomerForm } from "@/lib/customers/form";
 import { parseDriverForm } from "@/lib/drivers/form";
 import { expiryTone } from "@/lib/masterdata/expiry";
@@ -180,5 +180,20 @@ describe("demo master data", () => {
     const all = JSON.stringify([DEMO_MASTER_DATA, OTHER_ROOM_MASTER_DATA]);
     for (const m of all.matchAll(/"(?:phone)":"([^"]*)"/g)) expect(m[1].replace(/\D/g, "")).toMatch(/^1?\d{3}55501\d{2}$/);
     for (const m of all.matchAll(/[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+)/g)) expect(m[1]).toMatch(/\.(test|local)$/);
+  });
+});
+
+describe("addDays", () => {
+  it("counts calendar days from the given date across month, year and leap-day edges", () => {
+    expect(addDays("2026-11-14", 0)).toBe("2026-11-14");
+    expect(addDays("2026-11-14", 17)).toBe("2026-12-01");
+    expect(addDays("2026-12-31", 1)).toBe("2027-01-01");
+    expect(addDays("2027-01-01", -1)).toBe("2026-12-31");
+    expect(addDays("2028-02-28", 1)).toBe("2028-02-29");
+    expect(addDays("2026-03-08", 1)).toBe("2026-03-09"); // a daylight-saving day is still one calendar day
+  });
+
+  it("refuses anything but a calendar date", () => {
+    expect(() => addDays("2026-11-14T00:00:00Z", 1)).toThrow();
   });
 });

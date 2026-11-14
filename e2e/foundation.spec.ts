@@ -366,6 +366,31 @@ test.describe("platform admin", () => {
     await owner.context().close();
   });
 
+  test("a module switched off for a room is off for the platform admin inside it too: not in the menu, and its URL sends him home", async ({ page }) => {
+    test.slow();
+    await signIn(page, "platform");
+    const room = `QA Modules ${unique("r")}`;
+    await createRoomWithOwner(page, room, uniqueEmail("qa.modules"), "Avery Lane");
+    await (await roomRow(page, room)).getByRole("link").click();
+    const panel = page.getByRole("complementary", { name: new RegExp(room) });
+    await panel.getByRole("checkbox", { name: "Loads", exact: true }).uncheck();
+    await panel.getByRole("button", { name: "Save" }).click();
+    await expect(panel.getByRole("status")).toHaveText("Saved");
+
+    // The room's first switched-on module is now the live map (pinned here as a literal, and by the app's own rule).
+    const standing = { platformAdmin: true, enabledModules: DEFAULT_ENABLED_MODULES.filter((k) => k !== "loads"), member: null };
+    expect(homeFor(standing)).toBe("/live");
+    await panel.getByRole("button", { name: "Enter room" }).click();
+    await page.waitForURL(homeFor(standing));
+    await expect(page.locator('summary[aria-label^="Account: "]')).toHaveAttribute("aria-label", `Account: ${USERS.platform.name} · ${room}`);
+    const nav = page.getByRole("navigation", { name: "Main" });
+    await expect(nav.getByRole("link", { name: "Live map" })).toBeVisible();
+    await expect(nav.locator('a[href^="/loads"]')).toHaveCount(0);
+    expect(await sidebarGroups(page)).toEqual(menuFor(standing));
+    await expectRefused(page, "/loads", { redirectTo: "/live" });
+    await expectRefused(page, "/loads?new=1", { redirectTo: "/live" });
+  });
+
   test("Reset access on a member of two rooms: the old password stops working; the new link sets a new one", async ({ page, browser }) => {
     test.slow();
     test.setTimeout(300_000);

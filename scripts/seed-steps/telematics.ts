@@ -12,20 +12,27 @@
 // it is. The sync is given a fetch that refuses everything: the simulator
 // makes no request, and nothing in a seed may reach a provider.
 //
-// The live loads are matched by customer reference and never overwrite: a
-// fresh one (seeded less than LIVE_REFRESH_AFTER_MS ago) is kept, so a second
-// run creates nothing. One the seed left en route longer ago is archived and
-// written again for this run's "now" (its windows were relative to the old
-// run's; a day later all three trucks would have arrived and every window
-// closed). One someone moved on and still under way is left alone (its truck
-// must not get a second load in progress); a delivered or cancelled one stays
-// as history and a new one is written. No other load is ever read or changed.
+// The live loads are the seed's own rows only (isSeedsLiveLoad: the
+// reference AND the live driver and truck AND the builder's fixed offset
+// between booking and the pickup's departure); any other load with a LIVE-…
+// reference is a user's, left alone with a note. The seed's row never gets
+// overwritten: a fresh one (seeded less than LIVE_REFRESH_AFTER_MS ago) is
+// kept, so a second run creates nothing. One the seed left en route longer ago
+// is archived and written again for this run's "now" (its windows were
+// relative to the old run's; LIVE-RISK turns Late about 6 h 15 min after the
+// seed); an edit someone made to it meanwhile (notes, windows) goes with it,
+// and each refresh takes three new load numbers. One someone moved on and
+// still under way is left alone; a delivered or cancelled one stays as history
+// and a new one is written, unless its truck is on another load under way
+// meanwhile (one load under way per truck): then it is skipped with a note.
+// Nothing else is changed.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { todayIn } from "@/lib/format/datetime";
+import { ACTIVE_STATUSES } from "@/lib/loads/model";
 import { runRoomSync, type RoomSyncResult } from "@/lib/telematics/sync-core";
 import type { LoadStatus } from "@/types/database";
 import { DEMO_ROOMS } from "../seed-data/foundation";
-import { buildLiveSeed, LIVE_FLEET, LIVE_LOADS, liveLoadAction } from "../seed-data/live";
+import { buildLiveSeed, isSeedsLiveLoad, LIVE_FLEET, LIVE_LOADS, liveLoadAction } from "../seed-data/live";
 import { must, type SeedContext } from "./context";
 import type { Foundation } from "./foundation";
 import { writeLoad } from "./loads";
@@ -105,26 +112,71 @@ async function lookup(admin: SupabaseClient, organizationId: string) {
   return { customers, places, drivers, trucks, truckOf: new Map(held.map((h) => [h.driver_id, h.truck_id])) };
 }
 
-/** The newest non-archived load with this reference, with its pickup's departure. */
-async function newestLive(admin: SupabaseClient, organizationId: string, ref: string): Promise<{ id: string; status: LoadStatus; pickupDepartedAt: string | null } | null> {
+type LiveCandidate = { id: string; load_number: string | null; status: LoadStatus; pickupDepartedAt: string | null };
+
+/**
+ * The newest non-archived load with this reference that the seed itself
+ * wrote (isSeedsLiveLoad: the reference, the live driver and truck, and the
+ * builder's fixed booking offset), and the others with the reference, which
+ * the seed never touches (a reference is not unique: anyone may type it).
+ */
+async function seedsLive(
+  admin: SupabaseClient,
+  organizationId: string,
+  ref: string,
+  ids: { driverId: string | undefined; truckId: string | undefined },
+): Promise<{ own: LiveCandidate | null; others: LiveCandidate[] }> {
   const rows = must(
     await admin
       .from("loads")
-      .select("id, status, created_at")
+      .select("id, load_number, status, customer_ref, driver_id, truck_id, created_at")
       .eq("organization_id", organizationId)
       .eq("customer_ref", ref)
       .is("archived_at", null)
       .order("created_at", { ascending: false })
       .order("id", { ascending: false })
-      .limit(1),
+      .limit(50),
     `live load ${ref}`,
-  ) as { id: string; status: LoadStatus }[];
-  if (rows.length === 0) return null;
-  const pickup = must(
-    await admin.from("load_stops").select("departed_at").eq("organization_id", organizationId).eq("load_id", rows[0].id).eq("sequence", 1).maybeSingle(),
-    `pickup of ${ref}`,
-  ) as { departed_at: string | null } | null;
-  return { id: rows[0].id, status: rows[0].status, pickupDepartedAt: pickup?.departed_at ?? null };
+  ) as { id: string; load_number: string | null; status: LoadStatus; customer_ref: string | null; driver_id: string | null; truck_id: string | null; created_at: string }[];
+  if (rows.length === 0) return { own: null, others: [] };
+  const pickups = must(
+    await admin
+      .from("load_stops")
+      .select("load_id, departed_at")
+      .eq("organization_id", organizationId)
+      .eq("sequence", 1)
+      .in(
+        "load_id",
+        rows.map((r) => r.id),
+      )
+      .order("load_id"),
+    `pickups of ${ref}`,
+  ) as { load_id: string; departed_at: string | null }[];
+  const departed = new Map(pickups.map((p) => [p.load_id, p.departed_at]));
+  let own: LiveCandidate | null = null;
+  const others: LiveCandidate[] = [];
+  for (const r of rows) {
+    const c = { id: r.id, load_number: r.load_number, status: r.status, pickupDepartedAt: departed.get(r.id) ?? null };
+    const mine =
+      own === null && ids.driverId !== undefined && ids.truckId !== undefined && isSeedsLiveLoad({ ...r, pickupDepartedAt: c.pickupDepartedAt }, { ref, driverId: ids.driverId, truckId: ids.truckId });
+    if (mine) own = c;
+    else others.push(c);
+  }
+  return { own, others };
+}
+
+/** Loads under way (ACTIVE_STATUSES) on this truck other than `except`: a live load is never written beside one. */
+async function otherLoadsUnderWay(admin: SupabaseClient, organizationId: string, truckId: string, except: string | null): Promise<string[]> {
+  let q = admin
+    .from("loads")
+    .select("id, load_number")
+    .eq("organization_id", organizationId)
+    .eq("truck_id", truckId)
+    .is("archived_at", null)
+    .in("status", [...ACTIVE_STATUSES]);
+  if (except) q = q.neq("id", except);
+  const rows = must(await q.order("id").limit(10), "loads under way on a live truck") as { id: string; load_number: string | null }[];
+  return rows.map((r) => r.load_number ?? r.id);
 }
 
 /**
@@ -147,10 +199,14 @@ export async function seedTelematics(
 
   const { loads: plans } = buildLiveSeed(now);
   const ids = await lookup(admin, organizationId);
-  const dispatcher = await memberIdByEmail(admin, organizationId, DISPATCHER).catch(() => null);
+  const dispatcher = await memberIdByEmail(admin, organizationId, DISPATCHER).catch((e: unknown) => {
+    log.note(`the live loads get no dispatcher (${e instanceof Error ? e.message : String(e)})`);
+    return null;
+  });
   let loadsCreated = 0;
   for (const l of LIVE_LOADS) {
-    const existing = await newestLive(admin, organizationId, l.ref);
+    const { own: existing, others } = await seedsLive(admin, organizationId, l.ref, { driverId: ids.drivers[l.driver], truckId: ids.trucks[l.truck] });
+    for (const o of others) log.note(`left load ${o.load_number ?? o.id} alone: it carries the reference ${l.ref} but the seed did not write it`);
     const action = liveLoadAction(existing, now);
     if (action === "keep") continue;
     if (action === "leave") {
@@ -167,6 +223,12 @@ export async function seedTelematics(
     if (gone.length === 0 && ids.truckOf.get(ids.drivers[l.driver]) !== ids.trucks[l.truck]) gone.push(`${l.driver} holding truck ${l.truck}`);
     if (gone.length > 0) {
       log.note(`skipped live load ${l.ref}: ${gone.join(", ")} is not available`);
+      continue;
+    }
+    // One load under way per truck (ruling 4): never beside a load someone else put on it.
+    const busy = await otherLoadsUnderWay(admin, organizationId, ids.trucks[l.truck], action === "refresh" ? existing!.id : null);
+    if (busy.length > 0) {
+      log.note(`skipped live load ${l.ref}: truck ${l.truck} is on load ${busy.join(", ")}, which is under way`);
       continue;
     }
     if (action === "refresh") {

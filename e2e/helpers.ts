@@ -380,3 +380,20 @@ export async function teamRow(page: Page, text: string) {
   await expect(row).toHaveCount(1);
   return row;
 }
+
+/**
+ * The platform admin (signed in on `page`) enters the room called `name`
+ * through its panel on Platform › Rooms, and waits until the app shows the
+ * room (the "Platform admin view" banner and the account line). In a
+ * context of its own, so another page of the same context switches too.
+ */
+export async function enterRoomAsPlatformAdmin(page: Page, name: string): Promise<void> {
+  await page.goto(`/platform/rooms?q=${encodeURIComponent(name)}`);
+  const row = page.locator("tr[data-row]").filter({ hasText: name });
+  await expect(row).toHaveCount(1);
+  await row.getByRole("link").click();
+  await page.getByRole("button", { name: "Enter room" }).click();
+  await page.waitForURL((u) => !u.pathname.startsWith("/platform"));
+  await expect(page.getByText("Platform admin view")).toBeVisible();
+  await expect(page.locator('summary[aria-label^="Account: "]')).toHaveAttribute("aria-label", `Account: ${USERS.platform.name} · ${name}`);
+}
