@@ -63,18 +63,19 @@ export interface AssignableAsset {
   id: string;
   unit_number: string;
   holder: { driverId: string; name: string } | null;
+  status: string;
 }
 
-/** Live (non-archived) trucks or trailers of room `organizationId` by unit number, each with its current driver. */
+/** Live (non-archived) trucks or trailers of room `organizationId` by unit number, each with its current driver and its status. */
 export async function listAssignableAssets(organizationId: string, type: AssetType): Promise<AssignableAsset[]> {
   const supabase = await createClient();
   const units =
     type === "truck"
-      ? await readAll<{ id: string; unit_number: string }>((from, to) =>
-          supabase.from("trucks").select("id, unit_number").eq("organization_id", organizationId).is("archived_at", null).order("unit_number").order("id").range(from, to),
+      ? await readAll<{ id: string; unit_number: string; status: string }>((from, to) =>
+          supabase.from("trucks").select("id, unit_number, status").eq("organization_id", organizationId).is("archived_at", null).order("unit_number").order("id").range(from, to),
         )
-      : await readAll<{ id: string; unit_number: string }>((from, to) =>
-          supabase.from("trailers").select("id, unit_number").eq("organization_id", organizationId).is("archived_at", null).order("unit_number").order("id").range(from, to),
+      : await readAll<{ id: string; unit_number: string; status: string }>((from, to) =>
+          supabase.from("trailers").select("id, unit_number, status").eq("organization_id", organizationId).is("archived_at", null).order("unit_number").order("id").range(from, to),
         );
   const open = await readAll<{ id: string; driver_id: string; truck_id: string | null; trailer_id: string | null }>((from, to) =>
     supabase
@@ -88,5 +89,5 @@ export async function listAssignableAssets(organizationId: string, type: AssetTy
   );
   const labels = await assignmentLabels(organizationId, open.map((o) => o.id));
   const holderOf = new Map(open.map((o) => [(type === "truck" ? o.truck_id : o.trailer_id) as string, { driverId: o.driver_id, name: labels.get(o.id)?.driver_name ?? "Driver" }]));
-  return units.map((u) => ({ id: u.id, unit_number: u.unit_number, holder: holderOf.get(u.id) ?? null }));
+  return units.map((u) => ({ id: u.id, unit_number: u.unit_number, holder: holderOf.get(u.id) ?? null, status: u.status }));
 }

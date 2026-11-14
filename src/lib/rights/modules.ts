@@ -33,6 +33,12 @@ export interface ModuleDef {
   icon: string;
   /** False until the module's phase lands; the menu and `homePath` skip unbuilt modules. */
   built: boolean;
+  /**
+   * For a right that exists and is used before its module has a page of its own: what it
+   * covers today, in a few words ("Billing status on loads"). The platform's room form and
+   * the rights matrix show it; the menu and `homePath` still go by `built` and `href`.
+   */
+  summary?: string;
 }
 
 /** Catalogue in menu order. Every `MODULE_KEYS` entry appears exactly once. */
@@ -44,13 +50,31 @@ export const MODULES: readonly ModuleDef[] = [
   { key: "trailers", label: "Trailers", group: "fleet", href: "/trailers", icon: "trailer", built: true },
   { key: "customers", label: "Customers", group: "company", href: "/customers", icon: "building", built: true },
   { key: "places", label: "Places", group: "company", href: "/places", icon: "flag", built: true },
-  { key: "accounting", label: "Accounting", group: "backOffice", href: "/accounting", icon: "dollar", built: false },
+  // Accounting has no page yet, but its edit right is real: it changes the billing status on delivered loads.
+  { key: "accounting", label: "Accounting", group: "backOffice", href: "/accounting", icon: "dollar", built: false, summary: "Billing status on loads" },
   { key: "payroll", label: "Payroll", group: "backOffice", href: "/payroll", icon: "wallet", built: false },
   { key: "safety", label: "Safety", group: "backOffice", href: "/safety", icon: "shield", built: false },
   { key: "maintenance", label: "Maintenance", group: "backOffice", href: "/maintenance", icon: "wrench", built: false },
   { key: "reports", label: "Reports", group: "backOffice", href: "/reports", icon: "chart", built: false },
   { key: "admin", label: "Settings", group: "settings", href: null, icon: "settings", built: false },
 ];
+
+/** Labels of the switchable modules that do nothing yet: not built and no right in use ("Payroll", …). */
+export function unbuiltModuleLabels(modules: readonly ModuleDef[] = MODULES): string[] {
+  return modules.filter((m) => !m.built && !m.summary && m.key !== "admin").map((m) => m.label);
+}
+
+/**
+ * The rights matrix's note on a module's row: what Settings covers, what a
+ * right without its own page covers ("Billing status on loads"), and whether
+ * the room has switched the module off.
+ */
+export function rightsHint(m: ModuleDef, enabled: readonly string[]): string | undefined {
+  if (m.key === "admin") return "Team, rights and company";
+  const off = !enabled.includes(m.key);
+  if (m.summary) return off ? `${m.summary} · off for this company` : m.summary;
+  return off ? "Off for this company" : undefined;
+}
 
 /** Modules a new room starts with; `admin` is always on and never listed (same as the SQL default). */
 export const DEFAULT_ENABLED_MODULES: ModuleKey[] = MODULE_KEYS.filter((k) => k !== "admin");

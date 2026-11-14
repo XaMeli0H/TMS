@@ -38,6 +38,15 @@ const col = (key: string) => loadColumns().find((c) => c.key === key)!;
 const text = (c: ColumnDef<LoadListRow>, r: LoadListRow) => render(<div>{c.cell(r)}</div>).container.textContent;
 
 describe("loadColumns", () => {
+  // The year is shown only outside the current one: read the cells in November 2026.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("shows the mockup's columns minus ETA; the rest are hidden by default", () => {
     expect(loadColumns().filter((c) => !c.defaultHidden).map((c) => c.key)).toEqual(["load", "status", "customer", "driver", "pickup", "delivery", "rate"]);
     expect(loadColumns().filter((c) => c.defaultHidden).map((c) => c.key)).toEqual(["reference", "billing", "trailer", "dispatcher", "miles", "type"]);
@@ -56,10 +65,51 @@ describe("loadColumns", () => {
   });
 
   it("renders Pickup and Delivery in each place's zone", () => {
-    expect(text(col("pickup"), row)).toBe("Groveport, OHWed 14:00");
-    expect(text(col("delivery"), row)).toBe("Portland, ORMon 07:00–14:00");
-    expect(col("pickup").csv!(row)).toBe("Groveport, OH · 2026-11-18 14:00");
-    expect(col("delivery").csv!(row)).toBe("Portland, OR · 2026-11-23 07:00 – 2026-11-23 14:00");
+    expect(text(col("pickup"), row)).toBe("Groveport, OHWed 11/18 14:00");
+    expect(text(col("delivery"), row)).toBe("Portland, ORMon 11/23 07:00–14:00");
+    expect(col("pickup").csv!(row)).toBe("Groveport, OH · 2026-11-18 14:00 -05:00");
+    expect(col("delivery").csv!(row)).toBe("Portland, OR · 2026-11-23 07:00 -08:00 – 2026-11-23 14:00 -08:00");
+  });
+
+  it("a load of another year shows its year; the CSV always carries the date, time and offset", () => {
+    const old = { ...row, first_pickup_at: "2025-12-30T19:00:00Z", last_delivery_at: "2026-01-02T15:00:00Z", last_delivery_end: null };
+    expect(text(col("pickup"), old)).toBe("Groveport, OHTue 12/30/25 14:00");
+    expect(text(col("delivery"), old)).toBe("Portland, ORFri 1/2 07:00");
+    expect(col("pickup").csv!(old)).toBe("Groveport, OH · 2025-12-30 14:00 -05:00");
+    expect(col("delivery").csv!(old)).toBe("Portland, OR · 2026-01-02 07:00 -08:00");
+  });
+
+  // Fix round 1, ruling 1: size for the common string, wrap the rare one — never cut, never scroll.
+  const pieces = (node: ReturnType<ColumnDef<LoadListRow>["cell"]>) => {
+    const { container } = render(<div>{node}</div>);
+    return [...container.querySelectorAll("span.whitespace-nowrap")].map((e) => e.textContent);
+  };
+
+  it("a time wraps only at the space before the time: the date and the time each stay whole", () => {
+    expect(pieces(col("pickup").cell(row))).toEqual(["Wed 11/18", "14:00"]);
+    const old = { ...row, first_pickup_at: "2025-12-30T19:00:00Z", last_delivery_at: "2025-12-29T15:00:00Z", last_delivery_end: "2025-12-29T22:00:00Z" };
+    expect(pieces(col("pickup").cell(old))).toEqual(["Tue 12/30/25", "14:00"]);
+    expect(pieces(col("delivery").cell(old))).toEqual(["Mon 12/29/25", "07:00–14:00"]);
+  });
+
+  it("a delivery window across two days wraps after the dash and before each time, never cut", () => {
+    const r = { ...row, last_delivery_at: "2026-11-24T06:00:00Z", last_delivery_end: "2026-11-24T10:00:00Z" };
+    const { container } = render(<div>{col("delivery").cell(r)}</div>);
+    expect(container.textContent).toBe("Portland, ORMon 11/23 22:00 – Tue 11/24 02:00");
+    expect(pieces(col("delivery").cell(r))).toEqual(["Mon 11/23", "22:00 –", "Tue 11/24", "02:00"]);
+    // The time line itself may wrap: it is never cut with an ellipsis.
+    expect(container.querySelector(".whitespace-normal")?.closest(".text-ellipsis")).toBeNull();
+  });
+
+  it("the default columns fit the everyday layout: 928 px at 1440 with the full menu and the card open (ETA buffer counted at 98)", () => {
+    const w = Object.fromEntries(loadColumns().map((c) => [c.key, c.width]));
+    // Measured in a browser at 11.5 px (fix round 1): the load number "2611-00184" needs 110, "En route to receiver" 149,
+    // "Wed 11/18 14:00" 113 and "Mon 11/23 07:00–14:00" 151 with the cell padding.
+    expect(w).toMatchObject({ load: 110, status: 152, customer: 100, driver: 100, pickup: 114, delivery: 154, rate: 98 });
+    const shown = loadColumns().filter((c) => !c.defaultHidden);
+    const sum = shown.reduce((n, c) => n + (c.width ?? 0), 0) + 98;
+    expect(shown.every((c) => typeof c.width === "number")).toBe(true);
+    expect(sum).toBeLessThanOrEqual(928);
   });
 
   it("CSV money is plain dollars; statuses are their labels", () => {

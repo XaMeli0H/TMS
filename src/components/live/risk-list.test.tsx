@@ -31,6 +31,15 @@ const groups: LiveModel["groups"] = [
 ];
 const hrefFor = { L1: "/live?id=L1", L2: "/live?id=L2", L3: "/live?id=L3" };
 
+// Integration of fix wave W2: a dated time omits the year only in the current year, so the clock is
+// frozen (the 2026 expectations would read "…/26" from 2027 on).
+beforeAll(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-16T15:00:00Z") });
+});
+afterAll(() => {
+  vi.useRealTimers();
+});
+
 describe("RiskList", () => {
   it("links each item to ?id and marks the selected one", () => {
     render(<RiskList groups={groups} hrefFor={hrefFor} selectedId="L2" dataAt={null} tz="America/Chicago" />);
@@ -69,6 +78,6 @@ describe("RiskList", () => {
   it("says when there are no active loads, and when the positions are from", () => {
     render(<RiskList groups={[]} hrefFor={{}} selectedId={null} dataAt="2026-11-16T20:02:00Z" tz="America/Chicago" />);
     expect(screen.getByText("No active loads")).toBeInTheDocument();
-    expect(screen.getByText("Positions as of Mon 14:02")).toBeInTheDocument();
+    expect(screen.getByText("Positions as of Mon 11/16 14:02")).toBeInTheDocument();
   });
 });

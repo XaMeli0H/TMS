@@ -62,7 +62,7 @@ function room(org: string, p: string): Record<string, Row[]> {
     ],
     load_stops: [
       stop("s12", "l1", 2, "delivery", "pl3"),
-      stop("s11", "l1", 1, "pickup", "pl2", { arrived_at: "2026-11-14T08:00:00Z", departed_at: "2026-11-14T09:00:00Z" }),
+      stop("s11", "l1", 1, "pickup", "pl2", { appointment_start: "2026-11-14T07:30:00Z", arrived_at: "2026-11-14T08:00:00Z", departed_at: "2026-11-14T09:00:00Z" }),
       stop("s31", "l3", 1, "pickup", "pl1"),
       stop("s32", "l3", 2, "delivery", "pl2"),
       stop("s41", "l4", 1, "pickup", "pl2"),
@@ -118,10 +118,14 @@ describe("loadSimWorld", () => {
     ]);
     expect(world.loads).toEqual([
       {
+        id: "aa-l1",
         truckId: "aa-t1",
         driverId: "aa-d2",
         status: "en_route_to_receiver",
         startedAt: "2026-11-14T06:30:00Z",
+        firstPickupAt: "2026-11-14T07:30:00Z",
+        // loaded_mi and empty_mi are both null: the load adds nothing on delivery, so its odometer share is capped at 0.
+        odometerMi: 0,
         stops: [
           { lat: 39.7684, lng: -86.1581, arrived_at: "2026-11-14T08:00:00Z", departed_at: "2026-11-14T09:00:00Z" },
           { lat: 39.9612, lng: -82.9988, arrived_at: null, departed_at: null },
@@ -142,19 +146,28 @@ describe("loadSimWorld", () => {
     for (const q of stops) expect(q.ops.filter((o) => o.name === "order").map((o) => o.args[0])).toEqual(["load_id", "sequence"]);
   });
 
-  it("pages active loads by id (stable while statuses change) and orders them latest-updated first in memory (fix round 1)", async () => {
+  it("pages active loads by id (stable while statuses change) and orders them by the truck-load rule, never by updated_at (fix wave W3)", async () => {
     const t = room(A, "aa");
     t.trucks.push({ id: "aa-t3", organization_id: A, unit_number: "103", vin: null, archived_at: null });
+    const row = (id: string, status: string, updated_at: string, extra: Row = {}): Row => ({
+      id, organization_id: A, status, truck_id: "aa-t3", driver_id: "aa-d1", archived_at: null, updated_at, loaded_mi: null, empty_mi: null, delivered_at: null, ...extra,
+    });
     t.loads.push(
-      { id: "aa-l90", organization_id: A, status: "assigned", truck_id: "aa-t3", driver_id: "aa-d1", archived_at: null, updated_at: "2026-11-14T10:00:00Z", loaded_mi: null, empty_mi: null, delivered_at: null },
-      { id: "aa-l91", organization_id: A, status: "loaded", truck_id: "aa-t3", driver_id: "aa-d1", archived_at: null, updated_at: "2026-11-14T13:00:00Z", loaded_mi: null, empty_mi: null, delivered_at: null },
+      // Planned last (newest updated_at) with the earliest pickup: still after the load in transit.
+      row("aa-l90", "assigned", "2026-11-14T14:00:00Z", { loaded_mi: 120.5, empty_mi: 30 }),
+      row("aa-l91", "loaded", "2026-11-14T09:00:00Z"),
+    );
+    t.load_stops.push(
+      { id: "aa-s901", organization_id: A, load_id: "aa-l90", sequence: 1, stop_type: "pickup", place_id: "aa-pl1", appointment_start: "2026-11-13T08:00:00Z", arrived_at: null, departed_at: null },
+      { id: "aa-s911", organization_id: A, load_id: "aa-l91", sequence: 1, stop_type: "pickup", place_id: "aa-pl2", appointment_start: "2026-11-14T08:00:00Z", arrived_at: null, departed_at: null },
     );
     const d = fakeAdmin({ tables: t });
     const world = await loadSimWorld(d.client, A);
     const active = d.queries.find((q) => q.table === "loads" && q.ops.some((o) => o.name === "in" && o.args[0] === "status"))!;
     expect(active.ops.filter((o) => o.name === "order").map((o) => o.args)).toEqual([["id"]]);
-    // Latest-updated first: l91 (13:00), l1 (12:00), l90 (10:00).
-    expect(world.loads.map((l) => `${l.truckId}:${l.status}`)).toEqual(["aa-t3:loaded", "aa-t1:en_route_to_receiver", "aa-t3:assigned"]);
+    // In transit first (l1 picks up at 07:30, l91 at 08:00), then the planned l90.
+    expect(world.loads.map((l) => `${l.id}:${l.status}`)).toEqual(["aa-l1:en_route_to_receiver", "aa-l91:loaded", "aa-l90:assigned"]);
+    expect(world.loads.find((l) => l.id === "aa-l90")).toMatchObject({ firstPickupAt: "2026-11-13T08:00:00Z", odometerMi: 150.5 });
   });
 
   it("never reads the owner-rights views (they return nothing to the service role)", async () => {

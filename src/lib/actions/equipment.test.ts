@@ -51,7 +51,7 @@ import { assignEquipment, releaseEquipment } from "./equipment";
 
 const form = (extra: Record<string, string> = {}) => {
   const f = new FormData();
-  for (const [k, v] of Object.entries({ driver_id: DRIVER, asset_type: "truck", asset_id: TRUCK, returnTo: "/drivers?tab=all&id=x&assign=truck", organization_id: OTHER_ROOM, ...extra })) f.set(k, v);
+  for (const [k, v] of Object.entries({ driver_id: DRIVER, asset_type: "truck", asset_id: TRUCK, returnTo: "/drivers?tab=all&id=x&assign=truck", organization_id: OTHER_ROOM, room_id: ROOM, ...extra })) f.set(k, v);
   return f;
 };
 
@@ -130,16 +130,16 @@ describe("releaseEquipment", () => {
     tableResults.equipment_assignments = [{ data: { driver_id: DRIVER, asset_type: "truck", truck_id: TRUCK, trailer_id: null }, error: null }];
     tableResults.trucks = [{ data: { unit_number: "1041" }, error: null }];
     rpcResult = { data: null, error: null };
-    await releaseEquipment(ROW);
+    await releaseEquipment(ROOM, ROW);
     expect(rpc).toHaveBeenCalledWith("release_equipment", { p_organization_id: ROOM, p_assignment_id: ROW });
     expect(audit).toHaveBeenCalledWith(expect.objectContaining({ entityId: DRIVER, action: "equipment_released" }));
   });
 
   it("an already closed or foreign row is not_found; a failed read is save_failed; both as ActionError", async () => {
     tableResults.equipment_assignments = [{ data: null, error: null }];
-    await expect(releaseEquipment(ROW)).rejects.toEqual(new ActionError("not_found"));
+    await expect(releaseEquipment(ROOM, ROW)).rejects.toEqual(new ActionError("not_found"));
     tableResults.equipment_assignments = [{ data: null, error: { code: "08006", message: "connection lost" } }];
-    const e = await releaseEquipment(ROW).catch((x: unknown) => x);
+    const e = await releaseEquipment(ROOM, ROW).catch((x: unknown) => x);
     expect(e).toBeInstanceOf(ActionError);
     expect((e as ActionError).code).toBe("save_failed");
     expect(rpc).not.toHaveBeenCalled();
@@ -148,7 +148,7 @@ describe("releaseEquipment", () => {
   it("a race lost to another release maps to not_found", async () => {
     tableResults.equipment_assignments = [{ data: { driver_id: DRIVER, asset_type: "truck", truck_id: TRUCK, trailer_id: null }, error: null }];
     rpcResult = { data: null, error: { code: "P0001", message: "not_found" } };
-    const e = await releaseEquipment(ROW).catch((x: unknown) => x);
+    const e = await releaseEquipment(ROOM, ROW).catch((x: unknown) => x);
     expect((e as ActionError).code).toBe("not_found");
   });
 });

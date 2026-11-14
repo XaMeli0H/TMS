@@ -10,9 +10,13 @@ import { createClient } from "@/lib/supabase/server";
  * Failure is not swallowed: an unaudited change is a defect, not a nuisance.
  * The cause is logged on the server and the caller gets ActionError("audit_failed").
  *
- * The insert does not chain `.select()`: only room admins may read audit rows,
- * so a returning insert would fail for everyone else. RLS also requires
- * `actor_id` to be the caller and the room to be one the caller is in.
+ * Clients cannot insert into audit_log: the row goes through the database
+ * function record_audit_event (migration 0001), which takes the actor from the
+ * session (never from here), refuses an entity type it does not know, and asks
+ * for the right that entity needs in that room (audit_required_rights: the
+ * module edit right of the action that records it; a load's billing status
+ * accounting edit). A new entity type must be added there
+ * (src/lib/audit/mapping.test.ts fails until it is).
  */
 export async function recordAuditEvent(e: {
   organizationId: string;
@@ -24,13 +28,12 @@ export async function recordAuditEvent(e: {
   const session = await getSessionContext();
   if (!session) throw new ActionError("unauthenticated");
   const supabase = await createClient();
-  const { error } = await supabase.from("audit_log").insert({
-    organization_id: e.organizationId,
-    entity_type: e.entityType,
-    entity_id: e.entityId,
-    action: e.action,
-    actor_id: session.userId,
-    payload: e.payload ?? {},
+  const { error } = await supabase.rpc("record_audit_event", {
+    p_org: e.organizationId,
+    p_entity_type: e.entityType,
+    p_entity_id: e.entityId,
+    p_action: e.action,
+    p_payload: e.payload ?? {},
   });
   if (error) {
     console.error("[audit] insert failed", { entityType: e.entityType, entityId: e.entityId, action: e.action, error: error.message });

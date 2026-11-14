@@ -8,6 +8,7 @@
 // world would move trucks to wrong places.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { compareTruckLoads } from "@/lib/dispatch/truck-load";
 import { ACTIVE_STATUSES } from "@/lib/loads/model";
 import { readAll } from "@/lib/supabase/paged";
 import type { LoadStatus } from "@/types/database";
@@ -19,9 +20,20 @@ const CHUNK = 100;
 type TruckRow = { id: string; unit_number: string; vin: string | null };
 type DriverRow = { id: string; driver_number: string; first_name: string; last_name: string };
 type AssignmentRow = { id: string; driver_id: string; truck_id: string | null };
-type ActiveLoadRow = { id: string; truck_id: string | null; driver_id: string | null; status: LoadStatus; updated_at: string };
+type ActiveLoadRow = { id: string; truck_id: string | null; driver_id: string | null; status: LoadStatus; loaded_mi: number | null; empty_mi: number | null };
 type DeliveredLoadRow = { id: string; truck_id: string; loaded_mi: number | null; empty_mi: number | null; delivered_at: string | null };
-type StopRow = { id: string; load_id: string; sequence: number; place_id: string; arrived_at: string | null; departed_at: string | null };
+type StopRow = {
+  id: string;
+  load_id: string;
+  sequence: number;
+  stop_type: "pickup" | "delivery";
+  place_id: string;
+  appointment_start: string | null;
+  arrived_at: string | null;
+  departed_at: string | null;
+};
+/** A room's load in assigned … at_receiver, with its first pickup (the truck-load rule's inputs). */
+export type ActiveLoad = ActiveLoadRow & { firstPickupAt: string | null };
 type PlaceRow = { id: string; lat: number | null; lng: number | null };
 type EventRow = { id: string; load_id: string; occurred_at: string };
 
@@ -41,6 +53,52 @@ const num = (v: unknown): number | null => {
   const n = typeof v === "string" ? Number(v) : v;
   return typeof n === "number" && Number.isFinite(n) ? n : null;
 };
+
+/** Stops of the given loads of the room, chunked, each chunk paged by (load_id, sequence). */
+function readStops(admin: SupabaseClient, org: string, ids: readonly string[], deliveriesOnly: boolean): Promise<StopRow[]> {
+  return inChunks(ids, (chunk) =>
+    readAll<StopRow>((from, to) => {
+      const q = admin
+        .from("load_stops")
+        .select("id, load_id, sequence, stop_type, place_id, appointment_start, arrived_at, departed_at")
+        .eq("organization_id", org)
+        .in("load_id", chunk);
+      return (deliveriesOnly ? q.eq("stop_type", "delivery") : q).order("load_id").order("sequence").range(from, to);
+    }),
+  );
+}
+
+/**
+ * The room's loads in assigned … at_receiver that have a truck, each with its
+ * first pickup, ordered by the truck-load rule (src/lib/dispatch/truck-load.ts:
+ * in transit first, then the earliest first pickup, then the id — never
+ * updated_at), and their stops. Paged by id: stable while statuses change.
+ */
+export async function readActiveLoads(admin: SupabaseClient, organizationId: string): Promise<{ loads: ActiveLoad[]; stops: StopRow[] }> {
+  const org = organizationId;
+  const rows = await readAll<ActiveLoadRow>((from, to) =>
+    admin
+      .from("loads")
+      .select("id, truck_id, driver_id, status, loaded_mi, empty_mi")
+      .eq("organization_id", org)
+      .in("status", [...ACTIVE_STATUSES])
+      .is("archived_at", null)
+      .order("id")
+      .range(from, to),
+  );
+  const withTruck = rows.filter((l) => l.truck_id !== null);
+  const stops = await readStops(
+    admin,
+    org,
+    withTruck.map((l) => l.id),
+    false,
+  );
+  // First pickup by sequence (the stops come ordered by load and sequence).
+  const firstPickup = new Map<string, string | null>();
+  for (const s of stops) if (s.stop_type === "pickup" && !firstPickup.has(s.load_id)) firstPickup.set(s.load_id, s.appointment_start ?? null);
+  const loads = withTruck.map((l) => ({ ...l, firstPickupAt: firstPickup.get(l.id) ?? null })).sort(compareTruckLoads);
+  return { loads, stops };
+}
 
 export async function loadSimWorld(admin: SupabaseClient, organizationId: string): Promise<SimWorld> {
   const org = organizationId;
@@ -68,20 +126,8 @@ export async function loadSimWorld(admin: SupabaseClient, organizationId: string
       .order("id")
       .range(from, to),
   );
-  // Paged by id (updated_at changes while the pages are read), then latest-updated
-  // first in memory: the simulator takes a truck's first active load, as live_truck_list does.
-  const active = (
-    await readAll<ActiveLoadRow>((from, to) =>
-      admin
-        .from("loads")
-        .select("id, truck_id, driver_id, status, updated_at")
-        .eq("organization_id", org)
-        .in("status", [...ACTIVE_STATUSES])
-        .is("archived_at", null)
-        .order("id")
-        .range(from, to),
-    )
-  ).sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+  // In the truck-load rule's order: the simulator drives each truck's first load by that rule.
+  const { loads: active, stops: activeStops } = await readActiveLoads(admin, org);
   const delivered = await readAll<DeliveredLoadRow>((from, to) =>
     admin
       .from("loads")
@@ -105,23 +151,10 @@ export async function loadSimWorld(admin: SupabaseClient, organizationId: string
     if (!prev || key(l) > key(prev)) latestDelivered.set(l.truck_id, l);
   }
 
-  const crewed = active.filter((l): l is ActiveLoadRow & { truck_id: string; driver_id: string } => l.truck_id !== null && l.driver_id !== null);
+  const crewed = active.filter((l): l is ActiveLoad & { truck_id: string; driver_id: string } => l.truck_id !== null && l.driver_id !== null);
   const activeIds = crewed.map((l) => l.id);
   const lastIds = [...latestDelivered.values()].map((l) => l.id);
-
-  const stopsOf = (ids: string[], deliveriesOnly: boolean) =>
-    inChunks(ids, (chunk) =>
-      readAll<StopRow>((from, to) => {
-        const q = admin
-          .from("load_stops")
-          .select("id, load_id, sequence, place_id, arrived_at, departed_at")
-          .eq("organization_id", org)
-          .in("load_id", chunk);
-        return (deliveriesOnly ? q.eq("stop_type", "delivery") : q).order("load_id").order("sequence").range(from, to);
-      }),
-    );
-  const activeStops = await stopsOf(activeIds, false);
-  const lastStops = await stopsOf(lastIds, true);
+  const lastStops = await readStops(admin, org, lastIds, true);
 
   const places = await inChunks([...activeStops, ...lastStops].map((s) => s.place_id), (chunk) =>
     readAll<PlaceRow>((from, to) => admin.from("places").select("id, lat, lng").eq("organization_id", org).in("id", chunk).order("id").range(from, to)),
@@ -161,10 +194,14 @@ export async function loadSimWorld(admin: SupabaseClient, organizationId: string
     return { lat: num(p?.lat), lng: num(p?.lng), arrived_at: s.arrived_at, departed_at: s.departed_at };
   };
   const loads: SimLoad[] = crewed.map((l) => ({
+    id: l.id,
     truckId: l.truck_id,
     driverId: l.driver_id,
     status: l.status,
     startedAt: startedAt.get(l.id) ?? null,
+    firstPickupAt: l.firstPickupAt,
+    // What odometerBaseMi gains for this load once it is delivered (the same sum as below).
+    odometerMi: Math.round(((num(l.loaded_mi) ?? 0) + (num(l.empty_mi) ?? 0)) * 10) / 10,
     stops: (stopsByLoad.get(l.id) ?? []).sort((a, b) => a.sequence - b.sequence).map(simStop),
   }));
 

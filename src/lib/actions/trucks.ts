@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { ActionError } from "@/lib/actions/action-error";
 import { assertModule } from "@/lib/auth/guards";
+import { assertRoom, roomChanged } from "@/lib/auth/room";
 import { todayIn } from "@/lib/format/datetime";
 import { formValues, savedRecordHref, type FormState } from "@/lib/masterdata/form";
 import { archiveError, insertRecord, setArchived, updateRecord } from "@/lib/masterdata/mutate";
@@ -17,6 +18,7 @@ const PATH = "/trucks";
 /** Create (no `id`) or edit (`id` and the row's raw `updated_at`) a truck; on success, back to the list with the truck open. */
 export async function saveTruck(_prev: FormState, form: FormData): Promise<FormState> {
   const s = await assertModule("trucks", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed" };
   const values = formValues(form);
   const parsed = parseTruckForm(form, todayIn(s.timezone));
   if (!parsed.ok) return { fieldErrors: parsed.fieldErrors, values };
@@ -42,8 +44,9 @@ export async function saveTruck(_prev: FormState, form: FormData): Promise<FormS
 }
 
 /** Archive (`archived` true) or restore a truck. Restoring is refused while another live truck has its unit number. */
-export async function setTruckArchived(id: string, archived: boolean): Promise<void> {
+export async function setTruckArchived(roomId: string, id: string, archived: boolean): Promise<void> {
   const s = await assertModule("trucks", "edit");
+  assertRoom(s, roomId);
   if (!isUuid(id) || typeof archived !== "boolean") throw new ActionError("invalid_input");
   const ctx = { supabase: await createClient(), organizationId: s.organization.id };
   const r = await setArchived(ctx, TRUCKS_TABLE, id, archived);

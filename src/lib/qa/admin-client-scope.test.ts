@@ -2,12 +2,16 @@
 // Global Constraints allow it. Everything else works through the user client
 // so RLS stays the second layer behind the guards.
 //
-// Three rules: (1) only allowed files import src/lib/supabase/admin; (2) no
+// Four rules: (1) only allowed files import src/lib/supabase/admin; (2) no
 // file other than admin.ts re-exports createAdminClient, which would hand it
 // to files outside the list; (3) SUPABASE_SERVICE_ROLE_KEY is read only in
-// admin.ts and scripts/.
+// admin.ts and scripts/; (4) final review D, Minor 4: no exported function of
+// any file but admin.ts returns the service client (`return
+// createAdminClient()`, an arrow whose body is the call, or a local holding
+// it), which would be a re-export by another name.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import ts from "typescript";
 
 const ROOTS = ["src", "scripts"];
 const SELF = "src/lib/qa/admin-client-scope.test.ts";
@@ -51,6 +55,49 @@ function reexportsAdmin(text: string): string[] {
     /export\s+default\s+createAdminClient\b(?!\s*\()/g,
   ];
   return res.flatMap((re) => [...text.matchAll(re)].map((m) => m[0]));
+}
+
+/** `createAdminClient()`, possibly awaited or wrapped in parentheses or `as`. */
+function isAdminCall(e: ts.Expression | undefined): boolean {
+  while (e && (ts.isParenthesizedExpression(e) || ts.isAwaitExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e))) e = e.expression;
+  return !!e && ts.isCallExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === "createAdminClient";
+}
+
+/** True when the function hands the service client to its caller. */
+function returnsAdmin(fn: ts.FunctionLikeDeclaration): boolean {
+  const body = fn.body;
+  if (!body) return false;
+  if (!ts.isBlock(body)) return isAdminCall(body);
+  const holders = new Set<string>();
+  let found = false;
+  const visit = (n: ts.Node) => {
+    if (found || (n !== fn && ts.isFunctionLike(n))) return; // nested functions answer for themselves
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && isAdminCall(n.initializer)) holders.add(n.name.text);
+    if (ts.isReturnStatement(n) && n.expression) {
+      const e = n.expression;
+      if (isAdminCall(e) || (ts.isIdentifier(e) && holders.has(e.text))) found = true;
+    }
+    ts.forEachChild(n, visit);
+  };
+  ts.forEachChild(body, visit);
+  return found;
+}
+
+/** Exported functions (declarations and const initialisers) that return the service client. */
+function adminHelpers(file: string, text: string): string[] {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, /x$/.test(file) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const exported = (n: ts.Node) => ts.canHaveModifiers(n) && (ts.getModifiers(n) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+  const out: string[] = [];
+  for (const st of sf.statements) {
+    if (ts.isFunctionDeclaration(st) && exported(st) && returnsAdmin(st)) out.push(st.name?.text ?? "default");
+    if (ts.isVariableStatement(st) && exported(st)) {
+      for (const d of st.declarationList.declarations) {
+        const init = d.initializer;
+        if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) && returnsAdmin(init)) out.push(d.name.getText());
+      }
+    }
+  }
+  return out;
 }
 
 const SERVICE_KEY = /SUPABASE_SERVICE_ROLE_KEY/;
@@ -99,6 +146,16 @@ describe("the parser itself (non-vacuity)", () => {
     expect(reexportsAdmin("export const rows = createAdminClient().from('x');")).toEqual([]);
   });
 
+  it("catches an exported helper that returns the service client (final review D, Minor 4)", () => {
+    expect(adminHelpers("x.ts", "export function serviceDb() {\n  return createAdminClient();\n}")).toEqual(["serviceDb"]);
+    expect(adminHelpers("x.ts", "export const svc = () => createAdminClient();")).toEqual(["svc"]);
+    expect(adminHelpers("x.ts", "export const svc = async () => (await createAdminClient()) as Db;")).toEqual(["svc"]);
+    expect(adminHelpers("x.ts", "export async function db() {\n  const c = createAdminClient();\n  if (x) return null;\n  return c;\n}")).toEqual(["db"]);
+    expect(adminHelpers("x.ts", "export async function rows() {\n  const { data } = await createAdminClient().from('x').select('*');\n  return data;\n}")).toEqual([]);
+    expect(adminHelpers("x.ts", "export function outer() {\n  const inner = () => createAdminClient();\n  return inner().from('x');\n}")).toEqual([]);
+    expect(adminHelpers("x.ts", "function local() {\n  return createAdminClient();\n}")).toEqual([]);
+  });
+
   it("the service key rule allows only admin.ts and scripts/", () => {
     const ok = (p: string) => KEY_ALLOWED.some((r) => r.test(p));
     expect(ok("src/lib/supabase/admin.ts")).toBe(true);
@@ -140,6 +197,13 @@ describe("createAdminClient stays in its allowed files", () => {
       .filter((f) => f !== SELF && f !== "src/lib/supabase/admin.ts")
       .flatMap((f) => reexportsAdmin(readFileSync(f, "utf8")).map((m) => `${f}: ${m}`));
     expect(bad, "A re-export would hand the service client to files outside the allow-list.").toEqual([]);
+  });
+
+  it("no exported function outside admin.ts returns the service client", () => {
+    const bad = ROOTS.flatMap((r) => walk(r))
+      .filter((f) => f !== SELF && f !== "src/lib/supabase/admin.ts" && !/\.test\.[cm]?[jt]sx?$/.test(f))
+      .flatMap((f) => adminHelpers(f, readFileSync(f, "utf8")).map((name) => `${f}: ${name}`));
+    expect(bad, "A function that returns createAdminClient() hands the service client to every importer. Return the data instead.").toEqual([]);
   });
 
   it("SUPABASE_SERVICE_ROLE_KEY is read only in admin.ts and scripts/", () => {

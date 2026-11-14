@@ -57,7 +57,7 @@ import { advanceLoad, assignLoad, cancelLoad, setLoadBillingStatus, stepBackLoad
 
 const form = (extra: Record<string, string> = {}) => {
   const f = new FormData();
-  for (const [k, v] of Object.entries({ id: LOAD, updated_at: UPDATED, returnTo: "/loads?id=" + LOAD + "&status=1", ...extra })) f.set(k, v);
+  for (const [k, v] of Object.entries({ id: LOAD, updated_at: UPDATED, returnTo: "/loads?id=" + LOAD + "&status=1", room_id: ROOM, ...extra })) f.set(k, v);
   return f;
 };
 /** The load_list row the status actions read first. */
@@ -261,6 +261,15 @@ describe("revalidation of the page the action came from (Phase 3, /live)", () =>
     tableResults.load_list = [current()];
     await expect(advanceLoad({}, form())).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
     expect(revalidatePath.mock.calls).toEqual([["/loads"]]);
+  });
+
+  it("another in-app page revalidates nothing extra: only /loads and /live are ever revalidated (final review A, Minor 9)", async () => {
+    for (const returnTo of ["/drivers?tab=all", "/settings/team", "/loads/other", "/live/x", "/"]) {
+      tableResults.load_list = [current()];
+      revalidatePath.mockClear();
+      await expect(advanceLoad({}, form({ returnTo }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+      expect(revalidatePath.mock.calls, returnTo).toEqual([["/loads"]]);
+    }
   });
 
   it("a hostile returnTo revalidates nothing extra", async () => {

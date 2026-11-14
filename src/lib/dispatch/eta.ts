@@ -19,6 +19,15 @@ export const AT_RISK_MIN = 60;
 export const STALE_POSITION_MIN = 30;
 /** A fix more than this many minutes ahead of now is a broken clock, not a fresh fix. */
 export const FUTURE_FIX_TOLERANCE_MIN = 5;
+/**
+ * A driver's hours-of-service clock captured more than this many minutes ago
+ * is unknown: every estimate treats it like a driver without a clock (a full
+ * clock assumed, "assumed hours"); the hours tiles still show it with its age.
+ * Exactly this old is still known; one millisecond older is not. (Positions
+ * age by whole minutes instead — STALE_POSITION_MIN, stale from 31:00 — so a
+ * fix can count up to 59 s longer than a clock; kept as is on purpose.)
+ */
+export const STALE_HOS_MIN = 30;
 
 export type Risk = "late" | "at_risk" | "on_time" | "unknown";
 
@@ -125,6 +134,18 @@ export function estimateStop(i: EstimateInput): StopEstimate {
   const risk: Risk = closed ? "late" : bufferMin < AT_RISK_MIN ? "at_risk" : "on_time";
 
   return { state: "estimated", risk, milesLeft, drivingMin, breaks, eta: new Date(etaMs).toISOString(), windowEnd, bufferMin, clockKnown, positionAgeMin: ageMin };
+}
+
+/**
+ * Whether a clock captured at `capturedAt` may be used as known at `now`: a
+ * readable time, at most STALE_HOS_MIN minutes old and at most
+ * FUTURE_FIX_TOLERANCE_MIN minutes ahead (a later one is a broken clock).
+ */
+export function isHosCurrent(capturedAt: string | null | undefined, now: Date): boolean {
+  const t = typeof capturedAt === "string" ? Date.parse(capturedAt) : Number.NaN;
+  const n = now instanceof Date ? now.getTime() : Number.NaN;
+  if (Number.isNaN(t) || Number.isNaN(n)) return false;
+  return n - t <= STALE_HOS_MIN * MINUTE_MS && t - n <= FUTURE_FIX_TOLERANCE_MIN * MINUTE_MS;
 }
 
 /**

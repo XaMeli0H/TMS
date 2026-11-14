@@ -7,6 +7,7 @@ import { etaExtension } from "@/components/loads/eta-column";
 import { LoadCard, LoadCardMissing } from "@/components/loads/load-card";
 import { LoadDialogs } from "@/components/loads/load-dialogs";
 import { LoadFooter } from "@/components/loads/load-footer";
+import { LoadsEmpty } from "@/components/loads/loads-empty";
 import { loadColumns } from "@/components/loads/load-columns";
 import { TopBar } from "@/components/shell/top-bar";
 import { buttonClass } from "@/components/ui/button";
@@ -17,7 +18,8 @@ import { cardLiveInfo, gridEstimates } from "@/lib/dispatch/live-queries";
 import { loadTablePrefs } from "@/lib/grid/prefs";
 import { parseGridState } from "@/lib/grid/url-state";
 import { LOAD_LIST } from "@/lib/loads/list";
-import { getLoadDetail, loadFilters } from "@/lib/loads/queries";
+import { getLoadDetail, getPickerStock, loadFilters } from "@/lib/loads/queries";
+import { billingSwitchedOff } from "@/lib/loads/card";
 import { currentStopIndex } from "@/lib/loads/status-machine";
 import { loadListTotals } from "@/lib/loads/totals";
 import { exportHref, gridSchemaFor, planList } from "@/lib/masterdata/list";
@@ -67,7 +69,13 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
   // A search or filter that matches nothing gets the grid's own "No matches" with "Clear all";
   // this is only the unfiltered case: the room has no loads, or none in this tab.
   const anyLoads = Object.values(counts).some((n) => n > 0);
-  const empty = anyLoads ? <EmptyState title="Nothing in this view" body="Try another tab." /> : <EmptyState title="No loads here" body="Create a load to start planning the trip." action={newLoad} />;
+  // An empty room's first step (fix wave W2): customers and places before the first load.
+  const stock = !anyLoads && canEdit ? await getPickerStock(organizationId) : null;
+  const empty = anyLoads ? (
+    <EmptyState title="Nothing in this view" body="Try another tab." />
+  ) : (
+    <LoadsEmpty newLoad={newLoad} stock={stock} canAdd={{ customers: hasModuleAccess(session, "customers", "edit"), places: hasModuleAccess(session, "places", "edit") }} />
+  );
 
   // ── Task 6: the load card and its dialogs ─────────────────────────────────
   // The card is the detail panel of `?id=<load>` (rows link there), beside the
@@ -84,7 +92,7 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
     card = detail ? (
       <LoadCard
         detail={detail}
-        can={{ edit: canEdit, bill: hasModuleAccess(session, "accounting", "edit") }}
+        can={{ edit: canEdit, bill: hasModuleAccess(session, "accounting", "edit"), billingOff: billingSwitchedOff(session) }}
         tz={session.timezone}
         pathname={PATHNAME}
         searchParams={sp}

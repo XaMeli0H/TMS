@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { unstable_rethrow, useRouter } from "next/navigation";
 import { useActionState, useEffect, useState, useTransition } from "react";
+import { RoomIdField, useRoomId } from "@/components/shell/room-scope";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field } from "@/components/ui/field";
@@ -85,6 +86,7 @@ export function InviteForm({ rows, allowed, closeHref, platform }: { rows: Matri
   const fieldError = (f: InviteResult["field"]) => (state?.field === f ? state?.error : undefined);
   return (
     <form action={action} className="flex flex-col gap-3" noValidate>
+      <RoomIdField />
       <p className="m-0 text-secondary text-muted">{LINK_NOTE}</p>
       <FormError message={state?.error && !state.field ? state.error : undefined} />
       <Field label="Email" name="email" error={fieldError("email")}>
@@ -158,6 +160,7 @@ export function MemberForm({
     <form action={action} className="flex flex-col gap-3">
       {locked ? <p className="m-0 rounded-control bg-hover px-2.5 py-2 text-text2">{locked}</p> : null}
       <FormError message={state?.error && state.field !== "title" ? state.error : undefined} />
+      <RoomIdField />
       <input type="hidden" name="member_id" value={member.id} />
       <input type="hidden" name="updated_at" value={member.updatedAt} />
       <input type="hidden" name="is_owner" value={String(isOwner)} />
@@ -185,6 +188,7 @@ export function MemberForm({
 
 /** Deactivate (with a confirmation step) or activate a member. Errors from the rules show under the button. */
 export function ActiveToggle({ memberId, active, name }: { memberId: string; active: boolean; name: string }) {
+  const roomId = useRoomId();
   const [pending, start] = useTransition();
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -193,7 +197,7 @@ export function ActiveToggle({ memberId, active, name }: { memberId: string; act
     setError(null);
     start(async () => {
       try {
-        await setMemberActive(memberId, !active);
+        await setMemberActive(roomId, memberId, !active);
         setConfirming(false);
       } catch (e) {
         unstable_rethrow(e);

@@ -111,6 +111,7 @@ describe("getMatchSummary", () => {
     });
     const r = await getMatchSummary(ROOM, { fetch: fetch as unknown as typeof globalThis.fetch });
     if ("error" in r) throw new Error(`unexpected ${r.error}`);
+    expect(calls.length).toBeGreaterThan(0);
     expect(calls.every((u) => u.startsWith("https://api.samsara.com/"))).toBe(true);
     expect(r.provider).toBe("samsara");
     expect(r.matched).toEqual([
@@ -182,6 +183,7 @@ describe("probeRoomConnection", () => {
 describe("readSyncGate", () => {
   it("reads the room's gate columns only for the room", async () => {
     expect(await readSyncGate(ROOM)).toMatchObject({ is_enabled: true, last_error_code: null });
+    expect(admin.queries.length).toBeGreaterThan(0);
     expect(admin.queries.every((q) => boundTo(q, ROOM))).toBe(true);
   });
 });

@@ -9,6 +9,7 @@
 // Telematics never stamps arrival: a truck that reaches its stop parks there.
 
 import { greatCircleMiles, isLatLng, ROAD_FACTOR, type LatLng } from "@/lib/dispatch/distance";
+import { compareTruckLoads, isTruckLoadCandidate } from "@/lib/dispatch/truck-load";
 import type { TelematicsDriver, TelematicsHosClock, TelematicsPosition, TelematicsVehicle, DutyStatus } from "./types";
 
 import type { LoadStatus } from "@/types/database";
@@ -36,11 +37,22 @@ export interface SimStop {
 }
 
 export interface SimLoad {
+  /** The load id: the last tie-break of the truck-load rule (src/lib/dispatch/truck-load.ts). The loader always fills it. */
+  id?: string;
   truckId: string;
   driverId: string;
   status: LoadStatus;
   /** occurred_at of the event to en_route_to_shipper. */
   startedAt: string | null;
+  /** appointment_start of the first pickup stop: the truck-load rule's second key. The loader always fills it. */
+  firstPickupAt?: string | null;
+  /**
+   * The load's stored miles (loaded_mi + empty_mi, a missing one as 0): what
+   * odometerBaseMi gains when the load is delivered. The odometer counts at
+   * most this much for the load, so delivery never takes miles back.
+   * Absent: no cap (hand-built worlds).
+   */
+  odometerMi?: number | null;
   stops: SimStop[];
 }
 
@@ -54,7 +66,6 @@ export interface SimWorld {
   odometerBaseMi?: Record<string, number>;
 }
 
-const INACTIVE: ReadonlySet<LoadStatus> = new Set(["booked", "delivered", "cancelled"]);
 const MOVING: ReadonlySet<LoadStatus> = new Set(["en_route_to_shipper", "en_route_to_receiver"]);
 
 /** Driving minutes after `elapsedMin` minutes on the road: 11 hours on, 10 off. */
@@ -190,6 +201,17 @@ function odometerBase(world: SimWorld, truckId: string): number {
   return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0;
 }
 
+/**
+ * The current load's part of the odometer: the miles driven on it, at most its
+ * stored miles (SimLoad.odometerMi), which the world's base gains when it is
+ * delivered — so the odometer never goes back at delivery (it may step up when
+ * the stored miles exceed the simulated ones).
+ */
+function odometerLoadMiles(loadMiles: number, load: SimLoad | undefined): number {
+  const cap = load?.odometerMi;
+  return typeof cap === "number" && Number.isFinite(cap) && cap >= 0 ? Math.min(loadMiles, cap) : loadMiles;
+}
+
 const FREE: Pick<TruckState, "duty" | "driveMin" | "shiftMin" | "loadMiles"> = {
   duty: "off_duty",
   driveMin: SIM_DRIVE_MIN,
@@ -208,20 +230,22 @@ export function simulateFleet(
   const nowMs = Math.floor(raw / 1000) * 1000;
   const stamp = new Date(nowMs).toISOString();
 
+  // The truck-load rule (src/lib/dispatch/truck-load.ts, the same as live_truck_list): a load in
+  // transit before a planned one, then the earliest first pickup, then the id. A stable sort, so
+  // hand-built worlds without ids keep their array order on a tie.
+  const known = new Set(world.trucks.map((t) => t.id));
+  const ordered = world.loads.filter((l) => known.has(l.truckId) && isTruckLoadCandidate(l)).sort(compareTruckLoads);
   const states = new Map<string, TruckState>();
-  /** truckId → its active load (the first active one in array order). */
+  /** truckId → its load by the rule. */
   const activeLoad = new Map<string, SimLoad>();
-  for (const t of world.trucks) {
-    const load = world.loads.find((l) => l.truckId === t.id && !INACTIVE.has(l.status));
-    if (load) activeLoad.set(t.id, load);
-    states.set(t.id, truckState(load, point(world.lastDrops[t.id]), nowMs));
-  }
+  for (const l of ordered) if (!activeLoad.has(l.truckId)) activeLoad.set(l.truckId, l);
+  for (const t of world.trucks) states.set(t.id, truckState(activeLoad.get(t.id), point(world.lastDrops[t.id]), nowMs));
 
   const positions: TelematicsPosition[] = [];
   for (const t of world.trucks) {
     const s = states.get(t.id)!;
     if (!s.at || !isLatLng(s.at) || (s.at.lat === 0 && s.at.lng === 0)) continue;
-    const odometer = ODOMETER_BASE_MI + (hash(t.id) % ODOMETER_SPREAD_MI) + odometerBase(world, t.id) + s.loadMiles;
+    const odometer = ODOMETER_BASE_MI + (hash(t.id) % ODOMETER_SPREAD_MI) + odometerBase(world, t.id) + odometerLoadMiles(s.loadMiles, activeLoad.get(t.id));
     positions.push({
       externalId: `sim-${t.id}`,
       lat: s.at.lat,
@@ -234,9 +258,9 @@ export function simulateFleet(
     });
   }
 
-  // An active load's clock belongs to its driver; the first load in array order wins.
+  // A truck's load gives its clock to the load's driver; a driver on several trucks' loads takes the first by the rule.
   const drivenBy = new Map<string, string>(); // driverId → truckId
-  for (const l of world.loads) {
+  for (const l of ordered) {
     if (activeLoad.get(l.truckId) === l && !drivenBy.has(l.driverId)) drivenBy.set(l.driverId, l.truckId);
   }
 

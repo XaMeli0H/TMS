@@ -451,3 +451,105 @@ describe("fix round 1: drive clock boundary", () => {
     expect(SIM_BREAK_MIN).toBe(BREAK_MIN);
   });
 });
+
+// ── Fix wave W3 (final review B-I2): a planned load never takes the truck ──
+// The world is rebuilt at every step the way loadSimWorld builds it from the
+// database: loads newest-first (as the old loader ordered them), ids and first
+// pickups filled, a delivered load's miles moved into odometerBaseMi and its
+// last drop into lastDrops.
+describe("fix wave W3: one truck, a load under way and the next one planned", () => {
+  const iso = (min: number) => at(min).toISOString();
+  // L1 (Chicago → Indianapolis) is under way from T0. Its stored miles were typed lower than
+  // the simulator's road miles (150 against ~198): the odometer must still never go back.
+  const L1_DB_MI = 150;
+  // Event times (minutes after T0).
+  const PLANNED = 30; // L2 created on the same truck, with an earlier first pickup and a smaller id
+  const ARRIVED = 240; // L1 at the receiver
+  const DELIVERED = 300; // L1 delivered
+  const STARTED = 330; // L2 en route to its shipper
+
+  function worldAt(min: number): SimWorld {
+    const l1: SimLoad = {
+      id: "l1-under-way",
+      truckId: "t1",
+      driverId: "d1",
+      status: min >= ARRIVED ? "at_receiver" : "en_route_to_receiver",
+      startedAt: iso(-60),
+      firstPickupAt: iso(-60),
+      odometerMi: L1_DB_MI,
+      stops: [
+        { ...CHI, arrived_at: iso(-30), departed_at: T0 },
+        { ...IND, arrived_at: min >= ARRIVED ? iso(ARRIVED) : null, departed_at: null },
+      ],
+    };
+    const l2: SimLoad = {
+      id: "l0-planned",
+      truckId: "t1",
+      driverId: "d2",
+      status: min >= STARTED ? "en_route_to_shipper" : "assigned",
+      startedAt: min >= STARTED ? iso(STARTED) : null,
+      firstPickupAt: iso(-120),
+      odometerMi: 400,
+      stops: [
+        { ...COL, arrived_at: null, departed_at: null },
+        { ...DAL, arrived_at: null, departed_at: null },
+      ],
+    };
+    const delivered = min >= DELIVERED;
+    const loads = [...(min >= PLANNED ? [l2] : []), ...(delivered ? [] : [l1])];
+    return {
+      trucks: [{ id: "t1", unit_number: "1041", vin: null }],
+      drivers: [
+        { id: "d1", driver_number: "D-101", name: "Marcus Hill", truckId: "t1" },
+        { id: "d2", driver_number: "D-102", name: "Lee Park", truckId: null },
+      ],
+      loads,
+      lastDrops: delivered ? { t1: IND } : {},
+      odometerBaseMi: delivered ? { t1: L1_DB_MI } : {},
+    };
+  }
+
+  const miles = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) => greatCircleMiles(a, b);
+
+  it("keeps the position and the odometer continuous across planning, arrival, delivery and the next start", () => {
+    let prev: { lat: number; lng: number; odometerMi: number | null; min: number } | null = null;
+    for (let min = 0; min <= 600; min += 5) {
+      const p = pos(worldAt(min), min, "t1")!;
+      expect(p, `minute ${min}`).toBeDefined();
+      if (prev) {
+        // Never backwards.
+        expect(p.odometerMi!, `odometer at minute ${min}`).toBeGreaterThanOrEqual(prev.odometerMi!);
+        // No jump: at most the distance 55 mph covers in the step (plus a mile of slack).
+        expect(miles(prev, p), `jump at minute ${min}`).toBeLessThanOrEqual((55 * (min - prev.min)) / 60 + 1);
+      }
+      // Until L2 starts, the truck is never at L2's first stop.
+      if (min < STARTED) expect(miles(p, COL), `at L2's pickup at minute ${min}`).toBeGreaterThan(50);
+      prev = { lat: p.lat, lng: p.lng, odometerMi: p.odometerMi, min };
+    }
+  });
+
+  it("drives L1 while L2 is planned: moving, its driver's clock driving, the planned driver off duty", () => {
+    const out = simulateFleet(worldAt(60), at(60));
+    expect(out.positions[0]).toMatchObject({ speedMph: 55 });
+    expect(out.positions[0].lat).toBeCloseTo(p(60).lat, 6);
+    expect(out.clocks.find((c) => c.externalDriverId === "sim-d1")).toMatchObject({ dutyStatus: "driving", externalVehicleId: "sim-t1" });
+    expect(out.clocks.find((c) => c.externalDriverId === "sim-d2")).toBeUndefined();
+  });
+
+  it("after L1 is delivered the truck waits at L1's drop, then drives L2 from there", () => {
+    expect(pos(worldAt(DELIVERED + 10), DELIVERED + 10, "t1")).toMatchObject({ lat: IND.lat, lng: IND.lng, speedMph: 0 });
+    const moving = pos(worldAt(STARTED + 30), STARTED + 30, "t1")!;
+    expect(moving.speedMph).toBe(55);
+    expect(miles(moving, IND)).toBeLessThan((55 * 30) / 60 / ROAD_FACTOR + 1);
+  });
+
+  it("caps a load's odometer at its stored miles, so delivery never takes miles back", () => {
+    const base = pos(worldAt(0), 0, "t1")!.odometerMi!;
+    expect(pos(worldAt(ARRIVED), ARRIVED, "t1")!.odometerMi).toBeCloseTo(base + L1_DB_MI, 1);
+    expect(pos(worldAt(DELIVERED), DELIVERED, "t1")!.odometerMi).toBeCloseTo(base + L1_DB_MI, 1);
+    // Without stored miles (a hand-built world) nothing is capped.
+    const free = worldAt(ARRIVED);
+    free.loads = free.loads.map((l) => ({ ...l, odometerMi: undefined }));
+    expect(pos(free, ARRIVED, "t1")!.odometerMi!).toBeGreaterThan(base + 190);
+  });
+});

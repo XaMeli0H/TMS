@@ -8,6 +8,8 @@
 --   * Rights helpers, handle_new_user and guard_last_owner are SECURITY DEFINER:
 --     they must read rows the caller cannot see.
 --   * set_updated_at and prevent_org_change need no rights and stay invoker.
+--   * Every function here pins search_path = '' and qualifies every name (the
+--     rule of every later migration; section 8 asserts it).
 --   * guard_org_platform_columns and guard_member_owner are SECURITY INVOKER on
 --     purpose: they judge the caller by current_user ('authenticated' through
 --     PostgREST, 'service_role' for the server key, 'postgres' for migrations).
@@ -119,14 +121,17 @@ create table public.platform_admins (
   created_at timestamptz not null default now()
 );
 
+-- Written only through record_audit_event (clients) or the service key (the
+-- platform's own actions); the limits hold for both.
 create table public.audit_log (
   id uuid primary key default gen_random_uuid(),
   organization_id uuid not null references public.organizations (id) on delete cascade,
-  entity_type text not null,
+  entity_type text not null check (length(entity_type) between 1 and 64),
   entity_id uuid,
-  action text not null,
+  action text not null check (length(action) between 1 and 64),
   actor_id uuid references auth.users (id) on delete set null,
-  payload jsonb not null default '{}'::jsonb check (jsonb_typeof(payload) = 'object'),
+  payload jsonb not null default '{}'::jsonb
+    check (jsonb_typeof(payload) = 'object' and octet_length(payload::text) <= 32768),
   created_at timestamptz not null default now()
 );
 
@@ -159,7 +164,7 @@ returns uuid
 language plpgsql
 stable
 security definer
-set search_path = public
+set search_path = ''
 as $$
 declare
   v_sid uuid;
@@ -209,13 +214,13 @@ $$;
 
 -- True when the verified caller has a platform_admins row.
 create or replace function public.is_platform_admin()
-returns boolean language sql stable security definer set search_path = public as $$
+returns boolean language sql stable security definer set search_path = '' as $$
   select exists (select 1 from public.platform_admins p where p.user_id = public.verified_uid());
 $$;
 
 -- Non-archived rooms where the caller is an active member; all non-archived rooms for a platform admin.
 create or replace function public.member_org_ids()
-returns setof uuid language sql stable security definer set search_path = public as $$
+returns setof uuid language sql stable security definer set search_path = '' as $$
   select m.organization_id
     from public.organization_members m
     join public.organizations o on o.id = m.organization_id and o.archived_at is null
@@ -228,7 +233,7 @@ $$;
 -- Non-archived rooms where the caller may view p_module (owner, admin:edit, or view/edit on it)
 -- and the module is enabled ('admin' always is); all non-archived rooms for a platform admin.
 create or replace function public.module_org_ids(p_module text)
-returns setof uuid language sql stable security definer set search_path = public as $$
+returns setof uuid language sql stable security definer set search_path = '' as $$
   select m.organization_id
     from public.organization_members m
     join public.organizations o on o.id = m.organization_id and o.archived_at is null
@@ -244,7 +249,7 @@ $$;
 
 -- Same as module_org_ids, with 'edit' only.
 create or replace function public.edit_org_ids(p_module text)
-returns setof uuid language sql stable security definer set search_path = public as $$
+returns setof uuid language sql stable security definer set search_path = '' as $$
   select m.organization_id
     from public.organization_members m
     join public.organizations o on o.id = m.organization_id and o.archived_at is null
@@ -260,13 +265,13 @@ $$;
 
 -- Non-archived rooms the caller administers (owner or admin:edit); all non-archived rooms for a platform admin.
 create or replace function public.admin_org_ids()
-returns setof uuid language sql stable security definer set search_path = public as $$
+returns setof uuid language sql stable security definer set search_path = '' as $$
   select public.edit_org_ids('admin');
 $$;
 
 -- True when p_user is an active member of a room in member_org_ids().
 create or replace function public.shares_org_with(p_user uuid)
-returns boolean language sql stable security definer set search_path = public as $$
+returns boolean language sql stable security definer set search_path = '' as $$
   select exists (
     select 1 from public.organization_members m
      where m.user_id = p_user and m.is_active
@@ -293,7 +298,7 @@ grant execute on function public.shares_org_with(uuid) to authenticated, service
 
 -- Keeps updated_at current on every update.
 create or replace function public.set_updated_at()
-returns trigger language plpgsql set search_path = public as $$
+returns trigger language plpgsql set search_path = '' as $$
 begin
   new.updated_at = now();
   return new;
@@ -302,7 +307,7 @@ $$;
 
 -- Rejects moving a row to another room, for every role including service_role.
 create or replace function public.prevent_org_change()
-returns trigger language plpgsql set search_path = public as $$
+returns trigger language plpgsql set search_path = '' as $$
 begin
   if new.organization_id is distinct from old.organization_id then
     raise exception 'organization_id cannot change' using errcode = '42501';
@@ -313,7 +318,7 @@ $$;
 
 -- Creates the profile of a new auth user.
 create or replace function public.handle_new_user()
-returns trigger language plpgsql security definer set search_path = public as $$
+returns trigger language plpgsql security definer set search_path = '' as $$
 begin
   insert into public.profiles (id, full_name)
   values (new.id, coalesce(new.raw_user_meta_data ->> 'full_name', ''));
@@ -324,7 +329,7 @@ $$;
 -- enabled_modules and archived_at change only for a platform admin, the server
 -- key or the database owner; a room admin's UPDATE of them is an error, not a no-op.
 create or replace function public.guard_org_platform_columns()
-returns trigger language plpgsql security invoker set search_path = public as $$
+returns trigger language plpgsql security invoker set search_path = '' as $$
 begin
   if (new.enabled_modules is distinct from old.enabled_modules
       or new.archived_at is distinct from old.archived_at)
@@ -340,7 +345,7 @@ $$;
 -- (or a platform admin, the server key, the database owner) may set is_owner,
 -- or change a row that already is an owner's.
 create or replace function public.guard_member_owner()
-returns trigger language plpgsql security invoker set search_path = public as $$
+returns trigger language plpgsql security invoker set search_path = '' as $$
 begin
   if current_user not in ('authenticated', 'anon') or public.is_platform_admin() then
     return new;
@@ -365,7 +370,7 @@ $$;
 -- cascading from the room itself is allowed. Locks the room row so two
 -- concurrent demotions cannot both pass.
 create or replace function public.guard_last_owner()
-returns trigger language plpgsql security definer set search_path = public as $$
+returns trigger language plpgsql security definer set search_path = '' as $$
 begin
   if not (old.is_owner and old.is_active) then
     return coalesce(new, old);
@@ -483,13 +488,9 @@ create policy "platform_admins select own" on public.platform_admins
   for select to authenticated
   using (user_id = (select public.verified_uid()));
 
--- audit_log: append as yourself in your room; read for room admins. No update or delete.
-create policy "audit_log insert" on public.audit_log
-  for insert to authenticated
-  with check (
-    actor_id = (select public.verified_uid())
-    and organization_id in (select public.member_org_ids())
-  );
+-- audit_log: read for room admins. No insert policy: clients append through
+-- record_audit_event (section 6b), which checks the right the entity needs and
+-- takes the actor from the session. No update or delete.
 create policy "audit_log select" on public.audit_log
   for select to authenticated
   using (organization_id in (select public.admin_org_ids()));
@@ -500,6 +501,153 @@ create policy "user_table_prefs all" on public.user_table_prefs
   using (user_id = (select public.verified_uid()) and organization_id in (select public.member_org_ids()))
   with check (user_id = (select public.verified_uid()) and organization_id in (select public.member_org_ids()));
 
+-- ── 6b. Audit: the writer, the names, the feed ─────────────────────────────
+-- A client cannot insert into audit_log (final review A-I2: any member could
+-- plant history lines on any record). record_audit_event writes the row after
+-- asking for the right the recorded entity needs, from the one mapping below.
+
+-- The rights an audit row of (entity type, action) needs: every row returned
+-- must hold. '*' is any action without a row of its own. Each entry names the
+-- guard of the server actions that record it (src/lib/audit/mapping.test.ts
+-- fails when an entity type the app records is missing here). No rows: the
+-- entity type is unknown and refused.
+create or replace function public.audit_required_rights(p_entity_type text, p_action text)
+returns table (module text, level text)
+language sql
+immutable
+set search_path = ''
+as $$
+  with map (entity_type, action, module, level) as (values
+    -- src/lib/actions/customers.ts: assertModule("customers", "edit")
+    ('customer', '*', 'customers', 'edit'),
+    -- src/lib/actions/places.ts: assertModule("places", "edit")
+    ('place', '*', 'places', 'edit'),
+    -- src/lib/actions/trucks.ts: assertModule("trucks", "edit")
+    ('truck', '*', 'trucks', 'edit'),
+    -- src/lib/actions/trailers.ts: assertModule("trailers", "edit")
+    ('trailer', '*', 'trailers', 'edit'),
+    -- src/lib/actions/drivers.ts and equipment.ts: assertModule("drivers", "edit")
+    ('driver', '*', 'drivers', 'edit'),
+    -- src/lib/actions/teams.ts: assertModule("drivers", "edit")
+    ('team', '*', 'drivers', 'edit'),
+    -- src/lib/actions/loads.ts: assertModule("loads", "edit")
+    ('load', '*', 'loads', 'edit'),
+    -- setLoadBillingStatus: assertModule("loads", "view") and accounting edit
+    ('load', 'billing_status', 'loads', 'view'),
+    ('load', 'billing_status', 'accounting', 'edit'),
+    -- src/lib/actions/team.ts: assertModule("admin", "edit")
+    ('member', '*', 'admin', 'edit'),
+    -- src/lib/actions/organization.ts: assertModule("admin", "edit")
+    ('organization', '*', 'admin', 'edit'),
+    -- src/lib/actions/telematics.ts: assertModule("admin", "edit")
+    ('telematics_connection', '*', 'admin', 'edit')
+  )
+  select m.module, m.level
+    from map m
+   where m.entity_type = p_entity_type
+     and (m.action = p_action
+          or (m.action = '*' and not exists (
+                select 1 from map x where x.entity_type = p_entity_type and x.action = p_action)));
+$$;
+
+-- Appends one audit row in room p_org as the caller (verified_uid(); never an
+-- argument). Refuses with 'invalid_input' (22023) an unknown entity type, an
+-- entity type or action outside 1..64 characters, a payload that is not an
+-- object or is over 32 KB; with 'forbidden' (42501) a caller without every
+-- right audit_required_rights lists in p_org. The rights helpers decide as
+-- for every write: an active member of a non-archived room with the module
+-- enabled ('admin' always is), or a platform admin in any non-archived room.
+-- An archived room is refused (as the insert policy did; the platform writes
+-- there with the service key).
+create or replace function public.record_audit_event(p_org uuid, p_entity_type text, p_entity_id uuid, p_action text, p_payload jsonb)
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := public.verified_uid();
+  v_payload jsonb := coalesce(p_payload, '{}'::jsonb);
+  r record;
+  n integer := 0;
+begin
+  if v_uid is null then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  if p_org is null
+     or p_entity_type is null or pg_catalog.length(p_entity_type) not between 1 and 64
+     or p_action is null or pg_catalog.length(p_action) not between 1 and 64
+     or pg_catalog.jsonb_typeof(v_payload) <> 'object'
+     or pg_catalog.octet_length(v_payload::text) > 32768 then
+    raise exception 'invalid_input' using errcode = '22023';
+  end if;
+  for r in select x.module, x.level from public.audit_required_rights(p_entity_type, p_action) x loop
+    n := n + 1;
+    if (r.level = 'edit' and not (p_org in (select public.edit_org_ids(r.module))))
+       or (r.level = 'view' and not (p_org in (select public.module_org_ids(r.module)))) then
+      raise exception 'forbidden' using errcode = '42501';
+    end if;
+  end loop;
+  if n = 0 then
+    raise exception 'invalid_input' using errcode = '22023';
+  end if;
+  insert into public.audit_log (organization_id, entity_type, entity_id, action, actor_id, payload)
+  values (p_org, p_entity_type, p_entity_id, p_action, v_uid, v_payload);
+end;
+$$;
+
+-- The name history shows for an actor of room p_org (ruling 4 of Phase 2, now
+-- shared by load_event_list and the Changes feed): a current or former member
+-- of that room by their profile name (memberships are deactivated, never
+-- deleted); anyone else (a platform admin acting in a room he is not a member
+-- of) as 'Platform support'; null for no actor. Only for callers who read
+-- such history in p_org (loads viewers, room admins); null for anyone else.
+create or replace function public.room_actor_name(p_org uuid, p_user uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case
+           when p_user is null or p_org is null then null
+           when not (p_org in (select public.module_org_ids('loads')) or p_org in (select public.admin_org_ids())) then null
+           when exists (select 1 from public.organization_members m where m.organization_id = p_org and m.user_id = p_user)
+             then (select p.full_name from public.profiles p where p.id = p_user)
+           else 'Platform support'
+         end;
+$$;
+
+-- The Changes feed of one record: its last p_limit (1..100) audit rows in room
+-- p_org, newest first, each with the actor's name by room_actor_name. Room
+-- admins only (as audit_log's select policy); anyone else gets no rows. The
+-- actor id is not returned.
+create or replace function public.audit_entity_feed(p_org uuid, p_entity_type text, p_entity_id uuid, p_limit integer default 20)
+returns table (id uuid, action text, actor_name text, payload jsonb, created_at timestamptz)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select a.id, a.action, public.room_actor_name(a.organization_id, a.actor_id), a.payload, a.created_at
+    from public.audit_log a
+   where a.organization_id = p_org
+     and p_org in (select public.admin_org_ids())
+     and a.entity_type = p_entity_type
+     and a.entity_id = p_entity_id
+   order by a.created_at desc, a.id
+   limit greatest(1, least(coalesce(p_limit, 20), 100));
+$$;
+
+revoke all on function public.audit_required_rights(text, text) from public, anon, authenticated;
+revoke all on function public.record_audit_event(uuid, text, uuid, text, jsonb) from public, anon;
+revoke all on function public.room_actor_name(uuid, uuid) from public, anon;
+revoke all on function public.audit_entity_feed(uuid, text, uuid, integer) from public, anon;
+grant execute on function public.record_audit_event(uuid, text, uuid, text, jsonb) to authenticated;
+grant execute on function public.room_actor_name(uuid, uuid) to authenticated;
+grant execute on function public.audit_entity_feed(uuid, text, uuid, integer) to authenticated;
+
 -- ── 7. Table privileges ────────────────────────────────────────────────────
 -- Start from nothing, then grant exactly what the policies above expect.
 -- Column lists keep ids, owners and timestamps out of client hands.
@@ -508,7 +656,8 @@ revoke all on table public.organizations, public.profiles, public.organization_m
   public.platform_admins, public.audit_log, public.user_table_prefs from public, anon, authenticated;
 
 grant select on table public.organizations to authenticated;
-grant update (name, timezone, settings, enabled_modules, archived_at) on table public.organizations to authenticated;
+-- settings is not granted: no feature reads or writes it yet (final review A-Minor 7).
+grant update (name, timezone, enabled_modules, archived_at) on table public.organizations to authenticated;
 
 grant select on table public.profiles to authenticated;
 grant update (full_name, theme) on table public.profiles to authenticated;
@@ -518,9 +667,8 @@ grant update (is_owner, is_active, title, module_access) on table public.organiz
 
 grant select on table public.platform_admins to authenticated;
 
+-- No insert: clients append through record_audit_event.
 grant select on table public.audit_log to authenticated;
-grant insert (organization_id, entity_type, entity_id, action, actor_id, payload)
-  on table public.audit_log to authenticated;
 
 grant select, delete on table public.user_table_prefs to authenticated;
 grant insert (organization_id, user_id, table_key, columns) on table public.user_table_prefs to authenticated;
@@ -538,6 +686,62 @@ do $$ begin
     '{"sub":"00000000-0000-0000-0000-000000000000","role":"authenticated","aal":"aal1"}', true);
   perform public.verified_uid();
   perform set_config('request.jwt.claims', '', true);
+end $$;
+
+-- Every function of this migration pins search_path = '' (names qualified);
+-- security definer exactly where designed; the audit writer and the names are
+-- the only new client entry points; clients cannot insert audit rows or write
+-- organizations.settings.
+do $$
+declare
+  f text;
+begin
+  if exists (
+    select 1 from pg_proc p
+     where p.pronamespace = 'public'::regnamespace
+       and p.proname in ('verified_uid', 'is_platform_admin', 'member_org_ids', 'module_org_ids', 'edit_org_ids', 'admin_org_ids',
+                         'shares_org_with', 'set_updated_at', 'prevent_org_change', 'handle_new_user', 'guard_org_platform_columns',
+                         'guard_member_owner', 'guard_last_owner', 'audit_required_rights', 'record_audit_event', 'room_actor_name',
+                         'audit_entity_feed')
+       and not ('search_path=""' = any (coalesce(p.proconfig, array[]::text[])))
+  ) then
+    raise exception '0001: a function does not pin search_path to empty';
+  end if;
+  if exists (
+    select 1 from pg_proc p
+     where p.pronamespace = 'public'::regnamespace
+       and ((p.proname in ('verified_uid', 'is_platform_admin', 'member_org_ids', 'module_org_ids', 'edit_org_ids', 'admin_org_ids',
+                           'shares_org_with', 'handle_new_user', 'guard_last_owner', 'record_audit_event', 'room_actor_name', 'audit_entity_feed')
+             and not p.prosecdef)
+         or (p.proname in ('set_updated_at', 'prevent_org_change', 'guard_org_platform_columns', 'guard_member_owner', 'audit_required_rights')
+             and p.prosecdef))
+  ) then
+    raise exception '0001: security definer flags are not as designed';
+  end if;
+  foreach f in array array['public.record_audit_event(uuid, text, uuid, text, jsonb)', 'public.room_actor_name(uuid, uuid)',
+                           'public.audit_entity_feed(uuid, text, uuid, integer)'] loop
+    if has_function_privilege('anon', f, 'execute') or not has_function_privilege('authenticated', f, 'execute') then
+      raise exception '0001: wrong execute grants on %', f;
+    end if;
+  end loop;
+  if has_function_privilege('authenticated', 'public.audit_required_rights(text, text)', 'execute') then
+    raise exception '0001: clients may execute audit_required_rights';
+  end if;
+  if has_table_privilege('authenticated', 'public.audit_log', 'insert')
+     or has_any_column_privilege('authenticated', 'public.audit_log', 'insert') then
+    raise exception '0001: clients may insert into audit_log';
+  end if;
+  if has_column_privilege('authenticated', 'public.organizations', 'settings', 'update') then
+    raise exception '0001: clients may write organizations.settings';
+  end if;
+  -- The mapping: a billing step needs loads view and accounting edit; other load actions loads edit; unknown types nothing.
+  if (select pg_catalog.array_agg(x.module || ':' || x.level order by x.module) from public.audit_required_rights('load', 'billing_status') x)
+       <> array['accounting:edit', 'loads:view']
+     or (select pg_catalog.array_agg(x.module || ':' || x.level) from public.audit_required_rights('load', 'advance') x) <> array['loads:edit']
+     or exists (select 1 from public.audit_required_rights('qa', 'update'))
+     or exists (select 1 from public.audit_required_rights(null, 'update')) then
+    raise exception '0001: audit_required_rights is not as designed';
+  end if;
 end $$;
 
 -- Default deny holds: a new function, table and sequence in public created by

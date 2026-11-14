@@ -40,26 +40,52 @@ export function todayIn(tz: string, now: Date = new Date()): string {
   return `${p.year}-${p.month}-${p.day}`;
 }
 
-function parts(iso: string, tz: string): { weekday: string; hour: string; minute: string } {
-  const p = partsOf(formatter(tz, { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }), validDate(new Date(iso), iso));
-  return { weekday: p.weekday ?? "", hour: p.hour ?? "", minute: p.minute ?? "" };
+function parts(iso: string, tz: string): { weekday: string; year: string; month: string; day: string; hour: string; minute: string } {
+  const p = partsOf(
+    formatter(tz, { weekday: "short", year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }),
+    validDate(new Date(iso), iso),
+  );
+  return { weekday: p.weekday ?? "", year: p.year ?? "", month: p.month ?? "", day: p.day ?? "", hour: p.hour ?? "", minute: p.minute ?? "" };
 }
 
-/** "Mon 07:00": weekday and 24-hour time in `tz`. */
-export function formatDayTime(iso: string, tz: string): string {
-  const { weekday, hour, minute } = parts(iso, tz);
-  return `${weekday} ${hour}:${minute}`;
+/** "07:00": 24-hour time in `tz`, for a second time on a day already shown. */
+export function formatTime(iso: string, tz: string): string {
+  const { hour, minute } = parts(iso, tz);
+  return `${hour}:${minute}`;
 }
 
-/** "Mon 07:00–14:00" within one local day; "Mon 22:00 – Tue 02:00" across days; just the start without an end. */
-export function formatWindow(startIso: string, endIso: string | null, tz: string): string {
-  const start = formatDayTime(startIso, tz);
+/**
+ * The one way a day and time is shown: "Tue 11/17 09:00" — weekday,
+ * month/day, 24-hour time in `tz` — with the two-digit year when it is not
+ * the current year in that zone at `now`: "Tue 11/18/25 09:00". Each screen
+ * keeps its zone (a place's zone for stops, the room's elsewhere).
+ */
+export function formatDayTime(iso: string, tz: string, now: Date = new Date()): string {
+  const { weekday, year, month, day, hour, minute } = parts(iso, tz);
+  const thisYear = todayIn(tz, now).slice(0, 4);
+  const date = year === thisYear ? `${month}/${day}` : `${month}/${day}/${year.slice(-2)}`;
+  return `${weekday} ${date} ${hour}:${minute}`;
+}
+
+/** "Mon 11/16 07:00–14:00" within one local day; "Mon 11/16 22:00 – Tue 11/17 02:00" across days; just the start without an end. */
+export function formatWindow(startIso: string, endIso: string | null, tz: string, now: Date = new Date()): string {
+  const start = formatDayTime(startIso, tz, now);
   if (endIso === null) return start;
-  if (todayIn(tz, new Date(startIso)) === todayIn(tz, new Date(endIso))) {
-    const { hour, minute } = parts(endIso, tz);
-    return `${start}–${hour}:${minute}`;
-  }
-  return `${start} – ${formatDayTime(endIso, tz)}`;
+  if (todayIn(tz, new Date(startIso)) === todayIn(tz, new Date(endIso))) return `${start}–${formatTime(endIso, tz)}`;
+  return `${start} – ${formatDayTime(endIso, tz, now)}`;
+}
+
+/**
+ * For CSV: "2026-11-18 14:00 -05:00" — the date and 24-hour time in `tz` and
+ * that zone's UTC offset at the instant, so a cell is never ambiguous (the
+ * two 01:30s of a fall-back night differ) and sorts as text within one zone.
+ */
+export function formatCsvDateTime(iso: string, tz: string): string {
+  const ms = validDate(new Date(iso), iso).getTime();
+  const offsetMin = Math.round(offsetAt(ms, tz) / 60_000);
+  const abs = Math.abs(offsetMin);
+  const sign = offsetMin < 0 ? "-" : "+";
+  return `${localMinute(ms, tz).replace("T", " ")} ${sign}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
 }
 
 /**
@@ -95,10 +121,9 @@ export function formatDate(value: string, tz?: string): string {
   return formatter(tz as string, { year: "numeric", month: "short", day: "numeric" }).format(validDate(new Date(value), value));
 }
 
-/** "Nov 13, 2026 21:30": the day and 24-hour time of a timestamp in `tz`. */
-export function formatDateTime(iso: string, tz: string): string {
-  const { hour, minute } = parts(iso, tz);
-  return `${formatDate(iso, tz)} ${hour}:${minute}`;
+/** The same as formatDayTime ("Fri 11/13 21:30"): one format for a day and time everywhere; this name stays for its callers. */
+export function formatDateTime(iso: string, tz: string, now: Date = new Date()): string {
+  return formatDayTime(iso, tz, now);
 }
 
 // ── Phase 2 Task 2: zoned local time ↔ UTC ──

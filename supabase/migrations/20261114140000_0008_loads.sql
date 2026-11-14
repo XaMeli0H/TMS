@@ -2062,7 +2062,8 @@ $$;
 -- drop is the last delivery place of its latest non-cancelled live load other
 -- than p_exclude_load_id (the load being edited: the form and saveLoad pass
 -- it, so neither estimates empty miles from the load's own delivery);
--- active members by name.
+-- active members by name. Every driver, truck and trailer carries its status
+-- (the pickers mark and sort what is not active; nothing is blocked here).
 create or replace function public.load_form_options(p_org uuid, p_exclude_load_id uuid default null)
 returns jsonb
 language plpgsql
@@ -2077,7 +2078,7 @@ begin
   return pg_catalog.jsonb_build_object(
     'drivers', coalesce((
       select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
-               'id', d.id, 'name', d.first_name || ' ' || d.last_name, 'driver_number', d.driver_number,
+               'id', d.id, 'name', d.first_name || ' ' || d.last_name, 'driver_number', d.driver_number, 'status', d.status,
                'truck_id', et.truck_id, 'trailer_id', er.trailer_id)
              order by d.last_name, d.first_name, d.id)
         from public.drivers d
@@ -2088,7 +2089,7 @@ begin
        where d.organization_id = p_org and d.archived_at is null and d.status <> 'terminated'), '[]'::jsonb),
     'trucks', coalesce((
       select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
-               'id', t.id, 'unit_number', t.unit_number,
+               'id', t.id, 'unit_number', t.unit_number, 'status', t.status,
                'holder_name', (select hd.first_name || ' ' || hd.last_name
                                  from public.equipment_assignments ea
                                  join public.drivers hd on hd.organization_id = ea.organization_id and hd.id = ea.driver_id
@@ -2110,7 +2111,7 @@ begin
        where t.organization_id = p_org and t.archived_at is null), '[]'::jsonb),
     'trailers', coalesce((
       select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
-               'id', r.id, 'unit_number', r.unit_number,
+               'id', r.id, 'unit_number', r.unit_number, 'status', r.status,
                'holder_name', (select hd.first_name || ' ' || hd.last_name
                                  from public.equipment_assignments ea
                                  join public.drivers hd on hd.organization_id = ea.organization_id and hd.id = ea.driver_id
@@ -2273,7 +2274,8 @@ grant execute on function public.load_filter_customers(uuid) to authenticated;
 -- An actor who is or was a member of the load's room is shown by name; any
 -- other actor (a platform admin acting in a room he is not a member of) as
 -- "Platform support". Membership rows are never deleted by the app (they are
--- deactivated), so a former member keeps their name.
+-- deactivated), so a former member keeps their name. The rule lives in one
+-- place, public.room_actor_name (0001), which the Changes feed uses too.
 
 create or replace view public.load_event_list with (security_invoker = false, security_barrier = true) as
 select
@@ -2290,14 +2292,8 @@ select
   e.source,
   e.note,
   e.created_at,
-  case
-    when e.actor_id is null then null
-    when exists (select 1 from public.organization_members m where m.organization_id = e.organization_id and m.user_id = e.actor_id) then ap.full_name
-    else 'Platform support'
-  end as actor_name
+  public.room_actor_name(e.organization_id, e.actor_id) as actor_name
 from public.load_status_events e
-left join public.profiles ap
-  on ap.id = e.actor_id
 where e.organization_id in (select public.module_org_ids('loads'));
 
 -- ── 9.8 Self-tests of the behaviour ───────────────────────────────────────

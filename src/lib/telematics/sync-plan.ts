@@ -18,8 +18,10 @@
 //                                                  trimmed, cut to 200 characters; blank → null
 //     several fixes of one truck                 → the latest locatedAt (ties: the later one)
 //   clocks (driver_hos)
-//     no driver (by id, or vehicle → truck → open assignment) → dropped, unmatched
-//     two clocks on one driver                   → both dropped, ambiguous
+//     no driver (by id, or vehicle → truck → its driver) → dropped, unmatched
+//     two clocks on one driver                   → one naming him and the rest inferred from a
+//                                                  vehicle: the one naming him stays, the inferred
+//                                                  ones are dropped; otherwise all dropped (ambiguous)
 //     capturedAt unreadable, zoneless or before 2000 → dropped, invalid; > now + 4 min → dropped, future
 //     duty status outside the list               → "unknown"
 //     minutes                                    → floored; negative → 0; > 20 160 or not finite → null
@@ -197,8 +199,10 @@ export function positionRows(
 
 /**
  * Clocks to rows, with what was dropped. A clock lands on the driver whose
- * external_driver_id it carries, else on the driver of the open assignment of
- * the truck its vehicle is matched to. Two clocks on one driver: neither.
+ * external_driver_id it carries, else on `truckDriver` of the truck its
+ * vehicle is matched to (the caller's guess: the in-transit load's driver,
+ * else the open assignment's). Several clocks on one driver: exactly one
+ * naming him wins over clocks inferred for him; otherwise none is kept.
  * `drivers` are the room's non-archived drivers.
  */
 export function clockRows(
@@ -218,9 +222,10 @@ export function clockRows(
   const rejected: ClockRejects = { future: 0, invalid: 0, unmatched: 0, ambiguous: 0 };
   const limit = now.getTime() + FUTURE_TOLERANCE_MS;
 
-  const byDriver = new Map<string, ClockRow[]>();
+  const byDriver = new Map<string, { row: ClockRow; named: boolean }[]>();
   for (const c of clocks) {
     let driverId = byExternal.get(c.externalDriverId);
+    const named = driverId !== undefined;
     if (driverId === undefined && c.externalVehicleId !== null) {
       const truckId = truckOf.get(c.externalVehicleId);
       const assigned = truckId === undefined ? undefined : truckDriver.get(truckId);
@@ -248,14 +253,19 @@ export function clockRows(
       captured_at: new Date(at).toISOString(),
     };
     const list = byDriver.get(driverId);
-    if (list) list.push(row);
-    else byDriver.set(driverId, [row]);
+    if (list) list.push({ row, named });
+    else byDriver.set(driverId, [{ row, named }]);
   }
 
   const rows: ClockRow[] = [];
   for (const list of byDriver.values()) {
-    if (list.length === 1) rows.push(list[0]);
-    else rejected.ambiguous += list.length;
+    const named = list.filter((x) => x.named);
+    if (list.length === 1) rows.push(list[0].row);
+    else if (named.length === 1) {
+      // The clock naming him is his; the ones inferred from a vehicle were a wrong guess.
+      rows.push(named[0].row);
+      rejected.ambiguous += list.length - 1;
+    } else rejected.ambiguous += list.length;
   }
   return { rows, rejected };
 }

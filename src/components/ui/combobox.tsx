@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useId, useInsertionEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { filterOptions, normalizePickerQuery, PICKER_LIMIT, PICKER_MIN_CHARS } from "@/lib/loads/pickers";
 import { cx } from "./cx";
@@ -16,6 +17,18 @@ export interface ComboOption {
   data?: unknown;
 }
 
+/**
+ * What the list says when there is nothing to choose from at all (an empty
+ * room), instead of "No matches": "No customers yet. Add one under
+ * Customers." — `under` links to where one is created (only for a user who
+ * may), `note` follows ("Your entries here are not kept.").
+ */
+export interface ComboEmpty {
+  text: string;
+  under?: { label: string; href: string };
+  note?: string;
+}
+
 /** A fixed list filtered on the client, or an async search (a server action is fine): debounced 200 ms, from `minChars` (default 2). */
 type ComboSource = { options: readonly ComboOption[]; search?: never; minChars?: never } | { search: (q: string) => Promise<ComboOption[]>; minChars?: number; options?: never };
 
@@ -28,7 +41,16 @@ type ComboProps = {
   placeholder?: string;
   disabled?: boolean;
   error?: string;
+  /**
+   * Nothing to choose from at all. A fixed list shows it while it has no options; an async
+   * picker shows it whenever its search has nothing to show, so pass it only when the server
+   * has said the room has none. Without it the list says "No matches" as before.
+   */
+  empty?: ComboEmpty;
 } & ComboSource;
+
+/** The sentence of `e`, for the live region. */
+const emptySentence = (e: ComboEmpty) => [e.text, e.under ? `Add one under ${e.under.label}.` : null, e.note ?? null].filter(Boolean).join(" ");
 
 const DEBOUNCE_MS = 200;
 const MAX_POPUP_PX = 280;
@@ -88,10 +110,28 @@ function sameText(a: string, b: string): boolean {
  * within its own height inside the viewport.
  */
 export function Combobox(props: ComboProps): ReactNode {
-  return (
+  const field = (describedBy?: string) => (
     <Field label={props.label} name={props.name} error={props.error}>
-      <ComboControl {...props} />
+      <ComboControl {...props} aria-describedby={describedBy} />
     </Field>
+  );
+  // Nothing to choose from at all, and the user may add one: the link is also the field's hint, below
+  // the field and outside the popup, so the keyboard and a screen reader can reach it (fix round 1).
+  const e = props.empty;
+  const hint = e?.under && (typeof props.search === "function" || (props.options ?? []).length === 0) ? e.under : null;
+  if (!hint) return field();
+  const hintId = `${props.name}-empty-hint`;
+  return (
+    <div className="flex flex-col gap-1">
+      {field([props.error ? `${props.name}-error` : null, hintId].filter(Boolean).join(" "))}
+      <p id={hintId} className="m-0 text-secondary text-muted">
+        Add one under{" "}
+        <Link href={hint.href} className="font-[550] text-text2 underline underline-offset-2 hover:text-text">
+          {hint.label}
+        </Link>
+        .{e?.note ? ` ${e.note}` : null}
+      </p>
+    </div>
   );
 }
 
@@ -421,8 +461,11 @@ function ComboControl(
   const onBlur = () => settle();
 
   // What the list says besides its options (shown in the popup, announced by the live region).
+  // Nothing to choose from at all (`empty`) wins over the other messages while nothing is shown.
+  const none = props.empty && shown.length === 0 && (isAsync || (props.options ?? []).length === 0) ? props.empty : null;
   let message: string | null = null;
-  if (isAsync) {
+  if (none) message = emptySentence(none);
+  else if (isAsync) {
     if (normalized.length < minChars) message = `Type at least ${minChars} characters`;
     else if (phase === "pending") message = "Searching…";
     else if (phase === "error") message = "Could not search. Try again.";
@@ -525,7 +568,21 @@ function ComboControl(
             </li>
           ))}
         </ul>
-        {message ? (
+        {none ? (
+          <div aria-hidden="true" className="px-2.5 py-1.5 text-muted">
+            {none.text}
+            {none.under ? (
+              <>
+                {" Add one under "}
+                <Link href={none.under.href} tabIndex={-1} className="font-[550] text-text2 underline underline-offset-2 hover:text-text">
+                  {none.under.label}
+                </Link>
+                .
+              </>
+            ) : null}
+            {none.note ? ` ${none.note}` : null}
+          </div>
+        ) : message ? (
           <div aria-hidden="true" className="px-2.5 py-1.5 text-muted">
             {message}
           </div>

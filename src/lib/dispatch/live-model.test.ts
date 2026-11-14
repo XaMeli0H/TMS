@@ -1,6 +1,21 @@
-import type { LiveTruckRow, LoadListRow, LoadStopView } from "@/types/database";
+import type { DriverHos, LiveTruckRow, LoadListRow, LoadStopView, TruckPosition } from "@/types/database";
 import { estimateStop } from "./eta";
 import { buildLiveModel, routeLines, schematicLayout, selectedTrip, type LiveModel } from "./live-model";
+
+/**
+ * buildLiveModel with the truck_positions and driver_hos rows these fixtures
+ * imply: each view row's fix is its truck's position, its hours are those of
+ * the truck's holder (view.driver_id) — what the database would hold.
+ */
+function model(i: Omit<Parameters<typeof buildLiveModel>[0], "positions" | "clocks">): LiveModel {
+  const positions = i.trucks
+    .filter((t) => t.lat !== null && t.lng !== null && t.located_at !== null)
+    .map((t) => ({ truck_id: t.truck_id, lat: t.lat, lng: t.lng, located_at: t.located_at }) as TruckPosition);
+  const clocks = i.trucks
+    .filter((t) => t.driver_id !== null && t.hos_captured_at !== null)
+    .map((t) => ({ driver_id: t.driver_id, drive_remaining_min: t.drive_remaining_min, captured_at: t.hos_captured_at }) as DriverHos);
+  return buildLiveModel({ ...i, positions, clocks });
+}
 
 const NOW = new Date("2026-11-16T15:00:00Z");
 const at = (min: number) => new Date(NOW.getTime() + min * 60_000).toISOString();
@@ -115,7 +130,7 @@ function fixture(): LiveModel {
     ...trip("L7", endFor(300)),
   ];
   const trucks = [truck(1), ...buffers.map(([n]) => truck(n)), truck(7, { lat: null, lng: null, located_at: null, location_label: null, speed_mph: null, heading_deg: null }), free(8), free(9)];
-  return buildLiveModel({ now: NOW, loads, stops, trucks, linehaulWeekCents: 24_884_800 });
+  return model({ now: NOW, loads, stops, trucks, linehaulWeekCents: 24_884_800 });
 }
 
 describe("buildLiveModel", () => {
@@ -133,13 +148,13 @@ describe("buildLiveModel", () => {
   });
 
   it("omits the No live data group when empty", () => {
-    const m = buildLiveModel({ now: NOW, loads: [load(2)], stops: trip("L2", endFor(120)), trucks: [truck(2)], linehaulWeekCents: 0 });
+    const m = model({ now: NOW, loads: [load(2)], stops: trip("L2", endFor(120)), trucks: [truck(2)], linehaulWeekCents: 0 });
     expect(m.groups.map((g) => g.key)).toEqual(["late", "at_risk", "on_time"]);
     expect(m.groups.map((g) => g.items.length)).toEqual([0, 0, 1]);
   });
 
   it("puts a truck with a position but a driver without a clock in a group, flagged as assumed", () => {
-    const m = buildLiveModel({ now: NOW, loads: [load(2)], stops: trip("L2", endFor(120)), trucks: [truck(2, { drive_remaining_min: null, duty_status: null })], linehaulWeekCents: 0 });
+    const m = model({ now: NOW, loads: [load(2)], stops: trip("L2", endFor(120)), trucks: [truck(2, { drive_remaining_min: null, duty_status: null })], linehaulWeekCents: 0 });
     const item = m.groups.find((g) => g.key === "on_time")!.items[0];
     expect(item.estimate).toMatchObject({ state: "estimated", clockKnown: false });
     expect(item.buffer.uncertain).toBe(true);
@@ -164,7 +179,7 @@ describe("buildLiveModel", () => {
     const loads = [load(1, { truck_id: null, truck_unit: null }), load(2), load(3), load(4)];
     const stops = [...trip("L1", endFor(120)), ...trip("L3", endFor(120), { place_lat: null, place_lng: null }), ...trip("L4", endFor(120))];
     const trucks = [truck(2), truck(3), truck(4, { driver_id: "someone else", drive_remaining_min: 10 })];
-    const m = buildLiveModel({ now: NOW, loads, stops, trucks, linehaulWeekCents: 0 });
+    const m = model({ now: NOW, loads, stops, trucks, linehaulWeekCents: 0 });
     const unknown = m.groups.find((g) => g.key === "unknown")!.items;
     const byId = Object.fromEntries(m.groups.flatMap((g) => g.items).map((i) => [i.loadId, i]));
     expect(byId.L1.estimate).toMatchObject({ state: "no_position", risk: "unknown" });
@@ -190,7 +205,7 @@ describe("buildLiveModel", () => {
       stop("L2", 1, { stop_type: "pickup", appointment_end: endFor(120) }),
       stop("L2", 2, { stop_type: "delivery", appointment_end: endFor(2000), place_lat: 45, place_lng: -90 }),
     ];
-    const m = buildLiveModel({ now: NOW, loads: [parked, toPickup], stops, trucks: [truck(1), truck(2)], linehaulWeekCents: 0 });
+    const m = model({ now: NOW, loads: [parked, toPickup], stops, trucks: [truck(1), truck(2)], linehaulWeekCents: 0 });
     const byId = Object.fromEntries(m.groups.flatMap((g) => g.items).map((i) => [i.loadId, i]));
     expect(byId.L1.lane).toBe("Groveport, OH to Portland, OR");
     expect(byId.L1.sub).toBe("2611-001 · Driver 1 · at shipper");
@@ -199,14 +214,14 @@ describe("buildLiveModel", () => {
     expect(byId.L2.sub).toBe("2611-002 · Driver 2 · 102");
     expect(byId.L2.milesText).toMatch(/^\d+(\.\d)? mi to pickup$/);
     expect(byId.L2.progress).toBe(0);
-    const lane = buildLiveModel({ now: NOW, loads: [load(3, { first_pickup_city: null, first_pickup_state: null, last_delivery_city: null, last_delivery_place_name: null })], stops: [], trucks: [], linehaulWeekCents: 0 });
+    const lane = model({ now: NOW, loads: [load(3, { first_pickup_city: null, first_pickup_state: null, last_delivery_city: null, last_delivery_place_name: null })], stops: [], trucks: [], linehaulWeekCents: 0 });
     expect(lane.groups.flatMap((g) => g.items)[0].lane).toBe("DC to —");
   });
 
   it("sorting ties: equal buffers by load number; late by window end, earliest first", () => {
     const loads = [load(4), load(3), load(2), load(1)];
     const stops = [...trip("L4", endFor(120)), ...trip("L3", endFor(120)), ...trip("L2", at(-10)), ...trip("L1", at(-90))];
-    const m = buildLiveModel({ now: NOW, loads, stops, trucks: [truck(1), truck(2), truck(3), truck(4)], linehaulWeekCents: 0 });
+    const m = model({ now: NOW, loads, stops, trucks: [truck(1), truck(2), truck(3), truck(4)], linehaulWeekCents: 0 });
     expect(m.groups.find((g) => g.key === "on_time")!.items.map((i) => i.loadId)).toEqual(["L3", "L4"]);
     expect(m.groups.find((g) => g.key === "late")!.items.map((i) => i.loadId)).toEqual(["L1", "L2"]);
   });
@@ -219,18 +234,18 @@ describe("buildLiveModel", () => {
       free(4, { lat: 0, lng: 0, located_at: at(-50) }),
       free(5, { located_at: at(-3) }),
     ];
-    const m = buildLiveModel({ now: NOW, loads: [], stops: [], trucks, linehaulWeekCents: 0 });
+    const m = model({ now: NOW, loads: [], stops: [], trucks, linehaulWeekCents: 0 });
     expect(m.kpis.freeTrucks).toBe(3);
     expect(m.markers.map((k) => k.unit)).toEqual(["101", "105"]);
     expect(m.markers[0]).toMatchObject({ stale: true, label: "101 · 0 mph · I-39 N · 42 min old" });
     expect(m.markers[1].stale).toBe(false);
     expect(m.dataAt).toBe(at(-3));
     expect(m.groups.map((g) => g.items.length)).toEqual([0, 0, 0]);
-    expect(buildLiveModel({ now: NOW, loads: [], stops: [], trucks: [], linehaulWeekCents: 0 }).dataAt).toBeNull();
+    expect(model({ now: NOW, loads: [], stops: [], trucks: [], linehaulWeekCents: 0 }).dataAt).toBeNull();
   });
 
   it("a stale position on a load: the marker says its age and the estimate is stale", () => {
-    const m = buildLiveModel({ now: NOW, loads: [load(2)], stops: trip("L2", endFor(120)), trucks: [truck(2, { located_at: at(-42), speed_mph: null, location_label: null })], linehaulWeekCents: 0 });
+    const m = model({ now: NOW, loads: [load(2)], stops: trip("L2", endFor(120)), trucks: [truck(2, { located_at: at(-42), speed_mph: null, location_label: null })], linehaulWeekCents: 0 });
     expect(m.markers[0]).toMatchObject({ stale: true, tone: "idle", label: "102 · 42 min old" });
     expect(m.groups.find((g) => g.key === "unknown")!.items[0].estimate).toMatchObject({ state: "stale_position", ageMin: 42 });
   });
@@ -306,7 +321,7 @@ describe("an active load without a current stop (minor 4)", () => {
       stop("L1", 1, { stop_type: "pickup", arrived_at: at(-300), departed_at: at(-240) }),
       stop("L1", 2, { stop_type: "delivery", arrived_at: at(-60), departed_at: at(-30) }),
     ];
-    const m = buildLiveModel({ now: NOW, loads: [load(1, { status: "at_receiver" }), load(2)], stops, trucks: [truck(1), truck(2)], linehaulWeekCents: 0 });
+    const m = model({ now: NOW, loads: [load(1, { status: "at_receiver" }), load(2)], stops, trucks: [truck(1), truck(2)], linehaulWeekCents: 0 });
     const items = m.groups.find((g) => g.key === "unknown")!.items;
     expect(items.map((i) => [i.loadId, i.buffer.text, i.milesText, i.estimate])).toEqual([
       ["L1", "No live data", "No live data", null],
@@ -317,7 +332,7 @@ describe("an active load without a current stop (minor 4)", () => {
 
 describe("selectedTrip (minor 3: the strip and the card show one estimate)", () => {
   const stops = trip("L2", endFor(120));
-  const m = buildLiveModel({ now: NOW, loads: [load(2)], stops, trucks: [truck(2, { driver_id: "other driver" })], linehaulWeekCents: 0 });
+  const m = model({ now: NOW, loads: [load(2)], stops, trucks: [truck(2, { driver_id: "other driver" })], linehaulWeekCents: 0 });
   const item = m.groups.flatMap((g) => g.items)[0];
   const card = estimateStop({ now: NOW, position: { ...TRUCK_PT, located_at: at(0) }, driveRemainingMin: 30, stop: { ...STOP_PT, appointment_start: at(-600), appointment_end: endFor(120), arrived_at: null } });
 

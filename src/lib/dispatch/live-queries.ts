@@ -4,13 +4,13 @@ import { todayIn } from "@/lib/format/datetime";
 import { isHidden } from "@/lib/grid/prefs";
 import type { ColumnPrefs } from "@/lib/grid/types";
 import { ACTIVE_STATUSES } from "@/lib/loads/model";
-import { currentStopIndex } from "@/lib/loads/status-machine";
 import { readAll } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
 import type { DriverHos, LiveTruckRow, LoadListRow, LoadStopView, TruckPosition } from "@/types/database";
-import { estimateStop, type StopEstimate } from "./eta";
+import type { StopEstimate } from "./eta";
 import { weekRange } from "./kpis";
-import { buildLiveModel, estimateStopInput, stopsByLoad, type LiveModel } from "./live-model";
+import { buildLiveModel, stopsByLoad, type LiveModel } from "./live-model";
+import { loadEstimate, loadEstimates } from "./load-estimate";
 
 // Reads of the live layer, as the signed-in user (RLS and the views' gates
 // apply). Every read names the active room (.eq("organization_id", …)); the
@@ -71,22 +71,17 @@ async function clocksOf(db: Db, organizationId: string, driverIds: readonly stri
   return out;
 }
 
-const fix = (p: TruckPosition | null | undefined) => (p ? { lat: Number(p.lat), lng: Number(p.lng), located_at: p.located_at } : null);
 const isActive = (l: LoadListRow) => (ACTIVE_STATUSES as readonly string[]).includes(l.status);
-
-/** The estimate at the current stop of an active load; null for a closed load or one without stops. */
-function estimateFor(load: LoadListRow, stops: readonly LoadStopView[], position: TruckPosition | null, hos: DriverHos | null, now: Date): StopEstimate | null {
-  if (!isActive(load) || stops.length === 0) return null;
-  const at = currentStopIndex(stops);
-  if (at === null) return null;
-  return estimateStop({ now, position: fix(position), driveRemainingMin: hos?.drive_remaining_min ?? null, stop: estimateStopInput(stops[at]) });
-}
+const truckIdsOf = (loads: readonly LoadListRow[]) => loads.flatMap((l) => (l.truck_id ? [l.truck_id] : []));
+const driverIdsOf = (loads: readonly LoadListRow[]) => loads.flatMap((l) => (l.driver_id ? [l.driver_id] : []));
 
 /**
  * Everything /live draws, read once per render: the room's active loads
- * (load_list in ACTIVE_STATUSES), their stops, every live truck
- * (live_truck_list) and the linehaul of the non-cancelled loads whose first
- * pickup falls in this week (Monday to Monday in the room's zone).
+ * (load_list in ACTIVE_STATUSES), their stops, their trucks' fixes and their
+ * drivers' hours (the same reads as the card and the grid: one rating per
+ * load, fix wave W3), every live truck (live_truck_list: markers and free
+ * trucks only) and the linehaul of the non-cancelled loads whose first pickup
+ * falls in this week (Monday to Monday in the room's zone).
  */
 export async function getLiveData(organizationId: string, tz: string, now: Date): Promise<LiveModel & { stopsByLoad: Record<string, LoadStopView[]> }> {
   const db = await createClient();
@@ -120,16 +115,22 @@ export async function getLiveData(organizationId: string, tz: string, now: Date)
       ),
     ),
   ]);
-  const stops = await rethrow(
-    "stops read",
-    stopsOf(
-      db,
-      organizationId,
-      loads.map((l) => l.id),
+  const truckIds = truckIdsOf(loads);
+  const driverIds = driverIdsOf(loads);
+  const [stops, positions, clocks] = await Promise.all([
+    rethrow(
+      "stops read",
+      stopsOf(
+        db,
+        organizationId,
+        loads.map((l) => l.id),
+      ),
     ),
-  );
+    truckIds.length ? rethrow("positions read", positionsOf(db, organizationId, truckIds)) : Promise.resolve([]),
+    driverIds.length ? rethrow("hours read", clocksOf(db, organizationId, driverIds)) : Promise.resolve([]),
+  ]);
   const linehaulWeekCents = weekLoads.reduce((sum, l) => sum + Number(l.linehaul_cents ?? 0), 0);
-  return { ...buildLiveModel({ now, loads, stops, trucks, linehaulWeekCents }), stopsByLoad: stopsByLoad(stops) };
+  return { ...buildLiveModel({ now, loads, stops, trucks, positions, clocks, linehaulWeekCents }), stopsByLoad: stopsByLoad(stops) };
 }
 
 /**
@@ -151,7 +152,7 @@ export async function getLoadLiveInfo(
   ]);
   const position = positions[0] ?? null;
   const hos = clocks[0] ?? null;
-  return { estimate: estimateFor(load, stops, position, hos, now), hos, position };
+  return { estimate: loadEstimate({ load, stops, position, hos, now }), hos, position };
 }
 
 /**
@@ -164,8 +165,8 @@ export async function estimatesFor(organizationId: string, rows: readonly LoadLi
   const out = new Map<string, StopEstimate>();
   if (active.length === 0) return out;
   const db = await createClient();
-  const truckIds = active.flatMap((l) => (l.truck_id ? [l.truck_id] : []));
-  const driverIds = active.flatMap((l) => (l.driver_id ? [l.driver_id] : []));
+  const truckIds = truckIdsOf(active);
+  const driverIds = driverIdsOf(active);
   const [stops, positions, clocks] = await Promise.all([
     rethrow(
       "stops read",
@@ -178,13 +179,7 @@ export async function estimatesFor(organizationId: string, rows: readonly LoadLi
     truckIds.length ? rethrow("positions read", positionsOf(db, organizationId, truckIds)) : Promise.resolve([]),
     driverIds.length ? rethrow("hours read", clocksOf(db, organizationId, driverIds)) : Promise.resolve([]),
   ]);
-  const byLoad = stopsByLoad(stops);
-  const posBy = new Map(positions.map((p) => [p.truck_id, p]));
-  const hosBy = new Map(clocks.map((h) => [h.driver_id, h]));
-  for (const l of active) {
-    const e = estimateFor(l, byLoad[l.id] ?? [], l.truck_id ? (posBy.get(l.truck_id) ?? null) : null, l.driver_id ? (hosBy.get(l.driver_id) ?? null) : null, now);
-    if (e) out.set(l.id, e);
-  }
+  for (const [id, e] of loadEstimates({ loads: active, stops, positions, clocks, now })) if (e) out.set(id, e);
   return out;
 }
 

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { ArchiveButton } from "@/components/masterdata/archive-button";
+import { ArchiveControl } from "@/components/masterdata/archive-control";
 import { AuditFeed } from "@/components/masterdata/audit-feed";
 import { DetailSection, KeyValues } from "@/components/masterdata/detail-blocks";
 import type { DetailCtx, FormCtx } from "@/components/masterdata/master-list-page";
@@ -55,7 +55,7 @@ export async function renderCustomerDetail(id: string, c: DetailCtx): Promise<Re
                 Edit
               </Link>
             ) : null}
-            <ArchiveButton id={r.id} archived={archived} action={setCustomerArchived} />
+            <ArchiveControl id={r.id} archived={archived} action={setCustomerArchived.bind(null, c.organizationId)} entity="customer" name={r.name} table={CUSTOMERS_TABLE} c={c} />
           </>
         ) : undefined
       }

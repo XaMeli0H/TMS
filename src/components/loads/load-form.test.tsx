@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { RoomScope } from "@/components/shell/room-scope";
 import type { ComboOption } from "@/components/ui/combobox";
 import { saveLoad } from "@/lib/actions/loads";
 import { errorMessage } from "@/lib/errors/messages";
@@ -62,7 +63,11 @@ afterEach(() => {
 const o = fixtureOptions();
 
 function renderForm(d: LoadDetail | null = null) {
-  const utils = render(<LoadForm options={o} detail={d} places={[]} defaultDispatcherId="M-1" closeHref="/loads" returnTo="/loads?tab=all" />);
+  const utils = render(
+    <RoomScope roomId="R-1">
+      <LoadForm options={o} detail={d} places={[]} defaultDispatcherId="M-1" closeHref="/loads" returnTo="/loads?tab=all" />
+    </RoomScope>,
+  );
   const form = () => utils.container.ownerDocument.querySelector("form") as HTMLFormElement;
   return { ...utils, form };
 }
@@ -118,6 +123,8 @@ async function fillTwoStops() {
 
 const TWO_STOPS = {
   returnTo: "/loads?tab=all",
+  // The room the form was opened in (final review A-I1), posted by EntityForm.
+  room_id: "R-1",
   customer_id: "C-ACME",
   customer_ref: "3142728",
   load_type: "spot",
@@ -540,5 +547,21 @@ describe("LoadForm focus after a refused save", () => {
     expect(document.activeElement).toBe(byId("weight_lb"));
     fireEvent.click(screen.getByRole("button", { name: "Add delivery" }));
     expect(document.activeElement?.id).toMatch(/^stops\.\d\./);
+  });
+});
+
+// ── Fix wave W2, item 4: the first load in an empty room ──
+describe("LoadForm in an empty room", () => {
+  it("the customer and place pickers say what to do, with links and the note that entries are not kept", async () => {
+    const { pickerEmpties } = await import("@/lib/loads/pickers");
+    const empties = pickerEmpties({ hasCustomers: false, hasPlaces: false, canCreate: { customers: true, places: true, drivers: true, trucks: true, trailers: true } });
+    render(<LoadForm options={o} detail={null} places={[]} empties={empties} defaultDispatcherId="M-1" closeHref="/loads" returnTo="/loads" />);
+    fireEvent.click(screen.getByRole("combobox", { name: "Customer" }));
+    expect(screen.getAllByTestId("combobox-popup").find((p) => !p.hidden)).toHaveTextContent("No customers yet. Add one under Customers. Your entries here are not kept.");
+    const place = screen.getAllByRole("combobox", { name: "Place" })[0];
+    fireEvent.click(place);
+    const open = document.getElementById(place.getAttribute("aria-controls")!)!.parentElement!;
+    expect(open).toHaveTextContent("No places yet. Add one under Places.");
+    expect(within(open).getByText("Places").closest("a")).toHaveAttribute("href", "/places?new=1");
   });
 });

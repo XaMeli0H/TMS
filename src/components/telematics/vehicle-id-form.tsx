@@ -2,6 +2,7 @@
 
 import { unstable_rethrow } from "next/navigation";
 import { useActionState, useState } from "react";
+import { RoomIdField } from "@/components/shell/room-scope";
 import { Input } from "@/components/ui/input";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { errorCode } from "@/lib/actions/action-error";
@@ -27,6 +28,7 @@ export function VehicleIdForm({ truckId, unit, externalId, updatedAt }: { truckI
   const inputId = `vehicle-id-${truckId}`;
   return (
     <form action={action} className="flex flex-col gap-1">
+      <RoomIdField />
       <input type="hidden" name="id" value={truckId} />
       <input type="hidden" name="updated_at" value={updatedAt} />
       <div className="flex items-center gap-1.5">

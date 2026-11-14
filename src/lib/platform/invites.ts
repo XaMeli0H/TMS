@@ -2,6 +2,7 @@ import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
   bindSession,
+  deactivate,
   enroll,
   enrollCheck,
   finishLink,
@@ -44,6 +45,18 @@ export async function inviteToRoom(req: InviteRequest): Promise<InviteOutcome> {
  */
 export async function issueLinkForMember(input: { organizationId: string; userId: string; actor: InviteActor }): Promise<RelinkOutcome> {
   return relink(createAdminClient(), input);
+}
+
+/**
+ * Deactivates a member of `organizationId` and voids that room's unused
+ * one-time link for the person in the same transaction (the invite flow's
+ * lock order). Call only after assertModule("admin", "edit") and the team
+ * rules, with the room and the actor from the session. Throws ActionError:
+ * not_found, stale_record, forbidden, owner_only, last_owner,
+ * cannot_deactivate_self, invalid_input, save_failed.
+ */
+export async function deactivateMember(input: { organizationId: string; memberId: string; expectedUpdatedAt: string; actorId: string }): Promise<{ linkVoided: boolean }> {
+  return deactivate(createAdminClient(), input);
 }
 
 /** Continue, step 1. */

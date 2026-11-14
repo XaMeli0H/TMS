@@ -10,6 +10,8 @@ const MESSAGES: Record<string, string> = {
   not_found: "This record no longer exists.",
   invalid_input: "Some fields are not valid. Check them and try again.",
   stale_record: "Someone else changed this record. Reload it and try again.",
+  // The form was opened in another room than the session's (another tab switched company).
+  room_changed: "You switched company in another tab. Reload this page.",
   conflict: "This conflicts with an existing record.",
   // The write before the audit insert has already happened; say so honestly.
   audit_failed: "The change was saved but not recorded in the history. Tell your admin.",
@@ -145,6 +147,11 @@ const MESSAGES: Record<string, string> = {
   // Fix round 1, ruling 1: Test rests 15 seconds per room.
   telematics_test_cooldown: "A test just ran. Try again in a few seconds.",
   // ── end Phase 3 Task 6 ──
+  // ── Fix wave W2: archiving crew that is on an active load (the confirmation names the load itself) ──
+  driver_on_active_load: "This driver is on an active load. Reassign the load first.",
+  truck_on_active_load: "This truck is on an active load. Reassign the load first.",
+  trailer_on_active_load: "This trailer is on an active load. Reassign the load first.",
+  // ── end fix wave W2 ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

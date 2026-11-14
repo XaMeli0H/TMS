@@ -17,6 +17,15 @@ import {
   waitText,
 } from "./settings";
 
+// Integration of fix wave W2: a dated time omits the year only in the current year, so the clock is
+// frozen (the 2026 expectations would read "…/26" from 2027 on).
+beforeAll(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-14T18:00:00Z") });
+});
+afterAll(() => {
+  vi.useRealTimers();
+});
+
 describe("the brief's cases", () => {
   it("parses, keeps the token out of the values and words capabilities, ambiguity and status", () => {
     expect(parseConnectionForm({ provider: "samsara", region: "eu", token: "  abc123  ", is_enabled: "on" })).toEqual({
@@ -105,11 +114,19 @@ describe("safeFormValues", () => {
 });
 
 describe("connectionVersion", () => {
-  it("is what the form showed (provider, base URL, Enabled), never updated_at; empty without a row", () => {
-    expect(connectionVersion(null)).toBe("");
-    expect(connectionVersion({ provider: "samsara", config: { baseUrl: "https://api.eu.samsara.com" }, is_enabled: true })).toBe("samsara|https://api.eu.samsara.com|on");
-    expect(connectionVersion({ provider: "simulator", config: {}, is_enabled: false })).toBe("simulator||off");
-    expect(connectionVersion({ provider: "simulator", config: null, is_enabled: false })).toBe("simulator||off");
+  const A = "11111111-1111-4111-8111-111111111111";
+  const B = "22222222-2222-4222-8222-222222222222";
+  it("is the room and what the form showed (provider, base URL, Enabled), never updated_at", () => {
+    expect(connectionVersion(A, null)).toBe(`${A}|none`);
+    expect(connectionVersion(A, { provider: "samsara", config: { baseUrl: "https://api.eu.samsara.com" }, is_enabled: true })).toBe(`${A}|samsara|https://api.eu.samsara.com|on`);
+    expect(connectionVersion(A, { provider: "simulator", config: {}, is_enabled: false })).toBe(`${A}|simulator||off`);
+    expect(connectionVersion(A, { provider: "simulator", config: null, is_enabled: false })).toBe(`${A}|simulator||off`);
+  });
+
+  it("differs between two rooms with no connection or the same one (final review A-I1)", () => {
+    expect(connectionVersion(A, null)).not.toBe(connectionVersion(B, null));
+    const same = { provider: "samsara" as const, config: { baseUrl: "https://api.samsara.com" }, is_enabled: true };
+    expect(connectionVersion(A, same)).not.toBe(connectionVersion(B, same));
   });
 });
 
@@ -157,7 +174,7 @@ describe("connectionStatus", () => {
     expect(connectionStatus({ is_enabled: false, last_sync_at: "2026-11-14T20:09:00Z", last_error_code: "auth" }, NOW, tz)).toEqual({ tone: "idle", text: "Off" });
   });
   it("shows the last sync in the room's zone", () => {
-    expect(connectionStatus({ is_enabled: true, last_sync_at: "2026-11-14T20:02:00Z", last_error_code: null }, NOW, tz)).toEqual({ tone: "ok", text: "Last sync Sat 14:02" });
+    expect(connectionStatus({ is_enabled: true, last_sync_at: "2026-11-14T20:02:00Z", last_error_code: null }, NOW, tz)).toEqual({ tone: "ok", text: "Last sync Sat 11/14 14:02" });
   });
   it("warns after more than 10 minutes without a sync", () => {
     expect(connectionStatus({ is_enabled: true, last_sync_at: "2026-11-14T19:55:00Z", last_error_code: null }, NOW, tz)).toEqual({ tone: "warn", text: "No sync for 15 minutes" });
@@ -202,7 +219,7 @@ describe("syncResultText", () => {
 
 describe("waitText (fix round 1, ruling 1)", () => {
   it("says until when, in the room's zone", () => {
-    expect(waitText("2026-11-14T20:05:00.000Z", "America/Chicago")).toBe("Samsara asked us to wait. Try again after Sat 14:05.");
-    expect(waitText("2026-11-14T20:05:00.000Z", "America/New_York")).toBe("Samsara asked us to wait. Try again after Sat 15:05.");
+    expect(waitText("2026-11-14T20:05:00.000Z", "America/Chicago")).toBe("Samsara asked us to wait. Try again after Sat 11/14 14:05.");
+    expect(waitText("2026-11-14T20:05:00.000Z", "America/New_York")).toBe("Samsara asked us to wait. Try again after Sat 11/14 15:05.");
   });
 });

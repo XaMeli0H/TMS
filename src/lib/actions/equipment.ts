@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { ActionError } from "@/lib/actions/action-error";
 import { assertModule } from "@/lib/auth/guards";
+import { assertRoom, roomChanged } from "@/lib/auth/room";
 import { recordAuditEvent } from "@/lib/audit/log";
 import { assignedHref, assignmentErrorCode, parseAssignForm } from "@/lib/equipment/assignments";
 import { formValues, type FormState } from "@/lib/masterdata/form";
@@ -53,6 +54,7 @@ async function unitNumber(supabase: SupabaseClient, organizationId: string, type
  */
 export async function assignEquipment(_prev: FormState, form: FormData): Promise<FormState> {
   const s = await assertModule("drivers", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed" };
   const values = formValues(form);
   const parsed = parseAssignForm(form);
   if (!parsed.ok) return { fieldErrors: parsed.fieldErrors, values };
@@ -128,8 +130,9 @@ export async function assignEquipment(_prev: FormState, form: FormData): Promise
 }
 
 /** Close an open assignment of the active room now (driver, truck and trailer panels). */
-export async function releaseEquipment(assignmentId: string): Promise<void> {
+export async function releaseEquipment(roomId: string, assignmentId: string): Promise<void> {
   const s = await assertModule("drivers", "edit");
+  assertRoom(s, roomId);
   if (!isUuid(assignmentId)) throw new ActionError("invalid_input");
   const organizationId = s.organization.id;
   const supabase = await createClient();

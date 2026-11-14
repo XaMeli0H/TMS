@@ -60,6 +60,14 @@ describe("guardVerdict", () => {
   it("platform admin in a foreign room: ok", () => {
     expect(guardVerdict(s({ isPlatformAdmin: true, member: null, memberships: [] }), "loads", "edit")).toBe("ok");
   });
+
+  // Final review A, Minor 10: pages (requireModule) and actions (assertModule) share this verdict.
+  it("platform admin: a module the room has switched off is forbidden, admin is not", () => {
+    const pa = s({ isPlatformAdmin: true, member: null, memberships: [] });
+    expect(guardVerdict(pa, "trucks", "view")).toBe("forbidden");
+    expect(guardVerdict(pa, "dispatch", "edit")).toBe("forbidden");
+    expect(guardVerdict(pa, "admin", "edit")).toBe("ok");
+  });
 });
 
 describe("deniedPath", () => {
@@ -72,6 +80,11 @@ describe("deniedPath", () => {
 
   it("refused another module: home", () => {
     expect(deniedPath(s(), "trucks", withLoadsBuilt)).toBe("/loads");
+  });
+
+  it("a platform admin refused a switched-off module goes to the room's first switched-on module", () => {
+    const pa = s({ isPlatformAdmin: true, member: null, memberships: [] });
+    expect(deniedPath(pa, "trucks", withLoadsBuilt)).toBe("/loads");
   });
 
   it("no room: /no-room", () => {

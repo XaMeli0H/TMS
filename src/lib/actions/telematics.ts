@@ -17,6 +17,7 @@
 import { revalidatePath } from "next/cache";
 import { recordAuditEvent } from "@/lib/audit/log";
 import { assertModule } from "@/lib/auth/guards";
+import { assertRoom, ROOM_FIELD, roomChanged } from "@/lib/auth/room";
 import { formValues, type FormState } from "@/lib/masterdata/form";
 import { updateRecord } from "@/lib/masterdata/mutate";
 import { isUuid } from "@/lib/shell/choices";
@@ -84,7 +85,7 @@ async function writeExisting(
 ): Promise<WriteOutcome> {
   let cur = current;
   for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
-    if (posted !== connectionVersion(cur)) return { kind: "stale" };
+    if (posted !== connectionVersion(org, cur)) return { kind: "stale" };
     const { data, error } = await supabase
       .from("telematics_connections")
       .update(patch)
@@ -113,10 +114,11 @@ async function readConnection(supabase: Awaited<ReturnType<typeof createClient>>
 /**
  * Saves the room's connection: provider, region (base URL), Enabled and,
  * when pasted, a new token (empty keeps the saved one). Posts `version`
- * (connectionVersion of the row the page showed; "" when there was none).
+ * (connectionVersion of the room and the row the page showed).
  */
 export async function saveTelematicsConnection(_prev: FormState, form: FormData): Promise<FormState> {
   const s = await assertModule("admin", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed" };
   const values = safeFormValues(form);
   const parsed = parseConnectionForm(form);
   if (!parsed.ok) return { fieldErrors: parsed.fieldErrors, values };
@@ -138,7 +140,7 @@ export async function saveTelematicsConnection(_prev: FormState, form: FormData)
   let created = false;
   let reset = false;
   if (!current) {
-    if (posted !== "") return { error: "stale_record", values };
+    if (posted !== connectionVersion(org, null)) return { error: "stale_record", values };
     const { data, error } = await supabase
       .from("telematics_connections")
       .insert({ organization_id: org, provider, config, is_enabled: isEnabled })
@@ -148,7 +150,7 @@ export async function saveTelematicsConnection(_prev: FormState, form: FormData)
     row = data;
     created = true;
   } else {
-    if (posted !== connectionVersion(current)) return { error: "stale_record", values };
+    if (posted !== connectionVersion(org, current)) return { error: "stale_record", values };
     const unchanged = current.provider === provider && (current.config?.baseUrl ?? "") === (baseUrl ?? "") && current.is_enabled === isEnabled;
     if (unchanged && token === null) return { saved: { id: current.id, updatedAt: current.updated_at } };
     const w = await writeExisting(supabase, org, posted, current, { provider, config, is_enabled: isEnabled });
@@ -199,6 +201,7 @@ export async function saveTelematicsConnection(_prev: FormState, form: FormData)
  */
 export async function removeTelematicsToken(_prev: FormState, form: FormData): Promise<FormState> {
   const s = await assertModule("admin", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed" };
   const posted = form.get("version");
   if (typeof posted !== "string" || posted === "") return { error: "invalid_input" };
   const org = s.organization.id;
@@ -233,8 +236,9 @@ export type TestState = {
 };
 
 /** "Test connection": checks the saved connection and token (save first), stores and audits the report. */
-export async function testTelematicsConnection(): Promise<TestState> {
+export async function testTelematicsConnection(roomId: string): Promise<TestState> {
   const s = await assertModule("admin", "edit");
+  assertRoom(s, roomId);
   const org = s.organization.id;
   const r = await probeRoomConnection(org);
   if (!r.provider) return { error: r.error };
@@ -256,7 +260,8 @@ export async function testTelematicsConnection(): Promise<TestState> {
   return ok ? { provider: r.provider, error: r.error } : { provider: r.provider, error: "audit_failed" };
 }
 
-const TRUCK_ID_FIELDS = new Set(["id", "external_vehicle_id", "updated_at"]);
+/** The fields the match table posts; ROOM_FIELD is checked (roomChanged) before this list is. */
+const TRUCK_ID_FIELDS = new Set(["id", "external_vehicle_id", "updated_at", ROOM_FIELD]);
 const CONTROL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const EXTERNAL_ID_MAX = 64;
 
@@ -268,6 +273,7 @@ const EXTERNAL_ID_MAX = 64;
  */
 export async function setTruckExternalId(_prev: FormState, form: FormData): Promise<FormState> {
   const s = await assertModule("admin", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed" };
   const values = formValues(form);
   if (Object.keys(values).some((k) => !TRUCK_ID_FIELDS.has(k))) return { error: "invalid_input", values };
   const id = values.id ?? "";
@@ -302,8 +308,9 @@ export async function setTruckExternalId(_prev: FormState, form: FormData): Prom
  * refused claim is `error` with the code of its reason; a run that held the
  * claim is `result` (and audited), whether it succeeded or not.
  */
-export async function syncTelematicsNow(): Promise<{ result?: SyncRunSummary; error?: string }> {
+export async function syncTelematicsNow(roomId: string): Promise<{ result?: SyncRunSummary; error?: string }> {
   const s = await assertModule("admin", "edit");
+  assertRoom(s, roomId);
   const org = s.organization.id;
   const r = await syncRoomNow(org);
   if (r.skipped === "not_claimed") {

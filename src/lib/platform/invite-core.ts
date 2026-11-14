@@ -338,3 +338,34 @@ export async function enroll(svc: Svc, userId: string, sessionId: string): Promi
   if (error) fail("enrol", error.message);
   return data as "free" | "enrolled" | "wrong_session";
 }
+
+/** What deactivate refuses with: the codes member_deactivate raises (the actions' readable codes). */
+const DEACTIVATE_CODES = ["not_found", "stale_record", "forbidden", "owner_only", "last_owner", "cannot_deactivate_self", "invalid_input"];
+
+/**
+ * Deactivates member `memberId` of `organizationId` and, in the same
+ * transaction, voids that room's unused one-time link for the person
+ * (member_deactivate, migration 0001c): the claim keeps its room and stays
+ * un-enrolled, but its link, its Continue session and the account's sessions
+ * end and the account is locked again, so only a new link (after re-activation)
+ * opens it. Locks in the invite flow's order: the user, the claim, then the
+ * membership. The caller has passed assertModule("admin", "edit") and its own
+ * rules; `actorId` is the session's user; the database re-checks the actor's
+ * right, the owner rule, the version (`expectedUpdatedAt`) and the last owner.
+ * Throws ActionError with one of DEACTIVATE_CODES, else save_failed.
+ */
+export async function deactivate(svc: Svc, input: { organizationId: string; memberId: string; expectedUpdatedAt: string; actorId: string }): Promise<{ linkVoided: boolean }> {
+  const { data, error } = await svc.rpc("member_deactivate", {
+    p_org: input.organizationId,
+    p_member_id: input.memberId,
+    p_expected_updated_at: input.expectedUpdatedAt,
+    p_by: input.actorId,
+  });
+  if (error) {
+    const code = DEACTIVATE_CODES.find((c) => error.message.includes(c));
+    if (code) throw new ActionError(code);
+    console.error("[invites] deactivate:", error.message);
+    throw new ActionError("save_failed");
+  }
+  return { linkVoided: data === true };
+}

@@ -9,6 +9,8 @@ import { BILLING_TRANSITIONS } from "./billing";
 import { LOAD_STATUSES } from "./model";
 import { canCancel, crewProblem, nextStep, routeIsValid, stepBack, type MachineLoad, type Step } from "./status-machine";
 import type { LoadDetail } from "./types";
+import { accessLevel } from "@/lib/rights/access";
+import type { ModuleAccess } from "@/lib/rights/modules";
 
 /** What the signed-in member may do on the card: loads edit, and accounting edit (billing). */
 export interface CardRights {
@@ -149,4 +151,24 @@ export const isRecordedLate = (occurredAt: string, recordedAt: string): boolean 
  */
 export function isStepBack(e: { field: string; to_status: string; note: string | null }): boolean {
   return e.field === "status" && e.to_status !== "cancelled" && e.note !== null;
+}
+
+/**
+ * Billing is switched off for the room (the Accounting module is not enabled)
+ * while this session would otherwise bill: a platform administrator, or an
+ * active member with accounting edit (owner and admin edit included). The
+ * card then says so on a delivered load instead of showing nothing (only
+ * when `can.bill` is false). A platform administrator meets the line once
+ * `hasModuleAccess` makes a switched-off module unavailable to them too (stream
+ * W1b); before that their `can.bill` stays true and they see the billing
+ * controls instead.
+ */
+export function billingSwitchedOff(s: {
+  isPlatformAdmin: boolean;
+  organization: { enabled_modules: readonly string[] } | null;
+  member: { is_owner: boolean; is_active: boolean; module_access: ModuleAccess } | null;
+}): boolean {
+  if (!s.organization || s.organization.enabled_modules.includes("accounting")) return false;
+  if (s.isPlatformAdmin) return true;
+  return s.member !== null && accessLevel(s.member, ["accounting"], "accounting") === "edit";
 }

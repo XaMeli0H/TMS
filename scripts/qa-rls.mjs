@@ -234,6 +234,11 @@ async function platformChecks(ctx) {
     denied(await u.adminA.db.from("organizations").update({ timezone: "Europe/Berlin" }).eq("id", A), ["23514"]);
     denied(await u.adminA.db.from("organizations").update({ timezone: "garbage" }).eq("id", A), ["23514"]);
   });
+  await check("owner and admin cannot write organizations.settings (no column grant until a feature uses it)", async () => {
+    denied(await u.ownerA.db.from("organizations").update({ settings: { forged: true } }).eq("id", A));
+    denied(await u.adminA.db.from("organizations").update({ settings: { forged: true } }).eq("id", A));
+    if (JSON.stringify(must(await s.from("organizations").select("settings").eq("id", A).single(), "read settings").settings) !== "{}") throw new Error("settings changed");
+  });
   await check("owner cannot change enabled_modules", async () =>
     denied(await u.ownerA.db.from("organizations").update({ enabled_modules: ["loads", "payroll"] }).eq("id", A)));
   await check("owner cannot archive the room", async () =>

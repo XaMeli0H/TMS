@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Fragment, type ReactNode } from "react";
-import { ArchiveButton } from "@/components/masterdata/archive-button";
+import { ArchiveControl } from "@/components/masterdata/archive-control";
 import { AuditFeed } from "@/components/masterdata/audit-feed";
 import { DetailSection, KeyValues } from "@/components/masterdata/detail-blocks";
 import { ExpiryValue } from "@/components/masterdata/expiry-value";
@@ -175,7 +175,7 @@ export async function renderDriverDetail(id: string, c: DetailCtx): Promise<Reac
                   Edit
                 </Link>
               ) : null}
-              <ArchiveButton id={d.id} archived={archived} action={setDriverArchived} />
+              <ArchiveControl id={d.id} archived={archived} action={setDriverArchived.bind(null, c.organizationId)} entity="driver" name={driverName(d)} table={DRIVERS_TABLE} c={c} />
             </>
           ) : undefined
         }

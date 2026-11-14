@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { buttonClass } from "@/components/ui/button";
 import { DetailSection } from "@/components/masterdata/detail-blocks";
 import { cx } from "@/components/ui/cx";
-import { formatDayTime, formatWindow, todayIn } from "@/lib/format/datetime";
+import { formatDayTime, formatTime, formatWindow, todayIn } from "@/lib/format/datetime";
 import type { CardOffers } from "@/lib/loads/card";
 import { currentStopIndex } from "@/lib/loads/status-machine";
 import type { LoadDetail } from "@/lib/loads/types";
@@ -11,14 +11,14 @@ import type { LoadStopView } from "@/types/database";
 import { crewBlockedId } from "./load-crew";
 import { NextStepButton, NextStepMessage, NextStepState } from "./next-step-button";
 
-/** "Arrived Wed 13:42 · departed 15:10" (the day again when it departed another day), or "Appointment Mon 07:00–14:00", in the place's zone. */
+/** "Arrived Wed 11/11 13:42 · departed 15:10" (the day again when it departed another day), or "Appointment Mon 11/16 07:00–14:00", in the place's zone. */
 export function stopTimes(s: LoadStopView): string {
   const tz = s.place_timezone;
   if (s.arrived_at === null) return `Appointment ${formatWindow(s.appointment_start, s.appointment_end, tz)}`;
   const arrived = `Arrived ${formatDayTime(s.arrived_at, tz)}`;
   if (s.departed_at === null) return arrived;
   const sameDay = todayIn(tz, new Date(s.arrived_at)) === todayIn(tz, new Date(s.departed_at));
-  return `${arrived} · departed ${sameDay ? formatDayTime(s.departed_at, tz).split(" ")[1] : formatDayTime(s.departed_at, tz)}`;
+  return `${arrived} · departed ${sameDay ? formatTime(s.departed_at, tz) : formatDayTime(s.departed_at, tz)}`;
 }
 
 const place = (s: LoadStopView) => `${s.place_name}, ${s.place_city}, ${s.place_state}`;

@@ -2,6 +2,7 @@
 
 import { unstable_rethrow } from "next/navigation";
 import { useActionState, useState } from "react";
+import { RoomIdField } from "@/components/shell/room-scope";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
@@ -34,6 +35,7 @@ export function CompanyForm({ name, timezone, updatedAt, readOnly }: { name: str
 
   return (
     <form action={action} className="flex flex-col gap-3">
+      <RoomIdField />
       <input type="hidden" name="updated_at" value={updatedAt} />
       {general ? (
         <p role="alert" className="m-0 rounded-control bg-pill-bg px-2.5 py-2 text-pill-fg">

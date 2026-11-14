@@ -61,6 +61,8 @@ function roomRows(org: string, provider: "samsara" | "simulator", extra: { curso
       { id: `${p}-d2`, organization_id: org, driver_number: "D2", first_name: "Lee", last_name: "Park", external_driver_id: null, archived_at: null },
     ],
     equipment_assignments: [{ id: `${p}-a1`, organization_id: org, driver_id: `${p}-d2`, asset_type: "truck", truck_id: `${p}-t1`, ended_at: null }],
+    loads: [] as Row[],
+    load_stops: [] as Row[],
   };
 }
 
@@ -197,7 +199,7 @@ describe("runRoomSync", () => {
       expect(boundTo(q, A), `${q.table} ${JSON.stringify(q.ops)}`).toBe(true);
       expect(q.ops.map((o) => o.name)).not.toEqual(expect.arrayContaining(["insert"]));
     }
-    expect(new Set(d.queries.map((q) => q.table))).toEqual(new Set(["telematics_connections", "trucks", "drivers", "equipment_assignments"]));
+    expect(new Set(d.queries.map((q) => q.table))).toEqual(new Set(["telematics_connections", "trucks", "drivers", "equipment_assignments", "loads"]));
     const writes = new Set(d.rpcs.map((c) => c.fn).filter((fn) => fn !== "get_room_secret"));
     expect(writes).toEqual(new Set(["claim_telematics_sync", "upsert_truck_positions", "upsert_driver_hos", "finish_telematics_sync"]));
     for (const c of d.rpcs) expect(c.args.p_org).toBe(A);
@@ -458,6 +460,97 @@ describe("runRoomSync", () => {
   });
 });
 
+// Fix wave W3 (final review B-I1, related): a clock that names no known driver
+// lands on the driver of the truck's load (the truck-load rule), not on the
+// truck's equipment holder; the holder only when the truck has no load.
+describe("runRoomSync: a clock without a known driver id (fix wave W3)", () => {
+  const UNKNOWN_CLOCK = () =>
+    page([
+      {
+        driver: { id: "sd-unknown", name: "Somebody" },
+        currentDutyStatus: { hosStatusType: "driving" },
+        currentVehicle: { id: "v1" },
+        clocks: { drive: { driveRemainingDurationMs: 3_600_000 }, shift: { shiftRemainingDurationMs: 7_200_000 }, cycle: { cycleRemainingDurationMs: 100_000_000 } },
+      },
+    ]);
+  const route: Route = (path) => (path === "/fleet/vehicles" ? VEHICLES() : path === "/fleet/vehicles/stats/feed" ? FEED() : UNKNOWN_CLOCK());
+  const load = (id: string, status: string, driver: string): Row => ({
+    id, organization_id: A, status, truck_id: "aa-t1", driver_id: driver, archived_at: null, updated_at: "2026-11-14T14:00:00Z", loaded_mi: null, empty_mi: null, delivered_at: null,
+  });
+  const pickup = (id: string, loadId: string, at: string): Row => ({
+    id, organization_id: A, load_id: loadId, sequence: 1, stop_type: "pickup", place_id: "p1", appointment_start: at, arrived_at: null, departed_at: null,
+  });
+  const tables = (loads: Row[], stops: Row[]) => {
+    const r = roomRows(A, "samsara");
+    return { ...r, drivers: [...r.drivers, { id: "aa-d3", organization_id: A, driver_number: "D3", first_name: "Rae", last_name: "Lund", external_driver_id: null, archived_at: null }], loads, load_stops: stops };
+  };
+  const driverOf = async (t: Record<string, Row[]>) => {
+    const d = db(t);
+    await runRoomSync(d.client, A, { now, fetch: fakeFetch(route).fetch });
+    for (const q of d.queries) expect(boundTo(q, A), q.table).toBe(true);
+    return (d.calls("upsert_driver_hos")[0]?.p_rows as { driver_id: string }[] | undefined)?.map((x) => x.driver_id);
+  };
+
+  it("lands on the driver of the load in transit, not on a planned load's driver nor on the truck's holder", async () => {
+    // d2 holds t1; d3 drives l1 (in transit); d1 is planned on l2 with an earlier pickup and a smaller id.
+    expect(await driverOf(tables([load("l2", "assigned", "aa-d1"), load("l3", "en_route_to_receiver", "aa-d3")], [pickup("s2", "l2", "2026-11-13T08:00:00Z"), pickup("s3", "l3", "2026-11-14T08:00:00Z")]))).toEqual(["aa-d3"]);
+  });
+
+  // Follow-up 1 (review 1, minor 1): a planned load's driver is not a guess for who is on the truck.
+  describe("two trucks: X under way on T2 with his own clock, T1 held by Y", () => {
+    const VEHICLES2 = () => page([{ id: "v1", name: "Unit 101", vin: null }, { id: "v2", name: "Unit 102", vin: null }]);
+    const FEED2 = () =>
+      page(
+        ["v1", "v2"].map((id) => ({ id, gps: [{ time: "2026-11-14T14:59:00Z", latitude: 41.8781, longitude: -87.6298, headingDegrees: 90, speedMilesPerHour: 52 }] })),
+        "cur-1",
+      );
+    const clock = (driverId: string, vehicle: string, driveMs: number) => ({
+      driver: { id: driverId, name: "Someone" },
+      currentDutyStatus: { hosStatusType: "driving" },
+      currentVehicle: { id: vehicle },
+      clocks: { drive: { driveRemainingDurationMs: driveMs }, shift: { shiftRemainingDurationMs: 7_200_000 }, cycle: { cycleRemainingDurationMs: 100_000_000 } },
+    });
+    // X (aa-d1, provider id sd1) names himself on v2; an unmapped person is logged in on v1.
+    const CLOCKS2 = () => page([clock("sd1", "v2", 36_000_000), clock("sd-unknown", "v1", 3_600_000)]);
+    const route2: Route = (path) => (path === "/fleet/vehicles" ? VEHICLES2() : path === "/fleet/vehicles/stats/feed" ? FEED2() : CLOCKS2());
+    const run = async (t1LoadStatus: string, t1LoadDriver: string) => {
+      const base = tables(
+        [
+          { ...load("l-x", "en_route_to_receiver", "aa-d1"), truck_id: "aa-t2" },
+          load("l-t1", t1LoadStatus, t1LoadDriver),
+        ],
+        [pickup("s-x", "l-x", "2026-11-14T06:00:00Z"), pickup("s-t1", "l-t1", "2026-11-15T08:00:00Z")],
+      );
+      const t = { ...base, trucks: [...base.trucks, { id: "aa-t2", organization_id: A, unit_number: "102", vin: null, external_vehicle_id: null, archived_at: null }] };
+      const d = db(t);
+      const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(route2).fetch });
+      const rows = (d.calls("upsert_driver_hos")[0]?.p_rows ?? []) as { driver_id: string; drive_remaining_min: number }[];
+      return { r, byDriver: Object.fromEntries(rows.map((x) => [x.driver_id, x.drive_remaining_min])) };
+    };
+
+    it("T1's load only planned with X as driver: X keeps exactly his own clock, the unnamed one goes to T1's holder", async () => {
+      const { r, byDriver } = await run("assigned", "aa-d1");
+      expect(byDriver).toEqual({ "aa-d1": 600, "aa-d2": 60 });
+      expect(r.rejectedClocks).toEqual({ future: 0, invalid: 0, unmatched: 0, ambiguous: 0 });
+    });
+
+    it("T1's load in transit with another driver: that driver gets the unnamed clock, X keeps his own", async () => {
+      const { byDriver } = await run("en_route_to_shipper", "aa-d3");
+      expect(byDriver).toEqual({ "aa-d1": 600, "aa-d3": 60 });
+    });
+
+    it("T1's load in transit with X as driver (not expected): X keeps the clock naming him, the inferred one is dropped", async () => {
+      const { r, byDriver } = await run("en_route_to_shipper", "aa-d1");
+      expect(byDriver).toEqual({ "aa-d1": 600 });
+      expect(r.rejectedClocks).toMatchObject({ ambiguous: 1 });
+    });
+  });
+
+  it("lands on the truck's holder when the truck has no load under way or planned", async () => {
+    expect(await driverOf(tables([load("l4", "delivered", "aa-d3"), load("l5", "booked", "aa-d1")], []))).toEqual(["aa-d2"]);
+  });
+});
+
 describe("runRoomSync: simulator rooms", () => {
   const SIM_TABLES = () => {
     const r = roomRows(A, "simulator");
@@ -486,6 +579,14 @@ describe("runRoomSync: simulator rooms", () => {
     };
   };
 
+  it("never reads the room's loads for the clock fallback: every simulator clock names its driver (review 1, minor 2)", async () => {
+    const d = db(SIM_TABLES());
+    await runRoomSync(d.client, A, { now });
+    // loadSimWorld reads the active loads once; the clock step does not read them again.
+    const activeReads = d.queries.filter((q) => q.table === "loads" && q.ops.some((o) => o.name === "in" && o.args[0] === "status"));
+    expect(activeReads).toHaveLength(1);
+  });
+
   it("loads the world, never reads a token, and puts the clock on the load's driver", async () => {
     const d = db(SIM_TABLES());
     const f = fakeFetch(healthy);
@@ -502,6 +603,15 @@ describe("runRoomSync: simulator rooms", () => {
     );
     expect(finishOf(d, A)[0]).toMatchObject({ p_ok: true, p_cursor: null, p_capabilities: { vehicles: 1, gps: "available", hos: "available" } });
     for (const q of d.queries) expect(boundTo(q, A), q.table).toBe(true);
+  });
+
+  it("matches a driver by its simulator id even when it has a provider id stored (final review B, minor 4)", async () => {
+    const t = SIM_TABLES() as Record<string, Row[]>;
+    t.drivers = t.drivers.map((x) => ({ ...x, external_driver_id: x.id === "aa-d1" ? "sd1" : "sd2" }));
+    const d = db(t);
+    expect(await runRoomSync(d.client, A, { now })).toMatchObject({ ok: true, clocks: 2, rejectedClocks: { unmatched: 0, ambiguous: 0 } });
+    const rows = d.calls("upsert_driver_hos")[0].p_rows as { driver_id: string; duty_status: string }[];
+    expect(rows).toEqual(expect.arrayContaining([expect.objectContaining({ driver_id: "aa-d1", duty_status: "driving" })]));
   });
 
   it("matches a truck by its simulator id even when it has a provider id stored", async () => {

@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import type { OrgSessionContext } from "@/lib/auth/session";
-import { getLoadDetail, getLoadFormOptions, getPlacesById } from "@/lib/loads/queries";
+import { pickerEmpties } from "@/lib/loads/pickers";
+import { getLoadDetail, getLoadFormOptions, getPickerStock, getPlacesById } from "@/lib/loads/queries";
 import type { LoadDetail } from "@/lib/loads/types";
 import { isUuid } from "@/lib/shell/choices";
 import { LoadForm } from "./load-form";
@@ -52,11 +53,24 @@ export async function LoadFormDialog({
     detail = await getLoadDetail(organizationId, edit);
     if (!detail || !isLoadEditable(detail.load)) return null;
   }
-  const [options, places] = await Promise.all([
+  const [options, places, stock] = await Promise.all([
     // On an edit a truck's last drop leaves out this load (saveLoad reads the same).
     getLoadFormOptions(organizationId, detail?.load.id ?? null),
     detail ? getPlacesById(organizationId, detail.stops.map((s) => s.place_id)) : Promise.resolve([]),
+    // An empty room: the customer and place pickers say so instead of "No matches".
+    getPickerStock(organizationId),
   ]);
+  const empties = pickerEmpties({
+    hasCustomers: stock.customers,
+    hasPlaces: stock.places,
+    canCreate: {
+      customers: hasModuleAccess(session, "customers", "edit"),
+      places: hasModuleAccess(session, "places", "edit"),
+      drivers: hasModuleAccess(session, "drivers", "edit"),
+      trucks: hasModuleAccess(session, "trucks", "edit"),
+      trailers: hasModuleAccess(session, "trailers", "edit"),
+    },
+  });
   // The dispatcher of a new load: the signed-in user only as an active member of this room.
   const me = session.member?.id ?? null;
   const defaultDispatcherId = me !== null && options.members.some((m) => m.id === me) ? me : null;
@@ -68,6 +82,7 @@ export async function LoadFormDialog({
       options={options}
       detail={detail ? { ...detail, events: [] } : null}
       places={places}
+      empties={empties}
       defaultDispatcherId={defaultDispatcherId}
       closeHref={closeHref}
       returnTo={returnTo}

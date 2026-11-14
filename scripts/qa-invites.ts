@@ -17,7 +17,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { isFreshLinkSession } from "@/lib/auth/link-session";
-import { bindSession, enroll, enrollCheck, finishLink, invite, prepareLink, relink, type InviteRequest } from "@/lib/platform/invite-core";
+import { bindSession, deactivate, enroll, enrollCheck, finishLink, invite, prepareLink, relink, type InviteRequest } from "@/lib/platform/invite-core";
 import { LINK_DELTA_S } from "@/lib/team/link-timing";
 import { publishedPort, resolveStack, stackMismatch } from "./lib/local-stack";
 
@@ -885,6 +885,109 @@ async function main() {
     const s = await continueWithLink(res.inviteLink);
     assert(!(await s.client.auth.updateUser({ password: PASSWORD })).error, "attacker password");
     return { e, userId: res.userId, room: A, password: PASSWORD, run: () => relinkNoted({ organizationId: A, userId: res.userId, actor: roomAdminA }) };
+  });
+
+  // A deactivated member's unused link dies with the membership (final review, W1a item 4):
+  // member_deactivate locks the user, the claim, then the membership, deactivates, and voids
+  // the room's un-enrolled claim's link, its Continue session and the account's sessions.
+  const memberRow = async (room: string, userId: string) =>
+    must(await svc.from("organization_members").select("id, updated_at, is_active").eq("organization_id", room).eq("user_id", userId).single(), "membership") as { id: string; updated_at: string; is_active: boolean };
+  const deactivateAs = async (room: string, userId: string, actorId: string) => {
+    const m = await memberRow(room, userId);
+    return deactivate(svc, { organizationId: room, memberId: m.id, expectedUpdatedAt: m.updated_at, actorId });
+  };
+  await check("deactivation: a member's unused link is refused afterwards and nothing is enrolled; re-activation needs a new link, which the room may issue", async () => {
+    const e = email("deact-unused");
+    const res = await inviteNoted(req(A, e, roomAdminA));
+    const out = await deactivateAs(A, res.userId, memberOfA);
+    assert(out.linkVoided, "no link was voided");
+    assert(!(await memberRow(A, res.userId)).is_active, "still active");
+    const c = await claimOf(res.userId);
+    assert(c?.organization_id === A && c.link_hash === null && c.enrolled_at === null, `claim ${JSON.stringify(c)}`);
+    assert((await prepareLink(svc, tokenOf(res.inviteLink))).status === "invalid", "the old link still prepares");
+    assert((await finishLink(svc, tokenOf(res.inviteLink))).status === "invalid", "the old link still finishes");
+    assert(await bannedNow(res.userId), "the account is not locked");
+    // Re-activation (the action's user-client update) does not revive the link; a new one works.
+    must(await svc.from("organization_members").update({ is_active: true }).eq("organization_id", A).eq("user_id", res.userId), "re-activate");
+    assert((await prepareLink(svc, tokenOf(res.inviteLink))).status === "invalid", "re-activation revived the old link");
+    assert((await claimState(A, res.userId)) === "pending_here", "the re-activated member is not Invited");
+    const again = await relinkNoted({ organizationId: A, userId: res.userId, actor: roomAdminA });
+    const s = await continueWithLink(again.inviteLink);
+    assert((await setPasswordOnPage(s, PASSWORD)) === "enrolled", "the new link does not enrol");
+  });
+  await check("deactivation after Continue (bound session, no password yet): the session ends and set-password is refused", async () => {
+    const e = email("deact-continued");
+    const res = await inviteNoted(req(A, e, roomAdminA));
+    const s = await continueWithLink(res.inviteLink);
+    assert((await deactivateAs(A, res.userId, memberOfA)).linkVoided, "no link was voided");
+    assert(!(await alive(s.client)) && (await tokenPower(s.accessToken, A)).read === 0, "the Continue session survived");
+    assert((await enrollCheck(svc, res.userId, s.sessionId)) === "wrong_session", "the old session may still set the first password");
+    assert((await enroll(svc, res.userId, s.sessionId)) === "wrong_session", "the old session may still enrol");
+    assert(await bannedNow(res.userId), "the account is not locked");
+    assert((await claimOf(res.userId))?.enrolled_at === null, "enrolled");
+  });
+  await check("deactivation of an enrolled member or of one whose pending claim is another room's leaves the claim, link and sessions alone", async () => {
+    const e = email("deact-enrolled");
+    const res = await inviteNoted(req(A, e, roomAdminA));
+    assert((await setPasswordOnPage(await continueWithLink(res.inviteLink), PASSWORD)) === "enrolled", "enrol");
+    const live = await signedInClient(e, PASSWORD);
+    assert(!(await deactivateAs(A, res.userId, memberOfA)).linkVoided, "an enrolled claim was touched");
+    assert(!(await bannedNow(res.userId)) && (await alive(live.client)), "an enrolled account was locked");
+    // An established member of A whom the platform added to B: B's pending link survives A's deactivation.
+    const id = await established("deact-elsewhere");
+    must(await svc.from("organization_members").insert({ organization_id: A, user_id: id, module_access: {} }), "in A");
+    const toB = await inviteNoted(req(B, email("deact-elsewhere"), platformActor, true));
+    const before = await claimOf(id);
+    assert(!(await deactivateAs(A, id, memberOfA)).linkVoided, "another room's claim was voided");
+    const after = await claimOf(id);
+    assert(after?.organization_id === B && after.link_hash !== null && after.link_hash === before?.link_hash, "B's claim changed");
+    await continueWithLink(toB.inviteLink);
+  });
+  await check("deactivation re-checks the actor and the rules: another room's admin, an owner's row for a non-owner, oneself, a stale version, the last owner", async () => {
+    const e = email("deact-rules");
+    const res = await inviteNoted(req(A, e, roomAdminA));
+    const m = await memberRow(A, res.userId);
+    await refused(deactivate(svc, { organizationId: A, memberId: m.id, expectedUpdatedAt: m.updated_at, actorId: adminOfB }), "forbidden");
+    await refused(deactivate(svc, { organizationId: B, memberId: m.id, expectedUpdatedAt: m.updated_at, actorId: adminOfB }), "not_found");
+    await refused(deactivate(svc, { organizationId: A, memberId: m.id, expectedUpdatedAt: new Date(0).toISOString(), actorId: memberOfA }), "stale_record");
+    const self = await memberRow(A, memberOfA);
+    await refused(deactivate(svc, { organizationId: A, memberId: self.id, expectedUpdatedAt: self.updated_at, actorId: memberOfA }), "cannot_deactivate_self");
+    // A room of its own with one owner and one admin (A and B gain owners elsewhere in this script).
+    const C = (must(await svc.from("organizations").insert({ name: `${PREFIX} ${RUN} C` }).select("id").single(), "room C") as { id: string }).id;
+    const owner = await established("deact-owner");
+    const adminOfC = await established("deact-admin");
+    must(await svc.from("organization_members").insert([{ organization_id: C, user_id: owner, is_owner: true, module_access: {} }, { organization_id: C, user_id: adminOfC, is_owner: false, module_access: { admin: "edit" } }]), "room C members");
+    const o = await memberRow(C, owner);
+    await refused(deactivate(svc, { organizationId: C, memberId: o.id, expectedUpdatedAt: o.updated_at, actorId: adminOfC }), "owner_only");
+    await refused(deactivate(svc, { organizationId: C, memberId: o.id, expectedUpdatedAt: o.updated_at, actorId: platform }), "last_owner");
+    must(await svc.from("organizations").update({ archived_at: new Date().toISOString() }).eq("id", C), "archive C");
+    const a = await memberRow(C, adminOfC);
+    await refused(deactivate(svc, { organizationId: C, memberId: a.id, expectedUpdatedAt: a.updated_at, actorId: platform }), "forbidden");
+    assert((await memberRow(A, res.userId)).is_active && (await memberRow(C, owner)).is_active && (await memberRow(C, adminOfC)).is_active, "a refused call deactivated someone");
+    assert((await claimOf(res.userId))?.link_hash !== null, "a refused call voided the link");
+    // The platform admin may deactivate in a room he is not a member of.
+    assert((await deactivate(svc, { organizationId: A, memberId: m.id, expectedUpdatedAt: m.updated_at, actorId: platform })).linkVoided, "platform deactivation");
+  });
+  await check("deactivation takes the user row before the membership (the invite lock order): it waits on a held user row with the membership still free", async () => {
+    const e = email("deact-order");
+    const res = await inviteNoted(req(A, e, roomAdminA));
+    const m = await memberRow(A, res.userId);
+    const hold = await holdLock(`select 1 from auth.users where id = ${q(res.userId)} for update`);
+    let out: Promise<{ ok: boolean; code?: string }>;
+    try {
+      out = deactivate(svc, { organizationId: A, memberId: m.id, expectedUpdatedAt: m.updated_at, actorId: memberOfA }).then(
+        () => ({ ok: true }),
+        (err: unknown) => ({ ok: false, code: (err as { code?: string }).code ?? String(err) }),
+      );
+      await until(() => Number(sql("select count(*) from pg_locks where not granted and locktype = 'transactionid'")) >= 1, "the deactivation waits on the user row");
+      // The membership is not locked yet: a NOWAIT lock on it succeeds (and is released at once).
+      assert(sql(`select 'free' from public.organization_members where id = ${q(m.id)} for update nowait`) === "free", "the membership was locked before the user row");
+    } finally {
+      await hold.release();
+    }
+    const got = await out!;
+    assert(got.ok, `deactivation failed: ${got.code}`);
+    assert(!(await memberRow(A, res.userId)).is_active && (await claimOf(res.userId))?.link_hash === null, "not deactivated or link not voided");
   });
 
   await check("tokens appear only in their own link: never in an outcome, and only their hash is stored", async () => {

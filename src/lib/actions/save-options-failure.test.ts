@@ -29,6 +29,7 @@ const MEMBER = "33333333-3333-4333-8333-333333333333";
 const ROW = "44444444-4444-4444-8444-444444444444";
 const form = (fields: Record<string, string>) => {
   const f = new FormData();
+  f.set("room_id", "11111111-1111-4111-8111-111111111111");
   for (const [k, v] of Object.entries(fields)) f.set(k, v);
   return f;
 };

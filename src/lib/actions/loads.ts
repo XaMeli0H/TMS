@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import { ActionError } from "@/lib/actions/action-error";
 import { assertModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
+import { roomChanged } from "@/lib/auth/room";
 import { safeNextPath } from "@/lib/auth/safe-next";
 import { recordAuditEvent } from "@/lib/audit/log";
 import { utcToZonedLocal, zonedTimeToUtc } from "@/lib/format/datetime";
@@ -40,14 +41,15 @@ const ENTITY = "load";
 const MAX_NOTE = 2000;
 
 /**
- * Refreshes /loads and the page the action was posted from (`returnTo`, user
- * input: only its path through safeNextPath, never the raw value), so an
- * action taken on /live leaves a fresh /live.
+ * Refreshes /loads, and /live when the action was posted from it (`returnTo`,
+ * user input: only its path through safeNextPath, compared with the one other
+ * page that shows loads), so an action taken on /live leaves a fresh /live.
+ * No other path is ever revalidated (final review A, Minor 9).
  */
 const revalidate = (returnTo: unknown) => {
   revalidatePath("/loads");
   const from = new URL(safeNextPath(returnTo, "/loads"), "https://tms.internal").pathname;
-  if (from !== "/loads") revalidatePath(from);
+  if (from === "/live") revalidatePath("/live");
 };
 
 type DbError = { code?: string; message: string; details?: string | null };
@@ -157,6 +159,7 @@ const LOAD_FIELDS = [
  */
 export async function saveLoad(_prev: FormState, form: FormData): Promise<FormState> {
   const s = await assertModule("loads", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed" };
   const values = formValues(form);
   const organizationId = s.organization.id;
   const rawId = form.get("id");
@@ -309,6 +312,7 @@ export async function saveLoad(_prev: FormState, form: FormData): Promise<FormSt
  */
 export async function assignLoad(_prev: FormState, form: FormData): Promise<FormState> {
   const s = await assertModule("loads", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed" };
   const values = formValues(form);
   const t = target(form);
   if (!t) return { error: "invalid_input", values };
@@ -377,6 +381,7 @@ const TIME_CODES = new Set(["time_in_future", "time_before_previous", "time_too_
  */
 export async function advanceLoad(_prev: FormState, form: FormData): Promise<FormState> {
   const s = await assertModule("loads", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed" };
   const values = formValues(form);
   const t = target(form);
   if (!t) return { error: "invalid_input", values };
@@ -424,6 +429,7 @@ export async function advanceLoad(_prev: FormState, form: FormData): Promise<For
 /** Undo the last step, with a note (field `note`). */
 export async function stepBackLoad(_prev: FormState, form: FormData): Promise<FormState> {
   const s = await assertModule("loads", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed" };
   const values = formValues(form);
   const t = target(form);
   if (!t) return { error: "invalid_input", values };
@@ -454,6 +460,7 @@ export async function stepBackLoad(_prev: FormState, form: FormData): Promise<Fo
 /** Cancel a load before delivery, with a note (field `note`). */
 export async function cancelLoad(_prev: FormState, form: FormData): Promise<FormState> {
   const s = await assertModule("loads", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed" };
   const values = formValues(form);
   const t = target(form);
   if (!t) return { error: "invalid_input", values };
@@ -491,6 +498,7 @@ const BILLING_VALUES: readonly string[] = BILLING_STATUSES.map((b) => b.value);
  */
 export async function setLoadBillingStatus(_prev: FormState, form: FormData): Promise<FormState> {
   const s = await assertModule("loads", "view");
+  if (roomChanged(s, form)) return { error: "room_changed" };
   if (!hasModuleAccess(s, "accounting", "edit")) throw new ActionError("forbidden");
   const values = formValues(form);
   const t = target(form);
