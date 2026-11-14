@@ -1,0 +1,42 @@
+import type { Metadata } from "next";
+import { TopBar } from "@/components/shell/top-bar";
+import { SubmitButton } from "@/components/ui/submit-button";
+import { signOut } from "@/lib/actions/auth";
+import { requireSession } from "@/lib/auth/guards";
+import { ProfileForm, ThemePicker } from "./profile-controls";
+
+export const metadata: Metadata = { title: "Settings · TMS" };
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="flex flex-col gap-2.5 border-b border-line2 py-4 last:border-b-0">
+      <h2 className="m-0 text-label font-normal uppercase tracking-[.07em] text-muted">{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+/** The user's own settings; the landing page until modules exist. */
+export default async function ProfilePage() {
+  const s = await requireSession();
+  return (
+    <>
+      <TopBar title="Settings" />
+      <div className="min-h-0 flex-1 overflow-auto px-[18px] py-2">
+        <div className="flex max-w-[480px] flex-col">
+          <Section title="Profile">
+            <ProfileForm fullName={s.profile.full_name} email={s.email} />
+          </Section>
+          <Section title="Theme">
+            <ThemePicker value={s.profile.theme} />
+          </Section>
+          <Section title="Session">
+            <form action={signOut}>
+              <SubmitButton variant="secondary">Sign out</SubmitButton>
+            </form>
+          </Section>
+        </div>
+      </div>
+    </>
+  );
+}

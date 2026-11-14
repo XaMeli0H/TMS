@@ -16,6 +16,8 @@ const MESSAGES: Record<string, string> = {
   last_owner: "A company needs at least one active owner.",
   grant_ceiling: "You can only give access you have yourself.",
   self_demote: "You can't reduce your own access.",
+  link_expired: "This link has expired. Ask your admin for a new one.",
+  save_failed: "We could not save that. Try again.",
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

@@ -13,6 +13,9 @@ TMS — система управления перевозками (transportati
 - «Сегодня» на сервере — это `todayIn(tz)`. Запись `new Date().toISOString().slice(0, 10)` запрещена.
 - Каждая прикладная таблица: `id uuid primary key default gen_random_uuid()`, `organization_id uuid not null references organizations`, `created_at`, `updated_at` с триггером `set_updated_at()`, включённый RLS, политики через вспомогательные функции, триггер `prevent_org_change()`. Жёсткого удаления нет: архивируем через `archived_at`.
 - Каждое серверное действие, меняющее данные, начинается с `assertModule(...)` или `requirePlatform()`, бросает только `ActionError(code)` и при успехе вызывает `recordAuditEvent(...)`.
+- Серверное действие вызывает свой guard (`assertModule`, `requirePlatform` или `requireSession`) первой строкой — до чтения формы и любой другой работы.
+- Исключение из аудита: действия с личными настройками (тема, режим меню, активная комната, своё имя в профиле) охраняются `requireSession()` и в `audit_log` не пишутся — у пользователя может не быть комнаты, а это не данные комнаты.
+- Страницы списков и карточек охраняются `requireModule(module)` на уровне «view», а кнопки правки скрываются через `hasModuleAccess(session, module, "edit")`; требовать «edit» в guard страницы нельзя — пользователя с правом только на просмотр выбросит со страницы.
 - `createAdminClient()` можно импортировать только из `src/lib/platform/`, `src/lib/actions/platform*.ts`, `src/lib/actions/team.ts`, `src/lib/telematics/` и `scripts/`.
 - Цвета только через токены из `src/app/globals.css`. Никаких hex, `rgb()`, `hsl()` и палитровых классов Tailwind (`bg-zinc-100`, `text-red-500`) в других местах.
 - Новая runtime-зависимость — только с записью в отчёте задачи, зачем она нужна.

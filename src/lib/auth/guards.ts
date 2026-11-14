@@ -2,7 +2,9 @@ import "server-only";
 import { notFound, redirect } from "next/navigation";
 import { ActionError } from "@/lib/actions/action-error";
 import { MODULES, type AccessLevel, type ModuleDef, type ModuleKey } from "@/lib/rights/modules";
+import { createClient } from "@/lib/supabase/server";
 import { homePath } from "./home";
+import { isFreshLinkSession } from "./link-session";
 import { getSessionContext, hasModuleAccess, type OrgSessionContext, type SessionContext } from "./session";
 
 /** Outcome of a module check; anything but "ok" is also the ActionError code. */
@@ -64,4 +66,13 @@ export async function requirePlatform(opts?: { page?: boolean }): Promise<Sessio
     notFound();
   }
   throw new ActionError(s ? "forbidden" : "unauthenticated");
+}
+
+/**
+ * Was the current session created by an invite or recovery link minutes ago?
+ * Read from the verified JWT (getClaims), decided by isFreshLinkSession.
+ */
+export async function hasFreshLinkSession(): Promise<boolean> {
+  const { data } = await (await createClient()).auth.getClaims();
+  return isFreshLinkSession(data?.claims, Math.floor(Date.now() / 1000));
 }

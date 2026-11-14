@@ -1,0 +1,53 @@
+// Sidebar menu of a session (spec 5.3, 5.7). Pure, safe to import from client components.
+import type { IconName } from "@/components/ui/icon";
+import { hasModuleAccess } from "@/lib/auth/module-access";
+import type { SessionContext } from "@/lib/auth/session";
+import { MODULES, type ModuleDef, type ModuleKey } from "@/lib/rights/modules";
+
+export interface NavItem {
+  key: ModuleKey | "platform" | "settings";
+  label: string;
+  href: string;
+  icon: IconName;
+  count?: number;
+}
+
+export interface NavGroup {
+  key: string;
+  label: string;
+  items: NavItem[];
+}
+
+/** Module groups in menu order (the mockup's labels). The catalogue's "settings" group has no landing page of its own. */
+const MODULE_GROUPS: { key: ModuleDef["group"]; label: string }[] = [
+  { key: "operations", label: "Operations" },
+  { key: "fleet", label: "Fleet" },
+  { key: "company", label: "Company" },
+  { key: "backOffice", label: "Back office" },
+];
+
+/**
+ * Only modules that are built, enabled in the active room and accessible to
+ * the session; no placeholder items (spec 5.3). A "Platform" group for platform
+ * admins; "Settings" always, last. `modules` defaults to the real catalogue;
+ * tests pass their own.
+ */
+export function navFor(s: SessionContext, modules: readonly ModuleDef[] = MODULES): NavGroup[] {
+  const room = s.organization;
+  const visible = (m: ModuleDef): m is ModuleDef & { href: string } =>
+    room !== null && m.built && m.href !== null && room.enabled_modules.includes(m.key) && hasModuleAccess(s, m.key, "view");
+
+  const groups: NavGroup[] = [];
+  for (const g of MODULE_GROUPS) {
+    const items = modules
+      .filter((m) => m.group === g.key)
+      .filter(visible)
+      .map((m): NavItem => ({ key: m.key, label: m.label, href: m.href, icon: m.icon as IconName }));
+    if (items.length > 0) groups.push({ key: g.key, label: g.label, items });
+  }
+  if (s.isPlatformAdmin) {
+    groups.push({ key: "platform", label: "Platform", items: [{ key: "platform", label: "Rooms", href: "/platform/rooms", icon: "building" }] });
+  }
+  groups.push({ key: "settings", label: "Settings", items: [{ key: "settings", label: "Settings", href: "/settings/profile", icon: "settings" }] });
+  return groups;
+}

@@ -32,6 +32,11 @@ export const CASES = [
     module: null,
     custom: prefsCase,
   },
+  {
+    table: "login_attempts",
+    module: null,
+    custom: loginAttemptsCase,
+  },
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -266,4 +271,90 @@ async function prefsCase(ctx) {
   await check("anon reads nothing", async () => none(await anon.from(T).select("id")));
   await check("member deletes own prefs", async () =>
     count(await u.memberA.db.from(T).delete({ count: "exact" }).eq("user_id", u.memberA.id), 1));
+}
+
+// Sign-in limiter (migration 0001b): service key only. Neither a signed-in user
+// (ordinary or platform admin) nor anon may touch the table or call its
+// functions. The reserve step is atomic: concurrent bursts get exactly the limit.
+async function loginAttemptsCase(ctx) {
+  const { svc, anon, u, check } = ctx;
+  const { denied, ok } = ctx.expect;
+  const T = "login_attempts";
+  const run = `qa-rls-${Date.now()}`;
+  const hash = (n) => n.toString(16).padStart(64, "0");
+  const since = () => new Date(Date.now() - 15 * 60_000).toISOString();
+  const reserve = (db, h, ip) => db.rpc("login_attempt_reserve", { p_email_hash: h, p_ip: ip, p_since: since(), p_pair_limit: 8, p_ip_limit: 40 }).single();
+  const cleanup = async (ip) => {
+    const { error } = await svc.from(T).delete().eq("ip", ip);
+    if (error) throw new Error(`clean ${T}: ${error.message}`);
+  };
+
+  const ip0 = `${run}-basic`;
+  try {
+    await check("service key reserves, releases and clears", async () => {
+      const r = await reserve(svc, hash(1), ip0);
+      ok(r);
+      if (!r.data.attempt_id || r.data.refused) throw new Error(JSON.stringify(r.data));
+      ok(await svc.rpc("login_attempt_release", { p_attempt_id: r.data.attempt_id }));
+      const after = await svc.from(T).select("id").eq("ip", ip0);
+      if (after.data.length !== 0) throw new Error(`release left ${after.data.length} rows`);
+      ok(await reserve(svc, hash(1), ip0));
+      ok(await svc.rpc("login_failures_clear", { p_email_hash: hash(1), p_ip: ip0 }));
+      const cleared = await svc.from(T).select("id").eq("ip", ip0);
+      if (cleared.data.length !== 0) throw new Error(`clear left ${cleared.data.length} rows`);
+    });
+    const kept = await reserve(svc, hash(1), ip0);
+
+    for (const [who, db] of [["member", u.memberA.db], ["platform admin", u.platform.db], ["anon", anon]]) {
+      await check(`${who} cannot read the table`, async () => denied(await db.from(T).select("id")));
+      await check(`${who} cannot insert`, async () => denied(await db.from(T).insert({ email_hash: hash(1), ip: ip0 })));
+      await check(`${who} cannot update`, async () => denied(await db.from(T).update({ ip: "x" }).eq("ip", ip0)));
+      await check(`${who} cannot delete`, async () => denied(await db.from(T).delete().eq("ip", ip0)));
+      await check(`${who} cannot call login_attempt_reserve`, async () => denied(await reserve(db, hash(1), ip0)));
+      await check(`${who} cannot call login_attempt_release`, async () =>
+        denied(await db.rpc("login_attempt_release", { p_attempt_id: kept.data.attempt_id })));
+      await check(`${who} cannot call login_failures_clear`, async () =>
+        denied(await db.rpc("login_failures_clear", { p_email_hash: hash(1), p_ip: ip0 })));
+    }
+    await check("the reservation is still there after the refused calls", async () => {
+      const r = await svc.from(T).select("id").eq("ip", ip0);
+      if (r.error || r.data.length !== 1) throw new Error(JSON.stringify(r));
+    });
+  } finally {
+    await cleanup(ip0);
+  }
+
+  // Real concurrency: all calls in flight at once against the local database.
+  const ipPair = `${run}-pair`;
+  try {
+    await check("30 simultaneous reserves for one pair: exactly 8 granted", async () => {
+      const results = await Promise.all(Array.from({ length: 30 }, () => reserve(svc, hash(2), ipPair)));
+      for (const r of results) ok(r);
+      const granted = results.filter((r) => r.data.attempt_id).length;
+      const refused = results.filter((r) => r.data.refused === "pair").length;
+      console.log(`      pair burst: ${granted} granted, ${refused} refused (pair)`);
+      if (granted !== 8 || refused !== 22) throw new Error(`granted ${granted}, refused ${refused}`);
+    });
+  } finally {
+    await cleanup(ipPair);
+  }
+
+  const ipBurst = `${run}-ip`;
+  try {
+    await check("60 simultaneous reserves from one IP, distinct emails: exactly 40 granted", async () => {
+      const results = await Promise.all(Array.from({ length: 60 }, (_, i) => reserve(svc, hash(1000 + i), ipBurst)));
+      for (const r of results) ok(r);
+      const granted = results.filter((r) => r.data.attempt_id).length;
+      const refused = results.filter((r) => r.data.refused === "ip").length;
+      console.log(`      IP burst: ${granted} granted, ${refused} refused (ip)`);
+      if (granted !== 40 || refused !== 20) throw new Error(`granted ${granted}, refused ${refused}`);
+    });
+  } finally {
+    await cleanup(ipBurst);
+  }
+
+  await check("no limiter rows left behind", async () => {
+    const r = await svc.from(T).select("id").like("ip", `${run}%`);
+    if (r.error || r.data.length !== 0) throw new Error(JSON.stringify(r.data ?? r.error));
+  });
 }
