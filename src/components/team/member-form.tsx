@@ -118,7 +118,7 @@ export function InviteForm({ rows, allowed, closeHref, platform }: { rows: Matri
 export const OWNER_HINT = {
   edit: "Owners have full access and can change other owners.",
   fixed: "Only an owner can change who is an owner.",
-  self: "You can't remove your own owner flag. Another owner can.",
+  self: "You can't remove your own owner flag.",
 } as const;
 
 /**

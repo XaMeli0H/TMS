@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { publishedPort, resolveStack, stackMismatch } from "./local-stack";
+import { preflightProblem, publishedPort, resolveStack, stackMismatch } from "./local-stack";
 
 const config = (id: string, api: number, db: number) =>
   `project_id = "${id}"\n\n[api]\nenabled = true\nport = ${api}\n\n[db]\nport = ${db}\nshadow_port = ${db - 2}\n\n[studio]\nport = ${db + 1}\n`;
@@ -52,5 +52,39 @@ describe("publishedPort", () => {
   it("reads the host port from docker port output", () => {
     expect(publishedPort("0.0.0.0:55322\n[::]:55322\n")).toBe(55322);
     expect(publishedPort("")).toBeNull();
+  });
+});
+
+describe("preflightProblem", () => {
+  const ports: Record<string, number> = { supabase_db_tms: 55322, supabase_db_tms_b: 56322 };
+  const docker = (calls: string[]) => (container: string) => {
+    calls.push(container);
+    return ports[container] ?? null;
+  };
+
+  it("passes when .env.local's API is the stack db:* would act on, and that container is up", () => {
+    const calls: string[] = [];
+    expect(preflightProblem({ env: { NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:55321" }, cwd: root, repoRoot: root }, docker(calls))).toBeNull();
+    expect(calls).toEqual(["supabase_db_tms"]);
+    expect(preflightProblem({ env: { NEXT_PUBLIC_SUPABASE_URL: "http://localhost:56321", SUPABASE_WORKDIR: worktree }, cwd: root, repoRoot: root }, docker([]))).toBeNull();
+  });
+
+  it("refuses another stack's API without touching any container", () => {
+    const calls: string[] = [];
+    expect(preflightProblem({ env: { NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:56321" }, cwd: root, repoRoot: root }, docker(calls))).toMatch(/is not the stack in/);
+    expect(preflightProblem({ env: { NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:55321", SUPABASE_WORKDIR: worktree }, cwd: root, repoRoot: root }, docker(calls))).toMatch(/API port is 56321/);
+    expect(calls).toEqual([]);
+  });
+
+  it("refuses a non-local or missing API URL, a missing config, and a stopped stack", () => {
+    const calls: string[] = [];
+    expect(preflightProblem({ env: { NEXT_PUBLIC_SUPABASE_URL: "https://abc.supabase.co" }, cwd: root, repoRoot: root }, docker(calls))).toMatch(/not the local stack/);
+    expect(preflightProblem({ env: {}, cwd: root, repoRoot: root }, docker(calls))).toMatch(/not set/);
+    expect(preflightProblem({ env: { NEXT_PUBLIC_SUPABASE_URL: "nonsense" }, cwd: root, repoRoot: root }, docker(calls))).toMatch(/not a URL/);
+    expect(preflightProblem({ env: { NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:55321", SUPABASE_WORKDIR: "nowhere" }, cwd: root, repoRoot: root }, docker(calls))).toMatch(/No Supabase config/);
+    expect(calls).toEqual([]);
+    expect(preflightProblem({ env: { NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:55321" }, cwd: root, repoRoot: root }, () => null)).toMatch(/not running/);
+    // The right API port, but the container answering is another stack's.
+    expect(preflightProblem({ env: { NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:55321" }, cwd: root, repoRoot: root }, () => 56322)).toMatch(/belongs to another stack/);
   });
 });

@@ -6,20 +6,27 @@
 // main path runs as the dispatcher, an ordinary employee: what he has no
 // right to must be neither shown nor reachable, and never a server error.
 import { expect, test } from "@playwright/test";
+import { DEFAULT_ENABLED_MODULES } from "../src/lib/rights/modules";
 import {
   alertWith,
+  BASE_URL,
   expectAccessibleBasics,
   expectRefused,
   expectSignInRefused,
   freshPage,
-  HOME,
+  homeFor,
+  HOMES,
+  memberStanding,
+  menuFor,
   PASSWORD,
+  PROFILE,
   readOneTimeLink,
   settingsTabs,
   sidebarGroups,
   signIn,
   signInWith,
   signOut,
+  standingOf,
   teamRow,
   unique,
   uniqueEmail,
@@ -31,11 +38,17 @@ import {
 test.describe("an ordinary employee (the dispatcher)", () => {
   test("signs in and lands home; the sidebar has no Platform group and no admin settings", async ({ page }) => {
     await signIn(page, "dispatch");
-    await expect(page).toHaveURL(HOME);
-    await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
-    // Loads, Live map and the rest are not built in this phase: the menu lists only built modules, so Settings alone.
-    expect(await sidebarGroups(page)).toEqual(["Settings"]);
+    // Home is the first built module he may view in the room (homePath over his seeded rights).
+    await expect(page).toHaveURL(HOMES.dispatch);
+    expect(HOMES.dispatch).not.toBe(PROFILE);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    // The menu lists only built modules he may view: his fleet and company modules and Settings, never Platform.
+    const groups = await sidebarGroups(page);
+    expect(groups).toEqual(menuFor(standingOf("dispatch")));
+    expect(groups).toEqual(expect.arrayContaining(["Fleet", "Company", "Settings"]));
+    expect(groups).not.toContain("Platform");
     await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Rooms" })).toHaveCount(0);
+    await page.goto(PROFILE);
     expect(await settingsTabs(page)).toEqual(["Profile"]);
     await expect(page.getByRole("link", { name: "Invite member" })).toHaveCount(0);
     await expect(page.locator('summary[aria-label^="Account: "]')).toHaveAttribute("aria-label", `Account: ${USERS.dispatch.name} · Demo Carrier`);
@@ -45,9 +58,9 @@ test.describe("an ordinary employee (the dispatcher)", () => {
     await signIn(page, "dispatch");
     await expectRefused(page, "/platform/rooms", { notFound: true });
     await expectRefused(page, "/platform/rooms?new=1", { notFound: true });
-    await expectRefused(page, "/settings/team", { redirectTo: HOME });
-    await expectRefused(page, "/settings/team?invite=1", { redirectTo: HOME });
-    await expectRefused(page, "/settings/company", { redirectTo: HOME });
+    await expectRefused(page, "/settings/team", { redirectTo: HOMES.dispatch });
+    await expectRefused(page, "/settings/team?invite=1", { redirectTo: HOMES.dispatch });
+    await expectRefused(page, "/settings/company", { redirectTo: HOMES.dispatch });
     await expect(page.getByRole("dialog")).toHaveCount(0);
   });
 
@@ -85,10 +98,11 @@ test.describe("an ordinary employee (the dispatcher)", () => {
 
 test("a member with no module rights lands on the profile, and the sidebar shows only Settings", async ({ page }) => {
   await signIn(page, "nomodules");
-  await expect(page).toHaveURL(HOME);
+  expect(HOMES.nomodules).toBe(PROFILE);
+  await expect(page).toHaveURL(PROFILE);
   expect(await sidebarGroups(page)).toEqual(["Settings"]);
   expect(await settingsTabs(page)).toEqual(["Profile"]);
-  await expectRefused(page, "/settings/team", { redirectTo: HOME });
+  await expectRefused(page, "/settings/team", { redirectTo: PROFILE });
 });
 
 test("a signed-out visit goes to sign-in with next, and sign-in returns there", async ({ page }) => {
@@ -120,8 +134,8 @@ test.describe("accessibility and robustness smoke", () => {
     await page.keyboard.press("Tab");
     await expect(page.getByRole("button", { name: "Sign in" })).toBeFocused();
     await page.keyboard.press("Enter");
-    await page.waitForURL(HOME);
-    await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+    await page.waitForURL(HOMES.dispatch);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
     health.expectClean();
   });
 
@@ -165,7 +179,9 @@ test.describe("team", () => {
     await row.getByRole("link").click();
     const panel = page.getByRole("complementary", { name: new RegExp(name) });
     await expect(panel).toBeVisible();
-    await expect(panel.getByRole("button", { name: "New invite link" })).toBeVisible();
+    // That link is never walked: issue a new one, which voids it, and leave the new one unread.
+    await panel.getByRole("button", { name: "New invite link" }).click();
+    await expect(panel.getByRole("textbox", { name: "One-time link" })).toBeVisible();
   });
 
   test("the owner cannot remove their own owner flag: the box is locked, and a forced save is refused with the reason", async ({ page }) => {
@@ -182,7 +198,8 @@ test.describe("team", () => {
     await owner.evaluate((el: HTMLInputElement) => (el.disabled = false));
     await owner.uncheck();
     await dialog.getByRole("button", { name: "Save" }).click();
-    await expect(alertWith(dialog, "A company needs at least one active owner.")).toBeVisible();
+    // Demo Carrier has one owner, so the sole-owner rule answers; with a second owner the self rule would.
+    await expect(alertWith(dialog, /^(A company needs at least one active owner\.|You can't reduce your own access\.)$/)).toBeVisible();
     await page.goto("/settings/team");
     await expect((await teamRow(page, USERS.owner.email))).toContainText("Owner");
   });
@@ -193,25 +210,28 @@ test.describe("team", () => {
     await signIn(page, "owner");
     const email = uniqueEmail("invitee");
     const name = `Invitee ${unique("iv").slice(-4)}`;
-    const link = await inviteWithViewOnLoads(page, email, name);
-    await expect(await teamRow(page, email)).toContainText("Invited");
-
-    // The invited person, in a browser of their own.
+    // The invited person, in a browser of their own, opens the link at once: the first press must come
+    // while the link is younger than its 20-second gap.
     const person = await freshPage(browser);
+    const link = await inviteWithViewOnLoads(page, email, name);
+    const issuedAt = Date.now();
     // The refusal checks below answer 404 on purpose.
     const health = watchPage(person, { allowStatus: [404] });
     const secret = `${unique("pw")}-Secret`;
-    await walkInviteLink(person, link, secret, { expectNotYet: true });
-    await expect(person).toHaveURL(HOME);
-    // Exactly the access granted: View on Loads. Loads has no screen in this phase, and the menu lists only built modules.
-    expect(await sidebarGroups(person)).toEqual(["Settings"]);
+    await walkInviteLink(person, link, secret, { notYetIssuedAt: issuedAt });
+    await expect(await teamRow(page, email)).toContainText(/Invited|Active/);
+    // Exactly the access granted: View on Loads, in a room with every module on.
+    const home = homeFor(memberStanding({ loads: "view" }));
+    await expect(person).toHaveURL(home);
+    expect(await sidebarGroups(person)).toEqual(menuFor(memberStanding({ loads: "view" })));
+    await person.goto(PROFILE);
     expect(await settingsTabs(person)).toEqual(["Profile"]);
     await expect(person.locator('summary[aria-label^="Account: "]')).toHaveAttribute("aria-label", `Account: ${name} · Demo Carrier`);
-    await expectRefused(person, "/settings/team", { redirectTo: HOME });
+    await expectRefused(person, "/settings/team", { redirectTo: home });
     await expectRefused(person, "/platform/rooms", { notFound: true });
     await signOut(person);
     await signInWith(person, email, secret);
-    await expect(person).toHaveURL(HOME);
+    await expect(person).toHaveURL(home);
     health.expectClean();
     await person.context().close();
 
@@ -258,12 +278,12 @@ async function roomRow(page: Page, name: string, tab: "active" | "archived" = "a
   return row;
 }
 
-/** The platform admin enters a room from its panel and lands on its home. */
+/** The platform admin enters a room (every module on, as the seed and the new-room form leave it) from its panel and lands on its home. */
 async function enterRoom(page: Page, name: string): Promise<void> {
   const row = await roomRow(page, name);
   await row.getByRole("link").click();
   await page.getByRole("button", { name: "Enter room" }).click();
-  await page.waitForURL(HOME);
+  await page.waitForURL(homeFor({ platformAdmin: true, enabledModules: DEFAULT_ENABLED_MODULES, member: null }));
   await expect(page.getByText("Platform admin view")).toBeVisible();
   await expect(page.locator('summary[aria-label^="Account: "]')).toHaveAttribute("aria-label", `Account: ${USERS.platform.name} · ${name}`);
 }
@@ -285,8 +305,10 @@ test.describe("platform admin", () => {
     // The owner takes the link and arrives in the new room.
     const owner = await freshPage(browser);
     await walkInviteLink(owner, link, `${unique("pw")}-Owner`);
-    await expect(owner).toHaveURL(HOME);
+    // The owner of a new room (the default modules) lands on its first built module.
+    await expect(owner).toHaveURL(homeFor(memberStanding({}, true)));
     await expect(owner.locator('summary[aria-label^="Account: "]')).toHaveAttribute("aria-label", `Account: Quinn Archer · ${room}`);
+    await owner.goto(PROFILE);
     expect(await settingsTabs(owner)).toEqual(["Profile", "Team", "Company"]);
 
     await enterRoom(page, room);
@@ -338,7 +360,9 @@ test.describe("platform admin", () => {
     const person = await freshPage(browser);
     const first = `${unique("pw")}-First`;
     await walkInviteLink(person, link, first);
-    await expect(person).toHaveURL(HOME);
+    // An owner of the new room and a plain member of Other Carrier: home is that of whichever room is active.
+    const twoRoomHome = new RegExp(`^${BASE_URL}(${homeFor(memberStanding({}, true))}|${homeFor(memberStanding({}))})$`);
+    await expect(person).toHaveURL(twoRoomHome);
     // Two rooms: the switcher offers exactly those two, never Demo Carrier.
     await person.locator('summary[aria-label^="Room: "]').click();
     const rooms = person.getByRole("group", { name: /^Room: / }).getByRole("button");
@@ -368,11 +392,11 @@ test.describe("platform admin", () => {
     await expectSignInRefused(person, email, first);
     const second = `${unique("pw")}-Second`;
     await walkInviteLink(person, resetLink, second);
-    await expect(person).toHaveURL(HOME);
+    await expect(person).toHaveURL(twoRoomHome);
     await signOut(person);
     await expectSignInRefused(person, email, first);
     await signInWith(person, email, second);
-    await expect(person).toHaveURL(HOME);
+    await expect(person).toHaveURL(twoRoomHome);
     await person.context().close();
   });
 });
@@ -419,7 +443,7 @@ test.describe("rooms are isolated", () => {
     // Demo Carrier's id: the platform page is not there for this user at all.
     await expectRefused(page, `/platform/rooms?id=${demoRoomId}`, { notFound: true });
     // Demo Carrier's id as the active-room cookie: ignored, the user stays in their own room.
-    await page.context().addCookies([{ name: "tms-active-org", value: demoRoomId!, url: "http://localhost:3200" }]);
+    await page.context().addCookies([{ name: "tms-active-org", value: demoRoomId!, url: BASE_URL }]);
     await page.goto("/settings/team");
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
     await expectNoDemoCarrier(page);
