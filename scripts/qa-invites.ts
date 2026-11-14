@@ -15,11 +15,11 @@
 // on any failure.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { isFreshLinkSession } from "@/lib/auth/link-session";
 import { bindSession, enroll, enrollCheck, finishLink, invite, prepareLink, relink, type InviteRequest } from "@/lib/platform/invite-core";
 import { LINK_DELTA_S } from "@/lib/team/link-timing";
+import { publishedPort, resolveStack, stackMismatch } from "./lib/local-stack";
 
 process.loadEnvFile(".env.local");
 const URL_ = process.env.NEXT_PUBLIC_SUPABASE_URL!;
@@ -35,8 +35,35 @@ if (host !== "localhost" && host !== "127.0.0.1") {
   process.exit(1);
 }
 
-// The local stack's database container (supabase/config.toml project_id); psql runs inside it.
-const DB_CONTAINER = `supabase_db_${readFileSync("supabase/config.toml", "utf8").match(/^project_id\s*=\s*"([\w-]+)"/m)?.[1] ?? "tms"}`;
+// The ACTIVE stack's database container; psql runs inside it. The stack is the one `npm run db:*`
+// uses (SUPABASE_WORKDIR, else this repository), and before any SQL the container and the API URL
+// above are checked to belong to it: otherwise SQL would go to one stack and the API calls to another.
+const STACK = (() => {
+  try {
+    // npm runs every script from the package root, which is also the CLI's default workdir.
+    return resolveStack({ env: process.env, cwd: process.cwd(), repoRoot: process.cwd() });
+  } catch (e) {
+    console.error(`qa-invites: ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
+})();
+{
+  // The API port first: on a mismatch no container is touched at all.
+  const early = stackMismatch(STACK, URL_, STACK.dbPort);
+  const port = early ? null : (() => {
+    try {
+      return publishedPort(execFileSync("docker", ["port", STACK.dbContainer, "5432/tcp"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
+    } catch {
+      return null;
+    }
+  })();
+  const problem = early ?? stackMismatch(STACK, URL_, port);
+  if (problem) {
+    console.error(`qa-invites refuses to run: ${problem}`);
+    process.exit(1);
+  }
+}
+const DB_CONTAINER = STACK.dbContainer;
 const PSQL = ["exec", "-i", DB_CONTAINER, "psql", "-U", "supabase_admin", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-Atq"];
 
 const PREFIX = "qa-inv";
@@ -49,7 +76,10 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 let passed = 0;
 const failures: string[] = [];
+/** QA_INVITES_ONLY=<text>: run only the checks whose label contains it (for a focused rerun; `npm run qa:rls` runs all). */
+const ONLY = process.env.QA_INVITES_ONLY ?? "";
 async function check(label: string, fn: () => Promise<void>) {
+  if (ONLY && !label.includes(ONLY)) return;
   try {
     await fn();
     passed++;
@@ -143,7 +173,7 @@ const q = (id: string) => {
  * ends the transaction by itself after 8 s idle, so a crashed run cannot leave
  * Auth blocked.
  */
-async function holdLock(lock: string): Promise<{ release: () => Promise<void> }> {
+async function holdLock(lock: string, idleTimeout = "8s"): Promise<{ release: () => Promise<void> }> {
   const p = spawn("docker", PSQL, { stdio: ["pipe", "pipe", "pipe"] });
   let out = "";
   let err = "";
@@ -157,7 +187,7 @@ async function holdLock(lock: string): Promise<{ release: () => Promise<void> }>
     void exited.then((code) => reject(new Error(`lock holder exited (${code}): ${err.trim()}`)));
     setTimeout(() => reject(new Error("lock not taken within 5 s")), 5000);
   });
-  p.stdin.write(`begin;\nset local idle_in_transaction_session_timeout = '8s';\n${lock};\n\\echo LOCKED\n`);
+  p.stdin.write(`begin;\nset local idle_in_transaction_session_timeout = '${idleTimeout}';\n${lock};\n\\echo LOCKED\n`);
   await locked;
   return {
     release: async () => {
@@ -460,6 +490,58 @@ async function main() {
     assert((await tokenPower(l.token, A)).read > 0, "the late token reads nothing");
     assert(!(await signIn(l.e, l.lateSecret)).error, "the late session's password does not sign in");
   });
+  // Carried fix (a) of Task 9: the same held sign-in, released only after step 1 (prepare) has
+  // committed, so the session lands between prepare and finish. Only step 2 (finish) can end it:
+  // if invite_finish stopped deleting sessions, this check fails while the two above still pass
+  // (their session lands before prepare, which ends it too). Step 1 runs while the lock is held,
+  // with link_issued_at aged for that step only; the gap before step 2 is waited for real.
+  await check("a late session that lands between Continue's steps (after prepare, before finish) and its password are dead after finish", async () => {
+    const tag = "late-mid";
+    const e = email(tag);
+    const id = await established(tag);
+    must(await svc.from("organization_members").insert({ organization_id: A, user_id: id, module_access: { admin: "edit" } }), "member");
+    const lateClient = createClient(URL_, PUBLISHABLE, opts);
+    let link = "";
+    // Longer than the default 8 s: the hold must outlast the issue and step 1 even on a busy machine.
+    const lock = await holdLock("lock table auth.audit_log_entries in share row exclusive mode", "15s");
+    let pending: ReturnType<SupabaseClient["auth"]["signInWithPassword"]>;
+    try {
+      pending = lateClient.auth.signInWithPassword({ email: e, password: PASSWORD });
+      for (let i = 0; i < 40 && sql("select count(*) from pg_locks where not granted and relation = 'auth.audit_log_entries'::regclass") === "0"; i++) await sleep(50);
+      assert(sql("select count(*) from pg_locks where not granted and relation = 'auth.audit_log_entries'::regclass") !== "0", "the sign-in never waited on the lock");
+      const out = await Promise.race([relinkNoted({ organizationId: A, userId: id, actor: platformActor }), sleep(4000).then(() => null)]);
+      assert(out, "the issue did not commit while the sign-in waited");
+      link = out.inviteLink;
+      await age(tokenOf(link), "link_issued_at", LINK_DELTA_S + 1);
+      const p = await Promise.race([prepareLink(svc, tokenOf(link)), sleep(4000).then(() => null)]);
+      assert(p?.status === "ok", `step 1 did not commit while the sign-in waited: ${p?.status ?? "timeout"}`);
+    } finally {
+      await lock.release();
+    }
+    const signedIn = await pending!;
+    assert(!signedIn.error && signedIn.data.session, `the held sign-in got no session: ${signedIn.error?.message}`);
+    const lateToken = signedIn.data.session.access_token;
+    const preparedAt = sql(`select prepared_at from public.invite_claims where user_id = ${q(id)}`);
+    assert(/^[0-9 :.+-]+$/.test(preparedAt), `prepared_at ${preparedAt}`);
+    const after = sql(`select (created_at > '${preparedAt}'::timestamptz)::text from auth.sessions where id = ${q(sessionIdOf(lateToken))}`);
+    assert(after === "true", `the session is not later than step 1 (${after || "no session row"})`);
+    const lateSecret = `${PASSWORD}-late-mid`;
+    assert(!(await lateClient.auth.updateUser({ password: lateSecret })).error, "the late session could not set a password");
+    assert(await alive(lateClient), "the late session died before step 2: this check proves nothing about finish");
+    // Step 2, after the real δ from step 1, then the visitor's sign-in as finishFromLink does it.
+    await sleep(LINK_DELTA_S * 1000 + 300);
+    const f = await finishLink(svc, tokenOf(link));
+    assert(f.status === "ok", `finish ${f.status}`);
+    assert(!(await alive(lateClient)), "the late session survived finish");
+    const pw = await tokenPower(lateToken, A);
+    assert(pw.read === 0 && pw.wrote === 0, `the late token reads ${pw.read} / writes ${pw.wrote} after finish`);
+    assert(!!(await signIn(e, lateSecret)).error, "the late session's password signs in after finish");
+    const client = createClient(URL_, PUBLISHABLE, opts);
+    const v = await client.auth.verifyOtp({ type: "magiclink", token_hash: f.authTokenHash });
+    assert(!v.error && v.data.session, `verify: ${v.error?.message}`);
+    assert(await bindSession(svc, id, sessionIdOf(v.data.session.access_token)), "session not bound");
+    assert(await alive(client), "the visitor's session is gone");
+  });
 
   // Carried fixes 1–3 (migration 0001c): lock order, clock after the locks, pending changes cleared again.
   /** A link that has passed step 1 and whose δ after it has run out: ready for step 2. */
@@ -622,6 +704,38 @@ async function main() {
     assert((await claimOf(id)) === null, "a claim was written");
     const after = must(await svc.from("organization_members").select("is_active, updated_at").eq("id", row.id).single(), "after") as { is_active: boolean; updated_at: string };
     assert(!after.is_active && after.updated_at === row.updated_at, "the membership changed");
+  });
+  // Carried fix (b) of Task 9: the rule above is re-checked inside invite_issue, under its locks.
+  await check("invite_issue itself refuses a platform issue for a deactivated membership (member_inactive), whatever the server checked before", async () => {
+    const id = await established("inactive-sql");
+    must(await svc.from("organization_members").insert({ organization_id: A, user_id: id, module_access: {}, is_active: false }), "member");
+    for (const purpose of ["invite", "relink"]) {
+      const r = await svc.rpc("invite_issue", { p_user_id: id, p_org: A, p_by: platform, p_actor: "platform", p_purpose: purpose, p_link_hash: sha(randomBytes(32).toString("base64url")) });
+      assert(r.error?.message.includes("member_inactive"), `${purpose}: expected member_inactive, got ${r.error?.message ?? "success"}`);
+    }
+    assert(!(await bannedNow(id)) && (await claimOf(id)) === null, "the account was locked or claimed");
+    assert(!(await signIn(email("inactive-sql"), PASSWORD)).error, "the password was voided");
+  });
+  await check("a membership deactivated while a platform Reset access is under way: the issue waits for it and refuses (member_inactive), nothing locked", async () => {
+    const id = await established("inactive-race");
+    const row = must(await svc.from("organization_members").insert({ organization_id: A, user_id: id, module_access: { loads: "view" } }).select("id").single(), "member") as { id: string };
+    const s = await signedInClient(email("inactive-race"), PASSWORD);
+    // The deactivation is written but not committed: the server's own check still sees an active member.
+    const hold = await holdLock(`update public.organization_members set is_active = false where id = ${q(row.id)}`);
+    let res: Promise<unknown>;
+    try {
+      res = relink(svc, { organizationId: A, userId: id, actor: platformActor }).then(
+        (out) => ({ ok: true as const, out }),
+        (e: unknown) => ({ ok: false as const, code: (e as { code?: string }).code ?? String(e) }),
+      );
+      await until(() => Number(sql("select count(*) from pg_locks where not granted and locktype = 'transactionid'")) >= 1, "the issue waits on the deactivation");
+    } finally {
+      await hold.release();
+    }
+    const got = (await res!) as { ok: boolean; code?: string };
+    assert(!got.ok && got.code === "member_inactive", `expected member_inactive, got ${got.ok ? "success" : got.code}`);
+    assert(!(await bannedNow(id)) && (await claimOf(id)) === null, "the account was locked or claimed");
+    assert(await alive(s.client), "the account's session was ended");
   });
   await check("platform Reset access on an established member: voided, membership unchanged; refused to a room admin", async () => {
     const staff = await established("staff");

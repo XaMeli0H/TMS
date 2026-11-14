@@ -114,11 +114,19 @@ export function InviteForm({ rows, allowed, closeHref, platform }: { rows: Matri
   );
 }
 
+/** Why the Owner box is or is not changeable, under the box. */
+export const OWNER_HINT = {
+  edit: "Owners have full access and can change other owners.",
+  fixed: "Only an owner can change who is an owner.",
+  self: "You can't remove your own owner flag. Another owner can.",
+} as const;
+
 /**
  * Edit dialog body for one member: title, owner flag, rights. `ownerChoice`:
  * "edit" when the actor may change the flag, "fixed" when it is shown but
- * locked. `locked` disables the whole form with a reason (an owner's row seen
- * by a non-owner). On success it returns to the member's panel.
+ * locked, "self" for an owner's own row (locked: nobody gives up their own
+ * ownership). `locked` disables the whole form with a reason (an owner's row
+ * seen by a non-owner). On success it returns to the member's panel.
  */
 export function MemberForm({
   member,
@@ -132,7 +140,7 @@ export function MemberForm({
   member: { id: string; title: string | null; isOwner: boolean; moduleAccess: ModuleAccess; updatedAt: string };
   rows: MatrixRow[];
   allowed: Allowed;
-  ownerChoice: "edit" | "fixed";
+  ownerChoice: "edit" | "fixed" | "self";
   locked: string | null;
   closeHref: string;
 }) {
@@ -159,9 +167,7 @@ export function MemberForm({
       </Field>
       <div className="flex flex-col gap-1">
         <Checkbox key={state?.round ?? 0} label="Owner" checked={isOwner} onChange={(e) => setIsOwner(e.target.checked)} disabled={!!locked || ownerChoice !== "edit"} />
-        <p className="m-0 text-secondary text-muted">
-          {ownerChoice === "edit" ? "Owners have full access and can change other owners." : "Only an owner can change who is an owner."}
-        </p>
+        <p className="m-0 text-secondary text-muted">{OWNER_HINT[ownerChoice]}</p>
       </div>
       {isOwner || access.admin === "edit" ? (
         <p className="m-0 text-secondary text-muted">{isOwner ? "Owners" : "Admins with Edit"} have full access whatever the rows below say.</p>

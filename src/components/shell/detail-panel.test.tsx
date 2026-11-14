@@ -8,7 +8,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => search,
 }));
 
-import { DetailPanel } from "./detail-panel";
+import { DetailPanel, MissingRecordPanel } from "./detail-panel";
 
 beforeEach(() => {
   push.mockClear();
@@ -61,5 +61,14 @@ describe("DetailPanel Esc from fields", () => {
     expect(push).not.toHaveBeenCalled();
     fireEvent.keyDown(document, { key: "Escape" });
     expect(push).toHaveBeenCalledWith("/loads");
+  });
+});
+
+describe("MissingRecordPanel", () => {
+  it("says the record is not found, with only a close link (an unknown or another room's id, found by the e2e isolation check)", () => {
+    render(<MissingRecordPanel closeHref="/settings/team" />);
+    expect(screen.getByRole("complementary", { name: "Not found" })).toBeInTheDocument();
+    expect(screen.getByText("This record no longer exists.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Close" })).toHaveAttribute("href", "/settings/team");
   });
 });

@@ -3,20 +3,26 @@
 //
 //   PLATFORM_ADMIN_EMAIL=you@example.com PLATFORM_ADMIN_PASSWORD='…' \
 //     NEXT_PUBLIC_SUPABASE_URL=https://<project>.supabase.co SUPABASE_SERVICE_ROLE_KEY='…' \
-//     npx tsx scripts/bootstrap-platform-admin.ts --yes
+//     npx tsx scripts/bootstrap-platform-admin.ts --confirm-host <project>.supabase.co
 //
 // - Prints the target host first. Against anything but the local stack it does
-//   nothing without --yes (or BOOTSTRAP_PLATFORM_ADMIN_CONFIRM set to that host).
+//   nothing unless the confirmation names that exact host: --confirm-host <host>
+//   or BOOTSTRAP_PLATFORM_ADMIN_CONFIRM=<host>. A confirmation naming another
+//   host is refused, even locally. There is no bare --yes: a yes given before
+//   the host is seen confirms nothing.
 // - A new email: an established account (confirmed, with the password) and its
 //   platform_admins row. PLATFORM_ADMIN_NAME, optional, is the profile name.
 // - An existing account: promoted; its password is left alone unless
 //   --reset-password is given. An account that is locked by an unfinished
 //   invite is refused unless --reset-password (which also unlocks it).
 // - Idempotent: a second run changes nothing and says so. Never prints the
-//   password or a key.
+//   password or a key. If the account was created (or its password set) but
+//   the platform_admins row could not be written, it says so plainly: the
+//   account exists now, and running the script again finishes the job.
 import { passwordProblem } from "@/lib/auth/password";
 import { cleanName } from "@/lib/shell/choices";
 import { normalizeEmail, validateInvite } from "@/lib/team/invite";
+import { confirmProblem, parseBootstrapArgs } from "./lib/bootstrap-args";
 import { findUserByEmail, openTarget, waitForApi } from "./lib/target";
 
 function fail(message: string): never {
@@ -25,15 +31,14 @@ function fail(message: string): never {
 }
 
 async function main() {
-  const args = new Set(process.argv.slice(2));
-  for (const a of args) if (!["--yes", "--reset-password"].includes(a)) fail(`Unknown option ${a}. Options: --yes, --reset-password.`);
-  const resetPassword = args.has("--reset-password");
+  const args = parseBootstrapArgs(process.argv.slice(2));
+  if ("error" in args) fail(args.error);
+  const resetPassword = args.resetPassword;
 
   const target = openTarget("bootstrap-platform-admin");
   console.log(`Target: ${target.host} (${target.local ? "local stack" : "NOT local"})`);
-  if (!target.local && !args.has("--yes") && process.env.BOOTSTRAP_PLATFORM_ADMIN_CONFIRM !== target.host) {
-    fail(`Refusing to change ${target.host} without confirmation. Run again with --yes, or set BOOTSTRAP_PLATFORM_ADMIN_CONFIRM=${target.host}.`);
-  }
+  const refused = confirmProblem(target.host, target.local, args.confirmHost, process.env.BOOTSTRAP_PLATFORM_ADMIN_CONFIRM);
+  if (refused) fail(refused);
 
   const email = normalizeEmail(process.env.PLATFORM_ADMIN_EMAIL ?? "");
   if (!validateInvite({ email, fullName: "x" }).ok) fail("PLATFORM_ADMIN_EMAIL is missing or not a valid email address.");
@@ -81,7 +86,15 @@ async function main() {
   if (row.error) fail(`Could not read platform admins: ${row.error.message}`);
   if (!row.data) {
     const ins = await svc.from("platform_admins").insert({ user_id: user.id });
-    if (ins.error) fail(`Could not make ${email} a platform admin: ${ins.error.message}`);
+    if (ins.error) {
+      for (const line of done) console.log(`Done: ${line}.`);
+      fail(
+        `Could not make ${email} a platform admin: ${ins.error.message}\n` +
+          (done.length > 0
+            ? `The account ${email} now exists with the changes above, but it is not a platform admin yet. Run the script again (without --reset-password) to finish: it will find the account and only add the platform admin row.`
+            : `Nothing was changed. Run the script again to retry.`),
+      );
+    }
     done.push(`made ${email} a platform admin`);
   }
 
