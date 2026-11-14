@@ -31,6 +31,16 @@ do $$ begin
      and not (select r.rolbypassrls from pg_roles r where r.rolname = current_user) then
     raise exception '0001: RLS on auth.mfa_factors would hide factors from % and disable the gate', current_user;
   end if;
+  -- verified_uid() also reads auth.sessions and auth.users (revocation, bans).
+  if not has_table_privilege(current_user, 'auth.sessions', 'select')
+     or not has_table_privilege(current_user, 'auth.users', 'select') then
+    raise exception '0001: % cannot read auth.sessions or auth.users; verified_uid() could not honour revocation', current_user;
+  end if;
+  if ((select c.relrowsecurity from pg_class c where c.oid = 'auth.sessions'::regclass)
+      or (select c.relrowsecurity from pg_class c where c.oid = 'auth.users'::regclass))
+     and not (select r.rolbypassrls from pg_roles r where r.rolname = current_user) then
+    raise exception '0001: RLS on auth.sessions or auth.users would hide them from %', current_user;
+  end if;
 end $$;
 
 -- ── 1. Default privileges ──────────────────────────────────────────────────
@@ -136,8 +146,14 @@ create table public.user_table_prefs (
 
 -- ── 3. Identity and rights helpers ─────────────────────────────────────────
 
--- auth.uid(), or NULL when the user has a verified MFA factor and this session
--- has not passed it (JWT aal is not aal2). Every helper asks this, never auth.uid().
+-- auth.uid(), or NULL when:
+--   * the JWT's session no longer exists in auth.sessions (signed out, revoked
+--     by the invite flow) or the user is banned (locked while a one-time link is
+--     outstanding): an access token stays valid for up to an hour, and RLS must
+--     honour revocation at once, not when the token expires;
+--   * the user has a verified MFA factor and this session has not passed it
+--     (JWT aal is not aal2).
+-- Every helper asks this, never auth.uid().
 create or replace function public.verified_uid()
 returns uuid
 language plpgsql
@@ -145,9 +161,32 @@ stable
 security definer
 set search_path = public
 as $$
+declare
+  v_sid uuid;
 begin
   if auth.uid() is null then
     return null;
+  end if;
+  -- Same fallback style as the MFA gate below: without the right to read these
+  -- tables (the migration's precondition refuses to install in that state)
+  -- behave as before instead of failing every query.
+  if has_table_privilege('auth.sessions', 'select') and has_table_privilege('auth.users', 'select') then
+    begin
+      v_sid := nullif(auth.jwt() ->> 'session_id', '')::uuid;
+    exception when invalid_text_representation then
+      return null;
+    end;
+    if v_sid is null or not exists (
+      select 1 from auth.sessions s where s.id = v_sid and s.user_id = auth.uid()
+    ) then
+      return null;
+    end if;
+    if exists (
+      select 1 from auth.users u
+       where u.id = auth.uid() and u.banned_until is not null and u.banned_until > now()
+    ) then
+      return null;
+    end if;
   end if;
   if coalesce(auth.jwt() ->> 'aal', 'aal1') = 'aal2' then
     return auth.uid();

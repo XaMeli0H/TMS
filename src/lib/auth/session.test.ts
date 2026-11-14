@@ -1,7 +1,7 @@
 // Decision logic of getSessionContext, tested on plain data (no Supabase).
 import type { Organization, OrganizationMember, Profile } from "@/types/database";
 import type { ModuleAccess, ModuleKey } from "@/lib/rights/modules";
-import { hasModuleAccess, resolveRooms, type SessionContext } from "./session";
+import { hasModuleAccess, isBanned, resolveRooms, type SessionContext } from "./session";
 
 function org(id: string, over: Partial<Organization> = {}): Organization {
   return {
@@ -138,5 +138,17 @@ describe("hasModuleAccess", () => {
     expect(hasModuleAccess(s, "loads", "edit")).toBe(true);
     expect(hasModuleAccess(s, "admin", "edit")).toBe(true);
     expect(hasModuleAccess(s, "dispatch", "edit")).toBe(true);
+  });
+});
+
+describe("isBanned", () => {
+  const now = new Date("2026-11-14T12:00:00Z");
+  it("a ban in the future signs the user out; none, past or malformed does not", () => {
+    expect(isBanned("2126-11-14T12:00:00Z", now)).toBe(true);
+    expect(isBanned("2026-11-14T12:00:01Z", now)).toBe(true);
+    expect(isBanned("2026-11-14T11:59:59Z", now)).toBe(false);
+    expect(isBanned(undefined, now)).toBe(false);
+    expect(isBanned(null, now)).toBe(false);
+    expect(isBanned("none", now)).toBe(false);
   });
 });

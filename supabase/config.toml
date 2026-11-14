@@ -66,4 +66,26 @@ minimum_password_length = 10
 # sign-in fails with "Email logins are disabled". Self sign-up stays off through
 # [auth] enable_signup = false (GOTRUE_DISABLE_SIGNUP).
 enable_signup = true
-enable_confirmations = false
+# Hardening (Task 7, fix round 2). There is no email service, so whoever holds a
+# one-time link is signed in as that account: these stop a signed-in user from
+# moving the account to another address or changing its password on a stale
+# session without the mailbox. Invites, re-links and set-password do not depend
+# on them (accounts are created by the server; a link session is a recent login).
+# enable_confirmations: an address must be confirmed before password sign-in.
+enable_confirmations = true
+# double_confirm_changes: an email change needs confirmation from the old and the new address.
+double_confirm_changes = true
+# secure_password_change: changing a password needs a recent sign-in or reauthentication.
+secure_password_change = true
+# One-time codes and link tokens Auth mints (Task 7, fix round 3). The app never
+# shows them: the server mints one and verifies it at once (Continue, step 2).
+# otp_length: 10 is the largest Auth accepts (11 falls back to 6).
+# otp_expiry: two Auth requests (mint, verify), each capped by Auth's 10 s request
+# limit, so 20 s is the smallest lifetime that cannot fail in between.
+otp_length = 10
+otp_expiry = 20
+
+[auth.sms]
+# A signed-in user must not give themselves a confirmed phone (another sign-in
+# route) without the handset; the phone provider itself stays off.
+enable_confirmations = true

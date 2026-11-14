@@ -1,0 +1,241 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { DataGrid } from "@/components/grid/data-grid";
+import { DetailPanel } from "@/components/shell/detail-panel";
+import { NewLinkButton } from "@/components/team/invite-link";
+import { ActiveToggle, InviteForm, MemberForm } from "@/components/team/member-form";
+import type { MatrixRow } from "@/components/team/rights-matrix";
+import { buttonClass } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Pill } from "@/components/ui/pill";
+import { StatusDot, type StatusTone } from "@/components/ui/status-dot";
+import { requireModule } from "@/lib/auth/guards";
+import { hasModuleAccess, type OrgSessionContext } from "@/lib/auth/session";
+import { loadTablePrefs } from "@/lib/grid/prefs";
+import { pageRange } from "@/lib/grid/query";
+import { gridHref, parseGridState } from "@/lib/grid/url-state";
+import type { ColumnDef } from "@/lib/grid/types";
+import { MODULES } from "@/lib/rights/modules";
+import { withParams } from "@/lib/shell/params";
+import { loadTeam } from "@/lib/team/queries";
+import { relinkDecision, type ActorKind } from "@/lib/team/invite-policy";
+import { allowedLevels, canIssueLink, PLATFORM_ACTOR, rightsLabel, rightsSummary, type MemberRights } from "@/lib/team/rules";
+import { STATUS_LABEL, TEAM_FILTERS, TEAM_SCHEMA, viewTeam, type MemberStatus, type TeamMember } from "@/lib/team/view";
+
+export const metadata: Metadata = { title: "Team · Settings · TMS" };
+
+const PATH = "/settings/team";
+const TONE: Record<MemberStatus, StatusTone> = { active: "ok", invited: "blue", deactivated: "idle" };
+
+function lastSignIn(iso: string | null, tz: string): string {
+  if (!iso) return "Never";
+  return new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso));
+}
+
+function columns(tz: string): ColumnDef<TeamMember>[] {
+  return [
+    { key: "name", header: "Name", width: 180, sortable: true, hideable: false, cell: (m) => <span className="font-semibold">{m.name || m.email}</span>, csv: (m) => m.name },
+    { key: "email", header: "Email", width: 220, sortable: true, cell: (m) => m.email, csv: (m) => m.email },
+    { key: "title", header: "Title", width: 150, sortable: true, cell: (m) => m.title ?? "", csv: (m) => m.title ?? "" },
+    { key: "rights", header: "Rights", width: 260, cell: (m) => rightsSummary({ is_owner: m.isOwner, module_access: m.moduleAccess }), csv: (m) => rightsSummary({ is_owner: m.isOwner, module_access: m.moduleAccess }) },
+    {
+      key: "status",
+      header: "Status",
+      width: 120,
+      sortable: true,
+      cell: (m) => (
+        <span className="flex items-center gap-[7px]">
+          <StatusDot tone={TONE[m.status]} />
+          {STATUS_LABEL[m.status]}
+        </span>
+      ),
+      csv: (m) => STATUS_LABEL[m.status],
+    },
+    { key: "last_sign_in", header: "Last sign-in", width: 160, sortable: true, cell: (m) => lastSignIn(m.lastSignInAt, tz), csv: (m) => m.lastSignInAt ?? "" },
+  ];
+}
+
+/** The rights the screen judges the viewer by (the actions use the same rule): a platform admin has full rights. */
+function viewerRights(s: OrgSessionContext): MemberRights {
+  if (s.isPlatformAdmin) return { ...PLATFORM_ACTOR, id: s.member?.id ?? PLATFORM_ACTOR.id };
+  return s.member ?? { ...PLATFORM_ACTOR, is_owner: false, is_active: false };
+}
+
+function matrixRows(enabled: readonly string[]): MatrixRow[] {
+  return MODULES.map((m) => ({
+    key: m.key,
+    label: rightsLabel(m.key),
+    hint: m.key === "admin" ? "Team, rights and company" : enabled.includes(m.key) ? undefined : "Off for this company",
+  }));
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <div className="mb-1.5 text-label uppercase tracking-[.07em] text-muted">{title}</div>
+      {children}
+    </div>
+  );
+}
+
+/**
+ * "New invite link" shows exactly when regenerateInviteLink would succeed: the
+ * same rules (canIssueLink) and the same relinkDecision the server runs.
+ */
+function canRelink(viewer: MemberRights, kind: ActorKind, m: TeamMember, room: string): boolean {
+  const target = { id: m.id, is_owner: m.isOwner, is_active: m.isActive, module_access: m.moduleAccess };
+  return canIssueLink(viewer, target).ok && relinkDecision({ account: m.account, room, actor: kind, memberActive: m.isActive }).ok;
+}
+
+function MemberPanel({
+  m,
+  tz,
+  closeHref,
+  editHref,
+  canEdit,
+  viewer,
+  relink,
+  relinkVoids,
+}: {
+  m: TeamMember;
+  tz: string;
+  closeHref: string;
+  editHref: string;
+  canEdit: boolean;
+  viewer: MemberRights;
+  relink: boolean;
+  /** The button voids credentials (platform admin): it asks for confirmation first. */
+  relinkVoids: boolean;
+}) {
+  const granted = MODULES.filter((d) => m.moduleAccess[d.key]);
+  const self = viewer.id === m.id;
+  return (
+    <DetailPanel
+      key={m.id}
+      title={
+        <>
+          <span className="min-w-0 truncate">{m.name || m.email}</span>
+          <Pill tone={m.status === "active" ? "ok" : "neutral"}>{STATUS_LABEL[m.status]}</Pill>
+        </>
+      }
+      closeHref={closeHref}
+    >
+      <div>
+        <div className="text-text">{m.email}</div>
+        <div className="text-secondary text-muted">{[m.title, m.isOwner ? "Owner" : null].filter(Boolean).join(" · ") || "No title"}</div>
+      </div>
+      <Section title="Rights">
+        {m.isOwner || m.moduleAccess.admin === "edit" ? <p className="m-0 mb-1.5 text-text2">{rightsSummary({ is_owner: m.isOwner, module_access: m.moduleAccess })}</p> : null}
+        {granted.length > 0 ? (
+          <div className="grid grid-cols-[1fr_auto] gap-y-[5px]">
+            {granted.map((d) => (
+              <div key={d.key} className="contents">
+                <span className="text-text2">{rightsLabel(d.key)}</span>
+                <span className="capitalize">{m.moduleAccess[d.key]}</span>
+              </div>
+            ))}
+          </div>
+        ) : m.isOwner ? null : (
+          <p className="m-0 text-text2">No access to any module</p>
+        )}
+      </Section>
+      <Section title="Last sign-in">
+        <span className="num text-text2">{lastSignIn(m.lastSignInAt, tz)}</span>
+      </Section>
+      {canEdit && relink ? (
+        <Section title={m.status === "invited" ? "Invite" : "Access"}>
+          <NewLinkButton
+            key={`${m.id}-${m.updatedAt}`}
+            memberId={m.id}
+            name={m.name || m.email}
+            label={m.status === "invited" ? "New invite link" : "Reset access"}
+            voids={relinkVoids}
+          />
+        </Section>
+      ) : null}
+      {canEdit ? (
+        <div className="mt-auto flex flex-col gap-2">
+          {self ? null : <ActiveToggle key={`${m.id}-${m.isActive}`} memberId={m.id} active={m.isActive} name={m.name || m.email} />}
+          <Link href={editHref} scroll={false} className={buttonClass("primary")}>
+            Edit
+          </Link>
+        </div>
+      ) : null}
+    </DetailPanel>
+  );
+}
+
+/** Team of the active room (spec 5.3). Room admins see it; only those with admin: edit change anything. */
+export default async function TeamPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const s = await requireModule("admin");
+  const sp = await searchParams;
+  const state = parseGridState(sp, TEAM_SCHEMA);
+  const canEdit = hasModuleAccess(s, "admin", "edit");
+  const viewer = viewerRights(s);
+  const tz = s.timezone;
+
+  const [all, prefs] = await Promise.all([loadTeam(s.organization.id, s.isPlatformAdmin), loadTablePrefs("team")]);
+  const rows = viewTeam(all, state);
+  const range = pageRange(state.page);
+  const open = state.id ? all.find((m) => m.id === state.id) : undefined;
+
+  const listHref = gridHref(PATH, TEAM_SCHEMA, state, {});
+  const closePanelHref = gridHref(PATH, TEAM_SCHEMA, state, { id: null });
+  const editHref = withParams(PATH, new URLSearchParams(listHref.split("?")[1] ?? ""), { edit: "1" });
+  const enabled = s.organization.enabled_modules;
+  const inviteOpen = canEdit && sp.invite === "1";
+  const editOpen = canEdit && sp.edit === "1" && open !== undefined;
+
+  const target: MemberRights | null = open ? { id: open.id, is_owner: open.isOwner, is_active: open.isActive, module_access: open.moduleAccess } : null;
+  const lockedReason = open && open.isOwner && !viewer.is_owner ? "Only an owner can change an owner's access." : null;
+
+  return (
+    <div className="flex min-h-0 flex-1">
+      <DataGrid
+        tableKey="team"
+        pathname={PATH}
+        schema={TEAM_SCHEMA}
+        searchParams={sp}
+        state={state}
+        columns={columns(tz)}
+        rows={rows.slice(range.from, range.to + 1)}
+        total={rows.length}
+        filters={TEAM_FILTERS}
+        prefs={prefs}
+        empty={<EmptyState title="No members yet" body="People you invite appear here." />}
+        footer={<span>{all.length === 1 ? "1 member" : `${all.length} members`}</span>}
+      />
+      {open ? (
+        <MemberPanel
+          m={open}
+          tz={tz}
+          closeHref={closePanelHref}
+          editHref={editHref}
+          canEdit={canEdit}
+          viewer={viewer}
+          relink={canEdit && canRelink(viewer, s.isPlatformAdmin ? "platform" : "room_admin", open, s.organization.id)}
+          relinkVoids={s.isPlatformAdmin}
+        />
+      ) : null}
+      {inviteOpen ? (
+        <Dialog open title="Invite member" closeHref={listHref} width="lg">
+          <InviteForm rows={matrixRows(enabled)} allowed={allowedLevels(viewer, null)} closeHref={listHref} platform={s.isPlatformAdmin} />
+        </Dialog>
+      ) : null}
+      {editOpen && open && target ? (
+        <Dialog open title={`Edit ${open.name || open.email}`} closeHref={listHref} width="lg">
+          <MemberForm
+            key={open.id}
+            member={{ id: open.id, title: open.title, isOwner: open.isOwner, moduleAccess: open.moduleAccess, updatedAt: open.updatedAt }}
+            rows={matrixRows(enabled)}
+            allowed={allowedLevels(viewer, target)}
+            ownerChoice={viewer.is_owner && viewer.id !== open.id ? "edit" : "fixed"}
+            locked={lockedReason}
+            closeHref={listHref}
+          />
+        </Dialog>
+      ) : null}
+    </div>
+  );
+}

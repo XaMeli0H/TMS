@@ -1,0 +1,57 @@
+import { emptyFilters } from "@/lib/grid/url-state";
+import type { GridState } from "@/lib/grid/types";
+import { memberStatus, viewTeam, type TeamMember } from "./view";
+
+const row = (id: string, extra: Partial<TeamMember>): TeamMember => ({
+  id,
+  userId: `u${id}`,
+  name: "",
+  email: `${id}@example.test`,
+  title: null,
+  isOwner: false,
+  isActive: true,
+  moduleAccess: {},
+  status: "active",
+  lastSignInAt: null,
+  updatedAt: "2026-11-14T12:00:00Z",
+  account: { authUser: true, claim: null, enrolled: true, emailMismatch: false, halfFinished: false, isPlatformAdmin: false, rooms: ["r"] },
+  ...extra,
+});
+
+const state = (patch: Partial<GridState> = {}): GridState => ({ tab: null, sort: null, filters: emptyFilters(), q: "", page: 1, id: null, ...patch });
+
+const rows = [
+  row("1", { name: "Dana Kowal", title: "Dispatcher", lastSignInAt: "2026-11-10T10:00:00Z" }),
+  row("2", { name: "ben foster", status: "invited" }),
+  row("3", { name: "Ray Banks", status: "deactivated", isActive: false, lastSignInAt: "2026-11-12T10:00:00Z" }),
+];
+
+describe("memberStatus", () => {
+  it("deactivated wins, then invited", () => {
+    expect(memberStatus(false, true)).toBe("deactivated");
+    expect(memberStatus(true, true)).toBe("invited");
+    expect(memberStatus(true, false)).toBe("active");
+  });
+});
+
+describe("viewTeam", () => {
+  it("sorts by name case-insensitively by default", () => {
+    expect(viewTeam(rows, state()).map((r) => r.id)).toEqual(["2", "1", "3"]);
+  });
+
+  it("sorts by last sign-in, never-signed-in first when ascending", () => {
+    expect(viewTeam(rows, state({ sort: { key: "last_sign_in", dir: "desc" } })).map((r) => r.id)).toEqual(["3", "1", "2"]);
+  });
+
+  it("filters by status and searches name, email and title", () => {
+    expect(viewTeam(rows, state({ filters: { ...emptyFilters(), enums: { status: ["invited", "deactivated"] } } })).map((r) => r.id)).toEqual(["2", "3"]);
+    expect(viewTeam(rows, state({ q: "dispatch" })).map((r) => r.id)).toEqual(["1"]);
+    expect(viewTeam(rows, state({ q: "3@EXAMPLE" })).map((r) => r.id)).toEqual(["3"]);
+  });
+
+  it("does not reorder the input array", () => {
+    const input = [...rows];
+    viewTeam(input, state({ sort: { key: "email", dir: "desc" } }));
+    expect(input.map((r) => r.id)).toEqual(["1", "2", "3"]);
+  });
+});

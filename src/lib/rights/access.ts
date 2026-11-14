@@ -40,17 +40,20 @@ export function isOrgAdmin(m: MemberRights): boolean {
  * `admin` only up to their own `admin`. Reports the first module over the
  * ceiling in catalogue order.
  *
- * Judges the requested set as a whole: a caller that keeps a level the target
- * already had must leave it out of `requested` or compare with the previous
- * set itself.
+ * `previous` is what the member holds now. Only a module whose level rises
+ * above `previous` is a grant and is checked against the granter's ceiling;
+ * keeping a level (a harmless re-save) or lowering and removing one is always
+ * allowed. Without `previous` every requested level counts as new.
  */
 export function checkGrant(
   granter: { is_owner: boolean; module_access: ModuleAccess },
   requested: ModuleAccess,
+  previous: ModuleAccess = {},
 ): { ok: true } | { ok: false; module: ModuleKey } {
   if (hasFullRights(granter)) return { ok: true };
   for (const key of MODULE_KEYS) {
-    if (rank(requested[key]) > rank(granter.module_access[key])) return { ok: false, module: key };
+    const want = rank(requested[key]);
+    if (want > rank(previous[key]) && want > rank(granter.module_access[key])) return { ok: false, module: key };
   }
   return { ok: true };
 }
