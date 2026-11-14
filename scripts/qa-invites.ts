@@ -7,9 +7,15 @@
 // in the same order (prepareLink, finishLink, verifyOtp on the visitor's own
 // client, bindSession; enrollCheck, updateUser, enroll). To keep the run short
 // the waits between Continue's steps are skipped by moving link_issued_at /
-// prepared_at back with the service client; one check really waits.
-// Throwaway rooms and users are removed afterwards; exits non-zero on any failure.
+// prepared_at back with the service client; two checks really wait (one of
+// them with a sign-in held back until after the issue, the "late session").
+// A few facts Auth does not expose (session creation times, waiting locks,
+// last_sign_in_at) are read or set through psql inside the local database
+// container. Throwaway rooms and users are removed afterwards; exits non-zero
+// on any failure.
+import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { isFreshLinkSession } from "@/lib/auth/link-session";
 import { bindSession, enroll, enrollCheck, finishLink, invite, prepareLink, relink, type InviteRequest } from "@/lib/platform/invite-core";
@@ -28,6 +34,10 @@ if (host !== "localhost" && host !== "127.0.0.1") {
   console.error(`qa-invites refuses to run against ${host}: only localhost or 127.0.0.1.`);
   process.exit(1);
 }
+
+// The local stack's database container (supabase/config.toml project_id); psql runs inside it.
+const DB_CONTAINER = `supabase_db_${readFileSync("supabase/config.toml", "utf8").match(/^project_id\s*=\s*"([\w-]+)"/m)?.[1] ?? "tms"}`;
+const PSQL = ["exec", "-i", DB_CONTAINER, "psql", "-U", "supabase_admin", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-Atq"];
 
 const PREFIX = "qa-inv";
 const RUN = randomBytes(4).toString("hex");
@@ -116,6 +126,45 @@ const sha = (t: string) => createHash("sha256").update(t).digest("hex");
 async function age(token: string, field: "link_issued_at" | "prepared_at", seconds: number) {
   const row = must(await svc.from("invite_claims").select(field).eq("link_hash", sha(token)).single(), "age read") as Record<string, string>;
   must(await svc.from("invite_claims").update({ [field]: new Date(Date.parse(row[field]) - seconds * 1000).toISOString() }).eq("link_hash", sha(token)), "age write");
+}
+
+/** One SQL statement as the local superuser; the value of the last row (psql -At). Only uuids and literals of this script go in. */
+function sql(statement: string): string {
+  return execFileSync("docker", [...PSQL, "-c", statement], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+const UUID = /^[0-9a-f-]{36}$/;
+const q = (id: string) => {
+  assert(UUID.test(id), `not a uuid: ${id}`);
+  return `'${id}'`;
+};
+
+/**
+ * Holds `lock` in a second database connection until `release()`. The server
+ * ends the transaction by itself after 8 s idle, so a crashed run cannot leave
+ * Auth blocked.
+ */
+async function holdLock(lock: string): Promise<{ release: () => Promise<void> }> {
+  const p = spawn("docker", PSQL, { stdio: ["pipe", "pipe", "pipe"] });
+  let out = "";
+  let err = "";
+  const exited = new Promise<number | null>((r) => p.on("exit", r));
+  const locked = new Promise<void>((resolve, reject) => {
+    p.stdout.on("data", (d) => {
+      out += String(d);
+      if (out.includes("LOCKED")) resolve();
+    });
+    p.stderr.on("data", (d) => (err += String(d)));
+    void exited.then((code) => reject(new Error(`lock holder exited (${code}): ${err.trim()}`)));
+    setTimeout(() => reject(new Error("lock not taken within 5 s")), 5000);
+  });
+  p.stdin.write(`begin;\nset local idle_in_transaction_session_timeout = '8s';\n${lock};\n\\echo LOCKED\n`);
+  await locked;
+  return {
+    release: async () => {
+      p.stdin.end("commit;\n");
+      await exited;
+    },
+  };
 }
 
 type Session = { client: SupabaseClient; accessToken: string; sessionId: string; userId: string };
@@ -273,7 +322,11 @@ async function main() {
   });
   for (const [label, mutate] of [
     ["created before the claim", async (id: string) => void id],
-    ["already signed in once", async (id: string) => void (await svc.auth.admin.updateUserById(id, { password: PASSWORD, email_confirm: true }), await signIn(email("half-signed"), PASSWORD))],
+    // Signed in once but never confirmed (Auth refuses a password sign-in to an unconfirmed address, so the stamp is set directly).
+    ["already signed in once", async (id: string) => {
+      sql(`update auth.users set last_sign_in_at = now() where id = ${q(id)} and email_confirmed_at is null`);
+      assert(sql(`select (last_sign_in_at is not null and email_confirmed_at is null)::text from auth.users where id = ${q(id)}`) === "true", "the shape is not 'signed in, unconfirmed'");
+    }],
     ["confirmed", async (id: string) => void (await svc.auth.admin.updateUserById(id, { email_confirm: true }))],
   ] as const) {
     await check(`the half-finished shape is established (refused) when the user was ${label}`, async () => {
@@ -344,6 +397,147 @@ async function main() {
     assert(await alive(s.client), "no session");
   });
 
+  // A genuinely late session (carried fix 5). Auth checks the password, then
+  // writes its audit row and the session in one transaction. Holding a lock on
+  // auth.audit_log_entries from a second connection keeps that transaction
+  // waiting, so the session it creates appears only after our issue has
+  // committed: exactly what δ exists for.
+  const lateSession = async (waits: "real" | "skipped") => {
+    const tag = `late-${waits}`;
+    const e = email(tag);
+    const id = await established(tag);
+    must(await svc.from("organization_members").insert({ organization_id: A, user_id: id, module_access: { admin: "edit" } }), "member");
+    const lateClient = createClient(URL_, PUBLISHABLE, opts);
+    let issuedAt = "";
+    let link = "";
+    const lock = await holdLock("lock table auth.audit_log_entries in share row exclusive mode");
+    let pending: ReturnType<SupabaseClient["auth"]["signInWithPassword"]>;
+    try {
+      pending = lateClient.auth.signInWithPassword({ email: e, password: PASSWORD });
+      // The sign-in has passed the password check and waits on the lock.
+      for (let i = 0; i < 40 && sql("select count(*) from pg_locks where not granted and relation = 'auth.audit_log_entries'::regclass") === "0"; i++) await sleep(50);
+      assert(sql("select count(*) from pg_locks where not granted and relation = 'auth.audit_log_entries'::regclass") !== "0", "the sign-in never waited on the lock");
+      const out = await Promise.race([relinkNoted({ organizationId: A, userId: id, actor: platformActor }), sleep(4000).then(() => null)]);
+      assert(out, "the issue did not commit while the sign-in waited");
+      link = out.inviteLink;
+      issuedAt = sql(`select link_issued_at from public.invite_claims where user_id = ${q(id)}`);
+      if (waits === "skipped") {
+        // Both Continue steps at once, before the late session exists (the DB steps only: minting the visitor's sign-in would wait on the same lock).
+        const token = tokenOf(link);
+        await age(token, "link_issued_at", LINK_DELTA_S + 1);
+        assert((await prepareLink(svc, token)).status === "ok", "prepare");
+        await age(token, "prepared_at", LINK_DELTA_S + 1);
+        const f = must(await svc.rpc("invite_finish", { p_link_hash: sha(token), p_min_age_s: LINK_DELTA_S, p_max_age_s: 7 * 24 * 3600 }), "finish") as { status: string }[];
+        assert(f[0]?.status === "ok", `finish ${f[0]?.status}`);
+      }
+    } finally {
+      await lock.release();
+    }
+    const signedIn = await pending!;
+    assert(!signedIn.error && signedIn.data.session, `the held sign-in got no session: ${signedIn.error?.message}`);
+    const token = signedIn.data.session.access_token;
+    assert(/^[0-9 :.+-]+$/.test(issuedAt), `issue time ${issuedAt}`);
+    const after = sql(`select (created_at > '${issuedAt}'::timestamptz)::text from auth.sessions where id = ${q(sessionIdOf(token))}`);
+    assert(after === "true", `the session is not later than the issue (${after || "no session row"})`);
+    // The late session sets a password of its own (Auth allows it for a live session, banned or not).
+    const lateSecret = `${PASSWORD}-late-${waits}`;
+    assert(!(await lateClient.auth.updateUser({ password: lateSecret })).error, "the late session could not set a password");
+    return { e, id, link, lateClient, token, lateSecret };
+  };
+  await check("a late session (created after the issue) and its password are dead after Continue with the real waits", async () => {
+    const l = await lateSession("real");
+    const bound = await continueWithLink(l.link, { wait: true });
+    assert(!(await alive(l.lateClient)), "the late session is alive");
+    const p = await tokenPower(l.token, A);
+    assert(p.read === 0 && p.wrote === 0, `the late token reads ${p.read} / writes ${p.wrote}`);
+    assert(!!(await signIn(l.e, l.lateSecret)).error, "the late session's password signs in");
+    assert(!!(await signIn(l.e, PASSWORD)).error, "the pre-issue password signs in");
+    assert(await alive(bound.client), "the bound session is gone");
+  });
+  await check("the same late session survives when Continue's waits are skipped (so the δ gaps are what ends it)", async () => {
+    const l = await lateSession("skipped");
+    assert(await alive(l.lateClient), "the late session died anyway: this check proves nothing");
+    assert((await tokenPower(l.token, A)).read > 0, "the late token reads nothing");
+    assert(!(await signIn(l.e, l.lateSecret)).error, "the late session's password does not sign in");
+  });
+
+  // Carried fixes 1–3 (migration 0001c): lock order, clock after the locks, pending changes cleared again.
+  /** A link that has passed step 1 and whose δ after it has run out: ready for step 2. */
+  const readyToFinish = async (tag: string) => {
+    const res = await inviteNoted(req(A, email(tag), roomAdminA));
+    const token = tokenOf(res.inviteLink);
+    await age(token, "link_issued_at", LINK_DELTA_S + 1);
+    assert((await prepareLink(svc, token)).status === "ok", "prepare");
+    await age(token, "prepared_at", LINK_DELTA_S + 1);
+    return { userId: res.userId, token };
+  };
+  const waiting = (rel: string) => Number(sql(`select count(*) from pg_locks where not granted and (relation = '${rel}'::regclass or locktype = 'transactionid')`));
+  const until = async (cond: () => boolean, what: string) => {
+    for (let i = 0; i < 100 && !cond(); i++) await sleep(30);
+    assert(cond(), `never reached: ${what}`);
+  };
+  for (const step of ["invite_prepare", "invite_finish"] as const) {
+    await check(`fix 1: ${step} racing a new issue on the same account waits instead of deadlocking`, async () => {
+      const { userId, token } = await readyToFinish(`order-${step}`);
+      // The issue takes the user's row, then stops at platform_admins (held here); the step starts meanwhile.
+      const lock = await holdLock("lock table public.platform_admins in access exclusive mode");
+      let issue: PromiseLike<{ error: { code?: string; message: string } | null }>;
+      let stepRun: PromiseLike<{ data: unknown; error: { code?: string; message: string } | null }>;
+      try {
+        // supabase-js sends a request only when it is awaited or then-ed: start it now.
+        issue = Promise.resolve(svc.rpc("invite_issue", { p_user_id: userId, p_org: A, p_by: platform, p_actor: "platform", p_purpose: "relink", p_link_hash: sha(randomBytes(32).toString("base64url")) }));
+        await until(() => waiting("public.platform_admins") >= 1, "the issue waits on platform_admins");
+        stepRun = Promise.resolve(svc.rpc(step, { p_link_hash: sha(token), p_min_age_s: LINK_DELTA_S, p_max_age_s: 7 * 24 * 3600 }));
+        await until(() => waiting("public.platform_admins") >= 2, "the step waits on the issue");
+      } finally {
+        await lock.release();
+      }
+      const [i, st] = await Promise.all([issue!, stepRun!]);
+      assert(!i.error, `the issue failed: ${i.error?.code} ${i.error?.message}`);
+      assert(!st.error, `the step failed: ${st.error?.code} ${st.error?.message}`);
+      // The issue replaced the claim first, so the old link is unknown to the step.
+      assert((st.data as { status: string }[])[0]?.status === "invalid", `the step answered ${JSON.stringify(st.data)}`);
+    });
+  }
+  await check("fix 2: the issue and step 1 stamp their times after the lock wait, not at the transaction's start", async () => {
+    const { userId } = await readyToFinish("clock");
+    // Issue behind a held user row: link_issued_at must be at least the wait later than the moment the hold began.
+    const hold1 = await holdLock(`select 1 from auth.users where id = ${q(userId)} for update`);
+    const began1 = sql("select clock_timestamp()");
+    const issued = relinkNoted({ organizationId: A, userId, actor: platformActor });
+    await sleep(2000);
+    await hold1.release();
+    const out = await issued;
+    const gap1 = Number(sql(`select extract(epoch from (link_issued_at - '${began1}'::timestamptz)) from public.invite_claims where user_id = ${q(userId)}`));
+    assert(gap1 >= 1.8, `link_issued_at is only ${gap1.toFixed(2)} s after the hold began`);
+    // Step 1 behind a held user row: prepared_at likewise.
+    const token = tokenOf(out.inviteLink);
+    await age(token, "link_issued_at", LINK_DELTA_S + 1);
+    const hold2 = await holdLock(`select 1 from auth.users where id = ${q(userId)} for update`);
+    const began2 = sql("select clock_timestamp()");
+    const prepared = prepareLink(svc, token);
+    await sleep(2000);
+    await hold2.release();
+    assert((await prepared).status === "ok", "prepare");
+    const gap2 = Number(sql(`select extract(epoch from (prepared_at - '${began2}'::timestamptz)) from public.invite_claims where user_id = ${q(userId)}`));
+    assert(gap2 >= 1.8, `prepared_at is only ${gap2.toFixed(2)} s after the hold began`);
+  });
+  await check("fix 3: a pending email or phone change set after the issue is cleared again by step 1 and by step 2", async () => {
+    const res = await inviteNoted(req(A, email("pending-change"), roomAdminA));
+    const token = tokenOf(res.inviteLink);
+    // What a session still being created at the issue could leave behind (set directly: there is no mail or SMS service to start a real change).
+    const plant = () => sql(`update auth.users set email_change = 'qa-inv-elsewhere@example.test', email_change_sent_at = now(), phone_change = '15555550199', phone_change_sent_at = now() where id = ${q(res.userId)}`);
+    const pending = () => sql(`select (email_change <> '' or phone_change <> '' or email_change_sent_at is not null or phone_change_sent_at is not null)::text from auth.users where id = ${q(res.userId)}`);
+    plant();
+    await age(token, "link_issued_at", LINK_DELTA_S + 1);
+    assert((await prepareLink(svc, token)).status === "ok", "prepare");
+    assert(pending() === "false", "step 1 left a pending change");
+    plant();
+    await age(token, "prepared_at", LINK_DELTA_S + 1);
+    assert((await finishLink(svc, token)).status === "ok", "finish");
+    assert(pending() === "false", "step 2 left a pending change");
+  });
+
   // Enrolment (D4)
   await check("Continue alone leaves the account un-enrolled and re-linkable; re-linking locks it and kills the session and the old link", async () => {
     const e = email("continue-only");
@@ -409,9 +603,25 @@ async function main() {
     assert(!!(await signIn(email("loner"), PASSWORD)).error, "old password works");
     const c = await claimOf(loner);
     assert(c?.organization_id === A && c.enrolled_at === null && c.link_hash !== null, "claim");
-    const again = await inviteNoted(req(A, email("loner"), platformActor, true, true)); // issuing again for the existing membership
+    assert(!res.existingMember, "a new membership was reported as kept");
+    must(await svc.from("organization_members").update({ title: "Kept title" }).eq("id", res.memberId), "title");
+    // Issuing again for the existing membership, with other rights asked for: the membership is kept as it is.
+    const again = await inviteNoted({ ...req(A, email("loner"), platformActor, true, false), title: "Asked title", moduleAccess: { reports: "edit" } });
     assert(again.kind === "takeover" && again.memberId === res.memberId, "re-issue made another membership");
+    assert(again.existingMember, "the kept membership was not reported");
+    const m = must(await svc.from("organization_members").select("is_owner, title, module_access, is_active").eq("id", res.memberId).single(), "m") as { is_owner: boolean; title: string; module_access: unknown; is_active: boolean };
+    assert(m.is_owner && m.title === "Kept title" && JSON.stringify(m.module_access) === JSON.stringify({ loads: "view" }) && m.is_active, `the membership changed: ${JSON.stringify(m)}`);
     await continueWithLink(again.inviteLink);
+  });
+  await check("platform issue again for a deactivated membership: member_inactive, nothing locked or changed (carried fix 4)", async () => {
+    const id = await established("inactive-member");
+    const row = must(await svc.from("organization_members").insert({ organization_id: A, user_id: id, module_access: { loads: "edit" }, is_active: false }).select("id, updated_at").single(), "member") as { id: string; updated_at: string };
+    const s = await signedInClient(email("inactive-member"), PASSWORD);
+    await refused(inviteNoted(req(A, email("inactive-member"), platformActor, true)), "member_inactive");
+    assert(!(await bannedNow(id)) && (await alive(s.client)), "the account was locked");
+    assert((await claimOf(id)) === null, "a claim was written");
+    const after = must(await svc.from("organization_members").select("is_active, updated_at").eq("id", row.id).single(), "after") as { is_active: boolean; updated_at: string };
+    assert(!after.is_active && after.updated_at === row.updated_at, "the membership changed");
   });
   await check("platform Reset access on an established member: voided, membership unchanged; refused to a room admin", async () => {
     const staff = await established("staff");
@@ -459,14 +669,35 @@ async function main() {
     assert(!u2.phone && !(u2.identities ?? []).some((i) => i.provider !== "email"), `phone or identity left: ${u2.phone} ${JSON.stringify(u2.identities?.map((i) => i.provider))}`);
   });
 
+  // An Auth link held across the commit: minted before the issue, verifiably unused when the issue
+  // commits, tried only afterwards. (Not inside the race rounds below: their password changes and
+  // sign-ins make Auth drop its recovery tokens, so a link there is gone before the issue.)
+  for (const [label, run] of [
+    ["platform Reset access", async (id: string) => relinkNoted({ organizationId: A, userId: id, actor: platformActor })],
+    ["platform add", async (_id: string, e: string) => inviteNoted(req(A, e, platformActor, true))],
+  ] as const) {
+    await check(`an Auth link unused at the issue's commit (${label}) is refused afterwards`, async () => {
+      const tag = `held-link-${label.split(" ")[1]}`;
+      const e = email(tag);
+      const id = await established(tag);
+      if (label === "platform Reset access") must(await svc.from("organization_members").insert({ organization_id: A, user_id: id, module_access: {} }), "member");
+      const held = await svc.auth.admin.generateLink({ type: "recovery", email: e });
+      assert(!held.error && held.data.properties?.hashed_token, "mint");
+      const unused = () => sql(`select count(*) from auth.one_time_tokens where user_id = ${q(id)} and token_type = 'recovery_token'`);
+      assert(unused() === "1", "the link is not unused before the issue");
+      await run(id, e);
+      assert(unused() === "0", "the issue left Auth's token in place");
+      const v = await createClient(URL_, PUBLISHABLE, opts).auth.verifyOtp({ type: "recovery", token_hash: held.data.properties.hashed_token });
+      assert(!!v.error && !v.data.session, "the held link signs in after the issue");
+    });
+  }
+
   // The race (F1): requests accepted before our commits must not survive them.
   const race = async (label: string, rounds: number, prepare: (n: number) => Promise<{ e: string; userId: string; room: string; password: string; run: () => Promise<{ inviteLink: string }> }>) => {
     for (let n = 0; n < rounds; n++) {
       await check(`race (${label}), round ${n + 1}: nothing accepted before the issue survives it`, async () => {
         const ctx = await prepare(n);
         const s0 = await signedInClient(ctx.e, ctx.password);
-        const oldLink = await svc.auth.admin.generateLink({ type: "recovery", email: ctx.e }); // an unused Auth link held by the attacker
-        assert(!oldLink.error, "old link");
         const tried = new Set<string>([ctx.password]);
         const tokens = new Set<string>([s0.accessToken]);
         const gotSessions: SupabaseClient[] = [s0.client];
@@ -490,17 +721,6 @@ async function main() {
                   tokens.add(r.data.session.access_token);
                 }
               }
-            }
-          })(),
-          (async () => {
-            while (!stop) {
-              const c = createClient(URL_, PUBLISHABLE, opts);
-              const r = await c.auth.verifyOtp({ type: "recovery", token_hash: oldLink.data.properties!.hashed_token }).catch(() => null);
-              if (r?.data.session) {
-                gotSessions.push(c);
-                tokens.add(r.data.session.access_token);
-              }
-              await sleep(20);
             }
           })(),
         ];

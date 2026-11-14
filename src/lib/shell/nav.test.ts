@@ -1,7 +1,7 @@
 import type { SessionContext } from "@/lib/auth/session";
 import type { ModuleAccess, ModuleDef, ModuleKey } from "@/lib/rights/modules";
 import type { Organization, OrganizationMember } from "@/types/database";
-import { navFor } from "./nav";
+import { isPlatformView, navFor } from "./nav";
 
 const ORG = "00000000-0000-4000-8000-00000000000a";
 
@@ -106,5 +106,17 @@ describe("navFor", () => {
   it("shows no module without a room or with an inactive membership", () => {
     expect(keys(navFor(session({ organization: null, member: null, memberships: [] }), CATALOGUE))).toEqual(["settings"]);
     expect(keys(navFor(session({ member: member({ loads: "edit" }, { is_active: false }) }), CATALOGUE))).toEqual(["settings"]);
+  });
+});
+
+describe("isPlatformView", () => {
+  it("a platform admin in a room he does not belong to sees the pill", () => {
+    expect(isPlatformView(session({ isPlatformAdmin: true, memberships: [], member: null }))).toBe(true);
+  });
+
+  it("no pill for a platform admin who is a member there, without a room, or for a member", () => {
+    expect(isPlatformView(session({ isPlatformAdmin: true }))).toBe(false);
+    expect(isPlatformView(session({ isPlatformAdmin: true, memberships: [], organization: null, member: null }))).toBe(false);
+    expect(isPlatformView(session())).toBe(false);
   });
 });

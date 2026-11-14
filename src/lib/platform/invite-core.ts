@@ -62,6 +62,12 @@ export type InviteOutcome = {
   firstInvitedBy: RoomRef | null;
   /** Takeover: the other rooms the account is a member of (left as they are). */
   otherRooms: RoomRef[];
+  /**
+   * The person was already a member of this room (a platform admin issuing
+   * again, or a concurrent request): that membership was kept as it was, and the
+   * requested rights, title and owner flag were NOT written.
+   */
+  existingMember: boolean;
 };
 
 /** A re-issued link: "relinked" for this room's own invite, "reset" for any other account (platform only). */
@@ -150,18 +156,31 @@ async function issue(svc: Svc, input: { userId: string; room: string; actor: Inv
   return { url: link.url, previous: ((data ?? []) as { previous_organization_id: string | null }[])[0]?.previous_organization_id ?? null };
 }
 
-async function membership(svc: Svc, req: InviteRequest, userId: string): Promise<string> {
+async function membership(svc: Svc, req: InviteRequest, userId: string): Promise<{ id: string; existing: boolean }> {
   const { data, error } = await svc
     .from("organization_members")
     .insert({ organization_id: req.organizationId, user_id: userId, is_owner: req.isOwner, is_active: true, title: req.title, module_access: req.moduleAccess })
     .select("id")
     .single();
-  if (!error && data) return (data as { id: string }).id;
+  if (!error && data) return { id: (data as { id: string }).id, existing: false };
   if (error?.code !== "23505") fail("insert membership", error?.message ?? "no row");
-  // Already a member (a platform admin issuing again, or a concurrent request): keep that row.
+  // Already a member (a platform admin issuing again, or a concurrent request): keep that row as it is.
   const existing = await svc.from("organization_members").select("id").eq("organization_id", req.organizationId).eq("user_id", userId).single();
   if (existing.error || !existing.data) fail("read membership", existing.error?.message ?? "no row");
-  return (existing.data as { id: string }).id;
+  return { id: (existing.data as { id: string }).id, existing: true };
+}
+
+/**
+ * A platform admin issuing again for an existing membership of this room: only
+ * for an active one. A deactivated member is refused before anything is locked
+ * (member_inactive, the same answer Reset access gives): activating someone is
+ * its own decision, made with Activate on the team screen, not a side effect
+ * of an invite.
+ */
+async function assertActiveIfMember(svc: Svc, room: string, userId: string): Promise<void> {
+  const { data, error } = await svc.from("organization_members").select("is_active").eq("organization_id", room).eq("user_id", userId).maybeSingle();
+  if (error) fail("read membership", error.message);
+  if (data && !(data as { is_active: boolean }).is_active) throw new ActionError("member_inactive");
 }
 
 /** Creates the Auth user for a claim of the acting room (no password; the issue binds it). */
@@ -191,7 +210,8 @@ async function roomRefs(svc: Svc, ids: string[]): Promise<RoomRef[]> {
  * gets a claim, an account and a link; a half-done invite of the same room is
  * finished; a platform admin who ticks "Add existing account" takes an
  * existing account over (locked down, new link; again even for an existing
- * membership). Throws ActionError: already_member, invite_unavailable,
+ * membership, which is kept as it is, and only while it is active). Throws
+ * ActionError: already_member, member_inactive, invite_unavailable,
  * invite_platform_admin, invite_existing_account, invite_pending_elsewhere,
  * invite_account_mismatch, invite_retry, invite_failed.
  */
@@ -203,10 +223,11 @@ export async function invite(svc: Svc, req: InviteRequest): Promise<InviteOutcom
   const decision = inviteDecision({ account: facts.account, room, actor: actor.kind, addExisting: actor.kind === "platform" && req.addExisting });
 
   const finish = async (userId: string, kind: InviteKind, previous: string | null, url: string): Promise<InviteOutcome> => {
-    const memberId = await membership(svc, req, userId);
-    if (kind !== "takeover") return { kind, memberId, userId, inviteLink: url, voided: false, firstInvitedBy: null, otherRooms: [] };
+    const m = await membership(svc, req, userId);
+    const base = { kind, memberId: m.id, userId, inviteLink: url, existingMember: m.existing };
+    if (kind !== "takeover") return { ...base, voided: false, firstInvitedBy: null, otherRooms: [] };
     const [first] = previous && previous !== room ? await roomRefs(svc, [previous]) : [];
-    return { kind, memberId, userId, inviteLink: url, voided: true, firstInvitedBy: first ?? null, otherRooms: await roomRefs(svc, facts.account.rooms.filter((r) => r !== room)) };
+    return { ...base, voided: true, firstInvitedBy: first ?? null, otherRooms: await roomRefs(svc, facts.account.rooms.filter((r) => r !== room)) };
   };
 
   switch (decision.kind) {
@@ -230,6 +251,7 @@ export async function invite(svc: Svc, req: InviteRequest): Promise<InviteOutcom
     }
     case "takeover": {
       const userId = facts.userId!;
+      if (facts.account.rooms.includes(room)) await assertActiveIfMember(svc, room, userId);
       const { url, previous } = await issue(svc, { userId, room, actor, purpose: "invite" });
       return finish(userId, "takeover", previous, url);
     }

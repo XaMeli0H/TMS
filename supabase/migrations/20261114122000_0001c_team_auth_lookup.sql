@@ -28,6 +28,16 @@
 -- accepted before one step can still be running at the next. The ages are
 -- passed in by the server and checked here under row locks.
 --
+-- Lock order, in every function here: the auth.users row first, then the
+-- invite_claims row. (invite_prepare and invite_finish find the claim by its
+-- link hash without a lock, lock the user, then lock and re-read the claim.)
+-- One order means a Continue racing a new issue waits instead of deadlocking.
+--
+-- Times: link_issued_at and prepared_at are stamped, and ages compared, with
+-- clock_timestamp() read after the locks are held, never with now() (the
+-- transaction's start): a step that waited on a lock must not count the wait
+-- as part of δ.
+--
 -- "Pending" for a room means its claim is not enrolled. An account without a
 -- claim (seeded, bootstrapped) is established. Everything here is for the
 -- service key only; anon and authenticated get no privilege on the table or
@@ -134,8 +144,26 @@ begin
 end;
 $$;
 
+-- Every sign-in route but email and password goes, with anything pending: MFA
+-- factors, other identities, the phone, pending email and phone changes. Run at
+-- the issue and again at both Continue steps: a session that was still being
+-- created at the issue could set up a change before it is ended.
+create or replace function public.invite_strip_routes(p_user_id uuid)
+returns void
+language plpgsql volatile security definer set search_path = '' as $$
+begin
+  delete from auth.mfa_factors f where f.user_id = p_user_id;
+  delete from auth.identities i where i.user_id = p_user_id and i.provider <> 'email';
+  update auth.users x
+     set phone = null, phone_confirmed_at = null, phone_change = '', phone_change_sent_at = null,
+         email_change = '', email_change_sent_at = null, email_change_confirm_status = 0
+   where x.id = p_user_id;
+end;
+$$;
+
 revoke all on function public.invite_end_sessions(uuid) from public, anon, authenticated, service_role;
 revoke all on function public.invite_random_password(uuid) from public, anon, authenticated, service_role;
+revoke all on function public.invite_strip_routes(uuid) from public, anon, authenticated, service_role;
 
 -- ── lookups ───────────────────────────────────────────────────────────────
 
@@ -322,18 +350,14 @@ begin
   -- Lock down: random password, ban, no sessions, tokens, factors, other routes, phone, pending changes.
   perform public.invite_random_password(u.id);
   perform public.invite_end_sessions(u.id);
-  delete from auth.mfa_factors f where f.user_id = u.id;
-  delete from auth.identities i where i.user_id = u.id and i.provider <> 'email';
-  update auth.users x
-     set banned_until = now() + interval '100 years',
-         phone = null, phone_confirmed_at = null, phone_change = '', phone_change_sent_at = null,
-         email_change = '', email_change_sent_at = null, email_change_confirm_status = 0
-   where x.id = u.id;
+  perform public.invite_strip_routes(u.id);
+  update auth.users x set banned_until = now() + interval '100 years' where x.id = u.id;
 
-  -- The claim, replaced (a claim never moves rooms by UPDATE).
+  -- The claim, replaced (a claim never moves rooms by UPDATE). The issue time
+  -- is the clock now, after the locks and the lockdown: δ counts from here.
   delete from public.invite_claims x where x.user_id = u.id or x.email = v_email or x.id = c.id;
   insert into public.invite_claims (email, user_id, organization_id, created_by, link_hash, link_issued_at)
-  values (v_email, u.id, p_org, p_by, p_link_hash, now());
+  values (v_email, u.id, p_org, p_by, p_link_hash, clock_timestamp());
 
   return query select c.organization_id;
 end;
@@ -348,21 +372,31 @@ returns table (status text, prepared_at timestamptz)
 language plpgsql volatile security definer set search_path = '' as $$
 declare
   c public.invite_claims%rowtype;
+  v_user uuid;
+  v_now timestamptz;
 begin
-  select * into c from public.invite_claims x where x.link_hash = p_link_hash for update;
+  -- Lock order: the user, then the claim (re-read under its lock: an issue
+  -- that committed meanwhile replaced it, and the old hash is then unknown).
+  select x.user_id into v_user from public.invite_claims x where x.link_hash = p_link_hash;
+  if v_user is null then
+    return query select 'invalid'::text, null::timestamptz; return;
+  end if;
+  perform 1 from auth.users u where u.id = v_user for update;
+  select * into c from public.invite_claims x where x.link_hash = p_link_hash and x.user_id = v_user for update;
   if not found then
     return query select 'invalid'::text, null::timestamptz; return;
   end if;
-  if now() - c.link_issued_at > make_interval(secs => p_max_age_s) then
+  v_now := clock_timestamp();
+  if v_now - c.link_issued_at > make_interval(secs => p_max_age_s) then
     return query select 'expired'::text, null::timestamptz; return;
   end if;
-  if now() - c.link_issued_at < make_interval(secs => p_min_age_s) then
+  if v_now - c.link_issued_at < make_interval(secs => p_min_age_s) then
     return query select 'too_young'::text, null::timestamptz; return;
   end if;
-  perform 1 from auth.users u where u.id = c.user_id for update;
   perform public.invite_end_sessions(c.user_id);
+  perform public.invite_strip_routes(c.user_id);
   update auth.users u set banned_until = now() + interval '100 years' where u.id = c.user_id;
-  update public.invite_claims x set prepared_at = coalesce(x.prepared_at, now()) where x.id = c.id
+  update public.invite_claims x set prepared_at = coalesce(x.prepared_at, clock_timestamp()) where x.id = c.id
   returning x.prepared_at into c.prepared_at;
   return query select 'ok'::text, c.prepared_at;
 end;
@@ -376,24 +410,33 @@ returns table (status text, user_id uuid, email text)
 language plpgsql volatile security definer set search_path = '' as $$
 declare
   c public.invite_claims%rowtype;
+  v_user uuid;
   v_email text;
+  v_now timestamptz;
 begin
-  select * into c from public.invite_claims x where x.link_hash = p_link_hash for update;
+  -- Lock order: the user, then the claim (re-read under its lock).
+  select x.user_id into v_user from public.invite_claims x where x.link_hash = p_link_hash;
+  if v_user is null then
+    return query select 'invalid'::text, null::uuid, null::text; return;
+  end if;
+  select lower(u.email) into v_email from auth.users u where u.id = v_user for update;
+  select * into c from public.invite_claims x where x.link_hash = p_link_hash and x.user_id = v_user for update;
   if not found then
     return query select 'invalid'::text, null::uuid, null::text; return;
   end if;
-  if now() - c.link_issued_at > make_interval(secs => p_max_age_s) then
+  v_now := clock_timestamp();
+  if v_now - c.link_issued_at > make_interval(secs => p_max_age_s) then
     return query select 'expired'::text, null::uuid, null::text; return;
   end if;
   if c.prepared_at is null then
     return query select 'not_prepared'::text, null::uuid, null::text; return;
   end if;
-  if now() - c.prepared_at < make_interval(secs => p_min_age_s) then
+  if v_now - c.prepared_at < make_interval(secs => p_min_age_s) then
     return query select 'too_young'::text, null::uuid, null::text; return;
   end if;
-  select lower(u.email) into v_email from auth.users u where u.id = c.user_id for update;
   perform public.invite_random_password(c.user_id);
   perform public.invite_end_sessions(c.user_id);
+  perform public.invite_strip_routes(c.user_id);
   update auth.users u set banned_until = null where u.id = c.user_id;
   update public.invite_claims x
      set link_hash = null, prepared_at = null, enroll_session_id = null

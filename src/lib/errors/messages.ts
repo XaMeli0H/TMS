@@ -40,6 +40,10 @@ const MESSAGES: Record<string, string> = {
   invite_retry: "Something changed while this was being saved. Try again.",
   invite_pending_elsewhere: "Another company's invite for this email is not finished yet. Try again later.",
   record_changed: "This was changed by someone else. Reload and try again.",
+  // Platform rooms (Task 8).
+  room_name_required: "Enter the room name.",
+  room_name_too_long: "Keep the room name under 120 characters.",
+  room_archived: "This room is archived. Restore it to enter it.",
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

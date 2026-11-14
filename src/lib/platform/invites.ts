@@ -30,7 +30,7 @@ export { LINK_TOKEN_RE } from "./invite-core";
 /**
  * Adds a person to a room and issues our one-time link (locks the account down
  * until the link is used). Throws ActionError: already_member,
- * invite_unavailable, invite_platform_admin, invite_existing_account,
+ * member_inactive, invite_unavailable, invite_platform_admin, invite_existing_account,
  * invite_pending_elsewhere, invite_account_mismatch, invite_retry, invite_failed.
  */
 export async function inviteToRoom(req: InviteRequest): Promise<InviteOutcome> {

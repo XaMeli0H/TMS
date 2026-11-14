@@ -1,0 +1,17 @@
+// Fills the LOCAL database with fictional demo data (npm run seed). Each step is
+// idempotent and returns what the next steps need; a second run creates nothing.
+// Later phases add their step below (master data, loads, telematics), taking
+// the results of the steps before it. See supabase/seed/README.md.
+import { openLocalSeed } from "./seed-steps/context";
+import { seedFoundation } from "./seed-steps/foundation";
+
+async function main() {
+  const seed = await openLocalSeed();
+  await seedFoundation(seed);
+  console.log(seed.summary());
+}
+
+main().catch((e: unknown) => {
+  console.error(`seed failed: ${e instanceof Error ? e.message : String(e)}`);
+  process.exit(1);
+});

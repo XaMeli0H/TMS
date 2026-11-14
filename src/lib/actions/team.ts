@@ -6,12 +6,13 @@ import { recordAuditEvent } from "@/lib/audit/log";
 import { assertModule } from "@/lib/auth/guards";
 import type { OrgSessionContext } from "@/lib/auth/session";
 import { errorMessage } from "@/lib/errors/messages";
-import { inviteToRoom, issueLinkForMember, type InviteOutcome } from "@/lib/platform/invites";
+import { inviteToRoom, issueLinkForMember } from "@/lib/platform/invites";
 import { checkGrant, sanitizeModuleAccess } from "@/lib/rights/access";
 import type { ModuleAccess } from "@/lib/rights/modules";
 import { cleanName, isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
 import { normalizeEmail, validateInvite } from "@/lib/team/invite";
+import { inviteAuditPayload, takeoverNotice } from "@/lib/team/invite-notice";
 import type { ActorKind } from "@/lib/team/invite-policy";
 import { canChangeMember, canIssueLink, cleanTitle, PLATFORM_ACTOR, type MemberRights } from "@/lib/team/rules";
 import type { OrganizationMember } from "@/types/database";
@@ -41,19 +42,6 @@ export type InviteResult = {
 export type UpdateMemberResult = { error?: string; field?: "title"; saved?: boolean };
 
 const TEAM_PATH = "/settings/team";
-
-/**
- * What the platform admin must know after a takeover (ruling S2): the old
- * credentials are gone, and where else the account lives, so a membership that
- * should not exist can be deactivated there. Room names only; never a link.
- */
-function takeoverNotice(o: InviteOutcome): string | undefined {
-  if (o.kind !== "takeover") return undefined;
-  const lines = ["This person must set a new password with this link. Earlier links, sessions and the earlier password no longer work, and the account stays locked until the link is used."];
-  if (o.firstInvitedBy) lines.push(`First invited by ${o.firstInvitedBy.name}.`);
-  if (o.otherRooms.length > 0) lines.push(`Also a member of ${o.otherRooms.map((r) => r.name).join(", ")}.`);
-  return lines.join(" ");
-}
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
 
@@ -184,13 +172,8 @@ export async function inviteMember(_p: unknown, form: FormData): Promise<InviteR
     entityType: "member",
     entityId: outcome.memberId,
     action: "member.invited",
-    payload: {
-      outcome: outcome.kind,
-      user_id: outcome.userId,
-      // Other rooms are named only in the notice to the platform admin: their ids are not written where this room's admins read.
-      credentials_voided: outcome.voided,
-      after: { is_owner: false, is_active: true, title: title.value, module_access: access },
-    },
+    // Other rooms are named only in the notice to the platform admin: their ids are not written where this room's admins read.
+    payload: inviteAuditPayload(outcome, { is_owner: false, is_active: true, title: title.value, module_access: access }),
   });
   const notice = takeoverNotice(outcome);
   return { inviteLink: outcome.inviteLink, ...(notice ? { notice } : {}) };

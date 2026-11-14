@@ -316,6 +316,9 @@ async function inviteClaimsCase(ctx) {
       ["invite_enroll", { p_user_id: u.ownerA.id, p_session_id: u.ownerA.id }],
       ["invite_end_sessions", { p_user_id: u.ownerA.id }],
       ["invite_random_password", { p_user_id: u.ownerA.id }],
+      ["invite_strip_routes", { p_user_id: u.ownerA.id }],
+      // The platform's cross-room list (0001d): service key only, a platform admin's own client included.
+      ["platform_room_list", { p_archived: false, p_q: "", p_sort: "name", p_desc: false, p_limit: 50, p_offset: 0 }],
     ];
     for (const [who, db] of [["member", u.memberA.db], ["owner", u.ownerA.db], ["platform admin", u.platform.db], ["anon", anon]]) {
       await check(`${who} cannot read invite_claims or its fingerprint column`, async () => {
