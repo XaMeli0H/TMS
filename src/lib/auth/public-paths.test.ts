@@ -36,4 +36,16 @@ describe("isPublicPath", () => {
     expect(isPublicPath("/DEV/ui", "development")).toBe(false);
     expect(isPublicPath("/Dev", "development")).toBe(false);
   });
+  it("opens the cron route as one exact path, in production too, and nothing else under /api/telematics", () => {
+    for (const env of ["production", "development", "test", undefined]) {
+      expect(isPublicPath("/api/telematics/sync", env)).toBe(true);
+      expect(isPublicPath("/api/telematics/sync/x", env)).toBe(false);
+      expect(isPublicPath("/api/telematics/sync/", env)).toBe(false);
+      expect(isPublicPath("/api/telematics/syncx", env)).toBe(false);
+      expect(isPublicPath("/api/telematics", env)).toBe(false);
+      expect(isPublicPath("/api/telematics/other", env)).toBe(false);
+      expect(isPublicPath("/api/TELEMATICS/sync", env)).toBe(false);
+      expect(isPublicPath("/api", env)).toBe(false);
+    }
+  });
 });

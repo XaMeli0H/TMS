@@ -25,10 +25,14 @@
 -- role itself can read vault.decrypted_secrets directly through SQL (Supabase
 -- grants it); that is accepted: the service key is the server's own key. A
 -- deleted room takes its secrets with it (organizations_drop_room_secrets).
+-- Vault's encryption key lives outside the database: on the local stack it is
+-- generated when the database container first starts, so recreating that
+-- container (a db reset does not) leaves stored local tokens unreadable and
+-- they must be pasted again; in the cloud the platform manages the key.
 --
 -- Positions and hours are a cache (replaced in place, no archived_at). An
 -- older fix never overwrites a newer one; nothing is written for a room whose
--- connection is absent or disabled; a row naming another room's truck or
+-- connection is absent or disabled, or whose room is archived; a row naming another room's truck or
 -- driver aborts the whole call (23503); malformed input aborts the whole call
 -- (22023 'invalid_rows: row <n>: <field>') before anything is written. Neither
 -- function touches loads: telematics never changes a load (10а.3).
@@ -451,9 +455,14 @@ begin
     end if;
   end loop;
 
-  -- Review Focus 4: nothing for a room whose connection is absent or off. FOR SHARE: a
-  -- concurrent disable waits for this call, and no call starts writing after it commits.
-  perform 1 from public.telematics_connections c where c.organization_id = p_org and c.is_enabled for share;
+  -- Review Focus 4: nothing for a room whose connection is absent or off, or whose room
+  -- is archived. FOR SHARE: a concurrent disable or archive waits for this call, and no
+  -- call starts writing after it commits.
+  perform 1
+     from public.telematics_connections c
+     join public.organizations o on o.id = c.organization_id
+    where c.organization_id = p_org and c.is_enabled and o.archived_at is null
+      for share of c, o;
   if not found then
     return 0;
   end if;
@@ -477,7 +486,8 @@ begin
       select (e.value ->> 'truck_id')::uuid as truck_id,
              (e.value ->> 'lat')::numeric as lat,
              (e.value ->> 'lng')::numeric as lng,
-             (e.value ->> 'heading_deg')::smallint as heading_deg,
+             -- Through numeric: the validator accepts a whole-valued decimal such as 359.0.
+             (e.value ->> 'heading_deg')::numeric::smallint as heading_deg,
              (e.value ->> 'speed_mph')::numeric as speed_mph,
              (e.value ->> 'odometer_mi')::numeric as odometer_mi,
              (e.value ->> 'located_at')::timestamptz as located_at,
@@ -538,7 +548,12 @@ begin
     end if;
   end loop;
 
-  perform 1 from public.telematics_connections c where c.organization_id = p_org and c.is_enabled for share;
+  -- Same gate as upsert_truck_positions.
+  perform 1
+     from public.telematics_connections c
+     join public.organizations o on o.id = c.organization_id
+    where c.organization_id = p_org and c.is_enabled and o.archived_at is null
+      for share of c, o;
   if not found then
     return 0;
   end if;
@@ -559,9 +574,10 @@ begin
     from (
       select (e.value ->> 'driver_id')::uuid as driver_id,
              e.value ->> 'duty_status' as duty_status,
-             (e.value ->> 'drive_remaining_min')::int as drive_remaining_min,
-             (e.value ->> 'shift_remaining_min')::int as shift_remaining_min,
-             (e.value ->> 'cycle_remaining_min')::int as cycle_remaining_min,
+             -- Through numeric: the validator accepts a whole-valued decimal such as 60.0.
+             (e.value ->> 'drive_remaining_min')::numeric::int as drive_remaining_min,
+             (e.value ->> 'shift_remaining_min')::numeric::int as shift_remaining_min,
+             (e.value ->> 'cycle_remaining_min')::numeric::int as cycle_remaining_min,
              (e.value ->> 'captured_at')::timestamptz as captured_at,
              e.ordinality as n
         from pg_catalog.jsonb_array_elements(p_rows) with ordinality e
@@ -842,6 +858,187 @@ begin
   if exists (select 1 from vault.secrets s where s.name like 'room:' || v_org::text || ':%') then
     raise exception '0009: a deleted room kept its secrets';
   end if;
+end $$;
+
+-- ── 9. Sync ────────────────────────────────────────────────────────────────
+-- The cron sweep and "Sync now" (src/lib/telematics/sync-core.ts) run with the
+-- service key across rooms, one room at a time. These three functions are its
+-- only handles on the connection row; only the service role may call them.
+-- A room counts as enabled when its connection is enabled and the room is not
+-- archived: the same rule as the write gate of the upsert functions above.
+
+-- The sweep's room list: enabled connections of live rooms, ordered by room.
+create or replace function public.telematics_enabled_rooms()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select c.organization_id
+    from public.telematics_connections c
+    join public.organizations o on o.id = c.organization_id
+   where c.is_enabled and o.archived_at is null
+   order by c.organization_id;
+$$;
+
+-- Claims room p_org for one sync run; true when this call got it. One update
+-- statement: of two racing calls the second waits for the first's row lock,
+-- re-reads the row and no longer matches, so exactly one wins. Refused while
+-- another run holds the claim (a claim older than 2 minutes counts as
+-- abandoned by a crashed run), while retry_after is ahead, and within 55
+-- seconds of the last successful sync (automatic) or 20 seconds ("Sync now").
+create or replace function public.claim_telematics_sync(p_org uuid, p_manual boolean default false)
+returns boolean
+language sql
+volatile
+security definer
+set search_path = ''
+as $$
+  with claimed as (
+    update public.telematics_connections c
+       set sync_started_at = pg_catalog.now()
+     where c.organization_id = p_org
+       and c.is_enabled
+       and exists (select 1 from public.organizations o where o.id = p_org and o.archived_at is null)
+       and (c.sync_started_at is null or c.sync_started_at < pg_catalog.now() - interval '2 minutes')
+       and (c.retry_after is null or c.retry_after <= pg_catalog.now())
+       and (coalesce(p_manual, false) or c.last_sync_at is null or c.last_sync_at < pg_catalog.now() - interval '55 seconds')
+       and (not coalesce(p_manual, false) or c.last_sync_at is null or c.last_sync_at < pg_catalog.now() - interval '20 seconds')
+    returning true
+  )
+  select exists (select 1 from claimed);
+$$;
+
+-- Ends a run of room p_org: releases the claim whatever happened. On success:
+-- last_sync_at = now, the error cleared, the feed cursor stored (a null or
+-- unusable cursor keeps the stored one). On failure: the code (one of the
+-- checked list, else 'internal') and the text, cleaned of control characters
+-- and cut to 300 characters, so a finish never fails on the table's checks;
+-- the cursor is kept. retry_after = now + p_retry_after_sec (0..3600) when
+-- given, else cleared. Capabilities are replaced only when given. The text is
+-- built by the caller from the code (syncErrorText), never from a provider.
+create or replace function public.finish_telematics_sync(
+  p_org uuid,
+  p_ok boolean,
+  p_code text,
+  p_error text,
+  p_cursor text,
+  p_retry_after_sec numeric,
+  p_capabilities jsonb
+)
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_ok boolean := coalesce(p_ok, false);
+  v_code text := case
+    when p_code in ('auth', 'licence', 'rate_limited', 'unavailable', 'bad_response', 'no_token', 'internal') then p_code
+    else 'internal' end;
+  v_error text := nullif(pg_catalog.btrim(pg_catalog.left(pg_catalog.regexp_replace(coalesce(p_error, ''), '[[:cntrl:]]+', ' ', 'g'), 300)), '');
+  v_cursor text := case when pg_catalog.length(p_cursor) between 1 and 2048 then p_cursor end;
+  v_wait numeric := case when p_retry_after_sec is null or p_retry_after_sec = 'NaN'::numeric then null
+                         else least(greatest(p_retry_after_sec, 0), 3600) end;
+begin
+  update public.telematics_connections c
+     set sync_started_at = null,
+         last_sync_at = case when v_ok then pg_catalog.now() else c.last_sync_at end,
+         last_error = case when v_ok then null else v_error end,
+         last_error_code = case when v_ok then null else v_code end,
+         feed_cursor = case when v_ok then coalesce(v_cursor, c.feed_cursor) else c.feed_cursor end,
+         retry_after = case when v_wait is null then null else pg_catalog.now() + v_wait * interval '1 second' end,
+         capabilities = coalesce(p_capabilities, c.capabilities)
+   where c.organization_id = p_org;
+end;
+$$;
+
+revoke all on function public.telematics_enabled_rooms() from public, anon, authenticated;
+revoke all on function public.claim_telematics_sync(uuid, boolean) from public, anon, authenticated;
+revoke all on function public.finish_telematics_sync(uuid, boolean, text, text, text, numeric, jsonb) from public, anon, authenticated;
+grant execute on function public.telematics_enabled_rooms() to service_role;
+grant execute on function public.claim_telematics_sync(uuid, boolean) to service_role;
+grant execute on function public.finish_telematics_sync(uuid, boolean, text, text, text, numeric, jsonb) to service_role;
+
+-- Self-tests of this section and of the review fixes, in a throwaway room.
+do $$
+declare
+  t text;
+  v_org uuid;
+  v_truck uuid;
+  v_driver uuid;
+  v_n int;
+  v_row record;
+begin
+  foreach t in array array['public.telematics_enabled_rooms()', 'public.claim_telematics_sync(uuid, boolean)',
+                           'public.finish_telematics_sync(uuid, boolean, text, text, text, numeric, jsonb)'] loop
+    if has_function_privilege('anon', t, 'execute') or has_function_privilege('authenticated', t, 'execute')
+       or has_function_privilege('public', t, 'execute') then
+      raise exception '0009: a client role may execute %', t;
+    end if;
+    if not has_function_privilege('service_role', t, 'execute') then
+      raise exception '0009: service_role cannot execute %', t;
+    end if;
+    if not exists (select 1 from pg_proc p where p.oid = t::regprocedure and p.prosecdef and p.proconfig @> array['search_path=""']) then
+      raise exception '0009: % must be security definer with search_path = ''''', t;
+    end if;
+  end loop;
+
+  insert into public.organizations (name) values ('0009 sync self-test') returning id into v_org;
+  insert into public.trucks (organization_id, unit_number) values (v_org, 'SYNCTEST1') returning id into v_truck;
+  insert into public.drivers (organization_id, driver_number, first_name, last_name) values (v_org, 'SYNCTEST1', 'Sync', 'Test') returning id into v_driver;
+  insert into public.telematics_connections (organization_id, provider, is_enabled) values (v_org, 'simulator', true);
+
+  -- Whole-valued decimals pass the validator and are stored (the cast goes through numeric).
+  v_n := public.upsert_truck_positions(v_org, ('[{"truck_id": "' || v_truck || '", "lat": 41.5, "lng": -88.1, "heading_deg": 359.0,
+    "located_at": "2026-01-01T15:00:00Z", "external_vehicle_id": "st1"}]')::jsonb);
+  if v_n <> 1 or (select p.heading_deg from public.truck_positions p where p.truck_id = v_truck) <> 359 then
+    raise exception '0009: a whole-valued decimal heading was not stored';
+  end if;
+  v_n := public.upsert_driver_hos(v_org, ('[{"driver_id": "' || v_driver || '", "duty_status": "driving", "drive_remaining_min": 60.0,
+    "shift_remaining_min": 120.00, "cycle_remaining_min": 3000.0, "captured_at": "2026-01-01T15:00:00Z"}]')::jsonb);
+  if v_n <> 1 or (select h.drive_remaining_min from public.driver_hos h where h.driver_id = v_driver) <> 60 then
+    raise exception '0009: whole-valued decimal minutes were not stored';
+  end if;
+
+  -- Claims: one per run; refused while held; finish releases it and stores the cursor on success only.
+  if v_org not in (select public.telematics_enabled_rooms()) then
+    raise exception '0009: an enabled room is not listed';
+  end if;
+  if not public.claim_telematics_sync(v_org) or public.claim_telematics_sync(v_org, true) then
+    raise exception '0009: claim is not exclusive';
+  end if;
+  perform public.finish_telematics_sync(v_org, false, 'rate_limited', 'Slow down', 'not-stored', 30, null);
+  select * into v_row from public.telematics_connections c where c.organization_id = v_org;
+  if v_row.sync_started_at is not null or v_row.last_error_code <> 'rate_limited' or v_row.feed_cursor is not null
+     or v_row.retry_after is null or public.claim_telematics_sync(v_org, true) then
+    raise exception '0009: a failed finish is wrong';
+  end if;
+  update public.telematics_connections set retry_after = null where organization_id = v_org;
+  if not public.claim_telematics_sync(v_org) then
+    raise exception '0009: claim refused after retry_after cleared';
+  end if;
+  perform public.finish_telematics_sync(v_org, true, null, null, 'cursor-1', null, '{"vehicles": 1, "gps": "available", "hos": "available"}');
+  select * into v_row from public.telematics_connections c where c.organization_id = v_org;
+  if v_row.sync_started_at is not null or v_row.last_sync_at is null or v_row.last_error_code is not null
+     or v_row.feed_cursor <> 'cursor-1' or v_row.capabilities ->> 'hos' <> 'available' then
+    raise exception '0009: a successful finish is wrong';
+  end if;
+
+  -- An archived room is not enabled anywhere.
+  update public.telematics_connections set last_sync_at = null where organization_id = v_org;
+  update public.organizations set archived_at = pg_catalog.now() where id = v_org;
+  if v_org in (select public.telematics_enabled_rooms()) or public.claim_telematics_sync(v_org, true)
+     or public.upsert_truck_positions(v_org, pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object(
+          'truck_id', v_truck, 'lat', 41.6, 'lng', -88.2, 'located_at', '2026-01-01T16:00:00Z', 'external_vehicle_id', 'st1'))) <> 0
+     or public.upsert_driver_hos(v_org, pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object(
+          'driver_id', v_driver, 'duty_status', 'off_duty', 'captured_at', '2026-01-01T16:00:00Z'))) <> 0 then
+    raise exception '0009: an archived room is still treated as enabled';
+  end if;
+
+  delete from public.organizations where id = v_org;
 end $$;
 
 commit;

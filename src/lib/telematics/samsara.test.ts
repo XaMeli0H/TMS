@@ -388,6 +388,134 @@ describe("Samsara driver: positions feed", () => {
     expect(expired.calls).toHaveLength(0);
   });
 
+  // Task 5: a feed request cut off by the run's deadline keeps what was read.
+  const timeoutError = () => new DOMException("The operation was aborted due to timeout", "TimeoutError");
+  /** A clock the test moves by hand: each reply sets the time its request ended at. */
+  function manualClock(budgetMs: number) {
+    const clock = { t: 0 };
+    return { clock, deadline: deadlineIn(budgetMs, () => clock.t) };
+  }
+
+  it("returns the pages read and their cursor when the deadline cuts off a later feed request", async () => {
+    const { clock, deadline } = manualClock(15_000);
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+    const { d, calls } = harness({
+      [FEED]: [
+        () => {
+          clock.t = 8_000;
+          return json(fx("stats-feed-page-1"));
+        },
+        () => {
+          clock.t = 15_000;
+          throw timeoutError();
+        },
+      ],
+    });
+    try {
+      const r = await d.getPositions({ after: "stored", deadline });
+      expect(calls).toHaveLength(2);
+      // The second request's timeout was the 7 s left of the deadline, not the 10 s per-request timeout.
+      expect(timeoutSpy.mock.calls.map((c) => c[0])).toEqual([10_000, 7_000]);
+      expect(r.cursor).toBe("page1-end");
+      expect(r.positions.map((p) => p.externalId).sort()).toEqual(["281474977075001", "281474977075002"]);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
+  it("also keeps what was read when the deadline cuts off reading a later page's body", async () => {
+    const { clock, deadline } = manualClock(15_000);
+    const broken = () => {
+      clock.t = 15_000;
+      const body = new ReadableStream({
+        pull(c) {
+          c.error(timeoutError());
+        },
+      });
+      return new Response(body, { status: 200, headers: { "content-type": "application/json" } });
+    };
+    const { d } = harness({
+      [FEED]: [
+        () => {
+          clock.t = 8_000;
+          return json(fx("stats-feed-page-1"));
+        },
+        broken,
+      ],
+    });
+    expect((await d.getPositions({ deadline })).cursor).toBe("page1-end");
+  });
+
+  it("aborted by the deadline before any page was processed still throws", async () => {
+    for (const after of [null, "stored"]) {
+      const { clock, deadline } = manualClock(5_000);
+      const { d, calls } = harness({
+        [FEED]: [
+          () => {
+            clock.t = 5_000;
+            throw timeoutError();
+          },
+        ],
+      });
+      expect((await caught(d.getPositions({ after, deadline }))).kind).toBe("unavailable");
+      // No restart without the cursor: a cut-off is not a refused cursor.
+      expect(calls).toHaveLength(1);
+    }
+  });
+
+  it("aborted by the 10-second timeout still throws, and so does a network error inside the deadline", async () => {
+    const { clock, deadline } = manualClock(50_000);
+    const slow = harness({
+      [FEED]: [
+        () => {
+          clock.t = 1_000;
+          return json(fx("stats-feed-page-1"));
+        },
+        () => {
+          clock.t = 11_000; // 10 s later: the request's own timeout, with 39 s of the run left
+          throw timeoutError();
+        },
+      ],
+    });
+    expect((await caught(slow.d.getPositions({ deadline }))).kind).toBe("unavailable");
+
+    const near = manualClock(15_000);
+    const network = harness({
+      [FEED]: [
+        () => {
+          near.clock.t = 8_000;
+          return json(fx("stats-feed-page-1"));
+        },
+        () => {
+          near.clock.t = 9_000; // inside the deadline: not a cut-off
+          throw new TypeError("fetch failed");
+        },
+      ],
+    });
+    expect((await caught(network.d.getPositions({ deadline: near.deadline }))).kind).toBe("unavailable");
+  });
+
+  it("other calls still throw when the deadline cuts them off after a page", async () => {
+    const page = (cursor: string) => json({ data: [{ id: `v-${cursor}` }], pagination: { endCursor: cursor, hasNextPage: true } });
+    for (const path of [VEHICLES, CLOCKS]) {
+      const { clock, deadline } = manualClock(15_000);
+      const { d } = harness({
+        [path]: [
+          () => {
+            clock.t = 8_000;
+            return page("c1");
+          },
+          () => {
+            clock.t = 15_000;
+            throw timeoutError();
+          },
+        ],
+      });
+      const p = path === VEHICLES ? d.listVehicles({ deadline }) : d.getHosClocks!({ deadline });
+      expect((await caught(p)).kind).toBe("unavailable");
+    }
+  });
+
   it("never loops forever on a feed that keeps saying hasNextPage", async () => {
     const page = (cursor: string) => json({ data: [], pagination: { endCursor: cursor, hasNextPage: true } });
 

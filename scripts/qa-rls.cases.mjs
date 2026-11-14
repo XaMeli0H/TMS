@@ -95,6 +95,9 @@ export const CASES = [
   { table: "truck_positions", module: "dispatch", custom: liveTruckListCase, sweep: true },
   { table: "driver_hos", module: "dispatch", custom: driverHosCase, sweep: true },
   // ── end Phase 3 Task 1 ──
+  // ── Phase 3 Task 5: sync claims, the room list, archived rooms, whole-valued decimals ──
+  { table: "telematics_connections", module: "admin", custom: telematicsSyncCase, sweep: true },
+  // ── end Phase 3 Task 5 ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -3046,3 +3049,192 @@ async function liveTruckListCase(ctx) {
   }
 }
 // ── end Phase 3 Task 1 ──
+
+// ── Phase 3 Task 5 ──
+// The sync's own functions, service role only: claim_telematics_sync (one
+// atomic update: two racing sweeps give the room to one; an abandoned claim
+// expires after 2 minutes; automatic runs at most once a minute, "Sync now"
+// after 20 seconds; nothing while retry_after is ahead), finish_telematics_sync
+// (releases the claim; stores the cursor only on success; error text cleaned),
+// telematics_enabled_rooms (the sweep's room list). An archived room is not
+// enabled anywhere: not listed, not claimed, not written to. And the review fix:
+// a whole-valued decimal (359.0, 60.0) is accepted by the upsert functions.
+
+const claimRpc = (db, org, manual) => db.rpc("claim_telematics_sync", manual === undefined ? { p_org: org } : { p_org: org, p_manual: manual });
+const finishRpc = (db, org, o = {}) =>
+  db.rpc("finish_telematics_sync", {
+    p_org: org,
+    p_ok: o.ok ?? true,
+    p_code: o.code ?? null,
+    p_error: o.error ?? null,
+    p_cursor: o.cursor ?? null,
+    p_retry_after_sec: o.retryAfterSec ?? null,
+    p_capabilities: o.capabilities ?? null,
+  });
+const SYNC_COLUMNS = "is_enabled, last_sync_at, last_error, last_error_code, capabilities, feed_cursor, sync_started_at, retry_after";
+
+/** POST a raw JSON text to an rpc with the service key: JSON.stringify would write 359.0 as 359. */
+async function rawServiceRpc(fn, bodyText) {
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const res = await fetch(`${process.env.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+    method: "POST",
+    headers: { apikey: key, Authorization: `Bearer ${key}`, "content-type": "application/json" },
+    body: bodyText,
+  });
+  const body = await res.json().catch(() => null);
+  return res.ok ? { data: body, error: null } : { data: null, error: { code: body?.code ?? String(res.status), message: body?.message ?? "" } };
+}
+
+async function telematicsSyncCase(ctx) {
+  const { svc, anon, A, u, check } = ctx;
+  const { denied, rows, equals } = ctx.expect;
+  const T = "telematics_connections";
+  const state = async (org) => tmMust(await svc.from(T).select(SYNC_COLUMNS).eq("organization_id", org).single(), "read sync state");
+  const setState = async (org, patch) => tmMust(await svc.from(T).update(patch).eq("organization_id", org).select("organization_id").single(), "set sync state");
+  const ago = (sec) => new Date(Date.now() - sec * 1000).toISOString();
+  const fresh = { sync_started_at: null, retry_after: null, last_sync_at: null, last_error: null, last_error_code: null, feed_cursor: null };
+  const roomsOf = async () => {
+    const res = await svc.rpc("telematics_enabled_rooms");
+    if (res.error) throw new Error(`rooms: ${res.error.code} ${res.error.message}`);
+    return res.data.map((r) => (typeof r === "string" ? r : Object.values(r)[0]));
+  };
+
+  await tmConnection(svc, A, true);
+  await setState(A, fresh);
+  let C = null;
+  try {
+    await check("two racing claims give the room to exactly one", async () => {
+      const results = await Promise.all([claimRpc(svc, A), claimRpc(svc, A), claimRpc(svc, A, true)]);
+      for (const r of results) if (r.error) throw new Error(`${r.error.code} ${r.error.message}`);
+      const won = results.filter((r) => r.data === true).length;
+      if (won !== 1) throw new Error(`${won} claims won`);
+      if ((await state(A)).sync_started_at === null) throw new Error("claim not recorded");
+    });
+    await check("a held claim refuses another, automatic or manual", async () => {
+      equals(await claimRpc(svc, A), false);
+      equals(await claimRpc(svc, A, true), false);
+    });
+    await check("finish after a 429 releases the claim, records the error and blocks claims for the delay; the cursor is kept", async () => {
+      await setState(A, { feed_cursor: "kept-cursor" });
+      equals(await finishRpc(svc, A, { ok: false, code: "rate_limited", error: "Samsara asked us to slow down. The next sync waits and tries again.", cursor: "not-stored", retryAfterSec: 60 }), null);
+      const s = await state(A);
+      if (s.sync_started_at !== null || s.last_error_code !== "rate_limited" || s.feed_cursor !== "kept-cursor" || s.last_sync_at !== null) throw new Error(JSON.stringify(s));
+      const wait = Date.parse(s.retry_after) - Date.now();
+      if (wait < 50_000 || wait > 70_000) throw new Error(`retry_after in ${wait} ms`);
+      equals(await claimRpc(svc, A), false);
+      equals(await claimRpc(svc, A, true), false);
+    });
+    await check("a successful finish stores the time, the cursor and capabilities and clears the error", async () => {
+      await setState(A, { retry_after: null });
+      equals(await claimRpc(svc, A), true);
+      equals(await finishRpc(svc, A, { cursor: "cur-2", capabilities: { vehicles: 3, gps: "available", hos: "not_licensed" } }), null);
+      const s = await state(A);
+      if (s.sync_started_at !== null || s.last_sync_at === null || s.last_error !== null || s.last_error_code !== null || s.feed_cursor !== "cur-2" || s.retry_after !== null)
+        throw new Error(JSON.stringify(s));
+      if (JSON.stringify(s.capabilities) !== JSON.stringify({ gps: "available", hos: "not_licensed", vehicles: 3 })) throw new Error(JSON.stringify(s.capabilities));
+    });
+    await check("an automatic sync waits a minute, Sync now 20 seconds", async () => {
+      equals(await claimRpc(svc, A), false);
+      equals(await claimRpc(svc, A, true), false);
+      await setState(A, { last_sync_at: ago(30) });
+      equals(await claimRpc(svc, A), false);
+      equals(await claimRpc(svc, A, true), true);
+      equals(await finishRpc(svc, A), null);
+      await setState(A, { last_sync_at: ago(60) });
+      equals(await claimRpc(svc, A), true);
+      equals(await finishRpc(svc, A), null);
+    });
+    await check("a claim abandoned by a crashed run expires after 2 minutes, not before", async () => {
+      await setState(A, { sync_started_at: ago(60), last_sync_at: null });
+      equals(await claimRpc(svc, A), false);
+      await setState(A, { sync_started_at: ago(121) });
+      equals(await claimRpc(svc, A), true);
+      equals(await finishRpc(svc, A), null);
+    });
+    await check("finish without a cursor keeps the stored one; a failed finish keeps it too", async () => {
+      await setState(A, { feed_cursor: "c-keep" });
+      equals(await finishRpc(svc, A), null);
+      equals(await finishRpc(svc, A, { ok: false, code: "unavailable", error: "Samsara is not answering. The next sync will try again.", cursor: "c-new" }), null);
+      if ((await state(A)).feed_cursor !== "c-keep") throw new Error("cursor changed");
+    });
+    await check("finish cleans what the checks refuse: an unknown code is internal, control characters and length are cut", async () => {
+      equals(await finishRpc(svc, A, { ok: false, code: "teapot", error: `line one\nline two ${"x".repeat(400)}` }), null);
+      const s = await state(A);
+      if (s.last_error_code !== "internal" || /[\n\r]/.test(s.last_error) || s.last_error.length !== 300 || s.sync_started_at !== null) throw new Error(JSON.stringify(s));
+      equals(await finishRpc(svc, A, { ok: false, code: "auth", error: "" }), null);
+      const s2 = await state(A);
+      if (s2.last_error_code !== "auth" || s2.last_error !== null) throw new Error(JSON.stringify(s2));
+      equals(await finishRpc(svc, A, { ok: false, code: "rate_limited", error: "x", retryAfterSec: -5 }), null);
+      if (Date.parse((await state(A)).retry_after) > Date.now() + 5_000) throw new Error("negative delay stored ahead");
+      await setState(A, { retry_after: null });
+    });
+    await check("a disabled connection is neither claimed nor listed; enabled again, it is", async () => {
+      await setState(A, fresh);
+      await tmConnection(svc, A, false);
+      equals(await claimRpc(svc, A), false);
+      equals(await claimRpc(svc, A, true), false);
+      if ((await roomsOf()).includes(A)) throw new Error("disabled room listed");
+      await tmConnection(svc, A, true);
+      if (!(await roomsOf()).includes(A)) throw new Error("enabled room not listed");
+    });
+    await check("the room list is ordered and holds only enabled connections", async () => {
+      const ids = await roomsOf();
+      if (JSON.stringify(ids) !== JSON.stringify([...ids].sort())) throw new Error(`not ordered: ${ids}`);
+      const enabled = tmMust(await svc.from(T).select("organization_id").eq("is_enabled", true), "enabled rows").map((r) => r.organization_id);
+      for (const id of ids) if (!enabled.includes(id)) throw new Error(`${id} listed but not enabled`);
+    });
+    await check("an archived room is not enabled anywhere: not listed, not claimed, not written to (review fix)", async () => {
+      C = tmMust(await svc.from("organizations").insert({ name: `qa-rls sync C ${Date.now()}` }).select("id").single(), "room C").id;
+      await tmConnection(svc, C, true);
+      const truck = await tmFixture.truck(svc, C);
+      const driver = await tmFixture.driver(svc, C);
+      if (!(await roomsOf()).includes(C)) throw new Error("C not listed while live");
+      equals(await upPositions(svc, C, [tmFix(truck.id, "2026-01-14T15:00:00Z")]), 1);
+      tmMust(await svc.from("organizations").update({ archived_at: new Date().toISOString() }).eq("id", C).select("id").single(), "archive C");
+      if ((await roomsOf()).includes(C)) throw new Error("archived room listed");
+      equals(await claimRpc(svc, C), false);
+      equals(await claimRpc(svc, C, true), false);
+      equals(await upPositions(svc, C, [tmFix(truck.id, "2026-01-14T16:00:00Z")]), 0);
+      equals(await upHos(svc, C, [tmHos(driver.id, "2026-01-14T16:00:00Z")]), 0);
+      const p = tmMust(await svc.from("truck_positions").select("located_at").eq("organization_id", C).eq("truck_id", truck.id).single(), "C position");
+      if (!tmSame(p.located_at, "2026-01-14T15:00:00Z")) throw new Error("archived room written");
+      rows(await svc.from("driver_hos").select("id").eq("organization_id", C), 0);
+    });
+    await check("whole-valued decimals (heading 359.0, minutes 60.0) are accepted and stored as whole numbers (review fix)", async () => {
+      const truck = await tmFixture.truck(svc, A);
+      const driver = await tmFixture.driver(svc, A);
+      const pos = await rawServiceRpc(
+        "upsert_truck_positions",
+        `{"p_org":"${A}","p_rows":[{"truck_id":"${truck.id}","lat":41.8781,"lng":-87.6298,"heading_deg":359.0,"speed_mph":55.0,"located_at":"2026-01-14T15:00:00Z","external_vehicle_id":"v1"}]}`,
+      );
+      equals(pos, 1);
+      const hos = await rawServiceRpc(
+        "upsert_driver_hos",
+        `{"p_org":"${A}","p_rows":[{"driver_id":"${driver.id}","duty_status":"driving","drive_remaining_min":60.0,"shift_remaining_min":120.00,"cycle_remaining_min":3000.0,"captured_at":"2026-01-14T15:00:00Z"}]}`,
+      );
+      equals(hos, 1);
+      const p = tmMust(await svc.from("truck_positions").select("heading_deg").eq("organization_id", A).eq("truck_id", truck.id).single(), "read heading");
+      const h = tmMust(await svc.from("driver_hos").select("drive_remaining_min, shift_remaining_min").eq("organization_id", A).eq("driver_id", driver.id).single(), "read minutes");
+      if (p.heading_deg !== 359 || h.drive_remaining_min !== 60 || h.shift_remaining_min !== 120) throw new Error(JSON.stringify([p, h]));
+      // A fraction is still refused.
+      denied(
+        await rawServiceRpc(
+          "upsert_truck_positions",
+          `{"p_org":"${A}","p_rows":[{"truck_id":"${truck.id}","lat":41.8781,"lng":-87.6298,"heading_deg":359.5,"located_at":"2026-01-14T16:00:00Z","external_vehicle_id":"v1"}]}`,
+        ),
+        ["22023"],
+      );
+    });
+    await check("no client may call the three sync functions (42501)", async () => {
+      for (const db of [u.ownerA.db, u.adminA.db, u.viewerA.db, u.platform.db, anon]) {
+        denied(await claimRpc(db, A));
+        denied(await finishRpc(db, A, { ok: false, code: "internal", error: "x" }));
+        denied(await db.rpc("telematics_enabled_rooms"));
+      }
+    });
+  } finally {
+    await setState(A, fresh);
+    if (C) tmMust(await svc.from("organizations").delete().eq("id", C).select("id"), "delete room C");
+  }
+}
+// ── end Phase 3 Task 5 ──

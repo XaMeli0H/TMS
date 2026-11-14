@@ -1,0 +1,166 @@
+import { ACTIVE_STATUSES } from "@/lib/loads/model";
+import { boundTo, fakeAdmin } from "./testing/fake-admin";
+import { loadSimWorld } from "./world";
+
+const A = "00000000-0000-4000-8000-0000000000aa";
+const B = "00000000-0000-4000-8000-0000000000bb";
+
+type Row = Record<string, unknown>;
+
+/** One room's rows; ids carry the room's letter, so rows of the other room are easy to spot. */
+function room(org: string, p: string): Record<string, Row[]> {
+  const load = (id: string, status: string, truck: string, driver: string, extra: Row = {}): Row => ({
+    id: `${p}-${id}`,
+    organization_id: org,
+    status,
+    truck_id: `${p}-${truck}`,
+    driver_id: `${p}-${driver}`,
+    archived_at: null,
+    updated_at: "2026-11-14T12:00:00Z",
+    loaded_mi: null,
+    empty_mi: null,
+    delivered_at: null,
+    ...extra,
+  });
+  const stop = (id: string, loadId: string, sequence: number, stop_type: string, place: string, extra: Row = {}): Row => ({
+    id: `${p}-${id}`,
+    organization_id: org,
+    load_id: `${p}-${loadId}`,
+    sequence,
+    stop_type,
+    place_id: `${p}-${place}`,
+    arrived_at: null,
+    departed_at: null,
+    ...extra,
+  });
+  return {
+    trucks: [
+      { id: `${p}-t2`, organization_id: org, unit_number: "102", vin: "1FUJGLDR5CLBP8834", archived_at: null },
+      { id: `${p}-t1`, organization_id: org, unit_number: "101", vin: null, archived_at: null },
+      { id: `${p}-t9`, organization_id: org, unit_number: "909", vin: null, archived_at: "2026-10-01T00:00:00Z" },
+    ],
+    drivers: [
+      { id: `${p}-d1`, organization_id: org, driver_number: "D1", first_name: "Dana", last_name: "Reyes", archived_at: null },
+      { id: `${p}-d2`, organization_id: org, driver_number: "D2", first_name: "Lee", last_name: "Park", archived_at: null },
+      { id: `${p}-d9`, organization_id: org, driver_number: "D9", first_name: "Old", last_name: "Hand", archived_at: "2026-10-01T00:00:00Z" },
+    ],
+    equipment_assignments: [
+      { id: `${p}-a1`, organization_id: org, driver_id: `${p}-d1`, asset_type: "truck", truck_id: `${p}-t1`, trailer_id: null, ended_at: null },
+      // Ended, and a trailer: neither gives d2 a truck.
+      { id: `${p}-a2`, organization_id: org, driver_id: `${p}-d2`, asset_type: "truck", truck_id: `${p}-t2`, trailer_id: null, ended_at: "2026-11-01T00:00:00Z" },
+      { id: `${p}-a3`, organization_id: org, driver_id: `${p}-d2`, asset_type: "trailer", truck_id: null, trailer_id: `${p}-r1`, ended_at: null },
+    ],
+    loads: [
+      load("l1", "en_route_to_receiver", "t1", "d2"),
+      load("l2", "booked", "t2", "d1"),
+      load("l3", "delivered", "t1", "d1", { loaded_mi: 250.5, empty_mi: 20, delivered_at: "2026-11-10T18:00:00Z" }),
+      load("l4", "delivered", "t1", "d1", { loaded_mi: 100, empty_mi: null, delivered_at: "2026-11-12T18:00:00Z" }),
+      load("l5", "delivered", "t2", "d2", { loaded_mi: 80, empty_mi: 5, delivered_at: "2026-11-11T18:00:00Z" }),
+      load("l6", "cancelled", "t2", "d2"),
+      load("l7", "assigned", "t2", "d2", { archived_at: "2026-11-13T00:00:00Z" }),
+      load("l8", "delivered", "t2", "d2", { loaded_mi: 999, empty_mi: 999, delivered_at: "2026-11-13T18:00:00Z", archived_at: "2026-11-13T19:00:00Z" }),
+    ],
+    load_stops: [
+      stop("s12", "l1", 2, "delivery", "pl3"),
+      stop("s11", "l1", 1, "pickup", "pl2", { arrived_at: "2026-11-14T08:00:00Z", departed_at: "2026-11-14T09:00:00Z" }),
+      stop("s31", "l3", 1, "pickup", "pl1"),
+      stop("s32", "l3", 2, "delivery", "pl2"),
+      stop("s41", "l4", 1, "pickup", "pl2"),
+      stop("s42", "l4", 2, "delivery", "pl4"),
+      stop("s43", "l4", 3, "delivery", "pl1"),
+      stop("s51", "l5", 1, "pickup", "pl1"),
+      stop("s52", "l5", 2, "delivery", "pl3"),
+    ],
+    places: [
+      { id: `${p}-pl1`, organization_id: org, lat: 41.8781, lng: -87.6298 },
+      { id: `${p}-pl2`, organization_id: org, lat: 39.7684, lng: -86.1581 },
+      { id: `${p}-pl3`, organization_id: org, lat: 39.9612, lng: -82.9988 },
+      { id: `${p}-pl4`, organization_id: org, lat: null, lng: null },
+    ],
+    load_status_events: [
+      { id: `${p}-e1`, organization_id: org, load_id: `${p}-l1`, field: "status", to_status: "en_route_to_shipper", occurred_at: "2026-11-14T06:00:00Z" },
+      // A step back and forward again: the latest start counts.
+      { id: `${p}-e2`, organization_id: org, load_id: `${p}-l1`, field: "status", to_status: "en_route_to_shipper", occurred_at: "2026-11-14T06:30:00Z" },
+      { id: `${p}-e3`, organization_id: org, load_id: `${p}-l1`, field: "status", to_status: "en_route_to_receiver", occurred_at: "2026-11-14T09:00:00Z" },
+      { id: `${p}-e4`, organization_id: org, load_id: `${p}-l1`, field: "billing_status", to_status: "not_ready", occurred_at: "2026-11-14T07:00:00Z" },
+    ],
+  };
+}
+
+function both(): Record<string, Row[]> {
+  const a = room(A, "aa");
+  const b = room(B, "bb");
+  return Object.fromEntries(Object.keys(a).map((k) => [k, [...a[k], ...b[k]]]));
+}
+
+describe("loadSimWorld", () => {
+  it("binds every read to the room and fills startedAt, lastDrops and odometerBaseMi", async () => {
+    const d = fakeAdmin({ tables: both() });
+    const world = await loadSimWorld(d.client, A);
+
+    expect(d.queries.length).toBeGreaterThanOrEqual(6);
+    for (const q of d.queries) {
+      expect(boundTo(q, A), `${q.table} ${JSON.stringify(q.ops)}`).toBe(true);
+      // Paged, with an explicit order.
+      expect(q.ops.some((o) => o.name === "order"), q.table).toBe(true);
+      expect(q.ops.some((o) => o.name === "range"), q.table).toBe(true);
+    }
+    expect(d.rpcs).toEqual([]);
+    expect(JSON.stringify(world)).not.toContain("bb-");
+
+    expect(world.trucks).toEqual([
+      { id: "aa-t1", unit_number: "101", vin: null },
+      { id: "aa-t2", unit_number: "102", vin: "1FUJGLDR5CLBP8834" },
+    ]);
+    expect(world.drivers).toEqual([
+      { id: "aa-d1", driver_number: "D1", name: "Dana Reyes", truckId: "aa-t1" },
+      { id: "aa-d2", driver_number: "D2", name: "Lee Park", truckId: null },
+    ]);
+    expect(world.loads).toEqual([
+      {
+        truckId: "aa-t1",
+        driverId: "aa-d2",
+        status: "en_route_to_receiver",
+        startedAt: "2026-11-14T06:30:00Z",
+        stops: [
+          { lat: 39.7684, lng: -86.1581, arrived_at: "2026-11-14T08:00:00Z", departed_at: "2026-11-14T09:00:00Z" },
+          { lat: 39.9612, lng: -82.9988, arrived_at: null, departed_at: null },
+        ],
+      },
+    ]);
+    // t1: l4 is the latest delivery; its last delivery stop is pl1. t2: l5 (l8 is archived).
+    expect(world.lastDrops).toEqual({ "aa-t1": { lat: 41.8781, lng: -87.6298 }, "aa-t2": { lat: 39.9612, lng: -82.9988 } });
+    expect(world.odometerBaseMi).toEqual({ "aa-t1": 370.5, "aa-t2": 85 });
+  });
+
+  it("reads loads only in the active statuses, and stops by sequence", async () => {
+    const d = fakeAdmin({ tables: both() });
+    await loadSimWorld(d.client, A);
+    const active = d.queries.find((q) => q.table === "loads" && q.ops.some((o) => o.name === "in" && o.args[0] === "status"));
+    expect(active?.ops.find((o) => o.name === "in")?.args[1]).toEqual([...ACTIVE_STATUSES]);
+    const stops = d.queries.filter((q) => q.table === "load_stops");
+    for (const q of stops) expect(q.ops.filter((o) => o.name === "order").map((o) => o.args[0])).toEqual(["load_id", "sequence"]);
+  });
+
+  it("never reads the owner-rights views (they return nothing to the service role)", async () => {
+    const d = fakeAdmin({ tables: both() });
+    await loadSimWorld(d.client, A);
+    expect(d.queries.map((q) => q.table).filter((t) => t.endsWith("_list"))).toEqual([]);
+  });
+
+  it("skips a delivered load's drop without coordinates, and a room with nothing yields an empty world", async () => {
+    const t = room(A, "aa");
+    t.load_stops = t.load_stops.filter((s) => s.id !== "aa-s43"); // l4's last delivery is now pl4 (no coordinates)
+    const world = await loadSimWorld(fakeAdmin({ tables: t }).client, A);
+    expect(world.lastDrops["aa-t1"]).toBeUndefined();
+
+    const empty = Object.fromEntries(Object.keys(t).map((k) => [k, [] as Row[]]));
+    expect(await loadSimWorld(fakeAdmin({ tables: empty }).client, A)).toEqual({ trucks: [], drivers: [], loads: [], lastDrops: {}, odometerBaseMi: {} });
+  });
+
+  it("throws (no partial world) when a read fails", async () => {
+    const t = room(A, "aa");
+    delete (t as Record<string, unknown>).places;
+    await expect(loadSimWorld(fakeAdmin({ tables: t }).client, A)).rejects.toThrow();
+  });
+});

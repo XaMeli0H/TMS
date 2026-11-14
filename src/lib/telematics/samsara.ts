@@ -10,6 +10,9 @@
 //   no-store and a timeout bounded by TELEMATICS_FETCH_TIMEOUT_MS and the deadline.
 // - One bounded wait on 429, never a retry loop. Every pager has a page cap and
 //   stops on an empty or repeated cursor and at the deadline.
+// - A feed request cut off by the run's deadline after at least one page keeps
+//   the pages read and their cursor (a backlog longer than one run still
+//   advances); cut off before any page, or by the 10 s timeout, it throws.
 // - Samsara reports metres and milliseconds; they are converted here.
 
 import { deadlineIn, SYNC_BUDGET_MS, TELEMATICS_FETCH_TIMEOUT_MS, type Deadline } from "./budget";
@@ -135,6 +138,22 @@ function parseRetryAfter(v: string | null, now: Date): number | null {
   return Math.min(sec, MAX_RETRY_AFTER_SEC);
 }
 
+/**
+ * A request cut off because the run's deadline ran out (not the 10-second
+ * per-request timeout). Still an `unavailable` TelematicsError to every caller;
+ * only the feed walk tells it apart, to keep the pages it has already read.
+ */
+class DeadlineCut extends TelematicsError {
+  constructor() {
+    super("unavailable");
+  }
+}
+
+/** The request's timeout was the deadline's remainder, and the deadline has now run out. */
+function cutByDeadline(deadline: Deadline | undefined, boundByDeadline: boolean): boolean {
+  return boundByDeadline && deadline !== undefined && deadline.expired();
+}
+
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -223,21 +242,27 @@ export function createSamsaraDriver(
   /** No call runs without a deadline: the caller's, else a whole sync budget from now. */
   const budget = (d: Deadline | undefined): Deadline => d ?? deadlineIn(SYNC_BUDGET_MS, () => now().getTime());
 
-  async function send(href: string, deadline?: Deadline): Promise<Response> {
+  /** Whether a request sent now gets the deadline's remainder as its timeout (less than the per-request one). */
+  const boundBy = (deadline?: Deadline) => deadline !== undefined && deadline.remainingMs() < TELEMATICS_FETCH_TIMEOUT_MS;
+
+  async function send(href: string, deadline?: Deadline): Promise<{ res: Response; bound: boolean }> {
     const timeoutMs = deadline
       ? Math.max(1, Math.min(TELEMATICS_FETCH_TIMEOUT_MS, deadline.remainingMs()))
       : TELEMATICS_FETCH_TIMEOUT_MS;
+    const bound = boundBy(deadline);
     try {
-      return await fetchFn(href, {
+      const res = await fetchFn(href, {
         method: "GET",
         headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
         redirect: "error",
         cache: "no-store",
         signal: AbortSignal.timeout(timeoutMs),
       });
+      return { res, bound };
     } catch {
       // Network failure, timeout or refused redirect. The original error is
       // dropped on purpose: its message may quote a header or a URL.
+      if (cutByDeadline(deadline, bound)) throw new DeadlineCut();
       throw new TelematicsError("unavailable");
     }
   }
@@ -252,7 +277,7 @@ export function createSamsaraDriver(
     for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
     if (url.origin !== base) throw new TelematicsError("bad_response");
 
-    let res = await send(url.href, deadline);
+    let { res, bound } = await send(url.href, deadline);
     if (res.status === 429) {
       const said = parseRetryAfter(res.headers.get("retry-after"), now());
       const waitSec = said ?? DEFAULT_RETRY_AFTER_SEC;
@@ -264,7 +289,7 @@ export function createSamsaraDriver(
         throw new TelematicsError("rate_limited", { status: 429, retryAfterSec: said ?? undefined });
       }
       await sleep(waitMs);
-      res = await send(url.href, deadline);
+      ({ res, bound } = await send(url.href, deadline));
       if (res.status === 429) {
         const again = parseRetryAfter(res.headers.get("retry-after"), now());
         discard(res);
@@ -285,6 +310,8 @@ export function createSamsaraDriver(
     try {
       text = await res.text();
     } catch {
+      // The body read shares the request's timeout signal.
+      if (cutByDeadline(deadline, bound)) throw new DeadlineCut();
       throw new TelematicsError("unavailable");
     }
     let body: unknown;
@@ -324,11 +351,20 @@ export function createSamsaraDriver(
     maxPages: number,
     deadline: Deadline | undefined,
     onPage: (p: Page) => void,
+    keepOnCut = false,
   ): Promise<string | null> {
     let cursor = start;
     for (let i = 0; i < maxPages; i++) {
       if (deadline?.expired()) break;
-      const page = await getPage(path, cursor ? { ...params, after: cursor } : params, deadline);
+      let page: Page;
+      try {
+        page = await getPage(path, cursor ? { ...params, after: cursor } : params, deadline);
+      } catch (e) {
+        // The run's deadline cut off a later page: keep the pages already read
+        // and their cursor, so a backlog longer than one run still advances.
+        if (keepOnCut && i > 0 && e instanceof DeadlineCut) break;
+        throw e;
+      }
       onPage(page);
       if (page.endCursor === "") break; // nothing to continue from; keep the previous cursor
       const repeated = page.endCursor === cursor;
@@ -381,7 +417,7 @@ export function createSamsaraDriver(
 
     let cursor: string | null;
     try {
-      cursor = await walk(FEED_PATH, { types: FEED_TYPES }, after, MAX_FEED_PAGES, deadline, onPage);
+      cursor = await walk(FEED_PATH, { types: FEED_TYPES }, after, MAX_FEED_PAGES, deadline, onPage, true);
     } catch (e) {
       // A stored cursor the feed refuses (expired, or from another org): start
       // again once from the latest stats. The docs do not say which 4xx that
@@ -391,7 +427,7 @@ export function createSamsaraDriver(
         e instanceof TelematicsError && e.kind === "bad_response" && e.status !== null && e.status >= 400 && e.status <= 499;
       if (!(after && pagesRead === 0 && refused)) throw e;
       acc = new Map();
-      cursor = await walk(FEED_PATH, { types: FEED_TYPES }, null, MAX_FEED_PAGES, deadline, onPage);
+      cursor = await walk(FEED_PATH, { types: FEED_TYPES }, null, MAX_FEED_PAGES, deadline, onPage, true);
     }
 
     const positions: TelematicsPosition[] = [];

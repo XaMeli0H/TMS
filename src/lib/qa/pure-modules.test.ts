@@ -13,7 +13,16 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import ts from "typescript";
 
-const EXTRA_PURE = ["src/lib/masterdata/expiry.ts", "src/lib/masterdata/pg-errors.ts", "src/lib/masterdata/diff.ts", "src/lib/masterdata/types.ts"];
+const EXTRA_PURE = [
+  "src/lib/masterdata/expiry.ts",
+  "src/lib/masterdata/pg-errors.ts",
+  "src/lib/masterdata/diff.ts",
+  "src/lib/masterdata/types.ts",
+  // Phase 3 Task 5: the seed (tsx) runs the sync with its own service client.
+  "src/lib/telematics/sync-core.ts",
+  "src/lib/telematics/secret-store.ts",
+  "src/lib/telematics/sync-plan.ts",
+];
 const SERVER_PACKAGES = new Set(["server-only", "next/headers", "next/cache"]);
 
 type Read = (path: string) => string | null;

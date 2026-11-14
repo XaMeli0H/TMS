@@ -76,6 +76,16 @@ const MESSAGES: Record<string, string> = {
   // driver_inactive and asset_archived: one key each, defined in the Phase 2 block above.
   assignment_conflict: "This driver's equipment changed at the same moment. Reload and try again.",
   // ── end Phase 1 Task 4 ──
+  // ── Phase 3 Task 5: telematics sync (stored as last_error, built from the code, never from a provider) ──
+  telematics_auth: "Samsara did not accept the token. Create a new read-only API token and paste it here.",
+  telematics_licence: "Samsara data is not licensed, or the token lacks access.",
+  telematics_rate_limited: "Samsara asked us to slow down. The next sync waits and tries again.",
+  telematics_unavailable: "Samsara is not answering. The next sync will try again.",
+  telematics_bad_response: "Samsara sent an answer we could not read.",
+  telematics_no_token: "Paste a Samsara API token to connect.",
+  telematics_internal: "The sync failed. The next sync will try again.",
+  telematics_cooldown: "A sync just ran. Try again in a few seconds.",
+  // ── end Phase 3 Task 5 ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */
