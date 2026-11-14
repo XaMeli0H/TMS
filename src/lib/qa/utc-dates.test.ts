@@ -16,7 +16,8 @@
 // What it catches, exactly (fix round 1, ruling 5): `.toISOString()` or
 // `.toJSON()` cut to the day in the same expression (slice/substring/substr
 // to 10, or split("T") taking the first part); the same ISO string kept in a
-// variable and cut later; the local getters and `.toDateString()`; and
+// variable and cut later (the initialiser may span lines, as in
+// `new Date()` and `.toISOString()` on two lines); the local getters and `.toDateString()`; and
 // `.toLocaleDateString(…)` without `timeZone`; and, in non-test code under
 // src/, `.toLocaleTimeString(…)` and `Intl.DateTimeFormat(…)` without
 // `timeZone`, and `.toLocaleString(…)` with a date or time option
@@ -57,7 +58,7 @@ function localeDateWithoutZone(text: string): boolean {
  * `const iso = d.toISOString(); … iso.slice(0, 10)` (or substring/substr, or split("T")).
  */
 function storedIsoCut(text: string): boolean {
-  for (const m of text.matchAll(/\b(?:const|let|var)\s+(\w+)\s*(?::[^=;]+)?=[^;\n]*\.to(?:ISOString|JSON)\(\s*\)\s*;?/g)) {
+  for (const m of text.matchAll(/\b(?:const|let|var)\s+(\w+)\s*(?::[^=;]+)?=[^;]*?\.to(?:ISOString|JSON)\(\s*\)\s*;?/g)) {
     const name = m[1];
     const cut = new RegExp(`\\b${name}\\s*\\??\\.\\s*(?:(?:slice|substring|substr)\\(\\s*0\\s*,\\s*10\\s*\\)|split\\(\\s*["'\`]T["'\`]\\s*\\))`);
     if (cut.test(text.slice((m.index ?? 0) + m[0].length))) return true;
@@ -135,6 +136,7 @@ describe("the pattern itself (non-vacuity)", () => {
     expect(serverDate("const iso = new Date().toISOString();\nconst day = iso.slice(0, 10);")).toBe(true);
     expect(serverDate("let s: string = d.toISOString();\nreturn s.substring(0,10);")).toBe(true);
     expect(serverDate('const iso = d.toISOString();\nconst [day] = iso.split("T");')).toBe(true);
+    expect(serverDate("const iso = new Date()\n  .toISOString();\nconst day = iso.slice(0, 10);")).toBe(true);
     expect(serverDate("const iso = d.toISOString();\nreturn { at: iso };")).toBe(false);
     expect(serverDate("const iso = d.toISOString();\nother.slice(0, 10);")).toBe(false);
   });

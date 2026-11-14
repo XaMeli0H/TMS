@@ -15,9 +15,13 @@
 // or an inline style attribute. Interface copy ("Trailer color: red", label="Color: Black") is not
 // a finding.
 // What it cannot see: a colour assembled at run time (`"r" + "ed"`, a variable passed to style),
-// a named colour in an unquoted style value built from a variable, a style object whose colour
-// key is not at the start of an entry, and a `<style>` block inside an .svg or .html file (only
-// its inline style attributes are read). Hex, colour functions and palette classes are matched
+// a named colour in an unquoted style value built from a variable, and a style object whose
+// colour key is not at the start of an entry.
+// Fix round 2: CSS text inside other files is read as CSS again — the body of a <style> block
+// (also a template inside <style>{`…`}</style>), a css`…` template and a cssText value — and an
+// unquoted HTML colour attribute (<font color=red>) and a named colour in a branch of a style
+// value (`cond ? "red" : …`, `c ?? "red"`, `c || "red"`) count. Not seen: CSS in a template with
+// another tag (styled.div`…`) or in a plain string passed elsewhere (setAttribute("style", …)). Hex, colour functions and palette classes are matched
 // anywhere in the text, so they can still flag copy that contains, for example, "#fff".
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -84,16 +88,39 @@ const ATTR_PROPS = "fill|stroke|color|stop-color|stopColor|flood-color|floodColo
 
 /** CSS files: a declaration (after `{`, `;` or at a line start) whose value names a colour. Comments are removed first. */
 const NAMED_CSS = new RegExp(`(?:^|[{;])\\s*(?:${CSS_PROPS})\\s*:[^;{}]*?\\b${NAMES}`, "im");
-/** Code: a style-object entry (after `{`, `,`, `;`, `(` or at a line start) whose quoted value names a colour. */
-const NAMED_OBJECT = new RegExp(`(?:^|[{,;(])\\s*["']?(?:${OBJECT_PROPS})["']?\\s*:\\s*["'\`](?:[^"'\`]*\\s)?${NAMES}`, "im");
+/**
+ * Code: a style-object entry (after `{`, `,`, `;`, `(` or at a line start) whose value has a quoted
+ * string naming a colour: directly, or as a branch of `?:` or after `??` / `||` (fix round 2, item 2;
+ * the value may not cross a `,`, `;`, a brace or a line end).
+ */
+const NAMED_OBJECT = new RegExp(`(?:^|[{,;(])\\s*["']?(?:${OBJECT_PROPS})["']?\\s*:[^,;{}\\n]*?["'\`](?:[^"'\`]*\\s)?${NAMES}`, "im");
 /** Code, SVG and HTML: a colour attribute set to a named colour (`fill="tomato"`, `stroke={"black"}`). */
 const NAMED_ATTR = new RegExp(`(?<![-\\w])(?:${ATTR_PROPS})\\s*=\\s*\\{?\\s*["'\`](?:[^"'\`]*\\s)?${NAMES}`, "i");
+/** An unquoted HTML colour attribute: `<font color=red>` (fix round 2, item 1). No space around `=`, so `const color = red` is not one. */
+const NAMED_ATTR_UNQUOTED = new RegExp(`(?<![-\\w.])(?:${ATTR_PROPS})=${NAMES}`, "i");
 /** An inline style attribute string: `style="color: red"`. */
 const NAMED_STYLE_ATTR = new RegExp(`\\bstyle\\s*=\\s*["'](?:[^"']*[;\\s])?(?:${CSS_PROPS})\\s*:[^;"']*?\\b${NAMES}`, "i");
 
+/** CSS declarations read as CSS (comments removed). */
+const cssNamed = (css: string) => NAMED_CSS.test(css.replace(/\/\*[\s\S]*?\*\//g, " "));
+
+/**
+ * CSS text inside a non-CSS file (fix round 2, item 1): the body of a `<style>…</style>` block
+ * (in .tsx that includes a template literal inside `<style>{`…`}</style>`), a `css`-tagged
+ * template, and a string, template or object value given to `cssText`.
+ */
+function embeddedCss(s: string): string[] {
+  const out: string[] = [];
+  for (const m of s.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)) out.push(m[1]);
+  for (const m of s.matchAll(/\bcss\s*`([^`]*)`/g)) out.push(m[1]);
+  for (const m of s.matchAll(/\bcssText["']?\s*(?:\+?=|:)\s*(["'`])((?:(?!\1)[\s\S])*)\1/g)) out.push(m[2]);
+  return out;
+}
+
 function namedColour(s: string, file: string): boolean {
-  if (/\.css$/.test(file)) return NAMED_CSS.test(s.replace(/\/\*[\s\S]*?\*\//g, " "));
-  return NAMED_OBJECT.test(s) || NAMED_ATTR.test(s) || NAMED_STYLE_ATTR.test(s);
+  if (/\.css$/.test(file)) return cssNamed(s);
+  if (embeddedCss(s).some(cssNamed)) return true;
+  return NAMED_OBJECT.test(s) || NAMED_ATTR.test(s) || NAMED_ATTR_UNQUOTED.test(s) || NAMED_STYLE_ATTR.test(s);
 }
 // `#` not preceded by a word character or `&` (HTML entities such as &#39;).
 const HEX = /(?<![&\w])#[0-9a-fA-F]{3,8}\b/;
@@ -215,6 +242,21 @@ describe("the patterns themselves (non-vacuity)", () => {
     ["a second property of a style object", 'style={{ fontSize: 12, color: "red" }}'],
     ["an svg file's attribute", '<svg><rect fill="red" /></svg>', "x.svg"],
     ["an inline style attribute", '<div style="color: red"></div>', "x.html"],
+    // ── fix round 2, item 1: CSS text inside a non-CSS file ──
+    ["a style block in a tsx file", "<style>{`.x { color: red; }`}</style>"],
+    ["a style block in an svg file", "<svg><style>\n  .a { fill: tomato }\n</style></svg>", "x.svg"],
+    ["a style block in an html file", "<style type=\"text/css\">body { background: white; }</style>", "x.html"],
+    ["a css-tagged template", "const s = css`\n  border: 1px solid gray;\n`;"],
+    ["cssText assigned in js", 'el.style.cssText = "color: red; margin: 0";', "x.js"],
+    ["cssText appended in ts", "el.style.cssText += `background: black`;", "x.ts"],
+    ["cssText in an object", "Object.assign(el.style, { cssText: 'outline: 1px solid navy' });", "x.ts"],
+    ["an unquoted html colour attribute", "<font color=red>x</font>", "x.html"],
+    ["a quoted html bgcolor", '<td bgcolor="white">x</td>', "x.html"],
+    // ── fix round 2, item 2: a named colour in a branch of a style value ──
+    ["a ternary's first branch", 'style={{ background: cond ? "red" : "var(--bg)" }}'],
+    ["a ternary's second branch", 'style={{ background: cond ? "var(--bg)" : "white" }}'],
+    ["after ??", 'style={{ color: c ?? "red" }}'],
+    ["after ||", "style={{ borderColor: c || 'black' }}"],
   ];
   it.each(bad)("flags %s", (_n, sample, file) => {
     expect(violation(sample, file)).toBe(true);
@@ -249,6 +291,12 @@ describe("the patterns themselves (non-vacuity)", () => {
     ["copy in a string", 'const hint = "Paint color: white";'],
     ["copy in a message", 'const m = { unit_color: "Trailer color: red" };'],
     ["a css comment", "/* color: red was the old value */\na { color: var(--bad); }", "x.css"],
+    // ── fix round 2: interface copy still passes ──
+    ["copy as a placeholder", '<Input placeholder="Color: red" />'],
+    ["copy in html", "<p>Trailer color: red</p>", "x.html"],
+    ["a style block of tokens", "<style>{`.x { color: var(--bad); }`}</style>"],
+    ["a ternary of tokens", 'style={{ color: bad ? "var(--bad)" : "inherit" }}'],
+    ["a ternary of copy", 'const label = cond ? "Red truck" : "White trailer";'],
   ];
   it.each(ok)("allows %s", (_n, sample, file) => {
     expect(violation(sample, file)).toBe(false);
