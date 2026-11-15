@@ -1,6 +1,6 @@
 export type IconName =
   | "box" | "cal" | "pin" | "user" | "truck" | "trailer" | "building" | "flag" | "dollar" | "wallet" | "shield" | "wrench" | "chart" | "search" | "doc"
-  | "chevron-left" | "chevron-right" | "chevron-down" | "x" | "plus" | "check" | "sun" | "moon" | "more" | "settings" | "users" | "logout";
+  | "chevron-left" | "chevron-right" | "chevron-down" | "x" | "plus" | "check" | "sun" | "moon" | "more" | "settings" | "users" | "logout" | "sidebar";
 
 // The first 16 are the paths of the approved mockup's <symbol> set (16x16 grid).
 const PATHS: Record<IconName, React.ReactNode> = {
@@ -82,6 +82,12 @@ const PATHS: Record<IconName, React.ReactNode> = {
     <>
       <circle cx="6" cy="5.5" r="2.3" />
       <path d="M1.5 14c.5-2.4 2.3-3.7 4.5-3.7s4 1.3 4.5 3.7M10.5 3.4a2.3 2.3 0 0 1 0 4.2M12 10.5c1.2.5 2.1 1.6 2.5 3.5" />
+    </>
+  ),
+  sidebar: (
+    <>
+      <rect x="2" y="2.5" width="12" height="11" rx="2" />
+      <path d="M6 2.5v11" />
     </>
   ),
   logout: <path d="M6.5 2.5h-3v11h3M10 5.5L12.5 8 10 10.5M12.5 8h-7" />,

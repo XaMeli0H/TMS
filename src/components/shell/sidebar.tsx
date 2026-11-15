@@ -2,14 +2,16 @@
 
 import Link from "next/link";
 import { unstable_rethrow, usePathname } from "next/navigation";
-import { useOptimistic, useState, useTransition } from "react";
+import { useEffect, useOptimistic, useState, useTransition } from "react";
 import { cx } from "@/components/ui/cx";
 import { Icon } from "@/components/ui/icon";
 import { errorCode } from "@/lib/actions/action-error";
 import { setNavMode } from "@/lib/actions/shell";
 import { errorMessage } from "@/lib/errors/messages";
 import { activeNavKey, navModeFor, type NavGroup } from "@/lib/shell/nav";
+import type { ThemeChoice } from "@/lib/theme/theme";
 import { RoomSwitcher, type RoomChoice } from "./room-switcher";
+import { ThemeToggle } from "./theme-toggle";
 import { UserMenu } from "./user-menu";
 
 /**
@@ -21,6 +23,7 @@ export function Sidebar({
   groups,
   navMode,
   navCookie,
+  theme,
   user,
   room,
   rooms,
@@ -33,6 +36,8 @@ export function Sidebar({
    * rail on /live unless the user chose a mode.
    */
   navCookie?: string | null;
+  /** The saved theme choice; only the first paint of the theme button uses it. */
+  theme?: ThemeChoice;
   user: { name: string; email: string };
   room: RoomChoice | null;
   /** Rooms to switch between; the switcher shows only when there is somewhere else to go. */
@@ -62,6 +67,18 @@ export function Sidebar({
     });
   };
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "b") return;
+      const t = e.target;
+      if (t instanceof HTMLElement && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
+      e.preventDefault();
+      toggle();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
   return (
     <div
       data-nav={mode}
@@ -70,7 +87,19 @@ export function Sidebar({
         rail ? "w-[56px]" : "w-[192px]",
       )}
     >
-      <div className="whitespace-nowrap px-2.5 pt-1 pb-2 text-[15px] font-bold tracking-[-.02em] group-data-[nav=rail]/nav:px-0 group-data-[nav=rail]/nav:text-center">TMS</div>
+      <div className="flex items-center justify-between pb-2 pl-2.5 group-data-[nav=rail]/nav:justify-center group-data-[nav=rail]/nav:pl-0">
+        <span className="whitespace-nowrap text-[15px] font-bold tracking-[-.02em] group-data-[nav=rail]/nav:hidden">TMS</span>
+        <button
+          type="button"
+          onClick={toggle}
+          aria-label={rail ? "Expand menu" : "Collapse menu"}
+          title={rail ? "Expand menu" : "Collapse menu"}
+          aria-expanded={!rail}
+          className="inline-flex flex-none rounded-small border-0 bg-transparent p-1.5 text-text2 hover:bg-hover hover:text-text"
+        >
+          <Icon name="sidebar" />
+        </button>
+      </div>
       {canSwitch ? <RoomSwitcher current={room} rooms={rooms} /> : null}
 
       <nav aria-label="Main" className="flex flex-col gap-px">
@@ -115,25 +144,14 @@ export function Sidebar({
       ) : null}
       <div
         className={cx(
-          "flex items-center gap-1 border-t border-line pt-2.5 pr-0.5 pb-0.5 pl-2.5 group-data-[nav=rail]/nav:flex-col group-data-[nav=rail]/nav:border-0 group-data-[nav=rail]/nav:p-0",
+          "flex items-center gap-1 border-t border-line pt-2.5 pr-0.5 pb-0.5 pl-2.5 group-data-[nav=rail]/nav:flex-col-reverse group-data-[nav=rail]/nav:border-0 group-data-[nav=rail]/nav:p-0",
           !error && "mt-auto",
         )}
       >
         <div className="min-w-0 flex-1 group-data-[nav=rail]/nav:w-full">
           <UserMenu name={user.name} email={user.email} roomName={room?.name ?? null} />
         </div>
-        <button
-          type="button"
-          onClick={toggle}
-          aria-label={rail ? "Expand menu" : "Collapse menu"}
-          title={rail ? "Expand menu" : "Collapse menu"}
-          className={cx(
-            "inline-flex flex-none rounded-small border-0 bg-transparent p-1 hover:bg-hover hover:text-text group-data-[nav=rail]/nav:py-[7px]",
-            error ? "text-bad" : "text-muted",
-          )}
-        >
-          <Icon name={rail ? "chevron-right" : "chevron-left"} />
-        </button>
+        <ThemeToggle theme={theme} onError={setError} />
       </div>
     </div>
   );
