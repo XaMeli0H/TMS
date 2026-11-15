@@ -32,6 +32,8 @@ const MINUTE_MS = 60_000;
 export interface SimStop {
   lat: number | null;
   lng: number | null;
+  /** The place's "City, ST": the label of a truck parked there (R-2). Absent or null: none. */
+  label?: string | null;
   arrived_at: string | null;
   departed_at: string | null;
 }
@@ -60,8 +62,8 @@ export interface SimWorld {
   trucks: { id: string; unit_number: string; vin: string | null }[];
   drivers: { id: string; driver_number: string; name: string; truckId: string | null }[];
   loads: SimLoad[];
-  /** truckId → last delivery place of its latest delivered load. */
-  lastDrops: Record<string, { lat: number; lng: number }>;
+  /** truckId → last delivery place of its latest delivered load ("City, ST" in `label`). */
+  lastDrops: Record<string, { lat: number; lng: number; label?: string | null }>;
   /** truckId → miles accumulated on earlier loads (absent, non-finite or negative → 0). */
   odometerBaseMi?: Record<string, number>;
 }
@@ -95,14 +97,20 @@ function bearingDeg(a: LatLng, b: LatLng): number {
   return ((deg % 360) + 360) % 360;
 }
 
-function point(p: { lat: number | null; lng: number | null } | undefined): LatLng | null {
+/** A place with coordinates, and its label when it has one. */
+type Spot = LatLng & { label: string | null };
+
+function point(p: { lat: number | null; lng: number | null; label?: string | null } | undefined): Spot | null {
+  const label = typeof p?.label === "string" && p.label.trim() !== "" ? p.label.trim() : null;
   if (!p || !isLatLng(p)) return null;
-  return { lat: p.lat as number, lng: p.lng as number };
+  return { lat: p.lat as number, lng: p.lng as number, label };
 }
 
 /** What one truck is doing at `now`. */
 interface TruckState {
   at: LatLng | null;
+  /** The place the truck is parked at ("Chicago, IL"); null while driving or without one. */
+  label: string | null;
   speedMph: number;
   headingDeg: number | null;
   /** Road miles driven on the active load so far: completed legs plus the current one. */
@@ -115,8 +123,9 @@ interface TruckState {
 /** The current leg's part of a truck's state; completed legs are added by the caller. */
 type LegState = Omit<TruckState, "loadMiles"> & { legMiles: number };
 
-function parked(at: LatLng | null, duty: "on_duty" | "off_duty", legMiles = 0): LegState {
-  return { at, speedMph: 0, headingDeg: null, legMiles, duty, driveMin: SIM_DRIVE_MIN, shiftMin: SIM_SHIFT_MIN };
+function parked(at: Spot | null, duty: "on_duty" | "off_duty", legMiles = 0): LegState {
+  const spot = at ? { lat: at.lat, lng: at.lng } : null;
+  return { at: spot, label: at?.label ?? null, speedMph: 0, headingDeg: null, legMiles, duty, driveMin: SIM_DRIVE_MIN, shiftMin: SIM_SHIFT_MIN };
 }
 
 /** Road miles of a leg; 0 when either end lacks coordinates. */
@@ -129,7 +138,7 @@ function legRoadMiles(a: LatLng | null, b: LatLng | null): number {
  * the last drop to the first stop (only when there is a last drop), then stop
  * to stop.
  */
-function legsInto(load: SimLoad, lastDrop: LatLng | null, lastIdx: number): number {
+function legsInto(load: SimLoad, lastDrop: Spot | null, lastIdx: number): number {
   let miles = 0;
   for (let i = 0; i <= lastIdx && i < load.stops.length; i++) {
     const from = i === 0 ? lastDrop : point(load.stops[i - 1]);
@@ -138,7 +147,7 @@ function legsInto(load: SimLoad, lastDrop: LatLng | null, lastIdx: number): numb
   return miles;
 }
 
-function moving(load: SimLoad, currentIdx: number, lastDrop: LatLng | null, nowMs: number): LegState {
+function moving(load: SimLoad, currentIdx: number, lastDrop: Spot | null, nowMs: number): LegState {
   const dest = point(load.stops[currentIdx]);
   const prev = currentIdx > 0 ? load.stops[currentIdx - 1] : null;
   const origin = prev ? point(prev) : (lastDrop ?? point(load.stops[0]));
@@ -168,6 +177,7 @@ function moving(load: SimLoad, currentIdx: number, lastDrop: LatLng | null, nowM
   const driving = phase < SIM_DRIVE_MIN;
   return {
     at,
+    label: null,
     speedMph: driving ? SIM_SPEED_MPH : 0,
     headingDeg: driving ? bearingDeg(origin, dest) : null,
     legMiles: (SIM_SPEED_MPH * drivenMin) / 60,
@@ -177,7 +187,7 @@ function moving(load: SimLoad, currentIdx: number, lastDrop: LatLng | null, nowM
   };
 }
 
-function truckState(load: SimLoad | undefined, lastDrop: LatLng | null, nowMs: number): TruckState {
+function truckState(load: SimLoad | undefined, lastDrop: Spot | null, nowMs: number): TruckState {
   const done = (s: LegState, before: number): TruckState => {
     const { legMiles, ...rest } = s;
     return { ...rest, loadMiles: before + legMiles };
@@ -254,7 +264,7 @@ export function simulateFleet(
       speedMph: s.speedMph,
       odometerMi: Math.round(odometer * 10) / 10,
       locatedAt: stamp,
-      label: null,
+      label: s.label,
     });
   }
 

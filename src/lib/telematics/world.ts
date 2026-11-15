@@ -34,7 +34,7 @@ type StopRow = {
 };
 /** A room's load in assigned … at_receiver, with its first pickup (the truck-load rule's inputs). */
 export type ActiveLoad = ActiveLoadRow & { firstPickupAt: string | null };
-type PlaceRow = { id: string; lat: number | null; lng: number | null };
+type PlaceRow = { id: string; lat: number | null; lng: number | null; city: string | null; state: string | null };
 type EventRow = { id: string; load_id: string; occurred_at: string };
 
 function chunks<T>(items: readonly T[]): T[][] {
@@ -48,6 +48,13 @@ async function inChunks<T>(ids: readonly string[], read: (chunk: string[]) => Pr
   for (const c of chunks([...new Set(ids)])) out.push(...(await read(c)));
   return out;
 }
+
+/** "Chicago, IL": the label of a truck parked at the place (R-2); null without a city. */
+const placeLabel = (p: PlaceRow | undefined): string | null => {
+  const city = typeof p?.city === "string" ? p.city.trim() : "";
+  const state = typeof p?.state === "string" ? p.state.trim() : "";
+  return city ? (state ? `${city}, ${state}` : city) : null;
+};
 
 const num = (v: unknown): number | null => {
   const n = typeof v === "string" ? Number(v) : v;
@@ -157,7 +164,7 @@ export async function loadSimWorld(admin: SupabaseClient, organizationId: string
   const lastStops = await readStops(admin, org, lastIds, true);
 
   const places = await inChunks([...activeStops, ...lastStops].map((s) => s.place_id), (chunk) =>
-    readAll<PlaceRow>((from, to) => admin.from("places").select("id, lat, lng").eq("organization_id", org).in("id", chunk).order("id").range(from, to)),
+    readAll<PlaceRow>((from, to) => admin.from("places").select("id, lat, lng, city, state").eq("organization_id", org).in("id", chunk).order("id").range(from, to)),
   );
   const placeById = new Map(places.map((p) => [p.id, p]));
 
@@ -191,7 +198,7 @@ export async function loadSimWorld(admin: SupabaseClient, organizationId: string
   }
   const simStop = (s: StopRow): SimStop => {
     const p = placeById.get(s.place_id);
-    return { lat: num(p?.lat), lng: num(p?.lng), arrived_at: s.arrived_at, departed_at: s.departed_at };
+    return { lat: num(p?.lat), lng: num(p?.lng), label: placeLabel(p), arrived_at: s.arrived_at, departed_at: s.departed_at };
   };
   const loads: SimLoad[] = crewed.map((l) => ({
     id: l.id,
@@ -212,7 +219,7 @@ export async function loadSimWorld(admin: SupabaseClient, organizationId: string
     const p = drops.length ? placeById.get(drops[0].place_id) : undefined;
     const lat = num(p?.lat);
     const lng = num(p?.lng);
-    if (lat !== null && lng !== null) lastDrops[truckId] = { lat, lng };
+    if (lat !== null && lng !== null) lastDrops[truckId] = { lat, lng, label: placeLabel(p) };
   }
 
   const truckOfDriver = new Map<string, string>();

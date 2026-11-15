@@ -72,10 +72,10 @@ function room(org: string, p: string): Record<string, Row[]> {
       stop("s52", "l5", 2, "delivery", "pl3"),
     ],
     places: [
-      { id: `${p}-pl1`, organization_id: org, lat: 41.8781, lng: -87.6298 },
-      { id: `${p}-pl2`, organization_id: org, lat: 39.7684, lng: -86.1581 },
-      { id: `${p}-pl3`, organization_id: org, lat: 39.9612, lng: -82.9988 },
-      { id: `${p}-pl4`, organization_id: org, lat: null, lng: null },
+      { id: `${p}-pl1`, organization_id: org, lat: 41.8781, lng: -87.6298, city: "Chicago", state: "IL" },
+      { id: `${p}-pl2`, organization_id: org, lat: 39.7684, lng: -86.1581, city: "Indianapolis", state: "IN" },
+      { id: `${p}-pl3`, organization_id: org, lat: 39.9612, lng: -82.9988, city: "Columbus", state: "OH" },
+      { id: `${p}-pl4`, organization_id: org, lat: null, lng: null, city: "Nowhere", state: "KS" },
     ],
     load_status_events: [
       { id: `${p}-e1`, organization_id: org, load_id: `${p}-l1`, field: "status", to_status: "en_route_to_shipper", occurred_at: "2026-11-14T06:00:00Z" },
@@ -127,13 +127,14 @@ describe("loadSimWorld", () => {
         // loaded_mi and empty_mi are both null: the load adds nothing on delivery, so its odometer share is capped at 0.
         odometerMi: 0,
         stops: [
-          { lat: 39.7684, lng: -86.1581, arrived_at: "2026-11-14T08:00:00Z", departed_at: "2026-11-14T09:00:00Z" },
-          { lat: 39.9612, lng: -82.9988, arrived_at: null, departed_at: null },
+          { lat: 39.7684, lng: -86.1581, label: "Indianapolis, IN", arrived_at: "2026-11-14T08:00:00Z", departed_at: "2026-11-14T09:00:00Z" },
+          { lat: 39.9612, lng: -82.9988, label: "Columbus, OH", arrived_at: null, departed_at: null },
         ],
       },
     ]);
     // t1: l4 is the latest delivery; its last delivery stop is pl1. t2: l5 (l8 is archived).
-    expect(world.lastDrops).toEqual({ "aa-t1": { lat: 41.8781, lng: -87.6298 }, "aa-t2": { lat: 39.9612, lng: -82.9988 } });
+    // Each with its place's city and state: the label of a truck parked there (R-2).
+    expect(world.lastDrops).toEqual({ "aa-t1": { lat: 41.8781, lng: -87.6298, label: "Chicago, IL" }, "aa-t2": { lat: 39.9612, lng: -82.9988, label: "Columbus, OH" } });
     expect(world.odometerBaseMi).toEqual({ "aa-t1": 370.5, "aa-t2": 85 });
   });
 

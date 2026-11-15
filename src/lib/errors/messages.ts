@@ -137,6 +137,7 @@ const MESSAGES: Record<string, string> = {
   telematics_internal: "The sync failed. The next sync will try again.",
   // Phase 3 Task 6 ruling 3: the manual 20-second window (a refused "Sync now").
   telematics_cooldown: "Synced a moment ago. Try again in a few seconds.",
+  telematics_cooldown_tried: "Tried a moment ago. Try again in a few seconds.",
   // ── end Phase 3 Task 5 ──
   // ── Phase 3 Task 6: Settings → Telematics ──
   invalid_region: "Choose a Samsara region.",

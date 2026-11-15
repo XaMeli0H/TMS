@@ -195,7 +195,10 @@ describe("syncRefusalCode (why a manual claim was refused)", () => {
     expect(syncRefusalCode({ ...row, is_enabled: false }, NOW)).toBe("telematics_disabled");
     expect(syncRefusalCode({ ...row, last_error_code: "rate_limited", retry_after: "2026-11-14T20:11:00Z" }, NOW)).toBe("telematics_wait");
     // A pending wait binds a manual claim only after a 429.
-    expect(syncRefusalCode({ ...row, last_error_code: "auth", retry_after: "2026-11-14T20:20:00Z" }, NOW)).toBe("telematics_cooldown");
+    // After a failed attempt the cooldown does not claim a sync happened (R-9).
+    expect(syncRefusalCode({ ...row, last_error_code: "auth", retry_after: "2026-11-14T20:20:00Z" }, NOW)).toBe("telematics_cooldown_tried");
+    expect(syncRefusalCode({ ...row, last_error_code: "rate_limited", retry_after: "2026-11-14T20:09:00Z" }, NOW)).toBe("telematics_cooldown_tried");
+    expect(errorMessage("telematics_cooldown_tried")).toBe("Tried a moment ago. Try again in a few seconds.");
     expect(syncRefusalCode({ ...row, sync_started_at: "2026-11-14T20:09:00Z" }, NOW)).toBe("telematics_running");
     // An abandoned lease (over 2 minutes) no longer holds the room: the cooldown is the reason.
     expect(syncRefusalCode({ ...row, sync_started_at: "2026-11-14T20:07:00Z" }, NOW)).toBe("telematics_cooldown");

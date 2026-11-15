@@ -2,6 +2,7 @@
 //   ?tab=active&sort=-pickup&f.status=at_shipper,loaded&f.customer=Acme%2C+Inc.&f.pickup=2026-03-01..2026-03-31&q=tql&page=2&id=<uuid>
 // Everything read from the URL is validated against the screen's schema here, so
 // the resulting GridState is safe for a query builder (see GridState).
+import { formatDate } from "@/lib/format/datetime";
 import type { FilterDef, FilterSchema, GridSchema, GridState } from "./types";
 
 type Params = Record<string, string | string[] | undefined>;
@@ -46,6 +47,20 @@ export function filterSchemas(defs: FilterDef[]): FilterSchema[] {
     }
   }
   return defs.map((d) => (d.type === "enum" ? { key: d.key, type: "enum", values: d.options.map((o) => o.value) } : { key: d.key, type: d.type }));
+}
+
+/**
+ * A date filter's chip: "Nov 9, 2026 – Nov 13, 2026", "from Nov 9, 2026",
+ * "until Nov 13, 2026", "" without a range — each day as master data writes
+ * a plain date (formatDate); the URL keeps ISO (R-6). The range comes from
+ * parseGridState, so each side is a real date.
+ */
+export function dateRangeText(r: { from: string | null; to: string | null } | undefined): string {
+  if (!r) return "";
+  const day = (v: string) => (isIsoDate(v) ? formatDate(v) : v);
+  if (r.from && r.to) return `${day(r.from)} – ${day(r.to)}`;
+  if (r.from) return `from ${day(r.from)}`;
+  return r.to ? `until ${day(r.to)}` : "";
 }
 
 /** A real calendar date in YYYY-MM-DD form ("2026-02-30" is not one). */

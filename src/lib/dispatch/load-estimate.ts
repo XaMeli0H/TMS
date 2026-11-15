@@ -11,9 +11,10 @@
 //     the clock of whoever holds the truck on an equipment assignment — and
 //     only while current (isHosCurrent: at most STALE_HOS_MIN minutes old);
 //     otherwise the clock is unknown, exactly as for a driver without one;
-//   * the other active loads of the load's truck: a load that is not its
-//     truck's load (truck-load.ts) has no estimate of its own, it is
-//     "queued" behind the truck's load (fix wave C-1).
+//   * the other active loads of the load's truck: an assigned load that
+//     waits for its truck has no estimate of its own, it is "queued" behind
+//     another load of the truck (fix wave C-1). A load under way is never
+//     queued: a truck can haul several at once (R-4, see queuedBehind).
 //
 // Pure: the clock is a parameter.
 
@@ -21,10 +22,10 @@ import { ACTIVE_STATUSES } from "@/lib/loads/model";
 import { currentStopIndex } from "@/lib/loads/status-machine";
 import type { DriverHos, LoadListRow, LoadStopView, TruckPosition } from "@/types/database";
 import { estimateStop, isHosCurrent, type StopEstimate } from "./eta";
-import { truckLoadOf } from "./truck-load";
+import { isInTransit } from "./truck-load";
 
-/** What the truck-load rule needs of a load: its status, first pickup and truck. */
-export type TruckMate = Pick<LoadListRow, "id" | "load_number" | "status" | "truck_id" | "first_pickup_at">;
+/** What the queue rule needs of a truck's load: its status, first pickup, last delivery window and truck. */
+export type TruckMate = Pick<LoadListRow, "id" | "load_number" | "status" | "truck_id" | "first_pickup_at" | "last_delivery_at" | "last_delivery_end">;
 type LoadRef = Pick<LoadListRow, "id" | "status" | "driver_id" | "truck_id"> & Partial<Pick<LoadListRow, "load_number" | "first_pickup_at">>;
 type PositionRef = Pick<TruckPosition, "truck_id" | "lat" | "lng" | "located_at">;
 type ClockRef = Pick<DriverHos, "driver_id" | "drive_remaining_min" | "captured_at">;
@@ -52,25 +53,53 @@ export function knownDriveMin(load: Pick<LoadListRow, "driver_id">, hos: ClockRe
   return hos.drive_remaining_min;
 }
 
+/** An instant as ms, or `fallback` for a missing or unreadable one. */
+const ms = (iso: string | null | undefined, fallback: number) => {
+  const t = typeof iso === "string" ? Date.parse(iso) : Number.NaN;
+  return Number.isNaN(t) ? fallback : t;
+};
+
+/** Lower load number first ("2611-00031" before "2611-00035"); the id as the last, stable key. */
+const byNumber = (a: { id: string; load_number?: string | null }, b: { id: string; load_number?: string | null }) =>
+  (a.load_number ?? "").localeCompare(b.load_number ?? "", "en", { numeric: true }) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
 /**
- * The load its truck is on before this one, or null when this load is the
- * truck's load (or has no truck). `mates` are loads of any truck, this load
- * among them or not; only the active loads of this load's truck count.
+ * The load this one waits behind on its truck, or null when it does not wait
+ * (R-4). Never by which load was touched last:
+ *   * a load under way (en_route_to_shipper … at_receiver) never waits: a
+ *     truck can haul several loads at once, each keeps its own estimate;
+ *   * an assigned load on a truck with loads under way waits behind the one
+ *     whose last delivery window ends latest (its end, else its start; ties:
+ *     the lower load number);
+ *   * with none under way, the assigned load with the earliest first pickup
+ *     (ties: the lower load number) is the truck's load and the others wait
+ *     behind it.
+ * `mates` are loads of any truck, this load among them or not; only the
+ * active loads of this load's truck count.
  */
 export function queuedBehind(load: LoadRef, mates: readonly TruckMate[]): TruckMate | null {
-  if (load.truck_id === null || !isActive(load)) return null;
-  const same = mates.filter((m) => m.truck_id === load.truck_id && m.id !== load.id);
-  if (same.length === 0) return null;
-  const candidates = [{ id: load.id, status: load.status, firstPickupAt: load.first_pickup_at ?? null, mate: null }, ...same.map((m) => ({ id: m.id, status: m.status, firstPickupAt: m.first_pickup_at, mate: m }))];
-  return truckLoadOf(candidates)?.mate ?? null;
+  if (load.truck_id === null || load.status !== "assigned") return null;
+  const same = mates.filter((m) => m.truck_id === load.truck_id && m.id !== load.id && isActive(m));
+  const underWay = same.filter((m) => isInTransit(m.status));
+  if (underWay.length > 0) {
+    const ends = (m: TruckMate) => ms(m.last_delivery_end ?? m.last_delivery_at, Number.NEGATIVE_INFINITY);
+    return [...underWay].sort((a, b) => ends(b) - ends(a) || byNumber(a, b))[0];
+  }
+  const planned = same.filter((m) => m.status === "assigned");
+  if (planned.length === 0) return null;
+  const pickup = (m: { first_pickup_at?: string | null }) => ms(m.first_pickup_at, Number.POSITIVE_INFINITY);
+  const self = { id: load.id, load_number: load.load_number, first_pickup_at: load.first_pickup_at, mate: null };
+  const first = [self, ...planned.map((m) => ({ ...m, mate: m }))].sort((a, b) => pickup(a) - pickup(b) || byNumber(a, b))[0];
+  return first.mate;
 }
 
 /**
  * The estimate at the current stop of an active load; null for a load that is
  * not active (booked, delivered, cancelled) or has no current stop (no stops,
- * or every stop departed). `stops` are the load's own, in any order. A load
- * that is not its truck's load among `mates` (the truck's other active
- * loads) is "queued" behind that load, without an estimate of its own.
+ * or every stop departed). `stops` are the load's own, in any order. An
+ * assigned load that waits for its truck by queuedBehind among `mates` (the
+ * truck's other active loads) is "queued" behind the load queuedBehind names,
+ * without an estimate of its own; a load under way is never queued.
  */
 export function loadEstimate(i: {
   load: LoadRef;
@@ -100,8 +129,8 @@ export function loadEstimate(i: {
 /**
  * loadEstimate for many loads at once: positions keyed by truck, clocks by
  * driver (rows of other trucks or drivers are simply not looked at). The
- * truck-load rule sees `loads` and `mates` together (`mates`: the other
- * active loads of the same trucks, when `loads` is not all of them).
+ * queue rule (queuedBehind) sees `loads` and `mates` together (`mates`: the
+ * other active loads of the same trucks, when `loads` is not all of them).
  */
 export function loadEstimates(i: {
   loads: readonly (LoadRef & TruckMate)[];

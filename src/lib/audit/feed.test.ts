@@ -36,7 +36,8 @@ describe("changeLines", () => {
       new Map([["customer:c1", "Acme Feed"], ["customer:c2", "Harbor Mills"]]),
     );
     // Keys the load's map does not know are never printed by name (fix round 2, ruling 2).
-    expect(lines).toEqual(["Changed customer from Acme Feed to Harbor Mills", "Changed dispatcher, loaded miles estimate, stops and 2 other fields"]);
+    // The miles flag is told as what it means, never named as a field (R-1).
+    expect(lines).toEqual(["Changed customer from Acme Feed to Harbor Mills", "Loaded miles were entered by hand", "Changed dispatcher, stops and 2 other fields"]);
     for (const l of lines) expect(l).not.toMatch(RAW);
   });
 
@@ -221,5 +222,52 @@ describe("a load's update row cannot speak about status or billing (review I3)",
     for (const l of forged) expect(l).not.toMatch(/billing|paid|status|delivered/i);
     const mixed = feedLines({ action: "update", payload: { changes: { billing_status: { from: "not_ready", to: "paid" }, notes: { from: "a", to: "b" } } } }, LOAD_AUDIT_FIELDS);
     expect(mixed).toEqual(["Changed notes"]);
+  });
+});
+
+describe("an Edit load form that clears the crew, and the miles flags (R-1)", () => {
+  const names: RefNames = new Map([
+    ["driver:d1", "Curtis Pell"],
+    ["truck:t1", "1038"],
+    ["trailer:r1", "27728"],
+  ]);
+  const cleared = { driver_id: { from: "d1", to: null }, truck_id: { from: "t1", to: null }, trailer_id: { from: "r1", to: null } };
+
+  it("all three cleared in one update: Removed the crew, other fields keep their lines", () => {
+    expect(feedLines({ action: "update", payload: { changes: cleared } }, LOAD_AUDIT_FIELDS, names)).toEqual(["Removed the crew"]);
+    expect(
+      feedLines(
+        { action: "update", payload: { changes: { ...cleared, empty_mi: { from: 120, to: null }, empty_mi_estimated: { from: true, to: false }, notes: { from: "a", to: "b" } } } },
+        LOAD_AUDIT_FIELDS,
+        names,
+      ),
+    ).toEqual(["Removed the crew", "Changed empty miles from 120 to none", "Changed notes"]);
+  });
+
+  it("only some cleared: the per-field lines stay", () => {
+    expect(feedLines({ action: "update", payload: { changes: { driver_id: cleared.driver_id, truck_id: cleared.truck_id } } }, LOAD_AUDIT_FIELDS, names)).toEqual([
+      "Changed driver from Curtis Pell to none",
+      "Changed truck from 1038 to none",
+    ]);
+    expect(feedLines({ action: "update", payload: { changes: { ...cleared, trailer_id: { from: "r1", to: "r2" } } } }, LOAD_AUDIT_FIELDS, names)).toEqual([
+      "Changed driver from Curtis Pell to none",
+      "Changed truck from 1038 to none",
+      "Changed trailer",
+    ]);
+  });
+
+  it("a changed miles value is a line about the value; the flag is never named", () => {
+    expect(changeLines({ empty_mi: { from: 120, to: 95 }, empty_mi_estimated: { from: true, to: false } }, LOAD_AUDIT_FIELDS)).toEqual(["Changed empty miles from 120 to 95"]);
+    expect(changeLines({ loaded_mi: { from: "812.5", to: 1204 } }, LOAD_AUDIT_FIELDS)).toEqual(["Changed loaded miles from 812.5 to 1,204"]);
+    // A value that is not a number is named by its field only (stored text never reads as a value).
+    expect(changeLines({ loaded_mi: { from: "lots", to: 5 } }, LOAD_AUDIT_FIELDS)).toEqual(["Changed loaded miles"]);
+  });
+
+  it("only the flag changed: what it means", () => {
+    expect(changeLines({ empty_mi_estimated: { from: false, to: true } }, LOAD_AUDIT_FIELDS)).toEqual(["Empty miles are now estimated"]);
+    expect(changeLines({ empty_mi_estimated: { from: true, to: false } }, LOAD_AUDIT_FIELDS)).toEqual(["Empty miles were entered by hand"]);
+    expect(changeLines({ loaded_mi_estimated: { from: false, to: true } }, LOAD_AUDIT_FIELDS)).toEqual(["Loaded miles are now estimated"]);
+    expect(changeLines({ loaded_mi_estimated: { from: true, to: false } }, LOAD_AUDIT_FIELDS)).toEqual(["Loaded miles were entered by hand"]);
+    for (const l of changeLines({ loaded_mi_estimated: "x", empty_mi_estimated: { to: "yes" } }, LOAD_AUDIT_FIELDS)) expect(l).not.toMatch(/estimate\b/i);
   });
 });

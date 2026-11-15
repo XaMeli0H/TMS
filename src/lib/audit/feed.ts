@@ -21,7 +21,19 @@ import { BILLING_STATUSES, LOAD_STATUSES, LOAD_TYPES } from "@/lib/loads/model";
  * Field labels, enum value labels, (`ref`) the kind of record an id field
  * points at, and (`hidden`) a key an update row must never speak about.
  */
-export type FieldLabels = Record<string, { label: string; options?: readonly { value: string; label: string }[]; ref?: RefKind; hidden?: boolean }>;
+export type FieldLabels = Record<
+  string,
+  {
+    label: string;
+    options?: readonly { value: string; label: string }[];
+    ref?: RefKind;
+    hidden?: boolean;
+    /** A plain number whose old and new value the line states ("Changed empty miles from 120 to 95"). */
+    number?: true;
+    /** A flag saying whether the named field holds the server's estimate: never named itself. */
+    estimateOf?: string;
+  }
+>;
 
 /** The longest line the feed shows; a longer one (an old free-text action, a long note) ends with "…". */
 export const LINE_MAX = 300;
@@ -46,10 +58,11 @@ export const LOAD_AUDIT_FIELDS: FieldLabels = {
   trailer_id: { label: "Trailer", ref: "trailer" },
   commodity: { label: "Commodity" },
   weight_lb: { label: "Weight" },
-  loaded_mi: { label: "Loaded miles" },
-  empty_mi: { label: "Empty miles" },
-  loaded_mi_estimated: { label: "Loaded miles estimate" },
-  empty_mi_estimated: { label: "Empty miles estimate" },
+  loaded_mi: { label: "Loaded miles", number: true },
+  empty_mi: { label: "Empty miles", number: true },
+  // The flags are told as what they mean (R-1): "Empty miles are now estimated".
+  loaded_mi_estimated: { label: "Loaded miles", estimateOf: "loaded_mi" },
+  empty_mi_estimated: { label: "Empty miles", estimateOf: "empty_mi" },
   notes: { label: "Notes" },
   stops: { label: "Stops" },
   charges: { label: "Charges" },
@@ -103,7 +116,24 @@ function valueName(f: FieldLabels[string], v: unknown, names: RefNames): string 
     return o ? o.label : null;
   }
   if (f.ref) return typeof v === "string" ? (names.get(`${f.ref}:${v}`) ?? null) : null;
+  if (f.number) {
+    // Only a number (or a numeric column read back as digits) is printed, never other text.
+    const n = typeof v === "number" ? v : typeof v === "string" && NUMERIC.test(v) ? Number(v) : NaN;
+    return Number.isFinite(n) ? n.toLocaleString("en-US", { maximumFractionDigits: 1 }) : null;
+  }
   return null;
+}
+
+const NUMERIC = /^-?\d{1,12}(\.\d{1,6})?$/;
+
+const CREW_KEYS = ["driver_id", "truck_id", "trailer_id"] as const;
+
+/** True when `changes` clears the driver, the truck and the trailer together (the fields name them as references). */
+function clearsCrew(changes: Record<string, unknown>, fields: FieldLabels): boolean {
+  return CREW_KEYS.every((k) => {
+    const c = Object.hasOwn(changes, k) ? changes[k] : undefined;
+    return Object.hasOwn(fields, k) && fields[k].ref !== undefined && isObject(c) && "to" in c && c.to === null;
+  });
 }
 
 /**
@@ -119,7 +149,9 @@ function valueName(f: FieldLabels[string], v: unknown, names: RefNames): string 
  */
 export function changeLines(changes: unknown, fields: FieldLabels = {}, names: RefNames = new Map()): string[] {
   if (!isObject(changes)) return ["Changed details"];
-  const lines: string[] = [];
+  // Driver, truck and trailer all cleared in one edit read as the assign dialog's removal (R-1).
+  const crewCleared = clearsCrew(changes, fields);
+  const lines: string[] = crewCleared ? ["Removed the crew"] : [];
   const plain: string[] = [];
   let other = 0;
   for (const [key, c] of Object.entries(changes)) {
@@ -129,8 +161,18 @@ export function changeLines(changes: unknown, fields: FieldLabels = {}, names: R
       continue;
     }
     if (f.hidden) continue;
+    if (crewCleared && (CREW_KEYS as readonly string[]).includes(key)) continue;
     const label = f.label;
-    if ((f.options || f.ref) && isObject(c) && "from" in c && "to" in c) {
+    if (f.estimateOf !== undefined) {
+      // A changed value speaks for itself; a flag alone says what it now means.
+      if (Object.hasOwn(changes, f.estimateOf)) continue;
+      const to = isObject(c) ? c.to : undefined;
+      if (to === true) lines.push(`${label} are now estimated`);
+      else if (to === false) lines.push(`${label} were entered by hand`);
+      else other++;
+      continue;
+    }
+    if ((f.options || f.ref || f.number) && isObject(c) && "from" in c && "to" in c) {
       const from = valueName(f, c.from, names);
       const to = valueName(f, c.to, names);
       if (from !== null && to !== null) {

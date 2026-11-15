@@ -9,6 +9,7 @@ import { saveTrailer } from "@/lib/actions/trailers";
 import { US_STATES } from "@/lib/format/us";
 import { trailerFormSchema } from "@/lib/trailers/form";
 import { EQUIPMENT_TYPES, TRAILER_FIELDS, TRAILER_STATUSES } from "@/lib/trailers/model";
+import { VIN_INPUT_MAX } from "@/lib/trucks/form";
 import { OWNERSHIP_OPTIONS } from "@/lib/trucks/model";
 import type { Trailer } from "@/types/database";
 
@@ -53,7 +54,7 @@ export function TrailerForm({ row, closeHref, maxYear }: { row: Trailer | null; 
               </Select>,
             )}
             {field("length_ft", <Input name="length_ft" defaultValue={f.value("length_ft")} inputMode="numeric" min={10} max={60} />, "Feet, 10 to 60.")}
-            {field("vin", <Input name="vin" defaultValue={f.value("vin")} maxLength={17} autoComplete="off" />)}
+            {field("vin", <Input name="vin" defaultValue={f.value("vin")} maxLength={VIN_INPUT_MAX} autoComplete="off" />)}
             {field("make", <Input name="make" defaultValue={f.value("make")} maxLength={60} />)}
             {field("year", <Input name="year" defaultValue={f.value("year")} inputMode="numeric" min={1980} max={maxYear} />)}
             {field("plate_number", <Input name="plate_number" defaultValue={f.value("plate_number")} maxLength={12} autoComplete="off" />)}

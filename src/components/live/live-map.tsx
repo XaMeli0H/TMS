@@ -23,7 +23,7 @@ import type { GeoJSONSource, Map as MapLibreMap, Marker } from "maplibre-gl";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { MapMarker, RouteLines } from "@/lib/dispatch/live-model";
-import { MAP_STYLES, type MapTheme } from "@/lib/dispatch/map-style";
+import { answerMissingImage, MAP_STYLES, type MapTheme } from "@/lib/dispatch/map-style";
 import { LIVE_REFRESH_EVENT } from "./events";
 import { MapFallback } from "./map-fallback";
 import { isMarkerSelected, markerAttributes, markerClass, markerHref, markerText } from "./marker";
@@ -199,6 +199,10 @@ export function LiveMap(p: Props): ReactNode {
           errors = [...errors.filter((t) => now - t < BURST_MS), now];
           if (errors.length >= BURST_COUNT) fail("tiles");
         });
+        // An image a base style asks for and its sprite lacks (circle-11 in the dark style): an empty
+        // transparent one, so MapLibre does not warn. The resolver is the map's: each new style
+        // (a theme swap) takes it over, so it is set once (R-6, fix round 2).
+        map.setMissingStyleImageResolver((id) => answerMissingImage(map, id));
         map.on("style.load", () => {
           entry.swapping = false;
           addRouteLayers(map, latest.current.route);

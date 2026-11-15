@@ -1,7 +1,8 @@
 import { errorMessage } from "@/lib/errors/messages";
 import { fieldErrorFromPg } from "@/lib/masterdata/pg-errors";
 import { TRAILERS_TABLE } from "@/lib/trailers/model";
-import { compactVin, parseTruckForm, restoreVinRefusal, withVinTaken } from "./form";
+import { parseTrailerForm } from "@/lib/trailers/form";
+import { compactVin, parseTruckForm, restoreVinRefusal, VIN_INPUT_MAX, withVinTaken } from "./form";
 import { TRUCKS_TABLE } from "./model";
 
 describe("parseTruckForm", () => {
@@ -100,5 +101,22 @@ describe("VIN: spaces and case do not make another VIN; the unique key's refusal
     expect(restoreVinRefusal({ fieldErrors: { unit_number: "duplicate" } }, false, "restore_duplicate_vin_truck")).toBeNull();
     expect(errorMessage("restore_duplicate_vin_truck")).toBe("Another active truck already uses this VIN. Change or archive it first, then restore.");
     expect(errorMessage("restore_duplicate_vin_trailer")).toBe("Another active trailer already uses this VIN. Change or archive it first, then restore.");
+  });
+});
+
+// ── Stream R (R-7): a VIN pasted with spaces and dashes ──
+describe("a pasted VIN is normalised before it is checked (R-7)", () => {
+  const base = { unit_number: "XD-T2", status: "active", ownership: "owned" };
+  it("spaces and dashes inside, spaces around: removed, upper-cased, then validated", () => {
+    for (const vin of ["1fuj gldr5 csbk1234", " 1FUJGLDR5CSBK1234 ", "1FUJ-GLDR5-CSBK-1234", " 1fuj - gldr5 csbk1234\t"]) {
+      expect(parseTruckForm({ ...base, vin }, "2026-11-14"), vin).toMatchObject({ ok: true, value: { vin: "1FUJGLDR5CSBK1234" } });
+      expect(parseTrailerForm({ unit_number: "R1", status: "active", equipment_type: "dry_van", ownership: "owned", vin }, "2026-11-14"), vin).toMatchObject({ ok: true, value: { vin: "1FUJGLDR5CSBK1234" } });
+    }
+    expect(compactVin({ vin: "1FU-JHH" })).toEqual({ vin: "1FUJHH" });
+    // A wrong VIN is still refused for what it is.
+    expect(parseTruckForm({ ...base, vin: "1FUJ GLDR5 CSBK123" }, "2026-11-14")).toMatchObject({ ok: false, fieldErrors: { vin: "invalid_vin" } });
+  });
+  it("the inputs leave room for what people paste", () => {
+    expect(VIN_INPUT_MAX).toBeGreaterThanOrEqual(" 1FUJ-GLDR5-CSBK-1234 ".length);
   });
 });

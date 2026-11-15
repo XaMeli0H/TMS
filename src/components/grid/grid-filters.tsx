@@ -7,7 +7,7 @@ import { Menu, MENU_ITEM } from "@/components/shell/menu";
 import { cx } from "@/components/ui/cx";
 import { FIELD_CLASS } from "@/components/ui/input";
 import { Icon } from "@/components/ui/icon";
-import { emptyFilters, gridHref, hasActiveFilters } from "@/lib/grid/url-state";
+import { dateRangeText, emptyFilters, gridHref, hasActiveFilters } from "@/lib/grid/url-state";
 import type { FilterDef, GridSchema, GridState } from "@/lib/grid/types";
 
 const CHIP = "inline-flex items-center gap-1.5 whitespace-nowrap rounded-small border border-line bg-raised px-[9px] py-1 text-text2";
@@ -28,9 +28,8 @@ type Range = { from: string | null; to: string | null };
 function chipText(f: FilterDef, filters: GridState["filters"]): string {
   if (f.type === "enum") return (filters.enums[f.key] ?? []).map((v) => f.options.find((o) => o.value === v)?.label ?? v).join(", ");
   if (f.type === "text") return filters.texts[f.key] ?? "";
-  const r: Range | undefined = filters.dates[f.key];
-  if (!r) return "";
-  return r.from && r.to ? `${r.from} to ${r.to}` : r.from ? `from ${r.from}` : r.to ? `until ${r.to}` : "";
+  // The product's date format; the URL keeps ISO (R-6).
+  return dateRangeText(filters.dates[f.key]);
 }
 
 /** Two plain date inputs of the filter bar's form: they submit as `f.<key>.from` / `f.<key>.to` with or without JavaScript. */

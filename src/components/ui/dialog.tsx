@@ -59,7 +59,9 @@ export function DialogCloseLink({ onClick, ...props }: ComponentProps<typeof Lin
  * The server HTML is an open, non-modal dialog with its content and close link, so it reads and
  * closes as plain HTML before hydration or without JavaScript. On hydration it becomes a modal.
  * Focus moves into the dialog (the first field with `focusFirstField`, else the browser's choice)
- * and returns to the element that had it when the dialog closes.
+ * and returns to the element that had it when the dialog closes. A field inside must not take the
+ * focus itself (`autoFocus` runs before this dialog notes the opener, which is then lost: R-8);
+ * use `focusFirstField`.
  *
  * `confirmDiscard` (opt-in): once a form inside the dialog has changed since it opened (its values
  * compared with the ones it opened with), every way of closing — Esc, the Close link, a backdrop

@@ -7,7 +7,7 @@ import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { saveTruck } from "@/lib/actions/trucks";
 import { US_STATES } from "@/lib/format/us";
-import { truckFormSchema } from "@/lib/trucks/form";
+import { truckFormSchema, VIN_INPUT_MAX } from "@/lib/trucks/form";
 import { OWNERSHIP_OPTIONS, TRUCK_FIELDS, TRUCK_STATUSES } from "@/lib/trucks/model";
 import type { Truck } from "@/types/database";
 
@@ -43,7 +43,7 @@ export function TruckForm({ row, closeHref, maxYear }: { row: Truck | null; clos
                 ))}
               </Select>,
             )}
-            {field("vin", <Input name="vin" defaultValue={f.value("vin")} maxLength={17} autoComplete="off" />)}
+            {field("vin", <Input name="vin" defaultValue={f.value("vin")} maxLength={VIN_INPUT_MAX} autoComplete="off" />)}
             {field("make", <Input name="make" defaultValue={f.value("make")} maxLength={60} />)}
             {field("model", <Input name="model" defaultValue={f.value("model")} maxLength={60} />)}
             {field("year", <Input name="year" defaultValue={f.value("year")} inputMode="numeric" min={1980} max={maxYear} />)}

@@ -120,6 +120,40 @@ describe("loadWarnings", () => {
     ]);
   });
 
+  it("a fixed order (R-6): danger lines (banned place, expired CDL, medical card), the driver's status, the truck's and trailer's lines, then the 'is also on' lines", () => {
+    const banned = { ...place, id: "BG", name: "Border Gateway Warehouse", is_banned: true };
+    const on16 = { id: "L-16", load_number: "2611-00016", status: "loaded" as const };
+    const d = crewed(
+      {
+        driver_status: "suspended",
+        driver_cdl_expires_on: "2026-01-01",
+        driver_medical_card_expires_on: "2026-01-01",
+        driver_other_loads: [on16],
+        truck_status: "out_of_service",
+        truck_registration_expires_on: "2026-01-01",
+        truck_other_loads: [on16],
+        trailer_status: "needs_repair",
+        trailer_other_loads: [on16],
+      },
+      [
+        stopView(banned, { id: "S-1", sequence: 1, stop_type: "pickup", appointment_start: "2026-11-15T13:00:00Z" }),
+        stopView(PDX, { id: "S-2", sequence: 2, stop_type: "delivery", appointment_start: "2026-11-20T15:00:00Z", appointment_end: "2026-11-20T22:00:00Z" }),
+      ],
+    );
+    expect(texts(d)).toEqual([
+      "Pickup 1, Border Gateway Warehouse, is banned",
+      "Victor Okafor: CDL expired Jan 1, 2026",
+      "Victor Okafor: medical card expired Jan 1, 2026",
+      "Victor Okafor: status suspended",
+      "Truck 1034: status out of service",
+      "Truck 1034: registration expired Jan 1, 2026",
+      "Trailer 27724: status needs repair",
+      "Victor Okafor is also on 2611-00016 (loaded)",
+      "Truck 1034 is also on 2611-00016 (loaded)",
+      "Trailer 27724 is also on 2611-00016 (loaded)",
+    ]);
+  });
+
   it("shown while booked, assigned or under way; nothing on a delivered or cancelled load", () => {
     const facts = { driver_status: "suspended" as const };
     for (const status of ["booked", "assigned", "en_route_to_shipper", "at_shipper", "loaded", "en_route_to_receiver", "at_receiver"] as const) {

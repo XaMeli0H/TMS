@@ -1,6 +1,6 @@
 import { emptyFilters } from "@/lib/grid/url-state";
 import type { GridState } from "@/lib/grid/types";
-import { memberStatus, viewTeam, type TeamMember } from "./view";
+import { memberSignInAt, memberStatus, viewTeam, type TeamMember } from "./view";
 
 const row = (id: string, extra: Partial<TeamMember>): TeamMember => ({
   id,
@@ -53,5 +53,21 @@ describe("viewTeam", () => {
     const input = [...rows];
     viewTeam(input, state({ sort: { key: "email", dir: "desc" } }));
     expect(input.map((r) => r.id)).toEqual(["1", "2", "3"]);
+  });
+});
+
+// R-10: a member who has not finished the invite has no sign-in to show, whatever Auth recorded
+// (opening the invite link signs the account in once).
+describe("memberSignInAt (R-10)", () => {
+  it("null while invited; the recorded time once the invite is finished", () => {
+    const at = "2026-11-14T15:00:00Z";
+    expect(memberSignInAt(row("1", { status: "invited", lastSignInAt: at }))).toBeNull();
+    expect(memberSignInAt(row("2", { status: "active", lastSignInAt: at }))).toBe(at);
+    expect(memberSignInAt(row("3", { status: "deactivated", lastSignInAt: at }))).toBe(at);
+  });
+  it("the Last sign-in sort reads it the same way", () => {
+    const invited = row("1", { status: "invited", lastSignInAt: "2026-11-14T15:00:00Z" });
+    const active = row("2", { status: "active", lastSignInAt: "2026-11-01T15:00:00Z" });
+    expect(viewTeam([invited, active], state({ sort: { key: "last_sign_in", dir: "desc" } })).map((m) => m.id)).toEqual(["2", "1"]);
   });
 });

@@ -553,3 +553,38 @@ describe("fix wave W3: one truck, a load under way and the next one planned", ()
     expect(pos(free, ARRIVED, "t1")!.odometerMi!).toBeGreaterThan(base + 190);
   });
 });
+
+// ── Stream R (R-2): a parked truck's position names the stop it stands at ──
+describe("a parked truck's label (R-2)", () => {
+  const CHI_L = { ...CHI, label: "Chicago, IL" };
+  const IND_L = { ...IND, label: "Indianapolis, IN" };
+  const DAL_L = { ...DAL, label: "Dallas, TX" };
+
+  it("a free truck at its last drop: the drop's city and state", () => {
+    expect(pos(single(null, DAL_L), 60, "t1")).toMatchObject({ lat: DAL.lat, lng: DAL.lng, label: "Dallas, TX" });
+  });
+
+  it("parked at a stop (at the receiver, arrived, waiting to start): that stop's city and state", () => {
+    const stops = [
+      { ...CHI_L, arrived_at: T0, departed_at: T0 },
+      { ...IND_L, arrived_at: null, departed_at: null },
+    ];
+    expect(pos(single({ status: "at_receiver", stops }), 60, "t1")!.label).toBe("Indianapolis, IN");
+    // Reached the receiver (no arrival stamped): parked there.
+    expect(pos(single({ stops, startedAt: T0 }), 240, "t1")!.label).toBe("Indianapolis, IN");
+    // Assigned, no last drop: at the first stop.
+    expect(pos(single({ status: "assigned", stops: [{ ...CHI_L, arrived_at: null, departed_at: null }, { ...IND_L, arrived_at: null, departed_at: null }] }), 60, "t1")!.label).toBe("Chicago, IL");
+  });
+
+  it("driving between stops: no label", () => {
+    const stops = [
+      { ...CHI_L, arrived_at: T0, departed_at: T0 },
+      { ...IND_L, arrived_at: null, departed_at: null },
+    ];
+    expect(pos(single({ stops }), 60, "t1")!.label).toBeNull();
+  });
+
+  it("a stop without a label: none", () => {
+    expect(pos(single(null, DAL), 60, "t1")!.label).toBeNull();
+  });
+});

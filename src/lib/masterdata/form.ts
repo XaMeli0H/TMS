@@ -114,7 +114,8 @@ function parseField(spec: FieldSpec, input: string): Outcome {
     case "zip":
       return ZIP_RE.test(s) ? { value: s } : { error: "invalid_zip" };
     case "vin": {
-      const v = s.toUpperCase();
+      // Spaces and dashes are how a VIN gets pasted, not part of it (R-7).
+      const v = s.replace(/[\s-]+/g, "").toUpperCase();
       return VIN_RE.test(v) ? { value: v } : { error: "invalid_vin" };
     }
     case "digits":

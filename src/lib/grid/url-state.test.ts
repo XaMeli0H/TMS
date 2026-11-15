@@ -1,4 +1,4 @@
-import { filterSchemas, gridHref, parseGridState } from "./url-state";
+import { dateRangeText, filterSchemas, gridHref, parseGridState } from "./url-state";
 import { pageRange } from "./query";
 import type { GridSchema } from "./types";
 
@@ -189,5 +189,16 @@ describe("pageRange", () => {
   it("is zero-based and inclusive", () => {
     expect(pageRange(1)).toEqual({ from: 0, to: 49 });
     expect(pageRange(3)).toEqual({ from: 100, to: 149 });
+  });
+});
+
+// Stream R (R-6): a date-range chip reads in the product's date format; the URL keeps ISO.
+describe("dateRangeText", () => {
+  it("writes each day as master data does, the URL's ISO never shows", () => {
+    expect(dateRangeText({ from: "2026-11-09", to: "2026-11-13" })).toBe("Nov 9, 2026 – Nov 13, 2026");
+    expect(dateRangeText({ from: "2026-11-09", to: null })).toBe("from Nov 9, 2026");
+    expect(dateRangeText({ from: null, to: "2026-11-13" })).toBe("until Nov 13, 2026");
+    expect(dateRangeText({ from: null, to: null })).toBe("");
+    expect(dateRangeText(undefined)).toBe("");
   });
 });
