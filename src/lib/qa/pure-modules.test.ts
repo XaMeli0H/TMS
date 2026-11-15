@@ -41,6 +41,8 @@ const EXTRA_PURE = [
   "src/lib/reports/metrics.ts",
   "src/lib/reports/screen.ts",
   "src/lib/reports/csv.ts",
+  // Safety (Phase 7): the expirations' states and tabs (the seed, the e2e and the columns import them; queries.ts is server only).
+  "src/lib/safety/expirations.ts",
   // ── Maintenance (Phase 8): the screen's URL state, CSV, state rule and codes (client components and the seed import them; queries.ts is server only) ──
   "src/lib/maintenance/screen.ts",
   "src/lib/maintenance/csv.ts",

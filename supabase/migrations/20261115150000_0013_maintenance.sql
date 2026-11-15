@@ -31,10 +31,11 @@
 -- vendor invoice number and notes editable (repair_closed).
 --
 -- A repair order never changes its unit's status and never blocks a load.
--- The loads screens learn of a unit's open repair through unit_open_repair
--- (declared in 0008, where load_list and load_form_options call it, with an
--- empty body; this migration gives it its body): a repair order in service,
--- or an urgent one not completed or cancelled.
+-- The loads screens learn of a unit's open repair (a repair order in
+-- service, or an urgent one not completed or cancelled) through two helpers
+-- declared in 0008 with empty bodies, which this migration fills in:
+-- unit_open_repair for load_list (a loads viewer only for units his room's
+-- loads carry) and unit_in_repair, a yes or no for load_form_options' mark.
 --
 -- Codes (P0001, the code as the message; src/lib/maintenance/db-errors.ts):
 -- not_found, forbidden (42501), stale_record, no_next_step,
@@ -512,14 +513,37 @@ begin
 end;
 $$;
 
--- The open repair of one unit of room p_org that the loads screens show
--- (load_list's truck_open_repair and trailer_open_repair, load_form_options'
--- in_repair; openRepairFlags in status-machine.ts states the rule): a repair
--- order in service, or an urgent one not completed or cancelled; the one in
--- service first, then the latest reported. {id, ro_number, problem, status,
--- urgency}, or null. For a caller who may view loads or maintenance in
--- p_org (load_list calls it as the caller): null otherwise. 0008 declared it
--- with an empty body; this is its body.
+-- The open repair rule (openRepairFlags in status-machine.ts: isOpenRepair,
+-- openRepairOf): a repair order in service, or an urgent one not completed or
+-- cancelled; the one in service first, then the latest reported, then the
+-- higher number. Not callable by clients.
+create or replace function public.unit_open_repair_row(p_org uuid, p_unit_type text, p_unit_id uuid)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select pg_catalog.jsonb_build_object('id', r.id, 'ro_number', r.ro_number, 'problem', r.problem, 'status', r.status, 'urgency', r.urgency)
+    from public.repair_orders r
+   where r.organization_id = p_org and r.archived_at is null
+     and ((p_unit_type = 'truck' and r.truck_id = p_unit_id) or (p_unit_type = 'trailer' and r.trailer_id = p_unit_id))
+     and (r.status = 'in_service' or (r.urgency = 'urgent' and r.status in ('reported', 'scheduled')))
+   order by (r.status = 'in_service') desc, r.reported_on desc, r.ro_number desc
+   limit 1;
+$$;
+
+-- The open repair of one unit of room p_org as load_list shows it
+-- (truck_open_repair, trailer_open_repair): {id, ro_number, problem, status,
+-- urgency}, or null. load_list calls it as its reader, so clients keep
+-- execute and the gate is here:
+--   * a maintenance viewer of p_org learns it for any unit of the room;
+--   * a loads viewer of p_org only for a unit that a live (not archived)
+--     load of the room carries: the facts reach him through the loads he
+--     may read, as the card shows them, and a direct call about any other
+--     unit answers null;
+--   * anyone else: null.
+-- 0008 declared it with an empty body; this is its body.
 create or replace function public.unit_open_repair(p_org uuid, p_unit_type text, p_unit_id uuid)
 returns jsonb
 language sql
@@ -528,18 +552,29 @@ security definer
 set search_path = ''
 as $$
   select case
-           when p_org is null or p_unit_id is null
-                or not (p_org in (select public.module_org_ids('loads')) or p_org in (select public.module_org_ids('maintenance')))
-             then null
-           else (
-             select pg_catalog.jsonb_build_object('id', r.id, 'ro_number', r.ro_number, 'problem', r.problem, 'status', r.status, 'urgency', r.urgency)
-               from public.repair_orders r
-              where r.organization_id = p_org and r.archived_at is null
-                and ((p_unit_type = 'truck' and r.truck_id = p_unit_id) or (p_unit_type = 'trailer' and r.trailer_id = p_unit_id))
-                and (r.status = 'in_service' or (r.urgency = 'urgent' and r.status in ('reported', 'scheduled')))
-              order by (r.status = 'in_service') desc, r.reported_on desc, r.ro_number desc
-              limit 1)
+           when p_org is null or p_unit_id is null then null
+           when p_org in (select public.module_org_ids('maintenance'))
+                or (p_org in (select public.module_org_ids('loads'))
+                    and exists (select 1 from public.loads l
+                                 where l.organization_id = p_org and l.archived_at is null
+                                   and ((p_unit_type = 'truck' and l.truck_id = p_unit_id)
+                                        or (p_unit_type = 'trailer' and l.trailer_id = p_unit_id))))
+             then public.unit_open_repair_row(p_org, p_unit_type, p_unit_id)
          end;
+$$;
+
+-- Whether a unit of room p_org has an open repair: load_form_options'
+-- in_repair mark (that function checks loads:view in p_org first). A yes or
+-- no per unit, never the problem, number or state; no client may call it.
+-- 0008 declared it with an empty body; this is its body.
+create or replace function public.unit_in_repair(p_org uuid, p_unit_type text, p_unit_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select public.unit_open_repair_row(p_org, p_unit_type, p_unit_id) is not null;
 $$;
 
 revoke all on function public.lock_repair_order(uuid, uuid, timestamptz) from public, anon, authenticated;
@@ -548,12 +583,14 @@ revoke all on function public.repair_order_step_back(uuid, uuid, timestamptz, te
 revoke all on function public.repair_order_cancel(uuid, uuid, timestamptz, text) from public, anon, authenticated;
 revoke all on function public.repair_unit_options(uuid) from public, anon, authenticated;
 revoke all on function public.unit_open_repair(uuid, text, uuid) from public, anon, authenticated;
+revoke all on function public.unit_open_repair_row(uuid, text, uuid) from public, anon, authenticated;
+revoke all on function public.unit_in_repair(uuid, text, uuid) from public, anon, authenticated;
 grant execute on function public.repair_order_advance(uuid, uuid, timestamptz, date, bigint, bigint) to authenticated;
 grant execute on function public.repair_order_step_back(uuid, uuid, timestamptz, text) to authenticated;
 grant execute on function public.repair_order_cancel(uuid, uuid, timestamptz, text) to authenticated;
 grant execute on function public.repair_unit_options(uuid) to authenticated;
 -- load_list calls it as the caller (a function in a view runs with the
--- caller's execute right); it gates itself on loads or maintenance view.
+-- caller's execute right); it gates itself (see above).
 grant execute on function public.unit_open_repair(uuid, text, uuid) to authenticated;
 
 -- ── 8. Views ───────────────────────────────────────────────────────────────
@@ -687,7 +724,8 @@ begin
     end if;
   end loop;
   foreach t in array array['public.lock_repair_order(uuid, uuid, timestamptz)', 'public.next_repair_order_number(uuid, timestamptz)',
-                           'public.assign_repair_order_number()', 'public.guard_repair_order()', 'public.log_repair_order_status()'] loop
+                           'public.assign_repair_order_number()', 'public.guard_repair_order()', 'public.log_repair_order_status()',
+                           'public.unit_open_repair_row(uuid, text, uuid)', 'public.unit_in_repair(uuid, text, uuid)'] loop
     if has_function_privilege('anon', t, 'execute') or has_function_privilege('authenticated', t, 'execute') then
       raise exception '0013: a client may execute %', t;
     end if;
@@ -697,14 +735,14 @@ begin
      where p.pronamespace = 'public'::regnamespace
        and p.proname in ('next_repair_order_number', 'assign_repair_order_number', 'guard_repair_order', 'log_repair_order_status',
                          'lock_repair_order', 'repair_order_advance', 'repair_order_step_back', 'repair_order_cancel',
-                         'repair_unit_options', 'unit_open_repair')
+                         'repair_unit_options', 'unit_open_repair', 'unit_open_repair_row', 'unit_in_repair')
        and not (p.prosecdef and 'search_path=""' = any (coalesce(p.proconfig, array[]::text[])))
   ) then
     raise exception '0013: a maintenance function is not security definer with search_path = ''''';
   end if;
   -- One signature each (a stale overload would keep old grants).
   if (select pg_catalog.count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace
-       and p.proname in ('repair_order_advance', 'repair_order_step_back', 'repair_order_cancel', 'unit_open_repair')) <> 4 then
+       and p.proname in ('repair_order_advance', 'repair_order_step_back', 'repair_order_cancel', 'unit_open_repair', 'unit_in_repair')) <> 5 then
     raise exception '0013: a maintenance function has more than one signature';
   end if;
 

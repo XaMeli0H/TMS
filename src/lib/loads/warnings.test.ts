@@ -169,6 +169,36 @@ describe("loadWarnings", () => {
   });
 });
 
+// ── Safety (Phase 7): the crew's Safety papers, by the rule and words of CDL and inspection ──
+describe("loadWarnings: Safety papers", () => {
+  it("an expired driver paper is a danger line; a unit's is a warning; one ending before delivery warns", () => {
+    const w = loadWarnings(
+      crewed({
+        driver_compliance: [
+          { kind: "mvr", title: null, expires_on: "2026-10-01" },
+          { kind: "drug_test", title: null, expires_on: "2026-11-18" },
+          { kind: "annual_review", title: null, expires_on: "2027-06-01" },
+        ],
+        truck_compliance: [{ kind: "ifta_decal", title: null, expires_on: "2026-11-01" }],
+        trailer_compliance: [{ kind: "other", title: "Port access permit", expires_on: "2026-11-14" }],
+      }),
+      TODAY,
+      TZ,
+    );
+    expect(w).toEqual([
+      { tone: "bad", text: "Victor Okafor: MVR expired Oct 1, 2026" },
+      { tone: "warn", text: "Victor Okafor: drug test expires Nov 18, 2026, before delivery" },
+      { tone: "warn", text: "Truck 1034: IFTA decal expired Nov 1, 2026" },
+      { tone: "warn", text: "Trailer 27724: Port access permit expired Nov 14, 2026" },
+    ]);
+  });
+
+  it("nothing for papers good through delivery, or without the column", () => {
+    expect(texts(crewed({ driver_compliance: [{ kind: "mvr", title: null, expires_on: "2026-11-20" }] }))).toEqual([]);
+    expect(texts(crewed({ driver_compliance: undefined, truck_compliance: undefined }))).toEqual([]);
+  });
+});
+// ── end Safety ──
 // ── Maintenance (Phase 8): a unit with an open repair (load_list's truck_open_repair / trailer_open_repair) ──
 describe("loadWarnings: open repairs", () => {
   const repair = (problem: string, status: "in_service" | "reported" = "in_service") => ({ id: "RO", ro_number: "RO-2611-0001", problem, status, urgency: "urgent" as const });

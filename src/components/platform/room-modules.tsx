@@ -35,7 +35,7 @@ export function RoomModules({ value, onChange, disabled }: { value: ModuleKey[];
       <div className="flex items-start gap-2">
         <p className="m-0 flex-1 text-secondary text-muted">
           Settings (team, rights and company) is always on. Switching Accounting off stops billing on loads for everyone.
-          {unbuiltModuleLabels().length ? ` ${listText(unbuiltModuleLabels())} are not built yet.` : null}
+          {unbuiltModuleLabels().length ? ` ${listText(unbuiltModuleLabels())} ${unbuiltModuleLabels().length === 1 ? "is" : "are"} not built yet.` : null}
         </p>
         <Button size="sm" variant="ghost" onClick={() => onChange(all ? [] : [...SWITCHABLE_MODULES])} disabled={disabled}>
           {all ? "Clear all" : "Select all"}

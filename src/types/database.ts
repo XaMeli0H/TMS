@@ -475,6 +475,11 @@ export type LoadListRow = Load & {
   stop_search?: string | null;
   /** Phase 4: the load's POD at a glance (the list's Docs column, the card's POD line). */
   pod_state: PodState;
+  // ── Safety (Phase 7): the crew's live Safety papers (crew_compliance), card only. Optional like the papers above. ──
+  driver_compliance?: CrewCompliance[];
+  truck_compliance?: CrewCompliance[];
+  trailer_compliance?: CrewCompliance[];
+  // ── end Safety ──
   // ── Maintenance (Phase 8): the open repair of the truck and trailer (unit_open_repair). Optional like the
   // fix wave D columns; the card reads them (select *), the list's columns do not. ──
   truck_open_repair?: OpenRepair | null;
@@ -820,6 +825,97 @@ export type ReportBreakdownRow = {
 /** A row of report_trend: a bucket (day, or week from Monday) that has loads. */
 export type ReportTrendRow = { bucket_start: string; loads: number; revenue_cents: number };
 // ── end Phase 6 Task 1 ──
+
+// ── Safety (Phase 7, migration 0012) ──
+export type ComplianceOwnerType = "driver" | "truck" | "trailer";
+export type DriverComplianceKind = "mvr" | "drug_test" | "clearinghouse_query" | "annual_review" | "other";
+export type UnitComplianceKind = "insurance" | "ifta_decal" | "irp_cab_card" | "permit" | "other";
+export type ComplianceItemKind = DriverComplianceKind | UnitComplianceKind;
+/** The papers master data already holds: a driver's CDL and medical card, a unit's annual inspection and registration. */
+export type RecordPaperKind = "cdl" | "medical_card" | "annual_inspection" | "registration";
+export type ExpirationKind = ComplianceItemKind | RecordPaperKind;
+
+export type ComplianceItem = {
+  id: string;
+  organization_id: string;
+  owner_type: ComplianceOwnerType;
+  driver_id: string | null;
+  truck_id: string | null;
+  trailer_id: string | null;
+  kind: ComplianceItemKind;
+  /** The name of an `other` paper; null for every other kind. */
+  title: string | null;
+  expires_on: string;
+  note: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** One element of crew_compliance (load_list's *_compliance): a live item of the crew member. */
+export type CrewCompliance = { kind: ComplianceItemKind; title: string | null; expires_on: string };
+/** One element of load_form_options' `compliance_expired`: an item past its date today. */
+export type CrewComplianceExpired = { kind: ComplianceItemKind; title: string | null };
+
+/** A row of the view compliance_expirations: a master-data paper (`record`) or a compliance item (`item`). */
+export type ExpirationRow = {
+  id: string;
+  organization_id: string;
+  source: "record" | "item";
+  item_id: string | null;
+  owner_type: ComplianceOwnerType;
+  owner_id: string;
+  owner_name: string;
+  owner_number: string;
+  kind: ExpirationKind;
+  title: string | null;
+  expires_on: string;
+  note: string | null;
+  /** The item's updated_at (its edit form posts it); null for a master-data paper. */
+  updated_at: string | null;
+};
+
+export type AccidentSeverity = "minor" | "major";
+export type AccidentPreventable = "yes" | "no" | "undetermined";
+export type AccidentStatus = "open" | "closed";
+
+export type Accident = {
+  id: string;
+  organization_id: string;
+  occurred_at: string;
+  driver_id: string | null;
+  truck_id: string | null;
+  trailer_id: string | null;
+  load_id: string | null;
+  city: string | null;
+  state: string | null;
+  description: string;
+  severity: AccidentSeverity;
+  dot_recordable: boolean;
+  injuries: number;
+  fatalities: number;
+  tow_away: boolean;
+  citation_issued: boolean;
+  preventable: AccidentPreventable;
+  damage_estimate_cents: number | null;
+  status: AccidentStatus;
+  closed_at: string | null;
+  closing_note: string | null;
+  notes: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** A row of the view accident_list. */
+export type AccidentListRow = Accident & {
+  driver_name: string | null;
+  driver_number: string | null;
+  truck_unit: string | null;
+  trailer_unit: string | null;
+  load_number: string | null;
+};
+// ── end Safety ──
 
 // ── Phase 8 Task 1: maintenance, repair orders (migration 0013) ──
 

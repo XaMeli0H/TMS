@@ -226,6 +226,10 @@ const MESSAGES: Record<string, string> = {
   reason_too_long: "Keep the reason under 500 characters.",
   // reason_required, not_delivered, invalid_transition, invalid_choice, invalid_date, invalid_money: defined above.
   // ── end Phase 5 Tasks 1–3 ──
+  // ── Safety (Phase 7): compliance items and accidents ──
+  paper_on_file: "This paper is already on file for them. Edit that one instead.",
+  load_number_unknown: "No load with this number in your company.",
+  // ── end Safety ──
   // ── Maintenance (Phase 8): repair orders (migration 0013, src/lib/maintenance/) ──
   repair_no_next_step: "There is no next step for this repair order. Reload to see it.",
   scheduled_date_required: "Enter the planned date first.",

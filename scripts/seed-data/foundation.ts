@@ -39,8 +39,9 @@ export const DEMO_ACCOUNTS: readonly DemoAccount[] = [
       room: "demo",
       isOwner: false,
       title: "Dispatcher",
-      // Maintenance (Phase 8): the dispatcher reports and moves repair orders.
-      moduleAccess: { loads: EDIT, dispatch: EDIT, customers: EDIT, places: EDIT, drivers: EDIT, trucks: EDIT, trailers: EDIT, maintenance: EDIT },
+      // Safety (Phase 7): view on Safety (the expirations and accidents; changes are the owner's).
+      // Maintenance (Phase 8): edit on Maintenance (the dispatcher reports and moves repair orders).
+      moduleAccess: { loads: EDIT, dispatch: EDIT, customers: EDIT, places: EDIT, drivers: EDIT, trucks: EDIT, trailers: EDIT, safety: VIEW, maintenance: EDIT },
     },
   },
   // Phase 5: view on Accounting too (the screen and invoices, no actions). Phase 6: view on Reports (the back office reads the period's money).

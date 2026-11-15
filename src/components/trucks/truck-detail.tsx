@@ -20,6 +20,7 @@ import { TRUCK_LIST } from "@/lib/trucks/list";
 import { OWNERSHIP_OPTIONS, TRUCK_FIELDS, TRUCK_STATUSES, TRUCKS_TABLE } from "@/lib/trucks/model";
 import type { Truck } from "@/types/database";
 import { TruckForm } from "./truck-form";
+import { SafetyPapers } from "@/components/safety/compliance-section"; // Safety (Phase 7)
 
 /** One truck of the active room (RLS permitting), or null: a truck of another room is not found. */
 async function loadTruck(id: string, organizationId: string): Promise<Truck | null> {
@@ -87,6 +88,8 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
           ]}
         />
       </DetailSection>
+      {/* Safety (Phase 7): the truck's Safety papers and their dialog. */}
+      <SafetyPapers owner={{ type: "truck", id: t.id, name: t.unit_number }} c={c} archived={archived} />
       <UnitDriverSections
         organizationId={c.organizationId}
         type="truck"

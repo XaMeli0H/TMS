@@ -1,4 +1,4 @@
-import { activeFirst, busyNote, customerOption, driverOption, expiredNote, filterOptions, loadStatusWords, normalizePickerQuery, PICKER_LIMIT, pickerEmpties, placeOption, statusNote, unitOption } from "./pickers";
+import { activeFirst, busyNote, complianceExpiredNote, customerOption, driverOption, expiredNote, filterOptions, loadStatusWords, normalizePickerQuery, PICKER_LIMIT, pickerEmpties, placeOption, statusNote, unitOption } from "./pickers";
 import type { PlaceOption } from "./types";
 
 const dock: PlaceOption = {
@@ -225,6 +225,24 @@ describe("expired papers and other loads in the crew pickers", () => {
   });
 });
 
+// ── Safety (Phase 7): the Safety papers past their date, after master data's ──
+describe("Safety papers in the pickers", () => {
+  it("a driver's and a unit's expired Safety papers follow their own papers, before the other load", () => {
+    const d = { id: "d", name: "Victor Okafor", driver_number: "D-104", truck_id: null, trailer_id: null, status: "active" as const };
+    expect(driverOption({ ...d, expired: ["cdl"], compliance_expired: [{ kind: "mvr", title: null }], busy: [] } as Parameters<typeof driverOption>[0]).label).toBe(
+      "Victor Okafor · CDL expired · MVR expired",
+    );
+    expect(unitOption({ id: "t", unit_number: "1034", holder_name: null, status: "active", compliance_expired: [{ kind: "other", title: "Oversize permit" }, { kind: "insurance", title: null }] } as Parameters<typeof unitOption>[0]).label).toBe(
+      "1034 · Oversize permit expired · insurance expired",
+    );
+  });
+
+  it("malformed values add nothing", () => {
+    expect(complianceExpiredNote(null)).toBeNull();
+    expect(complianceExpiredNote([{ title: "x" }, 3])).toBeNull();
+  });
+});
+// ── end Safety ──
 // ── Maintenance (Phase 8): load_form_options' in_repair ──
 describe("unitOption: an open repair", () => {
   it("is marked last, after the status, papers and other load", () => {

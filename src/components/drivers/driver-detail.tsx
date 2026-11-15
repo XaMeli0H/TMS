@@ -27,6 +27,7 @@ import { listAssignableAssets } from "@/lib/equipment/queries";
 import type { AssetType } from "@/types/database";
 import { DriverForm } from "./driver-form";
 import { memberReferenceName } from "@/lib/masterdata/references";
+import { SafetyPapers } from "@/components/safety/compliance-section"; // Safety (Phase 7)
 
 /** One driver of the active room from driver_list (with the team and fleet manager names), or null: another room's driver is not found. */
 async function loadDriver(id: string, organizationId: string): Promise<DriverListRow | null> {
@@ -76,6 +77,11 @@ function driverSections(d: DriverListRow, c: DetailCtx, equipment: EquipmentRigh
           />
         </DetailSection>
       ),
+    },
+    {
+      // Safety (Phase 7): the driver's Safety papers and their dialog.
+      key: "safety-papers",
+      node: <SafetyPapers owner={{ type: "driver", id: d.id, name: driverName(d) }} c={c} archived={d.archived_at !== null} />,
     },
     {
       key: "employment",

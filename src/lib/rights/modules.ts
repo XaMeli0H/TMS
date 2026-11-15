@@ -53,7 +53,8 @@ export const MODULES: readonly ModuleDef[] = [
   // Phase 5: the Accounting screen (invoices and payments); its edit right also moves the billing status on delivered loads.
   { key: "accounting", label: "Accounting", group: "backOffice", href: "/accounting", icon: "dollar", built: true },
   { key: "payroll", label: "Payroll", group: "backOffice", href: "/payroll", icon: "wallet", built: false },
-  { key: "safety", label: "Safety", group: "backOffice", href: "/safety", icon: "shield", built: false },
+  // Phase 7 (Safety): expirations of every dated paper, compliance items and the accident log.
+  { key: "safety", label: "Safety", group: "backOffice", href: "/safety", icon: "shield", built: true },
   // ── Maintenance (Phase 8): the Maintenance screen (repair orders of trucks and trailers) ──
   { key: "maintenance", label: "Maintenance", group: "backOffice", href: "/maintenance", icon: "wrench", built: true },
   // Phase 6: the Reports screen (delivered loads of a period: indicators, trend, breakdowns).

@@ -498,11 +498,16 @@ grant all on table public.loads, public.load_stops, public.load_charges, public.
   public.load_documents, public.load_upload_links, public.load_number_counters to service_role;
 
 -- ── Maintenance (Phase 8): a unit's open repair ────────────────────────────
--- The open repair of a truck or trailer that load_list (truck_open_repair,
--- trailer_open_repair) and load_form_options (in_repair) show. Declared here,
--- where they call it, with an empty body: repair_orders does not exist yet.
--- Migration 0013 (maintenance) replaces the body with the rule; the
--- signature, return type and grants stay as they are here.
+-- Two helpers, declared here where load_list and load_form_options call them,
+-- with empty bodies: repair_orders does not exist yet. Migration 0013
+-- (maintenance) replaces both bodies with the rule; the signatures, return
+-- types and grants stay as they are here.
+--   * unit_open_repair: the open repair of a truck or trailer that load_list
+--     shows (truck_open_repair, trailer_open_repair). load_list calls it as
+--     its reader, so readers keep execute; 0013 gates it inside.
+--   * unit_in_repair: whether a unit has an open repair, for
+--     load_form_options' in_repair mark (that owner-rights function calls it;
+--     no client may).
 create or replace function public.unit_open_repair(p_org uuid, p_unit_type text, p_unit_id uuid)
 returns jsonb
 language sql
@@ -513,15 +518,45 @@ as $$
   select null::jsonb;
 $$;
 
+create or replace function public.unit_in_repair(p_org uuid, p_unit_type text, p_unit_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select false;
+$$;
+
 revoke all on function public.unit_open_repair(uuid, text, uuid) from public, anon, authenticated;
 -- load_list calls it as the caller (a function in a view runs with the caller's execute right).
 grant execute on function public.unit_open_repair(uuid, text, uuid) to authenticated;
+revoke all on function public.unit_in_repair(uuid, text, uuid) from public, anon, authenticated;
 -- ── end Maintenance ──
 
 -- ── 6. Views ───────────────────────────────────────────────────────────────
 -- Owner rights on purpose (see the header); security_barrier so no caller
 -- filter is evaluated before the where clause. Columns are listed one by one:
 -- nothing of a joined table is exposed beyond the named columns.
+
+-- ── Safety (Phase 7, migration 0012) ──
+-- The crew's dated papers of the Safety module (compliance_items), for the
+-- load card's warnings and the pickers' marks: [{kind, title, expires_on}] of
+-- the live items of one driver, truck or trailer. compliance_items comes in
+-- 0012, which replaces this body with the real one (same signature, so
+-- load_list and load_form_options below keep calling it); until then: none.
+create or replace function public.crew_compliance(p_org uuid, p_owner_type text, p_owner_id uuid)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select '[]'::jsonb;
+$$;
+revoke all on function public.crew_compliance(uuid, text, uuid) from public, anon, authenticated;
+grant execute on function public.crew_compliance(uuid, text, uuid) to authenticated, service_role;
+-- ── end Safety ──
 
 create view public.load_list with (security_invoker = false, security_barrier = true) as
 select
@@ -643,6 +678,11 @@ select
       from public.load_documents dd
      where dd.load_id = l.id and dd.organization_id = l.organization_id and dd.kind = 'pod' and dd.archived_at is null
   ), 'none') as pod_state,
+  -- ── Safety (Phase 7): the crew's Safety papers (crew_compliance above), card only (never LOAD_LIST_COLUMNS) ──
+  public.crew_compliance(l.organization_id, 'driver', l.driver_id) as driver_compliance,
+  public.crew_compliance(l.organization_id, 'truck', l.truck_id) as truck_compliance,
+  public.crew_compliance(l.organization_id, 'trailer', l.trailer_id) as trailer_compliance,
+  -- ── end Safety ──
   -- ── Maintenance (Phase 8): the open repair of the load's truck and trailer
   -- (unit_open_repair; its body is in 0013): {id, ro_number, problem, status,
   -- urgency} or null. The card reads them; the list's columns do not.
@@ -2405,6 +2445,11 @@ begin
                'expired', pg_catalog.to_jsonb(pg_catalog.array_remove(array[
                             case when d.cdl_expires_on < v_today then 'cdl' end,
                             case when d.medical_card_expires_on < v_today then 'medical_card' end], null)),
+               -- Safety (Phase 7): the Safety papers past their date today, [{kind, title}] (crew_compliance).
+               'compliance_expired', (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('kind', e ->> 'kind', 'title', e -> 'title')
+                                                                          order by e ->> 'expires_on', e ->> 'kind'), '[]'::jsonb)
+                                        from pg_catalog.jsonb_array_elements(public.crew_compliance(p_org, 'driver', d.id)) e
+                                       where (e ->> 'expires_on')::date < v_today),
                'busy', coalesce((select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', o.id, 'load_number', o.load_number, 'status', o.status)
                                           order by (o.status = 'assigned'), o.load_number)
                                    from public.loads o
@@ -2421,11 +2466,16 @@ begin
     'trucks', coalesce((
       select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
                'id', t.id, 'unit_number', t.unit_number, 'status', t.status,
-               -- Maintenance (Phase 8): an open repair (unit_open_repair, 0013); the picker marks it.
-               'in_repair', public.unit_open_repair(p_org, 'truck', t.id) is not null,
+               -- Maintenance (Phase 8): an open repair (unit_in_repair, 0013); the picker marks it.
+               'in_repair', public.unit_in_repair(p_org, 'truck', t.id),
                'expired', pg_catalog.to_jsonb(pg_catalog.array_remove(array[
                             case when t.annual_inspection_expires_on < v_today then 'inspection' end,
                             case when t.registration_expires_on < v_today then 'registration' end], null)),
+               -- Safety (Phase 7): the Safety papers past their date today, [{kind, title}] (crew_compliance).
+               'compliance_expired', (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('kind', e ->> 'kind', 'title', e -> 'title')
+                                                                          order by e ->> 'expires_on', e ->> 'kind'), '[]'::jsonb)
+                                        from pg_catalog.jsonb_array_elements(public.crew_compliance(p_org, 'truck', t.id)) e
+                                       where (e ->> 'expires_on')::date < v_today),
                'busy', coalesce((select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', o.id, 'load_number', o.load_number, 'status', o.status)
                                           order by (o.status = 'assigned'), o.load_number)
                                    from public.loads o
@@ -2454,11 +2504,16 @@ begin
     'trailers', coalesce((
       select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
                'id', r.id, 'unit_number', r.unit_number, 'status', r.status,
-               -- Maintenance (Phase 8): an open repair (unit_open_repair, 0013); the picker marks it.
-               'in_repair', public.unit_open_repair(p_org, 'trailer', r.id) is not null,
+               -- Maintenance (Phase 8): an open repair (unit_in_repair, 0013); the picker marks it.
+               'in_repair', public.unit_in_repair(p_org, 'trailer', r.id),
                'expired', pg_catalog.to_jsonb(pg_catalog.array_remove(array[
                             case when r.annual_inspection_expires_on < v_today then 'inspection' end,
                             case when r.registration_expires_on < v_today then 'registration' end], null)),
+               -- Safety (Phase 7): the Safety papers past their date today, [{kind, title}] (crew_compliance).
+               'compliance_expired', (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('kind', e ->> 'kind', 'title', e -> 'title')
+                                                                          order by e ->> 'expires_on', e ->> 'kind'), '[]'::jsonb)
+                                        from pg_catalog.jsonb_array_elements(public.crew_compliance(p_org, 'trailer', r.id)) e
+                                       where (e ->> 'expires_on')::date < v_today),
                'busy', coalesce((select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', o.id, 'load_number', o.load_number, 'status', o.status)
                                           order by (o.status = 'assigned'), o.load_number)
                                    from public.loads o

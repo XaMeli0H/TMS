@@ -92,6 +92,12 @@ const ROOM_TABLES = new Set<string>([
   "invoice_list",
   "accounting_ready_list",
   "load_invoice_summary",
+  // ── Safety (Phase 7) Task 1 ──
+  "compliance_items",
+  "accidents",
+  "compliance_expirations",
+  "accident_list",
+  // ── end Safety ──
   // ── Maintenance (Phase 8) ──
   "repair_orders",
   "repair_order_events",
@@ -163,6 +169,9 @@ const ROOM_FUNCTIONS = new Set<string>([
   "report_summary",
   "report_breakdown",
   "report_trend",
+  // ── Safety (Phase 7) Task 1 (declared in 0008, its body in 0012) ──
+  "crew_compliance",
+  // ── end Safety ──
   // ── Maintenance (Phase 8) ──
   "next_repair_order_number",
   "lock_repair_order",
@@ -171,6 +180,8 @@ const ROOM_FUNCTIONS = new Set<string>([
   "repair_order_cancel",
   "repair_unit_options",
   "unit_open_repair",
+  "unit_open_repair_row",
+  "unit_in_repair",
   // ── end Maintenance ──
 ]);
 /** The parameter names a room function takes its room by. */
