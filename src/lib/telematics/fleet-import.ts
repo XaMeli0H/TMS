@@ -3,16 +3,20 @@
 // the server action plan the same way (the action re-plans from a list it
 // reads itself; it never takes one from the browser).
 //
-// Rules: only vehicles that match no truck and are not ambiguous (match.ts)
-// are planned, in the provider's order. The unit number is the vehicle name's
-// unit (splitVehicleName); a name without one is skipped. A unit an existing
-// non-archived truck has, or one an earlier vehicle in the list already took,
-// is skipped. A VIN is kept only when it is a valid VIN that no other provider
-// vehicle carries; one an existing truck carries skips the vehicle (that is
-// most likely the same truck under another link); any other unusable VIN just
-// leaves the new truck without one.
+// Rules: every provider vehicle (ids deduplicated) is exactly one of: matched
+// to a truck (match.ts), offered (`create`), or listed in `skipped` with a
+// reason, so matched + create + skipped = the provider's vehicle count.
+// Vehicles the matcher finds ambiguous are skipped with its reason (the other
+// vehicle named where there is one). Unmatched vehicles are planned in the
+// provider's order. The unit number is the vehicle name's unit
+// (splitVehicleName); a name without one is skipped. A unit an existing
+// non-archived truck has is skipped; one an earlier vehicle in the list already
+// took is skipped naming that vehicle. A VIN is kept only when it is a valid
+// VIN that no other provider vehicle carries; one an existing truck carries
+// skips the vehicle (most likely the same truck under another link); any other
+// unusable VIN just leaves the new truck without one.
 
-import { matchTrucks, type MatchTruck } from "./match";
+import { matchTrucks, normalizeUnit, type AmbiguousVehicle, type MatchTruck } from "./match";
 import type { TelematicsVehicle } from "./types";
 import { splitVehicleName } from "./vehicle-name";
 
@@ -39,23 +43,69 @@ export interface PlannedTruck {
   label: string | null;
 }
 
-export type SkipReason = "no_unit" | "unit_taken" | "vin_taken";
+export type SkipReason =
+  /** The name holds no unit number. */
+  | "no_unit"
+  /** A truck of the room already has the unit number. */
+  | "unit_taken"
+  /** A truck of the room (linked to another vehicle) already has the VIN. */
+  | "vin_taken"
+  /** Another provider vehicle has the same number (`other` names it). */
+  | "same_unit"
+  /** Another provider vehicle reports the same VIN (`other` names it). */
+  | "same_vin"
+  /** The matcher: more than one truck claims the vehicle. */
+  | "trucks_claim"
+  /** The matcher: the number and the VIN point at different trucks. */
+  | "unit_vin_conflict"
+  /** The provider's id does not fit trucks.external_vehicle_id. */
+  | "id_too_long";
 
 export interface SkippedVehicle {
   externalId: string;
   name: string;
   reason: SkipReason;
+  /** The provider's name of the other vehicle, for same_unit and same_vin; else null. */
+  other: string | null;
 }
 
 export interface FleetImportPlan {
   create: PlannedTruck[];
   skipped: SkippedVehicle[];
+  /** The provider's vehicles (distinct ids): matched + create + skipped. */
+  vehicles: number;
+  /** Of them, matched to a truck of the room. */
+  matched: number;
 }
 
-export const SKIP_REASON_TEXT: Record<SkipReason, string> = {
-  no_unit: "No number in the name",
-  unit_taken: "Unit number already used",
-  vin_taken: "VIN already used",
+/** The reason in words a person can act on. */
+export function skipReasonText(s: Pick<SkippedVehicle, "reason" | "other">): string {
+  const other = s.other ? ` (${s.other})` : "";
+  switch (s.reason) {
+    case "no_unit":
+      return "No number in the name";
+    case "unit_taken":
+      return "Unit number already used";
+    case "vin_taken":
+      return "VIN already used";
+    case "same_unit":
+      return `Same number as another vehicle${other}`;
+    case "same_vin":
+      return `Same VIN as another vehicle${other}`;
+    case "trucks_claim":
+      return "More than one truck claims this vehicle";
+    case "unit_vin_conflict":
+      return "Unit number and VIN point to different trucks";
+    case "id_too_long":
+      return "Provider vehicle id is too long";
+  }
+}
+
+const AMBIGUITY: Record<AmbiguousVehicle["reason"], SkipReason> = {
+  duplicate_vehicle_name: "same_unit",
+  duplicate_vehicle_vin: "same_vin",
+  duplicate_truck_unit: "trucks_claim",
+  unit_vin_conflict: "unit_vin_conflict",
 };
 
 function vinKey(vin: string | null | undefined): string | null {
@@ -85,9 +135,19 @@ export function importNotes(name: string): string {
 export function planFleetImport(vehicles: readonly TelematicsVehicle[], trucks: readonly MatchTruck[]): FleetImportPlan {
   const seen = new Set<string>();
   const list = vehicles.filter((v) => !seen.has(v.externalId) && seen.add(v.externalId));
-  const unmatched = new Set(matchTrucks(trucks, list).unknownVehicles.map((v) => v.externalId));
+  const summary = matchTrucks(trucks, list);
+  const unmatched = new Set(summary.unknownVehicles.map((v) => v.externalId));
+  const ambiguous = new Map(summary.ambiguous.map((a) => [a.externalId, a.reason]));
+
+  /** The first other vehicle in provider order that `same` says is alike, by its name. */
+  const otherName = (v: TelematicsVehicle, same: (w: TelematicsVehicle) => boolean): string | null => {
+    const w = list.find((x) => x.externalId !== v.externalId && same(x));
+    return w ? w.name || w.externalId : null;
+  };
 
   const unitsTaken = new Set(trucks.map((t) => t.unit_number.trim().toUpperCase()));
+  /** Unit → the provider name of the planned vehicle that took it. */
+  const plannedUnits = new Map<string, string>();
   const truckVins = new Set(trucks.map((t) => vinKey(t.vin)).filter((v): v is string => v !== null));
   const vinCount = new Map<string, number>();
   for (const v of list) {
@@ -97,23 +157,43 @@ export function planFleetImport(vehicles: readonly TelematicsVehicle[], trucks: 
 
   const create: PlannedTruck[] = [];
   const skipped: SkippedVehicle[] = [];
+  const skip = (v: TelematicsVehicle, reason: SkipReason, other: string | null = null) => skipped.push({ externalId: v.externalId, name: v.name, reason, other });
   for (const v of list) {
-    if (!unmatched.has(v.externalId) || v.externalId.length > EXTERNAL_ID_MAX) continue;
+    const why = ambiguous.get(v.externalId);
+    if (why !== undefined) {
+      const reason = AMBIGUITY[why];
+      const vin = vinKey(v.vin);
+      const unit = normalizeUnit(v.name);
+      const other =
+        reason === "same_vin" ? otherName(v, (w) => vinKey(w.vin) === vin) : reason === "same_unit" ? otherName(v, (w) => unit !== "" && normalizeUnit(w.name) === unit) : null;
+      skip(v, reason, other);
+      continue;
+    }
+    if (!unmatched.has(v.externalId)) continue; // matched to a truck
+    if (v.externalId.length > EXTERNAL_ID_MAX) {
+      skip(v, "id_too_long");
+      continue;
+    }
     const { unit, label } = splitVehicleName(v.name);
     if (unit === null || !UNIT_RE.test(unit)) {
-      skipped.push({ externalId: v.externalId, name: v.name, reason: "no_unit" });
+      skip(v, "no_unit");
       continue;
     }
     if (unitsTaken.has(unit)) {
-      skipped.push({ externalId: v.externalId, name: v.name, reason: "unit_taken" });
+      skip(v, "unit_taken");
+      continue;
+    }
+    const earlier = plannedUnits.get(unit);
+    if (earlier !== undefined) {
+      skip(v, "same_unit", earlier);
       continue;
     }
     const vin = vinKey(v.vin);
     if (vin !== null && truckVins.has(vin)) {
-      skipped.push({ externalId: v.externalId, name: v.name, reason: "vin_taken" });
+      skip(v, "vin_taken");
       continue;
     }
-    unitsTaken.add(unit);
+    plannedUnits.set(unit, v.name || v.externalId);
     create.push({
       externalId: v.externalId,
       name: v.name,
@@ -125,7 +205,7 @@ export function planFleetImport(vehicles: readonly TelematicsVehicle[], trucks: 
       label,
     });
   }
-  return { create, skipped };
+  return { create, skipped, vehicles: list.length, matched: summary.matched.length };
 }
 
 /** The columns of the truck a planned row becomes (status active, ownership the table's default). */

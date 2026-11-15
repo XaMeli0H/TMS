@@ -1,4 +1,4 @@
-import { importNotes, planFleetImport, plannedTruckValues } from "./fleet-import";
+import { importNotes, planFleetImport, plannedTruckValues, skipReasonText } from "./fleet-import";
 import type { MatchTruck } from "./match";
 import type { TelematicsVehicle } from "./types";
 
@@ -30,33 +30,68 @@ describe("planFleetImport", () => {
     expect(plan.skipped).toEqual([]);
   });
 
-  it("leaves out ambiguous vehicles (two vehicles with one VIN)", () => {
+  it("lists ambiguous vehicles as cannot be added, naming the other vehicle (two vehicles with one VIN)", () => {
     const plan = planFleetImport([v("1", "501", { vin: VIN_A }), v("2", "502", { vin: VIN_A })], []);
-    expect(plan).toEqual({ create: [], skipped: [] });
+    expect(plan.create).toEqual([]);
+    expect(plan.skipped).toEqual([
+      { externalId: "1", name: "501", reason: "same_vin", other: "502" },
+      { externalId: "2", name: "502", reason: "same_vin", other: "501" },
+    ]);
+    expect(skipReasonText(plan.skipped[0])).toBe("Same VIN as another vehicle (502)");
+  });
+
+  it("lists two vehicles with one name the matcher cannot tell apart, naming the other", () => {
+    const plan = planFleetImport([v("1", "Unit 600"), v("2", "600")], [t("a", "600")]);
+    expect(plan.skipped).toEqual([
+      { externalId: "1", name: "Unit 600", reason: "same_unit", other: "600" },
+      { externalId: "2", name: "600", reason: "same_unit", other: "Unit 600" },
+    ]);
+    expect(skipReasonText(plan.skipped[0])).toBe("Same number as another vehicle (600)");
+  });
+
+  it("lists the matcher's truck-side ambiguities in plain words", () => {
+    // Two trucks with one stored vehicle id; a name and a VIN pointing at different trucks.
+    const plan = planFleetImport(
+      [v("1", "Anything"), v("2", "700", { vin: VIN_B })],
+      [t("a", "100", { external_vehicle_id: "1" }), t("b", "101", { external_vehicle_id: "1" }), t("c", "700"), t("d", "701", { vin: VIN_B })],
+    );
+    expect(plan.skipped.map((x) => [x.externalId, x.reason, skipReasonText(x)])).toEqual([
+      ["1", "trucks_claim", "More than one truck claims this vehicle"],
+      ["2", "unit_vin_conflict", "Unit number and VIN point to different trucks"],
+    ]);
+  });
+
+  it("accounts for every provider vehicle: matched + can be added + cannot = vehicles", () => {
+    const trucks = [t("a", "100", { external_vehicle_id: "m1" }), t("b", "200")];
+    const vehicles = [v("m1", "x"), v("m2", "200"), v("n1", "300"), v("s1", "Spare"), v("d1", "501", { vin: VIN_A }), v("d2", "502", { vin: VIN_A }), v("m1", "repeat")];
+    const plan = planFleetImport(vehicles, trucks);
+    expect({ vehicles: plan.vehicles, matched: plan.matched, create: plan.create.length, skipped: plan.skipped.length }).toEqual({ vehicles: 6, matched: 2, create: 1, skipped: 3 });
+    expect(plan.matched + plan.create.length + plan.skipped.length).toBe(plan.vehicles);
   });
 
   it("skips a name without a number", () => {
     const plan = planFleetImport([v("1", "Spare tractor"), v("2", "")], []);
     expect(plan.create).toEqual([]);
     expect(plan.skipped).toEqual([
-      { externalId: "1", name: "Spare tractor", reason: "no_unit" },
-      { externalId: "2", name: "", reason: "no_unit" },
+      { externalId: "1", name: "Spare tractor", reason: "no_unit", other: null },
+      { externalId: "2", name: "", reason: "no_unit", other: null },
     ]);
   });
 
   it("skips a unit a non-archived truck already has (the list holds only non-archived ones)", () => {
     // "1041 John" does not match truck 1041 by name, but its unit is 1041.
     const plan = planFleetImport([v("1", "1041 John")], [t("a", "1041", { external_vehicle_id: "other" })]);
-    expect(plan.skipped).toEqual([{ externalId: "1", name: "1041 John", reason: "unit_taken" }]);
+    expect(plan.skipped).toEqual([{ externalId: "1", name: "1041 John", reason: "unit_taken", other: null }]);
   });
 
-  it("the first vehicle in provider order takes a unit; later ones are skipped, whatever their ids", () => {
+  it("the first vehicle in provider order takes a unit; later ones are skipped naming it, whatever their ids", () => {
     const plan = planFleetImport([v("z", "77 Anna"), v("a", "77 Boris"), v("m", "78")], []);
     expect(plan.create.map((p) => [p.externalId, p.unit])).toEqual([
       ["z", "77"],
       ["m", "78"],
     ]);
-    expect(plan.skipped).toEqual([{ externalId: "a", name: "77 Boris", reason: "unit_taken" }]);
+    expect(plan.skipped).toEqual([{ externalId: "a", name: "77 Boris", reason: "same_unit", other: "77 Anna" }]);
+    expect(skipReasonText(plan.skipped[0])).toBe("Same number as another vehicle (77 Anna)");
     // Stable: the same input gives the same plan.
     expect(planFleetImport([v("z", "77 Anna"), v("a", "77 Boris"), v("m", "78")], [])).toEqual(plan);
   });
@@ -81,7 +116,7 @@ describe("planFleetImport", () => {
   it("skips a vehicle whose VIN an existing truck carries (that truck has another link)", () => {
     const plan = planFleetImport([v("1", "10", { vin: VIN_B })], [t("a", "900", { vin: VIN_B, external_vehicle_id: "elsewhere" })]);
     expect(plan.create).toEqual([]);
-    expect(plan.skipped).toEqual([{ externalId: "1", name: "10", reason: "vin_taken" }]);
+    expect(plan.skipped).toEqual([{ externalId: "1", name: "10", reason: "vin_taken", other: null }]);
   });
 
   it("a vehicle skipped for its VIN does not take its unit", () => {
@@ -112,8 +147,13 @@ describe("planFleetImport", () => {
     expect(plan.create.map((p) => p.unit)).toEqual(["ABC123DEF", "9"]);
   });
 
-  it("leaves out a vehicle id longer than the column allows", () => {
-    expect(planFleetImport([v("x".repeat(65), "10")], [])).toEqual({ create: [], skipped: [] });
+  it("lists a vehicle id longer than the column allows as cannot be added", () => {
+    expect(planFleetImport([v("x".repeat(65), "10")], [])).toEqual({
+      create: [],
+      skipped: [{ externalId: "x".repeat(65), name: "10", reason: "id_too_long", other: null }],
+      vehicles: 1,
+      matched: 0,
+    });
   });
 });
 

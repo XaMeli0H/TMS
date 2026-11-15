@@ -238,7 +238,7 @@ export async function getMatchSummary(organizationId: string, opts: Opts = {}): 
       trucks,
       vehicleNames: Object.fromEntries(vehicles.map((v) => [v.externalId, v.name])),
       positionsAt: Object.fromEntries(positions.map((p) => [p.truck_id, p.located_at])),
-      importPlan: simulator ? { create: [], skipped: [] } : planFleetImport(vehicles, trucks),
+      importPlan: simulator ? { create: [], skipped: [], vehicles: summary.matched.length + summary.ambiguous.length + summary.unknownVehicles.length, matched: summary.matched.length } : planFleetImport(vehicles, trucks),
       ...(waitUntil ? { waitUntil } : {}),
     };
   } catch (e) {

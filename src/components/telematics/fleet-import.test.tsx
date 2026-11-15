@@ -24,14 +24,16 @@ const plan: FleetImportPlan = {
     { externalId: "v-2", name: "202", unit: "202", vin: null, make: null, model: null, year: null, label: null },
   ],
   skipped: [],
+  vehicles: 2,
+  matched: 0,
 };
+const EMPTY: FleetImportPlan = { create: [], skipped: [], vehicles: 2, matched: 2 };
 
-function page(key: string, p: FleetImportPlan = plan) {
+/** The page's shape: the notice above a boundary keyed by the connection's updated_at; no plan, no section (as TrucksSection). */
+function page(key: string, p: FleetImportPlan | null = plan) {
   return (
     <AddedTrucksNotice>
-      <div key={key}>
-        <FleetImport plan={p} />
-      </div>
+      <div key={key}>{p ? <FleetImport plan={p} /> : <p>2 of 2 trucks matched</p>}</div>
     </AddedTrucksNotice>
   );
 }
@@ -53,9 +55,48 @@ describe("FleetImport", () => {
     const { container, rerender } = render(page("v1"));
     await submit(container);
     expect(screen.getByRole("status").textContent).toBe("Added 2 trucks. 1 skipped.");
-    rerender(page("v2", { create: [], skipped: [] }));
+    rerender(page("v2", { ...EMPTY, skipped: [{ externalId: "v-9", name: "Spare", reason: "no_unit", other: null }] }));
     expect(screen.getByRole("status").textContent).toBe("Added 2 trucks. 1 skipped.");
     expect(screen.getByText("No vehicles can be added.")).toBeTruthy();
+  });
+
+  it("keeps the notice when the result arrives with the re-rendered page: new boundary key, nothing left to add", async () => {
+    // The real sequence: the action's result and the revalidated server tree land in one render,
+    // so the form that submitted is already gone when the result comes back.
+    let finish: (s: unknown) => void = () => undefined;
+    addTrucksFromProvider.mockImplementation(() => new Promise((ok) => (finish = ok)));
+    const { container, rerender } = render(page("2026-11-15T10:00:00Z"));
+    await submit(container);
+    rerender(page("2026-11-15T10:00:05Z", null));
+    expect(container.querySelector("form")).toBeNull();
+    await act(async () => {
+      finish({ added: 50, skipped: 3 });
+    });
+    expect(screen.getByRole("status").textContent).toBe("Added 50 trucks. 3 skipped.");
+    expect(screen.getByText("2 of 2 trucks matched")).toBeTruthy();
+    // A later server re-render (a sync, say) keeps it too.
+    rerender(page("2026-11-15T10:01:00Z", null));
+    expect(screen.getByRole("status").textContent).toBe("Added 50 trucks. 3 skipped.");
+  });
+
+  it("says how every provider vehicle is accounted for, and why each one cannot be added", () => {
+    render(
+      page("v1", {
+        ...plan,
+        vehicles: 53,
+        matched: 0,
+        create: plan.create,
+        skipped: [
+          { externalId: "v-3", name: "Spare", reason: "no_unit", other: null },
+          { externalId: "v-4", name: "301 Ivan", reason: "same_unit", other: "301 Petro" },
+          { externalId: "v-5", name: "302", reason: "same_vin", other: "303" },
+        ],
+      }),
+    );
+    expect(screen.getByText("53 vehicles at the provider: 0 matched, 2 can be added, 3 cannot.")).toBeTruthy();
+    expect(screen.getByText("Same number as another vehicle (301 Petro)")).toBeTruthy();
+    expect(screen.getByText("Same VIN as another vehicle (303)")).toBeTruthy();
+    expect(screen.getByText("No number in the name")).toBeTruthy();
   });
 
   it("an add whose later step failed says both", async () => {

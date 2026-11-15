@@ -1,14 +1,14 @@
 "use client";
 
 import { unstable_rethrow } from "next/navigation";
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 import { RoomIdField } from "@/components/shell/room-scope";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { useFormAction } from "@/components/ui/use-form-action";
 import { errorCode } from "@/lib/actions/action-error";
 import { addTrucksFromProvider, type AddTrucksState } from "@/lib/actions/telematics";
 import { errorMessage } from "@/lib/errors/messages";
-import { SKIP_REASON_TEXT, type FleetImportPlan } from "@/lib/telematics/fleet-import";
+import { skipReasonText, type FleetImportPlan } from "@/lib/telematics/fleet-import";
 
 const TH = "border-b border-line px-2 py-1.5 text-left text-label font-normal uppercase tracking-[.07em] text-muted";
 const TD = "border-b border-line2 px-2 py-1.5 align-top";
@@ -23,28 +23,6 @@ export function addedText(s: AddTrucksState): string {
   return parts.join(" ");
 }
 
-const Notice = createContext<(s: AddTrucksState) => void>(() => undefined);
-
-/**
- * Holds the last "Add trucks" result above the Trucks section's error
- * boundary: the add restarts the positions feed, which writes the connection
- * row, and the page then remounts the boundary (keyed by the row's
- * updated_at), so the form's own state would be lost with it.
- */
-export function AddedTrucksNotice({ children }: { children: ReactNode }) {
-  const [done, setDone] = useState<AddTrucksState | null>(null);
-  return (
-    <Notice.Provider value={setDone}>
-      {done ? (
-        <p role="status" className={`m-0 mb-2 ${done.error ? "text-warn" : "text-text"}`}>
-          {addedText(done)}
-        </p>
-      ) : null}
-      {children}
-    </Notice.Provider>
-  );
-}
-
 async function submit(prev: AddTrucksState | undefined, form: FormData): Promise<AddTrucksState | undefined> {
   try {
     return await addTrucksFromProvider(prev ?? {}, form);
@@ -54,23 +32,59 @@ async function submit(prev: AddTrucksState | undefined, form: FormData): Promise
   }
 }
 
+type Scope = { state: AddTrucksState | undefined; action: (form: FormData) => void };
+
+const ImportScope = createContext<Scope | null>(null);
+
+/**
+ * Owns the "Add trucks" action and its result, above the Trucks section's
+ * error boundary, and shows "Added N trucks" until the page is left.
+ *
+ * The state must live here, not in the form: the add revalidates the page and
+ * restarts the positions feed (which writes the connection row), so the
+ * action's result arrives in the same render as a server tree whose boundary
+ * has a new key (the row's updated_at) and whose plan is empty. A form that
+ * held its own action state was unmounted in that very commit and its result
+ * went with it. This component sits outside the keyed boundary and is never
+ * unmounted by a re-render of the section, so the result always lands here.
+ */
+export function AddedTrucksNotice({ children }: { children: ReactNode }) {
+  const [state, action] = useFormAction(submit, undefined, { refused: (code) => ({ error: code }) });
+  return (
+    <ImportScope.Provider value={{ state, action }}>
+      {state?.added ? (
+        <p role="status" className={`m-0 mb-2 ${state.error ? "text-warn" : "text-text"}`}>
+          {addedText(state)}
+        </p>
+      ) : null}
+      {children}
+    </ImportScope.Provider>
+  );
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** "53 vehicles at the provider: 50 matched, 1 can be added, 2 cannot." */
+export function vehicleCountText(plan: FleetImportPlan): string {
+  return `${plural(plan.vehicles, "vehicle", "vehicles")} at the provider: ${plan.matched} matched, ${plan.create.length} can be added, ${plan.skipped.length} cannot.`;
+}
+
 /**
  * "Add trucks from the provider": the unmatched vehicles that would become
  * trucks (name, VIN, the unit number they get) and one button; the vehicles
  * that cannot be added, with the reason. Shown only to who may add trucks.
  */
 export function FleetImport({ plan }: { plan: FleetImportPlan }) {
-  const [state, action] = useFormAction(submit, undefined, { refused: (code) => ({ error: code }) });
-  const report = useContext(Notice);
-  useEffect(() => {
-    if (state?.added) report(state);
-  }, [state, report]);
+  const scope = useContext(ImportScope);
+  if (!scope) throw new Error("FleetImport needs AddedTrucksNotice above it");
+  const { state, action } = scope;
   const n = plan.create.length;
   const failed = state?.error && !state.added ? errorMessage(state.error) : null;
 
   return (
     <div className="flex flex-col gap-2 rounded-md border border-line p-3">
       <p className="m-0 font-semibold text-text">Add trucks from the provider</p>
+      <p className="m-0 text-text2">{vehicleCountText(plan)}</p>
       {n > 0 ? (
         <>
           <p className="m-0 text-text2">
@@ -126,7 +140,7 @@ export function FleetImport({ plan }: { plan: FleetImportPlan }) {
                 {plan.skipped.map((v) => (
                   <tr key={v.externalId}>
                     <td className={TD}>{v.name || v.externalId}</td>
-                    <td className={TD}>{SKIP_REASON_TEXT[v.reason]}</td>
+                    <td className={TD}>{skipReasonText(v)}</td>
                   </tr>
                 ))}
               </tbody>

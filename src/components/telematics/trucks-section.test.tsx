@@ -9,6 +9,7 @@ vi.mock("./vehicle-id-form", () => ({ VehicleIdForm: () => null }));
 const addTrucksFromProvider = vi.fn();
 vi.mock("@/lib/actions/telematics", () => ({ addTrucksFromProvider: (...a: unknown[]) => addTrucksFromProvider(...a) }));
 
+import { AddedTrucksNotice } from "./fleet-import";
 import { TrucksSection } from "./trucks-section";
 
 const ROOM = "11111111-1111-4111-8111-111111111111";
@@ -25,7 +26,8 @@ const data = {
 };
 
 async function show(enabled = true, canEdit = true, canAddTrucks?: boolean) {
-  render(await TrucksSection({ organizationId: ROOM, tz: "America/Chicago", canEdit, enabled, canAddTrucks }));
+  // As on the page: the section sits under AddedTrucksNotice, which owns the add action.
+  render(<AddedTrucksNotice>{await TrucksSection({ organizationId: ROOM, tz: "America/Chicago", canEdit, enabled, canAddTrucks })}</AddedTrucksNotice>);
 }
 
 // Integration of fix wave W2: a dated time omits the year only in the current year, so the clock is
@@ -150,10 +152,13 @@ describe("TrucksSection: add trucks from the provider", () => {
       { externalId: "v-3", name: "Dmytro 074", unit: "074", vin: null, make: null, model: null, year: null, label: "Dmytro" },
     ],
     skipped: [
-      { externalId: "v-4", name: "Spare tractor", reason: "no_unit" },
-      { externalId: "v-5", name: "1041 John", reason: "unit_taken" },
-      { externalId: "v-6", name: "77", reason: "vin_taken" },
+      { externalId: "v-4", name: "Spare tractor", reason: "no_unit", other: null },
+      { externalId: "v-5", name: "1041 John", reason: "unit_taken", other: null },
+      { externalId: "v-6", name: "77", reason: "vin_taken", other: null },
+      { externalId: "v-7", name: "Unit 88", reason: "same_unit", other: "88" },
     ],
+    vehicles: 7,
+    matched: 1,
   };
   const withPlan = { ...data, importPlan: plan };
 
@@ -172,20 +177,22 @@ describe("TrucksSection: add trucks from the provider", () => {
     expect(screen.getByText("No number in the name")).toBeTruthy();
     expect(screen.getByText("Unit number already used")).toBeTruthy();
     expect(screen.getByText("VIN already used")).toBeTruthy();
-    expect(screen.getByText("3 cannot be added:")).toBeTruthy();
+    expect(screen.getByText("Same number as another vehicle (88)")).toBeTruthy();
+    expect(screen.getByText("4 cannot be added:")).toBeTruthy();
+    expect(screen.getByText("7 vehicles at the provider: 1 matched, 2 can be added, 4 cannot.")).toBeTruthy();
     // The form posts nothing but the room: the server reads the list itself.
     const form = screen.getByRole("button", { name: "Add 2 trucks" }).closest("form")!;
     expect(Array.from(form.querySelectorAll("input")).map((i) => i.name)).toEqual(["room_id"]);
   });
 
   it("says 1 truck in the singular", async () => {
-    getMatchSummary.mockResolvedValue({ ...data, importPlan: { create: plan.create.slice(0, 1), skipped: [] } });
+    getMatchSummary.mockResolvedValue({ ...data, importPlan: { create: plan.create.slice(0, 1), skipped: [], vehicles: 2, matched: 1 } });
     await show(true, true, true);
     expect(screen.getByRole("button", { name: "Add 1 truck" })).toBeTruthy();
   });
 
   it("with only skipped vehicles, lists them without a button", async () => {
-    getMatchSummary.mockResolvedValue({ ...data, importPlan: { create: [], skipped: plan.skipped } });
+    getMatchSummary.mockResolvedValue({ ...data, importPlan: { create: [], skipped: plan.skipped, vehicles: 5, matched: 1 } });
     await show(true, true, true);
     expect(screen.getByText("No vehicles can be added.")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
@@ -196,7 +203,7 @@ describe("TrucksSection: add trucks from the provider", () => {
       [true, true, false, withPlan],
       [true, false, undefined, withPlan],
       [false, true, true, withPlan],
-      [true, true, true, { ...data, importPlan: { create: [], skipped: [] } }],
+      [true, true, true, { ...data, importPlan: { create: [], skipped: [], vehicles: 1, matched: 1 } }],
     ] as const) {
       getMatchSummary.mockResolvedValue(d);
       await show(enabled, canEdit, canAdd);
