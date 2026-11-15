@@ -186,6 +186,19 @@ const MESSAGES: Record<string, string> = {
   restore_duplicate_vin_truck: "Another active truck already uses this VIN. Change or archive it first, then restore.",
   restore_duplicate_vin_trailer: "Another active trailer already uses this VIN. Change or archive it first, then restore.",
   // ── end fix wave D ──
+  // ── Phase 4 Tasks 1–2: load documents and the driver upload link ──
+  // Said for an unknown, expired, revoked or closed link alike (the design's sentence).
+  link_inactive: "This link is no longer active. Ask your dispatcher for a new one.",
+  link_full: "This link has reached its limit of 30 files. Ask your dispatcher for a new one.",
+  file_empty: "This file is empty.",
+  file_too_large: "This file is over 25 MB.",
+  file_type_not_allowed: "Upload a PDF, JPEG, PNG, HEIC or TIFF file.",
+  file_type_mismatch: "This file's contents do not match its name. Upload a PDF, JPEG, PNG, HEIC or TIFF file.",
+  // The object was not in storage when the row was to be written (an upload that did not finish).
+  document_file_missing: "The upload did not finish. Try again.",
+  review_note_too_long: "Keep the reason under 500 characters.",
+  // reason_required, billing_started, load_cancelled, stale_record, conflict: defined above.
+  // ── end Phase 4 Tasks 1–2 ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

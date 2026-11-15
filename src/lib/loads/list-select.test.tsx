@@ -89,6 +89,13 @@ describe("LOAD_LIST.select (the list's and the export's read)", () => {
     expect(LOAD_LIST_COLUMNS).toContain("current_stop_state");
   });
 
+  it("selects pod_state for the Docs column (Phase 4)", () => {
+    expect(LOAD_LIST_COLUMNS).toContain("pod_state");
+    const r = {} as LoadListGridRow;
+    const state: "accepted" | "pending" | "none" = r.pod_state;
+    void state;
+  });
+
   it("still searches stop_search: filtered on, never selected", () => {
     expect(LOAD_LIST.search).toContain("stop_search");
   });

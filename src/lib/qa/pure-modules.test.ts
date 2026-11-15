@@ -24,6 +24,13 @@ const EXTRA_PURE = [
   "src/lib/telematics/sync-plan.ts",
   // Phase 3 Task 6: the settings screen's client components import it.
   "src/lib/telematics/settings.ts",
+  // Phase 4 Task 2: document kinds, the file check, the POD state, link rules, paths (token.ts uses node:crypto: server only).
+  "src/lib/documents/kinds.ts",
+  "src/lib/documents/file-check.ts",
+  "src/lib/documents/pod.ts",
+  "src/lib/documents/link-rules.ts",
+  "src/lib/documents/paths.ts",
+  "src/lib/documents/db-errors.ts",
 ];
 /** Files of src/lib/loads that are server-only by design. */
 const LOADS_SERVER_ONLY = new Set(["queries.ts", "totals.ts"]);

@@ -254,6 +254,10 @@ export type LoadEventField = "status" | "billing_status";
 export type LoadEventSource = "manual" | "telematics";
 export type LoadDocumentKind = "rate_confirmation" | "bol" | "pod" | "lumper_receipt" | "other";
 export type LoadDocumentReviewStatus = "pending" | "accepted" | "rejected";
+export type LoadDocumentSource = "office" | "driver_link";
+export type LoadDocumentMime = "application/pdf" | "image/jpeg" | "image/png" | "image/heic" | "image/tiff";
+/** load_list.pod_state: accepted when a live POD is accepted, else pending when one awaits review, else none. */
+export type PodState = "accepted" | "pending" | "none";
 
 export type Load = {
   id: string;
@@ -330,18 +334,69 @@ export type LoadStatusEvent = {
   created_at: string;
 };
 
+/** Written only by document_add, upload_link_add_document, document_review and document_archive (0008 section 10). */
 export type LoadDocument = {
   id: string;
   organization_id: string;
   load_id: string;
   kind: LoadDocumentKind;
+  /** <organization_id>/<load_id>/<uuid>.<ext> in the load-documents bucket (src/lib/documents/paths.ts). */
   file_path: string;
+  /** The uploader's file name, 1..255 characters. */
+  original_name: string;
+  size_bytes: number;
+  mime: LoadDocumentMime;
+  source: LoadDocumentSource;
+  /** Set exactly for source driver_link. */
+  upload_link_id: string | null;
   review_status: LoadDocumentReviewStatus;
+  /** The rejection reason (at most 500 characters); null otherwise. */
+  review_note: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  /** Null for driver_link uploads. */
   uploaded_by: string | null;
   archived_at: string | null;
   created_at: string;
   updated_at: string;
 };
+
+/**
+ * A row of load_upload_links as a client may read it: every column but
+ * token_hash, which no client role can select (select these by name; `*` is
+ * refused). UPLOAD_LINK_COLUMNS in src/lib/documents/link-rules.ts lists them.
+ */
+export type LoadUploadLink = {
+  id: string;
+  organization_id: string;
+  load_id: string;
+  expires_at: string;
+  revoked_at: string | null;
+  uploads_count: number;
+  created_by: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** A row of upload_link_resolve(token_hash) (service role only): the live link and what its page shows. */
+export type UploadLinkResolved = {
+  link_id: string;
+  organization_id: string;
+  load_id: string;
+  expires_at: string;
+  uploads_count: number;
+  uploads_left: number;
+  carrier_name: string;
+  load_number: string;
+  pickup_city: string | null;
+  pickup_state: string | null;
+  delivery_city: string | null;
+  delivery_state: string | null;
+};
+
+/** A row of upload_link_issue(p_org, p_load_id, p_token_hash). */
+export type UploadLinkIssued = { link_id: string; expires_at: string };
 
 /** Read and written by next_load_number() only; no client role has a grant. */
 export type LoadNumberCounter = {
@@ -409,6 +464,8 @@ export type LoadListRow = Load & {
   trailer_other_loads?: LoadRef[];
   /** Every stop's place name and city in route order (the list's search). */
   stop_search?: string | null;
+  /** Phase 4: the load's POD at a glance (the list's Docs column, the card's POD line). */
+  pod_state: PodState;
 };
 
 /** Another load named by its id, number and status (load_list's *_other_loads, load_form_options' busy). */

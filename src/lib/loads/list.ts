@@ -54,6 +54,8 @@ export const LOAD_LIST_COLUMNS = [
   "linehaul_cents",
   "fuel_surcharge_cents",
   "archived_at",
+  // Phase 4: the Docs column (one indexed probe per load, cheap enough for the list).
+  "pod_state",
 ] as const;
 
 /**

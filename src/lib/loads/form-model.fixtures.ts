@@ -107,6 +107,7 @@ export function loadRow(o: Partial<LoadListRow> = {}): LoadListRow {
     linehaul_cents: 650000,
     fuel_surcharge_cents: 41250,
     status_rank: 0,
+    pod_state: "none",
     ...o,
   };
 }

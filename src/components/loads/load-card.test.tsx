@@ -125,6 +125,7 @@ function loadRow(patch: Partial<LoadListRow> = {}): LoadListRow {
     linehaul_cents: 650000,
     fuel_surcharge_cents: 41250,
     status_rank: 6,
+    pod_state: "none",
     ...patch,
   } as LoadListRow;
 }
