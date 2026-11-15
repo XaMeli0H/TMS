@@ -12,7 +12,8 @@ vi.mock("@/lib/actions/loads", () => ({
   setLoadBillingStatus: vi.fn(async () => ({})),
   saveLoad: vi.fn(async () => ({})),
 }));
-vi.mock("@/components/masterdata/audit-feed", () => ({ AuditFeed: () => null }));
+const auditFeedProps: Record<string, unknown>[] = [];
+vi.mock("@/components/masterdata/audit-feed", () => ({ AuditFeed: (p: Record<string, unknown>) => (auditFeedProps.push(p), null) }));
 vi.mock("@/lib/loads/queries", () => ({ getLoadDetail: vi.fn(), getLoadFormOptions: vi.fn(), getPlacesById: vi.fn(async () => []), getPickerStock: vi.fn(async () => ({ customers: true, places: true })) }));
 vi.mock("@/lib/actions/load-pickers", () => ({ searchLoadCustomers: vi.fn(async () => []), searchLoadPlaces: vi.fn(async () => []) }));
 vi.mock("next/navigation", () => ({
@@ -23,7 +24,8 @@ vi.mock("next/navigation", () => ({
 
 import { advanceLoad, assignLoad, setLoadBillingStatus } from "@/lib/actions/loads";
 import { getLoadDetail, getLoadFormOptions } from "@/lib/loads/queries";
-import { LoadCard, type LoadCardSlots } from "./load-card";
+import { cardShowsZones, LoadCard, type LoadCardSlots } from "./load-card";
+import { stopTimes } from "./load-stops";
 import { LoadDialogs, statusDialogProps } from "./load-dialogs";
 import { CancelDialog } from "./cancel-dialog";
 import { StatusDialog, type StatusDialogProps } from "./status-dialog";
@@ -227,8 +229,8 @@ describe("LoadCard", () => {
     expect(screen.getByRole("heading", { name: /2611-00184/ })).toBeInTheDocument();
     expect(panel()).toHaveTextContent("Groveport, OH to Portland, OR");
     expect(screen.getByText("TQL · ref 3142728 · 2,402 mi · Spot")).toBeInTheDocument();
-    expect(screen.getByText("Arrived Wed 11/11 13:42 · departed 15:10")).toBeInTheDocument();
-    expect(screen.getByText("Appointment Mon 11/16 07:00–14:00")).toBeInTheDocument();
+    expect(screen.getByText("Arrived Wed 11/11 13:42 EST · departed 15:10")).toBeInTheDocument();
+    expect(screen.getByText("Appointment Mon 11/16 07:00–14:00 PST")).toBeInTheDocument();
     expect(screen.getByText("Pickup · Prairie Foods DC, Groveport, OH")).toBeInTheDocument();
     expect(screen.getByText("Total")).toBeInTheDocument();
     expect(screen.getByText("$6,912.50")).toBeInTheDocument();
@@ -362,7 +364,7 @@ describe("LoadCard", () => {
   it("shows when a late-recorded step was recorded", () => {
     const { unmount } = card(detail({ events: [event("e1", { recorded_at: "2026-11-11T21:42:00Z" })] }));
     expect(screen.getByText(/recorded Wed 11\/11 16:42/)).toBeInTheDocument();
-    expect(screen.getByText("At shipper").closest("li")).toHaveTextContent("At shipper · Wed 11/11 13:42 · Dana Kowal · recorded Wed 11/11 16:42");
+    expect(screen.getByText("At shipper").closest("li")).toHaveTextContent("At shipper · Wed 11/11 13:42 EST · Dana Kowal · recorded Wed 11/11 16:42 EST");
     unmount();
     card(detail({ events: [event("e1", { recorded_at: "2026-11-11T18:44:00Z" })] }));
     expect(screen.queryByText(/recorded/)).toBeNull();
@@ -377,8 +379,8 @@ describe("LoadCard", () => {
         ],
       }),
     );
-    expect(screen.getByText("Billing: Ready to bill").closest("li")).toHaveTextContent("Billing: Ready to bill · Tue 11/17 09:00 · Platform support"); // Chicago
-    expect(screen.getByText("Back to En route to receiver").closest("li")).toHaveTextContent("Mon 11/16 08:05 · Dana Kowal"); // Portland
+    expect(screen.getByText("Billing: Ready to bill").closest("li")).toHaveTextContent("Billing: Ready to bill · Tue 11/17 09:00 CST · Platform support"); // Chicago
+    expect(screen.getByText("Back to En route to receiver").closest("li")).toHaveTextContent("Mon 11/16 08:05 PST · Dana Kowal"); // Portland
     expect(screen.getByText("Wrong button")).toBeInTheDocument();
   });
 
@@ -423,6 +425,66 @@ describe("LoadCard", () => {
     card(detail({ load: { status: "cancelled" } }), { edit: true, bill: true });
     expect(within(panel()).getAllByRole("link").filter((a) => a.textContent)).toHaveLength(0);
     expect(within(panel()).queryAllByRole("button")).toHaveLength(0);
+  });
+});
+
+// ── Exploratory fix A2-1: one card, more than one zone ───────────────────────
+
+/** Every "Wed 11/11 13:42" (or "Wed 11/11/25 13:42") on the card, with what follows it. */
+const DAY_TIME = /\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2}\/\d{1,2}(?:\/\d{2})? \d{2}:\d{2}(?:–\d{2}:\d{2})?( [A-Z]{2,4}T)?/g;
+const ZONE_NAME = /\b(?:[ECMP]|AK|H)[SD]T\b/;
+
+describe("exploratory fix A2-1: zone names on a card that shows more than one zone", () => {
+  // Every kind of time the card prints: stop stamps and windows, steps at a stop, steps without one, a late record, billing.
+  const events = [
+    event("e5", { field: "billing_status", from_status: "not_ready", to_status: "ready_to_bill", stop_id: null, occurred_at: "2026-11-17T15:00:00Z", recorded_at: "2026-11-17T15:00:00Z" }),
+    event("e4", { from_status: "at_receiver", to_status: "en_route_to_receiver", stop_id: "s2", note: "Wrong button", occurred_at: "2026-11-16T16:05:00Z", recorded_at: "2026-11-16T16:05:00Z" }),
+    event("e3", { recorded_at: "2026-11-11T21:42:00Z" }),
+    event("e2", { from_status: "assigned", to_status: "en_route_to_shipper", stop_id: null, occurred_at: "2026-11-11T12:00:00Z", recorded_at: "2026-11-11T12:00:00Z" }),
+    event("e1", { from_status: "booked", to_status: "assigned", stop_id: null, occurred_at: "2026-11-11T11:30:00Z", recorded_at: "2026-11-11T11:30:00Z" }),
+  ];
+
+  it("the room's zone and the stops' zones differ: no day-time on the card is without its zone", () => {
+    auditFeedProps.length = 0;
+    card(detail({ events }));
+    const shown = [...(panel().textContent ?? "").matchAll(DAY_TIME)];
+    expect(shown.length).toBeGreaterThanOrEqual(8);
+    expect(shown.filter((m) => !m[1]).map((m) => m[0])).toEqual([]);
+    // Stops in their place's zone; the departure on the same day keeps no second name.
+    expect(screen.getByText("Arrived Wed 11/11 13:42 EST · departed 15:10")).toBeInTheDocument();
+    expect(screen.getByText("Appointment Mon 11/16 07:00–14:00 PST")).toBeInTheDocument();
+    // History: a step at a stop in that stop's zone, the start of the trip in the first stop's, billing in the room's.
+    expect(screen.getByText("Back to En route to receiver").closest("li")).toHaveTextContent("Mon 11/16 08:05 PST · Dana Kowal");
+    expect(screen.getByText("En route to shipper").closest("li")).toHaveTextContent("Wed 11/11 07:00 EST");
+    expect(screen.getByText("Billing: Ready to bill").closest("li")).toHaveTextContent("Tue 11/17 09:00 CST · Dana Kowal");
+    expect(screen.getByText("At shipper").closest("li")).toHaveTextContent("At shipper · Wed 11/11 13:42 EST · Dana Kowal · recorded Wed 11/11 16:42 EST");
+    // The changes feed is told once, by the card.
+    expect(auditFeedProps.at(-1)).toMatchObject({ tz: ROOM_TZ, zoneLabels: true });
+  });
+
+  it("the room and every stop in one zone: the card looks as before, without zone names", () => {
+    auditFeedProps.length = 0;
+    const ny = (s: LoadStopView) => ({ ...s, place_timezone: "America/New_York" });
+    render(<LoadCard detail={detail({ stops: [ny(GROVEPORT), ny(PORTLAND)], events })} can={EDIT} tz="America/New_York" pathname="/loads" searchParams={{ id: LOAD_ID }} />);
+    const text = panel().textContent ?? "";
+    expect([...text.matchAll(DAY_TIME)].length).toBeGreaterThanOrEqual(8);
+    expect(text).not.toMatch(ZONE_NAME);
+    expect(screen.getByText("Arrived Wed 11/11 13:42 · departed 15:10")).toBeInTheDocument();
+    expect(screen.getByText("Appointment Mon 11/16 10:00–17:00")).toBeInTheDocument();
+    expect(auditFeedProps.at(-1)).toMatchObject({ zoneLabels: false });
+  });
+
+  it("a same-day departure names its zone again only when the name changed in between", () => {
+    const night = stop("s9", 1, { place_timezone: "America/Chicago", arrived_at: "2026-11-01T05:30:00Z", departed_at: "2026-11-01T09:00:00Z" });
+    expect(stopTimes(night, { zone: true })).toBe("Arrived Sun 11/1 00:30 CDT · departed 03:00 CST");
+    expect(stopTimes(night)).toBe("Arrived Sun 11/1 00:30 · departed 03:00");
+  });
+
+  it("cardShowsZones: the room's zone against every stop's zone", () => {
+    expect(cardShowsZones([GROVEPORT, PORTLAND], ROOM_TZ)).toBe(true);
+    expect(cardShowsZones([GROVEPORT], "America/New_York")).toBe(false);
+    expect(cardShowsZones([GROVEPORT], ROOM_TZ)).toBe(true);
+    expect(cardShowsZones([], ROOM_TZ)).toBe(false);
   });
 });
 

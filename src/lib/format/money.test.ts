@@ -24,6 +24,28 @@ describe("formatCents", () => {
   });
 });
 
+describe("formatCents with { cents: \"if_any\" } (exploratory fix A2-2: never rounded)", () => {
+  it("whole amounts without decimals", () => {
+    expect(formatCents(185000, { cents: "if_any" })).toBe("$1,850");
+    expect(formatCents(100, { cents: "if_any" })).toBe("$1");
+    expect(formatCents(1234500000, { cents: "if_any" })).toBe("$12,345,000");
+  });
+
+  it("amounts with cents keep their cents", () => {
+    expect(formatCents(90050, { cents: "if_any" })).toBe("$900.50");
+    expect(formatCents(240050, { cents: "if_any" })).toBe("$2,400.50");
+    expect(formatCents(1234567, { cents: "if_any" })).toBe("$12,345.67");
+    expect(formatCents(5, { cents: "if_any" })).toBe("$0.05");
+  });
+
+  it("negative amounts and zero", () => {
+    expect(formatCents(-90050, { cents: "if_any" })).toBe("-$900.50");
+    expect(formatCents(-185000, { cents: "if_any" })).toBe("-$1,850");
+    expect(formatCents(-40, { cents: "if_any" })).toBe("-$0.40");
+    expect(formatCents(0, { cents: "if_any" })).toBe("$0");
+  });
+});
+
 describe("parseDollarsToCents", () => {
   it("grouped thousands start with 1–9 (fix round 1, ruling 2)", () => {
     for (const x of ["0,500", "01,250", "$0,500", "00,125.50"]) expect(parseDollarsToCents(x), x).toBeNull();

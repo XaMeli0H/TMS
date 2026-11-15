@@ -103,6 +103,42 @@ describe("formatWindow", () => {
   });
 });
 
+describe("zone labels (exploratory fix A2-1)", () => {
+  it("formatDayTime with { zone: true } adds the zone's short name at that instant, after the time", () => {
+    // Winter and summer in one zone: standard and daylight names.
+    expect(formatDayTime("2026-11-14T23:54:00Z", "America/Los_Angeles", NOW, { zone: true })).toBe("Sat 11/14 15:54 PST");
+    expect(formatDayTime("2026-07-14T22:54:00Z", "America/Los_Angeles", NOW, { zone: true })).toBe("Tue 7/14 15:54 PDT");
+    expect(formatDayTime("2026-11-14T23:54:00Z", "America/New_York", NOW, { zone: true })).toBe("Sat 11/14 18:54 EST");
+    expect(formatDayTime("2026-07-14T22:54:00Z", "America/New_York", NOW, { zone: true })).toBe("Tue 7/14 18:54 EDT");
+    // Arizona has no daylight time: MST in summer too.
+    expect(formatDayTime("2026-07-14T22:54:00Z", "America/Phoenix", NOW, { zone: true })).toBe("Tue 7/14 15:54 MST");
+    expect(formatDayTime("2026-11-14T22:54:00Z", "America/Phoenix", NOW, { zone: true })).toBe("Sat 11/14 15:54 MST");
+    // The two-digit-year form keeps the label last.
+    expect(formatDayTime("2025-11-18T15:00:00Z", "America/Chicago", NOW, { zone: true })).toBe("Tue 11/18/25 09:00 CST");
+    // The two 01:30s of the fall-back night now read differently.
+    expect(formatDayTime("2026-11-01T06:30:00Z", "America/Chicago", NOW, { zone: true })).toBe("Sun 11/1 01:30 CDT");
+    expect(formatDayTime("2026-11-01T07:30:00Z", "America/Chicago", NOW, { zone: true })).toBe("Sun 11/1 01:30 CST");
+  });
+
+  it("without the option nothing changes", () => {
+    expect(formatDayTime("2026-11-14T23:54:00Z", "America/Los_Angeles", NOW)).toBe("Sat 11/14 15:54");
+    expect(formatDayTime("2026-11-14T23:54:00Z", "America/Los_Angeles", NOW, { zone: false })).toBe("Sat 11/14 15:54");
+  });
+
+  it("formatTime takes the same option", () => {
+    expect(formatTime("2026-11-16T13:00:00Z", "America/Chicago", { zone: true })).toBe("07:00 CST");
+  });
+
+  it("formatWindow: one label after a same-day range, one per end across days, both when the name changes within the day", () => {
+    expect(formatWindow("2026-11-16T13:00:00Z", "2026-11-16T20:00:00Z", "America/Los_Angeles", NOW, { zone: true })).toBe("Mon 11/16 05:00–12:00 PST");
+    expect(formatWindow("2026-11-17T04:00:00Z", "2026-11-17T08:00:00Z", "America/Chicago", NOW, { zone: true })).toBe("Mon 11/16 22:00 CST – Tue 11/17 02:00 CST");
+    expect(formatWindow("2026-11-16T13:00:00Z", null, "America/Chicago", NOW, { zone: true })).toBe("Mon 11/16 07:00 CST");
+    // Fall back inside the window: 00:30 CDT to 03:00 CST.
+    expect(formatWindow("2026-11-01T05:30:00Z", "2026-11-01T09:00:00Z", "America/Chicago", NOW, { zone: true })).toBe("Sun 11/1 00:30 CDT–03:00 CST");
+    expect(formatWindow("2026-11-16T13:00:00Z", "2026-11-16T20:00:00Z", "America/Los_Angeles", NOW)).toBe("Mon 11/16 05:00–12:00");
+  });
+});
+
 describe("formatCsvDateTime", () => {
   it("date, 24-hour time and the zone's UTC offset at that instant", () => {
     expect(formatCsvDateTime("2026-11-18T19:00:00Z", "America/New_York")).toBe("2026-11-18 14:00 -05:00");

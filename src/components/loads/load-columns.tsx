@@ -132,10 +132,11 @@ export function loadColumns(extensions: readonly LoadColumnExtension[] = []): Co
     {
       key: "rate",
       header: "Rate",
-      width: 98,
+      // 99: "$12,345.67" is 72.5 px at 13 px plus the last column's 8 + 18 px padding (exploratory fix A2-2).
+      width: 99,
       align: "right",
       sortable: true,
-      cell: (l) => <Lines main={formatCents(l.total_cents, { cents: false })} sub={loadRatePerMile(l)} />,
+      cell: (l) => <Lines main={formatCents(l.total_cents, { cents: "if_any" })} sub={loadRatePerMile(l)} />,
       csv: (l) => dollarsCsv(l.total_cents),
     },
     { key: "reference", header: "Reference", width: 100, defaultHidden: true, cell: (l) => l.customer_ref ?? dash, csv: (l) => l.customer_ref ?? "" },

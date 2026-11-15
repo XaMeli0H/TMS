@@ -48,31 +48,53 @@ function parts(iso: string, tz: string): { weekday: string; year: string; month:
   return { weekday: p.weekday ?? "", year: p.year ?? "", month: p.month ?? "", day: p.day ?? "", hour: p.hour ?? "", minute: p.minute ?? "" };
 }
 
-/** "07:00": 24-hour time in `tz`, for a second time on a day already shown. */
-export function formatTime(iso: string, tz: string): string {
+/** Whether a shown time carries its zone's short name ("PST"): only on a screen that shows times in more than one zone. */
+export type ZoneOption = { zone?: boolean };
+
+/**
+ * "PST", "PDT", "MST" (Arizona all year): the zone's standard abbreviation at
+ * the instant, from Intl (no table of offsets). A zone without a US name
+ * reads as Intl writes it ("GMT+1").
+ */
+export function zoneName(iso: string, tz: string): string {
+  return partsOf(formatter(tz, { timeZoneName: "short" }), validDate(new Date(iso), iso)).timeZoneName ?? "";
+}
+
+const withZone = (text: string, iso: string, tz: string, opts: ZoneOption) => (opts.zone ? `${text} ${zoneName(iso, tz)}` : text);
+
+/** "07:00": 24-hour time in `tz`, for a second time on a day already shown; "07:00 CST" with `{ zone: true }`. */
+export function formatTime(iso: string, tz: string, opts: ZoneOption = {}): string {
   const { hour, minute } = parts(iso, tz);
-  return `${hour}:${minute}`;
+  return withZone(`${hour}:${minute}`, iso, tz, opts);
 }
 
 /**
  * The one way a day and time is shown: "Tue 11/17 09:00" — weekday,
  * month/day, 24-hour time in `tz` — with the two-digit year when it is not
  * the current year in that zone at `now`: "Tue 11/18/25 09:00". Each screen
- * keeps its zone (a place's zone for stops, the room's elsewhere).
+ * keeps its zone (a place's zone for stops, the room's elsewhere). With
+ * `{ zone: true }` (a screen that shows more than one zone) the zone's short
+ * name at that instant follows the time: "Tue 11/17 09:00 CST".
  */
-export function formatDayTime(iso: string, tz: string, now: Date = new Date()): string {
+export function formatDayTime(iso: string, tz: string, now: Date = new Date(), opts: ZoneOption = {}): string {
   const { weekday, year, month, day, hour, minute } = parts(iso, tz);
   const thisYear = todayIn(tz, now).slice(0, 4);
   const date = year === thisYear ? `${month}/${day}` : `${month}/${day}/${year.slice(-2)}`;
-  return `${weekday} ${date} ${hour}:${minute}`;
+  return withZone(`${weekday} ${date} ${hour}:${minute}`, iso, tz, opts);
 }
 
-/** "Mon 11/16 07:00–14:00" within one local day; "Mon 11/16 22:00 – Tue 11/17 02:00" across days; just the start without an end. */
-export function formatWindow(startIso: string, endIso: string | null, tz: string, now: Date = new Date()): string {
-  const start = formatDayTime(startIso, tz, now);
-  if (endIso === null) return start;
-  if (todayIn(tz, new Date(startIso)) === todayIn(tz, new Date(endIso))) return `${start}–${formatTime(endIso, tz)}`;
-  return `${start} – ${formatDayTime(endIso, tz, now)}`;
+/**
+ * "Mon 11/16 07:00–14:00" within one local day; "Mon 11/16 22:00 – Tue 11/17 02:00" across days; just the start without an end.
+ * With `{ zone: true }`: "Mon 11/16 07:00–14:00 PST" (one name for a day's range, both when it changes within the day: "00:30 CDT–03:00 CST"),
+ * "Mon 11/16 22:00 CST – Tue 11/17 02:00 CST" across days.
+ */
+export function formatWindow(startIso: string, endIso: string | null, tz: string, now: Date = new Date(), opts: ZoneOption = {}): string {
+  if (endIso === null) return formatDayTime(startIso, tz, now, opts);
+  if (todayIn(tz, new Date(startIso)) === todayIn(tz, new Date(endIso))) {
+    const both = opts.zone && zoneName(startIso, tz) !== zoneName(endIso, tz);
+    return `${formatDayTime(startIso, tz, now, { zone: both })}–${formatTime(endIso, tz, opts)}`;
+  }
+  return `${formatDayTime(startIso, tz, now, opts)} – ${formatDayTime(endIso, tz, now, opts)}`;
 }
 
 /**
@@ -122,8 +144,8 @@ export function formatDate(value: string, tz?: string): string {
 }
 
 /** The same as formatDayTime ("Fri 11/13 21:30"): one format for a day and time everywhere; this name stays for its callers. */
-export function formatDateTime(iso: string, tz: string, now: Date = new Date()): string {
-  return formatDayTime(iso, tz, now);
+export function formatDateTime(iso: string, tz: string, now: Date = new Date(), opts: ZoneOption = {}): string {
+  return formatDayTime(iso, tz, now, opts);
 }
 
 // ── Phase 2 Task 2: zoned local time ↔ UTC ──

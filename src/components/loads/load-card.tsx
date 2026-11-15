@@ -45,6 +45,18 @@ function laneSub(l: LoadListRow): string {
 }
 
 /**
+ * Whether the card shows times in more than one zone: stop times and steps
+ * read in each stop's zone, everything else (changes, billing, the driver's
+ * clock) in the room's `tz`. Only then does every day-time on the card carry
+ * its zone's short name ("Sat 11/14 15:54 PST"); one zone throughout reads as
+ * before, without names (exploratory fix A2-1). Computed once per card and
+ * handed to each part.
+ */
+export function cardShowsZones(stops: Pick<LoadStopView, "place_timezone">[], tz: string): boolean {
+  return stops.some((s) => !!s.place_timezone && s.place_timezone !== tz);
+}
+
+/**
  * The shared load card (the mockup's `.detail`), on /loads and later on /live.
  * A server component: it gets the detail read for the active room and the
  * member's rights, and offers only what the rules can accept (cardOffers).
@@ -54,6 +66,7 @@ export function LoadCard(p: { detail: LoadDetail; can: { edit: boolean; bill: bo
   const { detail, can, tz, pathname, searchParams, slots } = p;
   const l = detail.load;
   const offers = cardOffers(detail, can);
+  const zoneLabels = cardShowsZones(detail.stops, tz);
   const href = (patch: Record<string, string | null>) => loadHref(pathname, searchParams, { ...OPEN, ...patch });
   const returnTo = withParams(pathname, searchParams, {});
   const from = place(l.first_pickup_city, l.first_pickup_state, l.first_pickup_place_name);
@@ -106,11 +119,11 @@ export function LoadCard(p: { detail: LoadDetail; can: { edit: boolean; bill: bo
         ) : null}
         <div className="num text-secondary text-muted">{laneSub(l)}</div>
       </div>
-      <LoadStops detail={detail} offers={offers} canEdit={can.edit} returnTo={returnTo} assignHref={href({ assign: "1" })} stopExtra={slots?.stopExtra} />
+      <LoadStops detail={detail} offers={offers} canEdit={can.edit} returnTo={returnTo} assignHref={href({ assign: "1" })} stopExtra={slots?.stopExtra} zoneLabels={zoneLabels} />
       <LoadCrew load={l} offers={offers} assignHref={offers.assign ? href({ assign: "1" }) : null} crewExtra={slots?.crewExtra} />
       <LoadCharges charges={detail.charges} loadedMi={l.loaded_mi} billing={l.billing_status} billingOff={!can.bill && !!can.billingOff && l.status === "delivered"} />
-      <LoadHistory events={detail.events} stops={detail.stops} tz={tz} />
-      <AuditFeed organizationId={l.organization_id} entityType="load" entityId={l.id} tz={tz} />
+      <LoadHistory events={detail.events} stops={detail.stops} tz={tz} zoneLabels={zoneLabels} />
+      <AuditFeed organizationId={l.organization_id} entityType="load" entityId={l.id} tz={tz} zoneLabels={zoneLabels} />
     </DetailPanel>
   );
 }

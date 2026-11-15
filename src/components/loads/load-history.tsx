@@ -17,22 +17,24 @@ export function eventTitle(e: LoadEventView): string {
  * the stop it acted on; the first stop for "Assigned" and the start of the
  * trip; the room's zone otherwise), with who recorded it as the view
  * names them; "recorded …" when it was entered more than 5 minutes later;
- * then the note.
+ * then the note. With `zoneLabels` (the card shows more than one zone) every
+ * time carries its zone's short name.
  */
-export function LoadHistory({ events, stops, tz }: { events: LoadEventView[]; stops: LoadStopView[]; tz: string }) {
+export function LoadHistory({ events, stops, tz, zoneLabels = false }: { events: LoadEventView[]; stops: LoadStopView[]; tz: string; zoneLabels?: boolean }) {
+  const opts = { zone: zoneLabels };
   if (events.length === 0) return null;
   return (
     <DetailSection title="Status history">
       <ol className="m-0 flex list-none flex-col gap-2 p-0">
         {events.map((e) => {
           const z = eventZone(stops, e, tz);
-          const meta = [formatDayTime(e.occurred_at, z), e.actor_name].filter(Boolean).join(" · ");
+          const meta = [formatDayTime(e.occurred_at, z, undefined, opts), e.actor_name].filter(Boolean).join(" · ");
           return (
             <li key={e.id}>
               <span>{eventTitle(e)}</span>
               <span className="num text-muted">
                 {` · ${meta}`}
-                {isRecordedLate(e.occurred_at, e.recorded_at) ? ` · recorded ${formatDayTime(e.recorded_at, z)}` : null}
+                {isRecordedLate(e.occurred_at, e.recorded_at) ? ` · recorded ${formatDayTime(e.recorded_at, z, undefined, opts)}` : null}
               </span>
               {e.note ? <span className="block whitespace-pre-wrap break-words text-secondary text-text2">{e.note}</span> : null}
             </li>

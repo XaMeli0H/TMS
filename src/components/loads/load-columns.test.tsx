@@ -105,7 +105,9 @@ describe("loadColumns", () => {
     const w = Object.fromEntries(loadColumns().map((c) => [c.key, c.width]));
     // Measured in a browser at 11.5 px (fix round 1): the load number "2611-00184" needs 110, "En route to receiver" 149,
     // "Wed 11/18 14:00" 113 and "Mon 11/23 07:00–14:00" 151 with the cell padding.
-    expect(w).toMatchObject({ load: 110, status: 152, customer: 100, driver: 100, pickup: 114, delivery: 154, rate: 98 });
+    // Rate (exploratory fix A2-2): "$12,345.67" at 13 px is 72.5 px in a browser (Chromium, system font, tabular numerals);
+    // as the last default column its cell pads 8 + 18 px, so 98.5 px: 99, the minimum that does not cut it.
+    expect(w).toMatchObject({ load: 110, status: 152, customer: 100, driver: 100, pickup: 114, delivery: 154, rate: 99 });
     const shown = loadColumns().filter((c) => !c.defaultHidden);
     const sum = shown.reduce((n, c) => n + (c.width ?? 0), 0) + 98;
     expect(shown.every((c) => typeof c.width === "number")).toBe(true);
@@ -117,6 +119,15 @@ describe("loadColumns", () => {
     expect(col("rate").csv!({ ...row, total_cents: 5 })).toBe("0.05");
     expect(col("status").csv!(row)).toBe("En route to receiver");
     expect(col("billing").csv!(row)).toBe("Not ready");
+  });
+
+  it("never rounds the rate: whole dollars without decimals, anything else with its cents (exploratory fix A2-2)", () => {
+    expect(text(col("rate"), { ...row, total_cents: 90050, loaded_mi: null })).toBe("$900.50");
+    expect(text(col("rate"), { ...row, total_cents: 1234567, loaded_mi: null })).toBe("$12,345.67");
+    expect(text(col("rate"), { ...row, total_cents: 185000, loaded_mi: null })).toBe("$1,850");
+    // The export was already exact.
+    expect(col("rate").csv!({ ...row, total_cents: 90050 })).toBe("900.50");
+    expect(col("rate").csv!({ ...row, total_cents: -90050 })).toBe("-900.50");
   });
 
   it("keeps detention out of the rate per mile", () => {
@@ -144,5 +155,10 @@ describe("LoadFooter", () => {
     expect(render(<LoadFooter totals={{ count: 14, sums }} />).container.textContent).toBe("14 loads · $48,900 linehaul · $52,300 total · 6,210 loaded mi");
     expect(render(<LoadFooter totals={{ count: 1, sums: { linehaulCents: 0, totalCents: 0, loadedMi: 0 } }} />).container.textContent).toBe("1 load · $0 linehaul · $0 total · 0 loaded mi");
     expect(render(<LoadFooter totals={{ count: 14201, sums: null }} />).container.textContent).toBe("14,201 loads");
+  });
+
+  it("never rounds the sums (exploratory fix A2-2)", () => {
+    const sums = { linehaulCents: 240050, totalCents: 1234567, loadedMi: 10 };
+    expect(render(<LoadFooter totals={{ count: 2, sums }} />).container.textContent).toBe("2 loads · $2,400.50 linehaul · $12,345.67 total · 10 loaded mi");
   });
 });
