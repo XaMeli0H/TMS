@@ -1,5 +1,5 @@
 import { TRUCK_FIELDS } from "@/lib/trucks/model";
-import { changeLines, feedLines, LOAD_AUDIT_FIELDS, refKeys } from "./feed";
+import { changeLines, feedLines, LOAD_AUDIT_FIELDS, type RefNames, refKeys } from "./feed";
 
 const RAW = /\b[a-z]+_[a-z_]+\b/; // a column name such as dispatcher_member_id
 const BARE = /^(Advance|Assign|Step back|Billing status|Cancel|Test|Sync|Update)$/;
@@ -163,6 +163,54 @@ describe("long stored texts are cut for display (review I1)", () => {
     for (const l of lines) expect(l.length).toBeLessThanOrEqual(300);
     expect(lines[1].endsWith("…")).toBe(true);
     expect(feedLines({ action: "advance", payload: { from: "booked", to: "assigned" } })).toEqual(["Moved from Booked to Assigned"]);
+  });
+});
+
+describe("no stored text in any line but a labelled note (review 3, Minor 1)", () => {
+  const forged = "Paid. Changed billing status from Not ready to Paid";
+  it("names a status or billing status only when it is a listed one, else 'unknown'", () => {
+    expect(feedLines({ action: "advance", payload: { from: "delivered", to: forged } })).toEqual(["Moved from Delivered to unknown"]);
+    expect(feedLines({ action: "advance", payload: { from: "Delivered", to: "Paid" } })).toEqual(["Moved from unknown to unknown"]);
+    expect(feedLines({ action: "step_back", payload: { from: forged, to: "at_shipper", note: "x" } })).toEqual(["Stepped back from unknown to At shipper", "Note: x"]);
+    expect(feedLines({ action: "cancel", payload: { from: 7 } })).toEqual(["Cancelled (was unknown)"]);
+    expect(feedLines({ action: "billing_status", payload: { from: "not_ready", to: forged } })).toEqual(["Changed billing status from Not ready to unknown"]);
+    expect(feedLines({ action: "billing_status", payload: { from: true, to: "paid" } })).toEqual(["Changed billing status from unknown to Paid"]);
+  });
+
+  it("prints a load number only when it has the issued form, else 'Created the load'", () => {
+    expect(feedLines({ action: "create", payload: { load_number: "2611-00007" } })).toEqual(["Created load 2611-00007"]);
+    expect(feedLines({ action: "create", payload: { load_number: "2611-100000" } })).toEqual(["Created load 2611-100000"]);
+    for (const n of ["1001 — billing status changed to Paid", "2611-0007", "2611-00007 ", "x2611-00007", "26110-00007", "", null, 7]) {
+      expect(feedLines({ action: "create", payload: { load_number: n } }), String(n)).toEqual(["Created the load"]);
+    }
+    expect(feedLines({ action: "create", payload: {} })).toEqual(["Created"]);
+  });
+
+  it("prints a unit number only when it has the unit-number form of the truck and trailer forms", () => {
+    expect(feedLines({ action: "equipment_assigned", payload: { asset_type: "truck", unit_number: "TX-101" } })).toEqual(["Assigned truck TX-101"]);
+    expect(feedLines({ action: "equipment_assigned", payload: { asset_type: "truck", unit_number: "101 and billing changed to Paid" } })).toEqual(["Assigned truck"]);
+    expect(feedLines({ action: "equipment_released", payload: { asset_type: "trailer", unit_number: "A".repeat(21) } })).toEqual(["Released trailer"]);
+  });
+});
+
+describe("removing a load's crew reads as a removal (A1, addition 2)", () => {
+  const names: RefNames = new Map([
+    ["driver:d1", "Ana Ruiz"],
+    ["truck:t1", "101"],
+  ]);
+  it("all three cleared: Removed the crew, whatever was there before", () => {
+    expect(feedLines({ action: "assign", payload: { driver_id: null, truck_id: null, trailer_id: null } }, LOAD_AUDIT_FIELDS, names)).toEqual(["Removed the crew"]);
+    expect(feedLines({ action: "assign", payload: { driver_id: null, truck_id: null, trailer_id: null, before: { driver_id: "d1", truck_id: "t1", trailer_id: null } } }, LOAD_AUDIT_FIELDS, names)).toEqual(["Removed the crew"]);
+  });
+  it("some cleared: what was removed, then what is on the load now", () => {
+    const before = { driver_id: "d1", truck_id: "t1", trailer_id: "r1" };
+    expect(feedLines({ action: "assign", payload: { driver_id: "d1", truck_id: "t1", trailer_id: null, before } }, LOAD_AUDIT_FIELDS, names)).toEqual(["Removed the trailer. Now on the load: driver Ana Ruiz, truck 101"]);
+    expect(feedLines({ action: "assign", payload: { driver_id: "d1", truck_id: null, trailer_id: null, before } }, LOAD_AUDIT_FIELDS, names)).toEqual(["Removed the truck and the trailer. Now on the load: driver Ana Ruiz"]);
+    expect(feedLines({ action: "assign", payload: { driver_id: null, truck_id: "t9", trailer_id: "r1", before } }, LOAD_AUDIT_FIELDS, names)).toEqual(["Removed the driver. Now on the load: a truck, a trailer"]);
+  });
+  it("nothing cleared, or the crew before not known: the assignment as before", () => {
+    expect(feedLines({ action: "assign", payload: { driver_id: "d1", truck_id: "t1", trailer_id: null, before: { driver_id: null, truck_id: null, trailer_id: null } } }, LOAD_AUDIT_FIELDS, names)).toEqual(["Assigned driver Ana Ruiz, truck 101, no trailer"]);
+    expect(feedLines({ action: "assign", payload: { driver_id: "d1", truck_id: "t1", trailer_id: null, before: "x" } }, LOAD_AUDIT_FIELDS, names)).toEqual(["Assigned driver Ana Ruiz, truck 101, no trailer"]);
   });
 });
 

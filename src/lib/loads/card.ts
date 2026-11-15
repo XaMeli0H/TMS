@@ -3,11 +3,12 @@
 // same pure rules the database functions apply step for step
 // (status-machine.ts, billing.ts), so the card never offers what the server
 // can never accept.
-import { US_TIMEZONES } from "@/lib/format/datetime";
+import { errorMessage } from "@/lib/errors/messages";
+import { formatDayTime, US_TIMEZONES } from "@/lib/format/datetime";
 import type { BillingStatus, LoadStatus } from "@/types/database";
 import { BILLING_TRANSITIONS } from "./billing";
 import { LOAD_STATUSES } from "./model";
-import { canCancel, crewProblem, nextStep, routeIsValid, stepBack, type MachineLoad, type Step } from "./status-machine";
+import { canCancel, crewProblem, isIsoInstant, nextStep, routeIsValid, statusEntry, stepBack, type MachineLoad, type Step } from "./status-machine";
 import type { LoadDetail } from "./types";
 import { accessLevel } from "@/lib/rights/access";
 import type { ModuleAccess } from "@/lib/rights/modules";
@@ -16,18 +17,22 @@ import type { ModuleAccess } from "@/lib/rights/modules";
 export interface CardRights {
   edit: boolean;
   bill: boolean;
+  /** The room's Accounting module is switched off: nobody can reset billing (A1-2). */
+  accountingOff?: boolean;
 }
 
-/** The load as the status machine sees it. */
+/** The load as the status machine sees it, with the entry of its current status read from its history (statusEntry). */
 export function machineLoad(d: LoadDetail): MachineLoad {
   const l = d.load;
+  const stops = d.stops.map((s) => ({ id: s.id, stop_type: s.stop_type, arrived_at: s.arrived_at, departed_at: s.departed_at }));
   return {
     status: l.status,
     billing_status: l.billing_status,
     driver_id: l.driver_id,
     truck_id: l.truck_id,
     delivered_at: l.delivered_at,
-    stops: d.stops.map((s) => ({ id: s.id, stop_type: s.stop_type, arrived_at: s.arrived_at, departed_at: s.departed_at })),
+    stops,
+    entered_at: statusEntry({ status: l.status, stops }, d.events),
   };
 }
 
@@ -71,13 +76,64 @@ export interface CardOffers {
 
 /**
  * What a user can do when a delivered load cannot step back because of its
- * crew (fix round 2, ruling 1). A delivered load keeps the crew that hauled
- * it, so the way out is to make that crew usable again; null for any other code.
+ * crew (fix round 2, ruling 1): make that crew usable again, or change the
+ * crew — a crew change on a delivered load stays allowed (review 3, ruling 2).
+ * Null for any other code. A refusal from the database in a race reads the
+ * same (back_asset_archived, back_driver_inactive in messages.ts).
  */
 export function backCrewHint(code: string | null): string | null {
-  if (code === "asset_archived") return "Restore the archived truck or trailer before stepping back.";
-  if (code === "driver_inactive") return "Make the driver active again before stepping back.";
+  if (code === "asset_archived") return "Restore the archived truck or trailer, or change the crew, before stepping back.";
+  if (code === "driver_inactive") return "Make the driver active again, or change the driver, before stepping back.";
   return null;
+}
+
+/**
+ * Why the step back is refused, in words (A1-2): billing has started reads
+ * "Reset billing to change it." for someone who can reset it (the billing
+ * controls show), the one switched-off sentence while the room's Accounting
+ * is off (nobody can reset it), else "Ask accounting …"; a crew refusal
+ * with its way out (backCrewHint).
+ */
+export function backRefusalMessage(code: string, who: { canResetBilling: boolean; accountingOff: boolean }): string {
+  if (code === "billing_started") {
+    if (who.accountingOff) return errorMessage("billing_switched_off_locked");
+    return errorMessage(who.canResetBilling ? "billing_started_can_reset" : "billing_started");
+  }
+  return [errorMessage(code), backCrewHint(code)].filter(Boolean).join(" ");
+}
+
+/**
+ * The one muted billing line under the charges (A1-2), or null:
+ *  - the room's Accounting is off and billing has started: nobody can reset
+ *    it, so one sentence for everyone ("… Turn Accounting back on …");
+ *  - billed or paid: the lock line;
+ *  - a delivered load, Accounting off, for someone who would bill: "Billing is switched off …";
+ *  - a delivered load, Accounting on, for someone who cannot bill: accounting takes it from here.
+ */
+export function billingNote(
+  l: { status: LoadStatus; billing_status: BillingStatus },
+  can: { bill: boolean; billingOff?: boolean; accountingOff?: boolean },
+): string | null {
+  if (l.status !== "delivered" && l.billing_status === "not_ready") return null;
+  if (can.accountingOff && l.billing_status !== "not_ready") return errorMessage("billing_switched_off_locked");
+  if (l.billing_status === "paid") return "Paid: charges, stops and crew are locked.";
+  // Billed can be reset (to ready to bill): who can do it reads how (A1 fix round 1, ruling 5).
+  if (l.billing_status === "billed") return can.bill ? "Billed: charges, stops and crew are locked. Reset billing to change them." : "Billed: charges, stops and crew are locked until accounting resets the billing status.";
+  if (l.status !== "delivered") return null;
+  if (can.accountingOff) return !can.bill && can.billingOff ? "Billing is switched off for this company." : null;
+  return can.bill ? null : "Delivered. Accounting handles billing from here.";
+}
+
+/**
+ * The sentence of a time refusal on the step's time field (A1-1):
+ * time_before_previous names its limit (`limit`, an ISO instant the server
+ * returned) in the card's day-time format and in `zone`, the zone of the
+ * field; without one, the plain sentence. Undefined without a code.
+ */
+export function stepTimeMessage(code: string | undefined, limit: string | null | undefined, zone: string): string | undefined {
+  if (code === undefined) return undefined;
+  if (code === "time_before_previous" && isIsoInstant(limit)) return `This time is earlier than the previous step (${formatDayTime(limit, zone)}).`;
+  return errorMessage(code);
 }
 
 /** Everything the card offers to a member with `can`. Without `edit` and `bill` nothing is offered. */
@@ -167,6 +223,11 @@ export const isRecordedLate = (occurredAt: string, recordedAt: string): boolean 
  */
 export function isStepBack(e: { field: string; to_status: string; note: string | null }): boolean {
   return e.field === "status" && e.to_status !== "cancelled" && e.note !== null;
+}
+
+/** The room's Accounting module is switched off (A1-2): nobody in the room can bill or reset billing. */
+export function accountingSwitchedOff(s: { organization: { enabled_modules: readonly string[] } | null }): boolean {
+  return s.organization !== null && !s.organization.enabled_modules.includes("accounting");
 }
 
 /**

@@ -215,7 +215,7 @@ function detail(patch: { load?: Partial<LoadListRow>; stops?: LoadStopView[]; ch
 
 const EDIT = { edit: true, bill: false };
 
-function card(d: LoadDetail = detail(), can: { edit: boolean; bill: boolean; billingOff?: boolean } = EDIT, slots?: LoadCardSlots) {
+function card(d: LoadDetail = detail(), can: { edit: boolean; bill: boolean; billingOff?: boolean; accountingOff?: boolean } = EDIT, slots?: LoadCardSlots) {
   return render(<LoadCard detail={d} can={can} tz={ROOM_TZ} pathname="/loads" searchParams={{ tab: "active", id: LOAD_ID }} slots={slots} />);
 }
 
@@ -289,16 +289,16 @@ describe("LoadCard", () => {
       detail({ load: { status: "delivered", delivered_at: "2026-11-16T18:00:00Z", ...patch }, stops: [GROVEPORT, { ...PORTLAND, arrived_at: "2026-11-16T16:00:00Z", departed_at: "2026-11-16T18:00:00Z" }] });
     let r = card(delivered({ truck_archived_at: "2026-11-17T09:00:00Z" }));
     expect(screen.getByText("Truck archived")).toBeInTheDocument();
-    expect(screen.getByText("Restore the archived truck or trailer before stepping back.")).toBeInTheDocument();
+    expect(screen.getByText("Restore the archived truck or trailer, or change the crew, before stepping back.")).toBeInTheDocument();
     expect(screen.queryByText("Reassign before the next step.")).toBeNull();
     r.unmount();
     r = card(delivered({ driver_status: "terminated" }));
-    expect(screen.getByText("Make the driver active again before stepping back.")).toBeInTheDocument();
+    expect(screen.getByText("Make the driver active again, or change the driver, before stepping back.")).toBeInTheDocument();
     r.unmount();
     // With billing rights the status dialog opens for billing; it says the same under the billing form.
     statusDialog(delivered({ trailer_id: "00000000-0000-4000-8000-0000000000e1", trailer_archived_at: "2026-11-17T09:00:00Z" }), { edit: true, bill: true });
     expect(screen.queryByRole("button", { name: /Step back/ })).toBeNull();
-    expect(screen.getByText("This unit is archived. Restore the archived truck or trailer before stepping back.")).toBeInTheDocument();
+    expect(screen.getByText("This unit is archived. Restore the archived truck or trailer, or change the crew, before stepping back.")).toBeInTheDocument();
   });
 
   it("says in one muted line when the crew is not active, without blocking (fix wave W2)", () => {
@@ -323,11 +323,11 @@ describe("LoadCard", () => {
 
   it("a delivered load says billing is switched off to someone who would otherwise bill (fix wave W2)", () => {
     const delivered = detail({ load: { status: "delivered" }, stops: [GROVEPORT, { ...PORTLAND, arrived_at: "2026-11-16T16:00:00Z", departed_at: "2026-11-16T18:00:00Z" }] });
-    const { unmount } = card(delivered, { edit: true, bill: false, billingOff: true });
+    const { unmount } = card(delivered, { edit: true, bill: false, billingOff: true, accountingOff: true });
     expect(screen.getByText("Billing is switched off for this company.")).toBeInTheDocument();
     unmount();
     // Not before delivery, and not for someone who can bill.
-    const { unmount: u2 } = card(detail(), { edit: true, bill: false, billingOff: true });
+    const { unmount: u2 } = card(detail(), { edit: true, bill: false, billingOff: true, accountingOff: true });
     expect(screen.queryByText("Billing is switched off for this company.")).toBeNull();
     u2();
     card(delivered, { edit: true, bill: true, billingOff: false });
@@ -528,7 +528,7 @@ describe("exploratory fix A2-1: zone names on a card that shows more than one zo
 const HREFS = { closeHref: `/loads?id=${LOAD_ID}`, returnTo: `/loads?id=${LOAD_ID}&status=1` };
 
 /** `renderedAt`: when the server rendered the page; the dialog must not depend on it (fix round 1, ruling 2). */
-function statusDialog(d: LoadDetail = detail(), can = EDIT, renderedAt = "2026-11-16T18:00:00.000Z") {
+function statusDialog(d: LoadDetail = detail(), can: { edit: boolean; bill: boolean; accountingOff?: boolean } = EDIT, renderedAt = "2026-11-16T18:00:00.000Z") {
   const props = (statusDialogProps as (...a: unknown[]) => StatusDialogProps)(d, can, ROOM_TZ, HREFS, renderedAt);
   return render(
     <RoomScope roomId={ROOM_ID}>
@@ -548,9 +548,9 @@ describe("StatusDialog", () => {
     statusDialog();
     const input = screen.getByLabelText(/Pacific time/) as HTMLInputElement;
     expect(input.value).toBe("2026-11-16T10:00");
-    // Untouched: the instant travels as `at`; nothing else carries a time.
+    // Untouched: no time at all is posted; the server takes its own now (A1 fix round 1, ruling 1a).
     let posted = new FormData(formOf("Arrived at receiver"));
-    expect(posted.get("at")).toBe("2026-11-16T18:00:00.000Z");
+    expect(posted.has("at")).toBe(false);
     expect(posted.has("at_local")).toBe(false);
     expect(posted.has("at_tz")).toBe(false);
     expect(posted.get("id")).toBe(LOAD_ID);
@@ -582,6 +582,27 @@ describe("StatusDialog", () => {
     expect(screen.getByText("This time is in the future.")).toBeInTheDocument();
     expect((screen.getByLabelText(/Pacific time/) as HTMLInputElement).value).toBe("2026-11-16T11:00");
     expect(new FormData(formOf("Arrived at receiver")).has("at")).toBe(false);
+  });
+
+  it("a time before the previous step names the limit in the field's zone, keeps the entered time and takes the focus (A1-1)", async () => {
+    vi.mocked(advanceLoad).mockResolvedValue({ fieldErrors: { at_local: "time_before_previous" }, values: { id: LOAD_ID, at_local: "2026-11-16T09:00", at_limit: "2026-11-16T23:32:10.250Z" } });
+    statusDialog();
+    fireEvent.change(screen.getByLabelText(/Pacific time/), { target: { value: "2026-11-16T09:00" } });
+    await act(async () => {
+      fireEvent.submit(formOf("Arrived at receiver"));
+    });
+    expect(screen.getByText(/^This time is earlier than the previous step \(Mon 11\/16(\/26)? 15:32\)\.$/)).toBeInTheDocument();
+    const input = screen.getByLabelText(/Pacific time/) as HTMLInputElement;
+    expect(input.value).toBe("2026-11-16T09:00");
+    expect(document.activeElement).toBe(input);
+    // Without the limit: the plain sentence; the focus still goes to the field.
+    vi.mocked(advanceLoad).mockResolvedValue({ fieldErrors: { at_local: "time_in_future" }, values: { id: LOAD_ID, at_local: "2026-11-16T11:00" } });
+    fireEvent.change(screen.getByLabelText(/Pacific time/), { target: { value: "2026-11-16T11:00" } });
+    await act(async () => {
+      fireEvent.submit(formOf("Arrived at receiver"));
+    });
+    expect(screen.getByText("This time is in the future.")).toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByLabelText(/Pacific time/));
   });
 
   it("renders a field error for a field the dialog does not have as the form error", async () => {
@@ -652,6 +673,36 @@ describe("StatusDialog", () => {
     });
     expect(screen.getByText("Add a note.")).toBeInTheDocument();
     expect((screen.getByLabelText("Billing") as HTMLSelectElement).value).toBe("not_ready");
+  });
+
+  it("billing has started: someone who can reset it reads how; with Accounting off, one sentence (A1-2)", () => {
+    const delivered = (billing_status: "ready_to_bill" | "billed") =>
+      detail({ load: { status: "delivered", billing_status }, stops: [GROVEPORT, { ...PORTLAND, arrived_at: "2026-11-16T16:00:00Z", departed_at: "2026-11-16T18:00:00Z" }] });
+    const r = statusDialog(delivered("ready_to_bill"), { edit: true, bill: true });
+    expect(screen.getByText("Billing has started for this load. Reset billing to change it.")).toBeInTheDocument();
+    expect(screen.queryByText(/Ask accounting/)).toBeNull();
+    r.unmount();
+    const off = "Billing is switched off for this company. Turn Accounting back on to change this load.";
+    const c = card(delivered("billed"), { edit: true, bill: false, billingOff: true, accountingOff: true });
+    expect(screen.getByText(off)).toBeInTheDocument();
+    expect(screen.queryByText("Billing is switched off for this company.")).toBeNull();
+    expect(screen.queryByText(/until accounting resets/)).toBeNull();
+    c.unmount();
+    statusDialog(delivered("ready_to_bill"), { edit: true, bill: false, accountingOff: true });
+    expect(screen.getByText(off)).toBeInTheDocument();
+    expect(screen.queryByText(/Ask accounting/)).toBeNull();
+  });
+
+  it("a delivered load tells someone who cannot bill that accounting takes it from here, while Accounting is on (A1-2)", () => {
+    const delivered = detail({ load: { status: "delivered" }, stops: [GROVEPORT, { ...PORTLAND, arrived_at: "2026-11-16T16:00:00Z", departed_at: "2026-11-16T18:00:00Z" }] });
+    const r = card(delivered, { edit: true, bill: false });
+    expect(screen.getByText("Delivered. Accounting handles billing from here.")).toHaveClass("text-muted");
+    r.unmount();
+    const r2 = card(delivered, { edit: true, bill: true });
+    expect(screen.queryByText("Delivered. Accounting handles billing from here.")).toBeNull();
+    r2.unmount();
+    card(detail(), { edit: true, bill: false });
+    expect(screen.queryByText("Delivered. Accounting handles billing from here.")).toBeNull();
   });
 
   it("says why there is no step back once billing has started", () => {
@@ -853,7 +904,7 @@ describe("fix round 1: a booked load without a full crew leads with Assign crew 
 });
 
 describe("fix round 1: the untouched time is the browser's current time (ruling 2)", () => {
-  it("ignores an old server render: the field and the posted at follow the browser clock, also 10 minutes later", async () => {
+  it("ignores an old server render: the field follows the browser clock, also 10 minutes later; untouched posts no time", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     vi.setSystemTime(new Date("2026-11-16T18:30:00Z"));
     statusDialog(detail(), EDIT, "2026-11-16T18:00:00.000Z"); // rendered 30 minutes ago
@@ -862,7 +913,7 @@ describe("fix round 1: the untouched time is the browser's current time (ruling 
     await act(async () => {
       fireEvent.submit(formOf("Arrived at receiver"));
     });
-    expect(postedAt(0).get("at")).toBe("2026-11-16T18:30:00.000Z");
+    expect(postedAt(0).has("at")).toBe(false); // (A1 fix round 1, ruling 1a: untouched posts no time; the server takes its now)
     expect(postedAt(0).has("at_local")).toBe(false);
     act(() => {
       vi.advanceTimersByTime(10 * 60_000);
@@ -871,10 +922,11 @@ describe("fix round 1: the untouched time is the browser's current time (ruling 
     await act(async () => {
       fireEvent.submit(formOf("Arrived at receiver"));
     });
-    expect(postedAt(1).get("at")).toBe("2026-11-16T18:40:00.000Z");
+    expect(postedAt(1).has("at")).toBe(false);
+    expect(postedAt(1).has("at_local")).toBe(false);
   });
 
-  it("writes at from the clock at the moment of submit, even between refreshes", async () => {
+  it("untouched between refreshes: no time is posted, whatever the browser clock says", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
     statusDialog();
@@ -882,17 +934,19 @@ describe("fix round 1: the untouched time is the browser's current time (ruling 
     await act(async () => {
       formOf("Arrived at receiver").requestSubmit();
     });
-    expect(postedAt(0).get("at")).toBe("2026-11-16T18:07:30.000Z");
+    expect(postedAt(0).has("at")).toBe(false);
+    expect(postedAt(0).has("at_local")).toBe(false);
   });
 
-  it("never posts a default before the latest stamp", async () => {
+  it("never shows a default before the latest stamp, and posts no time for it", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-11T20:08:00Z")); // two minutes before the departure stamp 20:10
     statusDialog();
+    expect((screen.getByLabelText(/Pacific time/) as HTMLInputElement).value).toBe("2026-11-11T12:10");
     await act(async () => {
       fireEvent.submit(formOf("Arrived at receiver"));
     });
-    expect(postedAt(0).get("at")).toBe("2026-11-11T20:10:00.000Z");
+    expect(timeEntries(0)).toEqual([]);
   });
 
   it("keeps ticking while the field has focus and is untouched (fix round 2 replaces the hold at focus)", () => {
@@ -909,7 +963,7 @@ describe("fix round 1: the untouched time is the browser's current time (ruling 
 });
 
 describe("fix round 1: touched means different from the default (ruling 3) and belongs to its step (ruling 4)", () => {
-  it("a value equal to the live default posts at; clearing an edit and leaving the field returns to the live default", async () => {
+  it("a value equal to the live default posts no time; clearing an edit and leaving the field returns to the live default", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
     statusDialog();
@@ -918,14 +972,14 @@ describe("fix round 1: touched means different from the default (ruling 3) and b
     await act(async () => {
       formOf("Arrived at receiver").requestSubmit();
     });
-    expect(timeEntries(0)).toEqual([["at", "2026-11-16T18:00:00.000Z"]]);
+    expect(timeEntries(0)).toEqual([]);
     fireEvent.change(input, { target: { value: "2026-11-16T09:15" } });
     expect(new FormData(formOf("Arrived at receiver")).get("at_local")).toBe("2026-11-16T09:15");
     fireEvent.change(input, { target: { value: "" } });
     fireEvent.blur(input);
     const posted = new FormData(formOf("Arrived at receiver"));
     expect(posted.has("at_local")).toBe(false);
-    expect(posted.get("at")).toBe("2026-11-16T18:00:00.000Z");
+    expect(posted.has("at")).toBe(false);
     expect(input.value).toBe("2026-11-16T10:00");
   });
 
@@ -946,7 +1000,7 @@ describe("fix round 1: touched means different from the default (ruling 3) and b
     expect(input.value).toBe("2026-11-16T10:00");
     const posted = new FormData(formOf("Mark delivered"));
     expect(posted.has("at_local")).toBe(false);
-    expect(posted.get("at")).toBe("2026-11-16T18:00:00.000Z");
+    expect(posted.has("at")).toBe(false);
   });
 });
 
@@ -1111,7 +1165,7 @@ describe("fix round 2: what is posted is decided at submit from what the field s
     expect(timeEntries(0)).toEqual([["at_local", "2026-11-16T10:00"]]);
   });
 
-  it("focused and untouched for 10 minutes: shows 10:10 and Enter posts at = the submit instant", async () => {
+  it("focused and untouched for 10 minutes: shows 10:10 and Enter posts no time", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
     statusDialog();
@@ -1121,10 +1175,10 @@ describe("fix round 2: what is posted is decided at submit from what the field s
     });
     expect(field().value).toBe("2026-11-16T10:10");
     await enter();
-    expect(timeEntries(0)).toEqual([["at", "2026-11-16T18:10:20.000Z"]]);
+    expect(timeEntries(0)).toEqual([]);
   });
 
-  it("typing the current minute exactly posts at", async () => {
+  it("typing the current minute exactly posts no time", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
     statusDialog();
@@ -1135,7 +1189,7 @@ describe("fix round 2: what is posted is decided at submit from what the field s
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Arrived at receiver" }));
     });
-    expect(timeEntries(0)).toEqual([["at", "2026-11-16T18:04:30.000Z"]]);
+    expect(timeEntries(0)).toEqual([]);
   });
 
   it("a cleared segment while editing never snaps; blur while empty brings the live default back", async () => {
@@ -1156,10 +1210,10 @@ describe("fix round 2: what is posted is decided at submit from what the field s
     fireEvent.blur(field());
     expect(field().value).toBe("2026-11-16T10:01");
     await enter();
-    expect(timeEntries(0)).toEqual([["at", "2026-11-16T18:01:00.000Z"]]);
+    expect(timeEntries(0)).toEqual([]);
   });
 
-  it("an empty value at submit posts at", async () => {
+  it("an empty value at submit posts no time", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
     statusDialog();
@@ -1167,10 +1221,10 @@ describe("fix round 2: what is posted is decided at submit from what the field s
     fireEvent.change(field(), { target: { value: "" } });
     vi.setSystemTime(new Date("2026-11-16T18:02:05Z"));
     await enter();
-    expect(timeEntries(0)).toEqual([["at", "2026-11-16T18:02:05.000Z"]]);
+    expect(timeEntries(0)).toEqual([]);
   });
 
-  it("the repeated fall-back hour, untouched: the exact instant", async () => {
+  it("the repeated fall-back hour, untouched: no time is posted, so the hour is never ambiguous (the server's now)", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-01T06:30:15Z")); // 01:30:15 EST, the second 01:30 in New York
     statusDialog(detail({ load: { status: "assigned" }, stops: [{ ...GROVEPORT, arrived_at: null, departed_at: null }, PORTLAND] }));
@@ -1178,7 +1232,7 @@ describe("fix round 2: what is posted is decided at submit from what the field s
     await act(async () => {
       formOf("Start trip").requestSubmit();
     });
-    expect(timeEntries(0)).toEqual([["at", "2026-11-01T06:30:15.000Z"]]);
+    expect(timeEntries(0)).toEqual([]);
   });
 
   it("the step key is not posted", async () => {
@@ -1198,5 +1252,50 @@ describe("fix round 2: a fresh load without driver and truck (m-a)", () => {
     statusDialog(fresh());
     expect(screen.getByText("Assign a driver and a truck first.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Mark assigned" })).toBeNull();
+  });
+});
+
+// ── Exploratory fix wave A1, fix round 1, ruling 1 ──────────────────────────
+describe("A1 fix round 1, ruling 1: an untouched time posts none; the default is never before the previous step", () => {
+  // Start trip recorded at 21:32:01.400 (quick button, server's now); en route to the Groveport pickup.
+  const START = "2026-11-14T21:32:01.400Z";
+  const started = () =>
+    detail({
+      load: { status: "en_route_to_shipper", updated_at: "2026-11-14T21:32:01.400+00:00" },
+      stops: [{ ...GROVEPORT, arrived_at: null, departed_at: null }, PORTLAND],
+      events: [event("e1", { from_status: "assigned", to_status: "en_route_to_shipper", stop_id: null, occurred_at: START, recorded_at: START })],
+    });
+  const field = () => screen.getByLabelText(/Eastern time/) as HTMLInputElement;
+
+  it("a browser two minutes slow: the default shows the reference's minute and the untouched field posts no time (the server takes its now)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-14T21:30:30Z")); // two minutes behind the server
+    statusDialog(started());
+    expect(field().value).toBe("2026-11-14T16:32"); // the Start trip's minute in Eastern time, not 16:30
+    await act(async () => {
+      formOf("Arrived at shipper").requestSubmit();
+    });
+    expect(timeEntries(0)).toEqual([]);
+  });
+
+  it("the same browser typing a time before the reference posts it, and the refusal names the limit", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-14T21:30:30Z"));
+    vi.mocked(advanceLoad).mockResolvedValue({ fieldErrors: { at_local: "time_before_previous" }, values: { id: LOAD_ID, at_local: "2026-11-14T16:31", at_limit: START } });
+    statusDialog(started());
+    fireEvent.change(field(), { target: { value: "2026-11-14T16:31" } });
+    await act(async () => {
+      formOf("Arrived at shipper").requestSubmit();
+    });
+    expect(timeEntries(0)).toEqual([["at_local", "2026-11-14T16:31"]]);
+    expect(screen.getByText(/^This time is earlier than the previous step \(Sat 11\/14(\/26)? 16:32\)\.$/)).toBeInTheDocument();
+    expect(field().value).toBe("2026-11-14T16:31");
+  });
+
+  it("a browser ahead of the reference shows its own minute", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-14T21:40:10Z"));
+    statusDialog(started());
+    expect(field().value).toBe("2026-11-14T16:40");
   });
 });

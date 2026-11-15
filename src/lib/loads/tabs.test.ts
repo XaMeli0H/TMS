@@ -1,5 +1,5 @@
 import { ACTIVE_STATUSES } from "./model";
-import { LOAD_TABS } from "./tabs";
+import { LOAD_TABS, loadTabs, withRoomTabs } from "./tabs";
 
 describe("load tabs", () => {
   it("contract values", () => {
@@ -17,5 +17,20 @@ describe("load tabs", () => {
       all: { label: "All", archived: false },
       cancelled: { label: "Cancelled", archived: false, eq: { status: "cancelled" } },
     });
+  });
+});
+
+describe("the tabs a room sees (A1-2)", () => {
+  it("no Needs billing while the room's Accounting module is off; every tab otherwise", () => {
+    expect(Object.keys(loadTabs(true))).toEqual(["active", "booked", "delivered", "all", "cancelled"]);
+    expect(loadTabs(false)).toEqual(LOAD_TABS);
+  });
+});
+
+describe("withRoomTabs (A1 fix round 1, ruling 3)", () => {
+  it("keeps the spec and swaps in the room's tabs", () => {
+    const spec = { source: "load_list", tabs: LOAD_TABS, defaultTab: "active" };
+    expect(withRoomTabs(spec, true)).toEqual({ ...spec, tabs: loadTabs(true) });
+    expect(withRoomTabs(spec, false).tabs).toBe(LOAD_TABS);
   });
 });

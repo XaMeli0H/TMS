@@ -114,6 +114,8 @@ export const CASES = [
   // ── Phase 2 Task 3, fix round 1 ──
   { table: "loads", module: "loads", custom: loadEnteredTimesCase, sweep: true },
   { table: "loads", module: "loads", custom: loadMalformedRouteCase, sweep: true },
+  // Exploratory fix wave, stream A1 (loads: step times).
+  { table: "loads", module: "loads", custom: loadStepTimeChainCase, sweep: true },
   { table: "loads", module: "loads", custom: loadReferencesAtSaveCase, sweep: true },
   { table: "loads", module: "loads", custom: loadFormFixRoundCase, sweep: true },
   { table: "loads", module: "loads", custom: crewOnLoadCase, sweep: true },
@@ -5104,3 +5106,57 @@ async function telematicsResetDropsLiveDataCase(ctx) {
   });
 }
 // ── end Fix wave W3 ──
+
+// ── Exploratory fix wave, stream A1 (loads: step times) ──────────────────
+// A1-1: a step's time is judged against the trip's own chain — every stop
+// stamp and the time the load entered its current status of the trip (the
+// forward event, not a step back); booked and assigned are no floor. A time
+// in the reference's minute is stored as the reference, a time up to five
+// minutes ahead as the clock; time_before_previous names the reference in its
+// DETAIL. Reached by any loads editor calling advance_load directly.
+async function loadStepTimeChainCase(ctx) {
+  const { check } = ctx;
+  const floorMinute = (t) => Math.floor(t / MIN) * MIN;
+  await check("A1-1: Start trip now, then an arrival hours before it → time_before_previous naming the start", async () => {
+    const id = await ltNew(ctx);
+    ltOk(await ltAdvance(ctx, id), "start now");
+    const start = (await ltEvents(ctx, id)).find((x) => x.to_status === "en_route_to_shipper");
+    const res = await ltAdvance(ctx, id, ltIso(-6 * 60 * MIN));
+    ltRefused(res, "time_before_previous");
+    if (Date.parse(res.error.details) !== Date.parse(start.occurred_at)) throw new Error(`detail ${res.error.details}, start ${start.occurred_at}`);
+    if ((await ltRow(ctx, id)).status !== "en_route_to_shipper") throw new Error("moved");
+  });
+  await check("A1-1: Loaded two minutes ahead is stored as the clock; the next step now is not before it", async () => {
+    const id = await ltNew(ctx);
+    await ltWalk(ctx, id, 2);
+    const before = Date.now();
+    ltOk(await ltAdvance(ctx, id, ltIso(2 * MIN)), "loaded ahead");
+    const e = (await ltEvents(ctx, id)).find((x) => x.to_status === "loaded");
+    if (Date.parse(e.occurred_at) > Date.parse(e.recorded_at) || Date.parse(e.occurred_at) < before - 2000) throw new Error(`occurred ${e.occurred_at}, recorded ${e.recorded_at}`);
+    ltOk(await ltAdvance(ctx, id), "depart now");
+  });
+  await check("A1-1: a time in the reference's minute is stored as the reference", async () => {
+    const id = await ltNew(ctx);
+    const startAt = floorMinute(Date.now() - 3 * 60 * MIN) + 25_123;
+    ltOk(await ltAdvance(ctx, id, new Date(startAt).toISOString()), "start");
+    ltOk(await ltAdvance(ctx, id, new Date(floorMinute(startAt)).toISOString()), "arrive in the same minute");
+    const s = (await ltStops(ctx, id))[0];
+    if (Date.parse(s.arrived_at) !== startAt) throw new Error(`arrived ${s.arrived_at}, start ${new Date(startAt).toISOString()}`);
+  });
+  await check("A1-1: after a step back the reference is the entry of the status it returned to, not the step back", async () => {
+    const id = await ltNew(ctx);
+    const T = floorMinute(Date.now());
+    ltOk(await ltAdvance(ctx, id, new Date(T - 120 * MIN).toISOString()), "start");
+    ltOk(await ltAdvance(ctx, id, new Date(T - 60 * MIN).toISOString()), "arrive");
+    ltOk(await ltStepBack(ctx, id), "step back");
+    ltRefused(await ltAdvance(ctx, id, new Date(T - 121 * MIN).toISOString()), "time_before_previous");
+    ltOk(await ltAdvance(ctx, id, new Date(T - 90 * MIN).toISOString()), "arrive between the start and the undone arrival");
+  });
+  await check("A1-1: booked and assigned are no floor — a trip entered after the fact", async () => {
+    const id = await ltNew(ctx);
+    ltOk(await ltAdvance(ctx, id, ltIso(-5 * 60 * MIN)), "start five hours before the assignment");
+    ltRefused(await ltAdvance(ctx, id, ltIso(-6 * 60 * MIN)), "time_before_previous");
+    ltOk(await ltAdvance(ctx, id, ltIso(-4 * 60 * MIN)), "arrive after the start");
+  });
+}
+// ── end Exploratory fix wave, stream A1 ──

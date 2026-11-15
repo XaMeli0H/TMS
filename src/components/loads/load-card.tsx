@@ -7,7 +7,7 @@ import { buttonClass } from "@/components/ui/button";
 import { errorMessage } from "@/lib/errors/messages";
 import { formatMiles } from "@/lib/format/distance";
 import { sameClock } from "@/lib/format/datetime";
-import { cardOffers, eventZone } from "@/lib/loads/card";
+import { billingNote, cardOffers, eventZone } from "@/lib/loads/card";
 import { BILLING_STATUSES, LOAD_STATUSES, LOAD_TYPES } from "@/lib/loads/model";
 import type { LoadDetail } from "@/lib/loads/types";
 import { LOAD_DIALOG_PARAMS, loadHref } from "@/lib/loads/urls";
@@ -80,7 +80,7 @@ export function cardShowsZones(detail: Pick<LoadDetail, "stops" | "events">, tz:
  * member's rights, and offers only what the rules can accept (cardOffers).
  * `tz` is the room's zone (history steps without a stop, the change feed).
  */
-export function LoadCard(p: { detail: LoadDetail; can: { edit: boolean; bill: boolean; billingOff?: boolean }; tz: string; pathname: string; searchParams: SearchParams; slots?: LoadCardSlots }): ReactNode {
+export function LoadCard(p: { detail: LoadDetail; can: { edit: boolean; bill: boolean; billingOff?: boolean; accountingOff?: boolean }; tz: string; pathname: string; searchParams: SearchParams; slots?: LoadCardSlots }): ReactNode {
   const { detail, can, tz, pathname, searchParams, slots } = p;
   const l = detail.load;
   const offers = cardOffers(detail, can);
@@ -140,7 +140,7 @@ export function LoadCard(p: { detail: LoadDetail; can: { edit: boolean; bill: bo
       </div>
       <LoadStops detail={detail} offers={offers} canEdit={can.edit} returnTo={returnTo} assignHref={href({ assign: "1" })} stopExtra={slots?.stopExtra} zoneLabels={zoneLabels} />
       <LoadCrew load={l} offers={offers} assignHref={offers.assign ? href({ assign: "1" }) : null} crewExtra={crewExtra} />
-      <LoadCharges charges={detail.charges} loadedMi={l.loaded_mi} billing={l.billing_status} billingOff={!can.bill && !!can.billingOff && l.status === "delivered"} />
+      <LoadCharges charges={detail.charges} loadedMi={l.loaded_mi} note={billingNote(l, can)} />
       <LoadHistory events={detail.events} stops={detail.stops} tz={tz} zoneLabels={zoneLabels} />
       <AuditFeed organizationId={l.organization_id} entityType="load" entityId={l.id} tz={tz} zoneLabels={zoneLabels} />
     </DetailPanel>

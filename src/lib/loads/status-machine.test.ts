@@ -13,14 +13,24 @@ import {
   type MachineLoad,
   type MachineStop,
   nextStep,
+  type StatusEvent,
+  statusEntry,
   stepBack,
+  stepReference,
   stepTimeProblem,
+  TRIP_STATUSES,
   validateStopEdit,
 } from "./status-machine";
 
 const AT = "2026-11-16T15:00:00.000Z";
 const P = (id: string): MachineStop => ({ id, stop_type: "pickup", arrived_at: null, departed_at: null });
 const D = (id: string): MachineStop => ({ ...P(id), stop_type: "delivery" });
+/** A state without entered_at, which stepBack cannot restore from the state alone. */
+const noEntry = (l: MachineLoad): Omit<MachineLoad, "entered_at"> => {
+  const { entered_at: _, ...rest } = l;
+  void _;
+  return rest;
+};
 const fresh = (stops: MachineStop[]): MachineLoad => ({ status: "booked", billing_status: "not_ready", driver_id: "d", truck_id: "t", delivered_at: null, stops });
 
 /** The rules of the loads table (0008) that a machine state must satisfy. */
@@ -251,7 +261,8 @@ describe("a two-pickup two-delivery load, step by step, there and back", () => {
     for (let i = rows.length - 1; i > 0; i--) {
       const r = stepBack(states[i]);
       if (!r.ok) throw new Error(`back from ${i}: ${r.code}`);
-      expect(r.load, `back from row ${i}`).toEqual(states[i - 1]);
+      expect(noEntry(r.load), `back from row ${i}`).toEqual(noEntry(states[i - 1]));
+      expect(r.load.entered_at).toBeNull(); // the entry of the status it returns to lives in the history (statusEntry)
       expect(r.to).toBe(states[i - 1].status);
     }
   });
@@ -270,7 +281,7 @@ describe("a two-pickup two-delivery load, step by step, there and back", () => {
         const r = advance(l, T(i), T(23));
         if (!r.ok) break;
         const back = stepBack(r.load);
-        expect(back.ok && back.load).toEqual(l);
+        expect(back.ok && noEntry(back.load)).toEqual(noEntry(l));
         expect(back.ok && back.stopId).toBe(r.step.stopId);
         satisfiesSchema(r.load);
         l = r.load;
@@ -310,7 +321,7 @@ describe("stepBack", () => {
       ok: true,
       to: "assigned",
       stopId: null,
-      load: { ...fresh([P("p"), D("d")]), status: "assigned" },
+      load: { ...fresh([P("p"), D("d")]), status: "assigned", entered_at: null },
     });
   });
 
@@ -560,5 +571,130 @@ describe("entered times: finite, with a zone, not too far ahead, not before the 
     }
     for (const good of ["2024-02-29T10:00:00Z", "2026-11-16T10:00:00.123456-05:00", "2026-11-16T10:00Z", "2026-11-16T10:00:00+0530"]) expect(isIsoInstant(good), good).toBe(true);
     expect(isIsoInstant("2026-02-29T10:00:00Z")).toBe(false);
+  });
+});
+
+// ── Exploratory fix wave, A1-1: a step's time against the trip's chain ──
+describe("step times against the trip's own chain (A1-1)", () => {
+  const Z = (hm: string, day = 16) => `2026-11-${day}T${hm}:00.000Z`;
+  const ev = (to: LoadStatus, stop: string | null, occurred: string, recorded = occurred, note: string | null = null): StatusEvent => ({
+    field: "status", to_status: to, stop_id: stop, note, occurred_at: occurred, recorded_at: recorded,
+  });
+  /** The load with its entry read from `events`, as advance_load reads the history. */
+  const withEntry = (l: MachineLoad, events: StatusEvent[]): MachineLoad => ({ ...l, entered_at: statusEntry(l, events) });
+
+  it("the tester's sequence: Start trip 15:32, then an arrival at 09:00 is refused with the reference", () => {
+    const NOW = Z("15:33");
+    const started: MachineLoad = { ...fresh([P("p"), D("d")]), status: "en_route_to_shipper" };
+    const events = [ev("assigned", null, Z("15:30")), ev("en_route_to_shipper", null, "2026-11-16T15:32:10.250Z")];
+    const l = withEntry(started, events);
+    expect(l.entered_at).toBe("2026-11-16T15:32:10.250Z");
+    expect(advance(l, Z("09:00"), NOW)).toEqual({ ok: false, code: "time_before_previous" });
+    expect(stepReference(l)).toBe("2026-11-16T15:32:10.250Z");
+    expect(advance(l, Z("15:31"), NOW)).toEqual({ ok: false, code: "time_before_previous" });
+  });
+
+  it("a time in the reference's own minute is accepted and stored as the reference", () => {
+    const l: MachineLoad = { ...fresh([P("p"), D("d")]), status: "en_route_to_shipper", entered_at: "2026-11-16T15:32:10.250Z" };
+    const r = advance(l, Z("15:32"), Z("15:40"));
+    expect(r).toMatchObject({ ok: true, load: { status: "at_shipper", entered_at: "2026-11-16T15:32:10.250Z", stops: [{ arrived_at: "2026-11-16T15:32:10.250Z" }, {}] } });
+    // Loaded (no stamp) in the arrival's minute: stored as the arrival.
+    const loaded = advance(r.ok ? r.load : l, Z("15:32"), Z("15:40"));
+    expect(loaded).toMatchObject({ ok: true, load: { status: "loaded", entered_at: "2026-11-16T15:32:10.250Z" } });
+  });
+
+  it("a time up to five minutes ahead is accepted and stored as now; then a step at now is not before it", () => {
+    const NOW = "2026-11-16T15:33:20.000Z";
+    const atShipper: MachineLoad = { ...fresh([{ ...P("p"), arrived_at: Z("15:32") }, D("d")]), status: "at_shipper", entered_at: Z("15:32") };
+    const r = advance(atShipper, Z("15:35"), NOW);
+    expect(r).toMatchObject({ ok: true, load: { status: "loaded", entered_at: NOW } });
+    expect(advance(atShipper, "2026-11-16T15:38:20.001Z", NOW)).toEqual({ ok: false, code: "time_in_future" });
+    const next = advance(r.ok ? r.load : atShipper, "2026-11-16T15:33:30.000Z", "2026-11-16T15:33:30.000Z");
+    expect(next).toMatchObject({ ok: true, load: { status: "en_route_to_receiver", stops: [{ departed_at: "2026-11-16T15:33:30.000Z" }, {}] } });
+  });
+
+  it("booked and assigned are no floor: a trip is entered after the fact", () => {
+    const assigned: MachineLoad = { ...fresh([P("p"), D("d")]), status: "assigned" };
+    const events = [ev("booked", null, Z("10:00", 13)), ev("assigned", null, Z("17:33"))];
+    const l = withEntry(assigned, events);
+    expect(l.entered_at).toBeNull();
+    const start = advance(l, Z("14:00"), Z("17:40"));
+    expect(start).toMatchObject({ ok: true, load: { status: "en_route_to_shipper", entered_at: Z("14:00") } });
+    expect(advance(start.ok ? start.load : l, Z("13:00"), Z("17:40"))).toEqual({ ok: false, code: "time_before_previous" });
+    // Booked Fri 11/13, Start trip Sun 11/1: only the 60 days limit how far back.
+    const early = advance(withEntry(assigned, events), "2026-11-01T14:00:00.000Z", Z("17:40"));
+    expect(early.ok).toBe(true);
+    expect(advance(early.ok ? early.load : l, "2026-10-30T14:00:00.000Z", Z("17:40"))).toEqual({ ok: false, code: "time_before_previous" });
+  });
+
+  it("a step back is not an entry: after stepping back from At shipper the reference is Start trip", () => {
+    const events = [ev("assigned", null, Z("08:00")), ev("en_route_to_shipper", null, Z("10:00")), ev("at_shipper", "p", Z("11:00")), ev("en_route_to_shipper", "p", Z("12:00"), Z("12:00"), "Wrong time")];
+    const back: MachineLoad = { ...fresh([P("p"), D("d")]), status: "en_route_to_shipper" };
+    const l = withEntry(back, events);
+    expect(l.entered_at).toBe(Z("10:00"));
+    expect(advance(l, Z("10:30"), Z("12:05"))).toMatchObject({ ok: true, load: { stops: [{ arrived_at: Z("10:30") }, {}] } });
+    expect(advance(l, Z("09:59"), Z("12:05"))).toEqual({ ok: false, code: "time_before_previous" });
+    // Re-entered at 10:30: the later recorded event is the entry, though it happened before the first one.
+    const again = [...events, ev("at_shipper", "p", Z("10:30"), Z("12:06"))];
+    expect(statusEntry({ ...back, status: "at_shipper", stops: [{ ...P("p"), arrived_at: Z("10:30") }, D("d")] }, again)).toBe(Z("10:30"));
+  });
+
+  it("statusEntry reads the event at the stop of the position; none for booked, assigned or cancelled", () => {
+    const stops = [{ ...P("p1"), arrived_at: Z("09:00"), departed_at: Z("10:00") }, { ...P("p2"), arrived_at: Z("11:00") }, D("d")];
+    const events = [ev("en_route_to_shipper", null, Z("08:00")), ev("at_shipper", "p1", Z("09:00")), ev("loaded", "p1", Z("09:30")), ev("en_route_to_shipper", "p1", Z("10:00")), ev("at_shipper", "p2", Z("11:00")), ev("loaded", "p2", Z("11:20"))];
+    expect(statusEntry({ status: "loaded", stops }, events)).toBe(Z("11:20"));
+    expect(statusEntry({ status: "at_shipper", stops }, events)).toBe(Z("11:00"));
+    expect(statusEntry({ status: "en_route_to_shipper", stops: [stops[0], P("p2"), D("d")] }, events)).toBe(Z("10:00"));
+    for (const status of ["booked", "assigned", "cancelled"] as const) expect(statusEntry({ status, stops }, [ev(status, null, Z("08:00"))])).toBeNull();
+    expect(statusEntry({ status: "loaded", stops }, events.map((e) => ({ ...e, field: "billing_status" })))).toBeNull();
+  });
+
+  /** A small deterministic generator (mulberry32). */
+  const rng = (seed: number) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  it("property: along any accepted sequence (step backs included) the chain never decreases and no time is later than its recording", () => {
+    const shapes: MachineStop[][] = [[P("p"), D("d")], [P("p1"), P("p2"), D("d1"), D("d2")], [P("p1"), D("d1"), P("p2"), D("d2")]];
+    let accepted = 0;
+    for (let seed = 1; seed <= 300; seed++) {
+      const rand = rng(seed);
+      let l: MachineLoad = fresh(shapes[seed % shapes.length]);
+      let clock = Date.parse("2026-11-16T12:00:00.000Z") + Math.floor(rand() * 60_000);
+      const events: StatusEvent[] = [ev("booked", null, new Date(clock).toISOString())];
+      /** The times of the trip's steps still in effect, in chain order (pushed by a step, popped by a step back). */
+      const chain: { at: number; recorded: number }[] = [];
+      for (let k = 0; k < 40; k++) {
+        clock += 1_000 + Math.floor(rand() * 600_000);
+        const now = new Date(clock).toISOString();
+        if (rand() < 0.3) {
+          const b = stepBack(l);
+          if (!b.ok) continue;
+          if (TRIP_STATUSES.includes(l.status)) chain.pop();
+          events.push(ev(b.to, b.stopId, now, now, "Back"));
+          l = b.load;
+        } else {
+          const at = new Date(clock + Math.floor((rand() * 186 - 180) * 60_000) + Math.floor(rand() * 60_000)).toISOString();
+          const r = advance(withEntry(l, events), at, now);
+          if (!r.ok) continue;
+          accepted++;
+          const time = r.step.stamp !== null ? r.load.stops.find((s) => s.id === r.step.stopId)![r.step.stamp]! : (r.load.entered_at ?? now);
+          events.push(ev(r.step.to, r.step.stopId, time, now));
+          if (TRIP_STATUSES.includes(r.step.to)) chain.push({ at: Date.parse(time), recorded: clock });
+          l = r.load;
+        }
+        for (let i = 0; i < chain.length; i++) {
+          expect(chain[i].at, `seed ${seed}: recorded before it happened`).toBeLessThanOrEqual(chain[i].recorded);
+          if (i > 0) expect(chain[i].at, `seed ${seed}: chain decreases at ${i}`).toBeGreaterThanOrEqual(chain[i - 1].at);
+        }
+        // The history gives the same entry as the chain: its last time, for a status of the trip.
+        if (TRIP_STATUSES.includes(l.status)) expect(statusEntry(l, events) === null ? null : Date.parse(statusEntry(l, events)!)).toBe(chain.at(-1)!.at);
+        satisfiesSchema(l);
+      }
+    }
+    expect(accepted).toBeGreaterThan(2_000);
   });
 });

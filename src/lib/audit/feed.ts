@@ -6,6 +6,12 @@
 // entity's label map names its fields, and a key it does not know is only
 // counted ("and 2 other fields") — never a raw column such as
 // dispatcher_member_id, never stored text, never a bare verb such as "Advance".
+// "Never stored text" holds for every line: a status or billing status is
+// named only when it is a listed one ("unknown" otherwise), a load number only
+// in the form the database issues (LOAD_NUMBER), a unit number only in the
+// form the truck and trailer forms accept (UNIT_NUMBER), an action only
+// through its fixed sentence or its humanised name (the database accepts only
+// listed actions). The one exception is a note, always labelled "Note: …".
 // Stored strings (actions, field keys, kinds) are only ever looked up as own
 // properties or Map keys, so a row whose action is "__proto__" or
 // "constructor" is a plain line too; every line is cut at LINE_MAX characters.
@@ -88,14 +94,6 @@ function inSentence(label: string): string {
   return firstWord.length > 1 && firstWord === firstWord.toUpperCase() ? label : label.charAt(0).toLowerCase() + label.slice(1);
 }
 
-/** A scalar for a sentence, or null when the value cannot be shown as one. */
-function scalar(v: unknown): string | null {
-  if (v === null || v === undefined) return "none";
-  if (typeof v === "string") return v === "" ? "none" : v;
-  if (typeof v === "number" || typeof v === "boolean") return String(v);
-  return null;
-}
-
 /** An option's label, a resolved id, or null when the value cannot be named. */
 function valueName(f: FieldLabels[string], v: unknown, names: RefNames): string | null {
   if (v === null || v === undefined) return "none";
@@ -148,8 +146,15 @@ export function changeLines(changes: unknown, fields: FieldLabels = {}, names: R
   return lines.length ? lines.map(clip) : ["Changed details"];
 }
 
-const statusName = (v: unknown) => LOAD_STATUSES.find((s) => s.value === v)?.label ?? scalar(v) ?? "unknown";
-const billingName = (v: unknown) => BILLING_STATUSES.find((s) => s.value === v)?.label ?? scalar(v) ?? "unknown";
+// Only a listed value is named: stored text never reads as a status (review 3, Minor 1).
+const statusName = (v: unknown) => LOAD_STATUSES.find((s) => s.value === v)?.label ?? "unknown";
+const billingName = (v: unknown) => BILLING_STATUSES.find((s) => s.value === v)?.label ?? "unknown";
+
+/** A load number as next_load_number issues it: YYMM, a dash, at least five digits ("2611-00007"). */
+export const LOAD_NUMBER = /^\d{4}-\d{5,10}$/;
+
+/** A unit number as the truck and trailer forms accept it (kind "code", at most 20 characters). */
+export const UNIT_NUMBER = /^[A-Z0-9-]{1,20}$/;
 
 /** "Note: …" when the payload carries a non-empty note. */
 function noteLine(p: Record<string, unknown>): string[] {
@@ -161,6 +166,28 @@ function crewPart(kind: RefKind, id: unknown, names: RefNames): string {
   if (id === null || id === undefined) return `no ${kind}`;
   const n = typeof id === "string" ? names.get(`${kind}:${id}`) : undefined;
   return n ? `${kind} ${n}` : `a ${kind}`;
+}
+
+const CREW: readonly RefKind[] = ["driver", "truck", "trailer"];
+const present = (v: unknown) => v !== null && v !== undefined;
+
+/**
+ * An assign row (A1, addition 2): "Removed the crew" when all three are
+ * cleared; when the crew before is known (`before`, written by assignLoad)
+ * and some were cleared, what was removed and what is on the load now
+ * ("Removed the trailer. Now on the load: driver Ana Ruiz, truck 101");
+ * otherwise the assignment ("Assigned driver …, truck …, no trailer").
+ */
+function assignLine(p: Record<string, unknown>, names: RefNames): string {
+  const now = (k: RefKind) => p[`${k}_id`];
+  if (CREW.every((k) => !present(now(k)))) return "Removed the crew";
+  const before = isObject(p.before) ? p.before : null;
+  const removed = before ? CREW.filter((k) => present(before[`${k}_id`]) && !present(now(k))) : [];
+  if (removed.length > 0) {
+    const kept = CREW.filter((k) => present(now(k))).map((k) => crewPart(k, now(k), names));
+    return `Removed ${removed.map((k) => `the ${k}`).join(" and ")}. Now on the load: ${kept.join(", ")}`;
+  }
+  return `Assigned ${CREW.map((k) => crewPart(k, now(k), names)).join(", ")}`;
 }
 
 /** The ids an audit row refers to that the feed may name: `${kind}:${id}` keys. */
@@ -214,7 +241,9 @@ function rowLines(e: { action: unknown; payload: unknown }, fields: FieldLabels,
   const p = isObject(e.payload) ? e.payload : {};
   switch (action) {
     case "create":
-      return typeof p.load_number === "string" && p.load_number ? [`Created load ${p.load_number}`] : ["Created"];
+      // A load's create row carries its number; one that is not an issued number is not printed.
+      if (!Object.hasOwn(p, "load_number")) return ["Created"];
+      return typeof p.load_number === "string" && LOAD_NUMBER.test(p.load_number) ? [`Created load ${p.load_number}`] : ["Created the load"];
     case "update": {
       // A load's charges put in another order (src/lib/audit/load-changes.ts): a flag beside `changes`.
       if (p.charges_reordered !== true) return changeLines(p.changes, fields, names);
@@ -232,11 +261,11 @@ function rowLines(e: { action: unknown; payload: unknown }, fields: FieldLabels,
     case "billing_status":
       return [`Changed billing status from ${billingName(p.from)} to ${billingName(p.to)}`, ...noteLine(p)];
     case "assign":
-      return [`Assigned ${crewPart("driver", p.driver_id, names)}, ${crewPart("truck", p.truck_id, names)}, ${crewPart("trailer", p.trailer_id, names)}`];
+      return [assignLine(p, names)];
     case "equipment_assigned":
     case "equipment_released": {
       const kind = p.asset_type === "trailer" ? "trailer" : p.asset_type === "truck" ? "truck" : "unit";
-      const unit = typeof p.unit_number === "string" && p.unit_number ? ` ${p.unit_number}` : "";
+      const unit = typeof p.unit_number === "string" && UNIT_NUMBER.test(p.unit_number) ? ` ${p.unit_number}` : "";
       const verb = action === "equipment_assigned" ? "Assigned" : "Released";
       const taken = action === "equipment_assigned" && typeof p.took_over_from === "string" ? " (taken over from another driver)" : "";
       return [`${verb} ${kind}${unit}${taken}`];

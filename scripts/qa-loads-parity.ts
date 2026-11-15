@@ -2,8 +2,11 @@
 // functions (src/lib/loads/status-machine.ts, billing.ts) and the database
 // functions (advance_load, step_back_load, cancel_load,
 // set_load_billing_status, save_load), compared after every step: the
-// status, every stop's arrived_at and departed_at, delivered_at, and the
-// refusal code. Each step reads the load from the database, asks the
+// status, every stop's arrived_at and departed_at, delivered_at, the time the
+// load entered its status (statusEntry over the database's history, so a
+// stored time of a step without a stamp is compared too), the refusal code,
+// and for time_before_previous the reference the database names (DETAIL)
+// against stepReference. Each step reads the load from the database, asks the
 // TypeScript function what should happen, calls the SQL function, reads the
 // load again and compares.
 //
@@ -12,7 +15,9 @@
 import { randomBytes } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { canChangeBilling } from "../src/lib/loads/billing";
-import { advance, canCancel, crewProblem, type CrewState, type MachineLoad, stepBack, validateStopEdit } from "../src/lib/loads/status-machine";
+import {
+  advance, canCancel, crewProblem, type CrewState, type MachineLoad, type StatusEvent, statusEntry, stepBack, stepReference, TRIP_STATUSES, validateStopEdit,
+} from "../src/lib/loads/status-machine";
 import type { BillingStatus, LoadStatus, StopType } from "../src/types/database";
 
 process.loadEnvFile(".env.local");
@@ -36,7 +41,8 @@ const svc = createClient(URL_, SERVICE, opts);
 
 type DbStop = { id: string; sequence: number; stop_type: StopType; place_id: string; appointment_start: string; arrived_at: string | null; departed_at: string | null };
 type DbLoad = { id: string; status: LoadStatus; billing_status: BillingStatus; driver_id: string | null; truck_id: string | null; delivered_at: string | null; updated_at: string };
-type Res = { data: unknown; error: { code?: string; message: string } | null };
+type DbEvent = StatusEvent & { from_status: string | null; created_at: string };
+type Res = { data: unknown; error: { code?: string; message: string; details?: string | null } | null };
 
 let comparisons = 0;
 const differences: string[] = [];
@@ -48,30 +54,64 @@ function must<T>(r: { data: T | null; error: { message: string } | null }, what:
 }
 const ms = (v: string | null) => (v === null ? null : Date.parse(v));
 
-async function read(id: string): Promise<{ load: DbLoad; stops: DbStop[] }> {
+type Snapshot = { load: DbLoad; stops: DbStop[]; events: DbEvent[] };
+
+async function read(id: string): Promise<Snapshot> {
   const load = must(await svc.from("loads").select("id, status, billing_status, driver_id, truck_id, delivered_at, updated_at").eq("id", id).single(), "read load") as DbLoad;
   const stops = must(await svc.from("load_stops").select("id, sequence, stop_type, place_id, appointment_start, arrived_at, departed_at").eq("load_id", id).order("sequence"), "read stops") as DbStop[];
-  return { load, stops };
+  const events = must(
+    await svc.from("load_status_events").select("field, from_status, to_status, stop_id, note, occurred_at, recorded_at, created_at").eq("load_id", id).order("recorded_at").order("created_at").order("id"),
+    "read events",
+  ) as DbEvent[];
+  return { load, stops, events };
 }
-function machine(s: { load: DbLoad; stops: DbStop[] }): MachineLoad & { stops: (MachineLoad["stops"][number] & { place_id: string })[] } {
+function machine(s: Snapshot): MachineLoad & { stops: (MachineLoad["stops"][number] & { place_id: string })[] } {
+  const stops = s.stops.map((x) => ({ id: x.id, stop_type: x.stop_type, place_id: x.place_id, arrived_at: x.arrived_at, departed_at: x.departed_at }));
   return {
     status: s.load.status,
     billing_status: s.load.billing_status,
     driver_id: s.load.driver_id,
     truck_id: s.load.truck_id,
     delivered_at: s.load.delivered_at,
-    stops: s.stops.map((x) => ({ id: x.id, stop_type: x.stop_type, place_id: x.place_id, arrived_at: x.arrived_at, departed_at: x.departed_at })),
+    stops,
+    // The entry of the current status as the pure rule reads the database's history.
+    entered_at: statusEntry({ status: s.load.status, stops }, s.events),
   };
 }
-/** The comparable shape of a state: status, delivered_at and each stop's stamps in milliseconds. */
+/** The comparable shape of a state: status, delivered_at, the entry of the status and each stop's stamps in milliseconds. */
 function shape(l: MachineLoad): string {
-  return JSON.stringify({ status: l.status, delivered_at: ms(l.delivered_at), stops: l.stops.map((s) => [s.id, ms(s.arrived_at), ms(s.departed_at)]) });
+  return JSON.stringify({ status: l.status, delivered_at: ms(l.delivered_at), entered_at: ms(l.entered_at ?? null), stops: l.stops.map((s) => [s.id, ms(s.arrived_at), ms(s.departed_at)]) });
 }
-function compare(label: string, want: { code: string | null; state?: MachineLoad }, res: Res, after: { load: DbLoad; stops: DbStop[] }) {
+function compare(label: string, want: { code: string | null; state?: MachineLoad; limit?: string | null }, res: Res, after: Snapshot) {
   comparisons++;
   const got = res.error ? res.error.message : null;
   if (got !== want.code) differences.push(`${label}: TypeScript says ${want.code ?? "ok"}, SQL says ${got ?? "ok"}`);
+  // time_before_previous names its limit: the database's DETAIL is the pure stepReference.
+  if (got === "time_before_previous" && want.code === "time_before_previous" && want.limit !== undefined && ms(res.error?.details ?? null) !== ms(want.limit)) {
+    differences.push(`${label}: TypeScript names the limit ${want.limit}, SQL ${res.error?.details ?? "none"}`);
+  }
   if (want.state && shape(want.state) !== shape(machine(after))) differences.push(`${label}: state differs\n  ts  ${shape(want.state)}\n  sql ${shape(machine(after))}`);
+}
+const TRIP: readonly string[] = TRIP_STATUSES;
+/**
+ * The two properties of the A1-1 rule on the database's history: every status
+ * event happened no later than it was recorded, and the times of the trip's
+ * steps still in effect (a forward step pushes, a step back pops) never decrease.
+ */
+function recordedAfterHappened(label: string, after: Snapshot) {
+  comparisons++;
+  const chain: number[] = [];
+  for (const e of after.events) {
+    if (Date.parse(e.occurred_at) > Date.parse(e.recorded_at)) differences.push(`${label}: an event to ${e.to_status} happened at ${e.occurred_at}, after it was recorded (${e.recorded_at})`);
+    if (e.field !== "status") continue;
+    if (e.note !== null) {
+      if (e.from_status !== null && TRIP.includes(e.from_status)) chain.pop();
+    } else if (TRIP.includes(e.to_status)) {
+      const t = Date.parse(e.occurred_at);
+      if (chain.length > 0 && t < chain[chain.length - 1]) differences.push(`${label}: the chain goes back in time at ${e.to_status} (${e.occurred_at})`);
+      chain.push(t);
+    }
+  }
 }
 
 async function main(db: SupabaseClient, org: string, fx: { customer: string; p: string[]; d: string[]; driver: string; truck: string }) {
@@ -115,25 +155,42 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
   };
   const stepForward = async (label: string, id: string, at: string | null) => {
     const before = await read(id);
-    const now = new Date().toISOString();
-    let want = await tsAdvance(id, machine(before), at ?? now, now);
+    const jsBefore = Date.now();
+    const now = new Date(jsBefore).toISOString();
+    const m = machine(before);
+    let want = await tsAdvance(id, m, at ?? now, now);
+    const limit = stepReference(m);
     const res = (await db.rpc("advance_load", { p_org: org, p_load_id: id, p_expected_updated_at: before.load.updated_at, p_at: at })) as Res;
+    const jsAfter = Date.now();
     const after = await read(id);
-    // A step at "now" stamps the database clock: run the TypeScript step again at
-    // exactly the value the database stamped on that step's stop, and compare
-    // everything else as it is (a stamp on the wrong stop fails).
-    if (want.code === null && at === null && want.stamp !== null) {
-      const stamped = after.stops.find((x) => x.id === want.stopId)?.[want.stamp as "arrived_at" | "departed_at"] ?? null;
-      if (stamped !== null) want = await tsAdvance(id, machine(before), new Date(Date.parse(stamped)).toISOString(), now);
+    // A step at "now", or at a time ahead of the clock (stored as now), takes the
+    // database clock: read the time the database stored (the stamp of that
+    // step's stop, else the entry of the new status), check it is the clock of
+    // the call, and run the TypeScript step again with that instant as now.
+    if (want.code === null && !res.error) {
+      const stored = machine(after);
+      const dbAt = want.stamp !== null ? (after.stops.find((x) => x.id === want.stopId)?.[want.stamp as "arrived_at" | "departed_at"] ?? null) : (stored.entered_at ?? null);
+      const clamped = at === null || Date.parse(at) > jsBefore;
+      if (clamped && dbAt !== null) {
+        comparisons++;
+        const t = Date.parse(dbAt);
+        if (at !== null && (t < jsBefore - 2_000 || t > jsAfter + 2_000)) differences.push(`${label}: a time ahead was stored as ${dbAt}, not the clock of the call`);
+        want = await tsAdvance(id, m, at ?? new Date(t).toISOString(), new Date(t).toISOString());
+      }
     }
-    compare(label, { code: want.code, state: want.state }, res, after);
+    compare(label, { code: want.code, state: want.state, limit }, res, after);
+    recordedAfterHappened(label, after);
     return want.code === null;
   };
   const stepBackward = async (label: string, id: string) => {
     const before = await read(id);
     const ts = stepBack(machine(before), await crewStateOf(id));
     const res = (await db.rpc("step_back_load", { p_org: org, p_load_id: id, p_expected_updated_at: before.load.updated_at, p_note: "Parity" })) as Res;
-    compare(label, { code: ts.ok ? null : ts.code, state: ts.ok ? ts.load : machine(before) }, res, await read(id));
+    // A step back is not an entry: the status it returns to keeps the entry the history had for it.
+    const state = ts.ok ? { ...ts.load, entered_at: statusEntry(ts.load, before.events) } : machine(before);
+    const after = await read(id);
+    compare(label, { code: ts.ok ? null : ts.code, state }, res, after);
+    recordedAfterHappened(label, after);
     return ts.ok;
   };
 
@@ -172,6 +229,71 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
   await stepForward("advance 60 days and a minute back", aged, new Date(Date.now() - 60 * DAY - 60_000).toISOString());
   await stepForward("advance 60 days less a minute back", aged, new Date(Date.now() - 60 * DAY + 60_000).toISOString());
   await stepForward("then a step 59 days back", aged, new Date(Date.now() - 59 * DAY).toISOString());
+
+  // 2e (exploratory fix wave, A1-1). A step's time against the trip's own chain.
+  scenarios++;
+  /** The scenario reaches the branch it is about: the verdict both sides agreed on is the intended one. */
+  const reaches = (label: string, ok: boolean, intended: boolean) => {
+    comparisons++;
+    if (ok !== intended) differences.push(`${label}: meant to be ${intended ? "accepted" : "refused"}, both sides say otherwise`);
+  };
+  const MIN = 60_000;
+  const iso = (t: number) => new Date(t).toISOString();
+  const floorMinute = (t: number) => Math.floor(t / MIN) * MIN;
+  // The tester's steps: Start trip now; an arrival hours before it (refused, the limit named);
+  // the arrival now; Loaded two minutes ahead (stored as now); departed, arrived, delivered now.
+  const tester = await newLoad();
+  reaches("tester: Start trip now", await stepForward("tester: Start trip now", tester, null), true);
+  reaches("tester: arrived at shipper six hours before the start", await stepForward("tester: arrived at shipper six hours before the start", tester, iso(Date.now() - 6 * 60 * MIN)), false);
+  reaches("tester: arrived at shipper now", await stepForward("tester: arrived at shipper now", tester, null), true);
+  reaches("tester: loaded two minutes ahead (stored as now)", await stepForward("tester: loaded two minutes ahead (stored as now)", tester, iso(Date.now() + 2 * MIN)), true);
+  reaches("tester: departed shipper now", await stepForward("tester: departed shipper now", tester, null), true);
+  reaches("tester: arrived at receiver now", await stepForward("tester: arrived at receiver now", tester, null), true);
+  reaches("tester: mark delivered now", await stepForward("tester: mark delivered now", tester, null), true);
+  // A time in the reference's own minute is stored as the reference.
+  const sameMinute = await newLoad();
+  const startAt = floorMinute(Date.now() - 3 * 60 * MIN) + 25_000 + 123;
+  reaches("same minute: start at :25.123", await stepForward("same minute: start at :25.123", sameMinute, iso(startAt)), true);
+  reaches("same minute: arrived in the start's minute (stored as the start)", await stepForward("same minute: arrived in the start's minute (stored as the start)", sameMinute, iso(floorMinute(startAt))), true);
+  reaches("same minute: loaded a minute before (refused)", await stepForward("same minute: loaded a minute before (refused)", sameMinute, iso(floorMinute(startAt) - MIN)), false);
+  reaches("same minute: loaded in the arrival's minute", await stepForward("same minute: loaded in the arrival's minute", sameMinute, iso(floorMinute(startAt) + 59_000)), true);
+  // A step without a stamp (Loaded) typed in the arrival's minute, before the arrival: clamped to the
+  // reference on both sides; the stored entry is compared (shape) and checked to be the arrival (A1 fix round 1, ruling 4).
+  const clampNoStamp = await newLoad();
+  const arriveAt = floorMinute(Date.now() - 2 * 60 * MIN) + 40_500;
+  reaches("clamp: start", await stepForward("clamp: start", clampNoStamp, iso(arriveAt - 10 * MIN)), true);
+  reaches("clamp: arrived at :40.500", await stepForward("clamp: arrived at :40.500", clampNoStamp, iso(arriveAt)), true);
+  reaches("clamp: loaded at :10 of the arrival's minute", await stepForward("clamp: loaded at :10 of the arrival's minute (stored as the arrival)", clampNoStamp, iso(floorMinute(arriveAt) + 10_000)), true);
+  {
+    comparisons++;
+    const stored = machine(await read(clampNoStamp));
+    if (stored.status !== "loaded" || ms(stored.entered_at ?? null) !== arriveAt) differences.push(`clamp: Loaded was stored at ${stored.entered_at}, not the arrival ${iso(arriveAt)}`);
+  }
+  // Ahead within the tolerance on a step without a stamp and on one with a stamp.
+  const ahead = await newLoad();
+  reaches("ahead: start four minutes ahead (stored as now)", await stepForward("ahead: start four minutes ahead (stored as now)", ahead, iso(Date.now() + 4 * MIN)), true);
+  reaches("ahead: arrived three minutes ahead (stored as now)", await stepForward("ahead: arrived three minutes ahead (stored as now)", ahead, iso(Date.now() + 3 * MIN)), true);
+  reaches("ahead: loaded six minutes ahead (refused)", await stepForward("ahead: loaded six minutes ahead (refused)", ahead, iso(Date.now() + 6 * MIN)), false);
+  // A step back is not an entry: re-entry between Start trip and the undone arrival is accepted, before Start trip refused.
+  const backAgain = await newLoad();
+  const T = floorMinute(Date.now());
+  reaches("re-entry: start two hours ago", await stepForward("re-entry: start two hours ago", backAgain, iso(T - 120 * MIN)), true);
+  reaches("re-entry: arrived an hour ago", await stepForward("re-entry: arrived an hour ago", backAgain, iso(T - 60 * MIN)), true);
+  reaches("re-entry: step back from at shipper", await stepBackward("re-entry: step back from at shipper", backAgain), true);
+  reaches("re-entry: arrived ninety minutes ago (between the start and the undone arrival)", await stepForward("re-entry: arrived ninety minutes ago (between the start and the undone arrival)", backAgain, iso(T - 90 * MIN)), true);
+  reaches("re-entry: loaded eighty minutes ago", await stepForward("re-entry: loaded eighty minutes ago", backAgain, iso(T - 80 * MIN)), true);
+  reaches("re-entry: step back from loaded", await stepBackward("re-entry: step back from loaded", backAgain), true);
+  reaches("re-entry: step back from at shipper again", await stepBackward("re-entry: step back from at shipper again", backAgain), true);
+  reaches("re-entry: arrived before the start (before the entry of the current status)", await stepForward("re-entry: arrived before the start (before the entry of the current status)", backAgain, iso(T - 121 * MIN)), false);
+  reaches("re-entry: arrived in the start's minute", await stepForward("re-entry: arrived in the start's minute", backAgain, iso(T - 120 * MIN)), true);
+  // A trip entered after the fact: booked and assigned now, the trip hours earlier.
+  const late = await newLoad();
+  reaches("after the fact: start five hours before the assignment", await stepForward("after the fact: start five hours before the assignment", late, iso(T - 300 * MIN)), true);
+  reaches("after the fact: arrived six hours ago (before the start)", await stepForward("after the fact: arrived six hours ago (before the start)", late, iso(T - 360 * MIN)), false);
+  reaches("after the fact: arrived four hours ago", await stepForward("after the fact: arrived four hours ago", late, iso(T - 240 * MIN)), true);
+  reaches("after the fact: step back to en route", await stepBackward("after the fact: step back to en route", late), true);
+  reaches("after the fact: step back to assigned", await stepBackward("after the fact: step back to assigned", late), true);
+  reaches("after the fact: start again twelve days back (assigned is no floor)", await stepForward("after the fact: start again twelve days back (assigned is no floor)", late, iso(T - 12 * 24 * 60 * MIN)), true);
 
   // 2c (fix round 1, F5). The crew's problem after the machine's checks.
   const crewLoad = async (trailer: boolean) => {
@@ -273,7 +395,7 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
     const ok = canCancel(before.load.status);
     const res = (await db.rpc("cancel_load", { p_org: org, p_load_id: id, p_expected_updated_at: before.load.updated_at, p_note: "Parity" })) as Res;
     const after = await read(id);
-    const state = ok ? { ...machine(before), status: "cancelled" as const } : machine(before);
+    const state = ok ? { ...machine(before), status: "cancelled" as const, entered_at: null } : machine(before);
     compare(`cancel from ${before.load.status}`, { code: ok ? null : "not_cancellable", state }, res, after);
   }
   const twice = await read(cancelled);

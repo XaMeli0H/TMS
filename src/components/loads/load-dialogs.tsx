@@ -2,10 +2,10 @@ import type { ReactNode } from "react";
 import type { ComboOption } from "@/components/ui/combobox";
 import type { OrgSessionContext } from "@/lib/auth/session";
 import { hasModuleAccess } from "@/lib/auth/module-access";
-import { cardOffers, machineLoad, statusLabel, stepZone, zoneLabel, type CardRights } from "@/lib/loads/card";
+import { accountingSwitchedOff, cardOffers, machineLoad, statusLabel, stepZone, zoneLabel, type CardRights } from "@/lib/loads/card";
 import { activeFirst, driverOption, unitOption } from "@/lib/loads/pickers";
 import { getLoadDetail, getLoadFormOptions } from "@/lib/loads/queries";
-import { latestStamp } from "@/lib/loads/status-machine";
+import { stepReference } from "@/lib/loads/status-machine";
 import type { LoadDetail } from "@/lib/loads/types";
 import { LOAD_DIALOG_PARAMS, loadHref } from "@/lib/loads/urls";
 import { isUuid } from "@/lib/shell/choices";
@@ -41,10 +41,11 @@ export function statusDialogProps(detail: LoadDetail, can: CardRights, roomTz: s
     updatedAt: l.updated_at,
     ...hrefs,
     assignCrewHref: offers.assignCrew ? withOneParam(hrefs.closeHref, "assign", "1") : null,
-    next: step ? { label: step.label, zone, zoneLabel: zoneLabel(zone), latest: latestStamp(machineLoad(detail)), blocked: offers.nextBlocked } : null,
+    next: step ? { label: step.label, zone, zoneLabel: zoneLabel(zone), latest: stepReference(machineLoad(detail)), blocked: offers.nextBlocked } : null,
     routeBroken: can.edit && offers.routeBroken,
     back: offers.back ? statusLabel(offers.back) : null,
     backRefusal: offers.backRefusal,
+    accountingOff: can.accountingOff ?? false,
     billing: offers.billing.length > 0 ? { current: l.billing_status, options: offers.billing } : null,
   };
 }
@@ -91,7 +92,7 @@ export async function LoadDialogs(p: { session: OrgSessionContext; pathname: str
   const which: CardDialog | undefined = CARD_DIALOGS.find((k) => first(searchParams[k]) === "1");
   const id = first(searchParams.id);
   if (!which || !isUuid(id) || !hasModuleAccess(session, "loads", "view")) return null;
-  const can: CardRights = { edit: hasModuleAccess(session, "loads", "edit"), bill: hasModuleAccess(session, "accounting", "edit") };
+  const can: CardRights = { edit: hasModuleAccess(session, "loads", "edit"), bill: hasModuleAccess(session, "accounting", "edit"), accountingOff: accountingSwitchedOff(session) };
   if (which === "status" ? !can.edit && !can.bill : !can.edit) return null;
 
   const organizationId = session.organization.id;

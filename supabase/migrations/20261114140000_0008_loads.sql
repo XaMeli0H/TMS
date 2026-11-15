@@ -810,13 +810,15 @@ end $$;
 --      never a load, so no cycle);
 --   3. stop and charge rows (updates, inserts, deletes).
 -- Entered times (advance_load): finite (invalid_input otherwise), at most 5
--- minutes after the clock (time_in_future), not before the latest stamp
--- (time_before_previous), at most 60 days (1440 hours, not calendar days)
--- before the clock (time_too_old), in that order; the same rule as the pure
--- stepTimeProblem. A timestamptz cannot tell whether the client sent a zone
+-- minutes after the clock (time_in_future), not in a minute before the
+-- reference — the stop stamps and the entry of the current status of the trip
+-- (time_before_previous) — at most 60 days (1440 hours, not calendar days)
+-- before the clock (time_too_old), in that order; stored clamped to [the
+-- reference, now]; the same rule as the pure stepTime. A timestamptz cannot tell whether the client sent a zone
 -- (a zone-less value is read in the session's zone): the action is the place
 -- that refuses a zone-less string. Earlier than the load's creation or its
--- assigned event is allowed: loads are entered after the fact.
+-- assigned event is allowed: trips are entered after the fact (booked and
+-- assigned are bookkeeping, not part of the trip's chain).
 -- p_expected_updated_at is compared after the lock. Times (the clock, an
 -- entered time, stamps, occurred_at, recorded_at) are clock_timestamp() read
 -- after the locks and truncated to milliseconds, as JavaScript compares them:
@@ -1567,10 +1569,20 @@ end;
 $$;
 
 -- The next step (nextStep), taken at p_at (null = now): time first
--- (time_in_future beyond now + 5 minutes; time_before_previous before the
--- latest stamp), then no_next_step, then crew_required, then the crew's
--- problem (driver_inactive, asset_archived). The stamp, delivered_at and the
--- event's occurred_at take the time. Returns the new status.
+-- (stepTime: time_in_future beyond now + 5 minutes; time_before_previous in a
+-- minute before the reference; time_too_old), then no_next_step, then
+-- crew_required, then the crew's problem (driver_inactive, asset_archived).
+-- The reference (stepReference) is the latest of every stop stamp and the
+-- time the load entered its current status when that is a status of the trip
+-- (statusEntry: the forward event — no note; a step back always has one —
+-- into the current status at the stop of its position, the one recorded
+-- last). Booked and assigned are bookkeeping, never a floor: a trip can be
+-- entered after the fact. time_before_previous carries the reference as its
+-- DETAIL (an ISO instant in UTC). The time is stored as the reference when it
+-- is before it (its own minute), as now when it is after now (the tolerance),
+-- else as given; the stamp, delivered_at and the event's occurred_at take it.
+-- So a load's chain of times never decreases and no time is later than its
+-- recording. Returns the new status.
 create or replace function public.advance_load(p_org uuid, p_load_id uuid, p_expected_updated_at timestamptz, p_at timestamptz default null)
 returns text
 language plpgsql
@@ -1590,6 +1602,9 @@ declare
   v_now timestamptz;
   v_at timestamptz;
   v_latest timestamptz;
+  v_entry_stop uuid;
+  v_entry timestamptz;
+  v_ref timestamptz;
   v_to text;
   v_stop uuid;
   v_stamp text;
@@ -1612,18 +1627,46 @@ begin
     end if;
   end loop;
 
-  -- 1. Time (stepTimeProblem): finite, then future, before the latest stamp, too old.
+  -- The entry of the current status (statusEntry): only for a status of the trip.
+  if v.status in ('en_route_to_shipper', 'en_route_to_receiver') then
+    if v_i is not null and v_i > 1 then
+      v_entry_stop := v_ids[v_i - 1];
+    end if;
+  elsif v.status in ('at_shipper', 'loaded', 'at_receiver') then
+    v_entry_stop := v_ids[v_i];
+  elsif v.status = 'delivered' then
+    v_entry_stop := v_ids[v_n];
+  end if;
+  if v.status in ('en_route_to_shipper', 'at_shipper', 'loaded', 'en_route_to_receiver', 'at_receiver', 'delivered')
+     and (v_i is not null or v.status = 'delivered') then
+    select e.occurred_at into v_entry
+      from public.load_status_events e
+     where e.organization_id = v.organization_id and e.load_id = v.id
+       and e.field = 'status' and e.note is null and e.to_status = v.status
+       and e.stop_id is not distinct from v_entry_stop
+     order by e.recorded_at desc, e.created_at desc, e.id desc
+     limit 1;
+  end if;
+  v_ref := pg_catalog.date_trunc('milliseconds', greatest(v_latest, v_entry));
+
+  -- 1. Time (stepTime): finite, then future, before the reference's minute, too old.
   if not pg_catalog.isfinite(v_at) then
     raise exception 'invalid_input' using detail = 'p_at';
   end if;
   if v_at > v_now + interval '5 minutes' then
     raise exception 'time_in_future';
   end if;
-  if v_latest is not null and v_at < pg_catalog.date_trunc('milliseconds', v_latest) then
-    raise exception 'time_before_previous';
+  if v_ref is not null and pg_catalog.date_trunc('minute', v_at, 'UTC') < pg_catalog.date_trunc('minute', v_ref, 'UTC') then
+    raise exception 'time_before_previous'
+      using detail = pg_catalog.to_char(v_ref at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
   end if;
   if v_at < v_now - interval '1440 hours' then
     raise exception 'time_too_old';
+  end if;
+  -- The stored time: never after now, never before the reference.
+  v_at := least(v_at, v_now);
+  if v_ref is not null and v_at < v_ref then
+    v_at := v_ref;
   end if;
 
   -- 2. The next step (nextStep). A route that is not pickup first … delivery

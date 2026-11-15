@@ -20,10 +20,11 @@ import { loadTablePrefs } from "@/lib/grid/prefs";
 import { parseGridState } from "@/lib/grid/url-state";
 import { LOAD_LIST } from "@/lib/loads/list";
 import { getLoadDetail, getPickerStock, loadFilters } from "@/lib/loads/queries";
-import { billingSwitchedOff } from "@/lib/loads/card";
+import { accountingSwitchedOff, billingSwitchedOff } from "@/lib/loads/card";
+import { withRoomTabs } from "@/lib/loads/tabs";
 import { currentStopIndex } from "@/lib/loads/status-machine";
 import { loadListTotals } from "@/lib/loads/totals";
-import { exportHref, gridSchemaFor, planList } from "@/lib/masterdata/list";
+import { exportHref, gridSchemaFor, planList, type ListSpec } from "@/lib/masterdata/list";
 import { runList, tabCounts } from "@/lib/masterdata/run-list";
 import { withParams } from "@/lib/shell/params";
 import type { LoadListRow } from "@/types/database";
@@ -44,15 +45,18 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
   const sp = await searchParams;
   const canEdit = hasModuleAccess(session, "loads", "edit");
   const organizationId = session.organization.id;
+  // No "Needs billing" tab while the room's Accounting module is off (A1-2).
+  const accountingOff = accountingSwitchedOff(session);
+  const list: ListSpec = withRoomTabs(LOAD_LIST, accountingOff);
 
   const filters = await loadFilters(organizationId);
-  const schema = gridSchemaFor(LOAD_LIST, filters);
+  const schema = gridSchemaFor(list, filters);
   const state = parseGridState(sp, schema);
-  const plan = planList(LOAD_LIST, state, { tz: session.timezone });
+  const plan = planList(list, state, { tz: session.timezone });
 
   const [{ rows, total, page }, counts, prefs] = await Promise.all([
     runList<LoadListRow>(organizationId, plan, { page: state.page }),
-    tabCounts(organizationId, LOAD_LIST),
+    tabCounts(organizationId, list),
     loadTablePrefs("loads"),
   ]);
   const totals = total > 0 ? await loadListTotals(organizationId, plan, total) : null;
@@ -93,7 +97,7 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
     card = detail ? (
       <LoadCard
         detail={detail}
-        can={{ edit: canEdit, bill: hasModuleAccess(session, "accounting", "edit"), billingOff: billingSwitchedOff(session) }}
+        can={{ edit: canEdit, bill: hasModuleAccess(session, "accounting", "edit"), billingOff: billingSwitchedOff(session), accountingOff }}
         tz={session.timezone}
         pathname={PATHNAME}
         searchParams={sp}
@@ -119,7 +123,7 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
           columns={loadColumns([etaExtension(estimates)])}
           rows={rows}
           total={total}
-          tabs={Object.entries(LOAD_LIST.tabs).map(([key, t]) => ({ key, label: t.label, count: counts[key] }))}
+          tabs={Object.entries(list.tabs).map(([key, t]) => ({ key, label: t.label, count: counts[key] }))}
           filters={filters}
           prefs={prefs}
           empty={empty}

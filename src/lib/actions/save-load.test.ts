@@ -68,7 +68,7 @@ import { saveLoad } from "./loads";
 
 /** 01:30 CST on 2026-11-01: the second 01:30 of the fall-back night in Chicago. */
 const SECOND_0130 = "2026-11-01T07:30:00+00:00";
-const storedLoad = { id: LOAD, status: "booked", billing_status: "not_ready", driver_id: null, truck_id: TRUCK, trailer_id: null, delivered_at: null, updated_at: UPDATED, customer_id: CUSTOMER, load_type: "spot", empty_mi: null, loaded_mi: null };
+const storedLoad = { id: LOAD, status: "booked", billing_status: "not_ready", driver_id: null, truck_id: TRUCK, trailer_id: null, delivered_at: null, updated_at: UPDATED, customer_id: CUSTOMER, load_type: "spot", empty_mi: null, loaded_mi: null, loaded_mi_estimated: false, empty_mi_estimated: false };
 const storedStops = [
   { id: S1, stop_type: "pickup", place_id: P1, arrived_at: null, departed_at: null, appointment_start: SECOND_0130, appointment_end: null, reference: null, notes: null },
   { id: S2, stop_type: "delivery", place_id: P2, arrived_at: null, departed_at: null, appointment_start: "2026-11-03T16:00:00+00:00", appointment_end: null, reference: null, notes: null },
@@ -134,6 +134,12 @@ describe("saveLoad, fix round 1", () => {
     rpc.mockClear();
     await expect(saveLoad({}, editForm({ "stops.0.place_id": P2, "stops.0.start_local": "2026-11-01T01:30" }))).rejects.toThrow("NEXT_REDIRECT");
     expect(Date.parse(savedStops()[0].appointment_start)).toBe(Date.parse("2026-11-01T08:30:00Z")); // 01:30 Pacific
+  });
+
+  it("A1, addition 2: an edit that changes nothing saves and writes no audit row", async () => {
+    await expect(saveLoad({}, editForm())).rejects.toThrow("NEXT_REDIRECT");
+    expect(rpc.mock.calls.some(([n]) => n === "save_load")).toBe(true);
+    expect(audit).not.toHaveBeenCalled();
   });
 
   it("ruling 2: on an edit the truck's last drop leaves out the edited load; stored empty miles posted empty stay not estimated", async () => {
