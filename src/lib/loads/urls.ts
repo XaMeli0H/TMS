@@ -1,9 +1,13 @@
 // Load URLs (Phase 3's /live imports these unchanged). The card is `?id=`;
-// its dialogs add new, edit, status, cancel or assign. Pure.
+// its dialogs add new, edit, status, cancel or assign (and assign_driver, the
+// assign dialog's preselected driver: the Planner board's "Assign here"). Pure.
 import { safeNextPath } from "@/lib/auth/safe-next";
 import { withParams } from "@/lib/shell/params";
 
-export const LOAD_DIALOG_PARAMS = ["new", "edit", "status", "cancel", "assign"] as const;
+export const LOAD_DIALOG_PARAMS = ["new", "edit", "status", "cancel", "assign", "assign_driver"] as const;
+
+/** The assign dialog's preselected driver (`?assign=1&assign_driver=<driver id>`), checked against the dialog's own driver list. */
+export const ASSIGN_DRIVER_PARAM = "assign_driver" satisfies (typeof LOAD_DIALOG_PARAMS)[number];
 
 /** `pathname` with the current params changed by `patch` (null removes a key); closing a dialog keeps `id`. */
 export function loadHref(pathname: string, params: Record<string, string | string[] | undefined>, patch: Record<string, string | null>): string {

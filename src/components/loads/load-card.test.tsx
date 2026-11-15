@@ -885,6 +885,36 @@ describe("LoadDialogs", () => {
     expect(new FormData(form()).get("trailer_id")).toBe(""); // followed the driver
   });
 
+  it("starts from the driver `assign_driver` names when the picker offers him, with his truck; anything else keeps the load's crew (Planner)", async () => {
+    const ANA = "22222222-2222-4222-8222-222222222222";
+    vi.mocked(getLoadFormOptions).mockResolvedValue({
+      drivers: [
+        { id: "d1", name: "Marcus Hill", driver_number: "D-104", truck_id: "t1", trailer_id: "r1" },
+        { id: ANA, name: "Ana Ruiz", driver_number: "D-7", truck_id: "t2", trailer_id: null },
+      ],
+      trucks: [
+        { id: "t1", unit_number: "1041", holder_name: "Marcus Hill", last_drop: null },
+        { id: "t2", unit_number: "1050", holder_name: "Ana Ruiz", last_drop: null },
+      ],
+      trailers: [{ id: "r1", unit_number: "27734", holder_name: "Marcus Hill" }],
+      members: [],
+    });
+    const posted = () => new FormData(screen.getByRole("button", { name: "Assign" }).closest("form") as HTMLFormElement);
+    const r = await dialogs({ loads: "edit" }, { assign: "1", assign_driver: ANA.toUpperCase() });
+    expect(posted().get("driver_id")).toBe(ANA);
+    expect(posted().get("truck_id")).toBe("t2"); // her truck
+    expect(posted().get("trailer_id")).toBe("r1"); // she has none: the load's own
+    expect(screen.getByRole("combobox", { name: "Driver" })).toHaveValue("Ana Ruiz");
+    r?.unmount();
+    // Not offered, or not an id: the load's crew, as without the parameter.
+    for (const other of ["33333333-3333-4333-8333-333333333333", "d2"]) {
+      const again = await dialogs({ loads: "edit" }, { assign: "1", assign_driver: other });
+      expect(posted().get("driver_id"), other).toBe("d1");
+      expect(posted().get("truck_id"), other).toBe("t1");
+      again?.unmount();
+    }
+  });
+
   it("after a refused terminated driver, a new driver still brings the truck", async () => {
     vi.mocked(getLoadDetail).mockResolvedValue(detail({ load: { driver_status: "terminated", trailer_id: null, trailer_unit: null } }));
     vi.mocked(getLoadFormOptions).mockResolvedValue({

@@ -5,6 +5,7 @@
 import { formatWindow } from "@/lib/format/datetime";
 import { LOAD_STATUSES } from "@/lib/loads/model";
 import type { LoadStatus, PlannerDriverRow, PlannerLoadRow } from "@/types/database";
+import { barFace, type BarFace } from "./bar-face";
 import { packLanes } from "./lanes";
 import { inWeek, placeOnWeek, tripSpan, type Span } from "./span";
 
@@ -28,6 +29,8 @@ export interface PlannerBar {
   dates: string;
   /** The accessible name: number, route, dates, status, and where the trip goes on beyond the week. */
   label: string;
+  /** The visible text for the bar's width (barFace): the number, its tail, or nothing. */
+  face: BarFace;
   from: number;
   to: number;
   before: boolean;
@@ -147,6 +150,7 @@ export function buildBoard(i: { drivers: readonly PlannerDriverRow[]; loads: rea
       route,
       dates,
       label: [load.load_number, route, dates, st.label, ...beyond].join(", "),
+      face: barFace(load.load_number, at.to - at.from, Number(at.before) + Number(at.after)),
       ...at,
     });
     bars.set(load.driver_id, list);

@@ -1,0 +1,60 @@
+// Assigning a driver from the Planner board (click, not drag): the board's
+// "assigning" state, kept in the URL as `?assigning=<load id>` beside
+// `week`. The write itself is the load card's assign dialog and its
+// assignLoad action; this only says which load is being placed and which
+// drivers already have a load over its trip. Pure.
+import type { PlannerLoadRow } from "@/types/database";
+import { BOARD_STATUSES, type PlannerBoard } from "./board";
+import { tripSpan, type Span } from "./span";
+
+/** The URL key of the assigning state (`assign` is the card's dialog). */
+export const ASSIGNING_PARAM = "assigning";
+
+export interface AssigningState {
+  loadId: string;
+  loadNumber: string;
+  route: string;
+  /** The first pickup's window, or null without dates. */
+  pickup: string | null;
+  /** Drivers with a load on the board whose trip overlaps this load's trip. */
+  busyDriverIds: string[];
+}
+
+/** Two spans overlap when each starts before the other ends: touching ends do not (as on the lanes). */
+export function spansOverlap(a: Span, b: Span): boolean {
+  return a.start < b.end && b.start < a.end;
+}
+
+/**
+ * The drivers who have a load drawn on the board (BOARD_STATUSES) whose trip
+ * overlaps `span`, other than `loadId` itself; sorted, each once. Only the
+ * loads read for the week count: a trip that reaches beyond the week may meet
+ * loads that are not on it (the dialog's own warnings still name them).
+ */
+export function busyDrivers(loads: readonly PlannerLoadRow[], loadId: string, span: Span | null): string[] {
+  if (span === null) return [];
+  const out = new Set<string>();
+  for (const l of loads) {
+    if (l.id === loadId || l.driver_id === null || !BOARD_STATUSES.includes(l.status)) continue;
+    const s = tripSpan(l);
+    if (s !== null && spansOverlap(s, span)) out.add(l.driver_id);
+  }
+  return [...out].sort();
+}
+
+/**
+ * The assigning state `value` (the URL's) names: a load in the board's
+ * Unassigned list, for a member who may edit loads. Anything else (no such
+ * load on this week, assigned since, another room's, malformed, or no edit
+ * right) is `drop: true` when there was a value, so the page removes it.
+ */
+export function readAssigning(i: { value: string | undefined; canEdit: boolean; board: PlannerBoard; loads: readonly PlannerLoadRow[] }): { assigning: AssigningState | null; drop: boolean } {
+  if (i.value === undefined) return { assigning: null, drop: false };
+  const u = i.canEdit ? i.board.unassigned.find((x) => x.loadId === i.value) : undefined;
+  const row = u ? i.loads.find((l) => l.id === u.loadId) : undefined;
+  if (!u || !row) return { assigning: null, drop: true };
+  return {
+    assigning: { loadId: u.loadId, loadNumber: u.loadNumber, route: u.route, pickup: u.pickup, busyDriverIds: busyDrivers(i.loads, u.loadId, tripSpan(row)) },
+    drop: false,
+  };
+}

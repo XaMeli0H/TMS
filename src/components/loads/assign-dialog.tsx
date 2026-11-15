@@ -29,6 +29,12 @@ export interface AssignDialogProps {
   trailers: ComboOption[];
   /** The load's crew now; an entry may be outside the lists (a terminated driver, an archived unit). */
   current: { driver: ComboOption | null; truck: ComboOption | null; trailer: ComboOption | null };
+  /**
+   * A driver to start with instead of the current one (the Planner's "Assign here"): one of
+   * `drivers` (LoadDialogs checks it), with that driver's truck and trailer where listed.
+   * The user still confirms; assignLoad checks everything again.
+   */
+  preselectedDriverId?: string | null;
 }
 
 const CREW_FIELDS = ["driver_id", "truck_id", "trailer_id"] as const;
@@ -37,6 +43,23 @@ const CREW_FIELDS = ["driver_id", "truck_id", "trailer_id"] as const;
 function pick(id: string | undefined, list: readonly ComboOption[], current: ComboOption | null): ComboOption | null {
   if (!id) return null;
   return list.find((o) => o.value === id) ?? (current?.value === id ? current : null);
+}
+
+type Crew = { driver: ComboOption | null; truck: ComboOption | null; trailer: ComboOption | null };
+
+/**
+ * The pickers' first values when nothing was posted: the preselected driver
+ * (when listed) with the units of that driver's open assignments, a unit the
+ * lists do not have falling back to the load's own; else the load's crew.
+ */
+export function initialCrew(p: Pick<AssignDialogProps, "drivers" | "trucks" | "trailers" | "current" | "preselectedDriverId">): Crew {
+  const chosen = p.preselectedDriverId ? p.drivers.find((d) => d.option.value === p.preselectedDriverId) : undefined;
+  if (!chosen) return p.current;
+  return {
+    driver: chosen.option,
+    truck: (chosen.truck_id ? pick(chosen.truck_id, p.trucks, null) : null) ?? p.current.truck,
+    trailer: (chosen.trailer_id ? pick(chosen.trailer_id, p.trailers, null) : null) ?? p.current.trailer,
+  };
 }
 
 /**
@@ -48,9 +71,10 @@ function pick(id: string | undefined, list: readonly ComboOption[], current: Com
 function CrewFields({ p, state }: { p: AssignDialogProps; state: FormState }) {
   const v = state.values;
   const unitsOf = (driverId: string | undefined) => p.drivers.find((d) => d.option.value === driverId) ?? null;
-  const [driver, setDriver] = useState(() => (v ? pick(v.driver_id, p.drivers.map((d) => d.option), p.current.driver) : p.current.driver));
-  const [truck, setTruck] = useState(() => (v ? pick(v.truck_id, p.trucks, p.current.truck) : p.current.truck));
-  const [trailer, setTrailer] = useState(() => (v ? pick(v.trailer_id, p.trailers, p.current.trailer) : p.current.trailer));
+  const [first] = useState(() => initialCrew(p));
+  const [driver, setDriver] = useState(() => (v ? pick(v.driver_id, p.drivers.map((d) => d.option), p.current.driver) : first.driver));
+  const [truck, setTruck] = useState(() => (v ? pick(v.truck_id, p.trucks, p.current.truck) : first.truck));
+  const [trailer, setTrailer] = useState(() => (v ? pick(v.trailer_id, p.trailers, p.current.trailer) : first.trailer));
   // After a failed submit, a unit counts as picked by hand only when it is neither the
   // load's own nor the posted driver's (a terminated driver is not in the list).
   const byHand = (posted: string | undefined, own: string | null | undefined, current: ComboOption | null) => !!posted && posted !== (own ?? "") && posted !== (current?.value ?? "");
@@ -97,7 +121,7 @@ function CrewFields({ p, state }: { p: AssignDialogProps; state: FormState }) {
   );
 }
 
-/** Assign or change the crew of a load (`?assign=1`). */
+/** Assign or change the crew of a load (`?assign=1`, with `assign_driver=<id>` to start from that driver). */
 export function AssignDialog(p: AssignDialogProps) {
   const { state, formAction, version } = useLoadAction(assignLoad, p.updatedAt);
   return (

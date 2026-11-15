@@ -1,10 +1,11 @@
 import type { Metadata } from "next";
+import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
 import { liveCardSlots } from "@/components/live/card-slots";
 import { LoadCard } from "@/components/loads/load-card";
 import { LoadDialogs } from "@/components/loads/load-dialogs";
 import { LoadNotFound } from "@/components/loads/load-not-found";
-import { PlannerScreen } from "@/components/planner/planner-screen";
+import { PlannerScreen, type PlannerAssign } from "@/components/planner/planner-screen";
 import { TopBar } from "@/components/shell/top-bar";
 import { EmptyState } from "@/components/ui/empty-state";
 import { requireModule } from "@/lib/auth/guards";
@@ -14,7 +15,8 @@ import { todayIn } from "@/lib/format/datetime";
 import { accountingSwitchedOff, billingSwitchedOff } from "@/lib/loads/card";
 import { getLoadDetail } from "@/lib/loads/queries";
 import { currentStopIndex } from "@/lib/loads/status-machine";
-import { LOAD_DIALOG_PARAMS } from "@/lib/loads/urls";
+import { ASSIGN_DRIVER_PARAM, LOAD_DIALOG_PARAMS } from "@/lib/loads/urls";
+import { ASSIGNING_PARAM, readAssigning } from "@/lib/planner/assigning";
 import { buildBoard } from "@/lib/planner/board";
 import { getPlannerData } from "@/lib/planner/queries";
 import { plannerWeek } from "@/lib/planner/week";
@@ -33,7 +35,15 @@ const CLOSE_DIALOGS = Object.fromEntries(LOAD_DIALOG_PARAMS.map((k) => [k, null]
  * (assigning happens there). Guarded by dispatch:view like the live map; the
  * loads live in the loads views, so without loads:view the screen says so.
  * The week is `?week=<Monday>` in the room's zone; every read is bound to the
- * active room. Read only: no action of its own.
+ * active room. No action of its own.
+ *
+ * Assigning from the board (loads:edit): an unassigned load's Assign puts the
+ * board in the assigning state (`?assigning=<load id>`); a driver row's
+ * "Assign here" opens the load card's own assign dialog with that driver
+ * preselected (`?id=<load>&assign=1&assign_driver=<driver>`), so the write is
+ * assignLoad as everywhere. A value that names no unassigned load of this
+ * room and week (assigned since: the dialog's success lands here), or without
+ * the edit right, is removed from the URL by a redirect.
  */
 export default async function PlannerPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const s = await requireModule("dispatch");
@@ -52,14 +62,35 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
   const week = plannerWeek(first(sp.week), todayIn(s.timezone, now), s.timezone);
   const data = await getPlannerData(organizationId, week.boundaries);
   const board = buildBoard({ drivers: data.drivers, loads: data.loads, boundaries: week.boundaries, tz: s.timezone, now });
+  const canEdit = hasModuleAccess(s, "loads", "edit");
+  const { assigning, drop } = readAssigning({ value: first(sp[ASSIGNING_PARAM]), canEdit, board, loads: data.loads });
+  if (drop) redirect(withParams(PATHNAME, sp, { [ASSIGNING_PARAM]: null }));
 
   const ids = [...board.rows.flatMap((r) => [...r.bars.map((b) => b.loadId), ...r.undated.map((c) => c.loadId)]), ...board.unassigned.map((u) => u.loadId)];
   const hrefFor = Object.fromEntries(ids.map((id) => [id, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id })]));
   // Another week closes the card and any dialog; "This week" drops the parameter.
-  const weekHref = (monday: string | null) => withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: null, week: monday === week.current ? null : monday });
+  const weekHref = (monday: string | null) => withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: null, [ASSIGNING_PARAM]: null, week: monday === week.current ? null : monday });
   const weekHrefs = { prev: weekHref(week.prev), current: weekHref(null), next: weekHref(week.next) };
 
   const openId = first(sp.id) ?? null;
+  // The assign dialog of the load being placed is open: Escape is the dialog's.
+  const dialogOpen = LOAD_DIALOG_PARAMS.some((k) => sp[k] !== undefined);
+  const assign: PlannerAssign | null = canEdit
+    ? {
+        startHrefFor: Object.fromEntries(board.unassigned.map((u) => [u.loadId, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: null, [ASSIGNING_PARAM]: u.loadId })])),
+        current: assigning
+          ? {
+              state: assigning,
+              cancelHref: withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, [ASSIGNING_PARAM]: null }),
+              hereHrefFor: Object.fromEntries(
+                board.rows.map((r) => [r.driverId, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: assigning.loadId, assign: "1", [ASSIGN_DRIVER_PARAM]: r.driverId })]),
+              ),
+              escape: !dialogOpen,
+            }
+          : null,
+      }
+    : null;
+
   let card: ReactNode = null;
   if (openId) {
     const detail = await getLoadDetail(organizationId, openId);
@@ -71,7 +102,7 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
       card = (
         <LoadCard
           detail={detail}
-          can={{ edit: hasModuleAccess(s, "loads", "edit"), bill: hasModuleAccess(s, "accounting", "edit"), accountingView: hasModuleAccess(s, "accounting", "view"), billingOff: billingSwitchedOff(s), accountingOff: accountingSwitchedOff(s) }}
+          can={{ edit: canEdit, bill: hasModuleAccess(s, "accounting", "edit"), accountingView: hasModuleAccess(s, "accounting", "view"), billingOff: billingSwitchedOff(s), accountingOff: accountingSwitchedOff(s) }}
           tz={s.timezone}
           pathname={PATHNAME}
           searchParams={sp}
@@ -95,7 +126,7 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
           { label: "Unassigned loads", value: String(c.unassigned), tone: c.unassigned > 0 ? "warn" : undefined },
         ]}
       />
-      <PlannerScreen board={board} week={week} weekHrefs={weekHrefs} hrefFor={hrefFor} selectedId={openId} card={card} />
+      <PlannerScreen board={board} week={week} weekHrefs={weekHrefs} hrefFor={hrefFor} selectedId={openId} card={card} assign={assign} />
       <LoadDialogs session={s} pathname={PATHNAME} searchParams={sp} />
     </>
   );

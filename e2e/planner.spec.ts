@@ -5,7 +5,11 @@
 // across the week's end, two booked loads without a driver.
 //
 // Reruns, and any order of the spec files:
-// - nothing here writes: the board is read only, and the card is only opened;
+// - one check writes: the dispatcher assigns PLN-50105 (no driver, next week)
+//   to D-107 from the board and then unassigns it again on the card, so the
+//   load is booked without a driver afterwards, as seeded (D-107 is used by
+//   no other spec; the seed's planner loads leave D-107 free next week);
+//   everything else only reads and opens the card;
 // - the next week is counted from today in the room's zone, as the seed counts
 //   it (`npm run e2e` resets and seeds first, the same day);
 // - bars are found by their driver's row and their route (each Planner lane is
@@ -142,6 +146,70 @@ test.describe("the dispatcher (dispatch and loads)", () => {
     await unassigned(page).getByRole("link", { name: new RegExp(escape(FREE_B)) }).click();
     await expect(page.getByRole("complementary")).toContainText("ref PLN-50106");
     health.expectClean();
+  });
+
+  test("assigns a load from the board: Assign, Assign here on a free driver, the card's crew dialog confirms; the bar appears and the list shrinks", async ({ page }) => {
+    const health = watchPage(page);
+    await signIn(page, "dispatch");
+    const monday = nextMonday();
+    await page.goto(`/planner?week=${monday}`);
+    const items = unassigned(page).locator("a[data-planner-unassigned]");
+    await expect(items.first()).toBeVisible();
+    const before = await items.count();
+    const item = unassigned(page).locator("li").filter({ has: page.getByRole("link", { name: new RegExp(escape(FREE_A)) }) });
+    const start = item.getByRole("link", { name: /^Assign .+ to a driver$/ });
+    const banner = page.locator("[data-planner-assigning]");
+
+    // Assign puts the board in the assigning state (in the URL); Escape leaves it.
+    await start.click();
+    await expect(page).toHaveURL(new RegExp(`[?&]assigning=[0-9a-f-]{36}`));
+    await expect(banner.getByRole("status")).toContainText(new RegExp(`^Choose a driver for .+ · ${escape(FREE_A)} · Pickup `));
+    await expect(item).toHaveAttribute("data-assigning", "true");
+    await page.keyboard.press("Escape");
+    await expect(page).toHaveURL(new RegExp(`/planner\\?week=${monday}$`));
+    await expect(banner).toHaveCount(0);
+
+    // Again, and D-107 (free next week) takes it: the crew dialog of the load card, the driver chosen.
+    await start.click();
+    await expect(banner).toBeVisible();
+    const name = driverName("D-107");
+    const here = row(page, "D-107").getByRole("link", { name: new RegExp(`^Assign .+ to ${escape(name)}$`) });
+    await expect(here).toHaveText("Assign here");
+    await here.click();
+    const dialog = page.getByRole("dialog", { name: /^Crew of load / });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("combobox", { name: "Driver" })).toHaveValue(new RegExp(`^${escape(name)}`));
+    await dialog.getByRole("button", { name: "Assign" }).click();
+
+    // Back on the same week, the assigning state gone: the bar in D-107's row, one load fewer on the side.
+    await expect(dialog).toHaveCount(0);
+    await expect(page).toHaveURL(new RegExp(`[?&]week=${monday}`));
+    await expect(page).not.toHaveURL(/[?&](assigning|assign|assign_driver)=/);
+    await expect(banner).toHaveCount(0);
+    await expect(bar(page, "D-107", FREE_A)).toHaveCount(1);
+    await expect(unassigned(page).getByRole("link", { name: new RegExp(escape(FREE_A)) })).toHaveCount(0);
+    await expect(items).toHaveCount(before - 1);
+    await expect(unassigned(page).getByRole("heading")).toContainText(`· ${before - 1}`);
+
+    // Put it back as seeded (reruns): the card's crew dialog, the driver cleared.
+    await bar(page, "D-107", FREE_A).click();
+    await page.getByRole("complementary").getByRole("link", { name: "Change" }).click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Clear Driver" }).click();
+    await dialog.getByRole("button", { name: "Assign" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(unassigned(page).getByRole("link", { name: new RegExp(escape(FREE_A)) })).toHaveCount(1);
+    await expect(bar(page, "D-107", FREE_A)).toHaveCount(0);
+    health.expectClean();
+  });
+
+  test("a stale assigning id is dropped from the URL without an error", async ({ page }) => {
+    await signIn(page, "dispatch");
+    const monday = nextMonday();
+    await page.goto(`/planner?week=${monday}&assigning=00000000-0000-4000-8000-000000000000`);
+    await expect(page).toHaveURL(new RegExp(`/planner\\?week=${monday}$`));
+    await expect(page.locator("[data-planner-assigning]")).toHaveCount(0);
+    await expect(row(page, "D-103").getByText("Assign here")).toHaveCount(0);
   });
 });
 

@@ -1,0 +1,97 @@
+import type { PlannerDriverRow, PlannerLoadRow } from "@/types/database";
+import { busyDrivers, readAssigning, spansOverlap } from "./assigning";
+import { buildBoard } from "./board";
+import { plannerWeek } from "./week";
+
+const TZ = "America/Chicago";
+const NOW = new Date("2026-11-18T15:00:00Z");
+const WEEK = plannerWeek("2026-11-16", "2026-11-18", TZ);
+const H = 3_600_000;
+const t = (day: number, hour: number) => Date.parse("2026-11-16T06:00:00Z") + (day * 24 + hour) * H;
+const at = (day: number, hour: number) => new Date(t(day, hour)).toISOString();
+
+const driver = (id: string, name: string): PlannerDriverRow => ({ driver_id: id, organization_id: "org", driver_number: `D-${id}`, driver_name: name, driver_status: "active", truck_id: null, truck_unit: null });
+const load = (id: string, o: Partial<PlannerLoadRow>): PlannerLoadRow => ({
+  id,
+  organization_id: "org",
+  load_number: `2611-0000${id}`,
+  customer_ref: null,
+  status: "assigned",
+  driver_id: null,
+  customer_name: "TQL",
+  first_pickup_city: "Chicago",
+  first_pickup_state: "IL",
+  first_pickup_at: null,
+  first_pickup_end: null,
+  first_pickup_tz: TZ,
+  last_delivery_city: "Columbus",
+  last_delivery_state: "OH",
+  last_delivery_at: null,
+  last_delivery_end: null,
+  trip_start: null,
+  trip_end: null,
+  ...o,
+});
+
+describe("spansOverlap", () => {
+  it("is true when each starts before the other ends; touching ends are not an overlap", () => {
+    expect(spansOverlap({ start: 0, end: 10 }, { start: 5, end: 15 })).toBe(true);
+    expect(spansOverlap({ start: 0, end: 10 }, { start: 2, end: 3 })).toBe(true);
+    expect(spansOverlap({ start: 0, end: 10 }, { start: 10, end: 15 })).toBe(false);
+    expect(spansOverlap({ start: 10, end: 15 }, { start: 0, end: 10 })).toBe(false);
+    expect(spansOverlap({ start: 0, end: 10 }, { start: 11, end: 15 })).toBe(false);
+    // A point inside a trip overlaps it; on its edge it does not.
+    expect(spansOverlap({ start: 0, end: 10 }, { start: 4, end: 4 })).toBe(true);
+    expect(spansOverlap({ start: 0, end: 10 }, { start: 10, end: 10 })).toBe(false);
+  });
+});
+
+// Load 9 (booked, no driver): Thursday 06:00 → Friday 08:00.
+const TARGET = load("9", { status: "booked", trip_start: at(3, 6), trip_end: at(4, 8), first_pickup_at: at(3, 6) });
+const LOADS = [
+  TARGET,
+  load("1", { driver_id: "a", trip_start: at(2, 8), trip_end: at(3, 10) }), // overlaps Thursday morning
+  load("2", { driver_id: "b", trip_start: at(2, 8), trip_end: at(3, 6) }), // ends as it starts
+  load("3", { driver_id: "c", trip_start: at(4, 8), trip_end: at(5, 8) }), // starts as it ends
+  load("4", { driver_id: "d", trip_start: at(3, 0), trip_end: at(3, 20), status: "cancelled" }), // not on the board
+  load("5", { driver_id: "e", trip_start: at(3, 12), trip_end: at(3, 14), status: "delivered" }), // drawn: counts
+  load("6", { driver_id: "a", trip_start: at(3, 12), trip_end: at(3, 14) }), // a second one for a
+  load("7", { status: "booked", trip_start: at(3, 6), trip_end: at(4, 8) }), // no driver
+  load("8", { driver_id: "f" }), // no dates
+];
+
+describe("busyDrivers", () => {
+  it("names each driver with a drawn load over the trip once, sorted; not touching ends, cancelled loads or the load itself", () => {
+    expect(busyDrivers(LOADS, "9", { start: t(3, 6), end: t(4, 8) })).toEqual(["a", "e"]);
+  });
+
+  it("is empty for a load without dates", () => {
+    expect(busyDrivers(LOADS, "9", null)).toEqual([]);
+  });
+});
+
+describe("readAssigning", () => {
+  const board = buildBoard({ drivers: ["a", "b", "c", "e", "f"].map((id) => driver(id, `Driver ${id}`)), loads: LOADS, boundaries: WEEK.boundaries, tz: TZ, now: NOW });
+
+  it("names the unassigned load being placed, with its number, route, pickup and the busy drivers", () => {
+    expect(readAssigning({ value: "9", canEdit: true, board, loads: LOADS })).toEqual({
+      assigning: { loadId: "9", loadNumber: "2611-00009", route: "Chicago, IL → Columbus, OH", pickup: "Thu 11/19 06:00", busyDriverIds: ["a", "e"] },
+      drop: false,
+    });
+  });
+
+  it("is nothing to drop without a value", () => {
+    expect(readAssigning({ value: undefined, canEdit: true, board, loads: LOADS })).toEqual({ assigning: null, drop: false });
+    expect(readAssigning({ value: undefined, canEdit: false, board, loads: LOADS })).toEqual({ assigning: null, drop: false });
+  });
+
+  it("drops a stale or foreign value: an assigned load, a cancelled one, an unknown id, garbage", () => {
+    for (const value of ["1", "4", "00000000-0000-4000-8000-000000000000", "", "x'; drop"]) {
+      expect(readAssigning({ value, canEdit: true, board, loads: LOADS }), value).toEqual({ assigning: null, drop: true });
+    }
+  });
+
+  it("drops it for a member who may only view loads", () => {
+    expect(readAssigning({ value: "9", canEdit: false, board, loads: LOADS })).toEqual({ assigning: null, drop: true });
+  });
+});

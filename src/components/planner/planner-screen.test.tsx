@@ -1,9 +1,13 @@
 import "@testing-library/jest-dom/vitest";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { readAssigning } from "@/lib/planner/assigning";
 import { buildBoard } from "@/lib/planner/board";
 import { plannerWeek } from "@/lib/planner/week";
 import type { PlannerDriverRow, PlannerLoadRow } from "@/types/database";
-import { PlannerScreen } from "./planner-screen";
+import { PlannerScreen, type PlannerAssign } from "./planner-screen";
+
+const replace = vi.fn();
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace }) }));
 
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children: React.ReactNode; scroll?: boolean }) => (
@@ -49,25 +53,38 @@ const load = (id: string, o: Partial<PlannerLoadRow>): PlannerLoadRow => ({
   ...o,
 });
 
-const board = buildBoard({
-  drivers: [driver("1", "Angela Ruiz", "1033"), driver("2", "Curtis Pell", null)],
-  loads: [
-    load("1", { driver_id: "1", trip_start: at(0, 8), trip_end: at(1, 14) }),
-    load("2", { driver_id: "1", trip_start: at(1, 9), trip_end: at(2, 11), status: "delivered" }),
-    load("3", { driver_id: "1", trip_start: at(6, 10), trip_end: at(7, 12) }),
-    load("4", { driver_id: "1" }),
-    load("5", { status: "booked", trip_start: at(3, 6), trip_end: at(4, 8), first_pickup_at: at(3, 6) }),
-  ],
-  boundaries: WEEK.boundaries,
-  tz: TZ,
-  now: NOW,
-});
-const hrefFor = Object.fromEntries(["1", "2", "3", "4", "5"].map((id) => [id, `/planner?id=${id}`]));
+const LOADS = [
+  load("1", { driver_id: "1", trip_start: at(0, 8), trip_end: at(1, 14) }),
+  load("2", { driver_id: "1", trip_start: at(1, 9), trip_end: at(2, 11), status: "delivered" }),
+  load("3", { driver_id: "1", trip_start: at(6, 10), trip_end: at(7, 12) }),
+  load("4", { driver_id: "1" }),
+  load("5", { status: "booked", trip_start: at(3, 6), trip_end: at(4, 8), first_pickup_at: at(3, 6) }),
+];
+const DRIVERS = [driver("1", "Angela Ruiz", "1033"), driver("2", "Curtis Pell", null)];
+const board = buildBoard({ drivers: DRIVERS, loads: LOADS, boundaries: WEEK.boundaries, tz: TZ, now: NOW });
+// For the assigning state: Curtis is on the road over load 5's Thursday.
+const BUSY_LOADS = [...LOADS, load("6", { driver_id: "2", trip_start: at(3, 10), trip_end: at(3, 20) })];
+const busyBoard = buildBoard({ drivers: DRIVERS, loads: BUSY_LOADS, boundaries: WEEK.boundaries, tz: TZ, now: NOW });
+const hrefFor = Object.fromEntries(["1", "2", "3", "4", "5", "6"].map((id) => [id, `/planner?id=${id}`]));
 
-function show(selectedId: string | null = null) {
+function show(selectedId: string | null = null, assign: PlannerAssign | null = null, b = board) {
   return render(
-    <PlannerScreen board={board} week={WEEK} weekHrefs={{ prev: "/planner?week=2026-11-09", current: "/planner", next: "/planner?week=2026-11-23" }} hrefFor={hrefFor} selectedId={selectedId} card={null} />,
+    <PlannerScreen
+      board={b}
+      week={WEEK}
+      weekHrefs={{ prev: "/planner?week=2026-11-09", current: "/planner", next: "/planner?week=2026-11-23" }}
+      hrefFor={hrefFor}
+      selectedId={selectedId}
+      card={null}
+      assign={assign}
+    />,
   );
+}
+
+const START = { "5": "/planner?assigning=5" };
+function placing(escape = true): PlannerAssign {
+  const state = readAssigning({ value: "5", canEdit: true, board: busyBoard, loads: BUSY_LOADS }).assigning!;
+  return { startHrefFor: START, current: { state, cancelHref: "/planner", hereHrefFor: { "1": "/planner?id=5&assign=1&assign_driver=1", "2": "/planner?id=5&assign=1&assign_driver=2" }, escape } };
 }
 
 beforeAll(() => {
@@ -121,6 +138,70 @@ describe("PlannerScreen", () => {
     const link = within(side).getByRole("link", { name: "2611-00005, Chicago, IL → Columbus, OH, pickup Thu 11/19 06:00, TQL, Booked" });
     expect(link).toHaveAttribute("href", "/planner?id=5");
     expect(link).toHaveTextContent("Pickup Thu 11/19 06:00 · TQL");
+  });
+
+  it("shows the whole number on a wide bar and its tail on a short one; the name stays whole", () => {
+    show();
+    const row = document.querySelector('[data-planner-row="D-1"]') as HTMLElement;
+    const wide = within(row).getByRole("link", { name: /^2611-00001, / });
+    expect(wide).toHaveAttribute("data-face", "full");
+    expect(wide).toHaveTextContent("2611-00001Chicago, IL → Columbus, OH");
+    // Sunday 10:00 to the week's end: a bit over half a day, with the continuation hint.
+    const short = within(row).getByRole("link", { name: /^2611-00003, .*continues into the next week$/ });
+    expect(short).toHaveAttribute("data-face", "tail");
+    expect(short).toHaveAttribute("data-continues", "after");
+    expect(short).toHaveTextContent(/^00003›$/);
+    expect(short).toHaveAttribute("title", short.getAttribute("aria-label"));
+    expect(short.style.minWidth).toBe("24px");
+  });
+
+  it("has no assigning controls for a member who may only view loads", () => {
+    show();
+    expect(screen.queryByRole("link", { name: /^Assign / })).toBeNull();
+    expect(screen.queryByText("Assign here")).toBeNull();
+    expect(document.querySelector("[data-planner-assigning]")).toBeNull();
+    expect(screen.getByText("Assign drivers on the load card")).toBeInTheDocument();
+  });
+
+  it("gives each unassigned load an Assign link for an editor", () => {
+    show(null, { startHrefFor: START, current: null });
+    const side = screen.getByRole("region", { name: /^Unassigned/ });
+    expect(within(side).getByRole("link", { name: "Assign 2611-00005 to a driver" })).toHaveAttribute("href", "/planner?assigning=5");
+    // Still a link to the card beside it.
+    expect(within(side).getByRole("link", { name: /^2611-00005, / })).toHaveAttribute("href", "/planner?id=5");
+    expect(screen.queryByText("Assign here")).toBeNull();
+  });
+
+  it("while placing a load: the banner with Cancel, the load marked, Assign here on every row, Busy where the driver has a load over the trip", () => {
+    show(null, placing(), busyBoard);
+    expect(screen.getByRole("status")).toHaveTextContent("Choose a driver for 2611-00005 · Chicago, IL → Columbus, OH · Pickup Thu 11/19 06:00");
+    expect(screen.getByRole("link", { name: "Cancel assigning 2611-00005" })).toHaveAttribute("href", "/planner");
+    const side = screen.getByRole("region", { name: /^Unassigned/ });
+    expect(side.querySelector('[data-assigning="true"]')).toHaveTextContent("Assigning");
+    expect(within(side).queryByRole("link", { name: "Assign 2611-00005 to a driver" })).toBeNull();
+    expect(within(side).getByRole("link", { name: /^2611-00005, / })).toHaveClass("bg-sel");
+
+    const free = screen.getByRole("link", { name: "Assign 2611-00005 to Angela Ruiz" });
+    expect(free).toHaveAttribute("href", "/planner?id=5&assign=1&assign_driver=1");
+    expect(free).toHaveTextContent(/^Assign here$/);
+    const busy = screen.getByRole("link", { name: "Assign 2611-00005 to Curtis Pell, busy at that time" });
+    expect(busy).toHaveAttribute("href", "/planner?id=5&assign=1&assign_driver=2");
+    expect(busy).toHaveTextContent("Assign hereBusy");
+    expect(document.querySelectorAll("[data-planner-assign-here]")).toHaveLength(2);
+  });
+
+  it("Escape cancels the placing, unless a dialog has it", () => {
+    replace.mockClear();
+    const r = show(null, placing(), busyBoard);
+    fireEvent.keyDown(document, { key: "Enter" });
+    expect(replace).not.toHaveBeenCalled();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(replace).toHaveBeenCalledWith("/planner", { scroll: false });
+    r.unmount();
+    replace.mockClear();
+    show(null, placing(false), busyBoard);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(replace).not.toHaveBeenCalled();
   });
 
   it("says so when every load has a driver, and when the room has no drivers", () => {

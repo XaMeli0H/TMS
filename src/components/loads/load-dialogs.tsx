@@ -7,7 +7,7 @@ import { activeFirst, driverOption, unitOption } from "@/lib/loads/pickers";
 import { getLoadDetail, getLoadFormOptions } from "@/lib/loads/queries";
 import { stepReference } from "@/lib/loads/status-machine";
 import type { LoadDetail } from "@/lib/loads/types";
-import { LOAD_DIALOG_PARAMS, loadHref } from "@/lib/loads/urls";
+import { ASSIGN_DRIVER_PARAM, LOAD_DIALOG_PARAMS, loadHref } from "@/lib/loads/urls";
 import { isUuid } from "@/lib/shell/choices";
 import { withParams } from "@/lib/shell/params";
 import { AssignDialog } from "./assign-dialog";
@@ -119,9 +119,12 @@ export async function LoadDialogs(p: { session: OrgSessionContext; pathname: str
   const drivers = activeFirst(options.drivers).map((d) => ({ option: driverOption(d), truck_id: d.truck_id, trailer_id: d.trailer_id }));
   const trucks = activeFirst(options.trucks).map(unitOption);
   const trailers = activeFirst(options.trailers).map(unitOption);
+  // The Planner's "Assign here": only a driver the picker itself offers (anything else is ignored).
+  const wanted = first(searchParams[ASSIGN_DRIVER_PARAM]);
+  const preselectedDriverId = isUuid(wanted) ? (drivers.find((d) => d.option.value.toLowerCase() === wanted.toLowerCase())?.option.value ?? null) : null;
   return (
     <AssignDialog
-      key={l.id}
+      key={`${l.id}:${preselectedDriverId ?? ""}`}
       loadId={l.id}
       loadNumber={l.load_number}
       updatedAt={l.updated_at}
@@ -131,6 +134,7 @@ export async function LoadDialogs(p: { session: OrgSessionContext; pathname: str
       trucks={trucks}
       trailers={trailers}
       current={currentCrew(detail, { drivers: drivers.map((d) => d.option), trucks, trailers })}
+      preselectedDriverId={preselectedDriverId}
     />
   );
 }
