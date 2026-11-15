@@ -95,6 +95,20 @@ describe("advanceLoad", () => {
     }
   });
 
+  it("A1-1: time_before_previous carries the limit the database names (at_limit), only when it is an instant", async () => {
+    tableResults.load_list = [current()];
+    rpcResult = { data: null, error: { code: "P0001", message: "time_before_previous", details: "2026-11-14T21:32:10.250Z" } };
+    const res = await advanceLoad({}, form({ at_local: "2026-11-14T09:00" }));
+    expect(res).toMatchObject({ fieldErrors: { at_local: "time_before_previous" }, values: { at_local: "2026-11-14T09:00", at_limit: "2026-11-14T21:32:10.250Z" } });
+    for (const details of [null, "", "yesterday", "2026-02-30T10:00:00Z"]) {
+      tableResults.load_list = [current()];
+      rpcResult = { data: null, error: { code: "P0001", message: "time_before_previous", details } };
+      const r = await advanceLoad({}, form({ at_local: "2026-11-14T09:00" }));
+      expect(r.fieldErrors).toEqual({ at_local: "time_before_previous" });
+      expect(r.values?.at_limit).toBeUndefined();
+    }
+  });
+
   it("F4: at_local is read in the current stop's zone from the server, in the session's room", async () => {
     tableResults.load_list = [current("America/Denver")];
     await expect(advanceLoad({}, form({ at_local: "2026-11-16T08:00" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
@@ -134,9 +148,18 @@ describe("advanceLoad", () => {
 });
 
 describe("the other status dialogs (F3)", () => {
-  it("step back, cancel and billing show a crew-addressed refusal as the form error", async () => {
+  it("step back: a crew refusal from the database (a race) carries the way out (review 3, Minor 3)", async () => {
+    for (const [message, code] of [["driver_inactive", "back_driver_inactive"], ["asset_archived", "back_asset_archived"]]) {
+      tableResults.load_list = [current()];
+      rpcResult = { data: null, error: { code: "P0001", message, details: "driver_id" } };
+      const res = await stepBackLoad({}, form({ note: "Wrong" }));
+      expect(res).toMatchObject({ error: code });
+      expect(res.fieldErrors).toBeUndefined();
+    }
+  });
+
+  it("cancel and billing show a crew-addressed refusal as the form error", async () => {
     for (const run of [
-      () => stepBackLoad({}, form({ note: "Wrong" })),
       () => cancelLoad({}, form({ note: "Gone" })),
       () => setLoadBillingStatus({}, form({ to: "ready_to_bill" })),
     ]) {
@@ -225,6 +248,16 @@ describe("assignLoad with the crew the load already has (polish A, item 8; fix r
       expect(rpc).toHaveBeenCalledTimes(1);
       expect(audit).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it("A1, addition 2: the audit row carries the crew before when it was read at the posted version", async () => {
+    tableResults.load_list = [crew()];
+    await expect(assignLoad({}, posted({ trailer_id: "" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(audit.mock.calls[0][0].payload).toEqual({ driver_id: DRIVER, truck_id: TRUCK, trailer_id: null, before: { driver_id: DRIVER, truck_id: TRUCK, trailer_id: TRAILER } });
+    audit.mockClear();
+    tableResults.load_list = [crew({ updated_at: "2026-11-16T15:05:00.000001+00:00" })];
+    await expect(assignLoad({}, posted({ trailer_id: "" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(audit.mock.calls[0][0].payload).not.toHaveProperty("before");
   });
 
   it("a stale form: the function answers stale_record", async () => {

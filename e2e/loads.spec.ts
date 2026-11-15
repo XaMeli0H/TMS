@@ -354,12 +354,25 @@ test.describe("the dispatcher (edit on loads)", () => {
     await expect(page).toHaveURL(/[?&]id=[0-9a-f-]{36}$/);
     await expect(cardHeading(page)).toBeVisible();
 
-    await quickStep(page, "Start trip");
+    // Start trip entered 30 minutes back (the first stop's zone), so the arrival 20 minutes ago follows it:
+    // a step's time is never before the previous step of the trip (exploratory fix wave, A1-1).
+    let dialog = await openStatusDialog(page);
+    const startAt = local(Date.now() - 30 * 60_000, EASTERN);
+    await dialog.getByLabel("Time (Eastern time)").fill(startAt);
+    await dialog.getByRole("button", { name: "Start trip" }).click();
+    await expect(dialog).toHaveCount(0);
     await expect(cardHeading(page)).toContainText("En route to shipper");
 
-    // Arrived at shipper, entered in the Groveport place's zone: an hour ahead is refused, 20 minutes ago is taken.
-    let dialog = await openStatusDialog(page);
+    // Arrived at shipper, entered in the Groveport place's zone: before the start is refused naming the start,
+    // with the entered time kept and the focus on the field; an hour ahead is refused; 20 minutes ago is taken.
+    dialog = await openStatusDialog(page);
     const time = dialog.getByLabel("Time (Eastern time)");
+    const beforeStart = local(Date.now() - 40 * 60_000, EASTERN);
+    await time.fill(beforeStart);
+    await dialog.getByRole("button", { name: "Arrived at shipper" }).click();
+    await expect(dialog.getByText(`This time is earlier than the previous step (${formatDayTime(zonedTimeToUtc(startAt, EASTERN)!, EASTERN)}).`)).toBeVisible();
+    await expect(time).toHaveValue(beforeStart);
+    await expect(time).toBeFocused();
     const ahead = local(Date.now() + 60 * 60_000, EASTERN);
     await time.fill(ahead);
     await dialog.getByRole("button", { name: "Arrived at shipper" }).click();

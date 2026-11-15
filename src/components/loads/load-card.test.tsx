@@ -212,7 +212,7 @@ function detail(patch: { load?: Partial<LoadListRow>; stops?: LoadStopView[]; ch
 
 const EDIT = { edit: true, bill: false };
 
-function card(d: LoadDetail = detail(), can: { edit: boolean; bill: boolean; billingOff?: boolean } = EDIT, slots?: LoadCardSlots) {
+function card(d: LoadDetail = detail(), can: { edit: boolean; bill: boolean; billingOff?: boolean; accountingOff?: boolean } = EDIT, slots?: LoadCardSlots) {
   return render(<LoadCard detail={d} can={can} tz={ROOM_TZ} pathname="/loads" searchParams={{ tab: "active", id: LOAD_ID }} slots={slots} />);
 }
 
@@ -286,16 +286,16 @@ describe("LoadCard", () => {
       detail({ load: { status: "delivered", delivered_at: "2026-11-16T18:00:00Z", ...patch }, stops: [GROVEPORT, { ...PORTLAND, arrived_at: "2026-11-16T16:00:00Z", departed_at: "2026-11-16T18:00:00Z" }] });
     let r = card(delivered({ truck_archived_at: "2026-11-17T09:00:00Z" }));
     expect(screen.getByText("Truck archived")).toBeInTheDocument();
-    expect(screen.getByText("Restore the archived truck or trailer before stepping back.")).toBeInTheDocument();
+    expect(screen.getByText("Restore the archived truck or trailer, or change the crew, before stepping back.")).toBeInTheDocument();
     expect(screen.queryByText("Reassign before the next step.")).toBeNull();
     r.unmount();
     r = card(delivered({ driver_status: "terminated" }));
-    expect(screen.getByText("Make the driver active again before stepping back.")).toBeInTheDocument();
+    expect(screen.getByText("Make the driver active again, or change the driver, before stepping back.")).toBeInTheDocument();
     r.unmount();
     // With billing rights the status dialog opens for billing; it says the same under the billing form.
     statusDialog(delivered({ trailer_id: "00000000-0000-4000-8000-0000000000e1", trailer_archived_at: "2026-11-17T09:00:00Z" }), { edit: true, bill: true });
     expect(screen.queryByRole("button", { name: /Step back/ })).toBeNull();
-    expect(screen.getByText("This unit is archived. Restore the archived truck or trailer before stepping back.")).toBeInTheDocument();
+    expect(screen.getByText("This unit is archived. Restore the archived truck or trailer, or change the crew, before stepping back.")).toBeInTheDocument();
   });
 
   it("says in one muted line when the crew is not active, without blocking (fix wave W2)", () => {
@@ -320,11 +320,11 @@ describe("LoadCard", () => {
 
   it("a delivered load says billing is switched off to someone who would otherwise bill (fix wave W2)", () => {
     const delivered = detail({ load: { status: "delivered" }, stops: [GROVEPORT, { ...PORTLAND, arrived_at: "2026-11-16T16:00:00Z", departed_at: "2026-11-16T18:00:00Z" }] });
-    const { unmount } = card(delivered, { edit: true, bill: false, billingOff: true });
+    const { unmount } = card(delivered, { edit: true, bill: false, billingOff: true, accountingOff: true });
     expect(screen.getByText("Billing is switched off for this company.")).toBeInTheDocument();
     unmount();
     // Not before delivery, and not for someone who can bill.
-    const { unmount: u2 } = card(detail(), { edit: true, bill: false, billingOff: true });
+    const { unmount: u2 } = card(detail(), { edit: true, bill: false, billingOff: true, accountingOff: true });
     expect(screen.queryByText("Billing is switched off for this company.")).toBeNull();
     u2();
     card(delivered, { edit: true, bill: true, billingOff: false });
@@ -431,7 +431,7 @@ describe("LoadCard", () => {
 const HREFS = { closeHref: `/loads?id=${LOAD_ID}`, returnTo: `/loads?id=${LOAD_ID}&status=1` };
 
 /** `renderedAt`: when the server rendered the page; the dialog must not depend on it (fix round 1, ruling 2). */
-function statusDialog(d: LoadDetail = detail(), can = EDIT, renderedAt = "2026-11-16T18:00:00.000Z") {
+function statusDialog(d: LoadDetail = detail(), can: { edit: boolean; bill: boolean; accountingOff?: boolean } = EDIT, renderedAt = "2026-11-16T18:00:00.000Z") {
   const props = (statusDialogProps as (...a: unknown[]) => StatusDialogProps)(d, can, ROOM_TZ, HREFS, renderedAt);
   return render(
     <RoomScope roomId={ROOM_ID}>
@@ -485,6 +485,27 @@ describe("StatusDialog", () => {
     expect(screen.getByText("This time is in the future.")).toBeInTheDocument();
     expect((screen.getByLabelText(/Pacific time/) as HTMLInputElement).value).toBe("2026-11-16T11:00");
     expect(new FormData(formOf("Arrived at receiver")).has("at")).toBe(false);
+  });
+
+  it("a time before the previous step names the limit in the field's zone, keeps the entered time and takes the focus (A1-1)", async () => {
+    vi.mocked(advanceLoad).mockResolvedValue({ fieldErrors: { at_local: "time_before_previous" }, values: { id: LOAD_ID, at_local: "2026-11-16T09:00", at_limit: "2026-11-16T23:32:10.250Z" } });
+    statusDialog();
+    fireEvent.change(screen.getByLabelText(/Pacific time/), { target: { value: "2026-11-16T09:00" } });
+    await act(async () => {
+      fireEvent.submit(formOf("Arrived at receiver"));
+    });
+    expect(screen.getByText(/^This time is earlier than the previous step \(Mon 11\/16(\/26)? 15:32\)\.$/)).toBeInTheDocument();
+    const input = screen.getByLabelText(/Pacific time/) as HTMLInputElement;
+    expect(input.value).toBe("2026-11-16T09:00");
+    expect(document.activeElement).toBe(input);
+    // Without the limit: the plain sentence; the focus still goes to the field.
+    vi.mocked(advanceLoad).mockResolvedValue({ fieldErrors: { at_local: "time_in_future" }, values: { id: LOAD_ID, at_local: "2026-11-16T11:00" } });
+    fireEvent.change(screen.getByLabelText(/Pacific time/), { target: { value: "2026-11-16T11:00" } });
+    await act(async () => {
+      fireEvent.submit(formOf("Arrived at receiver"));
+    });
+    expect(screen.getByText("This time is in the future.")).toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByLabelText(/Pacific time/));
   });
 
   it("renders a field error for a field the dialog does not have as the form error", async () => {
@@ -555,6 +576,36 @@ describe("StatusDialog", () => {
     });
     expect(screen.getByText("Add a note.")).toBeInTheDocument();
     expect((screen.getByLabelText("Billing") as HTMLSelectElement).value).toBe("not_ready");
+  });
+
+  it("billing has started: someone who can reset it reads how; with Accounting off, one sentence (A1-2)", () => {
+    const delivered = (billing_status: "ready_to_bill" | "billed") =>
+      detail({ load: { status: "delivered", billing_status }, stops: [GROVEPORT, { ...PORTLAND, arrived_at: "2026-11-16T16:00:00Z", departed_at: "2026-11-16T18:00:00Z" }] });
+    const r = statusDialog(delivered("ready_to_bill"), { edit: true, bill: true });
+    expect(screen.getByText("Billing has started for this load. Reset billing to change it.")).toBeInTheDocument();
+    expect(screen.queryByText(/Ask accounting/)).toBeNull();
+    r.unmount();
+    const off = "Billing is switched off for this company. Turn Accounting back on to change this load.";
+    const c = card(delivered("billed"), { edit: true, bill: false, billingOff: true, accountingOff: true });
+    expect(screen.getByText(off)).toBeInTheDocument();
+    expect(screen.queryByText("Billing is switched off for this company.")).toBeNull();
+    expect(screen.queryByText(/until accounting resets/)).toBeNull();
+    c.unmount();
+    statusDialog(delivered("ready_to_bill"), { edit: true, bill: false, accountingOff: true });
+    expect(screen.getByText(off)).toBeInTheDocument();
+    expect(screen.queryByText(/Ask accounting/)).toBeNull();
+  });
+
+  it("a delivered load tells someone who cannot bill that accounting takes it from here, while Accounting is on (A1-2)", () => {
+    const delivered = detail({ load: { status: "delivered" }, stops: [GROVEPORT, { ...PORTLAND, arrived_at: "2026-11-16T16:00:00Z", departed_at: "2026-11-16T18:00:00Z" }] });
+    const r = card(delivered, { edit: true, bill: false });
+    expect(screen.getByText("Delivered. Accounting handles billing from here.")).toHaveClass("text-muted");
+    r.unmount();
+    const r2 = card(delivered, { edit: true, bill: true });
+    expect(screen.queryByText("Delivered. Accounting handles billing from here.")).toBeNull();
+    r2.unmount();
+    card(detail(), { edit: true, bill: false });
+    expect(screen.queryByText("Delivered. Accounting handles billing from here.")).toBeNull();
   });
 
   it("says why there is no step back once billing has started", () => {

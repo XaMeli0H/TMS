@@ -13,7 +13,7 @@ import { advanceLoad, setLoadBillingStatus, stepBackLoad } from "@/lib/actions/l
 import { errorMessage } from "@/lib/errors/messages";
 import { utcToZonedLocal } from "@/lib/format/datetime";
 import { billingNoteRequired } from "@/lib/loads/billing";
-import { backCrewHint } from "@/lib/loads/card";
+import { backRefusalMessage, stepTimeMessage } from "@/lib/loads/card";
 import { BILLING_STATUSES } from "@/lib/loads/model";
 import { FUTURE_TOLERANCE_MS, MAX_PAST_MS } from "@/lib/loads/status-machine";
 import type { FormState } from "@/lib/masterdata/form";
@@ -34,8 +34,10 @@ export interface StatusDialogProps {
   routeBroken: boolean;
   /** "Step back to …": the label of the status it leads to; null when there is none. */
   back: string | null;
-  /** Why a step back is refused (billing has started). */
+  /** Why a step back is refused (billing has started, or a delivered load's crew). */
   backRefusal: string | null;
+  /** The room's Accounting module is switched off: nobody can reset billing (A1-2). */
+  accountingOff?: boolean;
   /** Billing (accounting edit on a delivered load): the current status and its BILLING_TRANSITIONS. */
   billing: { current: BillingStatus; options: readonly BillingStatus[] } | null;
 }
@@ -96,6 +98,8 @@ const defaultAt = (t: number, latest: number | null, zone: string) => {
  * (NextStepForm's `submit`), never here.
  */
 function StepTime({ next, posted, error }: { next: NonNullable<StatusDialogProps["next"]>; posted: FormState["values"]; error?: string }) {
+  // After a refused time the field keeps what was typed (`posted`) and takes the focus (A1-1): the
+  // field is mounted afresh for every answer, so autoFocus applies to each refusal.
   const latest = next.latest === null ? null : Date.parse(next.latest);
   const live = useSyncExternalStore(subscribeClock, clockMinute, noClock);
   const [typed, setTyped] = useState<string | null>(() => (posted?.at_local ? posted.at_local : null));
@@ -113,6 +117,7 @@ function StepTime({ next, posted, error }: { next: NonNullable<StatusDialogProps
           value={typed ?? shown?.local ?? ""}
           min={live === null ? undefined : local(Math.max(live - MAX_PAST_MS, latest ?? -Infinity))}
           max={live === null ? undefined : local(live + FUTURE_TOLERANCE_MS)}
+          autoFocus={error !== undefined}
           onChange={(e) => setTyped(e.target.value)}
           onBlur={() => {
             if (typed === "") setTyped(null);
@@ -157,7 +162,11 @@ function NextStepForm({ p }: { p: StatusDialogProps & { next: NonNullable<Status
       <LoadFormIds loadId={p.loadId} version={version} returnTo={p.returnTo} />
       <FormAlert state={state} fields={["at_local"]} />
       <div key={`${stepKey}|${JSON.stringify(state.values ?? null)}`}>
-        <StepTime next={p.next} posted={answeredStep === stepKey ? state.values : undefined} error={fieldError(state, "at_local")} />
+        <StepTime
+          next={p.next}
+          posted={answeredStep === stepKey ? state.values : undefined}
+          error={stepTimeMessage(state.fieldErrors?.at_local, state.values?.at_limit, p.next.zone) ?? fieldError(state, "at_local")}
+        />
       </div>
       {p.next.blocked ? (
         <p id={reasonId} className="m-0 font-semibold text-bad">
@@ -259,7 +268,7 @@ export function StatusDialog(p: StatusDialogProps) {
     p.back ? <StepBackForm key="back" p={p} label={p.back} /> : null,
     p.backRefusal ? (
       <p key="back-refusal" className="m-0 text-text2">
-        {[errorMessage(p.backRefusal), backCrewHint(p.backRefusal)].filter(Boolean).join(" ")}
+        {backRefusalMessage(p.backRefusal, { canResetBilling: p.billing !== null && p.billing.options.length > 0, accountingOff: p.accountingOff ?? false })}
       </p>
     ) : null,
     p.billing && p.billing.options.length > 0 ? <BillingForm key="billing" p={p} billing={p.billing} /> : null,

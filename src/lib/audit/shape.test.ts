@@ -79,10 +79,10 @@ describe("every producer of `changes` conforms", () => {
     const fields = ["customer_id", "notes", "driver_id"] as const;
     const edited = loadUpdatePayload(fields, before, { load: { customer_id: "c2", notes: "x", driver_id: "d1" }, stops: [stop("s1", "pickup")], charges: [charge("a", 100)] });
     expect(edited).toEqual({ changes: { customer_id: { from: "c1", to: "c2" }, notes: { from: null, to: "x" }, stops: { from: 2, to: 1 }, charges: { from: 300, to: 100 } } });
-    expect(changesProblem(edited)).toBeNull();
+    expect(changesProblem(edited!)).toBeNull();
     const reordered = loadUpdatePayload(fields, before, { load: before.load, stops: before.stops, charges: [charge("b", 200), charge("a", 100)] });
     expect(reordered).toEqual({ changes: {}, charges_reordered: true });
-    expect(changesProblem(reordered)).toBeNull();
+    expect(changesProblem(reordered!)).toBeNull();
   });
 
   it("the load's fields (actions/loads.ts LOAD_FIELDS) are column-style and labelled in the load's feed map", () => {

@@ -13,3 +13,14 @@ export const LOAD_TABS: Record<LoadTabKey, TabRule> = {
   all: { label: "All", archived: false },
   cancelled: { label: "Cancelled", archived: false, eq: { status: "cancelled" } },
 };
+
+/**
+ * The tabs of a room: without "Needs billing" while the room's Accounting
+ * module is switched off — nobody there can bill (A1-2).
+ */
+export function loadTabs(accountingOff: boolean): Record<string, TabRule> {
+  if (!accountingOff) return LOAD_TABS;
+  const { needs_billing: _, ...rest } = LOAD_TABS;
+  void _;
+  return rest;
+}

@@ -23,6 +23,15 @@ export interface MachineLoad {
   truck_id: string | null;
   delivered_at: string | null;
   stops: MachineStop[];
+  /**
+   * When the load entered the status it stands on now, for a status of the
+   * trip (TRIP_STATUSES; statusEntry over its history): part of the reference
+   * a step's time is judged against (stepReference). Absent or null: not
+   * known, or booked / assigned (bookkeeping, never a floor). advance sets it
+   * to the stored time of the step; stepBack clears it (the entry of the
+   * status it returns to is in the history, not in the state).
+   */
+  entered_at?: string | null;
 }
 
 export type StepAction = "assign" | "start" | "arrive" | "load" | "depart";
@@ -132,39 +141,144 @@ export function latestStamp(l: MachineLoad): string | null {
 }
 
 /**
- * Why `at` cannot be a step's time, in this order: more than 5 minutes after
- * `now`; before the latest stamp (equal is fine); more than 60 days before
- * `now` (exactly 60 days is fine). Earlier than the load's creation is fine.
- * A string that is not a finite instant with a zone is a RangeError.
+ * The statuses of the trip itself, from Start trip on. Booked and assigned
+ * are bookkeeping (when the dispatcher did it in the system), never a floor
+ * for a step's time: a trip can be entered after the fact (exploratory fix
+ * wave, A1-1 as changed by the coordinator).
  */
-export function stepTimeProblem(l: MachineLoad, at: string, now: string): "time_in_future" | "time_before_previous" | "time_too_old" | null {
+export const TRIP_STATUSES: readonly LoadStatus[] = ["en_route_to_shipper", "at_shipper", "loaded", "en_route_to_receiver", "at_receiver", "delivered"];
+
+/** A row of the load's status history as statusEntry reads it (load_status_events). */
+export interface StatusEvent {
+  field: string;
+  to_status: string;
+  stop_id: string | null;
+  note: string | null;
+  occurred_at: string;
+  recorded_at: string;
+}
+
+/**
+ * The stop the forward step into the load's current status acted at, by the
+ * load's position: none for Start trip (en route to the first stop), the
+ * departed stop for en route to a later one, the current stop for at a stop
+ * and loaded, the last stop for delivered; undefined when the status is not
+ * one of the trip or contradicts the stops.
+ */
+function entryStop(l: Pick<MachineLoad, "status" | "stops">): string | null | undefined {
+  const i = currentStopIndex(l.stops);
+  switch (l.status) {
+    case "en_route_to_shipper":
+    case "en_route_to_receiver":
+      return i === null ? undefined : i === 0 ? null : l.stops[i - 1].id;
+    case "at_shipper":
+    case "loaded":
+    case "at_receiver":
+      return i === null ? undefined : l.stops[i].id;
+    case "delivered":
+      return l.stops.at(-1)?.id;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * When the load entered the status it stands on now: the occurred_at of the
+ * forward status event into that status at the stop of its position
+ * (entryStop), the one recorded last (recorded_at, then the order given). A
+ * forward event is a status event without a note — a step back always
+ * carries one (isStepBack in card.ts) — so a step back is never an entry:
+ * after stepping back from "At shipper" the entry of "En route to shipper"
+ * is still Start trip. Null for booked, assigned, cancelled, or without such
+ * an event. advance_load (0008) reads the history the same way.
+ */
+export function statusEntry(l: Pick<MachineLoad, "status" | "stops">, events: readonly StatusEvent[]): string | null {
+  if (!TRIP_STATUSES.includes(l.status)) return null;
+  const stop = entryStop(l);
+  if (stop === undefined) return null;
+  let best: StatusEvent | null = null;
+  for (const e of events) {
+    if (e.field !== "status" || e.note !== null || e.to_status !== l.status || e.stop_id !== stop) continue;
+    if (best === null || ms(e.recorded_at) >= ms(best.recorded_at)) best = e;
+  }
+  return best?.occurred_at ?? null;
+}
+
+/**
+ * What a step's time is judged against: the latest of every stop stamp and
+ * the entry of the current status (entered_at, only for a status of the
+ * trip); null when there is neither (a booked or assigned load, a trip with
+ * no history known).
+ */
+export function stepReference(l: MachineLoad): string | null {
+  const stamp = latestStamp(l);
+  const entry = TRIP_STATUSES.includes(l.status) ? (l.entered_at ?? null) : null;
+  if (stamp === null) return entry;
+  if (entry === null) return stamp;
+  return ms(entry) > ms(stamp) ? entry : stamp;
+}
+
+const MINUTE_MS = 60_000;
+const minuteOf = (t: number) => Math.floor(t / MINUTE_MS);
+
+/**
+ * A step's time `at` against the load and `now`, in this order: more than 5
+ * minutes after now is time_in_future; a minute earlier than the reference's
+ * minute (stepReference) is time_before_previous — times are typed in whole
+ * minutes, so the reference's own minute is accepted; more than 60 days
+ * before now is time_too_old. An accepted time is stored as: the reference
+ * when it is before it (the same minute), now when it is after now (within
+ * the tolerance), else as given. So the times of a load's chain never
+ * decrease, and none is later than the moment it was recorded. A string that
+ * is not a finite instant with a zone is a RangeError.
+ */
+export function stepTime(
+  l: MachineLoad,
+  at: string,
+  now: string,
+): { ok: true; at: string } | { ok: false; code: "time_in_future" | "time_before_previous" | "time_too_old" } {
   const t = ms(at);
   const n = ms(now);
-  if (t > n + FUTURE_TOLERANCE_MS) return "time_in_future";
-  const latest = latestStamp(l);
-  if (latest !== null && t < ms(latest)) return "time_before_previous";
-  if (t < n - MAX_PAST_MS) return "time_too_old";
-  return null;
+  if (t > n + FUTURE_TOLERANCE_MS) return { ok: false, code: "time_in_future" };
+  const ref = stepReference(l);
+  const r = ref === null ? null : ms(ref);
+  if (r !== null && minuteOf(t) < minuteOf(r)) return { ok: false, code: "time_before_previous" };
+  if (t < n - MAX_PAST_MS) return { ok: false, code: "time_too_old" };
+  let stored = Math.min(t, n);
+  if (r !== null && stored < r) stored = r;
+  return { ok: true, at: stored === t ? at : new Date(stored).toISOString() };
+}
+
+/** Why `at` cannot be a step's time (stepTime), or null. */
+export function stepTimeProblem(l: MachineLoad, at: string, now: string): "time_in_future" | "time_before_previous" | "time_too_old" | null {
+  const r = stepTime(l, at, now);
+  return r.ok ? null : r.code;
 }
 
 /**
  * The next step taken at `at` (the time a person entered; default now). The
- * time is checked first, for every step, stamped or not; then that a step
- * exists; then the crew (every status after booked needs a driver and a truck,
- * loads_crew_required). The stamp and delivered_at take `at`.
+ * time is checked first, for every step, stamped or not (stepTime); then that
+ * a step exists; then the crew (every status after booked needs a driver and
+ * a truck, loads_crew_required). The stamp, delivered_at and entered_at take
+ * the stored time.
  */
 export function advance(
   l: MachineLoad,
   at: string,
   now: string,
 ): { ok: true; load: MachineLoad; step: Step } | { ok: false; code: "crew_required" | "no_next_step" | "time_in_future" | "time_before_previous" | "time_too_old" } {
-  const timeProblem = stepTimeProblem(l, at, now);
-  if (timeProblem) return { ok: false, code: timeProblem };
+  const time = stepTime(l, at, now);
+  if (!time.ok) return { ok: false, code: time.code };
   const step = nextStep(l);
   if (step === null) return { ok: false, code: "no_next_step" };
   if (l.driver_id === null || l.truck_id === null) return { ok: false, code: "crew_required" };
-  const stops = l.stops.map((s) => (step.stamp !== null && s.id === step.stopId ? { ...s, [step.stamp]: at } : { ...s }));
-  return { ok: true, load: { ...l, status: step.to, delivered_at: step.to === "delivered" ? at : l.delivered_at, stops }, step };
+  const stored = time.at;
+  const stops = l.stops.map((s) => (step.stamp !== null && s.id === step.stopId ? { ...s, [step.stamp]: stored } : { ...s }));
+  return {
+    ok: true,
+    load: { ...l, status: step.to, delivered_at: step.to === "delivered" ? stored : l.delivered_at, entered_at: TRIP_STATUSES.includes(step.to) ? stored : null, stops },
+    step,
+  };
 }
 
 type Back = { ok: true; load: MachineLoad; to: LoadStatus; stopId: string | null } | { ok: false; code: "no_previous_step" | "billing_started" | "driver_inactive" | "asset_archived" };
@@ -198,6 +312,7 @@ export function stepBack(l: MachineLoad, crew: CrewState | null = null): Back {
       ...l,
       status: to,
       delivered_at: null,
+      entered_at: null,
       stops: l.stops.map((s) => (clear !== null && s.id === stopId ? { ...s, [clear]: null } : { ...s })),
     },
   });

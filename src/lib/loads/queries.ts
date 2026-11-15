@@ -33,13 +33,16 @@ export async function getLoadDetail(organizationId: string, id: string): Promise
   if (stops.error) fail("stops read", stops.error);
   const charges = await supabase.from("load_charges").select("*").eq("organization_id", organizationId).eq("load_id", id).order("sequence").limit(100);
   if (charges.error) fail("charges read", charges.error);
-  // The history grows with every step: read page by page, newest first.
+  // The history grows with every step: read page by page, in the order the steps were recorded,
+  // newest first (a step entered after the fact stays on top, so the top line says where the load
+  // stands), the time it happened as the tie-break (exploratory fix wave, A1-1 addition 1).
   const events = await readAll<LoadEventView>((from, to) =>
     supabase
       .from("load_event_list")
       .select("*")
       .eq("organization_id", organizationId)
       .eq("load_id", id)
+      .order("recorded_at", { ascending: false })
       .order("occurred_at", { ascending: false })
       .order("id", { ascending: false })
       .range(from, to),

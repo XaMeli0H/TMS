@@ -1,5 +1,9 @@
 import type { BillingStatus, LoadEventView, LoadListRow, LoadStatus, LoadStopView } from "@/types/database";
-import { billingSwitchedOff, cardOffers, eventZone, isRecordedLate, isStepBack, RECORDED_LATE_MS, stepZone, type CardRights } from "./card";
+import { errorMessage } from "@/lib/errors/messages";
+import { formatDayTime } from "@/lib/format/datetime";
+import {
+  backCrewHint, backRefusalMessage, billingNote, billingSwitchedOff, cardOffers, eventZone, isRecordedLate, isStepBack, RECORDED_LATE_MS, stepTimeMessage, stepZone, type CardRights,
+} from "./card";
 import { advance, nextStep } from "./status-machine";
 import type { LoadDetail } from "./types";
 
@@ -202,5 +206,62 @@ describe("cardOffers: a delivered load whose crew can no longer haul it (fix rou
 
   it("billing first: a billed load says billing, not the crew", () => {
     expect(cardOffers(delivered({ billing_status: "billed", truck_archived_at: at(3, "09:00") }), EDIT).backRefusal).toBe("billing_started");
+  });
+});
+
+// ── Exploratory fix wave, stream A1 ──
+describe("the crew hint names both ways out of a refused step back (review 3, Minor 2 and 3)", () => {
+  it("restore or change", () => {
+    expect(backCrewHint("asset_archived")).toBe("Restore the archived truck or trailer, or change the crew, before stepping back.");
+    expect(backCrewHint("driver_inactive")).toBe("Make the driver active again, or change the driver, before stepping back.");
+    expect(backCrewHint("billing_started")).toBeNull();
+  });
+  it("a refusal from the database in a race reads the same two sentences as the card", () => {
+    expect(errorMessage("back_asset_archived")).toBe(`${errorMessage("asset_archived")} ${backCrewHint("asset_archived")}`);
+    expect(errorMessage("back_driver_inactive")).toBe(`${errorMessage("driver_inactive")} ${backCrewHint("driver_inactive")}`);
+  });
+});
+
+describe("stepTimeMessage: the time refusal names its limit in the field's zone (A1-1)", () => {
+  it("with the limit: the card's day-time format in the given zone", () => {
+    const limit = "2026-11-14T21:32:10.250Z";
+    expect(stepTimeMessage("time_before_previous", limit, "America/Chicago")).toBe(`This time is earlier than the previous step (${formatDayTime(limit, "America/Chicago")}).`);
+    expect(stepTimeMessage("time_before_previous", limit, "America/Chicago")).toMatch(/^This time is earlier than the previous step \(Sat 11\/14(\/26)? 15:32\)\.$/);
+  });
+  it("without the limit, or for another code: the plain sentence", () => {
+    expect(stepTimeMessage("time_before_previous", null, "America/Chicago")).toBe("This time is earlier than the previous step on this load.");
+    expect(stepTimeMessage("time_before_previous", "garbage", "America/Chicago")).toBe("This time is earlier than the previous step on this load.");
+    expect(stepTimeMessage("time_in_future", "2026-11-14T21:32:10.250Z", "America/Chicago")).toBe("This time is in the future.");
+    expect(stepTimeMessage(undefined, null, "America/Chicago")).toBeUndefined();
+  });
+});
+
+describe("billing wording (A1-2)", () => {
+  it("billing has started: who can reset reads how; everyone else the current sentence; Accounting off: one sentence", () => {
+    expect(backRefusalMessage("billing_started", { canResetBilling: true, accountingOff: false })).toBe("Billing has started for this load. Reset billing to change it.");
+    expect(backRefusalMessage("billing_started", { canResetBilling: false, accountingOff: false })).toBe("Billing has started for this load. Ask accounting to reset it first.");
+    expect(backRefusalMessage("billing_started", { canResetBilling: false, accountingOff: true })).toBe("Billing is switched off for this company. Turn Accounting back on to change this load.");
+    expect(backRefusalMessage("asset_archived", { canResetBilling: true, accountingOff: false })).toBe(`${errorMessage("asset_archived")} ${backCrewHint("asset_archived")}`);
+  });
+
+  const row = (status: LoadStatus, billing_status: BillingStatus) => ({ status, billing_status });
+  const can = (patch: Partial<CardRights & { billingOff: boolean; accountingOff: boolean }> = {}) => ({ edit: true, bill: false, billingOff: false, accountingOff: false, ...patch });
+  it("Accounting off: once billing has started, one sentence for everyone; before, the would-be biller's line", () => {
+    for (const b of ["missing_paperwork", "ready_to_bill", "billed", "paid"] as const) {
+      for (const c of [can({ accountingOff: true }), can({ accountingOff: true, billingOff: true })]) {
+        expect(billingNote(row("delivered", b), c), b).toBe("Billing is switched off for this company. Turn Accounting back on to change this load.");
+      }
+    }
+    expect(billingNote(row("delivered", "not_ready"), can({ accountingOff: true, billingOff: true }))).toBe("Billing is switched off for this company.");
+    expect(billingNote(row("delivered", "not_ready"), can({ accountingOff: true }))).toBeNull();
+  });
+  it("Accounting on: the lock lines; a delivered load for someone who cannot bill says accounting takes it from here", () => {
+    expect(billingNote(row("delivered", "billed"), can())).toBe("Billed: charges, stops and crew are locked until accounting resets the billing status.");
+    expect(billingNote(row("delivered", "paid"), can({ bill: true }))).toBe("Paid: charges, stops and crew are locked.");
+    for (const b of ["not_ready", "missing_paperwork", "ready_to_bill"] as const) {
+      expect(billingNote(row("delivered", b), can()), b).toBe("Delivered. Accounting handles billing from here.");
+      expect(billingNote(row("delivered", b), can({ bill: true })), b).toBeNull();
+    }
+    expect(billingNote(row("at_receiver", "not_ready"), can())).toBeNull();
   });
 });

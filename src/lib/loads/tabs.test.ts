@@ -1,5 +1,5 @@
 import { ACTIVE_STATUSES } from "./model";
-import { LOAD_TABS } from "./tabs";
+import { LOAD_TABS, loadTabs } from "./tabs";
 
 describe("load tabs", () => {
   it("contract values", () => {
@@ -17,5 +17,12 @@ describe("load tabs", () => {
       all: { label: "All", archived: false },
       cancelled: { label: "Cancelled", archived: false, eq: { status: "cancelled" } },
     });
+  });
+});
+
+describe("the tabs a room sees (A1-2)", () => {
+  it("no Needs billing while the room's Accounting module is off; every tab otherwise", () => {
+    expect(Object.keys(loadTabs(true))).toEqual(["active", "booked", "delivered", "all", "cancelled"]);
+    expect(loadTabs(false)).toEqual(LOAD_TABS);
   });
 });

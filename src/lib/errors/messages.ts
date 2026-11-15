@@ -88,7 +88,8 @@ const MESSAGES: Record<string, string> = {
   too_many_charges: "A load can have up to 20 charges.",
   stop_locked: "This stop has been reached already. It cannot be moved, removed or changed to another place.",
   time_in_future: "This time is in the future.",
-  time_before_previous: "This time is earlier than the last time recorded on this load.",
+  // Without the limit; with it the status dialog says "… earlier than the previous step (Sat 11/14 15:32)." (stepTimeMessage).
+  time_before_previous: "This time is earlier than the previous step on this load.",
   // Returned by the status machine and billing too; wording from the Phase 2 plan (Task 3 step 4).
   crew_required: "Assign a driver and a truck first.",
   no_next_step: "There is no next step for this load.",
@@ -152,6 +153,12 @@ const MESSAGES: Record<string, string> = {
   truck_on_active_load: "This truck is on an active load. Reassign the load first.",
   trailer_on_active_load: "This trailer is on an active load. Reassign the load first.",
   // ── end fix wave W2 ──
+  // ── Exploratory fix wave, stream A1: a step back refused by the crew in a race, and billing's wording ──
+  back_driver_inactive: "This driver is terminated or archived. Make the driver active again, or change the driver, before stepping back.",
+  back_asset_archived: "This unit is archived. Restore the archived truck or trailer, or change the crew, before stepping back.",
+  billing_started_can_reset: "Billing has started for this load. Reset billing to change it.",
+  billing_switched_off_locked: "Billing is switched off for this company. Turn Accounting back on to change this load.",
+  // ── end stream A1 ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

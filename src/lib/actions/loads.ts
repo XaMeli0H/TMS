@@ -279,8 +279,9 @@ export async function saveLoad(_prev: FormState, form: FormData): Promise<FormSt
 
   let failed: FormState | null;
   if (before) {
+    // A save that changed nothing writes no audit row (A1, addition 2); the save itself stands.
     const payload = loadUpdatePayload(LOAD_FIELDS, { load: before.load as unknown as Record<string, unknown>, stops: before.stops, charges: before.charges }, { load, stops: v.stops, charges: v.charges });
-    failed = await audited(supabase, organizationId, loadId, "update", payload, values);
+    failed = payload === null ? null : await audited(supabase, organizationId, loadId, "update", payload, values);
   } else {
     const { data: row } = await supabase.from("load_list").select("load_number").eq("organization_id", organizationId).eq("id", loadId).maybeSingle();
     failed = await audited(supabase, organizationId, loadId, "create", { load_number: (row as { load_number?: string } | null)?.load_number ?? null }, values);
@@ -341,7 +342,9 @@ export async function assignLoad(_prev: FormState, form: FormData): Promise<Form
     p_trailer_id: units.trailer_id,
   });
   if (error) return dbFailure(error, values, "assign", CREW_DIALOG);
-  const failed = unchanged ? null : await audited(supabase, organizationId, t.id, "assign", { driver_id: chosen.driver_id, truck_id: units.truck_id, trailer_id: units.trailer_id }, values);
+  // The crew before, when read at the posted version, lets the feed say what was removed (A1, addition 2).
+  const before = had !== null && had.updated_at === t.updatedAt ? { before: { driver_id: had.driver_id, truck_id: had.truck_id, trailer_id: had.trailer_id } } : {};
+  const failed = unchanged ? null : await audited(supabase, organizationId, t.id, "assign", { driver_id: chosen.driver_id, truck_id: units.truck_id, trailer_id: units.trailer_id, ...before }, values);
   if (failed) return failed;
   revalidate(form.get("returnTo"));
   redirect(afterActionHref(form.get("returnTo"), t.id));
@@ -362,8 +365,10 @@ const TIME_CODES = new Set(["time_in_future", "time_before_previous", "time_too_
  *  - neither: now.
  * Both `at` and `at_local` → invalid_input (no silent precedence). A local
  * time the clocks skip is a field error (nonexistent_time). Field errors land
- * on `at_local` (time codes); every other refusal, a crew problem included,
- * is the form's error: the dialog has no crew fields (F3).
+ * on `at_local` (time codes; time_before_previous with the limit the
+ * database names as `values.at_limit`, an ISO instant); every other refusal,
+ * a crew problem included, is the form's error: the dialog has no crew
+ * fields (F3).
  */
 export async function advanceLoad(_prev: FormState, form: FormData): Promise<FormState> {
   const s = await assertModule("loads", "edit");
@@ -403,7 +408,11 @@ export async function advanceLoad(_prev: FormState, form: FormData): Promise<For
   const { data, error } = await supabase.rpc("advance_load", { p_org: organizationId, p_load_id: t.id, p_expected_updated_at: t.updatedAt, p_at: at });
   if (error) {
     const code = loadErrorCode(error);
-    if (code !== null && TIME_CODES.has(code)) return { fieldErrors: { at_local: code }, values };
+    if (code !== null && TIME_CODES.has(code)) {
+      // time_before_previous names its limit (the reference, DETAIL): the dialog says it in the field's zone (A1-1).
+      const limit = code === "time_before_previous" && isIsoInstant(error.details) ? error.details : null;
+      return { fieldErrors: { at_local: code }, values: limit === null ? values : { ...values, at_limit: limit } };
+    }
     return dbFailure(error, values, "advance", []);
   }
   const failed = await audited(supabase, organizationId, t.id, "advance", { from: cur.status, to: data as LoadStatus, note: null }, values);
@@ -434,7 +443,10 @@ export async function stepBackLoad(_prev: FormState, form: FormData): Promise<Fo
 
   const { data, error } = await supabase.rpc("step_back_load", { p_org: organizationId, p_load_id: t.id, p_expected_updated_at: t.updatedAt, p_note: n.note });
   if (error) {
-    if (loadErrorCode(error) === "note_required") return { fieldErrors: { note: "note_required" }, values };
+    const code = loadErrorCode(error);
+    if (code === "note_required") return { fieldErrors: { note: "note_required" }, values };
+    // The crew changed after the card offered the step back (a race): the refusal names the way out, as the card does.
+    if (code === "driver_inactive" || code === "asset_archived") return { error: `back_${code}`, values };
     return dbFailure(error, values, "step back", NOTE_DIALOG);
   }
   const failed = await audited(supabase, organizationId, t.id, "step_back", { from: cur.status, to: data as LoadStatus, note: n.note }, values);
