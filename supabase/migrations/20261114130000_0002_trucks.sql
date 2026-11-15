@@ -61,6 +61,13 @@ create table public.trucks (
 
 create unique index trucks_unit_number_active_key
   on public.trucks (organization_id, unit_number) where archived_at is null;
+-- A VIN is one vehicle (fix wave D): unique per room among non-archived trucks.
+-- The column check keeps it upper-case, 17 characters and without spaces, so
+-- the plain value is the case- and space-insensitive one; an empty VIN is
+-- null (the form stores no empty string) and never a duplicate. Restoring a
+-- truck whose VIN was reused fails with 23505 on trucks_vin_active_key.
+create unique index trucks_vin_active_key
+  on public.trucks (organization_id, vin) where archived_at is null and vin is not null;
 create unique index trucks_external_vehicle_id_active_key
   on public.trucks (organization_id, external_vehicle_id) where archived_at is null and external_vehicle_id is not null;
 
@@ -136,6 +143,10 @@ begin
       raise exception '0002: authenticated may insert trucks.%', r;
     end if;
   end loop;
+  if not exists (select 1 from pg_indexes where schemaname = 'public' and tablename = 'trucks' and indexname = 'trucks_vin_active_key'
+                  and indexdef like '%UNIQUE%(organization_id, vin)%archived_at IS NULL%') then
+    raise exception '0002: trucks_vin_active_key missing or not unique per room among live trucks';
+  end if;
 end $$;
 
 commit;

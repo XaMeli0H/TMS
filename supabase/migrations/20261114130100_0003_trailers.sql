@@ -44,6 +44,13 @@ create table public.trailers (
 
 create unique index trailers_unit_number_active_key
   on public.trailers (organization_id, unit_number) where archived_at is null;
+-- A VIN is one vehicle (fix wave D): unique per room among non-archived trailers.
+-- The column check keeps it upper-case, 17 characters and without spaces, so
+-- the plain value is the case- and space-insensitive one; an empty VIN is
+-- null (the form stores no empty string) and never a duplicate. Restoring a
+-- trailer whose VIN was reused fails with 23505 on trailers_vin_active_key.
+create unique index trailers_vin_active_key
+  on public.trailers (organization_id, vin) where archived_at is null and vin is not null;
 
 -- ── 2. Triggers ────────────────────────────────────────────────────────────
 
@@ -104,6 +111,10 @@ begin
       raise exception '0003: authenticated may insert trailers.%', r;
     end if;
   end loop;
+  if not exists (select 1 from pg_indexes where schemaname = 'public' and tablename = 'trailers' and indexname = 'trailers_vin_active_key'
+                  and indexdef like '%UNIQUE%(organization_id, vin)%archived_at IS NULL%') then
+    raise exception '0003: trailers_vin_active_key missing or not unique per room among live trailers';
+  end if;
 end $$;
 
 commit;

@@ -147,6 +147,12 @@ export const CASES = [
   { table: "truck_positions", module: "dispatch", custom: liveTruckLoadRuleCase, sweep: true },
   { table: "driver_hos", module: "admin", custom: telematicsResetDropsLiveDataCase, sweep: true },
   // ── end Fix wave W3 ──
+  // ── Fix wave D (stream D, dispatch safety): busy crew and papers on a load, search by every stop, one VIN per live unit ──
+  // No sweep flag: the rows live in tables earlier cases already sweep (loads before units).
+  { table: "loads", module: "loads", custom: crewWarningsCase },
+  { table: "loads", module: "loads", custom: loadStopSearchCase },
+  { table: "trucks", module: "trucks", custom: unitVinCase },
+  // ── end Fix wave D ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -3371,9 +3377,9 @@ async function loadWorkflowCase(ctx) {
       const keys = (x) => Object.keys(x).sort().join(",");
       if (o.drivers.find((x) => x.id === d)?.status !== "suspended" || o.trucks.find((x) => x.id === t)?.status !== "needs_repair" || o.trailers.find((x) => x.id === r)?.status !== "out_of_service") throw new Error("status missing");
       if (o.drivers.find((x) => x.id === fx.drivers[0])?.status !== "active") throw new Error("active driver");
-      if (keys(o.drivers[0]) !== "driver_number,id,name,status,trailer_id,truck_id") throw new Error(`driver keys ${keys(o.drivers[0])}`);
-      if (keys(o.trucks[0]) !== "holder_name,id,last_drop,status,unit_number") throw new Error(`truck keys ${keys(o.trucks[0])}`);
-      if (keys(o.trailers[0]) !== "holder_name,id,status,unit_number") throw new Error(`trailer keys ${keys(o.trailers[0])}`);
+      if (keys(o.drivers[0]) !== "busy,driver_number,expired,id,name,status,trailer_id,truck_id") throw new Error(`driver keys ${keys(o.drivers[0])}`);
+      if (keys(o.trucks[0]) !== "busy,expired,holder_name,id,last_drop,status,unit_number") throw new Error(`truck keys ${keys(o.trucks[0])}`);
+      if (keys(o.trailers[0]) !== "busy,expired,holder_name,id,status,unit_number") throw new Error(`trailer keys ${keys(o.trailers[0])}`);
     } finally {
       await svc.from("drivers").delete().eq("id", d);
       await svc.from("trucks").delete().eq("id", t);
@@ -5160,3 +5166,189 @@ async function loadStepTimeChainCase(ctx) {
   });
 }
 // ── end Exploratory fix wave, stream A1 ──
+// ── Fix wave D (stream D, dispatch safety) ──────────────────────────────────
+// D-1/D-2: load_list carries the crew's dated papers and the other live loads
+// of its driver, truck and trailer; load_form_options marks expired papers
+// and the other loads (never the load being edited). A loads-only member
+// reads them for their room's load; a member of another room and a member
+// without the loads right do not. D-3: the list's search matches every stop's
+// place name and city (and the trailer) in one filter on load_list: one row
+// per load, the exact count equal to the rows. D-4: a VIN is unique per room
+// among live trucks (trailers), restoring onto a taken VIN is refused.
+
+let fxdSeq = 0;
+const FXD_TOKEN = `ZQD${Date.now() % 1_000_000}`;
+
+/** Room A's own crew for these cases (fresh, so earlier cases' loads do not count): an expired-CDL driver, an expired-inspection truck, a trailer. */
+async function fxdCrew(ctx) {
+  const one = async (T, row) => loadMust(await ctx.svc.from(T).insert({ organization_id: ctx.A, ...row }).select("id").single(), T).id;
+  const n = ++fxdSeq;
+  return {
+    driver: await one("drivers", { driver_number: `QA-DW${n}`, first_name: "Vic", last_name: `Warden ${n}`, status: "active", cdl_expires_on: "2020-01-01", medical_card_expires_on: "2099-01-01" }),
+    truck: await one("trucks", { unit_number: `QA-DWT${n}`, annual_inspection_expires_on: "2020-02-01", registration_expires_on: "2099-01-01" }),
+    trailer: await one("trailers", { unit_number: `QA-DWR${n}`, registration_expires_on: "2020-03-01" }),
+  };
+}
+
+async function crewWarningsCase(ctx) {
+  const { A, B, u, check } = ctx;
+  await ltFixtures(ctx);
+  const crew = await fxdCrew(ctx);
+  const extra = { driver_id: crew.driver, truck_id: crew.truck, trailer_id: crew.trailer };
+  // Planned first (lower number, stays assigned), then one under way, then the load on screen.
+  const planned = await ltNew(ctx, { extra });
+  const rolling = await ltNew(ctx, { extra });
+  ltOk(await ltAdvance(ctx, rolling), "advance");
+  const shown = await ltNew(ctx, { extra });
+  const num = async (id) => (await ltRow(ctx, id)).load_number;
+  const want = [
+    { id: rolling, load_number: await num(rolling), status: "en_route_to_shipper" },
+    { id: planned, load_number: await num(planned), status: "assigned" },
+  ];
+  // jsonb objects come back with their keys in jsonb's order: compare {id, load_number, status} in that order.
+  const norm = (v) => (Array.isArray(v) ? v.map((x) => (x && typeof x === "object" && "load_number" in x ? { id: x.id, load_number: x.load_number, status: x.status } : x)) : v);
+  const same = (got, exp, what) => {
+    if (JSON.stringify(norm(got)) !== JSON.stringify(norm(exp))) throw new Error(`${what}: got ${JSON.stringify(got)}, want ${JSON.stringify(exp)}`);
+  };
+  const access = await ltViewerAccess(ctx);
+  try {
+    await setMemberAAccess(ctx, { loads: "view" });
+    await check("D-1/D-2: a loads-only member reads the crew's papers and other live loads on load_list (under way first), without the drivers or trucks right", async () => {
+      ctx.expect.rows(await u.memberA.db.from("drivers").select("id").eq("organization_id", A), 0);
+      const row = loadMust(await u.memberA.db.from("load_list").select("*").eq("organization_id", A).eq("id", shown).single(), "load_list");
+      same(
+        [row.driver_cdl_expires_on, row.driver_medical_card_expires_on, row.truck_inspection_expires_on, row.truck_registration_expires_on, row.trailer_inspection_expires_on, row.trailer_registration_expires_on],
+        ["2020-01-01", "2099-01-01", "2020-02-01", "2099-01-01", null, "2020-03-01"],
+        "papers",
+      );
+      same(row.driver_other_loads, want, "driver_other_loads");
+      same(row.truck_other_loads, want, "truck_other_loads");
+      same(row.trailer_other_loads, want, "trailer_other_loads");
+    });
+    await check("D-1/D-2: load_form_options marks expired papers and the other loads; the load being edited is left out", async () => {
+      const all = ltOk(await u.memberA.db.rpc("load_form_options", { p_org: A }));
+      const d = all.drivers.find((x) => x.id === crew.driver);
+      const t = all.trucks.find((x) => x.id === crew.truck);
+      const r = all.trailers.find((x) => x.id === crew.trailer);
+      same(d.expired, ["cdl"], "driver expired");
+      same(t.expired, ["inspection"], "truck expired");
+      same(r.expired, ["registration"], "trailer expired");
+      const three = [want[0], want[1], { id: shown, load_number: await num(shown), status: "assigned" }].sort((a, b) =>
+        a.status === b.status ? a.load_number.localeCompare(b.load_number) : a.status === "assigned" ? 1 : -1,
+      );
+      same(d.busy, three, "driver busy");
+      same(t.busy, three, "truck busy");
+      same(r.busy, three, "trailer busy");
+      const edit = ltOk(await u.memberA.db.rpc("load_form_options", { p_org: A, p_exclude_load_id: shown }));
+      same(edit.drivers.find((x) => x.id === crew.driver).busy, want, "driver busy without the edited load");
+      for (const x of [...edit.drivers, ...edit.trucks, ...edit.trailers]) if (!Array.isArray(x.expired) || !Array.isArray(x.busy)) throw new Error(`${x.id} lacks expired or busy`);
+    });
+    await check("D-1: a delivered or cancelled other load is not busy", async () => {
+      ltOk(await ltCancel(ctx, planned), "cancel");
+      const row = loadMust(await u.memberA.db.from("load_list").select("driver_other_loads").eq("organization_id", A).eq("id", shown).single(), "load_list");
+      same(row.driver_other_loads, [want[0]], "after cancel");
+    });
+    await check("D-2: a member of another room reads none of it (no row, forbidden options)", async () => {
+      ctx.expect.rows(await u.ownerB.db.from("load_list").select("driver_other_loads").eq("organization_id", A).eq("id", shown), 0);
+      ctx.expect.rows(await u.ownerB.db.from("load_list").select("driver_other_loads").eq("id", shown), 0);
+      ltRefused(await u.ownerB.db.rpc("load_form_options", { p_org: A }), "forbidden");
+      const mine = ltOk(await u.ownerB.db.rpc("load_form_options", { p_org: B }));
+      if (mine.drivers.some((x) => x.id === crew.driver)) throw new Error("A's driver in B's options");
+    });
+    await setMemberAAccess(ctx, { drivers: "edit", trucks: "edit", trailers: "edit" });
+    await check("D-2: a member without the loads right reads none of it", async () => {
+      ctx.expect.rows(await u.memberA.db.from("load_list").select("driver_other_loads").eq("organization_id", A).eq("id", shown), 0);
+      ltRefused(await u.memberA.db.rpc("load_form_options", { p_org: A }), "forbidden");
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    await ltSetViewerAccess(ctx, access);
+  }
+}
+
+/** The or() of the loads list's search (src/lib/loads/list.ts LOAD_LIST.search), as planList emits it. */
+const fxdSearch = (q) =>
+  ["load_number", "customer_ref", "customer_name", "driver_name", "truck_unit", "trailer_unit", "stop_search"].map((c) => `${c}.ilike.%${q}%`).join(",");
+
+async function loadStopSearchCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const fx = await ltFixtures(ctx);
+  const place = async (org, name, city) =>
+    loadMust(await svc.from("places").insert({ organization_id: org, name, address_line1: "1 Dock Rd", city, state: "IL", timezone: "America/Chicago" }).select("id").single(), "place").id;
+  const midway = await place(A, `QA Midway ${FXD_TOKEN}`, `Chicago${FXD_TOKEN}`);
+  const north = await place(A, `QA ${FXD_TOKEN} North`, "Joliet");
+  const south = await place(A, `QA ${FXD_TOKEN} South`, "Joliet");
+  await place(B, `QA ${FXD_TOKEN} B`, `Chicago${FXD_TOKEN}`);
+  // Middle stop only: the first pickup is Peoria, the last delivery Omaha.
+  const middle = await ltNew(ctx, { crew: false, stops: [ltStop("pickup", fx.pickups[0], 1), ltStop("pickup", midway, 3), ltStop("delivery", fx.deliveries[0], 9)] });
+  const twice = await ltNew(ctx, { crew: false, stops: [ltStop("pickup", north, 1), ltStop("delivery", south, 9)] });
+  const crew = await fxdCrew(ctx);
+  const trailed = await ltNew(ctx, { extra: { driver_id: crew.driver, truck_id: crew.truck, trailer_id: crew.trailer } });
+  const trailerUnit = loadMust(await svc.from("trailers").select("unit_number").eq("id", crew.trailer).single(), "trailer").unit_number;
+  // The query runList sends for page 1 of the "all" tab (src/lib/masterdata/run-list.ts).
+  const search = (db, q) => db.from("load_list").select("*", { count: "exact" }).eq("organization_id", A).is("archived_at", null).or(fxdSearch(q)).order("first_pickup_at", { ascending: false }).order("id").range(0, 49);
+  const ids = (res) => {
+    if (res.error) throw new Error(`${res.error.code} ${res.error.message}`);
+    if (res.count !== res.data.length) throw new Error(`count ${res.count} but ${res.data.length} rows`);
+    if (new Set(res.data.map((r) => r.id)).size !== res.data.length) throw new Error("a load listed twice");
+    return res.data.map((r) => r.id);
+  };
+  const access = await ltViewerAccess(ctx);
+  try {
+    await setMemberAAccess(ctx, { loads: "view" });
+    await check("D-3: a load whose only matching stop is a middle stop is found by its city and by its place name", async () => {
+      const byCity = ids(await search(u.memberA.db, `Chicago${FXD_TOKEN}`));
+      if (JSON.stringify(byCity) !== JSON.stringify([middle])) throw new Error(JSON.stringify(byCity));
+      const row = (await search(u.memberA.db, `Midway ${FXD_TOKEN}`)).data?.[0];
+      if (row?.id !== middle || row.first_pickup_city === `Chicago${FXD_TOKEN}` || row.last_delivery_city === `Chicago${FXD_TOKEN}`) throw new Error(JSON.stringify(row));
+    });
+    await check("D-3: a search matching two stops of one load returns one row; the count equals the rows", async () => {
+      const got = ids(await search(u.memberA.db, FXD_TOKEN));
+      if (got.length !== 2 || !got.includes(middle) || !got.includes(twice)) throw new Error(JSON.stringify(got));
+      const head = await u.memberA.db.from("load_list").select("id", { count: "exact", head: true }).eq("organization_id", A).is("archived_at", null).or(fxdSearch(FXD_TOKEN));
+      if (head.error || head.count !== 2) throw new Error(JSON.stringify(head));
+    });
+    await check("D-3: the trailer's unit number finds its load", async () => {
+      const got = ids(await search(u.memberA.db, trailerUnit));
+      if (JSON.stringify(got) !== JSON.stringify([trailed])) throw new Error(JSON.stringify(got));
+    });
+    await check("D-3: the search stays in the room (B's place of the same city is not A's load; owner B finds nothing of A)", async () => {
+      ctx.expect.rows(await u.ownerB.db.from("load_list").select("id").eq("organization_id", A).or(fxdSearch(FXD_TOKEN)), 0);
+      ctx.expect.rows(await u.ownerB.db.from("load_list").select("id").eq("organization_id", B).or(fxdSearch(FXD_TOKEN)), 0);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    await ltSetViewerAccess(ctx, access);
+  }
+}
+
+async function unitVinCase(ctx) {
+  const { A, B, u, check } = ctx;
+  const { denied, ok, count } = ctx.expect;
+  for (const [T, prefix, vin] of [
+    ["trucks", "QA-VT", "7XADMC30000001041"],
+    ["trailers", "QA-VR", "7XATRL90000027724"],
+  ]) {
+    const insert = (db, org, row) => db.from(T).insert({ organization_id: org, unit_number: `${prefix}${++fxdSeq}`, ...row }).select("id").single();
+    const first = await insert(u.ownerA.db, A, { vin });
+    await check(`D-4 ${T}: a second live unit with the same VIN in the room is refused on ${T}_vin_active_key`, async () => {
+      ok(first);
+      const res = await insert(u.ownerA.db, A, { vin });
+      denied(res, ["23505"]);
+      if (!res.error.message.includes(`${T}_vin_active_key`)) throw new Error(res.error.message);
+    });
+    await check(`D-4 ${T}: the same VIN in another room, and units without a VIN, are fine`, async () => {
+      ok(await insert(u.ownerB.db, B, { vin }));
+      ok(await insert(u.ownerA.db, A, { vin: null }));
+      ok(await insert(u.ownerA.db, A, {}));
+    });
+    await check(`D-4 ${T}: archive the unit, give its VIN to a new one, restoring the old one is refused`, async () => {
+      count(await u.ownerA.db.from(T).update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 1);
+      ok(await insert(u.ownerA.db, A, { vin }));
+      const res = await u.ownerA.db.from(T).update({ archived_at: null }).eq("id", first.data.id);
+      denied(res, ["23505"]);
+      if (!res.error.message.includes(`${T}_vin_active_key`)) throw new Error(res.error.message);
+    });
+  }
+}
+// ── end Fix wave D ──

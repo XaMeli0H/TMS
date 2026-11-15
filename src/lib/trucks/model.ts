@@ -29,7 +29,7 @@ export type Ownership = (typeof OWNERSHIP_OPTIONS)[number]["value"];
 export const TRUCKS_TABLE: EntityTable = {
   table: "trucks",
   entityType: "truck",
-  constraints: { trucks_unit_number_active_key: "unit_number", trucks_external_vehicle_id_active_key: "external_vehicle_id" },
+  constraints: { trucks_unit_number_active_key: "unit_number", trucks_external_vehicle_id_active_key: "external_vehicle_id", trucks_vin_active_key: "vin" },
 };
 
 type FieldLabel = { label: string; options?: readonly { value: string; label: string }[] };

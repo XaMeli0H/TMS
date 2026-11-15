@@ -769,7 +769,7 @@ describe("LoadDialogs", () => {
       members: [],
     });
     await dialogs({ loads: "edit" }, { assign: "1" });
-    expect(getLoadFormOptions).toHaveBeenCalledWith(ORG);
+    expect(getLoadFormOptions).toHaveBeenCalledWith(ORG, LOAD_ID);
     const dialog = screen.getByRole("dialog");
     const posted = new FormData(within(dialog).getByRole("button", { name: "Assign" }).closest("form") as HTMLFormElement);
     expect(posted.get("driver_id")).toBe("d1");

@@ -393,7 +393,26 @@ export type LoadListRow = Load & {
   linehaul_cents: number;
   fuel_surcharge_cents: number;
   status_rank: number;
+  // Fix wave D, appended at the end of the view. Optional so fixtures written
+  // before them still type-check; the view always sends them (absent reads
+  // as unknown: no warning, no other load).
+  /** The crew's dated papers (null without the crew member or without a date). */
+  driver_cdl_expires_on?: string | null;
+  driver_medical_card_expires_on?: string | null;
+  truck_inspection_expires_on?: string | null;
+  truck_registration_expires_on?: string | null;
+  trailer_inspection_expires_on?: string | null;
+  trailer_registration_expires_on?: string | null;
+  /** Other loads of the room, assigned or under way, naming this load's driver (truck, trailer): under-way first, then by number. */
+  driver_other_loads?: LoadRef[];
+  truck_other_loads?: LoadRef[];
+  trailer_other_loads?: LoadRef[];
+  /** Every stop's place name and city in route order (the list's search). */
+  stop_search?: string | null;
 };
+
+/** Another load named by its id, number and status (load_list's *_other_loads, load_form_options' busy). */
+export type LoadRef = { id: string; load_number: string; status: LoadStatus };
 
 /** A row of the view load_stop_list. */
 export type LoadStopView = LoadStop & {

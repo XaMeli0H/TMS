@@ -17,6 +17,7 @@ import { LoadCharges } from "./load-charges";
 import { LoadCrew } from "./load-crew";
 import { LoadHistory } from "./load-history";
 import { LoadStops } from "./load-stops";
+import { LoadWarnings } from "./load-warnings";
 
 /**
  * What a later phase adds to the card (Phase 3, /live): a risk pill in the
@@ -130,6 +131,7 @@ export function LoadCard(p: { detail: LoadDetail; can: { edit: boolean; bill: bo
       closeHref={loadHref(pathname, searchParams, CLOSE)}
       footer={actions.length ? <>{actions}</> : undefined}
     >
+      <LoadWarnings detail={detail} tz={tz} />
       <div>
         {from || to ? (
           <div className="break-words">

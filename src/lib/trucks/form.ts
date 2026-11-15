@@ -1,5 +1,5 @@
 // The truck form's server-side schema. Pure.
-import { parseForm, type FieldSpec, type ParseResult } from "@/lib/masterdata/form";
+import { parseForm, type FieldSpec, type FormState, type ParseResult } from "@/lib/masterdata/form";
 import { OWNERSHIP_OPTIONS, TRUCK_STATUSES } from "./model";
 
 /** Fields in spec order; the latest model year is next year in the room's calendar. */
@@ -25,7 +25,40 @@ export function truckFormSchema(today: string) {
 
 /** `today` is todayIn(room tz). Plate numbers are kept as printed, upper-cased. */
 export function parseTruckForm(input: FormData | Record<string, string>, today: string): ParseResult {
-  const r = parseForm(input, truckFormSchema(today));
+  const r = parseForm(compactVin(input), truckFormSchema(today));
   if (r.ok && typeof r.value.plate_number === "string") r.value.plate_number = r.value.plate_number.toUpperCase();
   return r;
+}
+
+// ── Fix wave D: a VIN is one vehicle ──
+
+/**
+ * The input with the VIN's spaces removed ("1FU JHH DR2 NLM K1234" is the
+ * VIN 1FUJHHDR2NLMK1234; the parser then upper-cases it), so a VIN typed with
+ * spaces is the same VIN to the unique key. Other fields are untouched.
+ */
+export function compactVin<T extends FormData | Record<string, string>>(input: T): T {
+  const vin = input instanceof FormData ? input.get("vin") : input.vin;
+  if (typeof vin !== "string" || !/\s/.test(vin)) return input;
+  const compact = vin.replace(/\s+/g, "");
+  if (!(input instanceof FormData)) return { ...input, vin: compact };
+  const copy = new FormData();
+  for (const [k, v] of input) copy.append(k, v);
+  copy.set("vin", compact);
+  return copy as T;
+}
+
+/**
+ * A save refused by the VIN's unique key says which kind of unit has it,
+ * under the VIN field ("Another truck has this VIN."): `code` replaces the
+ * generic "duplicate" of fieldErrorFromPg. Anything else is returned as is.
+ */
+export function withVinTaken(state: FormState, code: string): FormState {
+  if (state.fieldErrors?.vin !== "duplicate") return state;
+  return { ...state, fieldErrors: { ...state.fieldErrors, vin: code } };
+}
+
+/** The restore refusal of a unit whose VIN another live unit now has; null for any other result. */
+export function restoreVinRefusal(state: FormState, archived: boolean, code: string): string | null {
+  return !archived && !state.error && state.fieldErrors?.vin === "duplicate" ? code : null;
 }

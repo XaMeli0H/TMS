@@ -1,4 +1,4 @@
-import { activeFirst, customerOption, pickerEmpties, driverOption, filterOptions, normalizePickerQuery, PICKER_LIMIT, placeOption, statusNote, unitOption } from "./pickers";
+import { activeFirst, busyNote, customerOption, driverOption, expiredNote, filterOptions, loadStatusWords, normalizePickerQuery, PICKER_LIMIT, pickerEmpties, placeOption, statusNote, unitOption } from "./pickers";
 import type { PlaceOption } from "./types";
 
 const dock: PlaceOption = {
@@ -178,5 +178,49 @@ describe("pickerEmpties", () => {
     expect(e.driver).toEqual({ text: "No drivers yet." });
     expect(e.truck).toEqual({ text: "No trucks yet.", under: { label: "Trucks", href: "/trucks?new=1" }, note: "Your entries here are not kept." });
     expect(e.trailer).toEqual({ text: "No trailers yet." });
+  });
+});
+
+// ── Fix wave D (D-1, D-2): papers and other loads in the crew pickers ──
+describe("expired papers and other loads in the crew pickers", () => {
+  const base = { id: "d", name: "Victor Okafor", driver_number: "D-104", truck_id: null, trailer_id: null };
+  const on16 = { id: "l16", load_number: "2611-00016", status: "loaded" as const };
+  const on21 = { id: "l21", load_number: "2611-00021", status: "assigned" as const };
+
+  it("a driver on another load carries its number and status in words, in the label", () => {
+    expect(driverOption({ ...base, status: "active", busy: [on16] })).toEqual({ value: "d", label: "Victor Okafor · on 2611-00016 · loaded", detail: "D-104" });
+  });
+
+  it("several other loads: the first (the server sends under-way ones first) and +N more", () => {
+    expect(driverOption({ ...base, busy: [on16, on21] }).label).toBe("Victor Okafor · on 2611-00016 · loaded +1 more");
+    expect(busyNote([on16, on21, { ...on21, id: "l22", load_number: "2611-00022" }])).toBe("on 2611-00016 · loaded +2 more");
+  });
+
+  it("an expired CDL or medical card follows the status, before the other load", () => {
+    expect(driverOption({ ...base, status: "pre_hire", expired: ["cdl", "medical_card"], busy: [on21] }).label).toBe(
+      "Victor Okafor · pre-hire · CDL expired · medical card expired · on 2611-00021 · assigned",
+    );
+  });
+
+  it("a unit with an expired inspection or registration, and on another load; the holder stays the detail", () => {
+    expect(unitOption({ id: "t", unit_number: "1034", holder_name: "Victor Okafor", status: "active", expired: ["inspection"], busy: [on16] })).toEqual({
+      value: "t",
+      label: "1034 · inspection expired · on 2611-00016 · loaded",
+      detail: "Victor Okafor",
+    });
+    expect(unitOption({ id: "r", unit_number: "27724", holder_name: null, status: "out_of_service", expired: ["registration"] }).label).toBe("27724 · out of service · registration expired");
+  });
+
+  it("nothing is added without papers or other loads, or for malformed values", () => {
+    expect(driverOption({ ...base, expired: [], busy: [] }).label).toBe("Victor Okafor");
+    expect(expiredNote(undefined)).toBeNull();
+    expect(expiredNote(["passport"])).toBeNull();
+    expect(busyNote(null)).toBeNull();
+    expect(busyNote([{ id: 1 }])).toBeNull();
+    expect(loadStatusWords("en_route_to_receiver")).toBe("en route to receiver");
+  });
+
+  it("the client filter still matches the name of a busy driver", () => {
+    expect(filterOptions([driverOption({ ...base, busy: [on16] })], "okafor").map((o) => o.value)).toEqual(["d"]);
   });
 });

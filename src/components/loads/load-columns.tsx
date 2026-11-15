@@ -7,7 +7,7 @@ import type { ColumnDef } from "@/lib/grid/types";
 import { loadRatePerMile } from "@/lib/loads/money";
 import { BILLING_STATUSES, LOAD_STATUSES, LOAD_TYPES } from "@/lib/loads/model";
 import { memberReferenceName } from "@/lib/masterdata/references";
-import type { LoadListRow } from "@/types/database";
+import type { LoadListGridRow } from "@/lib/loads/list";
 
 /**
  * Columns a later phase adds (Phase 3: ETA buffer, miles left), each group
@@ -15,7 +15,7 @@ import type { LoadListRow } from "@/types/database";
  */
 export interface LoadColumnExtension {
   after: string;
-  columns: ColumnDef<LoadListRow>[];
+  columns: ColumnDef<LoadListGridRow>[];
 }
 
 const dash = <span className="text-muted">—</span>;
@@ -61,15 +61,15 @@ const placeText = (city: string | null, state: string | null, name: string | nul
 /** "2026-11-18T19:00:00Z" in New York → "2026-11-18 14:00 -05:00": the place's wall clock with its UTC offset, for CSV. */
 const localText = (iso: string, tz: string) => formatCsvDateTime(iso, tz);
 
-const pickupPlace = (l: LoadListRow) => placeText(l.first_pickup_city, l.first_pickup_state, l.first_pickup_place_name);
-const deliveryPlace = (l: LoadListRow) => placeText(l.last_delivery_city, l.last_delivery_state, l.last_delivery_place_name);
+const pickupPlace = (l: LoadListGridRow) => placeText(l.first_pickup_city, l.first_pickup_state, l.first_pickup_place_name);
+const deliveryPlace = (l: LoadListGridRow) => placeText(l.last_delivery_city, l.last_delivery_state, l.last_delivery_place_name);
 
-function pickupCsv(l: LoadListRow): string {
+function pickupCsv(l: LoadListGridRow): string {
   const when = l.first_pickup_at && l.first_pickup_tz ? localText(l.first_pickup_at, l.first_pickup_tz) : "";
   return [pickupPlace(l), when].filter(Boolean).join(" · ");
 }
 
-function deliveryCsv(l: LoadListRow): string {
+function deliveryCsv(l: LoadListGridRow): string {
   const tz = l.last_delivery_tz;
   const when = l.last_delivery_at && tz ? localText(l.last_delivery_at, tz) + (l.last_delivery_end ? ` – ${localText(l.last_delivery_end, tz)}` : "") : "";
   return [deliveryPlace(l), when].filter(Boolean).join(" · ");
@@ -81,16 +81,16 @@ function dollarsCsv(cents: number): string {
   return `${cents < 0 ? "-" : ""}${Math.trunc(abs / 100)}.${String(abs % 100).padStart(2, "0")}`;
 }
 
-const dispatcherText = (l: LoadListRow) => memberReferenceName(l.dispatcher_member_id, l.dispatcher_name);
-const typeText = (l: LoadListRow) => LOAD_TYPES.find((t) => t.value === l.load_type)?.label ?? l.load_type;
+const dispatcherText = (l: LoadListGridRow) => memberReferenceName(l.dispatcher_member_id, l.dispatcher_name);
+const typeText = (l: LoadListGridRow) => LOAD_TYPES.find((t) => t.value === l.load_type)?.label ?? l.load_type;
 
 /**
  * Columns of /loads and its export, in order; sortable keys match LOAD_LIST.sort.
  * Pickup and Delivery are shown in each place's own zone. This is the Phase 3
  * extension point: `extensions` add ETA buffer and miles left without a placeholder here.
  */
-export function loadColumns(extensions: readonly LoadColumnExtension[] = []): ColumnDef<LoadListRow>[] {
-  const columns: ColumnDef<LoadListRow>[] = [
+export function loadColumns(extensions: readonly LoadColumnExtension[] = []): ColumnDef<LoadListGridRow>[] {
+  const columns: ColumnDef<LoadListGridRow>[] = [
     { key: "load", header: "Load", width: 110, sortable: true, hideable: false, cell: (l) => <span className="font-semibold">{l.load_number}</span>, csv: (l) => l.load_number },
     { key: "status", header: "Status", width: 152, sortable: true, hideable: false, cell: (l) => <StatusLabel value={l.status} options={LOAD_STATUSES} />, csv: (l) => statusText(l.status, LOAD_STATUSES) },
     // Widths (fix round 1, ruling 1): the default columns plus the ETA buffer (98) fit 928 px, the table

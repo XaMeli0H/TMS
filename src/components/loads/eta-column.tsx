@@ -1,14 +1,14 @@
 import type { StopEstimate } from "@/lib/dispatch/eta";
 import { bufferLabel } from "@/lib/dispatch/trip";
 import { formatMiles } from "@/lib/format/distance";
-import type { LoadListRow } from "@/types/database";
+import type { LoadListGridRow } from "@/lib/loads/list";
 import type { LoadColumnExtension } from "./load-columns";
 
 const TONE = { ok: "text-ok", warn: "text-warn", bad: "text-bad font-[650]", idle: "text-muted" } as const;
 const dash = <span className="text-muted">—</span>;
 
 /** "Memphis, TN": the next stop the estimate is about (the load's current stop), or null. */
-function stopText(l: LoadListRow): string | null {
+function stopText(l: LoadListGridRow): string | null {
   return l.current_stop_city ? [l.current_stop_city, l.current_stop_state].filter(Boolean).join(", ") : null;
 }
 
@@ -23,11 +23,11 @@ function stopText(l: LoadListRow): string | null {
  * estimate of the load's own.
  */
 export function etaExtension(estimates: ReadonlyMap<string, StopEstimate>): LoadColumnExtension {
-  const buffer = (l: LoadListRow) => {
+  const buffer = (l: LoadListGridRow) => {
     const e = estimates.get(l.id);
     return e?.state === "estimated" ? String(e.bufferMin) : "";
   };
-  const stop = (l: LoadListRow) => {
+  const stop = (l: LoadListGridRow) => {
     const e = estimates.get(l.id);
     return e && e.state !== "queued" ? (stopText(l) ?? "") : "";
   };
@@ -40,7 +40,7 @@ export function etaExtension(estimates: ReadonlyMap<string, StopEstimate>): Load
         width: 98,
         align: "right",
         hideable: true,
-        cell: (l: LoadListRow) => {
+        cell: (l: LoadListGridRow) => {
           const e = estimates.get(l.id);
           if (!e) return dash;
           const b = bufferLabel(e);

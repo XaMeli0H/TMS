@@ -610,9 +610,9 @@ test("the load form's driver picker marks a driver who is not active and lists h
     expect(i, `${d.fields.driver_number} among the first, unmarked`).toBeLessThan(active.length);
     expect(texts[i]).not.toMatch(/ · (suspended|pre-hire|inactive|terminated)/);
   }
-  // Nothing is blocked: the suspended driver can be chosen, and the field says what he is.
+  // Nothing is blocked: the suspended driver can be chosen, and the field says what he is (fix wave D: and that his CDL has expired, seed cdl: -9).
   await options.nth(suspended).click();
-  await expect(box).toHaveValue("Hector Salinas · suspended");
+  await expect(box).toHaveValue("Hector Salinas · suspended · CDL expired");
   // Nothing saved: the dialog closes without a write.
   await page.goto("/loads");
   await expect(dialog).toHaveCount(0);
