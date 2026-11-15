@@ -1,0 +1,20 @@
+{
+  "data": [
+    {
+      "id": "281474977075001",
+      "name": "1031",
+      "vin": "1tstfake000001031",
+      "licensePlate": "TEST031",
+      "externalIds": { "maintenanceId": "fake-m-1031" },
+      "createdAtTime": "2026-01-05T12:00:00Z"
+    },
+    {
+      "id": "281474977075002",
+      "name": "1032",
+      "vin": "1TSTFAKE000001032",
+      "licensePlate": null,
+      "createdAtTime": "2026-01-05T12:00:00Z"
+    }
+  ],
+  "pagination": { "endCursor": "veh-page1-end", "hasNextPage": true }
+}

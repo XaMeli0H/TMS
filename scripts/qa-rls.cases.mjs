@@ -1,0 +1,5354 @@
+// Cases for scripts/qa-rls.mjs. One entry per table; later phases append theirs.
+//
+// Shape: { table, module, insertRow(orgId, ctx), patch, prepare?(ctx), custom?(ctx), sweep? }
+//   table      public table name
+//   module     module key whose rights govern the table (spec 5.3)
+//   insertRow  a valid new row for room `orgId`; must not set id or timestamps
+//   patch      a harmless update the owner may make and the viewer may not
+//   prepare    awaited once before the generic matrix; creates parent rows insertRow needs
+//   custom     replaces the generic matrix for tables with bespoke rules
+//   sweep      a custom case whose table the cleanup must empty too
+//
+// Without `custom`, qa-rls.mjs runs the generic matrix: B reads 0 rows of A; B
+// cannot insert into A; the member without the module reads 0 rows; the viewer
+// reads rows and cannot insert or update; the owner can insert and update;
+// nobody can move a row to the other room; anon reads nothing.
+//
+// ctx: { svc, anon, A, B, u: { ownerA, viewerA, memberA, adminA, ownerB, platform },
+//        check(label, fn), expect: { denied, ok, rows, atLeast, count, none } }
+// Each user is { id, db } where db is a supabase client signed in as that user.
+
+import { execFileSync } from "node:child_process";
+import { publishedPort, resolveStack, stackMismatch } from "./lib/local-stack.ts";
+
+/**
+ * Owner-rights views: why each one bypasses the caller's RLS, and the qa-rls
+ * case that proves its room gate. Every other view must be security_invoker:
+ * src/lib/qa/migrations.test.ts checks the migrations' text, catalogCase below
+ * the live database.
+ */
+export const OWNER_RIGHTS_VIEWS = {
+  load_list: { reason: "a loads viewer needs the customer, places, crew and member names of a load without the rights of those modules; gated on module_org_ids('loads')", qaCase: "loadViewsCase" },
+  load_stop_list: { reason: "the stops of a load with their place names and zones for any loads viewer; gated on module_org_ids('loads')", qaCase: "loadViewsCase" },
+  load_event_list: { reason: "status history with the names of current and former members (room_actor_name); gated on module_org_ids('loads')", qaCase: "loadEventNamesCase" },
+  live_truck_list: { reason: "the live map joins trucks, positions, drivers, hours and loads for any dispatch viewer; gated per room on module_org_ids('dispatch')", qaCase: "liveTruckListCase" },
+};
+
+export const CASES = [
+  {
+    table: "catalog (definer functions and views)",
+    module: null,
+    custom: catalogCase,
+  },
+  {
+    table: "organization_members",
+    module: "admin",
+    custom: membersCase,
+  },
+  {
+    table: "audit_log",
+    module: "admin",
+    custom: auditCase,
+  },
+  {
+    table: "user_table_prefs",
+    module: null,
+    custom: prefsCase,
+  },
+  {
+    table: "login_attempts",
+    module: null,
+    custom: loginAttemptsCase,
+  },
+  {
+    table: "invite_claims",
+    module: null,
+    custom: inviteClaimsCase,
+  },
+  {
+    table: "auth.sessions (revocation)",
+    module: null,
+    custom: revocationCase,
+  },
+  // ── Phase 1 Task 1: trucks ──
+  { table: "trucks", module: "trucks", insertRow: truckRow, patch: { notes: "qa" } },
+  { table: "trucks", module: "trucks", custom: trucksUnitNumberCase },
+  { table: "trucks", module: "trucks", custom: trucksRoomScopeCase },
+  // ── end Phase 1 Task 1 ──
+  // ── Phase 1 Task 2: trailers ──
+  { table: "trailers", module: "trailers", insertRow: trailerRow, patch: { notes: "qa" } },
+  { table: "trailers", module: "trailers", custom: trailersRulesCase },
+  { table: "trailers", module: "trailers", custom: trailersRoomScopeCase },
+  // ── end Phase 1 Task 2 ──
+  // ── Phase 1 Task 3: teams and drivers (teams first: drivers reference them; sweep() walks the cases in reverse) ──
+  { table: "teams", module: "drivers", insertRow: teamRow, patch: { name: "QA renamed team" } },
+  { table: "drivers", module: "drivers", insertRow: driverRow, patch: { notes: "qa" } },
+  { table: "drivers", module: "drivers", custom: driversRulesCase },
+  { table: "drivers", module: "drivers", custom: driversReferencesCase },
+  { table: "drivers", module: "drivers", custom: driversViewsCase },
+  { table: "drivers", module: "drivers", custom: driversRoomScopeCase },
+  // ── end Phase 1 Task 3 ──
+  // ── Phase 1 Task 5: customers ──
+  { table: "customers", module: "customers", insertRow: customerRow, patch: { notes: "qa" } },
+  { table: "customers", module: "customers", custom: customersMcNumberCase },
+  { table: "customers", module: "customers", custom: customersRoomScopeCase },
+  // ── end Phase 1 Task 5 ──
+  // ── Phase 1 Task 6: places ──
+  { table: "places", module: "places", insertRow: placeRow, patch: { notes: "qa" } },
+  { table: "places", module: "places", custom: placesChecksCase },
+  { table: "places", module: "places", custom: placesRoomScopeCase },
+  // ── end Phase 1 Task 6 ──
+  // ── Phase 2 Task 1: loads (parents first: sweep() walks the cases in reverse) ──
+  { table: "loads", module: "loads", prepare: loadFixtures, insertRow: loadRow, patch: { notes: "qa" } },
+  { table: "loads", module: "loads", custom: loadNumbersCase, sweep: true },
+  { table: "loads", module: "loads", custom: loadColumnsCase, sweep: true },
+  { table: "loads", module: "loads", custom: loadReferencesCase, sweep: true },
+  { table: "loads", module: "loads", custom: loadViewsCase, sweep: true },
+  { table: "loads", module: "loads", custom: loadRoomScopeCase, sweep: true },
+  // ── Phase 2 Task 3: behaviour ──
+  { table: "loads", module: "loads", custom: loadWorkflowCase, sweep: true },
+  { table: "loads", module: "loads", custom: loadPickersCase, sweep: true },
+  { table: "loads", module: "loads", custom: loadDirectWritesCase, sweep: true },
+  { table: "loads", module: "loads", custom: loadEventNamesCase, sweep: true },
+  { table: "loads", module: "loads", custom: loadConcurrencyCase, sweep: true },
+  // ── Phase 2 Task 3, fix round 1 ──
+  { table: "loads", module: "loads", custom: loadEnteredTimesCase, sweep: true },
+  { table: "loads", module: "loads", custom: loadMalformedRouteCase, sweep: true },
+  // Exploratory fix wave, stream A1 (loads: step times).
+  { table: "loads", module: "loads", custom: loadStepTimeChainCase, sweep: true },
+  { table: "loads", module: "loads", custom: loadReferencesAtSaveCase, sweep: true },
+  { table: "loads", module: "loads", custom: loadFormFixRoundCase, sweep: true },
+  { table: "loads", module: "loads", custom: crewOnLoadCase, sweep: true },
+  { table: "load_stops", module: "loads", prepare: loadFixtures, insertRow: loadStopRow, patch: { notes: "qa" } },
+  { table: "load_charges", module: "loads", prepare: loadFixtures, insertRow: loadChargeRow, patch: { description: "qa" } },
+  { table: "load_status_events", module: "loads", custom: loadEventsCase, sweep: true },
+  { table: "load_documents", module: "loads", custom: loadDocumentsCase, sweep: true },
+  { table: "load_documents", module: "loads", custom: loadStorageCase, sweep: true },
+  { table: "load_number_counters", module: "loads", custom: loadCountersCase, sweep: true },
+  // ── end Phase 2 Task 1 ──
+  // ── Phase 1 Task 4: equipment assignments (last: sweep() walks the cases in reverse, so its rows go before drivers and units) ──
+  { table: "equipment_assignments", module: "drivers", custom: equipmentAssignmentsCase, sweep: true },
+  { table: "equipment_assignments", module: "drivers", custom: equipmentConcurrencyCase, sweep: true },
+  { table: "equipment_assignments", module: "drivers", custom: equipmentRoomScopeCase, sweep: true },
+  { table: "equipment_assignments", module: "drivers", custom: equipmentPeriodConstraintsCase, sweep: true },
+  // ── end Phase 1 Task 4 ──
+
+  // ── Phase 3 Task 1: telematics (last: sweep() walks the cases in reverse, so positions and hours go before trucks and drivers) ──
+  { table: "telematics_connections", module: "admin", custom: telematicsConnectionsCase, sweep: true },
+  { table: "telematics_connections", module: "admin", custom: telematicsSecretsCase, sweep: true },
+  { table: "truck_positions", module: "dispatch", custom: truckPositionsCase, sweep: true },
+  { table: "truck_positions", module: "dispatch", custom: liveTruckListCase, sweep: true },
+  { table: "driver_hos", module: "dispatch", custom: driverHosCase, sweep: true },
+  // ── end Phase 3 Task 1 ──
+  // ── Phase 3 Task 5: sync claims, the room list, archived rooms, whole-valued decimals ──
+  { table: "telematics_connections", module: "admin", custom: telematicsSyncCase, sweep: true },
+  // ── end Phase 3 Task 5 ──
+  // ── Fix wave W3: the load a truck is on; a reset drops the room's positions and hours ──
+  { table: "truck_positions", module: "dispatch", custom: liveTruckLoadRuleCase, sweep: true },
+  { table: "driver_hos", module: "admin", custom: telematicsResetDropsLiveDataCase, sweep: true },
+  // ── end Fix wave W3 ──
+  // ── Fix wave D (stream D, dispatch safety): busy crew and papers on a load, search by every stop, one VIN per live unit ──
+  // No sweep flag: the rows live in tables earlier cases already sweep (loads before units).
+  { table: "loads", module: "loads", custom: crewWarningsCase },
+  { table: "loads", module: "loads", custom: loadStopSearchCase },
+  { table: "trucks", module: "trucks", custom: unitVinCase },
+  // ── end Fix wave D ──
+];
+
+async function memberRow(ctx, orgId, userId) {
+  const { data, error } = await ctx.svc
+    .from("organization_members")
+    .select("*")
+    .eq("organization_id", orgId)
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data;
+}
+
+async function membersCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, rows, count, none } = ctx.expect;
+  const T = "organization_members";
+  const memberA = await memberRow(ctx, A, u.memberA.id);
+  const ownerA = await memberRow(ctx, A, u.ownerA.id);
+  const adminA = await memberRow(ctx, A, u.adminA.id);
+
+  await check("member reads every member of own room", async () =>
+    rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 4));
+  await check("owner B reads 0 members of A", async () =>
+    rows(await u.ownerB.db.from(T).select("id").eq("organization_id", A), 0));
+  await check("owner B cannot insert themselves into A", async () =>
+    denied(await u.ownerB.db.from(T).insert({ organization_id: A, user_id: u.ownerB.id })));
+  await check("owner B cannot insert themselves into A as owner", async () =>
+    denied(await u.ownerB.db.from(T).insert({ organization_id: A, user_id: u.ownerB.id, is_owner: true })));
+  await check("member cannot add someone to own room", async () =>
+    denied(await u.memberA.db.from(T).insert({ organization_id: A, user_id: u.ownerB.id })));
+  await check("member cannot set is_owner on own row", async () => {
+    count(await u.memberA.db.from(T).update({ is_owner: true }, { count: "exact" }).eq("id", memberA.id), 0);
+    if ((await memberRow(ctx, A, u.memberA.id)).is_owner) throw new Error("is_owner changed");
+  });
+  await check("member cannot give themselves admin", async () => {
+    count(
+      await u.memberA.db.from(T).update({ module_access: { admin: "edit" } }, { count: "exact" }).eq("id", memberA.id),
+      0,
+    );
+    const now = await memberRow(ctx, A, u.memberA.id);
+    if (now.module_access.admin) throw new Error("module_access changed");
+  });
+  await check("viewer cannot raise own rights", async () => {
+    count(
+      await u.viewerA.db
+        .from(T)
+        .update({ module_access: { loads: "edit" } }, { count: "exact" })
+        .eq("user_id", u.viewerA.id),
+      0,
+    );
+    const now = await memberRow(ctx, A, u.viewerA.id);
+    if (now.module_access.loads !== "view") throw new Error(`module_access changed: ${JSON.stringify(now.module_access)}`);
+  });
+  await check("admin edits a member's title", async () =>
+    count(await u.adminA.db.from(T).update({ title: "Dispatcher" }, { count: "exact" }).eq("id", memberA.id), 1));
+  await check("admin (not owner) cannot make themselves owner", async () =>
+    denied(await u.adminA.db.from(T).update({ is_owner: true }).eq("id", adminA.id)));
+  await check("admin (not owner) cannot add an owner", async () =>
+    denied(await u.adminA.db.from(T).insert({ organization_id: A, user_id: u.ownerB.id, is_owner: true })));
+  await check("admin (not owner) cannot deactivate or demote an owner", async () => {
+    // A second owner first, so the refusal comes from the owner guard, not the last-owner guard.
+    const viewer = await memberRow(ctx, A, u.viewerA.id);
+    ok(await svc.from(T).update({ is_owner: true }).eq("id", viewer.id));
+    try {
+      denied(await u.adminA.db.from(T).update({ is_active: false }).eq("id", ownerA.id));
+      denied(await u.adminA.db.from(T).update({ is_owner: false }).eq("id", ownerA.id));
+      denied(await u.adminA.db.from(T).update({ title: "Former owner" }).eq("id", ownerA.id));
+    } finally {
+      ok(await svc.from(T).update({ is_owner: false }).eq("id", viewer.id));
+    }
+  });
+  // Memberships are created only by the server with the service key (no insert grant).
+  await check("admin cannot add a member directly", async () => {
+    denied(await u.adminA.db.from(T).insert({ organization_id: A, user_id: u.ownerB.id, module_access: { loads: "view" } }));
+    if (await memberRow(ctx, A, u.ownerB.id)) throw new Error("membership created");
+  });
+  await check("owner cannot add a member directly", async () => {
+    denied(await u.ownerA.db.from(T).insert({ organization_id: A, user_id: u.ownerB.id }));
+    if (await memberRow(ctx, A, u.ownerB.id)) throw new Error("membership created");
+  });
+  await check("platform admin cannot add a member directly", async () =>
+    denied(await u.platform.db.from(T).insert({ organization_id: A, user_id: u.ownerB.id })));
+  await check("owner cannot insert a member into room B", async () =>
+    denied(await u.ownerA.db.from(T).insert({ organization_id: B, user_id: u.memberA.id })));
+  for (const [label, value] of [
+    ["an unknown access level", { loads: "owner" }],
+    ["an array as access level", { loads: ["edit"] }],
+    ["an object as access level", { loads: {} }],
+    ["a boolean as access level", { loads: true }],
+  ]) {
+    await check(`owner cannot store ${label}`, async () =>
+      denied(await u.ownerA.db.from(T).update({ module_access: value }).eq("id", memberA.id), ["23514"]));
+  }
+  await check("owner can store view and edit levels", async () => {
+    count(
+      await u.ownerA.db.from(T).update({ module_access: { loads: "edit", reports: "view" } }, { count: "exact" }).eq("id", memberA.id),
+      1,
+    );
+    ok(await svc.from(T).update({ module_access: {} }).eq("id", memberA.id));
+  });
+  await check("owner makes another member owner", async () => {
+    count(await u.ownerA.db.from(T).update({ is_owner: true }, { count: "exact" }).eq("id", adminA.id), 1);
+    ok(await svc.from(T).update({ is_owner: false }).eq("id", adminA.id));
+  });
+  await check("last owner cannot demote themselves", async () =>
+    denied(await u.ownerA.db.from(T).update({ is_owner: false }).eq("id", ownerA.id), ["23514"]));
+  await check("last owner cannot deactivate themselves", async () =>
+    denied(await u.ownerA.db.from(T).update({ is_active: false }).eq("id", ownerA.id), ["23514"]));
+  await check("service key cannot remove the last owner either", async () => {
+    denied(await svc.from(T).update({ is_owner: false }).eq("id", ownerA.id), ["23514"]);
+    denied(await svc.from(T).delete().eq("id", ownerA.id), ["23514"]);
+  });
+  await check("owner cannot delete a member", async () => {
+    denied(await u.ownerA.db.from(T).delete().eq("id", memberA.id));
+    if (!(await memberRow(ctx, A, u.memberA.id))) throw new Error("row deleted");
+  });
+  await check("owner cannot repoint a membership to another user", async () =>
+    denied(await u.ownerA.db.from(T).update({ user_id: u.ownerB.id }).eq("id", memberA.id)));
+  await check("owner cannot move a member to room B", async () =>
+    denied(await u.ownerA.db.from(T).update({ organization_id: B }).eq("id", memberA.id)));
+  await check("platform admin cannot move a member to room B", async () =>
+    denied(await u.platform.db.from(T).update({ organization_id: B }).eq("id", memberA.id)));
+  await check("service key cannot move a member to room B (prevent_org_change)", async () =>
+    denied(await svc.from(T).update({ organization_id: B }).eq("id", memberA.id)));
+  await check("platform admin edits a member of a room they are not in", async () =>
+    count(await u.platform.db.from(T).update({ title: "Driver manager" }, { count: "exact" }).eq("id", memberA.id), 1));
+  await check("anon reads nothing", async () => none(await anon.from(T).select("id")));
+  await memberRightsChecks(ctx);
+}
+
+// Team settings (Task 7): direct PostgREST attacks on members and rights that
+// the server actions must never be the only defence against. Every temporary
+// change is undone in `finally`, so later sections see the original users.
+async function memberRightsChecks(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const { denied, ok, rows, count } = ctx.expect;
+  const T = "organization_members";
+  const memberA = await memberRow(ctx, A, u.memberA.id);
+  const ownerA = await memberRow(ctx, A, u.ownerA.id);
+  const adminA = await memberRow(ctx, A, u.adminA.id);
+  const viewerA = await memberRow(ctx, A, u.viewerA.id);
+  const ownerB = await memberRow(ctx, B, u.ownerB.id);
+  const unchanged = async (row, what) => {
+    const now = await memberRow(ctx, row.organization_id, row.user_id);
+    for (const k of ["is_owner", "is_active", "title"]) if (now[k] !== row[k]) throw new Error(`${what}: ${k} changed to ${JSON.stringify(now[k])}`);
+    if (JSON.stringify(now.module_access) !== JSON.stringify(row.module_access)) throw new Error(`${what}: module_access changed to ${JSON.stringify(now.module_access)}`);
+  };
+
+  await check("member without admin cannot update their own row (title, active)", async () => {
+    count(await u.memberA.db.from(T).update({ title: "Self-titled" }, { count: "exact" }).eq("id", memberA.id), 0);
+    count(await u.memberA.db.from(T).update({ is_active: false }, { count: "exact" }).eq("id", memberA.id), 0);
+    await unchanged(memberA, "member row");
+  });
+  await check("member without admin cannot update anyone else's row", async () => {
+    count(await u.memberA.db.from(T).update({ title: "Forged" }, { count: "exact" }).eq("id", ownerA.id), 0);
+    count(await u.memberA.db.from(T).update({ is_active: false }, { count: "exact" }).eq("id", adminA.id), 0);
+    count(await u.viewerA.db.from(T).update({ module_access: {} }, { count: "exact" }).eq("organization_id", A), 0);
+    await unchanged(ownerA, "owner row");
+    await unchanged(adminA, "admin row");
+  });
+  await check("admin of A cannot read or touch a member of room B by id", async () => {
+    rows(await u.adminA.db.from(T).select("id").eq("id", ownerB.id), 0);
+    count(await u.adminA.db.from(T).update({ title: "Hijacked" }, { count: "exact" }).eq("id", ownerB.id), 0);
+    count(await u.adminA.db.from(T).update({ module_access: {} }, { count: "exact" }).eq("id", ownerB.id), 0);
+    count(await u.ownerA.db.from(T).update({ is_active: false }, { count: "exact" }).eq("id", ownerB.id), 0);
+    await unchanged(ownerB, "room B owner");
+  });
+  await check("admin (not owner) cannot remove the last owner directly", async () => {
+    denied(await u.adminA.db.from(T).update({ is_active: false }).eq("id", ownerA.id), ["23514", "42501"]);
+    denied(await u.adminA.db.from(T).update({ is_owner: false }).eq("id", ownerA.id), ["23514", "42501"]);
+    await unchanged(ownerA, "owner row");
+  });
+  await check("admin (not owner) cannot make a roommate owner", async () => {
+    denied(await u.adminA.db.from(T).update({ is_owner: true }).eq("id", memberA.id));
+    await unchanged(memberA, "member row");
+  });
+
+  await check("a viewer of admin (admin: view) cannot edit members or raise their own rights", async () => {
+    ok(await svc.from(T).update({ module_access: { ...viewerA.module_access, admin: "view" } }).eq("id", viewerA.id));
+    try {
+      count(await u.viewerA.db.from(T).update({ title: "Promoted" }, { count: "exact" }).eq("id", memberA.id), 0);
+      count(await u.viewerA.db.from(T).update({ module_access: { admin: "edit" } }, { count: "exact" }).eq("id", viewerA.id), 0);
+      count(await u.viewerA.db.from(T).update({ is_owner: true }, { count: "exact" }).eq("id", viewerA.id), 0);
+      const now = await memberRow(ctx, A, u.viewerA.id);
+      if (now.module_access.admin !== "view" || now.is_owner) throw new Error(`rights changed: ${JSON.stringify(now)}`);
+      await unchanged(memberA, "member row");
+    } finally {
+      ok(await svc.from(T).update({ module_access: viewerA.module_access }).eq("id", viewerA.id));
+    }
+  });
+
+  await check("a deactivated admin can neither edit members nor re-activate themselves", async () => {
+    ok(await svc.from(T).update({ is_active: false }).eq("id", adminA.id));
+    try {
+      count(await u.adminA.db.from(T).update({ title: "Still here" }, { count: "exact" }).eq("id", memberA.id), 0);
+      count(await u.adminA.db.from(T).update({ is_active: true }, { count: "exact" }).eq("id", adminA.id), 0);
+      rows(await u.adminA.db.from(T).select("id").eq("organization_id", A), 0);
+      if ((await memberRow(ctx, A, u.adminA.id)).is_active) throw new Error("admin re-activated");
+      await unchanged(memberA, "member row");
+    } finally {
+      ok(await svc.from(T).update({ is_active: true }).eq("id", adminA.id));
+    }
+  });
+
+  await check("crafted module_access shapes are rejected, not stored", async () => {
+    for (const value of [{ admin: "owner" }, { admin: "EDIT" }, { loads: null }, ["admin"], "edit"]) {
+      denied(await u.adminA.db.from(T).update({ module_access: value }).eq("id", memberA.id), ["23514"]);
+    }
+    await unchanged(memberA, "member row");
+  });
+
+  await check("a deactivated member loses every member row and can rejoin only through an admin", async () => {
+    ok(await svc.from(T).update({ is_active: false }).eq("id", memberA.id));
+    try {
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 0);
+      count(await u.memberA.db.from(T).update({ is_active: true }, { count: "exact" }).eq("id", memberA.id), 0);
+      if ((await memberRow(ctx, A, u.memberA.id)).is_active) throw new Error("member re-activated themselves");
+      count(await u.adminA.db.from(T).update({ is_active: true }, { count: "exact" }).eq("id", memberA.id), 1);
+    } finally {
+      ok(await svc.from(T).update({ is_active: true }).eq("id", memberA.id));
+    }
+  });
+
+  // The directory function (migration 0001c) is scoped to the room asked for.
+  await check("team_auth_directory returns only members of the room asked for", async () => {
+    const res = await svc.rpc("team_auth_directory", { p_org: A, p_user_ids: [u.ownerA.id, u.ownerB.id, u.platform.id] });
+    ok(res);
+    const ids = res.data.map((r) => r.user_id);
+    if (ids.length !== 1 || ids[0] !== u.ownerA.id) throw new Error(`got ${JSON.stringify(ids)}`);
+    const keys = Object.keys(res.data[0]).sort().join(",");
+    if (keys !== "claim_state,email,full_name,in_other_room,is_platform_admin,last_sign_in_at,user_id") throw new Error(`unexpected columns ${keys}`);
+    if (res.data[0].claim_state !== "none") throw new Error(`a seeded account has a claim: ${res.data[0].claim_state}`);
+  });
+  await check("auth_user_by_email: case-insensitive, null for an unknown email", async () => {
+    const { data: user } = await svc.auth.admin.getUserById(u.ownerA.id);
+    const res = await svc.rpc("auth_user_by_email", { p_email: `  ${user.user.email.toUpperCase()} ` });
+    ok(res);
+    if (res.data !== u.ownerA.id) throw new Error(JSON.stringify(res.data));
+    const nobody = await svc.rpc("auth_user_by_email", { p_email: "nobody-qa-rls@example.test" });
+    ok(nobody);
+    if (nobody.data !== null) throw new Error(JSON.stringify(nobody.data));
+  });
+}
+
+// Invite claims (migration 0001c): service key only. Signed-in users (ordinary,
+// owner, platform admin) and anon can neither read nor write the table nor run
+// the invite functions; each refusal is a permission error (42501). The invite
+// flow itself is exercised by scripts/qa-invites.ts.
+async function inviteClaimsCase(ctx) {
+  const { svc, anon, A, u, check } = ctx;
+  const { denied, ok } = ctx.expect;
+  const T = "invite_claims";
+  const email = `qa-rls-claim-${Date.now()}@example.test`;
+  const seeded = await svc.from(T).insert({ email, organization_id: A }).select("id").single();
+  ok(seeded);
+  try {
+    const fns = [
+      ["auth_user_by_email", { p_email: email }],
+      ["team_auth_directory", { p_org: A, p_user_ids: [u.ownerA.id] }],
+      ["invite_account_state", { p_email: email, p_user_id: null }],
+      ["invite_issue", { p_user_id: u.ownerA.id, p_org: A, p_by: u.ownerA.id, p_actor: "platform", p_purpose: "invite", p_link_hash: "0".repeat(64) }],
+      ["invite_prepare", { p_link_hash: "0".repeat(64), p_min_age_s: 0, p_max_age_s: 1 }],
+      ["invite_finish", { p_link_hash: "0".repeat(64), p_min_age_s: 0, p_max_age_s: 1 }],
+      ["invite_bind_session", { p_user_id: u.ownerA.id, p_session_id: u.ownerA.id }],
+      ["invite_enroll_check", { p_user_id: u.ownerA.id, p_session_id: u.ownerA.id }],
+      ["invite_enroll", { p_user_id: u.ownerA.id, p_session_id: u.ownerA.id }],
+      ["invite_end_sessions", { p_user_id: u.ownerA.id }],
+      ["invite_random_password", { p_user_id: u.ownerA.id }],
+      ["invite_strip_routes", { p_user_id: u.ownerA.id }],
+      // Deactivation with the claim's link (W1a item 4): service key only.
+      ["member_deactivate", { p_org: A, p_member_id: u.ownerA.id, p_expected_updated_at: new Date().toISOString(), p_by: u.ownerA.id }],
+      // The audit mapping is internal to record_audit_event.
+      ["audit_required_rights", { p_entity_type: "truck", p_action: "update" }],
+      // The platform's cross-room list (0001d): service key only, a platform admin's own client included.
+      ["platform_room_list", { p_archived: false, p_q: "", p_sort: "name", p_desc: false, p_limit: 50, p_offset: 0 }],
+    ];
+    for (const [who, db] of [["member", u.memberA.db], ["owner", u.ownerA.db], ["platform admin", u.platform.db], ["anon", anon]]) {
+      await check(`${who} cannot read invite_claims or its fingerprint column`, async () => {
+        denied(await db.from(T).select("id"));
+        denied(await db.from(T).select("link_hash"));
+      });
+      await check(`${who} cannot insert into invite_claims`, async () => denied(await db.from(T).insert({ email: `x-${email}`, organization_id: A })));
+      await check(`${who} cannot update invite_claims`, async () => denied(await db.from(T).update({ link_hash: "0".repeat(64) }).eq("id", seeded.data.id)));
+      await check(`${who} cannot delete from invite_claims`, async () => denied(await db.from(T).delete().eq("id", seeded.data.id)));
+      await check(`${who} cannot execute the invite and lookup functions`, async () => {
+        for (const [fn, args] of fns) denied(await db.rpc(fn, args));
+      });
+    }
+    await check("the claim is untouched after the refused calls", async () => {
+      const r = await svc.from(T).select("link_hash, user_id, organization_id").eq("id", seeded.data.id).single();
+      ok(r);
+      if (r.data.link_hash !== null || r.data.user_id !== null || r.data.organization_id !== A) throw new Error("claim changed");
+    });
+    await check("a second claim for the same email is refused (unique)", async () =>
+      denied(await svc.from(T).insert({ email, organization_id: A }), ["23505"]));
+    await check("a link hash needs a bound user and an issue time, and must be a sha256", async () => {
+      denied(await svc.from(T).update({ link_hash: "a".repeat(64) }).eq("id", seeded.data.id), ["23514"]);
+      denied(await svc.from(T).update({ link_hash: "not-a-hash" }).eq("id", seeded.data.id), ["23514"]);
+    });
+    await check("an email that is not normalised is rejected", async () =>
+      denied(await svc.from(T).insert({ email: ` Mixed-${email.toUpperCase()}`, organization_id: A }), ["23514"]));
+    await check("service key cannot move a claim to another room (prevent_org_change)", async () =>
+      denied(await svc.from(T).update({ organization_id: ctx.B }).eq("id", seeded.data.id)));
+  } finally {
+    await svc.from(T).delete().eq("id", seeded.data.id);
+  }
+}
+
+// The live catalog (fix round 1, review I4): what src/lib/qa/migrations.test.ts
+// asserts from the migrations' text, asserted on the database itself. Read as
+// the local superuser inside the stack's own container (the stack is checked
+// to be the one the API URL belongs to, as scripts/qa-invites.ts does).
+function catalogSql(statement) {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
+  const stack = resolveStack({ env: process.env, cwd: process.cwd(), repoRoot: process.cwd() });
+  let port = null;
+  if (!stackMismatch(stack, url, stack.dbPort)) {
+    try {
+      port = publishedPort(execFileSync("docker", ["port", stack.dbContainer, "5432/tcp"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
+    } catch {
+      port = null;
+    }
+  }
+  const problem = stackMismatch(stack, url, port);
+  if (problem) throw new Error(problem);
+  return execFileSync("docker", ["exec", "-i", stack.dbContainer, "psql", "-U", "supabase_admin", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-Atq", "-c", statement], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+}
+
+async function catalogCase(ctx) {
+  const { check } = ctx;
+  const lines = (statement) => catalogSql(statement).split("\n").filter(Boolean);
+  await check("no security definer function in public without search_path exactly '' (and there are some)", async () => {
+    const bad = lines(`select p.oid::regprocedure::text from pg_proc p
+                        where p.pronamespace = 'public'::regnamespace and p.prosecdef
+                          and not (coalesce(p.proconfig, '{}') @> array['search_path=""'])`);
+    if (bad.length) throw new Error(bad.join(", "));
+    const other = lines(`select p.oid::regprocedure::text from pg_proc p
+                          where p.pronamespace = 'public'::regnamespace
+                            and exists (select 1 from unnest(coalesce(p.proconfig, '{}')) c where c like 'search_path=%' and c <> 'search_path=""')`);
+    if (other.length) throw new Error(`a search_path other than '': ${other.join(", ")}`);
+    if (Number(catalogSql("select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prosecdef")) < 20) throw new Error("too few definer functions: the query reads the wrong database");
+  });
+  await check("no view or materialized view in public without security_invoker = true outside the owner-rights allow-list", async () => {
+    const allow = Object.keys(OWNER_RIGHTS_VIEWS).map((v) => `'${v}'`).join(", ");
+    const bad = lines(`select c.relname from pg_class c
+                        where c.relnamespace = 'public'::regnamespace and c.relkind in ('v', 'm')
+                          and not (coalesce(c.reloptions, '{}') @> array['security_invoker=true'])
+                          and c.relname not in (${allow})`);
+    if (bad.length) throw new Error(bad.join(", "));
+    const listed = lines(`select c.relname from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'v' and c.relname in (${allow})`);
+    if (listed.length !== Object.keys(OWNER_RIGHTS_VIEWS).length) throw new Error(`allow-listed views missing: ${listed.join(", ")}`);
+  });
+}
+
+// The audit log (final review A-I2): no client inserts into audit_log; rows are
+// written by record_audit_event, which takes the actor from the session and
+// asks for the right the recorded entity needs (audit_required_rights).
+// One entity of each family the app records, with the right that guards it.
+const AUDIT_FAMILIES = [
+  { entity: "truck", action: "update", module: "trucks" },
+  { entity: "trailer", action: "update", module: "trailers" },
+  { entity: "driver", action: "equipment_assigned", module: "drivers" },
+  { entity: "team", action: "update", module: "drivers" },
+  { entity: "customer", action: "update", module: "customers" },
+  { entity: "place", action: "update", module: "places" },
+  { entity: "load", action: "advance", module: "loads" },
+  { entity: "load", action: "billing_status", module: "accounting" },
+  { entity: "member", action: "member.updated", module: "admin" },
+  { entity: "organization", action: "organization.updated", module: "admin" },
+  { entity: "telematics_connection", action: "update", module: "admin" },
+];
+/** A refusal whose message is exactly the stable code `want`. */
+function auditRefused(res, want) {
+  if (!res.error) throw new Error(`expected ${want}, got success`);
+  if (res.error.message !== want) throw new Error(`expected ${want}, got ${res.error.code} ${res.error.message}`);
+}
+
+async function auditCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, rows, atLeast, none } = ctx.expect;
+  const T = "audit_log";
+  const row = (orgId, actorId, extra = {}) => ({
+    organization_id: orgId,
+    entity_type: "truck",
+    entity_id: null,
+    action: "qa.check",
+    actor_id: actorId,
+    payload: { by: "qa-rls" },
+    ...extra,
+  });
+  const record = (db, orgId, f, extra = {}) =>
+    db.rpc("record_audit_event", { p_org: orgId, p_entity_type: f.entity, p_entity_id: null, p_action: f.action, p_payload: { by: "qa-rls" }, ...extra });
+  const marker = () => `qa-${Math.random().toString(16).slice(2)}`;
+  /** The one row written with payload marker `m`: its actor and room. */
+  const written = async (m) => loadMust(await svc.from(T).select("actor_id, organization_id, entity_type, action").eq("payload->>m", m), "read audit row");
+
+  for (const [who, db, actor] of [["member", u.memberA.db, u.memberA.id], ["owner", u.ownerA.db, u.ownerA.id], ["platform admin", u.platform.db, u.platform.id]]) {
+    await check(`${who} cannot insert into audit_log directly (as themselves, in their own room)`, async () => denied(await db.from(T).insert(row(A, actor))));
+  }
+  await check("member cannot append as another user", async () => denied(await u.memberA.db.from(T).insert(row(A, u.ownerA.id))));
+  await check("owner B cannot append into room A", async () => denied(await u.ownerB.db.from(T).insert(row(A, u.ownerB.id))));
+  await check("anon cannot append", async () => denied(await anon.from(T).insert(row(A, null))));
+
+  // Each family: no rights, view only, another room's owner → forbidden; the owner → one row, actor = caller.
+  for (const f of AUDIT_FAMILIES) {
+    await check(`record_audit_event ${f.entity}/${f.action}: member without rights, viewer and room B's owner are refused`, async () => {
+      auditRefused(await record(u.memberA.db, A, f), "forbidden");
+      auditRefused(await record(u.viewerA.db, A, f), "forbidden");
+      auditRefused(await record(u.ownerB.db, A, f), "forbidden");
+      auditRefused(await record(u.memberA.db, B, f), "forbidden");
+    });
+    await check(`record_audit_event ${f.entity}/${f.action}: the owner writes one row as himself`, async () => {
+      const m = marker();
+      ok(await record(u.ownerA.db, A, f, { p_payload: { m } }));
+      const r = await written(m);
+      if (r.length !== 1 || r[0].actor_id !== u.ownerA.id || r[0].organization_id !== A || r[0].entity_type !== f.entity || r[0].action !== f.action) throw new Error(JSON.stringify(r));
+    });
+  }
+
+  // The right itself, one module at a time (member A's rights changed per step).
+  const asMemberWith = async (access, f, want) => {
+    await setMemberAAccess(ctx, access);
+    const res = await record(u.memberA.db, A, f, { p_payload: { m: marker() } });
+    if (want === "ok") ok(res);
+    else auditRefused(res, want);
+  };
+  try {
+    await check("a member with trucks: edit records a truck and nothing of another module", async () => {
+      await asMemberWith({ trucks: "edit" }, AUDIT_FAMILIES[0], "ok");
+      for (const f of AUDIT_FAMILIES.slice(1)) await asMemberWith({ trucks: "edit" }, f, "forbidden");
+    });
+    await check("each family is accepted from a member holding exactly its edit right", async () => {
+      for (const f of AUDIT_FAMILIES.filter((x) => x.module !== "accounting")) await asMemberWith({ [f.module]: "edit" }, f, "ok");
+    });
+    await check("a load's billing status needs accounting edit and loads view; loads edit alone is refused", async () => {
+      const billing = AUDIT_FAMILIES.find((x) => x.action === "billing_status");
+      await asMemberWith({ loads: "view", accounting: "edit" }, billing, "ok");
+      await asMemberWith({ loads: "edit" }, billing, "forbidden");
+      await asMemberWith({ accounting: "edit" }, billing, "forbidden");
+      await asMemberWith({ loads: "edit", accounting: "view" }, billing, "forbidden");
+    });
+    await check("a deactivated member with the right is refused", async () => {
+      await setMemberAAccess(ctx, { trucks: "edit" });
+      loadMust(await svc.from("organization_members").update({ is_active: false }).eq("organization_id", A).eq("user_id", u.memberA.id).select("id").single(), "deactivate");
+      try {
+        auditRefused(await record(u.memberA.db, A, AUDIT_FAMILIES[0]), "forbidden");
+      } finally {
+        await svc.from("organization_members").update({ is_active: true }).eq("organization_id", A).eq("user_id", u.memberA.id);
+      }
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+
+  await check("the admin (admin: edit) records a member change", async () => ok(await record(u.adminA.db, A, AUDIT_FAMILIES.find((x) => x.entity === "member"))));
+  await check("a platform admin outside the room records as himself", async () => {
+    const m = marker();
+    ok(await record(u.platform.db, A, AUDIT_FAMILIES.find((x) => x.entity === "load"), { p_payload: { m } }));
+    const r = await written(m);
+    if (r.length !== 1 || r[0].actor_id !== u.platform.id) throw new Error(JSON.stringify(r));
+  });
+  await check("an archived room: refused to its owner and to a platform admin (as before: only the service key writes there)", async () => {
+    ok(await svc.from("organizations").update({ archived_at: new Date().toISOString() }).eq("id", B));
+    try {
+      auditRefused(await record(u.ownerB.db, B, AUDIT_FAMILIES[0]), "forbidden");
+      auditRefused(await record(u.platform.db, B, AUDIT_FAMILIES[0]), "forbidden");
+    } finally {
+      ok(await svc.from("organizations").update({ archived_at: null }).eq("id", B));
+    }
+  });
+  await check("an unknown entity type is refused, even to the owner", async () => {
+    auditRefused(await record(u.ownerA.db, A, { entity: "qa", action: "qa.check" }), "invalid_input");
+    auditRefused(await record(u.ownerA.db, A, { entity: "TRUCK", action: "update" }), "invalid_input");
+  });
+  await check("oversize or malformed values are refused: entity type and action over 64 characters, a payload over 32 KB or not an object", async () => {
+    const truck = AUDIT_FAMILIES[0];
+    auditRefused(await record(u.ownerA.db, A, { entity: "truck", action: "a".repeat(65) }), "invalid_input");
+    auditRefused(await record(u.ownerA.db, A, { entity: "t".repeat(65), action: "update" }), "invalid_input");
+    auditRefused(await record(u.ownerA.db, A, { entity: "truck", action: "" }), "invalid_input");
+    auditRefused(await record(u.ownerA.db, A, truck, { p_payload: { big: "x".repeat(33 * 1024) } }), "invalid_input");
+    auditRefused(await record(u.ownerA.db, A, truck, { p_payload: ["x"] }), "invalid_input");
+    auditRefused(await record(u.ownerA.db, A, truck, { p_payload: "x" }), "invalid_input");
+    ok(await record(u.ownerA.db, A, truck, { p_payload: { fits: "x".repeat(30 * 1024) } }));
+  });
+  // Fix round 1 (review I3): only the actions the app records, per entity type.
+  await check("only the actions the app records are accepted: free text, near misses, odd characters and another type's action are refused, even to the owner", async () => {
+    for (const action of ["a".repeat(64), "Sold to Acme for $1", "billing_status ", "Billing_status", "x.billing_status", "billing_status\u200b", "update\u202e",
+      "UPDATE", "__proto__", "constructor", "toString", "*", "qa.check", "member.updated", "equipment_assigned", "advance"]) {
+      auditRefused(await record(u.ownerA.db, A, { entity: "truck", action }), "invalid_input");
+    }
+    auditRefused(await record(u.ownerA.db, A, { entity: "load", action: "archive" }), "invalid_input");
+    auditRefused(await record(u.ownerA.db, A, { entity: "member", action: "update" }), "invalid_input");
+    for (const action of ["create", "update", "archive", "restore"]) ok(await record(u.ownerA.db, A, { entity: "truck", action }));
+  });
+  // Fix round 2, ruling 2: an update's changes are column-style keys with {from, to} pairs; nothing else is stored.
+  await check("record_audit_event refuses a changes object with keys that are not column names or values that are not {from, to} pairs", async () => {
+    const pair = { from: "not_ready", to: "paid" };
+    for (const changes of [
+      { "billing status from Not ready to Paid": 1 },
+      { billing_status_from_Not_ready_to_Paid: 1 },
+      { "billing_status ": pair },
+      { " billing_status": pair },
+      { Billing_status: pair },
+      { "1status": pair },
+      { "_status": pair },
+      { "billing-status": pair },
+      { "billing.status": pair },
+      { "billing_status\u200b": pair },
+      { ["a".repeat(64)]: pair },
+      { notes: 1 },
+      { notes: "x" },
+      { notes: null },
+      { notes: [1, 2] },
+      { notes: { from: 1 } },
+      { notes: { to: 1 } },
+      { notes: { from: 1, to: 2, note: "Paid in full" } },
+    ]) {
+      auditRefused(await record(u.ownerA.db, A, { entity: "load", action: "update" }, { p_payload: { changes } }), "invalid_input");
+    }
+    for (const changes of [[], "x", 1, null]) auditRefused(await record(u.ownerA.db, A, { entity: "truck", action: "update" }, { p_payload: { changes } }), "invalid_input");
+    ok(await record(u.ownerA.db, A, { entity: "load", action: "update" }, { p_payload: { changes: { notes: { from: null, to: "x" }, stops: { from: 2, to: 3 }, ["a".repeat(63)]: { from: 1, to: 2 } } } }));
+    ok(await record(u.ownerA.db, A, { entity: "load", action: "update" }, { p_payload: { changes: {}, charges_reordered: true } }));
+    ok(await record(u.ownerA.db, A, { entity: "truck", action: "archive" }, { p_payload: {} }));
+  });
+
+  await check("a loads editor without accounting is refused billing_status and its near misses", async () => {
+    await setMemberAAccess(ctx, { loads: "edit" });
+    try {
+      for (const action of ["billing_status", "billing_status ", "Billing_status", "x.billing_status"]) {
+        const res = await record(u.memberA.db, A, { entity: "load", action });
+        if (!res.error || !["forbidden", "invalid_input"].includes(res.error.message)) throw new Error(`${action}: ${res.error?.message ?? "accepted"}`);
+      }
+      ok(await record(u.memberA.db, A, { entity: "load", action: "advance" }));
+    } finally {
+      await setMemberAAccess(ctx, {});
+    }
+  });
+  await check("the table itself refuses an oversize action or payload, from the service key too", async () => {
+    denied(await svc.from(T).insert(row(A, u.ownerA.id, { action: "a".repeat(65) })), ["23514"]);
+    denied(await svc.from(T).insert(row(A, u.ownerA.id, { entity_type: "t".repeat(65) })), ["23514"]);
+    denied(await svc.from(T).insert(row(A, u.ownerA.id, { payload: { big: "x".repeat(33 * 1024) } })), ["23514"]);
+    denied(await svc.from(T).insert(row(A, u.ownerA.id, { payload: ["x"] })), ["23514"]);
+    denied(await svc.from(T).insert(row(A, u.ownerA.id, { payload: "x" })), ["23514"]);
+  });
+  await check("anon cannot call record_audit_event", async () => denied(await record(anon, A, AUDIT_FAMILIES[0])));
+  await check("member without admin reads 0 audit rows", async () =>
+    rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 0));
+  await check("viewer reads 0 audit rows", async () =>
+    rows(await u.viewerA.db.from(T).select("id").eq("organization_id", A), 0));
+  await check("owner reads the room's audit rows", async () =>
+    atLeast(await u.ownerA.db.from(T).select("id").eq("organization_id", A), 1));
+  await check("admin reads the room's audit rows", async () =>
+    atLeast(await u.adminA.db.from(T).select("id").eq("organization_id", A), 1));
+  await check("owner B reads 0 audit rows of A", async () =>
+    rows(await u.ownerB.db.from(T).select("id").eq("organization_id", A), 0));
+
+  // A row written by the server, so the checks below do not depend on the ones above.
+  const { data: one, error } = await svc.from(T).insert(row(A, u.ownerA.id)).select("id").single();
+  if (error) throw new Error(`seed audit row: ${error.message}`);
+  await check("owner cannot update an audit row", async () =>
+    denied(await u.ownerA.db.from(T).update({ action: "qa.forged" }).eq("id", one.id)));
+  await check("owner cannot delete an audit row", async () => {
+    denied(await u.ownerA.db.from(T).delete().eq("id", one.id));
+    rows(await svc.from(T).select("id").eq("id", one.id), 1);
+  });
+  await check("service key cannot move an audit row to room B (prevent_org_change)", async () =>
+    denied(await svc.from(T).update({ organization_id: B }).eq("id", one.id)));
+  await check("platform admin cannot append as another user", async () =>
+    denied(await u.platform.db.from(T).insert(row(A, u.ownerA.id))));
+  await check("platform admin reads audit of a room they are not in", async () =>
+    atLeast(await u.platform.db.from(T).select("id").eq("actor_id", u.platform.id).eq("organization_id", A), 1));
+  await check("anon reads nothing", async () => none(await anon.from(T).select("id")));
+
+  await auditFeedChecks(ctx);
+}
+
+// The Changes feed (final review B-I4 / C-I3): audit_entity_feed names the
+// actor by the rule of load_event_list (room_actor_name): a current or former
+// member of the room by name, anyone else (a platform admin outside the room)
+// as "Platform support". Room admins only, bound to p_org.
+async function auditFeedChecks(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const entity = "00000000-0000-4000-8000-0000000a0d17";
+  const feed = (db, orgId = A) => db.rpc("audit_entity_feed", { p_org: orgId, p_entity_type: "truck", p_entity_id: entity, p_limit: 20 });
+  // The writer is marked in the payload (only the app's actions are accepted, so every row is an "update").
+  const write = (db, who) => db.rpc("record_audit_event", { p_org: A, p_entity_type: "truck", p_entity_id: entity, p_action: "update", p_payload: { qa: who } });
+  await setMemberAAccess(ctx, { trucks: "edit" });
+  try {
+    await check("audit_entity_feed: a member with trucks: edit, a platform admin and the owner record a truck change", async () => {
+      loadMust(await write(u.memberA.db, "feed.member"), "member writes");
+      loadMust(await write(u.platform.db, "feed.platform"), "platform admin writes");
+      loadMust(await write(u.ownerA.db, "feed.owner"), "owner writes");
+    });
+    const names = async (db) => Object.fromEntries(loadMust(await feed(db), "feed").map((r) => [r.payload.qa, r.actor_name]));
+    await check("audit_entity_feed: names of members, Platform support for a platform admin outside the room", async () => {
+      const n = await names(u.ownerA.db);
+      if (n["feed.member"] !== "QA Member A" || n["feed.owner"] !== "QA Owner A" || n["feed.platform"] !== "Platform support") throw new Error(JSON.stringify(n));
+    });
+    await check("audit_entity_feed: a former (deactivated) member keeps their name for the room admin", async () => {
+      loadMust(await svc.from("organization_members").update({ is_active: false }).eq("organization_id", A).eq("user_id", u.memberA.id).select("id").single(), "deactivate");
+      try {
+        const n = await names(u.adminA.db);
+        if (n["feed.member"] !== "QA Member A") throw new Error(JSON.stringify(n));
+      } finally {
+        await svc.from("organization_members").update({ is_active: true }).eq("organization_id", A).eq("user_id", u.memberA.id);
+      }
+    });
+    await check("audit_entity_feed: newest first, at most p_limit rows, no actor id handed out", async () => {
+      const r = loadMust(await u.ownerA.db.rpc("audit_entity_feed", { p_org: A, p_entity_type: "truck", p_entity_id: entity, p_limit: 2 }), "feed");
+      if (r.length !== 2 || r[0].payload.qa !== "feed.owner" || r[0].action !== "update" || "actor_id" in r[0]) throw new Error(JSON.stringify(r));
+    });
+    await check("audit_entity_feed: nothing for a member without admin, a viewer, room B's owner, or with p_org B", async () => {
+      for (const db of [u.memberA.db, u.viewerA.db, u.ownerB.db]) ctx.expect.rows(await feed(db), 0);
+      ctx.expect.rows(await feed(u.ownerA.db, B), 0);
+      ctx.expect.rows(await feed(u.ownerB.db, B), 0);
+    });
+    await check("room_actor_name: a member's name only for the room's loads viewers and admins", async () => {
+      if (loadMust(await u.viewerA.db.rpc("room_actor_name", { p_org: A, p_user: u.memberA.id }), "viewer") !== "QA Member A") throw new Error("viewer");
+      if (loadMust(await u.memberA.db.rpc("room_actor_name", { p_org: A, p_user: u.ownerA.id }), "member without loads") !== null) throw new Error("member without rights read a name");
+      if (loadMust(await u.ownerB.db.rpc("room_actor_name", { p_org: A, p_user: u.ownerA.id }), "owner B") !== null) throw new Error("owner B read a name of A");
+    });
+    await check("anon cannot call audit_entity_feed or room_actor_name", async () => {
+      ctx.expect.denied(await feed(ctx.anon));
+      ctx.expect.denied(await ctx.anon.rpc("room_actor_name", { p_org: A, p_user: u.ownerA.id }));
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+}
+
+async function prefsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, rows, count, none } = ctx.expect;
+  const T = "user_table_prefs";
+  const pref = (userId, orgId, key = "loads.list") => ({
+    user_id: userId,
+    organization_id: orgId,
+    table_key: key,
+    columns: [{ key: "load_number", visible: true }],
+  });
+
+  await check("member saves own prefs in own room", async () => ok(await u.memberA.db.from(T).insert(pref(u.memberA.id, A))));
+  await check("member reads own prefs", async () => rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 1));
+  await check("member updates own prefs", async () =>
+    count(await u.memberA.db.from(T).update({ columns: [] }, { count: "exact" }).eq("organization_id", A), 1));
+  await check("member cannot save prefs for another user", async () =>
+    denied(await u.memberA.db.from(T).insert(pref(u.ownerA.id, A, "other"))));
+  await check("member cannot save prefs in room B", async () =>
+    denied(await u.memberA.db.from(T).insert(pref(u.memberA.id, B, "other"))));
+  await check("owner of the room reads 0 of another user's prefs", async () =>
+    rows(await u.ownerA.db.from(T).select("id").eq("user_id", u.memberA.id), 0));
+  const memberPrefs = async () => {
+    const { data, error } = await svc.from(T).select("columns").eq("user_id", u.memberA.id).eq("organization_id", A);
+    if (error) throw new Error(error.message);
+    return data;
+  };
+  await check("owner of the room cannot update another user's prefs", async () => {
+    count(await u.ownerA.db.from(T).update({ columns: [{ key: "forged" }] }, { count: "exact" }).eq("user_id", u.memberA.id), 0);
+    const now = await memberPrefs();
+    if (now.length !== 1 || JSON.stringify(now[0].columns).includes("forged")) throw new Error(`prefs changed: ${JSON.stringify(now)}`);
+  });
+  await check("owner of the room cannot delete another user's prefs", async () => {
+    count(await u.ownerA.db.from(T).delete({ count: "exact" }).eq("user_id", u.memberA.id), 0);
+    if ((await memberPrefs()).length !== 1) throw new Error("prefs deleted");
+  });
+  await check("owner B reads 0 prefs of A", async () => rows(await u.ownerB.db.from(T).select("id").eq("organization_id", A), 0));
+  await check("member cannot move own prefs to room B", async () =>
+    denied(await u.memberA.db.from(T).update({ organization_id: B }).eq("user_id", u.memberA.id)));
+  await check("member cannot hand own prefs to another user", async () =>
+    denied(await u.memberA.db.from(T).update({ user_id: u.ownerA.id }).eq("user_id", u.memberA.id)));
+  await check("service key cannot move prefs to room B (prevent_org_change)", async () =>
+    denied(await svc.from(T).update({ organization_id: B }).eq("user_id", u.memberA.id)));
+  await check("platform admin saves own prefs in a room they are not in", async () =>
+    ok(await u.platform.db.from(T).insert(pref(u.platform.id, A))));
+  await check("anon reads nothing", async () => none(await anon.from(T).select("id")));
+  await check("member deletes own prefs", async () =>
+    count(await u.memberA.db.from(T).delete({ count: "exact" }).eq("user_id", u.memberA.id), 1));
+}
+
+// Sign-in limiter (migration 0001b): service key only. Neither a signed-in user
+// (ordinary or platform admin) nor anon may touch the table or call its
+// functions. The reserve step is atomic: concurrent bursts get exactly the limit.
+async function loginAttemptsCase(ctx) {
+  const { svc, anon, u, check } = ctx;
+  const { denied, ok } = ctx.expect;
+  const T = "login_attempts";
+  const run = `qa-rls-${Date.now()}`;
+  const hash = (n) => n.toString(16).padStart(64, "0");
+  const since = () => new Date(Date.now() - 15 * 60_000).toISOString();
+  const reserve = (db, h, ip) => db.rpc("login_attempt_reserve", { p_email_hash: h, p_ip: ip, p_since: since(), p_pair_limit: 8, p_ip_limit: 40 }).single();
+  const cleanup = async (ip) => {
+    const { error } = await svc.from(T).delete().eq("ip", ip);
+    if (error) throw new Error(`clean ${T}: ${error.message}`);
+  };
+
+  const ip0 = `${run}-basic`;
+  try {
+    await check("service key reserves, releases and clears", async () => {
+      const r = await reserve(svc, hash(1), ip0);
+      ok(r);
+      if (!r.data.attempt_id || r.data.refused) throw new Error(JSON.stringify(r.data));
+      ok(await svc.rpc("login_attempt_release", { p_attempt_id: r.data.attempt_id }));
+      const after = await svc.from(T).select("id").eq("ip", ip0);
+      if (after.data.length !== 0) throw new Error(`release left ${after.data.length} rows`);
+      ok(await reserve(svc, hash(1), ip0));
+      ok(await svc.rpc("login_failures_clear", { p_email_hash: hash(1), p_ip: ip0 }));
+      const cleared = await svc.from(T).select("id").eq("ip", ip0);
+      if (cleared.data.length !== 0) throw new Error(`clear left ${cleared.data.length} rows`);
+    });
+    const kept = await reserve(svc, hash(1), ip0);
+
+    for (const [who, db] of [["member", u.memberA.db], ["platform admin", u.platform.db], ["anon", anon]]) {
+      await check(`${who} cannot read the table`, async () => denied(await db.from(T).select("id")));
+      await check(`${who} cannot insert`, async () => denied(await db.from(T).insert({ email_hash: hash(1), ip: ip0 })));
+      await check(`${who} cannot update`, async () => denied(await db.from(T).update({ ip: "x" }).eq("ip", ip0)));
+      await check(`${who} cannot delete`, async () => denied(await db.from(T).delete().eq("ip", ip0)));
+      await check(`${who} cannot call login_attempt_reserve`, async () => denied(await reserve(db, hash(1), ip0)));
+      await check(`${who} cannot call login_attempt_release`, async () =>
+        denied(await db.rpc("login_attempt_release", { p_attempt_id: kept.data.attempt_id })));
+      await check(`${who} cannot call login_failures_clear`, async () =>
+        denied(await db.rpc("login_failures_clear", { p_email_hash: hash(1), p_ip: ip0 })));
+    }
+    await check("the reservation is still there after the refused calls", async () => {
+      const r = await svc.from(T).select("id").eq("ip", ip0);
+      if (r.error || r.data.length !== 1) throw new Error(JSON.stringify(r));
+    });
+  } finally {
+    await cleanup(ip0);
+  }
+
+  // Real concurrency: all calls in flight at once against the local database.
+  const ipPair = `${run}-pair`;
+  try {
+    await check("30 simultaneous reserves for one pair: exactly 8 granted", async () => {
+      const results = await Promise.all(Array.from({ length: 30 }, () => reserve(svc, hash(2), ipPair)));
+      for (const r of results) ok(r);
+      const granted = results.filter((r) => r.data.attempt_id).length;
+      const refused = results.filter((r) => r.data.refused === "pair").length;
+      console.log(`      pair burst: ${granted} granted, ${refused} refused (pair)`);
+      if (granted !== 8 || refused !== 22) throw new Error(`granted ${granted}, refused ${refused}`);
+    });
+  } finally {
+    await cleanup(ipPair);
+  }
+
+  const ipBurst = `${run}-ip`;
+  try {
+    await check("60 simultaneous reserves from one IP, distinct emails: exactly 40 granted", async () => {
+      const results = await Promise.all(Array.from({ length: 60 }, (_, i) => reserve(svc, hash(1000 + i), ipBurst)));
+      for (const r of results) ok(r);
+      const granted = results.filter((r) => r.data.attempt_id).length;
+      const refused = results.filter((r) => r.data.refused === "ip").length;
+      console.log(`      IP burst: ${granted} granted, ${refused} refused (ip)`);
+      if (granted !== 40 || refused !== 20) throw new Error(`granted ${granted}, refused ${refused}`);
+    });
+  } finally {
+    await cleanup(ipBurst);
+  }
+
+  await check("no limiter rows left behind", async () => {
+    const r = await svc.from(T).select("id").like("ip", `${run}%`);
+    if (r.error || r.data.length !== 0) throw new Error(JSON.stringify(r.data ?? r.error));
+  });
+}
+
+// D5: RLS honours revocation at once. An access token stays valid for up to an
+// hour, but verified_uid() answers null when the token's session row is gone or
+// the user is banned, so every policy refuses it immediately. Throwaway users
+// (qa-rls- prefix) so the shared ones keep their sessions.
+async function revocationCase(ctx) {
+  const { svc, A, check } = ctx;
+  const { ok, rows, count } = ctx.expect;
+  const { createClient } = await import("@supabase/supabase-js");
+  const o = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } };
+  const password = `qa-rls-rev-${Date.now()}-pw`;
+  const made = [];
+  const signedIn = async (tag) => {
+    const email = `qa-rls-rev-${tag}-${Date.now()}@example.test`;
+    const { data, error } = await svc.auth.admin.createUser({ email, password, email_confirm: true });
+    if (error) throw new Error(error.message);
+    made.push(data.user.id);
+    ok(await svc.from("organization_members").insert({ organization_id: A, user_id: data.user.id, module_access: { admin: "edit" } }));
+    const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, o);
+    const s = await db.auth.signInWithPassword({ email, password });
+    if (s.error) throw new Error(s.error.message);
+    return { id: data.user.id, db };
+  };
+  const reads = async (db) => (await db.from("organization_members").select("id").eq("organization_id", A)).data?.length ?? 0;
+  const writes = async (db) => (await db.from("organizations").update({ name: `qa-rls revoked ${Date.now()}` }, { count: "exact" }).eq("id", A)).count ?? 0;
+  const roomName = async () => (await svc.from("organizations").select("name").eq("id", A).single()).data.name;
+  try {
+    const normal = await signedIn("normal");
+    const gone = await signedIn("gone");
+    const banned = await signedIn("banned");
+    await check("a normal session reads and is still admitted", async () => {
+      if ((await reads(normal.db)) < 1) throw new Error("normal session reads nothing");
+      rows(await normal.db.rpc("member_org_ids"), 1);
+    });
+    await check("after its session row is deleted, the still-unexpired access token reads and writes nothing", async () => {
+      if ((await reads(gone.db)) < 1) throw new Error("did not read before");
+      // Auth's own global sign-out deletes every session row of the user; the access token itself stays unexpired.
+      const signedOut = await svc.auth.admin.signOut((await gone.db.auth.getSession()).data.session.access_token, "global");
+      if (signedOut.error) throw new Error(signedOut.error.message);
+      const before = await roomName();
+      if ((await reads(gone.db)) !== 0) throw new Error("revoked token still reads members");
+      count({ data: null, error: null, count: await writes(gone.db) }, 0);
+      if ((await roomName()) !== before) throw new Error("revoked token renamed the room");
+      rows(await gone.db.rpc("member_org_ids"), 0);
+    });
+    await check("a banned user's live access token reads and writes nothing", async () => {
+      ok(await svc.auth.admin.updateUserById(banned.id, { ban_duration: "100h" }));
+      const before = await roomName();
+      if ((await reads(banned.db)) !== 0) throw new Error("banned token still reads members");
+      count({ data: null, error: null, count: await writes(banned.db) }, 0);
+      if ((await roomName()) !== before) throw new Error("banned token renamed the room");
+      ok(await svc.auth.admin.updateUserById(banned.id, { ban_duration: "none" }));
+      if ((await reads(banned.db)) < 1) throw new Error("lifting the ban did not restore access");
+    });
+    await check("the normal session is unaffected by the others' revocation", async () => {
+      if ((await reads(normal.db)) < 1) throw new Error("normal session lost access");
+    });
+  } finally {
+    for (const id of made) await svc.auth.admin.deleteUser(id);
+  }
+}
+
+// ── Phase 1 Task 1: trucks ──────────────────────────────────────────────────
+
+let truckSeq = 0;
+/** A fresh unit number on every call: the matrix inserts several trucks per room. */
+function truckRow(orgId) {
+  truckSeq += 1;
+  return { organization_id: orgId, unit_number: `QA-${truckSeq}` };
+}
+
+// Review Focus 1: unit numbers are normalised and unique per room among live
+// trucks; the same number in another room is fine; restoring a truck whose
+// number was reused is refused by the database. Plus the column checks, the
+// missing delete right and the state function's grants.
+async function trucksUnitNumberCase(ctx) {
+  const { anon, A, B, u, check } = ctx;
+  const { denied, ok, count, equals } = ctx.expect;
+  const T = "trucks";
+  const insert = (db, row) => db.from(T).insert(row).select("id").single();
+
+  const first = await insert(u.ownerA.db, { organization_id: A, unit_number: "1041" });
+  await check("owner A inserts unit 1041", async () => ok(first));
+  await check("a second live 1041 in room A is refused", async () =>
+    denied(await insert(u.ownerA.db, { organization_id: A, unit_number: "1041" }), ["23505"]));
+  await check("an untrimmed unit number is refused", async () =>
+    denied(await insert(u.ownerA.db, { organization_id: A, unit_number: " 1041" }), ["23514"]));
+  await check("a lower-case unit number is refused", async () =>
+    denied(await insert(u.ownerA.db, { organization_id: A, unit_number: "t-1041" }), ["23514"]));
+  await check("owner B inserts 1041 in room B", async () => ok(await insert(u.ownerB.db, { organization_id: B, unit_number: "1041" })));
+  await check("archive A's 1041, insert a new 1041, restoring the old one is refused", async () => {
+    count(await u.ownerA.db.from(T).update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 1);
+    ok(await insert(u.ownerA.db, { organization_id: A, unit_number: "1041" }));
+    denied(await u.ownerA.db.from(T).update({ archived_at: null }).eq("id", first.data.id), ["23505"]);
+  });
+  for (const [label, row] of [
+    ["a VIN with an O", { vin: "1FUJHHDR2NLMK123O" }],
+    ["an unknown plate state", { plate_state: "XX" }],
+    ["a lower-case plate state", { plate_state: "il" }],
+    ["an unknown status", { status: "parked" }],
+    ["a negative odometer", { odometer_mi: -1 }],
+  ]) {
+    await check(`${label} is refused`, async () =>
+      denied(await insert(u.ownerA.db, { organization_id: A, unit_number: "QA-CHK", ...row }), ["23514"]));
+  }
+  await check("a valid plate state is accepted", async () =>
+    ok(await insert(u.ownerA.db, { organization_id: A, unit_number: "QA-IL", plate_state: "IL" })));
+  await check("viewer cannot archive", async () =>
+    count(await u.viewerA.db.from(T).update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 0));
+  await check("owner cannot delete a truck", async () => denied(await u.ownerA.db.from(T).delete().eq("id", first.data.id)));
+  await check("owner cannot set created_at or updated_at", async () => {
+    denied(await insert(u.ownerA.db, { organization_id: A, unit_number: "QA-TS", created_at: "2000-01-01T00:00:00Z" }));
+    denied(await u.ownerA.db.from(T).update({ updated_at: "2000-01-01T00:00:00Z" }).eq("id", first.data.id));
+  });
+  await check("member calls is_us_state; anon cannot", async () => {
+    equals(await u.memberA.db.rpc("is_us_state", { code: "IL" }), true);
+    denied(await anon.rpc("is_us_state", { code: "IL" }));
+  });
+}
+
+// R1 (fix round 1): RLS shows a member every room they may view; the list
+// layer binds each query to the active room. One member with trucks view in A
+// and B, the same unit in each. The queries below reproduce exactly the filter
+// set src/lib/masterdata/run-list.ts emits for a page of the "all" tab with a
+// unit-number search (its unit test with a recording builder proves the layer
+// emits it), and the detail lookup of truck-detail.tsx's loadTruck.
+// Plus R2: the PostgREST answer to a page past the end, which runList handles.
+async function trucksRoomScopeCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const { ok } = ctx.expect;
+  const { createClient } = await import("@supabase/supabase-js");
+  const opts = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } };
+  const email = `qa-rls-tworooms-${crypto.randomUUID()}@example.test`;
+  const password = `qa-rls-${crypto.randomUUID()}`;
+  const T = "trucks";
+  const unit = "QA-ROOM";
+  const must = ({ data, error }, what) => {
+    if (error) throw new Error(`${what}: ${error.message}`);
+    return data;
+  };
+
+  const user = must(await svc.auth.admin.createUser({ email, password, email_confirm: true }), "create two-room user").user;
+  try {
+    must(
+      await svc.from("organization_members").insert([
+        { organization_id: A, user_id: user.id, module_access: { trucks: "view" } },
+        { organization_id: B, user_id: user.id, module_access: { trucks: "view" } },
+      ]),
+      "memberships",
+    );
+    const [tA, tB] = [
+      must(await svc.from(T).insert({ organization_id: A, unit_number: unit }).select("id").single(), "truck A"),
+      must(await svc.from(T).insert({ organization_id: B, unit_number: unit }).select("id").single(), "truck B"),
+    ];
+    const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, opts);
+    must(await db.auth.signInWithPassword({ email, password }), "sign in two-room user");
+
+    // runList(A, planList(TRUCK_LIST, { tab: "all", q: unit }), { page: 1 }) without the search's or(): room, live rows, unit, order, range.
+    const page = (bound) => {
+      let q = db.from(T).select("id", { count: "exact" });
+      if (bound) q = q.eq("organization_id", A);
+      return q.is("archived_at", null).eq("unit_number", unit).order("unit_number", { ascending: true }).order("id", { ascending: true }).range(0, 49);
+    };
+    await check("without the room filter a two-room member sees both rooms (why the layer binds it)", async () => {
+      const r = await page(false);
+      ok(r);
+      if (r.data.length !== 2) throw new Error(`expected 2 rows, got ${r.data.length}`);
+    });
+    await check("the list layer's room-A query returns only A's truck, count 1", async () => {
+      const r = await page(true);
+      ok(r);
+      if (r.data.length !== 1 || r.count !== 1 || r.data[0].id !== tA.id) throw new Error(JSON.stringify({ rows: r.data, count: r.count }));
+    });
+    await check("the detail lookup of B's truck under room A finds nothing", async () => {
+      const r = await db.from(T).select("id").eq("id", tB.id).eq("organization_id", A).maybeSingle();
+      ok(r);
+      if (r.data !== null) throw new Error(`found ${JSON.stringify(r.data)}`);
+    });
+  } finally {
+    await svc.from(T).delete().eq("unit_number", unit).in("organization_id", [A, B]);
+    await svc.from("organization_members").delete().eq("user_id", user.id);
+    await svc.auth.admin.deleteUser(user.id);
+  }
+
+  // R2: what runList meets on a page past the end.
+  const total = (await u.ownerA.db.from(T).select("id", { count: "exact", head: true }).eq("organization_id", A)).count;
+  await check("PostgREST: a range starting past the total is 416 PGRST103 without a count (runList re-queries the last page)", async () => {
+    const r = await u.ownerA.db.from(T).select("id", { count: "exact" }).eq("organization_id", A).order("id").range(total + 50, total + 99);
+    if (r.status !== 416 || r.error?.code !== "PGRST103") throw new Error(`got ${r.status} ${r.error?.code}`);
+  });
+  await check("PostgREST: a range starting at the total is an empty page with the count", async () => {
+    const r = await u.ownerA.db.from(T).select("id", { count: "exact" }).eq("organization_id", A).order("id").range(total, total + 49);
+    ok(r);
+    if (r.data.length !== 0 || r.count !== total) throw new Error(JSON.stringify({ rows: r.data.length, count: r.count }));
+  });
+}
+// ── end Phase 1 Task 1 ──
+
+// ── Phase 1 Task 2: trailers ────────────────────────────────────────────────
+
+let trailerSeq = 0;
+/** A fresh unit number on every call: the matrix inserts several trailers per room. */
+function trailerRow(orgId) {
+  trailerSeq += 1;
+  return { organization_id: orgId, unit_number: `QA-T${trailerSeq}` };
+}
+
+// The trucks rules, for trailers: unit numbers normalised and unique per room
+// among live trailers, the same number in another room is fine, restoring a
+// trailer whose number was reused is refused; the column checks (equipment
+// type, length 10..60 ft, the trailer statuses), no delete, no timestamps.
+async function trailersRulesCase(ctx) {
+  const { A, B, u, check } = ctx;
+  const { denied, ok, count } = ctx.expect;
+  const T = "trailers";
+  const insert = (db, row) => db.from(T).insert(row).select("id").single();
+
+  const first = await insert(u.ownerA.db, { organization_id: A, unit_number: "27734" });
+  await check("owner A inserts trailer 27734", async () => ok(first));
+  await check("a second live trailer 27734 in room A is refused", async () =>
+    denied(await insert(u.ownerA.db, { organization_id: A, unit_number: "27734" }), ["23505"]));
+  await check("an untrimmed trailer unit number is refused", async () =>
+    denied(await insert(u.ownerA.db, { organization_id: A, unit_number: " 27734" }), ["23514"]));
+  await check("a lower-case trailer unit number is refused", async () =>
+    denied(await insert(u.ownerA.db, { organization_id: A, unit_number: "r-27734" }), ["23514"]));
+  await check("owner B inserts trailer 27734 in room B", async () => ok(await insert(u.ownerB.db, { organization_id: B, unit_number: "27734" })));
+  await check("archive A's trailer 27734, insert a new one, restoring the old one is refused", async () => {
+    count(await u.ownerA.db.from(T).update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 1);
+    ok(await insert(u.ownerA.db, { organization_id: A, unit_number: "27734" }));
+    denied(await u.ownerA.db.from(T).update({ archived_at: null }).eq("id", first.data.id), ["23505"]);
+  });
+  for (const [label, row] of [
+    ["a trailer status trucks have but trailers do not (on_hold)", { status: "on_hold" }],
+    ["an unknown equipment type", { equipment_type: "tanker" }],
+    ["a length of 61 ft", { length_ft: 61 }],
+    ["a length of 9 ft", { length_ft: 9 }],
+    ["a trailer VIN with an O", { vin: "1JJV532D8KL12345O" }],
+    ["an unknown trailer plate state", { plate_state: "XX" }],
+  ]) {
+    await check(`${label} is refused`, async () =>
+      denied(await insert(u.ownerA.db, { organization_id: A, unit_number: "QA-TCHK", ...row }), ["23514"]));
+  }
+  await check("a 53 ft reefer with plate state IN is accepted, defaults dry_van otherwise", async () => {
+    ok(await insert(u.ownerA.db, { organization_id: A, unit_number: "QA-TOK", equipment_type: "reefer", length_ft: 53, plate_state: "IN" }));
+    const r = await insert(u.ownerA.db, { organization_id: A, unit_number: "QA-TDEF" });
+    ok(r);
+    const row = await u.ownerA.db.from(T).select("status, equipment_type, ownership").eq("id", r.data.id).eq("organization_id", A).single();
+    ok(row);
+    if (row.data.status !== "active" || row.data.equipment_type !== "dry_van" || row.data.ownership !== "owned") throw new Error(JSON.stringify(row.data));
+  });
+  await check("viewer cannot archive a trailer", async () =>
+    count(await u.viewerA.db.from(T).update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 0));
+  await check("owner cannot delete a trailer", async () => denied(await u.ownerA.db.from(T).delete().eq("id", first.data.id)));
+  await check("owner cannot set a trailer's created_at or updated_at", async () => {
+    denied(await insert(u.ownerA.db, { organization_id: A, unit_number: "QA-TTS", created_at: "2000-01-01T00:00:00Z" }));
+    denied(await u.ownerA.db.from(T).update({ updated_at: "2000-01-01T00:00:00Z" }).eq("id", first.data.id));
+  });
+}
+
+// Room binding for trailers, as trucksRoomScopeCase: one member with trailers
+// view in A and B, the same unit in each. The page query reproduces the filter
+// set runList emits for the "all" tab with a unit search (without the or());
+// the detail lookup is trailer-detail.tsx's loadTrailer.
+async function trailersRoomScopeCase(ctx) {
+  const { svc, A, B, check } = ctx;
+  const { ok } = ctx.expect;
+  const { createClient } = await import("@supabase/supabase-js");
+  const opts = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } };
+  const email = `qa-rls-tworooms-trailers-${crypto.randomUUID()}@example.test`;
+  const password = `qa-rls-${crypto.randomUUID()}`;
+  const T = "trailers";
+  const unit = "QA-TROOM";
+  const must = ({ data, error }, what) => {
+    if (error) throw new Error(`${what}: ${error.message}`);
+    return data;
+  };
+
+  const user = must(await svc.auth.admin.createUser({ email, password, email_confirm: true }), "create two-room user").user;
+  try {
+    must(
+      await svc.from("organization_members").insert([
+        { organization_id: A, user_id: user.id, module_access: { trailers: "view" } },
+        { organization_id: B, user_id: user.id, module_access: { trailers: "view" } },
+      ]),
+      "memberships",
+    );
+    const [tA, tB] = [
+      must(await svc.from(T).insert({ organization_id: A, unit_number: unit }).select("id").single(), "trailer A"),
+      must(await svc.from(T).insert({ organization_id: B, unit_number: unit }).select("id").single(), "trailer B"),
+    ];
+    const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, opts);
+    must(await db.auth.signInWithPassword({ email, password }), "sign in two-room user");
+
+    const page = (bound) => {
+      let q = db.from(T).select("id", { count: "exact" });
+      if (bound) q = q.eq("organization_id", A);
+      return q.is("archived_at", null).eq("unit_number", unit).order("unit_number", { ascending: true }).order("id", { ascending: true }).range(0, 49);
+    };
+    await check("without the room filter a two-room member sees trailers of both rooms (why the layer binds it)", async () => {
+      const r = await page(false);
+      ok(r);
+      if (r.data.length !== 2) throw new Error(`expected 2 rows, got ${r.data.length}`);
+    });
+    await check("the list layer's room-A query returns only A's trailer, count 1", async () => {
+      const r = await page(true);
+      ok(r);
+      if (r.data.length !== 1 || r.count !== 1 || r.data[0].id !== tA.id) throw new Error(JSON.stringify({ rows: r.data, count: r.count }));
+    });
+    await check("the detail lookup of B's trailer under room A finds nothing", async () => {
+      const r = await db.from(T).select("id").eq("id", tB.id).eq("organization_id", A).maybeSingle();
+      ok(r);
+      if (r.data !== null) throw new Error(`found ${JSON.stringify(r.data)}`);
+    });
+  } finally {
+    await svc.from(T).delete().eq("unit_number", unit).in("organization_id", [A, B]);
+    await svc.from("organization_members").delete().eq("user_id", user.id);
+    await svc.auth.admin.deleteUser(user.id);
+  }
+}
+// ── end Phase 1 Task 2 ──
+
+// ── Phase 1 Task 3: teams and drivers ───────────────────────────────────────
+
+let teamSeq = 0;
+/** A fresh name on every call: the matrix inserts several teams per room. */
+function teamRow(orgId) {
+  teamSeq += 1;
+  return { organization_id: orgId, name: `QA team ${teamSeq}` };
+}
+
+let driverSeq = 0;
+/** A fresh driver number on every call: the matrix inserts several drivers per room. */
+function driverRow(orgId) {
+  driverSeq += 1;
+  return { organization_id: orgId, driver_number: `QA-D${driverSeq}`, first_name: "Quinn", last_name: `Tester ${driverSeq}` };
+}
+
+/** The membership id of `userId` in `orgId` (service key). */
+async function memberIdOf(ctx, orgId, userId) {
+  const { data, error } = await ctx.svc.from("organization_members").select("id").eq("organization_id", orgId).eq("user_id", userId).single();
+  if (error) throw new Error(`member of ${userId}: ${error.message}`);
+  return data.id;
+}
+
+// Driver numbers and team names: normalised, unique per room among live rows,
+// the same in another room is fine, restoring over a reused one is refused.
+// The column checks (status, type, states, phone, email, termination dates),
+// the default status, no delete, no timestamps, no user_id from clients.
+async function driversRulesCase(ctx) {
+  const { A, B, u, check } = ctx;
+  const { denied, ok, count } = ctx.expect;
+  const insert = (db, T, row) => db.from(T).insert(row).select("id").single();
+  const driver = (row) => ({ organization_id: A, first_name: "Ray", last_name: "Okafor", ...row });
+
+  const first = await insert(u.ownerA.db, "drivers", driver({ driver_number: "D-107" }));
+  await check("owner A inserts driver D-107", async () => ok(first));
+  await check("a second live D-107 in room A is refused", async () => denied(await insert(u.ownerA.db, "drivers", driver({ driver_number: "D-107" })), ["23505"]));
+  await check("an untrimmed or lower-case driver number is refused", async () => {
+    denied(await insert(u.ownerA.db, "drivers", driver({ driver_number: " D-107" })), ["23514"]);
+    denied(await insert(u.ownerA.db, "drivers", driver({ driver_number: "d-108" })), ["23514"]);
+  });
+  await check("owner B inserts D-107 in room B", async () =>
+    ok(await insert(u.ownerB.db, "drivers", { organization_id: B, driver_number: "D-107", first_name: "Ray", last_name: "Okafor" })));
+  await check("archive A's D-107, insert a new one, restoring the old one is refused", async () => {
+    count(await u.ownerA.db.from("drivers").update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 1);
+    ok(await insert(u.ownerA.db, "drivers", driver({ driver_number: "D-107" })));
+    denied(await u.ownerA.db.from("drivers").update({ archived_at: null }).eq("id", first.data.id), ["23505"]);
+  });
+  for (const [label, row] of [
+    ["an unknown driver status", { status: "retired" }],
+    ["an unknown driver type", { driver_type: "lease" }],
+    ["an unknown CDL state", { cdl_state: "XX" }],
+    ["a lower-case home state", { home_state: "il" }],
+    ["a phone not stored as +1XXXXXXXXXX", { phone: "312-555-0143" }],
+    ["an upper-case email", { email: "Ray@Example.test" }],
+    ["terminated without a date", { status: "terminated" }],
+    ["a termination before the hire date", { hired_on: "2026-05-01", terminated_on: "2026-04-30" }],
+  ]) {
+    await check(`${label} is refused`, async () => denied(await insert(u.ownerA.db, "drivers", driver({ driver_number: "QA-DCHK", ...row })), ["23514"]));
+  }
+  await check("a full valid driver is accepted; status defaults to pre_hire, type to company", async () => {
+    ok(
+      await insert(
+        u.ownerA.db,
+        "drivers",
+        driver({ driver_number: "QA-DOK", phone: "+13125550143", email: "ray@example.test", cdl_state: "IL", home_state: "IN", status: "terminated", hired_on: "2024-01-02", terminated_on: "2026-01-02" }),
+      ),
+    );
+    const r = await insert(u.ownerA.db, "drivers", driver({ driver_number: "QA-DDEF" }));
+    ok(r);
+    const row = await u.ownerA.db.from("drivers").select("status, driver_type").eq("id", r.data.id).eq("organization_id", A).single();
+    ok(row);
+    if (row.data.status !== "pre_hire" || row.data.driver_type !== "company") throw new Error(JSON.stringify(row.data));
+  });
+  await check("viewer cannot archive a driver", async () =>
+    count(await u.viewerA.db.from("drivers").update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 0));
+  await check("owner cannot delete a driver or a team", async () => {
+    denied(await u.ownerA.db.from("drivers").delete().eq("id", first.data.id));
+    denied(await u.ownerA.db.from("teams").delete().eq("organization_id", A));
+  });
+  await check("owner cannot set a driver's timestamps or user_id", async () => {
+    denied(await insert(u.ownerA.db, "drivers", driver({ driver_number: "QA-DTS", created_at: "2000-01-01T00:00:00Z" })));
+    denied(await u.ownerA.db.from("drivers").update({ updated_at: "2000-01-01T00:00:00Z" }).eq("id", first.data.id));
+    denied(await insert(u.ownerA.db, "drivers", driver({ driver_number: "QA-DUID", user_id: u.ownerA.id })));
+    denied(await u.ownerA.db.from("drivers").update({ user_id: u.ownerA.id }).eq("id", first.data.id));
+  });
+
+  const north = await insert(u.ownerA.db, "teams", { organization_id: A, name: "North" });
+  await check("owner A inserts team North", async () => ok(north));
+  await check("a second live team named north (any case) in room A is refused", async () =>
+    denied(await insert(u.ownerA.db, "teams", { organization_id: A, name: "north" }), ["23505"]));
+  await check("an untrimmed team name is refused", async () => denied(await insert(u.ownerA.db, "teams", { organization_id: A, name: " North" }), ["23514"]));
+  await check("owner B inserts team North in room B", async () => ok(await insert(u.ownerB.db, "teams", { organization_id: B, name: "North" })));
+  await check("archive North, create another North, restoring the old one is refused", async () => {
+    count(await u.ownerA.db.from("teams").update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", north.data.id), 1);
+    ok(await insert(u.ownerA.db, "teams", { organization_id: A, name: "NORTH" }));
+    denied(await u.ownerA.db.from("teams").update({ archived_at: null }).eq("id", north.data.id), ["23505"]);
+  });
+  await check("viewer cannot insert or rename a team", async () => {
+    denied(await insert(u.viewerA.db, "teams", { organization_id: A, name: "Viewer team" }));
+    count(await u.viewerA.db.from("teams").update({ name: "x" }, { count: "exact" }).eq("id", north.data.id), 0);
+  });
+}
+
+// References stay in the room: a driver (or team) of room A cannot point at a
+// team or a member of room B, also with the key of a user who is in both
+// rooms; references inside the room are accepted.
+async function driversReferencesCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const { denied, ok } = ctx.expect;
+  const insert = (db, T, row) => db.from(T).insert(row).select("id").single();
+  const teamB = (await insert(svc, "teams", { organization_id: B, name: "QA ref team B" })).data;
+  const teamA = (await insert(svc, "teams", { organization_id: A, name: "QA ref team A" })).data;
+  const memberB = await memberIdOf(ctx, B, u.ownerB.id);
+  const memberA = await memberIdOf(ctx, A, u.viewerA.id);
+  const base = { organization_id: A, first_name: "Ref", last_name: "Driver" };
+
+  await check("a driver in room A cannot reference a team of room B", async () =>
+    denied(await insert(u.ownerA.db, "drivers", { ...base, driver_number: "QA-REF1", team_id: teamB.id }), ["23503"]));
+  await check("a driver in room A cannot reference a member of room B", async () =>
+    denied(await insert(u.ownerA.db, "drivers", { ...base, driver_number: "QA-REF2", fleet_manager_member_id: memberB }), ["23503"]));
+  await check("a team in room A cannot have a manager of room B", async () =>
+    denied(await insert(u.ownerA.db, "teams", { organization_id: A, name: "QA ref bad", manager_member_id: memberB }), ["23503"]));
+  await check("even the service key cannot point a driver of A at B's team", async () =>
+    denied(await insert(svc, "drivers", { ...base, driver_number: "QA-REF3", team_id: teamB.id }), ["23503"]));
+  const good = await insert(u.ownerA.db, "drivers", { ...base, driver_number: "QA-REF4", team_id: teamA.id, fleet_manager_member_id: memberA });
+  await check("a driver in room A may reference A's team and A's member", async () => ok(good));
+  await check("moving that driver to B's team by update is refused", async () =>
+    denied(await u.ownerA.db.from("drivers").update({ team_id: teamB.id }).eq("id", good.data.id), ["23503"]));
+  await check("a team in room A may have A's member as manager", async () =>
+    ok(await insert(u.ownerA.db, "teams", { organization_id: A, name: "QA ref good", manager_member_id: memberA })));
+}
+
+// The views: security_invoker (the caller's RLS applies), names of the team
+// and the fleet manager, the live-driver count of the same room, a
+// deactivated manager's name read as null without an error, read-only.
+async function driversViewsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none, ok } = ctx.expect;
+  const must = ({ data, error }, what) => {
+    if (error) throw new Error(`${what}: ${error.message}`);
+    return data;
+  };
+  const email = `qa-rls-manager-${crypto.randomUUID()}@example.test`;
+  const manager = must(await svc.auth.admin.createUser({ email, password: `qa-rls-${crypto.randomUUID()}`, email_confirm: true, user_metadata: { full_name: "Dana Whitfield" } }), "create manager").user;
+  try {
+    const managerMember = must(await svc.from("organization_members").insert({ organization_id: A, user_id: manager.id, module_access: {} }).select("id").single(), "manager membership").id;
+    const team = must(await svc.from("teams").insert({ organization_id: A, name: "QA view team", manager_member_id: managerMember }).select("id").single(), "team");
+    const teamB = must(await svc.from("teams").insert({ organization_id: B, name: "QA view team" }).select("id").single(), "team B");
+    const d = (n, row = {}) => ({ organization_id: A, driver_number: `QA-V${n}`, first_name: "View", last_name: `Driver ${n}`, team_id: team.id, ...row });
+    const d1 = must(await svc.from("drivers").insert(d(1, { fleet_manager_member_id: managerMember })).select("id").single(), "driver 1");
+    must(await svc.from("drivers").insert([d(2), d(3, { archived_at: new Date().toISOString() })]), "drivers 2 and 3");
+    must(await svc.from("drivers").insert({ organization_id: B, driver_number: "QA-V1", first_name: "B", last_name: "Driver", team_id: teamB.id }), "driver B");
+
+    await check("viewer reads driver_list with the team and fleet manager names", async () => {
+      const r = await u.viewerA.db.from("driver_list").select("id, team_name, fleet_manager_name").eq("organization_id", A).eq("id", d1.id).single();
+      ok(r);
+      if (r.data.team_name !== "QA view team" || r.data.fleet_manager_name !== "Dana Whitfield") throw new Error(JSON.stringify(r.data));
+    });
+    await check("team_list counts the room's live drivers only (2 of 3; B's driver not counted) and names the manager", async () => {
+      const r = await u.viewerA.db.from("team_list").select("driver_count, manager_name").eq("organization_id", A).eq("id", team.id).single();
+      ok(r);
+      if (r.data.driver_count !== 2 || r.data.manager_name !== "Dana Whitfield") throw new Error(JSON.stringify(r.data));
+    });
+    await check("member without the module reads 0 rows of both views", async () => {
+      rows(await u.memberA.db.from("driver_list").select("id").eq("organization_id", A), 0);
+      rows(await u.memberA.db.from("team_list").select("id").eq("organization_id", A), 0);
+    });
+    await check("owner B reads 0 rows of A through both views", async () => {
+      rows(await u.ownerB.db.from("driver_list").select("id").eq("organization_id", A), 0);
+      rows(await u.ownerB.db.from("team_list").select("id").eq("organization_id", A), 0);
+    });
+    await check("anon reads nothing from both views", async () => {
+      none(await anon.from("driver_list").select("id"));
+      none(await anon.from("team_list").select("id"));
+    });
+    // No insert or update grant on the views (0004 self-test); Postgres may first answer that a joined view is not updatable (55000).
+    await check("the views are read-only for the owner", async () => {
+      denied(await u.ownerA.db.from("driver_list").update({ notes: "x" }).eq("id", d1.id), ["42501", "55000"]);
+      denied(await u.ownerA.db.from("team_list").insert({ organization_id: A, name: "x" }), ["42501", "55000"]);
+    });
+    await check("a deactivated manager's name reads as null in both views, without an error", async () => {
+      must(await svc.from("organization_members").update({ is_active: false }).eq("id", managerMember), "deactivate");
+      const dl = await u.viewerA.db.from("driver_list").select("fleet_manager_name, fleet_manager_member_id").eq("organization_id", A).eq("id", d1.id).single();
+      ok(dl);
+      if (dl.data.fleet_manager_name !== null || dl.data.fleet_manager_member_id !== managerMember) throw new Error(JSON.stringify(dl.data));
+      const tl = await u.viewerA.db.from("team_list").select("manager_name").eq("organization_id", A).eq("id", team.id).single();
+      ok(tl);
+      if (tl.data.manager_name !== null) throw new Error(JSON.stringify(tl.data));
+    });
+  } finally {
+    await svc.from("drivers").delete().like("driver_number", "QA-V%").in("organization_id", [A, B]);
+    await svc.from("teams").delete().eq("name", "QA view team").in("organization_id", [A, B]);
+    await svc.from("organization_members").delete().eq("user_id", manager.id);
+    await svc.auth.admin.deleteUser(manager.id);
+  }
+}
+
+// Room binding for drivers and teams, as trucksRoomScopeCase, on the views the
+// screens read: one member with drivers view in A and B, the same driver
+// number and team name in each. The page query reproduces the filter set
+// runList emits for the "all" tab (without the search's or()); the detail
+// lookups are driver-detail.tsx's loadDriver and team-detail.tsx's loadTeam.
+async function driversRoomScopeCase(ctx) {
+  const { svc, A, B, check } = ctx;
+  const { ok } = ctx.expect;
+  const { createClient } = await import("@supabase/supabase-js");
+  const opts = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } };
+  const email = `qa-rls-tworooms-drivers-${crypto.randomUUID()}@example.test`;
+  const password = `qa-rls-${crypto.randomUUID()}`;
+  const number = "QA-DROOM";
+  const teamName = "QA room team";
+  const must = ({ data, error }, what) => {
+    if (error) throw new Error(`${what}: ${error.message}`);
+    return data;
+  };
+
+  const user = must(await svc.auth.admin.createUser({ email, password, email_confirm: true }), "create two-room user").user;
+  try {
+    must(
+      await svc.from("organization_members").insert([
+        { organization_id: A, user_id: user.id, module_access: { drivers: "view" } },
+        { organization_id: B, user_id: user.id, module_access: { drivers: "view" } },
+      ]),
+      "memberships",
+    );
+    const [tA, tB] = [
+      must(await svc.from("teams").insert({ organization_id: A, name: teamName }).select("id").single(), "team A"),
+      must(await svc.from("teams").insert({ organization_id: B, name: teamName }).select("id").single(), "team B"),
+    ];
+    const [dA, dB] = [
+      must(await svc.from("drivers").insert({ organization_id: A, driver_number: number, first_name: "Room", last_name: "A", team_id: tA.id }).select("id").single(), "driver A"),
+      must(await svc.from("drivers").insert({ organization_id: B, driver_number: number, first_name: "Room", last_name: "B", team_id: tB.id }).select("id").single(), "driver B"),
+    ];
+    const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, opts);
+    must(await db.auth.signInWithPassword({ email, password }), "sign in two-room user");
+
+    for (const [view, column, value, sortColumn, idA, idB] of [
+      ["driver_list", "driver_number", number, "last_name", dA.id, dB.id],
+      ["team_list", "name", teamName, "name", tA.id, tB.id],
+    ]) {
+      const page = (bound) => {
+        let q = db.from(view).select("id", { count: "exact" });
+        if (bound) q = q.eq("organization_id", A);
+        return q.is("archived_at", null).eq(column, value).order(sortColumn, { ascending: true }).order("id", { ascending: true }).range(0, 49);
+      };
+      await check(`${view}: without the room filter a two-room member sees both rooms (why the layer binds it)`, async () => {
+        const r = await page(false);
+        ok(r);
+        if (r.data.length !== 2) throw new Error(`expected 2 rows, got ${r.data.length}`);
+      });
+      await check(`${view}: the list layer's room-A query returns only A's row, count 1`, async () => {
+        const r = await page(true);
+        ok(r);
+        if (r.data.length !== 1 || r.count !== 1 || r.data[0].id !== idA) throw new Error(JSON.stringify({ rows: r.data, count: r.count }));
+      });
+      await check(`${view}: the detail lookup of B's row under room A finds nothing`, async () => {
+        const r = await db.from(view).select("id").eq("id", idB).eq("organization_id", A).maybeSingle();
+        ok(r);
+        if (r.data !== null) throw new Error(`found ${JSON.stringify(r.data)}`);
+      });
+    }
+    await check("the team options and the team panel's drivers, bound to room A, hold only A's rows", async () => {
+      const teams = await db.from("teams").select("id").eq("organization_id", A).is("archived_at", null).eq("name", teamName);
+      ok(teams);
+      if (teams.data.length !== 1 || teams.data[0].id !== tA.id) throw new Error(JSON.stringify(teams.data));
+      const drivers = await db.from("drivers").select("id").eq("organization_id", A).eq("team_id", tB.id).is("archived_at", null);
+      ok(drivers);
+      if (drivers.data.length !== 0) throw new Error(JSON.stringify(drivers.data));
+    });
+  } finally {
+    await svc.from("drivers").delete().eq("driver_number", number).in("organization_id", [A, B]);
+    await svc.from("teams").delete().eq("name", teamName).in("organization_id", [A, B]);
+    await svc.from("organization_members").delete().eq("user_id", user.id);
+    await svc.auth.admin.deleteUser(user.id);
+  }
+}
+// ── end Phase 1 Task 3 ──
+
+// ── Phase 1 Task 5: customers ───────────────────────────────────────────────
+
+let customerSeq = 0;
+/** A fresh name on every call and no MC number, so repeated inserts never collide. */
+function customerRow(orgId) {
+  customerSeq += 1;
+  return { organization_id: orgId, name: `QA customer ${customerSeq}` };
+}
+
+// MC numbers are digits only and unique per room among live customers; the
+// same MC number in another room is fine; restoring a customer whose MC number
+// was reused is refused by the database. Plus the column checks and the
+// missing delete right.
+async function customersMcNumberCase(ctx) {
+  const { A, B, u, check } = ctx;
+  const { denied, ok, count } = ctx.expect;
+  const T = "customers";
+  const insert = (db, row) => db.from(T).insert(row).select("id, payment_terms_days, status").single();
+
+  const first = await insert(u.ownerA.db, { organization_id: A, name: "QA Northline", mc_number: "0451230" });
+  await check("owner A inserts MC 0451230; defaults are Net 30 and active", async () => {
+    ok(first);
+    if (first.data.payment_terms_days !== 30 || first.data.status !== "active") throw new Error(JSON.stringify(first.data));
+  });
+  await check("a second live MC 0451230 in room A is refused", async () =>
+    denied(await insert(u.ownerA.db, { organization_id: A, name: "QA Other", mc_number: "0451230" }), ["23505"]));
+  await check("two customers without an MC number are fine", async () => {
+    ok(await insert(u.ownerA.db, { organization_id: A, name: "QA No MC 1" }));
+    ok(await insert(u.ownerA.db, { organization_id: A, name: "QA No MC 2" }));
+  });
+  await check("owner B inserts MC 0451230 in room B", async () =>
+    ok(await insert(u.ownerB.db, { organization_id: B, name: "QA Northline", mc_number: "0451230" })));
+  await check("leading zeros do not make another MC: 451230 next to a live 0451230 in room A is refused; 000777 in A and 777 in B are fine", async () => {
+    denied(await insert(u.ownerA.db, { organization_id: A, name: "QA Unpadded", mc_number: "451230" }), ["23505"]);
+    ok(await insert(u.ownerA.db, { organization_id: A, name: "QA Padded 777", mc_number: "000777" }));
+    ok(await insert(u.ownerB.db, { organization_id: B, name: "QA Unpadded 777", mc_number: "777" }));
+  });
+  await check("archive A's customer, insert a new one with its MC, restoring the old one is refused", async () => {
+    count(await u.ownerA.db.from(T).update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 1);
+    ok(await insert(u.ownerA.db, { organization_id: A, name: "QA Northline 2", mc_number: "0451230" }));
+    denied(await u.ownerA.db.from(T).update({ archived_at: null }).eq("id", first.data.id), ["23505"]);
+  });
+  for (const [label, row] of [
+    ["an MC number with a prefix", { mc_number: "MC-123456" }],
+    ["an MC number of 9 digits", { mc_number: "123456789" }],
+    ["a DOT number with letters", { dot_number: "12A" }],
+    ["an unknown status", { status: "potential" }],
+    ["payment terms of 181 days", { payment_terms_days: 181 }],
+    ["negative payment terms", { payment_terms_days: -1 }],
+    ["a 4-digit ZIP", { zip: "4312" }],
+    ["a lower-case state", { state: "oh" }],
+    ["a phone not in +1XXXXXXXXXX form", { phone: "(614) 555-0188" }],
+    ["an email without a domain", { billing_email: "ap@" }],
+    ["an untrimmed name", { name: " QA " }],
+    ["an empty name", { name: "" }],
+  ]) {
+    await check(`${label} is refused`, async () => denied(await insert(u.ownerA.db, { organization_id: A, name: "QA-CHK", ...row }), ["23514"]));
+  }
+  await check("a full valid customer is accepted", async () =>
+    ok(
+      await insert(u.ownerA.db, {
+        organization_id: A,
+        name: "QA Full",
+        status: "prospect",
+        dot_number: "2213456",
+        phone: "+16145550188",
+        email: "dispatch@example.test",
+        billing_email: "ap@example.test",
+        state: "OH",
+        zip: "43125-1234",
+        payment_terms_days: 0,
+      }),
+    ));
+  await check("viewer cannot archive", async () =>
+    count(await u.viewerA.db.from(T).update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 0));
+  await check("owner cannot delete a customer", async () => denied(await u.ownerA.db.from(T).delete().eq("id", first.data.id)));
+  await check("owner cannot set created_at or updated_at", async () => {
+    denied(await insert(u.ownerA.db, { organization_id: A, name: "QA-TS", created_at: "2000-01-01T00:00:00Z" }));
+    denied(await u.ownerA.db.from(T).update({ updated_at: "2000-01-01T00:00:00Z" }).eq("id", first.data.id));
+  });
+}
+
+// Every read is bound to the active room: one member with customers view in A
+// and B, a customer of the same name in each. The queries reproduce the filter
+// set run-list.ts emits for a page of the "all" tab (the search's or() replaced
+// by an eq on name), and the detail lookup of customer-detail.tsx's loadCustomer.
+async function customersRoomScopeCase(ctx) {
+  const { svc, A, B, check } = ctx;
+  const { ok } = ctx.expect;
+  const { createClient } = await import("@supabase/supabase-js");
+  const opts = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } };
+  const email = `qa-rls-tworooms-customers-${crypto.randomUUID()}@example.test`;
+  const password = `qa-rls-${crypto.randomUUID()}`;
+  const T = "customers";
+  const name = "QA Room Customer";
+  const must = ({ data, error }, what) => {
+    if (error) throw new Error(`${what}: ${error.message}`);
+    return data;
+  };
+
+  const user = must(await svc.auth.admin.createUser({ email, password, email_confirm: true }), "create two-room user").user;
+  try {
+    must(
+      await svc.from("organization_members").insert([
+        { organization_id: A, user_id: user.id, module_access: { customers: "view" } },
+        { organization_id: B, user_id: user.id, module_access: { customers: "view" } },
+      ]),
+      "memberships",
+    );
+    const [cA, cB] = [
+      must(await svc.from(T).insert({ organization_id: A, name }).select("id").single(), "customer A"),
+      must(await svc.from(T).insert({ organization_id: B, name }).select("id").single(), "customer B"),
+    ];
+    const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, opts);
+    must(await db.auth.signInWithPassword({ email, password }), "sign in two-room user");
+
+    const page = (bound) => {
+      let q = db.from(T).select("id", { count: "exact" });
+      if (bound) q = q.eq("organization_id", A);
+      return q.is("archived_at", null).eq("name", name).order("name", { ascending: true }).order("id", { ascending: true }).range(0, 49);
+    };
+    await check("without the room filter a two-room member sees both rooms", async () => {
+      const r = await page(false);
+      ok(r);
+      if (r.data.length !== 2) throw new Error(`expected 2 rows, got ${r.data.length}`);
+    });
+    await check("the list layer's room-A query returns only A's customer, count 1", async () => {
+      const r = await page(true);
+      ok(r);
+      if (r.data.length !== 1 || r.count !== 1 || r.data[0].id !== cA.id) throw new Error(JSON.stringify({ rows: r.data, count: r.count }));
+    });
+    await check("the detail lookup of B's customer under room A finds nothing", async () => {
+      const r = await db.from(T).select("id").eq("id", cB.id).eq("organization_id", A).maybeSingle();
+      ok(r);
+      if (r.data !== null) throw new Error(`found ${JSON.stringify(r.data)}`);
+    });
+  } finally {
+    await svc.from(T).delete().eq("name", name).in("organization_id", [A, B]);
+    await svc.from("organization_members").delete().eq("user_id", user.id);
+    await svc.auth.admin.deleteUser(user.id);
+  }
+}
+// ── end Phase 1 Task 5 ──
+
+// ── Phase 1 Task 6: places ──────────────────────────────────────────────────
+
+let placeSeq = 0;
+/** A fresh name on every call; address and time zone are required, coordinates are not. */
+function placeRow(orgId) {
+  placeSeq += 1;
+  return { organization_id: orgId, name: `QA place ${placeSeq}`, address_line1: "1200 W Fulton St", city: "Chicago", state: "IL", timezone: "America/Chicago" };
+}
+
+// Coordinates come in pairs and inside the US bounds; the time zone is one of
+// the seven US zones; the defaults; the column checks and the missing delete right.
+async function placesChecksCase(ctx) {
+  const { A, u, check } = ctx;
+  const { denied, ok, count } = ctx.expect;
+  const T = "places";
+  const base = { organization_id: A, name: "QA Prairie Foods DC", address_line1: "1200 W Fulton St", city: "Chicago", state: "IL", timezone: "America/Chicago" };
+  const insert = (row) => u.ownerA.db.from(T).insert(row).select("id, lat, lng, geofence_radius_m, is_banned, overnight_parking, tags").single();
+
+  const first = await insert(base);
+  await check("owner A inserts a place without coordinates; defaults are 500 m, not banned, parking unknown, no tags", async () => {
+    ok(first);
+    const d = first.data;
+    if (d.lat !== null || d.lng !== null || d.geofence_radius_m !== 500 || d.is_banned !== false || d.overnight_parking !== "unknown" || d.tags.length !== 0) {
+      throw new Error(JSON.stringify(d));
+    }
+  });
+  await check("a place with both coordinates is accepted", async () => ok(await insert({ ...base, lat: 41.8781, lng: -87.6298, tags: ["lumper", "drop yard"] })));
+  for (const [label, row] of [
+    ["latitude without longitude", { lat: 41.8781 }],
+    ["longitude without latitude", { lng: -87.6298 }],
+    ["a longitude east of Greenwich (87.63)", { lat: 41.88, lng: 87.63 }],
+    ["a latitude south of 18", { lat: 17.9, lng: -87.63 }],
+    ["a time zone outside the US list", { timezone: "Europe/Berlin" }],
+    ["a lower-case state", { state: "il" }],
+    ["a 4-digit ZIP", { zip: "6060" }],
+    ["a geofence radius of 49 m", { geofence_radius_m: 49 }],
+    ["a geofence radius of 5001 m", { geofence_radius_m: 5001 }],
+    ["an unknown overnight parking value", { overnight_parking: "maybe" }],
+    ["11 tags", { tags: Array.from({ length: 11 }, (_, i) => `t${i}`) }],
+    ["a tag of 31 characters", { tags: ["x".repeat(31)] }],
+    ["an empty tag", { tags: [""] }],
+    ["a tag with a comma", { tags: ["a,b"] }],
+    ["an empty address", { address_line1: "" }],
+    ["an untrimmed name", { name: " QA " }],
+  ]) {
+    await check(`${label} is refused`, async () => denied(await insert({ ...base, ...row }), ["23514"]));
+  }
+  await check("a place without a time zone is refused", async () => {
+    const noTz = { ...base };
+    delete noTz.timezone;
+    denied(await insert(noTz), ["23502"]);
+  });
+  await check("setting only one coordinate on an existing place is refused", async () =>
+    denied(await u.ownerA.db.from(T).update({ lat: 41.8781 }).eq("id", first.data.id), ["23514"]));
+  await check("viewer cannot archive", async () =>
+    count(await u.viewerA.db.from(T).update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 0));
+  await check("owner archives and restores a place", async () => {
+    count(await u.ownerA.db.from(T).update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 1);
+    count(await u.ownerA.db.from(T).update({ archived_at: null }, { count: "exact" }).eq("id", first.data.id), 1);
+  });
+  await check("owner cannot delete a place", async () => denied(await u.ownerA.db.from(T).delete().eq("id", first.data.id)));
+  await check("owner cannot set created_at or updated_at", async () => {
+    denied(await insert({ ...base, name: "QA-TS", created_at: "2000-01-01T00:00:00Z" }));
+    denied(await u.ownerA.db.from(T).update({ updated_at: "2000-01-01T00:00:00Z" }).eq("id", first.data.id));
+  });
+}
+
+// Every read is bound to the active room: one member with places view in A and
+// B, a place of the same name in each. The queries reproduce the filter set
+// run-list.ts emits for a page of the "missing_coordinates" tab (the search's
+// or() replaced by an eq on name), and the lookup of place-detail.tsx's loadPlace.
+async function placesRoomScopeCase(ctx) {
+  const { svc, A, B, check } = ctx;
+  const { ok } = ctx.expect;
+  const { createClient } = await import("@supabase/supabase-js");
+  const opts = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } };
+  const email = `qa-rls-tworooms-places-${crypto.randomUUID()}@example.test`;
+  const password = `qa-rls-${crypto.randomUUID()}`;
+  const T = "places";
+  const name = "QA Room Place";
+  const row = (orgId) => ({ organization_id: orgId, name, address_line1: "500 Industrial Pkwy", city: "Joliet", state: "IL", timezone: "America/Chicago" });
+  const must = ({ data, error }, what) => {
+    if (error) throw new Error(`${what}: ${error.message}`);
+    return data;
+  };
+
+  const user = must(await svc.auth.admin.createUser({ email, password, email_confirm: true }), "create two-room user").user;
+  try {
+    must(
+      await svc.from("organization_members").insert([
+        { organization_id: A, user_id: user.id, module_access: { places: "view" } },
+        { organization_id: B, user_id: user.id, module_access: { places: "view" } },
+      ]),
+      "memberships",
+    );
+    const [pA, pB] = [must(await svc.from(T).insert(row(A)).select("id").single(), "place A"), must(await svc.from(T).insert(row(B)).select("id").single(), "place B")];
+    const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, opts);
+    must(await db.auth.signInWithPassword({ email, password }), "sign in two-room user");
+
+    const page = (bound) => {
+      let q = db.from(T).select("id", { count: "exact" });
+      if (bound) q = q.eq("organization_id", A);
+      return q.is("archived_at", null).is("lat", null).eq("name", name).order("name", { ascending: true }).order("id", { ascending: true }).range(0, 49);
+    };
+    await check("without the room filter a two-room member sees both rooms' places", async () => {
+      const r = await page(false);
+      ok(r);
+      if (r.data.length !== 2) throw new Error(`expected 2 rows, got ${r.data.length}`);
+    });
+    await check("the list layer's room-A query returns only A's place, count 1", async () => {
+      const r = await page(true);
+      ok(r);
+      if (r.data.length !== 1 || r.count !== 1 || r.data[0].id !== pA.id) throw new Error(JSON.stringify({ rows: r.data, count: r.count }));
+    });
+    await check("the detail lookup of B's place under room A finds nothing", async () => {
+      const r = await db.from(T).select("id").eq("id", pB.id).eq("organization_id", A).maybeSingle();
+      ok(r);
+      if (r.data !== null) throw new Error(`found ${JSON.stringify(r.data)}`);
+    });
+  } finally {
+    await svc.from(T).delete().eq("name", name).in("organization_id", [A, B]);
+    await svc.from("organization_members").delete().eq("user_id", user.id);
+    await svc.auth.admin.deleteUser(user.id);
+  }
+}
+// ── end Phase 1 Task 6 ──
+
+// ── Phase 2 Task 1: loads ───────────────────────────────────────────────────
+// Loads, stops, charges, the status history, documents and the number
+// counters (migration 0008). Clients never write a load's status, billing
+// status, number, delivered/cancelled stamps or updated_at, nor a stop's
+// arrival or departure, nor any row of the history, documents or counters:
+// every such attempt is refused with 42501 and the row is re-read unchanged.
+
+const loadMust = ({ data, error }, what) => {
+  if (error) throw new Error(`${what}: ${error.message}`);
+  return data;
+};
+
+/** Parent rows per room, created once with the service key: a customer, two places, one load, a driver, a truck and a trailer. */
+const loadFx = {};
+async function loadFixtures(ctx) {
+  const { svc, A, B } = ctx;
+  if (loadFx[A] && loadFx[B]) return;
+  for (const [org, tag] of [
+    [A, "A"],
+    [B, "B"],
+  ]) {
+    const one = async (T, row) => loadMust(await svc.from(T).insert({ organization_id: org, ...row }).select("id").single(), `${T} ${tag}`).id;
+    const customer = await one("customers", { name: `QA Lakeshore Grain ${tag}` });
+    const pickup = await one("places", {
+      name: `QA Prairie Mill ${tag}`, address_line1: "2400 Mound Rd", city: "Joliet", state: "IL", zip: "60436",
+      timezone: "America/Chicago", lat: 41.5067, lng: -88.0817,
+    });
+    const delivery = await one("places", {
+      name: `QA Front Range DC ${tag}`, address_line1: "4800 Dahlia St", city: "Denver", state: "CO", zip: "80216",
+      timezone: "America/Denver", lat: 39.7817, lng: -104.9305,
+    });
+    const driver = await one("drivers", { driver_number: `QA-LD${tag}`, first_name: "Mara", last_name: `Ellison ${tag}` });
+    const truck = await one("trucks", { unit_number: `QA-LT${tag}` });
+    const trailer = await one("trailers", { unit_number: `QA-LR${tag}` });
+    const load = await one("loads", { customer_id: customer });
+    // The stop matrix puts each stop on a load of its own at sequence 1 (Task 3: a load's sequences are 1..n, no gaps).
+    const stopLoads = [];
+    for (let i = 0; i < 8; i++) stopLoads.push(await one("loads", { customer_id: customer }));
+    loadFx[org] = { customer, pickup, delivery, driver, truck, trailer, load, stopLoads };
+  }
+}
+
+/** A minimal new load of the room: the customer only; the number comes from the trigger. */
+function loadRow(orgId) {
+  return { organization_id: orgId, customer_id: loadFx[orgId].customer };
+}
+
+const loadStopUse = {};
+/** A fresh load on every call, the stop at sequence 1: a load's sequences are 1..n without gaps (Task 3), and refused attempts must not leave one. */
+function loadStopRow(orgId) {
+  loadStopUse[orgId] = (loadStopUse[orgId] ?? -1) + 1;
+  return {
+    organization_id: orgId, load_id: loadFx[orgId].stopLoads[loadStopUse[orgId] % loadFx[orgId].stopLoads.length], sequence: 1, stop_type: "pickup",
+    place_id: loadFx[orgId].pickup, appointment_start: "2030-03-04T14:00:00Z",
+  };
+}
+
+function loadChargeRow(orgId) {
+  return { organization_id: orgId, load_id: loadFx[orgId].load, kind: "misc", amount_cents: 1500 };
+}
+
+/** Sets member A's rights in room A (service key); the cases restore `{}` afterwards. */
+async function setMemberAAccess(ctx, access) {
+  loadMust(await ctx.svc.from("organization_members").update({ module_access: access }).eq("organization_id", ctx.A).eq("user_id", ctx.u.memberA.id).select("id").single(), "set member A rights");
+}
+
+// Review Focus 2: numbers come from the database only, per room and per month
+// of the room's time zone, padded to five digits and never truncated; only the
+// service key may call next_load_number; parallel inserts get distinct
+// consecutive numbers; a refused insert consumes no number.
+async function loadNumbersCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, equals } = ctx.expect;
+  await loadFixtures(ctx);
+  const n = (org, at) => svc.rpc("next_load_number", { p_org: org, p_at: at });
+  const tzB = loadMust(await svc.from("organizations").select("timezone").eq("id", B).single(), "read B timezone").timezone;
+  try {
+    loadMust(await svc.from("organizations").update({ timezone: "America/Los_Angeles" }).eq("id", B).select("id").single(), "set B timezone");
+    await check("room A (Chicago): 05:59Z on Dec 1 is still November, 06:00Z is December, each month counts on its own", async () => {
+      equals(await n(A, "2030-12-01T05:59:00Z"), "3011-00001");
+      equals(await n(A, "2030-12-01T06:00:00Z"), "3012-00001");
+      equals(await n(A, "2030-12-01T05:59:30Z"), "3011-00002");
+    });
+    await check("room B (Pacific): 07:59Z on Dec 1 is still November, 08:00Z is December; B's counter is its own", async () => {
+      equals(await n(B, "2030-12-01T07:59:00Z"), "3011-00001");
+      equals(await n(B, "2030-12-01T08:00:00Z"), "3012-00001");
+    });
+    await check("the number after 99999 has six digits, never truncated", async () => {
+      ok(await svc.from("load_number_counters").upsert({ organization_id: A, period: "3101", last_value: 99999 }));
+      equals(await n(A, "2031-01-15T18:00:00Z"), "3101-100000");
+    });
+    await check("owner A, viewer A and anon cannot call next_load_number", async () => {
+      denied(await u.ownerA.db.rpc("next_load_number", { p_org: A, p_at: "2031-02-01T18:00:00Z" }));
+      denied(await u.viewerA.db.rpc("next_load_number", { p_org: A }));
+      denied(await anon.rpc("next_load_number", { p_org: A }));
+      const c = loadMust(await svc.from("load_number_counters").select("period").eq("organization_id", A).eq("period", "3102"), "read counters");
+      if (c.length !== 0) throw new Error("a refused call created a counter");
+    });
+    await check("owner A cannot name the load number on insert (42501)", async () =>
+      denied(await u.ownerA.db.from("loads").insert({ ...loadRow(A), load_number: "2611-00001" })));
+    await check("a service-key insert naming 9999-99999 gets an issued number instead", async () => {
+      const r = loadMust(await svc.from("loads").insert({ ...loadRow(A), load_number: "9999-99999" }).select("load_number").single(), "svc insert");
+      if (r.load_number === "9999-99999" || !/^\d{4}-\d{5,}$/.test(r.load_number)) throw new Error(`got ${r.load_number}`);
+    });
+    await check("an owner's insert gets the next number of the current month in the room's zone", async () => {
+      const r = await u.ownerA.db.from("loads").insert(loadRow(A)).select("load_number").single();
+      ok(r);
+      if (!/^\d{4}-\d{5,}$/.test(r.data.load_number)) throw new Error(`got ${r.data.load_number}`);
+    });
+    await check("a refused insert consumes no number (the counter rolls back with it)", async () => {
+      const before = loadMust(await svc.from("load_number_counters").select("period, last_value").eq("organization_id", A), "counters before");
+      denied(await u.ownerA.db.from("loads").insert({ ...loadRow(A), weight_lb: -1 }), ["23514"]);
+      denied(await u.ownerB.db.from("loads").insert(loadRow(A)));
+      const after = loadMust(await svc.from("load_number_counters").select("period, last_value").eq("organization_id", A), "counters after");
+      if (JSON.stringify(before.sort((x, y) => x.period.localeCompare(y.period))) !== JSON.stringify(after.sort((x, y) => x.period.localeCompare(y.period)))) {
+        throw new Error(`counters moved: ${JSON.stringify({ before, after })}`);
+      }
+    });
+    await check("20 parallel inserts by a member with loads edit get distinct consecutive numbers; the counter grows by 20", async () => {
+      await setMemberAAccess(ctx, { loads: "edit" });
+      try {
+        const before = new Map(loadMust(await svc.from("load_number_counters").select("period, last_value").eq("organization_id", A), "counters before").map((c) => [c.period, c.last_value]));
+        const results = await Promise.all(Array.from({ length: 20 }, () => u.memberA.db.from("loads").insert(loadRow(A)).select("load_number").single()));
+        for (const r of results) ok(r);
+        const numbers = results.map((r) => r.data.load_number);
+        const periods = new Set(numbers.map((x) => x.slice(0, 4)));
+        if (periods.size !== 1) throw new Error(`numbers span months: ${numbers.join(", ")}`);
+        const [period] = periods;
+        const start = before.get(period) ?? 0;
+        const values = numbers.map((x) => Number(x.slice(5))).sort((x, y) => x - y);
+        const want = Array.from({ length: 20 }, (_, i) => start + i + 1);
+        if (JSON.stringify(values) !== JSON.stringify(want)) throw new Error(`got ${values.join(",")}, want ${want.join(",")}`);
+        const after = loadMust(await svc.from("load_number_counters").select("last_value").eq("organization_id", A).eq("period", period).single(), "counter after");
+        if (after.last_value !== start + 20) throw new Error(`counter ${after.last_value}, want ${start + 20}`);
+      } finally {
+        await setMemberAAccess(ctx, {});
+      }
+    });
+  } finally {
+    await svc.from("organizations").update({ timezone: tzB }).eq("id", B);
+  }
+}
+
+// Item 7: the columns clients may not write, on insert and on update, each
+// refused with 42501 and the row re-read unchanged; the column checks; the
+// delete rights (stops and charges yes, loads no).
+async function loadColumnsCase(ctx) {
+  const { svc, A, u, check } = ctx;
+  const { denied, ok, count } = ctx.expect;
+  await loadFixtures(ctx);
+  const fx = loadFx[A];
+  const load = loadMust(await svc.from("loads").insert(loadRow(A)).select("*").single(), "load");
+  const stop = loadMust(
+    await svc.from("load_stops").insert({ organization_id: A, load_id: load.id, sequence: 1, stop_type: "pickup", place_id: fx.pickup, appointment_start: "2030-03-04T14:00:00Z" }).select("*").single(),
+    "stop",
+  );
+  const charge = loadMust(await svc.from("load_charges").insert({ organization_id: A, load_id: load.id, kind: "linehaul", amount_cents: 180000 }).select("*").single(), "charge");
+  const now = new Date().toISOString();
+  const same = async (T, before) => {
+    const after = loadMust(await svc.from(T).select("*").eq("id", before.id).single(), `re-read ${T}`);
+    if (JSON.stringify(after) !== JSON.stringify(before)) throw new Error(`${T} changed: ${JSON.stringify(after)}`);
+  };
+
+  for (const [col, value] of [
+    ["status", "delivered"], ["billing_status", "billed"], ["load_number", "2611-99999"], ["delivered_at", now], ["cancelled_at", now],
+    ["updated_at", "2000-01-01T00:00:00Z"], ["created_at", "2000-01-01T00:00:00Z"], ["archived_at", now], ["id", crypto.randomUUID()], ["organization_id", ctx.B],
+  ]) {
+    await check(`owner A cannot update loads.${col} (42501), the row is unchanged`, async () => {
+      denied(await u.ownerA.db.from("loads").update({ [col]: value }).eq("id", load.id));
+      await same("loads", load);
+    });
+  }
+  for (const [col, value] of [
+    ["status", "assigned"], ["billing_status", "billed"], ["delivered_at", now], ["cancelled_at", now],
+    ["updated_at", "2000-01-01T00:00:00Z"], ["created_at", "2000-01-01T00:00:00Z"], ["archived_at", now], ["id", crypto.randomUUID()],
+  ]) {
+    await check(`owner A cannot insert a load naming ${col} (42501)`, async () => denied(await u.ownerA.db.from("loads").insert({ ...loadRow(A), [col]: value })));
+  }
+  for (const [col, value] of [
+    ["arrived_at", now], ["departed_at", now], ["load_id", fx.load], ["organization_id", ctx.B], ["updated_at", "2000-01-01T00:00:00Z"], ["created_at", "2000-01-01T00:00:00Z"],
+  ]) {
+    await check(`owner A cannot update load_stops.${col} (42501), the stop is unchanged`, async () => {
+      denied(await u.ownerA.db.from("load_stops").update({ [col]: value }).eq("id", stop.id));
+      await same("load_stops", stop);
+    });
+  }
+  await check("owner A cannot insert a stop naming arrived_at or departed_at (42501)", async () => {
+    const base = { organization_id: A, load_id: load.id, sequence: 9, stop_type: "delivery", place_id: fx.delivery, appointment_start: "2030-03-05T14:00:00Z" };
+    denied(await u.ownerA.db.from("load_stops").insert({ ...base, arrived_at: now }));
+    denied(await u.ownerA.db.from("load_stops").insert({ ...base, departed_at: now }));
+  });
+  for (const [col, value] of [["load_id", fx.load], ["organization_id", ctx.B], ["updated_at", "2000-01-01T00:00:00Z"]]) {
+    await check(`owner A cannot update load_charges.${col} (42501), the charge is unchanged`, async () => {
+      denied(await u.ownerA.db.from("load_charges").update({ [col]: value }).eq("id", charge.id));
+      await same("load_charges", charge);
+    });
+  }
+  await check("owner A cannot delete a load (42501)", async () => {
+    denied(await u.ownerA.db.from("loads").delete().eq("id", load.id));
+    await same("loads", load);
+  });
+  await check("a new load is booked, not ready to bill, spot, with no estimated miles", async () => {
+    const r = await u.ownerA.db.from("loads").insert(loadRow(A)).select("status, billing_status, load_type, loaded_mi_estimated, empty_mi_estimated").single();
+    ok(r);
+    const d = r.data;
+    if (d.status !== "booked" || d.billing_status !== "not_ready" || d.load_type !== "spot" || d.loaded_mi_estimated !== false || d.empty_mi_estimated !== false) throw new Error(JSON.stringify(d));
+  });
+  // Booked: without a truck (Task 3: a direct insert with driver and truck would be assigned without a route, which is refused at commit).
+  await check("a full valid load is accepted from owner A", async () =>
+    ok(await u.ownerA.db.from("loads").insert({
+      ...loadRow(A), customer_ref: "PO-44817", load_type: "contract", driver_id: fx.driver, trailer_id: fx.trailer,
+      commodity: "Bagged feed", weight_lb: 42000, loaded_mi: 1012.4, empty_mi: 38.5, loaded_mi_estimated: true, notes: "Lumper at receiver",
+    })));
+  for (const [label, row] of [
+    ["a weight over 100,000 lb", { weight_lb: 100001 }],
+    ["a negative weight", { weight_lb: -1 }],
+    ["loaded miles over 10,000", { loaded_mi: 10000.1 }],
+    ["negative empty miles", { empty_mi: -0.1 }],
+    ["an unknown load type", { load_type: "charter" }],
+    ["a customer reference of 101 characters", { customer_ref: "x".repeat(101) }],
+    ["a commodity of 201 characters", { commodity: "x".repeat(201) }],
+    ["notes of 2001 characters", { notes: "x".repeat(2001) }],
+  ]) {
+    await check(`${label} is refused (23514)`, async () => denied(await u.ownerA.db.from("loads").insert({ ...loadRow(A), ...row }), ["23514"]));
+  }
+  const stopBase = { organization_id: A, load_id: load.id, stop_type: "delivery", place_id: fx.delivery, appointment_start: "2030-03-05T14:00:00Z" };
+  for (const [label, row] of [
+    ["a stop sequence of 0", { sequence: 0 }],
+    ["an unknown stop type", { sequence: 20, stop_type: "relay" }],
+    ["an appointment that ends before it starts", { sequence: 21, appointment_end: "2030-03-05T13:59:00Z" }],
+    ["a stop reference of 101 characters", { sequence: 22, reference: "x".repeat(101) }],
+  ]) {
+    await check(`${label} is refused (23514)`, async () => denied(await u.ownerA.db.from("load_stops").insert({ ...stopBase, ...row }), ["23514"]));
+  }
+  await check("a stop without an appointment start is refused (23502)", async () => {
+    const row = { ...stopBase, sequence: 23 };
+    delete row.appointment_start;
+    denied(await u.ownerA.db.from("load_stops").insert(row), ["23502"]);
+  });
+  // Task 3's deferred sequence check fires before the unique key's (its trigger name sorts first): stops_invalid, not 23505.
+  await check("two stops with the same sequence on one load are refused (stops_invalid)", async () => {
+    const r = await u.ownerA.db.from("load_stops").insert([{ ...stopBase, sequence: 30 }, { ...stopBase, sequence: 30 }]);
+    denied(r, ["P0001"]);
+    if (r.error.message !== "stops_invalid") throw new Error(`got ${r.error.message}`);
+  });
+  for (const [label, row] of [
+    ["a negative charge", { amount_cents: -1 }],
+    ["an unknown charge kind", { kind: "tip" }],
+    ["a charge description of 201 characters", { description: "x".repeat(201) }],
+  ]) {
+    await check(`${label} is refused (23514)`, async () =>
+      denied(await u.ownerA.db.from("load_charges").insert({ organization_id: A, load_id: load.id, kind: "misc", amount_cents: 100, ...row }), ["23514"]));
+  }
+  await check("the database refuses inconsistent states even from the service key (23514)", async () => {
+    denied(await svc.from("loads").update({ status: "assigned" }).eq("id", load.id), ["23514"]);
+    denied(await svc.from("loads").update({ status: "delivered" }).eq("id", load.id), ["23514"]);
+    denied(await svc.from("loads").update({ cancelled_at: now }).eq("id", load.id), ["23514"]);
+    denied(await svc.from("loads").update({ billing_status: "ready_to_bill" }).eq("id", load.id), ["23514"]);
+    denied(await svc.from("load_stops").update({ departed_at: now }).eq("id", stop.id), ["23514"]);
+    await same("loads", load);
+  });
+  await check("viewer cannot delete a stop or a charge; owner deletes both", async () => {
+    count(await u.viewerA.db.from("load_stops").delete({ count: "exact" }).eq("id", stop.id), 0);
+    count(await u.viewerA.db.from("load_charges").delete({ count: "exact" }).eq("id", charge.id), 0);
+    count(await u.ownerA.db.from("load_stops").delete({ count: "exact" }).eq("id", stop.id), 1);
+    count(await u.ownerA.db.from("load_charges").delete({ count: "exact" }).eq("id", charge.id), 1);
+  });
+  await check("owner B cannot delete A's stops or charges", async () => {
+    count(await u.ownerB.db.from("load_stops").delete({ count: "exact" }).eq("organization_id", A), 0);
+    count(await u.ownerB.db.from("load_charges").delete({ count: "exact" }).eq("organization_id", A), 0);
+  });
+}
+
+// References stay in the room: a load, stop or charge of room A cannot point
+// at a customer, driver, truck, trailer, member, place or load of room B (23503),
+// also with the service key; moving a load to B's customer by update is refused.
+async function loadReferencesCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const { denied, ok } = ctx.expect;
+  await loadFixtures(ctx);
+  const a = loadFx[A];
+  const b = loadFx[B];
+  const memberB = await memberIdOf(ctx, B, u.ownerB.id);
+  const memberA = await memberIdOf(ctx, A, u.ownerA.id);
+  const insert = (db, row) => db.from("loads").insert({ ...loadRow(A), ...row }).select("id").single();
+
+  // Task 3 fix round 1 (F6): a customer of another room is answered invalid_choice (P0001) before the foreign key.
+  await check("owner A inserts a load with room B's customer → invalid_choice on customer_id", async () => {
+    const r = await insert(u.ownerA.db, { customer_id: b.customer });
+    denied(r, ["P0001"]);
+    if (r.error.message !== "invalid_choice" || r.error.details !== "customer_id") throw new Error(JSON.stringify(r.error));
+  });
+  for (const [label, row] of [
+    ["driver", { driver_id: b.driver }],
+    ["truck", { truck_id: b.truck }],
+    ["trailer", { trailer_id: b.trailer }],
+    ["dispatcher", { dispatcher_member_id: memberB }],
+    ["sales rep", { sales_rep_member_id: memberB }],
+  ]) {
+    await check(`owner A inserts a load with room B's ${label} → 23503`, async () => denied(await insert(u.ownerA.db, row), ["23503"]));
+  }
+  await check("even the service key cannot give a load of A room B's customer", async () => denied(await insert(svc, { customer_id: b.customer }), ["23503"]));
+  // Without a truck, so it stays booked (Task 3 refuses an assigned load without a route at commit).
+  const good = await insert(u.ownerA.db, { driver_id: a.driver, trailer_id: a.trailer, dispatcher_member_id: memberA, sales_rep_member_id: memberA });
+  await check("a load of A with A's driver, trailer and members is accepted", async () => ok(good));
+  await check("a booked load of A with A's truck and no driver is accepted", async () => ok(await insert(u.ownerA.db, { truck_id: a.truck })));
+  await check("moving that load to room B's customer (invalid_choice) or driver (23503) by update is refused", async () => {
+    const moved = await u.ownerA.db.from("loads").update({ customer_id: b.customer }).eq("id", good.data.id);
+    denied(moved, ["P0001"]); // invalid_choice (Task 3 F6)
+    if (moved.error.message !== "invalid_choice") throw new Error(JSON.stringify(moved.error));
+    denied(await u.ownerA.db.from("loads").update({ driver_id: b.driver }).eq("id", good.data.id), ["23503"]);
+  });
+  const stop = { organization_id: A, load_id: good.data.id, sequence: 1, stop_type: "pickup", place_id: a.pickup, appointment_start: "2030-03-04T14:00:00Z" };
+  await check("a stop of A at room B's place is refused (invalid_choice, Task 3 F6)", async () => {
+    const r = await u.ownerA.db.from("load_stops").insert({ ...stop, place_id: b.pickup });
+    denied(r, ["P0001"]);
+    if (r.error.message !== "invalid_choice") throw new Error(JSON.stringify(r.error));
+  });
+  await check("a stop of A on room B's load is refused (23503)", async () => denied(await u.ownerA.db.from("load_stops").insert({ ...stop, load_id: b.load }), ["23503"]));
+  await check("a stop or charge filed under room B is refused for owner A (42501)", async () => {
+    denied(await u.ownerA.db.from("load_stops").insert({ ...stop, organization_id: B, load_id: b.load, place_id: b.pickup }));
+    denied(await u.ownerA.db.from("load_charges").insert({ organization_id: B, load_id: b.load, kind: "misc", amount_cents: 1 }));
+  });
+  await check("a charge of A on room B's load is refused (23503)", async () =>
+    denied(await u.ownerA.db.from("load_charges").insert({ organization_id: A, load_id: b.load, kind: "misc", amount_cents: 1 }), ["23503"]));
+  const placed = await u.ownerA.db.from("load_stops").insert(stop).select("id").single();
+  await check("a stop of A at A's place is accepted; moving it to B's place is refused (invalid_choice, Task 3 F6)", async () => {
+    ok(placed);
+    const r = await u.ownerA.db.from("load_stops").update({ place_id: b.pickup }).eq("id", placed.data.id);
+    denied(r, ["P0001"]);
+    if (r.error.message !== "invalid_choice") throw new Error(JSON.stringify(r.error));
+  });
+}
+
+// Item 4: the three list views run with their owner's rights on purpose (a
+// loads viewer sees customer, driver, truck and place names without those
+// modules), so each view's own where clause is the gate: the loads module in
+// the load's room. Proven for a loads-only viewer, a member without the module,
+// a member with every other module, a deactivated member, a room with loads
+// disabled, another room's owner, the platform admin and anon.
+async function loadViewsCase(ctx) {
+  const { svc, anon, A, u, check } = ctx;
+  const { denied, rows, none, ok } = ctx.expect;
+  await loadFixtures(ctx);
+  const fx = loadFx[A];
+  const dispatcher = await memberIdOf(ctx, A, u.ownerA.id);
+  const views = ["load_list", "load_stop_list", "load_event_list"];
+  const ins = async (T, row) => loadMust(await svc.from(T).insert({ organization_id: A, ...row }).select("id").single(), T).id;
+
+  const load = await ins("loads", {
+    customer_id: fx.customer, driver_id: fx.driver, truck_id: fx.truck, trailer_id: fx.trailer, dispatcher_member_id: dispatcher, status: "en_route_to_shipper",
+  });
+  const s1 = await ins("load_stops", {
+    load_id: load, sequence: 1, stop_type: "pickup", place_id: fx.pickup, appointment_start: "2030-03-04T14:00:00Z", appointment_end: "2030-03-04T16:00:00Z",
+    arrived_at: "2030-03-04T14:10:00Z", departed_at: "2030-03-04T15:05:00Z",
+  });
+  const s2 = await ins("load_stops", { load_id: load, sequence: 2, stop_type: "pickup", place_id: fx.delivery, appointment_start: "2030-03-04T20:00:00Z" });
+  await ins("load_stops", { load_id: load, sequence: 3, stop_type: "delivery", place_id: fx.delivery, appointment_start: "2030-03-05T15:00:00Z", appointment_end: "2030-03-05T17:00:00Z" });
+  for (const [kind, amount_cents] of [["linehaul", 250000], ["fuel_surcharge", 30000], ["detention", 5000]]) await ins("load_charges", { load_id: load, kind, amount_cents });
+  const event = await ins("load_status_events", { load_id: load, from_status: "assigned", to_status: "en_route_to_shipper", stop_id: s1, actor_id: u.ownerA.id });
+  const bare = await ins("loads", { customer_id: fx.customer });
+  const archived = await ins("loads", { customer_id: fx.customer, archived_at: new Date().toISOString() });
+  const modulesA = loadMust(await svc.from("organizations").select("enabled_modules").eq("id", A).single(), "modules").enabled_modules;
+  const readAll = async (db) => {
+    const out = {};
+    out.load_list = await db.from("load_list").select("id").eq("organization_id", A).in("id", [load, bare]);
+    out.load_stop_list = await db.from("load_stop_list").select("id").eq("organization_id", A).eq("load_id", load);
+    out.load_event_list = await db.from("load_event_list").select("id").eq("organization_id", A).eq("id", event);
+    return out;
+  };
+  const allZero = async (db) => {
+    const r = await readAll(db);
+    for (const v of views) rows(r[v], 0);
+  };
+
+  try {
+    await setMemberAAccess(ctx, { loads: "view" });
+    await check("a loads-only member reads load_list with customer, driver, truck, trailer and dispatcher names", async () => {
+      const r = await u.memberA.db.from("load_list").select("*").eq("organization_id", A).eq("id", load).single();
+      ok(r);
+      const d = r.data;
+      const want = {
+        customer_name: "QA Lakeshore Grain A", driver_name: "Mara Ellison A", driver_number: "QA-LDA", driver_status: "pre_hire", driver_archived_at: null,
+        truck_unit: "QA-LTA", truck_archived_at: null, trailer_unit: "QA-LRA", trailer_archived_at: null, dispatcher_name: "QA Owner A",
+        first_pickup_place_name: "QA Prairie Mill A", first_pickup_city: "Joliet", first_pickup_state: "IL", first_pickup_tz: "America/Chicago",
+        last_delivery_place_name: "QA Front Range DC A", last_delivery_city: "Denver", last_delivery_state: "CO", last_delivery_tz: "America/Denver",
+        current_stop_id: s2, current_stop_sequence: 2, current_stop_type: "pickup", current_stop_place_name: "QA Front Range DC A", current_stop_tz: "America/Denver",
+        current_stop_lat: 39.7817, current_stop_lng: -104.9305, stop_count: 3, total_cents: 285000, linehaul_cents: 250000, fuel_surcharge_cents: 30000, status_rank: 3,
+      };
+      for (const [k, v] of Object.entries(want)) if (d[k] !== v) throw new Error(`${k}: got ${JSON.stringify(d[k])}, want ${JSON.stringify(v)}`);
+      if (Date.parse(d.first_pickup_at) !== Date.parse("2030-03-04T14:00:00Z") || Date.parse(d.first_pickup_end) !== Date.parse("2030-03-04T16:00:00Z")) throw new Error(`first pickup ${d.first_pickup_at}..${d.first_pickup_end}`);
+      if (Date.parse(d.last_delivery_at) !== Date.parse("2030-03-05T15:00:00Z") || Date.parse(d.last_delivery_end) !== Date.parse("2030-03-05T17:00:00Z")) throw new Error(`last delivery ${d.last_delivery_at}..${d.last_delivery_end}`);
+      if (Date.parse(d.current_stop_appointment_start) !== Date.parse("2030-03-04T20:00:00Z") || d.current_stop_appointment_end !== null) throw new Error("current stop window");
+      if (!/^\d{4}-\d{5,}$/.test(d.load_number) || d.organization_id !== A) throw new Error(JSON.stringify(d));
+    });
+    await check("the same member reads no drivers, customers or trucks directly", async () => {
+      rows(await u.memberA.db.from("drivers").select("id").eq("organization_id", A), 0);
+      rows(await u.memberA.db.from("customers").select("id").eq("organization_id", A), 0);
+      rows(await u.memberA.db.from("trucks").select("id").eq("organization_id", A), 0);
+    });
+    await check("a load without charges or stops totals 0 and has no stop columns; an archived load is not listed", async () => {
+      const r = await u.memberA.db.from("load_list").select("id, total_cents, linehaul_cents, fuel_surcharge_cents, stop_count, current_stop_id, first_pickup_at, status_rank").eq("organization_id", A).in("id", [bare, archived]);
+      ok(r);
+      if (r.data.length !== 1) throw new Error(`expected only the live load, got ${JSON.stringify(r.data)}`);
+      const d = r.data[0];
+      if (d.total_cents !== 0 || d.linehaul_cents !== 0 || d.fuel_surcharge_cents !== 0 || d.stop_count !== 0 || d.current_stop_id !== null || d.first_pickup_at !== null || d.status_rank !== 1) throw new Error(JSON.stringify(d));
+    });
+    await check("load_stop_list gives the place's name, city, state, zone, coordinates and ban flag, in sequence", async () => {
+      const r = await u.memberA.db.from("load_stop_list").select("sequence, place_name, place_city, place_state, place_timezone, place_lat, place_lng, place_is_banned").eq("organization_id", A).eq("load_id", load).order("sequence");
+      ok(r);
+      const d = r.data;
+      if (d.length !== 3 || d[0].place_name !== "QA Prairie Mill A" || d[0].place_city !== "Joliet" || d[0].place_state !== "IL" || d[0].place_timezone !== "America/Chicago" || d[0].place_lat !== 41.5067 || d[0].place_lng !== -88.0817 || d[0].place_is_banned !== false || d[2].place_name !== "QA Front Range DC A") {
+        throw new Error(JSON.stringify(d));
+      }
+    });
+    await check("load_event_list gives the actor's name", async () => {
+      const r = await u.memberA.db.from("load_event_list").select("actor_name, to_status, stop_id").eq("organization_id", A).eq("id", event).single();
+      ok(r);
+      if (r.data.actor_name !== "QA Owner A" || r.data.to_status !== "en_route_to_shipper" || r.data.stop_id !== s1) throw new Error(JSON.stringify(r.data));
+    });
+    await check("viewer A and the platform admin read all three views", async () => {
+      for (const db of [u.viewerA.db, u.platform.db]) {
+        const r = await readAll(db);
+        rows(r.load_list, 2);
+        rows(r.load_stop_list, 3);
+        rows(r.load_event_list, 1);
+      }
+    });
+    await check("a deactivated loads member reads 0 rows of each view", async () => {
+      loadMust(await svc.from("organization_members").update({ is_active: false }).eq("organization_id", A).eq("user_id", u.memberA.id).select("id").single(), "deactivate");
+      try {
+        await allZero(u.memberA.db);
+      } finally {
+        loadMust(await svc.from("organization_members").update({ is_active: true }).eq("organization_id", A).eq("user_id", u.memberA.id).select("id").single(), "reactivate");
+      }
+    });
+    await setMemberAAccess(ctx, {});
+    await check("a member without the loads module reads 0 rows of each view", async () => allZero(u.memberA.db));
+    await setMemberAAccess(ctx, { drivers: "edit", customers: "edit", places: "edit", trucks: "edit", trailers: "edit", dispatch: "edit", accounting: "edit" });
+    await check("a member with every other module but loads reads 0 rows of each view", async () => allZero(u.memberA.db));
+    await setMemberAAccess(ctx, {});
+    await check("owner B reads 0 of A's rows in each view, with or without the room filter", async () => {
+      await allZero(u.ownerB.db);
+      rows(await u.ownerB.db.from("load_list").select("id").in("id", [load, bare]), 0);
+      rows(await u.ownerB.db.from("load_stop_list").select("id").eq("load_id", load), 0);
+      rows(await u.ownerB.db.from("load_event_list").select("id").eq("id", event), 0);
+    });
+    await check("with loads disabled in room A even its owner reads 0 rows of each view", async () => {
+      loadMust(await svc.from("organizations").update({ enabled_modules: modulesA.filter((m) => m !== "loads") }).eq("id", A).select("id").single(), "disable loads");
+      try {
+        await allZero(u.ownerA.db);
+      } finally {
+        loadMust(await svc.from("organizations").update({ enabled_modules: modulesA }).eq("id", A).select("id").single(), "restore modules");
+      }
+    });
+    await check("anon reads nothing from the views", async () => {
+      for (const v of views) none(await anon.from(v).select("id"));
+    });
+    await check("the views are read-only for the owner", async () => {
+      denied(await u.ownerA.db.from("load_list").update({ notes: "x" }).eq("id", load), ["42501", "55000"]);
+      denied(await u.ownerA.db.from("load_stop_list").update({ notes: "x" }).eq("id", s1), ["42501", "55000"]);
+      denied(await u.ownerA.db.from("load_event_list").insert({ organization_id: A, load_id: load, to_status: "booked" }), ["42501", "55000"]);
+      denied(await u.ownerA.db.from("load_list").delete().eq("id", load), ["42501", "55000"]);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+}
+
+// Every read is bound to the active room: member A, with loads view in A and
+// in B, sees both rooms' loads through load_list without the room filter and
+// only A's with it (the app's filter, not RLS, picks the room).
+async function loadRoomScopeCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const { ok } = ctx.expect;
+  await loadFixtures(ctx);
+  const [a, b] = [loadFx[A].load, loadFx[B].load];
+  try {
+    await setMemberAAccess(ctx, { loads: "view" });
+    loadMust(await svc.from("organization_members").insert({ organization_id: B, user_id: u.memberA.id, module_access: { loads: "view" } }).select("id").single(), "membership in B");
+    await check("load_list bound to room A returns only A's loads", async () => {
+      const r = await u.memberA.db.from("load_list").select("id, organization_id").eq("organization_id", A).order("load_number").order("id").range(0, 199);
+      ok(r);
+      if (!r.data.some((x) => x.id === a) || r.data.some((x) => x.organization_id !== A || x.id === b)) throw new Error(JSON.stringify(r.data.slice(0, 5)));
+    });
+    await check("load_list without the room filter returns both rooms' loads (why the app binds the room)", async () => {
+      const r = await u.memberA.db.from("load_list").select("id").in("id", [a, b]);
+      ok(r);
+      if (r.data.length !== 2) throw new Error(`expected 2 rows, got ${r.data.length}`);
+    });
+    await check("the detail lookup of B's load under room A finds nothing", async () => {
+      const r = await u.memberA.db.from("load_list").select("id").eq("id", b).eq("organization_id", A).maybeSingle();
+      ok(r);
+      if (r.data !== null) throw new Error(`found ${JSON.stringify(r.data)}`);
+    });
+  } finally {
+    await svc.from("organization_members").delete().eq("organization_id", B).eq("user_id", u.memberA.id);
+    await setMemberAAccess(ctx, {});
+  }
+}
+
+/** Read for loads viewers of the room, never written by a client: insert, update and delete are refused (42501). */
+async function appendOnlyChecks(ctx, T, row, patch) {
+  const { svc, anon, A, u, check } = ctx;
+  const { denied, rows, none } = ctx.expect;
+  const made = loadMust(await svc.from(T).insert(row).select("*").single(), `seed ${T}`);
+  await check("viewer A reads the row", async () => rows(await u.viewerA.db.from(T).select("id").eq("organization_id", A).eq("id", made.id), 1));
+  await check("member A without the module and owner B read 0 rows", async () => {
+    rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 0);
+    rows(await u.ownerB.db.from(T).select("id").eq("organization_id", A), 0);
+  });
+  await check("owner A cannot insert, update or delete (42501); the row is unchanged", async () => {
+    denied(await u.ownerA.db.from(T).insert(row));
+    denied(await u.ownerA.db.from(T).update(patch).eq("id", made.id));
+    denied(await u.ownerA.db.from(T).delete().eq("id", made.id));
+    denied(await u.platform.db.from(T).insert(row));
+    const after = loadMust(await svc.from(T).select("*").eq("id", made.id).single(), "re-read");
+    if (JSON.stringify(after) !== JSON.stringify(made)) throw new Error(`changed: ${JSON.stringify(after)}`);
+  });
+  await check("service key cannot move the row to room B", async () => denied(await svc.from(T).update({ organization_id: ctx.B }).eq("id", made.id)));
+  await check("anon reads nothing", async () => none(await anon.from(T).select("id")));
+  return made;
+}
+
+async function loadEventsCase(ctx) {
+  await loadFixtures(ctx);
+  const { A, u } = ctx;
+  await appendOnlyChecks(ctx, "load_status_events", { organization_id: A, load_id: loadFx[A].load, to_status: "booked", actor_id: u.ownerA.id }, { note: "forged" });
+}
+
+async function loadDocumentsCase(ctx) {
+  await loadFixtures(ctx);
+  const { A, u } = ctx;
+  const load = loadFx[A].load;
+  await appendOnlyChecks(ctx, "load_documents", { organization_id: A, load_id: load, kind: "bol", file_path: `${A}/${load}/bol.pdf`, uploaded_by: u.ownerA.id }, { review_status: "accepted" });
+}
+
+// The counters belong to next_load_number(): no client role reads or writes
+// them, not even the owner (no grant: 42501).
+async function loadCountersCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, none } = ctx.expect;
+  const T = "load_number_counters";
+  ok(await svc.from(T).upsert({ organization_id: A, period: "2901", last_value: 7 }));
+  await check("owner A, viewer A and the platform admin cannot read counters (42501)", async () => {
+    denied(await u.ownerA.db.from(T).select("period").eq("organization_id", A));
+    denied(await u.viewerA.db.from(T).select("period").eq("organization_id", A));
+    denied(await u.platform.db.from(T).select("period").eq("organization_id", A));
+  });
+  await check("owner A cannot insert, update or delete counters (42501); the counter is unchanged", async () => {
+    denied(await u.ownerA.db.from(T).insert({ organization_id: A, period: "2902", last_value: 1 }));
+    denied(await u.ownerA.db.from(T).update({ last_value: 0 }).eq("organization_id", A).eq("period", "2901"));
+    denied(await u.ownerA.db.from(T).delete().eq("organization_id", A));
+    const c = loadMust(await svc.from(T).select("last_value").eq("organization_id", A).eq("period", "2901").single(), "re-read");
+    if (c.last_value !== 7) throw new Error(`counter ${c.last_value}`);
+  });
+  await check("service key cannot move a counter to room B", async () => denied(await svc.from(T).update({ organization_id: B }).eq("organization_id", A).eq("period", "2901")));
+  await check("anon reads nothing", async () => none(await anon.from(T).select("period")));
+}
+
+// Item 5: the private bucket load-documents. Policies on storage.objects read
+// the first folder of the path as the room: read with loads view, upload with
+// loads edit, no update or delete for clients, nothing for anon. Malformed
+// paths are refused, never a server error.
+async function loadStorageCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  await loadFixtures(ctx);
+  const bucket = "load-documents";
+  const load = loadFx[A].load;
+  const pdf = () => new Blob(["%PDF-1.4\n% qa-rls\n"], { type: "application/pdf" });
+  const made = [];
+  const st = (db) => db.storage.from(bucket);
+  /** A refusal from the storage API: an error with a 4xx status, never success and never a 5xx. */
+  const refused = (res) => {
+    if (!res.error) throw new Error(`expected a refusal, got ${JSON.stringify(res.data)}`);
+    const status = Number(res.error.status ?? res.error.statusCode);
+    if (!(status >= 400 && status < 500)) throw new Error(`expected a 4xx refusal, got ${status} ${res.error.message}`);
+  };
+  const listed = async (db, prefix) => {
+    const r = await st(db).list(prefix);
+    if (r.error) throw new Error(`list ${prefix}: ${r.error.message}`);
+    return r.data.length;
+  };
+  const exists = async (path) => {
+    const slash = path.lastIndexOf("/");
+    const r = await st(svc).list(path.slice(0, slash), { search: path.slice(slash + 1) });
+    if (r.error) throw new Error(`svc list: ${r.error.message}`);
+    return r.data.some((o) => o.name === path.slice(slash + 1));
+  };
+  const upload = async (db, path) => {
+    const r = await st(db).upload(path, pdf(), { contentType: "application/pdf" });
+    if (!r.error) made.push(path);
+    return r;
+  };
+
+  try {
+    const bucketRow = await svc.storage.getBucket(bucket);
+    await check("the bucket exists and is private", async () => {
+      if (bucketRow.error) throw new Error(bucketRow.error.message);
+      if (bucketRow.data.public !== false) throw new Error("bucket is public");
+    });
+    const seeded = `${A}/x/a.pdf`;
+    const up = await upload(svc, seeded);
+    if (up.error) throw new Error(`svc upload: ${up.error.message}`);
+    await check("viewer A lists and downloads A's file", async () => {
+      if ((await listed(u.viewerA.db, `${A}/x`)) !== 1) throw new Error("viewer A does not see the file");
+      const d = await st(u.viewerA.db).download(seeded);
+      if (d.error) throw new Error(d.error.message);
+    });
+    await check("owner B and member A without the module list 0 objects under A's folder and cannot download", async () => {
+      for (const db of [u.ownerB.db, u.memberA.db]) {
+        if ((await listed(db, A)) !== 0 || (await listed(db, `${A}/x`)) !== 0) throw new Error("listed A's objects");
+        refused(await st(db).download(seeded));
+      }
+    });
+    await check("anon lists nothing and cannot download, even through a public URL", async () => {
+      const r = await st(anon).list(`${A}/x`);
+      if (!r.error && r.data.length !== 0) throw new Error("anon listed objects");
+      refused(await st(anon).download(seeded));
+      const pub = await fetch(st(anon).getPublicUrl(seeded).data.publicUrl);
+      if (pub.ok) throw new Error(`public URL answered ${pub.status}`);
+    });
+    await check("owner A uploads into A's folder", async () => {
+      const r = await upload(u.ownerA.db, `${A}/${load}/rate-con.pdf`);
+      if (r.error) throw new Error(r.error.message);
+    });
+    await check("viewer A (view only) and member A cannot upload into A's folder", async () => {
+      refused(await upload(u.viewerA.db, `${A}/${load}/viewer.pdf`));
+      refused(await upload(u.memberA.db, `${A}/${load}/member.pdf`));
+    });
+    await check("owner A, an editor of A, cannot upload into room B's folder", async () => {
+      refused(await upload(u.ownerA.db, `${B}/${loadFx[B].load}/evil.pdf`));
+      if (await exists(`${B}/${loadFx[B].load}/evil.pdf`)) throw new Error("object written");
+    });
+    await check("owner B cannot upload into room A's folder", async () => refused(await upload(u.ownerB.db, `${A}/${load}/evil.pdf`)));
+    await check("a first folder that is not a room id is refused, not a server error", async () => {
+      refused(await upload(u.ownerA.db, `not-a-uuid/${load}/x.pdf`));
+      refused(await upload(u.ownerA.db, `${A.toUpperCase()}/${load}/x.pdf`));
+      refused(await upload(u.ownerA.db, "loose.pdf"));
+    });
+    await check("path traversal is refused: ../ in front, and room B's editor writing ../ into A", async () => {
+      refused(await upload(u.ownerA.db, `../${B}/${load}/x.pdf`));
+      refused(await upload(u.ownerB.db, `${B}/../${A}/x/b.pdf`));
+      refused(await upload(u.ownerB.db, `${B}/%2e%2e/${A}/x/c.pdf`));
+      if ((await listed(svc, `${A}/x`)) !== 1) throw new Error("A's folder gained an object");
+    });
+    await check("owner A cannot overwrite, move or delete A's file (no update or delete policy)", async () => {
+      const over = await st(u.ownerA.db).upload(seeded, pdf(), { contentType: "application/pdf", upsert: true });
+      refused(over);
+      refused(await st(u.ownerA.db).move(seeded, `${A}/x/moved.pdf`));
+      const del = await st(u.ownerA.db).remove([seeded]);
+      if (!del.error && del.data.length !== 0) throw new Error(`removed ${JSON.stringify(del.data)}`);
+      if (!(await exists(seeded))) throw new Error("the file is gone");
+    });
+    await check("anon cannot upload", async () => refused(await upload(anon, `${A}/${load}/anon.pdf`)));
+  } finally {
+    if (made.length) await st(svc).remove(made);
+  }
+}
+// ── end Phase 2 Task 1 ──
+
+// ── Phase 1 Task 4: equipment assignments ───────────────────────────────────
+
+let eqSeq = 0;
+const eqMust = ({ data, error }, what) => {
+  if (error) throw new Error(`${what}: ${error.code} ${error.message}`);
+  return data;
+};
+/** Fixtures of the equipment cases: fresh unit and driver numbers on every call. */
+const eqFixture = {
+  truck: async (db, org) => eqMust(await db.from("trucks").insert({ organization_id: org, unit_number: `QA-EQT${++eqSeq}` }).select("id, unit_number").single(), "truck"),
+  trailer: async (db, org) => eqMust(await db.from("trailers").insert({ organization_id: org, unit_number: `QA-EQR${++eqSeq}` }).select("id, unit_number").single(), "trailer"),
+  driver: async (db, org) =>
+    eqMust(
+      await db.from("drivers").insert({ organization_id: org, driver_number: `QA-EQD${++eqSeq}`, first_name: "Eq", last_name: `Driver ${eqSeq}`, status: "active" }).select("id").single(),
+      "driver",
+    ),
+};
+const STABLE = ["asset_taken", "driver_inactive", "asset_archived", "not_found", "already_closed"];
+const assignRpc = (db, org, driverId, type, assetId, takeOver = false) =>
+  db.rpc("assign_equipment", { p_organization_id: org, p_driver_id: driverId, p_asset_type: type, p_asset_id: assetId, p_take_over: takeOver });
+const releaseRpc = (db, org, assignmentId) => db.rpc("release_equipment", { p_organization_id: org, p_assignment_id: assignmentId });
+
+/** The refusal `code` with exactly `message` (the functions' stable codes travel in the message). */
+function refusedWith(expect, res, code, message) {
+  expect.denied(res, [code]);
+  if (res.error.message !== message) throw new Error(`expected "${message}", got "${res.error.message}"`);
+}
+/** Success, or one of the stable codes: nothing else may reach a caller. */
+function okOrStable(res) {
+  if (!res.error) return;
+  if (res.error.code !== "P0001" || !STABLE.includes(res.error.message)) throw new Error(`unexpected error ${res.error.code} ${res.error.message}`);
+}
+
+// Review Focus 2 and 3 of the brief: the RPCs, the guard, the automatic
+// release, the rights (written with drivers:edit only; read with any of
+// drivers|trucks|trailers view), the rooms. As owner A unless stated.
+async function equipmentAssignmentsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, rows, none } = ctx.expect;
+  const T = "equipment_assignments";
+  const db = u.ownerA.db;
+  const read = async (id) => eqMust(await svc.from(T).select("*").eq("id", id).single(), "read assignment");
+  const openOf = async (column, id) => eqMust(await svc.from(T).select("id, driver_id").eq(column, id).is("ended_at", null), "open rows");
+
+  const [t1, t2, t3, t4, t6] = [await eqFixture.truck(db, A), await eqFixture.truck(db, A), await eqFixture.truck(db, A), await eqFixture.truck(db, A), await eqFixture.truck(db, A)];
+  const r2 = await eqFixture.trailer(db, A);
+  const drivers = [];
+  for (let i = 0; i < 7; i++) drivers.push(await eqFixture.driver(db, A));
+  const [D1, D2, D3, D4, D5, D6, D7] = drivers;
+
+  // ── assign, idempotence, take-over, release ──
+  const first = await assignRpc(db, A, D1.id, "truck", t1.id);
+  await check("assign T1 → D1 returns an id", async () => {
+    ok(first);
+    if (typeof first.data !== "string") throw new Error(JSON.stringify(first.data));
+  });
+  await check("assign T1 → D1 again returns the same id", async () => {
+    const again = await assignRpc(db, A, D1.id, "truck", t1.id);
+    ok(again);
+    if (again.data !== first.data) throw new Error(`${again.data} ≠ ${first.data}`);
+    if ((await openOf("truck_id", t1.id)).length !== 1) throw new Error("more than one open row");
+  });
+  await check("assign T1 → D2 without take-over fails asset_taken", async () => {
+    refusedWith(ctx.expect, await assignRpc(db, A, D2.id, "truck", t1.id), "P0001", "asset_taken");
+    const open = await openOf("truck_id", t1.id);
+    if (open.length !== 1 || open[0].driver_id !== D1.id) throw new Error(JSON.stringify(open));
+  });
+  const taken = await assignRpc(db, A, D2.id, "truck", t1.id, true);
+  await check("with take-over D1's row has ended_at and D2's is open", async () => {
+    ok(taken);
+    if ((await read(first.data)).ended_at === null) throw new Error("D1's row still open");
+    const open = await openOf("truck_id", t1.id);
+    if (open.length !== 1 || open[0].id !== taken.data || open[0].driver_id !== D2.id) throw new Error(JSON.stringify(open));
+  });
+  await check("release_equipment closes D2's row; assigning T1 → D1 again makes a third row; the closed rows are unchanged", async () => {
+    const before = await read(first.data);
+    ok(await releaseRpc(db, A, taken.data));
+    const releasedRow = await read(taken.data);
+    if (releasedRow.ended_at === null) throw new Error("not closed");
+    const third = await assignRpc(db, A, D1.id, "truck", t1.id);
+    ok(third);
+    if (third.data === first.data || third.data === taken.data) throw new Error("not a new row");
+    const [a, b] = [await read(first.data), await read(taken.data)];
+    if (a.ended_at !== before.ended_at || a.updated_at !== before.updated_at || b.ended_at !== releasedRow.ended_at || b.updated_at !== releasedRow.updated_at)
+      throw new Error("a closed row changed");
+  });
+  await check("releasing a closed row again is not_found", async () => refusedWith(ctx.expect, await releaseRpc(db, A, taken.data), "P0001", "not_found"));
+
+  // ── append-only for clients ──
+  await check("direct update setting ended_at = null on a closed row: already_closed, row unchanged", async () => {
+    const before = await read(first.data);
+    refusedWith(ctx.expect, await db.from(T).update({ ended_at: null }).eq("id", first.data), "P0001", "already_closed");
+    if ((await read(first.data)).ended_at !== before.ended_at) throw new Error("row changed");
+  });
+  await check("direct update moving the end of a closed row: already_closed", async () => {
+    const before = await read(first.data);
+    refusedWith(ctx.expect, await db.from(T).update({ ended_at: new Date().toISOString() }).eq("id", first.data), "P0001", "already_closed");
+    if ((await read(first.data)).ended_at !== before.ended_at) throw new Error("row changed");
+  });
+  await check("direct update of started_at: no column grant (42501), row unchanged", async () => {
+    const before = await read(first.data);
+    denied(await db.from(T).update({ started_at: "2020-01-01T00:00:00Z" }).eq("id", first.data));
+    if ((await read(first.data)).started_at !== before.started_at) throw new Error("row changed");
+  });
+  await check("direct delete: no grant (42501), row still there", async () => {
+    denied(await db.from(T).delete().eq("id", first.data));
+    await read(first.data);
+  });
+  // Fix round 1: the database, not the client, decides when a row closes. Whatever end a
+  // client sends (near or far, past or future) is replaced by the database's clock, so the
+  // next period of the unit and of the driver's asset type never overlaps the closed one.
+  const historyOverlap = async (filters) => {
+    let q = svc.from(T).select("started_at, ended_at").eq("organization_id", A);
+    for (const [c, v] of Object.entries(filters)) q = q.eq(c, v);
+    const h = eqMust(await q.order("started_at").order("id"), "history");
+    for (let k = 0; k + 1 < h.length; k++) {
+      if (h[k].ended_at === null || new Date(h[k].ended_at) > new Date(h[k + 1].started_at)) return JSON.stringify(h);
+    }
+    return null;
+  };
+  for (const [label, sent] of [
+    ["4 minutes in the future", () => new Date(Date.now() + 240_000).toISOString()],
+    ["4 minutes in the past", () => new Date(Date.now() - 240_000).toISOString()],
+    ["far in the past (2020)", () => "2020-01-01T00:00:00Z"],
+    ["an hour in the future", () => new Date(Date.now() + 3_600_000).toISOString()],
+  ]) {
+    await check(`a direct close sent ${label} stores the database's time; the unit's and the driver's next periods do not overlap`, async () => {
+      const [da, dn] = [await eqFixture.driver(db, A), await eqFixture.driver(db, A)];
+      const [ta, tn] = [await eqFixture.truck(db, A), await eqFixture.truck(db, A)];
+      const row = eqMust(await assignRpc(db, A, da.id, "truck", ta.id), "assign");
+      ctx.expect.count(await db.from(T).update({ ended_at: sent() }, { count: "exact" }).eq("id", row).eq("organization_id", A), 1);
+      const closed = await read(row);
+      const end = new Date(closed.ended_at).getTime();
+      if (closed.ended_at === null || Math.abs(end - Date.now()) > 5000 || end < new Date(closed.started_at).getTime())
+        throw new Error(`stored ${closed.ended_at} (started ${closed.started_at})`);
+      eqMust(await assignRpc(db, A, dn.id, "truck", ta.id), "next driver of the unit");
+      eqMust(await assignRpc(db, A, da.id, "truck", tn.id), "next truck of the driver");
+      const unit = await historyOverlap({ truck_id: ta.id });
+      if (unit) throw new Error(`the unit's history overlaps: ${unit}`);
+      const driverType = await historyOverlap({ driver_id: da.id, asset_type: "truck" });
+      if (driverType) throw new Error(`the driver's truck history overlaps: ${driverType}`);
+    });
+  }
+  await check("an update of an already archived unit closes nothing (transition-only release)", async () => {
+    const d = await eqFixture.driver(db, A);
+    const t = await eqFixture.truck(db, A);
+    eqMust(await db.from("trucks").update({ archived_at: new Date().toISOString() }).eq("id", t.id).eq("organization_id", A).select("id").single(), "archive");
+    // Only the service key can leave an open row on an archived unit (the guard and the RPC refuse it).
+    const row = eqMust(await svc.from(T).insert({ organization_id: A, driver_id: d.id, asset_type: "truck", truck_id: t.id }).select("id").single(), "service row").id;
+    eqMust(await db.from("trucks").update({ notes: "touched while archived" }).eq("id", t.id).eq("organization_id", A).select("id").single(), "touch");
+    if ((await read(row)).ended_at !== null) throw new Error("closed by an update that archived nothing");
+    eqMust(await svc.from(T).update({ ended_at: new Date().toISOString() }).eq("id", row).select("id"), "tidy");
+  });
+  await check("an update of an already terminated driver closes nothing (transition-only release)", async () => {
+    const d = await eqFixture.driver(db, A);
+    const t = await eqFixture.truck(db, A);
+    eqMust(await db.from("drivers").update({ status: "terminated", terminated_on: "2026-11-14" }).eq("id", d.id).eq("organization_id", A).select("id").single(), "terminate");
+    const row = eqMust(await svc.from(T).insert({ organization_id: A, driver_id: d.id, asset_type: "truck", truck_id: t.id }).select("id").single(), "service row").id;
+    eqMust(await db.from("drivers").update({ notes: "touched while terminated" }).eq("id", d.id).eq("organization_id", A).select("id").single(), "touch");
+    if ((await read(row)).ended_at !== null) throw new Error("closed by an update that terminated nobody");
+    eqMust(await svc.from(T).update({ ended_at: new Date().toISOString() }).eq("id", row).select("id"), "tidy");
+  });
+  await check("a direct insert naming started_at fails 42501", async () =>
+    denied(await db.from(T).insert({ organization_id: A, driver_id: D6.id, asset_type: "truck", truck_id: t6.id, started_at: "2020-01-01T00:00:00Z" })));
+  await check("a direct insert without it stores started_at within 5 s of now and created_by = the caller", async () => {
+    const res = await db.from(T).insert({ organization_id: A, driver_id: D6.id, asset_type: "truck", truck_id: t6.id }).select("id").single();
+    ok(res);
+    const r = await read(res.data.id);
+    if (Math.abs(new Date(r.started_at).getTime() - Date.now()) > 5000 || r.created_by !== u.ownerA.id || r.ended_at !== null) throw new Error(JSON.stringify(r));
+  });
+  await check("a direct insert of a second open row for a held truck fails 23505", async () =>
+    denied(await db.from(T).insert({ organization_id: A, driver_id: D7.id, asset_type: "truck", truck_id: t6.id }), ["23505"]));
+  await check("a direct insert whose type does not match the id is refused (23514)", async () =>
+    denied(await db.from(T).insert({ organization_id: A, driver_id: D7.id, asset_type: "trailer", truck_id: t6.id }), ["23514"]));
+
+  // ── concurrency: two assigns of the same unit ──
+  await check("two concurrent assigns of T3 (to D3 and D4, no take-over): exactly one succeeds, one open row", async () => {
+    const res = await Promise.all([assignRpc(db, A, D3.id, "truck", t3.id), assignRpc(db, A, D4.id, "truck", t3.id)]);
+    res.forEach(okOrStable);
+    const okCount = res.filter((r) => !r.error).length;
+    if (okCount !== 1) throw new Error(`${okCount} succeeded: ${res.map((r) => r.error?.message ?? "ok").join(", ")}`);
+    if (res.find((r) => r.error).error.message !== "asset_taken") throw new Error("the loser did not get asset_taken");
+    if ((await openOf("truck_id", t3.id)).length !== 1) throw new Error("not exactly one open row");
+  });
+
+  // ── driver exit ──
+  await check("D2 holds T2 and trailer R2; terminating D2 closes both; assigning T2 → D2 then fails driver_inactive", async () => {
+    ok(await assignRpc(db, A, D2.id, "truck", t2.id));
+    ok(await assignRpc(db, A, D2.id, "trailer", r2.id));
+    eqMust(await db.from("drivers").update({ status: "terminated", terminated_on: "2026-11-14" }).eq("id", D2.id).eq("organization_id", A).select("id").single(), "terminate D2");
+    if ((await openOf("driver_id", D2.id)).length !== 0) throw new Error("D2 still holds equipment");
+    refusedWith(ctx.expect, await assignRpc(db, A, D2.id, "truck", t2.id), "P0001", "driver_inactive");
+  });
+  await check("a direct insert for a terminated driver fails driver_inactive", async () =>
+    refusedWith(ctx.expect, await db.from(T).insert({ organization_id: A, driver_id: D2.id, asset_type: "truck", truck_id: t2.id }), "P0001", "driver_inactive"));
+  await check("archiving a driver closes the driver's rows", async () => {
+    const d = await eqFixture.driver(db, A);
+    const t = await eqFixture.truck(db, A);
+    ok(await assignRpc(db, A, d.id, "truck", t.id));
+    eqMust(await db.from("drivers").update({ archived_at: new Date().toISOString() }).eq("id", d.id).eq("organization_id", A).select("id").single(), "archive driver");
+    if ((await openOf("driver_id", d.id)).length !== 0) throw new Error("still open");
+  });
+
+  // ── unit archive ──
+  await check("D5 holds T4; archiving T4 closes the row; assigning T4 → D5 then fails asset_archived", async () => {
+    const res = await assignRpc(db, A, D5.id, "truck", t4.id);
+    ok(res);
+    eqMust(await db.from("trucks").update({ archived_at: new Date().toISOString() }).eq("id", t4.id).eq("organization_id", A).select("id").single(), "archive T4");
+    if ((await read(res.data)).ended_at === null) throw new Error("still open");
+    refusedWith(ctx.expect, await assignRpc(db, A, D5.id, "truck", t4.id), "P0001", "asset_archived");
+  });
+  await check("archiving a held trailer closes its row", async () => {
+    const d = await eqFixture.driver(db, A);
+    const r = await eqFixture.trailer(db, A);
+    const res = await assignRpc(db, A, d.id, "trailer", r.id);
+    ok(res);
+    eqMust(await db.from("trailers").update({ archived_at: new Date().toISOString() }).eq("id", r.id).eq("organization_id", A).select("id").single(), "archive trailer");
+    if ((await read(res.data)).ended_at === null) throw new Error("still open");
+  });
+  await check("an unknown asset type is invalid_input (22023); an unknown driver or unit is not_found", async () => {
+    refusedWith(ctx.expect, await assignRpc(db, A, D5.id, "tractor", t1.id), "22023", "invalid_input");
+    refusedWith(ctx.expect, await assignRpc(db, A, crypto.randomUUID(), "truck", t1.id), "P0001", "not_found");
+    refusedWith(ctx.expect, await assignRpc(db, A, D5.id, "truck", crypto.randomUUID()), "P0001", "not_found");
+    refusedWith(ctx.expect, await assignRpc(db, A, D5.id, "trailer", t1.id), "P0001", "not_found");
+  });
+
+  // ── rights ──
+  await check("viewer A reads rows; assign and release fail forbidden (42501)", async () => {
+    rows(await u.viewerA.db.from(T).select("id").eq("organization_id", A).eq("id", first.data), 1);
+    refusedWith(ctx.expect, await assignRpc(u.viewerA.db, A, D5.id, "truck", t1.id, true), "42501", "forbidden");
+    const open = (await openOf("truck_id", t1.id))[0];
+    refusedWith(ctx.expect, await releaseRpc(u.viewerA.db, A, open.id), "42501", "forbidden");
+    if ((await read(open.id)).ended_at !== null) throw new Error("closed by the viewer");
+  });
+  await check("viewer A cannot close a row directly (0 rows)", async () => {
+    const open = (await openOf("truck_id", t1.id))[0];
+    const res = await u.viewerA.db.from(T).update({ ended_at: new Date().toISOString() }, { count: "exact" }).eq("id", open.id);
+    ctx.expect.count(res, 0);
+  });
+  const setMember = async (access) => eqMust(await svc.from("organization_members").update({ module_access: access }).eq("organization_id", A).eq("user_id", u.memberA.id).select("id"), "member access");
+  try {
+    await check("member A with { trucks: view } reads truck rows (not trailer rows) and cannot assign", async () => {
+      await setMember({ trucks: "view" });
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A).eq("id", first.data), 1);
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A).eq("asset_type", "trailer"), 0);
+      refusedWith(ctx.expect, await assignRpc(u.memberA.db, A, D5.id, "truck", t1.id, true), "42501", "forbidden");
+    });
+    await check("member A with { trucks: view } gets the driver's name and the unit through the labels", async () => {
+      const res = await u.memberA.db.rpc("equipment_assignment_labels", { p_organization_id: A, p_assignment_ids: [first.data] });
+      ok(res);
+      if (res.data.length !== 1 || !res.data[0].driver_name?.startsWith("Eq Driver") || res.data[0].unit_number !== t1.unit_number) throw new Error(JSON.stringify(res.data));
+    });
+    await check("member A with { drivers: edit } only: the unit is invisible, assign is not_found", async () => {
+      await setMember({ drivers: "edit" });
+      refusedWith(ctx.expect, await assignRpc(u.memberA.db, A, D5.id, "truck", t1.id, true), "P0001", "not_found");
+    });
+    await check("member A with { drivers: view }: driver_list keeps the row with empty truck cells; labels give no unit", async () => {
+      await setMember({ drivers: "view" });
+      const r = await u.memberA.db.from("driver_list").select("id, truck_id, truck_unit, truck_since").eq("organization_id", A).eq("id", D1.id).single();
+      ok(r);
+      if (r.data.truck_id !== null || r.data.truck_unit !== null || r.data.truck_since !== null) throw new Error(JSON.stringify(r.data));
+      const owner = await db.from("driver_list").select("truck_id, truck_unit, truck_since").eq("organization_id", A).eq("id", D1.id).single();
+      ok(owner);
+      if (owner.data.truck_id !== t1.id || owner.data.truck_unit !== t1.unit_number || owner.data.truck_since === null) throw new Error(JSON.stringify(owner.data));
+      const res = await u.memberA.db.rpc("equipment_assignment_labels", { p_organization_id: A, p_assignment_ids: [first.data] });
+      ok(res);
+      if (res.data.length !== 1 || res.data[0].unit_number !== null || !res.data[0].driver_name) throw new Error(JSON.stringify(res.data));
+    });
+    await check("member A with { drivers: edit, trucks: view } assigns successfully", async () => {
+      await setMember({ drivers: "edit", trucks: "view" });
+      const t = await eqFixture.truck(db, A);
+      const res = await assignRpc(u.memberA.db, A, D7.id, "truck", t.id);
+      ok(res);
+      if ((await read(res.data)).created_by !== u.memberA.id) throw new Error("created_by is not the member");
+    });
+    await check("member A without modules reads nothing and gets no labels", async () => {
+      await setMember({});
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 0);
+      const res = await u.memberA.db.rpc("equipment_assignment_labels", { p_organization_id: A, p_assignment_ids: [first.data] });
+      ok(res);
+      if (res.data.length !== 0) throw new Error(JSON.stringify(res.data));
+    });
+  } finally {
+    await setMember({});
+  }
+
+  // ── rooms ──
+  const tB = await eqFixture.truck(u.ownerB.db, B);
+  const dB = await eqFixture.driver(u.ownerB.db, B);
+  await check("owner B cannot assign A's truck (forbidden in room A, not_found from room B)", async () => {
+    refusedWith(ctx.expect, await assignRpc(u.ownerB.db, A, D5.id, "truck", t1.id, true), "42501", "forbidden");
+    refusedWith(ctx.expect, await assignRpc(u.ownerB.db, B, dB.id, "truck", t1.id, true), "P0001", "not_found");
+    refusedWith(ctx.expect, await assignRpc(u.ownerB.db, B, D5.id, "truck", tB.id), "P0001", "not_found");
+  });
+  await check("A cannot assign B's truck to A's driver", async () => {
+    refusedWith(ctx.expect, await assignRpc(db, A, D5.id, "truck", tB.id), "P0001", "not_found");
+    refusedWith(ctx.expect, await assignRpc(db, B, dB.id, "truck", tB.id), "42501", "forbidden");
+  });
+  await check("even the service key cannot store a row pointing at another room's truck (23503)", async () =>
+    denied(await svc.from(T).insert({ organization_id: A, driver_id: D5.id, asset_type: "truck", truck_id: tB.id }), ["23503"]));
+  await check("owner B reads 0 rows of A; anon reads nothing and cannot call the functions", async () => {
+    rows(await u.ownerB.db.from(T).select("id").eq("organization_id", A), 0);
+    none(await anon.from(T).select("id"));
+    denied(await anon.rpc("assign_equipment", { p_organization_id: A, p_driver_id: D5.id, p_asset_type: "truck", p_asset_id: t1.id }));
+    denied(await anon.rpc("release_equipment", { p_organization_id: A, p_assignment_id: first.data }));
+    denied(await anon.rpc("equipment_assignment_labels", { p_organization_id: A, p_assignment_ids: [first.data] }));
+  });
+  await check("owner B gets no labels of A's rows", async () => {
+    const res = await u.ownerB.db.rpc("equipment_assignment_labels", { p_organization_id: A, p_assignment_ids: [first.data] });
+    ok(res);
+    if (res.data.length !== 0) throw new Error(JSON.stringify(res.data));
+  });
+}
+
+// Ruling 8: races. Each runs a few rounds on fresh fixtures (both orders get a
+// chance); after each, the three open-row rules hold and every error is a
+// stable code. Outcomes are tallied in the check's label output on failure.
+async function equipmentConcurrencyCase(ctx) {
+  const { svc, A, u, check } = ctx;
+  const db = u.ownerA.db;
+  const T = "equipment_assignments";
+  const ROUNDS = 4;
+  const openOf = async (column, id) => eqMust(await svc.from(T).select("id, driver_id, truck_id, trailer_id").eq(column, id).is("ended_at", null), "open rows");
+  /** The three open-row rules over the room's open rows. */
+  const rulesHold = async () => {
+    const open = eqMust(await svc.from(T).select("driver_id, asset_type, truck_id, trailer_id").eq("organization_id", A).is("ended_at", null), "open rows");
+    const seen = new Set();
+    for (const r of open) {
+      for (const key of [`d:${r.driver_id}:${r.asset_type}`, r.truck_id ? `t:${r.truck_id}` : null, r.trailer_id ? `r:${r.trailer_id}` : null]) {
+        if (!key) continue;
+        if (seen.has(key)) throw new Error(`two open rows for ${key}`);
+        seen.add(key);
+      }
+    }
+  };
+  const tally = (res) => res.map((r) => r.error?.message ?? "ok").join("+");
+
+  await check("two concurrent assigns of two trucks to one driver: both succeed in turn, one open truck row, the other closed", async () => {
+    for (let i = 0; i < ROUNDS; i++) {
+      const d = await eqFixture.driver(db, A);
+      const [ta, tb] = [await eqFixture.truck(db, A), await eqFixture.truck(db, A)];
+      const res = await Promise.all([assignRpc(db, A, d.id, "truck", ta.id), assignRpc(db, A, d.id, "truck", tb.id)]);
+      res.forEach(okOrStable);
+      if (res.some((r) => r.error)) throw new Error(`round ${i}: ${tally(res)}`);
+      const open = await openOf("driver_id", d.id);
+      if (open.length !== 1) throw new Error(`round ${i}: ${open.length} open rows`);
+      await rulesHold();
+    }
+  });
+  await check("an assign racing a release of the driver's row: the row ends closed, the driver holds only the new unit", async () => {
+    for (let i = 0; i < ROUNDS; i++) {
+      const d = await eqFixture.driver(db, A);
+      const [ta, tb] = [await eqFixture.truck(db, A), await eqFixture.truck(db, A)];
+      const held = eqMust(await assignRpc(db, A, d.id, "truck", ta.id), "assign");
+      const res = await Promise.all([releaseRpc(db, A, held), assignRpc(db, A, d.id, "truck", tb.id)]);
+      res.forEach(okOrStable);
+      if (res[1].error) throw new Error(`round ${i}: the assign failed: ${tally(res)}`);
+      const open = await openOf("driver_id", d.id);
+      if (open.length !== 1 || open[0].truck_id !== tb.id) throw new Error(`round ${i}: ${JSON.stringify(open)}`);
+      await rulesHold();
+    }
+  });
+  await check("a take-over racing a release of the holder's row: one open row for the unit, the new driver's", async () => {
+    for (let i = 0; i < ROUNDS; i++) {
+      const [d1, d2] = [await eqFixture.driver(db, A), await eqFixture.driver(db, A)];
+      const t = await eqFixture.truck(db, A);
+      const held = eqMust(await assignRpc(db, A, d1.id, "truck", t.id), "assign");
+      const res = await Promise.all([releaseRpc(db, A, held), assignRpc(db, A, d2.id, "truck", t.id, true)]);
+      res.forEach(okOrStable);
+      if (res[1].error) throw new Error(`round ${i}: the take-over failed: ${tally(res)}`);
+      const open = await openOf("truck_id", t.id);
+      if (open.length !== 1 || open[0].driver_id !== d2.id) throw new Error(`round ${i}: ${JSON.stringify(open)}`);
+      await rulesHold();
+    }
+  });
+  await check("an assign racing the driver's termination: the driver ends with no open row; the assign succeeds or gets driver_inactive", async () => {
+    for (let i = 0; i < ROUNDS; i++) {
+      const d = await eqFixture.driver(db, A);
+      const t = await eqFixture.truck(db, A);
+      const [res, term] = await Promise.all([
+        assignRpc(db, A, d.id, "truck", t.id),
+        db.from("drivers").update({ status: "terminated", terminated_on: "2026-11-14" }).eq("id", d.id).eq("organization_id", A).select("id"),
+      ]);
+      okOrStable(res);
+      if (res.error && res.error.message !== "driver_inactive") throw new Error(`round ${i}: ${res.error.message}`);
+      eqMust(term, "terminate");
+      if ((await openOf("driver_id", d.id)).length !== 0) throw new Error(`round ${i}: the terminated driver holds a unit`);
+      await rulesHold();
+    }
+  });
+  await check("an assign racing the unit's archive: the unit ends with no open row; the assign succeeds or gets asset_archived", async () => {
+    for (let i = 0; i < ROUNDS; i++) {
+      const d = await eqFixture.driver(db, A);
+      const t = await eqFixture.truck(db, A);
+      const [res, arch] = await Promise.all([
+        assignRpc(db, A, d.id, "truck", t.id),
+        db.from("trucks").update({ archived_at: new Date().toISOString() }).eq("id", t.id).eq("organization_id", A).select("id"),
+      ]);
+      okOrStable(res);
+      if (res.error && res.error.message !== "asset_archived") throw new Error(`round ${i}: ${res.error.message}`);
+      eqMust(arch, "archive");
+      if ((await openOf("truck_id", t.id)).length !== 0) throw new Error(`round ${i}: the archived unit is held`);
+      await rulesHold();
+    }
+  });
+  await check("a take-over racing another take-over: both succeed in turn, exactly one open row (the later driver's), the first holder's closed", async () => {
+    for (let i = 0; i < ROUNDS; i++) {
+      const [d0, d1, d2] = [await eqFixture.driver(db, A), await eqFixture.driver(db, A), await eqFixture.driver(db, A)];
+      const t = await eqFixture.trailer(db, A);
+      const held = eqMust(await assignRpc(db, A, d0.id, "trailer", t.id), "assign");
+      const res = await Promise.all([assignRpc(db, A, d1.id, "trailer", t.id, true), assignRpc(db, A, d2.id, "trailer", t.id, true)]);
+      res.forEach(okOrStable);
+      if (res.some((r) => r.error)) throw new Error(`round ${i}: ${tally(res)}`);
+      const open = await openOf("trailer_id", t.id);
+      if (open.length !== 1 || ![d1.id, d2.id].includes(open[0].driver_id)) throw new Error(`round ${i}: ${JSON.stringify(open)}`);
+      if (eqMust(await svc.from(T).select("ended_at").eq("id", held).single(), "first holder").ended_at === null) throw new Error("first holder still open");
+      // The unit's history does not overlap: each row ends no later than the next one starts.
+      const history = eqMust(await svc.from(T).select("started_at, ended_at").eq("trailer_id", t.id).order("started_at").order("id"), "history");
+      for (let k = 0; k + 1 < history.length; k++) {
+        if (history[k].ended_at === null || new Date(history[k].ended_at) > new Date(history[k + 1].started_at)) throw new Error(`round ${i}: overlap ${JSON.stringify(history)}`);
+      }
+      await rulesHold();
+    }
+  });
+  await check("a driver exit racing an archive of the driver's unit and a take-over of the driver's trailer: nothing open, no deadlock", async () => {
+    for (let i = 0; i < ROUNDS; i++) {
+      const [d, other] = [await eqFixture.driver(db, A), await eqFixture.driver(db, A)];
+      const [t, r] = [await eqFixture.truck(db, A), await eqFixture.trailer(db, A)];
+      eqMust(await assignRpc(db, A, d.id, "truck", t.id), "assign truck");
+      eqMust(await assignRpc(db, A, d.id, "trailer", r.id), "assign trailer");
+      const [exit, arch, take] = await Promise.all([
+        db.from("drivers").update({ status: "terminated", terminated_on: "2026-11-14" }).eq("id", d.id).eq("organization_id", A).select("id"),
+        db.from("trucks").update({ archived_at: new Date().toISOString() }).eq("id", t.id).eq("organization_id", A).select("id"),
+        assignRpc(db, A, other.id, "trailer", r.id, true),
+      ]);
+      eqMust(exit, "terminate");
+      eqMust(arch, "archive");
+      okOrStable(take);
+      if (take.error) throw new Error(`round ${i}: take-over ${take.error.message}`);
+      if ((await openOf("driver_id", d.id)).length !== 0 || (await openOf("truck_id", t.id)).length !== 0) throw new Error(`round ${i}: rows left open`);
+      await rulesHold();
+    }
+  });
+}
+
+// Ruling 2: the functions act only inside the room they are given, and the
+// screens' reads are bound to the active room. One member with drivers:edit
+// and trucks:view in A and B.
+async function equipmentRoomScopeCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const { ok } = ctx.expect;
+  const { createClient } = await import("@supabase/supabase-js");
+  const opts = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } };
+  const email = `qa-rls-tworooms-equipment-${crypto.randomUUID()}@example.test`;
+  const password = `qa-rls-${crypto.randomUUID()}`;
+  const T = "equipment_assignments";
+  const user = eqMust(await svc.auth.admin.createUser({ email, password, email_confirm: true }), "create two-room user").user;
+  try {
+    eqMust(
+      await svc.from("organization_members").insert([
+        { organization_id: A, user_id: user.id, module_access: { drivers: "edit", trucks: "view" } },
+        { organization_id: B, user_id: user.id, module_access: { drivers: "edit", trucks: "view" } },
+      ]),
+      "memberships",
+    );
+    const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, opts);
+    eqMust(await db.auth.signInWithPassword({ email, password }), "sign in two-room user");
+    const [dA, tA] = [await eqFixture.driver(u.ownerA.db, A), await eqFixture.truck(u.ownerA.db, A)];
+    const [dB, tB] = [await eqFixture.driver(u.ownerB.db, B), await eqFixture.truck(u.ownerB.db, B)];
+    const rowA = eqMust(await assignRpc(db, A, dA.id, "truck", tA.id), "assign in A");
+    const rowB = eqMust(await assignRpc(db, B, dB.id, "truck", tB.id), "assign in B (the member may, acting in B)");
+
+    await check("acting in room A, the two-room member cannot assign B's truck (to A's or B's driver)", async () => {
+      refusedWith(ctx.expect, await assignRpc(db, A, dA.id, "truck", tB.id, true), "P0001", "not_found");
+      refusedWith(ctx.expect, await assignRpc(db, A, dB.id, "truck", tB.id, true), "P0001", "not_found");
+      refusedWith(ctx.expect, await assignRpc(db, A, dB.id, "truck", tA.id, true), "P0001", "not_found");
+    });
+    await check("acting in room A, the two-room member cannot release B's assignment; it stays open", async () => {
+      refusedWith(ctx.expect, await releaseRpc(db, A, rowB), "P0001", "not_found");
+      if (eqMust(await svc.from(T).select("ended_at").eq("id", rowB).single(), "row B").ended_at !== null) throw new Error("closed");
+    });
+    await check("without the room filter the member sees both rooms' rows (why the reads bind it)", async () => {
+      const r = await db.from(T).select("id").in("id", [rowA, rowB]);
+      ok(r);
+      if (r.data.length !== 2) throw new Error(`expected 2, got ${r.data.length}`);
+    });
+    // listAssignments({ truckId }) and listAssignableAssets("truck") of src/lib/equipment/queries.ts, bound to room A.
+    await check("A's lists show nothing of B: history by B's truck or driver, the open rows, the assignable trucks, the labels", async () => {
+      for (const [column, id] of [["truck_id", tB.id], ["driver_id", dB.id]]) {
+        const r = await db.from(T).select("id").eq("organization_id", A).eq(column, id).order("started_at", { ascending: false }).order("id", { ascending: false }).limit(20);
+        ok(r);
+        if (r.data.length !== 0) throw new Error(`${column}: ${JSON.stringify(r.data)}`);
+      }
+      const open = await db.from(T).select("id").eq("organization_id", A).eq("asset_type", "truck").is("ended_at", null).order("id").range(0, 499);
+      ok(open);
+      if (open.data.some((x) => x.id === rowB)) throw new Error("B's open row in A's list");
+      const units = await db.from("trucks").select("id").eq("organization_id", A).is("archived_at", null).order("unit_number").order("id").range(0, 499);
+      ok(units);
+      if (units.data.some((x) => x.id === tB.id)) throw new Error("B's truck in A's picker");
+      const labels = await db.rpc("equipment_assignment_labels", { p_organization_id: A, p_assignment_ids: [rowA, rowB] });
+      ok(labels);
+      if (labels.data.length !== 1 || labels.data[0].assignment_id !== rowA) throw new Error(JSON.stringify(labels.data));
+    });
+    await check("driver_list bound to A shows A's truck on A's driver and nothing of B", async () => {
+      const r = await db.from("driver_list").select("id, truck_id").eq("organization_id", A).in("id", [dA.id, dB.id]);
+      ok(r);
+      if (r.data.length !== 1 || r.data[0].truck_id !== tA.id) throw new Error(JSON.stringify(r.data));
+    });
+  } finally {
+    await svc.from("organization_members").delete().eq("user_id", user.id);
+    await svc.auth.admin.deleteUser(user.id);
+  }
+}
+// Fix round 2: periods never overlap, declaratively (exclusion constraints on
+// tstzrange(started_at, ended_at)), for every role and in any writer order.
+// Written with the service key and explicit dates: the guard does not apply to
+// the service role by design, the constraints do.
+async function equipmentPeriodConstraintsCase(ctx) {
+  const { svc, A, check } = ctx;
+  const { ok, denied } = ctx.expect;
+  const T = "equipment_assignments";
+  const at = (d) => `2025-${d}T12:00:00Z`;
+  const row = (driver, type, unit, from, to) => ({
+    organization_id: A,
+    driver_id: driver.id,
+    asset_type: type,
+    truck_id: type === "truck" ? unit.id : null,
+    trailer_id: type === "trailer" ? unit.id : null,
+    started_at: at(from),
+    ended_at: to === null ? null : at(to),
+  });
+  const insert = (r) => svc.from(T).insert(r).select("id").single();
+  const overlap = (res, constraint) => {
+    denied(res, ["23P01"]);
+    if (!res.error.message.includes(`"${constraint}"`)) throw new Error(`expected ${constraint}, got ${res.error.message}`);
+  };
+  const driver = () => eqFixture.driver(svc, A);
+
+  await check("two closed periods of one truck that overlap: 23P01 on equipment_assignments_truck_period_excl", async () => {
+    const t = await eqFixture.truck(svc, A);
+    ok(await insert(row(await driver(), "truck", t, "01-01", "01-10")));
+    overlap(await insert(row(await driver(), "truck", t, "01-05", "01-15")), "equipment_assignments_truck_period_excl");
+  });
+  await check("adjacent periods of one truck (one ends when the next starts) are accepted", async () => {
+    const t = await eqFixture.truck(svc, A);
+    ok(await insert(row(await driver(), "truck", t, "01-01", "01-10")));
+    ok(await insert(row(await driver(), "truck", t, "01-10", "01-20")));
+  });
+  await check("a zero-length period inside another period of the truck is accepted (it is empty)", async () => {
+    const t = await eqFixture.truck(svc, A);
+    ok(await insert(row(await driver(), "truck", t, "01-01", "01-10")));
+    ok(await insert(row(await driver(), "truck", t, "01-05", "01-05")));
+  });
+  await check("an open row of a truck and a closed row that overlaps it: 23P01", async () => {
+    const t = await eqFixture.truck(svc, A);
+    ok(await insert(row(await driver(), "truck", t, "02-01", null)));
+    overlap(await insert(row(await driver(), "truck", t, "01-25", "02-05")), "equipment_assignments_truck_period_excl");
+  });
+  await check("two overlapping periods of one trailer: 23P01 on equipment_assignments_trailer_period_excl; an open one overlapping too", async () => {
+    const r = await eqFixture.trailer(svc, A);
+    ok(await insert(row(await driver(), "trailer", r, "03-01", "03-10")));
+    overlap(await insert(row(await driver(), "trailer", r, "03-09", "03-12")), "equipment_assignments_trailer_period_excl");
+    overlap(await insert(row(await driver(), "trailer", r, "03-02", null)), "equipment_assignments_trailer_period_excl");
+    ok(await insert(row(await driver(), "trailer", r, "03-10", null)));
+  });
+  await check("one driver's two trucks with overlapping periods: 23P01 on equipment_assignments_driver_type_period_excl", async () => {
+    const d = await driver();
+    const [t1, t2] = [await eqFixture.truck(svc, A), await eqFixture.truck(svc, A)];
+    ok(await insert(row(d, "truck", t1, "04-01", "04-10")));
+    overlap(await insert(row(d, "truck", t2, "04-09", "04-20")), "equipment_assignments_driver_type_period_excl");
+    ok(await insert(row(d, "truck", t2, "04-10", "04-20")));
+  });
+  await check("one driver's truck and trailer at the same time, and two trucks with two drivers at the same time, are accepted", async () => {
+    const [d1, d2] = [await driver(), await driver()];
+    const [t1, t2] = [await eqFixture.truck(svc, A), await eqFixture.truck(svc, A)];
+    const r = await eqFixture.trailer(svc, A);
+    ok(await insert(row(d1, "truck", t1, "05-01", "05-10")));
+    ok(await insert(row(d1, "trailer", r, "05-01", "05-10")));
+    ok(await insert(row(d2, "truck", t2, "05-01", "05-10")));
+  });
+  await check("closing cannot create an overlap either: an end past a later period of the unit is refused", async () => {
+    const t = await eqFixture.truck(svc, A);
+    const first = eqMust(await insert(row(await driver(), "truck", t, "06-01", null)), "open");
+    // A later closed period can only be stored while the first is still open if it does not overlap: so close it by update instead.
+    eqMust(await svc.from(T).update({ ended_at: at("06-10") }).eq("id", first.id).select("id"), "close at 06-10");
+    ok(await insert(row(await driver(), "truck", t, "06-10", "06-20")));
+    overlap(await svc.from(T).update({ ended_at: at("06-15") }).eq("id", first.id), "equipment_assignments_truck_period_excl");
+  });
+}
+// ── end Phase 1 Task 4 ──
+
+// ── Phase 2 Task 3: what changes a load ────────────────────────────────────
+// The functions save_load, assign_load, advance_load, step_back_load,
+// cancel_load, set_load_billing_status, the pickers and load_form_options,
+// and the database rules that hold for every client route (rulings 3–7): a
+// direct PostgREST write may not do what the functions refuse. Stable codes
+// travel in the error message (P0001), as for the equipment functions.
+
+const LOAD_STABLE = new Set([
+  "stale_record", "not_found", "forbidden", "load_cancelled", "stop_locked", "stops_invalid", "charges_locked", "crew_required",
+  "driver_inactive", "asset_archived", "note_required", "no_next_step", "no_previous_step", "billing_started", "not_cancellable",
+  "not_delivered", "invalid_transition", "invalid_money", "time_in_future", "time_before_previous", "invalid_choice", "invalid_input",
+]);
+/** The stable code of a failed call: the message of a raised code, crew_required for its check constraint; null on success. */
+function ltCode(res) {
+  if (!res.error) return null;
+  if (res.error.code === "23514" && /loads_crew_required/.test(res.error.message)) return "crew_required";
+  return res.error.message;
+}
+function ltRefused(res, want) {
+  if (!res.error) throw new Error(`expected ${want}, got success ${JSON.stringify(res.data)}`);
+  if (ltCode(res) !== want) throw new Error(`expected ${want}, got ${res.error.code} ${res.error.message}`);
+}
+function ltOk(res, what = "call") {
+  if (res.error) throw new Error(`${what}: ${res.error.code} ${res.error.message}`);
+  return res.data;
+}
+/** Success or a stable code; nothing else may reach a caller. */
+function ltOkOrStable(res) {
+  if (res.error && !LOAD_STABLE.has(ltCode(res))) throw new Error(`unstable error ${res.error.code} ${res.error.message}`);
+}
+
+/** Null when (load, stops) is a state the status machine can produce; else why not. Stops by sequence. */
+function ltConsistent(load, stops) {
+  if (!stops.every((s, i) => s.sequence === i + 1)) return `sequences ${stops.map((s) => s.sequence)}`;
+  if (load.status === "cancelled") return null;
+  const stamped = (s) => s.arrived_at !== null || s.departed_at !== null;
+  if (load.status === "booked" || load.status === "assigned") return stops.some(stamped) ? `stamps while ${load.status}` : null;
+  if (load.driver_id === null || load.truck_id === null) return "no crew";
+  if (!(stops.length >= 2 && stops[0].stop_type === "pickup" && stops.at(-1).stop_type === "delivery")) return "route";
+  const i = stops.findIndex((s) => s.departed_at === null);
+  if (load.status === "delivered") return i === -1 && load.delivered_at !== null ? null : "delivered with a stop left";
+  if (i === -1) return `${load.status} with every stop departed`;
+  if (stops.slice(i + 1).some(stamped)) return "a stamp after the current stop";
+  const c = stops[i];
+  const want = { en_route_to_shipper: [false, "pickup"], en_route_to_receiver: [false, "delivery"], at_shipper: [true, "pickup"], loaded: [true, "pickup"], at_receiver: [true, "delivery"] }[load.status];
+  return want && want[0] === (c.arrived_at !== null) && want[1] === c.stop_type ? null : `${load.status} at a ${c.stop_type}, arrived ${c.arrived_at !== null}`;
+}
+
+let ltSeq = 0;
+const ltFx = {};
+/** Room A's (or B's) fixtures for the behaviour cases: a customer, 4 pickup and 4 delivery places, 3 active drivers, 3 trucks, 2 trailers. */
+async function ltFixtures(ctx, org = ctx.A) {
+  if (ltFx[org]) return ltFx[org];
+  const { svc } = ctx;
+  const one = async (T, row) => loadMust(await svc.from(T).insert({ organization_id: org, ...row }).select("id").single(), `${T}`).id;
+  const fx = { customer: await one("customers", { name: "QA Harbor Feed" }), pickups: [], deliveries: [], drivers: [], trucks: [], trailers: [] };
+  for (let i = 0; i < 4; i++) {
+    fx.pickups.push(await one("places", { name: `QA Elevator ${i}`, address_line1: "1 Grain Rd", city: "Peoria", state: "IL", timezone: "America/Chicago", lat: 40.69, lng: -89.59 }));
+    fx.deliveries.push(await one("places", { name: `QA Mill ${i}`, address_line1: "9 Mill St", city: "Omaha", state: "NE", timezone: "America/Chicago", lat: 41.26, lng: -95.93 }));
+  }
+  for (let i = 0; i < 3; i++) {
+    fx.drivers.push(await one("drivers", { driver_number: `QA-LB${++ltSeq}`, first_name: "Lee", last_name: `Brand ${ltSeq}`, status: "active" }));
+    fx.trucks.push(await one("trucks", { unit_number: `QA-LBT${++ltSeq}` }));
+  }
+  for (let i = 0; i < 2; i++) fx.trailers.push(await one("trailers", { unit_number: `QA-LBR${++ltSeq}` }));
+  ltFx[org] = fx;
+  return fx;
+}
+
+const ltAt = (h) => new Date(Date.UTC(2030, 4, 1, h)).toISOString();
+const ltStop = (type, place, h, id = null) => ({ id, stop_type: type, place_id: place, appointment_start: ltAt(h), appointment_end: null, reference: null, notes: null });
+const ltSave = (db, org, id, expected, load, stops, charges = []) =>
+  db.rpc("save_load", { p_org: org, p_load_id: id, p_expected_updated_at: expected, p_load: load, p_stops: stops, p_charges: charges });
+const ltRow = async (ctx, id) => loadMust(await ctx.svc.from("loads").select("*").eq("id", id).single(), "read load");
+const ltStops = async (ctx, id) => loadMust(await ctx.svc.from("load_stops").select("*").eq("load_id", id).order("sequence"), "read stops");
+const ltCharges = async (ctx, id) => loadMust(await ctx.svc.from("load_charges").select("*").eq("load_id", id).order("sequence"), "read charges");
+const ltEvents = async (ctx, id) => loadMust(await ctx.svc.from("load_status_events").select("*").eq("load_id", id).order("occurred_at").order("created_at"), "read events");
+const ltIso = (msFromNow) => new Date(Date.now() + msFromNow).toISOString();
+const MIN = 60_000;
+
+/** A new load of room A saved by `db` (owner A): pickup then delivery unless given, with driver 0 and truck 0 unless crew is false. */
+async function ltNew(ctx, { stops, crew = true, db = ctx.u.ownerA.db, extra = {}, charges = [], fx: given } = {}) {
+  const fx = given ?? (await ltFixtures(ctx));
+  const load = { customer_id: fx.customer, load_type: "spot", ...(crew ? { driver_id: fx.drivers[0], truck_id: fx.trucks[0] } : {}), ...extra };
+  return ltOk(await ltSave(db, ctx.A, null, null, load, stops ?? [ltStop("pickup", fx.pickups[0], 1), ltStop("delivery", fx.deliveries[0], 9)], charges), "save_load create");
+}
+/** advance_load with the load's current updated_at. */
+async function ltAdvance(ctx, id, at = null, db = ctx.u.ownerA.db, org = ctx.A) {
+  const { updated_at } = await ltRow(ctx, id);
+  return db.rpc("advance_load", { p_org: org, p_load_id: id, p_expected_updated_at: updated_at, p_at: at });
+}
+async function ltWalk(ctx, id, n) {
+  for (let i = 0; i < n; i++) ltOk(await ltAdvance(ctx, id), `advance ${i + 1}`);
+}
+async function ltStepBack(ctx, id, note = "Wrong button", db = ctx.u.ownerA.db) {
+  const { updated_at } = await ltRow(ctx, id);
+  return db.rpc("step_back_load", { p_org: ctx.A, p_load_id: id, p_expected_updated_at: updated_at, p_note: note });
+}
+async function ltCancel(ctx, id, note = "Customer cancelled", db = ctx.u.ownerA.db) {
+  const { updated_at } = await ltRow(ctx, id);
+  return db.rpc("cancel_load", { p_org: ctx.A, p_load_id: id, p_expected_updated_at: updated_at, p_note: note });
+}
+async function ltBilling(ctx, id, to, note = null, db = ctx.u.viewerA.db) {
+  const { updated_at } = await ltRow(ctx, id);
+  return db.rpc("set_load_billing_status", { p_org: ctx.A, p_load_id: id, p_expected_updated_at: updated_at, p_to: to, p_note: note });
+}
+async function ltAssign(ctx, id, driver, truck, trailer, db = ctx.u.ownerA.db) {
+  const { updated_at } = await ltRow(ctx, id);
+  return db.rpc("assign_load", { p_org: ctx.A, p_load_id: id, p_expected_updated_at: updated_at, p_driver_id: driver, p_truck_id: truck, p_trailer_id: trailer });
+}
+async function ltSetViewerAccess(ctx, access) {
+  loadMust(await ctx.svc.from("organization_members").update({ module_access: access }).eq("organization_id", ctx.A).eq("user_id", ctx.u.viewerA.id).select("id").single(), "set viewer rights");
+}
+async function ltViewerAccess(ctx) {
+  return loadMust(await ctx.svc.from("organization_members").select("module_access").eq("organization_id", ctx.A).eq("user_id", ctx.u.viewerA.id).single(), "viewer rights").module_access;
+}
+async function ltAssertConsistent(ctx, id) {
+  const why = ltConsistent(await ltRow(ctx, id), await ltStops(ctx, id));
+  if (why) throw new Error(`state the machine cannot produce: ${why}`);
+}
+
+// The brief's case "load workflow" (owner A unless stated).
+async function loadWorkflowCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const fx = await ltFixtures(ctx);
+  const P = fx.pickups, D = fx.deliveries;
+
+  await check("save_load creates P, P, D, D, D with driver and truck: assigned, one event null → assigned; 13 advances to delivered; 14 events; every stop stamped", async () => {
+    const id = await ltNew(ctx, { stops: [ltStop("pickup", P[0], 1), ltStop("pickup", P[1], 2), ltStop("delivery", D[0], 3), ltStop("delivery", D[1], 4), ltStop("delivery", D[2], 5)] });
+    const l = await ltRow(ctx, id);
+    if (l.status !== "assigned" || !/^\d{4}-\d{5,}$/.test(l.load_number)) throw new Error(JSON.stringify(l));
+    const e0 = await ltEvents(ctx, id);
+    if (e0.length !== 1 || e0[0].from_status !== null || e0[0].to_status !== "assigned" || e0[0].actor_id !== u.ownerA.id) throw new Error(JSON.stringify(e0));
+    const seen = [];
+    for (let i = 0; i < 13; i++) seen.push(ltOk(await ltAdvance(ctx, id), `advance ${i + 1}`));
+    const want = ["en_route_to_shipper", "at_shipper", "loaded", "en_route_to_shipper", "at_shipper", "loaded", "en_route_to_receiver", "at_receiver",
+      "en_route_to_receiver", "at_receiver", "en_route_to_receiver", "at_receiver", "delivered"];
+    if (JSON.stringify(seen) !== JSON.stringify(want)) throw new Error(`got ${seen.join(", ")}`);
+    const ev = await ltEvents(ctx, id);
+    if (ev.length !== 14) throw new Error(`${ev.length} events`);
+    const stops = await ltStops(ctx, id);
+    if (!stops.every((s) => s.arrived_at && s.departed_at)) throw new Error("a stop is not stamped");
+    const done = await ltRow(ctx, id);
+    if (done.delivered_at === null || Date.parse(done.delivered_at) !== Date.parse(stops[4].departed_at)) throw new Error("delivered_at is not the last departure");
+    ltRefused(await ltAdvance(ctx, id), "no_next_step");
+  });
+
+  await check("a load inserted by the service key gets no event; the same insert by owner A gets one", async () => {
+    const s = loadMust(await svc.from("loads").insert({ organization_id: A, customer_id: fx.customer }).select("id").single(), "svc insert");
+    const o = loadMust(await u.ownerA.db.from("loads").insert({ organization_id: A, customer_id: fx.customer }).select("id").single(), "owner insert");
+    if ((await ltEvents(ctx, s.id)).length !== 0) throw new Error("service-key load has an event");
+    const e = await ltEvents(ctx, o.id);
+    if (e.length !== 1 || e[0].to_status !== "booked" || e[0].from_status !== null) throw new Error(JSON.stringify(e));
+  });
+
+  await check("Review Focus 1: two advance_load with the same expected value → one succeeds, one stale_record; 2 events", async () => {
+    const id = await ltNew(ctx);
+    const { updated_at } = await ltRow(ctx, id);
+    const call = () => u.ownerA.db.rpc("advance_load", { p_org: A, p_load_id: id, p_expected_updated_at: updated_at, p_at: null });
+    const rs = await Promise.all([call(), call()]);
+    const codes = rs.map(ltCode).sort();
+    if (JSON.stringify(codes) !== JSON.stringify([null, "stale_record"].sort())) throw new Error(`got ${JSON.stringify(rs.map((r) => r.error ?? r.data))}`);
+    if ((await ltEvents(ctx, id)).length !== 2) throw new Error("expected 2 events");
+  });
+
+  await check("Review Focus 1: two save_load edits with the same expected value → one stale_record", async () => {
+    const id = await ltNew(ctx);
+    const l = await ltRow(ctx, id);
+    const stops = (await ltStops(ctx, id)).map((s) => ({ ...ltStop(s.stop_type, s.place_id, 1), id: s.id, appointment_start: s.appointment_start }));
+    const call = (notes) => ltSave(u.ownerA.db, A, id, l.updated_at, { customer_id: fx.customer, load_type: "spot", driver_id: l.driver_id, truck_id: l.truck_id, notes }, stops);
+    const rs = await Promise.all([call("one"), call("two")]);
+    const codes = rs.map(ltCode).sort();
+    if (JSON.stringify(codes) !== JSON.stringify([null, "stale_record"].sort())) throw new Error(`got ${JSON.stringify(rs.map((r) => r.error ?? r.data))}`);
+  });
+
+  await check("entered times: arrival 30 min ago stamps arrived_at and occurred_at; recorded_at is now; actor owner A", async () => {
+    const id = await ltNew(ctx);
+    for (const at of [ltIso(-120 * MIN), ltIso(-90 * MIN), ltIso(-80 * MIN), ltIso(-60 * MIN)]) ltOk(await ltAdvance(ctx, id, at), "walk");
+    if ((await ltRow(ctx, id)).status !== "en_route_to_receiver") throw new Error("setup");
+    const at = ltIso(-30 * MIN);
+    if (ltOk(await ltAdvance(ctx, id, at)) !== "at_receiver") throw new Error("not at_receiver");
+    const s = (await ltStops(ctx, id))[1];
+    const e = (await ltEvents(ctx, id)).find((x) => x.to_status === "at_receiver");
+    if (Date.parse(s.arrived_at) !== Date.parse(at) || Date.parse(e.occurred_at) !== Date.parse(at)) throw new Error(`stamp ${s.arrived_at}, occurred ${e.occurred_at}, want ${at}`);
+    if (Math.abs(Date.parse(e.recorded_at) - Date.now()) > 5000) throw new Error(`recorded_at ${e.recorded_at}`);
+    if (e.actor_id !== u.ownerA.id || e.stop_id !== s.id) throw new Error(JSON.stringify(e));
+    ltOk(await ltStepBack(ctx, id), "step back");
+    if ((await ltStops(ctx, id))[1].arrived_at !== null) throw new Error("step back kept the arrival");
+  });
+
+  await check("entered times: 10 minutes ahead → time_in_future; before the pickup's departure → time_before_previous", async () => {
+    const id = await ltNew(ctx);
+    for (const at of [ltIso(-120 * MIN), ltIso(-90 * MIN), ltIso(-80 * MIN), ltIso(-60 * MIN)]) ltOk(await ltAdvance(ctx, id, at), "walk");
+    ltRefused(await ltAdvance(ctx, id, ltIso(10 * MIN)), "time_in_future");
+    ltRefused(await ltAdvance(ctx, id, ltIso(-61 * MIN)), "time_before_previous");
+    ltOk(await ltAdvance(ctx, id, ltIso(4 * MIN)), "4 minutes ahead is within the tolerance");
+  });
+
+  await check("step_back_load with note \" \" → note_required; with \"Wrong button\" → previous status, the stamp cleared, the event carries the note", async () => {
+    const id = await ltNew(ctx);
+    await ltWalk(ctx, id, 2);
+    ltRefused(await ltStepBack(ctx, id, " "), "note_required");
+    if (ltOk(await ltStepBack(ctx, id, "Wrong button")) !== "en_route_to_shipper") throw new Error("not back");
+    if ((await ltStops(ctx, id))[0].arrived_at !== null) throw new Error("stamp kept");
+    const e = (await ltEvents(ctx, id)).at(-1);
+    if (e.note !== "Wrong button" || e.from_status !== "at_shipper" || e.to_status !== "en_route_to_shipper") throw new Error(JSON.stringify(e));
+  });
+
+  const delivered = await ltNew(ctx);
+  await ltWalk(ctx, delivered, 6);
+  await check("cancel_load on the delivered load → not_cancellable; on an assigned load with a note → cancelled; save_load on it → load_cancelled", async () => {
+    if ((await ltRow(ctx, delivered)).status !== "delivered") throw new Error("setup");
+    ltRefused(await ltCancel(ctx, delivered), "not_cancellable");
+    const id = await ltNew(ctx);
+    ltRefused(await ltCancel(ctx, id, ""), "note_required");
+    ltOk(await ltCancel(ctx, id, "Customer cancelled"));
+    const l = await ltRow(ctx, id);
+    if (l.status !== "cancelled" || l.cancelled_at === null) throw new Error(JSON.stringify(l));
+    if ((await ltEvents(ctx, id)).at(-1).note !== "Customer cancelled") throw new Error("note missing");
+    const stops = (await ltStops(ctx, id)).map((s) => ({ ...ltStop(s.stop_type, s.place_id, 1), id: s.id }));
+    ltRefused(await ltSave(u.ownerA.db, A, id, l.updated_at, { customer_id: fx.customer, load_type: "spot", driver_id: l.driver_id, truck_id: l.truck_id, notes: "x" }, stops), "load_cancelled");
+    ltRefused(await ltStepBack(ctx, id), "no_previous_step");
+  });
+
+  const access = await ltViewerAccess(ctx);
+  try {
+    await check("billing: not delivered → not_delivered; viewer (loads view) → forbidden; with accounting edit: not_ready → ready_to_bill, ready_to_bill → paid invalid; step back → billing_started", async () => {
+      const open = await ltNew(ctx);
+      ltRefused(await ltBilling(ctx, open, "ready_to_bill", null, u.ownerA.db), "not_delivered");
+      ltRefused(await ltBilling(ctx, delivered, "ready_to_bill"), "forbidden");
+      await ltSetViewerAccess(ctx, { ...access, accounting: "edit" });
+      ltOk(await ltBilling(ctx, delivered, "ready_to_bill"), "to ready_to_bill");
+      ltRefused(await ltBilling(ctx, delivered, "paid"), "invalid_transition");
+      ltRefused(await ltStepBack(ctx, delivered), "billing_started");
+      const e = (await ltEvents(ctx, delivered)).at(-1);
+      if (e.field !== "billing_status" || e.from_status !== "not_ready" || e.to_status !== "ready_to_bill" || e.actor_id !== u.viewerA.id) throw new Error(JSON.stringify(e));
+    });
+    await check("billing corrections backwards need a note (P4): ready_to_bill → not_ready without a note → note_required, with one → ok; then a step back works", async () => {
+      ltRefused(await ltBilling(ctx, delivered, "not_ready", "  "), "note_required");
+      ltOk(await ltBilling(ctx, delivered, "not_ready", "Wrong load"), "reset");
+      if ((await ltEvents(ctx, delivered)).at(-1).note !== "Wrong load") throw new Error("note missing");
+      ltOk(await ltStepBack(ctx, delivered), "step back after the reset");
+      ltOk(await ltAdvance(ctx, delivered), "advance again");
+    });
+    await check("an unknown billing status is invalid_transition, not an error of the table", async () => ltRefused(await ltBilling(ctx, delivered, "written_off"), "invalid_transition"));
+  } finally {
+    await ltSetViewerAccess(ctx, access);
+  }
+
+  await check("Review Focus 3: on a load en route to the receiver, save_load without the departed pickup, or with another place for it, → stop_locked", async () => {
+    const id = await ltNew(ctx, { stops: [ltStop("pickup", P[0], 1), ltStop("delivery", D[0], 2)] });
+    await ltWalk(ctx, id, 4); // start, arrive, loaded, depart
+    const l = await ltRow(ctx, id);
+    const [p, d] = await ltStops(ctx, id);
+    const load = { customer_id: fx.customer, load_type: "spot", driver_id: l.driver_id, truck_id: l.truck_id };
+    const keep = (s, extra = {}) => ({ id: s.id, stop_type: s.stop_type, place_id: s.place_id, appointment_start: s.appointment_start, appointment_end: null, reference: null, notes: null, ...extra });
+    ltRefused(await ltSave(u.ownerA.db, A, id, l.updated_at, load, [keep(d)]), "stop_locked");
+    ltRefused(await ltSave(u.ownerA.db, A, id, l.updated_at, load, [keep(p, { place_id: P[1] }), keep(d)]), "stop_locked");
+    ltRefused(await ltSave(u.ownerA.db, A, id, l.updated_at, load, [keep(p), ltStop("delivery", D[1], 2), keep(d)]), "stop_locked");
+    ltRefused(await ltSave(u.ownerA.db, A, id, l.updated_at, load, [keep(p), keep(d, { stop_type: "pickup" }), ltStop("delivery", D[1], 4)]), "stop_locked");
+    ltRefused(await ltSave(u.ownerA.db, A, id, l.updated_at, load, [keep(p), keep(d), keep(p)]), "stop_locked");
+    // A direct delete of the visited stop.
+    ltRefused(await u.ownerA.db.from("load_stops").delete().eq("id", p.id), "stop_locked");
+    const after = await ltRow(ctx, id);
+    if (after.updated_at !== l.updated_at) throw new Error("a refused save changed the load");
+    ltOk(await ltSave(u.ownerA.db, A, id, l.updated_at, load, [keep(p), keep(d, { appointment_start: ltAt(5) }), ltStop("delivery", D[1], 7)]), "append and move the current window");
+    const stops = await ltStops(ctx, id);
+    if (stops.length !== 3 || Date.parse(stops[1].appointment_start) !== Date.parse(ltAt(5)) || stops[2].place_id !== D[1]) throw new Error(JSON.stringify(stops));
+    await ltAssertConsistent(ctx, id);
+  });
+
+  await check("Review Focus 5: D1 terminated → advance driver_inactive, step back ok, assign D1 again driver_inactive, assign D2/T2 ok and advance works; T2 archived → asset_archived", async () => {
+    const d1 = loadMust(await svc.from("drivers").insert({ organization_id: A, driver_number: `QA-LB${++ltSeq}`, first_name: "Ida", last_name: "Rowe", status: "active" }).select("id").single(), "d1").id;
+    const t2 = loadMust(await svc.from("trucks").insert({ organization_id: A, unit_number: `QA-LBT${++ltSeq}` }).select("id").single(), "t2").id;
+    const id = await ltNew(ctx, { extra: { driver_id: d1, truck_id: fx.trucks[1], trailer_id: fx.trailers[0] } });
+    loadMust(await svc.from("drivers").update({ status: "terminated", terminated_on: "2026-11-01" }).eq("id", d1).select("id").single(), "terminate");
+    ltRefused(await ltAdvance(ctx, id), "driver_inactive");
+    if (ltOk(await ltStepBack(ctx, id)) !== "booked") throw new Error("not booked");
+    ltRefused(await ltAssign(ctx, id, d1, fx.trucks[1], fx.trailers[0]), "driver_inactive");
+    ltOk(await ltAssign(ctx, id, fx.drivers[1], t2, fx.trailers[1]), "assign D2/T2");
+    if ((await ltRow(ctx, id)).status !== "assigned") throw new Error("not assigned");
+    ltOk(await ltAdvance(ctx, id), "advance with D2/T2");
+    loadMust(await svc.from("trucks").update({ archived_at: new Date().toISOString() }).eq("id", t2).select("id").single(), "archive T2");
+    ltRefused(await ltAdvance(ctx, id), "asset_archived");
+  });
+
+  await check("assign_load clearing the truck of an assigned load → booked with one event; on an en-route load → crew_required", async () => {
+    const id = await ltNew(ctx);
+    const before = (await ltEvents(ctx, id)).length;
+    ltOk(await ltAssign(ctx, id, fx.drivers[0], null, null));
+    if ((await ltRow(ctx, id)).status !== "booked") throw new Error("not booked");
+    const ev = await ltEvents(ctx, id);
+    if (ev.length !== before + 1 || ev.at(-1).to_status !== "booked") throw new Error(JSON.stringify(ev.at(-1)));
+    const moving = await ltNew(ctx);
+    await ltWalk(ctx, moving, 1);
+    ltRefused(await ltAssign(ctx, moving, fx.drivers[0], null, null), "crew_required");
+  });
+
+  await check("money: a charge of -100 → 23514; 1.5 → 22P02; above $10,000,000.00 → 23514", async () => {
+    const stops = [ltStop("pickup", P[0], 1), ltStop("delivery", D[0], 2)];
+    const load = { customer_id: fx.customer, load_type: "spot" };
+    ctx.expect.denied(await ltSave(u.ownerA.db, A, null, null, load, stops, [{ id: null, kind: "misc", amount_cents: -100, description: null }]), ["23514"]);
+    ctx.expect.denied(await ltSave(u.ownerA.db, A, null, null, load, stops, [{ id: null, kind: "misc", amount_cents: 1.5, description: null }]), ["22P02"]);
+    ctx.expect.denied(await ltSave(u.ownerA.db, A, null, null, load, stops, [{ id: null, kind: "misc", amount_cents: 1000000001, description: null }]), ["23514"]);
+  });
+
+  await check("owner B advance_load on A's load → not_found (with p_org A or B); member A save_load → error; load_form_options(A) as owner B → forbidden", async () => {
+    const id = await ltNew(ctx);
+    ltRefused(await ltAdvance(ctx, id, null, u.ownerB.db, A), "not_found");
+    ltRefused(await ltAdvance(ctx, id, null, u.ownerB.db, B), "not_found");
+    const r = await ltSave(u.memberA.db, A, null, null, { customer_id: fx.customer, load_type: "spot" }, [ltStop("pickup", P[0], 1), ltStop("delivery", D[0], 2)]);
+    if (!r.error) throw new Error("member A saved a load");
+    ltRefused(await u.ownerB.db.rpc("load_form_options", { p_org: A }), "forbidden");
+  });
+
+  await check("load_form_options(A) as viewer A lists drivers without the terminated one, with trucks, trailers and members", async () => {
+    const d = loadMust(await svc.from("drivers").insert({ organization_id: A, driver_number: `QA-LB${++ltSeq}`, first_name: "Gone", last_name: "Driver", status: "terminated", terminated_on: "2026-10-01" }).select("id").single(), "terminated").id;
+    const o = ltOk(await u.viewerA.db.rpc("load_form_options", { p_org: A }));
+    if (o.drivers.some((x) => x.id === d) || !o.drivers.some((x) => x.id === fx.drivers[0])) throw new Error("drivers list wrong");
+    if (!o.trucks.some((x) => x.id === fx.trucks[0]) || !o.trailers.some((x) => x.id === fx.trailers[0])) throw new Error("units missing");
+    if (!o.members.some((m) => m.name === "QA Owner A")) throw new Error("members missing");
+    const t = o.trucks.find((x) => x.id === fx.trucks[0]);
+    if (!("last_drop" in t) || !("holder_name" in t)) throw new Error(JSON.stringify(t));
+  });
+
+  await check("load_form_options: every driver, truck and trailer option carries its status (interface for the pickers); the exact keys", async () => {
+    const d = loadMust(await svc.from("drivers").insert({ organization_id: A, driver_number: `QA-LS${++ltSeq}`, first_name: "Held", last_name: "Driver", status: "suspended" }).select("id").single(), "suspended").id;
+    const t = loadMust(await svc.from("trucks").insert({ organization_id: A, unit_number: `QA-LS${ltSeq}`, status: "needs_repair" }).select("id").single(), "truck").id;
+    const r = loadMust(await svc.from("trailers").insert({ organization_id: A, unit_number: `QA-LS${ltSeq}`, status: "out_of_service" }).select("id").single(), "trailer").id;
+    try {
+      const o = ltOk(await u.viewerA.db.rpc("load_form_options", { p_org: A }));
+      const keys = (x) => Object.keys(x).sort().join(",");
+      if (o.drivers.find((x) => x.id === d)?.status !== "suspended" || o.trucks.find((x) => x.id === t)?.status !== "needs_repair" || o.trailers.find((x) => x.id === r)?.status !== "out_of_service") throw new Error("status missing");
+      if (o.drivers.find((x) => x.id === fx.drivers[0])?.status !== "active") throw new Error("active driver");
+      if (keys(o.drivers[0]) !== "busy,driver_number,expired,id,name,status,trailer_id,truck_id") throw new Error(`driver keys ${keys(o.drivers[0])}`);
+      if (keys(o.trucks[0]) !== "busy,expired,holder_name,id,last_drop,status,unit_number") throw new Error(`truck keys ${keys(o.trucks[0])}`);
+      if (keys(o.trailers[0]) !== "busy,expired,holder_name,id,status,unit_number") throw new Error(`trailer keys ${keys(o.trailers[0])}`);
+    } finally {
+      await svc.from("drivers").delete().eq("id", d);
+      await svc.from("trucks").delete().eq("id", t);
+      await svc.from("trailers").delete().eq("id", r);
+    }
+  });
+}
+
+// Fix round 1, ruling 8 (asked for by the product stream):
+//   * search_load_customers returns each customer's status (do-not-use stays excluded);
+//   * load_list carries truck_status and trailer_status;
+//   * archiving a driver, truck or trailer that a booked or active load names is
+//     refused by the database for every client (<kind>_on_active_load, the load
+//     number in the detail), whatever the archiver's loads rights; delivered and
+//     cancelled loads do not hold it. An assign racing the archive waits on the
+//     unit's row (sync_load_assignment takes it FOR SHARE, the archive's UPDATE
+//     holds it), so only stable outcomes reach either side.
+async function crewOnLoadCase(ctx) {
+  const { svc, A, u, check } = ctx;
+  const fx = await ltFixtures(ctx);
+  const one = async (T, row) => loadMust(await svc.from(T).insert({ organization_id: A, ...row }).select("id").single(), T).id;
+  const newDriver = () => one("drivers", { driver_number: `QA-AR${++ltSeq}`, first_name: "Arch", last_name: `Ive ${ltSeq}`, status: "active" });
+  const newTruck = () => one("trucks", { unit_number: `QA-ART${++ltSeq}` });
+  const newTrailer = () => one("trailers", { unit_number: `QA-ARR${++ltSeq}` });
+  const archive = (db, T, id) => db.from(T).update({ archived_at: new Date().toISOString() }).eq("organization_id", A).eq("id", id).select("id");
+  const refusedWith = (res, code, loadNumber) => {
+    if (!res.error) throw new Error(`expected ${code}, got success ${JSON.stringify(res.data)}`);
+    if (res.error.message !== code || res.error.details !== loadNumber) throw new Error(`expected ${code} (${loadNumber}), got ${res.error.code} ${res.error.message} (${res.error.details})`);
+  };
+
+  await check("search_load_customers returns each customer's status; prospects and inactive customers are offered, do-not-use is not", async () => {
+    const access = await ltViewerAccess(ctx);
+    await one("customers", { name: "Zed Prospect Co", status: "prospect" });
+    await one("customers", { name: "Zed Idle Co", status: "inactive" });
+    await one("customers", { name: "Zed Live Co" });
+    await one("customers", { name: "Zed Banned Co", status: "do_not_use" });
+    try {
+      await setMemberAAccess(ctx, { loads: "edit" });
+      const r = ltOk(await u.memberA.db.rpc("search_load_customers", { p_org: A, p_q: "zed" }));
+      const got = r.map((c) => `${c.name}:${c.status}`).join(", ");
+      if (got !== "Zed Idle Co:inactive, Zed Live Co:active, Zed Prospect Co:prospect") throw new Error(got);
+      if (Object.keys(r[0]).sort().join(",") !== "id,mc_number,name,status") throw new Error(`keys ${Object.keys(r[0])}`);
+    } finally {
+      await setMemberAAccess(ctx, {});
+      void access;
+    }
+  });
+
+  await check("load_list carries the truck's and the trailer's status (null without one)", async () => {
+    const t = await newTruck();
+    const r = await newTrailer();
+    const withUnits = await ltNew(ctx, { extra: { truck_id: t, trailer_id: r } });
+    const without = await ltNew(ctx, { crew: false });
+    loadMust(await svc.from("trucks").update({ status: "needs_repair" }).eq("id", t).select("id").single(), "truck status");
+    loadMust(await svc.from("trailers").update({ status: "out_of_service" }).eq("id", r).select("id").single(), "trailer status");
+    const rows = ltOk(await u.viewerA.db.from("load_list").select("id, truck_status, trailer_status").eq("organization_id", A).in("id", [withUnits, without]));
+    const by = Object.fromEntries(rows.map((x) => [x.id, x]));
+    if (by[withUnits]?.truck_status !== "needs_repair" || by[withUnits]?.trailer_status !== "out_of_service") throw new Error(JSON.stringify(by[withUnits]));
+    if (by[without]?.truck_status !== null || by[without]?.trailer_status !== null) throw new Error(JSON.stringify(by[without]));
+  });
+
+  for (const [T, kind] of [["drivers", "driver"], ["trucks", "truck"], ["trailers", "trailer"]]) {
+    await check(`archiving a ${kind} on a booked or active load is refused (${kind}_on_active_load, the load number in the detail), for the owner and for a ${T} editor without loads`, async () => {
+      const unit = kind === "driver" ? await newDriver() : kind === "truck" ? await newTruck() : await newTrailer();
+      const booked = await ltNew(ctx, { crew: false, extra: { [`${kind}_id`]: unit } });
+      const number = (await ltRow(ctx, booked)).load_number;
+      refusedWith(await archive(u.ownerA.db, T, unit), `${kind}_on_active_load`, number);
+      await setMemberAAccess(ctx, { [T]: "edit" });
+      try {
+        refusedWith(await archive(u.memberA.db, T, unit), `${kind}_on_active_load`, number);
+      } finally {
+        await setMemberAAccess(ctx, {});
+      }
+      if ((await svc.from(T).select("archived_at").eq("id", unit).single()).data.archived_at !== null) throw new Error("archived");
+    });
+  }
+
+  await check("an active (en route) load holds its crew too; a cancelled or delivered one does not", async () => {
+    const d = await newDriver();
+    const t = await newTruck();
+    const r = await newTrailer();
+    const id = await ltNew(ctx, { extra: { driver_id: d, truck_id: t, trailer_id: r } });
+    await ltWalk(ctx, id, 1);
+    const number = (await ltRow(ctx, id)).load_number;
+    refusedWith(await archive(u.ownerA.db, "trucks", t), "truck_on_active_load", number);
+    ltOk(await ltCancel(ctx, id), "cancel");
+    ltOk(await archive(u.ownerA.db, "trucks", t), "archive after cancel");
+    // Delivered: walk a fresh load to the end.
+    const d2 = await newDriver();
+    const t2 = await newTruck();
+    const id2 = await ltNew(ctx, { extra: { driver_id: d2, truck_id: t2 } });
+    await ltWalk(ctx, id2, 6);
+    if ((await ltRow(ctx, id2)).status !== "delivered") throw new Error(`not delivered: ${(await ltRow(ctx, id2)).status}`);
+    ltOk(await archive(u.ownerA.db, "drivers", d2), "archive driver after delivery");
+    ltOk(await archive(u.ownerA.db, "trucks", t2), "archive truck after delivery");
+    // Restoring is never refused, and an already archived unit's further updates are not judged again.
+    ltOk(await u.ownerA.db.from("trucks").update({ archived_at: null }).eq("id", t2).select("id"), "restore");
+    void r;
+    void d;
+  });
+
+  // Fix round 2, ruling 1: a delivered load does not return to an active status with crew that cannot haul it.
+  await check("a delivered load whose truck, trailer or driver became unusable afterwards cannot step back (asset_archived / driver_inactive); restored, it can", async () => {
+    const delivered = async () => {
+      const d = await newDriver();
+      const t = await newTruck();
+      const r = await newTrailer();
+      const id = await ltNew(ctx, { extra: { driver_id: d, truck_id: t, trailer_id: r } });
+      await ltWalk(ctx, id, 6);
+      if ((await ltRow(ctx, id)).status !== "delivered") throw new Error("not delivered");
+      return { id, d, t, r };
+    };
+    const truck = await delivered();
+    ltOk(await archive(u.ownerA.db, "trucks", truck.t), "archive the truck of a delivered load");
+    ltRefused(await ltStepBack(ctx, truck.id), "asset_archived");
+    if ((await ltRow(ctx, truck.id)).status !== "delivered") throw new Error("moved");
+    ltOk(await u.ownerA.db.from("trucks").update({ archived_at: null }).eq("id", truck.t).select("id"), "restore");
+    if (ltOk(await ltStepBack(ctx, truck.id)) !== "at_receiver") throw new Error("restored truck: no step back");
+    const trailer = await delivered();
+    ltOk(await archive(u.ownerA.db, "trailers", trailer.r), "archive the trailer");
+    ltRefused(await ltStepBack(ctx, trailer.id), "asset_archived");
+    const driver = await delivered();
+    ltOk(await u.ownerA.db.from("drivers").update({ status: "terminated", terminated_on: "2026-11-01" }).eq("id", driver.d).select("id"), "terminate");
+    ltRefused(await ltStepBack(ctx, driver.id), "driver_inactive");
+    const archivedDriver = await delivered();
+    ltOk(await archive(u.ownerA.db, "drivers", archivedDriver.d), "archive the driver");
+    const res = await ltStepBack(ctx, archivedDriver.id);
+    ltRefused(res, "driver_inactive");
+    if (res.error.details !== "driver_id") throw new Error(`detail ${res.error.details}`);
+  });
+
+  await check("race, 24 rounds: archiving a truck against assign_load putting it on a booked load — archived and assign refused (asset_archived), or assigned and archive refused (truck_on_active_load)", async () => {
+    const outcomes = { "archived, assign refused": 0, "assigned, archive refused": 0 };
+    for (let round = 0; round < 24; round++) {
+      const t = await newTruck();
+      const id = await ltNew(ctx, { crew: false });
+      const { updated_at } = await ltRow(ctx, id);
+      const [a, z] = await Promise.all([
+        u.ownerA.db.rpc("assign_load", { p_org: A, p_load_id: id, p_expected_updated_at: updated_at, p_driver_id: fx.drivers[2], p_truck_id: t, p_trailer_id: null }),
+        archive(u.ownerA.db, "trucks", t),
+      ]);
+      const assigned = !a.error;
+      const archived = !z.error;
+      if (assigned && archived) throw new Error(`round ${round}: both succeeded`);
+      if (!assigned && !archived) throw new Error(`round ${round}: both refused: ${a.error.message} / ${z.error.message}`);
+      if (assigned && z.error.message !== "truck_on_active_load") throw new Error(`round ${round}: archive refused with ${z.error.code} ${z.error.message}`);
+      if (archived && ltCode(a) !== "asset_archived") throw new Error(`round ${round}: assign refused with ${a.error.code} ${a.error.message}`);
+      outcomes[assigned ? "assigned, archive refused" : "archived, assign refused"]++;
+      // Free the load for the next round's driver: cancel it.
+      if (assigned) ltOk(await ltCancel(ctx, id), "cancel");
+    }
+    console.log(`  race outcomes: ${JSON.stringify(outcomes)}`);
+  });
+}
+
+// The pickers: owner rights, so a loads editor without customers or places can
+// pick; the room is always p_org, checked against the caller's edit right
+// there; %, _ and \ are taken literally; at most 20.
+async function loadPickersCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  await ltFixtures(ctx);
+  const one = async (org, T, row) => loadMust(await svc.from(T).insert({ organization_id: org, ...row }).select("id").single(), T).id;
+  const freight = await one(A, "customers", { name: "100% Freight" });
+  const lake = await one(A, "customers", { name: "Lake_Side Foods" });
+  await one(A, "customers", { name: "Acme Haul", status: "do_not_use" });
+  await one(A, "customers", { name: "Old Co", archived_at: new Date().toISOString() });
+  for (let i = 1; i <= 25; i++) await one(A, "places", { name: `Dock ${String(i).padStart(2, "0")}`, address_line1: "5 Pier Rd", city: "Duluth", state: "MN", timezone: "America/Chicago" });
+  const names = (res) => ltOk(res).map((r) => r.name);
+  const same = (got, want) => {
+    if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+  };
+  const access = await ltViewerAccess(ctx);
+  try {
+    await setMemberAAccess(ctx, { loads: "edit" });
+    await check("member A (loads edit only) reads no customers directly, but finds them through search_load_customers", async () => {
+      ctx.expect.rows(await u.memberA.db.from("customers").select("id").eq("organization_id", A), 0);
+      same(names(await u.memberA.db.rpc("search_load_customers", { p_org: A, p_q: "fre" })), ["100% Freight"]);
+    });
+    await check("% and _ are literal; do-not-use and archived customers are not offered", async () => {
+      same(names(await u.memberA.db.rpc("search_load_customers", { p_org: A, p_q: "%" })), ["100% Freight"]);
+      same(names(await u.memberA.db.rpc("search_load_customers", { p_org: A, p_q: "_" })), ["Lake_Side Foods"]);
+      same(names(await u.memberA.db.rpc("search_load_customers", { p_org: A, p_q: "acme" })), []);
+      same(names(await u.memberA.db.rpc("search_load_customers", { p_org: A, p_q: "old" })), []);
+      same(names(await u.memberA.db.rpc("search_load_customers", { p_org: A, p_q: "\\" })), []);
+    });
+    await check("owner B with p_org = A → forbidden; with p_org = B never A's rows", async () => {
+      ltRefused(await u.ownerB.db.rpc("search_load_customers", { p_org: A, p_q: "fre" }), "forbidden");
+      if (names(await u.ownerB.db.rpc("search_load_customers", { p_org: B, p_q: "" })).some((n) => n === "100% Freight")) throw new Error("A's row in B");
+      ltRefused(await u.ownerB.db.rpc("search_load_places", { p_org: A, p_q: "dock" }), "forbidden");
+      ltRefused(await u.ownerB.db.rpc("load_places_by_id", { p_org: A, p_ids: [ltFx[A].pickups[0]] }), "forbidden");
+      ltRefused(await u.ownerB.db.rpc("load_filter_customers", { p_org: A }), "forbidden");
+    });
+    await check("two rooms: member A with loads edit in A and B gets only p_org's rows", async () => {
+      loadMust(await svc.from("organization_members").insert({ organization_id: B, user_id: u.memberA.id, module_access: { loads: "edit" } }).select("id").single(), "membership B");
+      try {
+        await one(B, "customers", { name: "100% Freight B" });
+        same(names(await u.memberA.db.rpc("search_load_customers", { p_org: A, p_q: "fre" })), ["100% Freight"]);
+        same(names(await u.memberA.db.rpc("search_load_customers", { p_org: B, p_q: "fre" })), ["100% Freight B"]);
+      } finally {
+        await svc.from("organization_members").delete().eq("organization_id", B).eq("user_id", u.memberA.id);
+      }
+    });
+    await check("25 places named Dock 01…Dock 25 → search_load_places returns 20, with the PlaceOption columns", async () => {
+      const r = ltOk(await u.memberA.db.rpc("search_load_places", { p_org: A, p_q: "dock" }));
+      if (r.length !== 20 || r[0].name !== "Dock 01") throw new Error(`${r.length} rows, first ${r[0]?.name}`);
+      for (const k of ["id", "name", "city", "state", "zip", "timezone", "lat", "lng", "is_banned"]) if (!(k in r[0])) throw new Error(`missing ${k}`);
+      const byId = ltOk(await u.memberA.db.rpc("load_places_by_id", { p_org: A, p_ids: [ltFx[A].pickups[0], ltFx[A].deliveries[1]] }));
+      if (byId.length !== 2 || byId.some((p) => p.timezone !== "America/Chicago")) throw new Error(JSON.stringify(byId));
+    });
+    await check("viewer A (loads view) → forbidden for the pickers; load_filter_customers lists customers with loads", async () => {
+      ltRefused(await u.viewerA.db.rpc("search_load_places", { p_org: A, p_q: "dock" }), "forbidden");
+      ltRefused(await u.viewerA.db.rpc("search_load_customers", { p_org: A, p_q: "fre" }), "forbidden");
+      const f = ltOk(await u.viewerA.db.rpc("load_filter_customers", { p_org: A }));
+      if (!f.some((c) => c.id === ltFx[A].customer) || f.some((c) => c.id === freight || c.id === lake)) throw new Error(JSON.stringify(f));
+    });
+    await check("anon cannot execute any load function", async () => {
+      for (const [fn, args] of [
+        ["save_load", { p_org: A, p_load_id: null, p_expected_updated_at: null, p_load: {}, p_stops: [], p_charges: [] }],
+        ["advance_load", { p_org: A, p_load_id: A, p_expected_updated_at: null }],
+        ["load_form_options", { p_org: A }],
+        ["search_load_customers", { p_org: A, p_q: "a" }],
+      ]) {
+        const r = await ctx.anon.rpc(fn, args);
+        if (!r.error || !["42501", "PGRST202"].includes(r.error.code)) throw new Error(`${fn}: ${JSON.stringify(r.error ?? r.data)}`);
+      }
+    });
+    await check("clients cannot call trigger functions or set_config through PostgREST", async () => {
+      for (const [fn, args] of [["log_load_status_change", {}], ["sync_load_assignment", {}], ["guard_load_stops", {}], ["set_config", { setting_name: "tms.status_at", new_value: "2000-01-01", is_local: true }]]) {
+        const r = await u.ownerA.db.rpc(fn, args);
+        if (!r.error) throw new Error(`${fn} answered`);
+      }
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    await ltSetViewerAccess(ctx, access);
+  }
+}
+
+// Rulings 1 and 3: the room comes first and bounds every function; the rules
+// hold for a direct PostgREST write as well as through the functions.
+async function loadDirectWritesCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const fx = await ltFixtures(ctx);
+  const P = fx.pickups, D = fx.deliveries;
+  const db = u.ownerA.db;
+  const access = await ltViewerAccess(ctx);
+
+  await check("ruling 1: a load of A addressed with p_org = B by a member of both is not_found; save_load with another organization_id in the JSON is refused", async () => {
+    const id = await ltNew(ctx);
+    ltRefused(await db.rpc("advance_load", { p_org: B, p_load_id: id, p_expected_updated_at: (await ltRow(ctx, id)).updated_at }), "not_found");
+    ltRefused(await u.platform.db.rpc("cancel_load", { p_org: B, p_load_id: id, p_expected_updated_at: (await ltRow(ctx, id)).updated_at, p_note: "x" }), "not_found");
+    ltRefused(await ltSave(db, A, null, null, { organization_id: B, customer_id: fx.customer, load_type: "spot" }, [ltStop("pickup", P[0], 1), ltStop("delivery", D[0], 2)]), "forbidden");
+  });
+
+  await check("an archived load is not_found for every function", async () => {
+    const id = await ltNew(ctx);
+    const { updated_at } = await ltRow(ctx, id);
+    loadMust(await svc.from("loads").update({ archived_at: new Date().toISOString() }).eq("id", id).select("id").single(), "archive");
+    const exp = (await ltRow(ctx, id)).updated_at;
+    ltRefused(await db.rpc("advance_load", { p_org: A, p_load_id: id, p_expected_updated_at: exp }), "not_found");
+    ltRefused(await db.rpc("assign_load", { p_org: A, p_load_id: id, p_expected_updated_at: exp, p_driver_id: null, p_truck_id: null, p_trailer_id: null }), "not_found");
+    ltRefused(await ltSave(db, A, id, exp, { customer_id: fx.customer, load_type: "spot" }, [ltStop("pickup", P[0], 1), ltStop("delivery", D[0], 2)]), "not_found");
+    ltRefused(await db.from("loads").update({ notes: "x" }).eq("id", id).select("id"), "not_found");
+    void updated_at;
+  });
+
+  await check("3a: reached stops are immutable to direct writes: no delete, no new place, type or sequence; nothing inserted before them", async () => {
+    const id = await ltNew(ctx, { stops: [ltStop("pickup", P[0], 1), ltStop("delivery", D[0], 2), ltStop("delivery", D[1], 3)] });
+    await ltWalk(ctx, id, 4); // en_route_to_receiver, current stop 2 not yet reached
+    const [p, d1, d2] = await ltStops(ctx, id);
+    ltRefused(await db.from("load_stops").delete().eq("id", p.id), "stop_locked");
+    ltRefused(await db.from("load_stops").update({ place_id: P[1] }).eq("id", p.id), "stop_locked");
+    ltRefused(await db.from("load_stops").update({ stop_type: "delivery" }).eq("id", p.id), "stop_locked");
+    ltRefused(await db.from("load_stops").update({ sequence: 9 }).eq("id", p.id), "stop_locked");
+    // The current stop's type is locked before arrival; its place and window are not.
+    ltRefused(await db.from("load_stops").update({ stop_type: "pickup" }).eq("id", d1.id), "stop_locked");
+    ltRefused(await db.from("load_stops").update({ sequence: 3 }).eq("id", d1.id), "stop_locked");
+    ltRefused(await db.from("load_stops").delete().eq("id", d1.id), "stop_locked");
+    ltRefused(await db.from("load_stops").insert({ organization_id: A, load_id: id, sequence: 2, stop_type: "delivery", place_id: D[2], appointment_start: ltAt(2) }), "stop_locked");
+    ltRefused(await db.from("load_stops").update({ sequence: 2 }).eq("id", d2.id), "stop_locked");
+    ltOk(await db.from("load_stops").update({ place_id: D[2], appointment_start: ltAt(4) }).eq("id", d1.id).select("id"), "current stop's place before arrival");
+    ltOk(await db.from("load_stops").update({ notes: "Call ahead" }).eq("id", p.id).select("id"), "notes of a reached stop");
+    ltOk(await db.from("load_stops").insert({ organization_id: A, load_id: id, sequence: 4, stop_type: "delivery", place_id: D[3], appointment_start: ltAt(5) }).select("id"), "append after");
+    await ltAssertConsistent(ctx, id);
+  });
+
+  await check("3a: every stop of a delivered load is locked; no new stop", async () => {
+    const id = await ltNew(ctx);
+    await ltWalk(ctx, id, 6);
+    const [p, d] = await ltStops(ctx, id);
+    ltRefused(await db.from("load_stops").insert({ organization_id: A, load_id: id, sequence: 3, stop_type: "delivery", place_id: D[1], appointment_start: ltAt(5) }), "stop_locked");
+    ltRefused(await db.from("load_stops").delete().eq("id", d.id), "stop_locked");
+    ltRefused(await db.from("load_stops").update({ place_id: D[2] }).eq("id", d.id), "stop_locked");
+    ltRefused(await db.from("load_stops").update({ stop_type: "delivery" }).eq("id", p.id), "stop_locked");
+  });
+
+  try {
+    await ltSetViewerAccess(ctx, { ...access, accounting: "edit" });
+    await check("3b: while billed, charges cannot be inserted, changed or deleted (charges_locked); the load and stops only take notes (billing_started); after a reset they can", async () => {
+      const id = await ltNew(ctx, { charges: [{ id: null, kind: "linehaul", amount_cents: 250000, description: null }] });
+      await ltWalk(ctx, id, 6);
+      for (const to of ["ready_to_bill", "billed"]) ltOk(await ltBilling(ctx, id, to), to);
+      const [c] = await ltCharges(ctx, id);
+      const [p] = await ltStops(ctx, id);
+      ltRefused(await db.from("load_charges").insert({ organization_id: A, load_id: id, kind: "misc", amount_cents: 100 }), "charges_locked");
+      ltRefused(await db.from("load_charges").update({ amount_cents: 1 }).eq("id", c.id), "charges_locked");
+      ltRefused(await db.from("load_charges").delete().eq("id", c.id), "charges_locked");
+      ltRefused(await db.from("loads").update({ customer_ref: "PO-1" }).eq("id", id), "billing_started");
+      ltRefused(await db.from("loads").update({ truck_id: fx.trucks[2] }).eq("id", id), "billing_started");
+      ltRefused(await db.from("load_stops").update({ appointment_start: ltAt(3) }).eq("id", p.id), "billing_started");
+      ltOk(await db.from("loads").update({ notes: "Invoice 4471" }).eq("id", id).select("id"), "load notes");
+      ltOk(await db.from("load_stops").update({ notes: "Gate 4" }).eq("id", p.id).select("id"), "stop notes");
+      const l = await ltRow(ctx, id);
+      const stops = (await ltStops(ctx, id)).map((s) => ({ id: s.id, stop_type: s.stop_type, place_id: s.place_id, appointment_start: s.appointment_start, appointment_end: null, reference: null, notes: s.notes }));
+      const load = { customer_id: fx.customer, load_type: "spot", driver_id: l.driver_id, truck_id: l.truck_id, notes: "Invoice 4471" };
+      ltRefused(await ltSave(db, A, id, l.updated_at, load, stops, [{ id: c.id, kind: "linehaul", amount_cents: 260000, description: null }]), "charges_locked");
+      ltOk(await ltSave(db, A, id, l.updated_at, { ...load, notes: "Invoice 4471 sent" }, stops, [{ id: c.id, kind: "linehaul", amount_cents: 250000, description: null }]), "notes only through save_load");
+      ltOk(await ltBilling(ctx, id, "ready_to_bill", "Rate corrected"), "reset");
+      ltOk(await db.from("load_charges").update({ amount_cents: 260000 }).eq("id", c.id).select("id"), "charge after the reset");
+    });
+  } finally {
+    await ltSetViewerAccess(ctx, access);
+  }
+
+  await check("3c: a cancelled load cannot be changed by any route (load_cancelled)", async () => {
+    const id = await ltNew(ctx, { charges: [{ id: null, kind: "linehaul", amount_cents: 1000, description: null }] });
+    ltOk(await ltCancel(ctx, id));
+    const [p] = await ltStops(ctx, id);
+    const [c] = await ltCharges(ctx, id);
+    ltRefused(await db.from("loads").update({ notes: "x" }).eq("id", id), "load_cancelled");
+    ltRefused(await db.from("load_stops").update({ notes: "x" }).eq("id", p.id), "load_cancelled");
+    ltRefused(await db.from("load_stops").insert({ organization_id: A, load_id: id, sequence: 3, stop_type: "delivery", place_id: D[1], appointment_start: ltAt(5) }), "load_cancelled");
+    ltRefused(await db.from("load_charges").insert({ organization_id: A, load_id: id, kind: "misc", amount_cents: 1 }), "load_cancelled");
+    ltRefused(await db.from("load_charges").delete().eq("id", c.id), "load_cancelled");
+    ltRefused(await ltAssign(ctx, id, fx.drivers[1], fx.trucks[1], null), "load_cancelled");
+    ltRefused(await ltBilling(ctx, id, "ready_to_bill", null, db), "not_delivered");
+  });
+
+  await check("3c: a direct write may not leave an active load without a route, or a status its stops contradict (stops_invalid)", async () => {
+    const id = await ltNew(ctx);
+    await ltWalk(ctx, id, 3); // loaded at the pickup; the delivery is free
+    const [, d] = await ltStops(ctx, id);
+    ltRefused(await db.from("load_stops").delete().eq("id", d.id), "stops_invalid");
+    ltRefused(await db.from("load_stops").update({ stop_type: "pickup" }).eq("id", d.id), "stops_invalid");
+    await ltAssertConsistent(ctx, id);
+    // A booked load with only a pickup cannot become assigned by a direct crew write.
+    const b = loadMust(await db.from("loads").insert({ organization_id: A, customer_id: fx.customer }).select("id").single(), "booked load").id;
+    ltOk(await db.from("load_stops").insert({ organization_id: A, load_id: b, sequence: 1, stop_type: "pickup", place_id: P[0], appointment_start: ltAt(1) }).select("id"), "one pickup");
+    ltRefused(await db.from("loads").update({ driver_id: fx.drivers[0], truck_id: fx.trucks[0] }).eq("id", b), "stops_invalid");
+    // A direct insert with driver and truck would be assigned without a route.
+    ltRefused(await db.from("loads").insert({ organization_id: A, customer_id: fx.customer, driver_id: fx.drivers[0], truck_id: fx.trucks[0] }), "stops_invalid");
+    // Removing the crew of an active load.
+    ltRefused(await db.from("loads").update({ truck_id: null }).eq("id", id), "crew_required");
+  });
+
+  await check("3d: a direct write that leaves a gap in the sequences is refused at commit; duplicates too", async () => {
+    const id = await ltNew(ctx, { crew: false });
+    const [, d] = await ltStops(ctx, id);
+    ltRefused(await db.from("load_stops").insert({ organization_id: A, load_id: id, sequence: 4, stop_type: "delivery", place_id: D[1], appointment_start: ltAt(5) }), "stops_invalid");
+    ltRefused(await db.from("load_stops").update({ sequence: 5 }).eq("id", d.id), "stops_invalid");
+    ltRefused(await db.from("load_stops").insert({ organization_id: A, load_id: id, sequence: 2, stop_type: "delivery", place_id: D[1], appointment_start: ltAt(5) }), "stops_invalid");
+    ltOk(await db.from("load_stops").insert({ organization_id: A, load_id: id, sequence: 3, stop_type: "delivery", place_id: D[1], appointment_start: ltAt(5) }).select("id"), "the next number");
+  });
+
+  await check("3e: references at save time: a deactivated member, a terminated driver, an archived truck or trailer are field errors; an old one does not block an unrelated edit", async () => {
+    const member = await memberIdOf(ctx, A, u.memberA.id);
+    const term = loadMust(await svc.from("drivers").insert({ organization_id: A, driver_number: `QA-LB${++ltSeq}`, first_name: "Old", last_name: "Hand", status: "active" }).select("id").single(), "driver").id;
+    const truck = loadMust(await svc.from("trucks").insert({ organization_id: A, unit_number: `QA-LBT${++ltSeq}` }).select("id").single(), "truck").id;
+    const trailer = loadMust(await svc.from("trailers").insert({ organization_id: A, unit_number: `QA-LBR${++ltSeq}` }).select("id").single(), "trailer").id;
+    const id = await ltNew(ctx, { extra: { driver_id: term, truck_id: truck, trailer_id: trailer, dispatcher_member_id: member } });
+    loadMust(await svc.from("organization_members").update({ is_active: false }).eq("id", member).select("id").single(), "deactivate");
+    try {
+      loadMust(await svc.from("drivers").update({ status: "terminated", terminated_on: "2026-11-01" }).eq("id", term).select("id").single(), "terminate");
+      loadMust(await svc.from("trucks").update({ archived_at: new Date().toISOString() }).eq("id", truck).select("id").single(), "archive truck");
+      loadMust(await svc.from("trailers").update({ archived_at: new Date().toISOString() }).eq("id", trailer).select("id").single(), "archive trailer");
+      const l = await ltRow(ctx, id);
+      const stops = (await ltStops(ctx, id)).map((s) => ({ id: s.id, stop_type: s.stop_type, place_id: s.place_id, appointment_start: s.appointment_start, appointment_end: null, reference: null, notes: null }));
+      const load = { customer_id: fx.customer, load_type: "spot", driver_id: term, truck_id: truck, trailer_id: trailer, dispatcher_member_id: member };
+      ltOk(await ltSave(db, A, id, l.updated_at, { ...load, notes: "Unrelated" }, stops), "unrelated edit");
+      const fresh = await ltNew(ctx, { crew: false });
+      const f = await ltRow(ctx, fresh);
+      const fStops = (await ltStops(ctx, fresh)).map((s) => ({ id: s.id, stop_type: s.stop_type, place_id: s.place_id, appointment_start: s.appointment_start, appointment_end: null, reference: null, notes: null }));
+      const base = { customer_id: fx.customer, load_type: "spot" };
+      for (const [extra, code, field] of [
+        [{ sales_rep_member_id: member }, "invalid_choice", "sales_rep_member_id"],
+        [{ driver_id: term }, "driver_inactive", "driver_id"],
+        [{ truck_id: truck }, "asset_archived", "truck_id"],
+        [{ trailer_id: trailer }, "asset_archived", "trailer_id"],
+      ]) {
+        const r = await ltSave(db, A, fresh, f.updated_at, { ...base, ...extra }, fStops);
+        ltRefused(r, code);
+        if (r.error.details !== field) throw new Error(`field ${r.error.details}, want ${field}`);
+      }
+      ltRefused(await db.from("loads").update({ driver_id: term }).eq("id", fresh), "driver_inactive");
+      ltRefused(await db.from("loads").update({ dispatcher_member_id: member }).eq("id", fresh), "invalid_choice");
+    } finally {
+      await svc.from("organization_members").update({ is_active: true }).eq("id", member);
+    }
+  });
+
+  await check("a direct stop or charge write of a viewer or of room B's owner is refused (42501)", async () => {
+    const id = await ltNew(ctx, { crew: false });
+    ctx.expect.denied(await u.viewerA.db.from("load_stops").insert({ organization_id: A, load_id: id, sequence: 3, stop_type: "delivery", place_id: D[1], appointment_start: ltAt(5) }));
+    ctx.expect.denied(await u.ownerB.db.from("load_charges").insert({ organization_id: A, load_id: id, kind: "misc", amount_cents: 1 }));
+  });
+}
+
+// Ruling 4: names in load_event_list. A loads viewer sees the names of current
+// and former members of the load's room; any other actor (a platform admin
+// acting in a room he is not a member of) reads "Platform support".
+async function loadEventNamesCase(ctx) {
+  const { svc, A, u, check } = ctx;
+  const fx = await ltFixtures(ctx);
+  const member = await memberIdOf(ctx, A, u.memberA.id);
+  try {
+    await setMemberAAccess(ctx, { loads: "edit" });
+    const id = await ltNew(ctx);
+    ltOk(await ltAdvance(ctx, id, null, u.memberA.db), "member advances");
+    ltOk(await ltAdvance(ctx, id, null, u.platform.db), "platform admin advances");
+    const read = async () => ltOk(await u.viewerA.db.from("load_event_list").select("actor_id, actor_name, to_status").eq("organization_id", A).eq("load_id", id).order("occurred_at"));
+    await check("a member's name, and Platform support for a platform admin outside the room", async () => {
+      const e = await read();
+      const by = Object.fromEntries(e.map((x) => [x.to_status, x]));
+      if (by.assigned.actor_name !== "QA Owner A" || by.en_route_to_shipper.actor_name !== "QA Member A" || by.at_shipper.actor_name !== "Platform support") throw new Error(JSON.stringify(e));
+      if (by.at_shipper.actor_id !== u.platform.id) throw new Error("actor id");
+    });
+    await check("a former (deactivated) member keeps their name", async () => {
+      loadMust(await svc.from("organization_members").update({ is_active: false }).eq("id", member).select("id").single(), "deactivate");
+      const e = await read();
+      if (e.find((x) => x.to_status === "en_route_to_shipper").actor_name !== "QA Member A") throw new Error(JSON.stringify(e));
+    });
+    void fx;
+  } finally {
+    await svc.from("organization_members").update({ is_active: true }).eq("id", member);
+    await setMemberAAccess(ctx, {});
+  }
+}
+
+// Ruling 7: different actions racing on one load end in a state the machine
+// can produce, and only stable codes reach the callers.
+async function loadConcurrencyCase(ctx) {
+  const { svc, A, u, check } = ctx;
+  const fx = await ltFixtures(ctx);
+  const db = u.ownerA.db;
+  const ROUNDS = 6;
+  const race = async (label, setup, ops, exactlyOne = true) => {
+    await check(label, async () => {
+      const outcomes = [];
+      for (let r = 0; r < ROUNDS; r++) {
+        const id = await setup();
+        const l = await ltRow(ctx, id);
+        const rs = await Promise.all(ops.map((op) => op(id, l)));
+        rs.forEach(ltOkOrStable);
+        if (exactlyOne) {
+          const okCount = rs.filter((x) => !x.error).length;
+          if (okCount !== 1) throw new Error(`round ${r}: ${okCount} succeeded: ${JSON.stringify(rs.map((x) => x.error?.message ?? "ok"))}`);
+        }
+        await ltAssertConsistent(ctx, id);
+        const after = await ltRow(ctx, id);
+        if (["billed", "paid"].includes(after.billing_status) && (await ltCharges(ctx, id)).some((c) => c.amount_cents === 123456)) throw new Error("a charge changed on a billed load");
+        outcomes.push(rs.map((x) => x.error?.message ?? "ok").join(" / "));
+      }
+      const tally = Object.entries(outcomes.reduce((m, o) => ({ ...m, [o]: (m[o] ?? 0) + 1 }), {})).map(([o, n]) => `${n}× ${o}`).join("; ");
+      console.log(`  outcomes of "${label}": ${tally}`);
+    });
+  };
+  const adv = (id, l) => db.rpc("advance_load", { p_org: A, p_load_id: id, p_expected_updated_at: l.updated_at });
+  await race("advance versus cancel (same expected value): exactly one wins", () => ltNew(ctx), [
+    adv,
+    (id, l) => db.rpc("cancel_load", { p_org: A, p_load_id: id, p_expected_updated_at: l.updated_at, p_note: "Race" }),
+  ]);
+  await race("advance versus save (same expected value): exactly one wins", () => ltNew(ctx), [
+    adv,
+    async (id, l) => {
+      const stops = (await ltStops(ctx, id)).map((s) => ({ id: s.id, stop_type: s.stop_type, place_id: s.place_id, appointment_start: s.appointment_start, appointment_end: null, reference: null, notes: null }));
+      return ltSave(db, A, id, l.updated_at, { customer_id: fx.customer, load_type: "spot", driver_id: l.driver_id, truck_id: l.truck_id, notes: "Race" }, [...stops, ltStop("delivery", fx.deliveries[1], 12)]);
+    },
+  ]);
+  await race("assign versus advance (same expected value): exactly one wins", () => ltNew(ctx), [
+    adv,
+    (id, l) => db.rpc("assign_load", { p_org: A, p_load_id: id, p_expected_updated_at: l.updated_at, p_driver_id: l.driver_id, p_truck_id: null, p_trailer_id: null }),
+  ]);
+  // Fix round 1: the two races the reviewer ran by hand.
+  const delivered = async (billing = "not_ready") => {
+    const id = await ltNew(ctx, { charges: [{ id: null, kind: "linehaul", amount_cents: 100000, description: null }] });
+    await ltWalk(ctx, id, 6);
+    if (billing !== "not_ready") loadMust(await svc.from("loads").update({ billing_status: billing }).eq("id", id).select("id").single(), "set billing");
+    return id;
+  };
+  await race("billing versus step back on a delivered load (same expected value): exactly one wins", () => delivered(), [
+    (id, l) => db.rpc("set_load_billing_status", { p_org: A, p_load_id: id, p_expected_updated_at: l.updated_at, p_to: "ready_to_bill", p_note: null }),
+    (id, l) => db.rpc("step_back_load", { p_org: A, p_load_id: id, p_expected_updated_at: l.updated_at, p_note: "Race" }),
+  ]);
+  await race("a direct charge write versus billing it: exactly one wins, never a changed charge on a billed load", () => delivered("ready_to_bill"), [
+    (id, l) => db.rpc("set_load_billing_status", { p_org: A, p_load_id: id, p_expected_updated_at: l.updated_at, p_to: "billed", p_note: null }),
+    async (id) => {
+      const [c] = await ltCharges(ctx, id);
+      const r = await db.from("load_charges").update({ amount_cents: 123456 }).eq("id", c.id).select("id");
+      if (!r.error && r.data.length === 0) return { data: null, error: { code: "P0001", message: "not_found" } };
+      return r;
+    },
+  ]);
+  await race(
+    "the driver terminated while the load advances: advanced before, or driver_inactive",
+    async () => {
+      const d = loadMust(await svc.from("drivers").insert({ organization_id: A, driver_number: `QA-LB${++ltSeq}`, first_name: "Race", last_name: `Driver ${ltSeq}`, status: "active" }).select("id").single(), "driver").id;
+      return ltNew(ctx, { extra: { driver_id: d } });
+    },
+    [adv, async (id, l) => {
+      const r = await svc.from("drivers").update({ status: "terminated", terminated_on: "2026-11-01" }).eq("id", l.driver_id).select("id");
+      return r.error ? r : { data: r.data, error: null };
+    }],
+    false,
+  );
+  await race(
+    "a direct stop delete racing advance_load (depart the middle stop vs delete the last): the load stays producible",
+    async () => {
+      const id = await ltNew(ctx, { stops: [ltStop("pickup", fx.pickups[0], 1), ltStop("delivery", fx.deliveries[0], 2), ltStop("delivery", fx.deliveries[1], 3)] });
+      await ltWalk(ctx, id, 6); // at_receiver at stop 2
+      return id;
+    },
+    [adv, async (id) => {
+      const last = (await ltStops(ctx, id))[2];
+      return db.from("load_stops").delete().eq("id", last.id).select("id");
+    }],
+    false,
+  );
+}
+
+// ── Fix round 1 ──────────────────────────────────────────────────────────
+
+// F1: an entered time is finite, at most 5 minutes ahead, not before the
+// latest stamp, and at most 60 days back (time_too_old). Earlier than the load's
+// creation or its assigned event is fine (loads are entered after the fact).
+async function loadEnteredTimesCase(ctx) {
+  const { check } = ctx;
+  const DAY = 24 * 60 * MIN;
+  await check("60 days back plus a minute → time_too_old; 1900 → time_too_old; minus a minute → ok, earlier than the load's creation", async () => {
+    const id = await ltNew(ctx);
+    ltRefused(await ltAdvance(ctx, id, ltIso(-60 * DAY - MIN)), "time_too_old");
+    ltRefused(await ltAdvance(ctx, id, "1900-01-01T00:00:00Z"), "time_too_old");
+    if (ltOk(await ltAdvance(ctx, id, ltIso(-60 * DAY + MIN))) !== "en_route_to_shipper") throw new Error("not advanced");
+    const e = (await ltEvents(ctx, id)).find((x) => x.to_status === "en_route_to_shipper");
+    if (Date.parse(e.occurred_at) > Date.now() - 59 * DAY) throw new Error(`occurred_at ${e.occurred_at}`);
+  });
+  await check("non-finite times are refused (invalid_input), whatever the stamps", async () => {
+    const id = await ltNew(ctx);
+    for (const at of ["-infinity", "infinity"]) ltRefused(await ltAdvance(ctx, id, at), "invalid_input");
+    if ((await ltRow(ctx, id)).status !== "assigned") throw new Error("moved");
+  });
+  await check("order: future before stamp before age", async () => {
+    const id = await ltNew(ctx);
+    for (const at of [ltIso(-50 * DAY), ltIso(-50 * DAY + MIN)]) ltOk(await ltAdvance(ctx, id, at), "walk");
+    ltRefused(await ltAdvance(ctx, id, ltIso(-70 * DAY)), "time_before_previous");
+    ltRefused(await ltAdvance(ctx, id, ltIso(10 * MIN)), "time_in_future");
+  });
+}
+
+// F2: a malformed route does not move from any status, booked included
+// (no_next_step); assigning a crew to it is refused at commit (stops_invalid).
+async function loadMalformedRouteCase(ctx) {
+  const { svc, A, check } = ctx;
+  const fx = await ltFixtures(ctx);
+  const db = ctx.u.ownerA.db;
+  /** A load of A written by the service key: status, crew and the stop types given. */
+  const make = async (status, types, crew = true) => {
+    const id = loadMust(await svc.from("loads").insert({ organization_id: A, customer_id: fx.customer, ...(crew ? { driver_id: fx.drivers[0], truck_id: fx.trucks[0] } : {}) }).select("id").single(), "load").id;
+    for (const [i, t] of types.entries()) {
+      loadMust(await svc.from("load_stops").insert({ organization_id: A, load_id: id, sequence: i + 1, stop_type: t, place_id: t === "pickup" ? fx.pickups[0] : fx.deliveries[0], appointment_start: ltAt(i + 1) }).select("id").single(), "stop");
+    }
+    loadMust(await svc.from("loads").update({ status }).eq("id", id).select("id").single(), "status");
+    return id;
+  };
+  for (const [label, types] of [["delivery first", ["delivery", "pickup", "delivery"]], ["pickups only", ["pickup", "pickup"]], ["one stop", ["pickup"]], ["no stops", []], ["pickup last", ["pickup", "delivery", "pickup"]]]) {
+    await check(`${label}: advance_load answers no_next_step from booked (crew set) and from assigned`, async () => {
+      ltRefused(await ltAdvance(ctx, await make("booked", types)), "no_next_step");
+      ltRefused(await ltAdvance(ctx, await make("assigned", types)), "no_next_step");
+    });
+  }
+  await check("assigning a crew to a booked load with a malformed route: assign_load and a direct write answer stops_invalid", async () => {
+    const id = await make("booked", ["delivery", "pickup"], false);
+    ltRefused(await ltAssign(ctx, id, fx.drivers[0], fx.trucks[0], null), "stops_invalid");
+    ltRefused(await db.from("loads").update({ driver_id: fx.drivers[0], truck_id: fx.trucks[0] }).eq("id", id), "stops_invalid");
+  });
+}
+
+// F6: references at save time, by any route: a customer neither archived nor
+// do-not-use, a place not archived (banned is fine); an id that does not exist
+// or is of another room is invalid_choice on its field, not a foreign-key error;
+// a reference archived since does not block an unrelated edit.
+async function loadReferencesAtSaveCase(ctx) {
+  const { svc, A, B, check } = ctx;
+  const fx = await ltFixtures(ctx);
+  const db = ctx.u.ownerA.db;
+  const one = async (org, T, row) => loadMust(await svc.from(T).insert({ organization_id: org, ...row }).select("id").single(), T).id;
+  const archivedCustomer = await one(A, "customers", { name: "QA Gone Co", archived_at: new Date().toISOString() });
+  const dnu = await one(A, "customers", { name: "QA Never Again", status: "do_not_use" });
+  const otherCustomer = await one(B, "customers", { name: "QA B Customer" });
+  const placeRow = (name, extra = {}) => ({ name, address_line1: "3 Lot Rd", city: "Gary", state: "IN", timezone: "America/Chicago", ...extra });
+  const archivedPlace = await one(A, "places", placeRow("QA Closed Dock", { archived_at: new Date().toISOString() }));
+  const bannedPlace = await one(A, "places", placeRow("QA Banned Dock", { is_banned: true }));
+  const otherPlace = await one(B, "places", placeRow("QA B Dock"));
+  const stops = (deliveryPlace) => [ltStop("pickup", fx.pickups[0], 1), ltStop("delivery", deliveryPlace, 2)];
+  const refusedOn = (res, code, field) => {
+    ltRefused(res, code);
+    if (res.error.details !== field) throw new Error(`field ${res.error.details}, want ${field}`);
+  };
+
+  await check("save_load: an archived, do-not-use, unknown or other room's customer is invalid_choice on customer_id", async () => {
+    for (const c of [archivedCustomer, dnu, otherCustomer, crypto.randomUUID()]) {
+      refusedOn(await ltSave(db, A, null, null, { customer_id: c, load_type: "spot" }, stops(fx.deliveries[0])), "invalid_choice", "customer_id");
+    }
+  });
+  await check("a direct insert or update to such a customer is invalid_choice too", async () => {
+    refusedOn(await db.from("loads").insert({ organization_id: A, customer_id: dnu }), "invalid_choice", "customer_id");
+    const id = await ltNew(ctx, { crew: false });
+    refusedOn(await db.from("loads").update({ customer_id: archivedCustomer }).eq("id", id), "invalid_choice", "customer_id");
+    refusedOn(await db.from("loads").update({ customer_id: otherCustomer }).eq("id", id), "invalid_choice", "customer_id");
+  });
+  await check("save_load: an archived, unknown or other room's place on a new stop is invalid_choice on that stop's place_id; a banned place is fine", async () => {
+    for (const p of [archivedPlace, otherPlace, crypto.randomUUID()]) {
+      refusedOn(await ltSave(db, A, null, null, { customer_id: fx.customer, load_type: "spot" }, stops(p)), "invalid_choice", "stops.1.place_id");
+    }
+    ltOk(await ltSave(db, A, null, null, { customer_id: fx.customer, load_type: "spot" }, stops(bannedPlace)), "banned place");
+  });
+  await check("a direct stop insert or place change to an archived place is invalid_choice on place_id", async () => {
+    const id = await ltNew(ctx, { crew: false });
+    const [, d] = await ltStops(ctx, id);
+    refusedOn(await db.from("load_stops").insert({ organization_id: A, load_id: id, sequence: 3, stop_type: "delivery", place_id: archivedPlace, appointment_start: ltAt(5) }), "invalid_choice", "place_id");
+    refusedOn(await db.from("load_stops").update({ place_id: archivedPlace }).eq("id", d.id), "invalid_choice", "place_id");
+  });
+  await check("a customer and a place archived since do not block an unrelated edit", async () => {
+    const c = await one(A, "customers", { name: "QA Fading Co" });
+    const p = await one(A, "places", placeRow("QA Fading Dock"));
+    const id = await ltNew(ctx, { crew: false, extra: { customer_id: c }, stops: stops(p) });
+    loadMust(await svc.from("customers").update({ archived_at: new Date().toISOString() }).eq("id", c).select("id").single(), "archive customer");
+    loadMust(await svc.from("places").update({ archived_at: new Date().toISOString() }).eq("id", p).select("id").single(), "archive place");
+    const l = await ltRow(ctx, id);
+    const kept = (await ltStops(ctx, id)).map((x) => ({ id: x.id, stop_type: x.stop_type, place_id: x.place_id, appointment_start: x.appointment_start, appointment_end: null, reference: null, notes: null }));
+    ltOk(await ltSave(db, A, id, l.updated_at, { customer_id: c, load_type: "spot", notes: "Still fine" }, kept), "unrelated edit");
+    ltOk(await db.from("loads").update({ notes: "Direct" }).eq("id", id).select("id"), "direct unrelated edit");
+  });
+}
+
+// Task 7 fix round 1: charges keep the posted order (load_charges.sequence);
+// a direct insert without a sequence takes the next free one; a truck's last
+// drop leaves out the load being edited (load_form_options p_exclude_load_id).
+async function loadFormFixRoundCase(ctx) {
+  const { A, check } = ctx;
+  const fx = await ltFixtures(ctx);
+  const db = ctx.u.ownerA.db;
+  const charge = (kind, amount_cents, id = null) => ({ id, kind, amount_cents, description: null });
+
+  await check("save_load: three charges saved in one request come back in the posted order (sequence 1..3)", async () => {
+    const posted = [charge("detention", 5000), charge("linehaul", 250000), charge("fuel_surcharge", 30000)];
+    const id = await ltNew(ctx, { crew: false, charges: posted });
+    const c = await ltCharges(ctx, id);
+    if (JSON.stringify(c.map((x) => [x.kind, x.sequence])) !== JSON.stringify([["detention", 1], ["linehaul", 2], ["fuel_surcharge", 3]])) throw new Error(JSON.stringify(c.map((x) => [x.kind, x.sequence])));
+    // An edit that posts them in another order, adds one and drops one renumbers them in that order.
+    const l = await ltRow(ctx, id);
+    const stops = (await ltStops(ctx, id)).map((x) => ({ id: x.id, stop_type: x.stop_type, place_id: x.place_id, appointment_start: x.appointment_start, appointment_end: null, reference: null, notes: null }));
+    ltOk(await ltSave(db, A, id, l.updated_at, { customer_id: fx.customer, load_type: "spot" }, stops, [charge("fuel_surcharge", 30000, c[2].id), charge("lumper", 7000), charge("detention", 5000, c[0].id)]), "reorder");
+    const after = await ltCharges(ctx, id);
+    if (JSON.stringify(after.map((x) => [x.kind, x.sequence])) !== JSON.stringify([["fuel_surcharge", 1], ["lumper", 2], ["detention", 3]])) throw new Error(JSON.stringify(after.map((x) => [x.kind, x.sequence])));
+  });
+
+  await check("a direct charge insert without a sequence takes the next free one; a taken sequence is refused at commit", async () => {
+    const id = await ltNew(ctx, { crew: false, charges: [charge("linehaul", 100000)] });
+    const added = ltOk(await db.from("load_charges").insert({ organization_id: A, load_id: id, kind: "misc", amount_cents: 100 }).select("sequence").single(), "direct insert");
+    if (added.sequence !== 2) throw new Error(`sequence ${added.sequence}`);
+    const dup = await db.from("load_charges").insert({ organization_id: A, load_id: id, kind: "misc", amount_cents: 100, sequence: 1 });
+    if (!dup.error || dup.error.code !== "23505") throw new Error(`duplicate sequence: ${JSON.stringify(dup.error)}`);
+  });
+
+  await check("load_form_options: a truck whose only load is the one being edited has no last_drop for that edit", async () => {
+    const truck = loadMust(await ctx.svc.from("trucks").insert({ organization_id: A, unit_number: `QA-LFX${++ltSeq}` }).select("id").single(), "truck").id;
+    const id = await ltNew(ctx, { crew: false, extra: { truck_id: truck } });
+    const plain = ltOk(await ctx.u.viewerA.db.rpc("load_form_options", { p_org: A })).trucks.find((t) => t.id === truck);
+    const edit = ltOk(await ctx.u.viewerA.db.rpc("load_form_options", { p_org: A, p_exclude_load_id: id })).trucks.find((t) => t.id === truck);
+    if (plain.last_drop === null) throw new Error("without the exclusion the load's own delivery is the last drop");
+    if (edit.last_drop !== null) throw new Error(`last_drop ${JSON.stringify(edit.last_drop)} for the edit of its only load`);
+  });
+}
+
+// ── Phase 3 Task 1: telematics ──────────────────────────────────────────────
+// Connections: read with admin:view, written by room admins (provider, config
+// and is_enabled only); the sync columns are invisible to every client. The
+// token lives in Vault behind two functions only the service key may call.
+// Positions and hours: written only by the service-only upsert functions,
+// read with dispatch or loads view (spec 10а.6). live_truck_list: an
+// owner-rights view gated on dispatch view in the truck's own room.
+
+const tmMust = ({ data, error }, what) => {
+  if (error) throw new Error(`${what}: ${error.code} ${error.message}`);
+  return data;
+};
+let tmSeq = 0;
+/** The columns granted to clients (select * is refused: the sync columns are not granted). */
+const TM_CONN_COLUMNS = "id, organization_id, provider, config, is_enabled, last_sync_at, last_error, last_error_code, capabilities, created_at, updated_at";
+const tmFixture = {
+  truck: async (svc, org, extra = {}) =>
+    tmMust(await svc.from("trucks").insert({ organization_id: org, unit_number: `QA-TMT${++tmSeq}`, ...extra }).select("id, unit_number").single(), "truck"),
+  driver: async (svc, org) => {
+    const n = ++tmSeq;
+    const row = tmMust(
+      await svc.from("drivers").insert({ organization_id: org, driver_number: `QA-TMD${n}`, first_name: "Tess", last_name: `Morrow ${n}`, status: "active" }).select("id").single(),
+      "driver",
+    );
+    return { id: row.id, name: `Tess Morrow ${n}` };
+  },
+  assign: async (svc, org, driverId, truckId) =>
+    tmMust(await svc.from("equipment_assignments").insert({ organization_id: org, driver_id: driverId, asset_type: "truck", truck_id: truckId }).select("id").single(), "assignment"),
+  customer: async (svc, org) => tmMust(await svc.from("customers").insert({ organization_id: org, name: `QA Telematics Freight ${++tmSeq}` }).select("id").single(), "customer").id,
+};
+/** Room `org` has a simulator connection with the given switch (service key). */
+async function tmConnection(svc, org, isEnabled) {
+  tmMust(
+    await svc.from("telematics_connections").upsert({ organization_id: org, provider: "simulator", is_enabled: isEnabled }, { onConflict: "organization_id" }).select("id").single(),
+    "connection",
+  );
+}
+const tmFix = (truckId, at, extra = {}) => ({ truck_id: truckId, lat: 41.8781, lng: -87.6298, located_at: at, external_vehicle_id: "v1", ...extra });
+const tmHos = (driverId, at, extra = {}) => ({
+  driver_id: driverId, duty_status: "driving", drive_remaining_min: 300, shift_remaining_min: 480, cycle_remaining_min: 2400, captured_at: at, ...extra,
+});
+const upPositions = (db, org, rows) => db.rpc("upsert_truck_positions", { p_org: org, p_rows: rows });
+const upHos = (db, org, rows) => db.rpc("upsert_driver_hos", { p_org: org, p_rows: rows });
+const tmSame = (a, b) => Date.parse(a) === Date.parse(b);
+/** The refusal `code` whose message is exactly `message`. */
+function tmRefused(expect, res, code, message) {
+  expect.denied(res, [code]);
+  if (res.error.message !== message) throw new Error(`expected "${message}", got "${res.error.message}"`);
+}
+
+async function telematicsConnectionsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, rows, count, none } = ctx.expect;
+  const T = "telematics_connections";
+  tmMust(await svc.from(T).insert([{ organization_id: A, provider: "simulator" }, { organization_id: B, provider: "simulator" }]).select("id"), "seed connections");
+  const read = async () => tmMust(await svc.from(T).select("*").eq("organization_id", A).single(), "read connection");
+  const readAs = (db) => db.from(T).select(TM_CONN_COLUMNS).eq("organization_id", A);
+  const update = (db, patch) => db.from(T).update(patch, { count: "exact" }).eq("organization_id", A);
+
+  await check("owner A and admin A read A's row", async () => {
+    rows(await readAs(u.ownerA.db), 1);
+    rows(await readAs(u.adminA.db), 1);
+  });
+  await check("viewer A (view on every case module, not admin), member A and owner B read 0 rows of A", async () => {
+    rows(await readAs(u.viewerA.db), 0);
+    rows(await readAs(u.memberA.db), 0);
+    rows(await readAs(u.ownerB.db), 0);
+    rows(await u.ownerB.db.from(T).select("id").eq("id", (await read()).id), 0);
+  });
+  await check("platform admin reads A's row", async () => rows(await readAs(u.platform.db), 1));
+  await check("owner A enables the connection (1 row)", async () => count(await update(u.ownerA.db, { is_enabled: true }), 1));
+  await check("member A cannot update it (0 rows)", async () => {
+    count(await update(u.memberA.db, { is_enabled: false }), 0);
+    if ((await read()).is_enabled !== true) throw new Error("changed");
+  });
+  await check("member A with admin: view reads the row and cannot update it", async () => {
+    try {
+      await setMemberAAccess(ctx, { admin: "view" });
+      rows(await readAs(u.memberA.db), 1);
+      count(await update(u.memberA.db, { is_enabled: false }), 0);
+      if ((await read()).is_enabled !== true) throw new Error("changed");
+    } finally {
+      await setMemberAAccess(ctx, {});
+    }
+  });
+  await check("admin A changes provider, config and is_enabled (1 row)", async () => {
+    count(await update(u.adminA.db, { provider: "samsara", config: { baseUrl: "https://api.eu.samsara.com" }, is_enabled: false }), 1);
+    const r = await read();
+    if (r.provider !== "samsara" || r.config.baseUrl !== "https://api.eu.samsara.com" || r.is_enabled !== false) throw new Error(JSON.stringify(r));
+  });
+  await check("owner B cannot update A's row (0 rows) nor insert one for A (42501)", async () => {
+    count(await update(u.ownerB.db, { is_enabled: true }), 0);
+    denied(await u.ownerB.db.from(T).insert({ organization_id: A, provider: "simulator" }));
+  });
+  await check("the sync columns are not readable by the owner: feed_cursor, sync_started_at, retry_after, select * → 42501", async () => {
+    for (const col of ["feed_cursor", "sync_started_at", "retry_after", "*"]) denied(await u.ownerA.db.from(T).select(col).eq("organization_id", A));
+  });
+  await check("owner A cannot write any column but provider, config, is_enabled (42501); the row is unchanged", async () => {
+    const before = await read();
+    const now = new Date().toISOString();
+    for (const patch of [
+      { last_sync_at: now }, { last_error: "x" }, { last_error_code: "auth" }, { capabilities: { vehicles: 1, gps: "available", hos: "available" } },
+      { feed_cursor: "c" }, { sync_started_at: now }, { retry_after: now }, { id: crypto.randomUUID() }, { created_at: now }, { updated_at: now }, { organization_id: B },
+    ]) denied(await update(u.ownerA.db, patch));
+    if (JSON.stringify(await read()) !== JSON.stringify(before)) throw new Error("row changed");
+  });
+  await check("a second row for A is refused (23505)", async () => denied(await u.ownerA.db.from(T).insert({ organization_id: A, provider: "simulator" }), ["23505"]));
+  await check("nobody deletes the row: owner A and the platform admin get 42501, the row stays", async () => {
+    denied(await u.ownerA.db.from(T).delete().eq("organization_id", A));
+    denied(await u.platform.db.from(T).delete().eq("organization_id", A));
+    await read();
+  });
+  await check("nobody moves the row to room B, not even the service key (42501)", async () => {
+    denied(await update(u.ownerA.db, { organization_id: B }));
+    denied(await svc.from(T).update({ organization_id: B }).eq("organization_id", A));
+  });
+  await check("config accepts only baseUrl, empty or one of the three Samsara hosts", async () => {
+    for (const config of [
+      {}, { baseUrl: "" }, { baseUrl: "https://api.samsara.com" }, { baseUrl: "https://api.eu.samsara.com/" }, { baseUrl: "https://api.ca.samsara.com" },
+      { baseUrl: "https://API.Samsara.com" },
+    ]) count(await update(u.ownerA.db, { config }), 1);
+    for (const config of [
+      { baseUrl: "https://api.samsara.com", token: "x" }, { token: "x" }, { baseUrl: "http://api.samsara.com" }, { baseUrl: "HTTPS://api.samsara.com" },
+      { baseUrl: "https://api.samsara.com.evil.test" }, { baseUrl: "https://evil.test/api.samsara.com" }, { baseUrl: "https://api.samsara.com:8443" },
+      { baseUrl: "https://user@api.samsara.com" }, { baseUrl: "https://api.samsara.com/v1" }, { baseUrl: "https://api.samsara.com\n" },
+      { baseUrl: "https://api.us.samsara.com" }, { baseUrl: 5 }, { baseUrl: null }, ["https://api.samsara.com"], "https://api.samsara.com",
+    ]) denied(await update(u.ownerA.db, { config }), ["23514"]);
+  });
+  await check("provider outside samsara|simulator is refused (23514)", async () => denied(await update(u.ownerA.db, { provider: "geotab" }), ["23514"]));
+  await check("the result columns written by the sync are checked: code list, message ≤ 300 with its code, capabilities of the report's shape", async () => {
+    const svcUpdate = (patch) => svc.from(T).update(patch).eq("organization_id", A);
+    ok(await svcUpdate({ last_error_code: "auth", last_error: "Samsara rejected the token" }));
+    ok(await svcUpdate({ capabilities: { vehicles: 3, gps: "available", hos: "not_licensed" } }));
+    for (const patch of [
+      { last_error_code: null, last_error: "x" }, { last_error_code: "auth", last_error: "x".repeat(301) }, { last_error_code: "auth", last_error: "" },
+      { last_error_code: "auth", last_error: "two\nlines" }, { last_error_code: "teapot" }, { feed_cursor: "c".repeat(2049) },
+      { capabilities: { vehicles: 3, gps: "available", hos: "available", body: "provider text" } }, { capabilities: { vehicles: -1, gps: "available", hos: "available" } },
+      { capabilities: { vehicles: 1.5, gps: "available", hos: "available" } }, { capabilities: { vehicles: "3", gps: "available", hos: "available" } },
+      { capabilities: { vehicles: 3, gps: "yes", hos: "available" } }, { capabilities: { vehicles: 3, gps: "available" } }, { capabilities: [] },
+    ]) denied(await svcUpdate(patch), ["23514"]);
+    ok(await svcUpdate({ last_error_code: null, last_error: null, capabilities: null }));
+  });
+  await check("anon reads nothing and cannot insert", async () => {
+    none(await anon.from(T).select("id"));
+    denied(await anon.from(T).insert({ organization_id: A, provider: "simulator" }));
+  });
+}
+
+async function telematicsSecretsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, equals } = ctx.expect;
+  const TOKEN = "tok-A-qa";
+  const get = (db, org, name = "samsara_token") => db.rpc("get_room_secret", { p_org: org, p_name: name });
+  const set = (db, org, secret, name = "samsara_token") => db.rpc("set_room_secret", { p_org: org, p_name: name, p_secret: secret });
+  const leaks = (value) => JSON.stringify(value ?? null).includes(TOKEN);
+  try {
+    await check("the service key stores and reads A's token", async () => {
+      ok(await set(svc, A, TOKEN));
+      equals(await get(svc, A), TOKEN);
+    });
+    await check("no signed-in user can read it: owner A, admin A, viewer A, member A, owner B, platform admin → 42501", async () => {
+      for (const who of ["ownerA", "adminA", "viewerA", "memberA", "ownerB", "platform"]) {
+        const res = await get(u[who].db, A);
+        denied(res);
+        if (leaks(res)) throw new Error(`${who} got the token`);
+      }
+    });
+    await check("no signed-in user and not anon may call either function (42501); the token is unchanged", async () => {
+      denied(await set(u.memberA.db, A, "x"));
+      denied(await set(u.ownerA.db, A, "x"));
+      denied(await set(u.platform.db, A, "x"));
+      denied(await set(anon, A, "x"));
+      denied(await get(anon, A));
+      equals(await get(svc, A), TOKEN);
+    });
+    await check("the vault schema is not exposed to the API (tables and functions)", async () => {
+      for (const db of [u.ownerA.db, u.platform.db, anon]) {
+        for (const table of ["decrypted_secrets", "secrets"]) denied(await db.schema("vault").from(table).select("*"), ["PGRST106", "42501"]);
+        denied(await db.schema("vault").rpc("create_secret", { new_secret: "x" }), ["PGRST106", "42501"]);
+      }
+    });
+    await check("no client-readable row contains the token (owner A and the platform admin)", async () => {
+      for (const db of [u.ownerA.db, u.platform.db]) {
+        for (const res of [
+          await db.from("telematics_connections").select(TM_CONN_COLUMNS).eq("organization_id", A),
+          await db.from("audit_log").select("*").eq("organization_id", A).order("created_at", { ascending: false }).limit(200),
+          await db.from("organizations").select("*").eq("id", A),
+          await db.from("truck_positions").select("*").eq("organization_id", A),
+          await db.from("driver_hos").select("*").eq("organization_id", A),
+          await db.from("live_truck_list").select("*").eq("organization_id", A),
+        ]) {
+          ok(res);
+          if (leaks(res.data)) throw new Error("token found in a readable row");
+        }
+      }
+    });
+    await check("a malformed name is refused with invalid_secret_name (P0001) on set and get", async () => {
+      for (const name of ["../x", "Samsara_token", "samsara-token", "", "a".repeat(41), "samsara_token\n", "samsara token", "x;select", "room:x"]) {
+        tmRefused(ctx.expect, await set(svc, A, TOKEN, name), "P0001", "invalid_secret_name");
+        tmRefused(ctx.expect, await get(svc, A, name), "P0001", "invalid_secret_name");
+      }
+      denied(await set(svc, A, TOKEN, null), ["P0001"]);
+    });
+    await check("an unknown room is refused on set (invalid_secret_room) and reads as null", async () => {
+      const ghost = "00000000-0000-4000-8000-000000000000";
+      tmRefused(ctx.expect, await set(svc, ghost, TOKEN), "P0001", "invalid_secret_room");
+      equals(await get(svc, ghost), null);
+    });
+    await check("no refusal carries the token in its message, details or hint", async () => {
+      for (const res of [
+        await set(svc, A, TOKEN, "../x"), await set(svc, "00000000-0000-4000-8000-000000000000", TOKEN), await set(u.memberA.db, A, TOKEN),
+        await set(anon, A, TOKEN), await set(svc, A, `${TOKEN}${"x".repeat(5000)}`),
+      ]) {
+        if (!res.error) throw new Error(`expected a refusal, got ${JSON.stringify(res.data)}`);
+        if (leaks(res.error)) throw new Error(`error carries the token: ${res.error.message}`);
+      }
+      equals(await get(svc, A), TOKEN);
+    });
+    await check("names are per room: B's read of the same name is null", async () => equals(await get(svc, B), null));
+    await check("a second set replaces the token", async () => {
+      ok(await set(svc, A, `${TOKEN}-2`));
+      equals(await get(svc, A), `${TOKEN}-2`);
+      ok(await set(svc, A, TOKEN));
+      equals(await get(svc, A), TOKEN);
+    });
+    await check("a blank or null token clears it: get returns null", async () => {
+      for (const blank of ["", "   ", null]) {
+        ok(await set(svc, A, TOKEN));
+        ok(await set(svc, A, blank));
+        equals(await get(svc, A), null);
+      }
+    });
+    await check("deleting a room deletes its secrets", async () => {
+      const room = tmMust(await svc.from("organizations").insert({ name: `qa-rls telematics ${++tmSeq}` }).select("id").single(), "room C").id;
+      try {
+        ok(await set(svc, room, "tok-C-qa"));
+        equals(await get(svc, room, "samsara_token"), "tok-C-qa");
+      } finally {
+        tmMust(await svc.from("organizations").delete().eq("id", room).select("id"), "delete room C");
+      }
+      equals(await get(svc, room), null);
+    });
+  } finally {
+    await set(svc, A, null);
+  }
+}
+
+async function truckPositionsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none, equals } = ctx.expect;
+  const P = "truck_positions";
+  const truck = await tmFixture.truck(svc, A);
+  const truckB = await tmFixture.truck(svc, B);
+  const driver = await tmFixture.driver(svc, A);
+  await tmConnection(svc, A, true);
+  await tmConnection(svc, B, true);
+  const stored = async (id) => tmMust(await svc.from(P).select("*").eq("truck_id", id).maybeSingle(), "read position");
+  const customer = await tmFixture.customer(svc, A);
+  const load = tmMust(
+    await svc.from("loads").insert({ organization_id: A, customer_id: customer, driver_id: driver.id, truck_id: truck.id, status: "assigned" }).select("*").single(),
+    "load",
+  );
+
+  try {
+    await check("the service key writes a fix of A's truck: returns 1", async () => {
+      equals(await upPositions(svc, A, [tmFix(truck.id, "2026-01-14T15:00:00Z")]), 1);
+      const r = await stored(truck.id);
+      if (r.organization_id !== A || r.lat !== 41.8781 || r.lng !== -87.6298 || !tmSame(r.located_at, "2026-01-14T15:00:00Z") || r.external_vehicle_id !== "v1") throw new Error(JSON.stringify(r));
+    });
+    await check("an older fix returns 0 and the stored row keeps 15:00 (Review Focus 3)", async () => {
+      equals(await upPositions(svc, A, [tmFix(truck.id, "2026-01-14T14:00:00Z", { lat: 40 })]), 0);
+      const r = await stored(truck.id);
+      if (!tmSame(r.located_at, "2026-01-14T15:00:00Z") || r.lat !== 41.8781) throw new Error(JSON.stringify(r));
+    });
+    await check("a newer fix replaces every value", async () => {
+      equals(await upPositions(svc, A, [tmFix(truck.id, "2026-01-14T16:00:00Z", { speed_mph: 54.5, heading_deg: 270, odometer_mi: 120345.6, location_label: "2 mi NW of Joliet, IL", external_vehicle_id: "v2" })]), 1);
+      const r = await stored(truck.id);
+      if (!tmSame(r.located_at, "2026-01-14T16:00:00Z") || r.speed_mph !== 54.5 || r.heading_deg !== 270 || r.odometer_mi !== 120345.6 || r.location_label !== "2 mi NW of Joliet, IL" || r.external_vehicle_id !== "v2")
+        throw new Error(JSON.stringify(r));
+    });
+    await check("two fixes of one truck in one call: the latest wins, 1 row written", async () => {
+      equals(await upPositions(svc, A, [tmFix(truck.id, "2026-01-14T16:45:00Z", { lat: 42 }), tmFix(truck.id, "2026-01-14T16:30:00Z", { lat: 43 })]), 1);
+      const r = await stored(truck.id);
+      if (!tmSame(r.located_at, "2026-01-14T16:45:00Z") || r.lat !== 42 || r.speed_mph !== null) throw new Error(JSON.stringify(r));
+    });
+    await check("with A's connection disabled, then absent, nothing is written (0) (Review Focus 4)", async () => {
+      try {
+        await tmConnection(svc, A, false);
+        equals(await upPositions(svc, A, [tmFix(truck.id, "2026-01-14T17:00:00Z")]), 0);
+        tmMust(await svc.from("telematics_connections").delete().eq("organization_id", A).select("id"), "drop connection");
+        equals(await upPositions(svc, A, [tmFix(truck.id, "2026-01-14T17:00:00Z")]), 0);
+      } finally {
+        await tmConnection(svc, A, true);
+      }
+      if (!tmSame((await stored(truck.id)).located_at, "2026-01-14T16:45:00Z")) throw new Error("written while disabled");
+    });
+    await check("a call naming B's truck is refused (23503) and writes nothing, not even A's row", async () => {
+      denied(await upPositions(svc, A, [tmFix(truck.id, "2026-01-14T18:00:00Z"), tmFix(truckB.id, "2026-01-14T18:00:00Z")]), ["23503"]);
+      if (!tmSame((await stored(truck.id)).located_at, "2026-01-14T16:45:00Z")) throw new Error("A's row written");
+      if ((await stored(truckB.id)) !== null) throw new Error("B's row written");
+    });
+    await check("B's truck that already has a position cannot be overwritten through A's call (23503)", async () => {
+      equals(await upPositions(svc, B, [tmFix(truckB.id, "2026-01-14T15:00:00Z")]), 1);
+      denied(await upPositions(svc, A, [tmFix(truckB.id, "2026-01-14T19:00:00Z", { lat: 10 })]), ["23503"]);
+      const r = await stored(truckB.id);
+      if (r.organization_id !== B || r.lat !== 41.8781 || !tmSame(r.located_at, "2026-01-14T15:00:00Z")) throw new Error(JSON.stringify(r));
+    });
+    await check("malformed input is refused whole (22023) and writes nothing", async () => {
+      const good = tmFix(truck.id, "2026-01-14T20:00:00Z");
+      const without = (key) => Object.fromEntries(Object.entries(good).filter(([k]) => k !== key));
+      const future = new Date(Date.now() + 86_400_000).toISOString();
+      for (const bad of [
+        { truck_id: truck.id }, "rows", [42], [null], [without("lat")], [without("lng")], [without("truck_id")], [without("located_at")], [without("external_vehicle_id")],
+        [{ ...good, lat: 91 }], [{ ...good, lng: -181 }], [{ ...good, lat: "41.8" }], [{ ...good, heading_deg: 360 }], [{ ...good, heading_deg: 12.5 }],
+        [{ ...good, speed_mph: -1 }], [{ ...good, speed_mph: 151 }], [{ ...good, odometer_mi: -1 }], [{ ...good, odometer_mi: 1e10 }], [{ ...good, truck_id: "nope" }],
+        [{ ...good, located_at: "yesterday" }], [{ ...good, located_at: "2026-02-30T00:00:00Z" }], [{ ...good, located_at: 1731596400 }], [{ ...good, located_at: future }],
+        [{ ...good, external_vehicle_id: "" }], [{ ...good, external_vehicle_id: "v".repeat(65) }], [{ ...good, location_label: "x".repeat(201) }],
+        [{ ...good, organization_id: B }], [{ ...good, received_at: good.located_at }], [good, { ...good, lat: 100 }],
+      ]) {
+        const res = await upPositions(svc, A, bad);
+        denied(res, ["22023"]);
+        if (!/^invalid_rows/.test(res.error.message)) throw new Error(res.error.message);
+      }
+      denied(await upPositions(svc, null, [good]), ["22023"]);
+      if (!tmSame((await stored(truck.id)).located_at, "2026-01-14T16:45:00Z")) throw new Error("a malformed call wrote");
+    });
+    await check("an empty array writes nothing and returns 0", async () => equals(await upPositions(svc, A, []), 0));
+    await check("the truck's load is untouched by position writes (spec 10а.3)", async () => {
+      equals(await upPositions(svc, A, [tmFix(truck.id, "2026-01-14T21:00:00Z")]), 1);
+      const after = tmMust(await svc.from("loads").select("*").eq("id", load.id).single(), "re-read load");
+      if (JSON.stringify(after) !== JSON.stringify(load)) throw new Error("load changed");
+      rows(await svc.from("load_status_events").select("id").eq("load_id", load.id), 0);
+    });
+    await check("owner A and viewer A read the position", async () => {
+      rows(await u.ownerA.db.from(P).select("*").eq("organization_id", A).eq("truck_id", truck.id), 1);
+      rows(await u.viewerA.db.from(P).select("*").eq("organization_id", A).eq("truck_id", truck.id), 1);
+    });
+    await check("member A without dispatch or loads reads 0", async () => rows(await u.memberA.db.from(P).select("id").eq("organization_id", A), 0));
+    await check("member A with loads: view only, or dispatch: view only, reads it (spec 10а.6)", async () => {
+      try {
+        for (const access of [{ loads: "view" }, { dispatch: "view" }]) {
+          await setMemberAAccess(ctx, access);
+          rows(await u.memberA.db.from(P).select("id").eq("organization_id", A).eq("truck_id", truck.id), 1);
+        }
+        await setMemberAAccess(ctx, { trucks: "edit", drivers: "edit", admin: "view" });
+        rows(await u.memberA.db.from(P).select("id").eq("organization_id", A), 0);
+      } finally {
+        await setMemberAAccess(ctx, {});
+      }
+    });
+    await check("owner B reads 0 of A's positions, with or without the room filter", async () => {
+      rows(await u.ownerB.db.from(P).select("id").eq("organization_id", A), 0);
+      rows(await u.ownerB.db.from(P).select("id").eq("truck_id", truck.id), 0);
+    });
+    await check("anon reads nothing", async () => none(await anon.from(P).select("id")));
+    await check("no client writes positions: owner A and the platform admin insert, update, delete → 42501; the row is unchanged", async () => {
+      const before = await stored(truck.id);
+      for (const db of [u.ownerA.db, u.platform.db]) {
+        denied(await db.from(P).insert({ organization_id: A, ...tmFix(truck.id, "2026-01-14T23:00:00Z") }));
+        denied(await db.from(P).update({ lat: 1 }).eq("truck_id", truck.id));
+        denied(await db.from(P).delete().eq("truck_id", truck.id));
+      }
+      if (JSON.stringify(await stored(truck.id)) !== JSON.stringify(before)) throw new Error("row changed");
+    });
+    await check("clients cannot call the upsert function (42501)", async () => {
+      for (const db of [u.ownerA.db, u.platform.db, anon]) denied(await upPositions(db, A, [tmFix(truck.id, "2026-01-14T23:00:00Z")]));
+    });
+    await check("the service key cannot move a position to room B (42501)", async () => denied(await svc.from(P).update({ organization_id: B }).eq("truck_id", truck.id)));
+  } finally {
+    await tmConnection(svc, A, true);
+  }
+}
+
+async function driverHosCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none, equals } = ctx.expect;
+  const H = "driver_hos";
+  const driver = await tmFixture.driver(svc, A);
+  const driverB = await tmFixture.driver(svc, B);
+  await tmConnection(svc, A, true);
+  await tmConnection(svc, B, true);
+  const stored = async (id) => tmMust(await svc.from(H).select("*").eq("driver_id", id).maybeSingle(), "read hours");
+
+  try {
+    await check("the service key writes a snapshot: returns 1", async () => {
+      equals(await upHos(svc, A, [tmHos(driver.id, "2026-01-14T15:00:00Z")]), 1);
+      const r = await stored(driver.id);
+      if (r.organization_id !== A || r.duty_status !== "driving" || r.drive_remaining_min !== 300 || r.cycle_remaining_min !== 2400 || !tmSame(r.captured_at, "2026-01-14T15:00:00Z")) throw new Error(JSON.stringify(r));
+    });
+    await check("an older snapshot returns 0 and the stored row keeps 15:00", async () => {
+      equals(await upHos(svc, A, [tmHos(driver.id, "2026-01-14T14:00:00Z", { duty_status: "off_duty" })]), 0);
+      const r = await stored(driver.id);
+      if (r.duty_status !== "driving" || !tmSame(r.captured_at, "2026-01-14T15:00:00Z")) throw new Error(JSON.stringify(r));
+    });
+    await check("a newer snapshot replaces it; absent clocks become null", async () => {
+      equals(await upHos(svc, A, [{ driver_id: driver.id, duty_status: "sleeper_berth", captured_at: "2026-01-14T16:00:00Z" }]), 1);
+      const r = await stored(driver.id);
+      if (r.duty_status !== "sleeper_berth" || r.drive_remaining_min !== null || r.shift_remaining_min !== null || r.cycle_remaining_min !== null) throw new Error(JSON.stringify(r));
+    });
+    await check("with A's connection disabled nothing is written (0)", async () => {
+      try {
+        await tmConnection(svc, A, false);
+        equals(await upHos(svc, A, [tmHos(driver.id, "2026-01-14T17:00:00Z")]), 0);
+      } finally {
+        await tmConnection(svc, A, true);
+      }
+      if (!tmSame((await stored(driver.id)).captured_at, "2026-01-14T16:00:00Z")) throw new Error("written while disabled");
+    });
+    await check("a call naming B's driver is refused (23503) and writes nothing; B's own row cannot be overwritten from A", async () => {
+      denied(await upHos(svc, A, [tmHos(driver.id, "2026-01-14T18:00:00Z"), tmHos(driverB.id, "2026-01-14T18:00:00Z")]), ["23503"]);
+      if (!tmSame((await stored(driver.id)).captured_at, "2026-01-14T16:00:00Z")) throw new Error("A's row written");
+      equals(await upHos(svc, B, [tmHos(driverB.id, "2026-01-14T15:00:00Z")]), 1);
+      denied(await upHos(svc, A, [tmHos(driverB.id, "2026-01-14T19:00:00Z", { duty_status: "off_duty" })]), ["23503"]);
+      const r = await stored(driverB.id);
+      if (r.organization_id !== B || r.duty_status !== "driving") throw new Error(JSON.stringify(r));
+    });
+    await check("malformed input is refused whole (22023) and writes nothing", async () => {
+      const good = tmHos(driver.id, "2026-01-14T20:00:00Z");
+      const without = (key) => Object.fromEntries(Object.entries(good).filter(([k]) => k !== key));
+      for (const bad of [
+        good, [7], [without("driver_id")], [without("duty_status")], [without("captured_at")], [{ ...good, duty_status: "racing" }], [{ ...good, duty_status: null }],
+        [{ ...good, drive_remaining_min: -1 }], [{ ...good, shift_remaining_min: 12.5 }], [{ ...good, cycle_remaining_min: "60" }], [{ ...good, cycle_remaining_min: 20161 }],
+        [{ ...good, driver_id: "x" }], [{ ...good, captured_at: "now" }], [{ ...good, captured_at: new Date(Date.now() + 86_400_000).toISOString() }],
+        [{ ...good, driver_name: "Tess" }], [good, { ...good, duty_status: "racing" }],
+      ]) {
+        const res = await upHos(svc, A, bad);
+        denied(res, ["22023"]);
+        if (!/^invalid_rows/.test(res.error.message)) throw new Error(res.error.message);
+      }
+      if (!tmSame((await stored(driver.id)).captured_at, "2026-01-14T16:00:00Z")) throw new Error("a malformed call wrote");
+    });
+    await check("owner A reads the snapshot; member A reads 0; with loads: view only reads it (spec 10а.6)", async () => {
+      rows(await u.ownerA.db.from(H).select("*").eq("organization_id", A).eq("driver_id", driver.id), 1);
+      rows(await u.memberA.db.from(H).select("id").eq("organization_id", A), 0);
+      try {
+        await setMemberAAccess(ctx, { loads: "view" });
+        rows(await u.memberA.db.from(H).select("id").eq("organization_id", A).eq("driver_id", driver.id), 1);
+      } finally {
+        await setMemberAAccess(ctx, {});
+      }
+    });
+    await check("owner B reads 0 of A's snapshots, with or without the room filter; anon nothing", async () => {
+      rows(await u.ownerB.db.from(H).select("id").eq("organization_id", A), 0);
+      rows(await u.ownerB.db.from(H).select("id").eq("driver_id", driver.id), 0);
+      none(await anon.from(H).select("id"));
+    });
+    await check("no client writes hours: insert, update, delete → 42501; clients cannot call the function", async () => {
+      const before = await stored(driver.id);
+      for (const db of [u.ownerA.db, u.platform.db]) {
+        denied(await db.from(H).insert({ organization_id: A, ...tmHos(driver.id, "2026-01-14T23:00:00Z") }));
+        denied(await db.from(H).update({ duty_status: "off_duty" }).eq("driver_id", driver.id));
+        denied(await db.from(H).delete().eq("driver_id", driver.id));
+      }
+      for (const db of [u.ownerA.db, u.platform.db, anon]) denied(await upHos(db, A, [tmHos(driver.id, "2026-01-14T23:00:00Z")]));
+      if (JSON.stringify(await stored(driver.id)) !== JSON.stringify(before)) throw new Error("row changed");
+    });
+    await check("the service key cannot move a snapshot to room B (42501)", async () => denied(await svc.from(H).update({ organization_id: B }).eq("driver_id", driver.id)));
+  } finally {
+    await tmConnection(svc, A, true);
+  }
+}
+
+// live_truck_list: owner rights, gated on dispatch view in the truck's room.
+async function liveTruckListCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, rows, none, equals } = ctx.expect;
+  const V = "live_truck_list";
+  const COLUMNS = [
+    "truck_id", "organization_id", "unit_number", "truck_status", "driver_id", "driver_name", "active_load_id", "is_free",
+    "lat", "lng", "heading_deg", "speed_mph", "located_at", "location_label",
+    "duty_status", "drive_remaining_min", "shift_remaining_min", "cycle_remaining_min", "hos_captured_at",
+  ];
+  await tmConnection(svc, A, true);
+  await tmConnection(svc, B, true);
+  const [t1, t2, t3] = [await tmFixture.truck(svc, A), await tmFixture.truck(svc, A), await tmFixture.truck(svc, A)];
+  const t4 = await tmFixture.truck(svc, A, { archived_at: new Date().toISOString() });
+  const t5 = await tmFixture.truck(svc, A, { status: "needs_repair" });
+  const [d1, d2, d5] = [await tmFixture.driver(svc, A), await tmFixture.driver(svc, A), await tmFixture.driver(svc, A)];
+  await tmFixture.assign(svc, A, d1.id, t1.id);
+  await tmFixture.assign(svc, A, d2.id, t2.id);
+  await tmFixture.assign(svc, A, d5.id, t5.id);
+  const customer = await tmFixture.customer(svc, A);
+  const load = tmMust(await svc.from("loads").insert({ organization_id: A, customer_id: customer, driver_id: d1.id, truck_id: t1.id, status: "assigned" }).select("id").single(), "load").id;
+  tmMust(
+    await svc.from("loads").insert({ organization_id: A, customer_id: customer, driver_id: d2.id, truck_id: t2.id, status: "delivered", delivered_at: new Date().toISOString() }).select("id").single(),
+    "delivered load",
+  );
+  equals(await upPositions(svc, A, [tmFix(t1.id, "2026-01-14T15:00:00Z", { heading_deg: 90, speed_mph: 61.5, location_label: "Joliet, IL" })]), 1);
+  equals(await upHos(svc, A, [tmHos(d1.id, "2026-01-14T15:05:00Z")]), 1);
+  const tB = await tmFixture.truck(svc, B);
+  const dB = await tmFixture.driver(svc, B);
+  await tmFixture.assign(svc, B, dB.id, tB.id);
+  equals(await upPositions(svc, B, [tmFix(tB.id, "2026-01-14T15:00:00Z")]), 1);
+
+  const ids = [t1, t2, t3, t4, t5].map((t) => t.id);
+  const readA = (db) => db.from(V).select("*").eq("organization_id", A).in("truck_id", ids);
+  const modulesA = tmMust(await svc.from("organizations").select("enabled_modules").eq("id", A).single(), "modules").enabled_modules;
+
+  try {
+    await check("owner A sees each live truck of A once, with exactly the listed columns", async () => {
+      const r = await readA(u.ownerA.db);
+      rows(r, 4);
+      for (const row of r.data) {
+        if (JSON.stringify(Object.keys(row).sort()) !== JSON.stringify([...COLUMNS].sort())) throw new Error(`columns: ${Object.keys(row).join(", ")}`);
+        if (row.organization_id !== A) throw new Error(JSON.stringify(row));
+      }
+      if (r.data.some((x) => x.truck_id === t4.id)) throw new Error("archived truck listed");
+    });
+    await check("a truck with a fix, hours, a driver and an assigned load: position set, not free", async () => {
+      const row = tmMust(await u.ownerA.db.from(V).select("*").eq("organization_id", A).eq("truck_id", t1.id).single(), "t1");
+      const want = {
+        unit_number: t1.unit_number, truck_status: "active", driver_id: d1.id, driver_name: d1.name, active_load_id: load, is_free: false,
+        lat: 41.8781, lng: -87.6298, heading_deg: 90, speed_mph: 61.5, location_label: "Joliet, IL",
+        duty_status: "driving", drive_remaining_min: 300, shift_remaining_min: 480, cycle_remaining_min: 2400,
+      };
+      for (const [k, v] of Object.entries(want)) if (row[k] !== v) throw new Error(`${k}: got ${JSON.stringify(row[k])}, want ${JSON.stringify(v)}`);
+      if (!tmSame(row.located_at, "2026-01-14T15:00:00Z") || !tmSame(row.hos_captured_at, "2026-01-14T15:05:00Z")) throw new Error(JSON.stringify(row));
+    });
+    await check("free = active truck with a driver and no active load (spec 10а.5)", async () => {
+      const r = tmMust(await readA(u.ownerA.db), "read");
+      const by = Object.fromEntries(r.map((x) => [x.truck_id, x]));
+      const t2r = by[t2.id], t3r = by[t3.id], t5r = by[t5.id];
+      if (!(t2r.is_free === true && t2r.active_load_id === null && t2r.driver_id === d2.id && t2r.lat === null && t2r.duty_status === null)) throw new Error(`t2 ${JSON.stringify(t2r)}`);
+      if (!(t3r.is_free === false && t3r.driver_id === null && t3r.driver_name === null)) throw new Error(`t3 ${JSON.stringify(t3r)}`);
+      if (!(t5r.is_free === false && t5r.truck_status === "needs_repair" && t5r.driver_id === d5.id)) throw new Error(`t5 ${JSON.stringify(t5r)}`);
+    });
+    await check("viewer A and the platform admin read the 4 trucks", async () => {
+      rows(await readA(u.viewerA.db), 4);
+      rows(await readA(u.platform.db), 4);
+    });
+    await check("member A without modules, with loads: view only, or with every module but dispatch reads 0", async () => {
+      for (const access of [{}, { loads: "view" }, { loads: "edit", drivers: "edit", trucks: "edit", trailers: "edit", customers: "edit", places: "edit", accounting: "edit", admin: "view" }]) {
+        await setMemberAAccess(ctx, access);
+        rows(await readA(u.memberA.db), 0);
+      }
+    });
+    await check("member A with dispatch: view reads the 4 trucks with the driver's name", async () => {
+      await setMemberAAccess(ctx, { dispatch: "view" });
+      const r = await readA(u.memberA.db);
+      rows(r, 4);
+      if (r.data.find((x) => x.truck_id === t1.id).driver_name !== d1.name) throw new Error("no driver name");
+      rows(await u.memberA.db.from("drivers").select("id").eq("organization_id", A), 0);
+    });
+    await check("a deactivated dispatch member reads 0", async () => {
+      tmMust(await svc.from("organization_members").update({ is_active: false }).eq("organization_id", A).eq("user_id", u.memberA.id).select("id").single(), "deactivate");
+      try {
+        rows(await readA(u.memberA.db), 0);
+      } finally {
+        tmMust(await svc.from("organization_members").update({ is_active: true }).eq("organization_id", A).eq("user_id", u.memberA.id).select("id").single(), "reactivate");
+      }
+    });
+    await setMemberAAccess(ctx, {});
+    await check("owner B reads 0 of A's trucks, with or without the room filter", async () => {
+      rows(await readA(u.ownerB.db), 0);
+      rows(await u.ownerB.db.from(V).select("truck_id").in("truck_id", ids), 0);
+    });
+    await check("with dispatch disabled in room A even its owner reads 0", async () => {
+      tmMust(await svc.from("organizations").update({ enabled_modules: modulesA.filter((m) => m !== "dispatch") }).eq("id", A).select("id").single(), "disable dispatch");
+      try {
+        rows(await readA(u.ownerA.db), 0);
+      } finally {
+        tmMust(await svc.from("organizations").update({ enabled_modules: modulesA }).eq("id", A).select("id").single(), "restore modules");
+      }
+    });
+    await check("the service key reads 0 rows from the view (it has no user; service code reads base tables)", async () => rows(await readA(svc), 0));
+    await check("anon reads nothing", async () => none(await anon.from(V).select("truck_id")));
+    await check("the view is read-only", async () => {
+      denied(await u.ownerA.db.from(V).update({ unit_number: "X1" }).eq("truck_id", t1.id), ["42501", "55000"]);
+      denied(await u.ownerA.db.from(V).delete().eq("truck_id", t1.id), ["42501", "55000"]);
+      denied(await u.ownerA.db.from(V).insert({ truck_id: t1.id, organization_id: A }), ["42501", "55000"]);
+    });
+    await check("two rooms: member A with dispatch in A and B sees both without the room filter, only A's with it", async () => {
+      try {
+        await setMemberAAccess(ctx, { dispatch: "view" });
+        tmMust(await svc.from("organization_members").insert({ organization_id: B, user_id: u.memberA.id, module_access: { dispatch: "view" } }).select("id").single(), "membership in B");
+        const bound = await u.memberA.db.from(V).select("truck_id, organization_id").eq("organization_id", A).in("truck_id", [t1.id, tB.id]);
+        ok(bound);
+        if (bound.data.length !== 1 || bound.data[0].truck_id !== t1.id) throw new Error(JSON.stringify(bound.data));
+        rows(await u.memberA.db.from(V).select("truck_id").in("truck_id", [t1.id, tB.id]), 2);
+        await setMemberAAccess(ctx, {});
+        rows(await u.memberA.db.from(V).select("truck_id").eq("organization_id", A).in("truck_id", ids), 0);
+        rows(await u.memberA.db.from(V).select("truck_id").in("truck_id", [t1.id, tB.id]), 1);
+      } finally {
+        await svc.from("organization_members").delete().eq("organization_id", B).eq("user_id", u.memberA.id);
+        await setMemberAAccess(ctx, {});
+      }
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+}
+// ── end Phase 3 Task 1 ──
+
+// ── Phase 3 Task 5 ──
+// The sync's own functions, service role only:
+//   claim_telematics_sync(p_org, p_manual) → the claim's uuid, or null. One atomic
+//     update: racing sweeps give the room to one; a claim older than 2 minutes is
+//     abandoned. Cooldowns count from the last attempt (fix round 1): 55 s
+//     automatic, 20 s manual. retry_after refuses automatic claims always, manual
+//     claims only after rate_limited.
+//   finish_telematics_sync(p_org, p_claim, …) → true when the claim was still
+//     ours; a stale finish changes nothing. Stores the cursor whenever given
+//     (the core passes it only once its rows are written); auth / no_token wait
+//     15 minutes; a malformed capability report is ignored, never an error.
+//   telematics_enabled_rooms(), has_room_secret(p_org, p_name), reset_telematics_sync(p_org).
+// An archived room is not enabled anywhere. And the review fix of Task 1:
+// a whole-valued decimal (359.0, 60.0) is accepted by the upsert functions.
+
+const claimRpc = (db, org, manual) => db.rpc("claim_telematics_sync", manual === undefined ? { p_org: org } : { p_org: org, p_manual: manual });
+const finishRpc = (db, org, claim, o = {}) =>
+  db.rpc("finish_telematics_sync", {
+    p_org: org,
+    p_claim: claim,
+    p_ok: o.ok ?? true,
+    p_code: o.code ?? null,
+    p_error: o.error ?? null,
+    p_cursor: o.cursor ?? null,
+    p_retry_after_sec: o.retryAfterSec ?? null,
+    p_capabilities: o.capabilities ?? null,
+  });
+const SYNC_COLUMNS =
+  "is_enabled, last_sync_at, last_attempt_at, last_error, last_error_code, capabilities, feed_cursor, sync_started_at, sync_claim, retry_after";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** POST a raw JSON text to an rpc with the service key: JSON.stringify would write 359.0 as 359. */
+async function rawServiceRpc(fn, bodyText) {
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const res = await fetch(`${process.env.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+    method: "POST",
+    headers: { apikey: key, Authorization: `Bearer ${key}`, "content-type": "application/json" },
+    body: bodyText,
+  });
+  const body = await res.json().catch(() => null);
+  return res.ok ? { data: body, error: null } : { data: null, error: { code: body?.code ?? String(res.status), message: body?.message ?? "" } };
+}
+
+async function telematicsSyncCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, equals } = ctx.expect;
+  const T = "telematics_connections";
+  const state = async (org) => tmMust(await svc.from(T).select(SYNC_COLUMNS).eq("organization_id", org).single(), "read sync state");
+  const setState = async (org, patch) => tmMust(await svc.from(T).update(patch).eq("organization_id", org).select("organization_id").single(), "set sync state");
+  const ago = (sec) => new Date(Date.now() - sec * 1000).toISOString();
+  const shift = (iso, sec) => (iso === null ? null : new Date(Date.parse(iso) - sec * 1000).toISOString());
+  /** Moves every stored time of A's row `sec` seconds into the past: as if `sec` seconds had gone by. */
+  const age = async (org, sec) => {
+    const s = await state(org);
+    await setState(org, {
+      last_sync_at: shift(s.last_sync_at, sec),
+      last_attempt_at: shift(s.last_attempt_at, sec),
+      retry_after: shift(s.retry_after, sec),
+      sync_started_at: shift(s.sync_started_at, sec),
+    });
+  };
+  const fresh = {
+    sync_started_at: null, sync_claim: null, retry_after: null, last_sync_at: null, last_attempt_at: null,
+    last_error: null, last_error_code: null, feed_cursor: null,
+  };
+  /** A claim id, or a thrown error naming what came back. */
+  const claimed = (res) => {
+    if (res.error) throw new Error(`claim: ${res.error.code} ${res.error.message}`);
+    if (typeof res.data !== "string" || !UUID.test(res.data)) throw new Error(`expected a claim id, got ${JSON.stringify(res.data)}`);
+    return res.data;
+  };
+  const notClaimed = (res) => equals(res, null);
+  const roomsOf = async () => {
+    const res = await svc.rpc("telematics_enabled_rooms");
+    if (res.error) throw new Error(`rooms: ${res.error.code} ${res.error.message}`);
+    return res.data.map((r) => (typeof r === "string" ? r : Object.values(r)[0]));
+  };
+
+  await tmConnection(svc, A, true);
+  await setState(A, fresh);
+  let C = null;
+  try {
+    await check("racing claims give the room to exactly one, as a claim id", async () => {
+      const results = await Promise.all([claimRpc(svc, A), claimRpc(svc, A), claimRpc(svc, A, true)]);
+      for (const r of results) if (r.error) throw new Error(`${r.error.code} ${r.error.message}`);
+      const won = results.filter((r) => r.data !== null);
+      if (won.length !== 1) throw new Error(`${won.length} claims won`);
+      const id = claimed(won[0]);
+      const s = await state(A);
+      if (s.sync_claim !== id || s.sync_started_at === null) throw new Error(JSON.stringify(s));
+    });
+    await check("a held claim refuses another, automatic or manual", async () => {
+      notClaimed(await claimRpc(svc, A));
+      notClaimed(await claimRpc(svc, A, true));
+    });
+    await check("a finish naming no claim, or another one, changes nothing and returns false", async () => {
+      const before = await state(A);
+      equals(await finishRpc(svc, A, null), false);
+      equals(await finishRpc(svc, A, "00000000-0000-4000-8000-000000000000"), false);
+      if (JSON.stringify(await state(A)) !== JSON.stringify(before)) throw new Error("row changed");
+      equals(await finishRpc(svc, A, before.sync_claim, { ok: false, code: "internal", error: "x" }), true);
+    });
+    await check("a run whose lease expired cannot touch the next run's claim, cursor or times (review Important 1)", async () => {
+      // Three connections: the shared service client (run A), two more (run B, run C).
+      const { createClient } = await import("@supabase/supabase-js");
+      const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+      const opts = { auth: { persistSession: false, autoRefreshToken: false } };
+      const runB = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, key, opts);
+      const runC = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, key, opts);
+      await setState(A, { ...fresh, feed_cursor: "cur-0" });
+      const a = claimed(await claimRpc(svc, A));
+      // The lease expires by the function's own clock rule: the stored start is set back 3 minutes (service role).
+      await setState(A, { sync_started_at: ago(180) });
+      const b = claimed(await claimRpc(runB, A));
+      if (a === b) throw new Error("same claim id twice");
+      notClaimed(await claimRpc(runC, A, true)); // B holds a live lease
+      const held = await state(A);
+      equals(await finishRpc(svc, A, a, { cursor: "cur-A-old", capabilities: { vehicles: 9, gps: "available", hos: "available" } }), false);
+      equals(await finishRpc(svc, A, a, { ok: false, code: "auth", error: "late failure" }), false);
+      if (JSON.stringify(await state(A)) !== JSON.stringify(held)) throw new Error(`stale finish changed the row: ${JSON.stringify(await state(A))}`);
+      notClaimed(await claimRpc(runC, A, true)); // still B's
+      equals(await finishRpc(runB, A, b, { cursor: "cur-B-new" }), true);
+      const s = await state(A);
+      if (s.sync_claim !== null || s.sync_started_at !== null || s.feed_cursor !== "cur-B-new" || s.last_sync_at === null || s.last_attempt_at === null) throw new Error(JSON.stringify(s));
+      equals(await finishRpc(runB, A, b), false); // a second finish of the same claim is stale too
+    });
+    await check("finish after a 429 releases the claim, records the error and blocks claims for the delay", async () => {
+      await setState(A, { ...fresh, feed_cursor: "kept-cursor" });
+      const c = claimed(await claimRpc(svc, A));
+      equals(await finishRpc(svc, A, c, { ok: false, code: "rate_limited", error: "Samsara asked us to slow down. The next sync waits and tries again.", retryAfterSec: 60 }), true);
+      const s = await state(A);
+      if (s.sync_claim !== null || s.sync_started_at !== null || s.last_error_code !== "rate_limited" || s.feed_cursor !== "kept-cursor" || s.last_sync_at !== null || s.last_attempt_at === null)
+        throw new Error(JSON.stringify(s));
+      const wait = Date.parse(s.retry_after) - Date.now();
+      if (wait < 50_000 || wait > 70_000) throw new Error(`retry_after in ${wait} ms`);
+    });
+    await check("a failed finish stores a cursor it is given (rows already written), and keeps the stored one without (ruling 5)", async () => {
+      await setState(A, { ...fresh, feed_cursor: "c-0" });
+      let c = claimed(await claimRpc(svc, A));
+      equals(await finishRpc(svc, A, c, { ok: false, code: "unavailable", error: "Samsara is not answering. The next sync will try again.", cursor: "c-1" }), true);
+      if ((await state(A)).feed_cursor !== "c-1") throw new Error("cursor not stored on failure");
+      await setState(A, { last_attempt_at: null });
+      c = claimed(await claimRpc(svc, A));
+      equals(await finishRpc(svc, A, c, { ok: false, code: "unavailable", error: "x" }), true);
+      if ((await state(A)).feed_cursor !== "c-1") throw new Error("cursor lost");
+    });
+    await check("a successful finish stores the times, the cursor and capabilities and clears the error", async () => {
+      await setState(A, fresh);
+      const c = claimed(await claimRpc(svc, A));
+      equals(await finishRpc(svc, A, c, { cursor: "cur-2", capabilities: { vehicles: 3, gps: "available", hos: "not_licensed" } }), true);
+      const s = await state(A);
+      if (s.sync_claim !== null || s.last_sync_at === null || s.last_attempt_at !== s.last_sync_at || s.last_error !== null || s.last_error_code !== null || s.feed_cursor !== "cur-2" || s.retry_after !== null)
+        throw new Error(JSON.stringify(s));
+      if (JSON.stringify(s.capabilities) !== JSON.stringify({ gps: "available", hos: "not_licensed", vehicles: 3 })) throw new Error(JSON.stringify(s.capabilities));
+    });
+    await check("a malformed capability report is ignored: the claim is released and the stored report stays (fold-in)", async () => {
+      for (const bad of [{ vehicles: "lots", gps: "available", hos: "available" }, { vehicles: 1 }, [1, 2], "x", { vehicles: 1, gps: "on", hos: "available" }]) {
+        await setState(A, { last_attempt_at: null, last_sync_at: null });
+        const c = claimed(await claimRpc(svc, A));
+        equals(await finishRpc(svc, A, c, { capabilities: bad }), true);
+        const s = await state(A);
+        if (s.sync_claim !== null || JSON.stringify(s.capabilities) !== JSON.stringify({ gps: "available", hos: "not_licensed", vehicles: 3 })) throw new Error(JSON.stringify([bad, s]));
+      }
+    });
+    await check("auth and no_token make automatic sync wait 15 minutes (ruling 4)", async () => {
+      for (const code of ["auth", "no_token"]) {
+        await setState(A, fresh);
+        const c = claimed(await claimRpc(svc, A));
+        equals(await finishRpc(svc, A, c, { ok: false, code, error: "x" }), true);
+        const wait = Date.parse((await state(A)).retry_after) - Date.now();
+        if (wait < 14 * 60_000 || wait > 16 * 60_000) throw new Error(`${code}: retry_after in ${wait} ms`);
+      }
+    });
+    // Ruling 4, the truth table: after an attempt with this outcome and this many seconds, is a claim granted?
+    const TABLE = {
+      ok: { auto30: false, auto60: true, auto960: true, manual10: false, manual25: true },
+      auth: { auto30: false, auto60: false, auto960: true, manual10: false, manual25: true },
+      no_token: { auto30: false, auto60: false, auto960: true, manual10: false, manual25: true },
+      rate_limited: { auto30: false, auto60: true, auto960: true, manual10: false, manual25: false },
+      unavailable: { auto30: false, auto60: true, auto960: true, manual10: false, manual25: true },
+    };
+    for (const [outcome, cells] of Object.entries(TABLE)) {
+      await check(`claims after an attempt that ended ${outcome}: ${JSON.stringify(cells)} (ruling 4)`, async () => {
+        const got = {};
+        for (const cell of Object.keys(cells)) {
+          const manual = cell.startsWith("manual");
+          const sec = Number(cell.replace(/\D/g, ""));
+          await setState(A, fresh);
+          const c = claimed(await claimRpc(svc, A));
+          const f = outcome === "ok" ? {} : { ok: false, code: outcome, error: "x", retryAfterSec: outcome === "rate_limited" ? 60 : null };
+          equals(await finishRpc(svc, A, c, f), true);
+          await age(A, sec);
+          got[cell] = (await claimRpc(svc, A, manual)).data !== null;
+        }
+        if (JSON.stringify(got) !== JSON.stringify(cells)) throw new Error(`got ${JSON.stringify(got)}`);
+      });
+    }
+    await check("a claim abandoned by a crashed run expires after 2 minutes, not before", async () => {
+      await setState(A, fresh);
+      claimed(await claimRpc(svc, A));
+      await setState(A, { sync_started_at: ago(60) });
+      notClaimed(await claimRpc(svc, A));
+      await setState(A, { sync_started_at: ago(121) });
+      claimed(await claimRpc(svc, A));
+    });
+    await check("finish cleans what the checks refuse: an unknown code is internal, control characters and length are cut", async () => {
+      await setState(A, fresh);
+      let c = claimed(await claimRpc(svc, A));
+      equals(await finishRpc(svc, A, c, { ok: false, code: "teapot", error: `line one\nline two ${"x".repeat(400)}` }), true);
+      const s = await state(A);
+      if (s.last_error_code !== "internal" || /[\n\r]/.test(s.last_error) || s.last_error.length !== 300 || s.sync_claim !== null) throw new Error(JSON.stringify(s));
+      await setState(A, { last_attempt_at: null });
+      c = claimed(await claimRpc(svc, A, true));
+      equals(await finishRpc(svc, A, c, { ok: false, code: "rate_limited", error: "x", retryAfterSec: -5 }), true);
+      if (Date.parse((await state(A)).retry_after) > Date.now() + 5_000) throw new Error("negative delay stored ahead");
+      // Restored in Task 6 (review 2, Minor 1): an empty error text is stored as null, not refused by the length check.
+      await setState(A, fresh);
+      c = claimed(await claimRpc(svc, A, true));
+      equals(await finishRpc(svc, A, c, { ok: false, code: "auth", error: "" }), true);
+      const empty = await state(A);
+      if (empty.last_error !== null || empty.last_error_code !== "auth" || empty.sync_claim !== null) throw new Error(`empty text: ${JSON.stringify(empty)}`);
+    });
+    await check("reset_telematics_sync clears the sync state and makes a running claim stale (for Task 6)", async () => {
+      await setState(A, { ...fresh, feed_cursor: "old-org-cursor" });
+      const c = claimed(await claimRpc(svc, A));
+      await setState(A, { retry_after: new Date(Date.now() + 600_000).toISOString(), last_error: "Paste a Samsara API token to connect.", last_error_code: "no_token" });
+      equals(await svc.rpc("reset_telematics_sync", { p_org: A }), null);
+      const s = await state(A);
+      for (const k of ["feed_cursor", "retry_after", "last_error", "last_error_code", "sync_claim", "sync_started_at", "last_attempt_at", "capabilities"]) {
+        if (s[k] !== null) throw new Error(`${k} kept: ${JSON.stringify(s)}`);
+      }
+      equals(await finishRpc(svc, A, c, { cursor: "old-org-cursor" }), false);
+      if ((await state(A)).feed_cursor !== null) throw new Error("stale run stored its cursor");
+      claimed(await claimRpc(svc, A, true));
+      await setState(A, fresh);
+    });
+    await check("a disabled connection is neither claimed nor listed; enabled again, it is", async () => {
+      await setState(A, fresh);
+      await tmConnection(svc, A, false);
+      notClaimed(await claimRpc(svc, A));
+      notClaimed(await claimRpc(svc, A, true));
+      if ((await roomsOf()).includes(A)) throw new Error("disabled room listed");
+      await tmConnection(svc, A, true);
+      if (!(await roomsOf()).includes(A)) throw new Error("enabled room not listed");
+    });
+    await check("the room list is ordered and holds only enabled connections", async () => {
+      const ids = await roomsOf();
+      if (JSON.stringify(ids) !== JSON.stringify([...ids].sort())) throw new Error(`not ordered: ${ids}`);
+      const enabled = tmMust(await svc.from(T).select("organization_id").eq("is_enabled", true), "enabled rows").map((r) => r.organization_id);
+      for (const id of ids) if (!enabled.includes(id)) throw new Error(`${id} listed but not enabled`);
+    });
+    await check("an archived room is not enabled anywhere: not listed, not claimed, not written to (review fix)", async () => {
+      C = tmMust(await svc.from("organizations").insert({ name: `qa-rls sync C ${Date.now()}` }).select("id").single(), "room C").id;
+      await tmConnection(svc, C, true);
+      const truck = await tmFixture.truck(svc, C);
+      const driver = await tmFixture.driver(svc, C);
+      if (!(await roomsOf()).includes(C)) throw new Error("C not listed while live");
+      equals(await upPositions(svc, C, [tmFix(truck.id, "2026-01-14T15:00:00Z")]), 1);
+      tmMust(await svc.from("organizations").update({ archived_at: new Date().toISOString() }).eq("id", C).select("id").single(), "archive C");
+      if ((await roomsOf()).includes(C)) throw new Error("archived room listed");
+      notClaimed(await claimRpc(svc, C));
+      notClaimed(await claimRpc(svc, C, true));
+      equals(await upPositions(svc, C, [tmFix(truck.id, "2026-01-14T16:00:00Z")]), 0);
+      equals(await upHos(svc, C, [tmHos(driver.id, "2026-01-14T16:00:00Z")]), 0);
+      const p = tmMust(await svc.from("truck_positions").select("located_at").eq("organization_id", C).eq("truck_id", truck.id).single(), "C position");
+      if (!tmSame(p.located_at, "2026-01-14T15:00:00Z")) throw new Error("archived room written");
+      rows(await svc.from("driver_hos").select("id").eq("organization_id", C), 0);
+    });
+    await check("whole-valued decimals (heading 359.0, minutes 60.0) are accepted and stored as whole numbers (review fix)", async () => {
+      const truck = await tmFixture.truck(svc, A);
+      const driver = await tmFixture.driver(svc, A);
+      const pos = await rawServiceRpc(
+        "upsert_truck_positions",
+        `{"p_org":"${A}","p_rows":[{"truck_id":"${truck.id}","lat":41.8781,"lng":-87.6298,"heading_deg":359.0,"speed_mph":55.0,"located_at":"2026-01-14T15:00:00Z","external_vehicle_id":"v1"}]}`,
+      );
+      equals(pos, 1);
+      const hos = await rawServiceRpc(
+        "upsert_driver_hos",
+        `{"p_org":"${A}","p_rows":[{"driver_id":"${driver.id}","duty_status":"driving","drive_remaining_min":60.0,"shift_remaining_min":120.00,"cycle_remaining_min":3000.0,"captured_at":"2026-01-14T15:00:00Z"}]}`,
+      );
+      equals(hos, 1);
+      const p = tmMust(await svc.from("truck_positions").select("heading_deg").eq("organization_id", A).eq("truck_id", truck.id).single(), "read heading");
+      const h = tmMust(await svc.from("driver_hos").select("drive_remaining_min, shift_remaining_min").eq("organization_id", A).eq("driver_id", driver.id).single(), "read minutes");
+      if (p.heading_deg !== 359 || h.drive_remaining_min !== 60 || h.shift_remaining_min !== 120) throw new Error(JSON.stringify([p, h]));
+      denied(
+        await rawServiceRpc(
+          "upsert_truck_positions",
+          `{"p_org":"${A}","p_rows":[{"truck_id":"${truck.id}","lat":41.8781,"lng":-87.6298,"heading_deg":359.5,"located_at":"2026-01-14T16:00:00Z","external_vehicle_id":"v1"}]}`,
+        ),
+        ["22023"],
+      );
+    });
+    await check("has_room_secret answers yes or no for the service role, per room", async () => {
+      try {
+        equals(await svc.rpc("set_room_secret", { p_org: A, p_name: "samsara_token", p_secret: "qa-fake-token-has-0001" }), null);
+        equals(await svc.rpc("has_room_secret", { p_org: A, p_name: "samsara_token" }), true);
+        equals(await svc.rpc("has_room_secret", { p_org: B, p_name: "samsara_token" }), false);
+        equals(await svc.rpc("has_room_secret", { p_org: A, p_name: "other_name" }), false);
+        equals(await svc.rpc("has_room_secret", { p_org: null, p_name: "samsara_token" }), false);
+        denied(await svc.rpc("has_room_secret", { p_org: A, p_name: "../x" }), ["P0001"]);
+      } finally {
+        await svc.rpc("set_room_secret", { p_org: A, p_name: "samsara_token", p_secret: null });
+      }
+      equals(await svc.rpc("has_room_secret", { p_org: A, p_name: "samsara_token" }), false);
+    });
+    await check("no client may call the sync functions or has_room_secret: owner A, admin A, viewer A, member A, owner B, platform admin, anon (42501)", async () => {
+      for (const db of [u.ownerA.db, u.adminA.db, u.viewerA.db, u.memberA.db, u.ownerB.db, u.platform.db, anon]) {
+        denied(await claimRpc(db, A));
+        denied(await finishRpc(db, A, "00000000-0000-4000-8000-000000000000", { ok: false, code: "internal", error: "x" }));
+        denied(await db.rpc("telematics_enabled_rooms"));
+        denied(await db.rpc("has_room_secret", { p_org: A, p_name: "samsara_token" }));
+        denied(await db.rpc("reset_telematics_sync", { p_org: A }));
+      }
+    });
+    await check("clients read last_attempt_at with the other status columns, never the claim; they write neither", async () => {
+      rows(await u.ownerA.db.from(T).select("last_attempt_at").eq("organization_id", A), 1);
+      denied(await u.ownerA.db.from(T).select("sync_claim").eq("organization_id", A));
+      denied(await u.ownerA.db.from(T).update({ last_attempt_at: null }).eq("organization_id", A));
+      denied(await u.ownerA.db.from(T).update({ sync_claim: null }).eq("organization_id", A));
+    });
+  } finally {
+    await setState(A, fresh);
+    if (C) tmMust(await svc.from("organizations").delete().eq("id", C).select("id"), "delete room C");
+  }
+}
+// ── end Phase 3 Task 5 ──
+
+// ── Fix wave W3 ─────────────────────────────────────────────────────────────
+// live_truck_list.active_load_id follows one rule (the same as
+// src/lib/dispatch/truck-load.ts and the 0009 self-test, same fixture): a
+// load in transit before a planned one; then the earliest first pickup; then
+// the smaller load id; never updated_at. A truck with only delivered or
+// cancelled loads has none (and is free with a driver).
+// reset_telematics_sync (the settings screen's reset on a provider, base URL
+// or token change) also deletes that room's truck_positions and driver_hos —
+// another room's rows stay — and keeps its rights (service role only).
+
+async function liveTruckLoadRuleCase(ctx) {
+  const { svc, A, u, check } = ctx;
+  const { rows } = ctx.expect;
+  const V = "live_truck_list";
+  const customer = await tmFixture.customer(svc, A);
+  const place = tmMust(
+    await svc.from("places").insert({ organization_id: A, name: `QA rule place ${++tmSeq}`, address_line1: "1 Main St", city: "Joliet", state: "IL", timezone: "America/Chicago" }).select("id").single(),
+    "place",
+  ).id;
+  const [tA, tB, tC, tD] = [await tmFixture.truck(svc, A), await tmFixture.truck(svc, A), await tmFixture.truck(svc, A), await tmFixture.truck(svc, A)];
+  const driver = await tmFixture.driver(svc, A);
+  await tmFixture.assign(svc, A, driver.id, tD.id);
+  /** A load of the truck with a pickup at `pickup` and a delivery a day later; created now, so newer than every load before it. */
+  const newLoad = async (truck, status, pickup, extra = {}) => {
+    const id = tmMust(
+      await svc.from("loads").insert({ organization_id: A, customer_id: customer, driver_id: driver.id, truck_id: truck.id, status, ...extra }).select("id").single(),
+      "load",
+    ).id;
+    if (pickup) {
+      const next = new Date(Date.parse(pickup) + 86_400_000).toISOString();
+      tmMust(
+        await svc.from("load_stops").insert([
+          { organization_id: A, load_id: id, sequence: 1, stop_type: "pickup", place_id: place, appointment_start: pickup },
+          { organization_id: A, load_id: id, sequence: 2, stop_type: "delivery", place_id: place, appointment_start: next },
+        ]).select("id"),
+        "stops",
+      );
+    }
+    return id;
+  };
+  // Created in this order on purpose: under the old rule (latest updated_at) the wrong load would win each time.
+  const a1 = await newLoad(tA, "en_route_to_receiver", "2026-11-14T08:00:00Z");
+  const a2 = await newLoad(tA, "assigned", "2026-11-13T08:00:00Z");
+  const b2 = await newLoad(tB, "assigned", "2026-11-17T08:00:00Z");
+  await newLoad(tB, "assigned", "2026-11-18T08:00:00Z");
+  const c1 = await newLoad(tC, "assigned", "2026-11-17T08:00:00Z");
+  const c2 = await newLoad(tC, "assigned", "2026-11-17T08:00:00Z");
+  await newLoad(tD, "delivered", "2026-11-10T08:00:00Z", { delivered_at: new Date().toISOString() });
+  await newLoad(tD, "cancelled", "2026-11-11T08:00:00Z", { cancelled_at: new Date().toISOString() });
+  const read = async () =>
+    Object.fromEntries(
+      tmMust(await u.ownerA.db.from(V).select("truck_id, active_load_id, is_free").eq("organization_id", A).in("truck_id", [tA.id, tB.id, tC.id, tD.id]), "read view").map((r) => [r.truck_id, r]),
+    );
+
+  await check("a truck with a load in transit and a planned one (newer, earlier pickup) names the load in transit", async () => {
+    const by = await read();
+    if (by[tA.id].active_load_id !== a1 || by[tA.id].is_free !== false) throw new Error(JSON.stringify(by[tA.id]));
+  });
+  await check("editing the load in transit or the planned one does not move the truck (updated_at is not a key)", async () => {
+    tmMust(await svc.from("loads").update({ notes: "QA planned edit" }).eq("id", a2).select("id").single(), "edit planned");
+    if ((await read())[tA.id].active_load_id !== a1) throw new Error("the planned load's edit moved the truck");
+  });
+  await check("two planned loads and none in transit: the earliest first pickup", async () => {
+    if ((await read())[tB.id].active_load_id !== b2) throw new Error(JSON.stringify((await read())[tB.id]));
+  });
+  await check("two planned loads with the same first pickup: the smaller load id", async () => {
+    const want = c1 < c2 ? c1 : c2;
+    if ((await read())[tC.id].active_load_id !== want) throw new Error(JSON.stringify((await read())[tC.id]));
+  });
+  await check("a truck with only delivered and cancelled loads has none, and with a driver it is free", async () => {
+    const r = (await read())[tD.id];
+    if (r.active_load_id !== null || r.is_free !== true) throw new Error(JSON.stringify(r));
+  });
+  await check("once the load in transit is delivered, the planned load is the truck's load", async () => {
+    tmMust(await svc.from("loads").update({ status: "delivered", delivered_at: new Date().toISOString() }).eq("id", a1).select("id").single(), "deliver a1");
+    if ((await read())[tA.id].active_load_id !== a2) throw new Error(JSON.stringify((await read())[tA.id]));
+  });
+  await check("one row per truck, however many loads it has", async () => {
+    rows(await u.ownerA.db.from(V).select("truck_id").eq("organization_id", A).in("truck_id", [tA.id, tB.id, tC.id, tD.id]), 4);
+  });
+}
+
+async function telematicsResetDropsLiveDataCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, equals } = ctx.expect;
+  await tmConnection(svc, A, true);
+  await tmConnection(svc, B, true);
+  const [tA, tB] = [await tmFixture.truck(svc, A), await tmFixture.truck(svc, B)];
+  const [dA, dB] = [await tmFixture.driver(svc, A), await tmFixture.driver(svc, B)];
+  await tmFixture.assign(svc, A, dA.id, tA.id);
+  const fresh = new Date(Date.now() - 60_000).toISOString();
+  equals(await upPositions(svc, A, [tmFix(tA.id, fresh)]), 1);
+  equals(await upHos(svc, A, [tmHos(dA.id, fresh)]), 1);
+  equals(await upPositions(svc, B, [tmFix(tB.id, fresh)]), 1);
+  equals(await upHos(svc, B, [tmHos(dB.id, fresh)]), 1);
+  const countOf = async (table, org) => tmMust(await svc.from(table).select("id").eq("organization_id", org), `count ${table}`).length;
+  const bBefore = { positions: await countOf("truck_positions", B), hours: await countOf("driver_hos", B) };
+
+  await check("no client may call reset_telematics_sync, the room's own admins included (its rights are kept)", async () => {
+    for (const db of [u.ownerA.db, u.adminA.db, u.viewerA.db, u.memberA.db, u.ownerB.db, u.platform.db, anon]) denied(await db.rpc("reset_telematics_sync", { p_org: A }));
+    if ((await countOf("truck_positions", A)) < 1 || (await countOf("driver_hos", A)) < 1) throw new Error("a refused call deleted rows");
+  });
+  await check("reset_telematics_sync deletes the room's positions and hours", async () => {
+    equals(await svc.rpc("reset_telematics_sync", { p_org: A }), null);
+    rows(await svc.from("truck_positions").select("id").eq("organization_id", A), 0);
+    rows(await svc.from("driver_hos").select("id").eq("organization_id", A), 0);
+  });
+  await check("another room's positions and hours are untouched", async () => {
+    if ((await countOf("truck_positions", B)) !== bBefore.positions || (await countOf("driver_hos", B)) !== bBefore.hours) throw new Error("room B lost rows");
+  });
+  await check("after the reset the live view reads no position and no hours for the room's trucks (No live data until the next sync)", async () => {
+    const r = tmMust(await u.ownerA.db.from("live_truck_list").select("truck_id, lat, lng, located_at, drive_remaining_min, hos_captured_at").eq("organization_id", A).eq("truck_id", tA.id).single(), "view row");
+    if (r.lat !== null || r.lng !== null || r.located_at !== null || r.drive_remaining_min !== null || r.hos_captured_at !== null) throw new Error(JSON.stringify(r));
+    rows(await u.ownerA.db.from("truck_positions").select("id").eq("organization_id", A), 0);
+    rows(await u.ownerA.db.from("driver_hos").select("id").eq("organization_id", A), 0);
+  });
+  await check("the next provider's fixes are written, even older than the dropped ones", async () => {
+    const older = new Date(Date.now() - 3_600_000).toISOString();
+    equals(await upPositions(svc, A, [tmFix(tA.id, older, { external_vehicle_id: "new-provider-v1" })]), 1);
+    equals(await upHos(svc, A, [tmHos(dA.id, older)]), 1);
+  });
+  await check("a reset of a room without rows, or of no room, changes nothing elsewhere", async () => {
+    equals(await svc.rpc("reset_telematics_sync", { p_org: "00000000-0000-4000-8000-000000000000" }), null);
+    equals(await svc.rpc("reset_telematics_sync", { p_org: null }), null);
+    if ((await countOf("truck_positions", B)) !== bBefore.positions || (await countOf("truck_positions", A)) !== 1) throw new Error("rows changed");
+  });
+}
+// ── end Fix wave W3 ──
+
+// ── Exploratory fix wave, stream A1 (loads: step times) ──────────────────
+// A1-1: a step's time is judged against the trip's own chain — every stop
+// stamp and the time the load entered its current status of the trip (the
+// forward event, not a step back); booked and assigned are no floor. A time
+// in the reference's minute is stored as the reference, a time up to five
+// minutes ahead as the clock; time_before_previous names the reference in its
+// DETAIL. Reached by any loads editor calling advance_load directly.
+async function loadStepTimeChainCase(ctx) {
+  const { check } = ctx;
+  const floorMinute = (t) => Math.floor(t / MIN) * MIN;
+  await check("A1-1: Start trip now, then an arrival hours before it → time_before_previous naming the start", async () => {
+    const id = await ltNew(ctx);
+    ltOk(await ltAdvance(ctx, id), "start now");
+    const start = (await ltEvents(ctx, id)).find((x) => x.to_status === "en_route_to_shipper");
+    const res = await ltAdvance(ctx, id, ltIso(-6 * 60 * MIN));
+    ltRefused(res, "time_before_previous");
+    if (Date.parse(res.error.details) !== Date.parse(start.occurred_at)) throw new Error(`detail ${res.error.details}, start ${start.occurred_at}`);
+    if ((await ltRow(ctx, id)).status !== "en_route_to_shipper") throw new Error("moved");
+  });
+  await check("A1-1: Loaded two minutes ahead is stored as the clock; the next step now is not before it", async () => {
+    const id = await ltNew(ctx);
+    await ltWalk(ctx, id, 2);
+    const before = Date.now();
+    ltOk(await ltAdvance(ctx, id, ltIso(2 * MIN)), "loaded ahead");
+    const e = (await ltEvents(ctx, id)).find((x) => x.to_status === "loaded");
+    if (Date.parse(e.occurred_at) > Date.parse(e.recorded_at) || Date.parse(e.occurred_at) < before - 2000) throw new Error(`occurred ${e.occurred_at}, recorded ${e.recorded_at}`);
+    ltOk(await ltAdvance(ctx, id), "depart now");
+  });
+  await check("A1-1: a time in the reference's minute is stored as the reference", async () => {
+    const id = await ltNew(ctx);
+    const startAt = floorMinute(Date.now() - 3 * 60 * MIN) + 25_123;
+    ltOk(await ltAdvance(ctx, id, new Date(startAt).toISOString()), "start");
+    ltOk(await ltAdvance(ctx, id, new Date(floorMinute(startAt)).toISOString()), "arrive in the same minute");
+    const s = (await ltStops(ctx, id))[0];
+    if (Date.parse(s.arrived_at) !== startAt) throw new Error(`arrived ${s.arrived_at}, start ${new Date(startAt).toISOString()}`);
+  });
+  await check("A1-1: after a step back the reference is the entry of the status it returned to, not the step back", async () => {
+    const id = await ltNew(ctx);
+    const T = floorMinute(Date.now());
+    ltOk(await ltAdvance(ctx, id, new Date(T - 120 * MIN).toISOString()), "start");
+    ltOk(await ltAdvance(ctx, id, new Date(T - 60 * MIN).toISOString()), "arrive");
+    ltOk(await ltStepBack(ctx, id), "step back");
+    ltRefused(await ltAdvance(ctx, id, new Date(T - 121 * MIN).toISOString()), "time_before_previous");
+    ltOk(await ltAdvance(ctx, id, new Date(T - 90 * MIN).toISOString()), "arrive between the start and the undone arrival");
+  });
+  await check("A1-1: booked and assigned are no floor — a trip entered after the fact", async () => {
+    const id = await ltNew(ctx);
+    ltOk(await ltAdvance(ctx, id, ltIso(-5 * 60 * MIN)), "start five hours before the assignment");
+    ltRefused(await ltAdvance(ctx, id, ltIso(-6 * 60 * MIN)), "time_before_previous");
+    ltOk(await ltAdvance(ctx, id, ltIso(-4 * 60 * MIN)), "arrive after the start");
+  });
+}
+// ── end Exploratory fix wave, stream A1 ──
+// ── Fix wave D (stream D, dispatch safety) ──────────────────────────────────
+// D-1/D-2: load_list carries the crew's dated papers and the other live loads
+// of its driver, truck and trailer; load_form_options marks expired papers
+// and the other loads (never the load being edited). A loads-only member
+// reads them for their room's load; a member of another room and a member
+// without the loads right do not. D-3: the list's search matches every stop's
+// place name and city (and the trailer) in one filter on load_list: one row
+// per load, the exact count equal to the rows. D-4: a VIN is unique per room
+// among live trucks (trailers), restoring onto a taken VIN is refused.
+
+let fxdSeq = 0;
+const FXD_TOKEN = `ZQD${Date.now() % 1_000_000}`;
+
+/** Room A's own crew for these cases (fresh, so earlier cases' loads do not count): an expired-CDL driver, an expired-inspection truck, a trailer. */
+async function fxdCrew(ctx) {
+  const one = async (T, row) => loadMust(await ctx.svc.from(T).insert({ organization_id: ctx.A, ...row }).select("id").single(), T).id;
+  const n = ++fxdSeq;
+  return {
+    driver: await one("drivers", { driver_number: `QA-DW${n}`, first_name: "Vic", last_name: `Warden ${n}`, status: "active", cdl_expires_on: "2020-01-01", medical_card_expires_on: "2099-01-01" }),
+    truck: await one("trucks", { unit_number: `QA-DWT${n}`, annual_inspection_expires_on: "2020-02-01", registration_expires_on: "2099-01-01" }),
+    trailer: await one("trailers", { unit_number: `QA-DWR${n}`, registration_expires_on: "2020-03-01" }),
+  };
+}
+
+async function crewWarningsCase(ctx) {
+  const { A, B, u, check } = ctx;
+  await ltFixtures(ctx);
+  const crew = await fxdCrew(ctx);
+  const extra = { driver_id: crew.driver, truck_id: crew.truck, trailer_id: crew.trailer };
+  // Planned first (lower number, stays assigned), then one under way, then the load on screen.
+  const planned = await ltNew(ctx, { extra });
+  const rolling = await ltNew(ctx, { extra });
+  ltOk(await ltAdvance(ctx, rolling), "advance");
+  const shown = await ltNew(ctx, { extra });
+  const num = async (id) => (await ltRow(ctx, id)).load_number;
+  const want = [
+    { id: rolling, load_number: await num(rolling), status: "en_route_to_shipper" },
+    { id: planned, load_number: await num(planned), status: "assigned" },
+  ];
+  // jsonb objects come back with their keys in jsonb's order: compare {id, load_number, status} in that order.
+  const norm = (v) => (Array.isArray(v) ? v.map((x) => (x && typeof x === "object" && "load_number" in x ? { id: x.id, load_number: x.load_number, status: x.status } : x)) : v);
+  const same = (got, exp, what) => {
+    if (JSON.stringify(norm(got)) !== JSON.stringify(norm(exp))) throw new Error(`${what}: got ${JSON.stringify(got)}, want ${JSON.stringify(exp)}`);
+  };
+  const access = await ltViewerAccess(ctx);
+  try {
+    await setMemberAAccess(ctx, { loads: "view" });
+    await check("D-1/D-2: a loads-only member reads the crew's papers and other live loads on load_list (under way first), without the drivers or trucks right", async () => {
+      ctx.expect.rows(await u.memberA.db.from("drivers").select("id").eq("organization_id", A), 0);
+      const row = loadMust(await u.memberA.db.from("load_list").select("*").eq("organization_id", A).eq("id", shown).single(), "load_list");
+      same(
+        [row.driver_cdl_expires_on, row.driver_medical_card_expires_on, row.truck_inspection_expires_on, row.truck_registration_expires_on, row.trailer_inspection_expires_on, row.trailer_registration_expires_on],
+        ["2020-01-01", "2099-01-01", "2020-02-01", "2099-01-01", null, "2020-03-01"],
+        "papers",
+      );
+      same(row.driver_other_loads, want, "driver_other_loads");
+      same(row.truck_other_loads, want, "truck_other_loads");
+      same(row.trailer_other_loads, want, "trailer_other_loads");
+    });
+    await check("D-1/D-2: load_form_options marks expired papers and the other loads; the load being edited is left out", async () => {
+      const all = ltOk(await u.memberA.db.rpc("load_form_options", { p_org: A }));
+      const d = all.drivers.find((x) => x.id === crew.driver);
+      const t = all.trucks.find((x) => x.id === crew.truck);
+      const r = all.trailers.find((x) => x.id === crew.trailer);
+      same(d.expired, ["cdl"], "driver expired");
+      same(t.expired, ["inspection"], "truck expired");
+      same(r.expired, ["registration"], "trailer expired");
+      const three = [want[0], want[1], { id: shown, load_number: await num(shown), status: "assigned" }].sort((a, b) =>
+        a.status === b.status ? a.load_number.localeCompare(b.load_number) : a.status === "assigned" ? 1 : -1,
+      );
+      same(d.busy, three, "driver busy");
+      same(t.busy, three, "truck busy");
+      same(r.busy, three, "trailer busy");
+      const edit = ltOk(await u.memberA.db.rpc("load_form_options", { p_org: A, p_exclude_load_id: shown }));
+      same(edit.drivers.find((x) => x.id === crew.driver).busy, want, "driver busy without the edited load");
+      for (const x of [...edit.drivers, ...edit.trucks, ...edit.trailers]) if (!Array.isArray(x.expired) || !Array.isArray(x.busy)) throw new Error(`${x.id} lacks expired or busy`);
+    });
+    await check("D-1: a delivered or cancelled other load is not busy", async () => {
+      ltOk(await ltCancel(ctx, planned), "cancel");
+      const row = loadMust(await u.memberA.db.from("load_list").select("driver_other_loads").eq("organization_id", A).eq("id", shown).single(), "load_list");
+      same(row.driver_other_loads, [want[0]], "after cancel");
+    });
+    await check("D-2: a member of another room reads none of it (no row, forbidden options)", async () => {
+      ctx.expect.rows(await u.ownerB.db.from("load_list").select("driver_other_loads").eq("organization_id", A).eq("id", shown), 0);
+      ctx.expect.rows(await u.ownerB.db.from("load_list").select("driver_other_loads").eq("id", shown), 0);
+      ltRefused(await u.ownerB.db.rpc("load_form_options", { p_org: A }), "forbidden");
+      const mine = ltOk(await u.ownerB.db.rpc("load_form_options", { p_org: B }));
+      if (mine.drivers.some((x) => x.id === crew.driver)) throw new Error("A's driver in B's options");
+    });
+    await setMemberAAccess(ctx, { drivers: "edit", trucks: "edit", trailers: "edit" });
+    await check("D-2: a member without the loads right reads none of it", async () => {
+      ctx.expect.rows(await u.memberA.db.from("load_list").select("driver_other_loads").eq("organization_id", A).eq("id", shown), 0);
+      ltRefused(await u.memberA.db.rpc("load_form_options", { p_org: A }), "forbidden");
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    await ltSetViewerAccess(ctx, access);
+  }
+}
+
+/** The or() of the loads list's search (src/lib/loads/list.ts LOAD_LIST.search), as planList emits it. */
+const fxdSearch = (q) =>
+  ["load_number", "customer_ref", "customer_name", "driver_name", "truck_unit", "trailer_unit", "stop_search"].map((c) => `${c}.ilike.%${q}%`).join(",");
+
+async function loadStopSearchCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const fx = await ltFixtures(ctx);
+  const place = async (org, name, city) =>
+    loadMust(await svc.from("places").insert({ organization_id: org, name, address_line1: "1 Dock Rd", city, state: "IL", timezone: "America/Chicago" }).select("id").single(), "place").id;
+  const midway = await place(A, `QA Midway ${FXD_TOKEN}`, `Chicago${FXD_TOKEN}`);
+  const north = await place(A, `QA ${FXD_TOKEN} North`, "Joliet");
+  const south = await place(A, `QA ${FXD_TOKEN} South`, "Joliet");
+  await place(B, `QA ${FXD_TOKEN} B`, `Chicago${FXD_TOKEN}`);
+  // Middle stop only: the first pickup is Peoria, the last delivery Omaha.
+  const middle = await ltNew(ctx, { crew: false, stops: [ltStop("pickup", fx.pickups[0], 1), ltStop("pickup", midway, 3), ltStop("delivery", fx.deliveries[0], 9)] });
+  const twice = await ltNew(ctx, { crew: false, stops: [ltStop("pickup", north, 1), ltStop("delivery", south, 9)] });
+  const crew = await fxdCrew(ctx);
+  const trailed = await ltNew(ctx, { extra: { driver_id: crew.driver, truck_id: crew.truck, trailer_id: crew.trailer } });
+  const trailerUnit = loadMust(await svc.from("trailers").select("unit_number").eq("id", crew.trailer).single(), "trailer").unit_number;
+  // The query runList sends for page 1 of the "all" tab (src/lib/masterdata/run-list.ts).
+  const search = (db, q) => db.from("load_list").select("*", { count: "exact" }).eq("organization_id", A).is("archived_at", null).or(fxdSearch(q)).order("first_pickup_at", { ascending: false }).order("id").range(0, 49);
+  const ids = (res) => {
+    if (res.error) throw new Error(`${res.error.code} ${res.error.message}`);
+    if (res.count !== res.data.length) throw new Error(`count ${res.count} but ${res.data.length} rows`);
+    if (new Set(res.data.map((r) => r.id)).size !== res.data.length) throw new Error("a load listed twice");
+    return res.data.map((r) => r.id);
+  };
+  const access = await ltViewerAccess(ctx);
+  try {
+    await setMemberAAccess(ctx, { loads: "view" });
+    await check("D-3: a load whose only matching stop is a middle stop is found by its city and by its place name", async () => {
+      const byCity = ids(await search(u.memberA.db, `Chicago${FXD_TOKEN}`));
+      if (JSON.stringify(byCity) !== JSON.stringify([middle])) throw new Error(JSON.stringify(byCity));
+      const row = (await search(u.memberA.db, `Midway ${FXD_TOKEN}`)).data?.[0];
+      if (row?.id !== middle || row.first_pickup_city === `Chicago${FXD_TOKEN}` || row.last_delivery_city === `Chicago${FXD_TOKEN}`) throw new Error(JSON.stringify(row));
+    });
+    await check("D-3: a search matching two stops of one load returns one row; the count equals the rows", async () => {
+      const got = ids(await search(u.memberA.db, FXD_TOKEN));
+      if (got.length !== 2 || !got.includes(middle) || !got.includes(twice)) throw new Error(JSON.stringify(got));
+      const head = await u.memberA.db.from("load_list").select("id", { count: "exact", head: true }).eq("organization_id", A).is("archived_at", null).or(fxdSearch(FXD_TOKEN));
+      if (head.error || head.count !== 2) throw new Error(JSON.stringify(head));
+    });
+    await check("D-3: the trailer's unit number finds its load", async () => {
+      const got = ids(await search(u.memberA.db, trailerUnit));
+      if (JSON.stringify(got) !== JSON.stringify([trailed])) throw new Error(JSON.stringify(got));
+    });
+    await check("D-3: the search stays in the room (B's place of the same city is not A's load; owner B finds nothing of A)", async () => {
+      ctx.expect.rows(await u.ownerB.db.from("load_list").select("id").eq("organization_id", A).or(fxdSearch(FXD_TOKEN)), 0);
+      ctx.expect.rows(await u.ownerB.db.from("load_list").select("id").eq("organization_id", B).or(fxdSearch(FXD_TOKEN)), 0);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    await ltSetViewerAccess(ctx, access);
+  }
+}
+
+async function unitVinCase(ctx) {
+  const { A, B, u, check } = ctx;
+  const { denied, ok, count } = ctx.expect;
+  for (const [T, prefix, vin] of [
+    ["trucks", "QA-VT", "7XADMC30000001041"],
+    ["trailers", "QA-VR", "7XATRL90000027724"],
+  ]) {
+    const insert = (db, org, row) => db.from(T).insert({ organization_id: org, unit_number: `${prefix}${++fxdSeq}`, ...row }).select("id").single();
+    const first = await insert(u.ownerA.db, A, { vin });
+    await check(`D-4 ${T}: a second live unit with the same VIN in the room is refused on ${T}_vin_active_key`, async () => {
+      ok(first);
+      const res = await insert(u.ownerA.db, A, { vin });
+      denied(res, ["23505"]);
+      if (!res.error.message.includes(`${T}_vin_active_key`)) throw new Error(res.error.message);
+    });
+    await check(`D-4 ${T}: the same VIN in another room, and units without a VIN, are fine`, async () => {
+      ok(await insert(u.ownerB.db, B, { vin }));
+      ok(await insert(u.ownerA.db, A, { vin: null }));
+      ok(await insert(u.ownerA.db, A, {}));
+    });
+    await check(`D-4 ${T}: archive the unit, give its VIN to a new one, restoring the old one is refused`, async () => {
+      count(await u.ownerA.db.from(T).update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.data.id), 1);
+      ok(await insert(u.ownerA.db, A, { vin }));
+      const res = await u.ownerA.db.from(T).update({ archived_at: null }).eq("id", first.data.id);
+      denied(res, ["23505"]);
+      if (!res.error.message.includes(`${T}_vin_active_key`)) throw new Error(res.error.message);
+    });
+  }
+}
+// ── end Fix wave D ──

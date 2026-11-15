@@ -1,0 +1,139 @@
+import type { SessionContext } from "@/lib/auth/session";
+import type { ModuleAccess, ModuleDef, ModuleKey } from "@/lib/rights/modules";
+import type { Organization, OrganizationMember } from "@/types/database";
+import { isPlatformView, navFor, navModeFor } from "./nav";
+
+const ORG = "00000000-0000-4000-8000-00000000000a";
+
+function org(enabled: ModuleKey[]): Organization {
+  return {
+    id: ORG,
+    name: "Room A",
+    timezone: "America/Chicago",
+    enabled_modules: enabled,
+    settings: {},
+    archived_at: null,
+    created_at: "2026-11-14T00:00:00Z",
+    updated_at: "2026-11-14T00:00:00Z",
+  };
+}
+
+function member(access: ModuleAccess, over: Partial<OrganizationMember> = {}): OrganizationMember {
+  return {
+    id: "m1",
+    organization_id: ORG,
+    user_id: "u1",
+    is_owner: false,
+    is_active: true,
+    title: null,
+    module_access: access,
+    created_at: "2026-11-14T00:00:00Z",
+    updated_at: "2026-11-14T00:00:00Z",
+    ...over,
+  };
+}
+
+function session(over: Partial<SessionContext> = {}): SessionContext {
+  const organization = org(["loads", "dispatch", "drivers", "trucks"]);
+  const m = member({ loads: "view", dispatch: "edit", drivers: "view", trucks: "view" });
+  return {
+    userId: "u1",
+    email: "a@example.com",
+    profile: { id: "u1", full_name: "Alex Moore", theme: "system", created_at: "", updated_at: "" },
+    isPlatformAdmin: false,
+    memberships: [{ organization, member: m }],
+    organization,
+    member: m,
+    timezone: "America/Chicago",
+    ...over,
+  };
+}
+
+// A catalogue where some modules are built, so the filter has something to filter.
+const CATALOGUE: ModuleDef[] = [
+  { key: "loads", label: "Loads", group: "operations", href: "/loads", icon: "box", built: true },
+  { key: "dispatch", label: "Live map", group: "operations", href: "/live", icon: "pin", built: false },
+  { key: "drivers", label: "Drivers", group: "fleet", href: "/drivers", icon: "user", built: true },
+  { key: "trucks", label: "Trucks", group: "fleet", href: "/trucks", icon: "truck", built: true },
+  { key: "customers", label: "Customers", group: "company", href: "/customers", icon: "building", built: true },
+  { key: "admin", label: "Settings", group: "settings", href: null, icon: "settings", built: true },
+];
+
+const keys = (groups: ReturnType<typeof navFor>) => groups.flatMap((g) => g.items.map((i) => i.key));
+
+describe("navFor", () => {
+  it("hides modules that are not built, not enabled in the room, or not granted", () => {
+    // trucks: built and enabled but not granted; dispatch: granted but not built;
+    // customers: built but not enabled in the room; drivers and loads: shown.
+    const s = session({ member: member({ loads: "view", dispatch: "edit", drivers: "view" }) });
+    expect(keys(navFor(s, CATALOGUE))).toEqual(["loads", "drivers", "settings"]);
+  });
+
+  it("does not show a module the room has not enabled, even to a platform admin or an owner", () => {
+    expect(keys(navFor(session({ isPlatformAdmin: true }), CATALOGUE))).not.toContain("customers");
+    expect(keys(navFor(session({ member: member({}, { is_owner: true }) }), CATALOGUE))).toEqual(["loads", "drivers", "trucks", "settings"]);
+  });
+
+  it("keeps catalogue order inside named groups and drops empty groups", () => {
+    const groups = navFor(session(), CATALOGUE);
+    expect(groups.map((g) => g.label)).toEqual(["Operations", "Fleet", "Settings"]);
+    expect(groups[1].items.map((i) => [i.label, i.href, i.icon])).toEqual([
+      ["Drivers", "/drivers", "user"],
+      ["Trucks", "/trucks", "truck"],
+    ]);
+  });
+
+  it("shows the Platform group only to platform admins", () => {
+    expect(navFor(session(), CATALOGUE).some((g) => g.key === "platform")).toBe(false);
+    const admin = navFor(session({ isPlatformAdmin: true }), CATALOGUE);
+    const platform = admin.find((g) => g.key === "platform");
+    expect(platform?.items).toEqual([expect.objectContaining({ key: "platform", href: "/platform/rooms" })]);
+  });
+
+  it("always shows Settings", () => {
+    const expectSettingsOnly = (s: SessionContext) => {
+      const groups = navFor(s, CATALOGUE);
+      expect(keys(groups)).toContain("settings");
+      expect(groups.at(-1)?.items).toEqual([expect.objectContaining({ key: "settings", href: "/settings/profile" })]);
+    };
+    expectSettingsOnly(session());
+    expectSettingsOnly(session({ member: member({}) }));
+    expectSettingsOnly(session({ organization: null, member: null, memberships: [] }));
+    // A catalogue with no built module: Settings alone.
+    expect(keys(navFor(session(), CATALOGUE.map((m) => ({ ...m, built: false }))))).toEqual(["settings"]);
+  });
+
+  it("shows no module without a room or with an inactive membership", () => {
+    expect(keys(navFor(session({ organization: null, member: null, memberships: [] }), CATALOGUE))).toEqual(["settings"]);
+    expect(keys(navFor(session({ member: member({ loads: "edit" }, { is_active: false }) }), CATALOGUE))).toEqual(["settings"]);
+  });
+});
+
+describe("isPlatformView", () => {
+  it("a platform admin in a room he does not belong to sees the pill", () => {
+    expect(isPlatformView(session({ isPlatformAdmin: true, memberships: [], member: null }))).toBe(true);
+  });
+
+  it("no pill for a platform admin who is a member there, without a room, or for a member", () => {
+    expect(isPlatformView(session({ isPlatformAdmin: true }))).toBe(false);
+    expect(isPlatformView(session({ isPlatformAdmin: true, memberships: [], organization: null, member: null }))).toBe(false);
+    expect(isPlatformView(session())).toBe(false);
+  });
+});
+
+describe("navModeFor", () => {
+  it("the saved cookie wins; without one the live map opens with the rail, every other page with the full menu", () => {
+    expect(navModeFor("/live", undefined)).toBe("rail");
+    expect(navModeFor("/live", "full")).toBe("full");
+    expect(navModeFor("/loads", undefined)).toBe("full");
+    expect(navModeFor("/loads", "rail")).toBe("rail");
+    expect(navModeFor("/live/anything", undefined)).toBe("rail");
+  });
+
+  it("an unknown cookie value or path counts as none", () => {
+    expect(navModeFor("/live", "sideways")).toBe("rail");
+    expect(navModeFor("/loads", "sideways")).toBe("full");
+    expect(navModeFor("", undefined)).toBe("full");
+    expect(navModeFor("/lively", undefined)).toBe("full");
+  });
+});

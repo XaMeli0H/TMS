@@ -1,0 +1,167 @@
+// One declarative description of an entity list (ListSpec), shared by the
+// screen and its CSV export: the URL state (GridState) becomes a ListPlan, a
+// plain description of the query that run-list.ts executes. Pure.
+import type { StatusTone } from "@/components/ui/status-dot";
+import { zonedTimeToUtc } from "@/lib/format/datetime";
+import { lastPage } from "@/lib/grid/query";
+import { filterSchemas, gridHref } from "@/lib/grid/url-state";
+import type { ColumnDef, FilterDef, GridSchema, GridState } from "@/lib/grid/types";
+
+/** One value of an entity's status column, with its label and dot colour. */
+export interface StatusOption<S extends string = string> {
+  value: S;
+  label: string;
+  tone: StatusTone;
+}
+
+/** A tab: archived or live rows, narrowed by equalities, value lists (`in`, Phase 2) and IS NULL columns. */
+export type TabRule = { label: string; archived: boolean; eq?: Record<string, string | boolean>; in?: Record<string, readonly string[]>; isNull?: string[] };
+
+export interface ListSpec {
+  /** Table or view read by the list and the export. */
+  source: string;
+  select: string;
+  /** Tabs in display order (keys are the `tab` URL values). */
+  tabs: Record<string, TabRule>;
+  defaultTab: string;
+  /** Text columns the search box looks in (ILIKE). */
+  search: string[];
+  /** What the search box says while empty (what it searches, that Enter runs it); "Search" without one. */
+  searchPlaceholder?: string;
+  /** Sort key (= column key in the grid) → database column. */
+  sort: Record<string, string>;
+  defaultSort: { key: string; dir: "asc" | "desc" };
+  /**
+   * Filter key → column. An enum filter's values come from the screen's
+   * FilterDef[]; a date filter (FilterDef type "date") becomes a half-open
+   * range of instants covering whole days in the room's zone (planList's `tz`).
+   */
+  filters: Record<string, { column: string }>;
+}
+
+export interface ListPlan {
+  source: string;
+  select: string;
+  archived: boolean;
+  eq: [string, string | boolean][];
+  in: [string, string[]][];
+  isNull: string[];
+  or: string | null;
+  /** Date filters: `column >= gte` and `column < lt` (either side may be absent); [] when none. */
+  range: [string, { gte?: string; lt?: string }][];
+  order: { column: string; ascending: boolean }[];
+}
+
+/** What cells that depend on the room's calendar need: today ("YYYY-MM-DD") and the zone, both of the active room. */
+export interface ListContext {
+  today: string;
+  tz: string;
+}
+
+/** A column list, or a factory for lists whose cells depend on the room's date (expiry tones). */
+export type ColumnsFor<Row> = ColumnDef<Row>[] | ((c: ListContext) => ColumnDef<Row>[]);
+
+export function resolveColumns<Row>(columns: ColumnsFor<Row>, c: ListContext): ColumnDef<Row>[] {
+  return typeof columns === "function" ? columns(c) : columns;
+}
+
+/** One tab per status (in the given order), then "all" (every live row), then "archived". */
+export function statusTabs(options: readonly StatusOption[], column = "status"): Record<string, TabRule> {
+  const tabs: Record<string, TabRule> = {};
+  for (const o of options) tabs[o.value] = { label: o.label, archived: false, eq: { [column]: o.value } };
+  tabs.all = { label: "All", archived: false };
+  tabs.archived = { label: "Archived", archived: true };
+  return tabs;
+}
+
+/** The grid schema of a list: the same for parseGridState, gridHref, DataGrid and the export route. */
+export function gridSchemaFor(spec: ListSpec, filters: FilterDef[]): GridSchema {
+  return {
+    tabs: Object.keys(spec.tabs),
+    defaultTab: spec.defaultTab,
+    sortable: Object.keys(spec.sort),
+    filters: filterSchemas(filters),
+    defaultSort: spec.defaultSort,
+    ...(spec.searchPlaceholder ? { searchPlaceholder: spec.searchPlaceholder } : {}),
+  };
+}
+
+const SEARCH_MAX = 60;
+
+/** The search text, safe to splice into a PostgREST or() expression: no , ( ) * % \ or quotes; trimmed; at most 60 characters. */
+export function sanitizeSearch(q: string): string {
+  return q
+    .replace(/[,()*%\\"'`]/g, "")
+    .trim()
+    .slice(0, SEARCH_MAX)
+    .trim();
+}
+
+/** "YYYY-MM-DD" → the next calendar day. */
+function nextDay(date: string): string {
+  const [y, m, d] = date.split("-").map(Number);
+  const t = new Date(Date.UTC(y, m - 1, d + 1));
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${String(t.getUTCFullYear()).padStart(4, "0")}-${pad(t.getUTCMonth() + 1)}-${pad(t.getUTCDate())}`;
+}
+
+/**
+ * The first instant of `date` in `tz`. US midnights always exist; a zone whose
+ * clocks skip midnight starts the day at the first minute that exists.
+ */
+function startOfDay(date: string, tz: string): string {
+  for (const t of ["00:00", "00:30", "01:00"]) {
+    const u = zonedTimeToUtc(`${date}T${t}`, tz);
+    if (u !== null) return u;
+  }
+  throw new RangeError(`No start of day for ${date} in ${tz}`);
+}
+
+/**
+ * The query plan of `state`. Date filters need the room's zone (`opts.tz`):
+ * from → `gte` the start of that day, to → `lt` the start of the next day,
+ * so a day is 23, 24 or 25 hours as the zone's clocks say. A date filter
+ * without a zone is a programming error (RangeError).
+ */
+export function planList(spec: ListSpec, state: GridState, opts: { tz?: string } = {}): ListPlan {
+  const tab = (state.tab !== null && Object.hasOwn(spec.tabs, state.tab) ? spec.tabs[state.tab] : undefined) ?? spec.tabs[spec.defaultTab];
+  const inList: [string, string[]][] = Object.entries(tab.in ?? {}).map(([c, v]) => [c, [...v]]);
+  const range: ListPlan["range"] = [];
+  for (const [key, f] of Object.entries(spec.filters)) {
+    const values = Object.hasOwn(state.filters.enums, key) ? state.filters.enums[key] : undefined;
+    if (values?.length) inList.push([f.column, [...values]]);
+    const dates = Object.hasOwn(state.filters.dates, key) ? state.filters.dates[key] : undefined;
+    if (dates && (dates.from !== null || dates.to !== null)) {
+      if (!opts.tz) throw new RangeError(`planList: date filter "${key}" needs the room's time zone`);
+      const r: { gte?: string; lt?: string } = {};
+      if (dates.from !== null) r.gte = startOfDay(dates.from, opts.tz);
+      if (dates.to !== null) r.lt = startOfDay(nextDay(dates.to), opts.tz);
+      range.push([f.column, r]);
+    }
+  }
+  const q = sanitizeSearch(state.q);
+  const sort = state.sort && Object.hasOwn(spec.sort, state.sort.key) ? state.sort : spec.defaultSort;
+  const order = [{ column: spec.sort[sort.key], ascending: sort.dir === "asc" }];
+  if (order[0].column !== "id") order.push({ column: "id", ascending: true });
+  return {
+    source: spec.source,
+    select: spec.select,
+    archived: tab.archived,
+    eq: Object.entries(tab.eq ?? {}),
+    in: inList,
+    isNull: [...(tab.isNull ?? [])],
+    or: q && spec.search.length ? spec.search.map((c) => `${c}.ilike.%${q}%`).join(",") : null,
+    range,
+    order,
+  };
+}
+
+/** The page to show for `requested` when the list has `total` rows: a page past the end becomes the last page (page 1 when empty). */
+export function clampPage(requested: number, total: number): number {
+  return Math.min(Math.max(1, requested), lastPage(total));
+}
+
+/** The CSV export of what the grid shows: same tab, filters, search and sort; all pages. */
+export function exportHref(pathname: string, schema: GridSchema, state: GridState): string {
+  return gridHref(`${pathname}/export`, schema, state, { page: 1, id: null });
+}

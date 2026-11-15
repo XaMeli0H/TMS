@@ -1,0 +1,226 @@
+import { activeFirst, busyNote, customerOption, driverOption, expiredNote, filterOptions, loadStatusWords, normalizePickerQuery, PICKER_LIMIT, pickerEmpties, placeOption, statusNote, unitOption } from "./pickers";
+import type { PlaceOption } from "./types";
+
+const dock: PlaceOption = {
+  id: "p1",
+  name: "Midwest Cold Storage",
+  city: "Joliet",
+  state: "IL",
+  zip: "60431",
+  timezone: "America/Chicago",
+  lat: 41.52,
+  lng: -88.08,
+  is_banned: false,
+};
+const units = [
+  unitOption({ id: "1", unit_number: "1041", holder_name: "Marcus Hill" }),
+  unitOption({ id: "2", unit_number: "1042", holder_name: null }),
+  unitOption({ id: "3", unit_number: "1033", holder_name: null }),
+];
+
+describe("normalizePickerQuery", () => {
+  it("trims and collapses whitespace", () => {
+    expect(normalizePickerQuery("  tql   logistics ")).toBe("tql logistics");
+    expect(normalizePickerQuery("a\t\n b")).toBe("a b");
+    expect(normalizePickerQuery("   ")).toBe("");
+  });
+
+  it("caps the length at 60 characters, without a trailing space", () => {
+    expect(normalizePickerQuery("x".repeat(100))).toHaveLength(60);
+    expect(normalizePickerQuery(`${"a".repeat(59)} b`)).toBe("a".repeat(59));
+  });
+
+  it("keeps LIKE wildcards literally: the database escapes them", () => {
+    expect(normalizePickerQuery(" 100%  fr_t \\ ")).toBe("100% fr_t \\");
+  });
+});
+
+describe("filterOptions", () => {
+  it("matches the label by substring, case-insensitive", () => {
+    expect(filterOptions(units, "104").map((o) => o.label)).toEqual(["1041", "1042"]);
+  });
+
+  it("searches the detail too", () => {
+    expect(filterOptions(units, "marcus").map((o) => o.label)).toEqual(["1041"]);
+  });
+
+  it("an empty or blank query keeps every option, up to the limit", () => {
+    expect(filterOptions(units, "  ").map((o) => o.label)).toEqual(["1041", "1042", "1033"]);
+    const many = Array.from({ length: 50 }, (_, i) => ({ value: String(i), label: `Unit ${i}` }));
+    expect(filterOptions(many, "")).toHaveLength(PICKER_LIMIT);
+    expect(filterOptions(many, "unit")).toHaveLength(PICKER_LIMIT);
+  });
+
+  it("normalizes the query first and treats wildcards literally", () => {
+    const opts = [
+      { value: "a", label: "100% Freight" },
+      { value: "b", label: "1000 Freight" },
+    ];
+    expect(filterOptions(opts, "  100%   fr ").map((o) => o.value)).toEqual(["a"]);
+    expect(filterOptions(opts, "1_0").map((o) => o.value)).toEqual([]);
+  });
+});
+
+describe("option helpers", () => {
+  it("customerOption: name, MC number as detail", () => {
+    expect(customerOption({ id: "c", name: "TQL", mc_number: "411122" })).toMatchObject({ value: "c", label: "TQL", detail: "MC 411122" });
+    expect(customerOption({ id: "c", name: "TQL", mc_number: null })).toEqual({ value: "c", label: "TQL" });
+  });
+
+  it("placeOption: city line as detail, banned flagged in the bad tone, the whole place as data", () => {
+    expect(placeOption({ ...dock, city: "Chicago", state: "IL", zip: "60607", is_banned: true })).toMatchObject({ detail: "Chicago, IL 60607 · banned", tone: "bad" });
+    const ok = placeOption(dock);
+    expect(ok).toMatchObject({ value: "p1", label: "Midwest Cold Storage", detail: "Joliet, IL 60431", data: dock });
+    expect(ok.tone).toBeUndefined();
+    expect(placeOption({ ...dock, zip: null }).detail).toBe("Joliet, IL");
+    // Serialisable: it crosses the server→client boundary.
+    expect(JSON.parse(JSON.stringify(ok))).toEqual(ok);
+  });
+
+  it("driverOption: name, driver number as detail", () => {
+    expect(driverOption({ id: "d", name: "Marcus Hill", driver_number: "D-101", truck_id: null, trailer_id: null })).toEqual({ value: "d", label: "Marcus Hill", detail: "D-101" });
+  });
+
+  it("unitOption: unit number, holder as detail", () => {
+    expect(unitOption({ id: "1", unit_number: "1041", holder_name: "Marcus Hill" })).toEqual({ value: "1", label: "1041", detail: "Marcus Hill" });
+    expect(unitOption({ id: "2", unit_number: "1042", holder_name: null })).toEqual({ value: "2", label: "1042" });
+  });
+});
+
+// ── Fix wave W2, item 2: what a dispatcher should know ──
+describe("statuses in the pickers", () => {
+  const d = (status?: string) => ({ id: "d", name: "Marcus Hill", driver_number: "D-101", truck_id: null, trailer_id: null, ...(status === undefined ? {} : { status }) });
+
+  it("statusNote: the model's own label in lower case, nothing for active or absent", () => {
+    expect(statusNote("driver", "suspended")).toBe("suspended");
+    expect(statusNote("driver", "pre_hire")).toBe("pre-hire");
+    expect(statusNote("driver", "lead")).toBe("lead");
+    expect(statusNote("truck", "out_of_service")).toBe("out of service");
+    expect(statusNote("truck", "needs_repair")).toBe("needs repair");
+    expect(statusNote("truck", "on_hold")).toBe("on hold");
+    expect(statusNote("trailer", "for_sale")).toBe("for sale");
+    expect(statusNote("trailer", "inactive")).toBe("inactive");
+    expect(statusNote("customer", "prospect")).toBe("potential");
+    expect(statusNote("customer", "inactive")).toBe("inactive");
+    expect(statusNote("truck", "active")).toBeNull();
+    expect(statusNote("truck", undefined)).toBeNull();
+    expect(statusNote("truck", null)).toBeNull();
+    expect(statusNote("truck", 7)).toBeNull();
+    // A value the model does not know yet is still shown, in plain words.
+    expect(statusNote("truck", "in_the_shop")).toBe("in the shop");
+  });
+
+  it("a driver who is not active carries the status after the name, in the label the field keeps", () => {
+    expect(driverOption(d("suspended"))).toEqual({ value: "d", label: "Marcus Hill · suspended", detail: "D-101" });
+    expect(driverOption(d("active"))).toEqual({ value: "d", label: "Marcus Hill", detail: "D-101" });
+    // Absent (the options function before stream W1a's change) means active.
+    expect(driverOption(d())).toEqual({ value: "d", label: "Marcus Hill", detail: "D-101" });
+  });
+
+  it("a unit that is not active carries its status; the holder stays the detail", () => {
+    expect(unitOption({ id: "1", unit_number: "1041", holder_name: "Marcus Hill", status: "out_of_service" })).toEqual({ value: "1", label: "1041 · out of service", detail: "Marcus Hill" });
+    expect(unitOption({ id: "2", unit_number: "27734", holder_name: null, status: "needs_repair" })).toEqual({ value: "2", label: "27734 · needs repair" });
+  });
+
+  it("a potential or inactive customer is marked the same way", () => {
+    expect(customerOption({ id: "c", name: "TQL", mc_number: null, status: "prospect" })).toEqual({ value: "c", label: "TQL · potential" });
+    expect(customerOption({ id: "c", name: "TQL", mc_number: "411122", status: "inactive" })).toMatchObject({ label: "TQL · inactive", detail: "MC 411122" });
+    expect(customerOption({ id: "c", name: "TQL", mc_number: null, status: "active" })).toEqual({ value: "c", label: "TQL" });
+  });
+
+  it("activeFirst: active (or unknown) rows first, each group in its own order", () => {
+    const rows = [
+      { id: "a", status: "suspended" },
+      { id: "b" },
+      { id: "c", status: "active" },
+      { id: "e", status: "pre_hire" },
+      { id: "f", status: "active" },
+    ];
+    expect(activeFirst(rows).map((r) => r.id)).toEqual(["b", "c", "f", "a", "e"]);
+  });
+
+  it("the client filter still matches on the name or the number", () => {
+    const opts = activeFirst([
+      { id: "1", unit_number: "1041", holder_name: null, status: "out_of_service" },
+      { id: "2", unit_number: "1042", holder_name: null, status: "active" },
+    ]).map((u) => unitOption(u));
+    expect(filterOptions(opts, "104").map((o) => o.label)).toEqual(["1042", "1041 · out of service"]);
+    expect(filterOptions(opts, "1041").map((o) => o.value)).toEqual(["1"]);
+    expect(filterOptions([driverOption(d("suspended"))], "marcus").map((o) => o.value)).toEqual(["d"]);
+  });
+});
+
+// ── Fix wave W2, item 4: an empty room explains itself ──
+describe("pickerEmpties", () => {
+  const all = { customers: true, places: true, drivers: true, trucks: true, trailers: true };
+  const none = { customers: false, places: false, drivers: false, trucks: false, trailers: false };
+
+  it("a room without customers or places: the sentence, a link for whoever may add one, and that the form is not kept", () => {
+    const e = pickerEmpties({ hasCustomers: false, hasPlaces: false, canCreate: all });
+    expect(e.customer).toEqual({ text: "No customers yet.", under: { label: "Customers", href: "/customers?new=1" }, note: "Your entries here are not kept." });
+    expect(e.place).toEqual({ text: "No places yet.", under: { label: "Places", href: "/places?new=1" }, note: "Your entries here are not kept." });
+  });
+
+  it("no link (and no note) for a user who may not add one", () => {
+    const e = pickerEmpties({ hasCustomers: false, hasPlaces: false, canCreate: none });
+    expect(e.customer).toEqual({ text: "No customers yet." });
+    expect(e.driver).toEqual({ text: "No drivers yet." });
+  });
+
+  it("customers and places that exist: no empty state (the search says No matches as before)", () => {
+    const e = pickerEmpties({ hasCustomers: true, hasPlaces: true, canCreate: all });
+    expect(e.customer).toBeUndefined();
+    expect(e.place).toBeUndefined();
+  });
+
+  it("crew pickers carry theirs always: a fixed list shows it only while it is empty", () => {
+    const e = pickerEmpties({ hasCustomers: true, hasPlaces: true, canCreate: { ...none, trucks: true } });
+    expect(e.driver).toEqual({ text: "No drivers yet." });
+    expect(e.truck).toEqual({ text: "No trucks yet.", under: { label: "Trucks", href: "/trucks?new=1" }, note: "Your entries here are not kept." });
+    expect(e.trailer).toEqual({ text: "No trailers yet." });
+  });
+});
+
+// ── Fix wave D (D-1, D-2): papers and other loads in the crew pickers ──
+describe("expired papers and other loads in the crew pickers", () => {
+  const base = { id: "d", name: "Victor Okafor", driver_number: "D-104", truck_id: null, trailer_id: null };
+  const on16 = { id: "l16", load_number: "2611-00016", status: "loaded" as const };
+  const on21 = { id: "l21", load_number: "2611-00021", status: "assigned" as const };
+
+  it("a driver on another load carries its number and status in words, in the label", () => {
+    expect(driverOption({ ...base, status: "active", busy: [on16] })).toEqual({ value: "d", label: "Victor Okafor · on 2611-00016 · loaded", detail: "D-104" });
+  });
+
+  it("several other loads: the first (the server sends under-way ones first) and +N more", () => {
+    expect(driverOption({ ...base, busy: [on16, on21] }).label).toBe("Victor Okafor · on 2611-00016 · loaded +1 more");
+    expect(busyNote([on16, on21, { ...on21, id: "l22", load_number: "2611-00022" }])).toBe("on 2611-00016 · loaded +2 more");
+  });
+
+  it("an expired CDL or medical card follows the status, before the other load", () => {
+    expect(driverOption({ ...base, status: "pre_hire", expired: ["cdl", "medical_card"], busy: [on21] }).label).toBe(
+      "Victor Okafor · pre-hire · CDL expired · medical card expired · on 2611-00021 · assigned",
+    );
+  });
+
+  it("a unit with an expired inspection or registration, and on another load; the holder stays the detail", () => {
+    expect(unitOption({ id: "t", unit_number: "1034", holder_name: "Victor Okafor", status: "active", expired: ["inspection"], busy: [on16] })).toEqual({
+      value: "t",
+      label: "1034 · inspection expired · on 2611-00016 · loaded",
+      detail: "Victor Okafor",
+    });
+    expect(unitOption({ id: "r", unit_number: "27724", holder_name: null, status: "out_of_service", expired: ["registration"] }).label).toBe("27724 · out of service · registration expired");
+  });
+
+  it("nothing is added without papers or other loads, or for malformed values", () => {
+    expect(driverOption({ ...base, expired: [], busy: [] }).label).toBe("Victor Okafor");
+    expect(expiredNote(undefined)).toBeNull();
+    expect(expiredNote(["passport"])).toBeNull();
+    expect(busyNote(null)).toBeNull();
+    expect(busyNote([{ id: 1 }])).toBeNull();
+    expect(loadStatusWords("en_route_to_receiver")).toBe("en route to receiver");
+  });
+
+  it("the client filter still matches the name of a busy driver", () => {
+    expect(filterOptions([driverOption({ ...base, busy: [on16] })], "okafor").map((o) => o.value)).toEqual(["d"]);
+  });
+});

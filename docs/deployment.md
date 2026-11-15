@@ -1,0 +1,131 @@
+# Deploying TMS
+
+Everything a deployer must set, and why. This file has no secrets: every value marked `<…>` comes from the hosting dashboard or a password manager, never from this repository.
+
+The local stack is configured by `supabase/config.toml` and `.env.local`. **Neither reaches a cloud project by itself.** A hosted Supabase project starts with its own defaults, and several of them would break the design of the sign-in and invite flow. Go through every section below for each new environment.
+
+## 1. Before the first deploy
+
+1. Create the Supabase project (Postgres 17, as in `supabase/config.toml`).
+2. Apply the migrations in `supabase/migrations/` in order, as the project's migration role (`postgres`). Some of them stop on purpose when the role is wrong:
+   - `0001c` needs to read and update `auth.users` (the invite flow decides from Auth's own data).
+   - `0009` needs the `supabase_vault` extension and read access to `vault.secrets` (the provider token is stored in Vault).
+   - `0005` installs `btree_gist` (equipment periods must not overlap).
+3. Apply the Auth settings of section 2 **before** anyone signs in.
+4. Set the environment variables of section 3 on the app's host.
+5. Create the first platform administrator (section 6), sign in and create the first room under Platform › Rooms.
+6. Create the sync schedule yourself (section 4) once a room uses a telematics provider: the repository ships none.
+
+## 2. Supabase Auth settings
+
+Set in the Supabase dashboard (Authentication › Sign In / Providers, Email, Rate limits, Attack protection, Multi-factor). `supabase config push` can also apply them, but only from a config file written for that project: **do not push `supabase/config.toml` as it is**, its site URL and redirect URLs are `http://localhost:3200`.
+
+These values are part of the design, not tuning. The reason for each is given so that nobody "fixes" one later.
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| Allow new users to sign up | Off | Accounts are created only by the server through an invite. Self sign-up would let anyone create an account. |
+| Anonymous sign-ins | Off | No anonymous sessions exist in this app. |
+| Email provider | On | Password sign-in uses it. (With the provider off, password sign-in fails.) |
+| Confirm email | On | An address must be confirmed before password sign-in. |
+| Secure email change (double confirmation) | On | Without an email service, whoever holds a one-time link is signed in as that account; this stops a signed-in session from moving the account to another address without both mailboxes. |
+| Secure password change | On | Changing a password needs a recent sign-in. |
+| Minimum password length | 10 | The app's own rule; both must agree. |
+| Email OTP length | 10 (the maximum) | The server mints a one-time code and verifies it at once; nobody types it. The default of 6 digits could be guessed through the public Auth endpoint. |
+| Email OTP expiry | 20 seconds | Two Auth requests (mint, verify), each capped by Auth's 10-second request limit. The default of one hour would leave a guessable code alive for an hour. |
+| Phone provider | Off | No phone sign-in. |
+| Phone (SMS) confirmations | On | A signed-in user must not give themselves a confirmed phone, which would be a second sign-in route. |
+| MFA enrolment (TOTP and phone) | Off | Not built yet. When it is built, it needs its own qa case. |
+| Manual identity linking | Off | No second sign-in route may be attached to an account. |
+| Auth request time limit | 10 seconds or less (the default) | The invite link's two steps are 20 seconds apart: twice this limit. If the limit is ever raised, raise `LINK_DELTA_S` in `src/lib/team/link-timing.ts` to twice the new limit (the database functions take it as an argument). |
+| Site URL and redirect URLs | The app's public address only | Links are built from `NEXT_PUBLIC_SITE_URL` (section 3); nothing else may be a redirect target. |
+| CAPTCHA or attack protection | On, before the app is reachable from the internet | The Auth endpoint is public with the publishable key, so the app's own sign-in limiter protects only the app's form, not Auth itself. |
+| SMTP | Not needed yet | Without an email service, email changes never complete, which is the intended direction. Invite and reset links are shown to the admin, who passes them on. |
+
+A one-line check after applying them: sign out, open the Auth settings endpoint of the project (`GET https://<project>.supabase.co/auth/v1/settings` with the publishable key as `apikey`) and confirm `disable_signup` is `true` and the phone provider is off.
+
+## 3. Environment variables of the app
+
+Set on the app's host (for example the Vercel project's Environment Variables, Production and Preview separately). `.env.example` lists the names with empty values.
+
+| Variable | Value | Why |
+| --- | --- | --- |
+| `NEXT_PUBLIC_SUPABASE_URL` | `https://<project>.supabase.co` | The project the app talks to. |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | The project's publishable key | Browser and server user clients. Public by design; row-level security protects the data. |
+| `SUPABASE_SERVICE_ROLE_KEY` | The project's service key | Server only: invites, the platform area, the telematics token and the sync. Never in a `NEXT_PUBLIC_` variable, never in the browser, never in a log. |
+| `NEXT_PUBLIC_SITE_URL` | The app's public address, `https://…`, no trailing slash | Every invite and reset link is built from it. A wrong value hands people links that do not work, or that point elsewhere. |
+| `CRON_SECRET` | A long random string (32 bytes or more) | The only key of the sync route (section 4). Unset or blank: the route answers 503 and syncs nothing. |
+| `TMS_GEOCODER` | `none` (default) or `census` | `census` sends a typed address to the US Census Bureau geocoder when a user presses "Find coordinates" on a place. `none` sends nothing anywhere. |
+
+Keep the env files out of git: `.gitignore` ignores every `.env*` file except `.env.example`.
+
+## 4. The telematics scheduler
+
+The live map's positions and driver hours come from a sweep of every room with an enabled connection: `GET` or `POST /api/telematics/sync` with the header `Authorization: Bearer <CRON_SECRET>`. Both methods run the same guarded handler; the response is `no-store` and names room ids, counts and codes only.
+
+**Nothing in this repository schedules the sync.** There is no `vercel.json` or other host configuration, because the host is not decided. Until the deployer creates a schedule, nothing calls the route and the live map never updates.
+
+- The sweep is meant to run **once a minute**. Each room is claimed for at most one run per 55 seconds by the database, so a faster schedule only adds refused claims; a slower one makes the map staler.
+- **On Vercel:** add a cron entry to the project's configuration, for example a `vercel.json` at the repository root that you create for that deployment:
+
+  ```json
+  {
+    "crons": [{ "path": "/api/telematics/sync", "schedule": "* * * * *" }]
+  }
+  ```
+
+  Vercel then calls the path with `GET` and, when the project has a `CRON_SECRET` environment variable, adds `Authorization: Bearer <CRON_SECRET>` itself. A per-minute schedule needs a Vercel plan that allows it; on one that does not, use an external scheduler instead.
+- **Anywhere else:** any scheduler that can call `https://<app address>/api/telematics/sync` once a minute with `GET` or `POST` and the header `Authorization: Bearer <CRON_SECRET>`.
+- **How to tell it works:** in Settings › Telematics, the connection's status line reads "Last sync" with a time that moves on every minute. "Not synced yet" means nothing has called the route since the connection was saved; "No sync for …" means the calls stopped; "Last sync failed: …" means the route ran and the provider answered with an error.
+- Check after setup: without the header the route answers 401; with `CRON_SECRET` unset it answers 503.
+- The route has `maxDuration = 60` seconds; the host must allow a function to run that long.
+- Locally, `npm run telematics:sync` (optionally `-- --watch`) does the same against `localhost:3200`.
+
+## 5. Postgres settings
+
+- **Statement logging (`log_statement`) at `ddl` or `none`.** The token is stored with `set_room_secret(...)`; with `all` or `mod` the token would be written to the database log as a parameter.
+- **`pg_graphql` off** (Database › Extensions). It is off locally and on by default in the cloud. It would be a second API over the same grants, which nothing here tests.
+- **Objects created from the dashboard.** The baseline migration takes away the default grants of the `postgres` role in `public` from `anon` and `authenticated`. Objects created by another role (for example `supabase_admin` through the dashboard's table editor) keep that role's defaults, which grant to `anon` and `authenticated`. Create tables, views and functions only through migrations, never through the dashboard.
+- Point-in-time recovery or daily backups: the app never deletes rows (records are archived), but the database is the only copy of the data.
+
+## 6. The first platform administrator
+
+A new deployment has no users. Create the first platform administrator with the bootstrap script and the project's service key, as described in `supabase/seed/README.md` ("The first platform admin of a deployment"). The script prints the target host and does nothing until that exact host is confirmed with `--confirm-host`.
+
+Never run `npm run seed` against a cloud project: it is for the local stack only and refuses any other target.
+
+## 7. Other things to know at the cloud step
+
+- **The sign-in limiter trusts the first hop of `x-forwarded-for`.** Behind Vercel that header is set by the platform. Behind any other proxy, make sure the proxy overwrites it; otherwise a visitor can choose their own limiter bucket.
+- **Response headers** are set in `next.config.ts`: no framing, no MIME sniffing, a referrer policy, and HSTS in production. HSTS is sent with `includeSubDomains`: if any subdomain of the production domain is still served over plain http, remove `includeSubDomains` before the first production deploy (browsers remember it for two years). The invite callback page adds `Referrer-Policy: no-referrer` and `noindex`. The one-time token travels in that page's query string, so a proxy or CDN in front of the app should not log full URLs of `/auth/callback`.
+- **The live map loads its tiles from `tiles.openfreemap.org`.** If that host is blocked, the map falls back to a schematic view.
+- **Samsara hosts** are fixed to the US, EU and Canada API hosts (`src/lib/telematics/hosts.ts`); the region is chosen per room in Settings › Telematics.
+
+## 8. When a Samsara token arrives
+
+Read-only calls only. Do these against the real account before relying on the live map:
+
+1. **Token scopes:** Read Vehicles, Read Vehicle Statistics, Read ELD Compliance Settings (US). Choose the region (US, EU or Canada) in Settings › Telematics before the first call.
+2. **`GET /fleet/vehicles?limit=1`:** 200, `pagination.endCursor`, and `name`, `vin` and `licensePlate` as in the test fixture. Check whether the vehicle names match the TMS unit numbers: matching depends on it.
+3. **`GET /fleet/vehicles/stats/feed?types=gps,obdOdometerMeters,gpsOdometerMeters` without `after`:** are the three types accepted together; what is the `gps[]` shape; is `endCursor` ever `""`, especially when `hasNextPage` is false?
+4. **The same call with a deliberately bogus `after`:** which status comes back? Any first-page 4xx other than 401, 403 and 429 is recovered by one restart; record which one Samsara uses.
+5. **`GET /fleet/hos/clocks?limit=1`:** 200 or 403? Does a missing licence or scope answer 403 or an empty `data` (empty reads as "hours available")? Field names as documented, with `currentVehicle.ExternalIds` capitalised. Is there a `Date` header (it is used as the capture time)?
+6. **`GET /fleet/vehicles/stats?types=gps`:** 200 (the capability probe; a 404 falls back to the feed). What does a Safety-only account get, 403 or 200?
+7. **The real 429 and its `Retry-After` format.** Under normal polling (one feed call per room per minute) it should never appear. Any `rate_limited` means something polls too often.
+8. **Compare with the Samsara dashboard:** a few positions and hours clocks; `locatedAt` is recent, no fixes dropped as `future`, and `rejected.future` stays 0 in the cron output; odometer miles are plausible; drive and shift minutes match.
+9. **The sync:** save the token through Settings › Telematics and run `npm run telematics:sync` locally. Expect `ok N positions M clocks`, with `rejected.unmatched` equal to the number of Samsara vehicles that match no truck. Then check that the feed cursor is stored and that a second run inside a minute is `not_claimed`.
+10. **A backlog:** after a pause of several hours, the feed may need more pages than one run allows. The cursor should advance on every run until the feed is current.
+11. **Production:** set `CRON_SECRET` and create the schedule (section 4); check the route answers 503 while the secret is unset; keep `log_statement` at `ddl` or `none` (section 5).
+12. **Duplicate VINs:** a vehicle whose VIN appears on several Samsara vehicles is never matched by VIN or unit number and must be linked with a manual vehicle id in Settings › Telematics. If the account has placeholder VINs on many vehicles, raise it: the rule can be relaxed to "treat a duplicated VIN as unknown".
+
+## 9. What is not built
+
+So that nobody expects it in production:
+
+- **No email service.** Invite and reset links are shown once to the admin who made them and passed on by hand. Whoever holds a link is that account until the person sets a password.
+- **No self-service password reset.** A platform administrator issues a new link ("Reset access" on the team screen).
+- **No two-factor sign-in.** MFA enrolment stays off (section 2).
+- **Load documents:** the private storage bucket and its policies exist; the screen to upload and view documents does not.
+- **Accounting** is the billing status on loads only. Payroll, Safety, Maintenance and Reports are placeholders in the module list.
+- **Telematics:** Samsara and the built-in simulator only. The Samsara path has been tested against recorded fixtures, not a real account (section 8).
+- **A start-up check of the Auth settings** is not built: apply section 2 by hand and verify with the settings endpoint.

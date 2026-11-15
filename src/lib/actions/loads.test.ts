@@ -1,0 +1,340 @@
+// The load actions against a mocked Supabase client (fix round 1): the room is
+// the session's; a crew problem during an advance, step back, cancel or billing
+// change is a form error (those dialogs have no crew fields, F3); the zone of an
+// entered local time is the current stop's, read by the server (F4); malformed
+// ids are invalid_input before any call.
+const ROOM = "11111111-1111-4111-8111-111111111111";
+const LOAD = "55555555-5555-4555-8555-555555555555";
+const DRIVER = "33333333-3333-4333-8333-333333333333";
+const UPDATED = "2026-11-16T15:00:00.123456+00:00";
+
+type Result = { data: unknown; error: { code?: string; message: string; details?: string | null } | null };
+let tableResults: Record<string, Result[]> = {};
+let rpcResult: Result = { data: "en_route_to_shipper", error: null };
+const rpc = vi.fn();
+const eqCalls: [string, unknown][] = [];
+const audit = vi.fn();
+const redirect = vi.fn((href: string) => {
+  throw Object.assign(new Error("NEXT_REDIRECT"), { href });
+});
+
+function builder(table: string) {
+  const result = () => (tableResults[table]?.shift() ?? { data: null, error: null }) as Result;
+  const b: Record<string, unknown> = {};
+  for (const m of ["select", "eq", "is", "maybeSingle", "order", "limit", "range"]) {
+    b[m] = (...a: unknown[]) => {
+      if (m === "eq") eqCalls.push([a[0] as string, a[1]]);
+      return b;
+    };
+  }
+  b.then = (ok: (r: Result) => unknown, bad: (e: unknown) => unknown) => Promise.resolve(result()).then(ok, bad);
+  return b;
+}
+
+const revalidatePath = vi.fn();
+vi.mock("next/cache", () => ({ revalidatePath: (p: string) => revalidatePath(p) }));
+vi.mock("next/navigation", () => ({ redirect: (href: string) => redirect(href) }));
+let enabledModules = ["loads", "accounting"];
+let accountingEdit = true;
+vi.mock("@/lib/auth/guards", () => ({
+  assertModule: async () => ({ userId: "u1", isPlatformAdmin: false, organization: { id: ROOM, enabled_modules: enabledModules }, member: { id: "m1" }, timezone: "America/Chicago" }),
+}));
+vi.mock("@/lib/auth/module-access", () => ({ hasModuleAccess: (_s: unknown, module: string) => module !== "accounting" || accountingEdit }));
+vi.mock("@/lib/audit/log", () => ({ recordAuditEvent: (e: unknown) => audit(e) }));
+vi.mock("@/lib/loads/queries", () => ({
+  getLoadFormOptions: async () => ({ drivers: [{ id: DRIVER, name: "A B", driver_number: "1", truck_id: null, trailer_id: null }], trucks: [], trailers: [], members: [] }),
+  getPlacesById: async () => [],
+}));
+vi.mock("@/lib/supabase/server", () => ({
+  createClient: async () => ({
+    from: (t: string) => builder(t),
+    rpc: async (name: string, args: unknown) => {
+      rpc(name, args);
+      return rpcResult;
+    },
+  }),
+}));
+
+import { advanceLoad, assignLoad, cancelLoad, setLoadBillingStatus, stepBackLoad } from "./loads";
+
+const form = (extra: Record<string, string> = {}) => {
+  const f = new FormData();
+  for (const [k, v] of Object.entries({ id: LOAD, updated_at: UPDATED, returnTo: "/loads?id=" + LOAD + "&status=1", room_id: ROOM, ...extra })) f.set(k, v);
+  return f;
+};
+/** The load_list row the status actions read first. */
+const current = (tz: string | null = "America/Denver") => ({
+  data: { id: LOAD, status: "assigned", billing_status: "not_ready", driver_id: DRIVER, truck_id: "t", delivered_at: null, updated_at: UPDATED, current_stop_tz: tz },
+  error: null,
+});
+
+beforeEach(() => {
+  enabledModules = ["loads", "accounting"];
+  accountingEdit = true;
+  tableResults = {};
+  rpcResult = { data: "en_route_to_shipper", error: null };
+  rpc.mockClear();
+  audit.mockClear();
+  redirect.mockClear();
+  revalidatePath.mockClear();
+  eqCalls.length = 0;
+});
+
+describe("advanceLoad", () => {
+  it("F3: a terminated driver or archived unit is a form error, not a field the dialog does not have", async () => {
+    for (const [message, details] of [["driver_inactive", "driver_id"], ["asset_archived", "truck_id"], ["asset_archived", "trailer_id"], ["invalid_choice", "driver_id"]]) {
+      tableResults.load_list = [current()];
+      rpcResult = { data: null, error: { code: "P0001", message, details } };
+      const res = await advanceLoad({}, form());
+      expect(res).toMatchObject({ error: message });
+      expect(res.fieldErrors).toBeUndefined();
+    }
+  });
+
+  it("time codes stay on at_local, time_too_old included", async () => {
+    for (const message of ["time_in_future", "time_before_previous", "time_too_old"]) {
+      tableResults.load_list = [current()];
+      rpcResult = { data: null, error: { code: "P0001", message } };
+      expect(await advanceLoad({}, form({ at_local: "2026-11-16T08:00" }))).toMatchObject({ fieldErrors: { at_local: message } });
+    }
+  });
+
+  it("A1-1: time_before_previous carries the limit the database names (at_limit), only when it is an instant", async () => {
+    tableResults.load_list = [current()];
+    rpcResult = { data: null, error: { code: "P0001", message: "time_before_previous", details: "2026-11-14T21:32:10.250Z" } };
+    const res = await advanceLoad({}, form({ at_local: "2026-11-14T09:00" }));
+    expect(res).toMatchObject({ fieldErrors: { at_local: "time_before_previous" }, values: { at_local: "2026-11-14T09:00", at_limit: "2026-11-14T21:32:10.250Z" } });
+    for (const details of [null, "", "yesterday", "2026-02-30T10:00:00Z"]) {
+      tableResults.load_list = [current()];
+      rpcResult = { data: null, error: { code: "P0001", message: "time_before_previous", details } };
+      const r = await advanceLoad({}, form({ at_local: "2026-11-14T09:00" }));
+      expect(r.fieldErrors).toEqual({ at_local: "time_before_previous" });
+      expect(r.values?.at_limit).toBeUndefined();
+    }
+  });
+
+  it("F4: at_local is read in the current stop's zone from the server, in the session's room", async () => {
+    tableResults.load_list = [current("America/Denver")];
+    await expect(advanceLoad({}, form({ at_local: "2026-11-16T08:00" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(rpc).toHaveBeenCalledWith("advance_load", { p_org: ROOM, p_load_id: LOAD, p_expected_updated_at: UPDATED, p_at: "2026-11-16T15:00:00.000Z" });
+    const roomFilters = eqCalls.filter(([c]) => c === "organization_id");
+    expect(roomFilters.length).toBeGreaterThan(0);
+    expect(roomFilters.every(([, v]) => v === ROOM)).toBe(true);
+  });
+
+  it("F4: a posted at_tz equal to the stop's zone is accepted; a different one is invalid_input", async () => {
+    tableResults.load_list = [current("America/Denver")];
+    await expect(advanceLoad({}, form({ at_local: "2026-11-16T08:00", at_tz: "America/Denver" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    tableResults.load_list = [current("America/Denver")];
+    rpc.mockClear();
+    expect(await advanceLoad({}, form({ at_local: "2026-11-16T08:00", at_tz: "America/New_York" }))).toMatchObject({ error: "invalid_input" });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("F4: without a current stop the room's zone is used", async () => {
+    tableResults.load_list = [current(null)];
+    await expect(advanceLoad({}, form({ at_local: "2026-11-16T09:00" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(rpc).toHaveBeenCalledWith("advance_load", expect.objectContaining({ p_at: "2026-11-16T15:00:00.000Z" }));
+  });
+
+  it("F4: both at and at_local is invalid_input; a malformed or calendar-invalid at is a field error", async () => {
+    expect(await advanceLoad({}, form({ at: "2026-11-16T15:00:00.000Z", at_local: "2026-11-16T08:00" }))).toMatchObject({ error: "invalid_input" });
+    expect(await advanceLoad({}, form({ at: "2026-02-30T15:00:00Z" }))).toMatchObject({ fieldErrors: { at_local: "invalid" } });
+    expect(await advanceLoad({}, form({ at: "2026-11-16T15:00" }))).toMatchObject({ fieldErrors: { at_local: "invalid" } });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("a time the clocks skip in the stop's zone is nonexistent_time", async () => {
+    tableResults.load_list = [current("America/Chicago")];
+    expect(await advanceLoad({}, form({ at_local: "2027-03-14T02:30" }))).toMatchObject({ fieldErrors: { at_local: "nonexistent_time" } });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+});
+
+describe("the other status dialogs (F3)", () => {
+  it("step back: a crew refusal from the database (a race) carries the way out (review 3, Minor 3)", async () => {
+    for (const [message, code] of [["driver_inactive", "back_driver_inactive"], ["asset_archived", "back_asset_archived"]]) {
+      tableResults.load_list = [current()];
+      rpcResult = { data: null, error: { code: "P0001", message, details: "driver_id" } };
+      const res = await stepBackLoad({}, form({ note: "Wrong" }));
+      expect(res).toMatchObject({ error: code });
+      expect(res.fieldErrors).toBeUndefined();
+    }
+  });
+
+  it("A1 fix round 1, ruling 2: billing_started from the database (a race) reads by who is acting", async () => {
+    const refuse = async (billing: string) => {
+      tableResults.load_list = [current(), { data: { billing_status: billing }, error: null }];
+      rpcResult = { data: null, error: { code: "P0001", message: "billing_started" } };
+      return stepBackLoad({}, form({ note: "Wrong" }));
+    };
+    expect(await refuse("ready_to_bill")).toMatchObject({ error: "billing_started_can_reset" });
+    expect(await refuse("paid")).toMatchObject({ error: "billing_started" }); // paid: nobody can reset it
+    accountingEdit = false;
+    expect(await refuse("ready_to_bill")).toMatchObject({ error: "billing_started" });
+    enabledModules = ["loads"];
+    expect(await refuse("billed")).toMatchObject({ error: "billing_switched_off_locked" });
+    // The billing status after the refusal cannot be read: the right alone decides.
+    accountingEdit = true;
+    enabledModules = ["loads", "accounting"];
+    tableResults.load_list = [current(), { data: null, error: { message: "boom" } }];
+    rpcResult = { data: null, error: { code: "P0001", message: "billing_started" } };
+    expect(await stepBackLoad({}, form({ note: "Wrong" }))).toMatchObject({ error: "billing_started_can_reset" });
+  });
+
+  it("cancel and billing show a crew-addressed refusal as the form error", async () => {
+    for (const run of [
+      () => cancelLoad({}, form({ note: "Gone" })),
+      () => setLoadBillingStatus({}, form({ to: "ready_to_bill" })),
+    ]) {
+      tableResults.load_list = [current()];
+      rpcResult = { data: null, error: { code: "P0001", message: "driver_inactive", details: "driver_id" } };
+      const res = await run();
+      expect(res).toMatchObject({ error: "driver_inactive" });
+      expect(res.fieldErrors).toBeUndefined();
+    }
+  });
+
+  it("note_required stays on the note", async () => {
+    tableResults.load_list = [current()];
+    rpcResult = { data: null, error: { code: "P0001", message: "note_required" } };
+    expect(await stepBackLoad({}, form({ note: "" }))).toMatchObject({ fieldErrors: { note: "note_required" } });
+  });
+});
+
+describe("assignLoad", () => {
+  it("a malformed updated_at is invalid_input before any read or call", async () => {
+    expect(await assignLoad({}, form({ updated_at: "yesterday", driver_id: DRIVER }))).toMatchObject({ error: "invalid_input" });
+    expect(await assignLoad({}, form({ updated_at: "2026-02-30T10:00:00Z", driver_id: DRIVER }))).toMatchObject({ error: "invalid_input" });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("keeps the crew refusals on the crew fields", async () => {
+    rpcResult = { data: null, error: { code: "P0001", message: "asset_archived", details: "truck_id" } };
+    expect(await assignLoad({}, form({ driver_id: DRIVER }))).toMatchObject({ fieldErrors: { truck_id: "asset_archived" } });
+    rpcResult = { data: null, error: { code: "P0001", message: "stops_invalid", details: "route" } };
+    expect(await assignLoad({}, form({ driver_id: DRIVER }))).toMatchObject({ error: "stops_invalid" });
+  });
+});
+
+describe("assignLoad with the crew the load already has (polish A, item 8; fix round 1, ruling 1)", () => {
+  const TRUCK = "66666666-6666-4666-8666-666666666666";
+  const TRAILER = "77777777-7777-4777-8777-777777777777";
+  const crew = (patch: Record<string, unknown> = {}) => ({ data: { driver_id: DRIVER, truck_id: TRUCK, trailer_id: TRAILER, updated_at: UPDATED, ...patch }, error: null });
+  const posted = (extra: Record<string, string> = {}) => form({ driver_id: DRIVER, truck_id: TRUCK, trailer_id: TRAILER, ...extra });
+
+  it("the same crew with a driver terminated since: the function is called and driver_inactive lands on the driver field", async () => {
+    tableResults.load_list = [crew()];
+    rpcResult = { data: null, error: { code: "P0001", message: "driver_inactive", details: "driver_id" } };
+    expect(await assignLoad({}, posted())).toMatchObject({ fieldErrors: { driver_id: "driver_inactive" } });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(redirect).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("the same crew with the truck or the trailer archived since: asset_archived on that field", async () => {
+    for (const field of ["truck_id", "trailer_id"]) {
+      rpc.mockClear();
+      tableResults.load_list = [crew()];
+      rpcResult = { data: null, error: { code: "P0001", message: "asset_archived", details: field } };
+      expect(await assignLoad({}, posted())).toMatchObject({ fieldErrors: { [field]: "asset_archived" } });
+      expect(rpc).toHaveBeenCalledTimes(1);
+      expect(audit).not.toHaveBeenCalled();
+    }
+  });
+
+  it("an unchanged valid crew: one call, the dialog closes as after a save, no audit row; the before-read is room-bound", async () => {
+    tableResults.load_list = [crew()];
+    await expect(assignLoad({}, posted())).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledWith("assign_load", { p_org: ROOM, p_load_id: LOAD, p_expected_updated_at: UPDATED, p_driver_id: DRIVER, p_truck_id: TRUCK, p_trailer_id: TRAILER });
+    expect(audit).not.toHaveBeenCalled();
+    expect(revalidatePath).toHaveBeenCalled();
+    expect(redirect).toHaveBeenCalledTimes(1);
+    const roomFilters = eqCalls.filter(([c]) => c === "organization_id");
+    expect(roomFilters.length).toBeGreaterThan(0);
+    expect(roomFilters.every(([, v]) => v === ROOM)).toBe(true);
+  });
+
+  it("an empty crew on a load without one: one call, no audit row", async () => {
+    tableResults.load_list = [crew({ driver_id: null, truck_id: null, trailer_id: null })];
+    await expect(assignLoad({}, form({ driver_id: "", truck_id: "", trailer_id: "" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("a changed crew (any one unit): one call, one audit row", async () => {
+    for (const extra of [{ trailer_id: "" }, { truck_id: "" }, { driver_id: "" }, { trailer_id: "88888888-8888-4888-8888-888888888888" }] as Record<string, string>[]) {
+      rpc.mockClear();
+      audit.mockClear();
+      tableResults.load_list = [crew()];
+      await expect(assignLoad({}, posted(extra))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+      expect(rpc).toHaveBeenCalledTimes(1);
+      expect(audit).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("A1, addition 2: the audit row carries the crew before when it was read at the posted version", async () => {
+    tableResults.load_list = [crew()];
+    await expect(assignLoad({}, posted({ trailer_id: "" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(audit.mock.calls[0][0].payload).toEqual({ driver_id: DRIVER, truck_id: TRUCK, trailer_id: null, before: { driver_id: DRIVER, truck_id: TRUCK, trailer_id: TRAILER } });
+    audit.mockClear();
+    tableResults.load_list = [crew({ updated_at: "2026-11-16T15:05:00.000001+00:00" })];
+    await expect(assignLoad({}, posted({ trailer_id: "" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(audit.mock.calls[0][0].payload).not.toHaveProperty("before");
+  });
+
+  it("a stale form: the function answers stale_record", async () => {
+    tableResults.load_list = [crew({ updated_at: "2026-11-16T15:05:00.000001+00:00" })];
+    rpcResult = { data: null, error: { code: "P0001", message: "stale_record" } };
+    expect(await assignLoad({}, posted())).toMatchObject({ error: "stale_record" });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("when the before-crew is not known (failed read, or read at another version) the save is audited as before", async () => {
+    tableResults.load_list = [{ data: null, error: { message: "boom" } }];
+    await expect(assignLoad({}, posted())).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(audit).toHaveBeenCalledTimes(1);
+    rpc.mockClear();
+    audit.mockClear();
+    tableResults.load_list = [crew({ updated_at: "2026-11-16T15:05:00.000001+00:00" })];
+    await expect(assignLoad({}, posted())).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(audit).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("revalidation of the page the action came from (Phase 3, /live)", () => {
+  it("an action posted from /live revalidates /live as well as /loads", async () => {
+    tableResults.load_list = [current()];
+    await expect(advanceLoad({}, form({ returnTo: `/live?id=${LOAD}&status=1&layer=free` }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(revalidatePath.mock.calls.map((c) => c[0]).sort()).toEqual(["/live", "/loads"]);
+    expect(redirect).toHaveBeenCalledWith(`/live?id=${LOAD}&layer=free`);
+  });
+
+  it("from /loads it revalidates /loads once", async () => {
+    tableResults.load_list = [current()];
+    await expect(advanceLoad({}, form())).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(revalidatePath.mock.calls).toEqual([["/loads"]]);
+  });
+
+  it("another in-app page revalidates nothing extra: only /loads and /live are ever revalidated (final review A, Minor 9)", async () => {
+    for (const returnTo of ["/drivers?tab=all", "/settings/team", "/loads/other", "/live/x", "/"]) {
+      tableResults.load_list = [current()];
+      revalidatePath.mockClear();
+      await expect(advanceLoad({}, form({ returnTo }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+      expect(revalidatePath.mock.calls, returnTo).toEqual([["/loads"]]);
+    }
+  });
+
+  it("a hostile returnTo revalidates nothing extra", async () => {
+    for (const returnTo of ["https://evil.example/live", "//evil.example/live", "/\\evil.example", "javascript:alert(1)", ""]) {
+      tableResults.load_list = [current()];
+      revalidatePath.mockClear();
+      await expect(advanceLoad({}, form({ returnTo }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+      expect(revalidatePath.mock.calls).toEqual([["/loads"]]);
+    }
+  });
+});

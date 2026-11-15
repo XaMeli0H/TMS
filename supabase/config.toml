@@ -1,0 +1,91 @@
+# TMS local stack. Ports are 553xx so it can run next to KEPwise (543xx).
+project_id = "tms"
+
+[api]
+enabled = true
+port = 55321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 55322
+shadow_port = 55320
+health_timeout = "2m"
+major_version = 17
+
+[db.pooler]
+enabled = false
+port = 55329
+pool_mode = "transaction"
+default_pool_size = 20
+max_client_conn = 100
+
+[db.migrations]
+enabled = true
+
+[db.seed]
+enabled = false
+
+# Unneeded services are off to save Docker memory (see the db:start script).
+[studio]
+enabled = false
+port = 55323
+
+[inbucket]
+enabled = false
+port = 55324
+
+[realtime]
+enabled = false
+
+[edge_runtime]
+enabled = false
+
+[analytics]
+enabled = false
+port = 55327
+
+[storage]
+enabled = true
+file_size_limit = "50MiB"
+
+[auth]
+enabled = true
+site_url = "http://localhost:3200"
+additional_redirect_urls = ["http://localhost:3200"]
+jwt_expiry = 3600
+enable_refresh_token_rotation = true
+refresh_token_reuse_interval = 10
+enable_signup = false
+enable_anonymous_sign_ins = false
+minimum_password_length = 10
+
+[auth.email]
+# Turns the email provider on (GOTRUE_EXTERNAL_EMAIL_ENABLED); with `false` password
+# sign-in fails with "Email logins are disabled". Self sign-up stays off through
+# [auth] enable_signup = false (GOTRUE_DISABLE_SIGNUP).
+enable_signup = true
+# Hardening (Task 7, fix round 2). There is no email service, so whoever holds a
+# one-time link is signed in as that account: these stop a signed-in user from
+# moving the account to another address or changing its password on a stale
+# session without the mailbox. Invites, re-links and set-password do not depend
+# on them (accounts are created by the server; a link session is a recent login).
+# enable_confirmations: an address must be confirmed before password sign-in.
+enable_confirmations = true
+# double_confirm_changes: an email change needs confirmation from the old and the new address.
+double_confirm_changes = true
+# secure_password_change: changing a password needs a recent sign-in or reauthentication.
+secure_password_change = true
+# One-time codes and link tokens Auth mints (Task 7, fix round 3). The app never
+# shows them: the server mints one and verifies it at once (Continue, step 2).
+# otp_length: 10 is the largest Auth accepts (11 falls back to 6).
+# otp_expiry: two Auth requests (mint, verify), each capped by Auth's 10 s request
+# limit, so 20 s is the smallest lifetime that cannot fail in between.
+otp_length = 10
+otp_expiry = 20
+
+[auth.sms]
+# A signed-in user must not give themselves a confirmed phone (another sign-in
+# route) without the handset; the phone provider itself stays off.
+enable_confirmations = true

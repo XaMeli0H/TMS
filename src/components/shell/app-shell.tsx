@@ -1,0 +1,54 @@
+import "server-only";
+import type { ReactNode } from "react";
+import type { SessionContext } from "@/lib/auth/session";
+import { navFor } from "@/lib/shell/nav";
+import { createClient } from "@/lib/supabase/server";
+import type { RoomChoice } from "./room-switcher";
+import { Sidebar } from "./sidebar";
+
+/** A platform admin may enter any room; the list is short (one row per carrier), read in one ordered page. */
+const MAX_ROOMS = 200;
+
+async function roomChoices(s: SessionContext): Promise<RoomChoice[]> {
+  const own = s.memberships.map(({ organization: o }) => ({ id: o.id, name: o.name }));
+  if (!s.isPlatformAdmin) return own;
+  const supabase = await createClient();
+  const { data, error } = await supabase.from("organizations").select("id, name").is("archived_at", null).order("name").order("id").limit(MAX_ROOMS);
+  if (error) {
+    // The switcher is a convenience: without the list the admin keeps his own rooms.
+    console.error("[shell] room list failed:", error.message);
+    return own;
+  }
+  return data;
+}
+
+/**
+ * The approved shell (docs/design/approved-shell-loads-live.html): sidebar on the
+ * left, page on the right. Each page renders its own TopBar and, when a record
+ * is open, a DetailPanel.
+ */
+export async function AppShell({ session, navMode, navCookie, children }: { session: SessionContext; navMode: "full" | "rail"; navCookie?: string | null; children: ReactNode }) {
+  const rooms = await roomChoices(session);
+  const room = session.organization ? { id: session.organization.id, name: session.organization.name } : null;
+  return (
+    <div className="grid h-dvh grid-cols-[auto_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] bg-bg text-text">
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-40 focus:rounded-control focus:border focus:border-line focus:bg-raised focus:px-3 focus:py-2 focus:text-text focus:shadow-pop"
+      >
+        Skip to content
+      </a>
+      <Sidebar
+        groups={navFor(session)}
+        navMode={navMode}
+        navCookie={navCookie}
+        user={{ name: session.profile.full_name || session.email, email: session.email }}
+        room={room}
+        rooms={rooms}
+      />
+      <main id="main" tabIndex={-1} className="flex min-h-0 min-w-0 flex-col focus:outline-none">
+        {children}
+      </main>
+    </div>
+  );
+}

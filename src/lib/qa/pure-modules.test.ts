@@ -1,0 +1,146 @@
+// Scanner: model, form and list modules stay importable from client
+// components and from the seed script (run by tsx), so they reach nothing
+// that is server-only.
+//
+// Pure modules: every src/lib/**/model.ts, form.ts and list.ts, plus the pure
+// files of src/lib/masterdata. Two rules:
+//   1. none of their own imports, type-only ones included, names a server-only
+//      module (a file with `import "server-only"`, or next/headers, next/cache);
+//   2. following value imports transitively never reaches one. Type-only
+//      imports further down are erased and are not followed (Phase 0's
+//      module-access.ts takes its session type that way on purpose).
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join, normalize } from "node:path";
+import ts from "typescript";
+
+const EXTRA_PURE = [
+  "src/lib/masterdata/expiry.ts",
+  "src/lib/masterdata/pg-errors.ts",
+  "src/lib/masterdata/diff.ts",
+  "src/lib/masterdata/types.ts",
+  // Phase 3 Task 5: the seed (tsx) runs the sync with its own service client.
+  "src/lib/telematics/sync-core.ts",
+  "src/lib/telematics/secret-store.ts",
+  "src/lib/telematics/sync-plan.ts",
+  // Phase 3 Task 6: the settings screen's client components import it.
+  "src/lib/telematics/settings.ts",
+];
+/** Files of src/lib/loads that are server-only by design. */
+const LOADS_SERVER_ONLY = new Set(["queries.ts", "totals.ts"]);
+const SERVER_PACKAGES = new Set(["server-only", "next/headers", "next/cache"]);
+
+type Read = (path: string) => string | null;
+type Edge = { spec: string; typeOnly: boolean };
+
+function imports(file: string, text: string): Edge[] {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const out: Edge[] = [];
+  for (const st of sf.statements) {
+    if (ts.isImportDeclaration(st) && ts.isStringLiteral(st.moduleSpecifier)) {
+      const c = st.importClause;
+      const named = c?.namedBindings && ts.isNamedImports(c.namedBindings) ? c.namedBindings.elements : null;
+      const typeOnly = !!c && (c.isTypeOnly || (!c.name && !!named && named.length > 0 && named.every((e) => e.isTypeOnly)));
+      out.push({ spec: st.moduleSpecifier.text, typeOnly });
+    } else if (ts.isExportDeclaration(st) && st.moduleSpecifier && ts.isStringLiteral(st.moduleSpecifier)) {
+      out.push({ spec: st.moduleSpecifier.text, typeOnly: st.isTypeOnly });
+    }
+  }
+  return out;
+}
+
+/** A project file for `spec` imported from `from`, or null for a package. */
+function resolve(spec: string, from: string, read: Read): string | null {
+  let base: string;
+  if (spec.startsWith("@/")) base = `src/${spec.slice(2)}`;
+  else if (spec.startsWith(".")) base = normalize(join(dirname(from), spec)).split("\\").join("/");
+  else return null;
+  for (const c of [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`, `${base}/index.tsx`]) if (/\.tsx?$/.test(c) && read(c) !== null) return c;
+  return null;
+}
+
+const isServerOnly = (text: string) => /^\s*import\s+["']server-only["'];?/m.test(text);
+
+function purityViolations(entry: string, read: Read): string[] {
+  const out: string[] = [];
+  const text = read(entry);
+  if (text === null) return [`${entry}: missing`];
+  const serverTarget = (spec: string, from: string): string | null => {
+    if (SERVER_PACKAGES.has(spec)) return spec;
+    const r = resolve(spec, from, read);
+    return r && isServerOnly(read(r)!) ? r : null;
+  };
+  for (const e of imports(entry, text)) {
+    const s = serverTarget(e.spec, entry);
+    if (s) out.push(`${entry} imports ${e.typeOnly ? "(type) " : ""}${s}`);
+  }
+  const seen = new Set<string>([entry]);
+  const walk = (file: string, path: string[]) => {
+    for (const e of imports(file, read(file)!)) {
+      if (e.typeOnly) continue;
+      const s = serverTarget(e.spec, file);
+      if (s) {
+        if (file !== entry) out.push(`${[...path, file].join(" → ")} → ${s}`);
+        continue;
+      }
+      const r = resolve(e.spec, file, read);
+      if (r && !seen.has(r)) {
+        seen.add(r);
+        walk(r, [...path, file]);
+      }
+    }
+  };
+  walk(entry, []);
+  return [...new Set(out)];
+}
+
+function pureModules(dir = "src/lib", out: string[] = []): string[] {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, e.name).split("\\").join("/");
+    if (e.isDirectory()) pureModules(full, out);
+    else if (/^(model|form|list)\.ts$/.test(e.name)) out.push(full);
+    // Every module of src/lib/loads is pure except the server-only ones by design (review P5).
+    else if (dir === "src/lib/loads" && /\.ts$/.test(e.name) && !/\.test\.ts$/.test(e.name) && !LOADS_SERVER_ONLY.has(e.name)) out.push(full);
+  }
+  return out;
+}
+
+const disk: Read = (p) => (existsSync(p) ? readFileSync(p, "utf8") : null);
+
+describe("the scanner itself (non-vacuity)", () => {
+  const files: Record<string, string> = {
+    "src/lib/x/server.ts": 'import "server-only";\nexport interface T { a: string }\nexport const v = 1;\n',
+    "src/lib/x/pure.ts": "export const p = 1;\n",
+    "src/lib/x/via.ts": 'import { v } from "./server";\nexport const w = v;\n',
+    "src/lib/x/typevia.ts": 'import type { T } from "./server";\nexport const t = (x: T) => x;\n',
+    "src/lib/x/model.ts": 'import type { T } from "@/lib/x/server";\nexport type M = T;\n',
+    "src/lib/x/list.ts": 'import { w } from "./via";\nexport const l = w;\n',
+    "src/lib/x/form.ts": 'import { t } from "./typevia";\nimport { p } from "./pure";\nexport const f = [t, p];\n',
+    "src/lib/x/headers.ts": 'import { cookies } from "next/headers";\nexport const c = cookies;\n',
+  };
+  const read: Read = (p) => files[p] ?? null;
+
+  it("flags a direct type-only import of a server-only module", () => {
+    expect(purityViolations("src/lib/x/model.ts", read)).toEqual(["src/lib/x/model.ts imports (type) src/lib/x/server.ts"]);
+  });
+  it("flags a value import that reaches one transitively", () => {
+    expect(purityViolations("src/lib/x/list.ts", read)).toEqual(["src/lib/x/list.ts → src/lib/x/via.ts → src/lib/x/server.ts"]);
+  });
+  it("flags next/headers", () => {
+    expect(purityViolations("src/lib/x/headers.ts", read)).toHaveLength(1);
+  });
+  it("does not follow erased type imports further down", () => {
+    expect(purityViolations("src/lib/x/form.ts", read)).toEqual([]);
+  });
+});
+
+describe("pure modules", () => {
+  it("model, form and list modules reach nothing server-only", () => {
+    const entries = [...pureModules(), ...EXTRA_PURE];
+    expect(entries).toEqual(expect.arrayContaining(["src/lib/masterdata/form.ts", "src/lib/masterdata/list.ts", "src/lib/trucks/model.ts"]));
+    // Every file under src/lib/loads except the server-only ones by design (review P5).
+    expect(entries).toEqual(expect.arrayContaining(["src/lib/loads/status-machine.ts", "src/lib/loads/billing.ts", "src/lib/loads/validate.ts", "src/lib/loads/miles.ts"]));
+    expect(entries).not.toContain("src/lib/loads/queries.ts");
+    const bad = entries.flatMap((f) => purityViolations(f, disk));
+    expect(bad, "Move the type into a pure file (e.g. src/lib/masterdata/types.ts).").toEqual([]);
+  });
+});

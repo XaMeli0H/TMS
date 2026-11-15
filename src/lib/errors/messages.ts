@@ -1,0 +1,194 @@
+// English sentence for each ActionError code. Later modules add their own codes here.
+
+const GENERIC = "Something went wrong. Try again.";
+
+const MESSAGES: Record<string, string> = {
+  unauthenticated: "Your session has ended. Sign in again.",
+  session_unavailable: "We could not check your session right now. Try again in a moment.",
+  forbidden: "You don't have access to this.",
+  // True for a person never invited, deactivated, or whose company was archived (fix round 1, ruling 2; as the no-room page).
+  no_room: "You have no active company. Ask your company's admin for access.",
+  not_found: "This record no longer exists.",
+  invalid_input: "Some fields are not valid. Check them and try again.",
+  stale_record: "Someone else changed this record. Reload it and try again.",
+  // The form was opened in another room than the session's (another tab switched company).
+  room_changed: "You switched company in another tab. Reload this page.",
+  conflict: "This conflicts with an existing record.",
+  // The write before the audit insert has already happened; say so honestly.
+  audit_failed: "The change was saved but not recorded in the history. Tell your admin.",
+  last_owner: "A company needs at least one active owner.",
+  grant_ceiling: "You can only give access you have yourself.",
+  self_demote: "You can't reduce your own access.",
+  // Fix round 1, ruling 4: one's own module rights are locked (the form says the same).
+  self_rights: "You can't change your own rights.",
+  link_expired: "This link has expired. Ask your admin for a new one.",
+  save_failed: "We could not save that. Try again.",
+  // Team and company settings (Task 7).
+  owner_only: "Only an owner can change an owner or make someone an owner.",
+  cannot_deactivate_self: "You can't deactivate yourself.",
+  member_inactive: "This member is deactivated. Activate them first.",
+  already_member: "This person is already on the team. Find them in the list.",
+  invite_failed: "We could not create the invite. Try again.",
+  invite_not_pending: "A new link can't be made for this person here. Ask the platform administrator if they can't sign in.",
+  name_required: "Enter the person's name.",
+  name_too_long: "Keep the name under 120 characters.",
+  title_too_long: "Keep the title under 80 characters.",
+  company_name_required: "Enter the company name.",
+  company_name_too_long: "Keep the company name under 120 characters.",
+  invalid_timezone: "Choose a time zone from the list.",
+  // Task 7, fix round 1.
+  invite_unavailable: "This email can't be invited from this room. Ask the platform administrator to add this person.",
+  invite_platform_admin: "This is a platform administrator's account. Platform administrators enter every company without being added.",
+  invite_existing_account: "An account with this email already exists. Tick Add existing account to add it to this company.",
+  invite_account_mismatch: "This account's email no longer matches the invited address. It can't be added or re-linked from here.",
+  invite_retry: "Something changed while this was being saved. Try again.",
+  invite_pending_elsewhere: "Another company's invite for this email is not finished yet. Try again later.",
+  record_changed: "This was changed by someone else. Reload and try again.",
+  // Platform rooms (Task 8).
+  room_name_required: "Enter the room name.",
+  room_name_too_long: "Keep the room name under 120 characters.",
+  room_archived: "This room is archived. Restore it to enter it.",
+  // The platform admin's version of audit_failed: there is no admin above them to tell.
+  platform_audit_failed: "The change was saved but could not be recorded in the history. The server log has the details.",
+  // ── Phase 1 Task 1: master-data field codes (parseForm, fieldErrorFromPg) ──
+  required: "Required.",
+  too_long: "Too long.",
+  invalid: "Check this value.",
+  invalid_state: "Use a 2-letter US state code.",
+  invalid_email: "Enter a valid email.",
+  invalid_phone: "Enter a valid US phone number, like 312-555-0100.",
+  invalid_zip: "Use a 5-digit ZIP or ZIP+4.",
+  invalid_vin: "A VIN has 17 letters and digits, without I, O or Q.",
+  invalid_date: "Enter a real date.",
+  out_of_range: "Out of range.",
+  duplicate: "Already used by another record in your company.",
+  restore_duplicate: "Another active record already uses this number. Change or archive it first, then restore.",
+  too_many_rows: "Too many rows to export. Narrow the list with filters and try again.",
+  // ── end Phase 1 Task 1 ──
+  // ── Phase 1 Task 3: drivers and teams ──
+  before_hire: "Must be on or after the hire date.",
+  invalid_choice: "Choose one of the listed options.",
+  restore_duplicate_name: "Another active team already uses this name. Rename or archive it first, then restore.",
+  // ── end Phase 1 Task 3 ──
+  // ── Phase 1 Task 5: customers ──
+  restore_duplicate_mc: "Another active customer already uses this MC number. Change or archive it first, then restore.",
+  // ── end Phase 1 Task 5 ──
+  // ── Phase 1 Task 6: places ──
+  coordinates_incomplete: "Enter both latitude and longitude, or neither.",
+  geocoder_off: "Address lookup is off. Enter coordinates by hand.",
+  geocode_no_match: "No match for this address.",
+  // ── end Phase 1 Task 6 ──
+  // ── Phase 2 Task 2: loads (validate, form, status machine, billing) ──
+  pickup_required: "Add at least one pickup.",
+  delivery_required: "Add at least one delivery.",
+  first_stop_pickup: "The first stop must be a pickup.",
+  last_stop_delivery: "The last stop must be a delivery.",
+  window_end_before_start: "The window ends before it starts.",
+  stops_out_of_order: "Stops must be in time order.",
+  nonexistent_time: "This time does not exist that day because the clocks change.",
+  invalid_money: "Enter a dollar amount such as 1,250.00.",
+  too_many_stops: "A load can have up to 20 stops.",
+  too_many_charges: "A load can have up to 20 charges.",
+  stop_locked: "This stop has been reached already. It cannot be moved, removed or changed to another place.",
+  time_in_future: "This time is in the future.",
+  // Without the limit; with it the status dialog says "… earlier than the previous step (Sat 11/14 15:32)." (stepTimeMessage).
+  time_before_previous: "This time is earlier than the previous step on this load.",
+  // Returned by the status machine and billing too; wording from the Phase 2 plan (Task 3 step 4).
+  crew_required: "Assign a driver and a truck first.",
+  no_next_step: "There is no next step for this load.",
+  no_previous_step: "There is no step to go back to.",
+  billing_started: "Billing has started for this load. Ask accounting to reset it first.",
+  not_delivered: "Billing status changes after delivery.",
+  invalid_transition: "This change is not allowed.",
+  // Shared with Phase 1 equipment (another branch); merge keeps one key each.
+  driver_inactive: "This driver is terminated or archived.",
+  asset_archived: "This unit is archived.",
+  // ── end Phase 2 Task 2 ──
+  // ── Phase 1 Task 4: equipment assignments ──
+  asset_taken: "This unit is with another driver. Confirm take over to move it.",
+  // driver_inactive and asset_archived: one key each, defined in the Phase 2 block above.
+  assignment_conflict: "This driver's equipment changed at the same moment. Reload and try again.",
+  // ── end Phase 1 Task 4 ──
+  // ── Phase 2 Task 3: load functions and their database rules ──
+  // crew_required, no_next_step, no_previous_step, billing_started, not_delivered, invalid_transition,
+  // driver_inactive and asset_archived: defined above with the brief's wording.
+  // Also said for a stop id posted twice or not of this load, and for more than 20 stops (fix round 1).
+  stops_invalid: "Check the stops: each stop once, a pickup first, a delivery last, at most 20.",
+  time_too_old: "This time is too far in the past.",
+  charges_locked: "Charges are locked once the load is billed.",
+  note_required: "Add a note.",
+  // Fix wave E-5: the cancel dialog's note_required, under a field labelled Reason.
+  reason_required: "Add a reason.",
+  // Fix wave E-3: `?id=` that names no load of this room (missing, another company's, malformed): one sentence for all.
+  load_not_found: "This load was not found. It may have been removed, or it belongs to another company.",
+  not_cancellable: "Delivered or cancelled loads cannot be cancelled.",
+  load_cancelled: "Cancelled loads cannot be changed.",
+  // ── end Phase 2 Task 3 ──
+  // ── Phase 2 Task 5: picker searches ──
+  search_failed: "Could not search. Try again.",
+  // ── end Phase 2 Task 5 ──
+  // ── Phase 3 Task 5: telematics sync (stored as last_error, built from the code, never from a provider) ──
+  telematics_auth: "Samsara did not accept the token. Create a new read-only API token and paste it here.",
+  telematics_licence: "Samsara data is not licensed, or the token lacks access.",
+  telematics_rate_limited: "Samsara asked us to slow down. The next sync waits and tries again.",
+  telematics_unavailable: "Samsara is not answering. The next sync will try again.",
+  telematics_bad_response: "Samsara sent an answer we could not read.",
+  telematics_no_token: "Paste a Samsara API token to connect.",
+  telematics_internal: "The sync failed. The next sync will try again.",
+  // Phase 3 Task 6 ruling 3: the manual 20-second window (a refused "Sync now").
+  telematics_cooldown: "Synced a moment ago. Try again in a few seconds.",
+  telematics_cooldown_tried: "Tried a moment ago. Try again in a few seconds.",
+  // ── end Phase 3 Task 5 ──
+  // ── Phase 3 Task 6: Settings → Telematics ──
+  invalid_region: "Choose a Samsara region.",
+  invalid_token: "Paste the token exactly as Samsara shows it.",
+  telematics_wait: "Samsara asked us to wait. Try again later.",
+  telematics_running: "A sync is running. Try again in a moment.",
+  // Polish A, item 5: the Trucks section's own sentence for an internal failure (not the sync's).
+  telematics_trucks_internal: "Could not load the vehicle list. Reload the page to try again.",
+  // Stream P, P-3: a reload does not make Samsara answer.
+  telematics_trucks_unavailable: "Could not load the vehicle list. Samsara is not answering.",
+  telematics_trucks_disabled: "Turn the connection on to load the vehicle list.",
+  // Fix round 1: who cannot edit cannot turn it on (ruling 4); no Trucks sentence speaks of the next sync (ruling 5).
+  telematics_trucks_disabled_view: "The connection is turned off.",
+  telematics_trucks_rate_limited: "Could not load the vehicle list. Samsara is limiting requests. Try again in a minute.",
+  telematics_trucks_provider_error: "Could not load the vehicle list. Samsara returned an error.",
+  telematics_disabled: "Turn on the connection and save it first.",
+  telematics_not_configured: "Save the connection first.",
+  telematics_stale_claim: "The settings changed while this sync ran, so its result was not kept. Sync again.",
+  telematics_token_save_failed: "The settings were saved, but the token was not. Paste it again and save.",
+  telematics_token_remove_failed: "The token could not be removed. Try again.",
+  // Stream P, fix round 1, ruling 2: the removal turned Samsara off before the token delete failed.
+  telematics_token_remove_failed_turned_off: "The token could not be removed. Samsara was turned off. Try again.",
+  // Fix round 1, ruling 2: a token paste always resets, so that is the way out.
+  telematics_reset_failed: "The change was saved, but the sync state could not be cleared. Paste the token again and save.",
+  // Fix round 1, ruling 1: Test rests 15 seconds per room.
+  telematics_test_cooldown: "A test just ran. Try again in a few seconds.",
+  telematics_test_unavailable: "Samsara is not answering.",
+  telematics_test_rate_limited: "Samsara is limiting requests. Try again in a minute.",
+  telematics_test_internal: "Samsara returned an error.",
+  telematics_token_required: "Paste a Samsara API token to turn Samsara on.",
+  // ── end Phase 3 Task 6 ──
+  // ── Fix wave W2: archiving crew that is on an active load (the confirmation names the load itself) ──
+  driver_on_active_load: "This driver is on an active load. Reassign the load first.",
+  truck_on_active_load: "This truck is on an active load. Reassign the load first.",
+  trailer_on_active_load: "This trailer is on an active load. Reassign the load first.",
+  // ── end fix wave W2 ──
+  // ── Exploratory fix wave, stream A1: a step back refused by the crew in a race, and billing's wording ──
+  back_driver_inactive: "This driver is terminated or archived. Make the driver active again, or change the driver, before stepping back.",
+  back_asset_archived: "This unit is archived. Restore the archived truck or trailer, or change the crew, before stepping back.",
+  billing_started_can_reset: "Billing has started for this load. Reset billing to change it.",
+  billing_switched_off_locked: "Billing is switched off for this company. Turn Accounting back on to change this load.",
+  // ── end stream A1 ──
+  // ── Fix wave D: a VIN is one vehicle (the unique keys trucks_vin_active_key, trailers_vin_active_key) ──
+  vin_taken_truck: "Another truck has this VIN.",
+  vin_taken_trailer: "Another trailer has this VIN.",
+  restore_duplicate_vin_truck: "Another active truck already uses this VIN. Change or archive it first, then restore.",
+  restore_duplicate_vin_trailer: "Another active trailer already uses this VIN. Change or archive it first, then restore.",
+  // ── end fix wave D ──
+};
+
+/** Sentence for `code`; an unknown code gets the generic sentence. */
+export function errorMessage(code: string): string {
+  return Object.hasOwn(MESSAGES, code) ? MESSAGES[code] : GENERIC;
+}

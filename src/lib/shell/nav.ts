@@ -1,0 +1,77 @@
+// Sidebar menu of a session (spec 5.3, 5.7). Pure, safe to import from client components.
+import type { IconName } from "@/components/ui/icon";
+import { hasModuleAccess } from "@/lib/auth/module-access";
+import type { SessionContext } from "@/lib/auth/session";
+import { MODULES, type ModuleDef, type ModuleKey } from "@/lib/rights/modules";
+import { parseNavMode } from "./choices";
+
+export interface NavItem {
+  key: ModuleKey | "platform" | "settings";
+  label: string;
+  href: string;
+  icon: IconName;
+  count?: number;
+}
+
+export interface NavGroup {
+  key: string;
+  label: string;
+  items: NavItem[];
+}
+
+/** Module groups in menu order (the mockup's labels). The catalogue's "settings" group has no landing page of its own. */
+const MODULE_GROUPS: { key: ModuleDef["group"]; label: string }[] = [
+  { key: "operations", label: "Operations" },
+  { key: "fleet", label: "Fleet" },
+  { key: "company", label: "Company" },
+  { key: "backOffice", label: "Back office" },
+];
+
+/**
+ * Only modules that are built, enabled in the active room and accessible to
+ * the session; no placeholder items (spec 5.3). A "Platform" group for platform
+ * admins; "Settings" always, last. `modules` defaults to the real catalogue;
+ * tests pass their own.
+ */
+export function navFor(s: SessionContext, modules: readonly ModuleDef[] = MODULES): NavGroup[] {
+  const room = s.organization;
+  const visible = (m: ModuleDef): m is ModuleDef & { href: string } =>
+    room !== null && m.built && m.href !== null && room.enabled_modules.includes(m.key) && hasModuleAccess(s, m.key, "view");
+
+  const groups: NavGroup[] = [];
+  for (const g of MODULE_GROUPS) {
+    const items = modules
+      .filter((m) => m.group === g.key)
+      .filter(visible)
+      .map((m): NavItem => ({ key: m.key, label: m.label, href: m.href, icon: m.icon as IconName }));
+    if (items.length > 0) groups.push({ key: g.key, label: g.label, items });
+  }
+  if (s.isPlatformAdmin) {
+    groups.push({ key: "platform", label: "Platform", items: [{ key: "platform", label: "Rooms", href: "/platform/rooms", icon: "building" }] });
+  }
+  groups.push({ key: "settings", label: "Settings", items: [{ key: "settings", label: "Settings", href: "/settings/profile", icon: "settings" }] });
+  return groups;
+}
+
+/**
+ * The top bar's neutral "Platform admin view" pill: a platform admin inside a
+ * room he is not a member of (the session has the room but no member row).
+ * Inside a room where he is also a member, or with no room, no pill.
+ */
+export function isPlatformView(s: Pick<SessionContext, "isPlatformAdmin" | "organization" | "member">): boolean {
+  return s.isPlatformAdmin && s.organization !== null && s.member === null;
+}
+
+/** Pages that open with the rail when the user has not chosen a menu mode (spec 5.7: the live map). */
+const RAIL_BY_DEFAULT = ["/live"];
+
+/**
+ * The sidebar mode for `pathname`: the saved cookie ("full" or "rail") wins;
+ * without one (or with an unknown value) the live map gets the rail and every
+ * other page the full menu.
+ */
+export function navModeFor(pathname: string, cookie: string | undefined): "full" | "rail" {
+  const saved = parseNavMode(cookie);
+  if (saved) return saved;
+  return RAIL_BY_DEFAULT.some((p) => pathname === p || pathname.startsWith(`${p}/`)) ? "rail" : "full";
+}

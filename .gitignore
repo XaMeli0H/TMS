@@ -1,6 +1,8 @@
 node_modules
 .next
-.env*.local
+# Every env file holds secrets; only the empty example is tracked.
+.env*
+!.env.example
 .DS_Store
 untitled folder/
 .superpowers/
@@ -10,3 +12,6 @@ playwright-report/
 tsconfig.tsbuildinfo
 supabase/.temp/
 supabase/.branches/
+next-env.d.ts
+.claude/worktrees/
+.stack/

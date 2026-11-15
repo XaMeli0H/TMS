@@ -1,0 +1,263 @@
+"use client";
+
+import Link from "next/link";
+import { unstable_rethrow, useRouter } from "next/navigation";
+import { useEffect, useState, useTransition } from "react";
+import { RoomIdField, useRoomId } from "@/components/shell/room-scope";
+import { Button, buttonClass } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Field } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
+import { SubmitButton } from "@/components/ui/submit-button";
+import { useFormAction } from "@/components/ui/use-form-action";
+import { errorCode } from "@/lib/actions/action-error";
+import { inviteMember, setMemberActive, updateMember, type InviteResult, type UpdateMemberResult } from "@/lib/actions/team";
+import { errorMessage } from "@/lib/errors/messages";
+import { numberedRefusal } from "@/lib/forms/refusal";
+import type { ModuleAccess, ModuleKey } from "@/lib/rights/modules";
+import type { LevelChoice } from "@/lib/team/rules";
+import { InviteLink, LINK_NOTE } from "./invite-link";
+import { RightsMatrix, type MatrixRow } from "./rights-matrix";
+
+type Allowed = Record<ModuleKey, Record<LevelChoice, boolean>>;
+
+/**
+ * A form action's result, numbered. React resets the form after every action,
+ * which unchecks the matrix's radios in the DOM while their state stays; keying
+ * the matrix by `round` re-renders it from state after each submit.
+ */
+type Round<R> = (R & { round: number }) | undefined;
+
+/** A thrown ActionError (the guard: signed out, no longer an admin) becomes a message in the form instead of an error page. */
+function caught<R extends { error?: string }>(action: (prev: unknown, form: FormData) => Promise<R>) {
+  return async (prev: Round<R>, form: FormData): Promise<Round<R>> => {
+    const round = (prev?.round ?? 0) + 1;
+    try {
+      // The previous state stays in the browser: it may hold a link, and the server needs none of it.
+      return { ...(await action(undefined, form)), round };
+    } catch (e) {
+      unstable_rethrow(e);
+      return { error: errorMessage(errorCode(e)), round } as Round<R>;
+    }
+  };
+}
+
+const submitInvite = caught<InviteResult>(inviteMember);
+const submitUpdate = caught<UpdateMemberResult>(updateMember);
+
+function FormError({ message }: { message?: string }) {
+  if (!message) return null;
+  return (
+    <p role="alert" className="m-0 rounded-control bg-pill-bg px-2.5 py-2 text-pill-fg">
+      {message}
+    </p>
+  );
+}
+
+/** Why the Owner box is or is not changeable, under the box. */
+export const OWNER_HINT = {
+  edit: "Owners have full access and can change other owners.",
+  fixed: "Only an owner can change who is an owner.",
+  self: "You can't remove your own owner flag.",
+} as const;
+
+/** Shown instead of the rights rows for an owner (p3): an owner's module rights do not apply. */
+export const OWNER_ACCESS_NOTE = "Owners have full access to every module.";
+/** Under one's own rights rows, which are locked (p3). */
+export const SELF_RIGHTS_NOTE = errorMessage("self_rights");
+
+/**
+ * Invite dialog body: email, name, title, the Owner box (only when
+ * `ownerAllowed`: an owner or a platform admin; the server decides again),
+ * rights. On success the form gives way to the one-time link (or a note when
+ * the person already has an account). Inputs are controlled, so they survive
+ * React's form reset after an error.
+ */
+export function InviteForm({ rows, allowed, closeHref, platform, ownerAllowed }: { rows: MatrixRow[]; allowed: Allowed; closeHref: string; platform: boolean; ownerAllowed: boolean }) {
+  const [state, action] = useFormAction(submitInvite, undefined, numberedRefusal(errorMessage));
+  const [email, setEmail] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [title, setTitle] = useState("");
+  const [access, setAccess] = useState<ModuleAccess>({});
+  const [isOwner, setIsOwner] = useState(false);
+  const [addExisting, setAddExisting] = useState(false);
+
+  if (state?.inviteLink || state?.notice) {
+    return (
+      <div className="flex flex-col gap-3">
+        <p className="m-0 text-text">
+          <span className="font-semibold">{fullName}</span> was added to the team.
+        </p>
+        {state.notice ? <p className="m-0 text-text2">{state.notice}</p> : null}
+        {state.inviteLink ? <InviteLink link={state.inviteLink} /> : null}
+        <div className="flex justify-end">
+          <Link href={closeHref} className={buttonClass("secondary")}>
+            Done
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  const fieldError = (f: InviteResult["field"]) => (state?.field === f ? state?.error : undefined);
+  return (
+    <form action={action} className="flex flex-col gap-3" noValidate>
+      <RoomIdField />
+      <p className="m-0 text-secondary text-muted">{LINK_NOTE}</p>
+      <FormError message={state?.error && !state.field ? state.error : undefined} />
+      <Field label="Email" name="email" error={fieldError("email")}>
+        <Input name="email" type="email" autoComplete="off" required maxLength={254} value={email} onChange={(e) => setEmail(e.target.value)} />
+      </Field>
+      <Field label="Full name" name="full_name" error={fieldError("fullName")}>
+        <Input name="full_name" autoComplete="off" required maxLength={120} value={fullName} onChange={(e) => setFullName(e.target.value)} />
+      </Field>
+      <Field label="Title" name="title" hint="Optional, for example Dispatcher." error={fieldError("title")}>
+        <Input name="title" autoComplete="off" maxLength={80} value={title} onChange={(e) => setTitle(e.target.value)} />
+      </Field>
+      <input type="hidden" name="module_access" value={JSON.stringify(access)} />
+      {ownerAllowed ? (
+        <div className="flex flex-col gap-1">
+          <input type="hidden" name="is_owner" value={String(isOwner)} />
+          <Checkbox key={state?.round ?? 0} label="Owner" checked={isOwner} onChange={(e) => setIsOwner(e.target.checked)} />
+          <p className="m-0 text-secondary text-muted">{OWNER_HINT.edit}</p>
+        </div>
+      ) : null}
+      {isOwner ? <p className="m-0 text-text2">{OWNER_ACCESS_NOTE}</p> : <RightsMatrix key={state?.round ?? 0} rows={rows} value={access} onChange={setAccess} allowed={allowed} />}
+      {platform ? (
+        <div className="flex flex-col gap-1">
+          <Checkbox key={state?.round ?? 0} name="add_existing" label="Add existing account" checked={addExisting} onChange={(e) => setAddExisting(e.target.checked)} />
+          <p className="m-0 text-secondary text-muted">Platform administrators only. Adds a person who already has an account: their password, sessions and links are reset, and the account stays locked until they set a new password with this link.</p>
+        </div>
+      ) : null}
+      <div className="flex justify-end gap-2">
+        <Link href={closeHref} className={buttonClass("secondary")}>
+          Cancel
+        </Link>
+        <SubmitButton>Invite</SubmitButton>
+      </div>
+    </form>
+  );
+}
+
+/**
+ * Edit dialog body for one member: title, owner flag, rights. `ownerChoice`:
+ * "edit" when the actor may change the flag, "fixed" when it is shown but
+ * locked, "self" for an owner's own row (locked: nobody gives up their own
+ * ownership). `locked` disables the whole form with a reason (an owner's row
+ * seen by a non-owner). `self`: the viewer's own row, whose rights are locked
+ * with a reason. An owner's rights rows give way to one line. On success it
+ * returns to the member's panel.
+ */
+export function MemberForm({
+  member,
+  rows,
+  allowed,
+  ownerChoice,
+  self,
+  locked,
+  closeHref,
+}: {
+  /** `updatedAt`: the row's version when the dialog opened; posted, so a concurrent change is not overwritten. */
+  member: { id: string; title: string | null; isOwner: boolean; moduleAccess: ModuleAccess; updatedAt: string };
+  rows: MatrixRow[];
+  allowed: Allowed;
+  ownerChoice: "edit" | "fixed" | "self";
+  self: boolean;
+  locked: string | null;
+  closeHref: string;
+}) {
+  const router = useRouter();
+  const [state, action] = useFormAction(submitUpdate, undefined, numberedRefusal(errorMessage));
+  const [title, setTitle] = useState(member.title ?? "");
+  const [isOwner, setIsOwner] = useState(member.isOwner);
+  const [access, setAccess] = useState<ModuleAccess>(member.moduleAccess);
+
+  useEffect(() => {
+    if (state?.saved) router.replace(closeHref, { scroll: false });
+  }, [state, router, closeHref]);
+
+  return (
+    <form action={action} className="flex flex-col gap-3">
+      {locked ? <p className="m-0 rounded-control bg-hover px-2.5 py-2 text-text2">{locked}</p> : null}
+      <FormError message={state?.error && state.field !== "title" ? state.error : undefined} />
+      <RoomIdField />
+      <input type="hidden" name="member_id" value={member.id} />
+      <input type="hidden" name="updated_at" value={member.updatedAt} />
+      <input type="hidden" name="is_owner" value={String(isOwner)} />
+      <input type="hidden" name="module_access" value={JSON.stringify(access)} />
+      <Field label="Title" name="title" error={state?.field === "title" ? state.error : undefined}>
+        <Input name="title" autoComplete="off" maxLength={80} value={title} onChange={(e) => setTitle(e.target.value)} disabled={!!locked} />
+      </Field>
+      <div className="flex flex-col gap-1">
+        <Checkbox key={state?.round ?? 0} label="Owner" checked={isOwner} onChange={(e) => setIsOwner(e.target.checked)} disabled={!!locked || ownerChoice !== "edit"} />
+        <p className="m-0 text-secondary text-muted">{OWNER_HINT[ownerChoice]}</p>
+      </div>
+      {isOwner ? (
+        <p className="m-0 text-text2">{OWNER_ACCESS_NOTE}</p>
+      ) : (
+        <>
+          {self ? <p className="m-0 text-secondary text-muted">{SELF_RIGHTS_NOTE}</p> : null}
+          {access.admin === "edit" ? <p className="m-0 text-secondary text-muted">Admins with Edit have full access whatever the rows below say.</p> : null}
+          <RightsMatrix key={state?.round ?? 0} rows={rows} value={access} onChange={setAccess} allowed={allowed} disabled={!!locked || self} />
+        </>
+      )}
+      <div className="flex justify-end gap-2">
+        <Link href={closeHref} className={buttonClass("secondary")}>
+          Cancel
+        </Link>
+        {locked ? null : <SubmitButton>Save</SubmitButton>}
+      </div>
+    </form>
+  );
+}
+
+/** Deactivate (with a confirmation step) or activate a member. Errors from the rules show under the button. */
+export function ActiveToggle({ memberId, active, name }: { memberId: string; active: boolean; name: string }) {
+  const roomId = useRoomId();
+  const [pending, start] = useTransition();
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const run = () => {
+    setError(null);
+    start(async () => {
+      try {
+        await setMemberActive(roomId, memberId, !active);
+        setConfirming(false);
+      } catch (e) {
+        unstable_rethrow(e);
+        setError(errorMessage(errorCode(e)));
+      }
+    });
+  };
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      {active && confirming ? (
+        <>
+          <p className="m-0 text-text2">{name} loses access at once.</p>
+          <div className="flex gap-2 [&>*]:flex-1">
+            <Button onClick={() => setConfirming(false)} disabled={pending}>
+              Cancel
+            </Button>
+            <Button variant="danger" onClick={run} disabled={pending} aria-busy={pending || undefined}>
+              {pending ? <Spinner label="Working" /> : null}
+              Deactivate
+            </Button>
+          </div>
+        </>
+      ) : (
+        <Button variant={active ? "danger" : "secondary"} onClick={active ? () => setConfirming(true) : run} disabled={pending} aria-busy={pending || undefined}>
+          {pending ? <Spinner label="Working" /> : null}
+          {active ? "Deactivate" : "Activate"}
+        </Button>
+      )}
+      {error ? (
+        <p role="alert" className="m-0 text-secondary font-semibold text-bad">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}

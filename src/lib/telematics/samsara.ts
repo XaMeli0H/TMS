@@ -1,0 +1,516 @@
+// Samsara driver: vehicles, live positions (vehicle stats feed) and HOS clocks.
+// Written from https://developers.samsara.com (checked 2026-11-14) and proven
+// on the fixtures in ./fixtures/samsara; see the README there for the pages.
+//
+// Rules this file keeps:
+// - The token travels only in the Authorization header. It is never put in a
+//   URL, an error, a log line or anything returned. Errors leave as
+//   TelematicsError with the kind (and HTTP status) only, never a body.
+// - Requests go only to an allow-listed host (./hosts), with redirect "error",
+//   no-store and a timeout bounded by TELEMATICS_FETCH_TIMEOUT_MS and the deadline.
+// - One bounded wait on 429, never a retry loop. Every pager has a page cap and
+//   stops on an empty or repeated cursor and at the deadline.
+// - A feed request cut off by the run's deadline after at least one page keeps
+//   the pages read and their cursor (a backlog longer than one run still
+//   advances); cut off before any page, or by the 10 s timeout, it throws.
+// - Samsara reports metres and milliseconds; they are converted here.
+
+import { deadlineIn, SYNC_BUDGET_MS, TELEMATICS_FETCH_TIMEOUT_MS, type Deadline } from "./budget";
+import type { DriverContext } from "./driver";
+import { TelematicsError } from "./errors";
+import { samsaraBaseUrl } from "./hosts";
+import { FUTURE_TOLERANCE_MS, metersToMiles, msToMinutes, normalizeHeading } from "./units";
+import type {
+  CapabilityState,
+  DutyStatus,
+  PositionsPage,
+  TelematicsConfig,
+  TelematicsDriver,
+  TelematicsHosClock,
+  TelematicsPosition,
+  TelematicsVehicle,
+} from "./types";
+
+export const MAX_FEED_PAGES = 20;
+export const MAX_LIST_PAGES = 20;
+
+const VEHICLES_PATH = "/fleet/vehicles";
+const FEED_PATH = "/fleet/vehicles/stats/feed";
+const SNAPSHOT_PATH = "/fleet/vehicles/stats";
+const CLOCKS_PATH = "/fleet/hos/clocks";
+/** The feed takes at most 3 types. */
+const FEED_TYPES = "gps,obdOdometerMeters,gpsOdometerMeters";
+const LIST_LIMIT = "512";
+/** Longest Retry-After the driver waits out itself; longer goes back to the caller. */
+const MAX_RETRY_WAIT_SEC = 5;
+const DEFAULT_RETRY_AFTER_SEC = 1;
+/** Upper bound of a Retry-After passed on: a broken header must not suspend sync for years. */
+export const MAX_RETRY_AFTER_SEC = 300;
+/** A 429 wait must leave at least this much of the deadline for the retry. */
+const RETRY_HEADROOM_MS = 2_000;
+/** A token is visible ASCII only; anything else cannot be a header value. */
+const TOKEN_SHAPE = /^[\x21-\x7e]+$/;
+
+const DUTY_STATUS: Record<string, DutyStatus> = {
+  offDuty: "off_duty",
+  sleeperBed: "sleeper_berth",
+  driving: "driving",
+  onDuty: "on_duty",
+  yardMove: "yard_move",
+  personalConveyance: "personal_conveyance",
+};
+
+type Obj = Record<string, unknown>;
+
+interface Page {
+  data: unknown[];
+  endCursor: string;
+  hasNextPage: boolean;
+  /** The response's Date header as ISO, if it had a valid one. */
+  date: string | null;
+}
+
+function isObj(v: unknown): v is Obj {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function obj(v: unknown): Obj {
+  return isObj(v) ? v : {};
+}
+
+function arr(v: unknown): unknown[] {
+  return Array.isArray(v) ? v : [];
+}
+
+/** A finite number, also from a numeric string (units.ts refuses strings). */
+function num(v: unknown): number | null {
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  if (typeof v === "string" && v.trim() !== "") {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function str(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const s = v.trim();
+  return s === "" ? null : s;
+}
+
+/** Samsara ids are strings; accept a number too. */
+function idOf(v: unknown): string | null {
+  if (typeof v === "number" && Number.isFinite(v)) return String(v);
+  return str(v);
+}
+
+function timeOf(v: unknown): number | null {
+  if (typeof v !== "string") return null;
+  const t = Date.parse(v);
+  return Number.isFinite(t) ? t : null;
+}
+
+/** A non-negative decimal number of seconds (Samsara sends fractions such as 0.40235). */
+const RETRY_AFTER_SECONDS = /^(\d+(\.\d*)?|\.\d+)$/;
+/** Anything that looks like a bare number, signed or not: never read as a date. */
+const BARE_NUMBER = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
+/** HTTP date (IMF-fixdate), e.g. "Sat, 14 Nov 2026 15:02:03 GMT". */
+const HTTP_DATE = /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+
+/**
+ * Retry-After in seconds, capped at MAX_RETRY_AFTER_SEC: seconds when it is a
+ * non-negative decimal, an HTTP date only when it is one and not a bare
+ * number. Anything else, and a negative delay, counts as absent (null).
+ */
+function parseRetryAfter(v: string | null, now: Date): number | null {
+  if (v === null) return null;
+  const s = v.trim();
+  let sec: number | null = null;
+  if (RETRY_AFTER_SECONDS.test(s)) {
+    sec = Number(s);
+  } else if (!BARE_NUMBER.test(s) && HTTP_DATE.test(s)) {
+    const t = Date.parse(s);
+    if (Number.isFinite(t)) sec = (t - now.getTime()) / 1000;
+  }
+  if (sec === null || !Number.isFinite(sec) || sec < 0) return null;
+  return Math.min(sec, MAX_RETRY_AFTER_SEC);
+}
+
+/**
+ * A request cut off because the run's deadline ran out (not the 10-second
+ * per-request timeout). Still an `unavailable` TelematicsError to every caller;
+ * only the feed walk tells it apart, to keep the pages it has already read.
+ */
+class DeadlineCut extends TelematicsError {
+  constructor() {
+    super("unavailable");
+  }
+}
+
+/** The request's timeout was the deadline's remainder, and the deadline has now run out. */
+function cutByDeadline(deadline: Deadline | undefined, boundByDeadline: boolean): boolean {
+  return boundByDeadline && deadline !== undefined && deadline.expired();
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Frees an unread body without waiting: the cancel promise of a tee'd
+ * (cloned) body settles only when every branch is cancelled.
+ */
+function discard(res: Response): void {
+  try {
+    res.body?.cancel().catch(() => undefined);
+  } catch {
+    // Nothing to free.
+  }
+}
+
+/** Latest item of a `[{ time, ... }]` series by time, for items `pick` accepts. */
+function latest<T>(series: unknown, pick: (item: Obj, at: number) => T | null): { at: number; value: T } | null {
+  let best: { at: number; value: T } | null = null;
+  for (const raw of arr(series)) {
+    const item = obj(raw);
+    const at = timeOf(item.time);
+    if (at === null) continue;
+    const value = pick(item, at);
+    if (value === null) continue;
+    if (!best || at >= best.at) best = { at, value };
+  }
+  return best;
+}
+
+interface GpsFix {
+  lat: number;
+  lng: number;
+  headingDeg: number | null;
+  speedMph: number | null;
+  locatedAt: string;
+  label: string | null;
+}
+
+/**
+ * A usable fix, or null. Dropped: missing or out-of-range coordinates, exactly
+ * 0,0 (a device without a GPS lock), and a time more than 4 minutes ahead of
+ * `nowMs` (a device clock fault). Dropped fixes still advance the cursor.
+ */
+function gpsFix(p: Obj, at: number, nowMs: number): GpsFix | null {
+  const lat = num(p.latitude);
+  const lng = num(p.longitude);
+  if (lat === null || lng === null || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+  if (lat === 0 && lng === 0) return null;
+  if (at > nowMs + FUTURE_TOLERANCE_MS) return null;
+  const speed = num(p.speedMilesPerHour);
+  return {
+    lat,
+    lng,
+    headingDeg: normalizeHeading(num(p.headingDegrees)),
+    speedMph: speed !== null && speed >= 0 ? speed : null,
+    locatedAt: new Date(at).toISOString(),
+    label: str(obj(p.reverseGeo).formattedLocation) ?? str(obj(p.address).name),
+  };
+}
+
+function meters(item: Obj): number | null {
+  const v = num(item.value);
+  return v !== null && v >= 0 ? v : null;
+}
+
+type Latest<T> = { at: number; value: T } | null;
+
+function newer<T>(a: Latest<T>, b: Latest<T>): Latest<T> {
+  if (!a) return b;
+  if (!b) return a;
+  return b.at >= a.at ? b : a;
+}
+
+/**
+ * Samsara-only options on top of DriverContext. They pass through
+ * createDriver's spread of the context unchanged.
+ * - `retryRateLimit` (default true, the sync's behaviour): wait out a short
+ *   429 once and retry. The settings screen passes false: a 429 is reported
+ *   at once as rate_limited, with the Retry-After it said (Task 6 fix round 2).
+ */
+export interface SamsaraOptions {
+  retryRateLimit?: boolean;
+}
+
+export function createSamsaraDriver(
+  config: TelematicsConfig,
+  ctx: Required<Pick<DriverContext, "token">> & DriverContext & SamsaraOptions,
+): TelematicsDriver {
+  // Both checks run before any request can be made.
+  const base = samsaraBaseUrl(config);
+  const token = ctx.token;
+  if (typeof token !== "string" || !TOKEN_SHAPE.test(token)) throw new TelematicsError("auth");
+  const fetchFn = ctx.fetch ?? globalThis.fetch;
+  const sleep = ctx.sleep ?? defaultSleep;
+  const retryRateLimit = ctx.retryRateLimit !== false;
+  const now = ctx.now ?? (() => new Date());
+  /** No call runs without a deadline: the caller's, else a whole sync budget from now. */
+  const budget = (d: Deadline | undefined): Deadline => d ?? deadlineIn(SYNC_BUDGET_MS, () => now().getTime());
+
+  /** Whether a request sent now gets the deadline's remainder as its timeout (less than the per-request one). */
+  const boundBy = (deadline?: Deadline) => deadline !== undefined && deadline.remainingMs() < TELEMATICS_FETCH_TIMEOUT_MS;
+
+  async function send(href: string, deadline?: Deadline): Promise<{ res: Response; bound: boolean }> {
+    const timeoutMs = deadline
+      ? Math.max(1, Math.min(TELEMATICS_FETCH_TIMEOUT_MS, deadline.remainingMs()))
+      : TELEMATICS_FETCH_TIMEOUT_MS;
+    const bound = boundBy(deadline);
+    try {
+      const res = await fetchFn(href, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+        redirect: "error",
+        cache: "no-store",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      return { res, bound };
+    } catch {
+      // Network failure, timeout or refused redirect. The original error is
+      // dropped on purpose: its message may quote a header or a URL.
+      if (cutByDeadline(deadline, bound)) throw new DeadlineCut();
+      throw new TelematicsError("unavailable");
+    }
+  }
+
+  /** One GET with the error mapping and at most one wait on 429. Returns the parsed JSON body. */
+  async function request(
+    path: string,
+    params: Record<string, string>,
+    deadline?: Deadline,
+  ): Promise<{ body: unknown; date: string | null }> {
+    const url = new URL(path, base);
+    for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+    if (url.origin !== base) throw new TelematicsError("bad_response");
+
+    let { res, bound } = await send(url.href, deadline);
+    if (res.status === 429) {
+      const said = parseRetryAfter(res.headers.get("retry-after"), now());
+      const waitSec = said ?? DEFAULT_RETRY_AFTER_SEC;
+      const waitMs = Math.ceil(waitSec * 1000);
+      discard(res);
+      // The retry needs time too: never wait into the last RETRY_HEADROOM_MS.
+      const fits = !deadline || deadline.remainingMs() - waitMs >= RETRY_HEADROOM_MS;
+      if (!retryRateLimit || waitSec > MAX_RETRY_WAIT_SEC || !fits) {
+        throw new TelematicsError("rate_limited", { status: 429, retryAfterSec: said ?? undefined });
+      }
+      await sleep(waitMs);
+      ({ res, bound } = await send(url.href, deadline));
+      if (res.status === 429) {
+        const again = parseRetryAfter(res.headers.get("retry-after"), now());
+        discard(res);
+        throw new TelematicsError("rate_limited", { status: 429, retryAfterSec: again ?? undefined });
+      }
+    }
+
+    const status = res.status;
+    if (status < 200 || status > 299) {
+      discard(res);
+      if (status === 401) throw new TelematicsError("auth", { status });
+      if (status === 403) throw new TelematicsError("licence", { status });
+      if (status >= 500) throw new TelematicsError("unavailable", { status });
+      throw new TelematicsError("bad_response", { status });
+    }
+
+    let text: string;
+    try {
+      text = await res.text();
+    } catch {
+      // The body read shares the request's timeout signal.
+      if (cutByDeadline(deadline, bound)) throw new DeadlineCut();
+      throw new TelematicsError("unavailable");
+    }
+    let body: unknown;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      throw new TelematicsError("bad_response", { status });
+    }
+    const dateAt = timeOf(res.headers.get("date"));
+    return { body, date: dateAt === null ? null : new Date(dateAt).toISOString() };
+  }
+
+  /** A list or feed page: `data` must be an array and `pagination` an object. */
+  async function getPage(path: string, params: Record<string, string>, deadline?: Deadline): Promise<Page> {
+    const { body, date } = await request(path, params, deadline);
+    if (!isObj(body) || !Array.isArray(body.data) || !isObj(body.pagination)) {
+      throw new TelematicsError("bad_response");
+    }
+    const endCursor = body.pagination.endCursor;
+    return {
+      data: body.data,
+      endCursor: typeof endCursor === "string" ? endCursor : "",
+      hasNextPage: body.pagination.hasNextPage === true,
+      date,
+    };
+  }
+
+  /**
+   * Reads pages from `start` until the provider says there is no next page,
+   * the cursor is empty or repeats, the page cap is hit or the deadline passes.
+   * Returns the last non-empty cursor seen (else `start`).
+   */
+  async function walk(
+    path: string,
+    params: Record<string, string>,
+    start: string | null,
+    maxPages: number,
+    deadline: Deadline | undefined,
+    onPage: (p: Page) => void,
+    keepOnCut = false,
+  ): Promise<string | null> {
+    let cursor = start;
+    for (let i = 0; i < maxPages; i++) {
+      if (deadline?.expired()) break;
+      let page: Page;
+      try {
+        page = await getPage(path, cursor ? { ...params, after: cursor } : params, deadline);
+      } catch (e) {
+        // The run's deadline cut off a later page: keep the pages already read
+        // and their cursor, so a backlog longer than one run still advances.
+        if (keepOnCut && i > 0 && e instanceof DeadlineCut) break;
+        throw e;
+      }
+      onPage(page);
+      if (page.endCursor === "") break; // nothing to continue from; keep the previous cursor
+      const repeated = page.endCursor === cursor;
+      cursor = page.endCursor;
+      if (repeated || !page.hasNextPage) break;
+    }
+    return cursor;
+  }
+
+  async function listVehicles(opts?: { deadline?: Deadline }): Promise<TelematicsVehicle[]> {
+    const byId = new Map<string, TelematicsVehicle>();
+    await walk(VEHICLES_PATH, { limit: LIST_LIMIT }, null, MAX_LIST_PAGES, budget(opts?.deadline), (page) => {
+      for (const raw of page.data) {
+        const v = obj(raw);
+        const externalId = idOf(v.id);
+        if (!externalId || byId.has(externalId)) continue;
+        byId.set(externalId, {
+          externalId,
+          name: str(v.name) ?? "",
+          vin: str(v.vin)?.toUpperCase() ?? null,
+          plate: str(v.licensePlate),
+        });
+      }
+    });
+    return [...byId.values()];
+  }
+
+  async function getPositions(opts?: { after?: string | null; deadline?: Deadline }): Promise<PositionsPage> {
+    const after = opts?.after || null;
+    const deadline = budget(opts?.deadline);
+    const nowMs = now().getTime();
+    const fix = (p: Obj, at: number) => gpsFix(p, at, nowMs);
+    type Acc = { gps: Latest<GpsFix>; obd: Latest<number>; gpsOdo: Latest<number> };
+    let acc = new Map<string, Acc>();
+    let pagesRead = 0;
+    const onPage = (page: Page) => {
+      pagesRead++;
+      for (const raw of page.data) {
+        const v = obj(raw);
+        const id = idOf(v.id);
+        if (!id) continue;
+        const prev = acc.get(id) ?? { gps: null, obd: null, gpsOdo: null };
+        acc.set(id, {
+          gps: newer(prev.gps, latest(v.gps, fix)),
+          obd: newer(prev.obd, latest(v.obdOdometerMeters, meters)),
+          gpsOdo: newer(prev.gpsOdo, latest(v.gpsOdometerMeters, meters)),
+        });
+      }
+    };
+
+    let cursor: string | null;
+    try {
+      cursor = await walk(FEED_PATH, { types: FEED_TYPES }, after, MAX_FEED_PAGES, deadline, onPage, true);
+    } catch (e) {
+      // A stored cursor the feed refuses (expired, or from another org): start
+      // again once from the latest stats. The docs do not say which 4xx that
+      // is, so any 4xx but 401, 403 and 429 counts. A cursorless call that
+      // fails the same way still throws.
+      const refused =
+        e instanceof TelematicsError && e.kind === "bad_response" && e.status !== null && e.status >= 400 && e.status <= 499;
+      if (!(after && pagesRead === 0 && refused)) throw e;
+      acc = new Map();
+      cursor = await walk(FEED_PATH, { types: FEED_TYPES }, null, MAX_FEED_PAGES, deadline, onPage, true);
+    }
+
+    const positions: TelematicsPosition[] = [];
+    for (const [externalId, a] of acc) {
+      if (!a.gps) continue; // no usable fix: no position at all
+      const odometer = a.obd ?? a.gpsOdo;
+      positions.push({
+        externalId,
+        ...a.gps.value,
+        odometerMi: odometer ? metersToMiles(odometer.value) : null,
+      });
+    }
+    return { positions, cursor };
+  }
+
+  async function getHosClocks(opts?: { deadline?: Deadline }): Promise<TelematicsHosClock[]> {
+    const byDriver = new Map<string, TelematicsHosClock>();
+    await walk(CLOCKS_PATH, { limit: LIST_LIMIT }, null, MAX_LIST_PAGES, budget(opts?.deadline), (page) => {
+      // Clocks carry no timestamp of their own: the response time stands in.
+      const capturedAt = page.date ?? now().toISOString();
+      for (const raw of page.data) {
+        const c = obj(raw);
+        const driver = obj(c.driver);
+        const externalDriverId = idOf(driver.id);
+        if (!externalDriverId || byDriver.has(externalDriverId)) continue;
+        const status = obj(c.currentDutyStatus).hosStatusType;
+        const clocks = obj(c.clocks);
+        byDriver.set(externalDriverId, {
+          externalDriverId,
+          driverName: str(driver.name) ?? "",
+          externalVehicleId: idOf(obj(c.currentVehicle).id),
+          // "" when the driver app is disconnected; unknown values too.
+          dutyStatus: (typeof status === "string" && Object.hasOwn(DUTY_STATUS, status) && DUTY_STATUS[status]) || "unknown",
+          driveRemainingMin: msToMinutes(num(obj(clocks.drive).driveRemainingDurationMs)),
+          shiftRemainingMin: msToMinutes(num(obj(clocks.shift).shiftRemainingDurationMs)),
+          cycleRemainingMin: msToMinutes(num(obj(clocks.cycle).cycleRemainingDurationMs)),
+          capturedAt,
+        });
+      }
+    });
+    return [...byDriver.values()];
+  }
+
+  /** "available" if the probe succeeds, "not_licensed" on 403; anything else throws. */
+  async function probe(deadline: Deadline, run: () => Promise<unknown>): Promise<CapabilityState> {
+    // Out of time: the report would be a guess, so it is not made.
+    if (deadline.expired()) throw new TelematicsError("unavailable");
+    try {
+      await run();
+      return "available";
+    } catch (e) {
+      if (e instanceof TelematicsError && e.kind === "licence") return "not_licensed";
+      throw e;
+    }
+  }
+
+  async function checkCapabilities(opts?: { deadline?: Deadline }) {
+    const deadline = budget(opts?.deadline);
+    // 403 on vehicles is not a state: without vehicles nothing works.
+    const vehicles = (await listVehicles({ deadline })).length;
+    const gps = await probe(deadline, async () => {
+      try {
+        await getPage(SNAPSHOT_PATH, { types: "gps" }, deadline);
+      } catch (e) {
+        // The snapshot path is not certain; the feed is what sync uses anyway.
+        if (!(e instanceof TelematicsError && e.status === 404)) throw e;
+        await getPage(FEED_PATH, { types: FEED_TYPES }, deadline);
+      }
+    });
+    // A licence gap may also answer with empty data: that reads as available, zero clocks.
+    const hos = await probe(deadline, () => getPage(CLOCKS_PATH, { limit: "1" }, deadline));
+    return { vehicles, gps, hos };
+  }
+
+  return { listVehicles, getPositions, getHosClocks, checkCapabilities };
+}

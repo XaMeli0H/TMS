@@ -1,0 +1,48 @@
+import { ExpiryValue } from "@/components/masterdata/expiry-value";
+import { StatusLabel, statusText } from "@/components/masterdata/status-label";
+import { formatMiles } from "@/lib/format/distance";
+import type { ColumnDef } from "@/lib/grid/types";
+import type { ListContext } from "@/lib/masterdata/list";
+import { OWNERSHIP_OPTIONS, TRUCK_STATUSES } from "@/lib/trucks/model";
+import type { Truck } from "@/types/database";
+
+const ownershipText = (v: string) => OWNERSHIP_OPTIONS.find((o) => o.value === v)?.label ?? v;
+const plateText = (t: Truck) => [t.plate_number, t.plate_state].filter(Boolean).join(" ");
+
+/** Columns of /trucks and its export; column keys that are sortable match TRUCK_LIST.sort. */
+export function truckColumns({ today }: ListContext): ColumnDef<Truck>[] {
+  return [
+    { key: "unit", header: "Unit", width: 96, sortable: true, hideable: false, cell: (t) => <span className="font-semibold">{t.unit_number}</span>, csv: (t) => t.unit_number },
+    { key: "status", header: "Status", width: 150, sortable: true, cell: (t) => <StatusLabel value={t.status} options={TRUCK_STATUSES} />, csv: (t) => statusText(t.status, TRUCK_STATUSES) },
+    { key: "year", header: "Year", width: 64, sortable: true, cell: (t) => t.year ?? "", csv: (t) => (t.year === null ? "" : String(t.year)) },
+    { key: "make", header: "Make", width: 120, sortable: true, cell: (t) => t.make ?? "", csv: (t) => t.make ?? "" },
+    { key: "model", header: "Model", width: 120, cell: (t) => t.model ?? "", csv: (t) => t.model ?? "" },
+    { key: "vin", header: "VIN", width: 170, defaultHidden: true, cell: (t) => t.vin ?? "", csv: (t) => t.vin ?? "" },
+    { key: "plate", header: "Plate", width: 110, cell: (t) => plateText(t), csv: plateText },
+    { key: "ownership", header: "Ownership", width: 130, cell: (t) => ownershipText(t.ownership), csv: (t) => ownershipText(t.ownership) },
+    { key: "vendor", header: "Vendor", width: 140, defaultHidden: true, cell: (t) => t.vendor ?? "", csv: (t) => t.vendor ?? "" },
+    {
+      key: "odometer",
+      header: "Odometer",
+      width: 100,
+      align: "right",
+      sortable: true,
+      cell: (t) => (t.odometer_mi === null ? "" : `${formatMiles(t.odometer_mi)} mi`),
+      csv: (t) => (t.odometer_mi === null ? "" : String(t.odometer_mi)),
+    },
+    {
+      key: "inspection",
+      header: "Inspection expires",
+      sortable: true,
+      cell: (t) => <ExpiryValue date={t.annual_inspection_expires_on} today={today} />,
+      csv: (t) => t.annual_inspection_expires_on ?? "",
+    },
+    {
+      key: "registration",
+      header: "Registration expires",
+      sortable: true,
+      cell: (t) => <ExpiryValue date={t.registration_expires_on} today={today} />,
+      csv: (t) => t.registration_expires_on ?? "",
+    },
+  ];
+}

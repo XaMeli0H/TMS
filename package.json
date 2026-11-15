@@ -1,0 +1,54 @@
+{
+  "name": "tms",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "next dev -p 3200",
+    "build": "NEXT_TELEMETRY_DISABLED=1 next build",
+    "start": "next start -p 3200",
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "db:start": "node scripts/supabase.mjs start -x studio,imgproxy,logflare,vector,realtime,edge-runtime,postgres-meta,mailpit",
+    "db:stop": "node scripts/supabase.mjs stop",
+    "db:reset": "node scripts/supabase.mjs db reset",
+    "db:status": "node scripts/supabase.mjs status",
+    "env:local": "node scripts/env-local.mjs",
+    "seed": "tsx scripts/check-stack.ts && tsx scripts/seed.ts",
+    "bootstrap:platform-admin": "tsx scripts/bootstrap-platform-admin.ts",
+    "qa:rls": "node scripts/qa-rls.mjs && tsx scripts/qa-invites.ts && tsx scripts/qa-loads-parity.ts",
+    "telematics:sync": "node scripts/telematics-sync.mjs",
+    "e2e": "tsx scripts/check-stack.ts && npm run db:reset && npm run seed && playwright test",
+    "qa": "npm run lint && npm run typecheck && npm run test && npm run build && npm run qa:rls && npm run e2e"
+  },
+  "dependencies": {
+    "@supabase/ssr": "^0.12.7",
+    "@supabase/supabase-js": "^2.119.0",
+    "maplibre-gl": "6.16.0",
+    "next": "^16.4.6",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/jest-dom": "^7.0.1",
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^24.19.2",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^16.4.6",
+    "jsdom": "^29.1.1",
+    "supabase": "^2.105.0",
+    "tailwindcss": "^4.3.5",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.0"
+  }
+}

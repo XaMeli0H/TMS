@@ -1,0 +1,110 @@
+# Demo data and the first platform admin
+
+## Locally
+
+1. Start the stack and write `.env.local`: `npm run db:start`, then `npm run env:local`.
+2. Empty the database and fill it with demo data: `npm run db:reset && npm run seed`.
+3. Start the app (`npm run dev`) and sign in at http://localhost:3200/login.
+4. For moving trucks on the live map, keep the simulator syncing: `npm run telematics:sync -- --watch` (one sweep a minute against the local app).
+
+Before showing the demo, re-seed: `npm run db:reset && npm run seed`. A run of the end-to-end checks without a reset (`npx playwright test`) leaves its own loads and adds history lines ("Put back by the end-to-end check.") to the seeded loads it walks and puts back.
+
+`npm run seed` only runs against the local stack, and only when `.env.local` points at the stack `npm run db:*` acts on (this checkout's `supabase/config.toml`, or `SUPABASE_WORKDIR`): `scripts/check-stack.ts` runs first and stops on a mismatch. Running it again creates nothing. If someone changed a demo account's rights, archived a demo room or locked an account with an invite link, it puts that back and lists what it restored. A password changed in the app is not restored: run `npm run db:reset && npm run seed` for a clean start.
+
+### Master data
+
+The second step (`scripts/seed-steps/master-data.ts`, data in `scripts/seed-data/master-data.ts`) fills both rooms with fictional fleet and company data. Every row goes through the same form validation as the screens. Dates are counted from the room's today, so expiry warnings stay current.
+
+| Demo Carrier | Content |
+| --- | --- |
+| Trucks `1031`–`1044` | 10 active, then 1 each needs repair, out of service, on hold, for sale. `1031` inspection expired; `1033` and `1035` due within 30 days |
+| Trailers `27721`–`27736` | 14 dry vans (53 ft), 1 reefer, 1 flatbed; 13 active, 1 needs repair, 1 inactive, 1 for sale |
+| Teams | Team North (manager: the dispatcher), Team South (manager: the owner) |
+| Drivers `D-101`–`D-112` | 9 active, `D-110` pre-hire, `D-111` suspended (CDL expired), `D-112` terminated; `D-104`'s medical card due within 30 days |
+| Equipment | `D-101`–`D-109` hold trucks `1031`–`1039` and trailers `27721`–`27729`; 4 earlier periods; truck `1040` is free |
+| Customers | 12: 9 active, 1 potential, 1 inactive, 1 do not use (MC and DOT numbers are made up; the do-not-use one is "Example Freight Brokers") |
+| Places | 25 facilities across the US with coordinates and invented street addresses; El Paso is Mountain time; one banned |
+
+Other Carrier has trucks `1041` and `1042` and driver `D-101`, the demo room's numbers on purpose (numbers are unique per room only), one customer and two places.
+
+Running it again creates nothing. Rows are matched by unit number, driver number or name within the room (team names ignoring case, customers also by MC number), and an existing row is never changed: edits made in the app stay. A seeded row someone archived stays archived (the seed says so) and is not created again. A row the database refuses as a duplicate of one made in the app meanwhile is skipped with a note, never half-seeding the room. Equipment history is written only for a driver who has none.
+
+### Loads
+
+The third step (`scripts/seed-steps/loads.ts`, data and plan in `scripts/seed-data/loads.ts`) gives both rooms fictional loads: a week of a small dry-van carrier. Each load is planned from day offsets of the room's today and local times at its places, then replayed through the status machine, so its stamps and status history are ones the app could have produced. Nothing lies in the future or more than 60 days back. Every load passes the same validation as the load dialog.
+
+| Demo Carrier | Content |
+| --- | --- |
+| Booked (8) | No crew yet, pickups over the next 1–5 days |
+| On the road (7) | One each for `D-101`–`D-107` with their own truck and trailer: assigned, en route to shipper, at shipper, loaded, two en route to receiver (one with five stops, past its second pickup), at receiver. `D-108` and `D-109` are free |
+| Delivered (12) | Billing not ready 4, missing paperwork 2, ready to bill 2, billed 2, paid 2; one hauled by `D-112` before he left; one with detention |
+| Cancelled (3) | Each with its reason in the history |
+
+Other Carrier has three loads (booked, en route to receiver, delivered) with its own driver `D-101`, and the same first load number as Demo Carrier on purpose (numbers count per room and month). Two steps in the demo history were entered later than they happened, so the card shows "recorded …".
+
+Today's appointment windows move with today's steps when the seed runs earlier in the day than the plan (a step is never in the future): a load at its receiver is shown at its window, whatever the hour of the run.
+
+The seed writes loads with the service key (the app's own functions stamp everything "now" and cannot write a past week). Running it again creates nothing: a load is matched by its customer reference within the room, and an existing one is never changed, whatever happened to it since (edited, moved on, billed, cancelled). A load whose customer, place, driver or unit has been archived since is skipped with a note; in a room that had none of the seed's loads, a load that cannot be written stops the seed with an error instead. A load the seed could not finish writing is removed again; if even that fails the seed names its id, and the next run removes such a load without stops and writes it again.
+
+### Telematics and the live map
+
+The fourth step (`scripts/seed-steps/telematics.ts`, data in `scripts/seed-data/live.ts`) gives Demo Carrier an enabled simulator connection (no token, no outside service), three more trucks and drivers and three loads on the road, then syncs once, so the live map shows moving trucks right away.
+
+| Demo Carrier | Content |
+| --- | --- |
+| Trucks `1045`–`1047` | Active, held by `D-113`–`D-115` (Owen Castellano, Reggie Thornbury, Nadia Petrakis) |
+| Place | Cumberland Bend Distribution, Nashville, TN |
+| `LIVE-LATE` | Chicago, IL to Nashville, TN, `D-113` / `1045`: the delivery window closed an hour before the seed: Late |
+| `LIVE-RISK` | Minneapolis, MN to Chicago, IL, `D-114` / `1046`: the window closes 30 minutes after the estimated arrival: At risk |
+| `LIVE-ONTIME` | Indianapolis, IN to Atlanta, GA, `D-115` / `1047`: the window closes 6 hours after it: On time |
+
+Each truck left its pickup two hours before the seed ran and drives one day's distance (420–520 road miles, no 10-hour break). `LIVE-LATE` stays Late (its one-hour window opened when the truck left the pickup). `LIVE-RISK`'s truck reaches its receiver about 5 h 45 min after the seed and, with nobody stamping the arrival, the load turns Late about 6 h 15 min after it; `LIVE-ONTIME`'s truck arrives about 7 h 20 min after it. Run `npm run seed` again before showing the demo.
+
+Running the seed again within two hours creates nothing; later, it archives the three live loads it left en route and writes them again for the new moment. Each refresh uses three new load numbers, and an edit someone made meanwhile to a live load still en route (notes, windows) is discarded with it. The seed only ever touches its own live loads: a load is one of them when it has the live reference, the live driver and truck the seed gave it, and the seed's own booking time (46 h 25 min before the pickup's departure). Any other load with a `LIVE-…` reference is left alone with a note, and so is a live load someone moved on or gave another crew. A new live load is never written while its truck is on another load under way (the seed skips it with a note).
+
+The groups need fresh positions and hours: a position older than 30 minutes gives no estimate, and a driver's clock older than 30 minutes counts as unknown (the screens say "assumed hours"), so keep `npm run telematics:sync -- --watch` running while you look. A connection someone switched to Samsara or off is put back to the simulator (a saved token stays saved, unused); a provider change drops the stored positions and hours, so `/live` shows no live data until the next sync.
+
+## End-to-end checks
+
+`npm run e2e` checks the stack first (also that no `.env.production.local`, `.env.production` or `.env` names another API URL), then resets and seeds the local database, builds the app and runs Playwright. `npm run qa` ends with it. `npx playwright test` alone runs the checks on the database as it is (they pass on a database an earlier run has used). One environment variable:
+
+- `E2E_PORT` (default 3200): the port the app under test is built for and started on. Use another one when this checkout's port is taken, for example by another worktree.
+
+Playwright always builds and starts the app under test itself; a server already listening on that port fails the run (there is no switch to test a server started by hand). The app under test gets the checked API URL and keys in its environment (playwright.config.ts), which wins over every env file Next reads, and `NEXT_TELEMETRY_DISABLED=1` (also set by `npm run build`). It runs with a preload (`e2e/support/block-external.mjs`) that refuses every request to a host other than `127.0.0.1` or `localhost` like a network failure and counts the refusals in `test-results/blocked-requests.log`: nothing the app does during the checks reaches Samsara or any other outside service. The block proves itself before any test runs: each run makes a random nonce and gives it only to the server it starts; the preload writes a marker with it under `test-results/armed/`, and `e2e/support/global-setup.ts` stops the whole suite, before a page loads, unless the running `next start` on that port wrote this run's marker. The browser's map tiles are refused by the tests themselves.
+
+The live-map checks first run `npm run seed` (local stack only, as above), which re-creates the live loads when they are more than two hours old, so they pass whenever they run; then the telematics sweep once, with `CRON_SECRET` from `.env.local`.
+
+All demo accounts use the password `tms-demo-2026`. It is for the local stack only.
+
+| Account | Who | Room and rights |
+| --- | --- | --- |
+| `admin@tms.local` | Platform admin | No room. Sees Platform › Rooms and can enter any room |
+| `owner@demo.tms.local` | Owner | Demo Carrier: owner, full access |
+| `dispatch@demo.tms.local` | Dispatcher | Demo Carrier: edit on Loads, Live map, Customers, Places, Drivers, Trucks and Trailers |
+| `accounting@demo.tms.local` | Accounting | Demo Carrier: view on Loads and Customers |
+| `billing@demo.tms.local` | Billing | Demo Carrier: view on Loads, edit on Accounting (moves the billing status of delivered loads) |
+| `nomodules@demo.tms.local` | No rights | Demo Carrier: member with no module rights |
+| `owner@other.tms.local` | Owner | Other Carrier: owner, full access |
+
+Both rooms use the Central time zone (America/Chicago) and have every module switched on. All names and addresses are made up.
+
+## The first platform admin of a deployment
+
+A new deployment has no users. Apply the settings in `docs/deployment.md` first, then create the first platform admin with the service key of that project:
+
+```sh
+NEXT_PUBLIC_SUPABASE_URL=https://<project>.supabase.co \
+SUPABASE_SERVICE_ROLE_KEY=<service key> \
+PLATFORM_ADMIN_EMAIL=<your email> \
+PLATFORM_ADMIN_PASSWORD=<at least 10 characters> \
+npm run bootstrap:platform-admin -- --confirm-host <project>.supabase.co
+```
+
+- The script prints the target host first. For anything that is not the local stack, it does nothing unless you confirm that exact host: `--confirm-host <host>` or `BOOTSTRAP_PLATFORM_ADMIN_CONFIRM=<host>`. A confirmation that names a different host is refused. There is no `--yes`.
+- If the email has no account yet, it creates one with that password and makes it a platform admin.
+- If the account exists, it makes it a platform admin and keeps its password. Add `--reset-password` to set the password from `PLATFORM_ADMIN_PASSWORD`; this also unlocks an account that was waiting on an invite link.
+- Running it again changes nothing and says so. It never prints the password.
+- If it created the account (or set its password) but could not make it a platform admin, it says so: the account exists now. Run it again without `--reset-password` to finish.
+- `PLATFORM_ADMIN_NAME` is optional and sets the profile name of a new account.
+
+Then sign in and create the first room under Platform › Rooms.

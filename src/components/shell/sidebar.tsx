@@ -1,0 +1,138 @@
+"use client";
+
+import Link from "next/link";
+import { unstable_rethrow, usePathname } from "next/navigation";
+import { useOptimistic, useState, useTransition } from "react";
+import { cx } from "@/components/ui/cx";
+import { Icon } from "@/components/ui/icon";
+import { errorCode } from "@/lib/actions/action-error";
+import { setNavMode } from "@/lib/actions/shell";
+import { errorMessage } from "@/lib/errors/messages";
+import { navModeFor, type NavGroup } from "@/lib/shell/nav";
+import { RoomSwitcher, type RoomChoice } from "./room-switcher";
+import { UserMenu } from "./user-menu";
+
+/**
+ * The mockup's `.nav` (a plain wrapper: its <nav> is the landmark; the detail panel is the page's only <aside>): 192px full or 56px rail. The mode is a cookie written by
+ * setNavMode; the server renders the saved mode, and a toggle shows the new one
+ * at once while the cookie is written.
+ */
+export function Sidebar({
+  groups,
+  navMode,
+  navCookie,
+  user,
+  room,
+  rooms,
+}: {
+  groups: NavGroup[];
+  navMode: "full" | "rail";
+  /**
+   * The saved mode cookie (null: none). When given, the mode follows the path
+   * on client-side navigation too (the layout does not re-render then): the
+   * rail on /live unless the user chose a mode.
+   */
+  navCookie?: string | null;
+  user: { name: string; email: string };
+  room: RoomChoice | null;
+  /** Rooms to switch between; the switcher shows only when there is somewhere else to go. */
+  rooms: RoomChoice[];
+}) {
+  const pathname = usePathname();
+  const routeMode = navCookie === undefined ? navMode : navModeFor(pathname, navCookie ?? undefined);
+  const [mode, setMode] = useOptimistic(routeMode);
+  const [, start] = useTransition();
+  const [error, setError] = useState<string | null>(null);
+  const rail = mode === "rail";
+  const canSwitch = rooms.some((r) => r.id !== room?.id);
+
+  const toggle = () => {
+    const next = rail ? "full" : "rail";
+    setError(null);
+    start(async () => {
+      setMode(next);
+      try {
+        await setNavMode(next);
+      } catch (e) {
+        // The optimistic mode falls back on its own when the transition ends.
+        unstable_rethrow(e);
+        setError(errorMessage(errorCode(e)));
+      }
+    });
+  };
+
+  return (
+    <div
+      data-nav={mode}
+      className={cx(
+        "group/nav flex flex-col gap-px overflow-hidden border-r border-line bg-panel px-2 py-3",
+        rail ? "w-[56px]" : "w-[192px]",
+      )}
+    >
+      <div className="whitespace-nowrap px-2.5 pt-1 pb-2 text-[15px] font-bold tracking-[-.02em] group-data-[nav=rail]/nav:px-0 group-data-[nav=rail]/nav:text-center">TMS</div>
+      {canSwitch ? <RoomSwitcher current={room} rooms={rooms} /> : null}
+
+      <nav aria-label="Main" className="flex flex-col gap-px">
+        {groups.map((g) => (
+          <div key={g.key} role="group" aria-label={g.label} className="flex flex-col gap-px">
+            <div
+              aria-hidden="true"
+              className="whitespace-nowrap px-2.5 pt-3 pb-1 text-label uppercase tracking-[.06em] text-muted group-data-[nav=rail]/nav:mx-2.5 group-data-[nav=rail]/nav:my-[7px] group-data-[nav=rail]/nav:h-px group-data-[nav=rail]/nav:bg-line group-data-[nav=rail]/nav:p-0 group-data-[nav=rail]/nav:text-[0px]"
+            >
+              {g.label}
+            </div>
+            {g.items.map((item) => {
+              const on = pathname === item.href || pathname.startsWith(`${item.href}/`) || (item.key === "settings" && pathname.startsWith("/settings/"));
+              return (
+                <Link
+                  key={item.key}
+                  href={item.href}
+                  aria-current={on ? "page" : undefined}
+                  title={rail ? item.label : undefined}
+                  aria-label={rail ? item.label : undefined}
+                  className={cx(
+                    "flex items-center gap-2.5 whitespace-nowrap rounded-control px-2.5 py-1.5 text-text2 hover:bg-hover hover:text-text",
+                    "group-data-[nav=rail]/nav:justify-center group-data-[nav=rail]/nav:px-0 group-data-[nav=rail]/nav:py-[9px]",
+                    on && "bg-hover font-semibold text-text",
+                  )}
+                >
+                  <Icon name={item.icon} />
+                  <span className="group-data-[nav=rail]/nav:hidden">{item.label}</span>
+                  {item.count !== undefined ? <span className="num ml-auto font-normal text-muted group-data-[nav=rail]/nav:hidden">{item.count}</span> : null}
+                </Link>
+              );
+            })}
+          </div>
+        ))}
+      </nav>
+
+      {error ? (
+        <p role="alert" className="m-0 mt-auto px-2.5 pb-1 text-secondary text-bad group-data-[nav=rail]/nav:sr-only">
+          {error}
+        </p>
+      ) : null}
+      <div
+        className={cx(
+          "flex items-center gap-1 border-t border-line pt-2.5 pr-0.5 pb-0.5 pl-2.5 group-data-[nav=rail]/nav:flex-col group-data-[nav=rail]/nav:border-0 group-data-[nav=rail]/nav:p-0",
+          !error && "mt-auto",
+        )}
+      >
+        <div className="min-w-0 flex-1 group-data-[nav=rail]/nav:w-full">
+          <UserMenu name={user.name} email={user.email} roomName={room?.name ?? null} />
+        </div>
+        <button
+          type="button"
+          onClick={toggle}
+          aria-label={rail ? "Expand menu" : "Collapse menu"}
+          title={rail ? "Expand menu" : "Collapse menu"}
+          className={cx(
+            "inline-flex flex-none rounded-small border-0 bg-transparent p-1 hover:bg-hover hover:text-text group-data-[nav=rail]/nav:py-[7px]",
+            error ? "text-bad" : "text-muted",
+          )}
+        >
+          <Icon name={rail ? "chevron-right" : "chevron-left"} />
+        </button>
+      </div>
+    </div>
+  );
+}

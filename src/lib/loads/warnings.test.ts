@@ -1,0 +1,170 @@
+import type { LoadListRow, LoadStopView } from "@/types/database";
+import { GRV, loadRow, PDX, place, stopView } from "./form-model.fixtures";
+import type { LoadDetail } from "./types";
+import { lastDeliveryDay, loadWarnings } from "./warnings";
+
+// Fix wave D (D-1, D-2): the card's warnings. "Today" is Nov 15, 2026 in the room's zone.
+const TODAY = "2026-11-15";
+const TZ = "America/Chicago";
+
+/** An assigned load with Victor Okafor, truck 1034 and trailer 27724, delivering in Portland on Nov 16 (Pacific). */
+function crewed(patch: Partial<LoadListRow> = {}, stops?: LoadStopView[]): LoadDetail {
+  return {
+    load: loadRow({
+      status: "assigned",
+      driver_id: "D-1",
+      driver_name: "Victor Okafor",
+      driver_status: "active",
+      truck_id: "T-1",
+      truck_unit: "1034",
+      truck_status: "active",
+      trailer_id: "R-1",
+      trailer_unit: "27724",
+      trailer_status: "active",
+      ...patch,
+    }),
+    stops: stops ?? [
+      stopView(GRV, { id: "S-1", sequence: 1, stop_type: "pickup", appointment_start: "2026-11-15T13:00:00Z" }),
+      stopView(PDX, { id: "S-2", sequence: 2, stop_type: "delivery", appointment_start: "2026-11-20T15:00:00Z", appointment_end: "2026-11-20T22:00:00Z" }),
+    ],
+    charges: [],
+    events: [],
+  };
+}
+
+const texts = (d: LoadDetail) => loadWarnings(d, TODAY, TZ).map((w) => w.text);
+
+describe("loadWarnings", () => {
+  it("nothing for a clean crew and route", () => {
+    expect(loadWarnings(crewed(), TODAY, TZ)).toEqual([]);
+  });
+
+  it("D-1: the driver, truck and trailer on another load: one line each, the other load's number linked", () => {
+    const on16 = { id: "L-16", load_number: "2611-00016", status: "loaded" as const };
+    const w = loadWarnings(crewed({ driver_other_loads: [on16], truck_other_loads: [on16], trailer_other_loads: [on16, { id: "L-21", load_number: "2611-00021", status: "assigned" }] }), TODAY, TZ);
+    expect(w).toEqual([
+      { tone: "warn", text: "Victor Okafor is also on 2611-00016 (loaded)", link: { id: "L-16", number: "2611-00016" } },
+      { tone: "warn", text: "Truck 1034 is also on 2611-00016 (loaded)", link: { id: "L-16", number: "2611-00016" } },
+      { tone: "warn", text: "Trailer 27724 is also on 2611-00016 (loaded) +1 more", link: { id: "L-16", number: "2611-00016" } },
+    ]);
+  });
+
+  it("D-2: a driver who is not active; an expired CDL and medical card in the danger tone", () => {
+    const w = loadWarnings(
+      crewed({ driver_name: "XD Tester", driver_status: "pre_hire", driver_cdl_expires_on: "2025-10-01", driver_medical_card_expires_on: "2025-10-01" }),
+      TODAY,
+      TZ,
+    );
+    expect(w).toEqual([
+      { tone: "bad", text: "XD Tester: CDL expired Oct 1, 2025" },
+      { tone: "bad", text: "XD Tester: medical card expired Oct 1, 2025" },
+      { tone: "warn", text: "XD Tester: status pre-hire" },
+    ]);
+  });
+
+  it("D-2: a unit that is not in service and its expired inspection and registration, in the warn tone", () => {
+    const w = loadWarnings(
+      crewed({ truck_unit: "1031", truck_status: "out_of_service", truck_inspection_expires_on: "2026-11-02", truck_registration_expires_on: "2025-06-01", trailer_status: "needs_repair", trailer_registration_expires_on: "2026-01-31" }),
+      TODAY,
+      TZ,
+    );
+    expect(w.map((x) => [x.tone, x.text])).toEqual([
+      ["warn", "Truck 1031: status out of service"],
+      ["warn", "Truck 1031: annual inspection expired Nov 2, 2026"],
+      ["warn", "Truck 1031: registration expired Jun 1, 2025"],
+      ["warn", "Trailer 27724: status needs repair"],
+      ["warn", "Trailer 27724: registration expired Jan 31, 2026"],
+    ]);
+  });
+
+  it("a paper is good through its date; one that ends before the last delivery day is a softer line", () => {
+    expect(texts(crewed({ driver_cdl_expires_on: TODAY }))).toEqual(["Victor Okafor: CDL expires Nov 15, 2026, before delivery"]);
+    expect(loadWarnings(crewed({ truck_inspection_expires_on: "2026-11-19" }), TODAY, TZ)).toEqual([{ tone: "warn", text: "Truck 1034: annual inspection expires Nov 19, 2026, before delivery" }]);
+    // The delivery window ends Nov 20 in Portland: a paper good through Nov 20 is fine.
+    expect(texts(crewed({ driver_medical_card_expires_on: "2026-11-20", trailer_inspection_expires_on: "2027-03-01" }))).toEqual([]);
+  });
+
+  it("the last delivery day is the window's end in the delivery place's zone", () => {
+    // 05:30Z on Nov 21 is still Nov 20 in Portland.
+    const d = crewed({}, [
+      stopView(GRV, { id: "S-1", sequence: 1, stop_type: "pickup", appointment_start: "2026-11-15T13:00:00Z" }),
+      stopView(PDX, { id: "S-2", sequence: 2, stop_type: "delivery", appointment_start: "2026-11-20T15:00:00Z", appointment_end: "2026-11-21T05:30:00Z" }),
+    ]);
+    expect(lastDeliveryDay(d, TZ)).toBe("2026-11-20");
+    expect(lastDeliveryDay({ ...d, stops: [] }, TZ)).toBeNull();
+    expect(lastDeliveryDay({ ...d, stops: [], load: { ...d.load, last_delivery_at: "2026-11-21T05:30:00Z", last_delivery_tz: "America/New_York" } }, TZ)).toBe("2026-11-21");
+  });
+
+  it("D-2: a banned place on the route, numbered among the stops of its kind, in the danger tone", () => {
+    const banned = { ...place, id: "BG", name: "Border Gateway Warehouse", is_banned: true };
+    const w = loadWarnings(
+      crewed({}, [
+        stopView(GRV, { id: "S-1", sequence: 1, stop_type: "pickup", appointment_start: "2026-11-15T13:00:00Z" }),
+        stopView(banned, { id: "S-2", sequence: 2, stop_type: "pickup", appointment_start: "2026-11-16T13:00:00Z" }),
+        stopView(banned, { id: "S-3", sequence: 3, stop_type: "delivery", appointment_start: "2026-11-18T13:00:00Z" }),
+      ]),
+      TODAY,
+      TZ,
+    );
+    expect(w).toEqual([
+      { tone: "bad", text: "Pickup 2, Border Gateway Warehouse, is banned" },
+      { tone: "bad", text: "Delivery 1, Border Gateway Warehouse, is banned" },
+    ]);
+  });
+
+  it("the danger lines come first", () => {
+    expect(texts(crewed({ driver_status: "suspended", driver_name: "Hector Salinas", truck_inspection_expires_on: "2026-01-01", driver_cdl_expires_on: "2026-01-01" }))).toEqual([
+      "Hector Salinas: CDL expired Jan 1, 2026",
+      "Hector Salinas: status suspended",
+      "Truck 1034: annual inspection expired Jan 1, 2026",
+    ]);
+  });
+
+  it("a fixed order (R-6): danger lines (banned place, expired CDL, medical card), the driver's status, the truck's and trailer's lines, then the 'is also on' lines", () => {
+    const banned = { ...place, id: "BG", name: "Border Gateway Warehouse", is_banned: true };
+    const on16 = { id: "L-16", load_number: "2611-00016", status: "loaded" as const };
+    const d = crewed(
+      {
+        driver_status: "suspended",
+        driver_cdl_expires_on: "2026-01-01",
+        driver_medical_card_expires_on: "2026-01-01",
+        driver_other_loads: [on16],
+        truck_status: "out_of_service",
+        truck_registration_expires_on: "2026-01-01",
+        truck_other_loads: [on16],
+        trailer_status: "needs_repair",
+        trailer_other_loads: [on16],
+      },
+      [
+        stopView(banned, { id: "S-1", sequence: 1, stop_type: "pickup", appointment_start: "2026-11-15T13:00:00Z" }),
+        stopView(PDX, { id: "S-2", sequence: 2, stop_type: "delivery", appointment_start: "2026-11-20T15:00:00Z", appointment_end: "2026-11-20T22:00:00Z" }),
+      ],
+    );
+    expect(texts(d)).toEqual([
+      "Pickup 1, Border Gateway Warehouse, is banned",
+      "Victor Okafor: CDL expired Jan 1, 2026",
+      "Victor Okafor: medical card expired Jan 1, 2026",
+      "Victor Okafor: status suspended",
+      "Truck 1034: status out of service",
+      "Truck 1034: registration expired Jan 1, 2026",
+      "Trailer 27724: status needs repair",
+      "Victor Okafor is also on 2611-00016 (loaded)",
+      "Truck 1034 is also on 2611-00016 (loaded)",
+      "Trailer 27724 is also on 2611-00016 (loaded)",
+    ]);
+  });
+
+  it("shown while booked, assigned or under way; nothing on a delivered or cancelled load", () => {
+    const facts = { driver_status: "suspended" as const };
+    for (const status of ["booked", "assigned", "en_route_to_shipper", "at_shipper", "loaded", "en_route_to_receiver", "at_receiver"] as const) {
+      expect(texts(crewed({ ...facts, status }))).toEqual(["Victor Okafor: status suspended"]);
+    }
+    expect(loadWarnings(crewed({ ...facts, status: "delivered" }), TODAY, TZ)).toEqual([]);
+    expect(loadWarnings(crewed({ ...facts, status: "cancelled" }), TODAY, TZ)).toEqual([]);
+  });
+
+  it("no crew member, no crew lines; fields the row lacks read as nothing", () => {
+    expect(loadWarnings(crewed({ driver_id: null, truck_id: null, trailer_id: null, driver_status: "suspended", truck_status: "out_of_service", driver_other_loads: [{ id: "x", load_number: "1", status: "loaded" }] }), TODAY, TZ)).toEqual([]);
+    expect(loadWarnings(crewed({ driver_cdl_expires_on: undefined, driver_other_loads: undefined }), TODAY, TZ)).toEqual([]);
+  });
+});
