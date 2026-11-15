@@ -70,7 +70,7 @@ describe("etaExtension", () => {
     expect(c.querySelector(".text-muted")).toHaveTextContent("After 2611-00016");
     expect(c).not.toHaveTextContent("mi left");
     expect(eta(m).csv!(row("L19"))).toBe("");
-    expect(eta(m).csvFields!.map((f) => f.value(row("L19")))).toEqual(["", ""]);
+    expect(eta(m).csvColumns!.map((f) => f.csv(row("L19")))).toEqual(["", ""]);
   });
 
   it("names the next stop in the cell's tooltip; keeps 98 px", () => {
@@ -85,10 +85,10 @@ describe("etaExtension", () => {
       ["L1", W4],
       ["L3", NO_POS],
     ]);
-    const f = eta(m).csvFields!;
+    const f = eta(m).csvColumns!;
     expect(f.map((x) => x.header)).toEqual(["ETA buffer (min)", "ETA stop"]);
-    expect(f.map((x) => x.value(row("L1")))).toEqual(["-26", "Memphis, TN"]);
-    expect(f.map((x) => x.value(row("L2")))).toEqual(["", ""]);
-    expect(f.map((x) => x.value(row("L3")))).toEqual(["", "Memphis, TN"]);
+    expect(f.map((x) => x.csv(row("L1")))).toEqual(["-26", "Memphis, TN"]);
+    expect(f.map((x) => x.csv(row("L2")))).toEqual(["", ""]);
+    expect(f.map((x) => x.csv(row("L3")))).toEqual(["", "Memphis, TN"]);
   });
 });

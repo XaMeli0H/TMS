@@ -54,9 +54,9 @@ export function etaExtension(estimates: ReadonlyMap<string, StopEstimate>): Load
           );
         },
         csv: buffer,
-        csvFields: [
-          { header: "ETA buffer (min)", value: buffer },
-          { header: "ETA stop", value: stop },
+        csvColumns: [
+          { header: "ETA buffer (min)", csv: buffer },
+          { header: "ETA stop", csv: stop },
         ],
       },
     ],
