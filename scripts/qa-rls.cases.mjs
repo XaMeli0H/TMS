@@ -657,12 +657,13 @@ async function auditCase(ctx) {
       await asMemberWith({ accounting: "edit" }, billing, "forbidden");
       await asMemberWith({ loads: "edit", accounting: "view" }, billing, "forbidden");
     });
-    await check("adding trucks from the provider (telematics_connection/import_trucks) needs admin edit and trucks edit; either alone is refused", async () => {
+    // admin: edit carries edit on every module of the room (edit_org_ids), so the pair's trucks half can only refuse a non-admin.
+    await check("adding trucks from the provider (telematics_connection/import_trucks) needs admin edit; trucks edit alone is refused", async () => {
       const f = { entity: "telematics_connection", action: "import_trucks" };
       await asMemberWith({ admin: "edit", trucks: "edit" }, f, "ok");
-      await asMemberWith({ admin: "edit" }, f, "forbidden");
+      await asMemberWith({ admin: "edit" }, f, "ok");
       await asMemberWith({ trucks: "edit" }, f, "forbidden");
-      await asMemberWith({ admin: "edit", trucks: "view" }, f, "forbidden");
+      await asMemberWith({ admin: "view", trucks: "edit" }, f, "forbidden");
     });
     await check("a deactivated member with the right is refused", async () => {
       await setMemberAAccess(ctx, { trucks: "edit" });
