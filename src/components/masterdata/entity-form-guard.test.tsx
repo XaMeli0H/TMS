@@ -67,3 +67,11 @@ describe("formHelpers with the form's rules (fix wave E-6)", () => {
     expect(formHelpers(state, null).error("year")).toBe("Out of range.");
   });
 });
+
+describe("formHelpers, fix round 1 ruling 2", () => {
+  it("reads the posted text: a fraction in a whole-number field asks for a whole number", () => {
+    const rules = { length_ft: { kind: "int", min: 10, max: 60 } } as const;
+    expect(formHelpers({ fieldErrors: { length_ft: "invalid" }, values: { length_ft: "53.5" } }, null, rules).error("length_ft")).toBe("Enter a whole number.");
+    expect(formHelpers({ fieldErrors: { length_ft: "invalid" }, values: { length_ft: "fifty" } }, null, rules).error("length_ft")).toBe("Enter a number.");
+  });
+});

@@ -266,3 +266,55 @@ describe("Dialog focus on open (fix wave E-4)", () => {
     expect(screen.getByLabelText("Customer")).toHaveFocus();
   });
 });
+
+describe("fix round 1", () => {
+  it("ruling 1: a dialog without the opt-ins keeps its class list (no layout class added)", () => {
+    for (const width of ["md", "lg"] as const) {
+      const { unmount } = render(
+        <Dialog open title="T" closeHref="/back" width={width}>
+          x
+        </Dialog>,
+      );
+      expect(screen.getByRole("dialog", { name: "T" }).className).toBe(
+        `m-auto max-h-[85vh] w-[calc(100%-32px)] overflow-hidden rounded-panel border border-line bg-raised p-0 text-text shadow-pop ${width === "lg" ? "max-w-2xl" : "max-w-md"}`,
+      );
+      unmount();
+    }
+  });
+
+  it("ruling 1: the opt-ins add no class to the dialog element either", () => {
+    render(
+      <Dialog open title="T" closeHref="/back" confirmDiscard={{ question: "Q?" }} focusFirstField>
+        <form>
+          <input aria-label="Name" name="name" defaultValue="a" />
+        </form>
+      </Dialog>,
+    );
+    expect(screen.getByRole("dialog", { name: "T" }).className).not.toMatch(/\b(relative|absolute|fixed|static|sticky)\b/);
+  });
+
+  it("ruling 3: a modified or non-primary click on Close or Cancel is left to the browser; a plain click asks", () => {
+    render(
+      <Dialog open title="T" closeHref="/back" confirmDiscard={{ question: "Q?" }}>
+        <form>
+          <input aria-label="Name" name="name" defaultValue="a" />
+          <DialogCloseLink href="/back">Cancel</DialogCloseLink>
+        </form>
+      </Dialog>,
+    );
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "b" } });
+    for (const name of ["Close", "Cancel"]) {
+      for (const mod of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) {
+        const link = screen.getByRole("link", { name });
+        const notPrevented = fireEvent.click(link, mod);
+        expect(screen.queryByRole("alertdialog"), `${name} ${JSON.stringify(mod)}`).toBeNull();
+        // The browser opens a modified click elsewhere: nothing prevents it.
+        if (!("button" in mod)) expect(notPrevented, `${name} ${JSON.stringify(mod)}`).toBe(true);
+      }
+      expect(fireEvent.click(screen.getByRole("link", { name }))).toBe(false);
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    }
+    expect(push).not.toHaveBeenCalled();
+  });
+});

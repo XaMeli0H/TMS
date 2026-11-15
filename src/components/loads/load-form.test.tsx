@@ -611,4 +611,13 @@ describe("fix wave E: the load form's dialog", () => {
     expect(screen.getAllByText("Enter a number.")).toHaveLength(2);
     expect(screen.getByText("Enter a value from 0 to 10,000.")).toBeInTheDocument();
   });
+
+  it("fix round 1, ruling 2: a fraction typed into the weight asks for a whole number", async () => {
+    const { form } = renderForm();
+    typeIn(byId("weight_lb"), "12.5");
+    answers = [{ fieldErrors: { weight_lb: "invalid" } }];
+    await submit(form());
+    expect(screen.getByText("Enter a whole number.")).toBeInTheDocument();
+    expect(screen.queryByText("Enter a number.")).toBeNull();
+  });
 });

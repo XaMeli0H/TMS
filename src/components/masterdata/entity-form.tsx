@@ -119,7 +119,8 @@ export function formHelpers(state: FormState, row?: object | null, rules?: Reado
     },
     error(name: string): string | undefined {
       const code = state.fieldErrors?.[name];
-      return code ? fieldErrorMessage(code, rules && Object.hasOwn(rules, name) ? rules[name] : undefined) : undefined;
+      // The posted text tells a fraction in a whole-number field from something that is not a number.
+      return code ? fieldErrorMessage(code, rules && Object.hasOwn(rules, name) ? rules[name] : undefined, state.values?.[name]) : undefined;
     },
   };
 }

@@ -33,3 +33,14 @@ describe("fieldErrorMessage (fix wave E-6)", () => {
     expect(fieldErrorMessage("invalid", undefined)).toBe(errorMessage("invalid"));
   });
 });
+
+describe("fieldErrorMessage, fix round 1 ruling 2", () => {
+  const weight = { kind: "int", min: 0, max: 100000 } as const;
+  it("says a whole number is expected for a number with a fraction in a whole-number field", () => {
+    for (const t of ["12.5", "42,000.5", "53.5", ".5", "-1.25"]) expect(fieldErrorMessage("invalid", weight, t), t).toBe("Enter a whole number.");
+  });
+  it("keeps Enter a number. for text that is not a number, and for a decimal field", () => {
+    for (const t of ["forty", "12,5000", "4,12", "1.2.3", "", undefined]) expect(fieldErrorMessage("invalid", weight, t), String(t)).toBe("Enter a number.");
+    expect(fieldErrorMessage("invalid", { kind: "decimal", min: 0, max: 10, scale: 1 }, "12.5x")).toBe("Enter a number.");
+  });
+});

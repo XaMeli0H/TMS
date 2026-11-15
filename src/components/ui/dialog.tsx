@@ -16,8 +16,12 @@ export interface ConfirmDiscard {
   baseline?: unknown;
 }
 
-/** Called by a close control inside the dialog: prevents the navigation and asks when the form has changed. */
-type CloseGuard = (e: { preventDefault(): void }) => void;
+/**
+ * Called by a close control inside the dialog: prevents the navigation and asks when the form has changed.
+ * A click with a modifier key or another button than the primary one is left to the browser (it opens the
+ * link elsewhere; this dialog stays as it is).
+ */
+type CloseGuard = (e: { preventDefault(): void; button?: number; metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean }) => void;
 const CloseGuardContext = createContext<CloseGuard | null>(null);
 
 /** Every form's values inside `el`, in order, as one comparable string. */
@@ -138,6 +142,7 @@ export function Dialog({
     else router.push(href);
   };
   const guard: CloseGuard = (e) => {
+    if ((e.button !== undefined && e.button !== 0) || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     if (asking || changed()) {
       e.preventDefault();
       ask();
@@ -190,7 +195,7 @@ export function Dialog({
         pressedOnBackdrop.current = false;
       }}
       className={cx(
-        "relative m-auto max-h-[85vh] w-[calc(100%-32px)] overflow-hidden rounded-panel border border-line bg-raised p-0 text-text shadow-pop",
+        "m-auto max-h-[85vh] w-[calc(100%-32px)] overflow-hidden rounded-panel border border-line bg-raised p-0 text-text shadow-pop",
         width === "lg" ? "max-w-2xl" : "max-w-md",
       )}
     >
@@ -205,6 +210,8 @@ export function Dialog({
       <div ref={bodyRef} inert={asking} className="max-h-[calc(85vh-52px)] overflow-auto p-4">
         <CloseGuardContext.Provider value={guard}>{children}</CloseGuardContext.Provider>
       </div>
+      {/* The question's containing block is the dialog itself: a modal <dialog> is position: fixed in the
+          top layer (an open non-modal one is position: absolute), so no layout class is added to it (fix round 1). */}
       {asking ? (
         <div className="absolute inset-0 flex items-center justify-center bg-raised/80 p-4">
           <div role="alertdialog" aria-modal="true" aria-labelledby={questionId} className="w-full max-w-sm rounded-panel border border-line bg-raised p-4 shadow-pop">
