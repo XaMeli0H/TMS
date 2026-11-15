@@ -63,7 +63,7 @@ export function DriverForm({ row, closeHref, teams, members }: { row: DriverList
                 {options(DRIVER_TYPES)}
               </Select>,
             )}
-            {field("phone", <Input type="tel" name="phone" defaultValue={s.values ? f.value("phone") : formatUsPhone(f.value("phone"))} maxLength={20} autoComplete="off" />, "10-digit US number.")}
+            {field("phone", <Input type="tel" name="phone" defaultValue={s.values ? f.value("phone") : formatUsPhone(f.value("phone"))} maxLength={20} autoComplete="off" />, "US number, like 312-555-0100")}
             {field("email", <Input type="email" name="email" defaultValue={f.value("email")} maxLength={200} autoComplete="off" />)}
             {field(
               "team_id",

@@ -210,7 +210,8 @@ export async function saveTelematicsConnection(_prev: FormState, form: FormData)
 
 /**
  * Removes the room's saved token (a separate, confirmed control; an empty
- * token field keeps it). Posts the connection's `version`.
+ * token field keeps it). A Samsara connection that is on is turned off in
+ * the same save, and the audit says both. Posts the connection's `version`.
  */
 export async function removeTelematicsToken(_prev: FormState, form: FormData): Promise<FormState> {
   const s = await assertModule("admin", "edit");
@@ -222,8 +223,10 @@ export async function removeTelematicsToken(_prev: FormState, form: FormData): P
   const read = await readConnection(supabase, org);
   if (!read.ok) return { error: "save_failed" };
   if (!read.row) return { error: "stale_record" };
-  // The row is written (unchanged) under the version check first, so a second tab's change is not overridden.
-  const w = await writeExisting(supabase, org, posted, read.row, { is_enabled: read.row.is_enabled });
+  // The row is written under the version check first, so a second tab's change is not overridden.
+  // Samsara on needs a token (fix wave C-5), so removing it turns Samsara off in the same write (stream P, P-3).
+  const turnOff = read.row.provider === "samsara" && read.row.is_enabled;
+  const w = await writeExisting(supabase, org, posted, read.row, { is_enabled: turnOff ? false : read.row.is_enabled });
   if (w.kind === "stale") return { error: "stale_record" };
   if (w.kind === "failed") return { error: w.code };
   const saved = { id: w.row.id, updatedAt: w.row.updated_at };
@@ -235,7 +238,7 @@ export async function removeTelematicsToken(_prev: FormState, form: FormData): P
   }
   clearRoom(org);
   const resetFailed = !(await resetTwice(org));
-  if (!(await audit(org, w.row.id, "update", { token_removed: true }))) return { error: "audit_failed", saved };
+  if (!(await audit(org, w.row.id, "update", turnOff ? { token_removed: true, is_enabled: false } : { token_removed: true }))) return { error: "audit_failed", saved };
   if (resetFailed) return { error: "telematics_reset_failed", saved };
   return { saved };
 }

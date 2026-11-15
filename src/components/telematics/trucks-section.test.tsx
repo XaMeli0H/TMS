@@ -22,8 +22,8 @@ const data = {
   positionsAt: {},
 };
 
-async function show() {
-  render(await TrucksSection({ organizationId: ROOM, tz: "America/Chicago", canEdit: true }));
+async function show(enabled = true) {
+  render(await TrucksSection({ organizationId: ROOM, tz: "America/Chicago", canEdit: true, enabled }));
 }
 
 // Integration of fix wave W2: a dated time omits the year only in the current year, so the clock is
@@ -80,10 +80,25 @@ describe("TrucksSection", () => {
   });
 
   // ── Fix wave C-5 ──
-  it("when Samsara is not answering it says the list could not be loaded, not the sync's sentence", async () => {
+  // Stream P, P-3: a reload does not make Samsara answer.
+  it("when Samsara is not answering it says so, not the sync's sentence nor a reload", async () => {
     getMatchSummary.mockResolvedValue({ error: "unavailable" });
     await show();
-    expect(screen.getByText("Could not load the vehicle list. Reload the page to try again.")).toBeTruthy();
+    expect(screen.getByText("Could not load the vehicle list. Samsara is not answering.")).toBeTruthy();
     expect(screen.queryByText(/next sync/)).toBeNull();
+    expect(screen.queryByText(/Reload/)).toBeNull();
+  });
+
+  it("with the connection turned off, it asks to turn it on to load the list", async () => {
+    getMatchSummary.mockResolvedValue({ error: "unavailable" });
+    await show(false);
+    expect(screen.getByText("Turn the connection on to load the vehicle list.")).toBeTruthy();
+    expect(screen.queryByText(/Samsara is not answering/)).toBeNull();
+  });
+
+  it("with the connection turned off, a list that loads is still shown", async () => {
+    getMatchSummary.mockResolvedValue(data);
+    await show(false);
+    expect(screen.getByText("1 of 1 trucks matched")).toBeTruthy();
   });
 });

@@ -61,6 +61,12 @@ export function ConnectionForm({ provider, region, isEnabled, version, hasToken,
   const [prov, setProv] = useState<TelematicsProvider>(provider ?? "samsara");
   const [reg, setReg] = useState<string>(region);
   const [enabled, setEnabled] = useState(isEnabled);
+  // A change of the saved Enabled from outside this form (Remove token turns Samsara off) reaches the checkbox.
+  const [shownEnabled, setShownEnabled] = useState(isEnabled);
+  if (shownEnabled !== isEnabled) {
+    setShownEnabled(isEnabled);
+    setEnabled(isEnabled);
+  }
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [tokenTyped, setTokenTyped] = useState(false);
   // Unsaved changes: what the form shows differs from what the page was given (the saved row), or a token is typed.
@@ -180,7 +186,7 @@ export function ConnectionForm({ provider, region, isEnabled, version, hasToken,
           <input type="hidden" name="version" value={version} />
           {confirmRemove ? (
             <>
-              <span className="text-secondary text-text2">Remove the saved token? Samsara syncs stop until a new one is pasted.</span>
+              <span className="text-secondary text-text2">Remove the saved token? Samsara will be turned off until a new one is pasted.</span>
               <SubmitButton variant="danger" size="sm">
                 Remove token
               </SubmitButton>

@@ -144,6 +144,9 @@ const MESSAGES: Record<string, string> = {
   telematics_running: "A sync is running. Try again in a moment.",
   // Polish A, item 5: the Trucks section's own sentence for an internal failure (not the sync's).
   telematics_trucks_internal: "Could not load the vehicle list. Reload the page to try again.",
+  // Stream P, P-3: a reload does not make Samsara answer.
+  telematics_trucks_unavailable: "Could not load the vehicle list. Samsara is not answering.",
+  telematics_trucks_disabled: "Turn the connection on to load the vehicle list.",
   telematics_disabled: "Turn on the connection and save it first.",
   telematics_not_configured: "Save the connection first.",
   telematics_stale_claim: "The settings changed while this sync ran, so its result was not kept. Sync again.",
@@ -154,6 +157,8 @@ const MESSAGES: Record<string, string> = {
   // Fix round 1, ruling 1: Test rests 15 seconds per room.
   telematics_test_cooldown: "A test just ran. Try again in a few seconds.",
   telematics_test_unavailable: "Samsara is not answering.",
+  telematics_test_rate_limited: "Samsara is limiting requests. Try again in a minute.",
+  telematics_test_internal: "Samsara returned an error.",
   telematics_token_required: "Paste a Samsara API token to turn Samsara on.",
   // ── end Phase 3 Task 6 ──
   // ── Fix wave W2: archiving crew that is on an active load (the confirmation names the load itself) ──

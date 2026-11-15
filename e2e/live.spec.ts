@@ -286,9 +286,9 @@ test("the owner tests and syncs the simulator, sees the trucks matched; a pasted
     await page.reload();
     await expect(page.getByText(/^A token is saved\./)).toBeVisible();
     await expect(page.getByLabel("API token")).toHaveValue("");
-    // The trucks section asked Samsara for its vehicles while the page rendered: refused here, and the section says the list could not be loaded
-    // (fix wave C-5: the sync's "Samsara is not answering" sentence is said only in the status line, and this connection is off).
-    await expect(page.getByText("Could not load the vehicle list. Reload the page to try again.")).toBeVisible();
+    // The trucks section asked Samsara for its vehicles while the page rendered: refused here, and, this connection being off,
+    // the section asks to turn it on to load the list (fix wave C-5: no sync sentence; stream P, P-3: no reload either).
+    await expect(page.getByText("Turn the connection on to load the vehicle list.")).toBeVisible();
     const refused = blockedHosts().slice(refusedBefore);
     expect(refused.length, "the app tried Samsara and the block refused it").toBeGreaterThanOrEqual(1);
     expect(new Set(refused)).toEqual(new Set(["api.samsara.com"]));

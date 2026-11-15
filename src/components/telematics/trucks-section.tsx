@@ -8,9 +8,10 @@ import { MatchTable, matchErrorText } from "./match-table";
  * any provider call (a missing environment variable), it renders the
  * section's error text: it never replaces the page. While the provider asks
  * us to wait, it says until when, in the room's zone, above a held list if
- * one is held.
+ * one is held. `enabled`: the saved connection is turned on (an
+ * unanswered list then asks to turn it on).
  */
-export async function TrucksSection({ organizationId, tz, canEdit }: { organizationId: string; tz: string; canEdit: boolean }) {
+export async function TrucksSection({ organizationId, tz, canEdit, enabled }: { organizationId: string; tz: string; canEdit: boolean; enabled: boolean }) {
   let data: MatchData | MatchError;
   try {
     data = await getMatchSummary(organizationId);
@@ -18,7 +19,7 @@ export async function TrucksSection({ organizationId, tz, canEdit }: { organizat
     data = { error: "internal" };
   }
   if ("error" in data) {
-    const text = data.error === "wait" ? waitText(data.waitUntil, tz) : matchErrorText(data.error);
+    const text = data.error === "wait" ? waitText(data.waitUntil, tz) : matchErrorText(data.error, enabled);
     return <p className="m-0 text-text2">{text}</p>;
   }
   return (

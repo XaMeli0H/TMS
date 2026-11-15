@@ -1,6 +1,6 @@
 import type { DriverHos, LiveTruckRow, LoadListRow, LoadStopView, TruckPosition } from "@/types/database";
 import { estimateStop } from "./eta";
-import { buildLiveModel, routeLines, schematicLayout, selectedTrip, type LiveModel } from "./live-model";
+import { buildLiveModel, routeLines, schematicLayout, selectedRoute, selectedTrip, type LiveItem, type LiveModel, type MapMarker } from "./live-model";
 
 /**
  * buildLiveModel with the truck_positions and driver_hos rows these fixtures
@@ -296,6 +296,29 @@ describe("routeLines", () => {
     expect(done.travelled).toHaveLength(3);
     // A position off the globe is no position.
     expect(routeLines([currentPDX], { lat: Number.NaN, lng: 0 }).travelled).toEqual([]);
+  });
+});
+
+// Stream P, P-4: a load queued behind its truck's load has no estimate, so no line from the truck.
+describe("selectedRoute", () => {
+  const marker = { truckId: "T1", lat: 41, lng: -104 } as MapMarker;
+  const item = (estimate: LiveItem["estimate"]) => ({ loadId: "L", truckId: "T1", estimate }) as LiveItem;
+  const queued: LiveItem["estimate"] = { state: "queued", risk: "unknown", afterLoadId: "L0", afterLoadNumber: "2611-00016" };
+
+  it("draws the line from the truck's marker for the truck's own load", () => {
+    expect(selectedRoute(item(null), [visitedGRV, currentPDX], [marker])).toEqual(routeLines([visitedGRV, currentPDX], { lat: 41, lng: -104 }));
+  });
+
+  it("a queued load: its own stops only, no line from the truck", () => {
+    const r = selectedRoute(item(queued), [currentPDX], [marker])!;
+    expect(r).toEqual({ travelled: [], remaining: [[-122.6784, 45.5152]], destination: [-122.6784, 45.5152] });
+    expect(r.remaining).not.toContainEqual([-104, 41]);
+    expect(r.travelled).not.toContainEqual([-104, 41]);
+  });
+
+  it("nothing without a selection; no truck line without a marker", () => {
+    expect(selectedRoute(null, [currentPDX], [marker])).toBeNull();
+    expect(selectedRoute(item(null), [currentPDX], [])).toEqual(routeLines([currentPDX], null));
   });
 });
 

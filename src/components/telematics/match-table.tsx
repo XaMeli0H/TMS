@@ -11,11 +11,15 @@ const VIA: Record<MatchVia, string> = { external_id: "Samsara id", unit_number: 
 const TH = "border-b border-line px-2 py-1.5 text-left text-label font-normal uppercase tracking-[.07em] text-muted";
 const TD = "border-b border-line2 px-2 py-1.5 align-top";
 
-/** The Trucks section's text when the live vehicle list could not be read. */
-export function matchErrorText(code: string): string {
+/**
+ * The Trucks section's text when the live vehicle list could not be read.
+ * `enabled`: the saved connection is turned on.
+ */
+export function matchErrorText(code: string, enabled: boolean): string {
   if (code === "not_configured") return "Save a connection to see how your trucks match the provider's vehicles.";
-  // Samsara not answering is the sync's failure, said once in the status line; here only that the list is missing (fix wave C-5).
-  return errorMessage(code === "internal" || code === "unavailable" ? "telematics_trucks_internal" : `telematics_${code}`);
+  // Not the sync's sentence (fix wave C-5), and no reload: it does not make Samsara answer (stream P, P-3).
+  if (code === "unavailable") return errorMessage(enabled ? "telematics_trucks_unavailable" : "telematics_trucks_disabled");
+  return errorMessage(code === "internal" ? "telematics_trucks_internal" : `telematics_${code}`);
 }
 
 /**

@@ -524,6 +524,34 @@ describe("removeTelematicsToken", () => {
     expect(recordAuditEvent.mock.calls[0][0]).toMatchObject({ organizationId: ROOM, action: "update", payload: { token_removed: true } });
   });
 
+  // Stream P, P-3: Samsara on is never left without a token.
+  it("removing the token of a Samsara connection that is on turns it off in the same save, and the audit says both", async () => {
+    const res = await removeTelematicsToken({}, form({ version: VER }));
+    expect(res.error).toBeUndefined();
+    expect(db.telematics_connections[0].is_enabled).toBe(false);
+    expect(putRoomToken).toHaveBeenCalledWith(ROOM, null);
+    expect(order).toEqual(["update:telematics_connections", "token", "clear", "reset", "audit"]);
+    expect(recordAuditEvent).toHaveBeenCalledTimes(1);
+    expect(recordAuditEvent.mock.calls[0][0]).toMatchObject({ action: "update", payload: { token_removed: true, is_enabled: false } });
+    expect(everything(recordAuditEvent.mock.calls)).not.toContain(TOKEN);
+  });
+
+  it("a connection already off stays off and the audit says only that the token was removed", async () => {
+    db.telematics_connections[0] = connection({ is_enabled: false });
+    const res = await removeTelematicsToken({}, form({ version: `${ROOM}|samsara|https://api.samsara.com|off` }));
+    expect(res.error).toBeUndefined();
+    expect(db.telematics_connections[0].is_enabled).toBe(false);
+    expect((recordAuditEvent.mock.calls[0][0] as { payload: object }).payload).toEqual({ token_removed: true });
+  });
+
+  it("the simulator, which needs no token, is left on", async () => {
+    db.telematics_connections[0] = connection({ provider: "simulator", config: {} });
+    const res = await removeTelematicsToken({}, form({ version: `${ROOM}|simulator||on` }));
+    expect(res.error).toBeUndefined();
+    expect(db.telematics_connections[0].is_enabled).toBe(true);
+    expect((recordAuditEvent.mock.calls[0][0] as { payload: object }).payload).toEqual({ token_removed: true });
+  });
+
   it("removes nothing from a stale page", async () => {
     expect((await removeTelematicsToken({}, form({ version: `${ROOM}|samsara|https://api.eu.samsara.com|on` }))).error).toBe("stale_record");
     afterRead = () => Object.assign(db.telematics_connections[0], { provider: "simulator", updated_at: "2026-11-14T12:30:00.000000+00:00" });

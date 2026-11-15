@@ -23,7 +23,7 @@ describe("TrucksBoundary", () => {
     } finally {
       spy.mockRestore();
     }
-    expect(screen.getByText(matchErrorText("internal"))).toBeTruthy();
+    expect(screen.getByText(matchErrorText("internal", true))).toBeTruthy();
     expect(screen.getByText("Could not load the vehicle list. Reload the page to try again.")).toBeTruthy();
     expect(screen.getByText("Connection")).toBeTruthy();
     expect(document.body.innerHTML).not.toContain("secret-detail");
@@ -41,7 +41,7 @@ describe("TrucksBoundary", () => {
     } finally {
       spy.mockRestore();
     }
-    expect(screen.getByText(matchErrorText("internal"))).toBeTruthy();
+    expect(screen.getByText(matchErrorText("internal", true))).toBeTruthy();
     view.rerender(
       <TrucksBoundary key="v2">
         <p>3 of 3 trucks matched</p>

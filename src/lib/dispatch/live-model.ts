@@ -279,6 +279,19 @@ export function routeLines(stops: readonly LoadStopView[], position: LatLng | nu
 }
 
 /**
+ * The route of the selected load on the map: from its truck's marker, except
+ * for a load queued behind its truck's load (stream P, P-4) — it has no
+ * estimate, so no line from the truck; its own stops are drawn as for a load
+ * without a position. Null without a selection.
+ */
+export function selectedRoute(selected: Pick<LiveItem, "truckId" | "estimate"> | null, stops: readonly LoadStopView[], markers: readonly Pick<MapMarker, "truckId" | "lat" | "lng">[]): RouteLines | null {
+  if (!selected) return null;
+  const queued = selected.estimate?.state === "queued";
+  const truck = !queued && selected.truckId ? markers.find((m) => m.truckId === selected.truckId) : undefined;
+  return routeLines(stops, truck ? { lat: truck.lat, lng: truck.lng } : null);
+}
+
+/**
  * Screen positions for the schematic map (no tiles): an equirectangular fit
  * of the points' bounding box into `box` less `pad`, aspect kept, centred;
  * north up. One point, or points all equal, sit in the middle.

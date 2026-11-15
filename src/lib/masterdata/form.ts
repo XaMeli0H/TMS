@@ -173,8 +173,10 @@ function tabHolds(rule: TabRule, row: Record<string, unknown>): boolean {
  * closed and the saved record open. With `place` (m8): when the tab on
  * screen does not hold the saved record (a new driver in Pre-hire while the
  * list shows Active, an edit that changed the status), the list moves to the
- * first tab that does, on page 1. The Archived tab is left alone: a form
- * does not archive. After a create the search, every filter (`f.*`) and the
+ * first tab that does, on page 1. An edit on the Archived tab stays there: a
+ * form does not archive. A create from the Archived tab leaves it (the new
+ * record is not archived) for the tab that holds the record, or the list's
+ * default tab. After a create the search, every filter (`f.*`) and the
  * page are dropped too, so the new record is in the list; an edit keeps the
  * selection the person was looking at.
  */
@@ -194,7 +196,17 @@ export function savedRecordHref(returnTo: unknown, pathname: string, id: string,
     const posted = target.searchParams.get("tab");
     const current = posted !== null && Object.hasOwn(tabs, posted) ? posted : defaultTab;
     const rule = tabs[current];
-    if (rule && !rule.archived && !tabHolds(rule, place.row)) {
+    if (rule?.archived && place.created) {
+      // The Archived tab never holds a new record (stream P, P-1): the default
+      // tab when it holds it, else the first status tab (one with a rule) that
+      // does, else the list's default tab.
+      const holds = (k: string) => Object.hasOwn(tabs, k) && !tabs[k].archived && tabHolds(tabs[k], place.row);
+      const isStatusTab = (k: string) => Boolean(tabs[k].eq ?? tabs[k].in ?? tabs[k].isNull);
+      const next = holds(defaultTab) ? defaultTab : (Object.keys(tabs).find((k) => isStatusTab(k) && holds(k)) ?? defaultTab);
+      if (next === defaultTab) target.searchParams.delete("tab");
+      else target.searchParams.set("tab", next);
+      target.searchParams.delete("page");
+    } else if (rule && !rule.archived && !tabHolds(rule, place.row)) {
       const next = Object.keys(tabs).find((k) => !tabs[k].archived && tabHolds(tabs[k], place.row));
       if (next !== undefined) {
         if (next === defaultTab) target.searchParams.delete("tab");

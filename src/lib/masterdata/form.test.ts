@@ -177,4 +177,32 @@ describe("savedRecordHref with the list's tabs", () => {
     expect(savedRecordHref("/drivers?tab=archived&edit=1&id=abc", "/drivers", "abc", list({ status: "prehire" }))).toBe("/drivers?tab=archived&id=abc");
     expect(savedRecordHref("/drivers?tab=active&new=1", "/drivers", "abc", list({}))).toBe("/drivers?tab=active&id=abc");
   });
+
+  // Stream P, P-1: the Archived tab never holds a new record.
+  describe("a create from the Archived tab", () => {
+    const created = (row: Record<string, unknown>) => ({ ...list(row), created: true });
+
+    it("moves to the status tab that holds the new record", () => {
+      expect(savedRecordHref("/drivers?tab=archived&page=2&new=1", "/drivers", "abc", created({ status: "prehire" }))).toBe("/drivers?tab=prehire&id=abc");
+    });
+
+    it("moves to the default tab when that tab holds the new record", () => {
+      expect(savedRecordHref("/drivers?tab=archived&new=1", "/drivers", "abc", created({ status: "active" }))).toBe("/drivers?id=abc");
+    });
+
+    it("moves to the default tab when the list has no status tab for the record", () => {
+      const trucks = { tabs: { all: { label: "All", archived: false }, archived: { label: "Archived", archived: true } }, defaultTab: "all" };
+      expect(savedRecordHref("/trucks?tab=archived&new=1", "/trucks", "t1", { spec: trucks, row: { number: "101" }, created: true })).toBe("/trucks?id=t1");
+      expect(savedRecordHref("/drivers?tab=archived&new=1", "/drivers", "abc", created({ status: "nonexistent" }))).toBe("/drivers?id=abc");
+    });
+
+    it("a create from a status tab or the default tab is unchanged", () => {
+      expect(savedRecordHref("/drivers?tab=inactive&new=1", "/drivers", "abc", created({ status: "prehire" }))).toBe("/drivers?tab=prehire&id=abc");
+      expect(savedRecordHref("/drivers?new=1", "/drivers", "abc", created({ status: "active" }))).toBe("/drivers?id=abc");
+    });
+
+    it("an edit of an archived record from the Archived tab stays there", () => {
+      expect(savedRecordHref("/drivers?tab=archived&page=2&edit=1&id=abc", "/drivers", "abc", list({ status: "active" }))).toBe("/drivers?tab=archived&page=2&id=abc");
+    });
+  });
 });
