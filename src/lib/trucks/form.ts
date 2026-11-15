@@ -33,14 +33,21 @@ export function parseTruckForm(input: FormData | Record<string, string>, today: 
 // ── Fix wave D: a VIN is one vehicle ──
 
 /**
- * The input with the VIN's spaces removed ("1FU JHH DR2 NLM K1234" is the
- * VIN 1FUJHHDR2NLMK1234; the parser then upper-cases it), so a VIN typed with
- * spaces is the same VIN to the unique key. Other fields are untouched.
+ * The VIN input's maxlength: room for a VIN pasted with spaces and dashes
+ * ("1FUJ-GLDR5-CSBK-1234"), which the server removes (R-7); 17 would cut it.
+ */
+export const VIN_INPUT_MAX = 25;
+
+/**
+ * The input with the VIN's spaces and dashes removed ("1FU JHH-DR2 NLM K1234"
+ * is the VIN 1FUJHHDR2NLMK1234; the parser then upper-cases it), so a VIN
+ * typed or pasted that way is the same VIN to the check and the unique key
+ * (R-7). Other fields are untouched.
  */
 export function compactVin<T extends FormData | Record<string, string>>(input: T): T {
   const vin = input instanceof FormData ? input.get("vin") : input.vin;
-  if (typeof vin !== "string" || !/\s/.test(vin)) return input;
-  const compact = vin.replace(/\s+/g, "");
+  if (typeof vin !== "string" || !/[\s-]/.test(vin)) return input;
+  const compact = vin.replace(/[\s-]+/g, "");
   if (!(input instanceof FormData)) return { ...input, vin: compact };
   const copy = new FormData();
   for (const [k, v] of input) copy.append(k, v);

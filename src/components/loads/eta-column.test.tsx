@@ -63,11 +63,13 @@ describe("etaExtension", () => {
   });
 
   // ── Fix wave C-1 and C-2 ──
-  it("a load queued behind its truck's load reads 'After 2611-00016' muted, no miles; its CSV buffer and stop are empty", () => {
+  it("a load queued behind its truck's load reads 'Queued after' over the number, both muted, no miles; tooltip 'After 2611-00016'; its CSV buffer and stop are empty (R-5)", () => {
     const m = new Map([["L19", QUEUED]]);
     const c = cell(m, "L19");
-    expect(c.textContent).toBe("After 2611-00016");
-    expect(c.querySelector(".text-muted")).toHaveTextContent("After 2611-00016");
+    const lines = Array.from(c.querySelectorAll("[title] > div"));
+    expect(lines.map((l) => l.textContent)).toEqual(["Queued after", "2611-00016"]);
+    for (const l of lines) expect(l).toHaveClass("text-muted");
+    expect(c.querySelector("[title]")).toHaveAttribute("title", "After 2611-00016");
     expect(c).not.toHaveTextContent("mi left");
     expect(eta(m).csv!(row("L19"))).toBe("");
     expect(eta(m).csvColumns!.map((f) => f.csv(row("L19")))).toEqual(["", ""]);

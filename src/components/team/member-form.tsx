@@ -107,7 +107,7 @@ export function InviteForm({ rows, allowed, closeHref, platform, ownerAllowed }:
       <p className="m-0 text-secondary text-muted">{LINK_NOTE}</p>
       <FormError message={state?.error && !state.field ? state.error : undefined} />
       <Field label="Email" name="email" error={fieldError("email")}>
-        <Input name="email" type="email" autoComplete="off" required maxLength={254} value={email} onChange={(e) => setEmail(e.target.value)} autoFocus />
+        <Input name="email" type="email" autoComplete="off" required maxLength={254} value={email} onChange={(e) => setEmail(e.target.value)} />
       </Field>
       <Field label="Full name" name="full_name" error={fieldError("fullName")}>
         <Input name="full_name" autoComplete="off" required maxLength={120} value={fullName} onChange={(e) => setFullName(e.target.value)} />

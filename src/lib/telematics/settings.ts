@@ -169,14 +169,15 @@ const LEASE_MS = 2 * 60_000;
  * The message code for a refused "Sync now", read from the gate the claim
  * checked (the sync report's truth table): no connection; switched off;
  * Samsara's 429 wait (it binds a manual claim only after a 429); a run
- * holding its 2-minute lease; else the 20-second manual cooldown.
+ * holding its 2-minute lease; else the 20-second manual cooldown — said as
+ * "Tried a moment ago" when the last attempt failed, which is no sync (R-9).
  */
 export function syncRefusalCode(g: SyncGate | null, now: Date): string {
   if (!g) return "telematics_not_configured";
   if (!g.is_enabled) return "telematics_disabled";
   if (g.last_error_code === "rate_limited" && g.retry_after && new Date(g.retry_after).getTime() > now.getTime()) return "telematics_wait";
   if (g.sync_started_at && now.getTime() - new Date(g.sync_started_at).getTime() < LEASE_MS) return "telematics_running";
-  return "telematics_cooldown";
+  return g.last_error_code ? "telematics_cooldown_tried" : "telematics_cooldown";
 }
 
 /** What "Sync now" returns about a run that held the claim. */

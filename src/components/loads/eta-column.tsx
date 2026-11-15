@@ -1,5 +1,5 @@
 import type { StopEstimate } from "@/lib/dispatch/eta";
-import { bufferLabel } from "@/lib/dispatch/trip";
+import { bufferLabel, queuedText } from "@/lib/dispatch/trip";
 import { formatMiles } from "@/lib/format/distance";
 import type { LoadListGridRow } from "@/lib/loads/list";
 import type { LoadColumnExtension } from "./load-columns";
@@ -16,9 +16,10 @@ function stopText(l: LoadListGridRow): string | null {
  * The loads grid's "ETA buffer" column (Phase 3), after Delivery: the buffer
  * at the next stop (the current one) toned by risk with "N mi left" under it,
  * "assumed hours" when the driver's clock is unknown, the plain state without
- * live data, "After 2611-00016" (muted) for a load queued behind its truck's
- * load, "—" for a load without an estimate (not active). The cell's tooltip
- * names the stop ("Next stop: Memphis, TN"). CSV: "ETA buffer (min)" in
+ * live data, "Queued after" over "2611-00016" (both muted; tooltip "After
+ * 2611-00016": one line would not fit 98 px, R-5) for a load queued behind
+ * another load of its truck, "—" for a load without an estimate (not
+ * active). The cell's tooltip names the stop ("Next stop: Memphis, TN"). CSV: "ETA buffer (min)" in
  * signed whole minutes and "ETA stop" (city, state), both empty without an
  * estimate of the load's own.
  */
@@ -43,9 +44,17 @@ export function etaExtension(estimates: ReadonlyMap<string, StopEstimate>): Load
         cell: (l: LoadListGridRow) => {
           const e = estimates.get(l.id);
           if (!e) return dash;
+          if (e.state === "queued") {
+            return (
+              <div title={queuedText(e)}>
+                <div className="overflow-hidden text-ellipsis text-muted">Queued after</div>
+                <div className="num overflow-hidden text-ellipsis text-secondary text-muted">{e.afterLoadNumber}</div>
+              </div>
+            );
+          }
           const b = bufferLabel(e);
           const sub = e.state === "estimated" ? `${formatMiles(e.milesLeft)} mi left${b.uncertain ? " · assumed hours" : ""}` : null;
-          const where = e.state === "queued" ? null : stopText(l);
+          const where = stopText(l);
           return (
             <div title={where ? `Next stop: ${where}` : undefined}>
               <div className={`num overflow-hidden text-ellipsis ${TONE[b.tone]}`}>{b.text}</div>

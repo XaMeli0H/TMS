@@ -114,3 +114,60 @@ describe("a load queued behind its truck's load", () => {
     expect(m.markers[0].loadId).toBe("L16");
   });
 });
+
+// ── Stream R (R-4): several loads under way on one truck ──
+// A truck can haul several loads at once: a load under way is never queued and
+// keeps its own estimate. Only assigned loads queue, behind the under-way load
+// whose last delivery window ends latest (ties: the lower load number); with
+// none under way, behind the assigned load with the earliest first pickup
+// (ties: the lower load number). Never by which load was touched last.
+describe("several loads under way on one truck (R-4)", () => {
+  const A = load("LA", "2611-00035", "at_shipper", at(-300), { last_delivery_at: at(2000), last_delivery_end: at(2400) });
+  const B = load("LB", "2611-00031", "loaded", at(-600), { last_delivery_at: at(1000), last_delivery_end: at(1200) });
+  const C = load("LC", "2611-00040", "assigned", at(3000), { last_delivery_at: at(5000), last_delivery_end: at(5200) });
+  const stops = [
+    stop("LA", 1, { arrived_at: at(-10) }),
+    stop("LA", 2, { appointment_start: at(2000), appointment_end: at(2400) }),
+    stop("LB", 1, { arrived_at: at(-600), departed_at: at(-540) }),
+    stop("LB", 2, { appointment_start: at(1000), appointment_end: at(1200) }),
+    stop("LC", 1),
+    stop("LC", 2),
+  ];
+  const all = (loads: LoadListRow[]) => loadEstimates({ loads, stops, positions: [POSITION], clocks: [HOS], now: NOW });
+
+  it("two under way plus one assigned: both under way are estimated; the assigned one waits behind the latest-ending", () => {
+    const e = all([A, B, C]);
+    expect(e.get("LA")?.state).not.toBe("queued");
+    expect(e.get("LB")?.state).not.toBe("queued");
+    expect(e.get("LC")).toEqual({ state: "queued", risk: "unknown", afterLoadId: "LA", afterLoadNumber: "2611-00035" });
+  });
+
+  it("the same after touching the other under-way load (a step, a newer updated_at, another order)", () => {
+    const touched = { ...B, status: "en_route_to_receiver" as const, updated_at: at(0) } as LoadListRow;
+    for (const loads of [[touched, A, C], [C, touched, A], [A, C, touched]]) {
+      const e = all(loads);
+      expect(e.get("LA")?.state).not.toBe("queued");
+      expect(e.get("LB")?.state).not.toBe("queued");
+      expect(e.get("LC")).toMatchObject({ state: "queued", afterLoadNumber: "2611-00035" });
+    }
+  });
+
+  it("under-way windows ending together: the lower load number", () => {
+    const same = { ...B, last_delivery_end: A.last_delivery_end };
+    expect(all([A, same, C]).get("LC")).toMatchObject({ state: "queued", afterLoadNumber: "2611-00031" });
+    // A window without an end reads by its start.
+    const noEnd = { ...A, last_delivery_end: null, last_delivery_at: at(9000) };
+    expect(all([noEnd, B, C]).get("LC")).toMatchObject({ afterLoadNumber: "2611-00035" });
+  });
+
+  it("two assigned with equal first pickups: the lower load number is the truck's load, the other waits behind it", () => {
+    const x = load("LX", "2611-00051", "assigned", at(500));
+    const y = load("LY", "2611-00050", "assigned", at(500));
+    const st = [stop("LX", 1), stop("LX", 2), stop("LY", 1), stop("LY", 2)];
+    for (const loads of [[x, y], [y, x]]) {
+      const e = loadEstimates({ loads, stops: st, positions: [POSITION], clocks: [HOS], now: NOW });
+      expect(e.get("LY")?.state).not.toBe("queued");
+      expect(e.get("LX")).toMatchObject({ state: "queued", afterLoadNumber: "2611-00050" });
+    }
+  });
+});

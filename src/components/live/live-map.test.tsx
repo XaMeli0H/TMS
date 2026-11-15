@@ -14,6 +14,8 @@ const lib = vi.hoisted(() => {
     alive: 0,
     maxAlive: 0,
     styles: [] as string[],
+    /** The transformStyle each style was asked with (constructor, then setStyle). */
+    transforms: [] as unknown[],
     maps: [] as { handlers: Record<string, ((e?: unknown) => void)[]>; fire: (t: string, e?: unknown) => void; style: string }[],
     markers: [] as { el: HTMLElement; lngLat: [number, number] | null; removed: boolean }[],
     jumps: [] as unknown[],
@@ -22,7 +24,8 @@ const lib = vi.hoisted(() => {
     handlers: Record<string, ((e?: unknown) => void)[]> = {};
     container: HTMLElement;
     style: string;
-    constructor(o: { container: HTMLElement; style: string }) {
+    constructor(o: { container: HTMLElement; style: string; transformStyle?: unknown }) {
+      state.transforms.push(o.transformStyle);
       state.attempts++;
       if (state.throwOnCreate) throw new Error("WebGL is not supported");
       state.created++;
@@ -74,8 +77,9 @@ const lib = vi.hoisted(() => {
       state.jumps.push(o);
       return this;
     }
-    setStyle(url: string) {
+    setStyle(url: string, o?: { transformStyle?: unknown }) {
       state.styles.push(url);
+      state.transforms.push(o?.transformStyle);
       return this;
     }
   }
@@ -402,6 +406,15 @@ describe("LiveMap fallback rules", () => {
     expect(last().style).toMatch(/dark$/);
     act(() => document.documentElement.setAttribute("data-theme", "light"));
     await waitFor(() => expect(lib.state.styles).toEqual(["https://tiles.openfreemap.org/styles/positron"]));
+  });
+  it("every base style is taken without its requests for missing images (R-6)", async () => {
+    const { withoutMissingIcons } = await import("@/lib/dispatch/map-style");
+    lib.state.transforms.length = 0;
+    await loadedMap();
+    act(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await waitFor(() => expect(lib.state.styles).toEqual(["https://tiles.openfreemap.org/styles/dark"]));
+    expect(lib.state.transforms.length).toBeGreaterThanOrEqual(2);
+    for (const t of lib.state.transforms) expect(t).toBe(withoutMissingIcons);
   });
   it("a style that fails to load after a theme change falls back like an early error; the retry uses the current theme (polish A, item 11)", async () => {
     await loadedMap();

@@ -106,7 +106,7 @@ test.describe("the dispatcher (dispatch and loads, an ordinary employee)", () =>
     const trip = page.getByRole("region", { name: "Trip" });
     await expect(trip).toBeVisible();
     for (const label of ["Left", "Driving time", "Rest required"]) await expect(trip.getByText(label, { exact: true })).toBeVisible();
-    await expect(trip.getByText(/^ETA est\. · appointment closes /)).toBeVisible();
+    await expect(trip.getByText(/^ETA · appointment closes /)).toBeVisible();
     await expect(trip).toContainText(/\d mi/);
     await expect(trip).toContainText("None"); // one driving day: no 10-hour break on the way
     await expect(page.getByTestId("route-travelled")).toHaveCount(1);

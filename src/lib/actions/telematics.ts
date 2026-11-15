@@ -336,7 +336,8 @@ export async function syncTelematicsNow(roomId: string): Promise<{ result?: Sync
     try {
       return { error: syncRefusalCode(await readSyncGate(org), new Date()) };
     } catch {
-      return { error: "telematics_cooldown" };
+      // The gate unread: whether the last attempt worked is unknown, so no sync is claimed (R-9).
+      return { error: "telematics_cooldown_tried" };
     }
   }
   if (r.skipped) return { error: "telematics_internal" };

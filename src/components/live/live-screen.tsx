@@ -25,7 +25,8 @@ export function LiveScreen(p: {
   selectedTruckId: string | null;
   layer: "loads" | "free";
   route: RouteLines | null;
-  trip: { estimate: StopEstimate; stopTz: string } | null;
+  /** `zoneLabels`: the open card's zone decision (cardShowsZones), followed by the strip. */
+  trip: { estimate: StopEstimate; stopTz: string; zoneLabels: boolean } | null;
   tz: string;
   searchParams: SearchParams;
   card: ReactNode;
@@ -51,7 +52,7 @@ export function LiveScreen(p: {
             />
           </div>
           <LayerToggle layer={p.layer} searchParams={p.searchParams} />
-          {p.trip ? <TripStrip estimate={p.trip.estimate} stopTz={p.trip.stopTz} /> : null}
+          {p.trip ? <TripStrip estimate={p.trip.estimate} stopTz={p.trip.stopTz} zoneLabels={p.trip.zoneLabels} /> : null}
         </div>
       </div>
       {p.card}

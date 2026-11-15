@@ -69,7 +69,7 @@ export function MatchTable({ data, tz, canEdit }: { data: MatchData; tz: string;
                   <td className={TD}>{t.unit_number}</td>
                   <td className={TD}>{m ? (simulator ? "Simulator" : VIA[m.via]) : <Pill tone={note ? "warn" : "neutral"}>{note ?? "No vehicle"}</Pill>}</td>
                   <td className={TD}>{m ? vehicleName(m.externalId) : <span className="text-muted">None</span>}</td>
-                  <td className={`${TD} num`}>{at ? formatDayTime(at, tz) : <span className="text-muted">None</span>}</td>
+                  <td className={`${TD} num`}>{at ? formatDayTime(at, tz) : <span className="text-muted">—</span>}</td>
                   {setForm ? (
                     <td className={TD}>
                       <VehicleIdForm truckId={t.id} unit={t.unit_number} externalId={t.external_vehicle_id} updatedAt={t.updated_at} />

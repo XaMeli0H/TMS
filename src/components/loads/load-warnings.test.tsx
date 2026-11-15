@@ -45,15 +45,16 @@ describe("LoadWarnings", () => {
     const list = screen.getByRole("list", { name: "Warnings" });
     const items = within(list).getAllByRole("listitem");
     expect(items.map((li) => li.textContent)).toEqual([
-      "Victor Okafor: CDL expired Oct 1, 2025",
+      // The fixed order (R-6): danger lines (banned place, then the papers), the units' lines, then "is also on".
       "Pickup 1, Border Gateway Warehouse, is banned",
-      "Victor Okafor is also on 2611-00016 (loaded)",
+      "Victor Okafor: CDL expired Oct 1, 2025",
       "Truck 1031: annual inspection expired Nov 2, 2026",
+      "Victor Okafor is also on 2611-00016 (loaded)",
     ]);
     expect(items[0]).toHaveClass("text-bad");
     expect(items[1]).toHaveClass("text-bad");
-    expect(items[2]).toHaveClass("text-warn");
-    expect(within(items[2]).getByRole("link", { name: "2611-00016" })).toHaveAttribute("href", "/loads?id=L-16");
+    expect(items[3]).toHaveClass("text-warn");
+    expect(within(items[3]).getByRole("link", { name: "2611-00016" })).toHaveAttribute("href", "/loads?id=L-16");
   });
 
   it("nothing on a delivered or cancelled load", () => {

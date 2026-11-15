@@ -19,9 +19,11 @@ function Cell({ label, children, className }: { label: string; children: ReactNo
  * left, driving time, the rest the 11-hour clock forces, and the ETA against
  * the appointment, all in the current stop's zone. Without an estimate the
  * reason replaces the ETA; an assumed clock is said in a muted note.
+ * `zoneLabels`: the open card's decision (cardShowsZones), so the strip and
+ * the card name zones alike (R-3).
  */
-export function TripStrip({ estimate, stopTz }: { estimate: StopEstimate; stopTz: string }): ReactNode {
-  const t = tripStrip(estimate, stopTz);
+export function TripStrip({ estimate, stopTz, zoneLabels = false }: { estimate: StopEstimate; stopTz: string; zoneLabels?: boolean }): ReactNode {
+  const t = tripStrip(estimate, stopTz, { zone: zoneLabels });
   return (
     <section
       aria-label="Trip"

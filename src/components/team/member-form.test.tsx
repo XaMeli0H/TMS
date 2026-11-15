@@ -107,3 +107,20 @@ describe("InviteForm owner box", () => {
     expect(screen.getByText("The link starts working 20 seconds after it was made and stays valid for 7 days.")).toBeInTheDocument();
   });
 });
+
+// R-8: the invite form does not take the focus itself (autoFocus ran before its dialog noted the
+// opener, so closing left the focus on the body); the dialog puts it in the first field (focusFirstField).
+describe("InviteForm focus (R-8)", () => {
+  it("leaves the focus where it was on mount", () => {
+    const opener = document.createElement("button");
+    document.body.appendChild(opener);
+    opener.focus();
+    render(
+      <RoomScope roomId="R-1">
+        <InviteForm rows={rows} allowed={allowed} closeHref="/settings/team" platform={false} ownerAllowed={false} />
+      </RoomScope>,
+    );
+    expect(opener).toHaveFocus();
+    opener.remove();
+  });
+});

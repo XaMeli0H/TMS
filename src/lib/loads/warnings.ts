@@ -56,15 +56,17 @@ function busy(who: string, refs: LoadRef[] | undefined): LoadWarning | null {
   return { tone: "warn", text: `${who} is also on ${first.load_number} (${loadStatusWords(first.status)})${more}`, link: { id: first.id, number: first.load_number } };
 }
 
-function crewWarnings(l: LoadListRow, today: string, deliveryDay: string | null): (LoadWarning | null)[] {
+/** The crew's lines, driver, truck, trailer; the "is also on" lines apart (they come last). */
+function crewWarnings(l: LoadListRow, today: string, deliveryDay: string | null): { own: (LoadWarning | null)[]; busy: (LoadWarning | null)[] } {
   const out: (LoadWarning | null)[] = [];
+  const also: (LoadWarning | null)[] = [];
   if (l.driver_id !== null) {
     const name = l.driver_name ?? "Driver";
     const note = statusNote("driver", l.driver_status);
     out.push(note ? { tone: "warn", text: `${name}: status ${note}` } : null);
     out.push(paper(name, "CDL", l.driver_cdl_expires_on, today, deliveryDay, "bad"));
     out.push(paper(name, "medical card", l.driver_medical_card_expires_on, today, deliveryDay, "bad"));
-    out.push(busy(name, l.driver_other_loads));
+    also.push(busy(name, l.driver_other_loads));
   }
   if (l.truck_id !== null) {
     const name = `Truck ${l.truck_unit ?? ""}`.trim();
@@ -72,7 +74,7 @@ function crewWarnings(l: LoadListRow, today: string, deliveryDay: string | null)
     out.push(note ? { tone: "warn", text: `${name}: status ${note}` } : null);
     out.push(paper(name, "annual inspection", l.truck_inspection_expires_on, today, deliveryDay, "warn"));
     out.push(paper(name, "registration", l.truck_registration_expires_on, today, deliveryDay, "warn"));
-    out.push(busy(name, l.truck_other_loads));
+    also.push(busy(name, l.truck_other_loads));
   }
   if (l.trailer_id !== null) {
     const name = `Trailer ${l.trailer_unit ?? ""}`.trim();
@@ -80,25 +82,30 @@ function crewWarnings(l: LoadListRow, today: string, deliveryDay: string | null)
     out.push(note ? { tone: "warn", text: `${name}: status ${note}` } : null);
     out.push(paper(name, "annual inspection", l.trailer_inspection_expires_on, today, deliveryDay, "warn"));
     out.push(paper(name, "registration", l.trailer_registration_expires_on, today, deliveryDay, "warn"));
-    out.push(busy(name, l.trailer_other_loads));
+    also.push(busy(name, l.trailer_other_loads));
   }
-  return out;
+  return { own: out, busy: also };
 }
 
 /**
- * The load's warnings, the "bad" ones first, each group in the order driver,
- * truck, trailer, stops: [] for a delivered or cancelled load. `today` is
- * todayIn(room zone); `roomTz` is the fallback zone of a delivery day.
+ * The load's warnings in a fixed order (R-6): the danger lines first (banned
+ * places by stop, then an expired CDL or medical card), then the driver's
+ * status (and papers ending before delivery), then the truck's and the
+ * trailer's lines, then the "is also on" lines (driver, truck, trailer).
+ * [] for a delivered or cancelled load. `today` is todayIn(room zone);
+ * `roomTz` is the fallback zone of a delivery day.
  */
 export function loadWarnings(d: LoadDetail, today: string, roomTz: string): LoadWarning[] {
   if (!SHOWN.includes(d.load.status)) return [];
   const deliveryDay = lastDeliveryDay(d, roomTz);
-  const all = crewWarnings(d.load, today, deliveryDay);
+  const crew = crewWarnings(d.load, today, deliveryDay);
+  const banned: LoadWarning[] = [];
   const count = { pickup: 0, delivery: 0 };
   for (const s of [...d.stops].sort((a, b) => a.sequence - b.sequence)) {
     count[s.stop_type] += 1;
-    if (s.place_is_banned) all.push({ tone: "bad", text: `${s.stop_type === "pickup" ? "Pickup" : "Delivery"} ${count[s.stop_type]}, ${s.place_name}, is banned` });
+    if (s.place_is_banned) banned.push({ tone: "bad", text: `${s.stop_type === "pickup" ? "Pickup" : "Delivery"} ${count[s.stop_type]}, ${s.place_name}, is banned` });
   }
-  const list = all.filter((w): w is LoadWarning => w !== null);
-  return [...list.filter((w) => w.tone === "bad"), ...list.filter((w) => w.tone === "warn")];
+  const own = crew.own.filter((w): w is LoadWarning => w !== null);
+  const busyLines = crew.busy.filter((w): w is LoadWarning => w !== null);
+  return [...banned, ...own.filter((w) => w.tone === "bad"), ...own.filter((w) => w.tone === "warn"), ...busyLines];
 }

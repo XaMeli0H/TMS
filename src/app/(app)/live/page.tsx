@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { AutoRefresh } from "@/components/live/auto-refresh";
 import { liveCardSlots } from "@/components/live/card-slots";
 import { LiveScreen } from "@/components/live/live-screen";
-import { LoadCard } from "@/components/loads/load-card";
+import { cardShowsZones, LoadCard } from "@/components/loads/load-card";
 import { LoadDialogs } from "@/components/loads/load-dialogs";
 import { LoadNotFound } from "@/components/loads/load-not-found";
 import { TopBar } from "@/components/shell/top-bar";
@@ -65,6 +65,8 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
 
   let card: ReactNode = null;
   let cardEstimate = null;
+  // The card's zone decision: the trip strip names zones exactly when the card does (R-3).
+  let cardZones = false;
   if (openId) {
     const detail = await getLoadDetail(organizationId, openId);
     if (detail) {
@@ -72,6 +74,8 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
       cardEstimate = info.estimate;
       const at = currentStopIndex(detail.stops);
       const current = at === null ? null : detail.stops[at];
+      const slots = liveCardSlots(info, current?.place_timezone ?? s.timezone, current?.id ?? null, s.timezone, now);
+      cardZones = cardShowsZones(detail, s.timezone, slots.zoneInstants);
       card = (
         <LoadCard
           detail={detail}
@@ -79,7 +83,7 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
           tz={s.timezone}
           pathname={PATHNAME}
           searchParams={sp}
-          slots={liveCardSlots(info, current?.place_timezone ?? s.timezone, current?.id ?? null, s.timezone, now)}
+          slots={slots}
         />
       );
     } else {
@@ -89,7 +93,8 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
   }
 
   // The strip shows the card's estimate when the card is open for it, so the two never disagree.
-  const trip = selectedTrip(selected, selectedStops, cardEstimate, s.timezone);
+  const strip = selectedTrip(selected, selectedStops, cardEstimate, s.timezone);
+  const trip = strip ? { ...strip, zoneLabels: cardZones } : null;
 
   const k = data.kpis;
   return (

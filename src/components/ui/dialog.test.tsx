@@ -318,3 +318,47 @@ describe("fix round 1", () => {
     expect(push).not.toHaveBeenCalled();
   });
 });
+
+describe("focus returns to the opener (R-8)", () => {
+  it("the element focused when the dialog opened gets focus back when it closes", () => {
+    const { rerender } = render(
+      <>
+        <button type="button">Open</button>
+        <Dialog open={false} title="T" closeHref="/back">
+          x
+        </Dialog>
+      </>,
+    );
+    screen.getByRole("button", { name: "Open" }).focus();
+    const tree = (open: boolean) => (
+      <>
+        <button type="button">Open</button>
+        <Dialog open={open} title="T" closeHref="/back">
+          x
+        </Dialog>
+      </>
+    );
+    rerender(tree(true));
+    rerender(tree(false));
+    expect(screen.getByRole("button", { name: "Open" })).toHaveFocus();
+  });
+
+  it("with focusFirstField the first field takes the focus, and the opener still gets it back on close", () => {
+    const tree = (open: boolean) => (
+      <>
+        <a href="/settings/team?invite=1">Invite member</a>
+        <Dialog open={open} title="Invite member" closeHref="/settings/team" focusFirstField>
+          <form>
+            <input aria-label="Email" name="email" />
+          </form>
+        </Dialog>
+      </>
+    );
+    const { rerender } = render(tree(false));
+    screen.getByRole("link", { name: "Invite member" }).focus();
+    rerender(tree(true));
+    expect(screen.getByLabelText("Email")).toHaveFocus();
+    rerender(tree(false));
+    expect(screen.getByRole("link", { name: "Invite member" })).toHaveFocus();
+  });
+});

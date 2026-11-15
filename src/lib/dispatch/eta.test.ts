@@ -282,7 +282,7 @@ describe("estimateStop — daylight saving (UTC arithmetic, zone only for displa
     });
     expect(dst).toMatchObject({ drivingMin: 180, eta: "2026-03-08T09:30:00.000Z", bufferMin: 30, risk: "at_risk" });
     expect(tripStrip(dst, "America/Chicago").etaValue).toBe("Sun 3/8 04:30");
-    expect(tripStrip(dst, "America/Chicago").etaLabel).toBe("ETA est. · appointment closes Sun 3/8 05:00");
+    expect(tripStrip(dst, "America/Chicago").etaLabel).toBe("ETA · appointment closes Sun 3/8 05:00");
   });
 });
 

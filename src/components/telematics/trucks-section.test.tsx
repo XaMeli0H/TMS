@@ -131,4 +131,12 @@ describe("TrucksSection", () => {
     await show(false);
     expect(screen.getByText("1 of 1 trucks matched")).toBeTruthy();
   });
+
+  it("a truck without a position shows a dash under Last position, like every empty cell (R-11)", async () => {
+    getMatchSummary.mockResolvedValue(data);
+    await show();
+    const row = screen.getByText("1041").closest("tr")!;
+    const cells = Array.from(row.querySelectorAll("td")).map((td) => td.textContent);
+    expect(cells[3]).toBe("—");
+  });
 });

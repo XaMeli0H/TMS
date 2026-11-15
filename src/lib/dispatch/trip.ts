@@ -25,14 +25,20 @@ function riskTone(risk: StopEstimate["risk"]): TripTone {
   return "idle";
 }
 
-function closesLabel(windowEnd: string, late: boolean, tz: string): string {
-  return `ETA est. · appointment ${late ? "closed" : "closes"} ${formatDayTime(windowEnd, tz)}`;
+/** "ETA · appointment closes Sun 11/15 09:00" ("ETA", not "ETA est.": "est." reads as Eastern time, R-3). */
+function closesLabel(windowEnd: string, late: boolean, tz: string, zone: boolean): string {
+  return `ETA · appointment ${late ? "closed" : "closes"} ${formatDayTime(windowEnd, tz, undefined, { zone })}`;
 }
 
-/** The trip strip of the selected load; `stopTz` is the current stop's place zone. */
+/**
+ * The trip strip of the selected load; `stopTz` is the current stop's place
+ * zone. `zone`: the load card's decision (cardShowsZones) — every day-time
+ * carries its zone's name when the load's times span more than one zone.
+ */
 export function tripStrip(
   e: StopEstimate,
   stopTz: string,
+  { zone = false }: { zone?: boolean } = {},
 ): { left: string; driving: string; rest: string; etaLabel: string; etaValue: string | null; tone: TripTone; note: string | null } {
   switch (e.state) {
     case "estimated":
@@ -40,8 +46,8 @@ export function tripStrip(
         left: `${formatMiles(e.milesLeft)} mi`,
         driving: formatDuration(e.drivingMin),
         rest: restLabel(e.breaks),
-        etaLabel: closesLabel(e.windowEnd, e.risk === "late", stopTz),
-        etaValue: formatDayTime(e.eta, stopTz),
+        etaLabel: closesLabel(e.windowEnd, e.risk === "late", stopTz, zone),
+        etaValue: formatDayTime(e.eta, stopTz, undefined, { zone }),
         tone: riskTone(e.risk),
         note: e.clockKnown ? null : "Driver hours unknown, full clock assumed",
       };
@@ -56,7 +62,7 @@ export function tripStrip(
         left: DASH,
         driving: DASH,
         rest: DASH,
-        etaLabel: closesLabel(e.windowEnd, e.risk === "late", stopTz),
+        etaLabel: closesLabel(e.windowEnd, e.risk === "late", stopTz, zone),
         etaValue: null,
         tone: riskTone(e.risk),
         note:

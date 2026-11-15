@@ -42,13 +42,24 @@ export function memberStatus(isActive: boolean, invitePending: boolean): MemberS
   return invitePending ? "invited" : "active";
 }
 
+/**
+ * The sign-in the team screen shows: none while the member has not finished
+ * the invite (opening the link signs the account in once, R-10), else Auth's.
+ */
+export function memberSignInAt(m: Pick<TeamMember, "status" | "lastSignInAt">): string | null {
+  return m.status === "invited" ? null : m.lastSignInAt;
+}
+
 const ORDER: Record<MemberStatus, number> = { active: 0, invited: 1, deactivated: 2 };
 
 function sortValue(m: TeamMember, key: string): string | number {
   if (key === "email") return m.email.toLowerCase();
   if (key === "title") return (m.title ?? "").toLowerCase();
   if (key === "status") return ORDER[m.status];
-  if (key === "last_sign_in") return m.lastSignInAt ? Date.parse(m.lastSignInAt) : 0;
+  if (key === "last_sign_in") {
+    const at = memberSignInAt(m);
+    return at ? Date.parse(at) : 0;
+  }
   return (m.name || m.email).toLowerCase();
 }
 

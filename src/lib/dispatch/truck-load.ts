@@ -14,6 +14,8 @@
 //
 // Users: the simulator (which truck drives which load), the world loader, the
 // sync's clock matching. The live map's marker follows the view's choice.
+// Which loads wait for the truck (no estimate, "After …") is not this rule:
+// see queuedBehind in load-estimate.ts (R-4: a load under way never waits).
 
 import type { LoadStatus } from "@/types/database";
 

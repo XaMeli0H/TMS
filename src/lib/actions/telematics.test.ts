@@ -680,8 +680,11 @@ describe("syncTelematicsNow", () => {
     expect(await syncTelematicsNow(ROOM)).toEqual({ error: "telematics_running" });
     readSyncGate.mockResolvedValueOnce({ is_enabled: false, last_error_code: null, retry_after: null, sync_started_at: null });
     expect(await syncTelematicsNow(ROOM)).toEqual({ error: "telematics_disabled" });
+    // A failed last attempt: "Tried a moment ago" (R-9); the gate unread: the same, it claims no sync.
+    readSyncGate.mockResolvedValueOnce({ is_enabled: true, last_error_code: "auth", retry_after: null, sync_started_at: null });
+    expect(await syncTelematicsNow(ROOM)).toEqual({ error: "telematics_cooldown_tried" });
     readSyncGate.mockRejectedValueOnce(new Error("telematics_gate_unavailable"));
-    expect(await syncTelematicsNow(ROOM)).toEqual({ error: "telematics_cooldown" });
+    expect(await syncTelematicsNow(ROOM)).toEqual({ error: "telematics_cooldown_tried" });
   });
 
   it("returns a finished run and audits it", async () => {

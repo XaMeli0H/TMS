@@ -27,7 +27,7 @@ const CHUNK = 200;
 
 type Db = Awaited<ReturnType<typeof createClient>>;
 /** What the list-side estimate reads of a load (the loads grid passes its narrowed rows; /live its full ones). */
-type ListLoad = Pick<LoadListRow, "id" | "load_number" | "status" | "driver_id" | "truck_id" | "first_pickup_at">;
+type ListLoad = Pick<LoadListRow, "id" | "load_number" | "status" | "driver_id" | "truck_id" | "first_pickup_at" | "last_delivery_at" | "last_delivery_end">;
 
 function chunks<T>(items: readonly T[]): T[][] {
   const out: T[][] = [];
@@ -73,7 +73,7 @@ async function clocksOf(db: Db, organizationId: string, driverIds: readonly stri
   return out;
 }
 
-const MATE_COLUMNS = "id, load_number, status, truck_id, first_pickup_at";
+const MATE_COLUMNS = "id, load_number, status, truck_id, first_pickup_at, last_delivery_at, last_delivery_end";
 
 /**
  * The active loads of the given trucks in the room (chunked, paged by id):

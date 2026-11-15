@@ -22,7 +22,7 @@ import { withParams } from "@/lib/shell/params";
 import { loadTeam } from "@/lib/team/queries";
 import { relinkDecision, type ActorKind } from "@/lib/team/invite-policy";
 import { allowedLevels, canGrantOwner, canIssueLink, memberActions, PLATFORM_ACTOR, rightsLabel, rightsSummary, type MemberRights } from "@/lib/team/rules";
-import { STATUS_LABEL, TEAM_FILTERS, TEAM_SCHEMA, viewTeam, type MemberStatus, type TeamMember } from "@/lib/team/view";
+import { memberSignInAt, STATUS_LABEL, TEAM_FILTERS, TEAM_SCHEMA, viewTeam, type MemberStatus, type TeamMember } from "@/lib/team/view";
 
 export const metadata: Metadata = { title: "Team · Settings · TMS" };
 
@@ -53,7 +53,18 @@ function columns(tz: string): ColumnDef<TeamMember>[] {
       ),
       csv: (m) => STATUS_LABEL[m.status],
     },
-    { key: "last_sign_in", header: "Last sign-in", width: 160, sortable: true, cell: (m) => lastSignIn(m.lastSignInAt, tz), csv: (m) => (m.lastSignInAt ? formatCsvDateTime(m.lastSignInAt, tz) : "") },
+    {
+      key: "last_sign_in",
+      header: "Last sign-in",
+      width: 160,
+      sortable: true,
+      // No value until the invite is finished (R-10).
+      cell: (m) => (m.status === "invited" ? "—" : lastSignIn(memberSignInAt(m), tz)),
+      csv: (m) => {
+        const at = memberSignInAt(m);
+        return at ? formatCsvDateTime(at, tz) : "";
+      },
+    },
   ];
 }
 
@@ -138,9 +149,12 @@ function MemberPanel({
           <p className="m-0 text-text2">No access to any module</p>
         )}
       </Section>
-      <Section title="Last sign-in">
-        <span className="num text-text2">{lastSignIn(m.lastSignInAt, tz)}</span>
-      </Section>
+      {/* Not until the invite is finished (R-10). */}
+      {m.status === "invited" ? null : (
+        <Section title="Last sign-in">
+          <span className="num text-text2">{lastSignIn(memberSignInAt(m), tz)}</span>
+        </Section>
+      )}
       {canEdit && relink ? (
         <Section title={m.status === "invited" ? "Invite" : "Access"}>
           <NewLinkButton
@@ -220,8 +234,9 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
         // An id that is not a member of this room (gone, mistyped, or another room's): not found, nothing else.
         <MissingRecordPanel closeHref={closePanelHref} />
       ) : null}
+      {/* focusFirstField, not autoFocus: the dialog notes the opener first and gives the focus back on close (R-8). */}
       {inviteOpen ? (
-        <Dialog open title="Invite member" closeHref={listHref} width="lg">
+        <Dialog open title="Invite member" closeHref={listHref} width="lg" focusFirstField>
           <InviteForm rows={matrixRows(enabled)} allowed={allowedLevels(viewer, null)} closeHref={listHref} platform={s.isPlatformAdmin} ownerAllowed={canGrantOwner(viewer)} />
         </Dialog>
       ) : null}
