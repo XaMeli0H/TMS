@@ -2010,12 +2010,25 @@ begin
 end;
 $$;
 
--- Moves the billing status (canChangeBilling / BILLING_TRANSITIONS):
--- not_delivered, invalid_transition (also for an unknown value), and a
--- correction backwards (missing_paperwork → not_ready, ready_to_bill →
--- not_ready, billed → ready_to_bill) needs a non-blank note. Rights: loads
--- view and accounting edit in p_org (spec 10а.7).
-create or replace function public.set_load_billing_status(p_org uuid, p_load_id uuid, p_expected_updated_at timestamptz, p_to text, p_note text default null)
+-- Moves the billing status by hand (canChangeBilling / BILLING_TRANSITIONS),
+-- refusing in this order: not_delivered; invoice_required for any move into
+-- or out of billed or paid (Phase 5: those are set only by the invoice
+-- functions of migration 0010 — invoice_create, invoice_mark_paid,
+-- invoice_void); invalid_transition (also for an unknown value); pod_required
+-- for a move to ready_to_bill without an accepted live POD (load_list's
+-- pod_state), unless p_pod_override; note_required for a correction
+-- backwards (missing_paperwork → not_ready, ready_to_bill → not_ready) or a
+-- POD override actually used, without a non-blank note. The note goes into
+-- the status event. Rights: loads view and accounting edit in p_org (spec
+-- 10а.7), so whoever may move the status may also override the POD.
+create or replace function public.set_load_billing_status(
+  p_org uuid,
+  p_load_id uuid,
+  p_expected_updated_at timestamptz,
+  p_to text,
+  p_note text default null,
+  p_pod_override boolean default false
+)
 returns void
 language plpgsql
 volatile
@@ -2026,22 +2039,35 @@ declare
   v public.loads;
   v_allowed text[];
   v_now timestamptz;
+  v_pod_missing boolean := false;
 begin
   v := public.lock_load_for_change(p_org, p_load_id, p_expected_updated_at, true);
   if v.status <> 'delivered' then
     raise exception 'not_delivered';
   end if;
+  if v.billing_status in ('billed', 'paid') or p_to in ('billed', 'paid') then
+    raise exception 'invoice_required';
+  end if;
   v_allowed := case v.billing_status
     when 'not_ready' then array['missing_paperwork', 'ready_to_bill']
     when 'missing_paperwork' then array['ready_to_bill', 'not_ready']
-    when 'ready_to_bill' then array['missing_paperwork', 'billed', 'not_ready']
-    when 'billed' then array['paid', 'ready_to_bill']
+    when 'ready_to_bill' then array['missing_paperwork', 'not_ready']
     else array[]::text[]
   end;
   if p_to is null or not (p_to = any (v_allowed)) then
     raise exception 'invalid_transition';
   end if;
-  if (v.billing_status, p_to) in (('missing_paperwork', 'not_ready'), ('ready_to_bill', 'not_ready'), ('billed', 'ready_to_bill'))
+  if p_to = 'ready_to_bill' then
+    v_pod_missing := not exists (
+      select 1 from public.load_documents d
+       where d.load_id = v.id and d.organization_id = v.organization_id
+         and d.kind = 'pod' and d.archived_at is null and d.review_status = 'accepted'
+    );
+    if v_pod_missing and not coalesce(p_pod_override, false) then
+      raise exception 'pod_required';
+    end if;
+  end if;
+  if ((v.billing_status, p_to) in (('missing_paperwork', 'not_ready'), ('ready_to_bill', 'not_ready')) or v_pod_missing)
      and pg_catalog.btrim(coalesce(p_note, '')) = '' then
     raise exception 'note_required';
   end if;
@@ -2550,7 +2576,7 @@ revoke all on function public.assign_load(uuid, uuid, timestamptz, uuid, uuid, u
 revoke all on function public.advance_load(uuid, uuid, timestamptz, timestamptz) from public, anon, authenticated;
 revoke all on function public.step_back_load(uuid, uuid, timestamptz, text) from public, anon, authenticated;
 revoke all on function public.cancel_load(uuid, uuid, timestamptz, text) from public, anon, authenticated;
-revoke all on function public.set_load_billing_status(uuid, uuid, timestamptz, text, text) from public, anon, authenticated;
+revoke all on function public.set_load_billing_status(uuid, uuid, timestamptz, text, text, boolean) from public, anon, authenticated;
 revoke all on function public.load_form_options(uuid, uuid) from public, anon, authenticated;
 revoke all on function public.search_load_customers(uuid, text) from public, anon, authenticated;
 revoke all on function public.search_load_places(uuid, text) from public, anon, authenticated;
@@ -2561,7 +2587,7 @@ grant execute on function public.assign_load(uuid, uuid, timestamptz, uuid, uuid
 grant execute on function public.advance_load(uuid, uuid, timestamptz, timestamptz) to authenticated;
 grant execute on function public.step_back_load(uuid, uuid, timestamptz, text) to authenticated;
 grant execute on function public.cancel_load(uuid, uuid, timestamptz, text) to authenticated;
-grant execute on function public.set_load_billing_status(uuid, uuid, timestamptz, text, text) to authenticated;
+grant execute on function public.set_load_billing_status(uuid, uuid, timestamptz, text, text, boolean) to authenticated;
 grant execute on function public.load_form_options(uuid, uuid) to authenticated;
 grant execute on function public.search_load_customers(uuid, text) to authenticated;
 grant execute on function public.search_load_places(uuid, text) to authenticated;
@@ -2609,7 +2635,7 @@ begin
   foreach f in array array[
     'public.save_load(uuid, uuid, timestamptz, jsonb, jsonb, jsonb)', 'public.assign_load(uuid, uuid, timestamptz, uuid, uuid, uuid)',
     'public.advance_load(uuid, uuid, timestamptz, timestamptz)', 'public.step_back_load(uuid, uuid, timestamptz, text)',
-    'public.cancel_load(uuid, uuid, timestamptz, text)', 'public.set_load_billing_status(uuid, uuid, timestamptz, text, text)',
+    'public.cancel_load(uuid, uuid, timestamptz, text)', 'public.set_load_billing_status(uuid, uuid, timestamptz, text, text, boolean)',
     'public.load_form_options(uuid, uuid)', 'public.search_load_customers(uuid, text)', 'public.search_load_places(uuid, text)',
     'public.load_places_by_id(uuid, uuid[])', 'public.load_filter_customers(uuid)'] loop
     if has_function_privilege('anon', f, 'execute') or not has_function_privilege('authenticated', f, 'execute') then

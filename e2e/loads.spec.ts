@@ -204,7 +204,11 @@ async function quickStep(page: Page, label: string): Promise<void> {
   await expect(historyItems(page)).toHaveCount(before + 1);
 }
 
-/** Sets the open card's billing status through the dialog, one allowed move at a time (with a note where one is needed). */
+/**
+ * Sets the open card's billing status through the dialog, one allowed move at a time (with a note
+ * where one is needed, and the POD override where Ready to bill has no accepted POD). Billed and
+ * paid are not moves (Phase 5): only the invoice reaches them.
+ */
 async function moveBilling(page: Page, target: BillingStatus): Promise<void> {
   for (let guard = 0; guard < 5; guard++) {
     const now = await cardBilling(page);
@@ -225,7 +229,10 @@ async function moveBilling(page: Page, target: BillingStatus): Promise<void> {
     const dialog = await openStatusDialog(page);
     const label = BILLING_STATUSES.find((b) => b.value === next)!.label;
     await dialog.getByLabel("Billing").selectOption({ label: billingNoteRequired(now, next) ? `Back to ${label}` : label });
-    if (billingNoteRequired(now, next)) await dialog.getByLabel("Note (required)").fill(RESTORE_NOTE);
+    // Phase 5: Ready to bill without an accepted POD goes through only with the override and its note.
+    const override = next === "ready_to_bill" && (await dialog.getByText("This load has no accepted POD.").isVisible());
+    if (override) await dialog.getByLabel("Bill without an accepted POD").check();
+    if (billingNoteRequired(now, next) || override) await dialog.getByLabel("Note (required)").fill(RESTORE_NOTE);
     await dialog.getByRole("button", { name: "Change billing" }).click();
     await expect(dialog).toHaveCount(0);
     await expect(cardHeading(page)).toContainText(label);
@@ -648,7 +655,7 @@ test("accounting (loads view only) sees loads and cards but no New load, Edit, U
   health.expectClean();
 });
 
-test("billing (loads view, accounting edit): on a Needs billing load only Billing is offered; Ready to bill, then Billed takes it out of Needs billing", async ({ page }) => {
+test("billing (loads view, accounting edit): on a Needs billing load only Billing is offered, never Billed or Paid; Ready to bill leads to Create invoice", async ({ page }) => {
   await signIn(page, "billing");
   await expect(page).toHaveURL(HOMES.billing);
   // The first Needs billing load of the list, whatever earlier runs left (each run puts its load back).
@@ -671,17 +678,20 @@ test("billing (loads view, accounting edit): on a Needs billing load only Billin
     await expect(dialog.getByRole("button", { name: "Change billing" })).toBeVisible();
     await expect(dialog.getByRole("button", { name: /^Step back to |^Mark |^Arrived |^Departed /, includeHidden: true })).toHaveCount(0);
     await expect(dialog.getByLabel(/^Time \(/)).toHaveCount(0);
+    // Phase 5: Billed and Paid are never offered by hand; only the invoice sets them.
+    const offered = await dialog.getByLabel("Billing").locator("option").allInnerTexts();
+    expect(offered.filter((o) => /Billed|Paid/.test(o)), JSON.stringify(offered)).toEqual([]);
     // The footer's Close (the header has an icon link of the same name).
     await dialog.getByRole("link", { name: "Close", exact: true }).last().click();
     await expect(dialog).toHaveCount(0);
 
     await moveBilling(page, "ready_to_bill");
-    await moveBilling(page, "billed");
-    await expect(cardHeading(page)).toContainText("Billed");
-    // Out of Needs billing, still in All.
+    await expect(cardHeading(page)).toContainText("Ready to bill");
+    // The way on to Billed is the invoice: the card's Billing section offers Create invoice.
+    await expect(card(page).getByRole("region", { name: "Billing" }).getByRole("button", { name: "Create invoice" })).toBeVisible();
+    // Still in Needs billing until it is invoiced.
     expect(loadRef).not.toBeNull();
-    await expect(await searchRef(page, loadRef!, "all")).toHaveCount(1);
-    await expect(await searchRef(page, loadRef!, "needs_billing")).toHaveCount(0);
+    await expect(await searchRef(page, loadRef!, "needs_billing")).toHaveCount(1);
   } finally {
     // Back to the billing status it had (corrections backwards carry a note).
     await page.goto(url);

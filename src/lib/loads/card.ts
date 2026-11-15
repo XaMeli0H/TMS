@@ -117,8 +117,8 @@ export function billingNote(
   if (l.status !== "delivered" && l.billing_status === "not_ready") return null;
   if (can.accountingOff && l.billing_status !== "not_ready") return errorMessage("billing_switched_off_locked");
   if (l.billing_status === "paid") return "Paid: charges, stops and crew are locked.";
-  // Billed can be reset (to ready to bill): who can do it reads how (A1 fix round 1, ruling 5).
-  if (l.billing_status === "billed") return can.bill ? "Billed: charges, stops and crew are locked. Reset billing to change them." : "Billed: charges, stops and crew are locked until accounting resets the billing status.";
+  // Billed is undone only by voiding the invoice (Phase 5): who can do it reads how; the Billing section offers Void.
+  if (l.billing_status === "billed") return can.bill ? "Billed: charges, stops and crew are locked. Void the invoice to change them." : "Billed: charges, stops and crew are locked until accounting voids the invoice.";
   if (l.status !== "delivered") return null;
   if (can.accountingOff) return !can.bill && can.billingOff ? "Billing is switched off for this company." : null;
   return can.bill ? null : "Delivered. Accounting handles billing from here.";

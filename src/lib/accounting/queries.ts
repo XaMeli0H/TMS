@@ -1,0 +1,162 @@
+import "server-only";
+import { sanitizeSearch } from "@/lib/masterdata/list";
+import { isUuid } from "@/lib/shell/choices";
+import { readAll } from "@/lib/supabase/paged";
+import { createClient } from "@/lib/supabase/server";
+import type { AccountingReadyRow, AccountingSettings, InvoiceLine, InvoiceListRow, LoadInvoiceSummary } from "@/types/database";
+import type { InvoiceCsvRow } from "./csv";
+import { ACCOUNTING_PAGE_SIZE, ACCOUNTING_TABS, TAB_STATUS, type AccountingTab } from "./model";
+import { tabTotals, type TabTotals } from "./totals";
+
+// Reads of the accounting screens (Phase 5), as the signed-in user: the
+// views' own gates (accounting:view; load_invoice_summary loads:view) and RLS
+// apply. Every read is bound to the active room (.eq("organization_id", …)),
+// lists are paged with an explicit order ending in the id, and growing tables
+// read in full go through readAll. A failed read throws (the page's error
+// boundary shows it).
+
+type DbError = { code?: string; message: string };
+
+function fail(what: string, error: DbError): never {
+  console.error(`[accounting] ${what} failed:`, error.code, error.message);
+  throw new Error(`${what} failed`);
+}
+
+/** The PostgREST `or` of a search over `columns`, or null without a search. Characters PostgREST reads as syntax are dropped. */
+function searchOr(q: string, columns: readonly string[]): string | null {
+  const s = sanitizeSearch(q);
+  return s === "" ? null : columns.map((c) => `${c}.ilike.%${s}%`).join(",");
+}
+
+/** Search: the invoice or load number, the customer, the customer's reference. */
+const INVOICE_SEARCH = ["invoice_number", "load_number", "customer_name", "customer_ref"] as const;
+const READY_SEARCH = ["load_number", "customer_name", "customer_ref"] as const;
+
+export type AccountingPage<Row> = { rows: Row[]; total: number; page: number; pageSize: number };
+
+const pageRange = (page: number): [number, number] => {
+  const p = Number.isInteger(page) && page >= 1 ? page : 1;
+  return [(p - 1) * ACCOUNTING_PAGE_SIZE, p * ACCOUNTING_PAGE_SIZE - 1];
+};
+
+/** One page of the Ready to bill tab: delivered loads in ready_to_bill, the longest waiting first. */
+export async function getReadyToBill(organizationId: string, opts: { q?: string; page?: number } = {}): Promise<AccountingPage<AccountingReadyRow>> {
+  const supabase = await createClient();
+  const [from, to] = pageRange(opts.page ?? 1);
+  let query = supabase.from("accounting_ready_list").select("*", { count: "exact" }).eq("organization_id", organizationId);
+  const or = searchOr(opts.q ?? "", READY_SEARCH);
+  if (or) query = query.or(or);
+  const { data, error, count } = await query.order("delivered_at", { ascending: true }).order("id", { ascending: true }).range(from, to);
+  if (error) fail("ready to bill read", error);
+  return { rows: (data ?? []) as AccountingReadyRow[], total: count ?? 0, page: from / ACCOUNTING_PAGE_SIZE + 1, pageSize: ACCOUNTING_PAGE_SIZE };
+}
+
+/** One page of an invoice tab (Billed: issued; Paid; Void), the newest invoice first. */
+export async function getInvoices(organizationId: string, tab: Exclude<AccountingTab, "ready">, opts: { q?: string; page?: number } = {}): Promise<AccountingPage<InvoiceListRow>> {
+  const supabase = await createClient();
+  const [from, to] = pageRange(opts.page ?? 1);
+  let query = supabase.from("invoice_list").select("*", { count: "exact" }).eq("organization_id", organizationId).eq("status", TAB_STATUS[tab]);
+  const or = searchOr(opts.q ?? "", INVOICE_SEARCH);
+  if (or) query = query.or(or);
+  const { data, error, count } = await query
+    .order("issued_on", { ascending: false })
+    .order("invoice_number", { ascending: false })
+    .order("id", { ascending: true })
+    .range(from, to);
+  if (error) fail("invoices read", error);
+  return { rows: (data ?? []) as InvoiceListRow[], total: count ?? 0, page: from / ACCOUNTING_PAGE_SIZE + 1, pageSize: ACCOUNTING_PAGE_SIZE };
+}
+
+/** How many rows each tab holds (the tab labels), without a search. */
+export async function getAccountingTabCounts(organizationId: string): Promise<Record<AccountingTab, number>> {
+  const supabase = await createClient();
+  const out = {} as Record<AccountingTab, number>;
+  for (const { key } of ACCOUNTING_TABS) {
+    const { count, error } =
+      key === "ready"
+        ? await supabase.from("accounting_ready_list").select("id", { count: "exact", head: true }).eq("organization_id", organizationId)
+        : await supabase.from("invoice_list").select("id", { count: "exact", head: true }).eq("organization_id", organizationId).eq("status", TAB_STATUS[key]);
+    if (error) fail(`${key} count`, error);
+    out[key] = count ?? 0;
+  }
+  return out;
+}
+
+/**
+ * The totals line of a tab with its search, over every row (not one page):
+ * count and sum in cents, and for Billed how many and how much is overdue
+ * `today` (todayIn of the room).
+ */
+export async function getAccountingTotals(organizationId: string, tab: AccountingTab, today: string, opts: { q?: string } = {}): Promise<TabTotals> {
+  const supabase = await createClient();
+  if (tab === "ready") {
+    const or = searchOr(opts.q ?? "", READY_SEARCH);
+    const rows = await readAll<{ total_cents: number }>((from, to) => {
+      let q = supabase.from("accounting_ready_list").select("id, total_cents").eq("organization_id", organizationId);
+      if (or) q = q.or(or);
+      return q.order("id", { ascending: true }).range(from, to);
+    }).catch((e: unknown) => fail("ready totals read", { message: e instanceof Error ? e.message : String(e) }));
+    return tabTotals(rows, today);
+  }
+  const or = searchOr(opts.q ?? "", INVOICE_SEARCH);
+  const rows = await readAll<Pick<InvoiceListRow, "total_cents" | "status" | "due_on">>((from, to) => {
+    let q = supabase.from("invoice_list").select("id, total_cents, status, due_on").eq("organization_id", organizationId).eq("status", TAB_STATUS[tab]);
+    if (or) q = q.or(or);
+    return q.order("id", { ascending: true }).range(from, to);
+  }).catch((e: unknown) => fail("invoice totals read", { message: e instanceof Error ? e.message : String(e) }));
+  return tabTotals(rows, today);
+}
+
+const CSV_COLUMNS = "id, invoice_number, customer_name, load_number, customer_ref, issued_on, due_on, total_cents, status, paid_on, paid_cents, payment_method, payment_reference";
+
+/** Every invoice of an invoice tab with its search, for the CSV export, in the tab's order. */
+export async function getInvoicesForExport(organizationId: string, tab: Exclude<AccountingTab, "ready">, opts: { q?: string } = {}): Promise<InvoiceCsvRow[]> {
+  const supabase = await createClient();
+  const or = searchOr(opts.q ?? "", INVOICE_SEARCH);
+  return readAll<InvoiceCsvRow>((from, to) => {
+    let q = supabase.from("invoice_list").select(CSV_COLUMNS).eq("organization_id", organizationId).eq("status", TAB_STATUS[tab]);
+    if (or) q = q.or(or);
+    return q
+      .order("issued_on", { ascending: false })
+      .order("invoice_number", { ascending: false })
+      .order("id", { ascending: true })
+      .range(from, to) as unknown as PromiseLike<{ data: InvoiceCsvRow[] | null; error: { message: string } | null }>;
+  }).catch((e: unknown) => fail("invoice export read", { message: e instanceof Error ? e.message : String(e) }));
+}
+
+/** One invoice of the room with its lines in order (the printed form, the dialogs); null when it is not there. */
+export async function getInvoice(organizationId: string, id: string): Promise<{ invoice: InvoiceListRow; lines: InvoiceLine[] } | null> {
+  if (!isUuid(id)) return null;
+  const supabase = await createClient();
+  const { data, error } = await supabase.from("invoice_list").select("*").eq("organization_id", organizationId).eq("id", id).maybeSingle();
+  if (error) fail("invoice read", error);
+  if (!data) return null;
+  // One line per charge of the load: at most 20 (MAX_CHARGES).
+  const lines = await supabase.from("invoice_lines").select("*").eq("organization_id", organizationId).eq("invoice_id", id).order("sequence").limit(100);
+  if (lines.error) fail("invoice lines read", lines.error);
+  return { invoice: data as InvoiceListRow, lines: (lines.data ?? []) as InvoiceLine[] };
+}
+
+/** The room's accounting settings; null before the first save. */
+export async function getAccountingSettings(organizationId: string): Promise<AccountingSettings | null> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.from("accounting_settings").select("*").eq("organization_id", organizationId).maybeSingle();
+  if (error) fail("accounting settings read", error);
+  return (data as AccountingSettings | null) ?? null;
+}
+
+/** A load's invoices for its card (loads:view), the newest first; the live one, if any, is the first not void. */
+export async function getLoadInvoices(organizationId: string, loadId: string): Promise<LoadInvoiceSummary[]> {
+  if (!isUuid(loadId)) return [];
+  const supabase = await createClient();
+  // A load gets a new invoice only after a void: a handful per load.
+  const { data, error } = await supabase
+    .from("load_invoice_summary")
+    .select("*")
+    .eq("organization_id", organizationId)
+    .eq("load_id", loadId)
+    .order("sequence", { ascending: false })
+    .limit(100);
+  if (error) fail("load invoices read", error);
+  return (data ?? []) as LoadInvoiceSummary[];
+}

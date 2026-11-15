@@ -28,12 +28,16 @@ export type LoadErrorCode =
   | "time_too_old"
   // Added by Task 3: a reference that is not live (ruling 3e), and a malformed payload.
   | "invalid_choice"
-  | "invalid_input";
+  | "invalid_input"
+  // Phase 5: ready_to_bill without an accepted POD (no override); a manual move into or out of billed or paid.
+  | "pod_required"
+  | "invoice_required";
 
 const RAISED: ReadonlySet<string> = new Set<LoadErrorCode>([
   "stale_record", "not_found", "forbidden", "load_cancelled", "stop_locked", "stops_invalid", "charges_locked", "crew_required",
   "driver_inactive", "asset_archived", "note_required", "no_next_step", "no_previous_step", "billing_started", "not_cancellable",
   "not_delivered", "invalid_transition", "invalid_money", "time_in_future", "time_before_previous", "time_too_old", "invalid_choice", "invalid_input",
+  "pod_required", "invoice_required",
 ]);
 
 export function loadErrorCode(err: { code?: string; message: string }): LoadErrorCode | null {

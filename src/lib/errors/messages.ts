@@ -178,6 +178,8 @@ const MESSAGES: Record<string, string> = {
   back_driver_inactive: "This driver is terminated or archived. Make the driver active again, or change the driver, before stepping back.",
   back_asset_archived: "This unit is archived. Restore the archived truck or trailer, or change the crew, before stepping back.",
   billing_started_can_reset: "Billing has started for this load. Reset billing to change it.",
+  // Phase 5: a billed load steps back only after its invoice is voided (said to someone who can void it).
+  billing_started_void: "Billing has started for this load. Void the invoice to change it.",
   billing_switched_off_locked: "Billing is switched off for this company. Turn Accounting back on to change this load.",
   // ── end stream A1 ──
   // ── Fix wave D: a VIN is one vehicle (the unique keys trucks_vin_active_key, trailers_vin_active_key) ──
@@ -211,6 +213,19 @@ const MESSAGES: Record<string, string> = {
   // The card: the load no longer takes driver uploads (cancelled, or billed or paid).
   upload_link_closed: "This load no longer takes driver uploads.",
   // ── end Phase 4 Task 5 ──
+  // ── Phase 5 Tasks 1–3: billing needs a POD; invoices and payments ──
+  pod_required: "Accept a POD before billing this load.",
+  invoice_required: "Billed and paid are set by the invoice. Create, pay or void the invoice instead.",
+  not_ready_to_bill: "Move this load to Ready to bill first.",
+  invoice_exists: "This load already has an invoice. Void it to issue a new one.",
+  no_charges: "Add charges to this load before invoicing it.",
+  issue_date_invalid: "Use an invoice date from the delivery day through today.",
+  invoice_not_issued: "This invoice is already paid or void. Reload to see it.",
+  paid_date_invalid: "Use a payment date from the invoice date through today.",
+  amount_mismatch: "The payment must equal the invoice total. Partial payments are not supported.",
+  reason_too_long: "Keep the reason under 500 characters.",
+  // reason_required, not_delivered, invalid_transition, invalid_choice, invalid_date, invalid_money: defined above.
+  // ── end Phase 5 Tasks 1–3 ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

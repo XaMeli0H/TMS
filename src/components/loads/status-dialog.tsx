@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
 import { buttonClass } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
@@ -42,8 +43,12 @@ export interface StatusDialogProps {
   backRefusal: string | null;
   /** The room's Accounting module is switched off: nobody can reset billing (A1-2). */
   accountingOff?: boolean;
-  /** Billing (accounting edit on a delivered load): the current status and its BILLING_TRANSITIONS. */
-  billing: { current: BillingStatus; options: readonly BillingStatus[] } | null;
+  /**
+   * Billing (accounting edit on a delivered load): the current status and its BILLING_TRANSITIONS;
+   * `podAccepted` (Phase 5): the load has an accepted POD. Without one, the move to Ready to bill
+   * offers the override (a checkbox and a required note); absent reads as accepted.
+   */
+  billing: { current: BillingStatus; options: readonly BillingStatus[]; podAccepted?: boolean } | null;
 }
 
 const TICK_MS = 15_000;
@@ -225,7 +230,11 @@ function BillingForm({ p, billing }: { p: StatusDialogProps; billing: NonNullabl
  */
 function BillingFields({ billing, state }: { billing: NonNullable<StatusDialogProps["billing"]>; state: FormState }) {
   const [to, setTo] = useState(state.values?.to ?? "");
-  const required = (billing.options as readonly string[]).includes(to) && billingNoteRequired(billing.current, to as BillingStatus);
+  const [override, setOverride] = useState(state.values?.pod_override === "on");
+  // Phase 5: Ready to bill needs an accepted POD; accounting may go ahead without one, with a note.
+  const podMissing = to === "ready_to_bill" && billing.podAccepted === false;
+  const overriding = podMissing && override;
+  const required = ((billing.options as readonly string[]).includes(to) && billingNoteRequired(billing.current, to as BillingStatus)) || overriding;
   return (
     <>
       <Field label="Billing" name="billing-to" error={fieldError(state, "to")} hint={`Now: ${billingLabel(billing.current)}`}>
@@ -238,7 +247,18 @@ function BillingFields({ billing, state }: { billing: NonNullable<StatusDialogPr
           ))}
         </Select>
       </Field>
-      <Field label={required ? "Note (required)" : "Note"} name="billing-note" error={fieldError(state, "note")} hint={required ? "Say why billing goes back." : undefined}>
+      {podMissing ? (
+        <div className="flex flex-col gap-1">
+          <p className="m-0 text-text2">This load has no accepted POD.</p>
+          <Checkbox label="Bill without an accepted POD" name="pod_override" value="on" checked={override} onChange={(e) => setOverride(e.target.checked)} />
+        </div>
+      ) : null}
+      <Field
+        label={required ? "Note (required)" : "Note"}
+        name="billing-note"
+        error={fieldError(state, "note")}
+        hint={overriding ? "Say why billing goes ahead without a POD." : required ? "Say why billing goes back." : undefined}
+      >
         <Textarea id="billing-note" name="note" rows={2} maxLength={2000} required={required} defaultValue={state.values?.note ?? ""} />
       </Field>
     </>

@@ -563,7 +563,12 @@ as $$
       ('organization', 'organization.updated', 'admin', 'edit'),
       -- src/lib/actions/telematics.ts: assertModule("admin", "edit")
       ('telematics_connection', 'create', 'admin', 'edit'), ('telematics_connection', 'update', 'admin', 'edit'),
-      ('telematics_connection', 'test', 'admin', 'edit'), ('telematics_connection', 'sync', 'admin', 'edit')
+      ('telematics_connection', 'test', 'admin', 'edit'), ('telematics_connection', 'sync', 'admin', 'edit'),
+      -- src/lib/actions/accounting.ts (Phase 5): createInvoice, markInvoicePaid and voidInvoice behind
+      -- assertModule("accounting", "edit"); saveAccountingSettings behind assertModule("admin", "edit")
+      ('invoice', 'create', 'accounting', 'edit'), ('invoice', 'mark_paid', 'accounting', 'edit'),
+      ('invoice', 'void', 'accounting', 'edit'),
+      ('accounting_settings', 'update', 'admin', 'edit')
     ) as m (entity_type, action, module, level)
    where m.entity_type = p_entity_type and m.action = p_action;
 $$;

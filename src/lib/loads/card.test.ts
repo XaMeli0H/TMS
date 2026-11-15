@@ -92,8 +92,9 @@ describe("cardOffers: rights × state", () => {
     ["at receiver", load({ status: "at_receiver" }, onRoute("at_receiver")), "next:Departed receiver back:en_route_to_receiver status cancel edit assign", "", ""],
     ["delivered, not ready", delivered("not_ready"), "back:at_receiver status edit assign", "billing:missing_paperwork/ready_to_bill status", ""],
     ["delivered, missing paperwork", delivered("missing_paperwork"), "backRefusal:billing_started edit assign", "billing:ready_to_bill/not_ready status", ""],
-    ["delivered, ready to bill", delivered("ready_to_bill"), "backRefusal:billing_started edit assign", "billing:missing_paperwork/billed/not_ready status", ""],
-    ["delivered, billed", delivered("billed"), "backRefusal:billing_started", "billing:paid/ready_to_bill status", ""],
+    ["delivered, ready to bill", delivered("ready_to_bill"), "backRefusal:billing_started edit assign", "billing:missing_paperwork/not_ready status", ""],
+    // Phase 5: billed and paid are the invoice's; nothing is moved by hand (the card's Billing block voids or pays).
+    ["delivered, billed", delivered("billed"), "backRefusal:billing_started", "", ""],
     ["delivered, paid", delivered("paid"), "backRefusal:billing_started", "", ""],
     ["cancelled", load({ status: "cancelled" }), "", "", ""],
     ["terminated driver, assigned", load({ status: "assigned", driver_status: "terminated" }), "next:Start trip blocked:driver_inactive back:booked status cancel edit assign", "", ""],
@@ -107,8 +108,8 @@ describe("cardOffers: rights × state", () => {
     expect(offers(d, VIEW)).toBe(view);
   });
 
-  it("with both rights a billed load offers billing only", () => {
-    expect(offers(load({ status: "delivered", billing_status: "billed" }, onRoute("delivered")), { edit: true, bill: true })).toBe("backRefusal:billing_started billing:paid/ready_to_bill status");
+  it("with both rights a billed load offers no billing move by hand (Phase 5: only its invoice moves it)", () => {
+    expect(offers(load({ status: "delivered", billing_status: "billed" }, onRoute("delivered")), { edit: true, bill: true })).toBe("backRefusal:billing_started");
   });
 });
 
@@ -256,7 +257,7 @@ describe("billing wording (A1-2)", () => {
     expect(billingNote(row("delivered", "not_ready"), can({ accountingOff: true }))).toBeNull();
   });
   it("Accounting on: the lock lines; a delivered load for someone who cannot bill says accounting takes it from here", () => {
-    expect(billingNote(row("delivered", "billed"), can())).toBe("Billed: charges, stops and crew are locked until accounting resets the billing status.");
+    expect(billingNote(row("delivered", "billed"), can())).toBe("Billed: charges, stops and crew are locked until accounting voids the invoice.");
     expect(billingNote(row("delivered", "paid"), can({ bill: true }))).toBe("Paid: charges, stops and crew are locked.");
     for (const b of ["not_ready", "missing_paperwork", "ready_to_bill"] as const) {
       expect(billingNote(row("delivered", b), can()), b).toBe("Delivered. Accounting handles billing from here.");
@@ -269,8 +270,8 @@ describe("billing wording (A1-2)", () => {
 describe("A1 fix round 1, ruling 5: the billed lock line follows who can reset", () => {
   const can = (bill: boolean) => ({ edit: true, bill, billingOff: false, accountingOff: false });
   it("someone who can reset billing reads how; everyone else that accounting resets it", () => {
-    expect(billingNote({ status: "delivered", billing_status: "billed" }, can(true))).toBe("Billed: charges, stops and crew are locked. Reset billing to change them.");
-    expect(billingNote({ status: "delivered", billing_status: "billed" }, can(false))).toBe("Billed: charges, stops and crew are locked until accounting resets the billing status.");
+    expect(billingNote({ status: "delivered", billing_status: "billed" }, can(true))).toBe("Billed: charges, stops and crew are locked. Void the invoice to change them.");
+    expect(billingNote({ status: "delivered", billing_status: "billed" }, can(false))).toBe("Billed: charges, stops and crew are locked until accounting voids the invoice.");
     // Paid cannot be reset by anyone: one line for all.
     for (const bill of [true, false]) expect(billingNote({ status: "delivered", billing_status: "paid" }, can(bill))).toBe("Paid: charges, stops and crew are locked.");
   });

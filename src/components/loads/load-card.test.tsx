@@ -15,6 +15,7 @@ vi.mock("@/lib/actions/loads", () => ({
 const auditFeedProps: Record<string, unknown>[] = [];
 vi.mock("@/components/masterdata/audit-feed", () => ({ AuditFeed: (p: Record<string, unknown>) => (auditFeedProps.push(p), null) }));
 vi.mock("@/lib/loads/queries", () => ({ getLoadDetail: vi.fn(), getLoadFormOptions: vi.fn(), getPlacesById: vi.fn(async () => []), getPickerStock: vi.fn(async () => ({ customers: true, places: true })) }));
+vi.mock("@/lib/actions/accounting", () => ({ createInvoice: vi.fn(), markInvoicePaid: vi.fn(), voidInvoice: vi.fn() }));
 vi.mock("@/lib/actions/load-pickers", () => ({ searchLoadCustomers: vi.fn(async () => []), searchLoadPlaces: vi.fn(async () => []) }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
@@ -279,8 +280,9 @@ describe("LoadCard", () => {
     card(delivered, { edit: false, bill: true });
     expect(loadButtons()).toHaveLength(0);
     const links = within(panel()).getAllByRole("link").filter((a) => a.textContent);
-    expect(links.map((a) => a.textContent)).toEqual(["Update status"]);
-    expect(links[0]).toHaveAttribute("href", `/loads?tab=active&id=${LOAD_ID}&status=1`);
+    // Phase 5: the Billing section points to the same dialog.
+    expect(links.map((a) => a.textContent)).toEqual(["Move to Ready to bill", "Update status"]);
+    for (const a of links) expect(a).toHaveAttribute("href", `/loads?tab=active&id=${LOAD_ID}&status=1`);
   });
 
   it("flags a terminated driver and disables the next step", () => {
@@ -425,8 +427,9 @@ describe("LoadCard", () => {
     expect(screen.getByText(/Billed: charges, stops and crew are locked/)).toBeInTheDocument();
     expect(loadButtons()).toHaveLength(0);
     unmount();
+    // Phase 5: billed and paid are the invoice's, so the status dialog has nothing to offer here either.
     card(billed, { edit: true, bill: true });
-    expect(screen.getByRole("link", { name: "Update status" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Update status" })).toBeNull();
   });
 
   it("offers nothing to change on a cancelled load", () => {
@@ -654,20 +657,21 @@ describe("StatusDialog", () => {
     r.unmount();
 
     r = statusDialog(delivered("ready_to_bill"), { edit: false, bill: true });
-    expect(values()).toEqual(["missing_paperwork", "billed", "not_ready"]);
+    // Phase 5: billed is reached only by creating the invoice.
+    expect(values()).toEqual(["missing_paperwork", "not_ready"]);
     const note = () => within(formOf("Change billing")).getByRole("textbox");
-    fireEvent.change(screen.getByLabelText("Billing"), { target: { value: "billed" } });
+    fireEvent.change(screen.getByLabelText("Billing"), { target: { value: "missing_paperwork" } });
     expect(note()).not.toBeRequired();
     fireEvent.change(screen.getByLabelText("Billing"), { target: { value: "not_ready" } });
     expect(note()).toBeRequired();
     expect(screen.getByLabelText("Note (required)")).toBe(note());
     r.unmount();
 
+    // Billed and paid: nothing to offer by hand (the invoice pays or voids).
     r = statusDialog(delivered("billed"), { edit: false, bill: true });
-    expect(values()).toEqual(["paid", "ready_to_bill"]);
+    expect(screen.queryByLabelText("Billing")).toBeNull();
     r.unmount();
 
-    // Paid is terminal: nothing to offer.
     statusDialog(delivered("paid"), { edit: false, bill: true });
     expect(screen.queryByLabelText("Billing")).toBeNull();
   });
@@ -693,7 +697,7 @@ describe("StatusDialog", () => {
     const c = card(delivered("billed"), { edit: true, bill: false, billingOff: true, accountingOff: true });
     expect(screen.getByText(off)).toBeInTheDocument();
     expect(screen.queryByText("Billing is switched off for this company.")).toBeNull();
-    expect(screen.queryByText(/until accounting resets/)).toBeNull();
+    expect(screen.queryByText(/until accounting voids/)).toBeNull();
     c.unmount();
     statusDialog(delivered("ready_to_bill"), { edit: true, bill: false, accountingOff: true });
     expect(screen.getByText(off)).toBeInTheDocument();
@@ -710,6 +714,45 @@ describe("StatusDialog", () => {
     r2.unmount();
     card(detail(), { edit: true, bill: false });
     expect(screen.queryByText("Delivered. Accounting handles billing from here.")).toBeNull();
+  });
+
+  it("Phase 5: Ready to bill without an accepted POD offers the override, which needs a note; with a POD there is none", async () => {
+    const delivered = (pod_state: LoadListRow["pod_state"]) =>
+      detail({ load: { status: "delivered", billing_status: "missing_paperwork", pod_state }, stops: [GROVEPORT, { ...PORTLAND, arrived_at: "2026-11-16T16:00:00Z", departed_at: "2026-11-16T18:00:00Z" }] });
+    const r = statusDialog(delivered("accepted"), { edit: false, bill: true });
+    fireEvent.change(screen.getByLabelText("Billing"), { target: { value: "ready_to_bill" } });
+    expect(screen.queryByLabelText("Bill without an accepted POD")).toBeNull();
+    r.unmount();
+
+    statusDialog(delivered("pending"), { edit: false, bill: true });
+    // Only for the move to Ready to bill.
+    expect(screen.queryByLabelText("Bill without an accepted POD")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Billing"), { target: { value: "ready_to_bill" } });
+    expect(screen.getByText("This load has no accepted POD.")).toBeInTheDocument();
+    const box = screen.getByLabelText("Bill without an accepted POD");
+    expect(box).not.toBeChecked();
+    const note = () => within(formOf("Change billing")).getByRole("textbox");
+    expect(note()).not.toBeRequired();
+    fireEvent.click(box);
+    expect(note()).toBeRequired();
+    expect(screen.getByLabelText("Note (required)")).toBe(note());
+    fireEvent.change(note(), { target: { value: "Receiver confirmed by email" } });
+    await act(async () => {
+      fireEvent.submit(formOf("Change billing"));
+    });
+    const posted = Object.fromEntries(vi.mocked(setLoadBillingStatus).mock.calls.at(-1)![1] as FormData);
+    expect(posted).toMatchObject({ to: "ready_to_bill", pod_override: "on", note: "Receiver confirmed by email" });
+  });
+
+  it("Phase 5: the server's pod_required is shown, and the override stays offered", async () => {
+    vi.mocked(setLoadBillingStatus).mockResolvedValueOnce({ error: "pod_required", values: { to: "ready_to_bill", note: "" } });
+    statusDialog(detail({ load: { status: "delivered", billing_status: "not_ready", pod_state: "none" }, stops: [GROVEPORT, { ...PORTLAND, arrived_at: "2026-11-16T16:00:00Z", departed_at: "2026-11-16T18:00:00Z" }] }), { edit: false, bill: true });
+    fireEvent.change(screen.getByLabelText("Billing"), { target: { value: "ready_to_bill" } });
+    await act(async () => {
+      fireEvent.submit(formOf("Change billing"));
+    });
+    expect(screen.getByText("Accept a POD before billing this load.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Bill without an accepted POD")).toBeInTheDocument();
   });
 
   it("says why there is no step back once billing has started", () => {

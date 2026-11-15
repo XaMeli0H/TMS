@@ -46,6 +46,19 @@ Today's appointment windows move with today's steps when the seed runs earlier i
 
 The seed writes loads with the service key (the app's own functions stamp everything "now" and cannot write a past week). Running it again creates nothing: a load is matched by its customer reference within the room, and an existing one is never changed, whatever happened to it since (edited, moved on, billed, cancelled). A load whose customer, place, driver or unit has been archived since is skipped with a note; in a room that had none of the seed's loads, a load that cannot be written stops the seed with an error instead. A load the seed could not finish writing is removed again; if even that fails the seed names its id, and the next run removes such a load without stops and writes it again.
 
+### Invoices and accounting settings
+
+The last step (`scripts/seed-steps/invoices.ts`) keeps the Phase 5 rule that a load is billed or paid only through an invoice. Each billed or paid demo load gets its invoice, written with the service key from the same snapshot rule as `invoice_create` and dated the day of its billed event; a paid one is paid in full the day of its paid event, with a fictional ACH or check reference.
+
+| Demo Carrier | Content |
+| --- | --- |
+| Accounting settings | Fictional carrier lines (Demo Carrier LLC, Joliet, IL, a 555 number, placeholder MC and DOT numbers), Remit to a PO box, a footer, 30 days default terms |
+| Issued (2) | `UF-2207731`, `SNI-445812` |
+| Paid (2) | `E1129044` (ACH), `JBH-59877` (check) |
+| Void (1) | `472905562`: its first invoice was voided ("rate confirmation was revised"); the load is back in Ready to bill, so the next invoice is numbered `-2` |
+
+Other Carrier's paid load `KLB-20417` has its paid invoice. Running the seed again creates nothing: a load with any invoice is left alone, a load the screens moved since is skipped with a note, and the settings are written only when the room has none.
+
 ### Telematics and the live map
 
 The fourth step (`scripts/seed-steps/telematics.ts`, data in `scripts/seed-data/live.ts`) gives Demo Carrier an enabled simulator connection (no token, no outside service), three more trucks and drivers and three loads on the road, then syncs once, so the live map shows moving trucks right away.
@@ -81,8 +94,8 @@ All demo accounts use the password `tms-demo-2026`. It is for the local stack on
 | `admin@tms.local` | Platform admin | No room. Sees Platform › Rooms and can enter any room |
 | `owner@demo.tms.local` | Owner | Demo Carrier: owner, full access |
 | `dispatch@demo.tms.local` | Dispatcher | Demo Carrier: edit on Loads, Live map, Customers, Places, Drivers, Trucks and Trailers |
-| `accounting@demo.tms.local` | Accounting | Demo Carrier: view on Loads and Customers |
-| `billing@demo.tms.local` | Billing | Demo Carrier: view on Loads, edit on Accounting (moves the billing status of delivered loads) |
+| `accounting@demo.tms.local` | Accounting | Demo Carrier: view on Loads, Customers and Accounting (sees the Accounting screen and invoices, changes nothing) |
+| `billing@demo.tms.local` | Billing | Demo Carrier: view on Loads, edit on Accounting (billing status, invoices, payments) |
 | `nomodules@demo.tms.local` | No rights | Demo Carrier: member with no module rights |
 | `owner@other.tms.local` | Owner | Other Carrier: owner, full access |
 

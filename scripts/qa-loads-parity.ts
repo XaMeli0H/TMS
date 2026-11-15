@@ -1,7 +1,8 @@
 // Parity of the load rules: the same scenarios through the pure TypeScript
-// functions (src/lib/loads/status-machine.ts, billing.ts) and the database
+// functions (src/lib/loads/status-machine.ts, billing.ts; Phase 5:
+// src/lib/accounting/snapshot.ts, number.ts, rules.ts) and the database
 // functions (advance_load, step_back_load, cancel_load,
-// set_load_billing_status, save_load), compared after every step: the
+// set_load_billing_status, save_load; Phase 5: invoice_create), compared after every step: the
 // status, every stop's arrived_at and departed_at, delivered_at, the time the
 // load entered its status (statusEntry over the database's history, so a
 // stored time of a step without a stamp is compared too), the refusal code,
@@ -12,13 +13,19 @@
 //
 // Runs against the LOCAL stack only (part of `npm run qa:rls`), in a throwaway
 // room it deletes afterwards. Prints one line per difference and a summary.
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { dayIn } from "../src/lib/accounting/dates";
+import { invoiceNumber } from "../src/lib/accounting/number";
+import { createInvoiceProblem } from "../src/lib/accounting/rules";
+import { buildInvoiceSnapshot, type SnapshotInput } from "../src/lib/accounting/snapshot";
+import { podState } from "../src/lib/documents/pod";
+import { todayIn } from "../src/lib/format/datetime";
 import { canChangeBilling } from "../src/lib/loads/billing";
 import {
   advance, canCancel, crewProblem, type CrewState, type MachineLoad, type StatusEvent, statusEntry, stepBack, stepReference, TRIP_STATUSES, validateStopEdit,
 } from "../src/lib/loads/status-machine";
-import type { BillingStatus, LoadStatus, StopType } from "../src/types/database";
+import type { BillingStatus, ChargeKind, LoadStatus, PodState, StopType } from "../src/types/database";
 
 process.loadEnvFile(".env.local");
 const URL_ = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
@@ -402,33 +409,151 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
   compare("cancel a cancelled load", { code: canCancel("cancelled") ? null : "not_cancellable", state: machine(twice) },
     (await db.rpc("cancel_load", { p_org: org, p_load_id: cancelled, p_expected_updated_at: twice.load.updated_at, p_note: "Parity" })) as Res, await read(cancelled));
 
-  // 5. canChangeBilling for every pair, with and without a note, on a delivered load; and on a load not delivered.
+  // 5. canChangeBilling for every pair, with and without a note, with and without the POD override,
+  // with no POD, a pending one and an accepted one, on a delivered load; and on a load not delivered.
   scenarios++;
   const STATUSES: BillingStatus[] = ["not_ready", "missing_paperwork", "ready_to_bill", "billed", "paid"];
+  /** The load's POD as load_list.pod_state says it, through the pure rule over its documents (the service key reads no load_list rows). */
+  const podOf = async (id: string): Promise<PodState> =>
+    podState(must(await svc.from("load_documents").select("kind, review_status, archived_at").eq("load_id", id), "read documents") as { kind: "pod"; review_status: "pending" | "accepted" | "rejected"; archived_at: string | null }[]);
+  const setPod = async (id: string, pod: PodState) => {
+    must(await svc.from("load_documents").delete().eq("load_id", id).select("id"), "clear documents");
+    if (pod === "none") return;
+    must(
+      await svc.from("load_documents").insert({
+        organization_id: org, load_id: id, kind: "pod", file_path: `${org}/${id}/${randomUUID()}.pdf`, original_name: "POD.pdf", size_bytes: 10, mime: "application/pdf",
+        review_status: pod, reviewed_at: pod === "pending" ? null : new Date().toISOString(),
+      }).select("id"),
+      "POD",
+    );
+  };
   const done = await newLoad();
   for (let i = 1; i <= 6; i++) await stepForward(`billing setup ${i}`, done, null);
-  for (const from of STATUSES) {
-    for (const to of STATUSES) {
-      for (const note of [null, "Parity"]) {
-        must(await svc.from("loads").update({ billing_status: from }).eq("id", done).select("id"), "set billing");
-        const before = await read(done);
-        const ts = canChangeBilling(before.load, to, note);
-        const res = (await db.rpc("set_load_billing_status", { p_org: org, p_load_id: done, p_expected_updated_at: before.load.updated_at, p_to: to, p_note: note })) as Res;
-        const after = await read(done);
-        comparisons++;
-        const want = ts.ok ? to : from;
-        if (after.load.billing_status !== want) differences.push(`billing ${from} → ${to} (note ${note}): TypeScript leaves ${want}, SQL ${after.load.billing_status}`);
-        compare(`billing ${from} → ${to} (note ${note ?? "none"})`, { code: ts.ok ? null : ts.code }, res, after);
+  for (const pod of ["none", "pending", "accepted"] as const) {
+    await setPod(done, pod);
+    for (const from of STATUSES) {
+      for (const to of STATUSES) {
+        for (const note of [null, "Parity"]) {
+          for (const override of [false, true]) {
+            must(await svc.from("loads").update({ billing_status: from }).eq("id", done).select("id"), "set billing");
+            const before = await read(done);
+            const ts = canChangeBilling({ ...before.load, pod_state: await podOf(done) }, to, note, override);
+            const res = (await db.rpc("set_load_billing_status", { p_org: org, p_load_id: done, p_expected_updated_at: before.load.updated_at, p_to: to, p_note: note, p_pod_override: override })) as Res;
+            const after = await read(done);
+            comparisons++;
+            const want = ts.ok ? to : from;
+            const label = `billing ${from} → ${to} (POD ${pod}, note ${note ?? "none"}, override ${override})`;
+            if (after.load.billing_status !== want) differences.push(`${label}: TypeScript leaves ${want}, SQL ${after.load.billing_status}`);
+            compare(label, { code: ts.ok ? null : ts.code }, res, after);
+          }
+        }
       }
     }
   }
   const open = await newLoad();
-  for (const to of STATUSES) {
+  for (const to of [...STATUSES, "written_off"]) {
     const before = await read(open);
-    const ts = canChangeBilling(before.load, to, "Parity");
-    const res = (await db.rpc("set_load_billing_status", { p_org: org, p_load_id: open, p_expected_updated_at: before.load.updated_at, p_to: to, p_note: "Parity" })) as Res;
+    const ts = canChangeBilling({ ...before.load, pod_state: await podOf(open) }, to, "Parity", true);
+    const res = (await db.rpc("set_load_billing_status", { p_org: org, p_load_id: open, p_expected_updated_at: before.load.updated_at, p_to: to, p_note: "Parity", p_pod_override: true })) as Res;
     compare(`billing on ${before.load.status} → ${to}`, { code: ts.ok ? null : ts.code }, res, await read(open));
   }
+
+  // 5b (Phase 5). invoice_create against buildInvoiceSnapshot, invoiceNumber and createInvoiceProblem:
+  // the refusal, then every column of the snapshot and its lines, and the reissue's number after a void.
+  scenarios++;
+  const room = must(await svc.from("organizations").select("timezone").eq("id", org).single(), "room") as { timezone: string };
+  type Charge = { kind: ChargeKind; amount_cents: number; description: string | null };
+  const billable = async (stops: { type: StopType; place: string }[], charges: Charge[], ready = true) => {
+    const id = must(
+      await db.rpc("save_load", {
+        p_org: org, p_load_id: null, p_expected_updated_at: null, p_load: { customer_id: fx.customer, load_type: "spot", customer_ref: "PAR-REF", ...crew },
+        p_stops: stops.map((x, i) => ({ id: null, stop_type: x.type, place_id: x.place, appointment_start: new Date(Date.UTC(2030, 0, 1, i)).toISOString(), appointment_end: null, reference: null, notes: null })),
+        p_charges: charges.map((c) => ({ id: null, ...c })),
+      }),
+      "save_load",
+    ) as string;
+    for (let i = 0; i < 3 * stops.length + 2; i++) {
+      const l = (await read(id)).load;
+      if (l.status === "delivered") break;
+      must(await db.rpc("advance_load", { p_org: org, p_load_id: id, p_expected_updated_at: l.updated_at, p_at: null }), "advance");
+    }
+    if (ready) {
+      const l = (await read(id)).load;
+      must(await db.rpc("set_load_billing_status", { p_org: org, p_load_id: id, p_expected_updated_at: l.updated_at, p_to: "ready_to_bill", p_note: "Parity", p_pod_override: true }), "ready");
+    }
+    return id;
+  };
+  /** What the pure functions say of invoicing `id` on `issuedOn`: the refusal, else the snapshot and the number. */
+  const tsInvoice = async (id: string, issuedOn: string) => {
+    const l = must(await svc.from("loads").select("load_number, customer_ref, customer_id, status, billing_status, delivered_at").eq("id", id).single(), "load") as {
+      load_number: string; customer_ref: string | null; customer_id: string; status: LoadStatus; billing_status: BillingStatus; delivered_at: string | null;
+    };
+    const charges = must(await svc.from("load_charges").select("sequence, kind, description, amount_cents").eq("load_id", id), "charges") as SnapshotInput["charges"];
+    const invoices = must(await svc.from("invoices").select("status").eq("load_id", id), "invoices") as { status: string }[];
+    const total = charges.reduce((sum, c) => sum + c.amount_cents, 0);
+    const today = todayIn(room.timezone);
+    const code = createInvoiceProblem(
+      { status: l.status, billing_status: l.billing_status, has_live_invoice: invoices.some((i) => i.status !== "void"), delivered_on: l.delivered_at === null ? null : dayIn(l.delivered_at, room.timezone), charge_count: charges.length, total_cents: total },
+      issuedOn,
+      today,
+    );
+    const customer = must(await svc.from("customers").select("id, name, address_line1, city, state, zip, mc_number, billing_email, payment_terms_days").eq("id", l.customer_id).single(), "customer") as SnapshotInput["customer"];
+    const stops = (must(await svc.from("load_stops").select("sequence, stop_type, arrived_at, appointment_start, places(city, state, timezone)").eq("load_id", id), "stops") as unknown as
+      { sequence: number; stop_type: StopType; arrived_at: string | null; appointment_start: string; places: { city: string; state: string; timezone: string } }[])
+      .map((x) => ({ sequence: x.sequence, stop_type: x.stop_type, arrived_at: x.arrived_at, appointment_start: x.appointment_start, city: x.places.city, state: x.places.state, timezone: x.places.timezone }));
+    const settings = must(await svc.from("accounting_settings").select("default_payment_terms_days").eq("organization_id", org).maybeSingle(), "settings") as { default_payment_terms_days: number } | null;
+    const snapshot = buildInvoiceSnapshot({ load: l, customer, stops, charges, issuedOn, roomDefaultTermsDays: settings?.default_payment_terms_days ?? null });
+    return { code, snapshot, number: invoiceNumber(l.load_number, invoices.length + 1) };
+  };
+  const SNAPSHOT_KEYS = [
+    "customer_id", "customer_name", "customer_address_line1", "customer_city", "customer_state", "customer_zip", "customer_mc_number", "customer_billing_email",
+    "load_number", "customer_ref", "pickup_city", "pickup_state", "pickup_on", "delivery_city", "delivery_state", "delivery_on", "total_cents",
+    "payment_terms_days", "issued_on", "due_on",
+  ] as const;
+  const invoiceStep = async (label: string, id: string, issuedOn: string | null) => {
+    const on = issuedOn ?? todayIn(room.timezone);
+    const ts = await tsInvoice(id, on);
+    const before = await read(id);
+    const res = (await db.rpc("invoice_create", { p_org: org, p_load_id: id, p_expected_updated_at: before.load.updated_at, p_issued_on: issuedOn })) as Res;
+    compare(label, { code: ts.code }, res, await read(id));
+    if (res.error || ts.code !== null) return null;
+    const inv = must(await svc.from("invoices").select("*").eq("id", res.data as string).single(), "invoice") as Record<string, unknown>;
+    const lines = must(await svc.from("invoice_lines").select("sequence, kind, description, amount_cents").eq("invoice_id", res.data as string).order("sequence"), "lines");
+    comparisons++;
+    const want = JSON.stringify({ number: ts.number, ...Object.fromEntries(SNAPSHOT_KEYS.map((k) => [k, ts.snapshot[k]])), lines: ts.snapshot.lines });
+    const got = JSON.stringify({ number: inv.invoice_number, ...Object.fromEntries(SNAPSHOT_KEYS.map((k) => [k, inv[k]])), lines });
+    if (want !== got) differences.push(`${label}: the snapshot differs\n  ts  ${want}\n  sql ${got}`);
+    return res.data as string;
+  };
+  const LINES: Charge[] = [
+    { kind: "linehaul", amount_cents: 245_000, description: "Flat rate" },
+    { kind: "fuel_surcharge", amount_cents: 38_475, description: null },
+    { kind: "lumper", amount_cents: 15_000, description: "Receipt 8812" },
+  ];
+  await invoiceStep("invoice a load not delivered", await newLoad(), null);
+  await invoiceStep("invoice a delivered load not ready to bill", await billable(PD, LINES, false), null);
+  await invoiceStep("invoice a load without charges", await billable(PD, []), null);
+  await invoiceStep("invoice a load whose charges are zero", await billable(PD, [{ kind: "misc", amount_cents: 0, description: null }]), null);
+  const multi = await billable(PPDD, LINES);
+  await invoiceStep("invoice dated tomorrow", multi, todayIn(room.timezone, new Date(Date.now() + 86_400_000)));
+  await invoiceStep("invoice dated before the delivery", multi, todayIn(room.timezone, new Date(Date.now() - 86_400_000)));
+  const first = await invoiceStep("invoice a two-pickup two-delivery load", multi, null);
+  await invoiceStep("invoice it again while billed", multi, null);
+  // Each of these is meant to issue an invoice: a scenario that stops short compares nothing.
+  const issued = (label: string, id: string | null) => {
+    comparisons++;
+    if (id === null) differences.push(`${label}: meant to issue an invoice, both sides refused`);
+  };
+  issued("invoice a two-pickup two-delivery load", first);
+  if (first) {
+    const l = (await read(multi)).load;
+    must(await db.rpc("invoice_void", { p_org: org, p_invoice_id: first, p_expected_updated_at: l.updated_at, p_reason: "Parity" }), "void");
+    issued("reissue after a void", await invoiceStep("reissue after a void (the -2 suffix)", multi, null));
+  }
+  // The customer's terms and the room's default.
+  must(await svc.from("customers").update({ payment_terms_days: 45, address_line1: "9 Grain Rd", city: "Gary", state: "IN", zip: "46402", mc_number: "451230", billing_email: "ap@parity.test" }).eq("id", fx.customer).select("id"), "customer terms");
+  must(await svc.from("accounting_settings").insert({ organization_id: org, default_payment_terms_days: 15 }).select("id"), "settings");
+  issued("invoice with the customer's own terms", await invoiceStep("invoice with the customer's own terms", await billable(PD, LINES), null));
 
   // 6. validateStopEdit through save_load.
   scenarios++;
@@ -479,7 +604,7 @@ let exitCode = 0;
 /** Removes this run's room and user, or (with nulls) every leftover `qa-parity` room and auth user of an interrupted run. */
 const cleanup = async (orgId: string | null, userId: string | null) => {
   const rooms = orgId ? [orgId] : (must(await svc.from("organizations").select("id").like("name", `${PREFIX} %`), "list rooms") as { id: string }[]).map((r) => r.id);
-  for (const T of ["load_status_events", "load_charges", "load_stops", "loads", "equipment_assignments", "drivers", "trucks", "trailers", "places", "customers"]) {
+  for (const T of ["invoice_lines", "invoices", "accounting_settings", "load_status_events", "load_documents", "load_charges", "load_stops", "loads", "equipment_assignments", "drivers", "trucks", "trailers", "places", "customers"]) {
     if (rooms.length) must(await svc.from(T).delete().in("organization_id", rooms), `clean ${T}`);
   }
   if (rooms.length) must(await svc.from("organizations").delete().in("id", rooms), "delete rooms");

@@ -6,13 +6,15 @@ import { DetailPanel } from "@/components/shell/detail-panel";
 import { buttonClass } from "@/components/ui/button";
 import { errorMessage } from "@/lib/errors/messages";
 import { formatMiles } from "@/lib/format/distance";
-import { sameClock } from "@/lib/format/datetime";
+import { sameClock, todayIn } from "@/lib/format/datetime";
 import { billingNote, cardOffers, eventZone } from "@/lib/loads/card";
 import { BILLING_STATUSES, LOAD_STATUSES, LOAD_TYPES } from "@/lib/loads/model";
 import type { LoadDetail } from "@/lib/loads/types";
 import { LOAD_DIALOG_PARAMS, loadHref } from "@/lib/loads/urls";
 import { withParams } from "@/lib/shell/params";
 import type { LoadListRow, LoadStopView } from "@/types/database";
+import { chargesTotalCents } from "@/lib/loads/money";
+import { LoadBilling } from "./load-billing";
 import { LoadCharges } from "./load-charges";
 import { LoadCrew } from "./load-crew";
 import { LoadDocuments } from "./load-documents";
@@ -80,10 +82,14 @@ export function cardShowsZones(detail: Pick<LoadDetail, "stops" | "events">, tz:
  * The shared load card (the mockup's `.detail`), on /loads and later on /live.
  * A server component: it gets the detail read for the active room and the
  * member's rights, and offers only what the rules can accept (cardOffers).
- * `can.bill` (accounting edit) also reviews documents (Accept, Reject).
+ * `can.bill` (accounting edit) also reviews documents (Accept, Reject) and
+ * acts on the invoice (Billing); `can.accountingView` links its number to the
+ * printable invoice.
  * `tz` is the room's zone (history steps without a stop, the change feed).
  */
-export function LoadCard(p: { detail: LoadDetail; can: { edit: boolean; bill: boolean; billingOff?: boolean; accountingOff?: boolean }; tz: string; pathname: string; searchParams: SearchParams; slots?: LoadCardSlots }): ReactNode {
+export function LoadCard(p: {
+  detail: LoadDetail;
+  can: { edit: boolean; bill: boolean; accountingView?: boolean; billingOff?: boolean; accountingOff?: boolean }; tz: string; pathname: string; searchParams: SearchParams; slots?: LoadCardSlots }): ReactNode {
   const { detail, can, tz, pathname, searchParams, slots } = p;
   const l = detail.load;
   const offers = cardOffers(detail, can);
@@ -145,6 +151,13 @@ export function LoadCard(p: { detail: LoadDetail; can: { edit: boolean; bill: bo
       <LoadStops detail={detail} offers={offers} canEdit={can.edit} returnTo={returnTo} assignHref={href({ assign: "1" })} stopExtra={slots?.stopExtra} zoneLabels={zoneLabels} />
       <LoadCrew load={l} offers={offers} assignHref={offers.assign ? href({ assign: "1" }) : null} crewExtra={crewExtra} />
       <LoadCharges charges={detail.charges} loadedMi={l.loaded_mi} note={billingNote(l, can)} />
+      <LoadBilling
+        load={{ id: l.id, load_number: l.load_number, updated_at: l.updated_at, status: l.status, billing_status: l.billing_status, total_cents: chargesTotalCents(detail.charges) }}
+        invoices={detail.invoices ?? []}
+        can={{ bill: can.bill, accountingView: (can.accountingView ?? false) && !can.accountingOff, accountingOff: can.accountingOff }}
+        today={todayIn(tz)}
+        statusHref={href({ status: "1" })}
+      />
       <LoadDocuments load={l} documents={detail.documents ?? []} uploadLink={detail.uploadLink ?? null} can={{ edit: can.edit, review: can.bill }} tz={tz} returnTo={returnTo} zoneLabels={zoneLabels} />
       <LoadHistory events={detail.events} stops={detail.stops} tz={tz} zoneLabels={zoneLabels} />
       <AuditFeed organizationId={l.organization_id} entityType="load" entityId={l.id} tz={tz} zoneLabels={zoneLabels} />

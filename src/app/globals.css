@@ -127,3 +127,9 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .maplibregl-ctrl-attrib-button { filter: invert(1); }
 }
+
+/* The printable invoice (Phase 5): US Letter with half-inch margins; the page draws its own light surface. */
+@media print {
+  @page { size: letter; margin: 0.5in; }
+  html, body { background: transparent; }
+}

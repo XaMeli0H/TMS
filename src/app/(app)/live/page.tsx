@@ -79,7 +79,7 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
       card = (
         <LoadCard
           detail={detail}
-          can={{ edit: hasModuleAccess(s, "loads", "edit"), bill: hasModuleAccess(s, "accounting", "edit"), billingOff: billingSwitchedOff(s), accountingOff: accountingSwitchedOff(s) }}
+          can={{ edit: hasModuleAccess(s, "loads", "edit"), bill: hasModuleAccess(s, "accounting", "edit"), accountingView: hasModuleAccess(s, "accounting", "view"), billingOff: billingSwitchedOff(s), accountingOff: accountingSwitchedOff(s) }}
           tz={s.timezone}
           pathname={PATHNAME}
           searchParams={sp}

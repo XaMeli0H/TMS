@@ -85,6 +85,13 @@ const ROOM_TABLES = new Set<string>([
   "live_truck_list",
   // ── Final review (A-I4 / D-I2): read per room by the team screen, the member pickers and the invite flow ──
   "organization_members",
+  // ── Phase 5 Task 1 ──
+  "accounting_settings",
+  "invoices",
+  "invoice_lines",
+  "invoice_list",
+  "accounting_ready_list",
+  "load_invoice_summary",
 ]);
 
 /** Database functions that act in one room: their room argument (p_org or p_organization_id) must be passed. Each module adds its own. */
@@ -136,6 +143,13 @@ const ROOM_FUNCTIONS = new Set<string>([
   // ── Phase 4 fix 1 (review rulings 1 and 2; upload_link_start takes a token hash, not a room) ──
   "document_object_release",
   "document_objects_sweep",
+  // ── Phase 5 Task 1 ──
+  "lock_load_for_invoice",
+  "room_today",
+  "invoice_load_of",
+  "invoice_create",
+  "invoice_mark_paid",
+  "invoice_void",
 ]);
 /** The parameter names a room function takes its room by. */
 const ROOM_PARAMS = new Set(["p_org", "p_organization_id"]);

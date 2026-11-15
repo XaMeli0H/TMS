@@ -34,6 +34,9 @@ export const OWNER_RIGHTS_VIEWS = {
   load_event_list: { reason: "status history with the names of current and former members (room_actor_name); gated on module_org_ids('loads')", qaCase: "loadEventNamesCase" },
   load_document_list: { reason: "a load's documents with the names of who uploaded and who reviewed them (room_actor_name); gated on module_org_ids('loads')", qaCase: "documentFunctionsCase" },
   live_truck_list: { reason: "the live map joins trucks, positions, drivers, hours and loads for any dispatch viewer; gated per room on module_org_ids('dispatch')", qaCase: "liveTruckListCase" },
+  invoice_list: { reason: "an accounting viewer needs each invoice's load version and billing status without loads:view; gated on module_org_ids('accounting')", qaCase: "invoiceViewsCase" },
+  accounting_ready_list: { reason: "the Ready to bill tab reads loads, customers, stops, charges and PODs for an accounting viewer without those modules; gated on module_org_ids('accounting')", qaCase: "invoiceViewsCase" },
+  load_invoice_summary: { reason: "a loads viewer sees a load's invoice number, state and dates on the card without accounting:view; gated on module_org_ids('loads')", qaCase: "invoiceViewsCase" },
 };
 
 export const CASES = [
@@ -164,6 +167,11 @@ export const CASES = [
   { table: "load_upload_links", module: "loads", custom: uploadLinkRevokeCase },
   { table: "upload_link_attempts", module: null, custom: uploadLinkAttemptsCase },
   // ── end Phase 4 Task 5 ──
+  // ── Phase 5 Task 1: invoices and accounting settings (last: sweep() walks the cases in reverse, so lines go before invoices, invoices before loads) ──
+  { table: "accounting_settings", module: "accounting", custom: accountingSettingsCase, sweep: true },
+  { table: "invoices", module: "accounting", custom: invoiceFunctionsCase, sweep: true },
+  { table: "invoice_lines", module: "accounting", custom: invoiceViewsCase, sweep: true },
+  // ── end Phase 5 Task 1 ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -541,6 +549,11 @@ const AUDIT_FAMILIES = [
   // Phase 4 Task 5: the driver upload link's issue and revoke (src/lib/actions/upload-links.ts).
   { entity: "load_upload_link", action: "issue", module: "loads" },
   { entity: "load_upload_link", action: "revoke", module: "loads" },
+  // Phase 5 Tasks 1–3: invoices (src/lib/actions/accounting.ts) and the accounting settings.
+  { entity: "invoice", action: "create", module: "accounting" },
+  { entity: "invoice", action: "mark_paid", module: "accounting" },
+  { entity: "invoice", action: "void", module: "accounting" },
+  { entity: "accounting_settings", action: "update", module: "admin" },
 ];
 /** A refusal whose message is exactly the stable code `want`. */
 function auditRefused(res, want) {
@@ -3083,6 +3096,9 @@ const LOAD_STABLE = new Set([
   "stale_record", "not_found", "forbidden", "load_cancelled", "stop_locked", "stops_invalid", "charges_locked", "crew_required",
   "driver_inactive", "asset_archived", "note_required", "no_next_step", "no_previous_step", "billing_started", "not_cancellable",
   "not_delivered", "invalid_transition", "invalid_money", "time_in_future", "time_before_previous", "invalid_choice", "invalid_input",
+  // Phase 5: the billing rule and the invoice functions (migration 0010).
+  "pod_required", "invoice_required", "not_ready_to_bill", "invoice_exists", "no_charges", "issue_date_invalid", "invoice_not_issued",
+  "paid_date_invalid", "amount_mismatch", "reason_required", "reason_too_long",
 ]);
 /** The stable code of a failed call: the message of a raised code, crew_required for its check constraint; null on success. */
 function ltCode(res) {
@@ -3174,9 +3190,24 @@ async function ltCancel(ctx, id, note = "Customer cancelled", db = ctx.u.ownerA.
   const { updated_at } = await ltRow(ctx, id);
   return db.rpc("cancel_load", { p_org: ctx.A, p_load_id: id, p_expected_updated_at: updated_at, p_note: note });
 }
-async function ltBilling(ctx, id, to, note = null, db = ctx.u.viewerA.db) {
+async function ltBilling(ctx, id, to, note = null, db = ctx.u.viewerA.db, podOverride = false) {
   const { updated_at } = await ltRow(ctx, id);
-  return db.rpc("set_load_billing_status", { p_org: ctx.A, p_load_id: id, p_expected_updated_at: updated_at, p_to: to, p_note: note });
+  return db.rpc("set_load_billing_status", { p_org: ctx.A, p_load_id: id, p_expected_updated_at: updated_at, p_to: to, p_note: note, p_pod_override: podOverride });
+}
+/** Phase 5: ready_to_bill for a load without a POD, through the override with its note. */
+async function ltReady(ctx, id, db = ctx.u.viewerA.db) {
+  return ltBilling(ctx, id, "ready_to_bill", "No POD in the qa run", db, true);
+}
+/** Phase 5: billed is reached only by issuing the invoice (invoice_create); returns the call's result (data: the invoice id). */
+async function ltInvoice(ctx, id, db = ctx.u.viewerA.db, org = ctx.A) {
+  const { updated_at } = await ltRow(ctx, id);
+  return db.rpc("invoice_create", { p_org: org, p_load_id: id, p_expected_updated_at: updated_at });
+}
+/** Phase 5: leaves billed by voiding the load's live invoice. */
+async function ltVoid(ctx, invoiceId, reason, db = ctx.u.viewerA.db, org = ctx.A) {
+  const inv = loadMust(await ctx.svc.from("invoices").select("load_id").eq("id", invoiceId).single(), "read invoice");
+  const { updated_at } = await ltRow(ctx, inv.load_id);
+  return db.rpc("invoice_void", { p_org: org, p_invoice_id: invoiceId, p_expected_updated_at: updated_at, p_reason: reason });
 }
 async function ltAssign(ctx, id, driver, truck, trailer, db = ctx.u.ownerA.db) {
   const { updated_at } = await ltRow(ctx, id);
@@ -3298,16 +3329,19 @@ async function loadWorkflowCase(ctx) {
 
   const access = await ltViewerAccess(ctx);
   try {
-    await check("billing: not delivered → not_delivered; viewer (loads view) → forbidden; with accounting edit: not_ready → ready_to_bill, ready_to_bill → paid invalid; step back → billing_started", async () => {
+    await check("billing: not delivered → not_delivered; viewer (loads view) → forbidden; with accounting edit: not_ready → ready_to_bill without a POD → pod_required, the override without a note → note_required, with one → ok; ready_to_bill → paid or billed by hand → invoice_required; step back → billing_started", async () => {
       const open = await ltNew(ctx);
       ltRefused(await ltBilling(ctx, open, "ready_to_bill", null, u.ownerA.db), "not_delivered");
       ltRefused(await ltBilling(ctx, delivered, "ready_to_bill"), "forbidden");
       await ltSetViewerAccess(ctx, { ...access, accounting: "edit" });
-      ltOk(await ltBilling(ctx, delivered, "ready_to_bill"), "to ready_to_bill");
-      ltRefused(await ltBilling(ctx, delivered, "paid"), "invalid_transition");
+      ltRefused(await ltBilling(ctx, delivered, "ready_to_bill", "Has a note"), "pod_required");
+      ltRefused(await ltBilling(ctx, delivered, "ready_to_bill", "  ", u.viewerA.db, true), "note_required");
+      ltOk(await ltReady(ctx, delivered), "to ready_to_bill with the override");
+      ltRefused(await ltBilling(ctx, delivered, "paid"), "invoice_required");
+      ltRefused(await ltBilling(ctx, delivered, "billed"), "invoice_required");
       ltRefused(await ltStepBack(ctx, delivered), "billing_started");
       const e = (await ltEvents(ctx, delivered)).at(-1);
-      if (e.field !== "billing_status" || e.from_status !== "not_ready" || e.to_status !== "ready_to_bill" || e.actor_id !== u.viewerA.id) throw new Error(JSON.stringify(e));
+      if (e.field !== "billing_status" || e.from_status !== "not_ready" || e.to_status !== "ready_to_bill" || e.actor_id !== u.viewerA.id || e.note !== "No POD in the qa run") throw new Error(JSON.stringify(e));
     });
     await check("billing corrections backwards need a note (P4): ready_to_bill → not_ready without a note → note_required, with one → ok; then a step back works", async () => {
       ltRefused(await ltBilling(ctx, delivered, "not_ready", "  "), "note_required");
@@ -3710,7 +3744,8 @@ async function loadDirectWritesCase(ctx) {
     await check("3b: while billed, charges cannot be inserted, changed or deleted (charges_locked); the load and stops only take notes (billing_started); after a reset they can", async () => {
       const id = await ltNew(ctx, { charges: [{ id: null, kind: "linehaul", amount_cents: 250000, description: null }] });
       await ltWalk(ctx, id, 6);
-      for (const to of ["ready_to_bill", "billed"]) ltOk(await ltBilling(ctx, id, to), to);
+      ltOk(await ltReady(ctx, id), "ready_to_bill");
+      const invoiceId = ltOk(await ltInvoice(ctx, id), "billed through the invoice");
       const [c] = await ltCharges(ctx, id);
       const [p] = await ltStops(ctx, id);
       ltRefused(await db.from("load_charges").insert({ organization_id: A, load_id: id, kind: "misc", amount_cents: 100 }), "charges_locked");
@@ -3726,7 +3761,8 @@ async function loadDirectWritesCase(ctx) {
       const load = { customer_id: fx.customer, load_type: "spot", driver_id: l.driver_id, truck_id: l.truck_id, notes: "Invoice 4471" };
       ltRefused(await ltSave(db, A, id, l.updated_at, load, stops, [{ id: c.id, kind: "linehaul", amount_cents: 260000, description: null }]), "charges_locked");
       ltOk(await ltSave(db, A, id, l.updated_at, { ...load, notes: "Invoice 4471 sent" }, stops, [{ id: c.id, kind: "linehaul", amount_cents: 250000, description: null }]), "notes only through save_load");
-      ltOk(await ltBilling(ctx, id, "ready_to_bill", "Rate corrected"), "reset");
+      ltRefused(await ltBilling(ctx, id, "ready_to_bill", "Rate corrected"), "invoice_required");
+      ltOk(await ltVoid(ctx, invoiceId, "Rate corrected"), "reset by voiding the invoice");
       ltOk(await db.from("load_charges").update({ amount_cents: 260000 }).eq("id", c.id).select("id"), "charge after the reset");
     });
   } finally {
@@ -3899,11 +3935,11 @@ async function loadConcurrencyCase(ctx) {
     return id;
   };
   await race("billing versus step back on a delivered load (same expected value): exactly one wins", () => delivered(), [
-    (id, l) => db.rpc("set_load_billing_status", { p_org: A, p_load_id: id, p_expected_updated_at: l.updated_at, p_to: "ready_to_bill", p_note: null }),
+    (id, l) => db.rpc("set_load_billing_status", { p_org: A, p_load_id: id, p_expected_updated_at: l.updated_at, p_to: "ready_to_bill", p_note: "Race", p_pod_override: true }),
     (id, l) => db.rpc("step_back_load", { p_org: A, p_load_id: id, p_expected_updated_at: l.updated_at, p_note: "Race" }),
   ]);
-  await race("a direct charge write versus billing it: exactly one wins, never a changed charge on a billed load", () => delivered("ready_to_bill"), [
-    (id, l) => db.rpc("set_load_billing_status", { p_org: A, p_load_id: id, p_expected_updated_at: l.updated_at, p_to: "billed", p_note: null }),
+  await race("a direct charge write versus invoicing it: exactly one wins, never a changed charge on a billed load", () => delivered("ready_to_bill"), [
+    (id, l) => db.rpc("invoice_create", { p_org: A, p_load_id: id, p_expected_updated_at: l.updated_at }),
     async (id) => {
       const [c] = await ltCharges(ctx, id);
       const r = await db.from("load_charges").update({ amount_cents: 123456 }).eq("id", c.id).select("id");
@@ -5454,10 +5490,11 @@ async function docIssue(ctx, load) {
 
 /** A new load of room A walked to delivered and billed as `to` (owner A holds accounting edit). */
 async function docBilledLoad(ctx, to) {
-  const id = await ltNew(ctx);
+  // A charge, so the invoice that bills it has a total (no_charges otherwise).
+  const id = await ltNew(ctx, { charges: [{ id: null, kind: "linehaul", amount_cents: 100000, description: null }] });
   await ltWalk(ctx, id, 6);
-  ltOk(await ltBilling(ctx, id, "ready_to_bill", null, ctx.u.ownerA.db), "ready_to_bill");
-  if (to === "billed") ltOk(await ltBilling(ctx, id, "billed", null, ctx.u.ownerA.db), "billed");
+  ltOk(await ltReady(ctx, id, ctx.u.ownerA.db), "ready_to_bill");
+  if (to === "billed") ltOk(await ltInvoice(ctx, id, ctx.u.ownerA.db), "billed");
   return id;
 }
 
@@ -5632,7 +5669,7 @@ async function documentFunctionsCase(ctx) {
       const id = docOk(await docAdd(ctx, u.ownerA, A, ready, await docObject(ctx, made, A, ready)), "add to a ready load");
       const pending = docOk(await docAdd(ctx, u.ownerA, A, ready, await docObject(ctx, made, A, ready)), "second add");
       docOk(await docReview(ctx, u.ownerA.db, id, "accepted"), "accept");
-      ltOk(await ltBilling(ctx, ready, "billed", null, u.ownerA.db), "billed");
+      ltOk(await ltInvoice(ctx, ready, u.ownerA.db), "billed");
       docRefused(await docArchive(ctx, u.ownerA.db, id), "billing_started");
       docRefused(await docReview(ctx, u.ownerA.db, id, "rejected", "after billing"), "billing_started");
       docRefused(await docReview(ctx, u.ownerA.db, pending, "accepted"), "billing_started");
@@ -5790,7 +5827,7 @@ async function uploadLinksCase(ctx) {
       const ready = await docBilledLoad(ctx, "ready_to_bill");
       const k = await docIssue(ctx, ready);
       rows(await linkResolve(svc, k.hash), 1);
-      ltOk(await ltBilling(ctx, ready, "billed", null, u.ownerA.db), "billed");
+      ltOk(await ltInvoice(ctx, ready, u.ownerA.db), "billed");
       rows(await linkResolve(svc, k.hash), 0);
       docRefused(await linkAdd(svc, k.hash, await docObject(ctx, made, A, ready)), "link_inactive");
       docRefused(await linkIssue(u.ownerA.db, A, ready, docHash(docToken())), "billing_started");
@@ -5934,3 +5971,308 @@ async function uploadLinkAttemptsCase(ctx) {
   });
 }
 // ── end Phase 4 Task 5 ──
+
+
+// ── Phase 5 Task 1: invoices and accounting settings ────────────────────────
+// Migration 0010. Invoices and their lines are written only by invoice_create,
+// invoice_mark_paid and invoice_void (accounting edit, checked inside; the
+// load's updated_at is the version); read with accounting view, and by a
+// loads viewer only as number, state and dates (load_invoice_summary). The
+// settings are a room admin's. Rooms here are in America/Chicago (the default).
+
+/** Today in the room's zone, "YYYY-MM-DD" (en-CA formats as ISO). */
+const accToday = (tz = "America/Chicago", plusDays = 0) =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(Date.now() + plusDays * 86_400_000));
+
+/**
+ * A delivered load of room `org` saved and walked by `db` (its room's owner),
+ * with `charges`; moved to ready_to_bill through the POD override unless
+ * `ready` is false. Returns its id.
+ */
+async function accDelivered(ctx, { org = ctx.A, db = ctx.u.ownerA.db, ready = true, charges = [{ id: null, kind: "linehaul", amount_cents: 250000, description: "Flat rate" }, { id: null, kind: "fuel_surcharge", amount_cents: 30050, description: null }] } = {}) {
+  const fx = await ltFixtures(ctx, org);
+  const load = { customer_id: fx.customer, load_type: "spot", driver_id: fx.drivers[0], truck_id: fx.trucks[0] };
+  const id = ltOk(await ltSave(db, org, null, null, load, [ltStop("pickup", fx.pickups[0], 1), ltStop("delivery", fx.deliveries[0], 9)], charges), "save_load");
+  for (let i = 0; i < 6; i++) ltOk(await ltAdvance(ctx, id, null, db, org), `advance ${i + 1}`);
+  if (ready) {
+    const { updated_at } = await ltRow(ctx, id);
+    ltOk(await db.rpc("set_load_billing_status", { p_org: org, p_load_id: id, p_expected_updated_at: updated_at, p_to: "ready_to_bill", p_note: "No POD in the qa run", p_pod_override: true }), "ready_to_bill");
+  }
+  return id;
+}
+const accCreate = async (ctx, db, org, loadId, extra = {}) => {
+  const { updated_at } = await ltRow(ctx, loadId);
+  return db.rpc("invoice_create", { p_org: org, p_load_id: loadId, p_expected_updated_at: updated_at, ...extra });
+};
+const accInvoice = async (ctx, id) => loadMust(await ctx.svc.from("invoices").select("*").eq("id", id).single(), "read invoice");
+const accPay = async (ctx, db, org, invoiceId, over = {}) => {
+  const inv = await accInvoice(ctx, invoiceId);
+  const { updated_at } = await ltRow(ctx, inv.load_id);
+  return db.rpc("invoice_mark_paid", {
+    p_org: org, p_invoice_id: invoiceId, p_expected_updated_at: updated_at, p_paid_on: accToday(), p_amount_cents: inv.total_cents, p_method: "ach", p_reference: "TRACE 0042", ...over,
+  });
+};
+const accVoid = async (ctx, db, org, invoiceId, reason = "Wrong rate") => {
+  const inv = await accInvoice(ctx, invoiceId);
+  const { updated_at } = await ltRow(ctx, inv.load_id);
+  return db.rpc("invoice_void", { p_org: org, p_invoice_id: invoiceId, p_expected_updated_at: updated_at, p_reason: reason });
+};
+
+async function accountingSettingsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, rows, count, none } = ctx.expect;
+  const T = "accounting_settings";
+  const row = (org, extra = {}) => ({ organization_id: org, remit_to: "QA Factor LLC\nPO Box 1, Dallas, TX 75201", invoice_footer: "Thank you", default_payment_terms_days: 21, ...extra });
+  try {
+    await check("room B's owner cannot write A's settings; the viewer (accounting view) and a member without rights cannot write their own room's", async () => {
+      denied(await u.ownerB.db.from(T).insert(row(A)));
+      denied(await u.viewerA.db.from(T).insert(row(A)));
+      denied(await u.memberA.db.from(T).insert(row(A)));
+    });
+    let id;
+    await check("a room admin (admin edit) creates the room's row; a second row of the room is refused (23505)", async () => {
+      id = loadMust(await u.adminA.db.from(T).insert(row(A)).select("id").single(), "admin insert").id;
+      denied(await u.ownerA.db.from(T).insert(row(A)), ["23505"]);
+      ok(await u.ownerB.db.from(T).insert(row(B, { default_payment_terms_days: 45 })));
+    });
+    await check("reads: the accounting viewer and the admin read A's row; room B's owner, a member without rights and anon read none", async () => {
+      rows(await u.viewerA.db.from(T).select("id").eq("organization_id", A), 1);
+      rows(await u.adminA.db.from(T).select("id").eq("organization_id", A), 1);
+      rows(await u.ownerB.db.from(T).select("id").eq("organization_id", A), 0);
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 0);
+      none(await anon.from(T).select("id"));
+    });
+    await check("a loads-only member reads no settings", async () => {
+      await setMemberAAccess(ctx, { loads: "edit" });
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 0);
+    });
+    await check("updates: the viewer and room B's owner change nothing; the admin changes the row; the room, id and stamps are not client columns; nobody deletes", async () => {
+      count(await u.viewerA.db.from(T).update({ remit_to: "Forged" }, { count: "exact" }).eq("id", id), 0);
+      count(await u.ownerB.db.from(T).update({ remit_to: "Forged" }, { count: "exact" }).eq("id", id), 0);
+      count(await u.adminA.db.from(T).update({ invoice_footer: "Net 21" }, { count: "exact" }).eq("id", id), 1);
+      denied(await u.adminA.db.from(T).update({ organization_id: B }).eq("id", id));
+      denied(await u.adminA.db.from(T).update({ updated_at: new Date().toISOString() }).eq("id", id));
+      denied(await u.adminA.db.from(T).delete().eq("id", id));
+      denied(await svc.from(T).update({ organization_id: B }).eq("id", id));
+    });
+    await check("the terms are 0..180 days and the texts are bounded (23514)", async () => {
+      denied(await u.adminA.db.from(T).update({ default_payment_terms_days: 181 }).eq("id", id), ["23514"]);
+      denied(await u.adminA.db.from(T).update({ remit_to: "x".repeat(501) }).eq("id", id), ["23514"]);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+}
+
+async function invoiceFunctionsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none } = ctx.expect;
+  const owner = u.ownerA.db;
+  const today = accToday();
+
+  let invoiceId;
+  let loadId;
+  await check("invoice_create: the invoice of a delivered load in ready_to_bill; the load is billed and its event names the invoice", async () => {
+    loadId = await accDelivered(ctx);
+    const l = await ltRow(ctx, loadId);
+    invoiceId = ltOk(await accCreate(ctx, owner, A, loadId), "invoice_create");
+    const inv = await accInvoice(ctx, invoiceId);
+    const customer = loadMust(await svc.from("customers").select("name, payment_terms_days").eq("id", l.customer_id).single(), "customer");
+    if (inv.invoice_number !== `INV-${l.load_number}` || inv.sequence !== 1 || inv.status !== "issued" || inv.total_cents !== 280050 || inv.issued_on !== today
+        || inv.payment_terms_days !== customer.payment_terms_days || inv.customer_name !== customer.name || inv.load_number !== l.load_number
+        || inv.pickup_city !== "Peoria" || inv.delivery_city !== "Omaha" || inv.created_by !== u.ownerA.id) throw new Error(JSON.stringify(inv));
+    const lines = loadMust(await svc.from("invoice_lines").select("sequence, kind, description, amount_cents").eq("invoice_id", invoiceId).order("sequence"), "lines");
+    if (JSON.stringify(lines) !== JSON.stringify([{ sequence: 1, kind: "linehaul", description: "Flat rate", amount_cents: 250000 }, { sequence: 2, kind: "fuel_surcharge", description: null, amount_cents: 30050 }])) throw new Error(JSON.stringify(lines));
+    const after = await ltRow(ctx, loadId);
+    if (after.billing_status !== "billed") throw new Error(after.billing_status);
+    const e = (await ltEvents(ctx, loadId)).at(-1);
+    if (e.field !== "billing_status" || e.from_status !== "ready_to_bill" || e.to_status !== "billed" || e.note !== `Invoice INV-${l.load_number}` || e.actor_id !== u.ownerA.id) throw new Error(JSON.stringify(e));
+  });
+
+  await check("billed and paid are the invoice's: set_load_billing_status from billed → invoice_required; the money is locked (charges_locked)", async () => {
+    ltRefused(await ltBilling(ctx, loadId, "ready_to_bill", "Reset", owner), "invoice_required");
+    ltRefused(await ltBilling(ctx, loadId, "paid", null, owner), "invoice_required");
+    const [c] = await ltCharges(ctx, loadId);
+    ltRefused(await owner.from("load_charges").update({ amount_cents: 1 }).eq("id", c.id), "charges_locked");
+  });
+
+  await check("room B's owner, a member without rights and anon: not_found on every function in room A; nothing changes", async () => {
+    ltRefused(await accCreate(ctx, u.ownerB.db, A, loadId), "not_found");
+    ltRefused(await accPay(ctx, u.ownerB.db, A, invoiceId), "not_found");
+    ltRefused(await accVoid(ctx, u.ownerB.db, A, invoiceId), "not_found");
+    ltRefused(await accPay(ctx, u.memberA.db, A, invoiceId), "not_found");
+    ltRefused(await accPay(ctx, u.ownerB.db, B, invoiceId), "not_found");
+    denied(await accPay(ctx, anon, A, invoiceId));
+    if ((await accInvoice(ctx, invoiceId)).status !== "issued") throw new Error("the invoice changed");
+  });
+
+  await check("accounting view (the viewer) reads invoices but every function is forbidden; nobody writes invoices or lines directly", async () => {
+    rows(await u.viewerA.db.from("invoices").select("id").eq("organization_id", A).eq("id", invoiceId), 1);
+    ltRefused(await accPay(ctx, u.viewerA.db, A, invoiceId), "forbidden");
+    ltRefused(await accVoid(ctx, u.viewerA.db, A, invoiceId), "forbidden");
+    const ready = await accDelivered(ctx);
+    ltRefused(await accCreate(ctx, u.viewerA.db, A, ready), "forbidden");
+    const inv = await accInvoice(ctx, invoiceId);
+    for (const db of [owner, u.viewerA.db, u.ownerB.db, u.platform.db]) {
+      denied(await db.from("invoices").insert({ ...inv, id: undefined, sequence: 9, invoice_number: `${inv.invoice_number}-9`, status: "void", voided_at: new Date().toISOString(), void_reason: "x" }));
+      denied(await db.from("invoices").update({ total_cents: 1 }).eq("id", invoiceId));
+      denied(await db.from("invoices").delete().eq("id", invoiceId));
+      denied(await db.from("invoice_lines").insert({ organization_id: A, invoice_id: invoiceId, sequence: 9, kind: "misc", amount_cents: 1 }));
+      denied(await db.from("invoice_lines").update({ amount_cents: 1 }).eq("invoice_id", invoiceId));
+      denied(await db.from("invoice_lines").delete().eq("invoice_id", invoiceId));
+    }
+    none(await anon.from("invoices").select("id"));
+    none(await anon.from("invoice_lines").select("id"));
+    if ((await accInvoice(ctx, invoiceId)).total_cents !== 280050) throw new Error("the total changed");
+  });
+
+  await check("invoice_create refusals: stale_record, not_delivered, not_ready_to_bill, issue_date_invalid (tomorrow, before delivery), no_charges, invoice_exists", async () => {
+    const open = await ltNew(ctx, { charges: [{ id: null, kind: "linehaul", amount_cents: 1000, description: null }] });
+    ltRefused(await accCreate(ctx, owner, A, open), "not_delivered");
+    const notReady = await accDelivered(ctx, { ready: false });
+    ltRefused(await accCreate(ctx, owner, A, notReady), "not_ready_to_bill");
+    const ready = await accDelivered(ctx);
+    ltRefused(await owner.rpc("invoice_create", { p_org: A, p_load_id: ready, p_expected_updated_at: "2001-01-01T00:00:00Z" }), "stale_record");
+    ltRefused(await accCreate(ctx, owner, A, ready, { p_issued_on: accToday("America/Chicago", 1) }), "issue_date_invalid");
+    ltRefused(await accCreate(ctx, owner, A, ready, { p_issued_on: accToday("America/Chicago", -1) }), "issue_date_invalid");
+    const empty = await accDelivered(ctx, { charges: [] });
+    ltRefused(await accCreate(ctx, owner, A, empty), "no_charges");
+    const zero = await accDelivered(ctx, { charges: [{ id: null, kind: "misc", amount_cents: 0, description: null }] });
+    ltRefused(await accCreate(ctx, owner, A, zero), "no_charges");
+    // A live invoice and ready_to_bill at once only the service key can build.
+    loadMust(await svc.from("loads").update({ billing_status: "ready_to_bill" }).eq("id", loadId).select("id").single(), "force ready");
+    try {
+      ltRefused(await accCreate(ctx, owner, A, loadId), "invoice_exists");
+    } finally {
+      loadMust(await svc.from("loads").update({ billing_status: "billed" }).eq("id", loadId).select("id").single(), "back to billed");
+    }
+    for (const id of [open, notReady, ready, empty, zero]) if ((await ltRow(ctx, id)).billing_status === "billed") throw new Error("a refused load was billed");
+  });
+
+  await check("invoice_mark_paid refusals: stale_record, paid_date_invalid (tomorrow, before the invoice date), amount_mismatch, invalid_choice, invalid_input", async () => {
+    const inv = await accInvoice(ctx, invoiceId);
+    ltRefused(await owner.rpc("invoice_mark_paid", { p_org: A, p_invoice_id: invoiceId, p_expected_updated_at: "2001-01-01T00:00:00Z", p_paid_on: today, p_amount_cents: inv.total_cents, p_method: "ach" }), "stale_record");
+    ltRefused(await accPay(ctx, owner, A, invoiceId, { p_paid_on: accToday("America/Chicago", 1) }), "paid_date_invalid");
+    ltRefused(await accPay(ctx, owner, A, invoiceId, { p_paid_on: accToday("America/Chicago", -1) }), "paid_date_invalid");
+    ltRefused(await accPay(ctx, owner, A, invoiceId, { p_paid_on: null }), "paid_date_invalid");
+    ltRefused(await accPay(ctx, owner, A, invoiceId, { p_amount_cents: inv.total_cents - 1 }), "amount_mismatch");
+    const bad = await accPay(ctx, owner, A, invoiceId, { p_method: "cash" });
+    ltRefused(bad, "invalid_choice");
+    if (bad.error.details !== "payment_method") throw new Error(`detail ${bad.error.details}`);
+    ltRefused(await accPay(ctx, owner, A, invoiceId, { p_reference: "x".repeat(101) }), "invalid_input");
+  });
+
+  await check("invoice_mark_paid: the whole total; the invoice is paid and the load paid; then paid is terminal (invoice_not_issued, invoice_required)", async () => {
+    ltOk(await accPay(ctx, owner, A, invoiceId), "pay");
+    const inv = await accInvoice(ctx, invoiceId);
+    if (inv.status !== "paid" || inv.paid_cents !== inv.total_cents || inv.paid_on !== today || inv.payment_method !== "ach" || inv.payment_reference !== "TRACE 0042" || inv.paid_by !== u.ownerA.id) throw new Error(JSON.stringify(inv));
+    const l = await ltRow(ctx, loadId);
+    if (l.billing_status !== "paid") throw new Error(l.billing_status);
+    if ((await ltEvents(ctx, loadId)).at(-1).note !== `Invoice ${inv.invoice_number} paid`) throw new Error("event note");
+    ltRefused(await accPay(ctx, owner, A, invoiceId), "invoice_not_issued");
+    ltRefused(await accVoid(ctx, owner, A, invoiceId), "invoice_not_issued");
+    ltRefused(await ltBilling(ctx, loadId, "billed", null, owner), "invoice_required");
+  });
+
+  await check("invoice_void: reason_required, reason_too_long; then void, the load back in ready_to_bill; the reissue is INV-<number>-2", async () => {
+    const id = await accDelivered(ctx);
+    const first = ltOk(await accCreate(ctx, owner, A, id), "create");
+    ltRefused(await accVoid(ctx, owner, A, first, "   "), "reason_required");
+    ltRefused(await accVoid(ctx, owner, A, first, "x".repeat(501)), "reason_too_long");
+    ltOk(await accVoid(ctx, owner, A, first, "Wrong rate"), "void");
+    const v = await accInvoice(ctx, first);
+    if (v.status !== "void" || v.void_reason !== "Wrong rate" || v.voided_by !== u.ownerA.id) throw new Error(JSON.stringify(v));
+    const l = await ltRow(ctx, id);
+    if (l.billing_status !== "ready_to_bill") throw new Error(l.billing_status);
+    if ((await ltEvents(ctx, id)).at(-1).note !== `Invoice ${v.invoice_number} voided: Wrong rate`) throw new Error("event note");
+    ltRefused(await accVoid(ctx, owner, A, first), "invoice_not_issued");
+    const second = ltOk(await accCreate(ctx, owner, A, id), "reissue");
+    const r = await accInvoice(ctx, second);
+    if (r.invoice_number !== `INV-${l.load_number}-2` || r.sequence !== 2 || r.status !== "issued") throw new Error(JSON.stringify(r));
+    // Charges unlocked after the void and locked again after the reissue.
+    const [c] = await ltCharges(ctx, id);
+    ltRefused(await owner.from("load_charges").update({ amount_cents: 1 }).eq("id", c.id), "charges_locked");
+  });
+
+  await check("two invoice_create with the same expected value → one invoice, one stale_record", async () => {
+    const id = await accDelivered(ctx);
+    const { updated_at } = await ltRow(ctx, id);
+    const call = () => owner.rpc("invoice_create", { p_org: A, p_load_id: id, p_expected_updated_at: updated_at });
+    const rs = await Promise.all([call(), call()]);
+    const codes = rs.map(ltCode).sort();
+    if (JSON.stringify(codes) !== JSON.stringify([null, "stale_record"].sort())) throw new Error(`got ${JSON.stringify(rs.map((x) => x.error ?? x.data))}`);
+    rows(await svc.from("invoices").select("id").eq("load_id", id), 1);
+  });
+
+  await check("the POD requirement: ready_to_bill with an accepted POD needs no override; a pending one is pod_required", async () => {
+    const id = await accDelivered(ctx, { ready: false });
+    const doc = (status) => ({
+      organization_id: A, load_id: id, kind: "pod", file_path: `${A}/${id}/${randomUUID()}.pdf`, original_name: "POD.pdf", size_bytes: 10, mime: "application/pdf",
+      review_status: status, reviewed_at: status === "pending" ? null : new Date().toISOString(),
+    });
+    loadMust(await svc.from("load_documents").insert(doc("pending")).select("id").single(), "pending POD");
+    ltRefused(await ltBilling(ctx, id, "ready_to_bill", "Has a note", owner), "pod_required");
+    loadMust(await svc.from("load_documents").insert(doc("accepted")).select("id").single(), "accepted POD");
+    ltOk(await ltBilling(ctx, id, "ready_to_bill", null, owner), "ready_to_bill with an accepted POD");
+  });
+
+  await check("room B's owner invoices in room B; owner A cannot touch it (not_found)", async () => {
+    const id = await accDelivered(ctx, { org: B, db: u.ownerB.db });
+    const inv = ltOk(await accCreate(ctx, u.ownerB.db, B, id), "create in B");
+    ltRefused(await accVoid(ctx, owner, A, inv), "not_found");
+    ltRefused(await accVoid(ctx, owner, B, inv), "not_found");
+    rows(await owner.from("invoices").select("id").eq("organization_id", B), 0);
+    if ((await accInvoice(ctx, inv)).status !== "issued") throw new Error("B's invoice changed");
+  });
+}
+
+async function invoiceViewsCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const { rows, atLeast } = ctx.expect;
+  const billed = await accDelivered(ctx);
+  const invoiceId = ltOk(await accCreate(ctx, u.ownerA.db, A, billed), "create");
+  const ready = await accDelivered(ctx);
+  try {
+    await check("room B's owner reads none of A's invoice_list, accounting_ready_list, load_invoice_summary or invoice_lines", async () => {
+      for (const v of ["invoice_list", "accounting_ready_list", "load_invoice_summary", "invoices", "invoice_lines"]) rows(await u.ownerB.db.from(v).select("id").eq("organization_id", A), 0);
+    });
+    await check("a loads-only member reads the card's load_invoice_summary and nothing of accounting (invoices, lines, invoice_list, accounting_ready_list)", async () => {
+      await setMemberAAccess(ctx, { loads: "view" });
+      const s = loadMust(await u.memberA.db.from("load_invoice_summary").select("*").eq("organization_id", A).eq("load_id", billed), "summary");
+      if (s.length !== 1 || s[0].id !== invoiceId || s[0].status !== "issued" || !/^INV-/.test(s[0].invoice_number) || !s[0].due_on) throw new Error(JSON.stringify(s));
+      const keys = Object.keys(s[0]).sort().join(",");
+      if (keys !== "created_at,due_on,id,invoice_number,issued_on,load_id,organization_id,paid_on,sequence,status") throw new Error(`the summary exposes ${keys}`);
+      rows(await u.memberA.db.from("invoices").select("id").eq("organization_id", A), 0);
+      rows(await u.memberA.db.from("invoice_lines").select("id").eq("organization_id", A), 0);
+      rows(await u.memberA.db.from("invoice_list").select("id").eq("organization_id", A), 0);
+      rows(await u.memberA.db.from("accounting_ready_list").select("id").eq("organization_id", A), 0);
+      ltRefused(await accVoid(ctx, u.memberA.db, A, invoiceId), "not_found");
+    });
+    await check("an accounting-only member reads invoice_list (with the load's version) and accounting_ready_list, but no loads and no load_invoice_summary", async () => {
+      await setMemberAAccess(ctx, { accounting: "view" });
+      const list = loadMust(await u.memberA.db.from("invoice_list").select("id, load_updated_at, load_billing_status, total_cents").eq("organization_id", A).eq("id", invoiceId), "invoice_list");
+      const l = await ltRow(ctx, billed);
+      if (list.length !== 1 || Date.parse(list[0].load_updated_at) !== Date.parse(l.updated_at) || list[0].load_billing_status !== "billed" || list[0].total_cents !== 280050) throw new Error(JSON.stringify(list));
+      const r = loadMust(await u.memberA.db.from("accounting_ready_list").select("*").eq("organization_id", A).eq("id", ready), "accounting_ready_list");
+      if (r.length !== 1 || r[0].total_cents !== 280050 || r[0].pod_state !== "none" || r[0].first_pickup_city !== "Peoria" || r[0].last_delivery_city !== "Omaha" || r[0].voided_count !== 0) throw new Error(JSON.stringify(r));
+      rows(await u.memberA.db.from("accounting_ready_list").select("id").eq("organization_id", A).eq("id", billed), 0);
+      atLeast(await u.memberA.db.from("invoice_lines").select("id").eq("organization_id", A).eq("invoice_id", invoiceId), 2);
+      rows(await u.memberA.db.from("loads").select("id").eq("organization_id", A), 0);
+      rows(await u.memberA.db.from("load_invoice_summary").select("id").eq("organization_id", A), 0);
+    });
+    await check("accounting edit without loads: the member issues, pays and voids (rights are accounting's alone)", async () => {
+      await setMemberAAccess(ctx, { accounting: "edit" });
+      const id = ltOk(await accCreate(ctx, u.memberA.db, A, ready), "create without loads");
+      ltOk(await accVoid(ctx, u.memberA.db, A, id, "Duplicate"), "void without loads");
+      const again = ltOk(await accCreate(ctx, u.memberA.db, A, ready), "reissue without loads");
+      ltOk(await accPay(ctx, u.memberA.db, A, again), "pay without loads");
+    });
+    await check("the service key reads the views as nobody: the gates hold for it too", async () => {
+      rows(await svc.from("invoice_list").select("id").eq("organization_id", A), 0);
+      rows(await svc.from("load_invoice_summary").select("id").eq("organization_id", B), 0);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+}
+// ── end Phase 5 Task 1 ──

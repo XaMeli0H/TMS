@@ -650,3 +650,126 @@ export type LiveTruckRow = {
   hos_captured_at: string | null;
 };
 // ── end Phase 3 Task 1 ──
+
+// ── Phase 5 Tasks 1–3: invoices and accounting settings (migration 0010) ──
+export type InvoiceStatus = "issued" | "paid" | "void";
+export type PaymentMethod = "ach" | "check" | "wire" | "factoring" | "other";
+
+/** One row per room at most; written by a room admin (admin:edit), read with accounting:view or by a room admin. */
+export type AccountingSettings = {
+  id: string;
+  organization_id: string;
+  carrier_details: string | null;
+  remit_to: string | null;
+  invoice_footer: string | null;
+  /** Used when a customer has no payment terms of its own. */
+  default_payment_terms_days: number;
+  created_at: string;
+  updated_at: string;
+};
+
+/** The snapshot an invoice carries: what it says, whatever changes on the load or customer afterwards. */
+export type InvoiceSnapshotColumns = {
+  customer_id: string;
+  customer_name: string;
+  customer_address_line1: string | null;
+  customer_city: string | null;
+  customer_state: string | null;
+  customer_zip: string | null;
+  customer_mc_number: string | null;
+  customer_billing_email: string | null;
+  load_number: string;
+  customer_ref: string | null;
+  pickup_city: string | null;
+  pickup_state: string | null;
+  /** "YYYY-MM-DD": the first pickup's arrival (else appointment) day in its place's zone. */
+  pickup_on: string | null;
+  delivery_city: string | null;
+  delivery_state: string | null;
+  /** "YYYY-MM-DD": the last delivery's arrival (else appointment) day in its place's zone. */
+  delivery_on: string | null;
+  total_cents: number;
+  payment_terms_days: number;
+  issued_on: string;
+  due_on: string;
+};
+
+/** Written only by invoice_create, invoice_mark_paid and invoice_void (migration 0010); read with accounting:view. */
+export type Invoice = InvoiceSnapshotColumns & {
+  id: string;
+  organization_id: string;
+  load_id: string;
+  /** 1 for a load's first invoice; 2, 3 … after a void (the number's suffix). */
+  sequence: number;
+  invoice_number: string;
+  status: InvoiceStatus;
+  paid_on: string | null;
+  paid_cents: number | null;
+  payment_method: PaymentMethod | null;
+  payment_reference: string | null;
+  paid_at: string | null;
+  paid_by: string | null;
+  voided_at: string | null;
+  void_reason: string | null;
+  voided_by: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type InvoiceLine = {
+  id: string;
+  organization_id: string;
+  invoice_id: string;
+  sequence: number;
+  kind: ChargeKind;
+  description: string | null;
+  amount_cents: number;
+  created_at: string;
+  updated_at: string;
+};
+
+/** A row of the view invoice_list (accounting:view): the invoice without who acted, and its load's version and billing status. */
+export type InvoiceListRow = Omit<Invoice, "paid_by" | "voided_by" | "created_by"> & {
+  /** The load's updated_at: the version invoice_mark_paid and invoice_void compare. */
+  load_updated_at: string;
+  load_billing_status: BillingStatus;
+};
+
+/** A row of the view accounting_ready_list (accounting:view): a live delivered load in ready_to_bill. */
+export type AccountingReadyRow = {
+  id: string;
+  organization_id: string;
+  load_number: string;
+  customer_id: string;
+  customer_name: string;
+  customer_payment_terms_days: number | null;
+  customer_ref: string | null;
+  billing_status: BillingStatus;
+  delivered_at: string | null;
+  /** The load's version, which invoice_create compares. */
+  updated_at: string;
+  total_cents: number;
+  pod_state: PodState;
+  /** Invoices of the load voided before. */
+  voided_count: number;
+  first_pickup_city: string | null;
+  first_pickup_state: string | null;
+  last_delivery_city: string | null;
+  last_delivery_state: string | null;
+};
+
+/** A row of the view load_invoice_summary (loads:view): what the load card shows of a load's invoices. */
+export type LoadInvoiceSummary = {
+  id: string;
+  organization_id: string;
+  load_id: string;
+  sequence: number;
+  invoice_number: string;
+  status: InvoiceStatus;
+  issued_on: string;
+  due_on: string;
+  paid_on: string | null;
+  created_at: string;
+};
+// ── end Phase 5 Tasks 1–3 ──
