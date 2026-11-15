@@ -53,8 +53,9 @@ test("landing pages of the seeded accounts and accounting's menu are the ones de
     platform: "/platform/rooms",
     otherOwner: "/loads",
   });
-  expect(menuFor(standingOf("accounting"))).toEqual(["Operations", "Company", "Settings"]);
-  expect(menuFor(standingOf("billing"))).toEqual(["Operations", "Settings"]);
+  // Phase 5: Accounting is built; both see it under Back office (accounting@ has view on it since Phase 5).
+  expect(menuFor(standingOf("accounting"))).toEqual(["Operations", "Company", "Back office", "Settings"]);
+  expect(menuFor(standingOf("billing"))).toEqual(["Operations", "Back office", "Settings"]);
   // The View-on-Loads invitee of the invite path below.
   expect(homeFor(memberStanding({ loads: "view" }))).toBe("/loads");
   expect(homeFor(memberStanding({ dispatch: "view" }))).toBe("/live");
@@ -340,7 +341,7 @@ test.describe("platform admin", () => {
     await expect(owner.locator('summary[aria-label^="Account: "]')).toHaveAttribute("aria-label", `Account: Quinn Archer · ${room}`);
     await owner.goto(PROFILE);
     // Phase 3 added Settings → Telematics for room admins.
-    expect(await settingsTabs(owner)).toEqual(["Profile", "Team", "Company", "Telematics"]);
+    expect(await settingsTabs(owner)).toEqual(["Profile", "Team", "Company", "Accounting", "Telematics"]);
 
     await enterRoom(page, room);
     await page.goto("/settings/team");

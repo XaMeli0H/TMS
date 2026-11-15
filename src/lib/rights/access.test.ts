@@ -126,24 +126,23 @@ describe("module catalogue", () => {
   it("MODULES covers every key once, in a fixed order", () => {
     expect(MODULES.map((m) => m.key).sort()).toEqual([...MODULE_KEYS].sort());
     // Exactly the modules whose screens have landed (each task that lands one adds it here).
-    expect(MODULES.filter((m) => m.built).map((m) => m.key)).toEqual(["loads", "dispatch", "drivers", "trucks", "trailers", "customers", "places"]);
+    expect(MODULES.filter((m) => m.built).map((m) => m.key)).toEqual(["loads", "dispatch", "drivers", "trucks", "trailers", "customers", "places", "accounting"]);
     expect(MODULES.find((m) => m.key === "admin")).toMatchObject({ label: "Settings", group: "settings", href: null });
     expect(MODULES.find((m) => m.key === "dispatch")).toMatchObject({ label: "Live map", href: "/live", icon: "pin" });
   });
 
-  it("Accounting is a real right without a page of its own: billing status on loads (fix wave W2)", () => {
+  it("Accounting has its own page since Phase 5: a menu entry, no summary line", () => {
     const accounting = MODULES.find((m) => m.key === "accounting")!;
-    expect(accounting.summary).toBe("Billing status on loads");
-    // Not a menu entry and not a landing page: the catalogue's built flag and href stay.
-    expect(accounting).toMatchObject({ built: false, href: "/accounting" });
-    expect(MODULES.filter((m) => m.summary).map((m) => m.key)).toEqual(["accounting"]);
+    expect(accounting).toMatchObject({ built: true, href: "/accounting", group: "backOffice" });
+    expect(accounting.summary).toBeUndefined();
+    expect(MODULES.filter((m) => m.summary).map((m) => m.key)).toEqual([]);
     expect(unbuiltModuleLabels()).toEqual(["Payroll", "Safety", "Maintenance", "Reports"]);
   });
 
   it("the rights matrix says what Accounting covers, and when a module is off for the room", () => {
     const m = (k: string) => MODULES.find((x) => x.key === k)!;
-    expect(rightsHint(m("accounting"), ["loads", "accounting"])).toBe("Billing status on loads");
-    expect(rightsHint(m("accounting"), ["loads"])).toBe("Billing status on loads · off for this company");
+    expect(rightsHint(m("accounting"), ["loads", "accounting"])).toBeUndefined();
+    expect(rightsHint(m("accounting"), ["loads"])).toBe("Off for this company");
     expect(rightsHint(m("loads"), ["loads"])).toBeUndefined();
     expect(rightsHint(m("payroll"), ["loads"])).toBe("Off for this company");
     expect(rightsHint(m("admin"), [])).toBe("Team, rights and company");

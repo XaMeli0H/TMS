@@ -1,0 +1,354 @@
+// Accounting end to end (Phase 5, task 5): a delivered load from its POD to a
+// paid invoice; a void and a reissue; a move to Ready to bill refused for a
+// missing POD and let through with the override note; the CSV export; what a
+// view-only member, a member without Accounting and another room see.
+// Against the production build and the seeded stack: the seed
+// (scripts/seed-steps/invoices.ts) gives Demo Carrier accounting settings,
+// issued, paid and void invoices.
+//
+// Reruns, and any order of the spec files (the loads checks count tabs):
+// - the paid invoice is on a load this spec creates (an E2E- reference), so
+//   no seeded load leaves Needs billing for good;
+// - the void-and-reissue load (UF-2207731) is billed before and after; each
+//   run adds one more invoice to it (-2, -3 …), and the number is read, not
+//   assumed;
+// - the override load (E1135871) is put back to Missing paperwork in a
+//   `finally`.
+import { readFileSync } from "node:fs";
+import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
+import { buildPdf } from "../scripts/seed-data/documents";
+import { DEMO_ACCOUNTING_SETTINGS } from "../scripts/seed-steps/invoices";
+import { todayIn } from "../src/lib/format/datetime";
+import { alertWith, expectRefused, HOMES, parseCsv, signIn, unique, watchPage, type Who } from "./helpers";
+
+const EASTERN = "America/New_York";
+const REISSUE_LOAD = "UF-2207731"; // billed in the seed
+const OVERRIDE_LOAD = "E1135871"; // missing paperwork, no documents
+const POD_REQUIRED = "Accept a POD before billing this load.";
+
+const rows = (page: Page) => page.locator("tr[data-row]");
+const card = (page: Page) => page.getByRole("complementary");
+const cardHeading = (page: Page) => card(page).getByRole("heading", { level: 2 });
+const billing = (page: Page) => card(page).getByRole("region", { name: "Billing" });
+const historyItems = (page: Page) => card(page).locator("section").filter({ has: page.getByRole("heading", { level: 3, name: "Status history" }) }).getByRole("listitem");
+
+/** A signed-in browser context of a seeded account. */
+async function signedInPage(browser: Browser, who: Who): Promise<Page> {
+  const page = await (await browser.newContext()).newPage();
+  await signIn(page, who);
+  return page;
+}
+
+/** Opens the card of the load with this customer reference (All tab); returns its load number. */
+async function openLoad(page: Page, ref: string): Promise<string> {
+  await page.goto(`/loads?tab=all&q=${encodeURIComponent(ref)}`);
+  await expect(page.getByText(`Search: ${ref}`)).toBeVisible();
+  await expect(rows(page)).toHaveCount(1);
+  await rows(page).getByRole("link").first().click();
+  await expect(page).toHaveURL(/[?&]id=[0-9a-f-]{36}/);
+  await expect(cardHeading(page)).toBeVisible();
+  return /\d{4}-\d{5,}/.exec(await cardHeading(page).innerText())![0];
+}
+
+/** The Accounting screen's tab with a search; returns its rows. */
+async function accountingRows(page: Page, tab: "ready" | "billed" | "paid" | "void", q: string): Promise<Locator> {
+  await page.goto(`/accounting?tab=${tab}&q=${encodeURIComponent(q)}`);
+  await expect(page.getByRole("heading", { level: 1, name: "Accounting" })).toBeVisible();
+  await expect(page.getByText(`Search: ${q}`)).toBeVisible();
+  return rows(page);
+}
+
+/** Picks an option of an async picker by typing, ArrowDown and Enter. */
+async function pick(scope: Locator, label: string, typed: string, option: string): Promise<void> {
+  const box = scope.getByRole("combobox", { name: label });
+  await box.fill(typed);
+  await expect(scope.page().getByRole("option", { name: option }).first()).toBeVisible();
+  await box.press("ArrowDown");
+  await box.press("Enter");
+  await expect(box).toHaveValue(option);
+}
+
+/** "YYYY-MM-DD" plus `n` days. */
+const plusDays = (day: string, n: number) => new Date(Date.parse(`${day}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+
+/**
+ * Creates a load as the dispatcher (TQL, Columbus to Portland, linehaul
+ * $2,150, driver Andre Whitlock with his truck: assigned at once) and walks it
+ * to Delivered with the card's quick steps. Returns its load number.
+ */
+async function deliveredLoad(page: Page, ref: string): Promise<string> {
+  await page.goto("/loads");
+  await page.getByRole("link", { name: "New load" }).click();
+  const dialog = page.getByRole("dialog", { name: "New load" });
+  await expect(dialog).toBeVisible();
+  await pick(dialog, "Customer", "tq", "TQL");
+  await dialog.getByRole("textbox", { name: "Reference", exact: true }).first().fill(ref);
+  const pickup = dialog.getByRole("group", { name: /^Stop 1 of 2/ });
+  await pick(pickup, "Place", "grove", "Buckeye Home Goods");
+  await pickup.getByLabel("Window start (Eastern time)").fill(`${plusDays(todayIn(EASTERN), 1)}T07:00`);
+  await pickup.getByLabel("Window end (Eastern time)").fill(`${plusDays(todayIn(EASTERN), 1)}T14:00`);
+  const delivery = dialog.getByRole("group", { name: /^Stop 2 of 2/ });
+  await pick(delivery, "Place", "portland", "Columbia River Lumber");
+  await delivery.getByLabel("Window start (Pacific time)").fill(`${plusDays(todayIn("America/Los_Angeles"), 3)}T08:00`);
+  await pick(dialog, "Driver", "Whitlock", "Andre Whitlock");
+  await dialog.getByLabel("Amount ($)").first().fill("2,150");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(cardHeading(page)).toContainText("Assigned");
+  const number = /\d{4}-\d{5,}/.exec(await cardHeading(page).innerText())![0];
+  for (const step of ["Start trip", "Arrived at shipper", "Loaded", "Departed shipper", "Arrived at receiver", "Mark delivered"]) {
+    const before = await historyItems(page).count();
+    await card(page).getByRole("button", { name: step, exact: true }).click();
+    await expect(historyItems(page)).toHaveCount(before + 1);
+  }
+  await expect(cardHeading(page)).toContainText("Delivered");
+  return number;
+}
+
+/** Moves the open card's billing status through the status dialog (no override). */
+async function moveBilling(page: Page, label: string): Promise<Locator> {
+  await card(page).getByRole("link", { name: "Update status" }).click();
+  const dialog = page.getByRole("dialog", { name: "Update status" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel("Billing").selectOption({ label });
+  await dialog.getByRole("button", { name: "Change billing" }).click();
+  return dialog;
+}
+
+test("billing takes a delivered load from its POD to a printed, paid invoice", async ({ page, browser }) => {
+  test.setTimeout(240_000);
+  const ref = unique("e2e-inv").toUpperCase();
+  const podName = `${unique("pod")}.pdf`;
+
+  // The dispatcher delivers a load and uploads its POD.
+  const dispatch = await signedInPage(browser, "dispatch");
+  const number = await deliveredLoad(dispatch, ref);
+  const form = card(dispatch).getByRole("form", { name: "Upload a document" });
+  await form.getByLabel("Kind").selectOption({ label: "POD" });
+  await form.getByLabel("File").setInputFiles({ name: podName, mimeType: "application/pdf", buffer: Buffer.from(buildPdf(`Signed POD ${number}`)) });
+  await form.getByRole("button", { name: "Upload" }).click();
+  await expect(form.getByText(`Uploaded ${podName}`)).toBeVisible();
+  // The dispatcher sees the load's billing but cannot act on it.
+  await expect(billing(dispatch)).toContainText("No invoice yet.");
+  await expect(billing(dispatch).getByRole("button")).toHaveCount(0);
+  await dispatch.context().close();
+
+  const health = watchPage(page);
+  await signIn(page, "billing");
+  await openLoad(page, ref);
+  // Not ready to bill yet: the Billing section points to the status dialog.
+  await expect(billing(page)).toContainText("Move this load to Ready to bill to create its invoice.");
+  const pod = card(page).getByRole("listitem").filter({ hasText: podName });
+  await pod.getByRole("button", { name: "Accept" }).click();
+  await expect(card(page).getByRole("listitem").filter({ hasText: podName })).toContainText("Accepted");
+
+  // With the POD accepted, Ready to bill needs no override.
+  const dialog = await moveBilling(page, "Ready to bill");
+  await expect(dialog).toHaveCount(0);
+  await expect(cardHeading(page)).toContainText("Ready to bill");
+
+  // The Accounting screen lists it in Ready to bill with its POD.
+  let found = await accountingRows(page, "ready", ref);
+  await expect(found).toHaveCount(1);
+  await expect(found).toContainText(number);
+  await expect(found).toContainText("POD ✓");
+  await expect(found).toContainText("$2,150.00");
+
+  // Create invoice from the card (today's date by default): the load is billed.
+  await openLoad(page, ref);
+  await billing(page).getByRole("button", { name: "Create invoice" }).click();
+  await billing(page).getByRole("form", { name: `Create invoice for ${number}` }).getByRole("button", { name: "Create invoice" }).click();
+  const invoiceNumber = `INV-${number}`;
+  await expect(billing(page).getByRole("link", { name: invoiceNumber })).toBeVisible();
+  await expect(cardHeading(page)).toContainText("Billed");
+  await expect(billing(page)).toContainText("Issued");
+  await expect(card(page).getByText("Billed: charges, stops and crew are locked. Void the invoice to change them.")).toBeVisible();
+  await expect(historyItems(page).first()).toContainText(`Invoice ${invoiceNumber}`);
+
+  // The printable invoice: no app shell, the number, the bill-to, the route, the total and the room's settings.
+  await billing(page).getByRole("link", { name: invoiceNumber }).click();
+  await expect(page).toHaveURL(/\/accounting\/invoices\/[0-9a-f-]{36}$/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(`Invoice ${invoiceNumber}`);
+  await expect(page).toHaveTitle(`${invoiceNumber} · Demo Carrier`);
+  await expect(page.getByRole("navigation", { name: "Main" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Bill to" })).toContainText("TQL");
+  await expect(page.getByRole("region", { name: "From" })).toContainText("Demo Carrier LLC");
+  await expect(page.getByRole("region", { name: "Remit to" })).toContainText(DEMO_ACCOUNTING_SETTINGS.remit_to.split("\n")[1]);
+  await expect(page.getByRole("region", { name: "Invoice details" })).toContainText(ref);
+  await expect(page.getByRole("region", { name: "Route" })).toContainText("Portland, OR");
+  await expect(page.getByRole("row", { name: /^Total/ })).toContainText("$2,150.00");
+  await expect(page.getByText("Thank you for your business.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Print" })).toBeVisible();
+  // Print hides the toolbar.
+  await page.emulateMedia({ media: "print" });
+  await expect(page.getByRole("button", { name: "Print" })).toBeHidden();
+  await page.emulateMedia({ media: "screen" });
+  const invoiceUrl = page.url();
+
+  // Mark paid from the Billed tab: today, the whole amount, ACH with a reference.
+  found = await accountingRows(page, "billed", ref);
+  await expect(found).toHaveCount(1);
+  await expect(found).toContainText(invoiceNumber);
+  await found.getByRole("button", { name: "Mark paid" }).click();
+  const paid = found.getByRole("form", { name: `Mark ${invoiceNumber} paid` });
+  await expect(paid.getByLabel("Amount ($)")).toHaveValue("2150.00");
+  await paid.getByLabel("Method").selectOption({ label: "ACH" });
+  await paid.getByLabel("Reference").fill(`ACH ${ref}`);
+  await paid.getByRole("button", { name: "Mark paid" }).click();
+  await expect(rows(page)).toHaveCount(0);
+  found = await accountingRows(page, "paid", ref);
+  await expect(found).toHaveCount(1);
+  await expect(found).toContainText(`ACH ${ref}`);
+
+  // The printed invoice now says Paid, and the card is paid.
+  await page.goto(invoiceUrl);
+  await expect(page.getByRole("status")).toContainText("Paid");
+  await expect(page.getByRole("status")).toContainText(`ACH · ACH ${ref}`);
+  await openLoad(page, ref);
+  await expect(cardHeading(page)).toContainText("Paid");
+  await expect(billing(page)).toContainText("Paid");
+  await expect(billing(page).getByRole("button")).toHaveCount(0);
+  health.expectClean();
+});
+
+test("a void with a reason sends the load back to Ready to bill, and the reissued invoice gets the next number", async ({ page }) => {
+  const health = watchPage(page);
+  await signIn(page, "billing");
+  let found = await accountingRows(page, "billed", REISSUE_LOAD);
+  await expect(found).toHaveCount(1);
+  const before = (await found.locator("td").first().innerText()).trim();
+  const m = /^(INV-\d{4}-\d{5,})(?:-(\d+))?$/.exec(before);
+  expect(m, `an invoice number: "${before}"`).not.toBeNull();
+  const next = `${m![1]}-${Number(m![2] ?? 1) + 1}`;
+
+  // The CSV of the tab with its search has the invoice.
+  const download = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Export" }).click();
+  const csv = parseCsv(readFileSync(await (await download).path(), "utf8"));
+  expect(csv[0].slice(0, 8)).toEqual(["Invoice", "Customer", "Load", "Customer ref", "Invoice date", "Due date", "Amount", "Status"]);
+  expect(csv.slice(1).map((r) => [r[0], r[3], r[7]])).toEqual([[before, REISSUE_LOAD, "Issued"]]);
+
+  // A void needs a reason.
+  await found.getByRole("button", { name: "Void" }).click();
+  const voiding = found.getByRole("form", { name: `Void ${before}` });
+  await voiding.getByRole("button", { name: "Void invoice" }).click();
+  await expect(voiding.getByText("Add a reason.")).toBeVisible();
+  await voiding.getByLabel("Reason").fill("Wrong rate on the first invoice");
+  await voiding.getByRole("button", { name: "Void invoice" }).click();
+  await expect(rows(page)).toHaveCount(0);
+
+  found = await accountingRows(page, "void", REISSUE_LOAD);
+  await expect(found.filter({ hasText: before })).toContainText("Wrong rate on the first invoice");
+
+  // Back in Ready to bill: create the new invoice there.
+  found = await accountingRows(page, "ready", REISSUE_LOAD);
+  await expect(found).toHaveCount(1);
+  await expect(found).toContainText(/\d+ void invoices?/);
+  await found.getByRole("button", { name: "Create invoice" }).click();
+  await found.getByRole("form").getByRole("button", { name: "Create invoice" }).click();
+  await expect(rows(page)).toHaveCount(0);
+
+  found = await accountingRows(page, "billed", REISSUE_LOAD);
+  await expect(found).toHaveCount(1);
+  await expect(found.locator("td").first()).toHaveText(next);
+  // The card shows the new invoice and the voided one.
+  await openLoad(page, REISSUE_LOAD);
+  await expect(cardHeading(page)).toContainText("Billed");
+  await expect(billing(page).getByRole("link", { name: next })).toBeVisible();
+  await expect(billing(page)).toContainText(`${before} · Void`);
+  await expect(historyItems(page).filter({ hasText: `Invoice ${before} voided: Wrong rate on the first invoice` })).toHaveCount(1);
+  health.expectClean();
+});
+
+test("Ready to bill without an accepted POD is refused, and goes through with the override and a note", async ({ page }) => {
+  const health = watchPage(page);
+  await signIn(page, "billing");
+  await openLoad(page, OVERRIDE_LOAD);
+  const url = page.url();
+  try {
+    await expect(cardHeading(page)).toContainText("Missing paperwork");
+    const dialog = await moveBilling(page, "Ready to bill");
+    await expect(alertWith(dialog, POD_REQUIRED)).toBeVisible();
+    await expect(dialog.getByText("This load has no accepted POD.")).toBeVisible();
+    await dialog.getByLabel("Bill without an accepted POD").check();
+    // The override needs its note.
+    await dialog.getByRole("button", { name: "Change billing" }).click();
+    await expect(dialog.getByText("Add a note.")).toBeVisible();
+    await dialog.getByLabel("Note (required)").fill("Receiver confirmed delivery by email");
+    await dialog.getByRole("button", { name: "Change billing" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(cardHeading(page)).toContainText("Ready to bill");
+    await expect(historyItems(page).first()).toContainText("Receiver confirmed delivery by email");
+    await expect(billing(page).getByRole("button", { name: "Create invoice" })).toBeVisible();
+  } finally {
+    await page.goto(url);
+    if ((await cardHeading(page).innerText()).includes("Ready to bill")) {
+      const back = await moveBilling(page, "Missing paperwork");
+      await expect(back).toHaveCount(0);
+    }
+    await expect(cardHeading(page)).toContainText("Missing paperwork");
+  }
+  health.expectClean();
+});
+
+test("accounting (view only) sees the screen and the invoices without any action", async ({ page }) => {
+  const health = watchPage(page);
+  await signIn(page, "accounting");
+  await expect(page).toHaveURL(HOMES.accounting);
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Accounting" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Accounting" })).toBeVisible();
+  const tabs = page.getByRole("navigation", { name: "Views" }).getByRole("link");
+  await expect(tabs).toHaveText([/^Ready to bill\d+$/, /^Billed\d+$/, /^Paid\d+$/, /^Void\d+$/]);
+  await expect(rows(page).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Create invoice" })).toHaveCount(0);
+  await page.goto("/accounting?tab=billed");
+  await expect(rows(page).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: /^(Mark paid|Void)$/ })).toHaveCount(0);
+  // Open works: the printable invoice.
+  await rows(page).first().getByRole("link", { name: /^Open / }).click();
+  await expect(page.getByRole("heading", { level: 1, name: /^Invoice INV-/ })).toBeVisible();
+  // The card of a billed load: the number links to the invoice, nothing to press.
+  await openLoad(page, "SNI-445812");
+  await expect(billing(page).getByRole("link", { name: /^INV-/ })).toBeVisible();
+  await expect(billing(page).getByRole("button")).toHaveCount(0);
+  health.expectClean();
+});
+
+test("dispatch (no Accounting) has no Accounting menu item, and its pages send him home", async ({ page, browser }) => {
+  // An invoice id, read by someone who may see it.
+  const clerk = await signedInPage(browser, "billing");
+  await accountingRows(clerk, "paid", "E1129044");
+  const href = await rows(clerk).first().getByRole("link", { name: /^Open / }).getAttribute("href");
+  expect(href).toMatch(/^\/accounting\/invoices\/[0-9a-f-]{36}$/);
+  await clerk.context().close();
+
+  await signIn(page, "dispatch");
+  await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Accounting" })).toHaveCount(0);
+  await expectRefused(page, "/accounting", { redirectTo: HOMES.dispatch });
+  await expectRefused(page, href!, { redirectTo: HOMES.dispatch });
+  // The export is refused the same way: a redirect home, never a file.
+  const csv = await page.request.get("/accounting/export?tab=paid", { maxRedirects: 0 });
+  expect(csv.status()).toBeGreaterThanOrEqual(300);
+  expect(csv.status()).toBeLessThan(400);
+  expect(new URL(csv.headers().location ?? "", "http://x").pathname).toBe(HOMES.dispatch);
+});
+
+test("another room's owner cannot open a Demo Carrier invoice and sees only their own", async ({ page, browser }) => {
+  const clerk = await signedInPage(browser, "billing");
+  await accountingRows(clerk, "paid", "JBH-59877");
+  const href = await rows(clerk).first().getByRole("link", { name: /^Open / }).getAttribute("href");
+  await clerk.context().close();
+
+  await signIn(page, "otherOwner");
+  const res = await page.goto(href!);
+  expect(res!.status()).toBe(404);
+  await expect(page.getByText("JBH-59877")).toHaveCount(0);
+  // Their own screen: their own paid invoice, none of Demo Carrier's.
+  await page.goto("/accounting?tab=paid");
+  await expect(rows(page)).toHaveCount(1);
+  await expect(rows(page)).toContainText("Kestrel Lane Brokerage");
+  for (const q of ["JBH-59877", "E1129044"]) {
+    await page.goto(`/accounting?tab=paid&q=${q}`);
+    await expect(rows(page)).toHaveCount(0);
+  }
+});

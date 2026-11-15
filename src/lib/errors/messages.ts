@@ -178,6 +178,8 @@ const MESSAGES: Record<string, string> = {
   back_driver_inactive: "This driver is terminated or archived. Make the driver active again, or change the driver, before stepping back.",
   back_asset_archived: "This unit is archived. Restore the archived truck or trailer, or change the crew, before stepping back.",
   billing_started_can_reset: "Billing has started for this load. Reset billing to change it.",
+  // Phase 5: a billed load steps back only after its invoice is voided (said to someone who can void it).
+  billing_started_void: "Billing has started for this load. Void the invoice to change it.",
   billing_switched_off_locked: "Billing is switched off for this company. Turn Accounting back on to change this load.",
   // ── end stream A1 ──
   // ── Fix wave D: a VIN is one vehicle (the unique keys trucks_vin_active_key, trailers_vin_active_key) ──

@@ -251,7 +251,7 @@ test.describe("load documents", () => {
     const made = await other.request.get("/loads/documents/00000000-0000-4000-8000-000000000000/file", { maxRedirects: 0 });
     expect(made.status()).toBe(404);
 
-    // Priya Nair has loads view only: documents and links are visible, nothing can be changed.
+    // Priya Nair has loads view and accounting view (Phase 5): documents and links are visible, nothing can be changed.
     const viewer = await signedInPage(browser, "accounting");
     const watch = watchPage(viewer);
     await openLoad(viewer, "LS883907");
@@ -264,10 +264,11 @@ test.describe("load documents", () => {
     await expect(card(viewer).getByRole("button", { name: "Upload" })).toHaveCount(0);
     await expect(card(viewer).getByRole("button", { name: /driver upload link|Revoke/i })).toHaveCount(0);
     await expect(card(viewer).getByText(/^Driver upload link /)).toBeVisible();
-    // No accounting view either: the queue sends her away and the menu has no entry for it.
-    await expect(viewer.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Unconfirmed uploads" })).toHaveCount(0);
-    await viewer.goto("/loads/documents");
-    await expect(viewer).not.toHaveURL(/\/loads\/documents/);
+    // With accounting view she sees the queue too, without Accept or Reject (accounting edit).
+    await viewer.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Unconfirmed uploads" }).click();
+    await expect(viewer.getByRole("heading", { level: 1, name: "Unconfirmed uploads" })).toBeVisible();
+    await expect(viewer.getByRole("row").filter({ hasText: "driver photo POD.png" })).toBeVisible();
+    for (const label of ["Accept", "Reject"]) await expect(viewer.getByRole("button", { name: label })).toHaveCount(0);
     watch.expectClean();
   });
 

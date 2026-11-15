@@ -46,7 +46,7 @@ export function statusDialogProps(detail: LoadDetail, can: CardRights, roomTz: s
     back: offers.back ? statusLabel(offers.back) : null,
     backRefusal: offers.backRefusal,
     accountingOff: can.accountingOff ?? false,
-    billing: offers.billing.length > 0 ? { current: l.billing_status, options: offers.billing } : null,
+    billing: offers.billing.length > 0 ? { current: l.billing_status, options: offers.billing, podAccepted: l.pod_state === "accepted" } : null,
   };
 }
 

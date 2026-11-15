@@ -438,6 +438,8 @@ async function billingStartedCode(supabase: SupabaseClient, s: Awaited<ReturnTyp
   try {
     const row = await readOne<{ billing_status: BillingStatus }>("billing read", supabase.from("load_list").select("billing_status").eq("organization_id", organizationId).eq("id", loadId).maybeSingle());
     if (row && !billingResettable(row.billing_status)) return "billing_started";
+    // Billed: the way back is voiding the invoice (Phase 5), not a billing move.
+    if (row && row.billing_status === "billed") return "billing_started_void";
   } catch {
     // The right decides.
   }

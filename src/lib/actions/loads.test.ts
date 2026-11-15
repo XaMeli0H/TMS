@@ -170,6 +170,8 @@ describe("the other status dialogs (F3)", () => {
     };
     expect(await refuse("ready_to_bill")).toMatchObject({ error: "billing_started_can_reset" });
     expect(await refuse("paid")).toMatchObject({ error: "billing_started" }); // paid: nobody can reset it
+    // Phase 5: billed is undone by voiding the invoice, and the refusal says so.
+    expect(await refuse("billed")).toMatchObject({ error: "billing_started_void" });
     accountingEdit = false;
     expect(await refuse("ready_to_bill")).toMatchObject({ error: "billing_started" });
     enabledModules = ["loads"];

@@ -50,8 +50,8 @@ export const MODULES: readonly ModuleDef[] = [
   { key: "trailers", label: "Trailers", group: "fleet", href: "/trailers", icon: "trailer", built: true },
   { key: "customers", label: "Customers", group: "company", href: "/customers", icon: "building", built: true },
   { key: "places", label: "Places", group: "company", href: "/places", icon: "flag", built: true },
-  // Accounting has no page yet, but its edit right is real: it changes the billing status on delivered loads.
-  { key: "accounting", label: "Accounting", group: "backOffice", href: "/accounting", icon: "dollar", built: false, summary: "Billing status on loads" },
+  // Phase 5: the Accounting screen (invoices and payments); its edit right also moves the billing status on delivered loads.
+  { key: "accounting", label: "Accounting", group: "backOffice", href: "/accounting", icon: "dollar", built: true },
   { key: "payroll", label: "Payroll", group: "backOffice", href: "/payroll", icon: "wallet", built: false },
   { key: "safety", label: "Safety", group: "backOffice", href: "/safety", icon: "shield", built: false },
   { key: "maintenance", label: "Maintenance", group: "backOffice", href: "/maintenance", icon: "wrench", built: false },

@@ -96,7 +96,7 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
     card = detail ? (
       <LoadCard
         detail={detail}
-        can={{ edit: canEdit, bill: hasModuleAccess(session, "accounting", "edit"), billingOff: billingSwitchedOff(session), accountingOff }}
+        can={{ edit: canEdit, bill: hasModuleAccess(session, "accounting", "edit"), accountingView: hasModuleAccess(session, "accounting", "view"), billingOff: billingSwitchedOff(session), accountingOff }}
         tz={session.timezone}
         pathname={PATHNAME}
         searchParams={sp}

@@ -257,7 +257,7 @@ describe("billing wording (A1-2)", () => {
     expect(billingNote(row("delivered", "not_ready"), can({ accountingOff: true }))).toBeNull();
   });
   it("Accounting on: the lock lines; a delivered load for someone who cannot bill says accounting takes it from here", () => {
-    expect(billingNote(row("delivered", "billed"), can())).toBe("Billed: charges, stops and crew are locked until accounting resets the billing status.");
+    expect(billingNote(row("delivered", "billed"), can())).toBe("Billed: charges, stops and crew are locked until accounting voids the invoice.");
     expect(billingNote(row("delivered", "paid"), can({ bill: true }))).toBe("Paid: charges, stops and crew are locked.");
     for (const b of ["not_ready", "missing_paperwork", "ready_to_bill"] as const) {
       expect(billingNote(row("delivered", b), can()), b).toBe("Delivered. Accounting handles billing from here.");
@@ -270,8 +270,8 @@ describe("billing wording (A1-2)", () => {
 describe("A1 fix round 1, ruling 5: the billed lock line follows who can reset", () => {
   const can = (bill: boolean) => ({ edit: true, bill, billingOff: false, accountingOff: false });
   it("someone who can reset billing reads how; everyone else that accounting resets it", () => {
-    expect(billingNote({ status: "delivered", billing_status: "billed" }, can(true))).toBe("Billed: charges, stops and crew are locked. Reset billing to change them.");
-    expect(billingNote({ status: "delivered", billing_status: "billed" }, can(false))).toBe("Billed: charges, stops and crew are locked until accounting resets the billing status.");
+    expect(billingNote({ status: "delivered", billing_status: "billed" }, can(true))).toBe("Billed: charges, stops and crew are locked. Void the invoice to change them.");
+    expect(billingNote({ status: "delivered", billing_status: "billed" }, can(false))).toBe("Billed: charges, stops and crew are locked until accounting voids the invoice.");
     // Paid cannot be reset by anyone: one line for all.
     for (const bill of [true, false]) expect(billingNote({ status: "delivered", billing_status: "paid" }, can(bill))).toBe("Paid: charges, stops and crew are locked.");
   });

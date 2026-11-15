@@ -5,7 +5,7 @@ import { isUuid } from "@/lib/shell/choices";
 import { readAll } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
 import { UPLOAD_LINK_COLUMNS } from "@/lib/documents/link-rules";
-import type { LoadCharge, LoadDocumentView, LoadEventView, LoadListRow, LoadStopView, LoadUploadLink } from "@/types/database";
+import type { LoadCharge, LoadDocumentView, LoadEventView, LoadInvoiceSummary, LoadListRow, LoadStopView, LoadUploadLink } from "@/types/database";
 import { loadFilterDefs } from "./list";
 import type { LoadDetail, LoadFormOptions, PlaceOption } from "./types";
 
@@ -70,6 +70,15 @@ export async function getLoadDetail(organizationId: string, id: string): Promise
     .order("created_at", { ascending: false })
     .limit(1);
   if (link.error) fail("upload link read", link.error);
+  // Phase 5: the load's invoices for the card's Billing section; a new one only after a void, so a handful.
+  const invoices = await supabase
+    .from("load_invoice_summary")
+    .select("*")
+    .eq("organization_id", organizationId)
+    .eq("load_id", id)
+    .order("sequence", { ascending: false })
+    .limit(100);
+  if (invoices.error) fail("invoices read", invoices.error);
 
   return {
     load: load as LoadListRow,
@@ -78,6 +87,7 @@ export async function getLoadDetail(organizationId: string, id: string): Promise
     events,
     documents,
     uploadLink: ((link.data ?? []) as unknown as LoadUploadLink[])[0] ?? null,
+    invoices: (invoices.data ?? []) as LoadInvoiceSummary[],
   };
 }
 

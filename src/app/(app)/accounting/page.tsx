@@ -1,0 +1,45 @@
+import type { Metadata } from "next";
+import { AccountingScreen, type AccountingData } from "@/components/accounting/accounting-screen";
+import { TopBar } from "@/components/shell/top-bar";
+import { requireModule } from "@/lib/auth/guards";
+import { hasModuleAccess } from "@/lib/auth/module-access";
+import { getAccountingTabCounts, getAccountingTotals, getInvoices, getReadyToBill } from "@/lib/accounting/queries";
+import { parseAccountingState } from "@/lib/accounting/screen";
+import { todayIn } from "@/lib/format/datetime";
+
+export const metadata: Metadata = { title: "Accounting · TMS" };
+
+/**
+ * Accounting (Phase 5): the loads ready to bill and the invoices by state,
+ * with the tab's totals, a search and the CSV export. Guarded at accounting
+ * view; Create invoice, Mark paid and Void show for accounting edit only.
+ * Every read is bound to the active room (src/lib/accounting/queries.ts).
+ */
+export default async function AccountingPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const session = await requireModule("accounting", "view");
+  const state = parseAccountingState(await searchParams);
+  const organizationId = session.organization.id;
+  const today = todayIn(session.timezone);
+  const opts = { q: state.q, page: state.page };
+  const [counts, totals, data] = await Promise.all([
+    getAccountingTabCounts(organizationId),
+    getAccountingTotals(organizationId, state.tab, today, { q: state.q }),
+    state.tab === "ready"
+      ? getReadyToBill(organizationId, opts).then((p): AccountingData => ({ tab: "ready", ...p }))
+      : getInvoices(organizationId, state.tab, opts).then((p): AccountingData => ({ tab: state.tab as Exclude<typeof state.tab, "ready">, ...p })),
+  ]);
+  return (
+    <>
+      <TopBar title="Accounting" />
+      <AccountingScreen
+        state={state}
+        counts={counts}
+        totals={totals}
+        data={data}
+        can={{ edit: hasModuleAccess(session, "accounting", "edit"), loads: hasModuleAccess(session, "loads", "view") }}
+        today={today}
+        tz={session.timezone}
+      />
+    </>
+  );
+}

@@ -1,0 +1,165 @@
+import { render, screen, within } from "@testing-library/react";
+import { RoomScope } from "@/components/shell/room-scope";
+import type { AccountingReadyRow, InvoiceListRow } from "@/types/database";
+
+vi.mock("@/lib/actions/accounting", () => ({ createInvoice: vi.fn(), markInvoicePaid: vi.fn(), voidInvoice: vi.fn() }));
+
+import { AccountingScreen, totalsText, type AccountingData } from "./accounting-screen";
+
+const ROOM = "99999999-9999-4999-8999-999999999999";
+const TZ = "America/Chicago";
+const TODAY = "2026-11-15";
+const COUNTS = { ready: 2, billed: 3, paid: 4, void: 1 };
+const NO_TOTALS = { count: 0, total_cents: 0, overdue_count: 0, overdue_cents: 0 };
+
+const ready = (over: Partial<AccountingReadyRow> = {}): AccountingReadyRow => ({
+  id: "11111111-1111-4111-8111-111111111111",
+  organization_id: ROOM,
+  load_number: "2611-00012",
+  customer_id: "c1",
+  customer_name: "TQL",
+  customer_payment_terms_days: 30,
+  customer_ref: "3145102",
+  billing_status: "ready_to_bill",
+  delivered_at: "2026-11-13T20:00:00Z",
+  updated_at: "2026-11-14T10:00:00Z",
+  total_cents: 412_500,
+  pod_state: "none",
+  voided_count: 1,
+  first_pickup_city: "Columbus",
+  first_pickup_state: "OH",
+  last_delivery_city: "Portland",
+  last_delivery_state: "OR",
+  ...over,
+});
+
+const invoice = (over: Partial<InvoiceListRow> = {}): InvoiceListRow =>
+  ({
+    id: "22222222-2222-4222-8222-222222222222",
+    organization_id: ROOM,
+    load_id: "11111111-1111-4111-8111-111111111111",
+    sequence: 1,
+    invoice_number: "INV-2611-00012",
+    status: "issued",
+    customer_id: "c1",
+    customer_name: "Uber Freight",
+    customer_ref: "UF-2207731",
+    load_number: "2611-00012",
+    issued_on: "2026-10-01",
+    due_on: "2026-10-31",
+    total_cents: 200_000,
+    payment_terms_days: 30,
+    paid_on: null,
+    paid_cents: null,
+    payment_method: null,
+    payment_reference: null,
+    voided_at: null,
+    void_reason: null,
+    load_updated_at: "2026-11-14T10:00:00Z",
+    load_billing_status: "billed",
+    ...over,
+  }) as InvoiceListRow;
+
+function show(data: AccountingData, opts: { q?: string; edit?: boolean; loads?: boolean; totals?: typeof NO_TOTALS } = {}) {
+  return render(
+    <RoomScope roomId={ROOM}>
+      <AccountingScreen
+        state={{ tab: data.tab, q: opts.q ?? "", page: data.page }}
+        counts={COUNTS}
+        totals={opts.totals ?? NO_TOTALS}
+        data={data}
+        can={{ edit: opts.edit ?? true, loads: opts.loads ?? true }}
+        today={TODAY}
+        tz={TZ}
+      />
+    </RoomScope>,
+  );
+}
+
+const page = { total: 1, page: 1, pageSize: 50 };
+
+describe("AccountingScreen", () => {
+  it("has the four tabs with their counts, Ready to bill first", () => {
+    show({ tab: "ready", rows: [ready()], ...page });
+    const tabs = within(screen.getByRole("navigation", { name: "Views" })).getAllByRole("link");
+    expect(tabs.map((t) => t.textContent)).toEqual(["Ready to bill2", "Billed3", "Paid4", "Void1"]);
+    expect(tabs[1]).toHaveAttribute("href", "/accounting?tab=billed");
+    expect(tabs[0]).toHaveAttribute("aria-current", "page");
+  });
+
+  it("Ready to bill: the load, customer, route, POD and amount; Create invoice for editors; no export", () => {
+    show({ tab: "ready", rows: [ready()], ...page });
+    const row = screen.getAllByRole("row")[1];
+    expect(row).toHaveTextContent("2611-00012");
+    expect(row).toHaveTextContent("1 void invoice");
+    expect(row).toHaveTextContent("Columbus, OH to Portland, OR");
+    expect(row).toHaveTextContent("Nov 13, 2026");
+    expect(row).toHaveTextContent("No POD");
+    expect(row).toHaveTextContent("$4,125.00");
+    expect(within(row).getByRole("link", { name: "2611-00012" })).toHaveAttribute("href", "/loads?tab=all&id=11111111-1111-4111-8111-111111111111");
+    expect(within(row).getByRole("button", { name: "Create invoice" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Export" })).toBeNull();
+  });
+
+  it("a view-only member sees the rows without actions; without loads view the number is plain", () => {
+    show({ tab: "ready", rows: [ready()], ...page }, { edit: false, loads: false });
+    expect(screen.queryByRole("button", { name: "Create invoice" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "2611-00012" })).toBeNull();
+  });
+
+  it("Billed: age in days, the overdue mark, Open, Mark paid and Void; the export keeps the search", () => {
+    show({ tab: "billed", rows: [invoice()], ...page }, { q: "Uber", totals: { count: 1, total_cents: 200_000, overdue_count: 1, overdue_cents: 200_000 } });
+    const row = screen.getAllByRole("row")[1];
+    expect(row).toHaveTextContent("INV-2611-00012");
+    expect(row).toHaveTextContent("Ref UF-2207731");
+    expect(row).toHaveTextContent("Oct 31, 2026");
+    expect(row).toHaveTextContent("Overdue 15 days");
+    // 45 days since Oct 1.
+    expect(within(row).getAllByRole("cell")[5]).toHaveTextContent(/^45$/);
+    expect(within(row).getByRole("link", { name: "Open INV-2611-00012" })).toHaveAttribute("href", "/accounting/invoices/22222222-2222-4222-8222-222222222222");
+    expect(within(row).getByRole("button", { name: "Mark paid" })).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Void" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Export" })).toHaveAttribute("href", "/accounting/export?tab=billed&q=Uber");
+    expect(screen.getByText("1 invoice · $2,000.00 open · 1 overdue · $2,000.00")).toBeInTheDocument();
+    expect(screen.getByText("Search: Uber")).toBeInTheDocument();
+  });
+
+  it("Billed for a view-only member: Open only", () => {
+    show({ tab: "billed", rows: [invoice({ due_on: "2026-12-31" })], ...page }, { edit: false });
+    const row = screen.getAllByRole("row")[1];
+    expect(row).not.toHaveTextContent("Overdue");
+    expect(within(row).getByRole("link", { name: "Open INV-2611-00012" })).toBeInTheDocument();
+    expect(within(row).queryByRole("button")).toBeNull();
+  });
+
+  it("Paid and Void show the payment and the reason; never Mark paid or Void", () => {
+    const r = show({ tab: "paid", rows: [invoice({ status: "paid", paid_on: "2026-10-20", paid_cents: 200_000, payment_method: "check", payment_reference: "Check 10412" })], ...page });
+    let row = screen.getAllByRole("row")[1];
+    expect(row).toHaveTextContent("Oct 20, 2026");
+    expect(row).toHaveTextContent("CheckCheck 10412");
+    expect(within(row).queryByRole("button")).toBeNull();
+    r.unmount();
+    show({ tab: "void", rows: [invoice({ status: "void", voided_at: "2026-10-05T15:00:00Z", void_reason: "Wrong rate" })], ...page });
+    row = screen.getAllByRole("row")[1];
+    expect(row).toHaveTextContent("Oct 5, 2026");
+    expect(row).toHaveTextContent("Wrong rate");
+    expect(within(row).queryByRole("button")).toBeNull();
+  });
+
+  it("an empty tab says what belongs there; an empty search offers to clear it", () => {
+    const r = show({ tab: "billed", rows: [], total: 0, page: 1, pageSize: 50 });
+    expect(screen.getByText("No open invoices")).toBeInTheDocument();
+    r.unmount();
+    show({ tab: "paid", rows: [], total: 0, page: 1, pageSize: 50 }, { q: "zzz" });
+    expect(screen.getByText("No matches")).toBeInTheDocument();
+    for (const clear of screen.getAllByRole("link", { name: "Clear search" })) expect(clear).toHaveAttribute("href", "/accounting?tab=paid");
+  });
+
+  it("the totals line of each tab", () => {
+    const t = { count: 2, total_cents: 512_550, overdue_count: 0, overdue_cents: 0 };
+    expect(totalsText("ready", t)).toBe("2 loads · $5,125.50 to invoice");
+    expect(totalsText("billed", t)).toBe("2 invoices · $5,125.50 open");
+    expect(totalsText("paid", { ...t, count: 1 })).toBe("1 invoice · $5,125.50 paid");
+    expect(totalsText("void", t)).toBe("2 invoices · $5,125.50");
+  });
+});
