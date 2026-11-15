@@ -6,7 +6,10 @@
 // labels, selection ring and click; the selected load's route (solid
 // travelled part, dashed remaining part, the destination ring); one fit to
 // the trucks, then the view is the user's; a chosen truck centred once; light
-// or dark with the app theme. Route colours are the theme tokens read at
+// or dark with the app theme. On the truck layers MapKit folds colliding
+// truck markers into one cluster (clusteringIdentifier), drawn as our count
+// badge (annotationForCluster); load markers and the chosen truck never fold
+// (the MapLibre map does the same in screen space). Route colours are the theme tokens read at
 // runtime. Apple's logo and legal link are MapKit's own and are never hidden.
 // Any failure (script, token, authorization, init, timeout, a later MapKit
 // error) calls onFail, and the switch draws the MapLibre map instead.
@@ -14,7 +17,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { markersOn, type LiveLayer, type MapMarker, type RouteLines } from "@/lib/dispatch/live-model";
-import { isMarkerSelected, markerAttributes, markerClass, markerHref, markerText } from "./marker";
+import { clusterElement, isClusterable, isMarkerSelected, markerAttributes, markerClass, markerHref, markerText } from "./marker";
 import { currentTheme, onThemeChange, themeToken } from "./map-theme";
 import { loadMapKit, onMapKitFailure, type MapKit, type MkAnnotation, type MkMap, type MkOverlay } from "./mapkit-loader";
 
@@ -35,6 +38,10 @@ const US = { lat: 38.5, lng: -96, latSpan: 26, lngSpan: 62 };
 const FIT_PADDING = [60, 50, 110, 50] as const;
 const ONE_TRUCK_SPAN = { lat: 3, lng: 5 };
 const MIN_SPAN = { lat: 0.8, lng: 1.2 };
+/** The truck layers' markers that MapKit may fold into one cluster when they collide. */
+const TRUCK_CLUSTER = "trucks";
+/** A cluster's click: its members in view, inside the fit's padding. */
+const CLUSTER_PADDING = [80, 60, 120, 60] as const;
 
 type Rec = { annotation: MkAnnotation; el: HTMLButtonElement; data: MapMarker; styled: string[] };
 
@@ -96,6 +103,18 @@ export function AppleMap(p: Props): ReactNode {
             ...(mk.FeatureVisibility ? { showsCompass: mk.FeatureVisibility.Hidden } : {}),
           });
           current.current = { mk, map };
+          // A cluster of trucks: our round badge with the count; a click shows its members.
+          map.annotationForCluster = (cluster) => {
+            const members = cluster.memberAnnotations ?? [];
+            const el = clusterElement(members.length, () => {
+              try {
+                map.showItems(members, { animate: true, padding: new mk.Padding(...CLUSTER_PADDING) });
+              } catch {
+                // A zoom MapKit refuses leaves the view as it is.
+              }
+            });
+            return new mk.Annotation(cluster.coordinate, () => holder(el), { calloutEnabled: false, animates: false });
+          };
           setReady((n) => n + 1);
         } catch {
           fail();
@@ -128,12 +147,15 @@ export function AppleMap(p: Props): ReactNode {
     const keep = new Set<string>();
     for (const m of shown) {
       keep.add(m.truckId);
+      const selected = isMarkerSelected(m, p.selectedLoadId, p.selectedTruckId);
+      // Load markers and the chosen truck never fold into a cluster.
+      const clusteringIdentifier = isClusterable(m, p.layer, selected) ? TRUCK_CLUSTER : null;
       let rec = recs.current.get(m.truckId);
       if (!rec) {
         const el = document.createElement("button");
         el.type = "button";
         const element = holder(el);
-        const annotation = new mk.Annotation(new mk.Coordinate(m.lat, m.lng), () => element, { calloutEnabled: false, animates: false, displayPriority: 1000 });
+        const annotation = new mk.Annotation(new mk.Coordinate(m.lat, m.lng), () => element, { calloutEnabled: false, animates: false, displayPriority: 1000, clusteringIdentifier });
         const made: Rec = { annotation, el, data: m, styled: [] };
         el.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -146,8 +168,8 @@ export function AppleMap(p: Props): ReactNode {
       } else {
         rec.annotation.coordinate = new mk.Coordinate(m.lat, m.lng);
         rec.data = m;
+        if ((rec.annotation.clusteringIdentifier ?? null) !== clusteringIdentifier) rec.annotation.clusteringIdentifier = clusteringIdentifier;
       }
-      const selected = isMarkerSelected(m, p.selectedLoadId, p.selectedTruckId);
       rec.el.textContent = markerText(m);
       rec.el.removeAttribute("aria-disabled");
       for (const [k, v] of Object.entries(markerAttributes(m, selected))) rec.el.setAttribute(k, v);

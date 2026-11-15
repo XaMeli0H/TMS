@@ -16,8 +16,10 @@ import { isLatLng, type LatLng } from "./distance";
 import { isFreeTruck, STALE_POSITION_MIN, type Risk, type StopEstimate } from "./eta";
 import { estimateStopInput, loadEstimates } from "./load-estimate";
 import { bufferLabel, tripProgress, type TripTone } from "./trip";
+import { relativeAge, shortPlace, truckState, type TruckState } from "./truck-view";
 
 export { estimateStopInput };
+export type { TruckState };
 
 /** The risk groups, then "queued": loads waiting behind their truck's load (no estimate of their own, fix wave C-1). */
 export type RiskGroupKey = Risk | "queued";
@@ -66,6 +68,10 @@ export interface MapMarker {
   /** The marker's title: "1041 · 64 mph · I-80 W", "· 42 min old" when stale. */
   label: string;
   stale: boolean;
+  /** The truck's state from its fix (truckState): tones a truck marker on the truck layers. */
+  state: TruckState;
+  /** A truck marker's hover text: unit, driver, location label, the fix's age ("1041 · Marcus Hill · I-80 W · 5 min ago"). */
+  hover: string;
 }
 
 /** [lng, lat] pairs, as GeoJSON and MapLibre take them. */
@@ -96,11 +102,31 @@ export interface TruckListItem {
   location: string | null;
   /** The fix's time (ISO), or null without a usable fix (then there is no marker to centre on). */
   locatedAt: string | null;
+  /** Moving, stopped or offline (no fix, or a stale one): the list's group. */
+  state: TruckState;
+  /** The location trimmed to "City, ST" when it ends in one (shortPlace), or null. */
+  place: string | null;
+  /** The fix's age as of the model's clock ("5 min ago"), or null without a fix. */
+  ago: string | null;
 }
 
-const listItem = (t: LiveTruckRow): TruckListItem => {
+/** What the truck layers show of a truck: its state, short place and the fix's age, as of `now`. */
+function truckView(t: LiveTruckRow, now: Date, tz: string) {
   const fix = fixOf(t);
-  return { truckId: t.truck_id, unit: t.unit_number, driverName: t.driver_name, location: fix ? t.location_label : null, locatedAt: fix?.located_at ?? null };
+  const age = fix ? ageMin(fix.located_at, now) : null;
+  const location = fix ? t.location_label : null;
+  return {
+    fix,
+    location,
+    state: truckState(age, t.speed_mph === null ? null : Number(t.speed_mph)),
+    place: shortPlace(location),
+    ago: fix && age !== null ? relativeAge(age, fix.located_at, now, tz) : null,
+  };
+}
+
+const listItem = (now: Date, tz: string) => (t: LiveTruckRow): TruckListItem => {
+  const v = truckView(t, now, tz);
+  return { truckId: t.truck_id, unit: t.unit_number, driverName: t.driver_name, location: v.location, locatedAt: v.fix?.located_at ?? null, state: v.state, place: v.place, ago: v.ago };
 };
 const byUnit = (a: TruckListItem, b: TruckListItem) => a.unit.localeCompare(b.unit, "en", { numeric: true }) || (a.truckId < b.truckId ? -1 : 1);
 
@@ -162,8 +188,11 @@ export function buildLiveModel(i: {
   positions: readonly TruckPosition[];
   clocks: readonly DriverHos[];
   linehaulWeekCents: number;
+  /** The room's zone: the day of a fix older than a week ("Nov 3"). */
+  tz?: string;
 }): LiveModel {
   const { now } = i;
+  const tz = i.tz ?? "UTC";
   const byLoad = stopsByLoad(i.stops);
   const trucks = new Map(i.trucks.map((t) => [t.truck_id, t]));
   const estimates = loadEstimates({ loads: i.loads, stops: i.stops, positions: i.positions, clocks: i.clocks, now });
@@ -247,6 +276,7 @@ export function buildLiveModel(i: {
     const item = itemByTruck.get(t.truck_id);
     const age = ageMin(fix.located_at, now);
     const stale = age > STALE_POSITION_MIN;
+    const view = truckView(t, now, tz);
     markers.push({
       truckId: t.truck_id,
       unit: t.unit_number,
@@ -259,6 +289,8 @@ export function buildLiveModel(i: {
       loadId: item ? item.loadId : null,
       label: markerLabel(t.unit_number, t.speed_mph, t.location_label, stale ? age : null),
       stale,
+      state: view.state,
+      hover: [t.unit_number, t.driver_name, view.location, view.ago].filter(Boolean).join(" · "),
     });
   }
 
@@ -274,8 +306,8 @@ export function buildLiveModel(i: {
     groups,
     markers,
     dataAt,
-    freeTrucks: i.trucks.filter(isFreeTruck).map(listItem).sort(byUnit),
-    allTrucks: i.trucks.map(listItem).sort(byUnit),
+    freeTrucks: i.trucks.filter(isFreeTruck).map(listItem(now, tz)).sort(byUnit),
+    allTrucks: i.trucks.map(listItem(now, tz)).sort(byUnit),
   };
 }
 

@@ -18,6 +18,8 @@ const m = (n: number, o: Partial<MapMarker> = {}): MapMarker => ({
   loadId: `L${n}`,
   label: `10${n} · 42 min old`,
   stale: true,
+  state: "offline",
+  hover: `10${n}`,
   ...o,
 });
 

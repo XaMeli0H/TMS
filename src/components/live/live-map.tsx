@@ -23,11 +23,12 @@ import type { GeoJSONSource, Map as MapLibreMap, Marker } from "maplibre-gl";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { markersOn, type LiveLayer, type MapMarker, type RouteLines } from "@/lib/dispatch/live-model";
+import { clusterPoints, type ScreenPoint } from "@/lib/dispatch/cluster";
 import { answerMissingImage, MAP_STYLES, type MapTheme } from "@/lib/dispatch/map-style";
 import { LIVE_REFRESH_EVENT } from "./events";
 import { MapFallback } from "./map-fallback";
 import { currentTheme, onThemeChange, themeToken } from "./map-theme";
-import { isMarkerSelected, markerAttributes, markerClass, markerHref, markerText } from "./marker";
+import { clusterElement, isClusterable, isMarkerSelected, markerAttributes, markerClass, markerHref, markerText } from "./marker";
 
 type Lib = typeof import("maplibre-gl");
 /** GeoJSON as MapLibre takes it (its own type, no extra package). */
@@ -58,6 +59,10 @@ const WORKER_URL = new URL("maplibre-gl/dist/maplibre-gl-worker.mjs", import.met
 /** The contiguous United States, before the first fit. */
 const US_VIEW = { center: [-96, 38.5] as [number, number], zoom: 3.2 };
 const SOURCES = ["route-travelled", "route-remaining", "route-destination"] as const;
+/** Truck markers closer than this many pixels fold into a cluster (a unit-number pill is about 36 px wide). */
+const CLUSTER_RADIUS_PX = 40;
+/** From this zoom on nothing is clustered (trucks at one yard stay apart), and a cluster's click zooms no closer. */
+const CLUSTER_MAX_ZOOM = 13;
 
 const onlineEvents = (cb: () => void) => {
   window.addEventListener("online", cb);
@@ -120,6 +125,8 @@ export function LiveMap(p: Props): ReactNode {
    */
   const current = useRef<{ lib: Lib; map: MapLibreMap; theme: MapTheme; swapping: boolean } | null>(null);
   const markers = useRef(new Map<string, { marker: Marker; el: HTMLButtonElement; data: MapMarker; styled: string[] }>());
+  /** The cluster badges on the map now; made again on every move and marker change. */
+  const clusters = useRef<Marker[]>([]);
   const fitted = useRef(false);
   const latest = useRef(p);
   const nav = useRef(router);
@@ -140,10 +147,46 @@ export function LiveMap(p: Props): ReactNode {
     failed.current = failure;
   });
 
+  /**
+   * Truck markers on the truck layers that sit within CLUSTER_RADIUS_PX of
+   * each other on screen are hidden behind one badge with their count; the
+   * badge zooms to them. Load markers and the chosen truck are never folded.
+   */
+  const recluster = useRef(() => {
+    for (const k of clusters.current) k.remove();
+    clusters.current = [];
+    const c = current.current;
+    if (!c) return;
+    const { layer, selectedLoadId, selectedTruckId } = latest.current;
+    for (const rec of markers.current.values()) rec.el.style.display = "";
+    // A map that cannot project (none yet in tests) or is zoomed in close draws every marker.
+    if (typeof c.map.project !== "function" || typeof c.map.getZoom !== "function" || c.map.getZoom() >= CLUSTER_MAX_ZOOM) return;
+    const points: ScreenPoint[] = [];
+    for (const [id, rec] of markers.current) {
+      if (!isClusterable(rec.data, layer, isMarkerSelected(rec.data, selectedLoadId, selectedTruckId))) continue;
+      const q = c.map.project([rec.data.lng, rec.data.lat]);
+      points.push({ id, x: q.x, y: q.y });
+    }
+    for (const g of clusterPoints(points, CLUSTER_RADIUS_PX).clusters) {
+      const members = g.ids.flatMap((id) => markers.current.get(id) ?? []);
+      for (const r of members) r.el.style.display = "none";
+      const lng = members.reduce((sum, r) => sum + r.data.lng, 0) / members.length;
+      const lat = members.reduce((sum, r) => sum + r.data.lat, 0) / members.length;
+      const el = clusterElement(members.length, () => {
+        const b = new c.lib.LngLatBounds();
+        for (const r of members) b.extend([r.data.lng, r.data.lat]);
+        c.map.fitBounds(b, { padding: 80, maxZoom: CLUSTER_MAX_ZOOM });
+      });
+      clusters.current.push(new c.lib.Marker({ element: el }).setLngLat([lng, lat]).addTo(c.map));
+    }
+  });
+
   /** Removes the map and its markers; safe to call twice. */
   const teardown = useRef(() => {
     for (const r of markers.current.values()) r.marker.remove();
     markers.current.clear();
+    for (const k of clusters.current) k.remove();
+    clusters.current = [];
     fitted.current = false;
     const c = current.current;
     current.current = null;
@@ -188,6 +231,8 @@ export function LiveMap(p: Props): ReactNode {
         map.on("load", () => {
           loaded = true;
         });
+        // Clusters follow the zoom: worked out again once a move or zoom ends.
+        map.on("moveend", () => recluster.current());
         map.on("error", () => {
           if (!loaded || entry.swapping) return fail("tiles");
           const now = Date.now();
@@ -296,6 +341,7 @@ export function LiveMap(p: Props): ReactNode {
         c.map.fitBounds(b, { padding: { top: 60, bottom: 110, left: 50, right: 50 }, maxZoom: 9, duration: 0 });
       }
     }
+    recluster.current();
   }, [p.markers, p.layer, p.selectedLoadId, p.selectedTruckId, ready, fallback]);
 
   // A chosen truck: the map centres on it (once per choice; a refresh keeps the user's view).

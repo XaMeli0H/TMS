@@ -11,7 +11,7 @@ const mk = vi.hoisted(() => {
     overlays: [] as { points: unknown[]; style: Record<string, unknown> }[],
     shown: [] as unknown[],
     centred: [] as unknown[],
-    maps: [] as { colorScheme: string; destroyed: boolean }[],
+    maps: [] as { colorScheme: string; destroyed: boolean; annotationForCluster?: (c: unknown) => { element: HTMLElement } | undefined }[],
     throwOnMap: false,
   };
   class Coordinate {
@@ -188,4 +188,22 @@ describe("AppleMap", () => {
     mk.fail.cb?.();
     expect(later).toHaveBeenCalledTimes(1);
   });
+
+  it("lets MapKit cluster truck markers on the truck layers (never a load's marker or the chosen truck) and draws the cluster as a count badge", async () => {
+    const trucks = [marker({}), marker({ truckId: "T2", unit: "2002", loadId: null, layer: "free" }), marker({ truckId: "T3", unit: "3003", loadId: null, layer: "all" })];
+    const { rerender } = render(<AppleMap {...base} markers={trucks} selectedTruckId="T3" onFail={vi.fn()} />);
+    await waitFor(() => expect(mk.state.annotations).toHaveLength(3));
+    const ids = () => mk.state.annotations.map((a) => (a as unknown as { clusteringIdentifier?: string | null }).clusteringIdentifier ?? a.options.clusteringIdentifier);
+    expect(ids()).toEqual([null, "trucks", null]);
+    rerender(<AppleMap {...base} markers={trucks} selectedTruckId={null} onFail={vi.fn()} />);
+    await waitFor(() => expect(ids()).toEqual([null, "trucks", "trucks"]));
+    const members = mk.state.annotations.slice(1);
+    const cluster = mk.state.maps[0].annotationForCluster!({ coordinate: { latitude: 35, longitude: -90 }, memberAnnotations: members });
+    const badge = cluster!.element.querySelector("button")!;
+    expect(badge).toHaveAttribute("data-testid", "truck-cluster");
+    expect(badge).toHaveTextContent("2");
+    badge.click();
+    expect(mk.state.shown.at(-1)).toMatchObject({ items: members });
+  });
 });
+

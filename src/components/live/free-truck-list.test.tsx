@@ -1,9 +1,10 @@
-// Fix wave C-4: the Free trucks layer lists the free trucks in the side panel.
+// Fix wave C-4: the Free trucks layer lists the free trucks in the side panel;
+// the minimal view: search, groups by state, short place and age.
 import "@testing-library/jest-dom/vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import type { MapMarker } from "@/lib/dispatch/live-model";
-import { TruckList } from "./free-truck-list";
-import { isMarkerSelected, markerAttributes, markerClass, markerHref, markerText } from "./marker";
+import { filterTrucks, groupTrucks, TruckList } from "./free-truck-list";
+import { clusterElement, isClusterable, isMarkerSelected, markerAttributes, markerClass, markerHref, markerText } from "./marker";
 
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
@@ -20,52 +21,126 @@ afterAll(() => {
   vi.useRealTimers();
 });
 
-const TRUCKS = [
-  { truckId: "T1", unit: "1041", driverName: "Marcus Hill", location: "Joliet, IL", locatedAt: "2026-11-16T14:58:00Z" },
-  { truckId: "T2", unit: "1052", driverName: null, location: null, locatedAt: null },
+type Item = Parameters<typeof TruckList>[0]["trucks"][number];
+const item = (o: Partial<Item> & Pick<Item, "truckId" | "unit">): Item => ({ driverName: null, location: null, locatedAt: null, state: "offline", place: null, ago: null, ...o });
+
+const TRUCKS: Item[] = [
+  item({ truckId: "T1", unit: "1041", driverName: "Marcus Hill", location: "1200 W Jefferson St, Joliet, IL, 60431", place: "Joliet, IL", locatedAt: "2026-11-16T14:58:00Z", ago: "2 min ago", state: "moving" }),
+  item({ truckId: "T2", unit: "1052" }),
 ];
 
+/** Moving 1041 and 1103, stopped 1060, no signal 1052 (no fix) and 1077 (stale). */
+const MIXED: Item[] = [
+  TRUCKS[0],
+  TRUCKS[1],
+  item({ truckId: "T3", unit: "1060", location: "Gary, IN", place: "Gary, IN", locatedAt: "2026-11-16T14:58:00Z", ago: "2 min ago", state: "stopped" }),
+  item({ truckId: "T4", unit: "1077", driverName: "Ana Ortiz", location: "I-80 W", place: "I-80 W", locatedAt: "2026-11-16T12:00:00Z", ago: "3 h ago", state: "offline" }),
+  item({ truckId: "T5", unit: "1103", driverName: "Dale Moss", location: "Toledo, OH", place: "Toledo, OH", locatedAt: "2026-11-16T15:00:00Z", ago: "now", state: "moving" }),
+];
+const HREFS = Object.fromEntries(MIXED.map((t) => [t.truckId, `/live?layer=all&truck=${t.truckId}`]));
+const groupOf = (state: string) => document.querySelector<HTMLDetailsElement>(`details[data-group="${state}"]`);
+const units = () => screen.getAllByRole("link").map((a) => a.querySelector(".num")?.textContent);
+
 describe("TruckList on the Free trucks layer", () => {
-  it("heads 'Free trucks (N)' and names each truck: unit, driver, location and as of when; each links to its truck", () => {
-    render(<TruckList trucks={TRUCKS} hrefFor={{ T1: "/live?layer=free&truck=T1", T2: "/live?layer=free&truck=T2" }} selectedId="T1" tz="America/Chicago" />);
+  it("heads 'Free trucks (N)' and names each truck: unit, driver, short place and the fix's age; each links to its truck", () => {
+    render(<TruckList trucks={TRUCKS} hrefFor={{ T1: "/live?layer=free&truck=T1", T2: "/live?layer=free&truck=T2" }} selectedId="T1" />);
     expect(screen.getByRole("heading", { name: "Free trucks (2)" })).toBeInTheDocument();
-    const links = screen.getAllByRole("link");
+    const links = screen.getAllByRole("link", { hidden: true });
     expect(links.map((a) => a.getAttribute("href"))).toEqual(["/live?layer=free&truck=T1", "/live?layer=free&truck=T2"]);
     expect(links[0]).toHaveTextContent("1041 · Marcus Hill");
-    expect(links[0]).toHaveTextContent("Joliet, IL · as of Mon 11/16 08:58");
+    expect(links[0]).toHaveTextContent("Joliet, IL · 2 min ago");
     expect(links[0]).toHaveAttribute("aria-current", "true");
     expect(links[1]).toHaveTextContent("1052No position yet");
     expect(links[1]).not.toHaveAttribute("aria-current");
   });
 
   it("says so when there are none", () => {
-    render(<TruckList trucks={[]} hrefFor={{}} selectedId={null} tz="America/Chicago" />);
+    render(<TruckList trucks={[]} hrefFor={{}} selectedId={null} />);
     expect(screen.getByRole("heading", { name: "Free trucks (0)" })).toBeInTheDocument();
     expect(screen.getByText("No free trucks right now.")).toBeInTheDocument();
   });
 });
 
 describe("TruckList on the All trucks layer", () => {
-  it("heads 'All trucks (N)', says 'No driver' for a truck without one and 'No position yet' without a fix", () => {
-    const trucks = [...TRUCKS, { truckId: "T3", unit: "1060", driverName: null, location: "Gary, IN", locatedAt: "2026-11-16T14:58:00Z" }];
-    render(<TruckList title="All trucks" empty="No trucks yet." noDriver="No driver" trucks={trucks} hrefFor={{ T3: "/live?layer=all&truck=T3" }} selectedId="T3" tz="America/Chicago" />);
-    expect(screen.getByRole("heading", { name: "All trucks (3)" })).toBeInTheDocument();
-    const links = screen.getAllByRole("link");
-    expect(links[0]).toHaveTextContent("1041 · Marcus Hill");
-    expect(links[1]).toHaveTextContent("1052 · No driverNo position yet");
-    expect(links[2]).toHaveTextContent("1060 · No driverGary, IN · as of Mon 11/16 08:58");
-    expect(links[2]).toHaveAttribute("href", "/live?layer=all&truck=T3");
-    expect(links[2]).toHaveAttribute("aria-current", "true");
+  it("heads 'All trucks (N)', says nothing for a truck without a driver and 'No position yet' without a fix", () => {
+    render(<TruckList title="All trucks" empty="No trucks yet." trucks={MIXED} hrefFor={HREFS} selectedId="T3" />);
+    expect(screen.getByRole("heading", { name: "All trucks (5)" })).toBeInTheDocument();
+    const byUnit = (u: string) => screen.getAllByRole("link", { hidden: true }).find((a) => a.querySelector(".num")?.textContent === u)!;
+    expect(byUnit("1052")).toHaveTextContent(/^1052No position yet$/);
+    expect(byUnit("1060")).toHaveTextContent(/^1060Gary, IN · 2 min ago$/);
+    expect(screen.queryByText(/No driver/)).toBeNull();
+    expect(byUnit("1060")).toHaveAttribute("href", "/live?layer=all&truck=T3");
+    expect(byUnit("1060")).toHaveAttribute("aria-current", "true");
+    // The full location label on hover.
+    expect(byUnit("1041")).toHaveAttribute("title", "1200 W Jefferson St, Joliet, IL, 60431");
   });
 
-  it("says so when there are none", () => {
-    render(<TruckList title="All trucks" empty="No trucks yet." noDriver="No driver" trucks={[]} hrefFor={{}} selectedId={null} tz="America/Chicago" />);
-    expect(screen.getByRole("heading", { name: "All trucks (0)" })).toBeInTheDocument();
-    expect(screen.getByText("No trucks yet.")).toBeInTheDocument();
+  it("groups Moving, Stopped, No signal in that order with counts, by unit within a group; No signal starts collapsed", () => {
+    render(<TruckList title="All trucks" trucks={MIXED} hrefFor={HREFS} selectedId={null} />);
+    const groups = Array.from(document.querySelectorAll("details"));
+    expect(groups.map((d) => d.querySelector("summary span:not([aria-hidden])")?.textContent)).toEqual(["Moving · 2", "Stopped · 1", "No signal · 2"]);
+    expect(groups.map((d) => d.open)).toEqual([true, true, false]);
+    expect(Array.from(groupOf("moving")!.querySelectorAll("a .num:first-child")).map((n) => n.textContent)).toEqual(["1041", "1103"]);
+    expect(Array.from(groupOf("offline")!.querySelectorAll("a .num:first-child")).map((n) => n.textContent)).toEqual(["1052", "1077"]);
+  });
+
+  it("does not draw an empty group, and opens No signal when the chosen truck is in it", () => {
+    render(<TruckList title="All trucks" trucks={MIXED.filter((t) => t.state !== "stopped")} hrefFor={HREFS} selectedId="T4" />);
+    expect(groupOf("stopped")).toBeNull();
+    expect(groupOf("offline")!.open).toBe(true);
+  });
+
+  it("filters by unit or driver as you type, keeps the heading's total, and says when nothing matches", () => {
+    render(<TruckList title="All trucks" trucks={MIXED} hrefFor={HREFS} selectedId={null} />);
+    const search = screen.getByRole("searchbox", { name: "Search trucks" });
+    expect(search).toHaveAttribute("placeholder", "Search unit or driver");
+    fireEvent.change(search, { target: { value: "110" } });
+    expect(units()).toEqual(["1103"]);
+    fireEvent.change(search, { target: { value: "  ANA " } });
+    // A match in No signal opens it while searching.
+    expect(units()).toEqual(["1077"]);
+    expect(groupOf("offline")!.open).toBe(true);
+    expect(screen.getByRole("heading", { name: "All trucks (5)" })).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "zzz" } });
+    expect(screen.queryAllByRole("link")).toEqual([]);
+    expect(screen.getByText("No trucks match")).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "" } });
+    expect(groupOf("offline")!.open).toBe(false);
+  });
+
+  it("moves with the arrow keys across groups over the visible rows only", () => {
+    render(<TruckList title="All trucks" trucks={MIXED} hrefFor={HREFS} selectedId={null} />);
+    const link = (u: string) => Array.from(document.querySelectorAll<HTMLAnchorElement>("a[data-free-truck]")).find((a) => a.querySelector(".num")?.textContent === u)!;
+    link("1103").focus();
+    fireEvent.keyDown(link("1103"), { key: "ArrowDown" });
+    expect(document.activeElement).toBe(link("1060"));
+    // No signal is collapsed: End stops at the last open row.
+    fireEvent.keyDown(link("1060"), { key: "End" });
+    expect(document.activeElement).toBe(link("1060"));
+    fireEvent.keyDown(link("1060"), { key: "Home" });
+    expect(document.activeElement).toBe(link("1041"));
   });
 });
 
-const free: MapMarker = { truckId: "T1", unit: "1041", lat: 41, lng: -88, headingDeg: 0, speedMph: 0, tone: "idle", layer: "free", loadId: null, label: "1041 · 0 mph", stale: false };
+describe("the list helpers", () => {
+  it("filterTrucks: unit or driver, case-insensitive; empty query keeps all; no match is empty", () => {
+    expect(filterTrucks(MIXED, "").map((t) => t.unit)).toEqual(["1041", "1052", "1060", "1077", "1103"]);
+    expect(filterTrucks(MIXED, "104").map((t) => t.unit)).toEqual(["1041"]);
+    expect(filterTrucks(MIXED, "moss").map((t) => t.unit)).toEqual(["1103"]);
+    expect(filterTrucks(MIXED, "nobody")).toEqual([]);
+  });
+
+  it("groupTrucks: Moving, Stopped, No signal; empty groups left out; input order kept", () => {
+    expect(groupTrucks(MIXED).map((g) => [g.label, g.trucks.map((t) => t.unit)])).toEqual([
+      ["Moving", ["1041", "1103"]],
+      ["Stopped", ["1060"]],
+      ["No signal", ["1052", "1077"]],
+    ]);
+    expect(groupTrucks([TRUCKS[0]]).map((g) => g.state)).toEqual(["moving"]);
+  });
+});
+
+const free: MapMarker = { truckId: "T1", unit: "1041", lat: 41, lng: -88, headingDeg: 0, speedMph: 0, tone: "idle", layer: "free", loadId: null, label: "1041 · 0 mph", stale: false, state: "stopped", hover: "1041 · Marcus Hill · Joliet, IL · 2 min ago" };
 const onLoad: MapMarker = { ...free, truckId: "T2", unit: "1052", tone: "ok", layer: "loads", loadId: "L2" };
 
 describe("a free truck's marker", () => {
@@ -73,7 +148,7 @@ describe("a free truck's marker", () => {
     expect(markerText(free)).toBe("1041");
     expect(markerText(onLoad)).toBe("");
     const cls = markerClass(free, false).split(" ");
-    expect(cls).toEqual(expect.arrayContaining(["bg-raised", "text-text", "border-text2"]));
+    expect(cls).toEqual(expect.arrayContaining(["bg-raised", "text-text", "border-d-idle"]));
     expect(cls).not.toContain("bg-d-idle");
     expect(markerAttributes(free, false)["aria-disabled"]).toBeUndefined();
     expect(markerHref(free, {}, { T1: "/live?truck=T1" })).toBe("/live?truck=T1");
@@ -98,5 +173,41 @@ describe("a marker drawn on the All trucks layer only (neither on a load nor fre
     expect(markerAttributes(other, false)["aria-disabled"]).toBeUndefined();
     expect(markerHref(other, {}, { T3: "/live?layer=all&truck=T3" })).toBe("/live?layer=all&truck=T3");
     expect(isMarkerSelected(other, null, "T3")).toBe(true);
+  });
+});
+
+describe("a truck marker's state, hover and clustering", () => {
+  it("is a compact pill toned by state: moving in the on-time tone, stopped idle, offline muted and dimmed", () => {
+    expect(markerText({ ...free, state: "moving" })).toBe("1041");
+    expect(markerClass({ ...free, state: "moving" }, false).split(" ")).toEqual(expect.arrayContaining(["border-d-ok", "text-[10.5px]", "px-1"]));
+    expect(markerClass(free, false).split(" ")).not.toContain("opacity-60");
+    const off = markerClass({ ...free, state: "offline", stale: true }, false).split(" ");
+    expect(off).toEqual(expect.arrayContaining(["border-line", "text-muted", "opacity-60"]));
+    // A load's dot keeps its risk tone, whatever the truck's state.
+    expect(markerClass({ ...onLoad, state: "offline" }, false)).toBe(markerClass(onLoad, false));
+  });
+
+  it("says unit, driver, place and the fix's age on hover; a load's dot keeps its label", () => {
+    expect(markerAttributes(free, false)).toMatchObject({ title: "1041 · Marcus Hill · Joliet, IL · 2 min ago", "data-state": "stopped" });
+    expect(markerAttributes(onLoad, false).title).toBe("1041 · 0 mph");
+    expect(markerAttributes(onLoad, false)["data-state"]).toBeUndefined();
+  });
+
+  it("folds only truck markers on the truck layers, never a load's marker or the chosen truck", () => {
+    expect(isClusterable(free, "all", false)).toBe(true);
+    expect(isClusterable(free, "free", false)).toBe(true);
+    expect(isClusterable(free, "all", true)).toBe(false);
+    expect(isClusterable(free, "loads", false)).toBe(false);
+    expect(isClusterable(onLoad, "all", false)).toBe(false);
+  });
+
+  it("draws a cluster as a round button with the count that zooms in on click", () => {
+    const zoom = vi.fn();
+    const el = clusterElement(12, zoom);
+    expect(el).toHaveTextContent("12");
+    expect(el).toHaveAttribute("aria-label", "12 trucks: zoom in");
+    expect(el.className).toContain("rounded-full");
+    el.click();
+    expect(zoom).toHaveBeenCalledTimes(1);
   });
 });

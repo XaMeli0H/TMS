@@ -136,6 +136,8 @@ const marker = (n: number, o: Partial<MapMarker> = {}): MapMarker => ({
   loadId: `L${n}`,
   label: `10${n} · 60 mph`,
   stale: false,
+  state: "moving",
+  hover: `10${n}`,
   ...o,
 });
 const five = [marker(1), marker(2, { tone: "warn" }), marker(3, { tone: "bad" }), marker(4), marker(5)];

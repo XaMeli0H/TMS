@@ -37,9 +37,9 @@ export function LiveScreen(p: {
     <div className="flex min-h-0 flex-1">
       <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[300px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)]">
         {p.layer === "free" ? (
-          <TruckList trucks={p.model.freeTrucks} hrefFor={p.truckHrefFor} selectedId={p.selectedTruckId} tz={p.tz} />
+          <TruckList trucks={p.model.freeTrucks} hrefFor={p.truckHrefFor} selectedId={p.selectedTruckId} />
         ) : p.layer === "all" ? (
-          <TruckList title="All trucks" empty="No trucks yet." noDriver="No driver" trucks={p.model.allTrucks} hrefFor={p.truckHrefFor} selectedId={p.selectedTruckId} tz={p.tz} />
+          <TruckList title="All trucks" empty="No trucks yet." trucks={p.model.allTrucks} hrefFor={p.truckHrefFor} selectedId={p.selectedTruckId} />
         ) : (
           <RiskList groups={p.model.groups} hrefFor={p.hrefFor} selectedId={p.selectedId} dataAt={p.model.dataAt} tz={p.tz} />
         )}

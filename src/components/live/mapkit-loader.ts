@@ -17,7 +17,14 @@ const CALLBACK = "__tmsMapKitLoaded";
 
 // The small part of MapKit JS the live map uses (no type package: no new dependency).
 export type MkCoordinate = { latitude: number; longitude: number };
-export type MkAnnotation = { coordinate: MkCoordinate; element?: HTMLElement };
+export type MkAnnotation = {
+  coordinate: MkCoordinate;
+  element?: HTMLElement;
+  /** Annotations that collide and share one identifier fold into a cluster; null never clusters. */
+  clusteringIdentifier?: string | null;
+  /** A cluster annotation's members. */
+  memberAnnotations?: MkAnnotation[] | null;
+};
 export type MkOverlay = { style: unknown };
 export type MkMap = {
   colorScheme: string;
@@ -28,6 +35,8 @@ export type MkMap = {
   showItems(items: (MkAnnotation | MkOverlay)[], options?: Record<string, unknown>): unknown;
   setCenterAnimated(c: MkCoordinate, animated?: boolean): void;
   setRegionAnimated(r: unknown, animated?: boolean): void;
+  /** Called for each cluster MapKit makes; the annotation returned draws it (undefined: MapKit's default). */
+  annotationForCluster?: ((cluster: MkAnnotation) => MkAnnotation | undefined) | null;
   destroy(): void;
 };
 type ConfigEvent = { status?: string };

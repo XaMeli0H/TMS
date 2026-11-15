@@ -274,7 +274,7 @@ describe("buildLiveModel", () => {
     expect(n.kpis.freeTrucks).toBe(2);
     // The list: every truck, by unit; one without a fix is listed with no location.
     expect(n.allTrucks.map((t) => t.unit)).toEqual(["101", "102", "103", "104", "105", "106", "107", "108", "109", "1011", "1012"]);
-    expect(n.allTrucks.find((t) => t.unit === "1011")).toEqual({ truckId: "T11", unit: "1011", driverName: null, location: "Gary, IN", locatedAt: at(0) });
+    expect(n.allTrucks.find((t) => t.unit === "1011")).toEqual({ truckId: "T11", unit: "1011", driverName: null, location: "Gary, IN", locatedAt: at(0), state: "moving", place: "Gary, IN", ago: "now" });
     expect(n.allTrucks.find((t) => t.unit === "1012")).toMatchObject({ location: null, locatedAt: null });
     expect(model({ now: NOW, loads: [], stops: [], trucks: [], linehaulWeekCents: 0 }).allTrucks).toEqual([]);
   });
@@ -283,9 +283,9 @@ describe("buildLiveModel", () => {
     const trucks = [free(12, { located_at: at(-3), location_label: "Joliet, IL" }), free(9, { driver_name: null, location_label: null }), free(3, { lat: null, lng: null, located_at: null }), truck(4)];
     const m = model({ now: NOW, loads: [], stops: [], trucks, linehaulWeekCents: 0 });
     expect(m.freeTrucks).toEqual([
-      { truckId: "T3", unit: "103", driverName: "Driver 3", location: null, locatedAt: null },
-      { truckId: "T9", unit: "109", driverName: null, location: null, locatedAt: at(0) },
-      { truckId: "T12", unit: "1012", driverName: "Driver 12", location: "Joliet, IL", locatedAt: at(-3) },
+      { truckId: "T3", unit: "103", driverName: "Driver 3", location: null, locatedAt: null, state: "offline", place: null, ago: null },
+      { truckId: "T9", unit: "109", driverName: null, location: null, locatedAt: at(0), state: "stopped", place: null, ago: "now" },
+      { truckId: "T12", unit: "1012", driverName: "Driver 12", location: "Joliet, IL", locatedAt: at(-3), state: "stopped", place: "Joliet, IL", ago: "3 min ago" },
     ]);
     expect(m.freeTrucks).toHaveLength(m.kpis.freeTrucks);
     expect(model({ now: NOW, loads: [], stops: [], trucks: [truck(4)], linehaulWeekCents: 0 }).freeTrucks).toEqual([]);
@@ -416,5 +416,30 @@ describe("selectedTrip (minor 3: the strip and the card show one estimate)", () 
     expect(selectedTrip(item, stops.map((s) => ({ ...s, place_timezone: "" })), undefined, "America/New_York")!.stopTz).toBe("America/New_York");
     expect(selectedTrip(null, stops, card, "America/Chicago")).toBeNull();
     expect(selectedTrip(item, stops.map((s) => ({ ...s, departed_at: at(-1) })), card, "America/Chicago")).toBeNull();
+  });
+
+  it("truck state for the lists and markers: moving from 3 mph on a fresh fix, stopped below or without speed, offline stale or without fix", () => {
+    const trucks = [
+      truck(1, { active_load_id: null, speed_mph: 3, location_label: "1200 W Jefferson St, Joliet, IL, 60431" }),
+      truck(2, { active_load_id: null, speed_mph: 2.9 }),
+      truck(3, { active_load_id: null, speed_mph: null, located_at: at(-30) }),
+      truck(4, { active_load_id: null, speed_mph: 60, located_at: at(-31) }),
+      truck(5, { active_load_id: null, lat: null, lng: null, located_at: null }),
+      truck(6, { active_load_id: null, speed_mph: 50, located_at: "2026-10-01T12:00:00Z" }),
+    ];
+    const m = model({ now: NOW, loads: [], stops: [], trucks, linehaulWeekCents: 0, tz: "America/Chicago" });
+    expect(m.allTrucks.map((t) => [t.unit, t.state, t.place, t.ago])).toEqual([
+      ["101", "moving", "Joliet, IL", "now"],
+      ["102", "stopped", "I-39 N", "now"],
+      ["103", "stopped", "I-39 N", "30 min ago"],
+      ["104", "offline", "I-39 N", "31 min ago"],
+      ["105", "offline", null, null],
+      ["106", "offline", "I-39 N", "Oct 1"],
+    ]);
+    // A stale fix keeps its marker, toned offline; the hover names unit, driver, the full label and the age.
+    const byUnit = Object.fromEntries(m.markers.map((k) => [k.unit, k]));
+    expect(byUnit["104"]).toMatchObject({ state: "offline", stale: true, hover: "104 · Driver 4 · I-39 N · 31 min ago" });
+    expect(byUnit["101"]).toMatchObject({ state: "moving", hover: "101 · Driver 1 · 1200 W Jefferson St, Joliet, IL, 60431 · now" });
+    expect(byUnit["105"]).toBeUndefined();
   });
 });

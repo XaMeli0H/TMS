@@ -158,7 +158,7 @@ export async function getLiveData(organizationId: string, tz: string, now: Date)
     driverIds.length ? rethrow("hours read", clocksOf(db, organizationId, driverIds)) : Promise.resolve([]),
   ]);
   const linehaulWeekCents = weekLoads.reduce((sum, l) => sum + Number(l.linehaul_cents ?? 0), 0);
-  return { ...buildLiveModel({ now, loads, stops, trucks, positions, clocks, linehaulWeekCents }), stopsByLoad: stopsByLoad(stops) };
+  return { ...buildLiveModel({ now, loads, stops, trucks, positions, clocks, linehaulWeekCents, tz }), stopsByLoad: stopsByLoad(stops) };
 }
 
 /**
