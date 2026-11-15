@@ -24,6 +24,18 @@ const EXTRA_PURE = [
   "src/lib/telematics/sync-plan.ts",
   // Phase 3 Task 6: the settings screen's client components import it.
   "src/lib/telematics/settings.ts",
+  // Phase 4 Task 2: document kinds, the file check, the POD state, link rules, paths (token.ts uses node:crypto: server only).
+  "src/lib/documents/kinds.ts",
+  "src/lib/documents/file-check.ts",
+  "src/lib/documents/pod.ts",
+  "src/lib/documents/link-rules.ts",
+  "src/lib/documents/paths.ts",
+  "src/lib/documents/db-errors.ts",
+  // Phase 4 Tasks 3–4: the upload's two checks and the card's offers (the upload form imports them).
+  "src/lib/documents/upload-plan.ts",
+  "src/lib/documents/card.ts",
+  // Phase 4 Task 5: the driver page's client component imports the codes, the kinds and the start check.
+  "src/lib/documents/driver-rules.ts",
 ];
 /** Files of src/lib/loads that are server-only by design. */
 const LOADS_SERVER_ONLY = new Set(["queries.ts", "totals.ts"]);

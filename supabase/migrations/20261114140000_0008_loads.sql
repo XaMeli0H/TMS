@@ -13,7 +13,8 @@
 --   * loads.status, billing_status, load_number, delivered_at, cancelled_at,
 --     archived_at, created_at, updated_at;
 --   * load_stops.arrived_at, departed_at;
---   * any row of load_status_events, load_documents, load_number_counters.
+--   * any row of load_status_events, load_documents, load_upload_links,
+--     load_number_counters (documents and links: the functions of section 10).
 --
 -- References stay inside the room: every reference to another row is a
 -- composite foreign key (organization_id, x_id) → x (organization_id, id).
@@ -184,24 +185,101 @@ create table public.load_status_events (
 
 create index load_status_events_load_id_occurred_at_idx on public.load_status_events (load_id, occurred_at);
 
--- Files of a load (spec 5.9); rows are written by a later phase's server code.
+-- The driver's upload link of a load (Phase 4): /u/<token> opens without a
+-- sign-in and only uploads. The token itself is stored nowhere: token_hash is
+-- the lowercase hex SHA-256 of it, which no client role can read (column
+-- grants, section 5). Rows are written only by upload_link_issue and
+-- upload_link_add_document (section 10). At most one link of a load is not
+-- revoked: a new one revokes the previous one. A link is usable while it is
+-- neither revoked nor archived, before expires_at (issue + 14 days), with fewer
+-- than 30 files, and while its load is not cancelled or archived, billing has
+-- not gone past ready_to_bill and the room is not archived
+-- (src/lib/documents/link-rules.ts states the same rule).
+create table public.load_upload_links (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations (id) on delete cascade,
+  load_id uuid not null,
+  token_hash text not null check (token_hash ~ '^[0-9a-f]{64}$'),
+  expires_at timestamptz not null,
+  revoked_at timestamptz,
+  uploads_count int not null default 0 check (uploads_count between 0 and 30),
+  -- Upload URLs signed through the link (upload_link_start), filed or not: at most 60, twice
+  -- the file limit, so a link's holder can put only a bounded number of objects into storage
+  -- (Phase 4 review, ruling 1). Not readable by clients (no column grant).
+  starts_count int not null default 0 check (starts_count between 0 and 60),
+  created_by uuid references auth.users (id) on delete set null,
+  archived_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint load_upload_links_token_hash_key unique (token_hash),
+  unique (organization_id, id),
+  -- Target of load_documents_upload_link_fk: a document's link is a link of the same load.
+  unique (organization_id, load_id, id),
+  constraint load_upload_links_expiry check (expires_at > created_at),
+  constraint load_upload_links_load_fk foreign key (organization_id, load_id)
+    references public.loads (organization_id, id)
+);
+
+-- One live (unrevoked) link per load; also the card's lookup.
+create unique index load_upload_links_one_live_key on public.load_upload_links (load_id) where revoked_at is null;
+create index load_upload_links_load_id_idx on public.load_upload_links (load_id, created_at desc);
+
+-- Files of a load (spec 5.9, Phase 4). Written only by document_add (office),
+-- upload_link_add_document (driver link), document_review and
+-- document_archive (section 10); never by a client statement. The object name
+-- is <organization_id>/<load_id>/<uuid>.<ext> in the load-documents bucket,
+-- the extension that of the type sniffed from the file's first bytes (mime).
 create table public.load_documents (
   id uuid primary key default gen_random_uuid(),
   organization_id uuid not null references public.organizations (id) on delete cascade,
   load_id uuid not null,
   kind text not null check (kind in ('rate_confirmation', 'bol', 'pod', 'lumper_receipt', 'other')),
-  -- Object name in the load-documents bucket: <organization_id>/<load_id>/<file>, always inside the row's room.
-  file_path text not null check (length(file_path) between 1 and 1024 and split_part(file_path, '/', 1) = organization_id::text),
+  -- Always inside the row's room and load (src/lib/documents/paths.ts builds it).
+  file_path text not null check (
+    file_path ~ ('^' || organization_id::text || '/' || load_id::text
+                 || '/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(pdf|jpg|png|heic|tif)$')
+  ),
+  original_name text not null check (length(original_name) between 1 and 255),
+  -- At most 25 MB, the bucket's file_size_limit.
+  size_bytes bigint not null check (size_bytes between 1 and 26214400),
+  mime text not null check (mime in ('application/pdf', 'image/jpeg', 'image/png', 'image/heic', 'image/tiff')),
+  source text not null default 'office' check (source in ('office', 'driver_link')),
+  upload_link_id uuid,
   review_status text not null default 'pending' check (review_status in ('pending', 'accepted', 'rejected')),
+  review_note text check (length(review_note) <= 500),
+  reviewed_by uuid references auth.users (id) on delete set null,
+  reviewed_at timestamptz,
+  -- Null for driver_link (no account); an office uploader may later be deleted (set null).
   uploaded_by uuid references auth.users (id) on delete set null,
   archived_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
+  constraint load_documents_file_path_key unique (file_path),
+  constraint load_documents_mime_matches_path check (
+    pg_catalog.split_part(file_path, '.', 2) = case mime
+      when 'application/pdf' then 'pdf' when 'image/jpeg' then 'jpg' when 'image/png' then 'png'
+      when 'image/heic' then 'heic' when 'image/tiff' then 'tif' end
+  ),
+  constraint load_documents_source_link check (
+    (source = 'driver_link') = (upload_link_id is not null) and (source = 'office' or uploaded_by is null)
+  ),
+  constraint load_documents_reviewed check ((review_status = 'pending') = (reviewed_at is null)),
+  constraint load_documents_rejected_reason check (
+    review_status <> 'rejected' or (review_note is not null and length(btrim(review_note)) > 0)
+  ),
   constraint load_documents_load_fk foreign key (organization_id, load_id)
-    references public.loads (organization_id, id)
+    references public.loads (organization_id, id),
+  constraint load_documents_upload_link_fk foreign key (organization_id, load_id, upload_link_id)
+    references public.load_upload_links (organization_id, load_id, id)
 );
 
 create index load_documents_load_id_idx on public.load_documents (load_id);
+-- The Unconfirmed uploads queue: a room's pending documents, newest first.
+create index load_documents_pending_idx on public.load_documents (organization_id, created_at desc)
+  where review_status = 'pending' and archived_at is null;
+-- load_list.pod_state: the live POD rows of one load.
+create index load_documents_pod_idx on public.load_documents (load_id, review_status)
+  where kind = 'pod' and archived_at is null;
 
 -- no client access: written only by next_load_number()
 create table public.load_number_counters (
@@ -308,6 +386,13 @@ create trigger load_documents_prevent_org_change
   before update on public.load_documents
   for each row execute function public.prevent_org_change();
 
+create trigger load_upload_links_set_updated_at
+  before update on public.load_upload_links
+  for each row execute function public.set_updated_at();
+create trigger load_upload_links_prevent_org_change
+  before update on public.load_upload_links
+  for each row execute function public.prevent_org_change();
+
 create trigger load_number_counters_prevent_org_change
   before update on public.load_number_counters
   for each row execute function public.prevent_org_change();
@@ -319,6 +404,7 @@ alter table public.load_stops enable row level security;
 alter table public.load_charges enable row level security;
 alter table public.load_status_events enable row level security;
 alter table public.load_documents enable row level security;
+alter table public.load_upload_links enable row level security;
 alter table public.load_number_counters enable row level security;
 
 create policy "loads select" on public.loads
@@ -368,6 +454,11 @@ create policy "load_documents select" on public.load_documents
   for select to authenticated
   using (organization_id in (select public.module_org_ids('loads')));
 
+-- Read with loads:view, every column but token_hash (section 5); no client write.
+create policy "load_upload_links select" on public.load_upload_links
+  for select to authenticated
+  using (organization_id in (select public.module_org_ids('loads')));
+
 -- Inert while authenticated has no grant on the table; it states who could read if one were ever added.
 create policy "load_number_counters select" on public.load_number_counters
   for select to authenticated
@@ -377,7 +468,7 @@ create policy "load_number_counters select" on public.load_number_counters
 -- Column lists keep ids, timestamps, numbers, statuses and stop times out of client hands.
 
 revoke all on table public.loads, public.load_stops, public.load_charges, public.load_status_events,
-  public.load_documents, public.load_number_counters from public, anon, authenticated;
+  public.load_documents, public.load_upload_links, public.load_number_counters from public, anon, authenticated;
 
 grant select on table public.loads to authenticated;
 grant insert (organization_id, customer_id, customer_ref, load_type, dispatcher_member_id, sales_rep_member_id,
@@ -399,9 +490,12 @@ grant update (sequence, kind, amount_cents, description) on table public.load_ch
 
 grant select on table public.load_status_events to authenticated;
 grant select on table public.load_documents to authenticated;
+-- Every column but token_hash: a client selects these by name (select=* is refused).
+grant select (id, organization_id, load_id, expires_at, revoked_at, uploads_count, created_by, archived_at, created_at, updated_at)
+  on table public.load_upload_links to authenticated;
 
 grant all on table public.loads, public.load_stops, public.load_charges, public.load_status_events,
-  public.load_documents, public.load_number_counters to service_role;
+  public.load_documents, public.load_upload_links, public.load_number_counters to service_role;
 
 -- ── 6. Views ───────────────────────────────────────────────────────────────
 -- Owner rights on purpose (see the header); security_barrier so no caller
@@ -517,7 +611,17 @@ select
   (select pg_catalog.string_agg(p.name || ' ' || p.city, ' / ' order by s.sequence)
      from public.load_stops s
      join public.places p on p.organization_id = s.organization_id and p.id = s.place_id
-    where s.organization_id = l.organization_id and s.load_id = l.id) as stop_search
+    where s.organization_id = l.organization_id and s.load_id = l.id) as stop_search,
+  -- Phase 4: the load's POD at a glance (src/lib/documents/pod.ts podState):
+  -- accepted when a live POD is accepted, else pending when one awaits
+  -- review, else none (no POD, or rejected ones only). One indexed probe of
+  -- load_documents_pod_idx per load, so the list may select it.
+  coalesce((
+    select case when pg_catalog.bool_or(dd.review_status = 'accepted') then 'accepted'
+                when pg_catalog.bool_or(dd.review_status = 'pending') then 'pending' end
+      from public.load_documents dd
+     where dd.load_id = l.id and dd.organization_id = l.organization_id and dd.kind = 'pod' and dd.archived_at is null
+  ), 'none') as pod_state
 from public.loads l
 join public.customers c
   on c.organization_id = l.organization_id and c.id = l.customer_id
@@ -633,11 +737,13 @@ grant select on table public.load_list, public.load_stop_list, public.load_event
 -- ── 7. Storage: the private bucket load-documents (spec 5.9) ──────────────
 -- Object names are <organization_id>/<load_id>/<file>. The first folder is the
 -- room: compared as text with the caller's room ids (never cast to uuid, so a
--- malformed name is simply no match, not an error). Read with loads:view,
--- upload with loads:edit and exactly two folders with no empty, "." or ".."
--- segment; no update or delete policy (clients cannot overwrite, move or
--- remove), nothing for anon. Other buckets are untouched: every policy here
--- names this bucket.
+-- malformed name is simply no match, not an error). Read with loads:view;
+-- no insert, update or delete policy (Phase 4 review, ruling 1): clients
+-- cannot write, overwrite, move or remove objects. An object is created only
+-- through an upload URL the server signs with the service key after its own
+-- guard (src/lib/documents/storage.ts), and becomes a document only when the
+-- server has read its first bytes (document_add, service role). Nothing for
+-- anon. Other buckets are untouched: every policy here names this bucket.
 
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('load-documents', 'load-documents', false, 26214400,
@@ -650,14 +756,6 @@ create policy "load-documents select" on storage.objects
     bucket_id = 'load-documents'
     and (storage.foldername(name))[1] in (select r::text from public.module_org_ids('loads') r)
   );
-create policy "load-documents insert" on storage.objects
-  for insert to authenticated
-  with check (
-    bucket_id = 'load-documents'
-    and (storage.foldername(name))[1] in (select r::text from public.edit_org_ids('loads') r)
-    and array_length(storage.foldername(name), 1) = 2
-    and name !~ '(^|/)\.{0,2}(/|$)'
-  );
 
 -- ── 8. Self-tests inside this transaction ──────────────────────────────────
 
@@ -669,7 +767,7 @@ declare
 begin
   -- anon: nothing on tables, views and functions.
   foreach t in array array['public.loads', 'public.load_stops', 'public.load_charges', 'public.load_status_events',
-                           'public.load_documents', 'public.load_number_counters',
+                           'public.load_documents', 'public.load_upload_links', 'public.load_number_counters',
                            'public.load_list', 'public.load_stop_list', 'public.load_event_list'] loop
     if has_table_privilege('anon', t, 'select,insert,update,delete,truncate,references,trigger') then
       raise exception '0008: anon has a privilege on %', t;
@@ -765,18 +863,18 @@ begin
     raise exception '0008: load_stops_sequence_key must be deferrable initially deferred';
   end if;
 
-  -- Storage: private bucket, exactly a select and an insert policy for it.
+  -- Storage: private bucket, exactly one select policy for it (no client writes).
   if not exists (select 1 from storage.buckets b where b.id = 'load-documents' and not b.public) then
     raise exception '0008: bucket load-documents missing or public';
   end if;
   if (select count(*) from pg_policies p
        where p.schemaname = 'storage' and p.tablename = 'objects'
-         and (coalesce(p.qual, '') || coalesce(p.with_check, '')) like '%load-documents%') <> 2
+         and (coalesce(p.qual, '') || coalesce(p.with_check, '')) like '%load-documents%') <> 1
      or exists (select 1 from pg_policies p
        where p.schemaname = 'storage' and p.tablename = 'objects'
          and (coalesce(p.qual, '') || coalesce(p.with_check, '')) like '%load-documents%'
-         and (p.cmd not in ('SELECT', 'INSERT') or p.roles <> '{authenticated}'::name[])) then
-    raise exception '0008: storage policies of load-documents are not exactly select and insert for authenticated';
+         and (p.cmd <> 'SELECT' or p.roles <> '{authenticated}'::name[])) then
+    raise exception '0008: storage policies of load-documents are not exactly one select for authenticated';
   end if;
 
   -- Numbering: room time zone, monthly counters, padding without truncation.
@@ -2599,6 +2697,877 @@ begin
     end if;
   end loop;
   delete from public.load_charges where organization_id = v_org;
+  delete from public.load_status_events where organization_id = v_org;
+  delete from public.organizations where id = v_org;
+end $$;
+
+-- ══ 10. Documents and the driver upload link (Phase 4) ═════════════════════
+--
+-- Writers. No client statement writes load_documents or load_upload_links;
+-- these owner-rights functions do, each checking the room and the right itself
+-- like the functions of 9.4: a load or document invisible in p_org (another
+-- room, archived, no loads:view) is not_found; then the right in p_org:
+--   * document_archive, upload_link_issue, upload_link_revoke: loads:edit;
+--   * document_review: accounting:edit (on top of loads:view);
+-- else forbidden (42501). document_add is the service key's alone (Phase 4
+-- review, ruling 1): a document row is written only by server code that has
+-- read the stored object's first bytes; the acting user is its argument and
+-- the function checks that user's room and right as the others check the
+-- caller's. The path without a session (the driver's /u/<token>) calls
+-- upload_link_resolve, upload_link_start and upload_link_add_document with the
+-- service key only; no client role may execute them. Unfiled objects are
+-- released for removal by document_object_release and document_objects_sweep
+-- (10.3b), service key only as well.
+--
+-- Errors are the code as the message (P0001), as in section 9; the app maps
+-- them (src/lib/documents/db-errors.ts): not_found, forbidden, stale_record,
+-- invalid_input, invalid_choice, load_cancelled, billing_started,
+-- reason_required, review_note_too_long, document_file_missing,
+-- file_too_large, link_inactive, link_full.
+--
+-- Lock order (Phase 4 review, ruling 3): the load row first, then a link row,
+-- then a document row. upload_link_issue locks the load for update, then
+-- revokes and inserts links; upload_link_add_document and upload_link_start
+-- lock the link's load for share, then the link for update (its document insert then takes only a
+-- key-share lock on the load it already holds). Both wait on the load before
+-- either touches the link, so they cannot deadlock.
+
+-- 10.1 Shared checks (not callable by clients).
+
+-- The stored object behind a new document row: the path is
+-- <p_org>/<p_load>/<uuid>.<ext> with the extension of p_mime, the size is
+-- 1 byte .. 25 MB, the object exists in the load-documents bucket, and the
+-- size and type storage recorded for it equal p_size and p_mime (ruling 1:
+-- the type served is the type recorded). An object without a recorded size
+-- or type is document_file_missing (ruling 4: never skipped); a recorded one
+-- that differs is invalid_input. Returns null or the code to raise. The caller (the server action or route) has already read the
+-- object's first bytes and decided p_mime from them (src/lib/documents/file-check.ts).
+-- The object row is locked for share until the caller's transaction ends, and
+-- an object marked for removal (metadata tms_released, set by
+-- document_object_release under the row's update lock) is
+-- document_file_missing: a removal and a filing of one object wait for each
+-- other, so a document never names an object that is about to be removed
+-- (Phase 4 review, ruling 2).
+create or replace function public.document_object_problem(p_org uuid, p_load uuid, p_path text, p_size bigint, p_mime text)
+returns text
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_ext text;
+  v_size text;
+  v_type text;
+  v_released boolean;
+begin
+  v_ext := case p_mime
+    when 'application/pdf' then 'pdf' when 'image/jpeg' then 'jpg' when 'image/png' then 'png'
+    when 'image/heic' then 'heic' when 'image/tiff' then 'tif' end;
+  if v_ext is null or p_path is null or p_size is null
+     or p_path !~ ('^' || p_org::text || '/' || p_load::text
+                   || '/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.' || v_ext || '$') then
+    return 'invalid_input';
+  end if;
+  if p_size < 1 then
+    return 'invalid_input';
+  end if;
+  if p_size > 26214400 then
+    return 'file_too_large';
+  end if;
+  select o.metadata ->> 'size', o.metadata ->> 'mimetype', o.metadata ? 'tms_released' into v_size, v_type, v_released
+    from storage.objects o
+   where o.bucket_id = 'load-documents' and o.name = p_path
+     for share;
+  if not found or v_released or v_size is null or v_size !~ '^\d{1,12}$' or v_type is null then
+    return 'document_file_missing';
+  end if;
+  if v_size::bigint <> p_size or pg_catalog.lower(pg_catalog.split_part(v_type, ';', 1)) <> p_mime then
+    return 'invalid_input';
+  end if;
+  return null;
+end;
+$$;
+
+-- 10.2 Office functions (authenticated; document_add: service role).
+
+-- Adds an office upload to a load of p_org (not cancelled-only: an office may
+-- file papers of a cancelled load) as user p_actor. Service role only (ruling
+-- 1): the office action calls it after its guard and after reading the stored
+-- object's first bytes (src/lib/actions/documents.ts). p_actor's rights in
+-- p_org decide as module_org_ids and edit_org_ids decide for a caller: an
+-- active member of the non-archived room with loads enabled and viewing it
+-- (owner, admin:edit, loads view or edit; else not_found) and editing it
+-- (owner, admin:edit, loads:edit; else forbidden), or a platform admin.
+-- p_original_name is the browser's file name (1..255 characters after
+-- trimming). Raises not_found, forbidden, invalid_choice (kind), invalid_input
+-- (name, path, size, mime), file_too_large, document_file_missing, and
+-- conflict when the path already names a document. Returns the new
+-- document's id.
+create or replace function public.document_add(
+  p_org uuid,
+  p_actor uuid,
+  p_load_id uuid,
+  p_kind text,
+  p_file_path text,
+  p_original_name text,
+  p_size_bytes bigint,
+  p_mime text
+)
+returns uuid
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_name text := pg_catalog.btrim(coalesce(p_original_name, ''));
+  v_level text;
+  v_problem text;
+  v_id uuid;
+begin
+  -- The actor's level on loads in p_org: 'edit', 'view' or null (no access, archived room, module off).
+  select case
+           when exists (select 1 from public.platform_admins pa where pa.user_id = p_actor) then 'edit'
+           when m.is_owner or (m.module_access ->> 'admin') = 'edit' or (m.module_access ->> 'loads') = 'edit' then 'edit'
+           when (m.module_access ->> 'loads') = 'view' then 'view'
+         end
+    into v_level
+    from public.organizations o
+    left join public.organization_members m on m.organization_id = o.id and m.user_id = p_actor and m.is_active
+   where o.id = p_org and o.archived_at is null and 'loads' = any (o.enabled_modules)
+     and (m.user_id is not null or exists (select 1 from public.platform_admins pa where pa.user_id = p_actor));
+  if p_actor is null or p_org is null or p_load_id is null or v_level is null
+     or not exists (select 1 from public.loads l where l.id = p_load_id and l.organization_id = p_org and l.archived_at is null) then
+    raise exception 'not_found';
+  end if;
+  if v_level <> 'edit' then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  if p_kind is null or p_kind not in ('rate_confirmation', 'bol', 'pod', 'lumper_receipt', 'other') then
+    raise exception 'invalid_choice' using detail = 'kind';
+  end if;
+  if pg_catalog.length(v_name) not between 1 and 255 then
+    raise exception 'invalid_input' using detail = 'original_name';
+  end if;
+  v_problem := public.document_object_problem(p_org, p_load_id, p_file_path, p_size_bytes, p_mime);
+  if v_problem is not null then
+    raise exception '%', v_problem;
+  end if;
+  if exists (select 1 from public.load_documents d where d.file_path = p_file_path) then
+    raise exception 'conflict';
+  end if;
+  insert into public.load_documents (organization_id, load_id, kind, file_path, original_name, size_bytes, mime, source, uploaded_by)
+  values (p_org, p_load_id, p_kind, p_file_path, v_name, p_size_bytes, p_mime, 'office', p_actor)
+  returning id into v_id;
+  return v_id;
+end;
+$$;
+
+-- Accepts or rejects a live document of p_org (any current review status: a
+-- decision may be corrected) while its load's billing is not billed or paid
+-- (billing_started, ruling 2: the invoice was built on the documents as they
+-- stand, and a reversed acceptance would let document_archive remove one).
+-- Rights: loads:view (else not_found) and accounting:edit (else forbidden). p_decision is 'accepted' or 'rejected'
+-- (invalid_input); a rejection needs a non-blank reason (reason_required);
+-- the reason is at most 500 characters (review_note_too_long); an acceptance
+-- stores no note. stale_record when the row changed since
+-- p_expected_updated_at. Returns the review status before the change.
+create or replace function public.document_review(
+  p_org uuid,
+  p_document_id uuid,
+  p_expected_updated_at timestamptz,
+  p_decision text,
+  p_note text default null
+)
+returns text
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := public.verified_uid();
+  v public.load_documents;
+  v_note text := nullif(pg_catalog.btrim(coalesce(p_note, '')), '');
+begin
+  if v_uid is null or p_org is null or p_document_id is null
+     or not (p_org in (select public.module_org_ids('loads')))
+     or not exists (select 1 from public.load_documents d where d.id = p_document_id and d.organization_id = p_org and d.archived_at is null) then
+    raise exception 'not_found';
+  end if;
+  if not (p_org in (select public.edit_org_ids('accounting'))) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  select * into v from public.load_documents d
+   where d.id = p_document_id and d.organization_id = p_org and d.archived_at is null for update;
+  if not found then
+    raise exception 'not_found';
+  end if;
+  if p_expected_updated_at is null or v.updated_at <> p_expected_updated_at then
+    raise exception 'stale_record';
+  end if;
+  if exists (
+    select 1 from public.loads l where l.id = v.load_id and l.organization_id = p_org and l.billing_status in ('billed', 'paid')
+  ) then
+    raise exception 'billing_started';
+  end if;
+  if p_decision is null or p_decision not in ('accepted', 'rejected') then
+    raise exception 'invalid_input' using detail = 'decision';
+  end if;
+  if p_decision = 'rejected' and v_note is null then
+    raise exception 'reason_required';
+  end if;
+  if p_decision = 'rejected' and pg_catalog.length(v_note) > 500 then
+    raise exception 'review_note_too_long';
+  end if;
+  update public.load_documents d
+     set review_status = p_decision,
+         review_note = case when p_decision = 'rejected' then v_note end,
+         reviewed_by = v_uid,
+         reviewed_at = pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp())
+   where d.id = v.id;
+  return v.review_status;
+end;
+$$;
+
+-- Removes (archives) a live document of p_org: loads:edit. An accepted
+-- document of a load that is billed or paid stays (billing_started): the
+-- invoice was built on it. stale_record as document_review. The object stays
+-- in storage (no hard delete).
+create or replace function public.document_archive(p_org uuid, p_document_id uuid, p_expected_updated_at timestamptz)
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v public.load_documents;
+begin
+  if public.verified_uid() is null or p_org is null or p_document_id is null
+     or not (p_org in (select public.module_org_ids('loads')))
+     or not exists (select 1 from public.load_documents d where d.id = p_document_id and d.organization_id = p_org and d.archived_at is null) then
+    raise exception 'not_found';
+  end if;
+  if not (p_org in (select public.edit_org_ids('loads'))) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  select * into v from public.load_documents d
+   where d.id = p_document_id and d.organization_id = p_org and d.archived_at is null for update;
+  if not found then
+    raise exception 'not_found';
+  end if;
+  if p_expected_updated_at is null or v.updated_at <> p_expected_updated_at then
+    raise exception 'stale_record';
+  end if;
+  if v.review_status = 'accepted' and exists (
+    select 1 from public.loads l where l.id = v.load_id and l.organization_id = p_org and l.billing_status in ('billed', 'paid')
+  ) then
+    raise exception 'billing_started';
+  end if;
+  update public.load_documents d
+     set archived_at = pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp())
+   where d.id = v.id;
+end;
+$$;
+
+-- Issues the driver upload link of a live load of p_org: loads:edit. The
+-- caller generates the token and passes only its hash (lowercase hex SHA-256:
+-- invalid_input otherwise); the token never reaches the database. The load
+-- must accept uploads: not cancelled (load_cancelled), billing not past
+-- ready_to_bill (billing_started). Revokes the load's previous live link and
+-- returns the new link's id and expiry (now + 14 days). The load row is locked
+-- first, so two issues of one load queue and the second revokes the first.
+create or replace function public.upload_link_issue(p_org uuid, p_load_id uuid, p_token_hash text)
+returns table (link_id uuid, expires_at timestamptz)
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+declare
+  v_uid uuid := public.verified_uid();
+  v public.loads;
+  v_now timestamptz;
+begin
+  if v_uid is null or p_org is null or p_load_id is null
+     or not (p_org in (select public.module_org_ids('loads')))
+     or not exists (select 1 from public.loads l where l.id = p_load_id and l.organization_id = p_org and l.archived_at is null) then
+    raise exception 'not_found';
+  end if;
+  if not (p_org in (select public.edit_org_ids('loads'))) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  if p_token_hash is null or p_token_hash !~ '^[0-9a-f]{64}$' then
+    raise exception 'invalid_input' using detail = 'token_hash';
+  end if;
+  select * into v from public.loads l where l.id = p_load_id and l.organization_id = p_org and l.archived_at is null for update;
+  if not found then
+    raise exception 'not_found';
+  end if;
+  if v.status = 'cancelled' then
+    raise exception 'load_cancelled';
+  end if;
+  if v.billing_status in ('billed', 'paid') then
+    raise exception 'billing_started';
+  end if;
+  v_now := pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp());
+  update public.load_upload_links k set revoked_at = v_now
+   where k.organization_id = p_org and k.load_id = v.id and k.revoked_at is null;
+  return query
+    insert into public.load_upload_links as k (organization_id, load_id, token_hash, expires_at, created_by, created_at)
+    values (p_org, v.id, p_token_hash, v_now + interval '14 days', v_uid, v_now)
+    returning k.id, k.expires_at;
+end;
+$$;
+
+-- Revokes the driver upload link p_link_id of a live load of p_org: loads:edit
+-- (Phase 4, task 5: the card's Revoke). The link must be the room's and not
+-- revoked yet (not_found otherwise: a second press finds nothing to revoke).
+-- Any load state: a cancelled or billed load's link is already closed, and
+-- revoking it changes nothing the driver sees. The load row is locked first,
+-- then the link, the order upload_link_issue and upload_link_add_document keep.
+-- Returns the link's load id (the audit names it).
+create or replace function public.upload_link_revoke(p_org uuid, p_link_id uuid)
+returns uuid
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := public.verified_uid();
+  v_load uuid;
+begin
+  if v_uid is null or p_org is null or p_link_id is null
+     or not (p_org in (select public.module_org_ids('loads'))) then
+    raise exception 'not_found';
+  end if;
+  select k.load_id into v_load
+    from public.load_upload_links k
+    join public.loads l on l.organization_id = k.organization_id and l.id = k.load_id and l.archived_at is null
+   where k.id = p_link_id and k.organization_id = p_org and k.revoked_at is null and k.archived_at is null;
+  if not found then
+    raise exception 'not_found';
+  end if;
+  if not (p_org in (select public.edit_org_ids('loads'))) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  perform 1 from public.loads l where l.organization_id = p_org and l.id = v_load for update;
+  update public.load_upload_links k
+     set revoked_at = pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp())
+   where k.id = p_link_id and k.organization_id = p_org and k.revoked_at is null;
+  if not found then
+    raise exception 'not_found';
+  end if;
+  return v_load;
+end;
+$$;
+
+-- 10.3 The path without a session (service_role only).
+
+-- The live link of a token hash with the few facts its page shows: the
+-- carrier (the room's name), the load number, the first pickup's and the last
+-- delivery's city and state. No row when the hash is unknown or the link is
+-- not usable (revoked, archived, expired, 30 files, load cancelled or
+-- archived, billing past ready_to_bill, room archived): the page answers all
+-- of these with one sentence.
+create or replace function public.upload_link_resolve(p_token_hash text)
+returns table (
+  link_id uuid,
+  organization_id uuid,
+  load_id uuid,
+  expires_at timestamptz,
+  uploads_count int,
+  uploads_left int,
+  carrier_name text,
+  load_number text,
+  pickup_city text,
+  pickup_state text,
+  delivery_city text,
+  delivery_state text
+)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select k.id, k.organization_id, k.load_id, k.expires_at, k.uploads_count, 30 - k.uploads_count,
+         o.name, l.load_number, fp.city, fp.state, ld.city, ld.state
+    from public.load_upload_links k
+    join public.loads l on l.organization_id = k.organization_id and l.id = k.load_id
+    join public.organizations o on o.id = k.organization_id
+    left join lateral (
+      select p.city, p.state
+        from public.load_stops s
+        join public.places p on p.organization_id = s.organization_id and p.id = s.place_id
+       where s.organization_id = l.organization_id and s.load_id = l.id and s.stop_type = 'pickup'
+       order by s.sequence
+       limit 1
+    ) fp on true
+    left join lateral (
+      select p.city, p.state
+        from public.load_stops s
+        join public.places p on p.organization_id = s.organization_id and p.id = s.place_id
+       where s.organization_id = l.organization_id and s.load_id = l.id and s.stop_type = 'delivery'
+       order by s.sequence desc
+       limit 1
+    ) ld on true
+   where p_token_hash is not null
+     and k.token_hash = p_token_hash
+     and k.revoked_at is null and k.archived_at is null
+     and k.expires_at > pg_catalog.now()
+     and k.uploads_count < 30
+     and l.archived_at is null and l.status <> 'cancelled'
+     and l.billing_status in ('not_ready', 'missing_paperwork', 'ready_to_bill')
+     and o.archived_at is null;
+$$;
+
+-- Files one upload of the driver link with hash p_token_hash, re-checking the
+-- link under its row lock: link_inactive when it is unknown or not usable for
+-- any reason but the count, link_full at 30 files; then the kind (the driver
+-- picks bol, pod, lumper_receipt or other: invalid_choice), the name, and the
+-- stored object as document_add does. The row has source driver_link, no
+-- uploader and the link; the link's count goes up by one in the same
+-- transaction, so 30 is never passed. Locks the link's load (for share)
+-- before the link (for update), the order upload_link_issue keeps (ruling 3).
+-- Returns the new document's id.
+create or replace function public.upload_link_add_document(
+  p_token_hash text,
+  p_kind text,
+  p_file_path text,
+  p_original_name text,
+  p_size_bytes bigint,
+  p_mime text
+)
+returns uuid
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  k public.load_upload_links;
+  v_org uuid;
+  v_load uuid;
+  v_name text := pg_catalog.btrim(coalesce(p_original_name, ''));
+  v_problem text;
+  v_id uuid;
+begin
+  if p_token_hash is null or p_token_hash !~ '^[0-9a-f]{64}$' then
+    raise exception 'link_inactive';
+  end if;
+  -- The load first (a link never changes its load: prevent_org_change, no client writes), then the link.
+  select x.organization_id, x.load_id into v_org, v_load from public.load_upload_links x where x.token_hash = p_token_hash;
+  if found then
+    perform 1 from public.loads l where l.organization_id = v_org and l.id = v_load for share;
+  end if;
+  select * into k from public.load_upload_links x where x.token_hash = p_token_hash for update;
+  if not found
+     or k.revoked_at is not null or k.archived_at is not null or k.expires_at <= pg_catalog.now()
+     or not exists (
+       select 1
+         from public.loads l
+         join public.organizations o on o.id = l.organization_id
+        where l.organization_id = k.organization_id and l.id = k.load_id
+          and l.archived_at is null and l.status <> 'cancelled'
+          and l.billing_status in ('not_ready', 'missing_paperwork', 'ready_to_bill')
+          and o.archived_at is null) then
+    raise exception 'link_inactive';
+  end if;
+  if k.uploads_count >= 30 then
+    raise exception 'link_full';
+  end if;
+  if p_kind is null or p_kind not in ('bol', 'pod', 'lumper_receipt', 'other') then
+    raise exception 'invalid_choice' using detail = 'kind';
+  end if;
+  if pg_catalog.length(v_name) not between 1 and 255 then
+    raise exception 'invalid_input' using detail = 'original_name';
+  end if;
+  v_problem := public.document_object_problem(k.organization_id, k.load_id, p_file_path, p_size_bytes, p_mime);
+  if v_problem is not null then
+    raise exception '%', v_problem;
+  end if;
+  if exists (select 1 from public.load_documents d where d.file_path = p_file_path) then
+    raise exception 'conflict';
+  end if;
+  insert into public.load_documents (organization_id, load_id, kind, file_path, original_name, size_bytes, mime, source, upload_link_id, uploaded_by)
+  values (k.organization_id, k.load_id, p_kind, p_file_path, v_name, p_size_bytes, p_mime, 'driver_link', k.id, null)
+  returning id into v_id;
+  update public.load_upload_links x set uploads_count = x.uploads_count + 1 where x.id = k.id;
+  return v_id;
+end;
+$$;
+
+-- Counts one upload start of the driver link with hash p_token_hash before
+-- the route signs an upload URL (Phase 4 review, ruling 1): under the link's
+-- row lock (load for share first, as upload_link_add_document), link_inactive
+-- when the link is unknown or unusable, link_full at 30 files or once 60
+-- starts were counted; else the link's starts_count goes up by one. A start
+-- that is never confirmed still counts, so a link's holder can put at most
+-- 60 objects into storage through it.
+create or replace function public.upload_link_start(p_token_hash text)
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  k public.load_upload_links;
+  v_org uuid;
+  v_load uuid;
+begin
+  if p_token_hash is null or p_token_hash !~ '^[0-9a-f]{64}$' then
+    raise exception 'link_inactive';
+  end if;
+  select x.organization_id, x.load_id into v_org, v_load from public.load_upload_links x where x.token_hash = p_token_hash;
+  if found then
+    perform 1 from public.loads l where l.organization_id = v_org and l.id = v_load for share;
+  end if;
+  select * into k from public.load_upload_links x where x.token_hash = p_token_hash for update;
+  if not found
+     or k.revoked_at is not null or k.archived_at is not null or k.expires_at <= pg_catalog.now()
+     or not exists (
+       select 1
+         from public.loads l
+         join public.organizations o on o.id = l.organization_id
+        where l.organization_id = k.organization_id and l.id = k.load_id
+          and l.archived_at is null and l.status <> 'cancelled'
+          and l.billing_status in ('not_ready', 'missing_paperwork', 'ready_to_bill')
+          and o.archived_at is null) then
+    raise exception 'link_inactive';
+  end if;
+  if k.uploads_count >= 30 or k.starts_count >= 60 then
+    raise exception 'link_full';
+  end if;
+  update public.load_upload_links x set starts_count = x.starts_count + 1 where x.id = k.id;
+end;
+$$;
+
+-- 10.3b Removing unfiled objects (service_role only; Phase 4 review, rulings 1 and 2).
+-- Direct deletes from storage.objects are refused (storage.protect_delete), so
+-- the app removes objects through the Storage API; the decision is made here,
+-- under the object row's update lock: an object no document names is marked
+-- (metadata tms_released) and its name handed back for removal. A filing
+-- (document_object_problem) locks the same row for share and treats a marked
+-- object as missing, so a decision and a filing never overlap: either the
+-- document stands and the object is kept, or the object is marked and can no
+-- longer be filed. A marked object whose removal failed stays unfileable and
+-- is handed back again by the next sweep.
+
+-- Marks the object at p_path (inside p_org's load p_load) for removal unless a
+-- document (live or archived) names it. True when the caller should remove it.
+create or replace function public.document_object_release(p_org uuid, p_load uuid, p_path text)
+returns boolean
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+begin
+  if p_org is null or p_load is null or p_path is null
+     or p_path !~ ('^' || p_org::text || '/' || p_load::text
+                   || '/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(pdf|jpg|png|heic|tif)$') then
+    return false;
+  end if;
+  perform 1 from storage.objects o where o.bucket_id = 'load-documents' and o.name = p_path for update;
+  if not found then
+    return false;
+  end if;
+  -- A new statement after the lock: sees a filing that committed while this call waited.
+  if exists (select 1 from public.load_documents d where d.file_path = p_path) then
+    return false;
+  end if;
+  update storage.objects o
+     set metadata = coalesce(o.metadata, '{}'::jsonb) || pg_catalog.jsonb_build_object('tms_released', pg_catalog.now())
+   where o.bucket_id = 'load-documents' and o.name = p_path;
+  return true;
+end;
+$$;
+
+-- The sweep of one load's folder, run when an upload of that load starts or
+-- is confirmed (office or driver link): at most p_limit (1..100) objects under
+-- <p_org>/<p_load>/ that are older than two hours (a signed upload URL's
+-- term) and that no document names, oldest first, each marked as
+-- document_object_release marks it. Rows another call holds are skipped.
+-- Returns their names for removal.
+create or replace function public.document_objects_sweep(p_org uuid, p_load uuid, p_limit int)
+returns setof text
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_name text;
+begin
+  if p_org is null or p_load is null then
+    return;
+  end if;
+  for v_name in
+    select o.name
+      from storage.objects o
+     where o.bucket_id = 'load-documents'
+       and o.name like (p_org::text || '/' || p_load::text || '/%')
+       and o.created_at < pg_catalog.now() - interval '2 hours'
+       and not exists (select 1 from public.load_documents d where d.file_path = o.name)
+     order by o.created_at, o.name
+     limit least(greatest(coalesce(p_limit, 20), 1), 100)
+       for update of o skip locked
+  loop
+    if not exists (select 1 from public.load_documents d where d.file_path = v_name) then
+      update storage.objects o
+         set metadata = coalesce(o.metadata, '{}'::jsonb) || pg_catalog.jsonb_build_object('tms_released', pg_catalog.now())
+       where o.bucket_id = 'load-documents' and o.name = v_name and not (coalesce(o.metadata, '{}'::jsonb) ? 'tms_released');
+      return next v_name;
+    end if;
+  end loop;
+end;
+$$;
+
+revoke all on function public.document_object_problem(uuid, uuid, text, bigint, text) from public, anon, authenticated;
+revoke all on function public.document_add(uuid, uuid, uuid, text, text, text, bigint, text) from public, anon, authenticated;
+revoke all on function public.document_review(uuid, uuid, timestamptz, text, text) from public, anon;
+revoke all on function public.document_archive(uuid, uuid, timestamptz) from public, anon;
+revoke all on function public.upload_link_issue(uuid, uuid, text) from public, anon;
+revoke all on function public.upload_link_revoke(uuid, uuid) from public, anon;
+revoke all on function public.upload_link_resolve(text) from public, anon, authenticated;
+revoke all on function public.upload_link_add_document(text, text, text, text, bigint, text) from public, anon, authenticated;
+revoke all on function public.upload_link_start(text) from public, anon, authenticated;
+revoke all on function public.document_object_release(uuid, uuid, text) from public, anon, authenticated;
+revoke all on function public.document_objects_sweep(uuid, uuid, int) from public, anon, authenticated;
+grant execute on function public.upload_link_start(text) to service_role;
+grant execute on function public.document_object_release(uuid, uuid, text) to service_role;
+grant execute on function public.document_objects_sweep(uuid, uuid, int) to service_role;
+grant execute on function public.document_add(uuid, uuid, uuid, text, text, text, bigint, text) to service_role;
+grant execute on function public.document_review(uuid, uuid, timestamptz, text, text) to authenticated;
+grant execute on function public.document_archive(uuid, uuid, timestamptz) to authenticated;
+grant execute on function public.upload_link_issue(uuid, uuid, text) to authenticated;
+grant execute on function public.upload_link_revoke(uuid, uuid) to authenticated;
+grant execute on function public.upload_link_resolve(text) to service_role;
+grant execute on function public.upload_link_add_document(text, text, text, text, bigint, text) to service_role;
+
+-- 10.4 load_document_list: the documents of a load with the names of who
+-- uploaded and who reviewed them (the load card's Documents section, the
+-- Unconfirmed uploads queue). Owner rights like load_event_list: the names of
+-- current and former members come from room_actor_name, which a loads viewer
+-- may not read through profiles; gated on module_org_ids('loads'). A driver
+-- link upload has no uploader (uploaded_by_name null; the source says who).
+-- load_archived_at is the load's archived_at: the queue lists only documents
+-- of live loads (Phase 4 review, ruling 3), filtered in the read so its pages
+-- and count agree.
+create view public.load_document_list with (security_invoker = false, security_barrier = true) as
+select
+  d.id,
+  d.organization_id,
+  d.load_id,
+  d.kind,
+  d.file_path,
+  d.original_name,
+  d.size_bytes,
+  d.mime,
+  d.source,
+  d.upload_link_id,
+  d.review_status,
+  d.review_note,
+  d.reviewed_by,
+  d.reviewed_at,
+  d.uploaded_by,
+  d.archived_at,
+  d.created_at,
+  d.updated_at,
+  public.room_actor_name(d.organization_id, d.uploaded_by) as uploaded_by_name,
+  public.room_actor_name(d.organization_id, d.reviewed_by) as reviewed_by_name,
+  l.archived_at as load_archived_at
+from public.load_documents d
+join public.loads l on l.organization_id = d.organization_id and l.id = d.load_id
+where d.organization_id in (select public.module_org_ids('loads'));
+
+revoke all on table public.load_document_list from public, anon, authenticated;
+grant select on table public.load_document_list to authenticated, service_role;
+
+-- 10.5 Self-tests of section 10.
+
+do $$
+declare
+  f text;
+  r text;
+  v_org uuid;
+  v_customer uuid;
+  v_load uuid;
+  v_link uuid;
+  v_hash text := pg_catalog.repeat('ab', 32);
+  v_code text;
+begin
+  -- Grants: the office functions for authenticated, document_add and the link functions for service_role, the helper for nobody.
+  foreach f in array array['public.document_review(uuid, uuid, timestamptz, text, text)',
+                           'public.document_archive(uuid, uuid, timestamptz)', 'public.upload_link_issue(uuid, uuid, text)',
+                           'public.upload_link_revoke(uuid, uuid)'] loop
+    if has_function_privilege('anon', f, 'execute') or not has_function_privilege('authenticated', f, 'execute') then
+      raise exception '0008 documents: wrong execute grants on %', f;
+    end if;
+  end loop;
+  foreach f in array array['public.document_add(uuid, uuid, uuid, text, text, text, bigint, text)', 'public.upload_link_resolve(text)',
+                           'public.upload_link_add_document(text, text, text, text, bigint, text)', 'public.upload_link_start(text)',
+                           'public.document_object_release(uuid, uuid, text)', 'public.document_objects_sweep(uuid, uuid, int)'] loop
+    if has_function_privilege('anon', f, 'execute') or has_function_privilege('authenticated', f, 'execute')
+       or not has_function_privilege('service_role', f, 'execute') then
+      raise exception '0008 documents: % must be service_role only', f;
+    end if;
+  end loop;
+  if has_function_privilege('anon', 'public.document_object_problem(uuid, uuid, text, bigint, text)', 'execute')
+     or has_function_privilege('authenticated', 'public.document_object_problem(uuid, uuid, text, bigint, text)', 'execute') then
+    raise exception '0008 documents: a client may execute document_object_problem';
+  end if;
+  if exists (
+    select 1 from pg_proc p
+     where p.pronamespace = 'public'::regnamespace
+       and p.proname in ('document_object_problem', 'document_add', 'document_review', 'document_archive', 'upload_link_issue',
+                         'upload_link_revoke', 'upload_link_resolve', 'upload_link_add_document', 'upload_link_start',
+                         'document_object_release', 'document_objects_sweep')
+       and not (p.prosecdef and 'search_path=""' = any (coalesce(p.proconfig, array[]::text[])))
+  ) then
+    raise exception '0008 documents: a function is not security definer with search_path = ''''';
+  end if;
+
+  -- Tables: no client write; the link's token_hash unreadable, its other columns readable.
+  foreach f in array array['public.load_documents', 'public.load_upload_links'] loop
+    if has_table_privilege('authenticated', f, 'insert,update,delete,truncate,references,trigger')
+       or has_any_column_privilege('authenticated', f, 'insert,update') then
+      raise exception '0008 documents: authenticated may write %', f;
+    end if;
+  end loop;
+  if has_column_privilege('authenticated', 'public.load_upload_links', 'token_hash', 'select')
+     or has_table_privilege('authenticated', 'public.load_upload_links', 'select') then
+    raise exception '0008 documents: authenticated may read load_upload_links.token_hash';
+  end if;
+  foreach r in array array['id', 'organization_id', 'load_id', 'expires_at', 'revoked_at', 'uploads_count', 'created_by', 'archived_at', 'created_at', 'updated_at'] loop
+    if not has_column_privilege('authenticated', 'public.load_upload_links', r, 'select') then
+      raise exception '0008 documents: authenticated cannot read load_upload_links.%', r;
+    end if;
+  end loop;
+  if not exists (select 1 from pg_attribute a where a.attrelid = 'public.load_list'::regclass and a.attname = 'pod_state' and not a.attisdropped) then
+    raise exception '0008 documents: load_list lacks pod_state';
+  end if;
+  -- The document list: read-only, owner rights with a barrier, organization_id exposed, nothing for anon.
+  if has_table_privilege('anon', 'public.load_document_list', 'select,insert,update,delete')
+     or has_table_privilege('authenticated', 'public.load_document_list', 'insert,update,delete,truncate,references,trigger')
+     or not has_table_privilege('authenticated', 'public.load_document_list', 'select')
+     or not exists (
+       select 1 from pg_class c
+        where c.oid = 'public.load_document_list'::regclass and c.relkind = 'v'
+          and 'security_barrier=true' = any (c.reloptions)
+          and 'security_invoker=false' = any (c.reloptions)) then
+    raise exception '0008 documents: load_document_list must be a read-only owner-rights view with a barrier';
+  end if;
+
+  -- Behaviour without a session: the office functions see nothing; the link functions follow the link's rules.
+  insert into public.organizations (name, timezone) values ('0008 documents self-test', 'America/Chicago') returning id into v_org;
+  insert into public.customers (organization_id, name) values (v_org, 'Self-test customer') returning id into v_customer;
+  insert into public.loads (organization_id, customer_id) values (v_org, v_customer) returning id into v_load;
+  begin
+    perform public.upload_link_issue(v_org, v_load, v_hash);
+    raise exception '0008 documents: upload_link_issue ran without a session';
+  exception when others then
+    if sqlerrm <> 'not_found' then
+      raise;
+    end if;
+  end;
+  insert into public.load_upload_links (organization_id, load_id, token_hash, expires_at)
+  values (v_org, v_load, v_hash, now() + interval '14 days') returning id into v_link;
+  if (select count(*) from public.upload_link_resolve(v_hash)) <> 1
+     or (select x.uploads_left from public.upload_link_resolve(v_hash) x) <> 30
+     or (select count(*) from public.upload_link_resolve(pg_catalog.repeat('cd', 32))) <> 0
+     or (select count(*) from public.upload_link_resolve(null)) <> 0 then
+    raise exception '0008 documents: upload_link_resolve does not find exactly the live link';
+  end if;
+  -- A second live link of the same load is refused by the partial unique index.
+  begin
+    insert into public.load_upload_links (organization_id, load_id, token_hash, expires_at)
+    values (v_org, v_load, pg_catalog.repeat('ef', 32), now() + interval '14 days');
+    raise exception '0008 documents: two live links of one load';
+  exception when unique_violation then
+    null;
+  end;
+  -- Starts are counted on the link and refused past 60 (ruling 1).
+  perform public.upload_link_start(v_hash);
+  if (select k.starts_count from public.load_upload_links k where k.id = v_link) <> 1 then
+    raise exception '0008 documents: upload_link_start did not count the start';
+  end if;
+  update public.load_upload_links set starts_count = 60 where id = v_link;
+  begin
+    perform public.upload_link_start(v_hash);
+    v_code := 'none';
+  exception when others then
+    v_code := sqlerrm;
+  end;
+  if v_code <> 'link_full' or (select k.starts_count from public.load_upload_links k where k.id = v_link) <> 60 then
+    raise exception '0008 documents: the 61st start answered %', v_code;
+  end if;
+  update public.load_upload_links set starts_count = 0 where id = v_link;
+  -- The release and the sweep touch nothing outside the room's load folder.
+  if public.document_object_release(v_org, v_load, v_org::text || '/' || v_customer::text || '/' || gen_random_uuid()::text || '.pdf')
+     or public.document_object_release(v_org, v_load, v_org::text || '/' || v_load::text || '/' || gen_random_uuid()::text || '.pdf')
+     or exists (select 1 from public.document_objects_sweep(v_org, v_load, 20)) then
+    raise exception '0008 documents: document_object_release or document_objects_sweep released a missing object';
+  end if;
+  -- The link's refusals come before any look at the file.
+  update public.load_upload_links set uploads_count = 30 where id = v_link;
+  if (select count(*) from public.upload_link_resolve(v_hash)) <> 0 then
+    raise exception '0008 documents: a full link resolves';
+  end if;
+  begin
+    perform public.upload_link_add_document(v_hash, 'pod', 'x', 'pod.pdf', 10, 'application/pdf');
+    v_code := 'none';
+  exception when others then
+    v_code := sqlerrm;
+  end;
+  if v_code <> 'link_full' then
+    raise exception '0008 documents: a full link answered %', v_code;
+  end if;
+  update public.load_upload_links set uploads_count = 0, expires_at = now() + interval '1 second', created_at = now() - interval '1 day' where id = v_link;
+  update public.load_upload_links set expires_at = now() - interval '1 second' where id = v_link;
+  foreach r in array array['expired', 'revoked', 'cancelled', 'unknown'] loop
+    if r = 'revoked' then
+      update public.load_upload_links set expires_at = now() + interval '1 day', revoked_at = now() where id = v_link;
+    elsif r = 'cancelled' then
+      update public.load_upload_links set revoked_at = null where id = v_link;
+      update public.loads set status = 'cancelled', cancelled_at = now() where id = v_load;
+    end if;
+    if (select count(*) from public.upload_link_resolve(case when r = 'unknown' then pg_catalog.repeat('00', 32) else v_hash end)) <> 0 then
+      raise exception '0008 documents: a % link resolves', r;
+    end if;
+    begin
+      perform public.upload_link_add_document(case when r = 'unknown' then pg_catalog.repeat('00', 32) else v_hash end,
+                                              'pod', 'x', 'pod.pdf', 10, 'application/pdf');
+      v_code := 'none';
+    exception when others then
+      v_code := sqlerrm;
+    end;
+    if v_code <> 'link_inactive' then
+      raise exception '0008 documents: a % link answered %', r, v_code;
+    end if;
+    begin
+      perform public.upload_link_start(case when r = 'unknown' then pg_catalog.repeat('00', 32) else v_hash end);
+      v_code := 'none';
+    exception when others then
+      v_code := sqlerrm;
+    end;
+    if v_code <> 'link_inactive' then
+      raise exception '0008 documents: a start on a % link answered %', r, v_code;
+    end if;
+  end loop;
+  -- A path outside the link's load is refused before storage is read.
+  if public.document_object_problem(v_org, v_load, v_org::text || '/' || v_customer::text || '/' || gen_random_uuid()::text || '.pdf', 10, 'application/pdf') <> 'invalid_input'
+     or public.document_object_problem(v_org, v_load, v_org::text || '/' || v_load::text || '/' || gen_random_uuid()::text || '.png', 10, 'application/pdf') <> 'invalid_input'
+     or public.document_object_problem(v_org, v_load, v_org::text || '/' || v_load::text || '/' || gen_random_uuid()::text || '.pdf', 26214401, 'application/pdf') <> 'file_too_large'
+     or public.document_object_problem(v_org, v_load, v_org::text || '/' || v_load::text || '/' || gen_random_uuid()::text || '.pdf', 10, 'application/pdf') <> 'document_file_missing' then
+    raise exception '0008 documents: document_object_problem does not judge path, type, size and existence';
+  end if;
+  delete from public.load_upload_links where organization_id = v_org;
   delete from public.load_status_events where organization_id = v_org;
   delete from public.organizations where id = v_org;
 end $$;

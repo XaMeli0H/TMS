@@ -19,6 +19,7 @@
 // Each user is { id, db } where db is a supabase client signed in as that user.
 
 import { execFileSync } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { publishedPort, resolveStack, stackMismatch } from "./lib/local-stack.ts";
 
 /**
@@ -31,6 +32,7 @@ export const OWNER_RIGHTS_VIEWS = {
   load_list: { reason: "a loads viewer needs the customer, places, crew and member names of a load without the rights of those modules; gated on module_org_ids('loads')", qaCase: "loadViewsCase" },
   load_stop_list: { reason: "the stops of a load with their place names and zones for any loads viewer; gated on module_org_ids('loads')", qaCase: "loadViewsCase" },
   load_event_list: { reason: "status history with the names of current and former members (room_actor_name); gated on module_org_ids('loads')", qaCase: "loadEventNamesCase" },
+  load_document_list: { reason: "a load's documents with the names of who uploaded and who reviewed them (room_actor_name); gated on module_org_ids('loads')", qaCase: "documentFunctionsCase" },
   live_truck_list: { reason: "the live map joins trucks, positions, drivers, hours and loads for any dispatch viewer; gated per room on module_org_ids('dispatch')", qaCase: "liveTruckListCase" },
 };
 
@@ -153,6 +155,15 @@ export const CASES = [
   { table: "loads", module: "loads", custom: loadStopSearchCase },
   { table: "trucks", module: "trucks", custom: unitVinCase },
   // ── end Fix wave D ──
+  // ── Phase 4 Task 1: load documents and the driver upload link (last: sweep() walks the cases in reverse, so documents go before links, links before loads) ──
+  { table: "load_upload_links", module: "loads", custom: uploadLinksCase, sweep: true },
+  { table: "load_documents", module: "loads", custom: documentFunctionsCase, sweep: true },
+  // ── end Phase 4 Task 1 ──
+  // ── Phase 4 Task 5: revoking a driver link; the driver link limiter (service key only) ──
+  // No sweep flag: the links live in a table the Task 1 case already sweeps (documents before links).
+  { table: "load_upload_links", module: "loads", custom: uploadLinkRevokeCase },
+  { table: "upload_link_attempts", module: null, custom: uploadLinkAttemptsCase },
+  // ── end Phase 4 Task 5 ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -527,6 +538,9 @@ const AUDIT_FAMILIES = [
   { entity: "member", action: "member.updated", module: "admin" },
   { entity: "organization", action: "organization.updated", module: "admin" },
   { entity: "telematics_connection", action: "update", module: "admin" },
+  // Phase 4 Task 5: the driver upload link's issue and revoke (src/lib/actions/upload-links.ts).
+  { entity: "load_upload_link", action: "issue", module: "loads" },
+  { entity: "load_upload_link", action: "revoke", module: "loads" },
 ];
 /** A refusal whose message is exactly the stable code `want`. */
 function auditRefused(res, want) {
@@ -2325,7 +2339,10 @@ async function loadDocumentsCase(ctx) {
   await loadFixtures(ctx);
   const { A, u } = ctx;
   const load = loadFx[A].load;
-  await appendOnlyChecks(ctx, "load_documents", { organization_id: A, load_id: load, kind: "bol", file_path: `${A}/${load}/bol.pdf`, uploaded_by: u.ownerA.id }, { review_status: "accepted" });
+  await appendOnlyChecks(ctx, "load_documents", {
+    organization_id: A, load_id: load, kind: "bol", file_path: `${A}/${load}/${randomUUID()}.pdf`, original_name: "bol.pdf", size_bytes: 1200,
+    mime: "application/pdf", uploaded_by: u.ownerA.id,
+  }, { review_status: "rejected", review_note: "forged" });
 }
 
 // The counters belong to next_load_number(): no client role reads or writes
@@ -2352,9 +2369,10 @@ async function loadCountersCase(ctx) {
 }
 
 // Item 5: the private bucket load-documents. Policies on storage.objects read
-// the first folder of the path as the room: read with loads view, upload with
-// loads edit, no update or delete for clients, nothing for anon. Malformed
-// paths are refused, never a server error.
+// the first folder of the path as the room: read with loads view; no insert,
+// update or delete for any client (Phase 4 review, ruling 1: objects come only
+// through upload URLs the server signs with the service key); nothing for
+// anon. Malformed paths are refused, never a server error.
 async function loadStorageCase(ctx) {
   const { svc, anon, A, B, u, check } = ctx;
   await loadFixtures(ctx);
@@ -2413,13 +2431,24 @@ async function loadStorageCase(ctx) {
       const pub = await fetch(st(anon).getPublicUrl(seeded).data.publicUrl);
       if (pub.ok) throw new Error(`public URL answered ${pub.status}`);
     });
-    await check("owner A uploads into A's folder", async () => {
-      const r = await upload(u.ownerA.db, `${A}/${load}/rate-con.pdf`);
-      if (r.error) throw new Error(r.error.message);
+    await check("no client uploads into A's folder, not even owner A or the platform admin (ruling 1)", async () => {
+      for (const db of [u.ownerA.db, u.adminA.db, u.platform.db, u.viewerA.db, u.memberA.db]) refused(await upload(db, `${A}/${load}/${randomUUID()}.pdf`));
+      if ((await listed(svc, `${A}/${load}`)) !== 0) throw new Error("an object was written");
     });
-    await check("viewer A (view only) and member A cannot upload into A's folder", async () => {
-      refused(await upload(u.viewerA.db, `${A}/${load}/viewer.pdf`));
-      refused(await upload(u.memberA.db, `${A}/${load}/member.pdf`));
+    await check("no client signs an upload URL; one signed by the service key takes one upload of an allowed type", async () => {
+      for (const db of [u.ownerA.db, u.platform.db, anon]) refused(await st(db).createSignedUploadUrl(`${A}/${load}/${randomUUID()}.pdf`));
+      const path = `${A}/${load}/${randomUUID()}.pdf`;
+      const signed = await st(svc).createSignedUploadUrl(path);
+      if (signed.error) throw new Error(signed.error.message);
+      const html = await fetch(signed.data.signedUrl, { method: "PUT", headers: { "content-type": "text/html" }, body: "<html></html>" });
+      if (html.ok) throw new Error("an html upload was taken");
+      const put = await fetch(signed.data.signedUrl, { method: "PUT", headers: { "content-type": "application/pdf" }, body: "%PDF-1.7\n% signed\n" });
+      if (!put.ok) throw new Error(`signed upload answered ${put.status}`);
+      made.push(path);
+      const again = await fetch(signed.data.signedUrl, { method: "PUT", headers: { "content-type": "application/pdf" }, body: "%PDF-1.7\n% again\n" });
+      if (again.ok) throw new Error("the signed URL overwrote the object");
+      const info = await st(svc).info(path);
+      if (info.error || info.data.contentType !== "application/pdf" || info.data.size !== 18) throw new Error(JSON.stringify(info.data ?? info.error));
     });
     await check("owner A, an editor of A, cannot upload into room B's folder", async () => {
       refused(await upload(u.ownerA.db, `${B}/${loadFx[B].load}/evil.pdf`));
@@ -5352,3 +5381,556 @@ async function unitVinCase(ctx) {
   }
 }
 // ── end Fix wave D ──
+
+// ── Phase 4 Task 1: load documents and the driver upload link ──────────────
+// Migration 0008 section 10. Clients write documents and links only through
+// document_review, document_archive and upload_link_issue, each checking room
+// and right itself (archive, issue: loads edit; review: accounting edit);
+// document_add is the service key's, with the acting user as an argument whose
+// room and right it checks (ruling 1); the path without a session
+// (upload_link_resolve, upload_link_add_document) is the service key's alone. No client reads
+// load_upload_links.token_hash. A link stops working when revoked (a new link
+// revokes the previous one), expired, at 30 files, or when its load is
+// cancelled or billed.
+
+const DOC_BUCKET = "load-documents";
+const docPdf = () => new Blob(["%PDF-1.7\n% qa-rls document\n"], { type: "application/pdf" });
+const docHash = (token) => createHash("sha256").update(token, "utf8").digest("hex");
+const docToken = () => randomBytes(32).toString("base64url");
+
+/** A refusal raised by a section 10 function: P0001 with the code as the message (forbidden: 42501). */
+function docRefused(res, code) {
+  if (!res.error) throw new Error(`expected ${code}, got success ${JSON.stringify(res.data)}`);
+  const want = code === "forbidden" ? "42501" : "P0001";
+  if (res.error.code !== want || res.error.message !== code) throw new Error(`expected ${code}, got ${res.error.code} ${res.error.message}`);
+}
+function docOk(res, what) {
+  if (res.error) throw new Error(`${what}: ${res.error.code} ${res.error.message}`);
+  return res.data;
+}
+
+/** Puts a small PDF at <org>/<load>/<uuid>.pdf with the service key; returns its path and size. */
+async function docObject(ctx, made, org, load) {
+  const path = `${org}/${load}/${randomUUID()}.pdf`;
+  const blob = docPdf();
+  const r = await ctx.svc.storage.from(DOC_BUCKET).upload(path, blob, { contentType: "application/pdf" });
+  if (r.error) throw new Error(`svc upload ${path}: ${r.error.message}`);
+  made.push(path);
+  return { path, size: blob.size };
+}
+
+/** document_add as the service key on behalf of `actor` (a user id); `db` is the client making the call. */
+const docAddAs = (db, actor, org, load, obj, extra = {}) =>
+  db.rpc("document_add", {
+    p_org: org, p_actor: actor, p_load_id: load, p_kind: "pod", p_file_path: obj.path, p_original_name: "pod.pdf", p_size_bytes: obj.size, p_mime: "application/pdf", ...extra,
+  });
+const docAdd = (ctx, user, org, load, obj, extra = {}) => docAddAs(ctx.svc, user.id, org, load, obj, extra);
+const docRow = async (ctx, id) => loadMust(await ctx.svc.from("load_documents").select("*").eq("id", id).single(), "read document");
+const docReview = async (ctx, db, id, decision, note = null, org = ctx.A) =>
+  db.rpc("document_review", { p_org: org, p_document_id: id, p_expected_updated_at: (await docRow(ctx, id)).updated_at, p_decision: decision, p_note: note });
+const docArchive = async (ctx, db, id, org = ctx.A) =>
+  db.rpc("document_archive", { p_org: org, p_document_id: id, p_expected_updated_at: (await docRow(ctx, id)).updated_at });
+const linkIssue = (db, org, load, hash) => db.rpc("upload_link_issue", { p_org: org, p_load_id: load, p_token_hash: hash });
+const linkResolve = (db, hash) => db.rpc("upload_link_resolve", { p_token_hash: hash });
+const linkStart = (db, hash) => db.rpc("upload_link_start", { p_token_hash: hash });
+const objRelease = (db, org, load, path) => db.rpc("document_object_release", { p_org: org, p_load: load, p_path: path });
+const objSweep = (db, org, load, limit = 20) => db.rpc("document_objects_sweep", { p_org: org, p_load: load, p_limit: limit });
+/** Moves an object's created_at back by `hours` (the sweep takes objects older than two hours). */
+const docAge = (path, hours) =>
+  catalogSql(`update storage.objects set created_at = now() - interval '${Number(hours)} hours' where bucket_id = '${DOC_BUCKET}' and name = '${path}'`);
+const docReleased = (path) =>
+  catalogSql(`select coalesce(metadata ? 'tms_released', false) from storage.objects where bucket_id = '${DOC_BUCKET}' and name = '${path}'`);
+const linkAdd = (db, hash, obj, extra = {}) =>
+  db.rpc("upload_link_add_document", { p_token_hash: hash, p_kind: "bol", p_file_path: obj.path, p_original_name: "IMG_0001.pdf", p_size_bytes: obj.size, p_mime: "application/pdf", ...extra });
+const LINK_COLUMNS = "id, organization_id, load_id, expires_at, revoked_at, uploads_count, created_by, archived_at, created_at, updated_at";
+
+/** Issues a link for `load` as owner A; returns { token, hash, id }. */
+async function docIssue(ctx, load) {
+  const token = docToken();
+  const hash = docHash(token);
+  const rows = docOk(await linkIssue(ctx.u.ownerA.db, ctx.A, load, hash), "upload_link_issue");
+  return { token, hash, id: rows[0].link_id, expires_at: rows[0].expires_at };
+}
+
+/** A new load of room A walked to delivered and billed as `to` (owner A holds accounting edit). */
+async function docBilledLoad(ctx, to) {
+  const id = await ltNew(ctx);
+  await ltWalk(ctx, id, 6);
+  ltOk(await ltBilling(ctx, id, "ready_to_bill", null, ctx.u.ownerA.db), "ready_to_bill");
+  if (to === "billed") ltOk(await ltBilling(ctx, id, "billed", null, ctx.u.ownerA.db), "billed");
+  return id;
+}
+
+async function documentFunctionsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none } = ctx.expect;
+  await loadFixtures(ctx);
+  const load = loadFx[A].load;
+  const loadB = loadFx[B].load;
+  const made = [];
+  try {
+    // load_list's room gate needs a session: pod_state is read as owner A.
+    const podOf = async (id) => loadMust(await u.ownerA.db.from("load_list").select("pod_state").eq("organization_id", A).eq("id", id).single(), "pod_state").pod_state;
+    const first = await docObject(ctx, made, A, load);
+    let docId;
+    await check("pod_state is none before any POD", async () => {
+      if ((await podOf(load)) !== "none") throw new Error(await podOf(load));
+    });
+    await check("no client may call document_add, not even owner A or the platform admin (ruling 1)", async () => {
+      for (const db of [u.ownerA.db, u.platform.db, u.viewerA.db, anon]) denied(await docAddAs(db, u.ownerA.id, A, load, first));
+      if ((await svc.from("load_documents").select("id").eq("file_path", first.path)).data.length !== 0) throw new Error("a client filed a document");
+    });
+    await check("owner A adds an office document: pending, source office, uploader owner A, size and type as given", async () => {
+      docId = docOk(await docAdd(ctx, u.ownerA, A, load, first), "document_add");
+      const d = await docRow(ctx, docId);
+      if (d.source !== "office" || d.uploaded_by !== u.ownerA.id || d.review_status !== "pending" || d.size_bytes !== first.size
+          || d.mime !== "application/pdf" || d.original_name !== "pod.pdf" || d.upload_link_id !== null || d.organization_id !== A) {
+        throw new Error(JSON.stringify(d));
+      }
+      if ((await podOf(load)) !== "pending") throw new Error("pod_state is not pending");
+    });
+    await check("as a loads viewer (view only) the add is forbidden", async () => docRefused(await docAdd(ctx, u.viewerA, A, load, await docObject(ctx, made, A, load)), "forbidden"));
+    await check("as a member without loads, owner B (as room A or as room B), or no user, the add is not_found", async () => {
+      const obj = await docObject(ctx, made, A, load);
+      docRefused(await docAdd(ctx, u.memberA, A, load, obj), "not_found");
+      docRefused(await docAdd(ctx, u.ownerB, A, load, obj), "not_found");
+      docRefused(await docAdd(ctx, u.ownerB, B, load, obj), "not_found");
+      docRefused(await docAddAs(svc, null, A, load, obj), "not_found");
+      docRefused(await docAddAs(svc, randomUUID(), A, load, obj), "not_found");
+    });
+    await check("as the platform admin (not a member of A) the add is taken", async () => {
+      const id = docOk(await docAdd(ctx, u.platform, A, load, await docObject(ctx, made, A, load)), "platform add");
+      if ((await docRow(ctx, id)).uploaded_by !== u.platform.id) throw new Error("uploader is not the platform admin");
+      docOk(await docArchive(ctx, u.ownerA.db, id), "archive the platform admin's file");
+    });
+    await check("owner B cannot file a document of room B under room A's path, nor A's object under B", async () => {
+      docRefused(await docAdd(ctx, u.ownerB, B, loadB, await docObject(ctx, made, A, load)), "invalid_input");
+      docRefused(await docAdd(ctx, u.ownerA, A, load, await docObject(ctx, made, B, loadB)), "invalid_input");
+    });
+    await check("the object must exist, match the size, the type and the load; one row per path; known kinds only", async () => {
+      docRefused(await docAdd(ctx, u.ownerA, A, load, { path: `${A}/${load}/${randomUUID()}.pdf`, size: 10 }), "document_file_missing");
+      const obj = await docObject(ctx, made, A, load);
+      docRefused(await docAdd(ctx, u.ownerA, A, load, { ...obj, size: obj.size + 1 }), "invalid_input");
+      docRefused(await docAdd(ctx, u.ownerA, A, load, obj, { p_mime: "image/png" }), "invalid_input");
+      docRefused(await docAdd(ctx, u.ownerA, A, load, obj, { p_kind: "invoice" }), "invalid_choice");
+      docRefused(await docAdd(ctx, u.ownerA, A, load, obj, { p_original_name: "   " }), "invalid_input");
+      docRefused(await docAdd(ctx, u.ownerA, A, loadFx[A].stopLoads[0], obj), "invalid_input");
+      docRefused(await docAdd(ctx, u.ownerA, A, load, { ...first, size: first.size }), "conflict");
+    });
+    await check("the type storage recorded must be the type given (ruling 1): PNG bytes recorded as JPEG at a .png path are refused", async () => {
+      const path = `${A}/${load}/${randomUUID()}.png`;
+      const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
+      const r = await svc.storage.from(DOC_BUCKET).upload(path, bytes, { contentType: "image/jpeg" });
+      if (r.error) throw new Error(r.error.message);
+      made.push(path);
+      const recorded = catalogSql(`select metadata ->> 'mimetype' from storage.objects where bucket_id = '${DOC_BUCKET}' and name = '${path}'`);
+      if (recorded !== "image/jpeg") throw new Error(`storage recorded ${recorded}`);
+      docRefused(await docAdd(ctx, u.ownerA, A, load, { path, size: bytes.length }, { p_mime: "image/png" }), "invalid_input");
+    });
+    await check("load_document_list names the uploader for the room's loads viewers only", async () => {
+      const r = loadMust(await u.viewerA.db.from("load_document_list").select("id, uploaded_by_name, reviewed_by_name, source, load_archived_at").eq("organization_id", A).eq("id", docId).single(), "list row");
+      const name = loadMust(await svc.from("profiles").select("full_name").eq("id", u.ownerA.id).single(), "profile").full_name;
+      if (r.uploaded_by_name !== name || r.reviewed_by_name !== null || r.source !== "office" || r.load_archived_at !== null) throw new Error(JSON.stringify(r));
+      rows(await u.ownerB.db.from("load_document_list").select("id").eq("id", docId), 0);
+      rows(await u.memberA.db.from("load_document_list").select("id").eq("id", docId), 0);
+      none(await anon.from("load_document_list").select("id"));
+      denied(await u.ownerA.db.from("load_document_list").update({ review_status: "accepted" }).eq("id", docId), ["42501", "55000"]);
+    });
+    await check("owner B and a member without loads read none of A's documents; the viewer reads them", async () => {
+      rows(await u.ownerB.db.from("load_documents").select("id").eq("id", docId), 0);
+      rows(await u.memberA.db.from("load_documents").select("id").eq("id", docId), 0);
+      rows(await u.viewerA.db.from("load_documents").select("id").eq("organization_id", A).eq("id", docId), 1);
+      none(await anon.from("load_documents").select("id"));
+    });
+    await check("clients cannot write documents directly, not even the owner (42501)", async () => {
+      denied(await u.ownerA.db.from("load_documents").update({ review_status: "accepted", reviewed_at: new Date().toISOString() }).eq("id", docId));
+      denied(await u.ownerA.db.from("load_documents").update({ archived_at: new Date().toISOString() }).eq("id", docId));
+      denied(await u.ownerA.db.from("load_documents").delete().eq("id", docId));
+    });
+
+    await setMemberAAccess(ctx, { loads: "edit" });
+    await check("a loads editor without accounting cannot review: forbidden; neither can the viewer", async () => {
+      docRefused(await docReview(ctx, u.memberA.db, docId, "accepted"), "forbidden");
+      docRefused(await docReview(ctx, u.viewerA.db, docId, "accepted"), "forbidden");
+    });
+    await check("owner B cannot review A's document (not_found as room A or B)", async () => {
+      docRefused(await docReview(ctx, u.ownerB.db, docId, "accepted"), "not_found");
+      docRefused(await docReview(ctx, u.ownerB.db, docId, "accepted", null, B), "not_found");
+    });
+    await setMemberAAccess(ctx, { loads: "view", accounting: "edit" });
+    await check("accounting edit with loads view reviews: a rejection needs a reason of at most 500 characters", async () => {
+      docRefused(await docReview(ctx, u.memberA.db, docId, "rejected", "  "), "reason_required");
+      docRefused(await docReview(ctx, u.memberA.db, docId, "rejected", "x".repeat(501)), "review_note_too_long");
+      docRefused(await docReview(ctx, u.memberA.db, docId, "maybe"), "invalid_input");
+      const prev = docOk(await docReview(ctx, u.memberA.db, docId, "rejected", " Unsigned "), "reject");
+      const d = await docRow(ctx, docId);
+      if (prev !== "pending" || d.review_status !== "rejected" || d.review_note !== "Unsigned" || d.reviewed_by !== u.memberA.id || !d.reviewed_at) throw new Error(JSON.stringify(d));
+      if ((await podOf(load)) !== "none") throw new Error("a rejected POD still counts");
+    });
+    await check("a stale review is refused; a correction to accepted clears the reason", async () => {
+      const r = await u.memberA.db.rpc("document_review", { p_org: A, p_document_id: docId, p_expected_updated_at: "2001-01-01T00:00:00Z", p_decision: "accepted", p_note: null });
+      docRefused(r, "stale_record");
+      docOk(await docReview(ctx, u.memberA.db, docId, "accepted", "ignored"), "accept");
+      const d = await docRow(ctx, docId);
+      if (d.review_status !== "accepted" || d.review_note !== null) throw new Error(JSON.stringify(d));
+      if ((await podOf(load)) !== "accepted") throw new Error("pod_state is not accepted");
+    });
+    await setMemberAAccess(ctx, {});
+
+    await check("archive: the viewer is refused (forbidden), owner B not_found, the owner archives; then it is gone for review and archive", async () => {
+      docRefused(await docArchive(ctx, u.viewerA.db, docId), "forbidden");
+      docRefused(await docArchive(ctx, u.ownerB.db, docId), "not_found");
+      docOk(await docArchive(ctx, u.ownerA.db, docId), "archive");
+      const d = await docRow(ctx, docId);
+      if (!d.archived_at) throw new Error("not archived");
+      docRefused(await docArchive(ctx, u.ownerA.db, docId), "not_found");
+      docRefused(await docReview(ctx, u.ownerA.db, docId, "accepted"), "not_found");
+      if ((await podOf(load)) !== "none") throw new Error("an archived POD still counts");
+    });
+    await check("only the service key may release or sweep objects (review ruling 2)", async () => {
+      const obj = await docObject(ctx, made, A, load);
+      for (const db of [anon, u.ownerA.db, u.viewerA.db, u.platform.db, u.ownerB.db]) {
+        denied(await objRelease(db, A, load, obj.path));
+        denied(await objSweep(db, A, load));
+      }
+      if (docReleased(obj.path) !== "f") throw new Error("a client marked an object");
+    });
+    await check("a release keeps an object a document names, live or archived (ruling 2)", async () => {
+      if (docOk(await objRelease(svc, A, load, first.path), "release a filed object") !== false) throw new Error("a filed object was released");
+      if (docReleased(first.path) !== "f") throw new Error("a filed object was marked");
+    });
+    await check("a released object can no longer be filed, by the office or a driver link (ruling 2)", async () => {
+      const obj = await docObject(ctx, made, A, load);
+      if (docOk(await objRelease(svc, A, load, obj.path), "release") !== true) throw new Error("an unfiled object was not released");
+      if (docReleased(obj.path) !== "t") throw new Error("the object is not marked");
+      docRefused(await docAdd(ctx, u.ownerA, A, load, obj), "document_file_missing");
+      if (docOk(await objRelease(svc, A, load, `${A}/${load}/${randomUUID()}.pdf`), "release a missing object") !== false) throw new Error("a missing object was released");
+      if (docOk(await objRelease(svc, A, load, obj.path.replace(load, loadFx[A].stopLoads[0])), "release outside the load") !== false) throw new Error("a path outside the load was released");
+      if (docOk(await objRelease(svc, B, load, obj.path), "release as another room") !== false) throw new Error("another room released the object");
+    });
+    await check("the sweep hands back only the load's unfiled objects older than two hours, at most the batch (ruling 1)", async () => {
+      const old1 = await docObject(ctx, made, A, load);
+      const old2 = await docObject(ctx, made, A, load);
+      const fresh = await docObject(ctx, made, A, load);
+      const filedOld = await docObject(ctx, made, A, load);
+      docOk(await docAdd(ctx, u.ownerA, A, load, filedOld), "file the old one");
+      const otherLoad = await docObject(ctx, made, A, loadFx[A].stopLoads[0]);
+      for (const o of [old1, old2, filedOld, otherLoad]) docAge(o.path, 3);
+      docAge(fresh.path, 1);
+      const one = docOk(await objSweep(svc, A, load, 1), "sweep 1");
+      if (one.length !== 1) throw new Error(`batch of 1 gave ${JSON.stringify(one)}`);
+      const rest = docOk(await objSweep(svc, A, load), "sweep");
+      const got = new Set([...one, ...rest]);
+      for (const o of [old1, old2]) if (!got.has(o.path) || docReleased(o.path) !== "t") throw new Error(`old unfiled ${o.path} not swept`);
+      for (const o of [fresh, filedOld]) if (got.has(o.path) || docReleased(o.path) !== "f") throw new Error(`${o.path} was swept`);
+      if (got.has(otherLoad.path) || docReleased(otherLoad.path) !== "f") throw new Error("another load's object was swept");
+      rows(await objSweep(svc, B, load), 0);
+      docRefused(await docAdd(ctx, u.ownerA, A, load, old1), "document_file_missing");
+    });
+    await check("a billed load's documents: an accepted one cannot be removed, and no review changes (ruling 2: billing_started)", async () => {
+      const ready = await docBilledLoad(ctx, "ready_to_bill");
+      const id = docOk(await docAdd(ctx, u.ownerA, A, ready, await docObject(ctx, made, A, ready)), "add to a ready load");
+      const pending = docOk(await docAdd(ctx, u.ownerA, A, ready, await docObject(ctx, made, A, ready)), "second add");
+      docOk(await docReview(ctx, u.ownerA.db, id, "accepted"), "accept");
+      ltOk(await ltBilling(ctx, ready, "billed", null, u.ownerA.db), "billed");
+      docRefused(await docArchive(ctx, u.ownerA.db, id), "billing_started");
+      docRefused(await docReview(ctx, u.ownerA.db, id, "rejected", "after billing"), "billing_started");
+      docRefused(await docReview(ctx, u.ownerA.db, pending, "accepted"), "billing_started");
+      if ((await docRow(ctx, id)).review_status !== "accepted" || (await docRow(ctx, pending)).review_status !== "pending") throw new Error("a review changed");
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    if (made.length) await svc.storage.from(DOC_BUCKET).remove(made);
+  }
+}
+
+async function uploadLinksCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none } = ctx.expect;
+  await loadFixtures(ctx);
+  const made = [];
+  const T = "load_upload_links";
+  try {
+    const load = await ltNew(ctx);
+    let link;
+    await check("owner A issues a link: 14 days, no files, created by owner A; the token is not stored", async () => {
+      const before = Date.now();
+      link = await docIssue(ctx, load);
+      const row = loadMust(await svc.from(T).select("*").eq("id", link.id).single(), "read link");
+      const days = (Date.parse(row.expires_at) - before) / 86_400_000;
+      if (row.token_hash !== link.hash || row.uploads_count !== 0 || row.created_by !== u.ownerA.id || row.revoked_at !== null || days < 13.99 || days > 14.01) throw new Error(JSON.stringify(row));
+      if (JSON.stringify(row).includes(link.token)) throw new Error("the token is stored");
+    });
+    await check("a loads viewer cannot issue (forbidden); a member without loads, owner B and anon cannot either", async () => {
+      docRefused(await linkIssue(u.viewerA.db, A, load, docHash(docToken())), "forbidden");
+      docRefused(await linkIssue(u.memberA.db, A, load, docHash(docToken())), "not_found");
+      docRefused(await linkIssue(u.ownerB.db, A, load, docHash(docToken())), "not_found");
+      docRefused(await linkIssue(u.ownerB.db, B, load, docHash(docToken())), "not_found");
+      denied(await linkIssue(anon, A, load, docHash(docToken())));
+      docRefused(await linkIssue(u.ownerA.db, A, load, "not-a-hash"), "invalid_input");
+    });
+    await check("token_hash is unreadable by clients: named, through *, or filtered on", async () => {
+      denied(await u.ownerA.db.from(T).select("token_hash").eq("id", link.id));
+      denied(await u.ownerA.db.from(T).select("*").eq("id", link.id));
+      denied(await u.platform.db.from(T).select("id, token_hash").eq("id", link.id));
+      denied(await u.ownerA.db.from(T).select("id").eq("token_hash", link.hash));
+    });
+    await check("the other columns read for loads viewers of the room only", async () => {
+      rows(await u.ownerA.db.from(T).select(LINK_COLUMNS).eq("organization_id", A).eq("id", link.id), 1);
+      rows(await u.viewerA.db.from(T).select(LINK_COLUMNS).eq("organization_id", A).eq("id", link.id), 1);
+      rows(await u.memberA.db.from(T).select("id").eq("id", link.id), 0);
+      rows(await u.ownerB.db.from(T).select("id").eq("id", link.id), 0);
+      none(await anon.from(T).select("id"));
+    });
+    await check("clients cannot write links directly (42501)", async () => {
+      denied(await u.ownerA.db.from(T).insert({ organization_id: A, load_id: load, token_hash: docHash(docToken()), expires_at: new Date(Date.now() + 86_400_000).toISOString() }));
+      denied(await u.ownerA.db.from(T).update({ revoked_at: null, uploads_count: 0 }).eq("id", link.id));
+      denied(await u.ownerA.db.from(T).delete().eq("id", link.id));
+      denied(await svc.from(T).update({ organization_id: B }).eq("id", link.id));
+    });
+    await check("nobody but the service key may call upload_link_resolve, upload_link_start or upload_link_add_document", async () => {
+      const obj = await docObject(ctx, made, A, load);
+      for (const db of [anon, u.ownerA.db, u.viewerA.db, u.platform.db, u.ownerB.db]) {
+        denied(await linkResolve(db, link.hash));
+        denied(await linkStart(db, link.hash));
+        denied(await linkAdd(db, link.hash, obj));
+      }
+      const k = loadMust(await svc.from(T).select("starts_count").eq("id", link.id).single(), "starts");
+      if (k.starts_count !== 0) throw new Error(`a client counted a start: ${k.starts_count}`);
+      denied(await u.ownerA.db.from(T).select("starts_count").eq("id", link.id));
+      if ((await svc.from("load_documents").select("id").eq("file_path", obj.path)).data.length !== 0) throw new Error("a client filed a document");
+    });
+    await check("the service key resolves the live link with the carrier, load number and cities, and nothing else", async () => {
+      const r = docOk(await linkResolve(svc, link.hash), "resolve");
+      const loadRow = await ltRow(ctx, load);
+      const room = loadMust(await svc.from("organizations").select("name").eq("id", A).single(), "room").name;
+      const d = r[0];
+      if (r.length !== 1 || d.link_id !== link.id || d.load_id !== load || d.organization_id !== A || d.uploads_left !== 30 || d.carrier_name !== room
+          || d.load_number !== loadRow.load_number || d.pickup_city !== "Peoria" || d.pickup_state !== "IL" || d.delivery_city !== "Omaha" || d.delivery_state !== "NE") {
+        throw new Error(JSON.stringify(r));
+      }
+      const keys = Object.keys(d).sort().join(",");
+      if (keys !== "carrier_name,delivery_city,delivery_state,expires_at,link_id,load_id,load_number,organization_id,pickup_city,pickup_state,uploads_count,uploads_left") throw new Error(keys);
+      rows(await linkResolve(svc, docHash(docToken())), 0);
+    });
+    await check("an object without a recorded size or type is not a file (ruling 4: document_file_missing)", async () => {
+      for (const drop of ["size", "mimetype"]) {
+        const obj = await docObject(ctx, made, A, load);
+        catalogSql(`update storage.objects set metadata = metadata - '${drop}' where bucket_id = '${DOC_BUCKET}' and name = '${obj.path}'`);
+        docRefused(await linkAdd(svc, link.hash, obj), "document_file_missing");
+      }
+    });
+    await check("a driver upload files a pending driver_link document without an uploader and counts it", async () => {
+      const obj = await docObject(ctx, made, A, load);
+      const id = docOk(await linkAdd(svc, link.hash, obj), "add");
+      const d = await docRow(ctx, id);
+      if (d.source !== "driver_link" || d.uploaded_by !== null || d.upload_link_id !== link.id || d.review_status !== "pending" || d.kind !== "bol" || d.load_id !== load) throw new Error(JSON.stringify(d));
+      const k = loadMust(await svc.from(T).select("uploads_count").eq("id", link.id).single(), "count");
+      if (k.uploads_count !== 1) throw new Error(`count ${k.uploads_count}`);
+    });
+    await check("the driver cannot file a rate confirmation, another load's object, or a missing object", async () => {
+      docRefused(await linkAdd(svc, link.hash, await docObject(ctx, made, A, load), { p_kind: "rate_confirmation" }), "invalid_choice");
+      docRefused(await linkAdd(svc, link.hash, await docObject(ctx, made, A, loadFx[A].load)), "invalid_input");
+      docRefused(await linkAdd(svc, link.hash, await docObject(ctx, made, B, loadFx[B].load)), "invalid_input");
+      docRefused(await linkAdd(svc, link.hash, { path: `${A}/${load}/${randomUUID()}.pdf`, size: 10 }), "document_file_missing");
+    });
+    await check("the 30th file is taken, the 31st refused (link_full), and a full link no longer resolves", async () => {
+      loadMust(await svc.from(T).update({ uploads_count: 29 }).eq("id", link.id).select("id").single(), "set 29");
+      docOk(await linkAdd(svc, link.hash, await docObject(ctx, made, A, load)), "30th");
+      docRefused(await linkAdd(svc, link.hash, await docObject(ctx, made, A, load)), "link_full");
+      rows(await linkResolve(svc, link.hash), 0);
+      loadMust(await svc.from(T).update({ uploads_count: 1 }).eq("id", link.id).select("id").single(), "reset count");
+    });
+    await check("each start is counted on the link; the 60th is taken, the 61st refused (link_full, review ruling 1)", async () => {
+      const startsOf = async () => loadMust(await svc.from(T).select("starts_count").eq("id", link.id).single(), "starts").starts_count;
+      const before = await startsOf();
+      docOk(await linkStart(svc, link.hash), "start");
+      if ((await startsOf()) !== before + 1) throw new Error("the start was not counted");
+      loadMust(await svc.from(T).update({ starts_count: 59 }).eq("id", link.id).select("id").single(), "set 59");
+      docOk(await linkStart(svc, link.hash), "60th start");
+      docRefused(await linkStart(svc, link.hash), "link_full");
+      if ((await startsOf()) !== 60) throw new Error("a refused start was counted");
+      loadMust(await svc.from(T).update({ starts_count: 0, uploads_count: 30 }).eq("id", link.id).select("id").single(), "full link");
+      docRefused(await linkStart(svc, link.hash), "link_full");
+      loadMust(await svc.from(T).update({ uploads_count: 1 }).eq("id", link.id).select("id").single(), "reset");
+      docRefused(await linkStart(svc, docHash(docToken())), "link_inactive");
+      docRefused(await linkStart(svc, "not-a-hash"), "link_inactive");
+    });
+    await check("an expired link is refused (link_inactive) and does not resolve", async () => {
+      loadMust(await svc.from(T).update({ created_at: new Date(Date.now() - 20 * 86_400_000).toISOString(), expires_at: new Date(Date.now() - 1000).toISOString() }).eq("id", link.id).select("id").single(), "expire");
+      rows(await linkResolve(svc, link.hash), 0);
+      docRefused(await linkAdd(svc, link.hash, await docObject(ctx, made, A, load)), "link_inactive");
+      docRefused(await linkStart(svc, link.hash), "link_inactive");
+      loadMust(await svc.from(T).update({ expires_at: new Date(Date.now() + 86_400_000).toISOString() }).eq("id", link.id).select("id").single(), "unexpire");
+      rows(await linkResolve(svc, link.hash), 1);
+    });
+    let second;
+    await check("a new link revokes the previous one: the old token is refused, the new one works", async () => {
+      second = await docIssue(ctx, load);
+      const old = loadMust(await svc.from(T).select("revoked_at").eq("id", link.id).single(), "old");
+      if (!old.revoked_at) throw new Error("the previous link is not revoked");
+      rows(await linkResolve(svc, link.hash), 0);
+      docRefused(await linkAdd(svc, link.hash, await docObject(ctx, made, A, load)), "link_inactive");
+      rows(await linkResolve(svc, second.hash), 1);
+      const live = loadMust(await svc.from(T).select("id").eq("load_id", load).is("revoked_at", null), "live");
+      if (live.length !== 1 || live[0].id !== second.id) throw new Error(JSON.stringify(live));
+    });
+    await check("an unknown or malformed hash is refused like a dead link (link_inactive)", async () => {
+      const obj = await docObject(ctx, made, A, load);
+      docRefused(await linkAdd(svc, docHash(docToken()), obj), "link_inactive");
+      docRefused(await linkAdd(svc, "nonsense", obj), "link_inactive");
+    });
+    await check("a cancelled load's link is refused, and no new link is issued for it (load_cancelled)", async () => {
+      ltOk(await ltCancel(ctx, load), "cancel");
+      rows(await linkResolve(svc, second.hash), 0);
+      docRefused(await linkAdd(svc, second.hash, await docObject(ctx, made, A, load)), "link_inactive");
+      docRefused(await linkIssue(u.ownerA.db, A, load, docHash(docToken())), "load_cancelled");
+    });
+    await check("billing past ready_to_bill closes the link; a billed load gets no new link (billing_started)", async () => {
+      const ready = await docBilledLoad(ctx, "ready_to_bill");
+      const k = await docIssue(ctx, ready);
+      rows(await linkResolve(svc, k.hash), 1);
+      ltOk(await ltBilling(ctx, ready, "billed", null, u.ownerA.db), "billed");
+      rows(await linkResolve(svc, k.hash), 0);
+      docRefused(await linkAdd(svc, k.hash, await docObject(ctx, made, A, ready)), "link_inactive");
+      docRefused(await linkIssue(u.ownerA.db, A, ready, docHash(docToken())), "billing_started");
+    });
+  } finally {
+    if (made.length) await svc.storage.from(DOC_BUCKET).remove(made);
+  }
+}
+// ── end Phase 4 Task 1 ──
+
+// ── Phase 4 Task 5: revoking a driver upload link; the driver link limiter ──
+// upload_link_revoke (migration 0008 section 10): loads edit in the room; the
+// link must be the room's and unrevoked (not_found otherwise); afterwards the
+// token no longer resolves and files nothing. upload_link_attempt_reserve and
+// upload_link_attempts (migration 0008b): the service key's alone, atomic like
+// the sign-in limiter.
+
+const linkRevoke = (db, org, id) => db.rpc("upload_link_revoke", { p_org: org, p_link_id: id });
+
+async function uploadLinkRevokeCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows } = ctx.expect;
+  await loadFixtures(ctx);
+  const made = [];
+  const T = "load_upload_links";
+  try {
+    const load = await ltNew(ctx);
+    const link = await docIssue(ctx, load);
+    await check("a viewer cannot revoke (forbidden); a member without loads, owner B (as A or B) and anon cannot either", async () => {
+      docRefused(await linkRevoke(u.viewerA.db, A, link.id), "forbidden");
+      docRefused(await linkRevoke(u.memberA.db, A, link.id), "not_found");
+      docRefused(await linkRevoke(u.ownerB.db, A, link.id), "not_found");
+      docRefused(await linkRevoke(u.ownerB.db, B, link.id), "not_found");
+      denied(await linkRevoke(anon, A, link.id));
+      const row = loadMust(await svc.from(T).select("revoked_at").eq("id", link.id).single(), "read link");
+      if (row.revoked_at !== null) throw new Error("a refused revoke revoked the link");
+      rows(await linkResolve(svc, link.hash), 1);
+    });
+    await check("owner A revokes: the load's id comes back, the token no longer resolves or files; a second revoke finds nothing", async () => {
+      const back = docOk(await linkRevoke(u.ownerA.db, A, link.id), "revoke");
+      if (back !== load) throw new Error(`returned ${back}`);
+      const row = loadMust(await svc.from(T).select("revoked_at").eq("id", link.id).single(), "read link");
+      if (!row.revoked_at) throw new Error("not revoked");
+      rows(await linkResolve(svc, link.hash), 0);
+      docRefused(await linkAdd(svc, link.hash, await docObject(ctx, made, A, load)), "link_inactive");
+      docRefused(await linkRevoke(u.ownerA.db, A, link.id), "not_found");
+      docRefused(await linkRevoke(u.ownerA.db, A, randomUUID()), "not_found");
+    });
+    await check("after a revoke a new link can be issued and works", async () => {
+      const next = await docIssue(ctx, load);
+      rows(await linkResolve(svc, next.hash), 1);
+    });
+    await check("a member with loads edit (and nothing else) revokes", async () => {
+      await setMemberAAccess(ctx, { loads: "edit" });
+      const k = await docIssue(ctx, load);
+      docOk(await linkRevoke(u.memberA.db, A, k.id), "member revoke");
+      rows(await linkResolve(svc, k.hash), 0);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    if (made.length) await svc.storage.from(DOC_BUCKET).remove(made);
+  }
+}
+
+async function uploadLinkAttemptsCase(ctx) {
+  const { svc, anon, u, check } = ctx;
+  const { denied, ok } = ctx.expect;
+  const T = "upload_link_attempts";
+  const run = `qa-rls-up-${Date.now()}`;
+  const key = (n) => createHash("sha256").update(`${run}:${n}`).digest("hex");
+  const since = () => new Date(Date.now() - 15 * 60_000).toISOString();
+  const reserve = (db, k, ip, linkLimit = 120, ipLimit = 300) =>
+    db.rpc("upload_link_attempt_reserve", { p_link_key: k, p_ip: ip, p_since: since(), p_link_limit: linkLimit, p_ip_limit: ipLimit }).single();
+  const cleanup = async (ip) => {
+    const { error } = await svc.from(T).delete().eq("ip", ip);
+    if (error) throw new Error(`clean ${T}: ${error.message}`);
+  };
+
+  const ip0 = `${run}-basic`;
+  try {
+    await check("the service key records a request and is answered with no refusal", async () => {
+      const r = await reserve(svc, key(1), ip0);
+      ok(r);
+      if (r.data.refused !== null) throw new Error(JSON.stringify(r.data));
+      const rows = await svc.from(T).select("id").eq("ip", ip0);
+      if (rows.data.length !== 1) throw new Error(`rows ${rows.data.length}`);
+    });
+    for (const [who, db] of [["member", u.memberA.db], ["owner", u.ownerA.db], ["platform admin", u.platform.db], ["anon", anon]]) {
+      await check(`${who} cannot read, write or call the driver link limiter`, async () => {
+        denied(await db.from(T).select("id"));
+        denied(await db.from(T).insert({ link_key: key(1), ip: ip0 }));
+        denied(await db.from(T).update({ ip: "x" }).eq("ip", ip0));
+        denied(await db.from(T).delete().eq("ip", ip0));
+        denied(await reserve(db, key(1), ip0));
+      });
+    }
+    await check("the recorded request is still there after the refused calls", async () => {
+      const r = await svc.from(T).select("id").eq("ip", ip0);
+      if (r.error || r.data.length !== 1) throw new Error(JSON.stringify(r));
+    });
+  } finally {
+    await cleanup(ip0);
+  }
+
+  const ipLink = `${run}-link`;
+  try {
+    await check("30 simultaneous requests on one link with a limit of 12: exactly 12 pass", async () => {
+      const results = await Promise.all(Array.from({ length: 30 }, () => reserve(svc, key(2), ipLink, 12, 300)));
+      for (const r of results) ok(r);
+      const passed = results.filter((r) => r.data.refused === null).length;
+      const refused = results.filter((r) => r.data.refused === "link").length;
+      console.log(`      link burst: ${passed} passed, ${refused} refused (link)`);
+      if (passed !== 12 || refused !== 18) throw new Error(`passed ${passed}, refused ${refused}`);
+    });
+  } finally {
+    await cleanup(ipLink);
+  }
+
+  const ipBurst = `${run}-ip`;
+  try {
+    await check("40 simultaneous requests from one IP on distinct links with a limit of 25: exactly 25 pass", async () => {
+      const results = await Promise.all(Array.from({ length: 40 }, (_, i) => reserve(svc, key(100 + i), ipBurst, 120, 25)));
+      for (const r of results) ok(r);
+      const passed = results.filter((r) => r.data.refused === null).length;
+      const refused = results.filter((r) => r.data.refused === "ip").length;
+      console.log(`      IP burst: ${passed} passed, ${refused} refused (ip)`);
+      if (passed !== 25 || refused !== 15) throw new Error(`passed ${passed}, refused ${refused}`);
+    });
+  } finally {
+    await cleanup(ipBurst);
+  }
+
+  await check("a malformed link key or IP is refused by the table's checks", async () => {
+    const r = await reserve(svc, "not-a-key", `${run}-bad`);
+    if (!r.error) throw new Error("a malformed key was recorded");
+  });
+
+  await check("no limiter rows left behind", async () => {
+    const r = await svc.from(T).select("id").like("ip", `${run}%`);
+    if (r.error || r.data.length !== 0) throw new Error(JSON.stringify(r.data ?? r.error));
+  });
+}
+// ── end Phase 4 Task 5 ──

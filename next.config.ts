@@ -35,6 +35,16 @@ const nextConfig: NextConfig = {
           { key: "X-Robots-Tag", value: "noindex, nofollow" },
         ],
       },
+      // The driver upload link (Phase 4, task 5): its page and routes carry the token in the path.
+      // Never sent on as a referrer, never indexed, never cached (the routes and the page say no-store themselves too).
+      ...["/u/:token", "/api/u/:token/:step"].map((source) => ({
+        source,
+        headers: [
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "X-Robots-Tag", value: "noindex, nofollow" },
+          { key: "Cache-Control", value: "no-store" },
+        ],
+      })),
     ];
   },
 };

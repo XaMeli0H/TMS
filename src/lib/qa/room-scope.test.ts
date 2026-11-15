@@ -72,6 +72,10 @@ const ROOM_TABLES = new Set<string>([
   "load_list",
   "load_stop_list",
   "load_event_list",
+  // ── Phase 4 Task 1 ──
+  "load_upload_links",
+  // ── Phase 4 Task 3 ──
+  "load_document_list",
   // ── Phase 1 Task 4 ──
   "equipment_assignments",
   // ── Phase 3 Task 1 ──
@@ -121,6 +125,17 @@ const ROOM_FUNCTIONS = new Set<string>([
   "claim_telematics_sync",
   "finish_telematics_sync",
   "reset_telematics_sync",
+  // ── Phase 4 Task 1 (upload_link_resolve and upload_link_add_document take a token hash, not a room) ──
+  "document_add",
+  "document_review",
+  "document_archive",
+  "upload_link_issue",
+  "document_object_problem",
+  // ── Phase 4 Task 5 ──
+  "upload_link_revoke",
+  // ── Phase 4 fix 1 (review rulings 1 and 2; upload_link_start takes a token hash, not a room) ──
+  "document_object_release",
+  "document_objects_sweep",
 ]);
 /** The parameter names a room function takes its room by. */
 const ROOM_PARAMS = new Set(["p_org", "p_organization_id"]);

@@ -186,6 +186,31 @@ const MESSAGES: Record<string, string> = {
   restore_duplicate_vin_truck: "Another active truck already uses this VIN. Change or archive it first, then restore.",
   restore_duplicate_vin_trailer: "Another active trailer already uses this VIN. Change or archive it first, then restore.",
   // ── end fix wave D ──
+  // ── Phase 4 Tasks 1–2: load documents and the driver upload link ──
+  // Said for an unknown, expired, revoked or closed link alike (the design's sentence).
+  link_inactive: "This link is no longer active. Ask your dispatcher for a new one.",
+  link_full: "This link has reached its limit of 30 files. Ask your dispatcher for a new one.",
+  file_empty: "This file is empty.",
+  file_too_large: "This file is over 25 MB.",
+  file_type_not_allowed: "Upload a PDF, JPEG, PNG, HEIC or TIFF file.",
+  file_type_mismatch: "This file's contents do not match its name. Upload a PDF, JPEG, PNG, HEIC or TIFF file.",
+  // The object was not in storage when the row was to be written (an upload that did not finish).
+  document_file_missing: "The upload did not finish. Try again.",
+  review_note_too_long: "Keep the reason under 500 characters.",
+  // reason_required, billing_started, load_cancelled, stale_record, conflict: defined above.
+  // ── end Phase 4 Tasks 1–2 ──
+  // ── Phase 4 Tasks 3–4: office uploads ──
+  file_name_too_long: "Rename the file to under 255 characters.",
+  // The browser's upload to storage failed (network, storage refused it).
+  upload_failed: "The upload failed. Check your connection and try again.",
+  // ── end Phase 4 Tasks 3–4 ──
+  // ── Phase 4 Task 5: the driver upload link (the page /u/<token> and its routes) ──
+  upload_rate_limited: "Too many uploads from here. Wait 15 minutes and try again.",
+  upload_unavailable: "Uploads are not working right now. Try again in a few minutes.",
+  document_kind_required: "Choose what you are sending.",
+  // The card: the load no longer takes driver uploads (cancelled, or billed or paid).
+  upload_link_closed: "This load no longer takes driver uploads.",
+  // ── end Phase 4 Task 5 ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

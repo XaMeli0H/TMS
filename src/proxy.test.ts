@@ -52,3 +52,28 @@ describe("proxy: x-tms-pathname", () => {
     expect(res.headers.get("location")).toContain("/login?next=%2Flive");
   });
 });
+
+describe("proxy: driver link paths (review ruling 5)", () => {
+  const t = "A".repeat(43);
+  it("answers 404 without a redirect for a wrong shape under /u/ or /api/u/, signed in or not, so a token never lands in next=", async () => {
+    for (const signedIn of [false, true]) {
+      auth.signedIn = signedIn;
+      for (const p of [`/api/u/${t}/other`, `/U/${t}`, `/u/${t}/x`, "/api/u"]) {
+        const res = await proxy(forged(p, {}));
+        expect(res.status, p).toBe(404);
+        expect(res.headers.get("location"), p).toBeNull();
+        expect(res.headers.get("cache-control")).toBe("no-store");
+        expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+      }
+    }
+  });
+
+  it("lets the admitted shapes through without a session", async () => {
+    auth.signedIn = false;
+    for (const p of [`/u/${t}`, `/api/u/${t}/start`, `/api/u/${t}/confirm`]) {
+      const res = await proxy(forged(p, {}));
+      expect(res.status, p).toBe(200);
+      expect(res.headers.get("location")).toBeNull();
+    }
+  });
+});

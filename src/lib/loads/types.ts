@@ -1,5 +1,5 @@
 // Shapes the load screens and pickers share (pure: client components import them).
-import type { Driver, LoadCharge, LoadEventView, LoadListRow, LoadRef, LoadStopView, Trailer, Truck } from "@/types/database";
+import type { Driver, LoadCharge, LoadDocumentView, LoadEventView, LoadListRow, LoadRef, LoadStopView, LoadUploadLink, Trailer, Truck } from "@/types/database";
 
 /** A place as the stop picker offers it (search_load_places, load_places_by_id). */
 export interface PlaceOption {
@@ -42,6 +42,10 @@ export interface LoadDetail {
   stops: LoadStopView[];
   charges: LoadCharge[];
   events: LoadEventView[];
+  /** Phase 4: the documents not removed, newest first (load_document_list). Optional so fixtures written before it still type-check; absent reads as none. */
+  documents?: LoadDocumentView[];
+  /** Phase 4 Task 5: the load's unrevoked driver upload link, or null (load_upload_links without token_hash). Optional like documents; absent reads as none. */
+  uploadLink?: LoadUploadLink | null;
 }
 
 /** The footer of the loads list: the count, and the sums (null above EXPORT_CAP: count only). */

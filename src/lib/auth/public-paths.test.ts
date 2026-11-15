@@ -1,4 +1,4 @@
-import { devToolsEnabled, isPublicPath } from "./public-paths";
+import { devToolsEnabled, isPublicPath, isRefusedDriverPath } from "./public-paths";
 
 describe("isPublicPath", () => {
   it("always allows login and auth on whole segments", () => {
@@ -46,6 +46,36 @@ describe("isPublicPath", () => {
       expect(isPublicPath("/api/telematics/other", env)).toBe(false);
       expect(isPublicPath("/api/TELEMATICS/sync", env)).toBe(false);
       expect(isPublicPath("/api", env)).toBe(false);
+    }
+  });
+  it("opens the driver upload link's page and its two routes, one token segment, nothing else", () => {
+    const t = "A".repeat(43);
+    for (const env of ["production", "development", undefined]) {
+      expect(isPublicPath(`/u/${t}`, env)).toBe(true);
+      expect(isPublicPath(`/api/u/${t}/start`, env)).toBe(true);
+      expect(isPublicPath(`/api/u/${t}/confirm`, env)).toBe(true);
+      expect(isPublicPath("/u", env)).toBe(false);
+      expect(isPublicPath("/u/", env)).toBe(false);
+      expect(isPublicPath(`/u/${t}/x`, env)).toBe(false);
+      expect(isPublicPath(`/api/u/${t}`, env)).toBe(false);
+      expect(isPublicPath(`/api/u/${t}/other`, env)).toBe(false);
+      expect(isPublicPath(`/api/u/${t}/start/x`, env)).toBe(false);
+      expect(isPublicPath("/ux/abc", env)).toBe(false);
+      expect(isPublicPath("/loads/u/abc", env)).toBe(false);
+    }
+  });
+});
+
+describe("isRefusedDriverPath (review ruling 5)", () => {
+  const t = "A".repeat(43);
+  it("refuses every path under /u/ or /api/u/ that is not one of the three admitted shapes, in any letter case", () => {
+    for (const p of ["/u", "/u/", "/api/u", "/api/u/", `/u/${t}/x`, `/api/u/${t}`, `/api/u/${t}/other`, `/api/u/${t}/start/`, `/api/u/${t}/start/x`, "/api/u/start", `/U/${t}`, `/API/U/${t}/start`, `/Api/u/${t}/confirm`]) {
+      expect(isRefusedDriverPath(p), p).toBe(true);
+    }
+  });
+  it("lets the three shapes and everything outside the two prefixes through", () => {
+    for (const p of [`/u/${t}`, `/api/u/${t}/start`, `/api/u/${t}/confirm`, "/loads", "/loads/u/abc", "/users", "/api/users", "/ux", "/api/ux/x", "/login"]) {
+      expect(isRefusedDriverPath(p), p).toBe(false);
     }
   });
 });

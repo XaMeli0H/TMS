@@ -16,7 +16,7 @@ TMS — система управления перевозками (transportati
 - Серверное действие вызывает свой guard (`assertModule`, `requirePlatform` или `requireSession`) первой строкой — до чтения формы и любой другой работы.
 - Исключение из аудита: действия с личными настройками (тема, режим меню, активная комната, своё имя в профиле) охраняются `requireSession()` и в `audit_log` не пишутся — у пользователя может не быть комнаты, а это не данные комнаты.
 - Страницы списков и карточек охраняются `requireModule(module)` на уровне «view», а кнопки правки скрываются через `hasModuleAccess(session, module, "edit")`; требовать «edit» в guard страницы нельзя — пользователя с правом только на просмотр выбросит со страницы.
-- `createAdminClient()` можно импортировать только из `src/lib/platform/`, `src/lib/actions/platform*.ts`, `src/lib/actions/team.ts`, `src/lib/telematics/` и `scripts/`.
+- `createAdminClient()` можно импортировать только из `src/lib/platform/`, `src/lib/actions/platform*.ts`, `src/lib/actions/team.ts`, `src/lib/telematics/`, `src/lib/documents/` и `scripts/`.
 - Цвета только через токены из `src/app/globals.css`. Никаких hex, `rgb()`, `hsl()` и палитровых классов Tailwind (`bg-zinc-100`, `text-red-500`) в других местах.
 - Новая runtime-зависимость — только с записью в отчёте задачи, зачем она нужна.
 - Демо-данные вымышленные. Ничего из `untitled folder/` нельзя копировать в сид, тесты или документацию (там личные скриншоты владельца; не открывать, не переносить).

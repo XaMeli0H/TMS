@@ -24,6 +24,8 @@ const ALLOWED: RegExp[] = [
   /^src\/lib\/actions\/platform[^/]*\.ts$/,
   /^src\/lib\/actions\/team\.ts$/,
   /^src\/lib\/telematics\//,
+  // Phase 4: signed upload URLs, the stored object's check and document_add (service role only, ruling 1).
+  /^src\/lib\/documents\//,
   /^scripts\//,
 ];
 
@@ -174,6 +176,8 @@ describe("the parser itself (non-vacuity)", () => {
     expect(ok("src/lib/actions/loads.ts")).toBe(false);
     expect(ok("src/app/(app)/platform/rooms/page.tsx")).toBe(false);
     expect(ok("src/lib/actions/team-extra.ts")).toBe(false);
+    expect(ok("src/lib/documents/storage.ts")).toBe(true);
+    expect(ok("src/lib/actions/documents.ts")).toBe(false);
   });
 });
 

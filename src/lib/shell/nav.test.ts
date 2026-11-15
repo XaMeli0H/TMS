@@ -1,7 +1,7 @@
 import type { SessionContext } from "@/lib/auth/session";
 import type { ModuleAccess, ModuleDef, ModuleKey } from "@/lib/rights/modules";
 import type { Organization, OrganizationMember } from "@/types/database";
-import { isPlatformView, navFor, navModeFor } from "./nav";
+import { activeNavKey, isPlatformView, navFor, navModeFor } from "./nav";
 
 const ORG = "00000000-0000-4000-8000-00000000000a";
 
@@ -135,5 +135,36 @@ describe("navModeFor", () => {
     expect(navModeFor("/loads", "sideways")).toBe("full");
     expect(navModeFor("", undefined)).toBe("full");
     expect(navModeFor("/lively", undefined)).toBe("full");
+  });
+});
+
+describe("Unconfirmed uploads (Phase 4, task 6)", () => {
+  const withRoom = (enabled: ModuleKey[], access: ModuleAccess) => {
+    const organization = org(enabled);
+    const m = member(access);
+    return session({ organization, member: m, memberships: [{ organization, member: m }] });
+  };
+
+  it("sits right under Loads for loads and accounting viewers", () => {
+    const groups = navFor(withRoom(["loads", "drivers", "accounting"], { loads: "view", accounting: "view", drivers: "view" }), CATALOGUE);
+    expect(groups[0].items.map((i) => [i.key, i.label, i.href])).toEqual([
+      ["loads", "Loads", "/loads"],
+      ["documents", "Unconfirmed uploads", "/loads/documents"],
+    ]);
+  });
+
+  it("is not there without accounting view, with Accounting switched off, or without Loads", () => {
+    expect(keys(navFor(withRoom(["loads", "accounting"], { loads: "edit" }), CATALOGUE))).not.toContain("documents");
+    expect(keys(navFor(withRoom(["loads"], { loads: "edit", accounting: "edit" }), CATALOGUE))).not.toContain("documents");
+    expect(keys(navFor(withRoom(["loads", "accounting"], { accounting: "edit" }), CATALOGUE))).not.toContain("documents");
+  });
+
+  it("marks only the queue as current on its page, and Loads on the loads list", () => {
+    const groups = navFor(withRoom(["loads", "accounting"], { loads: "view", accounting: "view" }), CATALOGUE);
+    expect(activeNavKey(groups, "/loads/documents")).toBe("documents");
+    expect(activeNavKey(groups, "/loads")).toBe("loads");
+    expect(activeNavKey(groups, "/loads/documents/x/file")).toBe("documents");
+    expect(activeNavKey(groups, "/settings/team")).toBe("settings");
+    expect(activeNavKey(groups, "/nowhere")).toBeNull();
   });
 });
