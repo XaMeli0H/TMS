@@ -2,6 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appleEnvLines } from "./lib/env-local-apple.mjs";
 
 const ENV_FILE = ".env.local";
 
@@ -24,8 +25,9 @@ if (missing.length) {
 }
 
 let cronSecret = "";
-if (existsSync(ENV_FILE)) {
-  cronSecret = readFileSync(ENV_FILE, "utf8").match(/^CRON_SECRET=(.+)$/m)?.[1] ?? "";
+const existing = existsSync(ENV_FILE) ? readFileSync(ENV_FILE, "utf8") : null;
+if (existing) {
+  cronSecret = existing.match(/^CRON_SECRET=(.+)$/m)?.[1] ?? "";
 }
 if (!cronSecret) cronSecret = randomBytes(24).toString("hex");
 
@@ -35,6 +37,12 @@ const lines = [
   `SUPABASE_SERVICE_ROLE_KEY=${status.SERVICE_ROLE_KEY}`,
   "NEXT_PUBLIC_SITE_URL=http://localhost:3200",
   `CRON_SECRET=${cronSecret}`,
+  // Apple Maps (docs/deployment.md): from the local .env.apple and .env.apple.p8 when both exist, else the lines already here.
+  ...appleEnvLines({
+    existing,
+    appleEnv: existsSync(".env.apple") ? readFileSync(".env.apple", "utf8") : null,
+    p8: existsSync(".env.apple.p8") ? readFileSync(".env.apple.p8", "utf8") : null,
+  }),
 ];
 writeFileSync(ENV_FILE, lines.join("\n") + "\n", { mode: 0o600 });
 console.log(`Wrote ${ENV_FILE} (${lines.length} variables).`);

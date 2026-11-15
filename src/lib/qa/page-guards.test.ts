@@ -14,7 +14,9 @@
 // 3. Every route under src/app/api/ checks the cron secret (cronSecretMatches),
 //    except the driver upload link's routes (src/app/api/u/, Phase 4 task 5):
 //    each of those is exactly `export const POST = <driver handler>;`, whose
-//    limiter and token check live in src/lib/documents/driver-upload.ts.
+//    limiter and token check live in src/lib/documents/driver-upload.ts —
+//    and the session routes listed in SESSION_API_ROUTES, which start with a
+//    guard like any page (the MapKit token for the signed-in live map).
 //
 // Parsing uses the TypeScript compiler API, so comments and strings cannot fool it.
 import { readdirSync, readFileSync } from "node:fs";
@@ -43,6 +45,11 @@ const PUBLIC: Record<string, string> = {
 const DRIVER_ROUTES: Record<string, string> = {
   "src/app/api/u/[token]/start/route.ts": "handleDriverStart",
   "src/app/api/u/[token]/confirm/route.ts": "handleDriverConfirm",
+};
+
+/** API routes for signed-in users: each starts with a guard (rule 1) instead of the cron secret. */
+const SESSION_API_ROUTES: Record<string, string> = {
+  "src/app/api/maps/token/route.ts": "the MapKit JS token for the live map: requireSession first",
 };
 
 /** True when the file's only export is `export const POST = <handler>;`. */
@@ -245,12 +252,19 @@ describe("pages and routes", () => {
     expect(bad, 'Guard pages at "view"; hide edit controls with hasModuleAccess(session, module, "edit") (AGENTS.md).').toEqual([]);
   });
 
-  it("every API route checks the cron secret, but the driver link's routes, which hand over to their handler", () => {
+  it("every API route checks the cron secret, but the driver link's routes, which hand over to their handler, and the session routes", () => {
     const api = files.filter((f) => f.startsWith("src/app/api/"));
     expect(api.length).toBeGreaterThan(0);
-    expect(api.filter((f) => !Object.hasOwn(DRIVER_ROUTES, f) && !checksCronSecret(f, readFileSync(f, "utf8")))).toEqual([]);
+    expect(api.filter((f) => !Object.hasOwn(DRIVER_ROUTES, f) && !Object.hasOwn(SESSION_API_ROUTES, f) && !checksCronSecret(f, readFileSync(f, "utf8")))).toEqual([]);
     expect(api.filter((f) => f.startsWith("src/app/api/u/")).sort()).toEqual(Object.keys(DRIVER_ROUTES).sort());
     for (const [f, handler] of Object.entries(DRIVER_ROUTES)) expect(handsToDriverHandler(f, readFileSync(f, "utf8"), handler), f).toBe(true);
+  });
+
+  it("the session API routes exist and start with a guard", () => {
+    for (const f of Object.keys(SESSION_API_ROUTES)) {
+      expect(files, f).toContain(f);
+      expect(guardProblems(f, readFileSync(f, "utf8")), f).toEqual([]);
+    }
   });
 
   it("recognises a driver route that does more than hand over", () => {

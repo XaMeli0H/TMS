@@ -26,6 +26,7 @@ import { markersOn, type LiveLayer, type MapMarker, type RouteLines } from "@/li
 import { answerMissingImage, MAP_STYLES, type MapTheme } from "@/lib/dispatch/map-style";
 import { LIVE_REFRESH_EVENT } from "./events";
 import { MapFallback } from "./map-fallback";
+import { currentTheme, onThemeChange, themeToken } from "./map-theme";
 import { isMarkerSelected, markerAttributes, markerClass, markerHref, markerText } from "./marker";
 
 type Lib = typeof import("maplibre-gl");
@@ -67,13 +68,7 @@ const onlineEvents = (cb: () => void) => {
   };
 };
 
-function currentTheme(): MapTheme {
-  const forced = document.documentElement.getAttribute("data-theme");
-  if (forced === "dark" || forced === "light") return forced;
-  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-}
-
-const token = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const token = themeToken;
 
 function line(coords: [number, number][]): Geo {
   return coords.length > 1 ? { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: coords } } : { type: "FeatureCollection", features: [] };
@@ -249,14 +244,7 @@ export function LiveMap(p: Props): ReactNode {
       c.map.setStyle(MAP_STYLES[t], { diff: false });
     };
     check();
-    const mo = new MutationObserver(check);
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
-    mq?.addEventListener("change", check);
-    return () => {
-      mo.disconnect();
-      mq?.removeEventListener("change", check);
-    };
+    return onThemeChange(check);
   }, []);
 
   // Markers: created once per truck, moved and restyled in place.

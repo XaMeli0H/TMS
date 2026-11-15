@@ -1,0 +1,238 @@
+"use client";
+
+// The live map on Apple Maps (MapKit JS), used when the server has Apple
+// credentials (LiveMapSwitch). It draws what the MapLibre map draws, one to
+// one: the markers of markersOn(markers, layer) with the same element, tones,
+// labels, selection ring and click; the selected load's route (solid
+// travelled part, dashed remaining part, the destination ring); one fit to
+// the trucks, then the view is the user's; a chosen truck centred once; light
+// or dark with the app theme. Route colours are the theme tokens read at
+// runtime. Apple's logo and legal link are MapKit's own and are never hidden.
+// Any failure (script, token, authorization, init, timeout, a later MapKit
+// error) calls onFail, and the switch draws the MapLibre map instead.
+
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { markersOn, type LiveLayer, type MapMarker, type RouteLines } from "@/lib/dispatch/live-model";
+import { isMarkerSelected, markerAttributes, markerClass, markerHref, markerText } from "./marker";
+import { currentTheme, onThemeChange, themeToken } from "./map-theme";
+import { loadMapKit, onMapKitFailure, type MapKit, type MkAnnotation, type MkMap, type MkOverlay } from "./mapkit-loader";
+
+type Props = {
+  markers: MapMarker[];
+  route: RouteLines | null;
+  layer: LiveLayer;
+  selectedLoadId: string | null;
+  hrefFor: Record<string, string>;
+  truckHrefFor?: Record<string, string>;
+  selectedTruckId?: string | null;
+  onFail: () => void;
+};
+
+/** The contiguous United States before the first fit (the MapLibre map's centre -96, 38.5 at zoom 3.2). */
+const US = { lat: 38.5, lng: -96, latSpan: 26, lngSpan: 62 };
+/** The MapLibre map's fit: padding top, right, bottom, left; one truck at zoom 7, several no closer than zoom 9. */
+const FIT_PADDING = [60, 50, 110, 50] as const;
+const ONE_TRUCK_SPAN = { lat: 3, lng: 5 };
+const MIN_SPAN = { lat: 0.8, lng: 1.2 };
+
+type Rec = { annotation: MkAnnotation; el: HTMLButtonElement; data: MapMarker; styled: string[] };
+
+/** The annotation's element: MapKit places its bottom centre on the point; the inner element is moved down by half its height to centre it, as MapLibre does. */
+function holder(child: HTMLElement): HTMLElement {
+  const outer = document.createElement("div");
+  child.classList.add("translate-y-1/2");
+  outer.appendChild(child);
+  return outer;
+}
+
+/** The destination: a dot on the land colour inside a faint ring, in the route colour (the MapLibre circle layers). */
+function destinationElement(): HTMLElement {
+  const box = document.createElement("div");
+  box.setAttribute("aria-hidden", "true");
+  box.setAttribute("data-testid", "route-destination");
+  box.className = "pointer-events-none relative block size-[26px]";
+  const ring = document.createElement("span");
+  ring.className = "absolute inset-0 rounded-full border border-route/50";
+  const dot = document.createElement("span");
+  dot.className = "absolute top-1/2 left-1/2 size-[11px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-route bg-map-land";
+  box.append(ring, dot);
+  return box;
+}
+
+export function AppleMap(p: Props): ReactNode {
+  const router = useRouter();
+  const container = useRef<HTMLDivElement>(null);
+  const current = useRef<{ mk: MapKit; map: MkMap } | null>(null);
+  const recs = useRef(new Map<string, Rec>());
+  const routeItems = useRef<{ overlays: MkOverlay[]; annotations: MkAnnotation[] }>({ overlays: [], annotations: [] });
+  const fitted = useRef(false);
+  const latest = useRef(p);
+  const nav = useRef(router);
+  const [ready, setReady] = useState(0);
+
+  useEffect(() => {
+    latest.current = p;
+    nav.current = router;
+  });
+
+  // The one map for the component's lifetime.
+  useEffect(() => {
+    let cancelled = false;
+    const fail = () => {
+      if (!cancelled) latest.current.onFail();
+    };
+    const unsubscribe = onMapKitFailure(fail);
+    loadMapKit()
+      .then((mk) => {
+        if (cancelled || !container.current) return;
+        try {
+          const map = new mk.Map(container.current, {
+            colorScheme: currentTheme(),
+            region: new mk.CoordinateRegion(new mk.Coordinate(US.lat, US.lng), new mk.CoordinateSpan(US.latSpan, US.lngSpan)),
+            isRotationEnabled: false,
+            showsMapTypeControl: false,
+            showsPointsOfInterest: false,
+            ...(mk.FeatureVisibility ? { showsCompass: mk.FeatureVisibility.Hidden } : {}),
+          });
+          current.current = { mk, map };
+          setReady((n) => n + 1);
+        } catch {
+          fail();
+        }
+      })
+      .catch(fail);
+    const records = recs.current;
+    return () => {
+      cancelled = true;
+      unsubscribe();
+      records.clear();
+      routeItems.current = { overlays: [], annotations: [] };
+      fitted.current = false;
+      const c = current.current;
+      current.current = null;
+      try {
+        c?.map.destroy();
+      } catch {
+        // The map's element is gone with the component anyway.
+      }
+    };
+  }, []);
+
+  // Markers: one annotation per truck, moved and restyled in place.
+  useEffect(() => {
+    const c = current.current;
+    if (!c) return;
+    const { mk, map } = c;
+    const shown = markersOn(p.markers, p.layer);
+    const keep = new Set<string>();
+    for (const m of shown) {
+      keep.add(m.truckId);
+      let rec = recs.current.get(m.truckId);
+      if (!rec) {
+        const el = document.createElement("button");
+        el.type = "button";
+        const element = holder(el);
+        const annotation = new mk.Annotation(new mk.Coordinate(m.lat, m.lng), () => element, { calloutEnabled: false, animates: false, displayPriority: 1000 });
+        const made: Rec = { annotation, el, data: m, styled: [] };
+        el.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const href = markerHref(made.data, latest.current.hrefFor, latest.current.truckHrefFor);
+          if (href) nav.current.push(href, { scroll: false });
+        });
+        map.addAnnotation(annotation);
+        recs.current.set(m.truckId, made);
+        rec = made;
+      } else {
+        rec.annotation.coordinate = new mk.Coordinate(m.lat, m.lng);
+        rec.data = m;
+      }
+      const selected = isMarkerSelected(m, p.selectedLoadId, p.selectedTruckId);
+      rec.el.textContent = markerText(m);
+      rec.el.removeAttribute("aria-disabled");
+      for (const [k, v] of Object.entries(markerAttributes(m, selected))) rec.el.setAttribute(k, v);
+      rec.el.classList.remove(...rec.styled);
+      rec.styled = markerClass(m, selected).split(" ").filter(Boolean);
+      rec.el.classList.add(...rec.styled);
+    }
+    for (const [id, rec] of recs.current) {
+      if (keep.has(id)) continue;
+      map.removeAnnotation(rec.annotation);
+      recs.current.delete(id);
+    }
+    // Fit to the trucks once; after that the view is the user's.
+    if (!fitted.current && shown.length > 0) {
+      fitted.current = true;
+      const span = shown.length === 1 ? ONE_TRUCK_SPAN : MIN_SPAN;
+      try {
+        map.showItems(
+          shown.map((m) => recs.current.get(m.truckId)!.annotation),
+          { animate: false, padding: new mk.Padding(...FIT_PADDING), minimumSpan: new mk.CoordinateSpan(span.lat, span.lng) },
+        );
+      } catch {
+        // A fit MapKit refuses leaves the starting view.
+      }
+    }
+  }, [p.markers, p.layer, p.selectedLoadId, p.selectedTruckId, ready]);
+
+  // A chosen truck: the map centres on it (once per choice; a refresh keeps the user's view).
+  const centredOn = useRef<string | null>(null);
+  useEffect(() => {
+    const c = current.current;
+    const id = p.selectedTruckId ?? null;
+    if (!c || id === null) {
+      if (id === null) centredOn.current = null;
+      return;
+    }
+    if (centredOn.current === id) return;
+    const m = p.markers.find((x) => x.truckId === id);
+    if (!m) return;
+    centredOn.current = id;
+    c.map.setCenterAnimated(new c.mk.Coordinate(m.lat, m.lng), false);
+  }, [p.selectedTruckId, p.markers, ready]);
+
+  // The selected load's route, drawn again on a new route or theme (the colours are the theme's tokens).
+  const [themeTick, setThemeTick] = useState(0);
+  useEffect(() => {
+    const c = current.current;
+    if (!c) return;
+    const { mk, map } = c;
+    for (const o of routeItems.current.overlays) map.removeOverlay(o);
+    for (const a of routeItems.current.annotations) map.removeAnnotation(a);
+    routeItems.current = { overlays: [], annotations: [] };
+    const r = p.route;
+    if (!r) return;
+    const color = themeToken("--route");
+    const coords = (list: [number, number][]) => list.map(([lng, lat]) => new mk.Coordinate(lat, lng));
+    const base = { ...(color ? { strokeColor: color } : {}), lineWidth: 2.5, lineCap: "round", lineJoin: "round" };
+    const overlays: MkOverlay[] = [];
+    const annotations: MkAnnotation[] = [];
+    if (r.travelled.length > 1) overlays.push(new mk.PolylineOverlay(coords(r.travelled), { style: new mk.Style({ ...base, lineDash: [] }) }));
+    // The mockup's dash "3 6" in pixels (MapKit counts in CSS pixels).
+    if (r.remaining.length > 1) overlays.push(new mk.PolylineOverlay(coords(r.remaining), { style: new mk.Style({ ...base, lineDash: [3, 6] }) }));
+    for (const o of overlays) map.addOverlay(o);
+    if (r.destination) {
+      const el = holder(destinationElement());
+      const dest = new mk.Annotation(new mk.Coordinate(r.destination[1], r.destination[0]), () => el, { enabled: false, calloutEnabled: false, animates: false, displayPriority: 1000 });
+      map.addAnnotation(dest);
+      annotations.push(dest);
+    }
+    routeItems.current = { overlays, annotations };
+  }, [p.route, ready, themeTick]);
+
+  // Theme: MapKit's colour scheme and our route colours follow html[data-theme] and the system preference.
+  useEffect(() => {
+    const check = () => {
+      const c = current.current;
+      if (!c) return;
+      const t = currentTheme();
+      if (c.map.colorScheme === t) return;
+      c.map.colorScheme = t;
+      setThemeTick((n) => n + 1);
+    };
+    check();
+    return onThemeChange(check);
+  }, [ready]);
+
+  return <div ref={container} role="region" aria-label="Map" data-testid="live-map" data-map="apple" className="h-full w-full" />;
+}

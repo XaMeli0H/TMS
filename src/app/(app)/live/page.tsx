@@ -16,6 +16,7 @@ import { formatCents } from "@/lib/format/money";
 import { accountingSwitchedOff, billingSwitchedOff } from "@/lib/loads/card";
 import { currentStopIndex } from "@/lib/loads/status-machine";
 import { getLoadDetail } from "@/lib/loads/queries";
+import { appleMapsConfigured } from "@/lib/maps/apple-token";
 import { LOAD_DIALOG_PARAMS } from "@/lib/loads/urls";
 import { withParams } from "@/lib/shell/params";
 
@@ -126,6 +127,7 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
         tz={s.timezone}
         searchParams={sp}
         card={card}
+        appleMaps={appleMapsConfigured()}
       />
       <LoadDialogs session={s} pathname={PATHNAME} searchParams={sp} />
     </>

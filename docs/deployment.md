@@ -55,9 +55,22 @@ Set on the app's host (for example the Vercel project's Environment Variables, P
 | `SUPABASE_SERVICE_ROLE_KEY` | The project's service key | Server only: invites, the platform area, the telematics token and the sync. Never in a `NEXT_PUBLIC_` variable, never in the browser, never in a log. |
 | `NEXT_PUBLIC_SITE_URL` | The app's public address, `https://…`, no trailing slash | Every invite and reset link is built from it. A wrong value hands people links that do not work, or that point elsewhere. |
 | `CRON_SECRET` | A long random string (32 bytes or more) | The only key of the sync route (section 4). Unset or blank: the route answers 503 and syncs nothing. |
+| `APPLE_MAPS_TEAM_ID` | The 10-character Team ID of the Apple Developer membership | Issuer of the Apple Maps token (section 3a). Empty: the live map uses MapLibre. |
+| `APPLE_MAPS_KEY_ID` | The 10-character ID of the MapKit JS private key | The token's `kid` (section 3a). |
+| `APPLE_MAPS_PRIVATE_KEY` | The `.p8` file's PEM text; real newlines or `\n` escapes, in double quotes | Server only: signs the Apple Maps token. Never in a `NEXT_PUBLIC_` variable, never in the browser, never in a log. Unset, blank or unreadable: the live map uses MapLibre. |
 | `TMS_GEOCODER` | `none` (default) or `census` | `census` sends a typed address to the US Census Bureau geocoder when a user presses "Find coordinates" on a place. `none` sends nothing anywhere. |
 
 Keep the env files out of git: `.gitignore` ignores every `.env*` file except `.env.example`.
+
+### 3a. Apple Maps on the live map
+
+The live map (`/live`) is drawn with Apple Maps (MapKit JS) when `APPLE_MAPS_TEAM_ID`, `APPLE_MAPS_KEY_ID` and `APPLE_MAPS_PRIVATE_KEY` are all set and the key reads as a P-256 private key; otherwise with the MapLibre map on OpenFreeMap tiles, exactly as before.
+
+- **Where the key comes from:** Apple Developer › Certificates, Identifiers & Profiles. Create a Maps ID under Identifiers, then a key under Keys with "MapKit JS" enabled for that Maps ID, and download the `.p8` file (it can be downloaded once). The key's 10-character ID is `APPLE_MAPS_KEY_ID`; the membership's Team ID is `APPLE_MAPS_TEAM_ID`.
+- **The token:** the browser asks `GET /api/maps/token` (signed-in users only, `no-store`) for an ES256 JWT that lives 30 minutes and is bound to the origin of `NEXT_PUBLIC_SITE_URL`. A wrong `NEXT_PUBLIC_SITE_URL` makes Apple refuse the token. The route answers 404 when Apple Maps is not configured. The key never leaves the server.
+- **Quota:** the membership's free daily allowance is 250,000 map views and 25,000 service calls, shared by every app of the membership. Past it, Apple refuses new map loads for the day.
+- **Fallback:** if the variables are missing, Apple's script does not load (blocked, offline), the token or authorization is refused, the quota is spent, or nothing is ready within 10 seconds, the page shows the MapLibre map instead (which has its own schematic fallback) for the rest of the page view.
+- **Locally:** `npm run env:local` copies the values from `.env.apple` and `.env.apple.p8` in the repository root when both exist (both are git-ignored), and otherwise keeps the `APPLE_MAPS_*` lines already in `.env.local`. The tests and the e2e servers run without these variables, so they always use MapLibre.
 
 ## 4. The telematics scheduler
 

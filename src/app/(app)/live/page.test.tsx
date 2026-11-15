@@ -148,3 +148,21 @@ describe("LivePage: ?layer=", () => {
     expect((screenEl!.props as { selectedTruckId: string | null }).selectedTruckId).toBeNull();
   });
 });
+
+// Apple Maps: the screen is told whether the server has Apple credentials; without them (as here and in e2e) the MapLibre map is drawn.
+describe("LivePage: Apple Maps", () => {
+  const KEYS = ["APPLE_MAPS_TEAM_ID", "APPLE_MAPS_KEY_ID", "APPLE_MAPS_PRIVATE_KEY"] as const;
+  const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
+  afterEach(() => {
+    for (const k of KEYS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  });
+
+  it("passes appleMaps=false when the Apple variables are not set", async () => {
+    for (const k of KEYS) delete process.env[k];
+    const screenEl = find(await LivePage({ searchParams: Promise.resolve({}) }), LiveScreen);
+    expect((screenEl!.props as { appleMaps?: boolean }).appleMaps).toBe(false);
+  });
+});

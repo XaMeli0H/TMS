@@ -3,7 +3,7 @@ import type { StopEstimate } from "@/lib/dispatch/eta";
 import type { LiveLayer, LiveModel, RouteLines } from "@/lib/dispatch/live-model";
 import { TruckList } from "./free-truck-list";
 import { LayerToggle } from "./layer-toggle";
-import { LiveMap } from "./live-map";
+import { LiveMapSwitch } from "./live-map-switch";
 import { RiskList } from "./risk-list";
 import { TripStrip } from "./trip-strip";
 
@@ -30,6 +30,8 @@ export function LiveScreen(p: {
   tz: string;
   searchParams: SearchParams;
   card: ReactNode;
+  /** The server has Apple Maps credentials: the map is drawn with MapKit JS, MapLibre being the fallback. */
+  appleMaps?: boolean;
 }): ReactNode {
   return (
     <div className="flex min-h-0 flex-1">
@@ -43,7 +45,8 @@ export function LiveScreen(p: {
         )}
         <div className="relative min-h-0 overflow-hidden bg-map-bg">
           <div className="absolute inset-0">
-            <LiveMap
+            <LiveMapSwitch
+              appleMaps={p.appleMaps ?? false}
               markers={p.model.markers}
               route={p.route}
               layer={p.layer}
