@@ -74,6 +74,11 @@ const lib = vi.hoisted(() => {
       state.jumps.push(o);
       return this;
     }
+    resolvers: unknown[] = [];
+    setMissingStyleImageResolver(r: unknown) {
+      this.resolvers.push(r);
+      return this;
+    }
     setStyle(url: string) {
       state.styles.push(url);
       return this;
@@ -403,18 +408,23 @@ describe("LiveMap fallback rules", () => {
     act(() => document.documentElement.setAttribute("data-theme", "light"));
     await waitFor(() => expect(lib.state.styles).toEqual(["https://tiles.openfreemap.org/styles/positron"]));
   });
-  it("answers a missing style image with an empty one, in either theme, without touching the style (R-6, fix round 1)", async () => {
+  it("resolves a missing style image to an empty one through the map's resolver, set once, in either theme (R-6, fix round 2)", async () => {
     await loadedMap();
-    const map = last() as unknown as { handlers: Record<string, ((e?: unknown) => void)[]>; images?: Map<string, unknown>; hasImage?: unknown; addImage?: unknown };
+    const map = last() as unknown as { handlers: Record<string, unknown[]>; resolvers: unknown[]; hasImage?: unknown; addImage?: unknown };
     const added: [string, { width: number; height: number }][] = [];
     map.hasImage = (id: string) => added.some(([k]) => k === id);
     map.addImage = (id: string, img: { width: number; height: number }) => added.push([id, img]);
-    expect(map.handlers.styleimagemissing).toHaveLength(1);
-    act(() => last().fire("styleimagemissing", { id: "circle-11" }));
+    // One resolver per map, no event listener (a listener cannot supply the image for the request that missed it).
+    expect(map.resolvers).toHaveLength(1);
+    expect(map.handlers.styleimagemissing).toBeUndefined();
+    const resolve = map.resolvers[0] as (id: string) => void | Promise<void>;
+    await resolve("circle-11");
     expect(added).toEqual([["circle-11", expect.objectContaining({ width: 1, height: 1 })]]);
+    // A theme swap is a new style on the same map: the resolver is the map's, not set again, and still answers.
     act(() => document.documentElement.setAttribute("data-theme", "dark"));
     await waitFor(() => expect(lib.state.styles).toEqual(["https://tiles.openfreemap.org/styles/dark"]));
-    act(() => last().fire("styleimagemissing", { id: "circle-11" }));
+    expect(map.resolvers).toHaveLength(1);
+    await resolve("circle-11");
     expect(added).toHaveLength(1);
   });
   it("a style that fails to load after a theme change falls back like an early error; the retry uses the current theme (polish A, item 11)", async () => {

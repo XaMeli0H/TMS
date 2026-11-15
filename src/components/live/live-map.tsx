@@ -200,8 +200,9 @@ export function LiveMap(p: Props): ReactNode {
           if (errors.length >= BURST_COUNT) fail("tiles");
         });
         // An image a base style asks for and its sprite lacks (circle-11 in the dark style): an empty
-        // transparent one, so MapLibre does not warn; in either theme, for every style (R-6, fix round 1).
-        map.on("styleimagemissing", (e) => answerMissingImage(map, e));
+        // transparent one, so MapLibre does not warn. The resolver is the map's: each new style
+        // (a theme swap) takes it over, so it is set once (R-6, fix round 2).
+        map.setMissingStyleImageResolver((id) => answerMissingImage(map, id));
         map.on("style.load", () => {
           entry.swapping = false;
           addRouteLayers(map, latest.current.route);

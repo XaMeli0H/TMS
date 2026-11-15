@@ -206,13 +206,14 @@ export function buildLiveModel(i: {
   // One marker per positioned truck: on an active load (its risk's tone) or free (idle).
   // Several active loads on one truck: never a queued one (the rule of the
   // list and the card, queuedBehind; fix round 1 of stream R), then the one
-  // the view names as the truck's active load, then any other.
+  // the view names as the truck's active load, then any other; ties: the lower load number.
   const itemByTruck = new Map<string, Sorted>();
   const rank = (x: Sorted) => (x.estimate?.state === "queued" ? 2 : trucks.get(x.truckId as string)?.active_load_id === x.loadId ? 0 : 1);
   for (const x of items) {
     if (!x.truckId) continue;
     const prev = itemByTruck.get(x.truckId);
-    if (!prev || rank(x) < rank(prev)) itemByTruck.set(x.truckId, x);
+    // Equal ranks: the lower load number, so the choice never depends on the input order (fix round 2).
+    if (!prev || rank(x) < rank(prev) || (rank(x) === rank(prev) && x.loadNumber.localeCompare(prev.loadNumber, "en", { numeric: true }) < 0)) itemByTruck.set(x.truckId, x);
   }
   const markers: MapMarker[] = [];
   let dataAt: string | null = null;

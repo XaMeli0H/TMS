@@ -195,4 +195,16 @@ describe("the map's marker follows the queue rule, not only the view's choice (R
       expect(m.markers.map((x) => x.loadId), String(named)).toEqual(["L16"]);
     }
   });
+
+  it("two loads under way and the view naming neither: the lower load number, in any input order (fix round 2)", () => {
+    const u = load("U1", "2611-00062", "loaded", at(-600), { last_delivery_at: at(1000), last_delivery_end: at(1200) });
+    const u2 = load("U2", "2611-00061", "en_route_to_receiver", at(-500), { last_delivery_at: at(2000), last_delivery_end: at(2200) });
+    const st = [stop("U1", 1, { arrived_at: at(-600), departed_at: at(-540) }), stop("U1", 2), stop("U2", 1, { arrived_at: at(-500), departed_at: at(-450) }), stop("U2", 2)];
+    for (const named of [null, "L19"]) {
+      for (const loads of [[u, u2, L19], [L19, u2, u], [u2, L19, u]]) {
+        const m = buildLiveModel({ now: NOW, loads, stops: [...st, ...STOPS.filter((x) => x.load_id === "L19")], trucks: [truck(named)], positions: [POSITION], clocks: [HOS], linehaulWeekCents: 0 });
+        expect(m.markers.map((x) => x.loadId), `${named} ${loads.map((l) => l.id)}`).toEqual(["U2"]);
+      }
+    }
+  });
 });
