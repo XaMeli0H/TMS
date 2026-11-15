@@ -92,6 +92,12 @@ const ROOM_TABLES = new Set<string>([
   "invoice_list",
   "accounting_ready_list",
   "load_invoice_summary",
+  // ── Safety (Phase 7) Task 1 ──
+  "compliance_items",
+  "accidents",
+  "compliance_expirations",
+  "accident_list",
+  // ── end Safety ──
 ]);
 
 /** Database functions that act in one room: their room argument (p_org or p_organization_id) must be passed. Each module adds its own. */
@@ -156,6 +162,9 @@ const ROOM_FUNCTIONS = new Set<string>([
   "report_summary",
   "report_breakdown",
   "report_trend",
+  // ── Safety (Phase 7) Task 1 (declared in 0008, its body in 0012) ──
+  "crew_compliance",
+  // ── end Safety ──
 ]);
 /** The parameter names a room function takes its room by. */
 const ROOM_PARAMS = new Set(["p_org", "p_organization_id"]);

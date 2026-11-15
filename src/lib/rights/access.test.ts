@@ -126,7 +126,7 @@ describe("module catalogue", () => {
   it("MODULES covers every key once, in a fixed order", () => {
     expect(MODULES.map((m) => m.key).sort()).toEqual([...MODULE_KEYS].sort());
     // Exactly the modules whose screens have landed (each task that lands one adds it here).
-    expect(MODULES.filter((m) => m.built).map((m) => m.key)).toEqual(["loads", "dispatch", "drivers", "trucks", "trailers", "customers", "places", "accounting", "reports"]);
+    expect(MODULES.filter((m) => m.built).map((m) => m.key)).toEqual(["loads", "dispatch", "drivers", "trucks", "trailers", "customers", "places", "accounting", "safety", "reports"]);
     expect(MODULES.find((m) => m.key === "admin")).toMatchObject({ label: "Settings", group: "settings", href: null });
     expect(MODULES.find((m) => m.key === "dispatch")).toMatchObject({ label: "Live map", href: "/live", icon: "pin" });
   });
@@ -137,7 +137,7 @@ describe("module catalogue", () => {
     expect(accounting.summary).toBeUndefined();
     expect(MODULES.filter((m) => m.summary).map((m) => m.key)).toEqual([]);
     // Phase 6: Reports has its page too.
-    expect(unbuiltModuleLabels()).toEqual(["Payroll", "Safety", "Maintenance"]);
+    expect(unbuiltModuleLabels()).toEqual(["Payroll", "Maintenance"]);
     expect(MODULES.find((m) => m.key === "reports")).toMatchObject({ built: true, href: "/reports", group: "backOffice" });
   });
 

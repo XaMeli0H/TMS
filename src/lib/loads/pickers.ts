@@ -8,6 +8,7 @@ import { TRAILER_STATUSES } from "@/lib/trailers/model";
 import { TRUCK_STATUSES } from "@/lib/trucks/model";
 import type { LoadRef } from "@/types/database";
 import { LOAD_STATUSES } from "./model";
+import { paperInSentence } from "@/lib/safety/model"; // Safety (Phase 7)
 import type { LoadFormOptions, PlaceOption } from "./types";
 
 /** At most this many options in a picker list (the search functions return 20 too). */
@@ -83,6 +84,17 @@ export function expiredNote(expired: unknown): string | null {
   return words.length ? words.join(" · ") : null;
 }
 
+// ── Safety (Phase 7): the Safety papers past their date (load_form_options `compliance_expired`) ──
+/** "MVR expired · insurance expired": each well-formed {kind, title} in `expired`, in its order; null for none. */
+export function complianceExpiredNote(expired: unknown): string | null {
+  if (!Array.isArray(expired)) return null;
+  const words = expired
+    .filter((x): x is { kind: string; title?: unknown } => typeof x === "object" && x !== null && typeof (x as { kind?: unknown }).kind === "string")
+    .map((x) => `${paperInSentence(x.kind, typeof x.title === "string" ? x.title : null)} expired`);
+  return words.length ? words.join(" · ") : null;
+}
+// ── end Safety ──
+
 /** "loaded", "en route to receiver": a load status in words. */
 export function loadStatusWords(status: string): string {
   return (LOAD_STATUSES.find((o) => o.value === status)?.label ?? status.replace(/_/g, " ")).toLowerCase();
@@ -128,13 +140,23 @@ export function placeOption(p: PlaceOption): ComboOption {
 
 /** A driver: name (with a non-active status, expired papers and the other load the driver is on), driver number as detail. */
 export function driverOption(d: Omit<LoadFormOptions["drivers"][number], "status"> & { status?: string }): ComboOption {
-  return { value: d.id, label: marked(d.name, statusNote("driver", statusOf(d)), expiredNote(field(d, "expired")), busyNote(field(d, "busy"))), detail: d.driver_number };
+  return {
+    value: d.id,
+    label: marked(d.name, statusNote("driver", statusOf(d)), expiredNote(field(d, "expired")), complianceExpiredNote(field(d, "compliance_expired")) /* Safety */, busyNote(field(d, "busy"))),
+    detail: d.driver_number,
+  };
 }
 
 /** A truck or trailer: unit number (with a non-active status, expired papers and the other load it is on), the driver who holds it as detail. Truck and trailer statuses share their labels. */
 export function unitOption(u: { id: string; unit_number: string; holder_name: string | null; status?: string; expired?: string[]; busy?: LoadRef[] }): ComboOption {
   const s = statusOf(u);
-  const label = marked(u.unit_number, statusNote(s !== null && TRUCK_STATUSES.some((o) => o.value === s) ? "truck" : "trailer", s), expiredNote(u.expired), busyNote(u.busy));
+  const label = marked(
+    u.unit_number,
+    statusNote(s !== null && TRUCK_STATUSES.some((o) => o.value === s) ? "truck" : "trailer", s),
+    expiredNote(u.expired),
+    complianceExpiredNote(field(u, "compliance_expired")) /* Safety */,
+    busyNote(u.busy),
+  );
   return u.holder_name ? { value: u.id, label, detail: u.holder_name } : { value: u.id, label };
 }
 

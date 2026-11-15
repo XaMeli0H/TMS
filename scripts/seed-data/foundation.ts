@@ -39,7 +39,8 @@ export const DEMO_ACCOUNTS: readonly DemoAccount[] = [
       room: "demo",
       isOwner: false,
       title: "Dispatcher",
-      moduleAccess: { loads: EDIT, dispatch: EDIT, customers: EDIT, places: EDIT, drivers: EDIT, trucks: EDIT, trailers: EDIT },
+      // Safety (Phase 7): view on Safety (the expirations and accidents; changes are the owner's).
+      moduleAccess: { loads: EDIT, dispatch: EDIT, customers: EDIT, places: EDIT, drivers: EDIT, trucks: EDIT, trailers: EDIT, safety: VIEW },
     },
   },
   // Phase 5: view on Accounting too (the screen and invoices, no actions). Phase 6: view on Reports (the back office reads the period's money).

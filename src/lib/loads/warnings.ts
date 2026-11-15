@@ -5,7 +5,8 @@
 // another load. Nothing here blocks anything: the card shows the lines.
 // Pure: the facts are the card's own (load_list, load_stop_list).
 import { formatDate, todayIn } from "@/lib/format/datetime";
-import type { LoadListRow, LoadRef, LoadStatus } from "@/types/database";
+import type { CrewCompliance, LoadListRow, LoadRef, LoadStatus } from "@/types/database";
+import { paperInSentence } from "@/lib/safety/model"; // Safety (Phase 7)
 import { ACTIVE_STATUSES } from "./model";
 import { loadRefs, loadStatusWords, statusNote } from "./pickers";
 import type { LoadDetail } from "./types";
@@ -47,6 +48,14 @@ function paper(who: string, what: string, date: string | null | undefined, today
   return null;
 }
 
+// ── Safety (Phase 7): the crew's Safety papers (load_list *_compliance), by the rule and words of CDL and inspection ──
+/** One line per live Safety paper of a crew member that has expired or ends before delivery (paper()); [] without any. */
+function safetyPapers(who: string, items: CrewCompliance[] | undefined, today: string, deliveryDay: string | null, expiredTone: LoadWarning["tone"]): (LoadWarning | null)[] {
+  if (!Array.isArray(items)) return [];
+  return items.map((c) => paper(who, paperInSentence(c.kind, c.title), c.expires_on, today, deliveryDay, expiredTone));
+}
+// ── end Safety ──
+
 /** "Victor Okafor is also on 2611-00016 (loaded)", "+1 more" after it when there are more; null for none. */
 function busy(who: string, refs: LoadRef[] | undefined): LoadWarning | null {
   const list = loadRefs(refs);
@@ -66,6 +75,7 @@ function crewWarnings(l: LoadListRow, today: string, deliveryDay: string | null)
     out.push(note ? { tone: "warn", text: `${name}: status ${note}` } : null);
     out.push(paper(name, "CDL", l.driver_cdl_expires_on, today, deliveryDay, "bad"));
     out.push(paper(name, "medical card", l.driver_medical_card_expires_on, today, deliveryDay, "bad"));
+    out.push(...safetyPapers(name, l.driver_compliance, today, deliveryDay, "bad")); // Safety (Phase 7)
     also.push(busy(name, l.driver_other_loads));
   }
   if (l.truck_id !== null) {
@@ -74,6 +84,7 @@ function crewWarnings(l: LoadListRow, today: string, deliveryDay: string | null)
     out.push(note ? { tone: "warn", text: `${name}: status ${note}` } : null);
     out.push(paper(name, "annual inspection", l.truck_inspection_expires_on, today, deliveryDay, "warn"));
     out.push(paper(name, "registration", l.truck_registration_expires_on, today, deliveryDay, "warn"));
+    out.push(...safetyPapers(name, l.truck_compliance, today, deliveryDay, "warn")); // Safety (Phase 7)
     also.push(busy(name, l.truck_other_loads));
   }
   if (l.trailer_id !== null) {
@@ -82,6 +93,7 @@ function crewWarnings(l: LoadListRow, today: string, deliveryDay: string | null)
     out.push(note ? { tone: "warn", text: `${name}: status ${note}` } : null);
     out.push(paper(name, "annual inspection", l.trailer_inspection_expires_on, today, deliveryDay, "warn"));
     out.push(paper(name, "registration", l.trailer_registration_expires_on, today, deliveryDay, "warn"));
+    out.push(...safetyPapers(name, l.trailer_compliance, today, deliveryDay, "warn")); // Safety (Phase 7)
     also.push(busy(name, l.trailer_other_loads));
   }
   return { own: out, busy: also };

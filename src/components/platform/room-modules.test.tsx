@@ -7,7 +7,7 @@ describe("RoomModules (fix wave W2, item 5)", () => {
     expect(screen.getByRole("checkbox", { name: "Accounting" })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "Loads" })).toBeChecked();
     expect(screen.getByText(/Switching Accounting off stops billing on loads for everyone\./)).toBeInTheDocument();
-    expect(screen.getByText(/Payroll, Safety and Maintenance are not built yet\./)).toBeInTheDocument();
+    expect(screen.getByText(/Payroll and Maintenance are not built yet\./)).toBeInTheDocument();
     expect(screen.queryByText(/A module that is not built yet/)).toBeNull();
   });
 });

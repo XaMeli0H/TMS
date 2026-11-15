@@ -41,6 +41,8 @@ const EXTRA_PURE = [
   "src/lib/reports/metrics.ts",
   "src/lib/reports/screen.ts",
   "src/lib/reports/csv.ts",
+  // Safety (Phase 7): the expirations' states and tabs (the seed, the e2e and the columns import them; queries.ts is server only).
+  "src/lib/safety/expirations.ts",
 ];
 /** Files of src/lib/loads that are server-only by design. */
 const LOADS_SERVER_ONLY = new Set(["queries.ts", "totals.ts"]);
