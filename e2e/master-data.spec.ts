@@ -31,7 +31,11 @@ const uniqueUnit = (prefix: string) => unique(prefix).toUpperCase().slice(0, 20)
 /** The grid's rows (tr[data-row]) and the footer's total ("1–14 of 14"). */
 const rows = (page: Page) => page.locator("tr[data-row]");
 async function gridTotal(page: Page): Promise<number> {
-  const text = await page.getByText(/^\d+–\d+ of \d+$|^0 of 0$/).first().innerText();
+  // An empty list shows no range at all (B5); the Pages links are always there once the footer is.
+  await expect(page.getByRole("navigation", { name: "Pages" })).toBeVisible();
+  const range = page.getByText(/^\d+–\d+ of \d+$/);
+  if ((await range.count()) === 0) return 0;
+  const text = await range.first().innerText();
   return Number(/of (\d+)/.exec(text)![1]);
 }
 /** The number on a tab of the "Views" strip ("Active10" → 10). */

@@ -76,6 +76,43 @@ export function canIssueLink(actor: MemberRights, target: MemberRights): { ok: t
   return { ok: true };
 }
 
+/** May `actor` make someone an owner (the Owner box of the invite and edit forms)? Owners only; a platform admin acts as one. */
+export function canGrantOwner(actor: MemberRights): boolean {
+  return actor.is_owner;
+}
+
+/**
+ * May `actor` invite a person with these rights? The invite writes the
+ * membership with the service role, so no database trigger checks a posted
+ * owner flag: a non-owner's flag is refused here (grant_ceiling, as when a
+ * non-owner ticks Owner on an existing member), and the modules keep the
+ * ceiling of every grant.
+ */
+export function canInvite(actor: MemberRights, invite: { is_owner: boolean; module_access: ModuleAccess }): { ok: true } | { ok: false; code: "grant_ceiling" } {
+  if (invite.is_owner && !canGrantOwner(actor)) return { ok: false, code: "grant_ceiling" };
+  if (!checkGrant(actor, invite.module_access).ok) return { ok: false, code: "grant_ceiling" };
+  return { ok: true };
+}
+
+/** Refusals that hide a control instead of answering after the press: they never change while the panel is open. */
+const HIDING: readonly ChangeRefusal[] = ["owner_only", "cannot_deactivate_self"];
+
+/**
+ * Which member-panel controls `actor` is offered on `target`'s row (m9), from
+ * canChangeMember itself: Deactivate/Activate unless that change would be
+ * refused with owner_only or cannot_deactivate_self; Edit unless any change of
+ * the row would be refused with owner_only. Other refusals (last_owner) still
+ * show the control and answer with their sentence.
+ */
+export function memberActions(actor: MemberRights, target: MemberRights, owners: number): { toggle: boolean; edit: boolean } {
+  const same = { is_owner: target.is_owner, is_active: target.is_active, module_access: target.module_access };
+  const toggle = canChangeMember(actor, target, { ...same, is_active: !target.is_active }, owners);
+  const edit = canChangeMember(actor, target, same, owners);
+  // One's own row: never deactivated by oneself (cannot_deactivate_self, whichever refusal canChangeMember names first).
+  const self = actor.id === target.id && target.is_active;
+  return { toggle: !self && (toggle.ok || !HIDING.includes(toggle.code)), edit: edit.ok || edit.code !== "owner_only" };
+}
+
 export type LevelChoice = "none" | "view" | "edit";
 
 /**

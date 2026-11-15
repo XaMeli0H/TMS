@@ -162,7 +162,6 @@ export default async function RoomsPage({ searchParams }: { searchParams: Promis
               />
             )
           }
-          footer={<span>{plural(list.total, "room", "rooms")}</span>}
         />
         {open ? <RoomPanel room={open} tz={tz} closeHref={closePanelHref} /> : state.id ? <MissingRecordPanel closeHref={closePanelHref} /> : null}
       </div>

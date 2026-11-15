@@ -53,7 +53,7 @@ const MESSAGES: Record<string, string> = {
   invalid: "Check this value.",
   invalid_state: "Use a 2-letter US state code.",
   invalid_email: "Enter a valid email.",
-  invalid_phone: "Enter a 10-digit US phone number.",
+  invalid_phone: "Enter a valid US phone number, like 312-555-0100.",
   invalid_zip: "Use a 5-digit ZIP or ZIP+4.",
   invalid_vin: "A VIN has 17 letters and digits, without I, O or Q.",
   invalid_date: "Enter a real date.",

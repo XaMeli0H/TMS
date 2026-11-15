@@ -21,7 +21,7 @@ import { MODULES, rightsHint } from "@/lib/rights/modules";
 import { withParams } from "@/lib/shell/params";
 import { loadTeam } from "@/lib/team/queries";
 import { relinkDecision, type ActorKind } from "@/lib/team/invite-policy";
-import { allowedLevels, canIssueLink, PLATFORM_ACTOR, rightsLabel, rightsSummary, type MemberRights } from "@/lib/team/rules";
+import { allowedLevels, canGrantOwner, canIssueLink, memberActions, PLATFORM_ACTOR, rightsLabel, rightsSummary, type MemberRights } from "@/lib/team/rules";
 import { STATUS_LABEL, TEAM_FILTERS, TEAM_SCHEMA, viewTeam, type MemberStatus, type TeamMember } from "@/lib/team/view";
 
 export const metadata: Metadata = { title: "Team · Settings · TMS" };
@@ -94,6 +94,7 @@ function MemberPanel({
   viewer,
   relink,
   relinkVoids,
+  owners,
 }: {
   m: TeamMember;
   tz: string;
@@ -104,9 +105,12 @@ function MemberPanel({
   relink: boolean;
   /** The button voids credentials (platform admin): it asks for confirmation first. */
   relinkVoids: boolean;
+  /** Active owners of the room now, for the rules. */
+  owners: number;
 }) {
   const granted = MODULES.filter((d) => m.moduleAccess[d.key]);
-  const self = viewer.id === m.id;
+  // Only what the rules would let the viewer do (m9): no Deactivate or Edit on an owner's row for a non-owner.
+  const offer = memberActions(viewer, { id: m.id, is_owner: m.isOwner, is_active: m.isActive, module_access: m.moduleAccess }, owners);
   return (
     <DetailPanel
       key={m.id}
@@ -151,12 +155,14 @@ function MemberPanel({
           />
         </Section>
       ) : null}
-      {canEdit ? (
+      {canEdit && (offer.toggle || offer.edit) ? (
         <div className="mt-auto flex flex-col gap-2">
-          {self ? null : <ActiveToggle key={`${m.id}-${m.isActive}`} memberId={m.id} active={m.isActive} name={m.name || m.email} />}
-          <Link href={editHref} scroll={false} className={buttonClass("primary")}>
-            Edit
-          </Link>
+          {offer.toggle ? <ActiveToggle key={`${m.id}-${m.isActive}`} memberId={m.id} active={m.isActive} name={m.name || m.email} /> : null}
+          {offer.edit ? (
+            <Link href={editHref} scroll={false} className={buttonClass("primary")}>
+              Edit
+            </Link>
+          ) : null}
         </div>
       ) : null}
     </DetailPanel>
@@ -213,6 +219,7 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
           viewer={viewer}
           relink={canEdit && canRelink(viewer, s.isPlatformAdmin ? "platform" : "room_admin", open, s.organization.id)}
           relinkVoids={s.isPlatformAdmin}
+          owners={all.filter((m) => m.isOwner && m.isActive).length}
         />
       ) : state.id ? (
         // An id that is not a member of this room (gone, mistyped, or another room's): not found, nothing else.
@@ -220,7 +227,7 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
       ) : null}
       {inviteOpen ? (
         <Dialog open title="Invite member" closeHref={listHref} width="lg">
-          <InviteForm rows={matrixRows(enabled)} allowed={allowedLevels(viewer, null)} closeHref={listHref} platform={s.isPlatformAdmin} />
+          <InviteForm rows={matrixRows(enabled)} allowed={allowedLevels(viewer, null)} closeHref={listHref} platform={s.isPlatformAdmin} ownerAllowed={canGrantOwner(viewer)} />
         </Dialog>
       ) : null}
       {editOpen && open && target ? (
@@ -230,7 +237,8 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
             member={{ id: open.id, title: open.title, isOwner: open.isOwner, moduleAccess: open.moduleAccess, updatedAt: open.updatedAt }}
             rows={matrixRows(enabled)}
             allowed={allowedLevels(viewer, target)}
-            ownerChoice={viewer.id === open.id && open.isOwner ? "self" : viewer.is_owner && viewer.id !== open.id ? "edit" : "fixed"}
+            ownerChoice={viewer.id === open.id && open.isOwner ? "self" : canGrantOwner(viewer) && viewer.id !== open.id ? "edit" : "fixed"}
+            self={viewer.id === open.id}
             locked={lockedReason}
             closeHref={listHref}
           />

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { unstable_rethrow, useRouter } from "next/navigation";
-import { useActionState, useEffect, useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { RoomIdField, useRoomId } from "@/components/shell/room-scope";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -10,9 +10,11 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { SubmitButton } from "@/components/ui/submit-button";
+import { useFormAction } from "@/components/ui/use-form-action";
 import { errorCode } from "@/lib/actions/action-error";
 import { inviteMember, setMemberActive, updateMember, type InviteResult, type UpdateMemberResult } from "@/lib/actions/team";
 import { errorMessage } from "@/lib/errors/messages";
+import { numberedRefusal } from "@/lib/forms/refusal";
 import type { ModuleAccess, ModuleKey } from "@/lib/rights/modules";
 import type { LevelChoice } from "@/lib/team/rules";
 import { InviteLink, LINK_NOTE } from "./invite-link";
@@ -53,17 +55,32 @@ function FormError({ message }: { message?: string }) {
   );
 }
 
+/** Why the Owner box is or is not changeable, under the box. */
+export const OWNER_HINT = {
+  edit: "Owners have full access and can change other owners.",
+  fixed: "Only an owner can change who is an owner.",
+  self: "You can't remove your own owner flag.",
+} as const;
+
+/** Shown instead of the rights rows for an owner (p3): an owner's module rights do not apply. */
+export const OWNER_ACCESS_NOTE = "Owners have full access to every module.";
+/** Under one's own rights rows, which are locked (p3). */
+export const SELF_RIGHTS_NOTE = "You can't change your own rights.";
+
 /**
- * Invite dialog body: email, name, title, rights. On success the form gives way
- * to the one-time link (or a note when the person already has an account).
- * Inputs are controlled, so they survive React's form reset after an error.
+ * Invite dialog body: email, name, title, the Owner box (only when
+ * `ownerAllowed`: an owner or a platform admin; the server decides again),
+ * rights. On success the form gives way to the one-time link (or a note when
+ * the person already has an account). Inputs are controlled, so they survive
+ * React's form reset after an error.
  */
-export function InviteForm({ rows, allowed, closeHref, platform }: { rows: MatrixRow[]; allowed: Allowed; closeHref: string; platform: boolean }) {
-  const [state, action] = useActionState(submitInvite, undefined);
+export function InviteForm({ rows, allowed, closeHref, platform, ownerAllowed }: { rows: MatrixRow[]; allowed: Allowed; closeHref: string; platform: boolean; ownerAllowed: boolean }) {
+  const [state, action] = useFormAction(submitInvite, undefined, numberedRefusal(errorMessage));
   const [email, setEmail] = useState("");
   const [fullName, setFullName] = useState("");
   const [title, setTitle] = useState("");
   const [access, setAccess] = useState<ModuleAccess>({});
+  const [isOwner, setIsOwner] = useState(false);
   const [addExisting, setAddExisting] = useState(false);
 
   if (state?.inviteLink || state?.notice) {
@@ -99,7 +116,14 @@ export function InviteForm({ rows, allowed, closeHref, platform }: { rows: Matri
         <Input name="title" autoComplete="off" maxLength={80} value={title} onChange={(e) => setTitle(e.target.value)} />
       </Field>
       <input type="hidden" name="module_access" value={JSON.stringify(access)} />
-      <RightsMatrix key={state?.round ?? 0} rows={rows} value={access} onChange={setAccess} allowed={allowed} />
+      {ownerAllowed ? (
+        <div className="flex flex-col gap-1">
+          <input type="hidden" name="is_owner" value={String(isOwner)} />
+          <Checkbox key={state?.round ?? 0} label="Owner" checked={isOwner} onChange={(e) => setIsOwner(e.target.checked)} />
+          <p className="m-0 text-secondary text-muted">{OWNER_HINT.edit}</p>
+        </div>
+      ) : null}
+      {isOwner ? <p className="m-0 text-text2">{OWNER_ACCESS_NOTE}</p> : <RightsMatrix key={state?.round ?? 0} rows={rows} value={access} onChange={setAccess} allowed={allowed} />}
       {platform ? (
         <div className="flex flex-col gap-1">
           <Checkbox key={state?.round ?? 0} name="add_existing" label="Add existing account" checked={addExisting} onChange={(e) => setAddExisting(e.target.checked)} />
@@ -116,25 +140,21 @@ export function InviteForm({ rows, allowed, closeHref, platform }: { rows: Matri
   );
 }
 
-/** Why the Owner box is or is not changeable, under the box. */
-export const OWNER_HINT = {
-  edit: "Owners have full access and can change other owners.",
-  fixed: "Only an owner can change who is an owner.",
-  self: "You can't remove your own owner flag.",
-} as const;
-
 /**
  * Edit dialog body for one member: title, owner flag, rights. `ownerChoice`:
  * "edit" when the actor may change the flag, "fixed" when it is shown but
  * locked, "self" for an owner's own row (locked: nobody gives up their own
  * ownership). `locked` disables the whole form with a reason (an owner's row
- * seen by a non-owner). On success it returns to the member's panel.
+ * seen by a non-owner). `self`: the viewer's own row, whose rights are locked
+ * with a reason. An owner's rights rows give way to one line. On success it
+ * returns to the member's panel.
  */
 export function MemberForm({
   member,
   rows,
   allowed,
   ownerChoice,
+  self,
   locked,
   closeHref,
 }: {
@@ -143,11 +163,12 @@ export function MemberForm({
   rows: MatrixRow[];
   allowed: Allowed;
   ownerChoice: "edit" | "fixed" | "self";
+  self: boolean;
   locked: string | null;
   closeHref: string;
 }) {
   const router = useRouter();
-  const [state, action] = useActionState(submitUpdate, undefined);
+  const [state, action] = useFormAction(submitUpdate, undefined, numberedRefusal(errorMessage));
   const [title, setTitle] = useState(member.title ?? "");
   const [isOwner, setIsOwner] = useState(member.isOwner);
   const [access, setAccess] = useState<ModuleAccess>(member.moduleAccess);
@@ -172,10 +193,15 @@ export function MemberForm({
         <Checkbox key={state?.round ?? 0} label="Owner" checked={isOwner} onChange={(e) => setIsOwner(e.target.checked)} disabled={!!locked || ownerChoice !== "edit"} />
         <p className="m-0 text-secondary text-muted">{OWNER_HINT[ownerChoice]}</p>
       </div>
-      {isOwner || access.admin === "edit" ? (
-        <p className="m-0 text-secondary text-muted">{isOwner ? "Owners" : "Admins with Edit"} have full access whatever the rows below say.</p>
-      ) : null}
-      <RightsMatrix key={state?.round ?? 0} rows={rows} value={access} onChange={setAccess} allowed={allowed} disabled={!!locked} />
+      {isOwner ? (
+        <p className="m-0 text-text2">{OWNER_ACCESS_NOTE}</p>
+      ) : (
+        <>
+          {self ? <p className="m-0 text-secondary text-muted">{SELF_RIGHTS_NOTE}</p> : null}
+          {access.admin === "edit" ? <p className="m-0 text-secondary text-muted">Admins with Edit have full access whatever the rows below say.</p> : null}
+          <RightsMatrix key={state?.round ?? 0} rows={rows} value={access} onChange={setAccess} allowed={allowed} disabled={!!locked || self} />
+        </>
+      )}
       <div className="flex justify-end gap-2">
         <Link href={closeHref} className={buttonClass("secondary")}>
           Cancel

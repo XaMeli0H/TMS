@@ -15,6 +15,7 @@ import { archiveError, insertRecord, setArchived, updateRecord } from "@/lib/mas
 import { checkOffered } from "@/lib/masterdata/references";
 import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
+import { DRIVER_LIST } from "@/lib/drivers/list";
 
 const PATH = "/drivers";
 /** Driver changes move the teams page's counts. */
@@ -76,7 +77,8 @@ export async function saveDriver(_prev: FormState, form: FormData): Promise<Form
   }
 
   revalidate();
-  redirect(savedRecordHref(form.get("returnTo"), PATH, result.id));
+  // The list opens on a tab that holds the saved record (m8: a new driver is Pre-hire, the list opened on Active).
+  redirect(savedRecordHref(form.get("returnTo"), PATH, result.id, { spec: DRIVER_LIST, row: parsed.value }));
 }
 
 /** Archive (`archived` true) or restore a driver. Restoring is refused while another live driver has the number. */

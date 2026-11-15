@@ -217,3 +217,63 @@ describe("EntityForm focus after a refused save", () => {
     expect(document.activeElement).toBe(document.getElementById("status"));
   });
 });
+
+// B1 (exploratory fix wave): rights reduced while the dialog is open. The action's guard throws;
+// the dialog stays open with the guard's sentence and every typed value.
+describe("EntityForm when the guard refuses the save", () => {
+  function setup(fail: () => never | Promise<FormState>) {
+    const action = vi.fn(async (): Promise<FormState> => fail());
+    render(
+      <EntityForm action={action} title="New place" closeHref="/places" returnTo="/places">
+        {(s) => {
+          const f = formHelpers(s);
+          return (
+            <>
+              <Field label="Name" name="name">
+                <Input id="name" name="name" defaultValue={f.value("name")} />
+              </Field>
+              <Field label="Status" name="status">
+                <Select id="status" name="status" defaultValue={f.value("status") || "active"}>
+                  <option value="active">Active</option>
+                  <option value="inactive">Inactive</option>
+                </Select>
+              </Field>
+            </>
+          );
+        }}
+      </EntityForm>,
+    );
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Dock 4" } });
+    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "inactive" } });
+    return action;
+  }
+
+  async function save() {
+    await act(async () => {
+      fireEvent.submit(screen.getByRole("button", { name: "Save" }).closest("form")!);
+    });
+  }
+
+  it.each([
+    ["forbidden", "You don't have access to this."],
+    ["unauthenticated", "Your session has ended. Sign in again."],
+    ["no_room", "You are not in a company yet. Ask your admin for an invite."],
+  ])("a thrown %s: the sentence in the form, the dialog open, the typed values kept", async (code, sentence) => {
+    setup(() => {
+      throw Object.assign(new Error("hidden in production"), { digest: code });
+    });
+    await save();
+    expect(screen.getByRole("alert")).toHaveTextContent(sentence);
+    expect(screen.getByRole("dialog", { name: "New place" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Name")).toHaveValue("Dock 4");
+    expect(screen.getByLabelText("Status")).toHaveValue("inactive");
+  });
+
+  it("m10: room_changed returned without values keeps what was typed", async () => {
+    setup(async () => ({ error: "room_changed" }));
+    await save();
+    expect(screen.getByRole("alert")).toHaveTextContent("You switched company in another tab. Reload this page.");
+    expect(screen.getByLabelText("Name")).toHaveValue("Dock 4");
+    expect(screen.getByLabelText("Status")).toHaveValue("inactive");
+  });
+});

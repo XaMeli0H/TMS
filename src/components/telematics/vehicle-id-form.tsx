@@ -1,8 +1,9 @@
 "use client";
 
 import { unstable_rethrow } from "next/navigation";
-import { useActionState, useState } from "react";
+import { useState } from "react";
 import { RoomIdField } from "@/components/shell/room-scope";
+import { useFormAction } from "@/components/ui/use-form-action";
 import { Input } from "@/components/ui/input";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { errorCode } from "@/lib/actions/action-error";
@@ -21,7 +22,7 @@ async function submit(prev: FormState | undefined, form: FormData): Promise<Form
 
 /** The inline "Set vehicle id" form of one truck row; posts the truck's updated_at. */
 export function VehicleIdForm({ truckId, unit, externalId, updatedAt }: { truckId: string; unit: string; externalId: string | null; updatedAt: string }) {
-  const [state, action] = useActionState(submit, undefined);
+  const [state, action] = useFormAction(submit, undefined, { refused: (code) => ({ error: code }) });
   const [value, setValue] = useState(externalId ?? "");
   const fieldError = state?.fieldErrors?.external_vehicle_id;
   const message = fieldError ? errorMessage(fieldError) : state?.error ? errorMessage(state.error) : undefined;

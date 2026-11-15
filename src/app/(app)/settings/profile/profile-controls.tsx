@@ -1,24 +1,38 @@
 "use client";
 
 import { unstable_rethrow } from "next/navigation";
-import { useActionState, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
 import { Spinner } from "@/components/ui/spinner";
 import { SubmitButton } from "@/components/ui/submit-button";
+import { useFormAction } from "@/components/ui/use-form-action";
 import { errorCode } from "@/lib/actions/action-error";
 import { setTheme, updateProfile } from "@/lib/actions/shell";
 import { errorMessage } from "@/lib/errors/messages";
+import type { RefusalOptions } from "@/lib/forms/refusal";
 import { parseThemeChoice, type ThemeChoice } from "@/lib/theme/theme";
 
+/** The action's answer, plus the posted name after a failed save (React resets the form after its action). */
+type ProfileState = { error?: string; saved?: boolean; posted?: string } | undefined;
+
+const posted = (form: FormData) => String(form.get("full_name") ?? "");
+
+/** A refused guard (signed out meanwhile) or a refused name: the sentence under the field, the typed name kept (B1). */
+const PROFILE_REFUSAL: RefusalOptions<ProfileState> = {
+  refused: (code, form) => ({ error: errorMessage(code), posted: posted(form) }),
+  keep: (next, form) => (next?.error ? { ...next, posted: posted(form) } : next),
+};
+
 export function ProfileForm({ fullName, email }: { fullName: string; email: string }) {
-  const [state, action] = useActionState(updateProfile, undefined);
+  const [state, action] = useFormAction<ProfileState>(updateProfile, undefined, PROFILE_REFUSAL);
+  const value = state?.posted ?? fullName;
   return (
     <form action={action} className="flex flex-col gap-3">
       <Field label="Full name" name="full_name" error={state?.error}>
-        {/* Keyed by the saved name: after the action revalidates, the new value replaces the old default. */}
-        <Input key={fullName} name="full_name" defaultValue={fullName} autoComplete="name" maxLength={120} required />
+        {/* Keyed by the name shown: after the action revalidates, the new value replaces the old default; after a failed save the typed one stays. */}
+        <Input key={value} name="full_name" defaultValue={value} autoComplete="name" maxLength={120} required />
       </Field>
       <div className="flex flex-col gap-1">
         <span className="font-medium text-text2">Email</span>

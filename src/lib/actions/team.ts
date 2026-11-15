@@ -8,14 +8,14 @@ import { assertRoom, roomChanged } from "@/lib/auth/room";
 import type { OrgSessionContext } from "@/lib/auth/session";
 import { errorMessage } from "@/lib/errors/messages";
 import { deactivateMember, inviteToRoom, issueLinkForMember } from "@/lib/platform/invites";
-import { checkGrant, sanitizeModuleAccess } from "@/lib/rights/access";
+import { sanitizeModuleAccess } from "@/lib/rights/access";
 import type { ModuleAccess } from "@/lib/rights/modules";
 import { cleanName, isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
 import { normalizeEmail, validateInvite } from "@/lib/team/invite";
 import { inviteAuditPayload, takeoverNotice } from "@/lib/team/invite-notice";
 import type { ActorKind } from "@/lib/team/invite-policy";
-import { canChangeMember, canIssueLink, cleanTitle, PLATFORM_ACTOR, type MemberRights } from "@/lib/team/rules";
+import { canChangeMember, canInvite, canIssueLink, cleanTitle, PLATFORM_ACTOR, type MemberRights } from "@/lib/team/rules";
 import type { OrganizationMember } from "@/types/database";
 
 // Team settings of the active room (spec 5.3): invite, change rights, title and
@@ -140,8 +140,9 @@ async function writeMember(supabase: Supabase, target: OrganizationMember, patch
 }
 
 /**
- * Invite form: email, full name, title, rights, and for a platform admin the
- * "Add existing account" box (add_existing). Returns the one-time link once.
+ * Invite form: email, full name, title, rights, the Owner flag (is_owner, for
+ * an owner or a platform admin to set), and for a platform admin the "Add
+ * existing account" box (add_existing). Returns the one-time link once.
  */
 export async function inviteMember(_p: unknown, form: FormData): Promise<InviteResult> {
   const s = await assertModule("admin", "edit");
@@ -154,7 +155,9 @@ export async function inviteMember(_p: unknown, form: FormData): Promise<InviteR
   if (!title.ok) return { error: errorMessage(title.code), field: "title" };
   const access = parseAccess(form);
   if (!access) return { error: errorMessage("invalid_input") };
-  if (!checkGrant(actorOf(s), access).ok) return { error: errorMessage("grant_ceiling") };
+  // The Owner box (B2): offered to owners and platform admins only; a flag posted by anyone else is refused, not dropped.
+  const isOwner = field(form, "is_owner") === "true";
+  if (!canInvite(actorOf(s), { is_owner: isOwner, module_access: access }).ok) return { error: errorMessage("grant_ceiling") };
 
   const actor = { kind: actorKind(s), userId: s.userId };
   // Read only for a platform admin; a room admin who posts it by hand changes nothing.
@@ -162,7 +165,7 @@ export async function inviteMember(_p: unknown, form: FormData): Promise<InviteR
 
   let outcome;
   try {
-    outcome = await inviteToRoom({ organizationId: s.organization.id, email, fullName, title: title.value, moduleAccess: access, isOwner: false, actor, addExisting });
+    outcome = await inviteToRoom({ organizationId: s.organization.id, email, fullName, title: title.value, moduleAccess: access, isOwner, actor, addExisting });
   } catch (e) {
     if (e instanceof ActionError) return { error: errorMessage(e.code), field: e.code === "already_member" ? "email" : undefined };
     throw e;
@@ -175,7 +178,7 @@ export async function inviteMember(_p: unknown, form: FormData): Promise<InviteR
     entityId: outcome.memberId,
     action: "member.invited",
     // Other rooms are named only in the notice to the platform admin: their ids are not written where this room's admins read.
-    payload: inviteAuditPayload(outcome, { is_owner: false, is_active: true, title: title.value, module_access: access }),
+    payload: inviteAuditPayload(outcome, { is_owner: isOwner, is_active: true, title: title.value, module_access: access }),
   });
   const notice = takeoverNotice(outcome);
   return { inviteLink: outcome.inviteLink, ...(notice ? { notice } : {}) };

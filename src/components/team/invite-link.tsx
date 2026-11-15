@@ -9,9 +9,13 @@ import { Spinner } from "@/components/ui/spinner";
 import { errorCode } from "@/lib/actions/action-error";
 import { regenerateInviteLink } from "@/lib/actions/team";
 import { errorMessage } from "@/lib/errors/messages";
+import { LINK_DELTA_S, LINK_MAX_AGE_S } from "@/lib/team/link-timing";
 
 /** The one line every link view carries (there is no email service yet). */
 export const LINK_NOTE = "Email is not set up yet: copy this link and send it to the person yourself. It works once.";
+
+/** When a new link starts and stops working, from the link rules themselves; under every link shown (m4). */
+export const LINK_TIMING_NOTE = `The link starts working ${LINK_DELTA_S} seconds after it was made and stays valid for ${Math.round(LINK_MAX_AGE_S / 86400)} days.`;
 
 /** A one-time link shown once, with a copy button. It lives only in this component's props: never stored. */
 export function InviteLink({ link }: { link: string }) {
@@ -45,6 +49,7 @@ export function InviteLink({ link }: { link: string }) {
         </Button>
       </div>
       <p className="m-0 text-secondary text-muted">{LINK_NOTE}</p>
+      <p className="m-0 text-secondary text-muted">{LINK_TIMING_NOTE}</p>
       {copied === true ? (
         <p role="status" className="m-0 text-secondary text-ok">
           Copied

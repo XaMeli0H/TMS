@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useState } from "react";
+import { useState } from "react";
 import { formHelpers } from "@/components/masterdata/entity-form";
 import { RoomIdField } from "@/components/shell/room-scope";
 import { buttonClass } from "@/components/ui/button";
@@ -11,8 +11,10 @@ import { Field } from "@/components/ui/field";
 import { Select } from "@/components/ui/select";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { Textarea } from "@/components/ui/textarea";
+import { useFormAction } from "@/components/ui/use-form-action";
 import { assignEquipment } from "@/lib/actions/equipment";
 import { errorMessage } from "@/lib/errors/messages";
+import { FORM_STATE_REFUSAL } from "@/lib/forms/refusal";
 import { activeFirst, statusNote } from "@/lib/loads/pickers";
 import type { FormState } from "@/lib/masterdata/form";
 import type { AssetType } from "@/types/database";
@@ -79,7 +81,7 @@ export function AssignDialog({
   options: AssetOption[];
   closeHref: string;
 }) {
-  const [state, formAction] = useActionState(assignEquipment, EMPTY);
+  const [state, formAction] = useFormAction(assignEquipment, EMPTY, FORM_STATE_REFUSAL);
   return (
     <Dialog open title={`Assign ${type} to ${driverName}`} closeHref={closeHref}>
       <form action={formAction} noValidate className="flex flex-col gap-4">

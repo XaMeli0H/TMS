@@ -6,6 +6,7 @@ import { safeNextPath } from "@/lib/auth/safe-next";
 import { normalizeUsPhone, isUsState } from "@/lib/format/us";
 import { isIsoDate } from "@/lib/grid/url-state";
 import { isUuid } from "@/lib/shell/choices";
+import type { TabRule } from "./list";
 
 /** What a form action returns: a code for the whole form, codes per field, and the posted strings to refill the inputs. */
 export interface FormState {
@@ -145,17 +146,54 @@ export function formValues(input: FormData): Record<string, string> {
   return out;
 }
 
+/** The tabs of a list (its ListSpec) and the saved row's values, to find the tab that shows the row. */
+export interface SavedListPlace {
+  spec: { tabs: Record<string, TabRule>; defaultTab: string };
+  /** The values just written (the parsed form): the columns the tab rules read. */
+  row: Record<string, unknown>;
+}
+
+/**
+ * Whether a live tab's rule holds `row`. A column the row does not carry
+ * cannot be judged and counts as a match, so an unknown never moves the list.
+ */
+function tabHolds(rule: TabRule, row: Record<string, unknown>): boolean {
+  const known = (c: string) => Object.hasOwn(row, c);
+  for (const [c, v] of Object.entries(rule.eq ?? {})) if (known(c) && row[c] !== v) return false;
+  for (const [c, vs] of Object.entries(rule.in ?? {})) if (known(c) && !vs.includes(row[c] as string)) return false;
+  for (const c of rule.isNull ?? []) if (known(c) && row[c] !== null) return false;
+  return true;
+}
+
 /**
  * Where a successful save goes: the list the dialog was opened from
  * (`returnTo`, user input, so only a path under `pathname`) with the dialog
- * closed and the saved record open.
+ * closed and the saved record open. With `place` (m8): when the tab on
+ * screen does not hold the saved record (a new driver in Pre-hire while the
+ * list shows Active, an edit that changed the status), the list moves to the
+ * first tab that does, on page 1. The Archived tab is left alone: a form
+ * does not archive.
  */
-export function savedRecordHref(returnTo: unknown, pathname: string, id: string): string {
+export function savedRecordHref(returnTo: unknown, pathname: string, id: string, place?: SavedListPlace): string {
   const back = safeNextPath(returnTo, pathname);
   const u = new URL(back, "https://tms.internal");
   const target = u.pathname === pathname ? u : new URL(pathname, "https://tms.internal");
   target.searchParams.delete("new");
   target.searchParams.delete("edit");
+  if (place) {
+    const { tabs, defaultTab } = place.spec;
+    const posted = target.searchParams.get("tab");
+    const current = posted !== null && Object.hasOwn(tabs, posted) ? posted : defaultTab;
+    const rule = tabs[current];
+    if (rule && !rule.archived && !tabHolds(rule, place.row)) {
+      const next = Object.keys(tabs).find((k) => !tabs[k].archived && tabHolds(tabs[k], place.row));
+      if (next !== undefined) {
+        if (next === defaultTab) target.searchParams.delete("tab");
+        else target.searchParams.set("tab", next);
+        target.searchParams.delete("page");
+      }
+    }
+  }
   target.searchParams.set("id", id);
   return `${target.pathname}?${target.searchParams.toString()}`;
 }
