@@ -10,9 +10,10 @@ const TONE = { ok: "text-ok", warn: "text-warn", bad: "text-bad", idle: "text-mu
  * The current stop's ETA in the card: "ETA Thu 19:26 (estimate)" in the
  * stop's zone, toned by risk, "assumed hours" when the driver's clock is
  * unknown; without an estimate the plain reason ("No truck position yet").
- * Nothing once the truck has arrived (the stop shows its arrival).
+ * Nothing once the truck has arrived (the stop shows its arrival). With
+ * `zoneLabels` (the card shows more than one zone): "ETA Mon 11/16 18:26 PST".
  */
-export function EtaLine({ estimate, stopTz }: { estimate: StopEstimate; stopTz: string }): ReactNode {
+export function EtaLine({ estimate, stopTz, zoneLabels = false }: { estimate: StopEstimate; stopTz: string; zoneLabels?: boolean }): ReactNode {
   if (estimate.state === "arrived") return null;
   if (estimate.state !== "estimated") {
     return <div className="text-secondary text-muted">{tripStrip(estimate, stopTz).note}</div>;
@@ -20,7 +21,7 @@ export function EtaLine({ estimate, stopTz }: { estimate: StopEstimate; stopTz: 
   const tone = estimate.risk === "late" ? "bad" : estimate.risk === "at_risk" ? "warn" : "ok";
   return (
     <div className="num text-secondary">
-      <span className={cx("font-semibold", TONE[tone])}>ETA {formatDayTime(estimate.eta, stopTz)}</span>
+      <span className={cx("font-semibold", TONE[tone])}>ETA {formatDayTime(estimate.eta, stopTz, undefined, { zone: zoneLabels })}</span>
       <span className="text-muted"> (estimate{estimate.clockKnown ? "" : ", assumed hours"})</span>
     </div>
   );

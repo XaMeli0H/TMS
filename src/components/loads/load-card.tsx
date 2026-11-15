@@ -6,7 +6,8 @@ import { DetailPanel } from "@/components/shell/detail-panel";
 import { buttonClass } from "@/components/ui/button";
 import { errorMessage } from "@/lib/errors/messages";
 import { formatMiles } from "@/lib/format/distance";
-import { cardOffers } from "@/lib/loads/card";
+import { sameClock } from "@/lib/format/datetime";
+import { cardOffers, eventZone } from "@/lib/loads/card";
 import { BILLING_STATUSES, LOAD_STATUSES, LOAD_TYPES } from "@/lib/loads/model";
 import type { LoadDetail } from "@/lib/loads/types";
 import { LOAD_DIALOG_PARAMS, loadHref } from "@/lib/loads/urls";
@@ -24,9 +25,15 @@ import { LoadStops } from "./load-stops";
  */
 export interface LoadCardSlots {
   headerExtra?: ReactNode;
-  stopExtra?: (stop: LoadStopView) => ReactNode;
-  crewExtra?: ReactNode;
+  stopExtra?: (stop: LoadStopView, ctx: CardZoneContext) => ReactNode;
+  crewExtra?: ReactNode | ((ctx: CardZoneContext) => ReactNode);
+  /** Times a slot prints in a stop's zone (the ETA), so the card's zone decision counts them. */
+  zoneInstants?: ZonedInstant[];
 }
+
+/** What the card tells each part, slots included: whether every day-time carries its zone's name (cardShowsZones). */
+export type CardZoneContext = { zoneLabels: boolean };
+type ZonedInstant = { iso: string; tz: string };
 
 type SearchParams = Record<string, string | string[] | undefined>;
 
@@ -47,13 +54,24 @@ function laneSub(l: LoadListRow): string {
 /**
  * Whether the card shows times in more than one zone: stop times and steps
  * read in each stop's zone, everything else (changes, billing, the driver's
- * clock) in the room's `tz`. Only then does every day-time on the card carry
- * its zone's short name ("Sat 11/14 15:54 PST"); one zone throughout reads as
- * before, without names (exploratory fix A2-1). Computed once per card and
- * handed to each part.
+ * clock) in the room's `tz`. Zones differ for a reader when, at a time the
+ * card prints in a stop's zone, that zone's short name or offset is not the
+ * room's (Detroit in a New York room never; Phoenix in a Denver room in
+ * summer only). Only then does every day-time on the card carry its zone's
+ * short name ("Sat 11/14 15:54 PST"); otherwise the card reads as before
+ * (exploratory fix A2-1, A2-5). Computed once per card and handed to each part.
  */
-export function cardShowsZones(stops: Pick<LoadStopView, "place_timezone">[], tz: string): boolean {
-  return stops.some((s) => !!s.place_timezone && s.place_timezone !== tz);
+export function cardShowsZones(detail: Pick<LoadDetail, "stops" | "events">, tz: string, extra: ZonedInstant[] = []): boolean {
+  const shown: ZonedInstant[] = [...extra];
+  for (const s of detail.stops) {
+    if (!s.place_timezone) continue;
+    for (const iso of [s.appointment_start, s.appointment_end, s.arrived_at, s.departed_at]) if (iso) shown.push({ iso, tz: s.place_timezone });
+  }
+  for (const e of detail.events) {
+    const z = eventZone(detail.stops, e, tz);
+    shown.push({ iso: e.occurred_at, tz: z }, { iso: e.recorded_at, tz: z });
+  }
+  return shown.some((t) => !sameClock(t.iso, t.tz, tz));
 }
 
 /**
@@ -66,7 +84,8 @@ export function LoadCard(p: { detail: LoadDetail; can: { edit: boolean; bill: bo
   const { detail, can, tz, pathname, searchParams, slots } = p;
   const l = detail.load;
   const offers = cardOffers(detail, can);
-  const zoneLabels = cardShowsZones(detail.stops, tz);
+  const zoneLabels = cardShowsZones(detail, tz, slots?.zoneInstants);
+  const crewExtra = typeof slots?.crewExtra === "function" ? slots.crewExtra({ zoneLabels }) : slots?.crewExtra;
   const href = (patch: Record<string, string | null>) => loadHref(pathname, searchParams, { ...OPEN, ...patch });
   const returnTo = withParams(pathname, searchParams, {});
   const from = place(l.first_pickup_city, l.first_pickup_state, l.first_pickup_place_name);
@@ -120,7 +139,7 @@ export function LoadCard(p: { detail: LoadDetail; can: { edit: boolean; bill: bo
         <div className="num text-secondary text-muted">{laneSub(l)}</div>
       </div>
       <LoadStops detail={detail} offers={offers} canEdit={can.edit} returnTo={returnTo} assignHref={href({ assign: "1" })} stopExtra={slots?.stopExtra} zoneLabels={zoneLabels} />
-      <LoadCrew load={l} offers={offers} assignHref={offers.assign ? href({ assign: "1" }) : null} crewExtra={slots?.crewExtra} />
+      <LoadCrew load={l} offers={offers} assignHref={offers.assign ? href({ assign: "1" }) : null} crewExtra={crewExtra} />
       <LoadCharges charges={detail.charges} loadedMi={l.loaded_mi} billing={l.billing_status} billingOff={!can.bill && !!can.billingOff && l.status === "delivered"} />
       <LoadHistory events={detail.events} stops={detail.stops} tz={tz} zoneLabels={zoneLabels} />
       <AuditFeed organizationId={l.organization_id} entityType="load" entityId={l.id} tz={tz} zoneLabels={zoneLabels} />

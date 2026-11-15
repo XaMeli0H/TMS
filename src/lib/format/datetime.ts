@@ -60,6 +60,16 @@ export function zoneName(iso: string, tz: string): string {
   return partsOf(formatter(tz, { timeZoneName: "short" }), validDate(new Date(iso), iso)).timeZoneName ?? "";
 }
 
+/**
+ * Whether `a` and `b` show the instant alike: the same short name and the same
+ * UTC offset (Detroit and New York always; Phoenix and Denver only in winter).
+ */
+export function sameClock(iso: string, a: string, b: string): boolean {
+  if (a === b) return true;
+  const ms = validDate(new Date(iso), iso).getTime();
+  return zoneName(iso, a) === zoneName(iso, b) && offsetAt(ms, a) === offsetAt(ms, b);
+}
+
 const withZone = (text: string, iso: string, tz: string, opts: ZoneOption) => (opts.zone ? `${text} ${zoneName(iso, tz)}` : text);
 
 /** "07:00": 24-hour time in `tz`, for a second time on a day already shown; "07:00 CST" with `{ zone: true }`. */

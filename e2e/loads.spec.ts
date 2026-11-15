@@ -531,6 +531,12 @@ test.describe("the dispatcher (edit on loads)", () => {
     const customer = csv[0].indexOf("Customer");
     expect(customer).toBeGreaterThanOrEqual(0);
     expect(csv.slice(1).every((r) => r[customer] === "TQL")).toBe(true);
+    // The crew and the money in columns of their own (exploratory fix A2-4); exact dollars with cents.
+    for (const h of ["Driver", "Truck", "Trailer", "Linehaul", "Total"]) expect(csv[0], h).toContain(h);
+    expect(csv[0]).not.toContain("Driver · Truck");
+    expect(csv[0]).not.toContain("Rate");
+    const linehaul = csv[0].indexOf("Linehaul");
+    expect(csv.slice(1).every((r) => /^-?\d+\.\d{2}$/.test(r[linehaul]))).toBe(true);
   });
 });
 

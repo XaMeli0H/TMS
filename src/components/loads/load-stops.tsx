@@ -5,6 +5,7 @@ import { DetailSection } from "@/components/masterdata/detail-blocks";
 import { cx } from "@/components/ui/cx";
 import { formatDayTime, formatTime, formatWindow, todayIn, zoneName, type ZoneOption } from "@/lib/format/datetime";
 import type { CardOffers } from "@/lib/loads/card";
+import type { CardZoneContext } from "./load-card";
 import { currentStopIndex } from "@/lib/loads/status-machine";
 import type { LoadDetail } from "@/lib/loads/types";
 import type { LoadStopView } from "@/types/database";
@@ -51,7 +52,7 @@ export function LoadStops({
   returnTo: string;
   /** Where "Assign crew" leads (`assign=1`), for a booked load without its crew. */
   assignHref: string;
-  stopExtra?: (stop: LoadStopView) => ReactNode;
+  stopExtra?: (stop: LoadStopView, ctx: CardZoneContext) => ReactNode;
   /** The card shows more than one zone: every time carries its zone's short name (cardShowsZones). */
   zoneLabels?: boolean;
 }) {
@@ -80,7 +81,7 @@ export function LoadStops({
                 {isCurrent ? <span className="sr-only"> (current stop)</span> : null}
               </div>
               <div className="num text-secondary text-muted">{stopTimes(s, { zone: zoneLabels })}</div>
-              {stopExtra ? stopExtra(s) : null}
+              {stopExtra ? stopExtra(s, { zoneLabels }) : null}
               {step !== null && i === stepAt ? (
                 <NextStepButton
                   loadId={load.id}

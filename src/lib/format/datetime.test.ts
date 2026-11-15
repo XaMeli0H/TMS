@@ -1,4 +1,4 @@
-import { formatCsvDateTime, formatDate, formatDateTime, formatDayTime, formatDuration, formatTime, formatWindow, todayIn, US_TIMEZONES, utcToZonedLocal, zonedTimeToUtc } from "./datetime";
+import { formatCsvDateTime, sameClock, formatDate, formatDateTime, formatDayTime, formatDuration, formatTime, formatWindow, todayIn, US_TIMEZONES, utcToZonedLocal, zonedTimeToUtc } from "./datetime";
 import { isUsState, US_STATES } from "./us";
 
 describe("todayIn", () => {
@@ -118,6 +118,15 @@ describe("zone labels (exploratory fix A2-1)", () => {
     // The two 01:30s of the fall-back night now read differently.
     expect(formatDayTime("2026-11-01T06:30:00Z", "America/Chicago", NOW, { zone: true })).toBe("Sun 11/1 01:30 CDT");
     expect(formatDayTime("2026-11-01T07:30:00Z", "America/Chicago", NOW, { zone: true })).toBe("Sun 11/1 01:30 CST");
+  });
+
+  it("sameClock: the same short name and offset at that instant (A2-5)", () => {
+    expect(sameClock("2026-01-14T15:00:00Z", "America/Detroit", "America/New_York")).toBe(true);
+    expect(sameClock("2026-07-14T15:00:00Z", "America/Detroit", "America/New_York")).toBe(true);
+    expect(sameClock("2026-01-14T15:00:00Z", "America/Phoenix", "America/Denver")).toBe(true);
+    expect(sameClock("2026-07-14T15:00:00Z", "America/Phoenix", "America/Denver")).toBe(false);
+    expect(sameClock("2026-07-14T15:00:00Z", "America/Chicago", "America/Chicago")).toBe(true);
+    expect(sameClock("2026-07-14T15:00:00Z", "America/Chicago", "America/New_York")).toBe(false);
   });
 
   it("without the option nothing changes", () => {

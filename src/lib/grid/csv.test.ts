@@ -8,6 +8,15 @@ const cols: ColumnDef<Row>[] = [
 ];
 
 describe("toCsv", () => {
+  it("a column with csvColumns writes one CSV column per part; a header is written once (exploratory fix A2-4)", () => {
+    type Crew = { driver: string; truck: string; trailer: string };
+    const crew: ColumnDef<Crew>[] = [
+      { key: "crew", header: "Driver · Truck", cell: () => "", csvColumns: [{ header: "Driver", csv: (r) => r.driver }, { header: "Truck", csv: (r) => r.truck }, { header: "Trailer", csv: (r) => r.trailer }] },
+      { key: "trailer", header: "Trailer", cell: (r) => r.trailer, csv: (r) => r.trailer },
+    ];
+    expect(toCsv(crew, [{ driver: "Ana Ruiz", truck: "1041", trailer: "T-220" }])).toBe(CSV_BOM + "Driver,Truck,Trailer\r\nAna Ruiz,1041,T-220\r\n");
+  });
+
   it("quotes per RFC 4180 and neutralises formulas", () => {
     expect(toCsv(cols, [{ id: "1", name: 'A "quoted", name', note: "=SUM(A1)" }])).toBe(CSV_BOM + 'Name,Note\r\n"A ""quoted"", name",\'=SUM(A1)\r\n');
   });

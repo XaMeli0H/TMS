@@ -26,6 +26,7 @@ import { advanceLoad, assignLoad, setLoadBillingStatus } from "@/lib/actions/loa
 import { getLoadDetail, getLoadFormOptions } from "@/lib/loads/queries";
 import { cardShowsZones, LoadCard, type LoadCardSlots } from "./load-card";
 import { stopTimes } from "./load-stops";
+import { liveCardSlots, type LoadLiveInfo } from "@/components/live/card-slots";
 import { LoadDialogs, statusDialogProps } from "./load-dialogs";
 import { CancelDialog } from "./cancel-dialog";
 import { StatusDialog, type StatusDialogProps } from "./status-dialog";
@@ -480,11 +481,45 @@ describe("exploratory fix A2-1: zone names on a card that shows more than one zo
     expect(stopTimes(night)).toBe("Arrived Sun 11/1 00:30 · departed 03:00");
   });
 
-  it("cardShowsZones: the room's zone against every stop's zone", () => {
-    expect(cardShowsZones([GROVEPORT, PORTLAND], ROOM_TZ)).toBe(true);
-    expect(cardShowsZones([GROVEPORT], "America/New_York")).toBe(false);
-    expect(cardShowsZones([GROVEPORT], ROOM_TZ)).toBe(true);
-    expect(cardShowsZones([], ROOM_TZ)).toBe(false);
+  it("cardShowsZones: the room's zone against each printed time's zone, by the clock a reader sees (A2-5)", () => {
+    const at = (tz: string, iso: string) => stop("z", 1, { place_timezone: tz, appointment_start: iso });
+    const WINTER = "2026-01-14T15:00:00Z";
+    const SUMMER = "2026-07-14T15:00:00Z";
+    expect(cardShowsZones({ stops: [GROVEPORT, PORTLAND], events: [] }, ROOM_TZ)).toBe(true);
+    expect(cardShowsZones({ stops: [GROVEPORT], events: [] }, "America/New_York")).toBe(false);
+    expect(cardShowsZones({ stops: [], events: [] }, ROOM_TZ)).toBe(false);
+    // Detroit and New York keep the same clock: no names.
+    expect(cardShowsZones({ stops: [at("America/Detroit", WINTER)], events: [] }, "America/New_York")).toBe(false);
+    expect(cardShowsZones({ stops: [at("America/Detroit", SUMMER)], events: [] }, "America/New_York")).toBe(false);
+    // Phoenix and Denver agree in winter (MST) and differ in summer (MST against MDT).
+    expect(cardShowsZones({ stops: [at("America/Phoenix", WINTER)], events: [] }, "America/Denver")).toBe(false);
+    expect(cardShowsZones({ stops: [at("America/Phoenix", SUMMER)], events: [] }, "America/Denver")).toBe(true);
+    expect(cardShowsZones({ stops: [at("America/Denver", SUMMER)], events: [] }, "America/Phoenix")).toBe(true);
+    // A history step at a stop counts too, and so does a time a slot prints (the ETA).
+    const winterStop = at("America/Phoenix", WINTER);
+    expect(cardShowsZones({ stops: [winterStop], events: [event("e", { stop_id: "z", occurred_at: SUMMER, recorded_at: SUMMER })] }, "America/Denver")).toBe(true);
+    expect(cardShowsZones({ stops: [winterStop], events: [] }, "America/Denver", [{ iso: SUMMER, tz: "America/Phoenix" }])).toBe(true);
+  });
+
+  it("the live slots follow the card: \"ETA 18:26\" in the stop's zone beside \"as of 17:25\" in the room's both carry their names (A2-3)", () => {
+    const now = new Date("2026-11-16T23:30:00Z");
+    // Room in Chicago, current stop in Portland: the ETA reads in Pacific time, the driver's clock in Central.
+    const info = {
+      estimate: { state: "estimated", risk: "on_time", milesLeft: 40, drivingMin: 56, breaks: 0, eta: "2026-11-17T02:26:00Z", windowEnd: "2026-11-17T04:00:00Z", bufferMin: 94, clockKnown: true, positionAgeMin: 2 },
+      hos: { id: "h", organization_id: ORG, driver_id: "d1", duty_status: "off_duty", drive_remaining_min: 600, shift_remaining_min: 840, cycle_remaining_min: 3000, captured_at: "2026-11-16T23:25:00Z" },
+      position: null,
+    } as unknown as LoadLiveInfo;
+    const { unmount } = card(detail(), EDIT, liveCardSlots(info, PORTLAND.place_timezone, "s2", ROOM_TZ, now));
+    expect(screen.getByText("ETA Mon 11/16 18:26 PST")).toBeInTheDocument();
+    expect(screen.getByText(/^Off duty · as of Mon 11\/16 17:25 CST/)).toBeInTheDocument();
+    unmount();
+    // One zone on the card: the same lines without names.
+    const chicago = (st: LoadStopView) => ({ ...st, place_timezone: ROOM_TZ });
+    render(
+      <LoadCard detail={detail({ stops: [chicago(GROVEPORT), chicago(PORTLAND)], events: [] })} can={EDIT} tz={ROOM_TZ} pathname="/loads" searchParams={{ id: LOAD_ID }} slots={liveCardSlots(info, ROOM_TZ, "s2", ROOM_TZ, now)} />,
+    );
+    expect(screen.getByText("ETA Mon 11/16 20:26")).toBeInTheDocument();
+    expect(screen.getByText(/^Off duty · as of Mon 11\/16 17:25$/)).toBeInTheDocument();
   });
 });
 

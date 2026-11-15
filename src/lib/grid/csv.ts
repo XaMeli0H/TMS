@@ -18,14 +18,26 @@ function field(value: string): string {
  */
 export const CSV_BOM = "\uFEFF";
 
-/** RFC 4180 CSV (CRLF after every row) preceded by CSV_BOM once; formula-looking cells (except a plain decimal number) are prefixed with an apostrophe. */
+/**
+ * RFC 4180 CSV (CRLF after every row) preceded by CSV_BOM once; formula-looking cells (except a plain decimal number) are prefixed with an apostrophe.
+ * A column with `csvColumns` writes one CSV column per part; a header is written once (the first column that names it).
+ */
 export function toCsv<Row>(columns: ColumnDef<Row>[], rows: Row[]): string {
   const cellText = (c: ColumnDef<Row>, row: Row): string => {
     if (c.csv) return c.csv(row);
     const v = c.cell(row);
     return typeof v === "string" || typeof v === "number" ? String(v) : "";
   };
-  const lines = [columns.map((c) => field(c.header)).join(",")];
-  for (const row of rows) lines.push(columns.map((c) => field(cellText(c, row))).join(","));
+  const flat: { header: string; text: (row: Row) => string }[] = [];
+  const seen = new Set<string>();
+  for (const c of columns) {
+    for (const part of c.csvColumns ?? [{ header: c.header, csv: (row: Row) => cellText(c, row) }]) {
+      if (seen.has(part.header)) continue;
+      seen.add(part.header);
+      flat.push({ header: part.header, text: part.csv });
+    }
+  }
+  const lines = [flat.map((c) => field(c.header)).join(",")];
+  for (const row of rows) lines.push(flat.map((c) => field(c.text(row))).join(","));
   return CSV_BOM + lines.map((l) => `${l}\r\n`).join("");
 }
