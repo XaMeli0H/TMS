@@ -17,14 +17,16 @@
 import { revalidatePath } from "next/cache";
 import { recordAuditEvent } from "@/lib/audit/log";
 import { assertModule } from "@/lib/auth/guards";
+import { hasModuleAccess } from "@/lib/auth/module-access";
 import { assertRoom, ROOM_FIELD, roomChanged } from "@/lib/auth/room";
 import { formValues, type FormState } from "@/lib/masterdata/form";
-import { updateRecord } from "@/lib/masterdata/mutate";
+import { insertRecord, updateRecord } from "@/lib/masterdata/mutate";
 import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
-import { probeRoomConnection, readSyncGate } from "@/lib/telematics/queries";
+import { plannedTruckValues } from "@/lib/telematics/fleet-import";
+import { getMatchSummary, probeRoomConnection, readSyncGate } from "@/lib/telematics/queries";
 import { clearRoom } from "@/lib/telematics/screen-cache";
-import { hasRoomToken, putRoomToken, resetSyncState, saveCapabilities } from "@/lib/telematics/secrets";
+import { hasRoomToken, putRoomToken, resetSyncState, restartPositionsFeed, saveCapabilities } from "@/lib/telematics/secrets";
 import { connectionVersion, parseConnectionForm, safeFormValues, syncRefusalCode, type SyncRunSummary } from "@/lib/telematics/settings";
 import { syncRoomNow } from "@/lib/telematics/sync-server";
 import type { CapabilityReport, TelematicsErrorCode, TelematicsProvider } from "@/lib/telematics/types";
@@ -66,6 +68,24 @@ async function resetTwice(org: string): Promise<boolean> {
   }
   return false;
 }
+/**
+ * Clears the room's positions feed cursor (restartPositionsFeed), retried
+ * once; false when both tries failed. After a truck's link changes, so the
+ * next sync reads every vehicle's latest position (a parked, newly linked
+ * truck would otherwise wait for its vehicle to report again).
+ */
+async function restartFeedTwice(org: string): Promise<boolean> {
+  for (let i = 0; i < 2; i++) {
+    try {
+      await restartPositionsFeed(org);
+      return true;
+    } catch {
+      // try once more
+    }
+  }
+  return false;
+}
+
 type WriteOutcome = { kind: "stale" } | { kind: "failed"; code: string } | { kind: "written"; row: Written; before: ConnectionRow };
 
 /**
@@ -306,20 +326,101 @@ export async function setTruckExternalId(_prev: FormState, form: FormData): Prom
   // An archived truck is not offered by the screen; a crafted post is refused the same way (ruling 4).
   const { data: truck, error: truckError } = await ctx.supabase
     .from("trucks")
-    .select("id, archived_at")
+    .select("id, archived_at, external_vehicle_id")
     .eq("id", id)
     .eq("organization_id", ctx.organizationId)
-    .maybeSingle<{ id: string; archived_at: string | null }>();
+    .maybeSingle<{ id: string; archived_at: string | null; external_vehicle_id: string | null }>();
   if (truckError) return { error: "save_failed", values };
   if (!truck || truck.archived_at !== null) return { error: "not_found", values };
-  const result = await updateRecord(ctx, TRUCKS_TABLE, id, updatedAt, { external_vehicle_id: ext === "" ? null : ext });
+  const next = ext === "" ? null : ext;
+  const result = await updateRecord(ctx, TRUCKS_TABLE, id, updatedAt, { external_vehicle_id: next });
+  // The link changed (saved, even if its audit failed): the next sync reads every vehicle's latest position.
+  const linked = (result.ok || result.state.saved !== undefined) && (truck.external_vehicle_id ?? null) !== next;
+  const restartFailed = linked ? !(await restartFeedTwice(ctx.organizationId)) : false;
   if (!result.ok) {
     if (result.state.saved) revalidatePath(PATH);
     return { ...result.state, values };
   }
   revalidatePath(PATH);
   revalidatePath("/trucks");
-  return {};
+  return restartFailed ? { error: "telematics_feed_restart_failed" } : {};
+}
+
+export type AddTrucksState = {
+  error?: string;
+  /** Trucks created by this run. */
+  added?: number;
+  /** Vehicles left out: by the plan, or because a truck took the unit, VIN or vehicle id meanwhile. */
+  skipped?: number;
+};
+
+/** The only field the "Add trucks" form posts: the provider's list is read here, never taken from the browser. */
+const ADD_TRUCKS_FIELDS = new Set([ROOM_FIELD]);
+
+/**
+ * "Add N trucks": creates a truck for each unmatched, unambiguous provider
+ * vehicle the plan allows (fleet-import.ts), linked by external_vehicle_id,
+ * status active, ownership the table's default. The vehicle list is read
+ * again here (getMatchSummary, the room's held or live list) and re-planned
+ * against the room's current trucks. Each truck goes through insertRecord
+ * with the user's client (RLS: trucks edit; its own "create" audit row), one
+ * by one, so a unit, VIN or vehicle id another save took meanwhile skips that
+ * vehicle and the rest are still added. When any truck was created the feed
+ * is restarted (its new links get positions on the next sync), and one audit
+ * row on the connection records the counts and the new truck ids.
+ */
+export async function addTrucksFromProvider(_prev: AddTrucksState, form: FormData): Promise<AddTrucksState> {
+  const s = await assertModule("admin", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed" };
+  if ([...form.keys()].some((k) => !ADD_TRUCKS_FIELDS.has(k))) return { error: "invalid_input" };
+  // The trucks are written under RLS, which asks for trucks: edit.
+  if (!hasModuleAccess(s, "trucks", "edit")) return { error: "forbidden" };
+  const org = s.organization.id;
+
+  let data: Awaited<ReturnType<typeof getMatchSummary>>;
+  try {
+    data = await getMatchSummary(org);
+  } catch {
+    data = { error: "internal" };
+  }
+  if ("error" in data) return { error: data.error === "wait" ? "telematics_wait" : data.error === "not_configured" ? "telematics_not_configured" : "telematics_trucks_provider_error" };
+  const plan = data.importPlan;
+  if (plan.create.length === 0) return { error: "telematics_import_nothing", added: 0, skipped: plan.skipped.length };
+
+  const ctx = { supabase: await createClient(), organizationId: org };
+  const created: string[] = [];
+  let raced = 0;
+  let failure: string | null = null;
+  let truckAuditFailed = false;
+  for (const p of plan.create) {
+    const r = await insertRecord(ctx, TRUCKS_TABLE, plannedTruckValues(p));
+    if (r.ok) {
+      created.push(r.id);
+    } else if (r.state.saved) {
+      // Written, but its own history row failed.
+      created.push(r.state.saved.id);
+      truckAuditFailed = true;
+    } else if (r.state.fieldErrors) {
+      // A unit, VIN or vehicle id taken since the plan was made (unique index), or a value the table refused.
+      raced += 1;
+    } else {
+      // forbidden, save_failed: the next rows would fail the same way.
+      failure = r.state.error ?? "save_failed";
+      break;
+    }
+  }
+  const skipped = plan.skipped.length + raced;
+  if (created.length === 0) return { error: failure ?? "telematics_import_nothing", added: 0, skipped };
+
+  revalidatePath(PATH);
+  revalidatePath("/trucks");
+  const restartFailed = !(await restartFeedTwice(org));
+  const audited = await audit(org, org, "import_trucks", { created: created.length, skipped, truck_ids: created });
+  const state: AddTrucksState = { added: created.length, skipped };
+  if (failure) return { ...state, error: failure };
+  if (!audited || truckAuditFailed) return { ...state, error: "audit_failed" };
+  if (restartFailed) return { ...state, error: "telematics_feed_restart_failed" };
+  return state;
 }
 
 /**

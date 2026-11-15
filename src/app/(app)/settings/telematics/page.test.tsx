@@ -5,14 +5,17 @@ import { isValidElement, type ReactElement, type ReactNode } from "react";
 import type { TelematicsConnection } from "@/types/database";
 
 vi.mock("@/lib/auth/guards", () => ({ requireModule: vi.fn(async () => ({ organization: { id: "org-1" }, timezone: "America/Chicago" })) }));
-vi.mock("@/lib/auth/session", () => ({ hasModuleAccess: () => true }));
+const access = vi.hoisted(() => ({ denied: [] as string[] }));
+vi.mock("@/lib/auth/session", () => ({ hasModuleAccess: (_s: unknown, module: string, level: string) => !access.denied.includes(`${module}:${level}`) }));
 vi.mock("@/lib/telematics/queries", () => ({ getTelematicsSettings: vi.fn() }));
 vi.mock("@/components/telematics/connection-form", () => ({ ConnectionForm: () => null }));
 vi.mock("@/components/telematics/test-result", () => ({ TestResult: () => null }));
 vi.mock("@/components/telematics/sync-status", () => ({ SyncStatus: () => null }));
 vi.mock("@/components/telematics/trucks-section", () => ({ TrucksSection: () => null }));
 
+import { AddedTrucksNotice } from "@/components/telematics/fleet-import";
 import { TrucksBoundary } from "@/components/telematics/trucks-boundary";
+import { TrucksSection } from "@/components/telematics/trucks-section";
 import { getTelematicsSettings } from "@/lib/telematics/queries";
 import TelematicsPage from "./page";
 
@@ -33,16 +36,16 @@ function connection(updatedAt: string): TelematicsConnection {
   };
 }
 
-function findBoundary(node: ReactNode): ReactElement | null {
+function findBoundary(node: ReactNode, type: unknown = TrucksBoundary): ReactElement | null {
   if (!isValidElement(node)) {
     if (Array.isArray(node)) for (const n of node) {
-      const f = findBoundary(n);
+      const f = findBoundary(n, type);
       if (f) return f;
     }
     return null;
   }
-  if (node.type === TrucksBoundary) return node;
-  return findBoundary((node.props as { children?: ReactNode }).children);
+  if (node.type === type) return node;
+  return findBoundary((node.props as { children?: ReactNode }).children, type);
 }
 
 async function boundary(updatedAt: string | null): Promise<ReactElement> {
@@ -66,5 +69,33 @@ describe("TelematicsPage: the Trucks boundary", () => {
   it("gets no prop but its children", async () => {
     const b = await boundary("2026-11-14T10:00:00Z");
     expect(Object.keys(b.props as object)).toEqual(["children"]);
+  });
+});
+
+describe("TelematicsPage: add trucks from the provider", () => {
+  async function section(): Promise<{ canAddTrucks?: boolean; canEdit: boolean }> {
+    vi.mocked(getTelematicsSettings).mockResolvedValueOnce({ connection: connection("2026-11-14T10:00:00Z"), hasToken: true });
+    const tree = await TelematicsPage();
+    // The result notice sits above the boundary, so the remount after an add keeps it.
+    const notice = findBoundary(tree, AddedTrucksNotice);
+    expect(notice && findBoundary((notice.props as { children: ReactNode }).children)).toBeTruthy();
+    const el = findBoundary(tree, TrucksSection);
+    if (!el) throw new Error("no TrucksSection");
+    return el.props as { canAddTrucks?: boolean; canEdit: boolean };
+  }
+
+  afterEach(() => {
+    access.denied = [];
+  });
+
+  it("is offered with admin: edit and trucks: edit", async () => {
+    expect(await section()).toMatchObject({ canEdit: true, canAddTrucks: true });
+  });
+
+  it("is not offered without trucks: edit, nor to an admin viewer", async () => {
+    access.denied = ["trucks:edit"];
+    expect(await section()).toMatchObject({ canEdit: true, canAddTrucks: false });
+    access.denied = ["admin:edit"];
+    expect(await section()).toMatchObject({ canEdit: false, canAddTrucks: false });
   });
 });

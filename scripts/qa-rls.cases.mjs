@@ -657,6 +657,13 @@ async function auditCase(ctx) {
       await asMemberWith({ accounting: "edit" }, billing, "forbidden");
       await asMemberWith({ loads: "edit", accounting: "view" }, billing, "forbidden");
     });
+    await check("adding trucks from the provider (telematics_connection/import_trucks) needs admin edit and trucks edit; either alone is refused", async () => {
+      const f = { entity: "telematics_connection", action: "import_trucks" };
+      await asMemberWith({ admin: "edit", trucks: "edit" }, f, "ok");
+      await asMemberWith({ admin: "edit" }, f, "forbidden");
+      await asMemberWith({ trucks: "edit" }, f, "forbidden");
+      await asMemberWith({ admin: "edit", trucks: "view" }, f, "forbidden");
+    });
     await check("a deactivated member with the right is refused", async () => {
       await setMemberAAccess(ctx, { trucks: "edit" });
       loadMust(await svc.from("organization_members").update({ is_active: false }).eq("organization_id", A).eq("user_id", u.memberA.id).select("id").single(), "deactivate");

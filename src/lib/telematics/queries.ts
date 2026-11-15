@@ -21,6 +21,7 @@ import type { TelematicsConnection } from "@/types/database";
 import { deadlineIn } from "./budget";
 import { createDriver, type DriverContext } from "./driver";
 import { errorCodeOf, TelematicsError } from "./errors";
+import { planFleetImport, type FleetImportPlan } from "./fleet-import";
 import { matchTrucks, type MatchSummary, type MatchTruck } from "./match";
 import { hasRoomToken, readRoomToken } from "./secrets";
 import type { SyncGate } from "./settings";
@@ -162,6 +163,8 @@ export type MatchData = MatchSummary & {
   positionsAt: Record<string, string>;
   /** Set when the provider asks us to wait: the list shown is the one held from before. */
   waitUntil?: string;
+  /** The unmatched vehicles that "Add trucks" would create, and those it leaves out (none for the simulator). */
+  importPlan: FleetImportPlan;
 };
 
 export type MatchError = { error: TelematicsErrorCode | "not_configured" } | { error: "wait"; waitUntil: string };
@@ -235,6 +238,7 @@ export async function getMatchSummary(organizationId: string, opts: Opts = {}): 
       trucks,
       vehicleNames: Object.fromEntries(vehicles.map((v) => [v.externalId, v.name])),
       positionsAt: Object.fromEntries(positions.map((p) => [p.truck_id, p.located_at])),
+      importPlan: simulator ? { create: [], skipped: [] } : planFleetImport(vehicles, trucks),
       ...(waitUntil ? { waitUntil } : {}),
     };
   } catch (e) {

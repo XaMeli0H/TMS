@@ -218,6 +218,24 @@ describe("Samsara driver: vehicles", () => {
     });
     expect(await d.listVehicles()).toEqual([{ externalId: "77", name: "", vin: null, plate: "ab1" }]);
   });
+
+  it("passes make, model and a whole year on when the provider sends them", async () => {
+    const { d } = harness({
+      [VEHICLES]: [
+        json({
+          data: [
+            { id: "1", name: "101", make: " Freightliner ", model: "Cascadia", year: "2021" },
+            { id: "2", name: "102", make: "", model: 7, year: "20.5" },
+          ],
+          pagination: { endCursor: "", hasNextPage: false },
+        }),
+      ],
+    });
+    expect(await d.listVehicles()).toEqual([
+      { externalId: "1", name: "101", vin: null, plate: null, make: "Freightliner", model: "Cascadia", year: 2021 },
+      { externalId: "2", name: "102", vin: null, plate: null },
+    ]);
+  });
 });
 
 describe("Samsara driver: positions feed", () => {

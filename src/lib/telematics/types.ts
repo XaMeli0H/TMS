@@ -21,6 +21,10 @@ export interface TelematicsVehicle {
   name: string;
   vin: string | null;
   plate: string | null;
+  /** Present only when the provider sends them (used when trucks are added from the provider's list). */
+  make?: string;
+  model?: string;
+  year?: number;
 }
 
 /**

@@ -4,7 +4,7 @@ import { fakeAdmin } from "./testing/fake-admin";
 const fake = vi.hoisted(() => ({ current: null as null | ReturnType<typeof import("./testing/fake-admin").fakeAdmin> }));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => fake.current!.client }));
 
-import { hasRoomToken, saveCapabilities } from "./secrets";
+import { hasRoomToken, restartPositionsFeed, saveCapabilities } from "./secrets";
 
 const ORG = "00000000-0000-4000-8000-0000000000aa";
 
@@ -48,5 +48,31 @@ describe("secrets.saveCapabilities (fix round 1, ruling 5)", () => {
       ["eq", "provider", "simulator"],
       ["is", "config->>baseUrl", null],
     ]);
+  });
+});
+
+describe("secrets.restartPositionsFeed", () => {
+  function recorder(error: { message: string } | null = null) {
+    const ops: [string, ...unknown[]][] = [];
+    const b: Record<string, unknown> = {};
+    for (const m of ["update", "eq"]) b[m] = (...a: unknown[]) => (ops.push([m, ...a]), b);
+    b.then = (ok: (v: unknown) => unknown) => Promise.resolve({ data: null, error }).then(ok);
+    return { client: { from: (t: string) => (ops.push(["from", t]), b), rpc: () => ops.push(["rpc"]) }, ops };
+  }
+
+  it("clears only the room's feed cursor and running claim; no reset, no delete of positions or hours", async () => {
+    const r = recorder();
+    fake.current = { client: r.client } as never;
+    await expect(restartPositionsFeed(ORG)).resolves.toBeUndefined();
+    expect(r.ops).toEqual([
+      ["from", "telematics_connections"],
+      ["update", { feed_cursor: null, sync_claim: null, sync_started_at: null }],
+      ["eq", "organization_id", ORG],
+    ]);
+  });
+
+  it("throws a fixed message on a failed write", async () => {
+    fake.current = { client: recorder({ message: "boom" }).client } as never;
+    await expect(restartPositionsFeed(ORG)).rejects.toThrow("feed_restart_failed");
   });
 });

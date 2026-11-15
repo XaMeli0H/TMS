@@ -411,11 +411,17 @@ export function createSamsaraDriver(
         const v = obj(raw);
         const externalId = idOf(v.id);
         if (!externalId || byId.has(externalId)) continue;
+        const make = str(v.make);
+        const model = str(v.model);
+        const year = num(v.year);
         byId.set(externalId, {
           externalId,
           name: str(v.name) ?? "",
           vin: str(v.vin)?.toUpperCase() ?? null,
           plate: str(v.licensePlate),
+          ...(make !== null ? { make } : {}),
+          ...(model !== null ? { model } : {}),
+          ...(year !== null && Number.isInteger(year) ? { year } : {}),
         });
       }
     });

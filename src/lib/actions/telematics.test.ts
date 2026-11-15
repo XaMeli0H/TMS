@@ -31,6 +31,8 @@ const order: string[] = [];
 const seen: unknown[] = [];
 let version = 0;
 let insertError: PgError | null = null;
+/** Per-row insert failure (a unique violation of one truck, say); null lets the row in. */
+let insertHook: ((table: string, row: Row) => PgError | null) | null = null;
 /** Runs once after the next single-row read: another tab committing between the action's read and its write. */
 let afterRead: (() => void) | null = null;
 /** Each of the next N connection reads is followed by a sync writing the row (updated_at only). */
@@ -50,9 +52,11 @@ function from(table: string) {
     const rows = (db[table] ??= []);
     if (op === "insert") {
       if (insertError) return { data: null, error: insertError };
+      const hooked = insertHook?.(table, patch);
+      if (hooked) return { data: null, error: hooked };
       if (table === "telematics_connections" && rows.some((r) => r.organization_id === patch.organization_id))
         return { data: null, error: { code: "23505", message: 'duplicate key value violates unique constraint "telematics_connections_organization_id_key"' } };
-      const row = { id: CONN, ...patch, created_at: V1, updated_at: nextVersion() };
+      const row = { id: table === "trucks" ? `77777777-7777-4777-8777-${String(rows.length).padStart(12, "0")}` : CONN, ...patch, created_at: V1, updated_at: nextVersion() };
       rows.push(row);
       order.push(`insert:${table}`);
       return { data: [{ ...row }], error: null };
@@ -104,6 +108,9 @@ const assertModule = vi.fn<(...a: unknown[]) => Promise<typeof session>>(async (
 const putRoomToken = vi.fn<(...a: unknown[]) => Promise<void>>(async () => void order.push("token"));
 const resetSyncState = vi.fn<(...a: unknown[]) => Promise<void>>(async () => void order.push("reset"));
 const saveCapabilities = vi.fn<(...a: unknown[]) => Promise<void>>(async () => undefined);
+const restartPositionsFeed = vi.fn<(...a: unknown[]) => Promise<void>>(async () => void order.push("restart"));
+const getMatchSummary = vi.fn();
+const hasModuleAccess = vi.fn<(...a: unknown[]) => boolean>(() => true);
 const recordAuditEvent = vi.fn<(...a: unknown[]) => Promise<void>>(async () => void order.push("audit"));
 const hasRoomToken = vi.fn<(...a: unknown[]) => Promise<boolean>>(async () => true);
 const probeRoomConnection = vi.fn();
@@ -119,6 +126,7 @@ vi.mock("@/lib/telematics/secrets", () => ({
   putRoomToken: (...a: unknown[]) => putRoomToken(...a),
   resetSyncState: (...a: unknown[]) => (seen.push(a), resetSyncState(...a)),
   saveCapabilities: (...a: unknown[]) => (seen.push(a), saveCapabilities(...a)),
+  restartPositionsFeed: (...a: unknown[]) => (seen.push(a), restartPositionsFeed(...a)),
   hasRoomToken: (...a: unknown[]) => hasRoomToken(...a),
   readRoomToken: async () => {
     throw new Error("the actions never read the token");
@@ -129,10 +137,12 @@ vi.mock("@/lib/telematics/screen-cache", () => ({ clearRoom: (...a: unknown[]) =
 vi.mock("@/lib/telematics/queries", () => ({
   probeRoomConnection: (...a: unknown[]) => (seen.push(a), probeRoomConnection(...a)),
   readSyncGate: (...a: unknown[]) => (seen.push(a), readSyncGate(...a)),
+  getMatchSummary: (...a: unknown[]) => (seen.push(a), getMatchSummary(...a)),
 }));
+vi.mock("@/lib/auth/module-access", () => ({ hasModuleAccess: (...a: unknown[]) => hasModuleAccess(...a) }));
 vi.mock("@/lib/telematics/sync-server", () => ({ syncRoomNow: (...a: unknown[]) => (seen.push(a), syncRoomNow(...a)) }));
 
-import { removeTelematicsToken, saveTelematicsConnection, setTruckExternalId, syncTelematicsNow, testTelematicsConnection } from "./telematics";
+import { addTrucksFromProvider, removeTelematicsToken, saveTelematicsConnection, setTruckExternalId, syncTelematicsNow, testTelematicsConnection } from "./telematics";
 
 /** A posted form; it carries the session's room unless `room_id` is given (null leaves it out). */
 function form(fields: Record<string, string | null>): FormData {
@@ -154,9 +164,15 @@ beforeEach(() => {
   seen.length = 0;
   version = 0;
   insertError = null;
+  insertHook = null;
   afterRead = null;
   syncBumps = 0;
   for (const f of [clearRoom, assertModule, putRoomToken, resetSyncState, saveCapabilities, recordAuditEvent, probeRoomConnection, readSyncGate, syncRoomNow, revalidatePath]) f.mockClear();
+  restartPositionsFeed.mockReset();
+  restartPositionsFeed.mockImplementation(async () => void order.push("restart"));
+  getMatchSummary.mockReset();
+  hasModuleAccess.mockReset();
+  hasModuleAccess.mockImplementation(() => true);
   assertModule.mockImplementation(async () => session);
   putRoomToken.mockImplementation(async () => void order.push("token"));
   resetSyncState.mockImplementation(async () => void order.push("reset"));
@@ -206,6 +222,7 @@ describe("guard", () => {
       () => testTelematicsConnection(ROOM),
       (fd: FormData) => setTruckExternalId({}, fd),
       (fd: FormData) => removeTelematicsToken({}, fd),
+      (fd: FormData) => addTrucksFromProvider({}, fd),
     ]) {
       const { fd, touched } = untouchableForm();
       await expect(call(fd)).rejects.toMatchObject({ code: "forbidden" });
@@ -213,9 +230,9 @@ describe("guard", () => {
     }
     await expect(syncTelematicsNow(ROOM)).rejects.toMatchObject({ code: "forbidden" });
     expect(assertModule.mock.calls.every((c) => c[0] === "admin" && c[1] === "edit")).toBe(true);
-    expect(assertModule).toHaveBeenCalledTimes(5);
+    expect(assertModule).toHaveBeenCalledTimes(6);
     expect(order).toEqual([]);
-    for (const f of [putRoomToken, resetSyncState, probeRoomConnection, syncRoomNow, recordAuditEvent]) expect(f).not.toHaveBeenCalled();
+    for (const f of [putRoomToken, resetSyncState, probeRoomConnection, syncRoomNow, recordAuditEvent, getMatchSummary, restartPositionsFeed]) expect(f).not.toHaveBeenCalled();
   });
 });
 
@@ -242,11 +259,12 @@ describe("a form opened in another room (final review A-I1)", () => {
     it(`Remove token, Set vehicle id, Test and Sync now from ${label} are refused and touch nothing`, async () => {
       expect(await removeTelematicsToken({}, form({ version: VER, ...stale(room) }))).toEqual({ error: "room_changed" });
       expect(await setTruckExternalId({}, form({ id: TRUCK, updated_at: V1, external_vehicle_id: "281474977000001", ...stale(room) }))).toEqual({ error: "room_changed" });
+      expect(await addTrucksFromProvider({}, form({ ...stale(room) }))).toEqual({ error: "room_changed" });
       await expect(testTelematicsConnection(room ?? "")).rejects.toMatchObject({ code: "room_changed" });
       await expect(syncTelematicsNow(room ?? "")).rejects.toMatchObject({ code: "room_changed" });
       expect(order).toEqual([]);
       expect(seen).toEqual([]);
-      for (const f of [putRoomToken, resetSyncState, recordAuditEvent, probeRoomConnection, syncRoomNow]) expect(f).not.toHaveBeenCalled();
+      for (const f of [putRoomToken, resetSyncState, recordAuditEvent, probeRoomConnection, syncRoomNow, getMatchSummary, restartPositionsFeed]) expect(f).not.toHaveBeenCalled();
     });
   }
 
@@ -781,5 +799,176 @@ describe("setTruckExternalId", () => {
     const res = await setTruckExternalId({}, form({ id: TRUCK, external_vehicle_id: "x1", updated_at: "2026-11-14T11:00:00.000000+00:00" }));
     expect(res.error).toBe("stale_record");
     expect(order).toEqual([]);
+  });
+});
+
+describe("setTruckExternalId: the positions feed after a link change", () => {
+  it("restarts the feed after the link is set and after it is cleared, after the write", async () => {
+    await setTruckExternalId({}, form({ id: TRUCK, external_vehicle_id: "281474977000001", updated_at: V1 }));
+    expect(restartPositionsFeed).toHaveBeenCalledTimes(1);
+    expect(restartPositionsFeed).toHaveBeenCalledWith(ROOM);
+    expect(order.indexOf("update:trucks")).toBeLessThan(order.indexOf("restart"));
+    await setTruckExternalId({}, form({ id: TRUCK, external_vehicle_id: "", updated_at: String(db.trucks[0].updated_at) }));
+    expect(restartPositionsFeed).toHaveBeenCalledTimes(2);
+    expect(resetSyncState).not.toHaveBeenCalled();
+  });
+
+  it("does not restart for an unchanged link, nor for a refused or failed save", async () => {
+    expect((await setTruckExternalId({}, form({ id: TRUCK_2, external_vehicle_id: "281474977000002", updated_at: V1 }))).error).toBeUndefined();
+    await setTruckExternalId({}, form({ id: TRUCK, external_vehicle_id: "281474977000002", updated_at: V1 })); // duplicate
+    await setTruckExternalId({}, form({ id: TRUCK, external_vehicle_id: "x1", updated_at: "2026-11-14T11:00:00.000000+00:00" })); // stale
+    await setTruckExternalId({}, form({ id: FOREIGN_TRUCK, external_vehicle_id: "x1", updated_at: V1 })); // other room
+    expect(restartPositionsFeed).not.toHaveBeenCalled();
+  });
+
+  it("retries a failed restart once, then reports it; the link stays saved", async () => {
+    restartPositionsFeed.mockImplementation(async () => {
+      throw new Error("feed_restart_failed");
+    });
+    const res = await setTruckExternalId({}, form({ id: TRUCK, external_vehicle_id: "281474977000001", updated_at: V1 }));
+    expect(res).toEqual({ error: "telematics_feed_restart_failed" });
+    expect(restartPositionsFeed).toHaveBeenCalledTimes(2);
+    expect(db.trucks[0].external_vehicle_id).toBe("281474977000001");
+  });
+});
+
+describe("addTrucksFromProvider", () => {
+  const VIN_A = "1FUJGLDR5CLBP8834";
+  /** The provider's list as getMatchSummary hands it over, with the plan made from the room's trucks. */
+  async function provider(vehicles: { externalId: string; name: string; vin?: string | null; make?: string; year?: number }[]) {
+    const { planFleetImport } = await import("@/lib/telematics/fleet-import");
+    const list = vehicles.map((v) => ({ plate: null, vin: null, ...v }));
+    const trucks = db.trucks
+      .filter((t) => t.organization_id === ROOM && t.archived_at === null)
+      .map((t) => ({ id: String(t.id), unit_number: String(t.unit_number), vin: (t.vin as string | null) ?? null, external_vehicle_id: (t.external_vehicle_id as string | null) ?? null }));
+    getMatchSummary.mockResolvedValue({ provider: "samsara", matched: [], ambiguous: [], unknownVehicles: [], trucksWithoutVehicle: [], trucks: [], vehicleNames: {}, positionsAt: {}, importPlan: planFleetImport(list, trucks) });
+  }
+  const created = () => db.trucks.filter((t) => String(t.id).startsWith("77777777"));
+  const importAudit = () => recordAuditEvent.mock.calls.map((c) => c[0] as { entityType: string; action: string; payload: Record<string, unknown> }).filter((e) => e.action === "import_trucks");
+
+  it("creates the planned trucks in the session's room, linked and active, then restarts the feed, then audits counts and ids", async () => {
+    await provider([
+      { externalId: "v-10", name: "024 - 8530 Rafael", vin: VIN_A, make: "Freightliner", year: 2021 },
+      { externalId: "v-11", name: "Dmytro 074" },
+      { externalId: "v-12", name: "No number here" },
+    ]);
+    const res = await addTrucksFromProvider({}, form({}));
+    expect(res).toEqual({ added: 2, skipped: 1 });
+    expect(getMatchSummary).toHaveBeenCalledWith(ROOM);
+    const rows = created();
+    expect(rows.map((t) => [t.unit_number, t.external_vehicle_id, t.organization_id, t.status])).toEqual([
+      ["024", "v-10", ROOM, "active"],
+      ["074", "v-11", ROOM, "active"],
+    ]);
+    expect(rows[0]).toMatchObject({ vin: VIN_A, make: "Freightliner", year: 2021, notes: "Provider name: 024 - 8530 Rafael" });
+    expect(rows[0]).not.toHaveProperty("ownership");
+    expect(order).toEqual(["insert:trucks", "audit", "insert:trucks", "audit", "restart", "audit"]);
+    expect(restartPositionsFeed).toHaveBeenCalledWith(ROOM);
+    const [ev] = importAudit();
+    expect(ev).toMatchObject({ organizationId: ROOM, entityType: "telematics_connection", entityId: ROOM });
+    expect(ev.payload).toEqual({ created: 2, skipped: 1, truck_ids: rows.map((t) => t.id) });
+    expect(revalidatePath).toHaveBeenCalledWith("/settings/telematics");
+    expect(revalidatePath).toHaveBeenCalledWith("/trucks");
+  });
+
+  it("re-reads the provider's list itself: posted vehicles or units are refused, nothing is read or written", async () => {
+    for (const extra of <Record<string, string>[]>[{ vehicles: '[{"externalId":"x","name":"9"}]' }, { unit_number: "9" }, { organization_id: OTHER_ROOM }]) {
+      expect(await addTrucksFromProvider({}, form(extra))).toEqual({ error: "invalid_input" });
+    }
+    expect(getMatchSummary).not.toHaveBeenCalled();
+    expect(order).toEqual([]);
+  });
+
+  it("refuses a member who may not edit trucks before any provider call", async () => {
+    hasModuleAccess.mockImplementation((_s, module) => module !== "trucks");
+    expect(await addTrucksFromProvider({}, form({}))).toEqual({ error: "forbidden" });
+    expect(hasModuleAccess).toHaveBeenCalledWith(session, "trucks", "edit");
+    expect(getMatchSummary).not.toHaveBeenCalled();
+    expect(order).toEqual([]);
+  });
+
+  it("a unit another save took meanwhile skips that vehicle; the rest are still added", async () => {
+    await provider([
+      { externalId: "v-1", name: "201" },
+      { externalId: "v-2", name: "202" },
+      { externalId: "v-3", name: "203" },
+    ]);
+    insertHook = (table, row) =>
+      table === "trucks" && row.unit_number === "202" ? { code: "23505", message: 'duplicate key value violates unique constraint "trucks_unit_number_active_key"' } : null;
+    const res = await addTrucksFromProvider({}, form({}));
+    expect(res).toEqual({ added: 2, skipped: 1 });
+    expect(created().map((t) => t.unit_number)).toEqual(["201", "203"]);
+    expect(importAudit()[0].payload).toMatchObject({ created: 2, skipped: 1 });
+  });
+
+  it("when every insert lost its race, nothing is restarted or audited", async () => {
+    await provider([{ externalId: "v-1", name: "201" }]);
+    insertHook = () => ({ code: "23505", message: 'duplicate key value violates unique constraint "trucks_external_vehicle_id_active_key"' });
+    expect(await addTrucksFromProvider({}, form({}))).toEqual({ error: "telematics_import_nothing", added: 0, skipped: 1 });
+    expect(restartPositionsFeed).not.toHaveBeenCalled();
+    expect(recordAuditEvent).not.toHaveBeenCalled();
+  });
+
+  it("with nothing to add writes nothing, restarts nothing and audits nothing", async () => {
+    await provider([{ externalId: "v-1", name: "1041" }, { externalId: "v-2", name: "Spare" }]);
+    expect(await addTrucksFromProvider({}, form({}))).toEqual({ error: "telematics_import_nothing", added: 0, skipped: 1 });
+    expect(order).toEqual([]);
+    expect(restartPositionsFeed).not.toHaveBeenCalled();
+  });
+
+  it("a refusal under RLS stops the batch and is reported; trucks made before it stay and are audited", async () => {
+    await provider([
+      { externalId: "v-1", name: "201" },
+      { externalId: "v-2", name: "202" },
+      { externalId: "v-3", name: "203" },
+    ]);
+    insertHook = (_t, row) => (row.unit_number === "202" ? { code: "42501", message: "new row violates row-level security policy" } : null);
+    const res = await addTrucksFromProvider({}, form({}));
+    expect(res).toEqual({ added: 1, skipped: 0, error: "forbidden" });
+    expect(created().map((t) => t.unit_number)).toEqual(["201"]);
+    expect(restartPositionsFeed).toHaveBeenCalledTimes(1);
+    expect(importAudit()).toHaveLength(1);
+  });
+
+  it("passes the provider's refusals on as codes, writing nothing", async () => {
+    for (const [answer, code] of [
+      [{ error: "wait", waitUntil: "2026-11-14T13:00:00Z" }, "telematics_wait"],
+      [{ error: "not_configured" }, "telematics_not_configured"],
+      [{ error: "unavailable" }, "telematics_trucks_provider_error"],
+    ] as const) {
+      getMatchSummary.mockResolvedValueOnce(answer);
+      expect(await addTrucksFromProvider({}, form({}))).toEqual({ error: code });
+    }
+    getMatchSummary.mockRejectedValueOnce(new Error("Missing the service key: secret-env-value"));
+    const res = await addTrucksFromProvider({}, form({}));
+    expect(res).toEqual({ error: "telematics_trucks_provider_error" });
+    expect(order).toEqual([]);
+    expect(JSON.stringify(res)).not.toContain("secret-env-value");
+  });
+
+  it("the audit row carries counts and truck ids only: no provider names, VINs, payloads or token", async () => {
+    await provider([{ externalId: "v-1", name: "Unit 301 Secretive Name", vin: VIN_A }]);
+    const res = await addTrucksFromProvider({}, form({}));
+    expect(res.added).toBe(1);
+    const text = JSON.stringify(importAudit());
+    for (const leak of ["Secretive", VIN_A, "v-1", TOKEN]) expect(text).not.toContain(leak);
+    expect(JSON.stringify(res)).not.toContain(TOKEN);
+  });
+
+  it("a failed restart is retried once and then reported with the counts; a failed audit says so", async () => {
+    await provider([{ externalId: "v-1", name: "301" }]);
+    restartPositionsFeed.mockImplementation(async () => {
+      throw new Error("feed_restart_failed");
+    });
+    expect(await addTrucksFromProvider({}, form({}))).toEqual({ added: 1, skipped: 0, error: "telematics_feed_restart_failed" });
+    expect(restartPositionsFeed).toHaveBeenCalledTimes(2);
+
+    await provider([{ externalId: "v-2", name: "302" }]);
+    restartPositionsFeed.mockImplementation(async () => void order.push("restart"));
+    recordAuditEvent.mockImplementation(async () => {
+      throw new Error("audit down");
+    });
+    const res = await addTrucksFromProvider({}, form({}));
+    expect(res).toMatchObject({ added: 1, error: "audit_failed" });
   });
 });

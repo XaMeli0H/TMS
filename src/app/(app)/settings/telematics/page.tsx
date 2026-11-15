@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { DetailSection } from "@/components/masterdata/detail-blocks";
 import { ConnectionDraft } from "@/components/telematics/connection-draft";
 import { ConnectionForm } from "@/components/telematics/connection-form";
+import { AddedTrucksNotice } from "@/components/telematics/fleet-import";
 import { SyncStatus } from "@/components/telematics/sync-status";
 import { TestResult } from "@/components/telematics/test-result";
 import { TrucksBoundary } from "@/components/telematics/trucks-boundary";
@@ -23,6 +24,8 @@ export const metadata: Metadata = { title: "Telematics · Settings · TMS" };
 export default async function TelematicsPage() {
   const s = await requireModule("admin");
   const canEdit = hasModuleAccess(s, "admin", "edit");
+  // Trucks are written under RLS (trucks: edit), so adding them from the provider needs both.
+  const canAddTrucks = canEdit && hasModuleAccess(s, "trucks", "edit");
   const org = s.organization.id;
   const { connection, hasToken } = await getTelematicsSettings(org);
   const status = connection ? connectionStatus(connection, new Date(), s.timezone) : { tone: "idle" as const, text: "Not set up" };
@@ -52,11 +55,13 @@ export default async function TelematicsPage() {
           </DetailSection>
           <DetailSection title="Trucks">
             {/* Keyed by the connection's version: a save or a sync re-renders the page under a new key, giving a failed section a fresh try. */}
-            <TrucksBoundary key={connection?.updated_at ?? "none"}>
-              <Suspense fallback={<p className="m-0 text-text2">Checking the provider&apos;s vehicles…</p>}>
-                <TrucksSection organizationId={org} tz={s.timezone} canEdit={canEdit} enabled={connection?.is_enabled ?? false} />
-              </Suspense>
-            </TrucksBoundary>
+            <AddedTrucksNotice>
+              <TrucksBoundary key={connection?.updated_at ?? "none"}>
+                <Suspense fallback={<p className="m-0 text-text2">Checking the provider&apos;s vehicles…</p>}>
+                  <TrucksSection organizationId={org} tz={s.timezone} canEdit={canEdit} enabled={connection?.is_enabled ?? false} canAddTrucks={canAddTrucks} />
+                </Suspense>
+              </TrucksBoundary>
+            </AddedTrucksNotice>
           </DetailSection>
         </div>
       </ConnectionDraft>

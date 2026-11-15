@@ -168,6 +168,9 @@ const MESSAGES: Record<string, string> = {
   telematics_test_rate_limited: "Samsara is limiting requests. Try again in a minute.",
   telematics_test_internal: "Samsara returned an error.",
   telematics_token_required: "Paste a Samsara API token to turn Samsara on.",
+  // Fleet import: "Add trucks from the provider", and the feed restart after a link change.
+  telematics_import_nothing: "No trucks to add. The list may have changed, reload the page.",
+  telematics_feed_restart_failed: "Saved, but parked trucks may get no position until they report again. Paste the token again and save to reload all positions.",
   // ── end Phase 3 Task 6 ──
   // ── Fix wave W2: archiving crew that is on an active load (the confirmation names the load itself) ──
   driver_on_active_load: "This driver is on an active load. Reassign the load first.",

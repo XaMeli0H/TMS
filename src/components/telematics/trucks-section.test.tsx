@@ -6,6 +6,8 @@ import { cleanup, render, screen } from "@testing-library/react";
 const getMatchSummary = vi.fn();
 vi.mock("@/lib/telematics/queries", () => ({ getMatchSummary: (...a: unknown[]) => getMatchSummary(...a) }));
 vi.mock("./vehicle-id-form", () => ({ VehicleIdForm: () => null }));
+const addTrucksFromProvider = vi.fn();
+vi.mock("@/lib/actions/telematics", () => ({ addTrucksFromProvider: (...a: unknown[]) => addTrucksFromProvider(...a) }));
 
 import { TrucksSection } from "./trucks-section";
 
@@ -22,8 +24,8 @@ const data = {
   positionsAt: {},
 };
 
-async function show(enabled = true, canEdit = true) {
-  render(await TrucksSection({ organizationId: ROOM, tz: "America/Chicago", canEdit, enabled }));
+async function show(enabled = true, canEdit = true, canAddTrucks?: boolean) {
+  render(await TrucksSection({ organizationId: ROOM, tz: "America/Chicago", canEdit, enabled, canAddTrucks }));
 }
 
 // Integration of fix wave W2: a dated time omits the year only in the current year, so the clock is
@@ -138,5 +140,69 @@ describe("TrucksSection", () => {
     const row = screen.getByText("1041").closest("tr")!;
     const cells = Array.from(row.querySelectorAll("td")).map((td) => td.textContent);
     expect(cells[3]).toBe("—");
+  });
+});
+
+describe("TrucksSection: add trucks from the provider", () => {
+  const plan = {
+    create: [
+      { externalId: "v-2", name: "024 - 8530 Rafael", unit: "024", vin: "1FUJGLDR5CLBP8834", make: null, model: null, year: null, label: "8530 Rafael" },
+      { externalId: "v-3", name: "Dmytro 074", unit: "074", vin: null, make: null, model: null, year: null, label: "Dmytro" },
+    ],
+    skipped: [
+      { externalId: "v-4", name: "Spare tractor", reason: "no_unit" },
+      { externalId: "v-5", name: "1041 John", reason: "unit_taken" },
+      { externalId: "v-6", name: "77", reason: "vin_taken" },
+    ],
+  };
+  const withPlan = { ...data, importPlan: plan };
+
+  beforeEach(() => {
+    getMatchSummary.mockReset();
+  });
+
+  it("lists what would be added, with the unit each truck gets, one button, and the skipped vehicles with reasons", async () => {
+    getMatchSummary.mockResolvedValue(withPlan);
+    await show(true, true, true);
+    expect(screen.getByText("Add trucks from the provider")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add 2 trucks" })).toBeTruthy();
+    const row = screen.getByText("024 - 8530 Rafael").closest("tr")!;
+    expect(Array.from(row.querySelectorAll("td")).map((td) => td.textContent)).toEqual(["024 - 8530 Rafael", "1FUJGLDR5CLBP8834", "024"]);
+    expect(screen.getByText("Dmytro 074").closest("tr")!.textContent).toContain("None");
+    expect(screen.getByText("No number in the name")).toBeTruthy();
+    expect(screen.getByText("Unit number already used")).toBeTruthy();
+    expect(screen.getByText("VIN already used")).toBeTruthy();
+    expect(screen.getByText("3 cannot be added:")).toBeTruthy();
+    // The form posts nothing but the room: the server reads the list itself.
+    const form = screen.getByRole("button", { name: "Add 2 trucks" }).closest("form")!;
+    expect(Array.from(form.querySelectorAll("input")).map((i) => i.name)).toEqual(["room_id"]);
+  });
+
+  it("says 1 truck in the singular", async () => {
+    getMatchSummary.mockResolvedValue({ ...data, importPlan: { create: plan.create.slice(0, 1), skipped: [] } });
+    await show(true, true, true);
+    expect(screen.getByRole("button", { name: "Add 1 truck" })).toBeTruthy();
+  });
+
+  it("with only skipped vehicles, lists them without a button", async () => {
+    getMatchSummary.mockResolvedValue({ ...data, importPlan: { create: [], skipped: plan.skipped } });
+    await show(true, true, true);
+    expect(screen.getByText("No vehicles can be added.")).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("is hidden without the right to add trucks, with the connection off, or with no unmatched vehicle", async () => {
+    for (const [enabled, canEdit, canAdd, d] of [
+      [true, true, false, withPlan],
+      [true, false, undefined, withPlan],
+      [false, true, true, withPlan],
+      [true, true, true, { ...data, importPlan: { create: [], skipped: [] } }],
+    ] as const) {
+      getMatchSummary.mockResolvedValue(d);
+      await show(enabled, canEdit, canAdd);
+      expect(screen.queryByText("Add trucks from the provider")).toBeNull();
+      expect(screen.getByText("1 of 1 trucks matched")).toBeTruthy();
+      cleanup();
+    }
   });
 });
