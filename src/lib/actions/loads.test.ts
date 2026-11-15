@@ -338,3 +338,37 @@ describe("revalidation of the page the action came from (Phase 3, /live)", () =>
     }
   });
 });
+
+describe("setLoadBillingStatus: the POD requirement (Phase 5)", () => {
+  const delivered = (pod_state: "none" | "pending" | "accepted") => ({
+    data: { id: LOAD, status: "delivered", billing_status: "not_ready", driver_id: DRIVER, truck_id: "t", delivered_at: UPDATED, updated_at: UPDATED, current_stop_tz: null, pod_state },
+    error: null,
+  });
+
+  it("passes the override only when posted, and records it only when it was used", async () => {
+    tableResults.load_list = [delivered("none")];
+    rpcResult = { data: null, error: null };
+    await expect(setLoadBillingStatus({}, form({ to: "ready_to_bill", note: "Receiver emailed it", pod_override: "on" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(rpc).toHaveBeenCalledWith("set_load_billing_status", expect.objectContaining({ p_org: ROOM, p_to: "ready_to_bill", p_note: "Receiver emailed it", p_pod_override: true }));
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ action: "billing_status", payload: { from: "not_ready", to: "ready_to_bill", note: "Receiver emailed it", pod_override: true } }));
+
+    audit.mockClear();
+    rpc.mockClear();
+    tableResults.load_list = [delivered("accepted")];
+    await expect(setLoadBillingStatus({}, form({ to: "ready_to_bill", pod_override: "on" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ payload: { from: "not_ready", to: "ready_to_bill", note: null } }));
+
+    rpc.mockClear();
+    tableResults.load_list = [delivered("none")];
+    rpcResult = { data: null, error: { code: "P0001", message: "pod_required" } };
+    expect(await setLoadBillingStatus({}, form({ to: "ready_to_bill" }))).toMatchObject({ error: "pod_required" });
+    expect(rpc).toHaveBeenCalledWith("set_load_billing_status", expect.objectContaining({ p_pod_override: false }));
+  });
+
+  it("a manual move into billed is the invoice's: invoice_required is the form's error", async () => {
+    tableResults.load_list = [delivered("accepted")];
+    rpcResult = { data: null, error: { code: "P0001", message: "invoice_required" } };
+    expect(await setLoadBillingStatus({}, form({ to: "billed" }))).toMatchObject({ error: "invoice_required" });
+    expect(audit).not.toHaveBeenCalled();
+  });
+});

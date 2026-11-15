@@ -1,0 +1,131 @@
+// Seed step 6: invoices (Phase 5). Since migration 0010 a load is billed or
+// paid only through an invoice; the demo loads the loads step writes billed
+// or paid (scripts/seed-data/loads.ts) get theirs here, so the rule holds for
+// the demo data too: billed → one issued invoice, paid → one paid invoice.
+//
+// Written with the service key, as the loads step writes its loads: the app's
+// path (invoice_create, invoice_mark_paid) dates everything today, and these
+// loads were billed and paid days ago. The invoice is the snapshot the
+// database would have built (buildInvoiceSnapshot, the rule
+// scripts/qa-loads-parity.ts compares with invoice_create) from the rows as
+// they stand, dated the day of the load's billed event, and paid, in full,
+// the day of its paid event, both in the room's zone.
+//
+// Idempotent, and it never overwrites: a load that has any invoice is left as
+// it is; a load the screens moved out of billed or paid since is skipped with
+// a note. A half-written invoice (lines failed) is removed again.
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { dayIn } from "@/lib/accounting/dates";
+import { invoiceNumber } from "@/lib/accounting/number";
+import { buildInvoiceSnapshot, type SnapshotInput } from "@/lib/accounting/snapshot";
+import type { BillingStatus, PaymentMethod, StopType } from "@/types/database";
+import { DEMO_ROOMS } from "../seed-data/foundation";
+import { must, type SeedContext } from "./context";
+import type { Foundation } from "./foundation";
+import { LOADS_BY_ROOM, type Loads } from "./loads";
+
+/** Fictional payment details, by the order of the paid loads in the data. */
+const PAYMENTS: readonly { method: PaymentMethod; reference: (n: string) => string }[] = [
+  { method: "ach", reference: (n) => `ACH ${n.replace("-", "")}` },
+  { method: "check", reference: (n) => `Check ${10_400 + Number(n.slice(-3))}` },
+];
+
+/** The day (room zone) the load's billing last moved to `to`, from its history; null when there is no such event. */
+async function billingDay(admin: SupabaseClient, organizationId: string, loadId: string, to: BillingStatus, tz: string): Promise<{ day: string; at: string } | null> {
+  const rows = must(
+    await admin
+      .from("load_status_events")
+      .select("occurred_at")
+      .eq("organization_id", organizationId)
+      .eq("load_id", loadId)
+      .eq("field", "billing_status")
+      .eq("to_status", to)
+      .order("occurred_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(1),
+    `billing history of ${loadId}`,
+  ) as { occurred_at: string }[];
+  return rows.length ? { day: dayIn(rows[0].occurred_at, tz), at: rows[0].occurred_at } : null;
+}
+
+/** Writes the invoice of one billed or paid load; returns false when it was skipped. */
+async function invoiceLoad(admin: SupabaseClient, organizationId: string, tz: string, loadId: string, paidIndex: number, note: (what: string) => void): Promise<boolean> {
+  const load = must(
+    await admin.from("loads").select("id, load_number, customer_ref, customer_id, billing_status, delivered_at").eq("organization_id", organizationId).eq("id", loadId).single(),
+    `load ${loadId}`,
+  ) as { id: string; load_number: string; customer_ref: string | null; customer_id: string; billing_status: BillingStatus; delivered_at: string | null };
+  if (load.billing_status !== "billed" && load.billing_status !== "paid") {
+    note(`skipped the invoice of ${load.load_number}: its billing is ${load.billing_status} now`);
+    return false;
+  }
+  const have = must(await admin.from("invoices").select("id").eq("organization_id", organizationId).eq("load_id", loadId).limit(1), `invoices of ${load.load_number}`) as { id: string }[];
+  if (have.length > 0) return false;
+
+  const customer = must(
+    await admin.from("customers").select("id, name, address_line1, city, state, zip, mc_number, billing_email, payment_terms_days").eq("organization_id", organizationId).eq("id", load.customer_id).single(),
+    `customer of ${load.load_number}`,
+  ) as SnapshotInput["customer"];
+  const stops = (
+    must(
+      await admin.from("load_stops").select("sequence, stop_type, arrived_at, appointment_start, places(city, state, timezone)").eq("organization_id", organizationId).eq("load_id", loadId).order("sequence"),
+      `stops of ${load.load_number}`,
+    ) as unknown as { sequence: number; stop_type: StopType; arrived_at: string | null; appointment_start: string; places: { city: string; state: string; timezone: string } }[]
+  ).map((s) => ({ sequence: s.sequence, stop_type: s.stop_type, arrived_at: s.arrived_at, appointment_start: s.appointment_start, city: s.places.city, state: s.places.state, timezone: s.places.timezone }));
+  const charges = must(
+    await admin.from("load_charges").select("sequence, kind, description, amount_cents").eq("organization_id", organizationId).eq("load_id", loadId).order("sequence"),
+    `charges of ${load.load_number}`,
+  ) as SnapshotInput["charges"];
+  const settings = must(await admin.from("accounting_settings").select("default_payment_terms_days").eq("organization_id", organizationId).maybeSingle(), "accounting settings") as {
+    default_payment_terms_days: number;
+  } | null;
+
+  const billed = await billingDay(admin, organizationId, loadId, "billed", tz);
+  const issuedOn = billed?.day ?? (load.delivered_at ? dayIn(load.delivered_at, tz) : null);
+  if (issuedOn === null) throw new Error(`load ${load.load_number}: billed without a delivery or a billed event`);
+  const snapshot = buildInvoiceSnapshot({ load, customer, stops, charges, issuedOn, roomDefaultTermsDays: settings?.default_payment_terms_days ?? null });
+  if (snapshot.total_cents <= 0) throw new Error(`load ${load.load_number}: billed without charges`);
+  const { lines, ...columns } = snapshot;
+
+  let payment: Record<string, string | number> = {};
+  if (load.billing_status === "paid") {
+    const paid = await billingDay(admin, organizationId, loadId, "paid", tz);
+    if (!paid) throw new Error(`load ${load.load_number}: paid without a paid event`);
+    const p = PAYMENTS[paidIndex % PAYMENTS.length];
+    // Never before the invoice date (the table's check).
+    const paidOn = paid.day < issuedOn ? issuedOn : paid.day;
+    payment = { paid_on: paidOn, paid_cents: snapshot.total_cents, payment_method: p.method, payment_reference: p.reference(load.load_number), paid_at: paid.at };
+  }
+  const invoice = must(
+    await admin
+      .from("invoices")
+      .insert({ organization_id: organizationId, load_id: loadId, sequence: 1, invoice_number: invoiceNumber(load.load_number, 1), status: load.billing_status === "paid" ? "paid" : "issued", ...columns, ...payment })
+      .select("id")
+      .single(),
+    `invoice of ${load.load_number}`,
+  ) as { id: string };
+  const written = await admin.from("invoice_lines").insert(lines.map((l) => ({ organization_id: organizationId, invoice_id: invoice.id, ...l })));
+  if (written.error) {
+    const undo = await admin.from("invoices").delete().eq("organization_id", organizationId).eq("id", invoice.id).select("id");
+    const left = undo.error || (undo.data ?? []).length !== 1 ? `; the invoice ${invoice.id} could not be removed` : " (removed again)";
+    throw new Error(`invoice lines of ${load.load_number}: ${written.error.message}${left}`);
+  }
+  return true;
+}
+
+/** Gives every billed or paid seeded load of both rooms its invoice. */
+export async function seedInvoicesStep(ctx: SeedContext, foundation: Foundation, loads: Loads): Promise<void> {
+  for (const room of DEMO_ROOMS) {
+    const { id, name } = foundation.rooms[room.key];
+    const billedOrPaid = LOADS_BY_ROOM[room.key].filter((l) => l.target === "delivered" && (l.billing === "billed" || l.billing === "paid"));
+    let created = 0;
+    let paidIndex = 0;
+    for (const l of billedOrPaid) {
+      const seeded = loads[room.key].loads[l.ref];
+      if (!seeded) continue; // skipped by the loads step (it said why)
+      if (await invoiceLoad(ctx.svc, id, room.timezone, seeded.id, l.billing === "paid" ? paidIndex : 0, (what) => console.log(`  ${what} in ${name}`))) created++;
+      if (l.billing === "paid") paidIndex++;
+    }
+    if (created > 0) ctx.created(`${created} invoice${created === 1 ? "" : "s"} in ${name}`);
+    console.log(`  ${name} invoices: created ${created}`);
+  }
+}

@@ -92,8 +92,9 @@ describe("cardOffers: rights × state", () => {
     ["at receiver", load({ status: "at_receiver" }, onRoute("at_receiver")), "next:Departed receiver back:en_route_to_receiver status cancel edit assign", "", ""],
     ["delivered, not ready", delivered("not_ready"), "back:at_receiver status edit assign", "billing:missing_paperwork/ready_to_bill status", ""],
     ["delivered, missing paperwork", delivered("missing_paperwork"), "backRefusal:billing_started edit assign", "billing:ready_to_bill/not_ready status", ""],
-    ["delivered, ready to bill", delivered("ready_to_bill"), "backRefusal:billing_started edit assign", "billing:missing_paperwork/billed/not_ready status", ""],
-    ["delivered, billed", delivered("billed"), "backRefusal:billing_started", "billing:paid/ready_to_bill status", ""],
+    ["delivered, ready to bill", delivered("ready_to_bill"), "backRefusal:billing_started edit assign", "billing:missing_paperwork/not_ready status", ""],
+    // Phase 5: billed and paid are the invoice's; nothing is moved by hand (the card's Billing block voids or pays).
+    ["delivered, billed", delivered("billed"), "backRefusal:billing_started", "", ""],
     ["delivered, paid", delivered("paid"), "backRefusal:billing_started", "", ""],
     ["cancelled", load({ status: "cancelled" }), "", "", ""],
     ["terminated driver, assigned", load({ status: "assigned", driver_status: "terminated" }), "next:Start trip blocked:driver_inactive back:booked status cancel edit assign", "", ""],
@@ -107,8 +108,8 @@ describe("cardOffers: rights × state", () => {
     expect(offers(d, VIEW)).toBe(view);
   });
 
-  it("with both rights a billed load offers billing only", () => {
-    expect(offers(load({ status: "delivered", billing_status: "billed" }, onRoute("delivered")), { edit: true, bill: true })).toBe("backRefusal:billing_started billing:paid/ready_to_bill status");
+  it("with both rights a billed load offers no billing move by hand (Phase 5: only its invoice moves it)", () => {
+    expect(offers(load({ status: "delivered", billing_status: "billed" }, onRoute("delivered")), { edit: true, bill: true })).toBe("backRefusal:billing_started");
   });
 });
 

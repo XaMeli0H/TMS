@@ -1,0 +1,41 @@
+// The accounting settings form (Settings → Accounting, admin:edit): the
+// carrier's lines, Remit to, the invoice's footer and the default payment
+// terms. Parsed here, written by saveAccountingSettings. Pure.
+import { MAX_CARRIER_DETAILS, MAX_INVOICE_FOOTER, MAX_REMIT_TO, MAX_TERMS_DAYS } from "./model";
+
+export type AccountingSettingsInput = {
+  carrier_details: string | null;
+  remit_to: string | null;
+  invoice_footer: string | null;
+  default_payment_terms_days: number;
+};
+
+/** Text of a multi-line field: trimmed, line ends as "\n", blank lines at either end dropped; empty → null. */
+function multiline(v: FormDataEntryValue | null): string | null {
+  if (typeof v !== "string") return null;
+  const t = v.replace(/\r\n?/g, "\n").trim();
+  return t === "" ? null : t;
+}
+
+/**
+ * The posted settings, or field errors: carrier_details and remit_to at most
+ * 500 characters, invoice_footer at most 2000 (too_long); the default terms a
+ * whole number of days 0..180 (required, out_of_range).
+ */
+export function parseAccountingSettings(form: FormData): { ok: true; value: AccountingSettingsInput } | { ok: false; fieldErrors: Record<string, string> } {
+  const errors: Record<string, string> = {};
+  const carrier = multiline(form.get("carrier_details"));
+  const remit = multiline(form.get("remit_to"));
+  const footer = multiline(form.get("invoice_footer"));
+  if (carrier !== null && carrier.length > MAX_CARRIER_DETAILS) errors.carrier_details = "too_long";
+  if (remit !== null && remit.length > MAX_REMIT_TO) errors.remit_to = "too_long";
+  if (footer !== null && footer.length > MAX_INVOICE_FOOTER) errors.invoice_footer = "too_long";
+  const rawTerms = form.get("default_payment_terms_days");
+  const termsText = typeof rawTerms === "string" ? rawTerms.trim() : "";
+  let terms = 0;
+  if (termsText === "") errors.default_payment_terms_days = "required";
+  else if (!/^\d{1,3}$/.test(termsText) || Number(termsText) > MAX_TERMS_DAYS) errors.default_payment_terms_days = "out_of_range";
+  else terms = Number(termsText);
+  if (Object.keys(errors).length > 0) return { ok: false, fieldErrors: errors };
+  return { ok: true, value: { carrier_details: carrier, remit_to: remit, invoice_footer: footer, default_payment_terms_days: terms } };
+}

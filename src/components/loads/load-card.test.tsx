@@ -425,8 +425,9 @@ describe("LoadCard", () => {
     expect(screen.getByText(/Billed: charges, stops and crew are locked/)).toBeInTheDocument();
     expect(loadButtons()).toHaveLength(0);
     unmount();
+    // Phase 5: billed and paid are the invoice's, so the status dialog has nothing to offer here either.
     card(billed, { edit: true, bill: true });
-    expect(screen.getByRole("link", { name: "Update status" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Update status" })).toBeNull();
   });
 
   it("offers nothing to change on a cancelled load", () => {
@@ -654,20 +655,21 @@ describe("StatusDialog", () => {
     r.unmount();
 
     r = statusDialog(delivered("ready_to_bill"), { edit: false, bill: true });
-    expect(values()).toEqual(["missing_paperwork", "billed", "not_ready"]);
+    // Phase 5: billed is reached only by creating the invoice.
+    expect(values()).toEqual(["missing_paperwork", "not_ready"]);
     const note = () => within(formOf("Change billing")).getByRole("textbox");
-    fireEvent.change(screen.getByLabelText("Billing"), { target: { value: "billed" } });
+    fireEvent.change(screen.getByLabelText("Billing"), { target: { value: "missing_paperwork" } });
     expect(note()).not.toBeRequired();
     fireEvent.change(screen.getByLabelText("Billing"), { target: { value: "not_ready" } });
     expect(note()).toBeRequired();
     expect(screen.getByLabelText("Note (required)")).toBe(note());
     r.unmount();
 
+    // Billed and paid: nothing to offer by hand (the invoice pays or voids).
     r = statusDialog(delivered("billed"), { edit: false, bill: true });
-    expect(values()).toEqual(["paid", "ready_to_bill"]);
+    expect(screen.queryByLabelText("Billing")).toBeNull();
     r.unmount();
 
-    // Paid is terminal: nothing to offer.
     statusDialog(delivered("paid"), { edit: false, bill: true });
     expect(screen.queryByLabelText("Billing")).toBeNull();
   });

@@ -11,7 +11,7 @@ import { safeNextPath } from "@/lib/auth/safe-next";
 import { loadUpdatePayload } from "@/lib/audit/load-changes";
 import { recordAuditEvent } from "@/lib/audit/log";
 import { utcToZonedLocal, zonedTimeToUtc } from "@/lib/format/datetime";
-import { BILLING_TRANSITIONS } from "@/lib/loads/billing";
+import { billingResettable } from "@/lib/loads/billing";
 import { accountingSwitchedOff } from "@/lib/loads/card";
 import { loadErrorCode, loadFailure } from "@/lib/loads/db-errors";
 import { parseLoadForm, rowIndexes } from "@/lib/loads/form";
@@ -25,7 +25,7 @@ import type { LoadInput } from "@/lib/loads/validate";
 import { formValues, type FormState } from "@/lib/masterdata/form";
 import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
-import type { BillingStatus, LoadStatus, StopType } from "@/types/database";
+import type { BillingStatus, LoadStatus, PodState, StopType } from "@/types/database";
 
 // Writes of loads. The rules live in the database (migration 0008, section 9:
 // save_load, assign_load, advance_load, step_back_load, cancel_load,
@@ -437,7 +437,7 @@ async function billingStartedCode(supabase: SupabaseClient, s: Awaited<ReturnTyp
   if (!hasModuleAccess(s, "accounting", "edit")) return "billing_started";
   try {
     const row = await readOne<{ billing_status: BillingStatus }>("billing read", supabase.from("load_list").select("billing_status").eq("organization_id", organizationId).eq("id", loadId).maybeSingle());
-    if (row && (BILLING_TRANSITIONS[row.billing_status]?.length ?? 0) === 0) return "billing_started";
+    if (row && !billingResettable(row.billing_status)) return "billing_started";
   } catch {
     // The right decides.
   }
@@ -515,8 +515,12 @@ export async function cancelLoad(_prev: FormState, form: FormData): Promise<Form
 const BILLING_VALUES: readonly string[] = BILLING_STATUSES.map((b) => b.value);
 
 /**
- * Move the billing status (fields `to`, `note`). Needs loads view and
- * accounting edit (spec 10а.7); a correction backwards needs a note.
+ * Move the billing status by hand (fields `to`, `note`, `pod_override`).
+ * Needs loads view and accounting edit (spec 10а.7); a correction backwards
+ * needs a note. Billed and paid are the invoice's (invoice_required). A move to
+ * ready_to_bill needs an accepted POD (pod_required) unless `pod_override` is
+ * posted ("on" or "true"), and then a note, which the status event and the
+ * audit row carry (Phase 5, item 1).
  */
 export async function setLoadBillingStatus(_prev: FormState, form: FormData): Promise<FormState> {
   const s = await assertModule("loads", "view");
@@ -529,11 +533,13 @@ export async function setLoadBillingStatus(_prev: FormState, form: FormData): Pr
   if (typeof to !== "string" || !BILLING_VALUES.includes(to)) return { fieldErrors: { to: "invalid_choice" }, values };
   const n = noteField(form);
   if ("error" in n) return { fieldErrors: { note: n.error }, values };
+  const override = form.get("pod_override");
+  const podOverride = override === "on" || override === "true";
   const organizationId = s.organization.id;
   const supabase = await createClient();
-  let cur: Current | null;
+  let cur: (Current & { pod_state: PodState }) | null;
   try {
-    cur = await currentLoad(supabase, organizationId, t.id);
+    cur = await readOne<Current & { pod_state: PodState }>("load read", supabase.from("load_list").select(`${CURRENT}, pod_state`).eq("organization_id", organizationId).eq("id", t.id).maybeSingle());
   } catch {
     return { error: "save_failed", values };
   }
@@ -546,12 +552,15 @@ export async function setLoadBillingStatus(_prev: FormState, form: FormData): Pr
     p_expected_updated_at: t.updatedAt,
     p_to: to,
     p_note: n.note === "" ? null : n.note,
+    p_pod_override: podOverride,
   });
   if (error) {
     if (loadErrorCode(error) === "note_required") return { fieldErrors: { note: "note_required" }, values };
     return dbFailure(error, values, "billing status", ["note", "to"]);
   }
-  const failed = await audited(supabase, organizationId, t.id, "billing_status", { from: cur.billing_status, to, note: n.note === "" ? null : n.note }, values);
+  // The override is recorded only when it was used: a move to ready_to_bill without an accepted POD.
+  const overrode = to === "ready_to_bill" && cur.pod_state !== "accepted" && podOverride;
+  const failed = await audited(supabase, organizationId, t.id, "billing_status", { from: cur.billing_status, to, note: n.note === "" ? null : n.note, ...(overrode ? { pod_override: true } : {}) }, values);
   if (failed) return failed;
   revalidate(form.get("returnTo"));
   redirect(afterActionHref(form.get("returnTo"), t.id));

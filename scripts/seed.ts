@@ -5,6 +5,7 @@
 import { openLocalSeed } from "./seed-steps/context";
 import { seedDocumentsStep } from "./seed-steps/documents";
 import { seedFoundation } from "./seed-steps/foundation";
+import { seedInvoicesStep } from "./seed-steps/invoices";
 import { seedLoadsStep } from "./seed-steps/loads";
 import { seedMasterDataStep } from "./seed-steps/master-data";
 import { seedTelematicsStep } from "./seed-steps/telematics";
@@ -16,6 +17,7 @@ async function main() {
   const loads = await seedLoadsStep(seed, foundation);
   await seedTelematicsStep(seed, foundation);
   await seedDocumentsStep(seed, foundation, loads);
+  await seedInvoicesStep(seed, foundation, loads);
   console.log(seed.summary());
 }
 
