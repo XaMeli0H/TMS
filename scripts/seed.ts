@@ -3,6 +3,7 @@
 // Later phases add their step below (master data, loads, telematics), taking
 // the results of the steps before it. See supabase/seed/README.md.
 import { openLocalSeed } from "./seed-steps/context";
+import { seedDocumentsStep } from "./seed-steps/documents";
 import { seedFoundation } from "./seed-steps/foundation";
 import { seedLoadsStep } from "./seed-steps/loads";
 import { seedMasterDataStep } from "./seed-steps/master-data";
@@ -12,8 +13,9 @@ async function main() {
   const seed = await openLocalSeed();
   const foundation = await seedFoundation(seed);
   await seedMasterDataStep(seed, foundation);
-  await seedLoadsStep(seed, foundation);
+  const loads = await seedLoadsStep(seed, foundation);
   await seedTelematicsStep(seed, foundation);
+  await seedDocumentsStep(seed, foundation, loads);
   console.log(seed.summary());
 }
 
