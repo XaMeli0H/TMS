@@ -1,0 +1,102 @@
+import type { Metadata } from "next";
+import type { ReactNode } from "react";
+import { liveCardSlots } from "@/components/live/card-slots";
+import { LoadCard } from "@/components/loads/load-card";
+import { LoadDialogs } from "@/components/loads/load-dialogs";
+import { LoadNotFound } from "@/components/loads/load-not-found";
+import { PlannerScreen } from "@/components/planner/planner-screen";
+import { TopBar } from "@/components/shell/top-bar";
+import { EmptyState } from "@/components/ui/empty-state";
+import { requireModule } from "@/lib/auth/guards";
+import { hasModuleAccess } from "@/lib/auth/module-access";
+import { cardLiveInfo } from "@/lib/dispatch/live-queries";
+import { todayIn } from "@/lib/format/datetime";
+import { accountingSwitchedOff, billingSwitchedOff } from "@/lib/loads/card";
+import { getLoadDetail } from "@/lib/loads/queries";
+import { currentStopIndex } from "@/lib/loads/status-machine";
+import { LOAD_DIALOG_PARAMS } from "@/lib/loads/urls";
+import { buildBoard } from "@/lib/planner/board";
+import { getPlannerData } from "@/lib/planner/queries";
+import { plannerWeek } from "@/lib/planner/week";
+import { withParams } from "@/lib/shell/params";
+
+export const metadata: Metadata = { title: "Planner · TMS" };
+
+const PATHNAME = "/planner";
+const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+/** Choosing a load or another week closes any open dialog. */
+const CLOSE_DIALOGS = Object.fromEntries(LOAD_DIALOG_PARAMS.map((k) => [k, null])) as Record<string, null>;
+
+/**
+ * The Planner board (Phase 9, the mockup's direction B): the week by drivers,
+ * the loads without a driver on the side, the shared load card on `?id=`
+ * (assigning happens there). Guarded by dispatch:view like the live map; the
+ * loads live in the loads views, so without loads:view the screen says so.
+ * The week is `?week=<Monday>` in the room's zone; every read is bound to the
+ * active room. Read only: no action of its own.
+ */
+export default async function PlannerPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const s = await requireModule("dispatch");
+  const sp = await searchParams;
+  if (!hasModuleAccess(s, "loads", "view")) {
+    return (
+      <>
+        <TopBar title="Planner" />
+        <EmptyState title="Planner needs access to Loads" body="Ask an admin to give you view access to Loads." />
+      </>
+    );
+  }
+
+  const organizationId = s.organization.id;
+  const now = new Date();
+  const week = plannerWeek(first(sp.week), todayIn(s.timezone, now), s.timezone);
+  const data = await getPlannerData(organizationId, week.boundaries);
+  const board = buildBoard({ drivers: data.drivers, loads: data.loads, boundaries: week.boundaries, tz: s.timezone, now });
+
+  const ids = [...board.rows.flatMap((r) => [...r.bars.map((b) => b.loadId), ...r.undated.map((c) => c.loadId)]), ...board.unassigned.map((u) => u.loadId)];
+  const hrefFor = Object.fromEntries(ids.map((id) => [id, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id })]));
+  // Another week closes the card and any dialog; "This week" drops the parameter.
+  const weekHref = (monday: string | null) => withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: null, week: monday === week.current ? null : monday });
+  const weekHrefs = { prev: weekHref(week.prev), current: weekHref(null), next: weekHref(week.next) };
+
+  const openId = first(sp.id) ?? null;
+  let card: ReactNode = null;
+  if (openId) {
+    const detail = await getLoadDetail(organizationId, openId);
+    if (detail) {
+      // A failed telematics read leaves the card without its live additions (logged), as on /loads.
+      const live = await cardLiveInfo(organizationId, detail.load, detail.stops, now);
+      const at = currentStopIndex(detail.stops);
+      const current = at === null ? null : detail.stops[at];
+      card = (
+        <LoadCard
+          detail={detail}
+          can={{ edit: hasModuleAccess(s, "loads", "edit"), bill: hasModuleAccess(s, "accounting", "edit"), accountingView: hasModuleAccess(s, "accounting", "view"), billingOff: billingSwitchedOff(s), accountingOff: accountingSwitchedOff(s) }}
+          tz={s.timezone}
+          pathname={PATHNAME}
+          searchParams={sp}
+          slots={live ? liveCardSlots(live, current?.place_timezone ?? s.timezone, current?.id ?? null, s.timezone, now) : undefined}
+        />
+      );
+    } else {
+      // The same sentence as /loads for a missing, another company's or malformed id; Close keeps the week.
+      card = <LoadNotFound pathname={PATHNAME} searchParams={sp} />;
+    }
+  }
+
+  const c = board.counts;
+  return (
+    <>
+      <TopBar
+        title="Planner"
+        kpis={[
+          { label: "Drivers", value: String(c.drivers) },
+          { label: "No load this week", value: String(c.free) },
+          { label: "Unassigned loads", value: String(c.unassigned), tone: c.unassigned > 0 ? "warn" : undefined },
+        ]}
+      />
+      <PlannerScreen board={board} week={week} weekHrefs={weekHrefs} hrefFor={hrefFor} selectedId={openId} card={card} />
+      <LoadDialogs session={s} pathname={PATHNAME} searchParams={sp} />
+    </>
+  );
+}

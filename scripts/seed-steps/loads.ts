@@ -37,12 +37,18 @@ import { todayIn } from "@/lib/format/datetime";
 import { readAll } from "@/lib/supabase/paged";
 import { DEMO_ROOMS, type RoomKey } from "../seed-data/foundation";
 import { DEMO_LOADS, OTHER_ROOM_LOADS, planLoad, planRoom, type PlannedLoad, type SeedFleet, type SeedLoad } from "../seed-data/loads";
+import { plannerLoads } from "../seed-data/planner";
 import { must, type SeedContext } from "./context";
 import type { Foundation } from "./foundation";
 import { memberIdByEmail } from "./master-data";
 
 /** The data each room gets. */
 export const LOADS_BY_ROOM: Record<RoomKey, readonly SeedLoad[]> = { demo: DEMO_LOADS, other: OTHER_ROOM_LOADS };
+
+/** What a room gets on `today` (its own day): its loads, and in the demo room the Planner's week ahead (Phase 9, scripts/seed-data/planner.ts). */
+export function loadsForRoom(room: RoomKey, today: string): readonly SeedLoad[] {
+  return room === "demo" ? [...LOADS_BY_ROOM.demo, ...plannerLoads(today)] : LOADS_BY_ROOM[room];
+}
 
 /** Who dispatches a load unless its data names someone: the room's dispatcher, else its owner. */
 const DEFAULT_DISPATCHER: Record<RoomKey, string> = { demo: "dispatch@demo.tms.local", other: "owner@other.tms.local" };
@@ -371,7 +377,8 @@ export async function seedLoadsStep(ctx: SeedContext, foundation: Foundation): P
   for (const room of DEMO_ROOMS) {
     const { id, name } = foundation.rooms[room.key];
     const log: Log = { created: (what) => ctx.created(`${what} in ${name}`), note: (what) => console.log(`  ${what} in ${name}`) };
-    out[room.key] = await seedLoads(ctx.svc, id, LOADS_BY_ROOM[room.key], todayIn(room.timezone), room.timezone, log, DEFAULT_DISPATCHER[room.key]);
+    const today = todayIn(room.timezone);
+    out[room.key] = await seedLoads(ctx.svc, id, loadsForRoom(room.key, today), today, room.timezone, log, DEFAULT_DISPATCHER[room.key]);
     console.log(`  ${name} loads: created ${out[room.key].created}`);
   }
   return out;

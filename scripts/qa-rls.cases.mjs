@@ -45,6 +45,10 @@ export const OWNER_RIGHTS_VIEWS = {
   repair_order_list: { reason: "a maintenance viewer sees each repair order's truck or trailer number without the trucks or trailers right; gated on module_org_ids('maintenance')", qaCase: "repairViewsCase" },
   repair_order_event_list: { reason: "a repair order's history with the names of current and former members; gated on module_org_ids('maintenance')", qaCase: "repairViewsCase" },
   // ── end Maintenance ──
+  // ── Planner (Phase 9) ──
+  planner_driver_list: { reason: "the planner board lists the room's drivers with their truck numbers for any dispatch viewer without the drivers or trucks right; gated on module_org_ids('dispatch')", qaCase: "plannerViewsCase" },
+  planner_load_list: { reason: "the planner board's lean loads (customer name, first pickup, last delivery, trip span) without the customers or places right; gated on module_org_ids('dispatch') and module_org_ids('loads')", qaCase: "plannerViewsCase" },
+  // ── end Planner ──
 };
 
 export const CASES = [
@@ -197,6 +201,10 @@ export const CASES = [
   { table: "repair_orders", module: "maintenance", custom: repairFunctionsCase, sweep: true },
   { table: "repair_order_events", module: "maintenance", custom: repairViewsCase, sweep: true },
   // ── end Maintenance ──
+  // ── Planner (Phase 9): the two read-only views of the board ──
+  // No sweep flag: its rows live in tables earlier cases already sweep (stops and assignments before loads, drivers and units).
+  { table: "planner_driver_list, planner_load_list", module: "dispatch", custom: plannerViewsCase },
+  // ── end Planner ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -6821,3 +6829,203 @@ async function repairViewsCase(ctx) {
   }
 }
 // ── end Maintenance ──
+
+// ── Planner (Phase 9) ──
+// planner_driver_list (dispatch:view) and planner_load_list (dispatch:view
+// and loads:view): owner rights, each gated per room. The case checks the
+// columns, which drivers and loads appear, the trip span rule (actual stamps
+// first, then the appointments; a load without stops has none), the module
+// gates one by one, room isolation, another room's owner, the room switched
+// off, the service key, anon and that both views are read-only.
+let plSeq = 0;
+async function plannerViewsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, rows, none } = ctx.expect;
+  const DV = "planner_driver_list";
+  const LV = "planner_load_list";
+  const DRIVER_COLUMNS = ["driver_id", "organization_id", "driver_number", "driver_name", "driver_status", "truck_id", "truck_unit"];
+  const LOAD_COLUMNS = [
+    "id", "organization_id", "load_number", "customer_ref", "status", "driver_id", "customer_name",
+    "first_pickup_city", "first_pickup_state", "first_pickup_at", "first_pickup_end", "first_pickup_tz",
+    "last_delivery_city", "last_delivery_state", "last_delivery_at", "last_delivery_end", "trip_start", "trip_end",
+  ];
+  const one = async (org, T, row) => tmMust(await svc.from(T).insert({ organization_id: org, ...row }).select("id").single(), T).id;
+  const n = ++plSeq;
+  const driver = (org, tag, extra = {}) => one(org, "drivers", { driver_number: `QA-PL${n}${tag}`, first_name: "Nell", last_name: `Planner ${n}${tag}`, status: "active", ...extra });
+
+  // Room A: an active driver with a truck, a terminated one, an archived one; a customer and two places.
+  const d1 = await driver(A, "A1");
+  const dTerm = await driver(A, "A2", { status: "terminated", hired_on: "2025-01-02", terminated_on: "2026-01-05" });
+  const dGone = await driver(A, "A3", { archived_at: new Date().toISOString() });
+  const t1 = await one(A, "trucks", { unit_number: `QA-PLT${n}` });
+  await tmFixture.assign(svc, A, d1, t1);
+  const customer = await one(A, "customers", { name: `QA Planner Freight ${n}` });
+  const from = await one(A, "places", { name: `QA Planner Mill ${n}`, address_line1: "100 Mill Rd", city: "Joliet", state: "IL", timezone: "America/Chicago" });
+  const to = await one(A, "places", { name: `QA Planner DC ${n}`, address_line1: "200 Dock St", city: "Columbus", state: "OH", timezone: "America/New_York" });
+  const load = (row) => one(A, "loads", { customer_id: customer, ...row });
+  const stops = async (loadId, list) =>
+    tmMust(await svc.from("load_stops").insert(list.map((st, i) => ({ organization_id: A, load_id: loadId, sequence: i + 1, place_id: i === 0 ? from : to, ...st }))).select("id"), "stops");
+
+  // Under way: arrived at the pickup 30 min early; the delivery not reached → start = arrival, end = the delivery's window end.
+  const lRoad = await load({ status: "en_route_to_receiver", driver_id: d1, truck_id: t1, customer_ref: `QA-PL-ROAD-${n}` });
+  await stops(lRoad, [
+    { stop_type: "pickup", appointment_start: "2030-03-04T14:00:00Z", appointment_end: "2030-03-04T16:00:00Z", arrived_at: "2030-03-04T13:30:00Z", departed_at: "2030-03-04T15:00:00Z" },
+    { stop_type: "delivery", appointment_start: "2030-03-05T13:00:00Z", appointment_end: "2030-03-05T17:00:00Z" },
+  ]);
+  // Delivered: left the receiver before its window closed → end = departure (delivered_at is later: the click).
+  const lDone = await load({ status: "delivered", driver_id: d1, truck_id: t1, delivered_at: "2030-03-07T20:00:00Z" });
+  await stops(lDone, [
+    { stop_type: "pickup", appointment_start: "2030-03-06T14:00:00Z", arrived_at: "2030-03-06T14:10:00Z", departed_at: "2030-03-06T15:00:00Z" },
+    { stop_type: "delivery", appointment_start: "2030-03-07T13:00:00Z", appointment_end: "2030-03-07T18:00:00Z", arrived_at: "2030-03-07T13:20:00Z", departed_at: "2030-03-07T15:40:00Z" },
+  ]);
+  // Booked, no crew, planned only: the delivery without an end → its start.
+  const lBooked = await load({ status: "booked" });
+  await stops(lBooked, [
+    { stop_type: "pickup", appointment_start: "2030-03-08T14:00:00Z" },
+    { stop_type: "delivery", appointment_start: "2030-03-09T13:00:00Z" },
+  ]);
+  // Assigned without stops: no span. Cancelled and archived: never listed.
+  const lBare = await load({ status: "assigned", driver_id: d1, truck_id: t1 });
+  const lCancelled = await load({ status: "cancelled", cancelled_at: new Date().toISOString() });
+  const lArchived = await load({ status: "booked", archived_at: new Date().toISOString() });
+  const loadIds = [lRoad, lDone, lBooked, lBare, lCancelled, lArchived];
+  const driverIds = [d1, dTerm, dGone];
+
+  // Room B: its own driver and load.
+  const dB = await driver(B, "B1");
+  const customerB = await one(B, "customers", { name: `QA Planner Freight B ${n}` });
+  const lB = await one(B, "loads", { customer_id: customerB });
+
+  const readLoads = (db) => db.from(LV).select("*").eq("organization_id", A).in("id", loadIds);
+  const readDrivers = (db) => db.from(DV).select("*").eq("organization_id", A).in("driver_id", driverIds);
+  const modulesA = tmMust(await svc.from("organizations").select("enabled_modules").eq("id", A).single(), "modules").enabled_modules;
+  const same = (a, b) => (a === null || b === null ? a === b : Date.parse(a) === Date.parse(b));
+
+  try {
+    await check("owner A: the live drivers only (not terminated, not archived), with exactly the listed columns and the truck", async () => {
+      const r = await readDrivers(u.ownerA.db);
+      rows(r, 1);
+      const row = r.data[0];
+      if (JSON.stringify(Object.keys(row).sort()) !== JSON.stringify([...DRIVER_COLUMNS].sort())) throw new Error(`columns: ${Object.keys(row).join(", ")}`);
+      if (row.driver_id !== d1 || row.organization_id !== A || row.truck_id !== t1 || row.truck_unit !== `QA-PLT${n}` || row.driver_name !== `Nell Planner ${n}A1` || row.driver_status !== "active") {
+        throw new Error(JSON.stringify(row));
+      }
+    });
+    await check("owner A: every load but the cancelled and the archived, with exactly the listed columns", async () => {
+      const r = await readLoads(u.ownerA.db);
+      rows(r, 4);
+      const ids = r.data.map((x) => x.id).sort();
+      if (JSON.stringify(ids) !== JSON.stringify([lRoad, lDone, lBooked, lBare].sort())) throw new Error(JSON.stringify(ids));
+      for (const row of r.data) if (JSON.stringify(Object.keys(row).sort()) !== JSON.stringify([...LOAD_COLUMNS].sort())) throw new Error(`columns: ${Object.keys(row).join(", ")}`);
+    });
+    await check("the trip span: actual stamps first, then the appointments; none without stops", async () => {
+      const by = Object.fromEntries(tmMust(await readLoads(u.ownerA.db), "read").map((x) => [x.id, x]));
+      const want = {
+        [lRoad]: ["2030-03-04T13:30:00Z", "2030-03-05T17:00:00Z"],
+        [lDone]: ["2030-03-06T14:10:00Z", "2030-03-07T15:40:00Z"],
+        [lBooked]: ["2030-03-08T14:00:00Z", "2030-03-09T13:00:00Z"],
+        [lBare]: [null, null],
+      };
+      for (const [id, [s, e]] of Object.entries(want)) {
+        if (!same(by[id].trip_start, s) || !same(by[id].trip_end, e)) throw new Error(`${id}: ${by[id].trip_start} → ${by[id].trip_end}, want ${s} → ${e}`);
+      }
+      const road = by[lRoad];
+      if (road.first_pickup_city !== "Joliet" || road.first_pickup_state !== "IL" || road.last_delivery_city !== "Columbus" || road.last_delivery_state !== "OH"
+          || road.first_pickup_tz !== "America/Chicago" || road.customer_name !== `QA Planner Freight ${n}` || road.driver_id !== d1 || road.status !== "en_route_to_receiver"
+          || !same(road.first_pickup_at, "2030-03-04T14:00:00Z") || !same(road.last_delivery_end, "2030-03-05T17:00:00Z")) {
+        throw new Error(JSON.stringify(road));
+      }
+    });
+    await check("the week filter the board sends finds the trips that overlap the week and only them", async () => {
+      const week = (gte, lt) => u.ownerA.db.from(LV).select("id").eq("organization_id", A).in("id", loadIds).lt("trip_start", lt).gte("trip_end", gte).order("id");
+      const ids = async (gte, lt) => tmMust(await week(gte, lt), "week").map((x) => x.id).sort();
+      if (JSON.stringify(await ids("2030-03-05T00:00:00Z", "2030-03-06T00:00:00Z")) !== JSON.stringify([lRoad])) throw new Error("the week of the 5th");
+      if (JSON.stringify(await ids("2030-03-04T00:00:00Z", "2030-03-11T00:00:00Z")) !== JSON.stringify([lRoad, lDone, lBooked].sort())) throw new Error("the week of the 4th");
+      rows(await u.ownerA.db.from(LV).select("id").eq("organization_id", A).in("id", loadIds).is("trip_start", null), 1);
+    });
+    await check("viewer A (every module at view) and the platform admin read both views", async () => {
+      rows(await readDrivers(u.viewerA.db), 1);
+      rows(await readLoads(u.viewerA.db), 4);
+      rows(await readDrivers(u.platform.db), 1);
+      rows(await readLoads(u.platform.db), 4);
+    });
+    await check("the module gates: drivers need dispatch; loads need dispatch and loads", async () => {
+      const cases = [
+        [{}, 0, 0],
+        [{ loads: "edit", drivers: "edit", trucks: "edit", customers: "edit", places: "edit", accounting: "edit", admin: "view" }, 0, 0],
+        [{ dispatch: "view" }, 1, 0],
+        [{ loads: "view" }, 0, 0],
+        [{ dispatch: "view", loads: "view" }, 1, 4],
+      ];
+      for (const [access, nDrivers, nLoads] of cases) {
+        await setMemberAAccess(ctx, access);
+        rows(await readDrivers(u.memberA.db), nDrivers);
+        rows(await readLoads(u.memberA.db), nLoads);
+      }
+      // The gate is the view's own: the base tables stay closed to a dispatch-only member.
+      await setMemberAAccess(ctx, { dispatch: "view" });
+      rows(await u.memberA.db.from("drivers").select("id").eq("organization_id", A).in("id", driverIds), 0);
+    });
+    await check("a deactivated dispatch and loads member reads 0", async () => {
+      await setMemberAAccess(ctx, { dispatch: "view", loads: "view" });
+      tmMust(await svc.from("organization_members").update({ is_active: false }).eq("organization_id", A).eq("user_id", u.memberA.id).select("id").single(), "deactivate");
+      try {
+        rows(await readDrivers(u.memberA.db), 0);
+        rows(await readLoads(u.memberA.db), 0);
+      } finally {
+        tmMust(await svc.from("organization_members").update({ is_active: true }).eq("organization_id", A).eq("user_id", u.memberA.id).select("id").single(), "reactivate");
+      }
+    });
+    await setMemberAAccess(ctx, {});
+    await check("owner B reads none of A's rows, with or without the room filter, and its own", async () => {
+      rows(await readDrivers(u.ownerB.db), 0);
+      rows(await readLoads(u.ownerB.db), 0);
+      rows(await u.ownerB.db.from(DV).select("driver_id").in("driver_id", [...driverIds, dB]), 1);
+      rows(await u.ownerB.db.from(LV).select("id").in("id", [...loadIds, lB]), 1);
+    });
+    await check("with dispatch, or loads, switched off in room A even its owner reads 0 there", async () => {
+      for (const off of ["dispatch", "loads"]) {
+        tmMust(await svc.from("organizations").update({ enabled_modules: modulesA.filter((m) => m !== off) }).eq("id", A).select("id").single(), `disable ${off}`);
+        try {
+          rows(await readLoads(u.ownerA.db), 0);
+          rows(await readDrivers(u.ownerA.db), off === "dispatch" ? 0 : 1);
+        } finally {
+          tmMust(await svc.from("organizations").update({ enabled_modules: modulesA }).eq("id", A).select("id").single(), "restore modules");
+        }
+      }
+    });
+    await check("two rooms: member A with the rights in A and B sees both without the room filter, only A's with it", async () => {
+      try {
+        await setMemberAAccess(ctx, { dispatch: "view", loads: "view" });
+        tmMust(await svc.from("organization_members").insert({ organization_id: B, user_id: u.memberA.id, module_access: { dispatch: "view", loads: "view" } }).select("id").single(), "membership in B");
+        const bound = await u.memberA.db.from(LV).select("id, organization_id").eq("organization_id", A).in("id", [lRoad, lB]);
+        ok(bound);
+        if (bound.data.length !== 1 || bound.data[0].id !== lRoad) throw new Error(JSON.stringify(bound.data));
+        rows(await u.memberA.db.from(LV).select("id").in("id", [lRoad, lB]), 2);
+        rows(await u.memberA.db.from(DV).select("driver_id").eq("organization_id", A).in("driver_id", [d1, dB]), 1);
+        rows(await u.memberA.db.from(DV).select("driver_id").in("driver_id", [d1, dB]), 2);
+      } finally {
+        await svc.from("organization_members").delete().eq("organization_id", B).eq("user_id", u.memberA.id);
+        await setMemberAAccess(ctx, {});
+      }
+    });
+    await check("the service key reads 0 rows from the views (it has no user)", async () => {
+      rows(await readDrivers(svc), 0);
+      rows(await readLoads(svc), 0);
+    });
+    await check("anon reads nothing", async () => {
+      none(await anon.from(DV).select("driver_id"));
+      none(await anon.from(LV).select("id"));
+    });
+    await check("both views are read-only", async () => {
+      denied(await u.ownerA.db.from(DV).update({ driver_name: "X" }).eq("driver_id", d1), ["42501", "55000"]);
+      denied(await u.ownerA.db.from(DV).delete().eq("driver_id", d1), ["42501", "55000"]);
+      denied(await u.ownerA.db.from(LV).update({ status: "booked" }).eq("id", lRoad), ["42501", "55000"]);
+      denied(await u.ownerA.db.from(LV).delete().eq("id", lRoad), ["42501", "55000"]);
+      denied(await u.ownerA.db.from(LV).insert({ id: lRoad, organization_id: A }), ["42501", "55000"]);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+}
+// ── end Planner ──

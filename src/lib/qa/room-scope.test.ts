@@ -105,6 +105,10 @@ const ROOM_TABLES = new Set<string>([
   "repair_order_list",
   "repair_order_event_list",
   // ── end Maintenance ──
+  // ── Planner (Phase 9) ──
+  "planner_driver_list",
+  "planner_load_list",
+  // ── end Planner ──
 ]);
 
 /** Database functions that act in one room: their room argument (p_org or p_organization_id) must be passed. Each module adds its own. */

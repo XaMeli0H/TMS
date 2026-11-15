@@ -1,0 +1,142 @@
+import type { LoadStatus, PlannerDriverRow, PlannerLoadRow } from "@/types/database";
+import { BOARD_STATUSES, buildBoard, routeText } from "./board";
+import { plannerWeek } from "./week";
+
+const TZ = "America/Chicago";
+const WEEK = plannerWeek("2026-11-16", "2026-11-18", TZ);
+const NOW = new Date("2026-11-18T15:00:00Z");
+const H = 3_600_000;
+/** Chicago wall time in the week of 11/16 (CST, UTC−6), as ISO. */
+const at = (day: number, hour: number) => new Date(Date.parse("2026-11-16T06:00:00Z") + day * 24 * H + hour * H).toISOString();
+
+const driver = (id: string, name: string, over: Partial<PlannerDriverRow> = {}): PlannerDriverRow => ({
+  driver_id: id,
+  organization_id: "org",
+  driver_number: `D-${id}`,
+  driver_name: name,
+  driver_status: "active",
+  truck_id: `t-${id}`,
+  truck_unit: `10${id}`,
+  ...over,
+});
+
+let n = 0;
+const load = (over: Partial<PlannerLoadRow> & { trip?: [string | null, string | null] }): PlannerLoadRow => {
+  n += 1;
+  const { trip, ...rest } = over;
+  return {
+    id: `l${n}`,
+    organization_id: "org",
+    load_number: `2611-${String(n).padStart(5, "0")}`,
+    customer_ref: null,
+    status: "assigned",
+    driver_id: null,
+    customer_name: "TQL",
+    first_pickup_city: "Chicago",
+    first_pickup_state: "IL",
+    first_pickup_at: trip?.[0] ?? null,
+    first_pickup_end: null,
+    first_pickup_tz: TZ,
+    last_delivery_city: "Columbus",
+    last_delivery_state: "OH",
+    last_delivery_at: trip?.[1] ?? null,
+    last_delivery_end: null,
+    trip_start: trip?.[0] ?? null,
+    trip_end: trip?.[1] ?? null,
+    ...rest,
+  };
+};
+
+const board = (drivers: PlannerDriverRow[], loads: PlannerLoadRow[]) => buildBoard({ drivers, loads, boundaries: WEEK.boundaries, tz: TZ, now: NOW });
+
+describe("routeText", () => {
+  it("reads first pickup to last delivery, a dash for a missing place", () => {
+    expect(routeText(load({}))).toBe("Chicago, IL → Columbus, OH");
+    expect(routeText(load({ last_delivery_city: null, last_delivery_state: null }))).toBe("Chicago, IL → —");
+  });
+});
+
+describe("buildBoard", () => {
+  it("lists every driver by name, the free ones too, with the counts", () => {
+    const b = board([driver("2", "Rosa Jimenez"), driver("1", "Angela Ruiz", { truck_unit: null }), driver("3", "Curtis Pell")], [load({ driver_id: "1", trip: [at(1, 8), at(2, 14)] })]);
+    expect(b.rows.map((r) => [r.name, r.truckUnit, r.free, r.lanes])).toEqual([
+      ["Angela Ruiz", null, false, 1],
+      ["Curtis Pell", "103", true, 1],
+      ["Rosa Jimenez", "102", true, 1],
+    ]);
+    expect(b.counts).toEqual({ drivers: 3, free: 2, unassigned: 0 });
+  });
+
+  it("draws a bar with its number, route, dates, tone and accessible name", () => {
+    const l = load({ driver_id: "1", status: "en_route_to_receiver", trip: [at(0, 6), at(1, 18)] });
+    const [bar] = board([driver("1", "Angela Ruiz")], [l]).rows[0].bars;
+    expect(bar).toMatchObject({ loadId: l.id, loadNumber: l.load_number, statusLabel: "En route to receiver", tone: "ok", muted: false, from: 0.25, to: 1.75, lane: 0, before: false, after: false });
+    expect(bar.route).toBe("Chicago, IL → Columbus, OH");
+    expect(bar.dates).toBe("Mon 11/16 06:00 – Tue 11/17 18:00");
+    expect(bar.label).toBe(`${l.load_number}, Chicago, IL → Columbus, OH, Mon 11/16 06:00 – Tue 11/17 18:00, En route to receiver`);
+  });
+
+  it("stacks an overlapping pair of one driver on two lanes", () => {
+    const a = load({ driver_id: "1", trip: [at(0, 8), at(1, 14)] });
+    const b = load({ driver_id: "1", trip: [at(1, 9), at(2, 11)] });
+    const c = load({ driver_id: "1", trip: [at(3, 8), at(3, 20)] });
+    const row = board([driver("1", "Angela Ruiz")], [c, b, a]).rows[0];
+    expect(row.lanes).toBe(2);
+    expect(row.bars.map((x) => [x.loadId, x.lane])).toEqual([
+      [a.id, 0],
+      [b.id, 1],
+      [c.id, 0],
+    ]);
+  });
+
+  it("clips a load across the week's end and says it goes on", () => {
+    const l = load({ driver_id: "1", trip: [at(6, 10), at(7, 12)] });
+    const [bar] = board([driver("1", "Angela Ruiz")], [l]).rows[0].bars;
+    expect(bar).toMatchObject({ from: 6 + 10 / 24, to: 7, after: true, before: false });
+    expect(bar.label).toMatch(/, continues into the next week$/);
+    const earlier = load({ driver_id: "1", trip: [at(-1, 10), at(0, 12)] });
+    expect(board([driver("1", "A")], [earlier]).rows[0].bars[0].label).toMatch(/, continues from the week before$/);
+  });
+
+  it("shows delivered loads muted and leaves out what is not the driver's work this week", () => {
+    const done = load({ driver_id: "1", status: "delivered", trip: [at(0, 6), at(0, 20)] });
+    const other = load({ driver_id: "9", trip: [at(1, 6), at(1, 20)] }); // a driver who is not listed (terminated since)
+    const past = load({ driver_id: "1", trip: [at(-4, 6), at(-3, 20)] }); // off the week
+    const odd = load({ driver_id: "1", status: "booked", trip: [at(1, 6), at(1, 20)] }); // booked never has a driver; not drawn if it did
+    const b = board([driver("1", "Angela Ruiz")], [done, other, past, odd]);
+    expect(b.rows[0].bars.map((x) => [x.loadId, x.muted, x.tone])).toEqual([[done.id, true, "ok"]]);
+    expect(b.rows).toHaveLength(1);
+  });
+
+  it("draws every status from assigned through delivered", () => {
+    const loads = BOARD_STATUSES.map((status: LoadStatus, k) => load({ driver_id: "1", status, trip: [at(k, 1), at(k, 5)] }));
+    expect(board([driver("1", "A")], loads).rows[0].bars.map((x) => x.status)).toEqual([...BOARD_STATUSES]);
+  });
+
+  it("puts a driver's load without dates in the row's No dates list; the row is not free", () => {
+    const l = load({ driver_id: "1", trip: [null, null] });
+    const row = board([driver("1", "Angela Ruiz")], [l]).rows[0];
+    expect(row.bars).toEqual([]);
+    expect(row.undated).toEqual([{ loadId: l.id, loadNumber: l.load_number, label: `${l.load_number}, Chicago, IL → Columbus, OH, no dates, Assigned` }]);
+    expect(row.free).toBe(false);
+  });
+
+  it("lists unassigned booked loads on the week and without dates, by first pickup, undated last", () => {
+    const later = load({ status: "booked", trip: [at(4, 8), at(5, 8)], first_pickup_end: at(4, 12), customer_name: "RXO" });
+    const sooner = load({ status: "booked", trip: [at(1, 7), at(2, 8)] });
+    const undated = load({ status: "booked", trip: [null, null] });
+    const nextWeek = load({ status: "booked", trip: [at(8, 7), at(9, 8)] });
+    const b = board([], [undated, later, nextWeek, sooner]);
+    expect(b.unassigned.map((u) => u.loadId)).toEqual([sooner.id, later.id, undated.id]);
+    expect(b.unassigned[1]).toMatchObject({ customer: "RXO", statusLabel: "Booked", tone: "idle", pickup: "Fri 11/20 08:00–12:00", route: "Chicago, IL → Columbus, OH" });
+    expect(b.unassigned[1].label).toBe(`${later.load_number}, Chicago, IL → Columbus, OH, pickup Fri 11/20 08:00–12:00, RXO, Booked`);
+    expect(b.unassigned[2]).toMatchObject({ pickup: null });
+    expect(b.unassigned[2].label).toContain(", no dates, ");
+    expect(b.counts.unassigned).toBe(3);
+  });
+
+  it("shows the pickup window in the pickup place's zone", () => {
+    const l = load({ status: "booked", trip: [at(1, 7), at(2, 8)], first_pickup_tz: "America/New_York" });
+    expect(board([], [l]).unassigned[0].pickup).toBe("Tue 11/17 08:00");
+  });
+});

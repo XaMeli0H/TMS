@@ -6,7 +6,7 @@ import { MODULES, type ModuleDef, type ModuleKey } from "@/lib/rights/modules";
 import { parseNavMode } from "./choices";
 
 export interface NavItem {
-  key: ModuleKey | "platform" | "settings" | "documents";
+  key: ModuleKey | "platform" | "settings" | "documents" | "planner";
   label: string;
   href: string;
   icon: IconName;
@@ -30,10 +30,14 @@ const MODULE_GROUPS: { key: ModuleDef["group"]; label: string }[] = [
 /** Phase 4, task 6: the Unconfirmed uploads queue, right under Loads, for whoever sees Loads and Accounting. */
 const DOCUMENTS_ITEM: NavItem = { key: "documents", label: "Unconfirmed uploads", href: "/loads/documents", icon: "doc" };
 
+/** Phase 9: the Planner board, right under Live map, for the same people (it belongs to the dispatch module; its page asks the same right). */
+const PLANNER_ITEM: NavItem = { key: "planner", label: "Planner", href: "/planner", icon: "cal" };
+
 /**
  * Only modules that are built, enabled in the active room and accessible to
  * the session; no placeholder items (spec 5.3). Under Loads, "Unconfirmed
- * uploads" for a session with accounting view too (its page asks the same).
+ * uploads" for a session with accounting view too (its page asks the same);
+ * under Live map, "Planner" (Phase 9: the same dispatch module and right).
  * A "Platform" group for platform admins; "Settings" always, last. `modules`
  * defaults to the real catalogue; tests pass their own.
  */
@@ -49,6 +53,7 @@ export function navFor(s: SessionContext, modules: readonly ModuleDef[] = MODULE
       .filter(visible)
       .flatMap((m): NavItem[] => {
         const item: NavItem = { key: m.key, label: m.label, href: m.href, icon: m.icon as IconName };
+        if (m.key === "dispatch") return [item, PLANNER_ITEM];
         return m.key === "loads" && hasModuleAccess(s, "accounting", "view") ? [item, DOCUMENTS_ITEM] : [item];
       });
     if (items.length > 0) groups.push({ key: g.key, label: g.label, items });

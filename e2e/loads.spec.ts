@@ -8,7 +8,8 @@
 // Reruns, and any order of the spec files:
 // - loads a test creates carry a reference of this run (unique());
 // - the tab counts and footer totals are always exact. The seeded loads are
-//   DEMO_LOADS plus the live demo's three (scripts/seed-data/live.ts); whether
+//   DEMO_LOADS, the Planner's six (scripts/seed-data/planner.ts) and the live
+//   demo's three (scripts/seed-data/live.ts); whether
 //   the database is fresh is decided apart from the numbers under test: no
 //   load with the e2e reference prefix (E2E-, from unique()) exists. Fresh:
 //   every tab's count and footer equal the seeded loads'. Used: every tab
@@ -28,6 +29,7 @@ import { readFileSync } from "node:fs";
 import { LIVE_FLEET, LIVE_LOADS } from "../scripts/seed-data/live";
 import { DEMO_LOADS, OTHER_ROOM_LOADS } from "../scripts/seed-data/loads";
 import { addDays, DEMO_MASTER_DATA } from "../scripts/seed-data/master-data";
+import { plannerLoads } from "../scripts/seed-data/planner";
 import { formatDayTime, todayIn, utcToZonedLocal, zonedTimeToUtc } from "../src/lib/format/datetime";
 import { formatMiles } from "../src/lib/format/distance";
 import { formatCents } from "../src/lib/format/money";
@@ -250,9 +252,9 @@ const centsOf = (dollars: string) => Math.round(Number(dollars.replace(/,/g, "")
 /** A seeded load of the demo room as the list sees it: where it is and what its footer adds. */
 type Seeded = { ref: string; status: LoadStatus; billing: BillingStatus; linehaulCents: number; totalCents: number; loadedTenths: number };
 const tenthsOf = (places: string[]) => Math.round(estimateLoadedMiles(places.map(placeCoords)).miles! * 10);
-/** Every load the seed leaves in the demo room: DEMO_LOADS and the three live loads. */
+/** Every load the seed leaves in the demo room: DEMO_LOADS, the Planner's next week (Phase 9; its days do not change what the list counts) and the three live loads. */
 const SEEDED: Seeded[] = [
-  ...DEMO_LOADS.map((l) => ({
+  ...[...DEMO_LOADS, ...plannerLoads(todayIn(ROOM_TZ))].map((l) => ({
     ref: l.ref,
     status: l.target,
     billing: l.billing,
@@ -320,7 +322,8 @@ test.describe("the dispatcher (edit on loads)", () => {
     test.info().annotations.push({ type: "database", description: fresh ? "fresh: no load of an earlier e2e run" : "used: counts are the seed's plus the E2E- loads of each tab" });
     await page.goto("/loads?tab=all");
     const counts = Object.fromEntries(await Promise.all(Object.keys(TAB_RULES).map(async (t) => [t, await tabCount(page, t)] as const)));
-    if (fresh) expect(counts).toEqual({ Active: 10, Booked: 8, Delivered: 12, "Needs billing": 8, All: 33, Cancelled: 3 });
+    // Phase 9: the Planner's six loads add four assigned (Active) and two booked.
+    if (fresh) expect(counts).toEqual({ Active: 14, Booked: 10, Delivered: 12, "Needs billing": 8, All: 39, Cancelled: 3 });
     for (const tab of Object.keys(TAB_RULES)) {
       const seeded = SEEDED.filter(TAB_RULES[tab]);
       if (fresh) {

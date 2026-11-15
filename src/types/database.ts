@@ -982,3 +982,44 @@ export type RepairUnitOption = { unit_type: AssetType; id: string; unit_number: 
 /** unit_open_repair: a unit's repair order in service, or an urgent one still open (load_list's truck_open_repair / trailer_open_repair). */
 export type OpenRepair = { id: string; ro_number: string; problem: string; status: RepairStatus; urgency: RepairUrgency };
 // ── end Phase 8 Task 1 ──
+
+// ── Planner (Phase 9, migration 0014) ──
+/** A row of the view planner_driver_list: a driver of the room, neither terminated nor archived, readable with dispatch:view. */
+export type PlannerDriverRow = {
+  driver_id: string;
+  organization_id: string;
+  driver_number: string;
+  driver_name: string;
+  driver_status: DriverStatus;
+  /** The truck of the driver's open truck assignment. */
+  truck_id: string | null;
+  truck_unit: string | null;
+};
+
+/**
+ * A row of the view planner_load_list: a load of the room, not archived and
+ * not cancelled, readable with dispatch:view and loads:view. trip_start and
+ * trip_end are the load's trip span (migration 0014): actual stamps first,
+ * then the appointments; both null for a load without stops.
+ */
+export type PlannerLoadRow = {
+  id: string;
+  organization_id: string;
+  load_number: string;
+  customer_ref: string | null;
+  status: LoadStatus;
+  driver_id: string | null;
+  customer_name: string;
+  first_pickup_city: string | null;
+  first_pickup_state: string | null;
+  first_pickup_at: string | null;
+  first_pickup_end: string | null;
+  first_pickup_tz: string | null;
+  last_delivery_city: string | null;
+  last_delivery_state: string | null;
+  last_delivery_at: string | null;
+  last_delivery_end: string | null;
+  trip_start: string | null;
+  trip_end: string | null;
+};
+// ── end Planner ──

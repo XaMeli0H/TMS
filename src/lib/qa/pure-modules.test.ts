@@ -49,6 +49,12 @@ const EXTRA_PURE = [
   "src/lib/maintenance/status-machine.ts",
   "src/lib/maintenance/db-errors.ts",
   // ── end Maintenance ──
+  // ── Planner (Phase 9): the week, the span on it, the lanes and the board (the seed's checks and the e2e import them; queries.ts is server only) ──
+  "src/lib/planner/week.ts",
+  "src/lib/planner/span.ts",
+  "src/lib/planner/lanes.ts",
+  "src/lib/planner/board.ts",
+  // ── end Planner ──
 ];
 /** Files of src/lib/loads that are server-only by design. */
 const LOADS_SERVER_ONLY = new Set(["queries.ts", "totals.ts"]);

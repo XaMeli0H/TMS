@@ -83,6 +83,21 @@ describe("navFor", () => {
     ]);
   });
 
+  it("puts Planner right under Live map, for exactly the people who see Live map (Phase 9)", () => {
+    const built = CATALOGUE.map((m) => (m.key === "dispatch" ? { ...m, built: true } : m));
+    const groups = navFor(session(), built);
+    expect(groups[0].items.map((i) => [i.key, i.label, i.href, i.icon])).toEqual([
+      ["loads", "Loads", "/loads", "box"],
+      ["dispatch", "Live map", "/live", "pin"],
+      ["planner", "Planner", "/planner", "cal"],
+    ]);
+    expect(activeNavKey(groups, "/planner")).toBe("planner");
+    // No dispatch right, dispatch not built, or dispatch off in the room: no Planner either.
+    expect(keys(navFor(session({ member: member({ loads: "edit" }) }), built))).not.toContain("planner");
+    expect(keys(navFor(session(), CATALOGUE))).not.toContain("planner");
+    expect(keys(navFor(session({ organization: org(["loads"]) }), built))).not.toContain("planner");
+  });
+
   it("shows the Platform group only to platform admins", () => {
     expect(navFor(session(), CATALOGUE).some((g) => g.key === "platform")).toBe(false);
     const admin = navFor(session({ isPlatformAdmin: true }), CATALOGUE);
