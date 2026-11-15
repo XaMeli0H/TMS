@@ -3,13 +3,14 @@ import type { ReactNode } from "react";
 import { AutoRefresh } from "@/components/live/auto-refresh";
 import { liveCardSlots } from "@/components/live/card-slots";
 import { LiveScreen } from "@/components/live/live-screen";
-import { LoadCard, LoadCardMissing } from "@/components/loads/load-card";
+import { LoadCard } from "@/components/loads/load-card";
 import { LoadDialogs } from "@/components/loads/load-dialogs";
+import { LoadNotFound } from "@/components/loads/load-not-found";
 import { TopBar } from "@/components/shell/top-bar";
 import { EmptyState } from "@/components/ui/empty-state";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
-import { routeLines, selectedTrip } from "@/lib/dispatch/live-model";
+import { selectedRoute, selectedTrip } from "@/lib/dispatch/live-model";
 import { getLiveData, getLoadLiveInfo } from "@/lib/dispatch/live-queries";
 import { formatCents } from "@/lib/format/money";
 import { accountingSwitchedOff, billingSwitchedOff } from "@/lib/loads/card";
@@ -58,13 +59,9 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
   const truckId = layer === "free" ? (first(sp.truck) ?? null) : null;
   const selectedTruckId = truckId !== null && data.freeTrucks.some((t) => t.truckId === truckId) ? truckId : null;
 
-  // The selected active load: its route from the truck's marker.
+  // The selected active load: its route from the truck's marker (none from the truck for a queued load).
   const selectedStops = selected ? (data.stopsByLoad[selected.loadId] ?? []) : [];
-  let route = null;
-  if (selected) {
-    const truck = selected.truckId ? data.markers.find((m) => m.truckId === selected.truckId) : undefined;
-    route = routeLines(selectedStops, truck ? { lat: truck.lat, lng: truck.lng } : null);
-  }
+  const route = selectedRoute(selected, selectedStops, data.markers);
 
   let card: ReactNode = null;
   let cardEstimate = null;
@@ -86,7 +83,8 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
         />
       );
     } else {
-      card = <LoadCardMissing pathname={PATHNAME} searchParams={sp} />;
+      // The same sentence as /loads for a missing, another company's or malformed id; Close keeps the map's parameters.
+      card = <LoadNotFound pathname={PATHNAME} searchParams={sp} />;
     }
   }
 

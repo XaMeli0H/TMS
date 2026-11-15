@@ -52,6 +52,28 @@ describe("TestResult", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("Samsara is not answering.");
   });
 
+  // ── Stream P, P-3: a Test result never speaks of the next sync, for any code ──
+  it("says what happened for a rate limit and for a provider error", async () => {
+    test.mockResolvedValue({ provider: "samsara", error: "rate_limited" });
+    const { unmount } = render(<TestResult canEdit hasConnection tz="America/Chicago" />);
+    await click();
+    expect((await screen.findByRole("alert")).textContent).toBe("Samsara is limiting requests. Try again in a minute.");
+    unmount();
+    test.mockResolvedValue({ provider: "samsara", error: "internal" });
+    render(<TestResult canEdit hasConnection tz="America/Chicago" />);
+    await click();
+    expect((await screen.findByRole("alert")).textContent).toBe("Samsara returned an error.");
+  });
+
+  for (const code of ["auth", "licence", "rate_limited", "unavailable", "bad_response", "no_token", "internal", "not_configured", "test_cooldown", "audit_failed", "wait"]) {
+    it(`the result for ${code} does not speak of a sync`, async () => {
+      test.mockResolvedValue({ provider: "samsara", error: code });
+      render(<TestResult canEdit hasConnection tz="America/Chicago" />);
+      await click();
+      expect((await screen.findByRole("alert")).textContent).not.toMatch(/sync/i);
+    });
+  }
+
   it("who can edit with nothing saved is told to save a connection; who cannot edit is told who can", () => {
     const { unmount } = render(<TestResult canEdit hasConnection={false} tz="America/Chicago" />);
     expect(screen.getByText("Save a connection to test it.")).toBeTruthy();

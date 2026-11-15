@@ -22,8 +22,8 @@ const data = {
   positionsAt: {},
 };
 
-async function show() {
-  render(await TrucksSection({ organizationId: ROOM, tz: "America/Chicago", canEdit: true }));
+async function show(enabled = true, canEdit = true) {
+  render(await TrucksSection({ organizationId: ROOM, tz: "America/Chicago", canEdit, enabled }));
 }
 
 // Integration of fix wave W2: a dated time omits the year only in the current year, so the clock is
@@ -45,14 +45,14 @@ describe("TrucksSection", () => {
       throw new Error("Missing the service key: secret-env-value");
     });
     await show();
-    expect(screen.getByText("Could not load the vehicle list. Reload the page to try again.")).toBeTruthy();
+    expect(screen.getByText("Could not load the vehicle list. Samsara returned an error.")).toBeTruthy();
     expect(document.body.innerHTML).not.toContain("secret-env-value");
   });
 
   it("has its own sentence for an internal failure; provider errors keep theirs (polish A, item 5)", async () => {
     getMatchSummary.mockResolvedValue({ error: "internal" });
     await show();
-    expect(screen.getByText("Could not load the vehicle list. Reload the page to try again.")).toBeTruthy();
+    expect(screen.getByText("Could not load the vehicle list. Samsara returned an error.")).toBeTruthy();
     expect(screen.queryByText("The sync failed. The next sync will try again.")).toBeNull();
     cleanup();
     getMatchSummary.mockResolvedValue({ error: "auth" });
@@ -80,10 +80,55 @@ describe("TrucksSection", () => {
   });
 
   // ── Fix wave C-5 ──
-  it("when Samsara is not answering it says the list could not be loaded, not the sync's sentence", async () => {
+  // Stream P, P-3: a reload does not make Samsara answer.
+  it("when Samsara is not answering it says so, not the sync's sentence nor a reload", async () => {
     getMatchSummary.mockResolvedValue({ error: "unavailable" });
     await show();
-    expect(screen.getByText("Could not load the vehicle list. Reload the page to try again.")).toBeTruthy();
+    expect(screen.getByText("Could not load the vehicle list. Samsara is not answering.")).toBeTruthy();
     expect(screen.queryByText(/next sync/)).toBeNull();
+    expect(screen.queryByText(/Reload/)).toBeNull();
+  });
+
+  it("with the connection turned off, it asks to turn it on to load the list", async () => {
+    getMatchSummary.mockResolvedValue({ error: "unavailable" });
+    await show(false);
+    expect(screen.getByText("Turn the connection on to load the vehicle list.")).toBeTruthy();
+    expect(screen.queryByText(/Samsara is not answering/)).toBeNull();
+  });
+
+  // Fix round 1, ruling 4: who cannot edit cannot turn it on.
+  it("with the connection turned off, a person who cannot edit is told only that it is off", async () => {
+    getMatchSummary.mockResolvedValue({ error: "unavailable" });
+    await show(false, false);
+    expect(screen.getByText("The connection is turned off.")).toBeTruthy();
+    expect(screen.queryByText(/Turn the connection on/)).toBeNull();
+  });
+
+  // Fix round 1, ruling 5: no sentence of the Trucks section speaks of the next sync.
+  it("says what happened for a rate limit and for a provider error", async () => {
+    getMatchSummary.mockResolvedValue({ error: "rate_limited" });
+    await show();
+    expect(screen.getByText("Could not load the vehicle list. Samsara is limiting requests. Try again in a minute.")).toBeTruthy();
+    cleanup();
+    getMatchSummary.mockResolvedValue({ error: "internal" });
+    await show();
+    expect(screen.getByText("Could not load the vehicle list. Samsara returned an error.")).toBeTruthy();
+  });
+
+  for (const code of ["auth", "licence", "rate_limited", "unavailable", "bad_response", "no_token", "internal", "not_configured"]) {
+    for (const [enabled, canEdit] of [[true, true], [false, true], [false, false]]) {
+      it(`the sentence for ${code} (on: ${enabled}, can edit: ${canEdit}) does not speak of a sync`, async () => {
+        getMatchSummary.mockResolvedValue({ error: code });
+        await show(enabled, canEdit);
+        expect(document.body.textContent).not.toMatch(/sync/i);
+        expect(document.body.textContent?.trim()).not.toBe("");
+      });
+    }
+  }
+
+  it("with the connection turned off, a list that loads is still shown", async () => {
+    getMatchSummary.mockResolvedValue(data);
+    await show(false);
+    expect(screen.getByText("1 of 1 trucks matched")).toBeTruthy();
   });
 });

@@ -204,7 +204,6 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
         filters={TEAM_FILTERS}
         prefs={prefs}
         empty={<EmptyState title="No members yet" body="People you invite appear here." />}
-        footer={<span>{all.length === 1 ? "1 member" : `${all.length} members`}</span>}
       />
       {open ? (
         <MemberPanel

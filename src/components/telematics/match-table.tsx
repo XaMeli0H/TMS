@@ -11,11 +11,21 @@ const VIA: Record<MatchVia, string> = { external_id: "Samsara id", unit_number: 
 const TH = "border-b border-line px-2 py-1.5 text-left text-label font-normal uppercase tracking-[.07em] text-muted";
 const TD = "border-b border-line2 px-2 py-1.5 align-top";
 
-/** The Trucks section's text when the live vehicle list could not be read. */
-export function matchErrorText(code: string): string {
+/**
+ * The Trucks section's text when the live vehicle list could not be read.
+ * `enabled`: the saved connection is turned on; `canEdit`: the person may
+ * turn it on. No sentence here speaks of the next sync (fix wave C-5; stream
+ * P, fix round 1, ruling 5), and none asks for a reload (P-3).
+ */
+export function matchErrorText(code: string, enabled: boolean, canEdit: boolean): string {
   if (code === "not_configured") return "Save a connection to see how your trucks match the provider's vehicles.";
-  // Samsara not answering is the sync's failure, said once in the status line; here only that the list is missing (fix wave C-5).
-  return errorMessage(code === "internal" || code === "unavailable" ? "telematics_trucks_internal" : `telematics_${code}`);
+  if (code === "unavailable") {
+    if (enabled) return errorMessage("telematics_trucks_unavailable");
+    return errorMessage(canEdit ? "telematics_trucks_disabled" : "telematics_trucks_disabled_view");
+  }
+  if (code === "rate_limited") return errorMessage("telematics_trucks_rate_limited");
+  if (code === "internal") return errorMessage("telematics_trucks_provider_error");
+  return errorMessage(`telematics_${code}`);
 }
 
 /**

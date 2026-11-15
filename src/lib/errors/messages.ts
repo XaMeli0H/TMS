@@ -145,16 +145,27 @@ const MESSAGES: Record<string, string> = {
   telematics_running: "A sync is running. Try again in a moment.",
   // Polish A, item 5: the Trucks section's own sentence for an internal failure (not the sync's).
   telematics_trucks_internal: "Could not load the vehicle list. Reload the page to try again.",
+  // Stream P, P-3: a reload does not make Samsara answer.
+  telematics_trucks_unavailable: "Could not load the vehicle list. Samsara is not answering.",
+  telematics_trucks_disabled: "Turn the connection on to load the vehicle list.",
+  // Fix round 1: who cannot edit cannot turn it on (ruling 4); no Trucks sentence speaks of the next sync (ruling 5).
+  telematics_trucks_disabled_view: "The connection is turned off.",
+  telematics_trucks_rate_limited: "Could not load the vehicle list. Samsara is limiting requests. Try again in a minute.",
+  telematics_trucks_provider_error: "Could not load the vehicle list. Samsara returned an error.",
   telematics_disabled: "Turn on the connection and save it first.",
   telematics_not_configured: "Save the connection first.",
   telematics_stale_claim: "The settings changed while this sync ran, so its result was not kept. Sync again.",
   telematics_token_save_failed: "The settings were saved, but the token was not. Paste it again and save.",
   telematics_token_remove_failed: "The token could not be removed. Try again.",
+  // Stream P, fix round 1, ruling 2: the removal turned Samsara off before the token delete failed.
+  telematics_token_remove_failed_turned_off: "The token could not be removed. Samsara was turned off. Try again.",
   // Fix round 1, ruling 2: a token paste always resets, so that is the way out.
   telematics_reset_failed: "The change was saved, but the sync state could not be cleared. Paste the token again and save.",
   // Fix round 1, ruling 1: Test rests 15 seconds per room.
   telematics_test_cooldown: "A test just ran. Try again in a few seconds.",
   telematics_test_unavailable: "Samsara is not answering.",
+  telematics_test_rate_limited: "Samsara is limiting requests. Try again in a minute.",
+  telematics_test_internal: "Samsara returned an error.",
   telematics_token_required: "Paste a Samsara API token to turn Samsara on.",
   // ── end Phase 3 Task 6 ──
   // ── Fix wave W2: archiving crew that is on an active load (the confirmation names the load itself) ──

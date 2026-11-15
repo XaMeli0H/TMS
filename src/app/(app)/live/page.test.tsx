@@ -2,7 +2,10 @@
 // read; its data is the screen's purpose, so it must not degrade silently like
 // the /loads card does (pinned in src/app/(app)/loads/page.test.tsx).
 import { isValidElement, type ReactNode } from "react";
+import { render, screen } from "@testing-library/react";
 import { LoadCard } from "@/components/loads/load-card";
+import { LoadNotFound } from "@/components/loads/load-not-found";
+import { getLoadDetail } from "@/lib/loads/queries";
 import { enRouteDetail } from "@/lib/loads/form-model.fixtures";
 
 let failTables: string[] = [];
@@ -102,4 +105,25 @@ describe("LivePage: the card's billing switch", () => {
     const card = find(await open(), LoadCard);
     expect((card!.props as { can: { billingOff?: boolean } }).can.billingOff).toBe(false);
   });
+});
+
+// Stream P, P-2: a selected id that names no load of this room shows the /loads sentence, with a Close that keeps the map's parameters.
+describe("LivePage: a selected load that cannot be shown", () => {
+  afterEach(() => {
+    vi.mocked(getLoadDetail).mockImplementation(async () => enRouteDetail);
+  });
+
+  for (const id of ["00000000-0000-4000-8000-000000000000", "not-a-uuid"]) {
+    it(`says the load was not found for ${id}`, async () => {
+      vi.mocked(getLoadDetail).mockImplementation(async () => null);
+      const tree = await LivePage({ searchParams: Promise.resolve({ layer: "loads", id, edit: "1" }) });
+      const missing = find(tree, LoadNotFound);
+      expect(missing).not.toBeNull();
+      render(missing!);
+      const panel = screen.getByRole("complementary", { name: "Load not found" });
+      expect(panel).toHaveTextContent("This load was not found. It may have been removed, or it belongs to another company.");
+      expect(panel).not.toHaveTextContent("This record no longer exists.");
+      expect(screen.getByRole("link", { name: "Close" })).toHaveAttribute("href", "/live?layer=loads");
+    });
+  }
 });

@@ -28,8 +28,8 @@ function errorText(state: TestState, tz: string): string {
   if (code === "wait" && state.waitUntil) return waitText(state.waitUntil, tz);
   if (code === "test_cooldown") return errorMessage("telematics_test_cooldown");
   if (code === "not_configured") return errorMessage("telematics_not_configured");
-  // A test is not a sync: no "the next sync will try again" here (fix wave C-5).
-  if (code === "unavailable") return errorMessage("telematics_test_unavailable");
+  // A test is not a sync: no "the next sync will try again" here, for any code (fix wave C-5, stream P P-3).
+  if (code === "unavailable" || code === "rate_limited" || code === "internal") return errorMessage(`telematics_test_${code}`);
   if (["auth", "licence", "rate_limited", "unavailable", "bad_response", "no_token", "internal"].includes(code)) return errorMessage(`telematics_${code}`);
   return errorMessage(code);
 }
