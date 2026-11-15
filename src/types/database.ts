@@ -702,6 +702,12 @@ export type InvoiceSnapshotColumns = {
   payment_terms_days: number;
   issued_on: string;
   due_on: string;
+  /** The room's name at issue (the From block when there are no carrier details). */
+  carrier_name: string;
+  /** accounting_settings.carrier_details, remit_to and invoice_footer at issue: the printed invoice reads these, never the settings. */
+  carrier_details: string | null;
+  remit_to: string | null;
+  invoice_footer: string | null;
 };
 
 /** Written only by invoice_create, invoice_mark_paid and invoice_void (migration 0010); read with accounting:view. */
@@ -814,6 +820,8 @@ export type ReportBy = "customer" | "driver" | "dispatcher" | "truck";
 export type ReportBreakdownRow = {
   key: string | null;
   name: string | null;
+  /** True only for a dispatcher whose membership has been deactivated since. */
+  inactive: boolean;
   loads: number;
   revenue_cents: number;
   loaded_tenths: number;
@@ -975,6 +983,9 @@ export type RepairOrderEventView = {
   created_at: string;
   actor_name: string | null;
 };
+
+/** A row of safety_crew_options(p_org) (migration 0012): a driver, truck or trailer a compliance item or an accident may name; id and label only. */
+export type SafetyCrewOptionRow = { owner_type: ComplianceOwnerType; id: string; label: string; sort_key: string };
 
 /** A row of repair_unit_options(p_org): a truck or trailer a repair order may name. */
 export type RepairUnitOption = { unit_type: AssetType; id: string; unit_number: string };

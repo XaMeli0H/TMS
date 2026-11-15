@@ -6146,6 +6146,33 @@ async function invoiceFunctionsCase(ctx) {
     if (e.field !== "billing_status" || e.from_status !== "ready_to_bill" || e.to_status !== "billed" || e.note !== `Invoice INV-${l.load_number}` || e.actor_id !== u.ownerA.id) throw new Error(JSON.stringify(e));
   });
 
+  await check("invoice_create copies the room's name, carrier details, Remit to and footer; editing the settings later leaves the invoice (and invoice_list) as issued", async () => {
+    const S = "accounting_settings";
+    const before = loadMust(await svc.from(S).select("id, carrier_details, remit_to, invoice_footer").eq("organization_id", A).maybeSingle(), "settings of A");
+    const issuedWith = { carrier_details: "QA Carrier LLC\nMC 000000", remit_to: "QA Factor LLC\nPO Box 1", invoice_footer: "QA notice of assignment" };
+    if (before) loadMust(await svc.from(S).update(issuedWith).eq("id", before.id).select("id").single(), "set settings");
+    else loadMust(await svc.from(S).insert({ organization_id: A, ...issuedWith }).select("id").single(), "insert settings");
+    try {
+      const id = await accDelivered(ctx);
+      const inv = ltOk(await accCreate(ctx, owner, A, id), "create with settings");
+      const room = loadMust(await svc.from("organizations").select("name").eq("id", A).single(), "room A");
+      const want = JSON.stringify({ carrier_name: room.name, ...issuedWith });
+      const got = (r) => JSON.stringify({ carrier_name: r.carrier_name, carrier_details: r.carrier_details, remit_to: r.remit_to, invoice_footer: r.invoice_footer });
+      if (got(await accInvoice(ctx, inv)) !== want) throw new Error(got(await accInvoice(ctx, inv)));
+      loadMust(await svc.from(S).update({ carrier_details: null, remit_to: "Changed later", invoice_footer: "Changed later" }).eq("organization_id", A).select("id").single(), "change settings");
+      if (got(await accInvoice(ctx, inv)) !== want) throw new Error(`changed with the settings: ${got(await accInvoice(ctx, inv))}`);
+      const [listed] = loadMust(await owner.from("invoice_list").select("carrier_name, carrier_details, remit_to, invoice_footer").eq("organization_id", A).eq("id", inv), "invoice_list");
+      if (got(listed) !== want) throw new Error(`invoice_list ${got(listed)}`);
+      // The client cannot pass or change them: no parameter, no column right.
+      denied(await owner.from("invoices").update({ remit_to: "Forged" }).eq("id", inv));
+      const forged = await owner.rpc("invoice_create", { p_org: A, p_load_id: id, p_expected_updated_at: (await ltRow(ctx, id)).updated_at, p_remit_to: "Forged" });
+      if (!forged.error) throw new Error("invoice_create took a printed line from the caller");
+    } finally {
+      if (before) loadMust(await svc.from(S).update({ carrier_details: before.carrier_details, remit_to: before.remit_to, invoice_footer: before.invoice_footer }).eq("id", before.id).select("id").single(), "restore settings");
+      else loadMust(await svc.from(S).delete().eq("organization_id", A).select("id").single(), "remove settings");
+    }
+  });
+
   await check("billed and paid are the invoice's: set_load_billing_status from billed → invoice_required; the money is locked (charges_locked)", async () => {
     ltRefused(await ltBilling(ctx, loadId, "ready_to_bill", "Reset", owner), "invoice_required");
     ltRefused(await ltBilling(ctx, loadId, "paid", null, owner), "invoice_required");
@@ -6430,6 +6457,27 @@ async function reportsCase(ctx) {
       repSame(dispatcher[0], row, "dispatcher row");
     });
 
+    await check("report_breakdown by dispatcher: a dispatcher deactivated since keeps the row, marked inactive; active again, unmarked", async () => {
+      const member = loadMust(await svc.from("organization_members").select("id, is_active").eq("organization_id", A).eq("user_id", u.viewerA.id).single(), "viewer's membership");
+      try {
+        for (const id of [l1, l2]) await set("loads", id, { dispatcher_member_id: member.id }, "dispatcher");
+        await set("organization_members", member.id, { is_active: false }, "deactivate");
+        const gone = ltOk(await repCall(owner, "report_breakdown", A, "2031-01-14", "2031-01-15", { p_by: "dispatcher" }), "by dispatcher");
+        if (gone.length !== 1 || gone[0].key !== member.id || gone[0].inactive !== true || gone[0].loads !== 2) throw new Error(JSON.stringify(gone));
+        // The loads list's lookup of a former dispatcher from a link (src/lib/loads/queries.ts loadFilters) finds those loads.
+        const listed = loadMust(await owner.from("load_list").select("id").eq("organization_id", A).eq("dispatcher_member_id", member.id), "load_list by former dispatcher");
+        if (![l1, l2].every((id) => listed.some((r) => r.id === id))) throw new Error(JSON.stringify(listed));
+        await set("organization_members", member.id, { is_active: true }, "reactivate");
+        const back = ltOk(await repCall(owner, "report_breakdown", A, "2031-01-14", "2031-01-15", { p_by: "dispatcher" }), "by dispatcher");
+        if (back.length !== 1 || back[0].inactive !== false) throw new Error(JSON.stringify(back));
+        const customer = ltOk(await repCall(owner, "report_breakdown", A, "2031-01-14", "2031-01-15", { p_by: "customer" }), "by customer");
+        if (customer.some((r) => r.inactive !== false)) throw new Error(JSON.stringify(customer));
+      } finally {
+        await set("organization_members", member.id, { is_active: member.is_active }, "membership back");
+        for (const id of [l1, l2]) await set("loads", id, { dispatcher_member_id: null }, "no dispatcher");
+      }
+    });
+
     await check("report_trend: by day the two days; by week one bucket on its Monday (2031-01-13)", async () => {
       const day = ltOk(await repCall(owner, "report_trend", A, "2031-01-14", "2031-01-15", { p_bucket: "day" }), "by day");
       if (JSON.stringify(day) !== JSON.stringify([{ bucket_start: "2031-01-14", loads: 1, revenue_cents: 280050 }, { bucket_start: "2031-01-15", loads: 1, revenue_cents: 280050 }])) throw new Error(JSON.stringify(day));
@@ -6528,7 +6576,7 @@ async function safetyRulesCase(ctx) {
 
 async function safetyViewsCase(ctx) {
   const { svc, anon, A, B, u, check } = ctx;
-  const { rows, none } = ctx.expect;
+  const { rows, none, denied } = ctx.expect;
   const one = async (T, row) => loadMust(await svc.from(T).insert(row).select("id").single(), T).id;
   const tag = Math.random().toString(16).slice(2, 8).toUpperCase();
   const driver = await one("drivers", { organization_id: A, driver_number: `QA-SV${tag}`, first_name: "Quinn", last_name: `Safety ${tag}`, cdl_expires_on: "2026-01-01", status: "active" });
@@ -6553,15 +6601,33 @@ async function safetyViewsCase(ctx) {
       const r = loadMust(await u.memberA.db.from("accident_list").select("driver_name, truck_unit").eq("organization_id", A).eq("id", accident).single(), "accident_list");
       if (r.driver_name !== `Quinn Safety ${tag}` || r.truck_unit !== `QA-SV${tag}`) throw new Error(JSON.stringify(r));
     });
+    await setMemberAAccess(ctx, { safety: "edit" });
+    await check("a safety editor without fleet rights gets the pickers (safety_crew_options): live drivers and units, id and label only; nothing of the tables", async () => {
+      const opts = loadMust(await u.memberA.db.rpc("safety_crew_options", { p_org: A }), "safety_crew_options");
+      const keys = [...new Set(opts.flatMap((o) => Object.keys(o)))].sort().join(",");
+      if (keys !== "id,label,owner_type,sort_key") throw new Error(`the options expose ${keys}`);
+      const by = (id) => opts.find((o) => o.id === id);
+      if (by(driver)?.owner_type !== "driver" || by(driver).label !== `Quinn Safety ${tag} · QA-SV${tag}` || by(driver).sort_key !== `Safety ${tag} Quinn`) throw new Error(JSON.stringify(by(driver)));
+      if (by(truck)?.owner_type !== "truck" || by(truck).label !== `QA-SV${tag}`) throw new Error(JSON.stringify(by(truck)));
+      if (by(gone) || by(parked)) throw new Error("a terminated driver or an archived truck is offered");
+      if (opts.some((o) => o.id === loadFx[B]?.driver || o.id === loadFx[B]?.truck)) throw new Error("room B's crew is offered");
+      for (const T of ["drivers", "trucks", "trailers"]) rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 0);
+      denied(await u.memberA.db.rpc("safety_crew_options", { p_org: B }), ["42501"]);
+    });
     await setMemberAAccess(ctx, { drivers: "edit", trucks: "edit", loads: "edit" });
     await check("a member without the safety right reads neither view", async () => {
       rows(await mine(u.memberA.db), 0);
       rows(await u.memberA.db.from("accident_list").select("id").eq("organization_id", A), 0);
     });
+    await check("a member without the safety right (fleet rights or not) gets no Safety picker options", async () => {
+      denied(await u.memberA.db.rpc("safety_crew_options", { p_org: A }), ["42501"]);
+    });
   } finally {
     await setMemberAAccess(ctx, {});
   }
   await check("another room's owner and anon read nothing of room A", async () => {
+    denied(await u.ownerB.db.rpc("safety_crew_options", { p_org: A }), ["42501"]);
+    denied(await anon.rpc("safety_crew_options", { p_org: A }));
     rows(await mine(u.ownerB.db), 0);
     rows(await u.ownerB.db.from("accident_list").select("id").eq("id", accident), 0);
     rows(await u.ownerB.db.from("compliance_expirations").select("id").eq("organization_id", A), 0);

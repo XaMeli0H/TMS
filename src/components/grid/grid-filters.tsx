@@ -26,7 +26,7 @@ function withoutFilter(f: GridState["filters"], key: string): GridState["filters
 type Range = { from: string | null; to: string | null };
 
 function chipText(f: FilterDef, filters: GridState["filters"]): string {
-  if (f.type === "enum") return (filters.enums[f.key] ?? []).map((v) => f.options.find((o) => o.value === v)?.label ?? v).join(", ");
+  if (f.type === "enum") return (filters.enums[f.key] ?? []).map((v) => (f.options.find((o) => o.value === v) ?? f.hiddenOptions?.find((o) => o.value === v))?.label ?? v).join(", ");
   if (f.type === "text") return filters.texts[f.key] ?? "";
   // The product's date format; the URL keeps ISO (R-6).
   return dateRangeText(filters.dates[f.key]);

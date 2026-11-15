@@ -56,3 +56,9 @@ export function defaultEquipment(driver: Units | null, chosen: Units): Units {
     trailer_id: chosen.trailer_id ?? driver?.trailer_id ?? null,
   };
 }
+
+/** A member who is no longer active, as the pickers, the loads filter and the Reports rows name them. */
+export function inactiveMemberLabel(name: string | null): string {
+  const n = name?.trim();
+  return n ? `${n} · inactive` : "Inactive member";
+}

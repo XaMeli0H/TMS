@@ -6,7 +6,7 @@ import { paymentMethodLabel } from "@/lib/accounting/model";
 import { formatDate } from "@/lib/format/datetime";
 import { formatCents } from "@/lib/format/money";
 import { CHARGE_KINDS } from "@/lib/loads/model";
-import type { AccountingSettings, InvoiceLine, InvoiceListRow } from "@/types/database";
+import type { InvoiceLine, InvoiceListRow } from "@/types/database";
 import { PrintButton } from "./print-button";
 
 const kindLabel = (k: string) => CHARGE_KINDS.find((c) => c.value === k)?.label ?? k;
@@ -39,19 +39,13 @@ function stopLine(city: string | null, state: string | null, on: string | null):
  * no app shell; the toolbar (Print, back) is hidden in print. Everything about
  * the invoice comes from its stored snapshot (`invoice`, `lines`): the
  * customer, the route, the lines and the total stay what was issued whatever
- * changes on the load or the customer later. The carrier's lines, Remit to
- * and the footer come from the room's accounting settings as they are now.
- * All text is rendered as text.
+ * changes on the load or the customer later. So do the room's name, the
+ * carrier's lines, Remit to and the footer: copied from the room's
+ * accounting settings when the invoice was issued (invoice_create), never
+ * read from the settings as they are now. All text is rendered as text.
  */
-export function InvoiceSheet(p: {
-  invoice: InvoiceListRow;
-  lines: InvoiceLine[];
-  settings: Pick<AccountingSettings, "carrier_details" | "remit_to" | "invoice_footer"> | null;
-  companyName: string;
-  tz: string;
-  backHref: string;
-}) {
-  const { invoice: inv, lines, settings, companyName, tz } = p;
+export function InvoiceSheet(p: { invoice: InvoiceListRow; lines: InvoiceLine[]; tz: string; backHref: string }) {
+  const { invoice: inv, lines, tz } = p;
   const cityLine = [[inv.customer_city, inv.customer_state].filter(Boolean).join(", "), inv.customer_zip].filter(Boolean).join(" ");
   const meta: [string, string][] = [
     ["Invoice number", inv.invoice_number],
@@ -67,13 +61,15 @@ export function InvoiceSheet(p: {
         <Link href={p.backHref} className={buttonClass("ghost")}>
           Back to accounting
         </Link>
-        {settings?.carrier_details && settings.remit_to ? null : <span className="text-secondary text-muted">Add your company details and Remit to in Settings, Accounting.</span>}
+        {inv.carrier_details && inv.remit_to ? null : (
+          <span className="text-secondary text-muted">Issued without company details or Remit to. Add them in Settings, Accounting, for new invoices.</span>
+        )}
         <PrintButton />
       </div>
       <article className="mx-auto flex max-w-[8.5in] flex-col gap-6 px-[0.6in] py-[0.5in] text-[12px] leading-[1.45] print:max-w-none print:p-0">
         <header className="flex items-start justify-between gap-6">
           <Block id="invoice-from" title="From" className="min-w-0">
-            {settings?.carrier_details ? <Lines text={settings.carrier_details} className="font-semibold" /> : <p className="m-0 font-semibold">{companyName}</p>}
+            {inv.carrier_details ? <Lines text={inv.carrier_details} className="font-semibold" /> : <p className="m-0 font-semibold">{inv.carrier_name}</p>}
           </Block>
           <div className="flex flex-col items-end gap-2 text-right">
             <h1 className="m-0 text-[22px] font-[650] tracking-[-.01em]">
@@ -104,9 +100,9 @@ export function InvoiceSheet(p: {
             {inv.customer_mc_number ? <p className="m-0">{inv.customer_mc_number}</p> : null}
             {inv.customer_billing_email ? <p className="m-0">{inv.customer_billing_email}</p> : null}
           </Block>
-          {settings?.remit_to ? (
+          {inv.remit_to ? (
             <Block id="invoice-remit-to" title="Remit to" className="min-w-0 break-words">
-              <Lines text={settings.remit_to} />
+              <Lines text={inv.remit_to} />
             </Block>
           ) : (
             <div />
@@ -161,9 +157,9 @@ export function InvoiceSheet(p: {
           </tfoot>
         </table>
 
-        {settings?.invoice_footer ? (
+        {inv.invoice_footer ? (
           <footer className="border-t border-line pt-3 text-text2">
-            <Lines text={settings.invoice_footer} />
+            <Lines text={inv.invoice_footer} />
           </footer>
         ) : null}
       </article>

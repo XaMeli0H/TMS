@@ -17,6 +17,7 @@ const input = (over: Partial<SnapshotInput> = {}): SnapshotInput => ({
   ],
   issuedOn: "2026-11-15",
   roomDefaultTermsDays: 15,
+  room: { name: "Demo Carrier", carrier_details: "Demo Carrier LLC\nMC 000000", remit_to: "Demo Carrier LLC\nPO Box 100", invoice_footer: "Thank you for your business." },
   ...over,
 });
 
@@ -59,6 +60,20 @@ describe("invoice snapshot", () => {
     noTerms.customer.payment_terms_days = null;
     expect(buildInvoiceSnapshot(noTerms)).toMatchObject({ payment_terms_days: 15, due_on: "2026-11-30" });
     expect(buildInvoiceSnapshot({ ...noTerms, roomDefaultTermsDays: null })).toMatchObject({ payment_terms_days: 30, due_on: "2026-12-15" });
+  });
+  it("copies the room's name, carrier details, Remit to and footer as they stand at issue", () => {
+    const i = input();
+    const s = buildInvoiceSnapshot(i);
+    expect(s).toMatchObject({ carrier_name: "Demo Carrier", carrier_details: "Demo Carrier LLC\nMC 000000", remit_to: "Demo Carrier LLC\nPO Box 100", invoice_footer: "Thank you for your business." });
+    // Editing the settings afterwards leaves the issued snapshot as it was.
+    i.room.remit_to = "New Factor LLC\nPO Box 9";
+    i.room.invoice_footer = null;
+    expect(s.remit_to).toBe("Demo Carrier LLC\nPO Box 100");
+    expect(s.invoice_footer).toBe("Thank you for your business.");
+  });
+  it("without settings the printed lines are empty and the room's name stays", () => {
+    const s = buildInvoiceSnapshot(input({ room: { name: "Demo Carrier", carrier_details: null, remit_to: null, invoice_footer: null }, roomDefaultTermsDays: null }));
+    expect(s).toMatchObject({ carrier_name: "Demo Carrier", carrier_details: null, remit_to: null, invoice_footer: null });
   });
   it("a load without stops or charges gives an empty route and a zero total (invoice_create refuses no_charges)", () => {
     const s = buildInvoiceSnapshot(input({ stops: [], charges: [] }));

@@ -10,7 +10,9 @@
 -- archived (archived_at). The two views have owner rights on purpose: a
 -- safety viewer sees the names of drivers, trucks, trailers and loads without
 -- the rights of those modules; each is gated on module_org_ids('safety')
--- (scripts/qa-rls.cases.mjs safetyViewsCase proves the gate).
+-- (scripts/qa-rls.cases.mjs safetyViewsCase proves the gate). The Safety
+-- forms' driver, truck and trailer pickers read safety_crew_options, an
+-- owner-rights function with the same gate: id and label only.
 --
 -- Papers of a compliance item (src/lib/safety/model.ts lists the same kinds):
 --   a driver's: mvr, drug_test, clearinghouse_query, annual_review, other;
@@ -202,6 +204,43 @@ $$;
 revoke all on function public.crew_compliance(uuid, text, uuid) from public, anon, authenticated;
 grant execute on function public.crew_compliance(uuid, text, uuid) to authenticated, service_role;
 
+-- ── 5b. The Safety forms' pickers ──────────────────────────────────────────
+-- The drivers (not archived, not terminated), trucks and trailers (not
+-- archived) of room p_org that a compliance item or an accident may name, for
+-- a safety viewer of p_org who may have none of the drivers, trucks or
+-- trailers rights: the type, the id, the label (a driver "First Last ·
+-- number", a unit its number) and the key the pickers sort by (a driver's
+-- "Last First", a unit's number). Nothing else of those tables. Anyone
+-- without safety:view in p_org: forbidden (42501).
+create or replace function public.safety_crew_options(p_org uuid)
+returns table (owner_type text, id uuid, label text, sort_key text)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+begin
+  if p_org is null or not (p_org in (select public.module_org_ids('safety'))) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  return query
+    select 'driver'::text, d.id, d.first_name || ' ' || d.last_name || ' · ' || d.driver_number, d.last_name || ' ' || d.first_name
+      from public.drivers d
+     where d.organization_id = p_org and d.archived_at is null and d.status <> 'terminated'
+    union all
+    select 'truck'::text, t.id, t.unit_number, t.unit_number
+      from public.trucks t
+     where t.organization_id = p_org and t.archived_at is null
+    union all
+    select 'trailer'::text, r.id, r.unit_number, r.unit_number
+      from public.trailers r
+     where r.organization_id = p_org and r.archived_at is null;
+end;
+$$;
+revoke all on function public.safety_crew_options(uuid) from public, anon, authenticated;
+grant execute on function public.safety_crew_options(uuid) to authenticated, service_role;
+
 -- ── 6. Views ───────────────────────────────────────────────────────────────
 -- Owner rights on purpose (see the header); security_barrier so no caller
 -- filter is evaluated before the room gate.
@@ -359,6 +398,15 @@ begin
      or not exists (select 1 from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = 'crew_compliance'
                      and p.prosecdef and 'search_path=""' = any (coalesce(p.proconfig, array[]::text[]))) then
     raise exception '0012: crew_compliance is not one security definer function with search_path = ''''';
+  end if;
+  if (select pg_catalog.count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = 'safety_crew_options') <> 1
+     or not exists (select 1 from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = 'safety_crew_options'
+                     and p.prosecdef and 'search_path=""' = any (coalesce(p.proconfig, array[]::text[]))) then
+    raise exception '0012: safety_crew_options is not one security definer function with search_path = ''''';
+  end if;
+  if has_function_privilege('anon', 'public.safety_crew_options(uuid)', 'execute')
+     or not has_function_privilege('authenticated', 'public.safety_crew_options(uuid)', 'execute') then
+    raise exception '0012: wrong execute grants on safety_crew_options';
   end if;
 
   -- Behaviour, rolled back below: the rules of an item and the expirations list.

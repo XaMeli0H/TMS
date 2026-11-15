@@ -95,14 +95,24 @@ async function invoiceLoad(admin: SupabaseClient, organizationId: string, tz: st
     await admin.from("load_charges").select("sequence, kind, description, amount_cents").eq("organization_id", organizationId).eq("load_id", loadId).order("sequence"),
     `charges of ${load.load_number}`,
   ) as SnapshotInput["charges"];
-  const settings = must(await admin.from("accounting_settings").select("default_payment_terms_days").eq("organization_id", organizationId).maybeSingle(), "accounting settings") as {
-    default_payment_terms_days: number;
-  } | null;
+  const settings = must(
+    await admin.from("accounting_settings").select("default_payment_terms_days, carrier_details, remit_to, invoice_footer").eq("organization_id", organizationId).maybeSingle(),
+    "accounting settings",
+  ) as { default_payment_terms_days: number; carrier_details: string | null; remit_to: string | null; invoice_footer: string | null } | null;
+  const roomName = (must(await admin.from("organizations").select("name").eq("id", organizationId).single(), "room") as { name: string }).name;
 
   const billed = await billingDay(admin, organizationId, loadId, "billed", tz);
   const issuedOn = billed?.day ?? (load.delivered_at ? dayIn(load.delivered_at, tz) : null);
   if (issuedOn === null) throw new Error(`load ${load.load_number}: billed without a delivery or a billed event`);
-  const snapshot = buildInvoiceSnapshot({ load, customer, stops, charges, issuedOn, roomDefaultTermsDays: settings?.default_payment_terms_days ?? null });
+  const snapshot = buildInvoiceSnapshot({
+    load,
+    customer,
+    stops,
+    charges,
+    issuedOn,
+    roomDefaultTermsDays: settings?.default_payment_terms_days ?? null,
+    room: { name: roomName, carrier_details: settings?.carrier_details ?? null, remit_to: settings?.remit_to ?? null, invoice_footer: settings?.invoice_footer ?? null },
+  });
   if (snapshot.total_cents <= 0) throw new Error(`load ${load.load_number}: billed without charges`);
   const { lines, ...columns } = snapshot;
 

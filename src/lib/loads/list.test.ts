@@ -1,6 +1,6 @@
 import { parseGridState } from "@/lib/grid/url-state";
 import { gridSchemaFor, planList } from "@/lib/masterdata/list";
-import { LOAD_LIST, loadFilterDefs } from "./list";
+import { LOAD_LIST, LOAD_LIST_COLUMNS, loadFilterDefs, MAX_URL_INACTIVE_DISPATCHERS, urlInactiveDispatcherIds } from "./list";
 
 const UUID = "00000000-0000-4000-8000-000000000001";
 
@@ -88,5 +88,44 @@ describe("LOAD_LIST: the plan of the loads screen and its export", () => {
   it("the search box says what it searches and that Enter runs it", () => {
     expect(schema.searchPlaceholder).toBe("Load, city, driver — press Enter");
     expect(schema.searchPlaceholder!.length).toBeLessThanOrEqual(34);
+  });
+});
+
+describe("a former dispatcher from a link (a Reports row of a member deactivated since)", () => {
+  const ACTIVE = "00000000-0000-4000-8000-0000000000a1";
+  const FORMER = "00000000-0000-4000-8000-0000000000f1";
+  const STRANGER = "00000000-0000-4000-8000-0000000000e1";
+  const defs = loadFilterDefs({ members: [{ id: ACTIVE, name: "Sam Reed" }], customers: [], inactiveDispatchers: [{ id: FORMER, name: "Dana Fox" }] });
+  const schema = gridSchemaFor(LOAD_LIST, defs);
+
+  it("the URL's candidates: uuids that are not active members, each once, capped", () => {
+    expect(urlInactiveDispatcherIds(`${ACTIVE},${FORMER}, ${FORMER.toUpperCase()},nope`, [ACTIVE])).toEqual([FORMER]);
+    expect(urlInactiveDispatcherIds([FORMER, STRANGER], [])).toEqual([FORMER, STRANGER]);
+    expect(urlInactiveDispatcherIds(undefined, [])).toEqual([]);
+    const many = Array.from({ length: 20 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`);
+    expect(urlInactiveDispatcherIds(many.join(","), [])).toHaveLength(MAX_URL_INACTIVE_DISPATCHERS);
+  });
+
+  it("is accepted from the URL and filters the list by dispatcher_member_id, keeping the list's columns", () => {
+    const st = parseGridState({ tab: "delivered", "f.dispatcher": FORMER, "f.delivered": "2026-11-01..2026-11-15" }, schema);
+    expect(st.filters.enums.dispatcher).toEqual([FORMER]);
+    const plan = planList(LOAD_LIST, st, { tz: "America/Chicago" });
+    expect(plan.in).toContainEqual(["dispatcher_member_id", [FORMER]]);
+    expect(plan.select).toBe(LOAD_LIST_COLUMNS.join(","));
+  });
+
+  it("is named \"<name> · inactive\" for the chip, but never offered in the menu", () => {
+    const d = defs[0];
+    if (d.type !== "enum") throw new Error("dispatcher is an enum filter");
+    expect(d.options).toEqual([{ value: ACTIVE, label: "Sam Reed" }]);
+    expect(d.hiddenOptions).toEqual([{ value: FORMER, label: "Dana Fox · inactive" }]);
+    const unnamed = loadFilterDefs({ members: [], customers: [], inactiveDispatchers: [{ id: FORMER, name: null }] })[0];
+    expect(unnamed.type === "enum" && unnamed.hiddenOptions).toEqual([{ value: FORMER, label: "Inactive member" }]);
+  });
+
+  it("an id that is no former dispatcher of the room is still dropped", () => {
+    expect(parseGridState({ "f.dispatcher": STRANGER }, schema).filters.enums.dispatcher).toBeUndefined();
+    const plain = gridSchemaFor(LOAD_LIST, loadFilterDefs({ members: [], customers: [] }));
+    expect(parseGridState({ "f.dispatcher": FORMER }, plain).filters.enums.dispatcher).toBeUndefined();
   });
 });

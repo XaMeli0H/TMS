@@ -31,6 +31,10 @@ const invoice = (over: Partial<InvoiceListRow> = {}): InvoiceListRow =>
     due_on: "2026-12-10",
     payment_terms_days: 30,
     total_cents: 691_250,
+    carrier_name: "Demo Carrier",
+    carrier_details: "Demo Carrier LLC\n100 Example Rd\nColumbus, OH 43215\nMC 000000",
+    remit_to: "Demo Carrier LLC\nPO Box 100\nColumbus, OH 43216",
+    invoice_footer: "Thank you for your business.",
     paid_on: null,
     paid_cents: null,
     payment_method: null,
@@ -54,10 +58,8 @@ const line = (sequence: number, kind: InvoiceLine["kind"], amount_cents: number,
   updated_at: "",
 });
 const LINES = [line(1, "linehaul", 650_000), line(2, "fuel_surcharge", 41_250, "<b>DOE</b> average")];
-const SETTINGS = { carrier_details: "Demo Carrier LLC\n100 Example Rd\nColumbus, OH 43215\nMC 000000", remit_to: "Demo Carrier LLC\nPO Box 100\nColumbus, OH 43216", invoice_footer: "Thank you for your business." };
-
-function show(over: Partial<InvoiceListRow> = {}, settings: typeof SETTINGS | null = SETTINGS) {
-  return render(<InvoiceSheet invoice={invoice(over)} lines={LINES} settings={settings} companyName="Demo Carrier" tz="America/Chicago" backHref="/accounting?tab=billed" />);
+function show(over: Partial<InvoiceListRow> = {}) {
+  return render(<InvoiceSheet invoice={invoice(over)} lines={LINES} tz="America/Chicago" backHref="/accounting?tab=billed" />);
 }
 
 describe("the printable invoice", () => {
@@ -107,10 +109,20 @@ describe("the printable invoice", () => {
     expect(mark).toHaveTextContent("Nov 12, 2026 · Wrong rate");
   });
 
-  it("without settings the company name stands in for the carrier, and the screen says where to add details", () => {
-    show({}, null);
+  it("issued without settings: the room's name at issue stands in for the carrier, and the screen says where to add details", () => {
+    show({ carrier_details: null, remit_to: null, invoice_footer: null });
     expect(screen.getByRole("region", { name: "From" })).toHaveTextContent("Demo Carrier");
     expect(screen.queryByRole("region", { name: "Remit to" })).toBeNull();
-    expect(screen.getByText("Add your company details and Remit to in Settings, Accounting.")).toBeInTheDocument();
+    expect(screen.queryByText("Thank you for your business.")).toBeNull();
+    expect(screen.getByText("Issued without company details or Remit to. Add them in Settings, Accounting, for new invoices.")).toBeInTheDocument();
+  });
+
+  it("prints only the invoice's own snapshot of the room's lines (the settings as they are now are not an input)", () => {
+    show({ carrier_name: "Old Name LLC", carrier_details: null, remit_to: "Old Factor LLC\nPO Box 7", invoice_footer: "Old notice" });
+    expect(screen.getByRole("region", { name: "From" })).toHaveTextContent("Old Name LLC");
+    expect(screen.getByRole("region", { name: "Remit to" })).toHaveTextContent("Old Factor LLC");
+    expect(screen.getByRole("region", { name: "Remit to" })).not.toHaveTextContent("Demo Carrier LLC");
+    expect(screen.getByText("Old notice")).toBeInTheDocument();
+    expect(screen.queryByText("Thank you for your business.")).toBeNull();
   });
 });

@@ -27,8 +27,10 @@
 -- paid_date_invalid, amount_mismatch, invalid_choice, invalid_input,
 -- reason_required, reason_too_long, invalid_transition.
 --
--- The snapshot (customer, route, lines, total, terms) is built here from the
--- rows as they stand; src/lib/accounting/snapshot.ts states the same rule and
+-- The snapshot (customer, route, lines, total, terms, and the room's own
+-- printed lines: its name, carrier details, Remit to and footer) is built here
+-- from the rows as they stand, so editing the settings later never changes an
+-- invoice already issued; src/lib/accounting/snapshot.ts states the same rule and
 -- scripts/qa-loads-parity.ts compares the two.
 
 begin;
@@ -82,6 +84,12 @@ create table public.invoices (
   delivery_state text check (length(delivery_state) <= 2),
   delivery_on date,
   total_cents bigint not null check (total_cents > 0),
+  -- The room's printed lines as they stood at issue (organizations.name and
+  -- accounting_settings): the printed invoice reads these, never the settings.
+  carrier_name text not null check (length(btrim(carrier_name)) > 0),
+  carrier_details text check (length(carrier_details) <= 500),
+  remit_to text check (length(remit_to) <= 500),
+  invoice_footer text check (length(invoice_footer) <= 2000),
   -- Payment: the whole total, once.
   paid_on date,
   paid_cents bigint,
@@ -171,7 +179,8 @@ alter table public.accounting_settings enable row level security;
 alter table public.invoices enable row level security;
 alter table public.invoice_lines enable row level security;
 
--- The printed invoice (accounting view) reads the carrier and remit-to lines; the settings screen is a room admin's.
+-- Accounting viewers read the settings (the default terms); the settings screen is a room admin's.
+-- The printed invoice reads the invoice's own copy of the printed lines (invoices.carrier_name … invoice_footer).
 create policy "accounting_settings select" on public.accounting_settings
   for select to authenticated
   using (organization_id in (select public.module_org_ids('accounting')) or organization_id in (select public.admin_org_ids()));
@@ -257,7 +266,9 @@ $$;
 -- city, state and day (in the place's zone, the arrival or else the
 -- appointment) of the first pickup and the last delivery; one line per
 -- charge in the charges' order; the customer's payment terms, else the room's
--- default, else 30 days; due = issue + terms. The number is INV-<load number>,
+-- default, else 30 days; due = issue + terms; the room's name, carrier
+-- details, Remit to and footer as they stand (read here, never from the
+-- caller, so the printed lines cannot be skipped or forged). The number is INV-<load number>,
 -- with -2, -3 … for an invoice issued after a void. Returns its id.
 create or replace function public.invoice_create(p_org uuid, p_load_id uuid, p_expected_updated_at timestamptz, p_issued_on date default null)
 returns uuid
@@ -269,7 +280,9 @@ as $$
 declare
   v public.loads;
   c public.customers;
+  st public.accounting_settings;
   v_tz text;
+  v_room_name text;
   v_today date;
   v_issued date;
   v_total bigint;
@@ -291,7 +304,7 @@ begin
   if exists (select 1 from public.invoices i where i.load_id = v.id and i.status <> 'void') then
     raise exception 'invoice_exists';
   end if;
-  select o.timezone into v_tz from public.organizations o where o.id = p_org;
+  select o.timezone, o.name into v_tz, v_room_name from public.organizations o where o.id = p_org;
   v_today := public.room_today(p_org);
   v_issued := coalesce(p_issued_on, v_today);
   if v_issued > v_today or v_issued < (v.delivered_at at time zone v_tz)::date then
@@ -304,9 +317,9 @@ begin
   end if;
 
   select * into c from public.customers cu where cu.organization_id = p_org and cu.id = v.customer_id;
-  v_terms := coalesce(c.payment_terms_days,
-                      (select s.default_payment_terms_days from public.accounting_settings s where s.organization_id = p_org),
-                      30);
+  -- No settings row: every field of st stays null.
+  select * into st from public.accounting_settings s where s.organization_id = p_org;
+  v_terms := coalesce(c.payment_terms_days, st.default_payment_terms_days, 30);
   select coalesce(pg_catalog.max(i.sequence), 0) + 1 into v_seq from public.invoices i where i.load_id = v.id;
   v_number := 'INV-' || v.load_number || case when v_seq > 1 then '-' || v_seq::text else '' end;
   select p.city, p.state, (coalesce(s.arrived_at, s.appointment_start) at time zone p.timezone)::date as on_date into v_p
@@ -326,12 +339,12 @@ begin
     organization_id, load_id, sequence, invoice_number, status, issued_on, payment_terms_days, due_on,
     customer_id, customer_name, customer_address_line1, customer_city, customer_state, customer_zip, customer_mc_number,
     customer_billing_email, load_number, customer_ref, pickup_city, pickup_state, pickup_on, delivery_city, delivery_state,
-    delivery_on, total_cents, created_by)
+    delivery_on, total_cents, carrier_name, carrier_details, remit_to, invoice_footer, created_by)
   values (
     p_org, v.id, v_seq, v_number, 'issued', v_issued, v_terms, v_issued + v_terms,
     c.id, c.name, c.address_line1, c.city, c.state, c.zip, c.mc_number,
     c.billing_email, v.load_number, v.customer_ref, v_p.city, v_p.state, v_p.on_date, v_d.city, v_d.state,
-    v_d.on_date, v_total, public.verified_uid())
+    v_d.on_date, v_total, v_room_name, st.carrier_details, st.remit_to, st.invoice_footer, public.verified_uid())
   returning id into v_id;
   insert into public.invoice_lines (organization_id, invoice_id, sequence, kind, description, amount_cents)
   select p_org, v_id, (pg_catalog.row_number() over (order by x.sequence, x.id))::smallint, x.kind, x.description, x.amount_cents
@@ -517,6 +530,10 @@ select
   i.delivery_state,
   i.delivery_on,
   i.total_cents,
+  i.carrier_name,
+  i.carrier_details,
+  i.remit_to,
+  i.invoice_footer,
   i.paid_on,
   i.paid_cents,
   i.payment_method,
@@ -696,14 +713,14 @@ begin
   insert into public.customers (organization_id, name) values (v_org, 'Self-test customer') returning id into v_customer;
   insert into public.loads (organization_id, customer_id) values (v_org, v_customer) returning id into v_load;
   insert into public.invoices (organization_id, load_id, sequence, invoice_number, issued_on, payment_terms_days, due_on,
-                               customer_id, customer_name, load_number, total_cents)
-  values (v_org, v_load, 1, 'INV-3011-00001', '2030-11-01', 30, '2030-12-01', v_customer, 'Self-test customer', '3011-00001', 100)
+                               customer_id, customer_name, load_number, total_cents, carrier_name)
+  values (v_org, v_load, 1, 'INV-3011-00001', '2030-11-01', 30, '2030-12-01', v_customer, 'Self-test customer', '3011-00001', 100, '0010 self-test')
   returning id into v_inv;
   begin
     v_failed := false;
     insert into public.invoices (organization_id, load_id, sequence, invoice_number, issued_on, payment_terms_days, due_on,
-                                 customer_id, customer_name, load_number, total_cents)
-    values (v_org, v_load, 2, 'INV-3011-00001-2', '2030-11-01', 30, '2030-12-01', v_customer, 'Self-test customer', '3011-00001', 100);
+                                 customer_id, customer_name, load_number, total_cents, carrier_name)
+    values (v_org, v_load, 2, 'INV-3011-00001-2', '2030-11-01', 30, '2030-12-01', v_customer, 'Self-test customer', '3011-00001', 100, '0010 self-test');
   exception when unique_violation then
     v_failed := true;
   end;
@@ -732,8 +749,8 @@ begin
   update public.invoices set status = 'void', paid_on = null, paid_cents = null, payment_method = null, paid_at = null,
                              voided_at = now(), void_reason = 'Self-test' where id = v_inv;
   insert into public.invoices (organization_id, load_id, sequence, invoice_number, issued_on, payment_terms_days, due_on,
-                               customer_id, customer_name, load_number, total_cents)
-  values (v_org, v_load, 2, 'INV-3011-00001-2', '2030-11-01', 30, '2030-12-01', v_customer, 'Self-test customer', '3011-00001', 100);
+                               customer_id, customer_name, load_number, total_cents, carrier_name)
+  values (v_org, v_load, 2, 'INV-3011-00001-2', '2030-11-01', 30, '2030-12-01', v_customer, 'Self-test customer', '3011-00001', 100, '0010 self-test');
 
   delete from public.invoice_lines where organization_id = v_org;
   delete from public.invoices where organization_id = v_org;

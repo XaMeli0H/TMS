@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { cache } from "react";
 import { InvoiceSheet } from "@/components/accounting/invoice-sheet";
-import { getAccountingSettings, getInvoice } from "@/lib/accounting/queries";
+import { getInvoice } from "@/lib/accounting/queries";
 import { ACCOUNTING_PATH } from "@/lib/accounting/screen";
 import { requireModule } from "@/lib/auth/guards";
 
@@ -22,7 +22,9 @@ const TAB_OF = { issued: "billed", paid: "paid", void: "void" } as const;
  * The printable invoice (Phase 5): outside the app shell, for the browser's
  * print and Save as PDF. Guarded at accounting view; an id that is not an
  * invoice of the active room (another room's, malformed, gone) is a 404.
- * Both reads are bound to the session's room.
+ * The read is bound to the session's room. Everything printed, the room's
+ * own lines included, is the invoice's snapshot: editing the accounting
+ * settings later does not change an invoice already issued.
  */
 export default async function InvoicePage({ params }: { params: Promise<{ id: string }> }) {
   const session = await requireModule("accounting", "view");
@@ -30,13 +32,10 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
   const organizationId = session.organization.id;
   const found = await invoiceOf(organizationId, id);
   if (!found) notFound();
-  const settings = await getAccountingSettings(organizationId);
   return (
     <InvoiceSheet
       invoice={found.invoice}
       lines={found.lines}
-      settings={settings}
-      companyName={session.organization.name}
       tz={session.timezone}
       backHref={`${ACCOUNTING_PATH}?tab=${TAB_OF[found.invoice.status]}`}
     />

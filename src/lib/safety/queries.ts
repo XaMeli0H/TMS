@@ -6,9 +6,10 @@ import { clampPage, sanitizeSearch } from "@/lib/masterdata/list";
 import { EXPORT_CAP } from "@/lib/masterdata/run-list";
 import { readAll } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
-import type { AccidentListRow, ComplianceItem, ComplianceOwnerType, ExpirationRow } from "@/types/database";
+import type { AccidentListRow, ComplianceItem, ComplianceOwnerType, ExpirationRow, SafetyCrewOptionRow } from "@/types/database";
 import { DEFAULT_EXPIRATION_TAB, EXPIRATION_FILTER_COLUMNS, EXPIRATION_SEARCH, EXPIRATION_SORT, EXPIRATION_TABS, isExpirationTab, tabRange, type ExpirationTab } from "./expirations";
 import { ACCIDENT_LIST_COLUMNS } from "./list";
+import { crewOptionsFrom } from "./model";
 
 // Reads of the Safety screens (Phase 7), as the signed-in user: the views'
 // own gate (safety:view, migration 0012) and RLS apply. Every read is bound to
@@ -157,37 +158,23 @@ export async function getComplianceItem(organizationId: string, id: string): Pro
 export type Option = { value: string; label: string };
 
 /**
- * The live drivers (not terminated), trucks and trailers of the active room
- * the user can see (each module's own view right), by name and number: the
- * owners a compliance item and an accident may name.
+ * The live drivers (not terminated), trucks and trailers of the active room,
+ * by name and number: the owners a compliance item and an accident may name.
+ * Read through safety_crew_options (migration 0012, gated on safety:view in
+ * the room), so a Safety member without the drivers, trucks or trailers
+ * right still gets them, as id and label only.
  */
 export async function listCrewOptions(organizationId: string): Promise<{ drivers: Option[]; trucks: Option[]; trailers: Option[] }> {
   const supabase = await createClient();
-  const [drivers, trucks, trailers] = await Promise.all([
-    readAll<{ id: string; first_name: string; last_name: string; driver_number: string }>((from, to) =>
-      supabase
-        .from("drivers")
-        .select("id, first_name, last_name, driver_number")
-        .eq("organization_id", organizationId)
-        .is("archived_at", null)
-        .neq("status", "terminated")
-        .order("last_name", { ascending: true })
-        .order("first_name", { ascending: true })
-        .order("id", { ascending: true })
-        .range(from, to),
-    ),
-    readAll<{ id: string; unit_number: string }>((from, to) =>
-      supabase.from("trucks").select("id, unit_number").eq("organization_id", organizationId).is("archived_at", null).order("unit_number", { ascending: true }).order("id", { ascending: true }).range(from, to),
-    ),
-    readAll<{ id: string; unit_number: string }>((from, to) =>
-      supabase.from("trailers").select("id, unit_number").eq("organization_id", organizationId).is("archived_at", null).order("unit_number", { ascending: true }).order("id", { ascending: true }).range(from, to),
-    ),
-  ]);
-  return {
-    drivers: drivers.map((d) => ({ value: d.id, label: `${d.first_name} ${d.last_name} · ${d.driver_number}` })),
-    trucks: trucks.map((t) => ({ value: t.id, label: t.unit_number })),
-    trailers: trailers.map((t) => ({ value: t.id, label: t.unit_number })),
-  };
+  const rows = await readAll<SafetyCrewOptionRow>((from, to) =>
+    supabase
+      .rpc("safety_crew_options", { p_org: organizationId })
+      .order("owner_type", { ascending: true })
+      .order("sort_key", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to),
+  ).catch((e: unknown) => fail("crew options read", { message: e instanceof Error ? e.message : String(e) }));
+  return crewOptionsFrom(rows);
 }
 
 /** One accident of the active room from accident_list (live or archived), or null. */

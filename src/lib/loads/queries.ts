@@ -6,7 +6,7 @@ import { readAll } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
 import { UPLOAD_LINK_COLUMNS } from "@/lib/documents/link-rules";
 import type { LoadCharge, LoadDocumentView, LoadEventView, LoadInvoiceSummary, LoadListRow, LoadStopView, LoadUploadLink } from "@/types/database";
-import { loadFilterDefs } from "./list";
+import { loadFilterDefs, urlInactiveDispatcherIds } from "./list";
 import type { LoadDetail, LoadFormOptions, PlaceOption } from "./types";
 
 // Reads of the load screens, as the signed-in user (RLS and the views' own
@@ -144,8 +144,42 @@ export async function getLoadFilterCustomers(organizationId: string): Promise<{ 
   return (data ?? []) as { id: string; name: string }[];
 }
 
-/** The loads grid's filters of room `organizationId` (dispatchers, customers, statuses, pickup dates); the page and its export share them. */
-export async function loadFilters(organizationId: string): Promise<FilterDef[]> {
+/**
+ * The former dispatchers among `ids` (not active members): those that are the
+ * dispatcher of a load of room `organizationId`, with the name load_list gives
+ * them. One small read per id (at most MAX_URL_INACTIVE_DISPATCHERS), only
+ * when a link names someone outside the active members, reading list columns
+ * only (LOAD_LIST_COLUMNS); an id of no load of the room is left out.
+ */
+async function inactiveDispatchers(organizationId: string, ids: readonly string[]): Promise<{ id: string; name: string | null }[]> {
+  if (ids.length === 0) return [];
+  const supabase = await createClient();
+  const found = await Promise.all(
+    ids.map(async (id) => {
+      const { data, error } = await supabase
+        .from("load_list")
+        .select("dispatcher_member_id, dispatcher_name")
+        .eq("organization_id", organizationId)
+        .eq("dispatcher_member_id", id)
+        .order("id", { ascending: true })
+        .limit(1);
+      if (error) fail("former dispatcher read", error);
+      const row = (data ?? [])[0] as { dispatcher_member_id: string; dispatcher_name: string | null } | undefined;
+      return row ? { id: row.dispatcher_member_id, name: row.dispatcher_name } : null;
+    }),
+  );
+  return found.filter((x): x is { id: string; name: string | null } => x !== null);
+}
+
+/**
+ * The loads grid's filters of room `organizationId` (dispatchers, customers,
+ * statuses, pickup dates); the page and its export share them. `urlDispatchers`
+ * is the request's raw `f.dispatcher`: a former member it names (a Reports
+ * row of a dispatcher deactivated since) is accepted by the filter and named
+ * in its chip, but never offered in the menu.
+ */
+export async function loadFilters(organizationId: string, urlDispatchers?: string | readonly string[]): Promise<FilterDef[]> {
   const [options, customers] = await Promise.all([getLoadFormOptions(organizationId), getLoadFilterCustomers(organizationId)]);
-  return loadFilterDefs({ members: options.members, customers });
+  const former = await inactiveDispatchers(organizationId, urlInactiveDispatcherIds(urlDispatchers, options.members.map((m) => m.id)));
+  return loadFilterDefs({ members: options.members, customers, inactiveDispatchers: former });
 }

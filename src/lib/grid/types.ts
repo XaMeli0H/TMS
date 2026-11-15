@@ -17,7 +17,12 @@ export interface ColumnDef<Row> {
 }
 
 export type FilterDef = { key: string; label: string } & (
-  | { type: "enum"; options: { value: string; label: string }[] }
+  | {
+      type: "enum";
+      options: { value: string; label: string }[];
+      /** Values a link may carry (named in the chip) that the menu never offers, e.g. a deactivated member from the Reports screen. */
+      hiddenOptions?: { value: string; label: string }[];
+    }
   | { type: "text" }
   | { type: "date" }
 );

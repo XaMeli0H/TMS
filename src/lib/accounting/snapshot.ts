@@ -1,6 +1,7 @@
 // What an invoice says (Phase 5): built from a load with its charges and
-// stops, the customer as it stands, the invoice date and the room's default
-// terms. invoice_create (migration 0010) builds the same in the database;
+// stops, the customer as it stands, the invoice date, the room's default
+// terms and the room's printed lines (name, carrier details, Remit to,
+// footer) as they stand. invoice_create (migration 0010) builds the same in the database;
 // scripts/qa-loads-parity.ts compares the two. Pure.
 import type { ChargeKind, InvoiceSnapshotColumns, StopType } from "@/types/database";
 import { dayIn, dueOn, paymentTermsDays } from "./dates";
@@ -37,6 +38,8 @@ export type SnapshotInput = {
   issuedOn: string;
   /** accounting_settings.default_payment_terms_days, or null without settings. */
   roomDefaultTermsDays: number | null;
+  /** The room's name and its accounting_settings printed lines (null without settings), copied onto the invoice. */
+  room: { name: string; carrier_details: string | null; remit_to: string | null; invoice_footer: string | null };
 };
 
 export type InvoiceLineDraft = { sequence: number; kind: ChargeKind; description: string | null; amount_cents: number };
@@ -51,7 +54,9 @@ const stopDay = (s: SnapshotStop): string => dayIn(s.arrived_at ?? s.appointment
  * email; the load number and the customer's reference; the city, state and
  * day of the first pickup and of the last delivery (by sequence); one line per
  * charge in the charges' order, numbered 1..n; the total of the lines; the
- * terms (the customer's, else the room's default, else 30) and the due date.
+ * terms (the customer's, else the room's default, else 30) and the due date;
+ * the room's name, carrier details, Remit to and footer, so that editing the
+ * settings later never changes an invoice already issued.
  */
 export function buildInvoiceSnapshot(input: SnapshotInput): InvoiceSnapshot {
   const stops = [...input.stops].sort((a, b) => a.sequence - b.sequence);
@@ -83,6 +88,10 @@ export function buildInvoiceSnapshot(input: SnapshotInput): InvoiceSnapshot {
     payment_terms_days: terms,
     issued_on: input.issuedOn,
     due_on: dueOn(input.issuedOn, terms),
+    carrier_name: input.room.name,
+    carrier_details: input.room.carrier_details,
+    remit_to: input.room.remit_to,
+    invoice_footer: input.room.invoice_footer,
     lines,
   };
 }

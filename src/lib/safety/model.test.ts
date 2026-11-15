@@ -1,4 +1,4 @@
-import { itemKindsFor, ownerHref, ownerLabel, paperInSentence, paperName } from "./model";
+import { crewOptionsFrom, itemKindsFor, ownerHref, ownerLabel, paperInSentence, paperName } from "./model";
 
 describe("Safety model", () => {
   it("names papers, an other paper by its title", () => {
@@ -23,5 +23,23 @@ describe("Safety model", () => {
     expect(ownerLabel("driver", "Ray Okafor")).toBe("Ray Okafor");
     expect(ownerLabel("truck", "1031")).toBe("Truck 1031");
     expect(ownerHref("trailer", "abc")).toBe("/trailers?id=abc");
+  });
+
+  it("splits safety_crew_options' rows into the three pickers, keeping their order and only id and label", () => {
+    const got = crewOptionsFrom([
+      { owner_type: "driver", id: "d2", label: "Andre Whitlock · D-102", sort_key: "Whitlock Andre" },
+      { owner_type: "driver", id: "d1", label: "Maria Yates · D-101", sort_key: "Yates Maria" },
+      { owner_type: "trailer", id: "r1", label: "TR-501", sort_key: "TR-501" },
+      { owner_type: "truck", id: "t1", label: "T-101", sort_key: "T-101" },
+    ]);
+    expect(got).toEqual({
+      drivers: [
+        { value: "d2", label: "Andre Whitlock · D-102" },
+        { value: "d1", label: "Maria Yates · D-101" },
+      ],
+      trucks: [{ value: "t1", label: "T-101" }],
+      trailers: [{ value: "r1", label: "TR-501" }],
+    });
+    expect(crewOptionsFrom([])).toEqual({ drivers: [], trucks: [], trailers: [] });
   });
 });

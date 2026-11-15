@@ -9,6 +9,7 @@ import type {
   ComplianceItemKind,
   ComplianceOwnerType,
   DriverComplianceKind,
+  SafetyCrewOptionRow,
   ExpirationKind,
   UnitComplianceKind,
 } from "@/types/database";
@@ -70,6 +71,14 @@ export function paperInSentence(kind: string, title?: string | null): string {
 }
 
 /** "Driver", "Truck", "Trailer". */
+/** The Safety forms' pickers from safety_crew_options' rows (already in order): one list per owner type. */
+export function crewOptionsFrom(rows: readonly SafetyCrewOptionRow[]): Record<"drivers" | "trucks" | "trailers", { value: string; label: string }[]> {
+  const out = { drivers: [] as { value: string; label: string }[], trucks: [] as { value: string; label: string }[], trailers: [] as { value: string; label: string }[] };
+  const list = { driver: out.drivers, truck: out.trucks, trailer: out.trailers } as const;
+  for (const r of rows) if (Object.hasOwn(list, r.owner_type)) list[r.owner_type].push({ value: r.id, label: r.label });
+  return out;
+}
+
 export const ownerTypeWord = (t: ComplianceOwnerType) => (t === "driver" ? "Driver" : t === "truck" ? "Truck" : "Trailer");
 
 /** "Ray Okafor", "Truck 1031", "Trailer 5310": who a paper belongs to, in words. */

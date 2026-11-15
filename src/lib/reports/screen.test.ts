@@ -50,9 +50,9 @@ describe("URL state", () => {
 
 describe("breakdown lines", () => {
   const rows: ReportBreakdownRow[] = [
-    { key: UUID, name: "TQL", loads: 3, revenue_cents: 600_000, loaded_tenths: 15_000, miles_revenue_cents: 600_000, on_time: 2, on_time_known: 3 },
-    { key: UUID2, name: "Echo", loads: 1, revenue_cents: 300_000, loaded_tenths: 0, miles_revenue_cents: 0, on_time: 0, on_time_known: 0 },
-    { key: null, name: null, loads: 1, revenue_cents: 100_000, loaded_tenths: 5_000, miles_revenue_cents: 100_000, on_time: 1, on_time_known: 1 },
+    { key: UUID, name: "TQL", inactive: false, loads: 3, revenue_cents: 600_000, loaded_tenths: 15_000, miles_revenue_cents: 600_000, on_time: 2, on_time_known: 3 },
+    { key: UUID2, name: "Echo", inactive: false, loads: 1, revenue_cents: 300_000, loaded_tenths: 0, miles_revenue_cents: 0, on_time: 0, on_time_known: 0 },
+    { key: null, name: null, inactive: false, loads: 1, revenue_cents: 100_000, loaded_tenths: 5_000, miles_revenue_cents: 100_000, on_time: 1, on_time_known: 1 },
   ];
 
   it("names the row without a value and computes the ratios from the integers", () => {
@@ -63,6 +63,24 @@ describe("breakdown lines", () => {
       ["No driver", 100, 200, 1000],
     ]);
     expect(breakdownLines([{ ...rows[0], name: null }], "dispatchers", 600_000)[0].name).toBe("Unnamed member");
+  });
+
+  it("marks a dispatcher deactivated since as inactive, in the loads screens' wording, and still links to the loads it counted", () => {
+    const p = { from: "2026-11-01", to: "2026-11-15" };
+    const [gone, unnamed, active] = breakdownLines(
+      [
+        { ...rows[0], name: "Dana Fox", inactive: true },
+        { ...rows[1], name: null, inactive: true },
+        { ...rows[0], key: UUID2, name: "Sam Reed" },
+      ],
+      "dispatchers",
+      1_000_000,
+    );
+    expect([gone.name, gone.inactive]).toEqual(["Dana Fox · inactive", true]);
+    expect([unnamed.name, unnamed.inactive]).toEqual(["Inactive member", true]);
+    expect([active.name, active.inactive]).toEqual(["Sam Reed", false]);
+    // The same link as an active dispatcher's: the loads list accepts a former member's id from a link.
+    expect(loadsHref("dispatchers", gone.key, p)).toBe(`/loads?tab=delivered&f.dispatcher=${UUID}&f.delivered=2026-11-01..2026-11-15`);
   });
 
   it("sorts by any column; empty values last either way; ties by name", () => {

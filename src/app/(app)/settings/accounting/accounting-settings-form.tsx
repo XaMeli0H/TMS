@@ -39,13 +39,13 @@ export function AccountingSettingsForm({ settings, readOnly }: { settings: Store
       <input type="hidden" name="updated_at" value={settings?.updated_at ?? ""} />
       <FormAlert state={state} fields={FIELDS} />
       <div key={`${settings?.updated_at ?? ""}|${JSON.stringify(state.values ?? null)}`} className="flex flex-col gap-3">
-        <Field label="Carrier details" name="carrier_details" error={fieldError(state, "carrier_details")} hint="Name, address, phone, MC and DOT numbers, as printed at the top of each invoice.">
+        <Field label="Carrier details" name="carrier_details" error={fieldError(state, "carrier_details")} hint="Name, address, phone, MC and DOT numbers, as printed at the top of each new invoice.">
           <Textarea name="carrier_details" rows={5} maxLength={MAX_CARRIER_DETAILS} defaultValue={v("carrier_details")} disabled={readOnly} />
         </Field>
         <Field label="Remit to" name="remit_to" error={fieldError(state, "remit_to")} hint="Where customers send payment.">
           <Textarea name="remit_to" rows={4} maxLength={MAX_REMIT_TO} defaultValue={v("remit_to")} disabled={readOnly} />
         </Field>
-        <Field label="Invoice footer" name="invoice_footer" error={fieldError(state, "invoice_footer")} hint="Printed at the bottom of each invoice, for example a factoring notice.">
+        <Field label="Invoice footer" name="invoice_footer" error={fieldError(state, "invoice_footer")} hint="Printed at the bottom of each new invoice, for example a factoring notice.">
           <Textarea name="invoice_footer" rows={4} maxLength={MAX_INVOICE_FOOTER} defaultValue={v("invoice_footer")} disabled={readOnly} />
         </Field>
         <Field

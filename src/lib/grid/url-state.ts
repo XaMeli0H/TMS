@@ -42,11 +42,12 @@ export function emptyFilters(): GridState["filters"] {
 export function filterSchemas(defs: FilterDef[]): FilterSchema[] {
   for (const d of defs) {
     // An option with a comma could never be read back from `f.<key>=a,b`; catch it while developing.
-    if (d.type === "enum" && process.env.NODE_ENV !== "production" && d.options.some((o) => o.value.includes(","))) {
+    if (d.type === "enum" && process.env.NODE_ENV !== "production" && [...d.options, ...(d.hiddenOptions ?? [])].some((o) => o.value.includes(","))) {
       throw new Error(`filterSchemas: option value of "${d.key}" contains a comma`);
     }
   }
-  return defs.map((d) => (d.type === "enum" ? { key: d.key, type: "enum", values: d.options.map((o) => o.value) } : { key: d.key, type: d.type }));
+  // A hidden option is accepted from the URL like any other; only the menu leaves it out.
+  return defs.map((d) => (d.type === "enum" ? { key: d.key, type: "enum", values: [...d.options, ...(d.hiddenOptions ?? [])].map((o) => o.value) } : { key: d.key, type: d.type }));
 }
 
 /**

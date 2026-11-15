@@ -14,7 +14,7 @@ import { timezoneLabel } from "@/lib/places/model";
 import type { ChargeKind, StopType } from "@/types/database";
 import { rowIndexes } from "./form";
 import { estimateEmptyMiles, estimateLoadedMiles } from "./miles";
-import { CHARGE_KINDS, MAX_CHARGES, MAX_STOPS } from "./model";
+import { CHARGE_KINDS, inactiveMemberLabel, MAX_CHARGES, MAX_STOPS } from "./model";
 import { chargesTotalCents } from "./money";
 import { activeFirst, driverOption, unitOption } from "./pickers";
 import { lockedStopCount } from "./status-machine";
@@ -277,7 +277,7 @@ export function crewChoices(o: LoadFormOptions, detail: LoadDetail | null): { dr
 /** Members for a dispatcher or sales rep picker, plus `current` when it is no longer an active member. */
 export function memberChoices(o: LoadFormOptions, current: { id: string; name: string | null } | null): ComboOption[] {
   const list: ComboOption[] = o.members.map((x) => ({ value: x.id, label: x.name }));
-  if (current && !list.some((x) => x.value === current.id)) list.push({ value: current.id, label: current.name ? `${current.name} · inactive` : "Inactive member" });
+  if (current && !list.some((x) => x.value === current.id)) list.push({ value: current.id, label: inactiveMemberLabel(current.name) });
   return list;
 }
 

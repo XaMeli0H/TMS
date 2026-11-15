@@ -15,7 +15,8 @@ export async function GET(request: Request) {
     module: "loads",
     // The tabs the page offers: a tab not offered (Needs billing while Accounting is off) falls back as there.
     spec: withRoomTabs(LOAD_LIST, accountingSwitchedOff(s)),
-    filters: await loadFilters(s.organization.id),
+    // The same filters as the page, a former dispatcher of the URL included.
+    filters: await loadFilters(s.organization.id, new URL(request.url).searchParams.getAll("f.dispatcher")),
     tableKey: "loads",
     columns: loadColumns(),
     // The ETA buffer of the exported active loads, as on the screen.

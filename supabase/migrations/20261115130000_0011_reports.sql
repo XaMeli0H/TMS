@@ -196,13 +196,15 @@ $$;
 -- per value: key (null for loads without a driver, dispatcher or truck), its
 -- name (customer name; driver's first and last name; the member's profile
 -- name, else title, as the loads form names members; truck unit; null when
--- the key is null or the member has neither),
--- and the sums of report_summary's meaning. Archived customers, drivers and
+-- the key is null or the member has neither), inactive (true only for a
+-- dispatcher whose membership is deactivated since: the screen marks the row
+-- and its loads link still finds the loads), and the sums of report_summary's meaning. Archived customers, drivers and
 -- trucks still have their rows: they delivered in the period.
 create or replace function public.report_breakdown(p_org uuid, p_from date, p_to date, p_by text)
 returns table (
   key uuid,
   name text,
+  inactive boolean,
   loads int,
   revenue_cents bigint,
   loaded_tenths bigint,
@@ -249,6 +251,8 @@ begin
                                       where m.organization_id = p_org and m.id = g.k)
              else (select t.unit_number from public.trucks t where t.organization_id = p_org and t.id = g.k)
            end,
+           (p_by = 'dispatcher' and g.k is not null
+            and exists (select 1 from public.organization_members m where m.organization_id = p_org and m.id = g.k and not m.is_active)),
            g.loads, g.revenue_cents, g.loaded_tenths, g.miles_revenue_cents, g.on_time, g.on_time_known
       from g
      order by g.revenue_cents desc, g.k nulls last;

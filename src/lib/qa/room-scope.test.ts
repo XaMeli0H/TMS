@@ -175,6 +175,7 @@ const ROOM_FUNCTIONS = new Set<string>([
   "report_trend",
   // ── Safety (Phase 7) Task 1 (declared in 0008, its body in 0012) ──
   "crew_compliance",
+  "safety_crew_options",
   // ── end Safety ──
   // ── Maintenance (Phase 8) ──
   "next_repair_order_number",

@@ -2,6 +2,7 @@
 // `from`–`to`), the breakdown tab and its sort, read from the query and
 // written back into links; the breakdown's rows as the table shows them. Pure.
 import { isIsoDate } from "@/lib/grid/url-state";
+import { inactiveMemberLabel } from "@/lib/loads/model";
 import type { ReportBreakdownRow, ReportBy } from "@/types/database";
 import { perMileCents, shareTenths } from "./metrics";
 import { customPeriod, DEFAULT_PERIOD, isPeriodPreset, presetPeriod, type DateRange, type Period, type PeriodKey } from "./period";
@@ -97,7 +98,9 @@ export function sortHref(s: ReportsState, key: SortKey): string {
 /** A breakdown row as the table and the CSV show it: integers and the ratios computed from them. */
 export type BreakdownLine = {
   key: string | null;
+  /** A deactivated dispatcher's is "<name> · inactive", as the loads screens name former members. */
   name: string;
+  inactive: boolean;
   loads: number;
   revenueCents: number;
   /** Tenths of a percent of the period's revenue. */
@@ -115,7 +118,8 @@ export function breakdownLines(rows: readonly ReportBreakdownRow[], by: Breakdow
   const def = breakdownOf(by);
   return rows.map((r) => ({
     key: r.key,
-    name: r.key === null ? def.none : (r.name ?? "Unnamed member"),
+    name: r.key === null ? def.none : r.inactive ? inactiveMemberLabel(r.name) : (r.name ?? "Unnamed member"),
+    inactive: r.key !== null && r.inactive === true,
     loads: r.loads,
     revenueCents: r.revenue_cents,
     shareTenths: shareTenths(r.revenue_cents, totalRevenueCents),
@@ -152,7 +156,10 @@ export function sortLines(lines: readonly BreakdownLine[], sort: Sort): Breakdow
 /**
  * Where a row leads: the Delivered tab of the loads list with the row's
  * customer or dispatcher and the period's delivery dates; null for drivers and
- * trucks (the list has no such filter) and for the row without a value.
+ * trucks (the list has no such filter) and for the row without a value. A
+ * dispatcher deactivated since links the same way: the loads list accepts a
+ * former member's id from a link (loadFilters), so the link finds the loads
+ * the row counted.
  */
 export function loadsHref(by: BreakdownKey, key: string | null, period: DateRange): string | null {
   if (key === null || (by !== "customers" && by !== "dispatchers")) return null;

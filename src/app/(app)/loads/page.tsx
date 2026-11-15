@@ -48,7 +48,8 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
   const accountingOff = accountingSwitchedOff(session);
   const list: ListSpec = withRoomTabs(LOAD_LIST, accountingOff);
 
-  const filters = await loadFilters(organizationId);
+  // A former dispatcher in the URL (a Reports row) is accepted, never offered.
+  const filters = await loadFilters(organizationId, sp["f.dispatcher"]);
   const schema = gridSchemaFor(list, filters);
   const state = parseGridState(sp, schema);
   const plan = planList(list, state, { tz: session.timezone });

@@ -13,7 +13,9 @@
 //   run adds one more invoice to it (-2, -3 …), and the number is read, not
 //   assumed;
 // - the override load (E1135871) is put back to Missing paperwork in a
-//   `finally`.
+//   `finally`;
+// - the room's Remit to, changed to show an issued invoice keeps its own, is
+//   put back in a `finally`.
 import { readFileSync } from "node:fs";
 import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 import { buildPdf } from "../scripts/seed-data/documents";
@@ -184,6 +186,27 @@ test("billing takes a delivered load from its POD to a printed, paid invoice", a
   await expect(page.getByRole("button", { name: "Print" })).toBeHidden();
   await page.emulateMedia({ media: "screen" });
   const invoiceUrl = page.url();
+
+  // The invoice keeps the Remit to it was issued with: the owner changes the
+  // room's Remit to, the reopened invoice still says the old one (put back after).
+  const owner = await signedInPage(browser, "owner");
+  const setRemitTo = async (text: string) => {
+    await owner.goto("/settings/accounting");
+    const settings = owner.getByRole("form", { name: "Accounting settings" });
+    await settings.getByLabel("Remit to").fill(text);
+    await settings.getByRole("button", { name: "Save" }).click();
+    await expect(settings.getByRole("status")).toHaveText("Saved");
+  };
+  const changedRemitTo = `${unique("Changed Factor")}\nPO Box 9`;
+  try {
+    await setRemitTo(changedRemitTo);
+    await page.goto(invoiceUrl);
+    await expect(page.getByRole("region", { name: "Remit to" })).toContainText(DEMO_ACCOUNTING_SETTINGS.remit_to.split("\n")[1]);
+    await expect(page.getByRole("region", { name: "Remit to" })).not.toContainText(changedRemitTo.split("\n")[0]);
+  } finally {
+    await setRemitTo(DEMO_ACCOUNTING_SETTINGS.remit_to);
+    await owner.context().close();
+  }
 
   // Mark paid from the Billed tab: today, the whole amount, ACH with a reference.
   found = await accountingRows(page, "billed", ref);

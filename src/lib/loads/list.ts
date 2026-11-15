@@ -3,7 +3,7 @@
 import type { FilterDef } from "@/lib/grid/types";
 import type { ListSpec } from "@/lib/masterdata/list";
 import type { LoadListRow } from "@/types/database";
-import { LOAD_STATUSES } from "./model";
+import { inactiveMemberLabel, LOAD_STATUSES } from "./model";
 import { LOAD_TABS } from "./tabs";
 
 /**
@@ -94,13 +94,47 @@ export const LOAD_LIST: ListSpec = {
   },
 };
 
-/** The grid's filters: the room's active members as dispatchers, the customers its live loads refer to, every status, pickup and delivery date ranges. */
-export function loadFilterDefs(o: { members: { id: string; name: string }[]; customers: { id: string; name: string }[] }): FilterDef[] {
+/**
+ * The grid's filters: the room's active members as dispatchers, the customers
+ * its live loads refer to, every status, pickup and delivery date ranges.
+ * `inactiveDispatchers` are former members a link asked for (the Reports
+ * screen's row of a dispatcher deactivated since): accepted and named
+ * "<name> · inactive" in the chip, never offered in the menu.
+ */
+export function loadFilterDefs(o: {
+  members: { id: string; name: string }[];
+  customers: { id: string; name: string }[];
+  inactiveDispatchers?: { id: string; name: string | null }[];
+}): FilterDef[] {
+  const hidden = (o.inactiveDispatchers ?? []).filter((m) => !o.members.some((a) => a.id === m.id)).map((m) => ({ value: m.id, label: inactiveMemberLabel(m.name) }));
   return [
-    { key: "dispatcher", label: "Dispatcher", type: "enum", options: o.members.map((m) => ({ value: m.id, label: m.name })) },
+    { key: "dispatcher", label: "Dispatcher", type: "enum", options: o.members.map((m) => ({ value: m.id, label: m.name })), ...(hidden.length ? { hiddenOptions: hidden } : {}) },
     { key: "customer", label: "Customer", type: "enum", options: o.customers.map((c) => ({ value: c.id, label: c.name })) },
     { key: "status", label: "Status", type: "enum", options: LOAD_STATUSES.map((s) => ({ value: s.value, label: s.label })) },
     { key: "pickup", label: "Pickup", type: "date" },
     { key: "delivered", label: "Delivered", type: "date" },
   ];
+}
+
+/** At most this many former dispatchers are looked up from one URL. */
+export const MAX_URL_INACTIVE_DISPATCHERS = 10;
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The dispatcher ids of a URL's `f.dispatcher` (one value or several, comma
+ * separated) that are not among `activeIds`: the candidates for former
+ * members, to be looked up in the room before the filter accepts them. Only
+ * uuids, each once, lower-cased, at most MAX_URL_INACTIVE_DISPATCHERS.
+ */
+export function urlInactiveDispatcherIds(raw: string | readonly string[] | undefined, activeIds: readonly string[]): string[] {
+  const active = new Set(activeIds.map((id) => id.toLowerCase()));
+  const out: string[] = [];
+  for (const part of (raw === undefined ? [] : typeof raw === "string" ? [raw] : raw).flatMap((s) => s.split(","))) {
+    const v = part.trim().toLowerCase();
+    if (!UUID_RE.test(v) || active.has(v) || out.includes(v)) continue;
+    out.push(v);
+    if (out.length >= MAX_URL_INACTIVE_DISPATCHERS) break;
+  }
+  return out;
 }

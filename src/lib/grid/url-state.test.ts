@@ -180,6 +180,12 @@ describe("filterSchemas", () => {
     ).toEqual([{ key: "status", type: "enum", values: ["a"] }, { key: "customer", type: "text" }, { key: "pickup", type: "date" }]);
   });
 
+  it("accepts an enum's hidden options from the URL like its options (the menu leaves them out)", () => {
+    expect(filterSchemas([{ key: "d", label: "D", type: "enum", options: [{ value: "a", label: "A" }], hiddenOptions: [{ value: "z", label: "Z · inactive" }] }])).toEqual([
+      { key: "d", type: "enum", values: ["a", "z"] },
+    ]);
+  });
+
   it("throws on an enum option whose value contains a comma (outside production)", () => {
     expect(() => filterSchemas([{ key: "s", label: "S", type: "enum", options: [{ value: "a,b", label: "A" }] }])).toThrow(/comma/);
   });

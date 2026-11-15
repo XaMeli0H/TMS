@@ -501,14 +501,19 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
     const stops = (must(await svc.from("load_stops").select("sequence, stop_type, arrived_at, appointment_start, places(city, state, timezone)").eq("load_id", id), "stops") as unknown as
       { sequence: number; stop_type: StopType; arrived_at: string | null; appointment_start: string; places: { city: string; state: string; timezone: string } }[])
       .map((x) => ({ sequence: x.sequence, stop_type: x.stop_type, arrived_at: x.arrived_at, appointment_start: x.appointment_start, city: x.places.city, state: x.places.state, timezone: x.places.timezone }));
-    const settings = must(await svc.from("accounting_settings").select("default_payment_terms_days").eq("organization_id", org).maybeSingle(), "settings") as { default_payment_terms_days: number } | null;
-    const snapshot = buildInvoiceSnapshot({ load: l, customer, stops, charges, issuedOn, roomDefaultTermsDays: settings?.default_payment_terms_days ?? null });
+    const settings = must(await svc.from("accounting_settings").select("default_payment_terms_days, carrier_details, remit_to, invoice_footer").eq("organization_id", org).maybeSingle(), "settings") as
+      { default_payment_terms_days: number; carrier_details: string | null; remit_to: string | null; invoice_footer: string | null } | null;
+    const roomName = (must(await svc.from("organizations").select("name").eq("id", org).single(), "room name") as { name: string }).name;
+    const snapshot = buildInvoiceSnapshot({
+      load: l, customer, stops, charges, issuedOn, roomDefaultTermsDays: settings?.default_payment_terms_days ?? null,
+      room: { name: roomName, carrier_details: settings?.carrier_details ?? null, remit_to: settings?.remit_to ?? null, invoice_footer: settings?.invoice_footer ?? null },
+    });
     return { code, snapshot, number: invoiceNumber(l.load_number, invoices.length + 1) };
   };
   const SNAPSHOT_KEYS = [
     "customer_id", "customer_name", "customer_address_line1", "customer_city", "customer_state", "customer_zip", "customer_mc_number", "customer_billing_email",
     "load_number", "customer_ref", "pickup_city", "pickup_state", "pickup_on", "delivery_city", "delivery_state", "delivery_on", "total_cents",
-    "payment_terms_days", "issued_on", "due_on",
+    "payment_terms_days", "issued_on", "due_on", "carrier_name", "carrier_details", "remit_to", "invoice_footer",
   ] as const;
   const invoiceStep = async (label: string, id: string, issuedOn: string | null) => {
     const on = issuedOn ?? todayIn(room.timezone);
@@ -552,7 +557,7 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
   }
   // The customer's terms and the room's default.
   must(await svc.from("customers").update({ payment_terms_days: 45, address_line1: "9 Grain Rd", city: "Gary", state: "IN", zip: "46402", mc_number: "451230", billing_email: "ap@parity.test" }).eq("id", fx.customer).select("id"), "customer terms");
-  must(await svc.from("accounting_settings").insert({ organization_id: org, default_payment_terms_days: 15 }).select("id"), "settings");
+  must(await svc.from("accounting_settings").insert({ organization_id: org, default_payment_terms_days: 15, carrier_details: "Parity Carrier LLC\nMC 000000", remit_to: "Parity Factor LLC\nPO Box 1", invoice_footer: "Parity footer" }).select("id"), "settings");
   issued("invoice with the customer's own terms", await invoiceStep("invoice with the customer's own terms", await billable(PD, LINES), null));
 
   // 6. validateStopEdit through save_load.
