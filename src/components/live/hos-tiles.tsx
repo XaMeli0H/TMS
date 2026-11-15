@@ -19,8 +19,8 @@ const hours = (min: number | null) => (min === null ? dash : `${Math.floor(min /
 const hm = (min: number | null) => (min === null ? dash : formatDuration(min));
 
 /** "Tue 11/17 14:02": the one day-and-time format, today included (a time is never shown without its date). */
-function asOf(iso: string, tz: string, now: Date): string {
-  return formatDayTime(iso, tz, now);
+function asOf(iso: string, tz: string, now: Date, zone: boolean): string {
+  return formatDayTime(iso, tz, now, { zone });
 }
 
 /** "0h 42m old, not used for ETA"; a clock from the future only says it is not used. */
@@ -35,8 +35,9 @@ function ageText(iso: string, now: Date): string {
  * them. A driver without a clock says so instead of showing zeros. A clock
  * older than STALE_HOS_MIN (or from the future) still shows its values, with
  * its age and that the ETA does not use it (it assumes a full clock).
+ * `zoneLabels`: the card shows more than one zone, so "as of" names it.
  */
-export function HosTiles({ hos, tz, now }: { hos: DriverHos | null; tz: string; now: Date }): ReactNode {
+export function HosTiles({ hos, tz, now, zoneLabels = false }: { hos: DriverHos | null; tz: string; now: Date; zoneLabels?: boolean }): ReactNode {
   if (!hos) return <p className="m-0 text-secondary text-muted">No hours from telematics</p>;
   const tiles: [string, string][] = [
     ["Drive", hm(hos.drive_remaining_min)],
@@ -54,7 +55,7 @@ export function HosTiles({ hos, tz, now }: { hos: DriverHos | null; tz: string; 
         ))}
       </dl>
       <div className="text-secondary text-muted">
-        {DUTY[hos.duty_status]} · as of {asOf(hos.captured_at, tz, now)}
+        {DUTY[hos.duty_status]} · as of {asOf(hos.captured_at, tz, now, zoneLabels)}
         {isHosCurrent(hos.captured_at, now) ? null : (
           <>
             {" · "}

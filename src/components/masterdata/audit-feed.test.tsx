@@ -82,4 +82,20 @@ describe("AuditFeed", () => {
     rpc.mockResolvedValue({ data: null, error: { message: "boom" } });
     expect(await AuditFeed({ organizationId: ORG, entityType: "truck", entityId: LOAD, tz: "America/Chicago" })).toBeNull();
   });
+
+  it("names the room's zone after each time only when the card asks for it (exploratory fix A2-1)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
+    try {
+      rpc.mockResolvedValue({ data: [{ id: "1", action: "create", actor_name: "Ann", payload: {}, created_at: "2026-11-14T23:54:00Z" }], error: null });
+      from.mockReset();
+      const { unmount } = render((await AuditFeed({ organizationId: ORG, entityType: "load", entityId: LOAD, tz: "America/New_York", zoneLabels: true }))!);
+      expect(screen.getByText("Ann · Sat 11/14 18:54 EST")).toBeInTheDocument();
+      unmount();
+      render((await AuditFeed({ organizationId: ORG, entityType: "load", entityId: LOAD, tz: "America/New_York" }))!);
+      expect(screen.getByText("Ann · Sat 11/14 18:54")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

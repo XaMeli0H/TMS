@@ -3,6 +3,14 @@ import type { ColumnDef } from "@/lib/grid/types";
 import type { LoadListRow } from "@/types/database";
 import { LoadFooter } from "./load-footer";
 import { loadColumns } from "./load-columns";
+import { CSV_BOM, toCsv } from "@/lib/grid/csv";
+
+/** One row of the CSV of the crew and money columns as header → value (their cells hold no commas). */
+function csvOf(columns: ColumnDef<LoadListRow>[], r: LoadListRow): Record<string, string> {
+  const [head, line] = toCsv(columns.filter((c) => ["driver", "rate"].includes(c.key)), [r]).slice(CSV_BOM.length).split("\r\n");
+  const values = line.split(",");
+  return Object.fromEntries(head.split(",").map((h, i) => [h, values[i]]));
+}
 
 const row = {
   id: "00000000-0000-4000-8000-000000000184",
@@ -51,7 +59,18 @@ describe("loadColumns", () => {
     expect(loadColumns().filter((c) => !c.defaultHidden).map((c) => c.key)).toEqual(["load", "status", "customer", "driver", "pickup", "delivery", "rate"]);
     expect(loadColumns().filter((c) => c.defaultHidden).map((c) => c.key)).toEqual(["reference", "billing", "trailer", "dispatcher", "miles", "type"]);
     expect(loadColumns().filter((c) => c.hideable === false).map((c) => c.key)).toEqual(["load", "status"]);
-    expect(loadColumns().every((c) => typeof c.csv === "function")).toBe(true);
+    expect(loadColumns().every((c) => typeof c.csv === "function" || (c.csvColumns?.length ?? 0) > 0)).toBe(true);
+  });
+
+  it("the CSV has Driver, Truck and Trailer apart, and Linehaul and Total apart; the grid is unchanged (exploratory fix A2-4)", () => {
+    const shown = loadColumns().filter((c) => !c.defaultHidden);
+    const csv = toCsv(shown, [{ ...row, linehaul_cents: 650000, total_cents: 691250 }]).slice(CSV_BOM.length).split("\r\n");
+    expect(csv[0]).toBe("Load,Status,Customer,Driver,Truck,Trailer,Pickup,Delivery,Linehaul,Total");
+    expect(csv[1]).toMatch(/,Marcus Hill,1041,T-220,.*,6500\.00,6912\.50$/);
+    // The Trailer column shown as well: still one Trailer in the file.
+    expect(toCsv(loadColumns(), [row]).slice(CSV_BOM.length).split("\r\n")[0].split(",").filter((h) => h === "Trailer")).toHaveLength(1);
+    // On screen: one "Driver · Truck" column and one "Rate".
+    expect(shown.map((c) => c.header)).toEqual(["Load", "Status", "Customer", "Driver · Truck", "Pickup", "Delivery", "Rate"]);
   });
 
   it("takes Phase 3's columns after a named column", () => {
@@ -105,7 +124,9 @@ describe("loadColumns", () => {
     const w = Object.fromEntries(loadColumns().map((c) => [c.key, c.width]));
     // Measured in a browser at 11.5 px (fix round 1): the load number "2611-00184" needs 110, "En route to receiver" 149,
     // "Wed 11/18 14:00" 113 and "Mon 11/23 07:00–14:00" 151 with the cell padding.
-    expect(w).toMatchObject({ load: 110, status: 152, customer: 100, driver: 100, pickup: 114, delivery: 154, rate: 98 });
+    // Rate (exploratory fix A2-2): "$12,345.67" at 13 px is 72.5 px in a browser (Chromium, system font, tabular numerals);
+    // as the last default column its cell pads 8 + 18 px, so 98.5 px: 99, the minimum that does not cut it.
+    expect(w).toMatchObject({ load: 110, status: 152, customer: 100, driver: 100, pickup: 114, delivery: 154, rate: 99 });
     const shown = loadColumns().filter((c) => !c.defaultHidden);
     const sum = shown.reduce((n, c) => n + (c.width ?? 0), 0) + 98;
     expect(shown.every((c) => typeof c.width === "number")).toBe(true);
@@ -113,10 +134,19 @@ describe("loadColumns", () => {
   });
 
   it("CSV money is plain dollars; statuses are their labels", () => {
-    expect(col("rate").csv!(row)).toBe("6500.00");
-    expect(col("rate").csv!({ ...row, total_cents: 5 })).toBe("0.05");
+    expect(csvOf(loadColumns(), row)).toMatchObject({ Linehaul: "6500.00", Total: "6500.00" });
+    expect(csvOf(loadColumns(), { ...row, total_cents: 5, linehaul_cents: 3 })).toMatchObject({ Linehaul: "0.03", Total: "0.05" });
     expect(col("status").csv!(row)).toBe("En route to receiver");
     expect(col("billing").csv!(row)).toBe("Not ready");
+  });
+
+  it("never rounds the rate: whole dollars without decimals, anything else with its cents (exploratory fix A2-2)", () => {
+    expect(text(col("rate"), { ...row, total_cents: 90050, loaded_mi: null })).toBe("$900.50");
+    expect(text(col("rate"), { ...row, total_cents: 1234567, loaded_mi: null })).toBe("$12,345.67");
+    expect(text(col("rate"), { ...row, total_cents: 185000, loaded_mi: null })).toBe("$1,850");
+    // The export was already exact.
+    expect(csvOf(loadColumns(), { ...row, total_cents: 90050 })).toMatchObject({ Total: "900.50" });
+    expect(csvOf(loadColumns(), { ...row, total_cents: -90050 })).toMatchObject({ Total: "-900.50" });
   });
 
   it("keeps detention out of the rate per mile", () => {
@@ -127,7 +157,7 @@ describe("loadColumns", () => {
   it("driver and truck, or a dash; loaded miles with est. when estimated", () => {
     expect(text(col("driver"), row)).toBe("Marcus Hill1041");
     expect(text(col("driver"), { ...row, driver_name: null, truck_unit: null })).toBe("—");
-    expect(col("driver").csv!({ ...row, driver_name: null, truck_unit: null })).toBe("");
+    expect(csvOf(loadColumns(), { ...row, driver_name: null, truck_unit: null, trailer_unit: null })).toMatchObject({ Driver: "", Truck: "", Trailer: "" });
     expect(text(col("miles"), { ...row, loaded_mi: 2402.4, loaded_mi_estimated: true })).toBe("2,402 mi est.");
     expect(col("miles").csv!({ ...row, loaded_mi: 2402.4 })).toBe("2402.4");
     expect(text(col("pickup"), { ...row, first_pickup_at: null, first_pickup_city: null, first_pickup_state: null, first_pickup_tz: null })).toBe("—");
@@ -144,5 +174,10 @@ describe("LoadFooter", () => {
     expect(render(<LoadFooter totals={{ count: 14, sums }} />).container.textContent).toBe("14 loads · $48,900 linehaul · $52,300 total · 6,210 loaded mi");
     expect(render(<LoadFooter totals={{ count: 1, sums: { linehaulCents: 0, totalCents: 0, loadedMi: 0 } }} />).container.textContent).toBe("1 load · $0 linehaul · $0 total · 0 loaded mi");
     expect(render(<LoadFooter totals={{ count: 14201, sums: null }} />).container.textContent).toBe("14,201 loads");
+  });
+
+  it("never rounds the sums (exploratory fix A2-2)", () => {
+    const sums = { linehaulCents: 240050, totalCents: 1234567, loadedMi: 10 };
+    expect(render(<LoadFooter totals={{ count: 2, sums }} />).container.textContent).toBe("2 loads · $2,400.50 linehaul · $12,345.67 total · 10 loaded mi");
   });
 });

@@ -81,7 +81,6 @@ function dollarsCsv(cents: number): string {
   return `${cents < 0 ? "-" : ""}${Math.trunc(abs / 100)}.${String(abs % 100).padStart(2, "0")}`;
 }
 
-const driverCsv = (l: LoadListRow) => [l.driver_name, l.truck_unit].filter(Boolean).join(" · ");
 const dispatcherText = (l: LoadListRow) => memberReferenceName(l.dispatcher_member_id, l.dispatcher_name);
 const typeText = (l: LoadListRow) => LOAD_TYPES.find((t) => t.value === l.load_type)?.label ?? l.load_type;
 
@@ -106,7 +105,12 @@ export function loadColumns(extensions: readonly LoadColumnExtension[] = []): Co
       width: 100,
       sortable: true,
       cell: (l) => (l.driver_name || l.truck_unit ? <Lines main={l.driver_name ?? dash} sub={l.truck_unit} /> : dash),
-      csv: driverCsv,
+      // The CSV keeps the crew apart, one column each (exploratory fix A2-4).
+      csvColumns: [
+        { header: "Driver", csv: (l) => l.driver_name ?? "" },
+        { header: "Truck", csv: (l) => l.truck_unit ?? "" },
+        { header: "Trailer", csv: (l) => l.trailer_unit ?? "" },
+      ],
     },
     {
       key: "pickup",
@@ -132,11 +136,16 @@ export function loadColumns(extensions: readonly LoadColumnExtension[] = []): Co
     {
       key: "rate",
       header: "Rate",
-      width: 98,
+      // 99: "$12,345.67" is 72.5 px at 13 px plus the last column's 8 + 18 px padding (exploratory fix A2-2).
+      width: 99,
       align: "right",
       sortable: true,
-      cell: (l) => <Lines main={formatCents(l.total_cents, { cents: false })} sub={loadRatePerMile(l)} />,
-      csv: (l) => dollarsCsv(l.total_cents),
+      cell: (l) => <Lines main={formatCents(l.total_cents, { cents: "if_any" })} sub={loadRatePerMile(l)} />,
+      // The CSV has linehaul and total apart, exact (exploratory fix A2-4).
+      csvColumns: [
+        { header: "Linehaul", csv: (l) => dollarsCsv(l.linehaul_cents) },
+        { header: "Total", csv: (l) => dollarsCsv(l.total_cents) },
+      ],
     },
     { key: "reference", header: "Reference", width: 100, defaultHidden: true, cell: (l) => l.customer_ref ?? dash, csv: (l) => l.customer_ref ?? "" },
     {

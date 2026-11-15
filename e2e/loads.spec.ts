@@ -280,7 +280,7 @@ function parseFooter(text: string): Footer {
 /** The footer line the seeded loads of a tab give, as the list formats it. */
 function seededFooter(loads: Seeded[]): string {
   const sum = (f: (l: Seeded) => number) => loads.reduce((a, l) => a + f(l), 0);
-  return `${loads.length} ${loads.length === 1 ? "load" : "loads"} · ${formatCents(sum((l) => l.linehaulCents), { cents: false })} linehaul · ${formatCents(sum((l) => l.totalCents), { cents: false })} total · ${formatMiles(sum((l) => l.loadedTenths) / 10)} loaded mi`;
+  return `${loads.length} ${loads.length === 1 ? "load" : "loads"} · ${formatCents(sum((l) => l.linehaulCents), { cents: "if_any" })} linehaul · ${formatCents(sum((l) => l.totalCents), { cents: "if_any" })} total · ${formatMiles(sum((l) => l.loadedTenths) / 10)} loaded mi`;
 }
 
 /** The prefix of every reference a test of this suite gives a load it creates (unique("e2e-…").toUpperCase()). */
@@ -531,6 +531,12 @@ test.describe("the dispatcher (edit on loads)", () => {
     const customer = csv[0].indexOf("Customer");
     expect(customer).toBeGreaterThanOrEqual(0);
     expect(csv.slice(1).every((r) => r[customer] === "TQL")).toBe(true);
+    // The crew and the money in columns of their own (exploratory fix A2-4); exact dollars with cents.
+    for (const h of ["Driver", "Truck", "Trailer", "Linehaul", "Total"]) expect(csv[0], h).toContain(h);
+    expect(csv[0]).not.toContain("Driver · Truck");
+    expect(csv[0]).not.toContain("Rate");
+    const linehaul = csv[0].indexOf("Linehaul");
+    expect(csv.slice(1).every((r) => /^-?\d+\.\d{2}$/.test(r[linehaul]))).toBe(true);
   });
 });
 
@@ -560,7 +566,8 @@ test("a time is never shown without its date: the list's pickups, a card's stops
   await openLoad(page, FIVE_STOP.ref);
   await expect(stopRow(page, FIVE_STOP.stops[0].place)).toContainText(new RegExp(`Arrived ${DAY_TIME}`));
   await expect(stopRow(page, FIVE_STOP.stops.at(-1)!.place)).toContainText(new RegExp(`Appointment ${DAY_TIME}`));
-  await expect(historyItems(page).first()).toContainText(new RegExp(` · ${DAY_TIME} · `));
+  // A card that shows more than one zone names the zone after each time ("Wed 11/18 07:00 EST"; exploratory fix A2-1).
+  await expect(historyItems(page).first()).toContainText(new RegExp(` · ${DAY_TIME}(?: [A-Z]{2,4})? · `));
 });
 
 test("the load form's driver picker marks a driver who is not active and lists him after the active ones; the field keeps the mark", async ({ page }) => {

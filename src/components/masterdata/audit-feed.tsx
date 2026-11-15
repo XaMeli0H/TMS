@@ -67,6 +67,8 @@ async function refNames(supabase: Supabase, organizationId: string, keys: string
  * the load's status history: a current or former member by name, a platform
  * admin outside the room as "Platform support". Every line is built by the
  * total functions of src/lib/audit/feed.ts: a malformed row is a plain line.
+ * `zoneLabels`: the record's card shows times in more than one zone, so each
+ * time here carries the room zone's short name ("Sat 11/14 18:54 EST").
  */
 export async function AuditFeed({
   organizationId,
@@ -74,12 +76,14 @@ export async function AuditFeed({
   entityId,
   tz,
   fields,
+  zoneLabels = false,
 }: {
   organizationId: string;
   entityType: string;
   entityId: string;
   tz: string;
   fields?: FieldLabels;
+  zoneLabels?: boolean;
 }) {
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("audit_entity_feed", { p_org: organizationId, p_entity_type: entityType, p_entity_id: entityId, p_limit: LIMIT });
@@ -102,7 +106,7 @@ export async function AuditFeed({
               <span key={i}>{l}</span>
             ))}
             <span className="num text-secondary text-muted">
-              {e.actor_name || "Unknown user"} · {formatDateTime(e.created_at, tz)}
+              {e.actor_name || "Unknown user"} · {formatDateTime(e.created_at, tz, undefined, { zone: zoneLabels })}
             </span>
           </li>
         ))}
