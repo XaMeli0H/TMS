@@ -10,7 +10,7 @@ import { TopBar } from "@/components/shell/top-bar";
 import { EmptyState } from "@/components/ui/empty-state";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
-import { selectedRoute, selectedTrip } from "@/lib/dispatch/live-model";
+import { selectedRoute, selectedTrip, type LiveLayer } from "@/lib/dispatch/live-model";
 import { getLiveData, getLoadLiveInfo } from "@/lib/dispatch/live-queries";
 import { formatCents } from "@/lib/format/money";
 import { accountingSwitchedOff, billingSwitchedOff } from "@/lib/loads/card";
@@ -23,6 +23,8 @@ export const metadata: Metadata = { title: "Live map · TMS" };
 
 const PATHNAME = "/live";
 const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+/** `?layer=`: "free" and "all" name their layers; anything else is Loads. */
+const liveLayer = (v: string | undefined): LiveLayer => (v === "free" || v === "all" ? v : "loads");
 /** Choosing a load closes any open dialog. */
 const CLOSE_DIALOGS = Object.fromEntries(LOAD_DIALOG_PARAMS.map((k) => [k, null])) as Record<string, null>;
 
@@ -48,16 +50,18 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
   const organizationId = s.organization.id;
   const now = new Date();
   const data = await getLiveData(organizationId, s.timezone, now);
-  const layer = first(sp.layer) === "free" ? "free" : "loads";
+  const layer = liveLayer(first(sp.layer));
   const openId = first(sp.id) ?? null;
 
   const items = data.groups.flatMap((g) => g.items);
   const hrefFor = Object.fromEntries(items.map((it) => [it.loadId, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: it.loadId })]));
   const selected = openId ? (items.find((it) => it.loadId === openId) ?? null) : null;
-  // The Free trucks layer's list: choosing a truck (`?truck=`) centres the map on it.
-  const truckHrefFor = Object.fromEntries(data.freeTrucks.map((t) => [t.truckId, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: null, layer: "free", truck: t.truckId })]));
-  const truckId = layer === "free" ? (first(sp.truck) ?? null) : null;
-  const selectedTruckId = truckId !== null && data.freeTrucks.some((t) => t.truckId === truckId) ? truckId : null;
+  // The truck list of the Free trucks (or All trucks) layer: choosing a truck (`?truck=`) centres the map on it.
+  const truckLayer = layer === "all" ? "all" : "free";
+  const truckList = truckLayer === "all" ? data.allTrucks : data.freeTrucks;
+  const truckHrefFor = Object.fromEntries(truckList.map((t) => [t.truckId, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: null, layer: truckLayer, truck: t.truckId })]));
+  const truckId = layer !== "loads" ? (first(sp.truck) ?? null) : null;
+  const selectedTruckId = truckId !== null && truckList.some((t) => t.truckId === truckId) ? truckId : null;
 
   // The selected active load: its route from the truck's marker (none from the truck for a queued load).
   const selectedStops = selected ? (data.stopsByLoad[selected.loadId] ?? []) : [];

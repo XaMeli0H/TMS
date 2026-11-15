@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { StopEstimate } from "@/lib/dispatch/eta";
-import type { LiveModel, RouteLines } from "@/lib/dispatch/live-model";
-import { FreeTruckList } from "./free-truck-list";
+import type { LiveLayer, LiveModel, RouteLines } from "@/lib/dispatch/live-model";
+import { TruckList } from "./free-truck-list";
 import { LayerToggle } from "./layer-toggle";
 import { LiveMap } from "./live-map";
 import { RiskList } from "./risk-list";
@@ -11,19 +11,19 @@ type SearchParams = Record<string, string | string[] | undefined>;
 
 /**
  * The live screen's body (the mockup's `.scr-live`): the risk list (300px;
- * the free trucks on the Free trucks layer),
+ * the free trucks on the Free trucks layer, every truck on the All trucks layer),
  * the map with its layer bar and, for a selected active load, the trip strip;
  * the shared load card (320px) to the right when `?id=` is open.
  */
 export function LiveScreen(p: {
   model: LiveModel;
   hrefFor: Record<string, string>;
-  /** Free trucks' links (`?truck=`), keyed by truck id. */
+  /** The truck list's links (`?truck=`), keyed by truck id. */
   truckHrefFor: Record<string, string>;
   selectedId: string | null;
-  /** The chosen free truck (`?truck=`), on the Free trucks layer. */
+  /** The chosen truck (`?truck=`), on the Free trucks or All trucks layer. */
   selectedTruckId: string | null;
-  layer: "loads" | "free";
+  layer: LiveLayer;
   route: RouteLines | null;
   /** `zoneLabels`: the open card's zone decision (cardShowsZones), followed by the strip. */
   trip: { estimate: StopEstimate; stopTz: string; zoneLabels: boolean } | null;
@@ -35,7 +35,9 @@ export function LiveScreen(p: {
     <div className="flex min-h-0 flex-1">
       <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[300px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)]">
         {p.layer === "free" ? (
-          <FreeTruckList trucks={p.model.freeTrucks} hrefFor={p.truckHrefFor} selectedId={p.selectedTruckId} tz={p.tz} />
+          <TruckList trucks={p.model.freeTrucks} hrefFor={p.truckHrefFor} selectedId={p.selectedTruckId} tz={p.tz} />
+        ) : p.layer === "all" ? (
+          <TruckList title="All trucks" empty="No trucks yet." noDriver="No driver" trucks={p.model.allTrucks} hrefFor={p.truckHrefFor} selectedId={p.selectedTruckId} tz={p.tz} />
         ) : (
           <RiskList groups={p.model.groups} hrefFor={p.hrefFor} selectedId={p.selectedId} dataAt={p.model.dataAt} tz={p.tz} />
         )}

@@ -2,7 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { render, screen } from "@testing-library/react";
 import type { MapMarker } from "@/lib/dispatch/live-model";
-import { FreeTruckList } from "./free-truck-list";
+import { TruckList } from "./free-truck-list";
 import { isMarkerSelected, markerAttributes, markerClass, markerHref, markerText } from "./marker";
 
 vi.mock("next/link", () => ({
@@ -25,9 +25,9 @@ const TRUCKS = [
   { truckId: "T2", unit: "1052", driverName: null, location: null, locatedAt: null },
 ];
 
-describe("FreeTruckList", () => {
+describe("TruckList on the Free trucks layer", () => {
   it("heads 'Free trucks (N)' and names each truck: unit, driver, location and as of when; each links to its truck", () => {
-    render(<FreeTruckList trucks={TRUCKS} hrefFor={{ T1: "/live?layer=free&truck=T1", T2: "/live?layer=free&truck=T2" }} selectedId="T1" tz="America/Chicago" />);
+    render(<TruckList trucks={TRUCKS} hrefFor={{ T1: "/live?layer=free&truck=T1", T2: "/live?layer=free&truck=T2" }} selectedId="T1" tz="America/Chicago" />);
     expect(screen.getByRole("heading", { name: "Free trucks (2)" })).toBeInTheDocument();
     const links = screen.getAllByRole("link");
     expect(links.map((a) => a.getAttribute("href"))).toEqual(["/live?layer=free&truck=T1", "/live?layer=free&truck=T2"]);
@@ -39,9 +39,29 @@ describe("FreeTruckList", () => {
   });
 
   it("says so when there are none", () => {
-    render(<FreeTruckList trucks={[]} hrefFor={{}} selectedId={null} tz="America/Chicago" />);
+    render(<TruckList trucks={[]} hrefFor={{}} selectedId={null} tz="America/Chicago" />);
     expect(screen.getByRole("heading", { name: "Free trucks (0)" })).toBeInTheDocument();
     expect(screen.getByText("No free trucks right now.")).toBeInTheDocument();
+  });
+});
+
+describe("TruckList on the All trucks layer", () => {
+  it("heads 'All trucks (N)', says 'No driver' for a truck without one and 'No position yet' without a fix", () => {
+    const trucks = [...TRUCKS, { truckId: "T3", unit: "1060", driverName: null, location: "Gary, IN", locatedAt: "2026-11-16T14:58:00Z" }];
+    render(<TruckList title="All trucks" empty="No trucks yet." noDriver="No driver" trucks={trucks} hrefFor={{ T3: "/live?layer=all&truck=T3" }} selectedId="T3" tz="America/Chicago" />);
+    expect(screen.getByRole("heading", { name: "All trucks (3)" })).toBeInTheDocument();
+    const links = screen.getAllByRole("link");
+    expect(links[0]).toHaveTextContent("1041 · Marcus Hill");
+    expect(links[1]).toHaveTextContent("1052 · No driverNo position yet");
+    expect(links[2]).toHaveTextContent("1060 · No driverGary, IN · as of Mon 11/16 08:58");
+    expect(links[2]).toHaveAttribute("href", "/live?layer=all&truck=T3");
+    expect(links[2]).toHaveAttribute("aria-current", "true");
+  });
+
+  it("says so when there are none", () => {
+    render(<TruckList title="All trucks" empty="No trucks yet." noDriver="No driver" trucks={[]} hrefFor={{}} selectedId={null} tz="America/Chicago" />);
+    expect(screen.getByRole("heading", { name: "All trucks (0)" })).toBeInTheDocument();
+    expect(screen.getByText("No trucks yet.")).toBeInTheDocument();
   });
 });
 
@@ -66,5 +86,17 @@ describe("a free truck's marker", () => {
     expect(isMarkerSelected(onLoad, "L2", "T2")).toBe(true);
     expect(isMarkerSelected(onLoad, null, "T2")).toBe(false);
     expect(markerClass(free, true)).toContain("ring-4");
+  });
+});
+
+describe("a marker drawn on the All trucks layer only (neither on a load nor free)", () => {
+  const other: MapMarker = { ...free, truckId: "T3", unit: "1060", layer: "all" };
+  it("looks like a free truck's marker, in the idle tone with its unit number, and can be chosen by its truck", () => {
+    expect(markerText(other)).toBe("1060");
+    expect(markerClass(other, false)).toBe(markerClass(free, false));
+    expect(markerAttributes(other, false)).toMatchObject({ "data-tone": "idle", "data-layer": "all", "aria-label": "Truck 1041 · 0 mph" });
+    expect(markerAttributes(other, false)["aria-disabled"]).toBeUndefined();
+    expect(markerHref(other, {}, { T3: "/live?layer=all&truck=T3" })).toBe("/live?layer=all&truck=T3");
+    expect(isMarkerSelected(other, null, "T3")).toBe(true);
   });
 });

@@ -3,22 +3,31 @@
 import Link from "next/link";
 import { useRef, type KeyboardEvent, type ReactNode } from "react";
 import { cx } from "@/components/ui/cx";
-import type { FreeTruck } from "@/lib/dispatch/live-model";
+import type { TruckListItem } from "@/lib/dispatch/live-model";
 import { asOfText } from "./risk-list";
 
 /**
- * The side panel on the Free trucks layer (fix wave C-4): every free truck
- * with its unit number, its driver, where it is and as of when; each a link
- * (`?truck=`) that centres the map on it and marks it. ↑/↓ (and Home/End)
- * move between items, as in the risk list.
+ * The side panel on the Free trucks layer (fix wave C-4) and, titled "All
+ * trucks", on the All trucks layer: every truck with its unit number, its
+ * driver, where it is and as of when; each a link (`?truck=`) that centres
+ * the map on it and marks it. ↑/↓ (and Home/End) move between items, as in
+ * the risk list. The rows scroll inside the panel.
  */
-export function FreeTruckList({
+export function TruckList({
+  title = "Free trucks",
+  empty = "No free trucks right now.",
+  noDriver,
   trucks,
   hrefFor,
   selectedId,
   tz,
 }: {
-  trucks: FreeTruck[];
+  title?: string;
+  /** Said when the list is empty. */
+  empty?: string;
+  /** Said in place of the driver's name for a truck without one ("No driver"); nothing when absent. */
+  noDriver?: string;
+  trucks: TruckListItem[];
   hrefFor: Record<string, string>;
   selectedId: string | null;
   tz: string;
@@ -38,10 +47,10 @@ export function FreeTruckList({
   return (
     <div ref={root} onKeyDown={onKeyDown} className="flex min-h-0 flex-col overflow-hidden border-r border-line">
       <div className="flex items-center px-3.5 pt-3 pb-1.5">
-        <h2 className="m-0 text-[13.5px] font-[650] text-text">{`Free trucks (${trucks.length})`}</h2>
+        <h2 className="m-0 text-[13.5px] font-[650] text-text">{`${title} (${trucks.length})`}</h2>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto pb-2">
-        {trucks.length === 0 ? <p className="m-0 px-3.5 py-6 text-text2">No free trucks right now.</p> : null}
+        {trucks.length === 0 ? <p className="m-0 px-3.5 py-6 text-text2">{empty}</p> : null}
         <ul className="m-0 list-none p-0">
           {trucks.map((t) => {
             const on = t.truckId === selectedId;
@@ -57,7 +66,7 @@ export function FreeTruckList({
                 >
                   <span className="truncate">
                     <span className="num font-semibold">{t.unit}</span>
-                    {t.driverName ? <span className="text-text2">{` · ${t.driverName}`}</span> : null}
+                    {t.driverName ? <span className="text-text2">{` · ${t.driverName}`}</span> : noDriver ? <span className="text-text2">{` · ${noDriver}`}</span> : null}
                   </span>
                   <span className="num truncate text-secondary text-muted">{where}</span>
                 </Link>

@@ -39,6 +39,14 @@ export interface LiveItem {
   truckId: string | null;
 }
 
+/** The map's layers (`?layer=`): trucks on active loads, free trucks, every truck of the room. */
+export type LiveLayer = "loads" | "free" | "all";
+
+/** The markers a layer draws: its own, or every marker on the All trucks layer. */
+export function markersOn<M extends Pick<MapMarker, "layer">>(markers: readonly M[], layer: LiveLayer): M[] {
+  return layer === "all" ? [...markers] : markers.filter((m) => m.layer === layer);
+}
+
 export interface MapMarker {
   truckId: string;
   unit: string;
@@ -48,7 +56,12 @@ export interface MapMarker {
   /** The reported speed_mph, never derived from two fixes. */
   speedMph: number | null;
   tone: TripTone;
-  layer: "loads" | "free";
+  /**
+   * The narrowest layer the marker belongs to: "loads" (a truck on an active
+   * load), "free" (a free truck) or "all" (any other truck: drawn on the All
+   * trucks layer only). The All trucks layer draws every marker (markersOn).
+   */
+  layer: LiveLayer;
   loadId: string | null;
   /** The marker's title: "1041 · 64 mph · I-80 W", "· 42 min old" when stale. */
   label: string;
@@ -69,10 +82,13 @@ export interface LiveModel {
   /** The newest fix of the room (ISO), or null without any. */
   dataAt: string | null;
   /** The free trucks (spec 10а.5), by unit number: the side panel's list on the Free trucks layer. */
-  freeTrucks: FreeTruck[];
+  freeTrucks: TruckListItem[];
+  /** Every truck live_truck_list returns (any status, driver or load), by unit number: the side panel's list on the All trucks layer. */
+  allTrucks: TruckListItem[];
 }
 
-export interface FreeTruck {
+/** A row of the side panel's truck lists (Free trucks, All trucks). */
+export interface TruckListItem {
   truckId: string;
   unit: string;
   driverName: string | null;
@@ -81,6 +97,12 @@ export interface FreeTruck {
   /** The fix's time (ISO), or null without a usable fix (then there is no marker to centre on). */
   locatedAt: string | null;
 }
+
+const listItem = (t: LiveTruckRow): TruckListItem => {
+  const fix = fixOf(t);
+  return { truckId: t.truck_id, unit: t.unit_number, driverName: t.driver_name, location: fix ? t.location_label : null, locatedAt: fix?.located_at ?? null };
+};
+const byUnit = (a: TruckListItem, b: TruckListItem) => a.unit.localeCompare(b.unit, "en", { numeric: true }) || (a.truckId < b.truckId ? -1 : 1);
 
 const GROUPS: { key: RiskGroupKey; label: string }[] = [
   { key: "late", label: "Late" },
@@ -203,7 +225,8 @@ export function buildLiveModel(i: {
       }),
   })).filter((g) => (g.key !== "unknown" && g.key !== "queued") || g.items.length > 0);
 
-  // One marker per positioned truck: on an active load (its risk's tone) or free (idle).
+  // One marker per positioned truck: on an active load (its risk's tone), free
+  // (idle) or any other truck (idle, drawn on the All trucks layer only).
   // Several active loads on one truck: never a queued one (the rule of the
   // list and the card, queuedBehind; fix round 1 of stream R), then the one
   // the view names as the truck's active load, then any other; ties: the lower load number.
@@ -222,7 +245,6 @@ export function buildLiveModel(i: {
     if (!fix) continue;
     if (dataAt === null || Date.parse(fix.located_at) > Date.parse(dataAt)) dataAt = fix.located_at;
     const item = itemByTruck.get(t.truck_id);
-    if (!item && !isFreeTruck(t)) continue;
     const age = ageMin(fix.located_at, now);
     const stale = age > STALE_POSITION_MIN;
     markers.push({
@@ -233,7 +255,7 @@ export function buildLiveModel(i: {
       headingDeg: t.heading_deg,
       speedMph: t.speed_mph === null ? null : Number(t.speed_mph),
       tone: item ? item.buffer.tone : "idle",
-      layer: item ? "loads" : "free",
+      layer: item ? "loads" : isFreeTruck(t) ? "free" : "all",
       loadId: item ? item.loadId : null,
       label: markerLabel(t.unit_number, t.speed_mph, t.location_label, stale ? age : null),
       stale,
@@ -252,10 +274,8 @@ export function buildLiveModel(i: {
     groups,
     markers,
     dataAt,
-    freeTrucks: i.trucks
-      .filter(isFreeTruck)
-      .map((t) => ({ truckId: t.truck_id, unit: t.unit_number, driverName: t.driver_name, location: fixOf(t) ? t.location_label : null, locatedAt: fixOf(t)?.located_at ?? null }))
-      .sort((a, b) => a.unit.localeCompare(b.unit, "en", { numeric: true }) || (a.truckId < b.truckId ? -1 : 1)),
+    freeTrucks: i.trucks.filter(isFreeTruck).map(listItem).sort(byUnit),
+    allTrucks: i.trucks.map(listItem).sort(byUnit),
   };
 }
 

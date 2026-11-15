@@ -10,13 +10,16 @@ export function markerName(m: MapMarker): string {
   return `Truck ${m.label}${m.layer === "free" ? " · free" : ""}`;
 }
 
+/** A truck not on a load (free, or any other truck on the All trucks layer): drawn as a truck marker, chosen by its truck. */
+const isTruckMarker = (m: MapMarker) => m.layer !== "loads";
+
 /**
- * A load's marker is a dot toned by risk. A free truck's marker is a truck
- * marker in the neutral tone that carries its unit number (markerText), not a
- * faint dot (fix wave C-4).
+ * A load's marker is a dot toned by risk. A free truck's marker (and any
+ * other truck's on the All trucks layer) is a truck marker in the neutral
+ * tone that carries its unit number (markerText), not a faint dot (fix wave C-4).
  */
 export function markerClass(m: MapMarker, selected: boolean): string {
-  const free = m.layer === "free";
+  const free = isTruckMarker(m);
   return [
     "block rounded-pill border-2 shadow-pop focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-selbar",
     free ? "border-text2 bg-raised px-1.5 py-px text-[11px] leading-[14px] font-semibold text-text whitespace-nowrap" : `border-map-land p-0 ${TONE[m.tone]}`,
@@ -28,9 +31,9 @@ export function markerClass(m: MapMarker, selected: boolean): string {
     .join(" ");
 }
 
-/** The text inside the marker: a free truck's unit number; nothing on a load's dot. */
+/** The text inside the marker: a truck marker's unit number; nothing on a load's dot. */
 export function markerText(m: MapMarker): string {
-  return m.layer === "free" ? m.unit : "";
+  return isTruckMarker(m) ? m.unit : "";
 }
 
 /** Whether the marker is the chosen one: its load, or (a free truck) the truck itself. */
@@ -55,6 +58,6 @@ export function markerAttributes(m: MapMarker, selected: boolean): Record<string
     "aria-label": markerName(m),
     "aria-pressed": selected ? "true" : "false",
   };
-  if (!m.loadId && m.layer !== "free") a["aria-disabled"] = "true";
+  if (!m.loadId && !isTruckMarker(m)) a["aria-disabled"] = "true";
   return a;
 }

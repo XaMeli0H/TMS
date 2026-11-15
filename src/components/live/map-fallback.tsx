@@ -2,8 +2,8 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { MapMarker, RouteLines } from "@/lib/dispatch/live-model";
-import { schematicLayout } from "@/lib/dispatch/live-model";
+import type { LiveLayer, MapMarker, RouteLines } from "@/lib/dispatch/live-model";
+import { markersOn, schematicLayout } from "@/lib/dispatch/live-model";
 import { isMarkerSelected, markerAttributes, markerClass, markerHref, markerText } from "./marker";
 
 const TEXT = {
@@ -34,10 +34,10 @@ const SIDE = 40;
 export function MapFallback(p: {
   markers: MapMarker[];
   route: RouteLines | null;
-  layer: "loads" | "free";
+  layer: LiveLayer;
   selectedLoadId: string | null;
   hrefFor: Record<string, string>;
-  /** Free trucks' links (`?truck=`), keyed by truck id. */
+  /** The truck list's links (`?truck=`), keyed by truck id. */
   truckHrefFor?: Record<string, string>;
   selectedTruckId?: string | null;
   reason: "offline" | "tiles" | "webgl";
@@ -57,7 +57,7 @@ export function MapFallback(p: {
     return () => ro.disconnect();
   }, []);
 
-  const shown = p.markers.filter((m) => m.layer === p.layer);
+  const shown = markersOn(p.markers, p.layer);
   const route = p.route;
   const routePts = route ? [...route.travelled, ...route.remaining, ...(route.destination ? [route.destination] : [])] : [];
   const all = [...shown.map((m) => ({ lat: m.lat, lng: m.lng })), ...routePts.map(([lng, lat]) => ({ lat, lng }))];

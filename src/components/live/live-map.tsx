@@ -22,7 +22,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import type { GeoJSONSource, Map as MapLibreMap, Marker } from "maplibre-gl";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import type { MapMarker, RouteLines } from "@/lib/dispatch/live-model";
+import { markersOn, type LiveLayer, type MapMarker, type RouteLines } from "@/lib/dispatch/live-model";
 import { answerMissingImage, MAP_STYLES, type MapTheme } from "@/lib/dispatch/map-style";
 import { LIVE_REFRESH_EVENT } from "./events";
 import { MapFallback } from "./map-fallback";
@@ -42,12 +42,12 @@ const RETRY_MS = 5 * 60_000;
 type Props = {
   markers: MapMarker[];
   route: RouteLines | null;
-  layer: "loads" | "free";
+  layer: LiveLayer;
   selectedLoadId: string | null;
   hrefFor: Record<string, string>;
-  /** Free trucks' links (`?truck=`), keyed by truck id. */
+  /** The truck list's links (`?truck=`), keyed by truck id. */
   truckHrefFor?: Record<string, string>;
-  /** The chosen free truck: marked, and the map is centred on it. */
+  /** The chosen truck (Free trucks or All trucks layer): marked, and the map is centred on it. */
   selectedTruckId?: string | null;
 };
 
@@ -263,7 +263,7 @@ export function LiveMap(p: Props): ReactNode {
   useEffect(() => {
     const c = current.current;
     if (!c || fallback) return;
-    const shown = p.markers.filter((m) => m.layer === p.layer);
+    const shown = markersOn(p.markers, p.layer);
     const keep = new Set<string>();
     for (const m of shown) {
       keep.add(m.truckId);
@@ -310,7 +310,7 @@ export function LiveMap(p: Props): ReactNode {
     }
   }, [p.markers, p.layer, p.selectedLoadId, p.selectedTruckId, ready, fallback]);
 
-  // A chosen free truck: the map centres on it (once per choice; a refresh keeps the user's view).
+  // A chosen truck: the map centres on it (once per choice; a refresh keeps the user's view).
   const centredOn = useRef<string | null>(null);
   useEffect(() => {
     const c = current.current;

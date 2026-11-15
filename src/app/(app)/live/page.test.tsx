@@ -3,6 +3,7 @@
 // the /loads card does (pinned in src/app/(app)/loads/page.test.tsx).
 import { isValidElement, type ReactNode } from "react";
 import { render, screen } from "@testing-library/react";
+import { LiveScreen } from "@/components/live/live-screen";
 import { LoadCard } from "@/components/loads/load-card";
 import { LoadNotFound } from "@/components/loads/load-not-found";
 import { getLoadDetail } from "@/lib/loads/queries";
@@ -126,4 +127,24 @@ describe("LivePage: a selected load that cannot be shown", () => {
       expect(screen.getByRole("link", { name: "Close" })).toHaveAttribute("href", "/live?layer=loads");
     });
   }
+});
+
+describe("LivePage: ?layer=", () => {
+  const layerOf = async (layer?: string) => {
+    const screenEl = find(await LivePage({ searchParams: Promise.resolve(layer === undefined ? {} : { layer, truck: "T1" }) }), LiveScreen);
+    return (screenEl!.props as { layer: string; selectedTruckId: string | null }).layer;
+  };
+
+  it("selects the All trucks layer for 'all', Free trucks for 'free', Loads otherwise", async () => {
+    expect(await layerOf("all")).toBe("all");
+    expect(await layerOf("free")).toBe("free");
+    expect(await layerOf("loads")).toBe("loads");
+    expect(await layerOf("bogus")).toBe("loads");
+    expect(await layerOf()).toBe("loads");
+  });
+
+  it("ignores a ?truck= that the room's list does not have", async () => {
+    const screenEl = find(await LivePage({ searchParams: Promise.resolve({ layer: "all", truck: "T1" }) }), LiveScreen);
+    expect((screenEl!.props as { selectedTruckId: string | null }).selectedTruckId).toBeNull();
+  });
 });

@@ -1,6 +1,6 @@
 import type { DriverHos, LiveTruckRow, LoadListRow, LoadStopView, TruckPosition } from "@/types/database";
 import { estimateStop } from "./eta";
-import { buildLiveModel, routeLines, schematicLayout, selectedRoute, selectedTrip, type LiveItem, type LiveModel, type MapMarker } from "./live-model";
+import { buildLiveModel, markersOn, routeLines, schematicLayout, selectedRoute, selectedTrip, type LiveItem, type LiveModel, type MapMarker } from "./live-model";
 
 /**
  * buildLiveModel with the truck_positions and driver_hos rows these fixtures
@@ -236,12 +236,47 @@ describe("buildLiveModel", () => {
     ];
     const m = model({ now: NOW, loads: [], stops: [], trucks, linehaulWeekCents: 0 });
     expect(m.kpis.freeTrucks).toBe(3);
-    expect(m.markers.map((k) => k.unit)).toEqual(["101", "105"]);
-    expect(m.markers[0]).toMatchObject({ stale: true, label: "101 · 0 mph · I-39 N · 42 min old" });
-    expect(m.markers[1].stale).toBe(false);
+    const shown = markersOn(m.markers, "free");
+    expect(shown.map((k) => k.unit)).toEqual(["101", "105"]);
+    expect(shown[0]).toMatchObject({ stale: true, label: "101 · 0 mph · I-39 N · 42 min old" });
+    expect(shown[1].stale).toBe(false);
+    // Neither free nor on a load: on the All trucks layer only (the 0,0 fix has no marker anywhere).
+    expect(markersOn(m.markers, "loads")).toEqual([]);
+    expect(m.markers.filter((k) => k.layer === "all").map((k) => k.unit)).toEqual(["102", "103"]);
     expect(m.dataAt).toBe(at(-3));
     expect(m.groups.map((g) => g.items.length)).toEqual([0, 0, 0]);
     expect(model({ now: NOW, loads: [], stops: [], trucks: [], linehaulWeekCents: 0 }).dataAt).toBeNull();
+  });
+
+  it("all trucks layer: every positioned truck gets a marker, loads keep their tone, the rest are idle; loads and free layers unchanged", () => {
+    const m = fixture();
+    const loadsBefore = markersOn(m.markers, "loads").map((k) => k.unit);
+    const freeBefore = markersOn(m.markers, "free").map((k) => k.unit);
+    // A Samsara truck: positioned, no driver, no load, any status.
+    const bare = truck(11, { driver_id: null, driver_name: null, active_load_id: null, truck_status: "inactive", hos_captured_at: null, location_label: "Gary, IN" });
+    const unfixed = truck(12, { driver_id: null, driver_name: null, active_load_id: null, lat: null, lng: null, located_at: null });
+    const loads = [load(1), load(2), load(3), load(4), load(5), load(6), load(7)];
+    const n = model({
+      now: NOW,
+      loads,
+      stops: [...trip("L1", at(-30)), ...[2, 3, 4, 5, 6].flatMap((k) => trip(`L${k}`, endFor(k === 3 ? -20 : 120))), ...trip("L7", endFor(300))],
+      trucks: [truck(1), truck(2), truck(3), truck(4), truck(5), truck(6), truck(7, { lat: null, lng: null, located_at: null }), free(8), free(9), bare, unfixed],
+      linehaulWeekCents: 0,
+    });
+    const byUnit = Object.fromEntries(n.markers.map((k) => [k.unit, k]));
+    expect(byUnit["1011"]).toMatchObject({ tone: "idle", layer: "all", loadId: null, label: "1011 · 61 mph · Gary, IN" });
+    expect(byUnit["1012"]).toBeUndefined();
+    expect(byUnit["101"]).toMatchObject({ tone: "bad", layer: "loads" });
+    expect(markersOn(n.markers, "all").map((k) => k.unit).sort()).toEqual(["101", "1011", "102", "103", "104", "105", "106", "108", "109"]);
+    // The narrower layers never draw the bare truck.
+    expect(markersOn(n.markers, "loads").map((k) => k.unit)).toEqual(loadsBefore);
+    expect(markersOn(n.markers, "free").map((k) => k.unit)).toEqual(freeBefore);
+    expect(n.kpis.freeTrucks).toBe(2);
+    // The list: every truck, by unit; one without a fix is listed with no location.
+    expect(n.allTrucks.map((t) => t.unit)).toEqual(["101", "102", "103", "104", "105", "106", "107", "108", "109", "1011", "1012"]);
+    expect(n.allTrucks.find((t) => t.unit === "1011")).toEqual({ truckId: "T11", unit: "1011", driverName: null, location: "Gary, IN", locatedAt: at(0) });
+    expect(n.allTrucks.find((t) => t.unit === "1012")).toMatchObject({ location: null, locatedAt: null });
+    expect(model({ now: NOW, loads: [], stops: [], trucks: [], linehaulWeekCents: 0 }).allTrucks).toEqual([]);
   });
 
   it("free trucks for the side panel (fix wave C-4): unit, driver, location and fix time, by unit; none is an empty list", () => {
