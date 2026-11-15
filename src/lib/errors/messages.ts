@@ -230,6 +230,22 @@ const MESSAGES: Record<string, string> = {
   paper_on_file: "This paper is already on file for them. Edit that one instead.",
   load_number_unknown: "No load with this number in your company.",
   // ── end Safety ──
+  // ── Maintenance (Phase 8): repair orders (migration 0013, src/lib/maintenance/) ──
+  repair_no_next_step: "There is no next step for this repair order. Reload to see it.",
+  scheduled_date_required: "Enter the planned date first.",
+  completed_date_required: "Enter the date the work was completed.",
+  completed_date_in_future: "The completion date can't be after today.",
+  completed_date_before_report: "The completion date can't be before the problem was reported.",
+  cost_required: "Enter the cost. Use 0 if there was none.",
+  note_too_long: "Keep the note under 500 characters.",
+  cannot_cancel: "This repair order is already completed or cancelled.",
+  repair_closed: "This repair order is closed. Only the costs, vendor, invoice and notes of a completed one can change.",
+  unit_archived: "This unit is archived. Restore it to report a problem.",
+  reported_date_invalid: "The reported date can't be after today.",
+  odometer_truck_only: "Only a truck has an odometer.",
+  unit_required: "Choose a truck or trailer.",
+  // no_previous_step, note_required, stale_record, not_found, invalid_money, out_of_range: defined above.
+  // ── end Maintenance ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

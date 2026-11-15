@@ -7,6 +7,7 @@ import { seedDocumentsStep } from "./seed-steps/documents";
 import { seedFoundation } from "./seed-steps/foundation";
 import { seedInvoicesStep } from "./seed-steps/invoices";
 import { seedLoadsStep } from "./seed-steps/loads";
+import { seedMaintenanceStep } from "./seed-steps/maintenance";
 import { seedMasterDataStep } from "./seed-steps/master-data";
 import { seedSafetyStep } from "./seed-steps/safety"; // Safety (Phase 7)
 import { seedTelematicsStep } from "./seed-steps/telematics";
@@ -20,6 +21,8 @@ async function main() {
   await seedDocumentsStep(seed, foundation, loads);
   await seedInvoicesStep(seed, foundation, loads);
   await seedSafetyStep(seed, foundation); // Safety (Phase 7)
+  // Maintenance (Phase 8): repair orders in every state.
+  await seedMaintenanceStep(seed, foundation);
   console.log(seed.summary());
 }
 

@@ -55,7 +55,8 @@ export const MODULES: readonly ModuleDef[] = [
   { key: "payroll", label: "Payroll", group: "backOffice", href: "/payroll", icon: "wallet", built: false },
   // Phase 7 (Safety): expirations of every dated paper, compliance items and the accident log.
   { key: "safety", label: "Safety", group: "backOffice", href: "/safety", icon: "shield", built: true },
-  { key: "maintenance", label: "Maintenance", group: "backOffice", href: "/maintenance", icon: "wrench", built: false },
+  // ── Maintenance (Phase 8): the Maintenance screen (repair orders of trucks and trailers) ──
+  { key: "maintenance", label: "Maintenance", group: "backOffice", href: "/maintenance", icon: "wrench", built: true },
   // Phase 6: the Reports screen (delivered loads of a period: indicators, trend, breakdowns).
   { key: "reports", label: "Reports", group: "backOffice", href: "/reports", icon: "chart", built: true },
   { key: "admin", label: "Settings", group: "settings", href: null, icon: "settings", built: false },

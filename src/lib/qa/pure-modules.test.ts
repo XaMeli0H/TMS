@@ -43,6 +43,12 @@ const EXTRA_PURE = [
   "src/lib/reports/csv.ts",
   // Safety (Phase 7): the expirations' states and tabs (the seed, the e2e and the columns import them; queries.ts is server only).
   "src/lib/safety/expirations.ts",
+  // ── Maintenance (Phase 8): the screen's URL state, CSV, state rule and codes (client components and the seed import them; queries.ts is server only) ──
+  "src/lib/maintenance/screen.ts",
+  "src/lib/maintenance/csv.ts",
+  "src/lib/maintenance/status-machine.ts",
+  "src/lib/maintenance/db-errors.ts",
+  // ── end Maintenance ──
 ];
 /** Files of src/lib/loads that are server-only by design. */
 const LOADS_SERVER_ONLY = new Set(["queries.ts", "totals.ts"]);

@@ -604,7 +604,8 @@ let exitCode = 0;
 /** Removes this run's room and user, or (with nulls) every leftover `qa-parity` room and auth user of an interrupted run. */
 const cleanup = async (orgId: string | null, userId: string | null) => {
   const rooms = orgId ? [orgId] : (must(await svc.from("organizations").select("id").like("name", `${PREFIX} %`), "list rooms") as { id: string }[]).map((r) => r.id);
-  for (const T of ["invoice_lines", "invoices", "accounting_settings", "load_status_events", "load_documents", "load_charges", "load_stops", "loads", "equipment_assignments", "drivers", "trucks", "trailers", "places", "customers"]) {
+  // Maintenance (Phase 8): repair orders name trucks and trailers, so they (history first) go before the units.
+  for (const T of ["repair_order_events", "repair_orders", "repair_order_number_counters", "invoice_lines", "invoices", "accounting_settings", "load_status_events", "load_documents", "load_charges", "load_stops", "loads", "equipment_assignments", "drivers", "trucks", "trailers", "places", "customers"]) {
     if (rooms.length) must(await svc.from(T).delete().in("organization_id", rooms), `clean ${T}`);
   }
   if (rooms.length) must(await svc.from("organizations").delete().in("id", rooms), "delete rooms");

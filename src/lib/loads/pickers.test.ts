@@ -243,3 +243,11 @@ describe("Safety papers in the pickers", () => {
   });
 });
 // ── end Safety ──
+// ── Maintenance (Phase 8): load_form_options' in_repair ──
+describe("unitOption: an open repair", () => {
+  it("is marked last, after the status, papers and other load", () => {
+    expect(unitOption({ id: "1", unit_number: "1036", holder_name: "Kevin Brandt", in_repair: true }).label).toBe("1036 · in repair");
+    expect(unitOption({ id: "1", unit_number: "1041", holder_name: null, status: "needs_repair", expired: ["inspection"], in_repair: true }).label).toBe("1041 · needs repair · inspection expired · in repair");
+    expect(unitOption({ id: "1", unit_number: "1036", holder_name: null, in_repair: false }).label).toBe("1036");
+  });
+});

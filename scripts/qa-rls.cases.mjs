@@ -41,6 +41,10 @@ export const OWNER_RIGHTS_VIEWS = {
   compliance_expirations: { reason: "a safety viewer sees every dated paper with its driver's or unit's name without the drivers, trucks or trailers right; gated on module_org_ids('safety')", qaCase: "safetyViewsCase" },
   accident_list: { reason: "a safety viewer sees an accident's driver, units and load by name without those modules' rights; gated on module_org_ids('safety')", qaCase: "safetyViewsCase" },
   // ── end Safety ──
+  // ── Maintenance (Phase 8) ──
+  repair_order_list: { reason: "a maintenance viewer sees each repair order's truck or trailer number without the trucks or trailers right; gated on module_org_ids('maintenance')", qaCase: "repairViewsCase" },
+  repair_order_event_list: { reason: "a repair order's history with the names of current and former members; gated on module_org_ids('maintenance')", qaCase: "repairViewsCase" },
+  // ── end Maintenance ──
 };
 
 export const CASES = [
@@ -187,6 +191,12 @@ export const CASES = [
   { table: "accidents", module: "safety", custom: safetyViewsCase, sweep: true },
   { table: "compliance_items", module: "safety", custom: safetyCrewPapersCase },
   // ── end Safety ──
+  // ── Maintenance (Phase 8): repair orders (last: sweep() walks the cases in reverse, so history goes before repair orders, repair orders before units) ──
+  { table: "repair_order_number_counters", module: "maintenance", custom: repairCountersCase, sweep: true },
+  { table: "repair_orders", module: "maintenance", prepare: loadFixtures, insertRow: repairRow, patch: { notes: "qa" } },
+  { table: "repair_orders", module: "maintenance", custom: repairFunctionsCase, sweep: true },
+  { table: "repair_order_events", module: "maintenance", custom: repairViewsCase, sweep: true },
+  // ── end Maintenance ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -572,6 +582,10 @@ const AUDIT_FAMILIES = [
   // Safety (Phase 7): src/lib/actions/safety.ts.
   { entity: "compliance_item", action: "update", module: "safety" },
   { entity: "accident", action: "close", module: "safety" },
+  // Maintenance (Phase 8): repair orders (src/lib/actions/maintenance.ts).
+  { entity: "repair_order", action: "create", module: "maintenance" },
+  { entity: "repair_order", action: "advance", module: "maintenance" },
+  { entity: "repair_order", action: "cancel", module: "maintenance" },
 ];
 /** A refusal whose message is exactly the stable code `want`. */
 function auditRefused(res, want) {
@@ -3460,12 +3474,16 @@ async function loadWorkflowCase(ctx) {
       const added = [
         "compliance_expired", // Safety (Phase 7)
       ];
-      const want = (base) => [...base.split(","), ...added].sort().join(",");
+      // Keys later phases add to the truck and trailer options only.
+      const unitAdded = [
+        "in_repair", // Maintenance (Phase 8)
+      ];
+      const want = (base, more = []) => [...base.split(","), ...added, ...more].sort().join(",");
       if (o.drivers.find((x) => x.id === d)?.status !== "suspended" || o.trucks.find((x) => x.id === t)?.status !== "needs_repair" || o.trailers.find((x) => x.id === r)?.status !== "out_of_service") throw new Error("status missing");
       if (o.drivers.find((x) => x.id === fx.drivers[0])?.status !== "active") throw new Error("active driver");
       if (keys(o.drivers[0]) !== want("busy,driver_number,expired,id,name,status,trailer_id,truck_id")) throw new Error(`driver keys ${keys(o.drivers[0])}`);
-      if (keys(o.trucks[0]) !== want("busy,expired,holder_name,id,last_drop,status,unit_number")) throw new Error(`truck keys ${keys(o.trucks[0])}`);
-      if (keys(o.trailers[0]) !== want("busy,expired,holder_name,id,status,unit_number")) throw new Error(`trailer keys ${keys(o.trailers[0])}`);
+      if (keys(o.trucks[0]) !== want("busy,expired,holder_name,id,last_drop,status,unit_number", unitAdded)) throw new Error(`truck keys ${keys(o.trucks[0])}`);
+      if (keys(o.trailers[0]) !== want("busy,expired,holder_name,id,status,unit_number", unitAdded)) throw new Error(`trailer keys ${keys(o.trailers[0])}`);
     } finally {
       await svc.from("drivers").delete().eq("id", d);
       await svc.from("trucks").delete().eq("id", t);
@@ -6588,3 +6606,210 @@ async function safetyCrewPapersCase(ctx) {
   void B;
 }
 // ── end Safety ──
+// ── Maintenance (Phase 8): repair orders (migration 0013) ──
+// The generic matrix covers repair_orders' rights (read with maintenance view,
+// write with maintenance edit, no move to another room). These cases cover
+// the rest: the counters are the database's alone; the state moves only
+// through the three functions, which agree with src/lib/maintenance/
+// status-machine.ts (scripts/qa-maintenance-parity.ts compares them step by
+// step); the history is written by the trigger with the actor; the views are
+// gated per room; the loads screens see a unit's open repair.
+
+/** A repair order of room A's loadFixtures truck, written by `db` (owner A): reported today unless given. */
+function repairRow(orgId) {
+  return { organization_id: orgId, unit_type: "truck", truck_id: loadFx[orgId].truck, problem: "QA brake chamber leak", reported_on: accToday() };
+}
+const roRow = async (ctx, id) => loadMust(await ctx.svc.from("repair_orders").select("*").eq("id", id).single(), "read repair order");
+const roNew = async (ctx, db, org, row) =>
+  ltOk(await db.from("repair_orders").insert({ organization_id: org, unit_type: "truck", problem: "QA repair", reported_on: accToday(), ...row }).select("id").single(), "insert repair order").id;
+const roCall = async (ctx, db, fn, org, id, extra = {}) => {
+  const { updated_at } = await roRow(ctx, id);
+  return db.rpc(fn, { p_org: org, p_id: id, p_expected_updated_at: updated_at, ...extra });
+};
+
+async function repairCountersCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, none } = ctx.expect;
+  const T = "repair_order_number_counters";
+  ok(await svc.from(T).upsert({ organization_id: A, period: "2901", last_value: 7 }));
+  await check("owner A, viewer A and the platform admin cannot read repair order counters (42501)", async () => {
+    denied(await u.ownerA.db.from(T).select("period").eq("organization_id", A));
+    denied(await u.viewerA.db.from(T).select("period").eq("organization_id", A));
+    denied(await u.platform.db.from(T).select("period").eq("organization_id", A));
+  });
+  await check("owner A cannot write counters or call next_repair_order_number (42501); the service key can", async () => {
+    denied(await u.ownerA.db.from(T).insert({ organization_id: A, period: "2902", last_value: 1 }));
+    denied(await u.ownerA.db.from(T).update({ last_value: 0 }).eq("organization_id", A).eq("period", "2901"));
+    denied(await u.ownerA.db.rpc("next_repair_order_number", { p_org: A, p_at: "2029-01-15T12:00:00Z" }));
+    const n = await svc.rpc("next_repair_order_number", { p_org: A, p_at: "2029-01-15T12:00:00Z" });
+    if (n.error || n.data !== "RO-2901-0008") throw new Error(`service number ${JSON.stringify(n)}`);
+  });
+  await check("service key cannot move a counter to room B; anon reads nothing", async () => {
+    denied(await svc.from(T).update({ organization_id: B }).eq("organization_id", A).eq("period", "2901"));
+    none(await anon.from(T).select("period"));
+  });
+}
+
+async function repairFunctionsCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const { denied, count } = ctx.expect;
+  await loadFixtures(ctx);
+  const today = accToday();
+  const truck = loadFx[A].truck;
+  let id;
+  try {
+    await check("a new repair order gets RO-YYMM-NNNN from the database, whatever is posted, and is reported", async () => {
+      id = await roNew(ctx, u.ownerA.db, A, { truck_id: truck, reported_on: "2026-01-02" });
+      const r = await roRow(ctx, id);
+      if (!/^RO-\d{4}-\d{4,}$/.test(r.ro_number) || r.status !== "reported" || r.created_by !== u.ownerA.id) throw new Error(JSON.stringify(r));
+      denied(await u.ownerA.db.from("repair_orders").insert({ organization_id: A, unit_type: "truck", truck_id: truck, problem: "x", reported_on: today, ro_number: "RO-0000-0001" }));
+      denied(await u.ownerA.db.from("repair_orders").insert({ organization_id: A, unit_type: "truck", truck_id: truck, problem: "x", reported_on: today, status: "completed" }));
+    });
+    await check("a client never writes the state, completion day, number or unit (42501)", async () => {
+      denied(await u.ownerA.db.from("repair_orders").update({ status: "scheduled" }).eq("id", id));
+      denied(await u.ownerA.db.from("repair_orders").update({ completed_on: today }).eq("id", id));
+      denied(await u.ownerA.db.from("repair_orders").update({ truck_id: loadFx[B].truck }).eq("id", id));
+      denied(await u.ownerA.db.from("repair_orders").update({ ro_number: "RO-0000-0002" }).eq("id", id));
+    });
+    await check("another room's truck, a reported day after today and an archived unit are refused", async () => {
+      denied(await u.ownerA.db.from("repair_orders").insert({ organization_id: A, unit_type: "truck", truck_id: loadFx[B].truck, problem: "x", reported_on: today }), ["23503"]);
+      ltRefused(await u.ownerA.db.from("repair_orders").insert({ organization_id: A, unit_type: "truck", truck_id: truck, problem: "x", reported_on: accToday("America/Chicago", 2) }), "reported_date_invalid");
+      const gone = loadMust(await svc.from("trailers").insert({ organization_id: A, unit_number: `QA-RO-ARCH-${Date.now() % 100000}`, archived_at: new Date().toISOString() }).select("id").single(), "archived trailer").id;
+      ltRefused(await u.ownerA.db.from("repair_orders").insert({ organization_id: A, unit_type: "trailer", trailer_id: gone, problem: "x", reported_on: today }), "unit_archived");
+    });
+    await check("rights: room B's owner and a member without maintenance get not_found; the viewer forbidden; a stale version stale_record", async () => {
+      ltRefused(await roCall(ctx, u.ownerB.db, "repair_order_advance", A, id), "not_found");
+      ltRefused(await roCall(ctx, u.memberA.db, "repair_order_advance", A, id), "not_found");
+      ltRefused(await roCall(ctx, u.viewerA.db, "repair_order_advance", A, id), "forbidden");
+      ltRefused(await u.ownerA.db.rpc("repair_order_advance", { p_org: A, p_id: id, p_expected_updated_at: "2020-01-01T00:00:00Z" }), "stale_record");
+      ltRefused(await roCall(ctx, u.ownerA.db, "repair_order_advance", B, id), "not_found");
+    });
+    await check("schedule needs a planned day; then scheduled → in service", async () => {
+      ltRefused(await roCall(ctx, u.ownerA.db, "repair_order_advance", A, id), "scheduled_date_required");
+      count(await u.ownerA.db.from("repair_orders").update({ scheduled_on: today, vendor: "QA Diesel" }, { count: "exact" }).eq("id", id), 1);
+      ltOk(await roCall(ctx, u.ownerA.db, "repair_order_advance", A, id), "schedule");
+      ltOk(await roCall(ctx, u.ownerA.db, "repair_order_advance", A, id), "start service");
+      if ((await roRow(ctx, id)).status !== "in_service") throw new Error("not in service");
+    });
+    await check("complete: a day is required, not after today, not before the report; both costs (zero counts)", async () => {
+      ltRefused(await roCall(ctx, u.ownerA.db, "repair_order_advance", A, id, { p_parts_cents: 0, p_labor_cents: 0 }), "completed_date_required");
+      ltRefused(await roCall(ctx, u.ownerA.db, "repair_order_advance", A, id, { p_completed_on: accToday("America/Chicago", 2), p_parts_cents: 0, p_labor_cents: 0 }), "completed_date_in_future");
+      ltRefused(await roCall(ctx, u.ownerA.db, "repair_order_advance", A, id, { p_completed_on: "2026-01-01", p_parts_cents: 0, p_labor_cents: 0 }), "completed_date_before_report");
+      ltRefused(await roCall(ctx, u.ownerA.db, "repair_order_advance", A, id, { p_completed_on: today, p_parts_cents: 100 }), "cost_required");
+      ltOk(await roCall(ctx, u.ownerA.db, "repair_order_advance", A, id, { p_completed_on: today, p_parts_cents: 125050, p_labor_cents: 0 }), "complete");
+      const r = await roRow(ctx, id);
+      if (r.status !== "completed" || r.completed_on !== today || r.parts_cents !== 125050 || r.labor_cents !== 0) throw new Error(JSON.stringify(r));
+      ltRefused(await roCall(ctx, u.ownerA.db, "repair_order_advance", A, id), "no_next_step");
+    });
+    await check("a completed repair order changes only its costs, vendor, invoice and notes (repair_closed)", async () => {
+      count(await u.ownerA.db.from("repair_orders").update({ labor_cents: 30000, vendor_invoice_number: "QA-77" }, { count: "exact" }).eq("id", id), 1);
+      ltRefused(await u.ownerA.db.from("repair_orders").update({ problem: "Changed" }).eq("id", id), "repair_closed");
+      denied(await u.ownerA.db.from("repair_orders").update({ labor_cents: null }).eq("id", id), ["23514"]);
+    });
+    await check("step back needs a note and clears the completion day; cancel is refused once completed", async () => {
+      ltRefused(await roCall(ctx, u.ownerA.db, "repair_order_step_back", A, id, { p_note: "  " }), "note_required");
+      ltRefused(await roCall(ctx, u.ownerA.db, "repair_order_step_back", A, id, { p_note: "x".repeat(501) }), "note_too_long");
+      ltRefused(await roCall(ctx, u.ownerA.db, "repair_order_cancel", A, id), "cannot_cancel");
+      ltOk(await roCall(ctx, u.ownerA.db, "repair_order_step_back", A, id, { p_note: "Invoice was wrong" }), "step back");
+      const r = await roRow(ctx, id);
+      if (r.status !== "in_service" || r.completed_on !== null || r.labor_cents !== 30000) throw new Error(JSON.stringify(r));
+    });
+    await check("cancel from in service with a note; a cancelled repair order is closed and has no step either way", async () => {
+      ltOk(await roCall(ctx, u.ownerA.db, "repair_order_cancel", A, id, { p_note: "Unit sold" }), "cancel");
+      const r = await roRow(ctx, id);
+      if (r.status !== "cancelled" || !r.cancelled_at) throw new Error(JSON.stringify(r));
+      ltRefused(await u.ownerA.db.from("repair_orders").update({ notes: "later" }).eq("id", id), "repair_closed");
+      ltRefused(await roCall(ctx, u.ownerA.db, "repair_order_step_back", A, id, { p_note: "x" }), "no_previous_step");
+      ltRefused(await roCall(ctx, u.ownerA.db, "repair_order_advance", A, id), "no_next_step");
+    });
+    await check("the history: every change with its note and actor, in order; no client writes it", async () => {
+      const ev = loadMust(await svc.from("repair_order_events").select("from_status, to_status, note, actor_id").eq("repair_order_id", id).order("occurred_at").order("created_at"), "events");
+      const got = ev.map((e) => `${e.from_status ?? "-"}>${e.to_status}${e.note ? `:${e.note}` : ""}`).join(" ");
+      if (got !== "->reported reported>scheduled scheduled>in_service in_service>completed completed>in_service:Invoice was wrong in_service>cancelled:Unit sold") throw new Error(got);
+      if (ev.some((e) => e.actor_id !== u.ownerA.id)) throw new Error("an event without its actor");
+      denied(await u.ownerA.db.from("repair_order_events").insert({ organization_id: A, repair_order_id: id, to_status: "completed" }));
+      denied(await u.ownerA.db.from("repair_order_events").update({ note: "x" }).eq("repair_order_id", id));
+    });
+  } finally {
+    // Nothing to restore: the repair orders are swept with their room.
+  }
+}
+
+async function repairViewsCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const { rows, denied } = ctx.expect;
+  const fx = await ltFixtures(ctx);
+  const truck = fx.trucks[0];
+  const load = await ltNew(ctx);
+  const id = await roNew(ctx, u.ownerA.db, A, { truck_id: truck, problem: "QA air leak at the left brake chamber", scheduled_on: accToday() });
+  try {
+    await check("room B's owner reads none of A's repair_order_list, repair_order_event_list, repair_orders or repair_order_events", async () => {
+      for (const v of ["repair_order_list", "repair_order_event_list", "repair_orders", "repair_order_events"]) rows(await u.ownerB.db.from(v).select("id").eq("organization_id", A), 0);
+    });
+    await check("a maintenance-only member reads the list with the unit's number and the history with names, but no trucks", async () => {
+      await setMemberAAccess(ctx, { maintenance: "view" });
+      const l = loadMust(await u.memberA.db.from("repair_order_list").select("unit_number, unit_type, total_cents, status").eq("organization_id", A).eq("id", id), "list");
+      const t = loadMust(await svc.from("trucks").select("unit_number").eq("id", truck).single(), "truck");
+      if (l.length !== 1 || l[0].unit_number !== t.unit_number || l[0].total_cents !== null || l[0].status !== "reported") throw new Error(JSON.stringify(l));
+      const h = loadMust(await u.memberA.db.from("repair_order_event_list").select("to_status, actor_name").eq("organization_id", A).eq("repair_order_id", id), "history");
+      if (h.length !== 1 || h[0].to_status !== "reported" || !h[0].actor_name) throw new Error(JSON.stringify(h));
+      rows(await u.memberA.db.from("trucks").select("id").eq("organization_id", A), 0);
+      const opts = await u.memberA.db.rpc("repair_unit_options", { p_org: A });
+      if (opts.error || !opts.data.some((o) => o.id === truck && o.unit_type === "truck")) throw new Error(JSON.stringify(opts));
+      denied(await u.memberA.db.rpc("repair_unit_options", { p_org: B }));
+    });
+    await check("the loads screens: no open repair while it is reported and not urgent; in service the card and the picker show it", async () => {
+      await setMemberAAccess(ctx, { loads: "view" });
+      const card = async () => loadMust(await u.memberA.db.from("load_list").select("truck_open_repair").eq("organization_id", A).eq("id", load).single(), "load_list").truck_open_repair;
+      const picker = async () => {
+        const o = await u.memberA.db.rpc("load_form_options", { p_org: A });
+        if (o.error) throw new Error(o.error.message);
+        return o.data.trucks.find((x) => x.id === truck).in_repair;
+      };
+      if ((await card()) !== null || (await picker()) !== false) throw new Error("an open repair before service");
+      ltOk(await roCall(ctx, u.ownerA.db, "repair_order_advance", A, id), "schedule");
+      ltOk(await roCall(ctx, u.ownerA.db, "repair_order_advance", A, id), "start service");
+      const r = await card();
+      if (!r || r.problem !== "QA air leak at the left brake chamber" || r.status !== "in_service" || (await picker()) !== true) throw new Error(JSON.stringify(r));
+      // A loads-only member reads the line on his load, not the repair orders themselves.
+      rows(await u.memberA.db.from("repair_order_list").select("id").eq("organization_id", A), 0);
+      rows(await u.memberA.db.from("repair_orders").select("id").eq("organization_id", A), 0);
+    });
+    await check("a loads viewer learns a unit's open repair only through his room's loads: none for a unit no load carries (the picker's yes or no stays)", async () => {
+      const spare = loadMust(await svc.from("trucks").insert({ organization_id: A, unit_number: `QA-RO-SP${Date.now() % 100000}` }).select("id").single(), "spare truck").id;
+      const other = await roNew(ctx, u.ownerA.db, A, { truck_id: spare, problem: "QA spare truck repair", scheduled_on: accToday() });
+      ltOk(await roCall(ctx, u.ownerA.db, "repair_order_advance", A, other), "schedule spare");
+      ltOk(await roCall(ctx, u.ownerA.db, "repair_order_advance", A, other), "start spare");
+      await setMemberAAccess(ctx, { loads: "edit" });
+      const direct = (unit) => u.memberA.db.rpc("unit_open_repair", { p_org: A, p_unit_type: "truck", p_unit_id: unit });
+      const none = await direct(spare);
+      if (none.error || none.data !== null) throw new Error(`spare truck: ${JSON.stringify(none)}`);
+      const onLoad = await direct(truck);
+      if (onLoad.error || onLoad.data?.problem !== "QA air leak at the left brake chamber") throw new Error(`load's truck: ${JSON.stringify(onLoad)}`);
+      const o = ltOk(await u.memberA.db.rpc("load_form_options", { p_org: A }), "options");
+      const mark = o.trucks.find((x) => x.id === spare);
+      if (mark.in_repair !== true || Object.keys(mark).some((k) => /repair_|problem|ro_number/.test(k))) throw new Error(JSON.stringify(mark));
+      denied(await u.memberA.db.rpc("unit_in_repair", { p_org: A, p_unit_type: "truck", p_unit_id: spare }));
+      denied(await u.memberA.db.rpc("unit_open_repair_row", { p_org: A, p_unit_type: "truck", p_unit_id: spare }));
+      await setMemberAAccess(ctx, { maintenance: "view" });
+      const m = await direct(spare);
+      if (m.error || m.data?.problem !== "QA spare truck repair") throw new Error(`maintenance viewer: ${JSON.stringify(m)}`);
+      ltOk(await roCall(ctx, u.ownerA.db, "repair_order_cancel", A, other), "cancel spare");
+    });
+    await check("a member with neither loads nor maintenance gets nothing from unit_open_repair", async () => {
+      await setMemberAAccess(ctx, { trucks: "view" });
+      const r = await u.memberA.db.rpc("unit_open_repair", { p_org: A, p_unit_type: "truck", p_unit_id: truck });
+      if (r.error || r.data !== null) throw new Error(JSON.stringify(r));
+    });
+    await check("the service key reads the views as nobody: the gates hold for it too", async () => {
+      rows(await svc.from("repair_order_list").select("id").eq("organization_id", A), 0);
+      rows(await svc.from("repair_order_event_list").select("id").eq("organization_id", A), 0);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    // The truck is shared with the load cases' fixtures: close the repair so it shows on no load.
+    const r = await roRow(ctx, id);
+    if (r.status !== "cancelled" && r.status !== "completed") ltOk(await roCall(ctx, u.ownerA.db, "repair_order_cancel", A, id), "cancel at the end");
+  }
+}
+// ── end Maintenance ──

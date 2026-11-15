@@ -19,7 +19,7 @@
     "env:local": "node scripts/env-local.mjs",
     "seed": "tsx scripts/check-stack.ts && tsx scripts/seed.ts",
     "bootstrap:platform-admin": "tsx scripts/bootstrap-platform-admin.ts",
-    "qa:rls": "node scripts/qa-rls.mjs && tsx scripts/qa-invites.ts && tsx scripts/qa-loads-parity.ts",
+    "qa:rls": "node scripts/qa-rls.mjs && tsx scripts/qa-invites.ts && tsx scripts/qa-loads-parity.ts && tsx scripts/qa-maintenance-parity.ts",
     "telematics:sync": "node scripts/telematics-sync.mjs",
     "e2e": "tsx scripts/check-stack.ts && npm run db:reset && npm run seed && playwright test",
     "qa": "npm run lint && npm run typecheck && npm run test && npm run build && npm run qa:rls && npm run e2e"

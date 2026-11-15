@@ -98,6 +98,13 @@ const ROOM_TABLES = new Set<string>([
   "compliance_expirations",
   "accident_list",
   // ── end Safety ──
+  // ── Maintenance (Phase 8) ──
+  "repair_orders",
+  "repair_order_events",
+  "repair_order_number_counters",
+  "repair_order_list",
+  "repair_order_event_list",
+  // ── end Maintenance ──
 ]);
 
 /** Database functions that act in one room: their room argument (p_org or p_organization_id) must be passed. Each module adds its own. */
@@ -165,6 +172,17 @@ const ROOM_FUNCTIONS = new Set<string>([
   // ── Safety (Phase 7) Task 1 (declared in 0008, its body in 0012) ──
   "crew_compliance",
   // ── end Safety ──
+  // ── Maintenance (Phase 8) ──
+  "next_repair_order_number",
+  "lock_repair_order",
+  "repair_order_advance",
+  "repair_order_step_back",
+  "repair_order_cancel",
+  "repair_unit_options",
+  "unit_open_repair",
+  "unit_open_repair_row",
+  "unit_in_repair",
+  // ── end Maintenance ──
 ]);
 /** The parameter names a room function takes its room by. */
 const ROOM_PARAMS = new Set(["p_org", "p_organization_id"]);

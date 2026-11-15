@@ -497,6 +497,43 @@ grant select (id, organization_id, load_id, expires_at, revoked_at, uploads_coun
 grant all on table public.loads, public.load_stops, public.load_charges, public.load_status_events,
   public.load_documents, public.load_upload_links, public.load_number_counters to service_role;
 
+-- ── Maintenance (Phase 8): a unit's open repair ────────────────────────────
+-- Two helpers, declared here where load_list and load_form_options call them,
+-- with empty bodies: repair_orders does not exist yet. Migration 0013
+-- (maintenance) replaces both bodies with the rule; the signatures, return
+-- types and grants stay as they are here.
+--   * unit_open_repair: the open repair of a truck or trailer that load_list
+--     shows (truck_open_repair, trailer_open_repair). load_list calls it as
+--     its reader, so readers keep execute; 0013 gates it inside.
+--   * unit_in_repair: whether a unit has an open repair, for
+--     load_form_options' in_repair mark (that owner-rights function calls it;
+--     no client may).
+create or replace function public.unit_open_repair(p_org uuid, p_unit_type text, p_unit_id uuid)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select null::jsonb;
+$$;
+
+create or replace function public.unit_in_repair(p_org uuid, p_unit_type text, p_unit_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select false;
+$$;
+
+revoke all on function public.unit_open_repair(uuid, text, uuid) from public, anon, authenticated;
+-- load_list calls it as the caller (a function in a view runs with the caller's execute right).
+grant execute on function public.unit_open_repair(uuid, text, uuid) to authenticated;
+revoke all on function public.unit_in_repair(uuid, text, uuid) from public, anon, authenticated;
+-- ── end Maintenance ──
+
 -- ── 6. Views ───────────────────────────────────────────────────────────────
 -- Owner rights on purpose (see the header); security_barrier so no caller
 -- filter is evaluated before the where clause. Columns are listed one by one:
@@ -644,8 +681,14 @@ select
   -- ── Safety (Phase 7): the crew's Safety papers (crew_compliance above), card only (never LOAD_LIST_COLUMNS) ──
   public.crew_compliance(l.organization_id, 'driver', l.driver_id) as driver_compliance,
   public.crew_compliance(l.organization_id, 'truck', l.truck_id) as truck_compliance,
-  public.crew_compliance(l.organization_id, 'trailer', l.trailer_id) as trailer_compliance
+  public.crew_compliance(l.organization_id, 'trailer', l.trailer_id) as trailer_compliance,
   -- ── end Safety ──
+  -- ── Maintenance (Phase 8): the open repair of the load's truck and trailer
+  -- (unit_open_repair; its body is in 0013): {id, ro_number, problem, status,
+  -- urgency} or null. The card reads them; the list's columns do not.
+  public.unit_open_repair(l.organization_id, 'truck', l.truck_id) as truck_open_repair,
+  public.unit_open_repair(l.organization_id, 'trailer', l.trailer_id) as trailer_open_repair
+  -- ── end Maintenance ──
 from public.loads l
 join public.customers c
   on c.organization_id = l.organization_id and c.id = l.customer_id
@@ -2423,6 +2466,8 @@ begin
     'trucks', coalesce((
       select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
                'id', t.id, 'unit_number', t.unit_number, 'status', t.status,
+               -- Maintenance (Phase 8): an open repair (unit_in_repair, 0013); the picker marks it.
+               'in_repair', public.unit_in_repair(p_org, 'truck', t.id),
                'expired', pg_catalog.to_jsonb(pg_catalog.array_remove(array[
                             case when t.annual_inspection_expires_on < v_today then 'inspection' end,
                             case when t.registration_expires_on < v_today then 'registration' end], null)),
@@ -2459,6 +2504,8 @@ begin
     'trailers', coalesce((
       select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
                'id', r.id, 'unit_number', r.unit_number, 'status', r.status,
+               -- Maintenance (Phase 8): an open repair (unit_in_repair, 0013); the picker marks it.
+               'in_repair', public.unit_in_repair(p_org, 'trailer', r.id),
                'expired', pg_catalog.to_jsonb(pg_catalog.array_remove(array[
                             case when r.annual_inspection_expires_on < v_today then 'inspection' end,
                             case when r.registration_expires_on < v_today then 'registration' end], null)),

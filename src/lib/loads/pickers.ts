@@ -148,15 +148,17 @@ export function driverOption(d: Omit<LoadFormOptions["drivers"][number], "status
 }
 
 /** A truck or trailer: unit number (with a non-active status, expired papers and the other load it is on), the driver who holds it as detail. Truck and trailer statuses share their labels. */
-export function unitOption(u: { id: string; unit_number: string; holder_name: string | null; status?: string; expired?: string[]; busy?: LoadRef[] }): ComboOption {
+export function unitOption(u: { id: string; unit_number: string; holder_name: string | null; status?: string; expired?: string[]; busy?: LoadRef[]; in_repair?: boolean }): ComboOption {
   const s = statusOf(u);
-  const label = marked(
+  const base = marked(
     u.unit_number,
     statusNote(s !== null && TRUCK_STATUSES.some((o) => o.value === s) ? "truck" : "trailer", s),
     expiredNote(u.expired),
     complianceExpiredNote(field(u, "compliance_expired")) /* Safety */,
     busyNote(u.busy),
   );
+  // Maintenance (Phase 8): an open repair (load_form_options' in_repair) is marked last: "1036 · in repair".
+  const label = u.in_repair === true ? marked(base, "in repair") : base;
   return u.holder_name ? { value: u.id, label, detail: u.holder_name } : { value: u.id, label };
 }
 

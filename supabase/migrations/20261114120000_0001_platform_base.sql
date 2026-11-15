@@ -572,6 +572,11 @@ as $$
       ('accident', 'close', 'safety', 'edit'), ('accident', 'reopen', 'safety', 'edit'),
       ('accident', 'archive', 'safety', 'edit'), ('accident', 'restore', 'safety', 'edit'),
       -- ── end Safety ──
+      -- ── Maintenance (Phase 8): src/lib/actions/maintenance.ts, every action behind assertModule("maintenance", "edit") ──
+      ('repair_order', 'create', 'maintenance', 'edit'), ('repair_order', 'update', 'maintenance', 'edit'),
+      ('repair_order', 'advance', 'maintenance', 'edit'), ('repair_order', 'step_back', 'maintenance', 'edit'),
+      ('repair_order', 'cancel', 'maintenance', 'edit'),
+      -- ── end Maintenance ──
       -- src/lib/actions/accounting.ts (Phase 5): createInvoice, markInvoicePaid and voidInvoice behind
       -- assertModule("accounting", "edit"); saveAccountingSettings behind assertModule("admin", "edit")
       ('invoice', 'create', 'accounting', 'edit'), ('invoice', 'mark_paid', 'accounting', 'edit'),
