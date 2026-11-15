@@ -42,7 +42,7 @@ export async function savePlace(_prev: FormState, form: FormData): Promise<FormS
 
   revalidatePath(PATH);
   // The list opens on a tab that holds the saved record (m8: a new driver is Pre-hire, the list opened on Active).
-  redirect(savedRecordHref(form.get("returnTo"), PATH, result.id, { spec: PLACE_LIST, row: parsed.value }));
+  redirect(savedRecordHref(form.get("returnTo"), PATH, result.id, { spec: PLACE_LIST, row: parsed.value, created: id === null || id === "" }));
 }
 
 /** Archive (`archived` true) or restore a place. Places have no unique key, so a restore is never refused as a duplicate. */

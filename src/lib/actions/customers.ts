@@ -41,7 +41,7 @@ export async function saveCustomer(_prev: FormState, form: FormData): Promise<Fo
 
   revalidatePath(PATH);
   // The list opens on a tab that holds the saved record (m8: a new driver is Pre-hire, the list opened on Active).
-  redirect(savedRecordHref(form.get("returnTo"), PATH, result.id, { spec: CUSTOMER_LIST, row: parsed.value }));
+  redirect(savedRecordHref(form.get("returnTo"), PATH, result.id, { spec: CUSTOMER_LIST, row: parsed.value, created: id === null || id === "" }));
 }
 
 /** Archive (`archived` true) or restore a customer. Restoring is refused while another live customer has its MC number. */

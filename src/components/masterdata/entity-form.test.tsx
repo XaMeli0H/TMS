@@ -257,7 +257,7 @@ describe("EntityForm when the guard refuses the save", () => {
   it.each([
     ["forbidden", "You don't have access to this."],
     ["unauthenticated", "Your session has ended. Sign in again."],
-    ["no_room", "You are not in a company yet. Ask your admin for an invite."],
+    ["no_room", "You have no active company. Ask your company's admin for access."],
   ])("a thrown %s: the sentence in the form, the dialog open, the typed values kept", async (code, sentence) => {
     setup(() => {
       throw Object.assign(new Error("hidden in production"), { digest: code });

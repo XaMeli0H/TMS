@@ -14,7 +14,7 @@ export type MemberRights = Pick<OrganizationMember, "id" | "is_owner" | "is_acti
 /** Change requested for a member: the full new state of the three rights columns. */
 export type MemberChange = { is_owner: boolean; is_active: boolean; module_access: ModuleAccess };
 
-export type ChangeRefusal = "last_owner" | "grant_ceiling" | "self_demote" | "cannot_deactivate_self" | "owner_only";
+export type ChangeRefusal = "last_owner" | "grant_ceiling" | "self_demote" | "self_rights" | "cannot_deactivate_self" | "owner_only";
 
 /**
  * A platform admin in a room he does not belong to (session.member is null):
@@ -32,7 +32,9 @@ function rank(v: unknown): number {
  * of the room now. In order:
  *   last_owner             the change would leave the room without an active owner;
  *   cannot_deactivate_self nobody deactivates their own membership;
- *   self_demote            nobody lowers their own rights or gives up their own ownership;
+ *   self_demote            nobody gives up their own ownership;
+ *   self_rights            nobody changes their own module rights, up or down (fix round 1,
+ *                          ruling 4: the form locks them; a posted change is refused here);
  *   grant_ceiling          a non-owner makes someone owner, or anyone raises a module above
  *                          their own level (re-activation re-grants the member's rights);
  *   owner_only             a non-owner changes anything on an owner's row (the database
@@ -47,7 +49,7 @@ export function canChangeMember(actor: MemberRights, target: MemberRights, next:
     if (target.is_active && !next.is_active) return { ok: false, code: "cannot_deactivate_self" };
     if (target.is_owner && !next.is_owner) return { ok: false, code: "self_demote" };
     for (const m of MODULES) {
-      if (rank(next.module_access[m.key]) < rank(target.module_access[m.key])) return { ok: false, code: "self_demote" };
+      if (rank(next.module_access[m.key]) !== rank(target.module_access[m.key])) return { ok: false, code: "self_rights" };
     }
   }
 
@@ -101,16 +103,15 @@ const HIDING: readonly ChangeRefusal[] = ["owner_only", "cannot_deactivate_self"
  * Which member-panel controls `actor` is offered on `target`'s row (m9), from
  * canChangeMember itself: Deactivate/Activate unless that change would be
  * refused with owner_only or cannot_deactivate_self; Edit unless any change of
- * the row would be refused with owner_only. Other refusals (last_owner) still
- * show the control and answer with their sentence.
+ * the row would be refused with owner_only. The owner count is left out (fix
+ * round 1, ruling 1): in a room with one owner, last_owner would answer first
+ * and mask owner_only. A last_owner refusal still answers after the press.
  */
-export function memberActions(actor: MemberRights, target: MemberRights, owners: number): { toggle: boolean; edit: boolean } {
+export function memberActions(actor: MemberRights, target: MemberRights): { toggle: boolean; edit: boolean } {
   const same = { is_owner: target.is_owner, is_active: target.is_active, module_access: target.module_access };
-  const toggle = canChangeMember(actor, target, { ...same, is_active: !target.is_active }, owners);
-  const edit = canChangeMember(actor, target, same, owners);
-  // One's own row: never deactivated by oneself (cannot_deactivate_self, whichever refusal canChangeMember names first).
-  const self = actor.id === target.id && target.is_active;
-  return { toggle: !self && (toggle.ok || !HIDING.includes(toggle.code)), edit: edit.ok || edit.code !== "owner_only" };
+  const toggle = canChangeMember(actor, target, { ...same, is_active: !target.is_active }, Number.POSITIVE_INFINITY);
+  const edit = canChangeMember(actor, target, same, Number.POSITIVE_INFINITY);
+  return { toggle: toggle.ok || !HIDING.includes(toggle.code), edit: edit.ok || edit.code !== "owner_only" };
 }
 
 export type LevelChoice = "none" | "view" | "edit";
@@ -119,7 +120,7 @@ export type LevelChoice = "none" | "view" | "edit";
  * Which choices of the rights matrix `actor` may pick for `target` (null for
  * a new invite), module by module: the same ceiling as canChangeMember (own
  * level, or what an active member already holds; anything for full rights)
- * and, on one's own row, nothing below the current level.
+ * and, on one's own row, only the current level (self_rights).
  */
 export function allowedLevels(actor: MemberRights, target: MemberRights | null): Record<ModuleKey, Record<LevelChoice, boolean>> {
   const full = actor.is_owner || actor.module_access.admin === "edit";
@@ -128,8 +129,8 @@ export function allowedLevels(actor: MemberRights, target: MemberRights | null):
   const out = {} as Record<ModuleKey, Record<LevelChoice, boolean>>;
   for (const m of MODULES) {
     const ceiling = full ? 2 : Math.max(rank(actor.module_access[m.key]), rank(previous[m.key]));
-    const floor = self ? rank(target.module_access[m.key]) : 0;
-    const ok = (r: number) => r >= floor && r <= ceiling;
+    const own = self ? rank(target.module_access[m.key]) : null;
+    const ok = (r: number) => (own === null ? r <= ceiling : r === own);
     out[m.key] = { none: ok(0), view: ok(1), edit: ok(2) };
   }
   return out;

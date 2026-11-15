@@ -42,7 +42,7 @@ export async function saveTruck(_prev: FormState, form: FormData): Promise<FormS
 
   revalidatePath(PATH);
   // The list opens on a tab that holds the saved record (m8: a new driver is Pre-hire, the list opened on Active).
-  redirect(savedRecordHref(form.get("returnTo"), PATH, result.id, { spec: TRUCK_LIST, row: parsed.value }));
+  redirect(savedRecordHref(form.get("returnTo"), PATH, result.id, { spec: TRUCK_LIST, row: parsed.value, created: id === null || id === "" }));
 }
 
 /** Archive (`archived` true) or restore a truck. Restoring is refused while another live truck has its unit number. */

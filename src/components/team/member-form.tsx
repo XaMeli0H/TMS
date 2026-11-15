@@ -65,7 +65,7 @@ export const OWNER_HINT = {
 /** Shown instead of the rights rows for an owner (p3): an owner's module rights do not apply. */
 export const OWNER_ACCESS_NOTE = "Owners have full access to every module.";
 /** Under one's own rights rows, which are locked (p3). */
-export const SELF_RIGHTS_NOTE = "You can't change your own rights.";
+export const SELF_RIGHTS_NOTE = errorMessage("self_rights");
 
 /**
  * Invite dialog body: email, name, title, the Owner box (only when

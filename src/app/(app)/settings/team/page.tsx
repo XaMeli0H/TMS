@@ -94,7 +94,6 @@ function MemberPanel({
   viewer,
   relink,
   relinkVoids,
-  owners,
 }: {
   m: TeamMember;
   tz: string;
@@ -105,12 +104,10 @@ function MemberPanel({
   relink: boolean;
   /** The button voids credentials (platform admin): it asks for confirmation first. */
   relinkVoids: boolean;
-  /** Active owners of the room now, for the rules. */
-  owners: number;
 }) {
   const granted = MODULES.filter((d) => m.moduleAccess[d.key]);
   // Only what the rules would let the viewer do (m9): no Deactivate or Edit on an owner's row for a non-owner.
-  const offer = memberActions(viewer, { id: m.id, is_owner: m.isOwner, is_active: m.isActive, module_access: m.moduleAccess }, owners);
+  const offer = memberActions(viewer, { id: m.id, is_owner: m.isOwner, is_active: m.isActive, module_access: m.moduleAccess });
   return (
     <DetailPanel
       key={m.id}
@@ -219,7 +216,6 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
           viewer={viewer}
           relink={canEdit && canRelink(viewer, s.isPlatformAdmin ? "platform" : "room_admin", open, s.organization.id)}
           relinkVoids={s.isPlatformAdmin}
-          owners={all.filter((m) => m.isOwner && m.isActive).length}
         />
       ) : state.id ? (
         // An id that is not a member of this room (gone, mistyped, or another room's): not found, nothing else.

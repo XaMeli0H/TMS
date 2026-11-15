@@ -131,10 +131,22 @@ describe("savedRecordHref with the list's tabs", () => {
     all: { label: "All", archived: false },
     archived: { label: "Archived", archived: true },
   };
-  const list = (row: Record<string, unknown>) => ({ spec: { tabs, defaultTab: "active" }, row });
+  const list = (row: Record<string, unknown>) => ({ spec: { tabs, defaultTab: "active" }, row, created: false });
 
   it("a new driver in Pre-hire, saved from the default tab: the list opens on Pre-hire", () => {
     expect(savedRecordHref("/drivers?new=1", "/drivers", "abc", list({ status: "prehire" }))).toBe("/drivers?tab=prehire&id=abc");
+  });
+
+  // Fix round 1, ruling 3: a create lands where the new record is in view; an edit keeps the person's selection.
+  it("a create drops the search, every filter and the page, keeping the sort", () => {
+    expect(savedRecordHref("/drivers?sort=-number&f.team=t1&f.driver_type=company&q=zzz&page=2&new=1", "/drivers", "abc", { ...list({ status: "prehire" }), created: true })).toBe(
+      "/drivers?sort=-number&tab=prehire&id=abc",
+    );
+    expect(savedRecordHref("/drivers?tab=all&q=zzz&new=1", "/drivers", "abc", { ...list({ status: "prehire" }), created: true })).toBe("/drivers?tab=all&id=abc");
+  });
+
+  it("an edit keeps the search and filters, also when it follows the record to another tab", () => {
+    expect(savedRecordHref("/drivers?f.team=t1&q=lee&edit=1&id=abc", "/drivers", "abc", { ...list({ status: "inactive" }), created: false })).toBe("/drivers?f.team=t1&q=lee&tab=inactive&id=abc");
   });
 
   it("an edit that moves the record to another tab follows it, back to page 1", () => {
@@ -157,8 +169,8 @@ describe("savedRecordHref with the list's tabs", () => {
       },
       defaultTab: "all",
     };
-    expect(savedRecordHref("/places?tab=missing_coordinates&edit=1&id=p1", "/places", "p1", { spec: places, row: { lat: 41.5, is_banned: false } })).toBe("/places?id=p1");
-    expect(savedRecordHref("/places?tab=banned&edit=1&id=p1", "/places", "p1", { spec: places, row: { lat: null, is_banned: true } })).toBe("/places?tab=banned&id=p1");
+    expect(savedRecordHref("/places?tab=missing_coordinates&edit=1&id=p1", "/places", "p1", { spec: places, row: { lat: 41.5, is_banned: false }, created: false })).toBe("/places?id=p1");
+    expect(savedRecordHref("/places?tab=banned&edit=1&id=p1", "/places", "p1", { spec: places, row: { lat: null, is_banned: true }, created: false })).toBe("/places?tab=banned&id=p1");
   });
 
   it("leaves the Archived tab and a tab it cannot judge alone", () => {

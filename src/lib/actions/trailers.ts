@@ -42,7 +42,7 @@ export async function saveTrailer(_prev: FormState, form: FormData): Promise<For
 
   revalidatePath(PATH);
   // The list opens on a tab that holds the saved record (m8: a new driver is Pre-hire, the list opened on Active).
-  redirect(savedRecordHref(form.get("returnTo"), PATH, result.id, { spec: TRAILER_LIST, row: parsed.value }));
+  redirect(savedRecordHref(form.get("returnTo"), PATH, result.id, { spec: TRAILER_LIST, row: parsed.value, created: id === null || id === "" }));
 }
 
 /** Archive (`archived` true) or restore a trailer. Restoring is refused while another live trailer has its unit number. */

@@ -151,6 +151,8 @@ export interface SavedListPlace {
   spec: { tabs: Record<string, TabRule>; defaultTab: string };
   /** The values just written (the parsed form): the columns the tab rules read. */
   row: Record<string, unknown>;
+  /** A new record (fix round 1, ruling 3): the search, filters and page are dropped so it is in view; an edit keeps them. */
+  created: boolean;
 }
 
 /**
@@ -172,7 +174,9 @@ function tabHolds(rule: TabRule, row: Record<string, unknown>): boolean {
  * screen does not hold the saved record (a new driver in Pre-hire while the
  * list shows Active, an edit that changed the status), the list moves to the
  * first tab that does, on page 1. The Archived tab is left alone: a form
- * does not archive.
+ * does not archive. After a create the search, every filter (`f.*`) and the
+ * page are dropped too, so the new record is in the list; an edit keeps the
+ * selection the person was looking at.
  */
 export function savedRecordHref(returnTo: unknown, pathname: string, id: string, place?: SavedListPlace): string {
   const back = safeNextPath(returnTo, pathname);
@@ -180,6 +184,11 @@ export function savedRecordHref(returnTo: unknown, pathname: string, id: string,
   const target = u.pathname === pathname ? u : new URL(pathname, "https://tms.internal");
   target.searchParams.delete("new");
   target.searchParams.delete("edit");
+  if (place?.created) {
+    target.searchParams.delete("q");
+    target.searchParams.delete("page");
+    for (const k of [...target.searchParams.keys()]) if (k.startsWith("f.")) target.searchParams.delete(k);
+  }
   if (place) {
     const { tabs, defaultTab } = place.spec;
     const posted = target.searchParams.get("tab");
@@ -194,6 +203,8 @@ export function savedRecordHref(returnTo: unknown, pathname: string, id: string,
       }
     }
   }
+  // The open record last, wherever the list's URL had it.
+  target.searchParams.delete("id");
   target.searchParams.set("id", id);
   return `${target.pathname}?${target.searchParams.toString()}`;
 }
