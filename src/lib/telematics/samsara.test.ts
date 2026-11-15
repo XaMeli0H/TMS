@@ -606,6 +606,30 @@ describe("Samsara driver: HOS clocks", () => {
 });
 
 describe("Samsara driver: errors", () => {
+  it("reads a 401 that names a missing permission as licence, any other 401 as auth", async () => {
+    const scope = { message: "Token requires ELD Compliance Settings (US) read permissions to call this endpoint", requestId: "r1" };
+    const a = harness({ [CLOCKS]: [json(scope, 401)] });
+    const e = await caught(a.d.getHosClocks!());
+    expect(e.kind).toBe("licence");
+    expect(e.status).toBe(401);
+
+    const b = harness({ [CLOCKS]: [json({ message: "invalid token", requestId: "r2" }, 401)] });
+    expect((await caught(b.d.getHosClocks!())).kind).toBe("auth");
+
+    const c = harness({ [CLOCKS]: [new Response("not json", { status: 401 })] });
+    expect((await caught(c.d.getHosClocks!())).kind).toBe("auth");
+  });
+
+  it("reports hours as not licensed when the token lacks that permission", async () => {
+    const scope = { message: "Token requires ELD Compliance Settings (US) read permissions to call this endpoint" };
+    const h = harness({
+      [VEHICLES]: [json(fx("vehicles-page-2"))],
+      [SNAPSHOT]: [json(fx("stats-snapshot"))],
+      [CLOCKS]: [json(scope, 401)],
+    });
+    expect((await h.d.checkCapabilities()).hos).toBe("not_licensed");
+  });
+
   it("maps 401 to auth and 403 to licence", async () => {
     for (const [status, kind] of [
       [401, "auth"],

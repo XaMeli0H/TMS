@@ -168,6 +168,24 @@ function discard(res: Response): void {
   }
 }
 
+/** A 401 body of at most this many characters is read to tell a missing scope from a bad token. */
+const SCOPE_BODY_MAX = 2_000;
+/** Seen 2026-11-15: "Token requires ELD Compliance Settings (US) read permissions to call this endpoint". */
+const SCOPE_MESSAGE = /^Token requires .{1,200} permissions? to call this endpoint/;
+
+/** Whether a 401 says the token is valid but lacks this endpoint's permission. Never throws; the body is not kept. */
+async function lacksScope(res: Response): Promise<boolean> {
+  try {
+    const text = await res.text();
+    if (text.length > SCOPE_BODY_MAX) return false;
+    const body: unknown = JSON.parse(text);
+    const message = typeof body === "object" && body !== null ? (body as { message?: unknown }).message : null;
+    return typeof message === "string" && SCOPE_MESSAGE.test(message);
+  } catch {
+    return false;
+  }
+}
+
 /** Latest item of a `[{ time, ... }]` series by time, for items `pick` accepts. */
 function latest<T>(series: unknown, pick: (item: Obj, at: number) => T | null): { at: number; value: T } | null {
   let best: { at: number; value: T } | null = null;
@@ -309,6 +327,8 @@ export function createSamsaraDriver(
 
     const status = res.status;
     if (status < 200 || status > 299) {
+      // Samsara answers 401, not 403, when a valid token lacks one endpoint's scope.
+      if (status === 401 && (await lacksScope(res))) throw new TelematicsError("licence", { status });
       discard(res);
       if (status === 401) throw new TelematicsError("auth", { status });
       if (status === 403) throw new TelematicsError("licence", { status });
