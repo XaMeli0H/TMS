@@ -58,6 +58,17 @@ describe("matchTrucks", () => {
     expect(r.matched).toEqual([]);
   });
 
+  it("two trucks without VIN linked by id to two vehicles sharing a VIN are both matched, not ambiguous", () => {
+    const vin = "1FUJHHDR2NLMK1234";
+    const r = matchTrucks([T("a", "501", null, "s-1"), T("b", "502", null, "s-2")], [V("s-1", "501 Ivan", vin), V("s-2", "502 Petro", vin)]);
+    expect(r.matched).toEqual([
+      { truckId: "a", externalId: "s-1", via: "external_id" },
+      { truckId: "b", externalId: "s-2", via: "external_id" },
+    ]);
+    expect(r.ambiguous).toEqual([]);
+    expect(r.unknownVehicles).toEqual([]);
+  });
+
   it("never re-matches a truck with a stored id by unit", () => {
     const r = matchTrucks([T("a", "1041", null, "s-1")], [V("s-2", "1041")]);
     expect(r.matched).toEqual([]);

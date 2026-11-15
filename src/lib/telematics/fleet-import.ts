@@ -7,8 +7,11 @@
 // to a truck (match.ts), offered (`create`), or listed in `skipped` with a
 // reason, so matched + create + skipped = the provider's vehicle count.
 // Vehicles the matcher finds ambiguous are skipped with its reason (the other
-// vehicle named where there is one). Unmatched vehicles are planned in the
-// provider's order. The unit number is the vehicle name's unit
+// vehicle named where there is one), except a VIN shared by several provider
+// vehicles (often a placeholder): such a vehicle is planned like an unmatched
+// one, without a VIN (the new truck is linked by its vehicle id, which is
+// unambiguous), and the row says which vehicle shares it. Unmatched vehicles
+// are planned in the provider's order. The unit number is the vehicle name's unit
 // (splitVehicleName); a name without one is skipped. A unit an existing
 // non-archived truck has is skipped; one an earlier vehicle in the list already
 // took is skipped naming that vehicle. A VIN is kept only when it is a valid
@@ -41,6 +44,8 @@ export interface PlannedTruck {
   year: number | null;
   /** The name without its unit number, or null. */
   label: string | null;
+  /** The provider name of another vehicle reporting the same VIN (the truck is then added without one), or null. */
+  sharedVinWith: string | null;
 }
 
 export type SkipReason =
@@ -52,8 +57,6 @@ export type SkipReason =
   | "vin_taken"
   /** Another provider vehicle has the same number (`other` names it). */
   | "same_unit"
-  /** Another provider vehicle reports the same VIN (`other` names it). */
-  | "same_vin"
   /** The matcher: more than one truck claims the vehicle. */
   | "trucks_claim"
   /** The matcher: the number and the VIN point at different trucks. */
@@ -65,7 +68,7 @@ export interface SkippedVehicle {
   externalId: string;
   name: string;
   reason: SkipReason;
-  /** The provider's name of the other vehicle, for same_unit and same_vin; else null. */
+  /** The provider's name of the other vehicle, for same_unit; else null. */
   other: string | null;
 }
 
@@ -90,8 +93,6 @@ export function skipReasonText(s: Pick<SkippedVehicle, "reason" | "other">): str
       return "VIN already used";
     case "same_unit":
       return `Same number as another vehicle${other}`;
-    case "same_vin":
-      return `Same VIN as another vehicle${other}`;
     case "trucks_claim":
       return "More than one truck claims this vehicle";
     case "unit_vin_conflict":
@@ -101,9 +102,9 @@ export function skipReasonText(s: Pick<SkippedVehicle, "reason" | "other">): str
   }
 }
 
-const AMBIGUITY: Record<AmbiguousVehicle["reason"], SkipReason> = {
+/** The matcher's ambiguities that skip a vehicle; a shared VIN (duplicate_vehicle_vin) does not. */
+const AMBIGUITY: Record<Exclude<AmbiguousVehicle["reason"], "duplicate_vehicle_vin">, SkipReason> = {
   duplicate_vehicle_name: "same_unit",
-  duplicate_vehicle_vin: "same_vin",
   duplicate_truck_unit: "trucks_claim",
   unit_vin_conflict: "unit_vin_conflict",
 };
@@ -136,8 +137,14 @@ export function planFleetImport(vehicles: readonly TelematicsVehicle[], trucks: 
   const seen = new Set<string>();
   const list = vehicles.filter((v) => !seen.has(v.externalId) && seen.add(v.externalId));
   const summary = matchTrucks(trucks, list);
-  const unmatched = new Set(summary.unknownVehicles.map((v) => v.externalId));
-  const ambiguous = new Map(summary.ambiguous.map((a) => [a.externalId, a.reason]));
+  // A vehicle whose only problem is a VIN another vehicle reports too is planned like an unmatched one.
+  const unmatched = new Set([
+    ...summary.unknownVehicles.map((v) => v.externalId),
+    ...summary.ambiguous.filter((a) => a.reason === "duplicate_vehicle_vin").map((a) => a.externalId),
+  ]);
+  const ambiguous = new Map(
+    summary.ambiguous.flatMap((a) => (a.reason === "duplicate_vehicle_vin" ? [] : [[a.externalId, AMBIGUITY[a.reason]] as const])),
+  );
 
   /** The first other vehicle in provider order that `same` says is alike, by its name. */
   const otherName = (v: TelematicsVehicle, same: (w: TelematicsVehicle) => boolean): string | null => {
@@ -159,14 +166,10 @@ export function planFleetImport(vehicles: readonly TelematicsVehicle[], trucks: 
   const skipped: SkippedVehicle[] = [];
   const skip = (v: TelematicsVehicle, reason: SkipReason, other: string | null = null) => skipped.push({ externalId: v.externalId, name: v.name, reason, other });
   for (const v of list) {
-    const why = ambiguous.get(v.externalId);
-    if (why !== undefined) {
-      const reason = AMBIGUITY[why];
-      const vin = vinKey(v.vin);
+    const reason = ambiguous.get(v.externalId);
+    if (reason !== undefined) {
       const unit = normalizeUnit(v.name);
-      const other =
-        reason === "same_vin" ? otherName(v, (w) => vinKey(w.vin) === vin) : reason === "same_unit" ? otherName(v, (w) => unit !== "" && normalizeUnit(w.name) === unit) : null;
-      skip(v, reason, other);
+      skip(v, reason, reason === "same_unit" ? otherName(v, (w) => unit !== "" && normalizeUnit(w.name) === unit) : null);
       continue;
     }
     if (!unmatched.has(v.externalId)) continue; // matched to a truck
@@ -194,15 +197,17 @@ export function planFleetImport(vehicles: readonly TelematicsVehicle[], trucks: 
       continue;
     }
     plannedUnits.set(unit, v.name || v.externalId);
+    const shared = vin !== null && (vinCount.get(vin) ?? 0) > 1;
     create.push({
       externalId: v.externalId,
       name: v.name,
       unit,
-      vin: vin !== null && VIN_RE.test(vin) && vinCount.get(vin) === 1 ? vin : null,
+      vin: vin !== null && VIN_RE.test(vin) && !shared ? vin : null,
       make: text(v.make),
       model: text(v.model),
       year: yearOf(v.year),
       label,
+      sharedVinWith: shared ? otherName(v, (w) => vinKey(w.vin) === vin) : null,
     });
   }
   return { create, skipped, vehicles: list.length, matched: summary.matched.length };

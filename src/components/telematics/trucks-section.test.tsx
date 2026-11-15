@@ -148,8 +148,8 @@ describe("TrucksSection", () => {
 describe("TrucksSection: add trucks from the provider", () => {
   const plan = {
     create: [
-      { externalId: "v-2", name: "024 - 8530 Rafael", unit: "024", vin: "1FUJGLDR5CLBP8834", make: null, model: null, year: null, label: "8530 Rafael" },
-      { externalId: "v-3", name: "Dmytro 074", unit: "074", vin: null, make: null, model: null, year: null, label: "Dmytro" },
+      { externalId: "v-2", name: "024 - 8530 Rafael", unit: "024", vin: "1FUJGLDR5CLBP8834", make: null, model: null, year: null, label: "8530 Rafael", sharedVinWith: null },
+      { externalId: "v-3", name: "Dmytro 074", unit: "074", vin: null, make: null, model: null, year: null, label: "Dmytro", sharedVinWith: null },
     ],
     skipped: [
       { externalId: "v-4", name: "Spare tractor", reason: "no_unit", other: null },

@@ -103,7 +103,12 @@ export function FleetImport({ plan }: { plan: FleetImportPlan }) {
                 {plan.create.map((p) => (
                   <tr key={p.externalId}>
                     <td className={TD}>{p.name}</td>
-                    <td className={TD}>{p.vin ?? <span className="text-muted">None</span>}</td>
+                    <td className={TD}>
+                      {p.vin ?? <span className="text-muted">None</span>}
+                      {p.sharedVinWith ? (
+                        <span className="block text-secondary text-muted">VIN shared with {p.sharedVinWith}, added without VIN</span>
+                      ) : null}
+                    </td>
                     <td className={TD}>{p.unit}</td>
                   </tr>
                 ))}

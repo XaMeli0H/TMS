@@ -20,8 +20,8 @@ import { AddedTrucksNotice, FleetImport } from "./fleet-import";
 
 const plan: FleetImportPlan = {
   create: [
-    { externalId: "v-1", name: "201", unit: "201", vin: null, make: null, model: null, year: null, label: null },
-    { externalId: "v-2", name: "202", unit: "202", vin: null, make: null, model: null, year: null, label: null },
+    { externalId: "v-1", name: "201", unit: "201", vin: null, make: null, model: null, year: null, label: null, sharedVinWith: null },
+    { externalId: "v-2", name: "202", unit: "202", vin: null, make: null, model: null, year: null, label: null, sharedVinWith: null },
   ],
   skipped: [],
   vehicles: 2,
@@ -83,19 +83,19 @@ describe("FleetImport", () => {
     render(
       page("v1", {
         ...plan,
-        vehicles: 53,
-        matched: 0,
-        create: plan.create,
+        vehicles: 52,
+        matched: 48,
+        create: [plan.create[0], { ...plan.create[1], sharedVinWith: "303" }],
         skipped: [
           { externalId: "v-3", name: "Spare", reason: "no_unit", other: null },
           { externalId: "v-4", name: "301 Ivan", reason: "same_unit", other: "301 Petro" },
-          { externalId: "v-5", name: "302", reason: "same_vin", other: "303" },
+
         ],
       }),
     );
-    expect(screen.getByText("53 vehicles at the provider: 0 matched, 2 can be added, 3 cannot.")).toBeTruthy();
+    expect(screen.getByText("52 vehicles at the provider: 48 matched, 2 can be added, 2 cannot.")).toBeTruthy();
     expect(screen.getByText("Same number as another vehicle (301 Petro)")).toBeTruthy();
-    expect(screen.getByText("Same VIN as another vehicle (303)")).toBeTruthy();
+    expect(screen.getByText("VIN shared with 303, added without VIN")).toBeTruthy();
     expect(screen.getByText("No number in the name")).toBeTruthy();
   });
 

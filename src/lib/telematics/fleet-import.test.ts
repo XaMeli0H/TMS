@@ -18,8 +18,8 @@ describe("planFleetImport", () => {
     const plan = planFleetImport([v("1", "024 - 8530 Rafael"), v("2", "Dmytro 074")], []);
     expect(plan.skipped).toEqual([]);
     expect(plan.create).toEqual([
-      { externalId: "1", name: "024 - 8530 Rafael", unit: "024", vin: null, make: null, model: null, year: null, label: "8530 Rafael" },
-      { externalId: "2", name: "Dmytro 074", unit: "074", vin: null, make: null, model: null, year: null, label: "Dmytro" },
+      { externalId: "1", name: "024 - 8530 Rafael", unit: "024", vin: null, make: null, model: null, year: null, label: "8530 Rafael", sharedVinWith: null },
+      { externalId: "2", name: "Dmytro 074", unit: "074", vin: null, make: null, model: null, year: null, label: "Dmytro", sharedVinWith: null },
     ]);
   });
 
@@ -30,14 +30,49 @@ describe("planFleetImport", () => {
     expect(plan.skipped).toEqual([]);
   });
 
-  it("lists ambiguous vehicles as cannot be added, naming the other vehicle (two vehicles with one VIN)", () => {
-    const plan = planFleetImport([v("1", "501", { vin: VIN_A }), v("2", "502", { vin: VIN_A })], []);
-    expect(plan.create).toEqual([]);
-    expect(plan.skipped).toEqual([
-      { externalId: "1", name: "501", reason: "same_vin", other: "502" },
-      { externalId: "2", name: "502", reason: "same_vin", other: "501" },
+  it("offers two vehicles sharing a VIN, each with its own unit, without a VIN and naming the other", () => {
+    const plan = planFleetImport([v("1", "501 Ivan", { vin: VIN_A }), v("2", "502 Petro", { vin: VIN_A })], []);
+    expect(plan.skipped).toEqual([]);
+    expect(plan.create.map((p) => [p.externalId, p.unit, p.vin, p.sharedVinWith])).toEqual([
+      ["1", "501", null, "502 Petro"],
+      ["2", "502", null, "501 Ivan"],
     ]);
-    expect(skipReasonText(plan.skipped[0])).toBe("Same VIN as another vehicle (502)");
+    expect(plannedTruckValues(plan.create[0])).toMatchObject({ vin: null, external_vehicle_id: "1" });
+  });
+
+  it("a shared VIN that is not even a valid VIN is noted the same way", () => {
+    const plan = planFleetImport([v("1", "11", { vin: "00000000000000000" }), v("2", "12", { vin: "00000000000000000" }), v("3", "13", { vin: "0" })], []);
+    expect(plan.create.map((p) => [p.unit, p.vin, p.sharedVinWith])).toEqual([
+      ["11", null, "12"],
+      ["12", null, "11"],
+      ["13", null, null],
+    ]);
+  });
+
+  it("vehicles sharing a VIN are still skipped for their other problems", () => {
+    const plan = planFleetImport(
+      [v("1", "Spare", { vin: VIN_A }), v("2", "601", { vin: VIN_A }), v("3", "601 B", { vin: VIN_A }), v("4", "1041", { vin: VIN_A }), v("x".repeat(65), "602", { vin: VIN_A })],
+      [t("a", "1041", { external_vehicle_id: "elsewhere" })],
+    );
+    expect(plan.create.map((p) => p.externalId)).toEqual(["2"]);
+    expect(plan.skipped.map((s) => [s.externalId, s.reason, s.other])).toEqual([
+      ["1", "no_unit", null],
+      ["3", "same_unit", "601"],
+      ["4", "unit_taken", null],
+      ["x".repeat(65), "id_too_long", null],
+    ]);
+  });
+
+  it("vehicles sharing a VIN an existing truck of the room carries are skipped as VIN already used", () => {
+    const plan = planFleetImport([v("1", "701", { vin: VIN_A }), v("2", "702", { vin: VIN_A })], [t("a", "900", { vin: VIN_A, external_vehicle_id: "elsewhere" })]);
+    expect(plan.create).toEqual([]);
+    expect(plan.skipped.map((s) => s.reason)).toEqual(["vin_taken", "vin_taken"]);
+  });
+
+  it("once added, the two trucks without VIN are matched by their stored ids; nothing is left to add", () => {
+    const vehicles = [v("1", "501 Ivan", { vin: VIN_A }), v("2", "502 Petro", { vin: VIN_A })];
+    const plan = planFleetImport(vehicles, [t("a", "501", { external_vehicle_id: "1" }), t("b", "502", { external_vehicle_id: "2" })]);
+    expect(plan).toEqual({ create: [], skipped: [], vehicles: 2, matched: 2 });
   });
 
   it("lists two vehicles with one name the matcher cannot tell apart, naming the other", () => {
@@ -65,7 +100,7 @@ describe("planFleetImport", () => {
     const trucks = [t("a", "100", { external_vehicle_id: "m1" }), t("b", "200")];
     const vehicles = [v("m1", "x"), v("m2", "200"), v("n1", "300"), v("s1", "Spare"), v("d1", "501", { vin: VIN_A }), v("d2", "502", { vin: VIN_A }), v("m1", "repeat")];
     const plan = planFleetImport(vehicles, trucks);
-    expect({ vehicles: plan.vehicles, matched: plan.matched, create: plan.create.length, skipped: plan.skipped.length }).toEqual({ vehicles: 6, matched: 2, create: 1, skipped: 3 });
+    expect({ vehicles: plan.vehicles, matched: plan.matched, create: plan.create.length, skipped: plan.skipped.length }).toEqual({ vehicles: 6, matched: 2, create: 3, skipped: 1 });
     expect(plan.matched + plan.create.length + plan.skipped.length).toBe(plan.vehicles);
   });
 
