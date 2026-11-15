@@ -4,9 +4,10 @@ import type { ReactNode } from "react";
 import { DataGrid } from "@/components/grid/data-grid";
 import { liveCardSlots } from "@/components/live/card-slots";
 import { etaExtension } from "@/components/loads/eta-column";
-import { LoadCard, LoadCardMissing } from "@/components/loads/load-card";
+import { LoadCard } from "@/components/loads/load-card";
 import { LoadDialogs } from "@/components/loads/load-dialogs";
 import { LoadFooter } from "@/components/loads/load-footer";
+import { LoadNotFound } from "@/components/loads/load-not-found";
 import { LoadsEmpty } from "@/components/loads/loads-empty";
 import { loadColumns } from "@/components/loads/load-columns";
 import { TopBar } from "@/components/shell/top-bar";
@@ -99,7 +100,7 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
         slots={live ? liveCardSlots(live, current?.place_timezone ?? session.timezone, current?.id ?? null, session.timezone, now) : undefined}
       />
     ) : (
-      <LoadCardMissing pathname={PATHNAME} searchParams={sp} />
+      <LoadNotFound pathname={PATHNAME} searchParams={sp} />
     );
   }
   const dialog: ReactNode = <LoadDialogs session={session} pathname={PATHNAME} searchParams={sp} />;

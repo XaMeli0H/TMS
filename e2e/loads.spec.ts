@@ -696,7 +696,8 @@ test("the other room's owner sees exactly their three loads, numbered from the s
     await openLoad(page, OTHER_ROOM_LOADS[0].ref);
     const otherId = new URL(page.url()).searchParams.get("id");
     await demo.goto(`/loads?id=${otherId}`);
-    await expect(card(demo).getByText("This record no longer exists.")).toBeVisible();
+    // Fix wave E-3: the load's own sentence, the same as for an id that names no load.
+    await expect(card(demo).getByText("This load was not found. It may have been removed, or it belongs to another company.")).toBeVisible();
   } finally {
     await ctx.close();
   }

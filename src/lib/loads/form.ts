@@ -12,7 +12,8 @@ import { type ChargeInput, type LoadInput, type StopInput, TEXT_LIMITS, validate
 
 type Input = FormData | Record<string, string>;
 
-const LOAD_FIELDS = {
+/** The load's own fields; also the client form's rules for its error sentences (fieldErrorMessage). */
+export const LOAD_FIELDS = {
   customer_id: { kind: "uuid", required: true },
   customer_ref: { kind: "text", max: TEXT_LIMITS.customer_ref },
   load_type: { kind: "enum", values: LOAD_TYPES.map((t) => t.value), required: true },

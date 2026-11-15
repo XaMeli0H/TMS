@@ -10,6 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { searchLoadCustomers } from "@/lib/actions/load-pickers";
 import { saveLoad } from "@/lib/actions/loads";
 import { errorMessage } from "@/lib/errors/messages";
+import { LOAD_FIELDS } from "@/lib/loads/form";
 import { crewChoices, initialLoadFormModel, keyRowErrors, memberChoices, rowErrorKey, unplacedErrors, withDriver, withTruck, type LoadFormModel } from "@/lib/loads/form-model";
 import { LOAD_TYPES } from "@/lib/loads/model";
 import type { PickerEmpties } from "@/lib/loads/pickers";
@@ -69,8 +70,18 @@ export function LoadForm({ options, detail, places, empties, defaultDispatcherId
   }, []);
   const title = l ? `Edit ${l.load_number}` : savedCreate ? "Edit the saved load" : "New load";
 
+  // Closing a changed form asks first (fix wave E-1); the dialog opens in the customer picker (E-4).
   return (
-    <EntityForm action={action} title={title} closeHref={closeHref} returnTo={returnTo} id={l?.id} updatedAt={l?.updated_at}>
+    <EntityForm
+      action={action}
+      title={title}
+      closeHref={closeHref}
+      returnTo={returnTo}
+      id={l?.id}
+      updatedAt={l?.updated_at}
+      confirmDiscard={l || savedCreate ? "Discard your changes?" : "Discard this load?"}
+      focusFirstField
+    >
       {(s) => (
         <Fields
           state={s}
@@ -109,7 +120,8 @@ function Fields({
   salesReps: ComboOption[];
   empties: PickerEmpties | undefined;
 }): ReactNode {
-  const f = formHelpers(state, row);
+  // The load fields' rules: a number field's error says what it expects (fix wave E-6).
+  const f = formHelpers(state, row, LOAD_FIELDS);
   const rowError = (group: "stops" | "charges", key: string, field: string) => f.error(rowErrorKey(group, key, field));
   const leftover = Object.entries(unplacedErrors(state.fieldErrors, model));
   const field = (name: string, label: string, control: ReactNode, hint?: string) => (

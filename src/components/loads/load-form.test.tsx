@@ -565,3 +565,50 @@ describe("LoadForm in an empty room", () => {
     expect(within(open).getByText("Places").closest("a")).toHaveAttribute("href", "/places?new=1");
   });
 });
+
+describe("fix wave E: the load form's dialog", () => {
+  const esc = () => fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+
+  it("E-4: a new load opens with focus in the customer picker", () => {
+    renderForm();
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Customer" }));
+  });
+
+  it("E-4: an edit opens with focus in the customer picker too", () => {
+    renderForm({ ...detail, load: loadRow({}) });
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Customer" }));
+  });
+
+  it("E-1: Esc on a half-filled new load asks Discard this load?", async () => {
+    renderForm();
+    await pickAsync("customer_id", "acme", /Acme Freight/);
+    esc();
+    expect(screen.getByRole("alertdialog", { name: "Discard this load?" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Keep editing" })).toHaveFocus();
+  });
+
+  it("E-1: a changed edit asks Discard your changes? (also from Cancel)", () => {
+    renderForm({ ...detail, load: loadRow({}) });
+    typeIn(byId("commodity"), "Steel coils");
+    expect(fireEvent.click(screen.getByRole("link", { name: "Cancel" }))).toBe(false);
+    expect(screen.getByRole("alertdialog", { name: "Discard your changes?" })).toBeInTheDocument();
+  });
+
+  it("E-1: nothing is asked while nothing was changed, also after a refused save of the untouched form", async () => {
+    const { form } = renderForm();
+    esc();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    answers = [{ fieldErrors: { customer_id: "required" } }];
+    await submit(form());
+    esc();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("E-6: a number field says what it expects", async () => {
+    const { form } = renderForm();
+    answers = [{ fieldErrors: { weight_lb: "invalid", loaded_mi: "out_of_range", empty_mi: "invalid" } }];
+    await submit(form());
+    expect(screen.getAllByText("Enter a number.")).toHaveLength(2);
+    expect(screen.getByText("Enter a value from 0 to 10,000.")).toBeInTheDocument();
+  });
+});

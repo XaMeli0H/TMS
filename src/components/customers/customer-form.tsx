@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { saveCustomer } from "@/lib/actions/customers";
-import { DEFAULT_PAYMENT_TERMS_DAYS } from "@/lib/customers/form";
+import { CUSTOMER_FORM_SCHEMA, DEFAULT_PAYMENT_TERMS_DAYS } from "@/lib/customers/form";
 import { CUSTOMER_FIELDS, CUSTOMER_STATUSES } from "@/lib/customers/model";
 import { formatUsPhone, US_STATES } from "@/lib/format/us";
 import type { Customer } from "@/types/database";
@@ -18,7 +18,7 @@ export function CustomerForm({ row, closeHref }: { row: Customer | null; closeHr
   return (
     <EntityForm action={saveCustomer} title={row ? `Edit ${row.name}` : "New customer"} closeHref={closeHref} returnTo={closeHref} id={row?.id} updatedAt={row?.updated_at}>
       {(s) => {
-        const f = formHelpers(s, initial);
+        const f = formHelpers(s, initial, CUSTOMER_FORM_SCHEMA);
         const field = (name: keyof typeof CUSTOMER_FIELDS, control: React.ReactElement, hint?: string) => (
           <Field label={CUSTOMER_FIELDS[name].label} name={name} error={f.error(name)} hint={hint}>
             {control}

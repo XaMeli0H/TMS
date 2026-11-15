@@ -57,13 +57,16 @@ export function isIsoDate(s: string): boolean {
   return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === d;
 }
 
-/** Both sides optional, at least one present, each a real date, from <= to; otherwise null. */
+/**
+ * Both sides optional, at least one present, each a real date; otherwise null. A range whose end
+ * is before its start is read the right way round (the filter's next link writes it corrected).
+ */
 function parseRange(from: string, to: string): { from: string | null; to: string | null } | null {
   const a = from.trim();
   const b = to.trim();
   if (!a && !b) return null;
   if ((a && !isIsoDate(a)) || (b && !isIsoDate(b))) return null;
-  if (a && b && a > b) return null;
+  if (a && b && a > b) return { from: b, to: a };
   return { from: a || null, to: b || null };
 }
 

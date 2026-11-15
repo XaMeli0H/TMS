@@ -7,6 +7,7 @@ import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { saveTruck } from "@/lib/actions/trucks";
 import { US_STATES } from "@/lib/format/us";
+import { truckFormSchema } from "@/lib/trucks/form";
 import { OWNERSHIP_OPTIONS, TRUCK_FIELDS, TRUCK_STATUSES } from "@/lib/trucks/model";
 import type { Truck } from "@/types/database";
 
@@ -22,7 +23,8 @@ export function TruckForm({ row, closeHref, maxYear }: { row: Truck | null; clos
       updatedAt={row?.updated_at}
     >
       {(s) => {
-        const f = formHelpers(s, row ?? { status: "active", ownership: "owned" });
+        // The server's rules (latest model year = maxYear): number fields say what they expect.
+        const f = formHelpers(s, row ?? { status: "active", ownership: "owned" }, truckFormSchema(`${maxYear - 1}-01-01`));
         const field = (name: keyof typeof TRUCK_FIELDS, control: React.ReactElement, hint?: string) => (
           <Field label={TRUCK_FIELDS[name].label} name={name} error={f.error(name)} hint={hint}>
             {control}
