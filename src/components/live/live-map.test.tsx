@@ -16,6 +16,7 @@ const lib = vi.hoisted(() => {
     styles: [] as string[],
     maps: [] as { handlers: Record<string, ((e?: unknown) => void)[]>; fire: (t: string, e?: unknown) => void; style: string }[],
     markers: [] as { el: HTMLElement; lngLat: [number, number] | null; removed: boolean }[],
+    jumps: [] as unknown[],
   };
   class FakeMap {
     handlers: Record<string, ((e?: unknown) => void)[]> = {};
@@ -69,7 +70,8 @@ const lib = vi.hoisted(() => {
     fitBounds() {
       return this;
     }
-    jumpTo() {
+    jumpTo(o: unknown) {
+      state.jumps.push(o);
       return this;
     }
     setStyle(url: string) {
@@ -218,9 +220,30 @@ describe("LiveMap", () => {
     rerender(<LiveMap {...props} markers={markers} layer="free" />);
     const [freeTruck] = screen.getAllByTestId("truck-marker");
     expect(freeTruck.dataset.unit).toBe("108");
-    expect(freeTruck).toHaveAttribute("aria-disabled", "true");
+    // Fix wave C-4: a free truck is a chosen-able marker with its unit number; it opens its truck, never a load.
+    expect(freeTruck).not.toHaveAttribute("aria-disabled");
+    expect(freeTruck).toHaveTextContent("108");
     act(() => freeTruck.click());
     expect(push).not.toHaveBeenCalled();
+    rerender(<LiveMap {...props} markers={markers} layer="free" truckHrefFor={{ T8: "/live?layer=free&truck=T8" }} selectedTruckId="T8" />);
+    const [chosen] = screen.getAllByTestId("truck-marker");
+    expect(chosen).toHaveAttribute("aria-pressed", "true");
+    act(() => chosen.click());
+    expect(push).toHaveBeenCalledWith("/live?layer=free&truck=T8", { scroll: false });
+  });
+
+  it("centres the map on a chosen free truck (fix wave C-4), once per choice", async () => {
+    const markers = [marker(1), marker(8, { layer: "free", loadId: null, tone: "idle", lat: 35, lng: -97 })];
+    const { rerender } = render(<LiveMap {...props} markers={markers} layer="free" />);
+    await waitFor(() => expect(lib.state.created).toBe(1));
+    await waitFor(() => expect(lib.state.markers).toHaveLength(1));
+    expect(lib.state.markers[0].el).toHaveTextContent("108");
+    lib.state.jumps.length = 0;
+    rerender(<LiveMap {...props} markers={markers} layer="free" selectedTruckId="T8" />);
+    await waitFor(() => expect(lib.state.jumps).toEqual([{ center: [-97, 35] }]));
+    expect(lib.state.markers[0].el).toHaveAttribute("aria-pressed", "true");
+    rerender(<LiveMap {...props} markers={[...markers]} layer="free" selectedTruckId="T8" />);
+    expect(lib.state.jumps).toHaveLength(1);
   });
 
   it("removes the map on unmount (Strict Mode's second mount makes exactly one more)", async () => {

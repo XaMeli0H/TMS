@@ -60,4 +60,22 @@ describe("ConnectionForm", () => {
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(screen.queryByRole("button", { name: /token/i })).toBeNull();
   });
+
+  // ── Fix wave C-5 ──
+  it("switching the provider away from Samsara closes the remove-token prompt", () => {
+    render(<ConnectionForm {...base} hasToken />);
+    fireEvent.click(screen.getByRole("button", { name: "Remove saved token" }));
+    expect(screen.getByText(/^Remove the saved token\?/)).toBeTruthy();
+    fireEvent.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "simulator" } });
+    expect(screen.queryByText(/^Remove the saved token\?/)).toBeNull();
+  });
+
+  it("shows the server's refusal to turn Samsara on without a token under the token field", async () => {
+    save.mockResolvedValue({ fieldErrors: { token: "telematics_token_required" }, values: { provider: "samsara", region: "us" } });
+    const { container } = render(<ConnectionForm {...base} hasToken={false} />);
+    await act(async () => {
+      fireEvent.submit(container.querySelector("form") as HTMLFormElement);
+    });
+    expect(await screen.findByText("Paste a Samsara API token to turn Samsara on.")).toBeTruthy();
+  });
 });

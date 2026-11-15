@@ -18,6 +18,7 @@ import { errorMessage } from "@/lib/errors/messages";
 import type { FormState } from "@/lib/masterdata/form";
 import { REGIONS, type Region } from "@/lib/telematics/settings";
 import { PROVIDERS, type TelematicsProvider } from "@/lib/telematics/types";
+import { useReportDraft } from "./connection-draft";
 
 type State = (FormState & { round: number }) | undefined;
 
@@ -61,6 +62,9 @@ export function ConnectionForm({ provider, region, isEnabled, version, hasToken,
   const [reg, setReg] = useState<string>(region);
   const [enabled, setEnabled] = useState(isEnabled);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [tokenTyped, setTokenTyped] = useState(false);
+  // Unsaved changes: what the form shows differs from what the page was given (the saved row), or a token is typed.
+  useReportDraft(prov !== (provider ?? "samsara") || (prov === "samsara" && reg !== region) || enabled !== isEnabled || tokenTyped);
   const fe = state?.fieldErrors ?? {};
   const general = state?.error ? errorMessage(state.error) : undefined;
   const readOnly = !canEdit;
@@ -73,6 +77,7 @@ export function ConnectionForm({ provider, region, isEnabled, version, hasToken,
     const fd = new FormData(e.currentTarget);
     const token = e.currentTarget.elements.namedItem("token");
     if (token instanceof HTMLInputElement) token.value = "";
+    setTokenTyped(false);
     startTransition(() => action(fd));
   }
 
@@ -87,7 +92,16 @@ export function ConnectionForm({ provider, region, isEnabled, version, hasToken,
           </p>
         ) : null}
         <Field label="Provider" name="provider" error={fe.provider ? errorMessage(fe.provider) : undefined}>
-          <Select name="provider" value={prov} onChange={(e) => setProv(e.target.value as TelematicsProvider)} disabled={readOnly}>
+          <Select
+            name="provider"
+            value={prov}
+            onChange={(e) => {
+              setProv(e.target.value as TelematicsProvider);
+              // The remove-token prompt is about Samsara's token: switching away closes it.
+              if (e.target.value !== "samsara") setConfirmRemove(false);
+            }}
+            disabled={readOnly}
+          >
             {PROVIDERS.map((p) => (
               <option key={p.value} value={p.value}>
                 {p.label}
@@ -117,7 +131,19 @@ export function ConnectionForm({ provider, region, isEnabled, version, hasToken,
               </Select>
             </Field>
             <Field label="API token" name="token" hint="Use a read-only token from Samsara Settings → API tokens." error={fe.token ? errorMessage(fe.token) : undefined}>
-              <Input type="password" name="token" autoComplete="off" data-1p-ignore="" data-lpignore="true" data-bwignore="" spellCheck={false} defaultValue="" maxLength={512} disabled={readOnly} />
+              <Input
+                type="password"
+                name="token"
+                autoComplete="off"
+                data-1p-ignore=""
+                data-lpignore="true"
+                data-bwignore=""
+                spellCheck={false}
+                defaultValue=""
+                maxLength={512}
+                disabled={readOnly}
+                onChange={(e) => setTokenTyped(e.target.value !== "")}
+              />
             </Field>
             {hasToken === true ? (
               <p className="m-0 text-secondary text-muted">{readOnly ? "A token is saved." : "A token is saved. Paste a new one to replace it."}</p>

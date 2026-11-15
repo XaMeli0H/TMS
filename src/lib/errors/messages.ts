@@ -149,6 +149,8 @@ const MESSAGES: Record<string, string> = {
   telematics_reset_failed: "The change was saved, but the sync state could not be cleared. Paste the token again and save.",
   // Fix round 1, ruling 1: Test rests 15 seconds per room.
   telematics_test_cooldown: "A test just ran. Try again in a few seconds.",
+  telematics_test_unavailable: "Samsara is not answering.",
+  telematics_token_required: "Paste a Samsara API token to turn Samsara on.",
   // ── end Phase 3 Task 6 ──
   // ── Fix wave W2: archiving crew that is on an active load (the confirmation names the load itself) ──
   driver_on_active_load: "This driver is on an active load. Reassign the load first.",

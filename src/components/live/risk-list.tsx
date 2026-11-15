@@ -7,7 +7,12 @@ import { StatusDot, type StatusTone } from "@/components/ui/status-dot";
 import type { LiveModel } from "@/lib/dispatch/live-model";
 import { formatDayTime } from "@/lib/format/datetime";
 
-const DOT: Record<string, StatusTone> = { late: "bad", at_risk: "warn", on_time: "ok", unknown: "idle" };
+const DOT: Record<string, StatusTone> = { late: "bad", at_risk: "warn", on_time: "ok", unknown: "idle", queued: "idle" };
+
+/** "as of Mon 11/16 09:00": when a position was reported, in the room's zone (the list's footer, the free trucks). */
+export function asOfText(iso: string, tz: string): string {
+  return `as of ${formatDayTime(iso, tz)}`;
+}
 const BUFFER = { ok: "text-ok", warn: "text-warn", bad: "text-bad font-[650]", idle: "text-muted" } as const;
 const BAR = { ok: "bg-d-ok", warn: "bg-d-warn", bad: "bg-d-bad", idle: "bg-d-idle" } as const;
 
@@ -91,7 +96,7 @@ export function RiskList({
               </section>
             ))}
       </div>
-      {dataAt ? <div className="num border-t border-line px-3.5 py-2 text-secondary text-muted">{`Positions as of ${formatDayTime(dataAt, tz)}`}</div> : null}
+      {dataAt ? <div className="num border-t border-line px-3.5 py-2 text-secondary text-muted">{`Positions ${asOfText(dataAt, tz)}`}</div> : null}
     </div>
   );
 }

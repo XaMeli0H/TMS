@@ -32,7 +32,9 @@ export function SyncStatus({ tone, text, canEdit }: { tone: "ok" | "warn" | "bad
         const r = await syncTelematicsNow(roomId);
         if (r.result) {
           setResting(true);
-          const line = syncResultText(r.result);
+          // A failure the run stored as the last error is stated once, in the status line above (fix wave C-5).
+          const stored = !r.result.ok && r.result.code !== "stale_claim";
+          const line = stored ? "Sync failed." : syncResultText(r.result);
           setMessage({ text: r.error ? `${line} ${errorMessage(r.error)}` : line, bad: !r.result.ok || !!r.error });
         } else {
           setMessage({ text: errorMessage(r.error ?? "unknown"), bad: false });

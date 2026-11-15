@@ -60,6 +60,7 @@ describe("gridEstimates", () => {
     expect(by("load_stop_list")).toEqual([200, 200, 50]);
     expect(by("truck_positions")).toEqual([200, 200, 50]);
     expect(by("driver_hos")).toEqual([200, 200, 50]);
+    expect(by("load_list")).toEqual([200, 200, 50]);
     expect(calls.every((c) => c.eq.some(([k, v]) => k === "organization_id" && v === ROOM))).toBe(true);
   });
 
@@ -89,7 +90,8 @@ describe("cardLiveInfo (the card on /loads)", () => {
 
   it("is the live info when the reads succeed, bound to the room", async () => {
     expect(await cardLiveInfo(ROOM, ACTIVE, [], NOW)).toEqual({ estimate: null, hos: null, position: null });
-    expect(calls.map((c) => c.table).sort()).toEqual(["driver_hos", "truck_positions"]);
+    // The truck's other active loads (load_list) decide whether this load is queued behind one (fix wave C-1).
+    expect(calls.map((c) => c.table).sort()).toEqual(["driver_hos", "load_list", "truck_positions"]);
     expect(calls.every((c) => c.eq.some(([k, v]) => k === "organization_id" && v === ROOM))).toBe(true);
   });
 });

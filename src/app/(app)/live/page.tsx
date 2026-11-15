@@ -53,6 +53,10 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
   const items = data.groups.flatMap((g) => g.items);
   const hrefFor = Object.fromEntries(items.map((it) => [it.loadId, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: it.loadId })]));
   const selected = openId ? (items.find((it) => it.loadId === openId) ?? null) : null;
+  // The Free trucks layer's list: choosing a truck (`?truck=`) centres the map on it.
+  const truckHrefFor = Object.fromEntries(data.freeTrucks.map((t) => [t.truckId, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: null, layer: "free", truck: t.truckId })]));
+  const truckId = layer === "free" ? (first(sp.truck) ?? null) : null;
+  const selectedTruckId = truckId !== null && data.freeTrucks.some((t) => t.truckId === truckId) ? truckId : null;
 
   // The selected active load: its route from the truck's marker.
   const selectedStops = selected ? (data.stopsByLoad[selected.loadId] ?? []) : [];
@@ -103,7 +107,19 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
         ]}
         action={<AutoRefresh />}
       />
-      <LiveScreen model={data} hrefFor={hrefFor} selectedId={openId} layer={layer} route={route} trip={trip} tz={s.timezone} searchParams={sp} card={card} />
+      <LiveScreen
+        model={data}
+        hrefFor={hrefFor}
+        truckHrefFor={truckHrefFor}
+        selectedId={openId}
+        selectedTruckId={selectedTruckId}
+        layer={layer}
+        route={route}
+        trip={trip}
+        tz={s.timezone}
+        searchParams={sp}
+        card={card}
+      />
       <LoadDialogs session={s} pathname={PATHNAME} searchParams={sp} />
     </>
   );

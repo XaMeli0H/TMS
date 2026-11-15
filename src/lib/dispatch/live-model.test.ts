@@ -244,6 +244,18 @@ describe("buildLiveModel", () => {
     expect(model({ now: NOW, loads: [], stops: [], trucks: [], linehaulWeekCents: 0 }).dataAt).toBeNull();
   });
 
+  it("free trucks for the side panel (fix wave C-4): unit, driver, location and fix time, by unit; none is an empty list", () => {
+    const trucks = [free(12, { located_at: at(-3), location_label: "Joliet, IL" }), free(9, { driver_name: null, location_label: null }), free(3, { lat: null, lng: null, located_at: null }), truck(4)];
+    const m = model({ now: NOW, loads: [], stops: [], trucks, linehaulWeekCents: 0 });
+    expect(m.freeTrucks).toEqual([
+      { truckId: "T3", unit: "103", driverName: "Driver 3", location: null, locatedAt: null },
+      { truckId: "T9", unit: "109", driverName: null, location: null, locatedAt: at(0) },
+      { truckId: "T12", unit: "1012", driverName: "Driver 12", location: "Joliet, IL", locatedAt: at(-3) },
+    ]);
+    expect(m.freeTrucks).toHaveLength(m.kpis.freeTrucks);
+    expect(model({ now: NOW, loads: [], stops: [], trucks: [truck(4)], linehaulWeekCents: 0 }).freeTrucks).toEqual([]);
+  });
+
   it("a stale position on a load: the marker says its age and the estimate is stale", () => {
     const m = model({ now: NOW, loads: [load(2)], stops: trip("L2", endFor(120)), trucks: [truck(2, { located_at: at(-42), speed_mph: null, location_label: null })], linehaulWeekCents: 0 });
     expect(m.markers[0]).toMatchObject({ stale: true, tone: "idle", label: "102 · 42 min old" });
