@@ -2,10 +2,55 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { safeNextPath } from "@/lib/auth/safe-next";
+import { buttonClass } from "./button";
 import { cx } from "./cx";
 import { Icon } from "./icon";
+
+/** The opt-in question before a changed form is thrown away (fix wave E-1). */
+export interface ConfirmDiscard {
+  /** "Discard this load?", "Discard your changes?". */
+  question: string;
+  /** When it changes, the form's values at that moment count as unchanged (a save went through and the dialog stays open). */
+  baseline?: unknown;
+}
+
+/**
+ * Called by a close control inside the dialog: prevents the navigation and asks when the form has changed.
+ * A click with a modifier key or another button than the primary one is left to the browser (it opens the
+ * link elsewhere; this dialog stays as it is).
+ */
+type CloseGuard = (e: { preventDefault(): void; button?: number; metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean }) => void;
+const CloseGuardContext = createContext<CloseGuard | null>(null);
+
+/** Every form's values inside `el`, in order, as one comparable string. */
+function formsSnapshot(el: HTMLElement): string {
+  const out: [string, string][] = [];
+  for (const form of el.querySelectorAll("form")) {
+    for (const [k, v] of new FormData(form)) out.push([k, typeof v === "string" ? v : `file:${v.name}:${v.size}`]);
+  }
+  return JSON.stringify(out);
+}
+
+const FIRST_FIELD = 'input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled)';
+
+/**
+ * A link that closes the dialog it sits in (a form's Cancel). Inside a Dialog with confirmDiscard it
+ * asks first when the form has changed; otherwise a plain Link.
+ */
+export function DialogCloseLink({ onClick, ...props }: ComponentProps<typeof Link>) {
+  const guard = useContext(CloseGuardContext);
+  return (
+    <Link
+      {...props}
+      onClick={(e) => {
+        onClick?.(e);
+        if (!e.defaultPrevented) guard?.(e);
+      }}
+    />
+  );
+}
 
 /**
  * URL-driven modal: the page decides `open` from the URL; closing is navigation to `closeHref`
@@ -13,9 +58,31 @@ import { Icon } from "./icon";
  *
  * The server HTML is an open, non-modal dialog with its content and close link, so it reads and
  * closes as plain HTML before hydration or without JavaScript. On hydration it becomes a modal.
- * Focus moves into the dialog and returns to the element that had it when the dialog closes.
+ * Focus moves into the dialog (the first field with `focusFirstField`, else the browser's choice)
+ * and returns to the element that had it when the dialog closes.
+ *
+ * `confirmDiscard` (opt-in): once a form inside the dialog has changed since it opened (its values
+ * compared with the ones it opened with), every way of closing — Esc, the Close link, a backdrop
+ * click, a DialogCloseLink, the dialog closing natively — first asks `question`, with "Keep
+ * editing" (focused; Esc too) and "Discard". Nothing is asked while nothing has changed.
  */
-export function Dialog({ open, title, closeHref, children, width = "md" }: { open: boolean; title: string; closeHref: string; children: ReactNode; width?: "md" | "lg" }) {
+export function Dialog({
+  open,
+  title,
+  closeHref,
+  children,
+  width = "md",
+  confirmDiscard,
+  focusFirstField = false,
+}: {
+  open: boolean;
+  title: string;
+  closeHref: string;
+  children: ReactNode;
+  width?: "md" | "lg";
+  confirmDiscard?: ConfirmDiscard;
+  focusFirstField?: boolean;
+}) {
   const ref = useRef<HTMLDialogElement>(null);
   const router = useRouter();
   const titleId = useId();
@@ -23,6 +90,16 @@ export function Dialog({ open, title, closeHref, children, width = "md" }: { ope
   // Close events that our own close()-then-showModal() swap will produce; they must not navigate.
   const ignoreClose = useRef(0);
   const pressedOnBackdrop = useRef(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const questionId = useId();
+  const keepRef = useRef<HTMLButtonElement>(null);
+  // The forms' values when the dialog opened (or at the last baseline); null: nothing to compare.
+  const opened = useRef<string | null>(null);
+  // Where focus was when the question came up: it goes back there on Keep editing.
+  const askedFrom = useRef<HTMLElement | null>(null);
+  const [asking, setAsking] = useState(false);
+  const question = confirmDiscard?.question;
+  const baseline = confirmDiscard?.baseline;
 
   useEffect(() => {
     const el = ref.current;
@@ -33,13 +110,55 @@ export function Dialog({ open, title, closeHref, children, width = "md" }: { ope
       el.close();
     }
     el.showModal();
+    if (focusFirstField) bodyRef.current?.querySelector<HTMLElement>(FIRST_FIELD)?.focus();
     return () => {
       if (el.open) el.close();
       if (previous?.isConnected) previous.focus();
     };
+    // focusFirstField is read when the dialog opens only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  useEffect(() => {
+    const body = bodyRef.current;
+    opened.current = open && question !== undefined && body ? formsSnapshot(body) : null;
+  }, [open, question, baseline]);
+
+  useEffect(() => {
+    if (asking) keepRef.current?.focus();
+  }, [asking]);
+
   if (!open) return null;
+
+  const changed = () => opened.current !== null && bodyRef.current !== null && formsSnapshot(bodyRef.current) !== opened.current;
+  const ask = () => {
+    if (!asking) askedFrom.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setAsking(true);
+  };
+  /** Close, or ask first when the form has changed. */
+  const requestClose = () => {
+    if (asking) return;
+    if (changed()) ask();
+    else router.push(href);
+  };
+  const guard: CloseGuard = (e) => {
+    if ((e.button !== undefined && e.button !== 0) || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    if (asking || changed()) {
+      e.preventDefault();
+      ask();
+    }
+  };
+  const keepEditing = () => {
+    setAsking(false);
+    const back = askedFrom.current;
+    askedFrom.current = null;
+    if (back?.isConnected && ref.current?.contains(back)) back.focus();
+  };
+  const discard = () => {
+    opened.current = null;
+    setAsking(false);
+    router.push(href);
+  };
 
   return (
     <dialog
@@ -48,22 +167,31 @@ export function Dialog({ open, title, closeHref, children, width = "md" }: { ope
       aria-labelledby={titleId}
       onCancel={(e) => {
         e.preventDefault();
-        router.push(href);
+        // Esc while the question is up is Keep editing.
+        if (asking) keepEditing();
+        else requestClose();
       }}
       onClose={(e) => {
         if (ignoreClose.current > 0) {
           ignoreClose.current -= 1;
           return;
         }
+        if (e.currentTarget.open) return;
+        // Closed natively (a repeated Esc the browser does not let us cancel): a changed form stays and asks.
+        if (asking || changed()) {
+          e.currentTarget.showModal();
+          ask();
+          return;
+        }
         // Closed natively without the URL changing: bring the URL along.
-        if (!e.currentTarget.open) router.push(href);
+        router.push(href);
       }}
       onMouseDown={(e) => {
         pressedOnBackdrop.current = e.target === e.currentTarget;
       }}
       onMouseUp={(e) => {
         // A drag that starts inside the dialog and ends on the backdrop is not a backdrop click.
-        if (pressedOnBackdrop.current && e.target === e.currentTarget) router.push(href);
+        if (pressedOnBackdrop.current && e.target === e.currentTarget) requestClose();
         pressedOnBackdrop.current = false;
       }}
       className={cx(
@@ -71,15 +199,36 @@ export function Dialog({ open, title, closeHref, children, width = "md" }: { ope
         width === "lg" ? "max-w-2xl" : "max-w-md",
       )}
     >
-      <div className="flex items-center gap-3 border-b border-line px-4 py-3">
+      <div inert={asking} className="flex items-center gap-3 border-b border-line px-4 py-3">
         <h2 id={titleId} className="m-0 mr-auto text-base font-semibold tracking-tight">
           {title}
         </h2>
-        <Link href={href} aria-label="Close" className="inline-flex rounded-small p-1 text-muted hover:bg-hover hover:text-text">
+        <Link href={href} aria-label="Close" onClick={guard} className="inline-flex rounded-small p-1 text-muted hover:bg-hover hover:text-text">
           <Icon name="x" />
         </Link>
       </div>
-      <div className="max-h-[calc(85vh-52px)] overflow-auto p-4">{children}</div>
+      <div ref={bodyRef} inert={asking} className="max-h-[calc(85vh-52px)] overflow-auto p-4">
+        <CloseGuardContext.Provider value={guard}>{children}</CloseGuardContext.Provider>
+      </div>
+      {/* The question's containing block is the dialog itself: a modal <dialog> is position: fixed in the
+          top layer (an open non-modal one is position: absolute), so no layout class is added to it (fix round 1). */}
+      {asking ? (
+        <div className="absolute inset-0 flex items-center justify-center bg-raised/80 p-4">
+          <div role="alertdialog" aria-modal="true" aria-labelledby={questionId} className="w-full max-w-sm rounded-panel border border-line bg-raised p-4 shadow-pop">
+            <p id={questionId} className="m-0 font-semibold">
+              {question}
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button ref={keepRef} type="button" onClick={keepEditing} className={buttonClass("secondary")}>
+                Keep editing
+              </button>
+              <button type="button" onClick={discard} className={buttonClass("danger")}>
+                Discard
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </dialog>
   );
 }

@@ -55,7 +55,7 @@ describe("parseGridState", () => {
     expect(parse({ "f.pickup": "2026-03-01.." }).filters.dates).toEqual({ pickup: { from: "2026-03-01", to: null } });
     expect(parse({ "f.pickup": "..2026-03-01" }).filters.dates).toEqual({ pickup: { from: null, to: "2026-03-01" } });
     expect(parse({ "f.pickup": "2026-03-01..2026-03-01" }).filters.dates).toEqual({ pickup: { from: "2026-03-01", to: "2026-03-01" } });
-    for (const bad of ["2026-02-30..2026-03-01", "2026-03-02..2026-03-01", "..", "", "2026-3-1..", "a..b", "2026-03-01", "2026-03-01..2026-03-02..2026-03-03", "2026-13-01.."]) {
+    for (const bad of ["2026-02-30..2026-03-01", "..", "", "2026-3-1..", "a..b", "2026-03-01", "2026-03-01..2026-03-02..2026-03-03", "2026-13-01.."]) {
       expect(parse({ "f.pickup": bad }).filters.dates, bad).toEqual({});
     }
   });
@@ -63,7 +63,13 @@ describe("parseGridState", () => {
   it("combines two plain date inputs of a form without JavaScript", () => {
     expect(parse({ "f.pickup.from": "2026-03-01", "f.pickup.to": "" }).filters.dates).toEqual({ pickup: { from: "2026-03-01", to: null } });
     expect(parse({ "f.pickup.from": "", "f.pickup.to": "" }).filters.dates).toEqual({});
-    expect(parse({ "f.pickup.from": "2026-03-05", "f.pickup.to": "2026-03-01" }).filters.dates).toEqual({});
+    expect(parse({ "f.pickup.from": "2026-03-05", "f.pickup.to": "2026-03-01" }).filters.dates).toEqual({ pickup: { from: "2026-03-01", to: "2026-03-05" } });
+  });
+
+  it("reads a reversed range the right way round, and writes it back corrected", () => {
+    const s = parse({ "f.pickup": "2026-11-20..2026-11-10" });
+    expect(s.filters.dates).toEqual({ pickup: { from: "2026-11-10", to: "2026-11-20" } });
+    expect(gridHref("/loads", schema, s, { q: "x" })).toContain("f.pickup=2026-11-10..2026-11-20");
   });
 
   it("does not let prototype keys through", () => {

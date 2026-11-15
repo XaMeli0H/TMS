@@ -116,6 +116,10 @@ const MESSAGES: Record<string, string> = {
   time_too_old: "This time is too far in the past.",
   charges_locked: "Charges are locked once the load is billed.",
   note_required: "Add a note.",
+  // Fix wave E-5: the cancel dialog's note_required, under a field labelled Reason.
+  reason_required: "Add a reason.",
+  // Fix wave E-3: `?id=` that names no load of this room (missing, another company's, malformed): one sentence for all.
+  load_not_found: "This load was not found. It may have been removed, or it belongs to another company.",
   not_cancellable: "Delivered or cancelled loads cannot be cancelled.",
   load_cancelled: "Cancelled loads cannot be changed.",
   // ── end Phase 2 Task 3 ──

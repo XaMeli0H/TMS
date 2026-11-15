@@ -71,7 +71,7 @@ export function GridFilters({ pathname, schema, state, filters, children }: { pa
       } else if (f.type === "date") {
         const from = String(fd.get(`f.${f.key}.from`) ?? "");
         const to = String(fd.get(`f.${f.key}.to`) ?? "");
-        // The server validates the range (real dates, from <= to) when it reads the URL.
+        // The server validates the range (real dates) when it reads the URL, and reads a reversed one the right way round.
         if (from || to) next.dates[f.key] = { from: from || null, to: to || null };
         else delete next.dates[f.key];
       }

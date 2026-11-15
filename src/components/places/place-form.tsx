@@ -12,6 +12,7 @@ import { findPlaceCoordinates, savePlace } from "@/lib/actions/places";
 import { US_TIMEZONES } from "@/lib/format/datetime";
 import { US_STATES } from "@/lib/format/us";
 import type { FormState } from "@/lib/masterdata/form";
+import { PLACE_FORM_SCHEMA } from "@/lib/places/form";
 import { GEOFENCE_RADIUS, OVERNIGHT_PARKING, PLACE_FIELDS } from "@/lib/places/model";
 import { timezoneForState } from "@/lib/places/timezone";
 import type { Place } from "@/types/database";
@@ -95,7 +96,7 @@ export function PlaceForm({ row, closeHref, geocoder }: { row: Place | null; clo
       }
     >
       {(s) => {
-        const f = formHelpers(s, initial);
+        const f = formHelpers(s, initial, PLACE_FORM_SCHEMA);
         const field = (name: keyof typeof PLACE_FIELDS, control: React.ReactElement, hint?: string) => (
           <Field label={PLACE_FIELDS[name].label} name={name} error={f.error(name)} hint={hint}>
             {control}

@@ -1,15 +1,15 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { buttonClass } from "@/components/ui/button";
 import { RoomIdField } from "@/components/shell/room-scope";
-import { Dialog } from "@/components/ui/dialog";
+import { Dialog, DialogCloseLink } from "@/components/ui/dialog";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { useFormAction } from "@/components/ui/use-form-action";
+import { fieldErrorMessage } from "@/lib/errors/field-message";
 import { errorMessage } from "@/lib/errors/messages";
 import { FORM_STATE_REFUSAL } from "@/lib/forms/refusal";
-import type { FormState } from "@/lib/masterdata/form";
+import type { FieldSpec, FormState } from "@/lib/masterdata/form";
 
 const EMPTY: FormState = {};
 
@@ -31,6 +31,11 @@ const EMPTY: FormState = {};
  * none (a form-level error, or errors shown only as text) to the first alert
  * in the form. Only when a new answer arrives: never on the first render,
  * after a successful save or on another re-render.
+ *
+ * Opt-ins (fix wave E-1, E-4; the load form uses them): `confirmDiscard` is the
+ * question asked before a changed form is closed by any way, Cancel included
+ * (Dialog's confirmDiscard; a saved row counts as unchanged from then on);
+ * `focusFirstField` opens the dialog with focus in the first field.
  */
 export function EntityForm({
   action,
@@ -40,6 +45,8 @@ export function EntityForm({
   id,
   updatedAt,
   secondaryAction,
+  confirmDiscard,
+  focusFirstField,
   children,
 }: {
   action: (prev: FormState, form: FormData) => Promise<FormState>;
@@ -49,6 +56,8 @@ export function EntityForm({
   id?: string;
   updatedAt?: string;
   secondaryAction?: ReactNode;
+  confirmDiscard?: string;
+  focusFirstField?: boolean;
   children: (s: FormState) => ReactNode;
 }) {
   // A refused guard (rights reduced meanwhile) or room_changed keeps the dialog open with the typed values (B1, m10).
@@ -72,7 +81,7 @@ export function EntityForm({
     target.focus();
   }, [state]);
   return (
-    <Dialog open title={title} closeHref={closeHref} width="lg">
+    <Dialog open title={title} closeHref={closeHref} width="lg" confirmDiscard={confirmDiscard ? { question: confirmDiscard, baseline: postUpdatedAt } : undefined} focusFirstField={focusFirstField}>
       <form ref={formRef} action={formAction} noValidate className="flex flex-col gap-4">
         {postId ? <input type="hidden" name="id" value={postId} /> : null}
         {postUpdatedAt ? <input type="hidden" name="updated_at" value={postUpdatedAt} /> : null}
@@ -88,9 +97,9 @@ export function EntityForm({
           {children(state)}
         </div>
         <div className="flex justify-end gap-2 border-t border-line pt-3">
-          <Link href={closeHref} className={buttonClass("secondary")}>
+          <DialogCloseLink href={closeHref} className={buttonClass("secondary")}>
             Cancel
-          </Link>
+          </DialogCloseLink>
           <SubmitButton>Save</SubmitButton>
           {secondaryAction ? <div className="order-first mr-auto">{secondaryAction}</div> : null}
         </div>
@@ -99,8 +108,11 @@ export function EntityForm({
   );
 }
 
-/** Defaults and error sentences of a form: the posted values after a failed save, else the record (null or undefined → ""). */
-export function formHelpers(state: FormState, row?: object | null) {
+/**
+ * Defaults and error sentences of a form: the posted values after a failed save, else the record (null or undefined → "").
+ * With the form's field `rules`, a number field's sentence says what it expects (fieldErrorMessage).
+ */
+export function formHelpers(state: FormState, row?: object | null, rules?: Readonly<Record<string, FieldSpec>>) {
   const record = (row ?? {}) as Record<string, unknown>;
   return {
     value(name: string): string {
@@ -110,7 +122,8 @@ export function formHelpers(state: FormState, row?: object | null) {
     },
     error(name: string): string | undefined {
       const code = state.fieldErrors?.[name];
-      return code ? errorMessage(code) : undefined;
+      // The posted text tells a fraction in a whole-number field from something that is not a number.
+      return code ? fieldErrorMessage(code, rules && Object.hasOwn(rules, name) ? rules[name] : undefined, state.values?.[name]) : undefined;
     },
   };
 }
