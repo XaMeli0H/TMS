@@ -92,4 +92,12 @@ describe("ConnectionForm", () => {
     rerender(<ConnectionForm {...base} isEnabled={false} version="samsara|https://api.samsara.com|off" hasToken={false} />);
     expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
   });
+
+  // Fix round 1, ruling 3: only a saved Samsara connection is turned off by the removal.
+  it("for a saved simulator connection the remove-token prompt does not speak of turning Samsara off", () => {
+    render(<ConnectionForm {...base} provider="simulator" version="simulator||on" hasToken />);
+    fireEvent.click(screen.getByRole("button", { name: "Remove saved token" }));
+    expect(screen.getByText("Remove the saved token?")).toBeTruthy();
+    expect(screen.queryByText(/turned off/)).toBeNull();
+  });
 });

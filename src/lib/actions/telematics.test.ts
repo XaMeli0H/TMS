@@ -552,6 +552,50 @@ describe("removeTelematicsToken", () => {
     expect((recordAuditEvent.mock.calls[0][0] as { payload: object }).payload).toEqual({ token_removed: true });
   });
 
+  // Fix round 1, ruling 2: the turn-off is written before the token delete, so a failed delete still audits it.
+  it("a failed token delete after the turn-off audits the turn-off and says Samsara was turned off; a retry records the removal", async () => {
+    putRoomToken.mockImplementationOnce(async () => {
+      throw new Error("vault down");
+    });
+    const res = await removeTelematicsToken({}, form({ version: VER }));
+    expect(res).toEqual({ error: "telematics_token_remove_failed_turned_off", saved: { id: CONN, updatedAt: db.telematics_connections[0].updated_at } });
+    expect(errorMessage("telematics_token_remove_failed_turned_off")).toBe("The token could not be removed. Samsara was turned off. Try again.");
+    expect(db.telematics_connections[0].is_enabled).toBe(false);
+    expect(recordAuditEvent).toHaveBeenCalledTimes(1);
+    expect((recordAuditEvent.mock.calls[0][0] as { payload: object }).payload).toEqual({ is_enabled: false, token_removed: false });
+    expect(order).toEqual(["update:telematics_connections", "audit"]);
+
+    // The retry, from the page that now shows the connection off.
+    recordAuditEvent.mockClear();
+    order.length = 0;
+    const again = await removeTelematicsToken({}, form({ version: `${ROOM}|samsara|https://api.samsara.com|off` }));
+    expect(again.error).toBeUndefined();
+    expect(putRoomToken).toHaveBeenLastCalledWith(ROOM, null);
+    expect(order).toEqual(["update:telematics_connections", "token", "clear", "reset", "audit"]);
+    expect((recordAuditEvent.mock.calls[0][0] as { payload: object }).payload).toEqual({ token_removed: true });
+  });
+
+  it("a failed token delete that turned nothing off keeps its sentence and writes no audit row", async () => {
+    db.telematics_connections[0] = connection({ is_enabled: false });
+    putRoomToken.mockImplementationOnce(async () => {
+      throw new Error("vault down");
+    });
+    const res = await removeTelematicsToken({}, form({ version: `${ROOM}|samsara|https://api.samsara.com|off` }));
+    expect(res.error).toBe("telematics_token_remove_failed");
+    expect(recordAuditEvent).not.toHaveBeenCalled();
+  });
+
+  it("a failed token delete whose turn-off audit also fails still says Samsara was turned off", async () => {
+    putRoomToken.mockImplementationOnce(async () => {
+      throw new Error("vault down");
+    });
+    recordAuditEvent.mockImplementationOnce(async () => {
+      throw new ActionError("audit_failed");
+    });
+    const res = await removeTelematicsToken({}, form({ version: VER }));
+    expect(res.error).toBe("telematics_token_remove_failed_turned_off");
+  });
+
   it("removes nothing from a stale page", async () => {
     expect((await removeTelematicsToken({}, form({ version: `${ROOM}|samsara|https://api.eu.samsara.com|on` }))).error).toBe("stale_record");
     afterRead = () => Object.assign(db.telematics_connections[0], { provider: "simulator", updated_at: "2026-11-14T12:30:00.000000+00:00" });

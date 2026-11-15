@@ -13,13 +13,19 @@ const TD = "border-b border-line2 px-2 py-1.5 align-top";
 
 /**
  * The Trucks section's text when the live vehicle list could not be read.
- * `enabled`: the saved connection is turned on.
+ * `enabled`: the saved connection is turned on; `canEdit`: the person may
+ * turn it on. No sentence here speaks of the next sync (fix wave C-5; stream
+ * P, fix round 1, ruling 5), and none asks for a reload (P-3).
  */
-export function matchErrorText(code: string, enabled: boolean): string {
+export function matchErrorText(code: string, enabled: boolean, canEdit: boolean): string {
   if (code === "not_configured") return "Save a connection to see how your trucks match the provider's vehicles.";
-  // Not the sync's sentence (fix wave C-5), and no reload: it does not make Samsara answer (stream P, P-3).
-  if (code === "unavailable") return errorMessage(enabled ? "telematics_trucks_unavailable" : "telematics_trucks_disabled");
-  return errorMessage(code === "internal" ? "telematics_trucks_internal" : `telematics_${code}`);
+  if (code === "unavailable") {
+    if (enabled) return errorMessage("telematics_trucks_unavailable");
+    return errorMessage(canEdit ? "telematics_trucks_disabled" : "telematics_trucks_disabled_view");
+  }
+  if (code === "rate_limited") return errorMessage("telematics_trucks_rate_limited");
+  if (code === "internal") return errorMessage("telematics_trucks_provider_error");
+  return errorMessage(`telematics_${code}`);
 }
 
 /**

@@ -13,6 +13,7 @@ import { checkOffered } from "@/lib/masterdata/references";
 import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
 import { parseTeamForm } from "@/lib/teams/form";
+import { TEAM_LIST } from "@/lib/teams/list";
 import { TEAMS_TABLE } from "@/lib/teams/model";
 
 const PATH = "/drivers/teams";
@@ -69,7 +70,8 @@ export async function saveTeam(_prev: FormState, form: FormData): Promise<FormSt
   }
 
   revalidate();
-  redirect(savedRecordHref(form.get("returnTo"), PATH, result.id));
+  // The list's tabs, so a team created from the Archived tab lands where it is listed (stream P, fix round 1).
+  redirect(savedRecordHref(form.get("returnTo"), PATH, result.id, { spec: TEAM_LIST, row: parsed.value, created: id === null }));
 }
 
 /** Archive (`archived` true) or restore a team. Its drivers keep it; restoring is refused while a live team has the name. */

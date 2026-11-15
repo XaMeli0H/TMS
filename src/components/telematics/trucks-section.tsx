@@ -9,7 +9,8 @@ import { MatchTable, matchErrorText } from "./match-table";
  * section's error text: it never replaces the page. While the provider asks
  * us to wait, it says until when, in the room's zone, above a held list if
  * one is held. `enabled`: the saved connection is turned on (an
- * unanswered list then asks to turn it on).
+ * unanswered list then asks who can edit to turn it on, and tells anyone
+ * else it is off).
  */
 export async function TrucksSection({ organizationId, tz, canEdit, enabled }: { organizationId: string; tz: string; canEdit: boolean; enabled: boolean }) {
   let data: MatchData | MatchError;
@@ -19,7 +20,7 @@ export async function TrucksSection({ organizationId, tz, canEdit, enabled }: { 
     data = { error: "internal" };
   }
   if ("error" in data) {
-    const text = data.error === "wait" ? waitText(data.waitUntil, tz) : matchErrorText(data.error, enabled);
+    const text = data.error === "wait" ? waitText(data.waitUntil, tz) : matchErrorText(data.error, enabled, canEdit);
     return <p className="m-0 text-text2">{text}</p>;
   }
   return (

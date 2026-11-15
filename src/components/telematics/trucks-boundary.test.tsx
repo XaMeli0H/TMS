@@ -1,7 +1,7 @@
 // Fix round 2, ruling 3: a throw while rendering the Trucks section (not only
 // while fetching) shows the section's error text and never replaces the page.
 import { render, screen } from "@testing-library/react";
-import { matchErrorText } from "./match-table";
+import { errorMessage } from "@/lib/errors/messages";
 import { TrucksBoundary } from "./trucks-boundary";
 
 function Broken(): never {
@@ -23,7 +23,7 @@ describe("TrucksBoundary", () => {
     } finally {
       spy.mockRestore();
     }
-    expect(screen.getByText(matchErrorText("internal", true))).toBeTruthy();
+    expect(screen.getByText(errorMessage("telematics_trucks_internal"))).toBeTruthy();
     expect(screen.getByText("Could not load the vehicle list. Reload the page to try again.")).toBeTruthy();
     expect(screen.getByText("Connection")).toBeTruthy();
     expect(document.body.innerHTML).not.toContain("secret-detail");
@@ -41,7 +41,7 @@ describe("TrucksBoundary", () => {
     } finally {
       spy.mockRestore();
     }
-    expect(screen.getByText(matchErrorText("internal", true))).toBeTruthy();
+    expect(screen.getByText(errorMessage("telematics_trucks_internal"))).toBeTruthy();
     view.rerender(
       <TrucksBoundary key="v2">
         <p>3 of 3 trucks matched</p>

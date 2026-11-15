@@ -234,7 +234,10 @@ export async function removeTelematicsToken(_prev: FormState, form: FormData): P
   try {
     await putRoomToken(org, null);
   } catch {
-    return { error: "telematics_token_remove_failed", saved };
+    if (!turnOff) return { error: "telematics_token_remove_failed", saved };
+    // The turn-off is written: audit it and say so (fix round 1, ruling 2); a retry records the removal.
+    await audit(org, w.row.id, "update", { is_enabled: false, token_removed: false });
+    return { error: "telematics_token_remove_failed_turned_off", saved };
   }
   clearRoom(org);
   const resetFailed = !(await resetTwice(org));

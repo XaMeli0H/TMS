@@ -186,7 +186,10 @@ export function ConnectionForm({ provider, region, isEnabled, version, hasToken,
           <input type="hidden" name="version" value={version} />
           {confirmRemove ? (
             <>
-              <span className="text-secondary text-text2">Remove the saved token? Samsara will be turned off until a new one is pasted.</span>
+              <span className="text-secondary text-text2">
+                {/* Only a saved Samsara connection is turned off by the removal (fix round 1, ruling 3). */}
+                {provider === "samsara" ? "Remove the saved token? Samsara will be turned off until a new one is pasted." : "Remove the saved token?"}
+              </span>
               <SubmitButton variant="danger" size="sm">
                 Remove token
               </SubmitButton>
