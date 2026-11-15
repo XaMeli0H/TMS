@@ -12,6 +12,8 @@ export interface ColumnDef<Row> {
   cell: (row: Row) => ReactNode;
   /** Plain text for the CSV export; without it a text or number `cell` is used. */
   csv?: (row: Row) => string;
+  /** The CSV fields this column becomes, each with its own header, in place of `header` and `csv` (one column on screen, several in the export). */
+  csvFields?: { header: string; value: (row: Row) => string }[];
 }
 
 export type FilterDef = { key: string; label: string } & (

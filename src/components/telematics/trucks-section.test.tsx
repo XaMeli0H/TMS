@@ -78,4 +78,12 @@ describe("TrucksSection", () => {
     await show();
     expect(getMatchSummary).toHaveBeenCalledWith(ROOM);
   });
+
+  // ── Fix wave C-5 ──
+  it("when Samsara is not answering it says the list could not be loaded, not the sync's sentence", async () => {
+    getMatchSummary.mockResolvedValue({ error: "unavailable" });
+    await show();
+    expect(screen.getByText("Could not load the vehicle list. Reload the page to try again.")).toBeTruthy();
+    expect(screen.queryByText(/next sync/)).toBeNull();
+  });
 });

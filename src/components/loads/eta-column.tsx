@@ -7,14 +7,30 @@ import type { LoadColumnExtension } from "./load-columns";
 const TONE = { ok: "text-ok", warn: "text-warn", bad: "text-bad font-[650]", idle: "text-muted" } as const;
 const dash = <span className="text-muted">—</span>;
 
+/** "Memphis, TN": the next stop the estimate is about (the load's current stop), or null. */
+function stopText(l: LoadListRow): string | null {
+  return l.current_stop_city ? [l.current_stop_city, l.current_stop_state].filter(Boolean).join(", ") : null;
+}
+
 /**
  * The loads grid's "ETA buffer" column (Phase 3), after Delivery: the buffer
- * at the current stop toned by risk with "N mi left" under it, "assumed
- * hours" when the driver's clock is unknown, the plain state without live
- * data, "—" for a load without an estimate (not active). CSV: the buffer in
- * signed whole minutes, empty without one.
+ * at the next stop (the current one) toned by risk with "N mi left" under it,
+ * "assumed hours" when the driver's clock is unknown, the plain state without
+ * live data, "After 2611-00016" (muted) for a load queued behind its truck's
+ * load, "—" for a load without an estimate (not active). The cell's tooltip
+ * names the stop ("Next stop: Memphis, TN"). CSV: "ETA buffer (min)" in
+ * signed whole minutes and "ETA stop" (city, state), both empty without an
+ * estimate of the load's own.
  */
 export function etaExtension(estimates: ReadonlyMap<string, StopEstimate>): LoadColumnExtension {
+  const buffer = (l: LoadListRow) => {
+    const e = estimates.get(l.id);
+    return e?.state === "estimated" ? String(e.bufferMin) : "";
+  };
+  const stop = (l: LoadListRow) => {
+    const e = estimates.get(l.id);
+    return e && e.state !== "queued" ? (stopText(l) ?? "") : "";
+  };
   return {
     after: "delivery",
     columns: [
@@ -29,17 +45,19 @@ export function etaExtension(estimates: ReadonlyMap<string, StopEstimate>): Load
           if (!e) return dash;
           const b = bufferLabel(e);
           const sub = e.state === "estimated" ? `${formatMiles(e.milesLeft)} mi left${b.uncertain ? " · assumed hours" : ""}` : null;
+          const where = e.state === "queued" ? null : stopText(l);
           return (
-            <>
+            <div title={where ? `Next stop: ${where}` : undefined}>
               <div className={`num overflow-hidden text-ellipsis ${TONE[b.tone]}`}>{b.text}</div>
               {sub ? <div className="num overflow-hidden text-ellipsis text-secondary text-muted">{sub}</div> : null}
-            </>
+            </div>
           );
         },
-        csv: (l: LoadListRow) => {
-          const e = estimates.get(l.id);
-          return e?.state === "estimated" ? String(e.bufferMin) : "";
-        },
+        csv: buffer,
+        csvFields: [
+          { header: "ETA buffer (min)", value: buffer },
+          { header: "ETA stop", value: stop },
+        ],
       },
     ],
   };

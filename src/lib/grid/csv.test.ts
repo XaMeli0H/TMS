@@ -59,3 +59,22 @@ describe("toCsv", () => {
     expect(toCsv(c, [{ id: "1", name: "=1+1", note: "" }])).toBe(CSV_BOM + "'=HYPERLINK(1)\r\n'=1+1\r\n");
   });
 });
+
+describe("toCsv: a column that exports as several fields (fix wave C-2)", () => {
+  it("writes csvFields' headers and values in place of the column's own", () => {
+    type R = { n: string };
+    const cols: ColumnDef<R>[] = [
+      { key: "a", header: "A", cell: (r) => r.n },
+      {
+        key: "b",
+        header: "Shown",
+        cell: () => "x",
+        csvFields: [
+          { header: "B (min)", value: (r) => `${r.n}1` },
+          { header: "B stop", value: (r) => `${r.n}2` },
+        ],
+      },
+    ];
+    expect(toCsv(cols, [{ n: "q" }])).toBe(`${CSV_BOM}A,B (min),B stop\r\nq,q1,q2\r\n`);
+  });
+});

@@ -68,7 +68,13 @@ export type StopEstimate =
     }
   | { state: "arrived"; risk: "on_time" }
   | { state: "no_position" | "no_coordinates"; risk: "late" | "unknown"; windowEnd: string }
-  | { state: "stale_position"; risk: "late" | "unknown"; ageMin: number; windowEnd: string };
+  | { state: "stale_position"; risk: "late" | "unknown"; ageMin: number; windowEnd: string }
+  /**
+   * The load is not its truck's load (truck-load.ts): the truck is hauling or
+   * is planned for `afterLoadNumber` first, so this load has no estimate of
+   * its own. Never on time, at risk or late (fix wave C-1).
+   */
+  | { state: "queued"; risk: "unknown"; afterLoadId: string; afterLoadNumber: string };
 
 const MINUTE_MS = 60_000;
 

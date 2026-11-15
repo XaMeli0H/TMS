@@ -47,6 +47,8 @@ export function tripStrip(
       };
     case "arrived":
       return { left: "0 mi", driving: DASH, rest: DASH, etaLabel: "ETA", etaValue: null, tone: "ok", note: "At stop" };
+    case "queued":
+      return { left: DASH, driving: DASH, rest: DASH, etaLabel: "ETA", etaValue: null, tone: "idle", note: queuedText(e) };
     case "no_position":
     case "no_coordinates":
     case "stale_position":
@@ -67,8 +69,14 @@ export function tripStrip(
   }
 }
 
+/** "After 2611-00016": a load queued behind its truck's load (fix wave C-1). */
+export function queuedText(e: { afterLoadNumber: string }): string {
+  return `After ${e.afterLoadNumber}`;
+}
+
 /**
- * "+1h 05m" / "−0h 20m" toned by risk; "No live data" without an estimate, or
+ * "+1h 05m" / "−0h 20m" toned by risk; "After 2611-00016" (muted) for a load
+ * queued behind its truck's load; "No live data" without an estimate, or
  * "Late · no live data" once the window closed; "At stop". `uncertain` is true
  * when the buffer rests on an assumed (unknown) drive clock: a screen must
  * mark it, it cannot be dropped silently.
@@ -76,6 +84,7 @@ export function tripStrip(
 export function bufferLabel(e: StopEstimate): { text: string; tone: TripTone; uncertain: boolean } {
   if (e.state === "estimated") return { text: formatDuration(e.bufferMin, { signed: true }), tone: riskTone(e.risk), uncertain: !e.clockKnown };
   if (e.state === "arrived") return { text: "At stop", tone: "ok", uncertain: false };
+  if (e.state === "queued") return { text: queuedText(e), tone: "idle", uncertain: false };
   if (e.risk === "late") return { text: "Late · no live data", tone: "bad", uncertain: false };
   return { text: "No live data", tone: "idle", uncertain: false };
 }

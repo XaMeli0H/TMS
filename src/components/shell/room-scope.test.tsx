@@ -133,7 +133,7 @@ describe("the hand-written forms post the room", () => {
     const vid = inRoom(<VehicleIdForm truckId="t1" unit="1041" externalId={null} updatedAt="v" />);
     expect(posted(vid.container.querySelector("form"))).toBe(ROOM);
     vid.unmount();
-    const test = inRoom(<TestResult canEdit tz="America/Chicago" />);
+    const test = inRoom(<TestResult canEdit hasConnection tz="America/Chicago" />);
     expect(posted(test.container.querySelector("form"))).toBe(ROOM);
   });
 
@@ -150,7 +150,7 @@ describe("argument-only actions receive the room", () => {
         <ReleaseButton assignmentId="a1" label="Release truck 1041" />
         <ActiveToggle memberId="m1" active={false} name="Ray" />
         <NewLinkButton memberId="m2" label="New invite link" voids={false} name="Ann" />
-        <TestResult canEdit tz="America/Chicago" />
+        <TestResult canEdit hasConnection tz="America/Chicago" />
         <SyncStatus tone="ok" text="Synced" canEdit />
       </>,
     );

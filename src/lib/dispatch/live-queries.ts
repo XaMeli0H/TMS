@@ -10,7 +10,7 @@ import type { DriverHos, LiveTruckRow, LoadListRow, LoadStopView, TruckPosition 
 import type { StopEstimate } from "./eta";
 import { weekRange } from "./kpis";
 import { buildLiveModel, stopsByLoad, type LiveModel } from "./live-model";
-import { loadEstimate, loadEstimates } from "./load-estimate";
+import { loadEstimate, loadEstimates, type TruckMate } from "./load-estimate";
 
 // Reads of the live layer, as the signed-in user (RLS and the views' gates
 // apply). Every read names the active room (.eq("organization_id", …)); the
@@ -67,6 +67,32 @@ async function clocksOf(db: Db, organizationId: string, driverIds: readonly stri
   const out: DriverHos[] = [];
   for (const ids of chunks([...new Set(driverIds)])) {
     out.push(...(await readAll<DriverHos>((from, to) => db.from("driver_hos").select("*").eq("organization_id", organizationId).in("driver_id", ids).order("driver_id").range(from, to))));
+  }
+  return out;
+}
+
+const MATE_COLUMNS = "id, load_number, status, truck_id, first_pickup_at";
+
+/**
+ * The active loads of the given trucks in the room (chunked, paged by id):
+ * what the truck-load rule needs to tell a truck's load from one queued
+ * behind it (fix wave C-1).
+ */
+async function matesOf(db: Db, organizationId: string, truckIds: readonly string[]): Promise<TruckMate[]> {
+  const out: TruckMate[] = [];
+  for (const ids of chunks([...new Set(truckIds)])) {
+    out.push(
+      ...(await readAll<TruckMate>((from, to) =>
+        db
+          .from("load_list")
+          .select(MATE_COLUMNS)
+          .eq("organization_id", organizationId)
+          .in("status", [...ACTIVE_STATUSES])
+          .in("truck_id", ids)
+          .order("id")
+          .range(from, to),
+      )),
+    );
   }
   return out;
 }
@@ -135,7 +161,8 @@ export async function getLiveData(organizationId: string, tz: string, now: Date)
 
 /**
  * The card's live data for one load (on /live and /loads): its truck's last
- * fix, its driver's hours, the estimate at its current stop. Two small reads,
+ * fix, its driver's hours, the estimate at its current stop (or the load it
+ * is queued behind, from the truck's active loads). Three small reads,
  * none for a load that is not active (delivered, cancelled, booked).
  */
 export async function getLoadLiveInfo(
@@ -146,13 +173,14 @@ export async function getLoadLiveInfo(
 ): Promise<{ estimate: StopEstimate | null; hos: DriverHos | null; position: TruckPosition | null }> {
   if (!isActive(load)) return { estimate: null, hos: null, position: null };
   const db = await createClient();
-  const [positions, clocks] = await Promise.all([
+  const [positions, clocks, mates] = await Promise.all([
     load.truck_id ? rethrow("position read", positionsOf(db, organizationId, [load.truck_id])) : Promise.resolve([]),
     load.driver_id ? rethrow("hours read", clocksOf(db, organizationId, [load.driver_id])) : Promise.resolve([]),
+    load.truck_id ? rethrow("truck loads read", matesOf(db, organizationId, [load.truck_id])) : Promise.resolve([]),
   ]);
   const position = positions[0] ?? null;
   const hos = clocks[0] ?? null;
-  return { estimate: loadEstimate({ load, stops, position, hos, now }), hos, position };
+  return { estimate: loadEstimate({ load, stops, position, hos, mates, now }), hos, position };
 }
 
 /**
@@ -167,7 +195,7 @@ export async function estimatesFor(organizationId: string, rows: readonly LoadLi
   const db = await createClient();
   const truckIds = truckIdsOf(active);
   const driverIds = driverIdsOf(active);
-  const [stops, positions, clocks] = await Promise.all([
+  const [stops, positions, clocks, mates] = await Promise.all([
     rethrow(
       "stops read",
       stopsOf(
@@ -178,8 +206,10 @@ export async function estimatesFor(organizationId: string, rows: readonly LoadLi
     ),
     truckIds.length ? rethrow("positions read", positionsOf(db, organizationId, truckIds)) : Promise.resolve([]),
     driverIds.length ? rethrow("hours read", clocksOf(db, organizationId, driverIds)) : Promise.resolve([]),
+    // The trucks' other active loads, also those outside the exported or shown rows.
+    truckIds.length ? rethrow("truck loads read", matesOf(db, organizationId, truckIds)) : Promise.resolve([]),
   ]);
-  for (const [id, e] of loadEstimates({ loads: active, stops, positions, clocks, now })) if (e) out.set(id, e);
+  for (const [id, e] of loadEstimates({ loads: active, stops, positions, clocks, mates, now })) if (e) out.set(id, e);
   return out;
 }
 

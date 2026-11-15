@@ -25,7 +25,8 @@ export function toCsv<Row>(columns: ColumnDef<Row>[], rows: Row[]): string {
     const v = c.cell(row);
     return typeof v === "string" || typeof v === "number" ? String(v) : "";
   };
-  const lines = [columns.map((c) => field(c.header)).join(",")];
-  for (const row of rows) lines.push(columns.map((c) => field(cellText(c, row))).join(","));
+  const fields = columns.flatMap((c) => c.csvFields ?? [{ header: c.header, value: (row: Row) => cellText(c, row) }]);
+  const lines = [fields.map((f) => field(f.header)).join(",")];
+  for (const row of rows) lines.push(fields.map((f) => field(f.value(row))).join(","));
   return CSV_BOM + lines.map((l) => `${l}\r\n`).join("");
 }

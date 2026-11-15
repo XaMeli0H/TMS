@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { DetailSection } from "@/components/masterdata/detail-blocks";
+import { ConnectionDraft } from "@/components/telematics/connection-draft";
 import { ConnectionForm } from "@/components/telematics/connection-form";
 import { SyncStatus } from "@/components/telematics/sync-status";
 import { TestResult } from "@/components/telematics/test-result";
@@ -28,34 +29,37 @@ export default async function TelematicsPage() {
 
   return (
     <div className="min-h-0 flex-1 overflow-auto px-[18px] py-4">
-      <div className="flex max-w-[760px] flex-col gap-6">
-        <DetailSection title="Connection">
-          <div className="max-w-[480px]">
-            <ConnectionForm
-              provider={connection?.provider ?? null}
-              region={regionOfBaseUrl(connection?.config?.baseUrl)}
-              isEnabled={connection?.is_enabled ?? false}
-              version={connectionVersion(org, connection)}
-              hasToken={hasToken}
-              canEdit={canEdit}
-            />
-          </div>
-        </DetailSection>
-        <DetailSection title="Test">
-          <TestResult canEdit={canEdit && connection !== null} tz={s.timezone} />
-        </DetailSection>
-        <DetailSection title="Status">
-          <SyncStatus tone={status.tone} text={status.text} canEdit={canEdit && connection !== null} />
-        </DetailSection>
-        <DetailSection title="Trucks">
-          {/* Keyed by the connection's version: a save or a sync re-renders the page under a new key, giving a failed section a fresh try. */}
-          <TrucksBoundary key={connection?.updated_at ?? "none"}>
-            <Suspense fallback={<p className="m-0 text-text2">Checking the provider&apos;s vehicles…</p>}>
-              <TrucksSection organizationId={org} tz={s.timezone} canEdit={canEdit} />
-            </Suspense>
-          </TrucksBoundary>
-        </DetailSection>
-      </div>
+      {/* The form's unsaved changes reach the Test section ("Save changes first."). */}
+      <ConnectionDraft>
+        <div className="flex max-w-[760px] flex-col gap-6">
+          <DetailSection title="Connection">
+            <div className="max-w-[480px]">
+              <ConnectionForm
+                provider={connection?.provider ?? null}
+                region={regionOfBaseUrl(connection?.config?.baseUrl)}
+                isEnabled={connection?.is_enabled ?? false}
+                version={connectionVersion(org, connection)}
+                hasToken={hasToken}
+                canEdit={canEdit}
+              />
+            </div>
+          </DetailSection>
+          <DetailSection title="Test">
+            <TestResult canEdit={canEdit} hasConnection={connection !== null} tz={s.timezone} />
+          </DetailSection>
+          <DetailSection title="Status">
+            <SyncStatus tone={status.tone} text={status.text} canEdit={canEdit && connection !== null} />
+          </DetailSection>
+          <DetailSection title="Trucks">
+            {/* Keyed by the connection's version: a save or a sync re-renders the page under a new key, giving a failed section a fresh try. */}
+            <TrucksBoundary key={connection?.updated_at ?? "none"}>
+              <Suspense fallback={<p className="m-0 text-text2">Checking the provider&apos;s vehicles…</p>}>
+                <TrucksSection organizationId={org} tz={s.timezone} canEdit={canEdit} />
+              </Suspense>
+            </TrucksBoundary>
+          </DetailSection>
+        </div>
+      </ConnectionDraft>
     </div>
   );
 }

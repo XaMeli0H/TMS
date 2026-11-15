@@ -11,7 +11,7 @@ type SearchParams = Record<string, string | string[] | undefined>;
  */
 export function LayerToggle({ layer, searchParams }: { layer: "loads" | "free"; searchParams: SearchParams }): ReactNode {
   const items = [
-    { key: "loads", label: "Loads", href: withParams("/live", searchParams, { layer: null }) },
+    { key: "loads", label: "Loads", href: withParams("/live", searchParams, { layer: null, truck: null }) },
     { key: "free", label: "Free trucks", href: withParams("/live", searchParams, { layer: "free" }) },
   ] as const;
   return (

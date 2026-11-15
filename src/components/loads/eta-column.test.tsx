@@ -23,9 +23,10 @@ const ASSUMED = estimateStop({
 });
 const NO_POS = estimateStop({ now: NOW, position: null, driveRemainingMin: null, stop: { ...PDX, appointment_start: "2026-11-20T03:00:00Z", appointment_end: null, arrived_at: null } });
 
-const row = (id: string) => ({ id, load_number: id }) as LoadListRow;
+const row = (id: string, o: Partial<LoadListRow> = {}) => ({ id, load_number: id, current_stop_city: "Memphis", current_stop_state: "TN", ...o }) as LoadListRow;
+const QUEUED = { state: "queued", risk: "unknown", afterLoadId: "L16", afterLoadNumber: "2611-00016" } as const;
 const eta = (m: Map<string, ReturnType<typeof estimateStop>>) => etaExtension(m).columns[0];
-const cell = (m: Map<string, ReturnType<typeof estimateStop>>, id: string) => render(<div>{eta(m).cell(row(id))}</div>).container;
+const cell = (m: Map<string, ReturnType<typeof estimateStop>>, id: string, o: Partial<LoadListRow> = {}) => render(<div>{eta(m).cell(row(id, o))}</div>).container;
 
 describe("etaExtension", () => {
   it("sits between Delivery and Rate", () => {
@@ -59,5 +60,35 @@ describe("etaExtension", () => {
     expect(eta(m).csv!(row("L1"))).toBe("-26");
     expect(eta(m).csv!(row("L2"))).toBe("");
     expect(eta(m).csv!(row("L3"))).toBe("");
+  });
+
+  // ── Fix wave C-1 and C-2 ──
+  it("a load queued behind its truck's load reads 'After 2611-00016' muted, no miles; its CSV buffer and stop are empty", () => {
+    const m = new Map([["L19", QUEUED]]);
+    const c = cell(m, "L19");
+    expect(c.textContent).toBe("After 2611-00016");
+    expect(c.querySelector(".text-muted")).toHaveTextContent("After 2611-00016");
+    expect(c).not.toHaveTextContent("mi left");
+    expect(eta(m).csv!(row("L19"))).toBe("");
+    expect(eta(m).csvFields!.map((f) => f.value(row("L19")))).toEqual(["", ""]);
+  });
+
+  it("names the next stop in the cell's tooltip; keeps 98 px", () => {
+    const m = new Map([["L1", W4]]);
+    expect(cell(m, "L1").querySelector("[title]")).toHaveAttribute("title", "Next stop: Memphis, TN");
+    expect(cell(m, "L1", { current_stop_city: null, current_stop_state: null }).querySelector("[title]")).toBeNull();
+    expect(eta(m).width).toBe(98);
+  });
+
+  it("CSV: 'ETA buffer (min)' then 'ETA stop' with the stop's city and state", () => {
+    const m = new Map([
+      ["L1", W4],
+      ["L3", NO_POS],
+    ]);
+    const f = eta(m).csvFields!;
+    expect(f.map((x) => x.header)).toEqual(["ETA buffer (min)", "ETA stop"]);
+    expect(f.map((x) => x.value(row("L1")))).toEqual(["-26", "Memphis, TN"]);
+    expect(f.map((x) => x.value(row("L2")))).toEqual(["", ""]);
+    expect(f.map((x) => x.value(row("L3")))).toEqual(["", "Memphis, TN"]);
   });
 });

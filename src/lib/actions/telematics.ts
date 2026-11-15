@@ -24,7 +24,7 @@ import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
 import { probeRoomConnection, readSyncGate } from "@/lib/telematics/queries";
 import { clearRoom } from "@/lib/telematics/screen-cache";
-import { putRoomToken, resetSyncState, saveCapabilities } from "@/lib/telematics/secrets";
+import { hasRoomToken, putRoomToken, resetSyncState, saveCapabilities } from "@/lib/telematics/secrets";
 import { connectionVersion, parseConnectionForm, safeFormValues, syncRefusalCode, type SyncRunSummary } from "@/lib/telematics/settings";
 import { syncRoomNow } from "@/lib/telematics/sync-server";
 import type { CapabilityReport, TelematicsErrorCode, TelematicsProvider } from "@/lib/telematics/types";
@@ -114,7 +114,8 @@ async function readConnection(supabase: Awaited<ReturnType<typeof createClient>>
 /**
  * Saves the room's connection: provider, region (base URL), Enabled and,
  * when pasted, a new token (empty keeps the saved one). Posts `version`
- * (connectionVersion of the room and the row the page showed).
+ * (connectionVersion of the room and the row the page showed). Samsara
+ * cannot be switched on without a token, typed or saved.
  */
 export async function saveTelematicsConnection(_prev: FormState, form: FormData): Promise<FormState> {
   const s = await assertModule("admin", "edit");
@@ -128,6 +129,18 @@ export async function saveTelematicsConnection(_prev: FormState, form: FormData)
   const org = s.organization.id;
   const { provider, baseUrl, isEnabled, token } = parsed.value;
   const config = baseUrl === null ? {} : { baseUrl };
+
+  // Samsara on needs a token: one typed now or one already saved (fix wave C-5). Off, it may wait for one.
+  if (provider === "samsara" && isEnabled && token === null) {
+    let saved: boolean;
+    try {
+      saved = await hasRoomToken(org);
+    } catch {
+      return { error: "save_failed", values };
+    }
+    if (!saved) return { fieldErrors: { token: "telematics_token_required" }, values };
+  }
+
   const supabase = await createClient();
 
   const read = await readConnection(supabase, org);

@@ -105,6 +105,7 @@ const putRoomToken = vi.fn<(...a: unknown[]) => Promise<void>>(async () => void 
 const resetSyncState = vi.fn<(...a: unknown[]) => Promise<void>>(async () => void order.push("reset"));
 const saveCapabilities = vi.fn<(...a: unknown[]) => Promise<void>>(async () => undefined);
 const recordAuditEvent = vi.fn<(...a: unknown[]) => Promise<void>>(async () => void order.push("audit"));
+const hasRoomToken = vi.fn<(...a: unknown[]) => Promise<boolean>>(async () => true);
 const probeRoomConnection = vi.fn();
 const readSyncGate = vi.fn();
 const syncRoomNow = vi.fn();
@@ -118,7 +119,7 @@ vi.mock("@/lib/telematics/secrets", () => ({
   putRoomToken: (...a: unknown[]) => putRoomToken(...a),
   resetSyncState: (...a: unknown[]) => (seen.push(a), resetSyncState(...a)),
   saveCapabilities: (...a: unknown[]) => (seen.push(a), saveCapabilities(...a)),
-  hasRoomToken: async () => true,
+  hasRoomToken: (...a: unknown[]) => hasRoomToken(...a),
   readRoomToken: async () => {
     throw new Error("the actions never read the token");
   },
@@ -160,6 +161,8 @@ beforeEach(() => {
   putRoomToken.mockImplementation(async () => void order.push("token"));
   resetSyncState.mockImplementation(async () => void order.push("reset"));
   recordAuditEvent.mockImplementation(async () => void order.push("audit"));
+  hasRoomToken.mockReset();
+  hasRoomToken.mockImplementation(async () => true);
   db.telematics_connections = [connection(), connection({ id: "c2", organization_id: OTHER_ROOM, updated_at: V1 })];
   db.trucks = [
     { id: TRUCK, organization_id: ROOM, unit_number: "1041", external_vehicle_id: null, archived_at: null, updated_at: V1 },
@@ -471,6 +474,37 @@ describe("saveTelematicsConnection", () => {
     expect(res).toEqual({ error: "audit_failed", saved: { id: CONN, updatedAt: db.telematics_connections[0].updated_at }, values: expect.any(Object) });
     expect(Object.hasOwn(res.values ?? {}, "token")).toBe(false);
     expect(order).toEqual(["update:telematics_connections", "token", "clear", "reset"]);
+  });
+
+  // ── Fix wave C-5 ──
+  it("refuses to turn Samsara on with no saved token and none typed, under the token field, writing nothing", async () => {
+    hasRoomToken.mockImplementation(async () => false);
+    const res = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", token: "", is_enabled: "on", version: VER }));
+    expect(res.fieldErrors).toEqual({ token: "telematics_token_required" });
+    expect(errorMessage("telematics_token_required")).toBe("Paste a Samsara API token to turn Samsara on.");
+    expect(hasRoomToken).toHaveBeenCalledWith(ROOM);
+    expect(order).toEqual([]);
+    // The first connection too.
+    db.telematics_connections = [];
+    const first = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", is_enabled: "on", version: NONE }));
+    expect(first.fieldErrors).toEqual({ token: "telematics_token_required" });
+    expect(order).toEqual([]);
+  });
+
+  it("allows Samsara on with a typed token, or a saved one; Samsara off or the simulator without one", async () => {
+    hasRoomToken.mockImplementation(async () => false);
+    const typed = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", token: TOKEN, is_enabled: "on", version: VER }));
+    expect(typed.error).toBeUndefined();
+    expect(typed.fieldErrors).toBeUndefined();
+    const off = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", version: VER }));
+    expect(off.fieldErrors).toBeUndefined();
+    const sim = await saveTelematicsConnection({}, form({ provider: "simulator", is_enabled: "on", version: `${ROOM}|samsara|https://api.samsara.com|off` }));
+    expect(sim.fieldErrors).toBeUndefined();
+    hasRoomToken.mockImplementation(async () => true);
+    db.telematics_connections[0] = connection({ is_enabled: false });
+    const saved = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", is_enabled: "on", version: `${ROOM}|samsara|https://api.samsara.com|off` }));
+    expect(saved.error).toBeUndefined();
+    expect(saved.fieldErrors).toBeUndefined();
   });
 
   it("refuses a missing version field as invalid input", async () => {

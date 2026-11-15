@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { MapMarker, RouteLines } from "@/lib/dispatch/live-model";
 import { schematicLayout } from "@/lib/dispatch/live-model";
-import { markerAttributes, markerClass } from "./marker";
+import { isMarkerSelected, markerAttributes, markerClass, markerHref, markerText } from "./marker";
 
 const TEXT = {
   offline: "You are offline. Positions are drawn schematically.",
@@ -37,6 +37,9 @@ export function MapFallback(p: {
   layer: "loads" | "free";
   selectedLoadId: string | null;
   hrefFor: Record<string, string>;
+  /** Free trucks' links (`?truck=`), keyed by truck id. */
+  truckHrefFor?: Record<string, string>;
+  selectedTruckId?: string | null;
   reason: "offline" | "tiles" | "webgl";
 }): ReactNode {
   const router = useRouter();
@@ -95,8 +98,8 @@ export function MapFallback(p: {
         ) : null}
       </svg>
       {shown.map((m, i) => {
-        const selected = m.loadId !== null && m.loadId === p.selectedLoadId;
-        const href = m.loadId ? p.hrefFor[m.loadId] : undefined;
+        const selected = isMarkerSelected(m, p.selectedLoadId, p.selectedTruckId);
+        const href = markerHref(m, p.hrefFor, p.truckHrefFor);
         const attrs = markerAttributes(m, selected);
         return (
           <button
@@ -108,7 +111,9 @@ export function MapFallback(p: {
             onClick={() => {
               if (href) router.push(href, { scroll: false });
             }}
-          />
+          >
+            {markerText(m) || null}
+          </button>
         );
       })}
       <p className="absolute top-12 left-3.5 m-0 text-secondary text-muted">

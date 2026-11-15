@@ -206,3 +206,26 @@ describe("after a provider change: the room's positions and hours are gone (B-I3
     expect(s.csv).toBe("");
   });
 });
+
+describe("a load queued behind its truck's load (fix wave C-1)", () => {
+  // 2611-00019 is assigned to the truck that hauls L1 (in transit): every screen says it waits.
+  const NEXT = { ...LOAD, id: "L2", load_number: "2611-00019", status: "assigned", first_pickup_at: at(300) } as unknown as LoadListRow;
+  const NEXT_STOPS = [{ ...STOPS[1], id: "L2-S1", load_id: "L2", sequence: 1, stop_type: "pickup" }] as LoadStopView[];
+  const QUEUED = { state: "queued", risk: "unknown", afterLoadId: "L1", afterLoadNumber: "2611-00001" };
+
+  it("the list, the card and the grid (even with only that row shown) agree; it is counted nowhere; its CSV is empty", async () => {
+    seed([hos("D-LOAD", 600, at(-2))]);
+    tables.load_list.push(NEXT as unknown as Record<string, unknown>);
+    tables.load_stop_list.push(...(NEXT_STOPS as unknown as Record<string, unknown>[]));
+    const live = await getLiveData(ORG, TZ, NOW);
+    const item = live.groups.flatMap((g) => g.items).find((i) => i.loadId === "L2")!;
+    expect(item.estimate).toEqual(QUEUED);
+    expect(live.groups.find((g) => g.key === "queued")!.items.map((i) => i.loadId)).toEqual(["L2"]);
+    expect((await getLoadLiveInfo(ORG, NEXT, NEXT_STOPS, NOW)).estimate).toEqual(QUEUED);
+    const grid = await gridEstimates(ORG, [NEXT], NOW, null);
+    expect(grid.get("L2")).toEqual(QUEUED);
+    expect(etaExtension(grid).columns[0].csv!(NEXT)).toBe("");
+    // The load the truck hauls keeps its own estimate.
+    expect((await getLoadLiveInfo(ORG, LOAD, STOPS, NOW)).estimate).toMatchObject({ state: "estimated" });
+  });
+});

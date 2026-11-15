@@ -19,7 +19,8 @@ import { bufferLabel, tripProgress, type TripTone } from "./trip";
 
 export { estimateStopInput };
 
-export type RiskGroupKey = Risk;
+/** The risk groups, then "queued": loads waiting behind their truck's load (no estimate of their own, fix wave C-1). */
+export type RiskGroupKey = Risk | "queued";
 
 export interface LiveItem {
   loadId: string;
@@ -28,7 +29,7 @@ export interface LiveItem {
   lane: string;
   /** "2611-0184 · Marcus Hill · 1041", or "… · at shipper" while parked. */
   sub: string;
-  /** "912 mi", "96 mi to pickup", "At pickup", "No live data". */
+  /** "912 mi", "96 mi to pickup", "At pickup", "No live data"; empty for a queued load (no miles). */
   milesText: string;
   buffer: ReturnType<typeof bufferLabel>;
   /** 0..1 of the trip from the first stop to the last. */
@@ -67,6 +68,18 @@ export interface LiveModel {
   markers: MapMarker[];
   /** The newest fix of the room (ISO), or null without any. */
   dataAt: string | null;
+  /** The free trucks (spec 10а.5), by unit number: the side panel's list on the Free trucks layer. */
+  freeTrucks: FreeTruck[];
+}
+
+export interface FreeTruck {
+  truckId: string;
+  unit: string;
+  driverName: string | null;
+  /** The position's label ("I-39 N"), or null. */
+  location: string | null;
+  /** The fix's time (ISO), or null without a usable fix (then there is no marker to centre on). */
+  locatedAt: string | null;
 }
 
 const GROUPS: { key: RiskGroupKey; label: string }[] = [
@@ -74,6 +87,7 @@ const GROUPS: { key: RiskGroupKey; label: string }[] = [
   { key: "at_risk", label: "At risk" },
   { key: "on_time", label: "On time" },
   { key: "unknown", label: "No live data" },
+  { key: "queued", label: "Queued" },
 ];
 
 const MINUTE_MS = 60_000;
@@ -141,6 +155,7 @@ export function buildLiveModel(i: {
     let milesText = "No live data";
     if (estimate?.state === "estimated") milesText = `${formatMiles(estimate.milesLeft)} mi${current?.stop_type === "pickup" ? " to pickup" : ""}`;
     else if (estimate?.state === "arrived") milesText = current?.stop_type === "pickup" ? "At pickup" : "At delivery";
+    else if (estimate?.state === "queued") milesText = "";
 
     const from = place(l.first_pickup_city, l.first_pickup_state, l.first_pickup_place_name) ?? "—";
     const to = place(l.last_delivery_city, l.last_delivery_state, l.last_delivery_place_name) ?? "—";
@@ -160,7 +175,7 @@ export function buildLiveModel(i: {
     };
   });
 
-  const risk = (x: Sorted): Risk => x.estimate?.risk ?? "unknown";
+  const risk = (x: Sorted): RiskGroupKey => (x.estimate?.state === "queued" ? "queued" : (x.estimate?.risk ?? "unknown"));
   const byNumber = (a: Sorted, b: Sorted) => (a.loadNumber < b.loadNumber ? -1 : a.loadNumber > b.loadNumber ? 1 : a.loadId < b.loadId ? -1 : 1);
   // Late: the window that closed first leads. Elsewhere the smallest buffer
   // leads; items without one (at stop, no data) follow by window end.
@@ -186,16 +201,17 @@ export function buildLiveModel(i: {
         void windowEndMs;
         return item;
       }),
-  })).filter((g) => g.key !== "unknown" || g.items.length > 0);
+  })).filter((g) => (g.key !== "unknown" && g.key !== "queued") || g.items.length > 0);
 
   // One marker per positioned truck: on an active load (its risk's tone) or free (idle).
+  // Two active loads on one truck: the one the view names as the truck's
+  // active load, else the one that is not queued behind the other.
   const itemByTruck = new Map<string, Sorted>();
+  const rank = (x: Sorted) => (trucks.get(x.truckId as string)?.active_load_id === x.loadId ? 0 : x.estimate?.state === "queued" ? 2 : 1);
   for (const x of items) {
     if (!x.truckId) continue;
-    const t = trucks.get(x.truckId);
     const prev = itemByTruck.get(x.truckId);
-    // Two active loads on one truck: the one the view names as the truck's active load.
-    if (!prev || (t && t.active_load_id === x.loadId)) itemByTruck.set(x.truckId, x);
+    if (!prev || rank(x) < rank(prev)) itemByTruck.set(x.truckId, x);
   }
   const markers: MapMarker[] = [];
   let dataAt: string | null = null;
@@ -234,6 +250,10 @@ export function buildLiveModel(i: {
     groups,
     markers,
     dataAt,
+    freeTrucks: i.trucks
+      .filter(isFreeTruck)
+      .map((t) => ({ truckId: t.truck_id, unit: t.unit_number, driverName: t.driver_name, location: fixOf(t) ? t.location_label : null, locatedAt: fixOf(t)?.located_at ?? null }))
+      .sort((a, b) => a.unit.localeCompare(b.unit, "en", { numeric: true }) || (a.truckId < b.truckId ? -1 : 1)),
   };
 }
 

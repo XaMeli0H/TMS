@@ -114,7 +114,7 @@ test.describe("the dispatcher (dispatch and loads, an ordinary employee)", () =>
 
     const card = page.getByRole("complementary");
     await expect(card).toContainText("ref LIVE-RISK");
-    await expect(card).toContainText(/At risk · \+\d+m/);
+    await expect(card).toContainText(/At risk · \+\d+h \d\dm/); // the list's form (fix wave C-3)
     await expect(card).toContainText(/ETA .*\d\d:\d\d \(estimate\)/);
     for (const tile of ["Drive", "Shift", "Cycle"]) await expect(card.getByRole("term").filter({ hasText: new RegExp(`^${tile}$`) })).toBeVisible();
     // The beforeAll sync made the hours fresh: the driver is driving, as of this hour.
@@ -171,6 +171,8 @@ test.describe("the dispatcher (dispatch and loads, an ordinary employee)", () =>
     await page.goto("/live");
     await page.getByRole("navigation", { name: "Map layers" }).getByRole("link", { name: "Free trucks" }).click();
     await expect(page).toHaveURL(/[?&]layer=free/);
+    // Fix wave C-4: the side panel lists the free trucks.
+    await expect(page.getByRole("heading", { level: 2, name: /^Free trucks \(\d+\)$/ })).toBeVisible();
     const markers = page.getByTestId("truck-marker");
     await expect(markers.first()).toBeVisible();
     expect(await markers.evaluateAll((els) => els.map((e) => e.getAttribute("data-layer")))).toEqual(expect.arrayContaining(["free"]));
@@ -284,8 +286,9 @@ test("the owner tests and syncs the simulator, sees the trucks matched; a pasted
     await page.reload();
     await expect(page.getByText(/^A token is saved\./)).toBeVisible();
     await expect(page.getByLabel("API token")).toHaveValue("");
-    // The trucks section asked Samsara for its vehicles while the page rendered: refused here, and the screen says Samsara is not answering.
-    await expect(page.getByText("Samsara is not answering. The next sync will try again.")).toBeVisible();
+    // The trucks section asked Samsara for its vehicles while the page rendered: refused here, and the section says the list could not be loaded
+    // (fix wave C-5: the sync's "Samsara is not answering" sentence is said only in the status line, and this connection is off).
+    await expect(page.getByText("Could not load the vehicle list. Reload the page to try again.")).toBeVisible();
     const refused = blockedHosts().slice(refusedBefore);
     expect(refused.length, "the app tried Samsara and the block refused it").toBeGreaterThanOrEqual(1);
     expect(new Set(refused)).toEqual(new Set(["api.samsara.com"]));

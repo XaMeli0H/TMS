@@ -26,7 +26,7 @@ import type { MapMarker, RouteLines } from "@/lib/dispatch/live-model";
 import { MAP_STYLES, type MapTheme } from "@/lib/dispatch/map-style";
 import { LIVE_REFRESH_EVENT } from "./events";
 import { MapFallback } from "./map-fallback";
-import { markerAttributes, markerClass } from "./marker";
+import { isMarkerSelected, markerAttributes, markerClass, markerHref, markerText } from "./marker";
 
 type Lib = typeof import("maplibre-gl");
 /** GeoJSON as MapLibre takes it (its own type, no extra package). */
@@ -39,7 +39,17 @@ const BURST_COUNT = 3;
 const BURST_MS = 30_000;
 /** A tiles failure is retried on the first refresh tick at least this long after it. */
 const RETRY_MS = 5 * 60_000;
-type Props = { markers: MapMarker[]; route: RouteLines | null; layer: "loads" | "free"; selectedLoadId: string | null; hrefFor: Record<string, string> };
+type Props = {
+  markers: MapMarker[];
+  route: RouteLines | null;
+  layer: "loads" | "free";
+  selectedLoadId: string | null;
+  hrefFor: Record<string, string>;
+  /** Free trucks' links (`?truck=`), keyed by truck id. */
+  truckHrefFor?: Record<string, string>;
+  /** The chosen free truck: marked, and the map is centred on it. */
+  selectedTruckId?: string | null;
+};
 
 /** The worker bundle of maplibre-gl, emitted by the bundler as a static file. */
 const WORKER_URL = new URL("maplibre-gl/dist/maplibre-gl-worker.mjs", import.meta.url).href;
@@ -261,8 +271,7 @@ export function LiveMap(p: Props): ReactNode {
         const made = { marker, el, data: m, styled: [] as string[] };
         el.addEventListener("click", (e) => {
           e.stopPropagation();
-          const id = made.data.loadId;
-          const href = id ? latest.current.hrefFor[id] : undefined;
+          const href = markerHref(made.data, latest.current.hrefFor, latest.current.truckHrefFor);
           if (href) nav.current.push(href, { scroll: false });
         });
         markers.current.set(m.truckId, made);
@@ -271,7 +280,8 @@ export function LiveMap(p: Props): ReactNode {
         rec.marker.setLngLat([m.lng, m.lat]);
         rec.data = m;
       }
-      const selected = m.loadId !== null && m.loadId === p.selectedLoadId;
+      const selected = isMarkerSelected(m, p.selectedLoadId, p.selectedTruckId);
+      rec.el.textContent = markerText(m);
       rec.el.removeAttribute("aria-disabled");
       for (const [k, v] of Object.entries(markerAttributes(m, selected))) rec.el.setAttribute(k, v);
       // Only our own classes change: MapLibre's (maplibregl-marker …) position the element on the map.
@@ -294,7 +304,23 @@ export function LiveMap(p: Props): ReactNode {
         c.map.fitBounds(b, { padding: { top: 60, bottom: 110, left: 50, right: 50 }, maxZoom: 9, duration: 0 });
       }
     }
-  }, [p.markers, p.layer, p.selectedLoadId, ready, fallback]);
+  }, [p.markers, p.layer, p.selectedLoadId, p.selectedTruckId, ready, fallback]);
+
+  // A chosen free truck: the map centres on it (once per choice; a refresh keeps the user's view).
+  const centredOn = useRef<string | null>(null);
+  useEffect(() => {
+    const c = current.current;
+    const id = p.selectedTruckId ?? null;
+    if (!c || fallback || id === null) {
+      if (id === null) centredOn.current = null;
+      return;
+    }
+    if (centredOn.current === id) return;
+    const m = p.markers.find((x) => x.truckId === id);
+    if (!m) return;
+    centredOn.current = id;
+    c.map.jumpTo({ center: [m.lng, m.lat] });
+  }, [p.selectedTruckId, p.markers, ready, fallback]);
 
   // The selected load's route: new data in the same sources.
   useEffect(() => {
