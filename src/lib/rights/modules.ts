@@ -55,7 +55,8 @@ export const MODULES: readonly ModuleDef[] = [
   { key: "payroll", label: "Payroll", group: "backOffice", href: "/payroll", icon: "wallet", built: false },
   { key: "safety", label: "Safety", group: "backOffice", href: "/safety", icon: "shield", built: false },
   { key: "maintenance", label: "Maintenance", group: "backOffice", href: "/maintenance", icon: "wrench", built: false },
-  { key: "reports", label: "Reports", group: "backOffice", href: "/reports", icon: "chart", built: false },
+  // Phase 6: the Reports screen (delivered loads of a period: indicators, trend, breakdowns).
+  { key: "reports", label: "Reports", group: "backOffice", href: "/reports", icon: "chart", built: true },
   { key: "admin", label: "Settings", group: "settings", href: null, icon: "settings", built: false },
 ];
 

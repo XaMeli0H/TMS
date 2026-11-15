@@ -11,7 +11,7 @@ function boxLabel(key: ModuleKey): string {
   return summary ? `${moduleLabel(key)} · ${summary.charAt(0).toLowerCase()}${summary.slice(1)}` : moduleLabel(key);
 }
 
-/** "Payroll, Safety, Maintenance and Reports". */
+/** "Payroll, Safety and Maintenance". */
 function listText(items: string[]): string {
   return items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 }

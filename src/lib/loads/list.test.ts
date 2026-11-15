@@ -26,15 +26,25 @@ describe("LOAD_LIST: the plan of the loads screen and its export", () => {
     });
   });
 
-  it("tabs in order; filters dispatcher, customer, status, pickup", () => {
+  it("tabs in order; filters dispatcher, customer, status, pickup, delivered", () => {
     expect(Object.keys(LOAD_LIST.tabs)).toEqual(["active", "booked", "delivered", "needs_billing", "all", "cancelled"]);
     expect(filters.map((f) => [f.key, f.type])).toEqual([
       ["dispatcher", "enum"],
       ["customer", "enum"],
       ["status", "enum"],
       ["pickup", "date"],
+      ["delivered", "date"],
     ]);
-    expect(filters.map((f) => f.label)).toEqual(["Dispatcher", "Customer", "Status", "Pickup"]);
+    expect(filters.map((f) => f.label)).toEqual(["Dispatcher", "Customer", "Status", "Pickup", "Delivered"]);
+  });
+
+  it("a delivered range (Phase 6: the Reports screen's links) is whole days of delivered_at in the room's zone", () => {
+    const st = parseGridState({ tab: "delivered", "f.customer": UUID, "f.delivered": "2026-11-01..2026-11-15" }, schema);
+    expect(planList(LOAD_LIST, st, { tz: "America/Chicago" })).toMatchObject({
+      eq: [["status", "delivered"]],
+      in: [["customer_id", [UUID]]],
+      range: [["delivered_at", { gte: "2026-11-01T05:00:00.000Z", lt: "2026-11-16T06:00:00.000Z" }]],
+    });
   });
 
   it("a pickup range is whole days in the room's zone; a descending sort by a leading minus", () => {
