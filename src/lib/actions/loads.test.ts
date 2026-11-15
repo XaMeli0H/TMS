@@ -34,10 +34,12 @@ function builder(table: string) {
 const revalidatePath = vi.fn();
 vi.mock("next/cache", () => ({ revalidatePath: (p: string) => revalidatePath(p) }));
 vi.mock("next/navigation", () => ({ redirect: (href: string) => redirect(href) }));
+let enabledModules = ["loads", "accounting"];
+let accountingEdit = true;
 vi.mock("@/lib/auth/guards", () => ({
-  assertModule: async () => ({ userId: "u1", isPlatformAdmin: false, organization: { id: ROOM }, member: { id: "m1" }, timezone: "America/Chicago" }),
+  assertModule: async () => ({ userId: "u1", isPlatformAdmin: false, organization: { id: ROOM, enabled_modules: enabledModules }, member: { id: "m1" }, timezone: "America/Chicago" }),
 }));
-vi.mock("@/lib/auth/module-access", () => ({ hasModuleAccess: () => true }));
+vi.mock("@/lib/auth/module-access", () => ({ hasModuleAccess: (_s: unknown, module: string) => module !== "accounting" || accountingEdit }));
 vi.mock("@/lib/audit/log", () => ({ recordAuditEvent: (e: unknown) => audit(e) }));
 vi.mock("@/lib/loads/queries", () => ({
   getLoadFormOptions: async () => ({ drivers: [{ id: DRIVER, name: "A B", driver_number: "1", truck_id: null, trailer_id: null }], trucks: [], trailers: [], members: [] }),
@@ -67,6 +69,8 @@ const current = (tz: string | null = "America/Denver") => ({
 });
 
 beforeEach(() => {
+  enabledModules = ["loads", "accounting"];
+  accountingEdit = true;
   tableResults = {};
   rpcResult = { data: "en_route_to_shipper", error: null };
   rpc.mockClear();
@@ -156,6 +160,26 @@ describe("the other status dialogs (F3)", () => {
       expect(res).toMatchObject({ error: code });
       expect(res.fieldErrors).toBeUndefined();
     }
+  });
+
+  it("A1 fix round 1, ruling 2: billing_started from the database (a race) reads by who is acting", async () => {
+    const refuse = async (billing: string) => {
+      tableResults.load_list = [current(), { data: { billing_status: billing }, error: null }];
+      rpcResult = { data: null, error: { code: "P0001", message: "billing_started" } };
+      return stepBackLoad({}, form({ note: "Wrong" }));
+    };
+    expect(await refuse("ready_to_bill")).toMatchObject({ error: "billing_started_can_reset" });
+    expect(await refuse("paid")).toMatchObject({ error: "billing_started" }); // paid: nobody can reset it
+    accountingEdit = false;
+    expect(await refuse("ready_to_bill")).toMatchObject({ error: "billing_started" });
+    enabledModules = ["loads"];
+    expect(await refuse("billed")).toMatchObject({ error: "billing_switched_off_locked" });
+    // The billing status after the refusal cannot be read: the right alone decides.
+    accountingEdit = true;
+    enabledModules = ["loads", "accounting"];
+    tableResults.load_list = [current(), { data: null, error: { message: "boom" } }];
+    rpcResult = { data: null, error: { code: "P0001", message: "billing_started" } };
+    expect(await stepBackLoad({}, form({ note: "Wrong" }))).toMatchObject({ error: "billing_started_can_reset" });
   });
 
   it("cancel and billing show a crew-addressed refusal as the form error", async () => {

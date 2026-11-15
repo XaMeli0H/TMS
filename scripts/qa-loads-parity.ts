@@ -257,6 +257,18 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
   reaches("same minute: arrived in the start's minute (stored as the start)", await stepForward("same minute: arrived in the start's minute (stored as the start)", sameMinute, iso(floorMinute(startAt))), true);
   reaches("same minute: loaded a minute before (refused)", await stepForward("same minute: loaded a minute before (refused)", sameMinute, iso(floorMinute(startAt) - MIN)), false);
   reaches("same minute: loaded in the arrival's minute", await stepForward("same minute: loaded in the arrival's minute", sameMinute, iso(floorMinute(startAt) + 59_000)), true);
+  // A step without a stamp (Loaded) typed in the arrival's minute, before the arrival: clamped to the
+  // reference on both sides; the stored entry is compared (shape) and checked to be the arrival (A1 fix round 1, ruling 4).
+  const clampNoStamp = await newLoad();
+  const arriveAt = floorMinute(Date.now() - 2 * 60 * MIN) + 40_500;
+  reaches("clamp: start", await stepForward("clamp: start", clampNoStamp, iso(arriveAt - 10 * MIN)), true);
+  reaches("clamp: arrived at :40.500", await stepForward("clamp: arrived at :40.500", clampNoStamp, iso(arriveAt)), true);
+  reaches("clamp: loaded at :10 of the arrival's minute", await stepForward("clamp: loaded at :10 of the arrival's minute (stored as the arrival)", clampNoStamp, iso(floorMinute(arriveAt) + 10_000)), true);
+  {
+    comparisons++;
+    const stored = machine(await read(clampNoStamp));
+    if (stored.status !== "loaded" || ms(stored.entered_at ?? null) !== arriveAt) differences.push(`clamp: Loaded was stored at ${stored.entered_at}, not the arrival ${iso(arriveAt)}`);
+  }
   // Ahead within the tolerance on a step without a stamp and on one with a stamp.
   const ahead = await newLoad();
   reaches("ahead: start four minutes ahead (stored as now)", await stepForward("ahead: start four minutes ahead (stored as now)", ahead, iso(Date.now() + 4 * MIN)), true);

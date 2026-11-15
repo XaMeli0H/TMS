@@ -28,7 +28,11 @@ export interface StatusDialogProps {
   returnTo: string;
   /** A booked load without its driver or truck: the dialog says so and links to the crew (`assign=1`) instead of offering "Mark assigned". */
   assignCrewHref: string | null;
-  /** The next step, its time zone (the stop it acts on) and the latest stamp on the load; null when there is none. */
+  /**
+   * The next step, its time zone (the stop it acts on) and `latest`: the time its time is judged
+   * against (stepReference — the stop stamps and the entry into the current trip status), the
+   * floor of the default the field shows; null when there is no step.
+   */
   next: { label: string; zone: string; zoneLabel: string; latest: string | null; blocked: string | null } | null;
   /** The route cannot be travelled: one plain line instead of a step. */
   routeBroken: boolean;
@@ -73,24 +77,26 @@ function subscribeClock(onChange: () => void): () => void {
 const clockMinute = () => Math.floor(Date.now() / MINUTE_MS) * MINUTE_MS;
 const noClock = () => null;
 
-/** "Now", never before the latest stamp on the load. */
+/** "Now", never before the reference the step's time is judged against (`next.latest`, stepReference). */
 const notBefore = (t: number, latest: number | null) => (latest !== null && latest > t ? latest : t);
 
 /** Which step a time was entered for: an entered time never carries over to another step (fix round 1, ruling 4). */
 const stepKeyOf = (next: NonNullable<StatusDialogProps["next"]>) => `${next.label}|${next.zone}`;
 
-/** The default the field shows at instant `t`: the browser's now, never before the latest stamp, in the step's zone, to the minute. */
-const defaultAt = (t: number, latest: number | null, zone: string) => {
-  const instant = new Date(notBefore(t, latest)).toISOString();
-  return { instant, local: utcToZonedLocal(instant, zone) };
-};
+/**
+ * The default the field shows at instant `t`, in the step's zone, to the minute: the later of the
+ * browser's minute and the reference's minute (A1 fix round 1, ruling 1b), so a browser running
+ * behind the server never proposes a time before the previous step.
+ */
+const defaultLocal = (t: number, latest: number | null, zone: string) => utcToZonedLocal(new Date(notBefore(t, latest)).toISOString(), zone);
 
 /**
- * The step's time (fix round 2).
+ * The step's time (fix round 2; A1 fix round 1).
  *
  * Until the user's first input it shows the live default (the browser's now in
- * the stop's zone, never before the latest stamp) and keeps ticking, focused
- * or not; the field has no name and the form carries a hidden `at`. From the
+ * the stop's zone, never before the reference) and keeps ticking, focused or
+ * not; the field has no name and nothing carries a time: the server takes its
+ * own now. From the
  * first input on it holds what the user entered and posts it as `at_local`;
  * an empty value while editing (a cleared segment of the native control) is
  * kept as it is, and only on blur does an empty field return to the live
@@ -103,18 +109,17 @@ function StepTime({ next, posted, error }: { next: NonNullable<StatusDialogProps
   const latest = next.latest === null ? null : Date.parse(next.latest);
   const live = useSyncExternalStore(subscribeClock, clockMinute, noClock);
   const [typed, setTyped] = useState<string | null>(() => (posted?.at_local ? posted.at_local : null));
-  const shown = live === null ? null : defaultAt(live, latest, next.zone);
+  const shown = live === null ? null : defaultLocal(live, latest, next.zone);
   const local = (iso: number) => utcToZonedLocal(new Date(iso).toISOString(), next.zone);
 
   return (
     <>
-      {typed === null && shown !== null ? <input type="hidden" name="at" value={shown.instant} /> : null}
       <Field label={`Time (${next.zoneLabel})`} name="step-at" error={error} hint="Change it when the step happened earlier.">
         <Input
           id="step-at"
           type="datetime-local"
           name={typed === null ? undefined : "at_local"}
-          value={typed ?? shown?.local ?? ""}
+          value={typed ?? shown ?? ""}
           min={live === null ? undefined : local(Math.max(live - MAX_PAST_MS, latest ?? -Infinity))}
           max={live === null ? undefined : local(live + FUTURE_TOLERANCE_MS)}
           autoFocus={error !== undefined}
@@ -138,20 +143,16 @@ function NextStepForm({ p }: { p: StatusDialogProps & { next: NonNullable<Status
    * Every way of submitting (the button, Enter in the field or elsewhere,
    * requestSubmit) runs this, and it decides what is posted from what the
    * field shows against the live default of this moment (fix round 2,
-   * ruling 1): equal, empty or untouched → `at`, the submit instant (same
-   * clamp), and no `at_local`; anything else → the shown value as `at_local`
-   * and no `at`. Never both; never `at_tz`.
+   * ruling 1): a value the person changed → `at_local`; equal to the default,
+   * empty or untouched → no time at all, and the server takes its own now,
+   * which is never before anything stored (A1 fix round 1, ruling 1a; a slow
+   * browser clock can no longer post a default the rule refuses). Never `at`,
+   * never `at_tz`.
    */
   const submit = (form: FormData) => {
-    const t = Date.now();
-    const now = defaultAt(t, latest, p.next.zone);
     const shown = form.get("at_local");
-    if (typeof shown === "string" && shown !== "" && shown !== now.local) {
-      form.delete("at");
-    } else {
-      form.delete("at_local");
-      form.set("at", now.instant);
-    }
+    if (!(typeof shown === "string" && shown !== "" && shown !== defaultLocal(Date.now(), latest, p.next.zone))) form.delete("at_local");
+    form.delete("at");
     form.delete("at_tz");
     setAnsweredStep(stepKey);
     return formAction(form);

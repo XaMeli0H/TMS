@@ -5,7 +5,7 @@ import { hasModuleAccess } from "@/lib/auth/module-access";
 import { accountingSwitchedOff, cardOffers, machineLoad, statusLabel, stepZone, zoneLabel, type CardRights } from "@/lib/loads/card";
 import { activeFirst, driverOption, unitOption } from "@/lib/loads/pickers";
 import { getLoadDetail, getLoadFormOptions } from "@/lib/loads/queries";
-import { latestStamp } from "@/lib/loads/status-machine";
+import { stepReference } from "@/lib/loads/status-machine";
 import type { LoadDetail } from "@/lib/loads/types";
 import { LOAD_DIALOG_PARAMS, loadHref } from "@/lib/loads/urls";
 import { isUuid } from "@/lib/shell/choices";
@@ -41,7 +41,7 @@ export function statusDialogProps(detail: LoadDetail, can: CardRights, roomTz: s
     updatedAt: l.updated_at,
     ...hrefs,
     assignCrewHref: offers.assignCrew ? withOneParam(hrefs.closeHref, "assign", "1") : null,
-    next: step ? { label: step.label, zone, zoneLabel: zoneLabel(zone), latest: latestStamp(machineLoad(detail)), blocked: offers.nextBlocked } : null,
+    next: step ? { label: step.label, zone, zoneLabel: zoneLabel(zone), latest: stepReference(machineLoad(detail)), blocked: offers.nextBlocked } : null,
     routeBroken: can.edit && offers.routeBroken,
     back: offers.back ? statusLabel(offers.back) : null,
     backRefusal: offers.backRefusal,

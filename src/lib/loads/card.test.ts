@@ -265,3 +265,13 @@ describe("billing wording (A1-2)", () => {
     expect(billingNote(row("at_receiver", "not_ready"), can())).toBeNull();
   });
 });
+
+describe("A1 fix round 1, ruling 5: the billed lock line follows who can reset", () => {
+  const can = (bill: boolean) => ({ edit: true, bill, billingOff: false, accountingOff: false });
+  it("someone who can reset billing reads how; everyone else that accounting resets it", () => {
+    expect(billingNote({ status: "delivered", billing_status: "billed" }, can(true))).toBe("Billed: charges, stops and crew are locked. Reset billing to change them.");
+    expect(billingNote({ status: "delivered", billing_status: "billed" }, can(false))).toBe("Billed: charges, stops and crew are locked until accounting resets the billing status.");
+    // Paid cannot be reset by anyone: one line for all.
+    for (const bill of [true, false]) expect(billingNote({ status: "delivered", billing_status: "paid" }, can(bill))).toBe("Paid: charges, stops and crew are locked.");
+  });
+});

@@ -11,6 +11,8 @@ import { safeNextPath } from "@/lib/auth/safe-next";
 import { loadUpdatePayload } from "@/lib/audit/load-changes";
 import { recordAuditEvent } from "@/lib/audit/log";
 import { utcToZonedLocal, zonedTimeToUtc } from "@/lib/format/datetime";
+import { BILLING_TRANSITIONS } from "@/lib/loads/billing";
+import { accountingSwitchedOff } from "@/lib/loads/card";
 import { loadErrorCode, loadFailure } from "@/lib/loads/db-errors";
 import { parseLoadForm, rowIndexes } from "@/lib/loads/form";
 import { estimateEmptyMiles, estimateLoadedMiles } from "@/lib/loads/miles";
@@ -421,6 +423,27 @@ export async function advanceLoad(_prev: FormState, form: FormData): Promise<For
   redirect(afterActionHref(form.get("returnTo"), t.id));
 }
 
+/**
+ * The sentence of a billing_started refusal that came from the database after
+ * the dialog offered the step back (billing moved meanwhile), by who is acting,
+ * as backRefusalMessage words the static line (A1 fix round 1, ruling 2): the
+ * room's Accounting off → the one switched-off sentence; someone who can reset
+ * it (accounting edit, and the billing status as now stored has a move) →
+ * "Reset billing to change it."; anyone else → "Ask accounting …". A failed
+ * read of the billing status leaves the right alone to decide.
+ */
+async function billingStartedCode(supabase: SupabaseClient, s: Awaited<ReturnType<typeof assertModule>>, organizationId: string, loadId: string): Promise<string> {
+  if (accountingSwitchedOff(s)) return "billing_switched_off_locked";
+  if (!hasModuleAccess(s, "accounting", "edit")) return "billing_started";
+  try {
+    const row = await readOne<{ billing_status: BillingStatus }>("billing read", supabase.from("load_list").select("billing_status").eq("organization_id", organizationId).eq("id", loadId).maybeSingle());
+    if (row && (BILLING_TRANSITIONS[row.billing_status]?.length ?? 0) === 0) return "billing_started";
+  } catch {
+    // The right decides.
+  }
+  return "billing_started_can_reset";
+}
+
 /** Undo the last step, with a note (field `note`). */
 export async function stepBackLoad(_prev: FormState, form: FormData): Promise<FormState> {
   const s = await assertModule("loads", "edit");
@@ -447,6 +470,7 @@ export async function stepBackLoad(_prev: FormState, form: FormData): Promise<Fo
     if (code === "note_required") return { fieldErrors: { note: "note_required" }, values };
     // The crew changed after the card offered the step back (a race): the refusal names the way out, as the card does.
     if (code === "driver_inactive" || code === "asset_archived") return { error: `back_${code}`, values };
+    if (code === "billing_started") return { error: await billingStartedCode(supabase, s, organizationId, t.id), values };
     return dbFailure(error, values, "step back", NOTE_DIALOG);
   }
   const failed = await audited(supabase, organizationId, t.id, "step_back", { from: cur.status, to: data as LoadStatus, note: n.note }, values);

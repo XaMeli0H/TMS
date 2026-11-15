@@ -8,7 +8,7 @@ import { formatDayTime, US_TIMEZONES } from "@/lib/format/datetime";
 import type { BillingStatus, LoadStatus } from "@/types/database";
 import { BILLING_TRANSITIONS } from "./billing";
 import { LOAD_STATUSES } from "./model";
-import { canCancel, crewProblem, isIsoInstant, nextStep, routeIsValid, stepBack, type MachineLoad, type Step } from "./status-machine";
+import { canCancel, crewProblem, isIsoInstant, nextStep, routeIsValid, statusEntry, stepBack, type MachineLoad, type Step } from "./status-machine";
 import type { LoadDetail } from "./types";
 import { accessLevel } from "@/lib/rights/access";
 import type { ModuleAccess } from "@/lib/rights/modules";
@@ -21,16 +21,18 @@ export interface CardRights {
   accountingOff?: boolean;
 }
 
-/** The load as the status machine sees it. */
+/** The load as the status machine sees it, with the entry of its current status read from its history (statusEntry). */
 export function machineLoad(d: LoadDetail): MachineLoad {
   const l = d.load;
+  const stops = d.stops.map((s) => ({ id: s.id, stop_type: s.stop_type, arrived_at: s.arrived_at, departed_at: s.departed_at }));
   return {
     status: l.status,
     billing_status: l.billing_status,
     driver_id: l.driver_id,
     truck_id: l.truck_id,
     delivered_at: l.delivered_at,
-    stops: d.stops.map((s) => ({ id: s.id, stop_type: s.stop_type, arrived_at: s.arrived_at, departed_at: s.departed_at })),
+    stops,
+    entered_at: statusEntry({ status: l.status, stops }, d.events),
   };
 }
 
@@ -115,7 +117,8 @@ export function billingNote(
   if (l.status !== "delivered" && l.billing_status === "not_ready") return null;
   if (can.accountingOff && l.billing_status !== "not_ready") return errorMessage("billing_switched_off_locked");
   if (l.billing_status === "paid") return "Paid: charges, stops and crew are locked.";
-  if (l.billing_status === "billed") return "Billed: charges, stops and crew are locked until accounting resets the billing status.";
+  // Billed can be reset (to ready to bill): who can do it reads how (A1 fix round 1, ruling 5).
+  if (l.billing_status === "billed") return can.bill ? "Billed: charges, stops and crew are locked. Reset billing to change them." : "Billed: charges, stops and crew are locked until accounting resets the billing status.";
   if (l.status !== "delivered") return null;
   if (can.accountingOff) return !can.bill && can.billingOff ? "Billing is switched off for this company." : null;
   return can.bill ? null : "Delivered. Accounting handles billing from here.";

@@ -20,7 +20,7 @@ import { parseGridState } from "@/lib/grid/url-state";
 import { LOAD_LIST } from "@/lib/loads/list";
 import { getLoadDetail, getPickerStock, loadFilters } from "@/lib/loads/queries";
 import { accountingSwitchedOff, billingSwitchedOff } from "@/lib/loads/card";
-import { loadTabs } from "@/lib/loads/tabs";
+import { withRoomTabs } from "@/lib/loads/tabs";
 import { currentStopIndex } from "@/lib/loads/status-machine";
 import { loadListTotals } from "@/lib/loads/totals";
 import { exportHref, gridSchemaFor, planList, type ListSpec } from "@/lib/masterdata/list";
@@ -46,7 +46,7 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
   const organizationId = session.organization.id;
   // No "Needs billing" tab while the room's Accounting module is off (A1-2).
   const accountingOff = accountingSwitchedOff(session);
-  const list: ListSpec = { ...LOAD_LIST, tabs: loadTabs(accountingOff) };
+  const list: ListSpec = withRoomTabs(LOAD_LIST, accountingOff);
 
   const filters = await loadFilters(organizationId);
   const schema = gridSchemaFor(list, filters);

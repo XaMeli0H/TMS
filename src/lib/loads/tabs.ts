@@ -24,3 +24,8 @@ export function loadTabs(accountingOff: boolean): Record<string, TabRule> {
   void _;
   return rest;
 }
+
+/** A list spec (LOAD_LIST) with the tabs the room is offered (loadTabs): the page and its CSV export read the same set (A1 fix round 1, ruling 3). */
+export function withRoomTabs<T extends { tabs: Record<string, TabRule> }>(spec: T, accountingOff: boolean): T {
+  return { ...spec, tabs: loadTabs(accountingOff) };
+}
