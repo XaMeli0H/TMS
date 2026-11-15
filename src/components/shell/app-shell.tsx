@@ -42,6 +42,7 @@ export async function AppShell({ session, navMode, navCookie, children }: { sess
         groups={navFor(session)}
         navMode={navMode}
         navCookie={navCookie}
+        theme={session.profile.theme}
         user={{ name: session.profile.full_name || session.email, email: session.email }}
         room={room}
         rooms={rooms}
