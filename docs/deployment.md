@@ -14,7 +14,7 @@ The local stack is configured by `supabase/config.toml` and `.env.local`. **Neit
 3. Apply the Auth settings of section 2 **before** anyone signs in.
 4. Set the environment variables of section 3 on the app's host.
 5. Create the first platform administrator (section 6), sign in and create the first room under Platform › Rooms.
-6. Create the sync schedule yourself (section 4) once a room uses a telematics provider: the repository ships none.
+6. Check the sync schedule (section 4) once a room uses a telematics provider: on Vercel it comes from `vercel.json`; on any other host create it yourself.
 
 ## 2. Supabase Auth settings
 
