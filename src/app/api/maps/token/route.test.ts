@@ -3,10 +3,10 @@
 // is not configured, no-store, a three-part JWT, nothing secret in errors.
 // The key pair is made here; the real key is never read.
 import { generateKeyPairSync } from "node:crypto";
-import { requireSession } from "@/lib/auth/guards";
+import { requireModule } from "@/lib/auth/guards";
 import * as route from "./route";
 
-vi.mock("@/lib/auth/guards", () => ({ requireSession: vi.fn(async () => ({ userId: "u1" })) }));
+vi.mock("@/lib/auth/guards", () => ({ requireModule: vi.fn(async () => ({ userId: "u1" })) }));
 
 const PEM = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
 const KEYS = ["APPLE_MAPS_TEAM_ID", "APPLE_MAPS_KEY_ID", "APPLE_MAPS_PRIVATE_KEY", "NEXT_PUBLIC_SITE_URL"] as const;
@@ -18,7 +18,7 @@ function configure(over: Partial<Record<(typeof KEYS)[number], string>> = {}) {
 
 beforeEach(() => {
   for (const k of KEYS) delete process.env[k];
-  vi.mocked(requireSession).mockClear();
+  vi.mocked(requireModule).mockClear();
 });
 afterAll(() => {
   for (const k of KEYS) {
@@ -35,17 +35,17 @@ describe("GET /api/maps/token", () => {
 
   it("runs the session guard before anything else and stops when it throws", async () => {
     configure();
-    vi.mocked(requireSession).mockImplementationOnce(async () => {
+    vi.mocked(requireModule).mockImplementationOnce(async () => {
       throw new Error("NEXT_REDIRECT");
     });
     await expect(route.GET()).rejects.toThrow("NEXT_REDIRECT");
-    expect(requireSession).toHaveBeenCalledTimes(1);
+    expect(requireModule).toHaveBeenCalledTimes(1);
   });
 
   it("answers a three-part JWT as text, no-store", async () => {
     configure();
     const res = await route.GET();
-    expect(requireSession).toHaveBeenCalledTimes(1);
+    expect(requireModule).toHaveBeenCalledTimes(1);
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("no-store");
     expect(res.headers.get("content-type")).toMatch(/^text\/plain/);
