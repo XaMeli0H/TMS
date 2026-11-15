@@ -145,7 +145,7 @@ export function LoadCard(p: { detail: LoadDetail; can: { edit: boolean; bill: bo
       <LoadStops detail={detail} offers={offers} canEdit={can.edit} returnTo={returnTo} assignHref={href({ assign: "1" })} stopExtra={slots?.stopExtra} zoneLabels={zoneLabels} />
       <LoadCrew load={l} offers={offers} assignHref={offers.assign ? href({ assign: "1" }) : null} crewExtra={crewExtra} />
       <LoadCharges charges={detail.charges} loadedMi={l.loaded_mi} note={billingNote(l, can)} />
-      <LoadDocuments load={l} documents={detail.documents ?? []} can={{ edit: can.edit, review: can.bill }} tz={tz} returnTo={returnTo} zoneLabels={zoneLabels} />
+      <LoadDocuments load={l} documents={detail.documents ?? []} uploadLink={detail.uploadLink ?? null} can={{ edit: can.edit, review: can.bill }} tz={tz} returnTo={returnTo} zoneLabels={zoneLabels} />
       <LoadHistory events={detail.events} stops={detail.stops} tz={tz} zoneLabels={zoneLabels} />
       <AuditFeed organizationId={l.organization_id} entityType="load" entityId={l.id} tz={tz} zoneLabels={zoneLabels} />
     </DetailPanel>

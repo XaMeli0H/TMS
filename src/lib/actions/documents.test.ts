@@ -140,6 +140,7 @@ describe("confirmDocumentUpload", () => {
     expect(audit).toHaveBeenCalledWith({ organizationId: ROOM, entityType: "load_document", entityId: DOC, action: "create", payload: { load_id: LOAD, kind: "pod", source: "office" } });
     expect(removeUnfiled).not.toHaveBeenCalled();
     expect(revalidatePath).toHaveBeenCalledWith("/loads");
+    expect(revalidatePath).toHaveBeenCalledWith("/loads/documents");
   });
 
   it("refuses a path outside the session's room or the load without touching storage", async () => {
@@ -205,6 +206,8 @@ describe("reviewDocument", () => {
     expect(rpc).toHaveBeenCalledWith("document_review", { p_org: ROOM, p_document_id: DOC, p_expected_updated_at: UPDATED, p_decision: "accepted", p_note: null });
     expect(audit).toHaveBeenCalledWith({ organizationId: ROOM, entityType: "load_document", entityId: DOC, action: "accept", payload: { load_id: LOAD, kind: "pod", from: "pending", to: "accepted", note: null } });
     expect(eqCalls).toContainEqual(["load_document_list", "organization_id", ROOM]);
+    // The Unconfirmed uploads queue is refreshed with the card (Phase 4, task 6).
+    expect(revalidatePath).toHaveBeenCalledWith("/loads/documents");
   });
 
   it("rejects with a trimmed reason", async () => {

@@ -1,12 +1,13 @@
 import { DetailSection } from "@/components/masterdata/detail-blocks";
 import { StatusLabel } from "@/components/masterdata/status-label";
 import { buttonClass } from "@/components/ui/button";
-import { documentOffers, podLine, REVIEW_STATUS_OPTIONS } from "@/lib/documents/card";
+import { documentOffers, driverLinkOffers, driverLinkState, filesCount, podLine, REVIEW_STATUS_OPTIONS, type DriverLinkState } from "@/lib/documents/card";
 import { KIND_LABELS, SOURCE_LABELS } from "@/lib/documents/kinds";
 import { formatFileSize } from "@/lib/documents/upload-plan";
 import { formatDayTime } from "@/lib/format/datetime";
-import type { BillingStatus, LoadDocumentView, LoadStatus } from "@/types/database";
+import type { BillingStatus, LoadDocumentView, LoadStatus, LoadUploadLink } from "@/types/database";
 import { DocumentActions, DocumentUpload } from "./document-forms";
+import { DriverLinkControls } from "./driver-link";
 
 /** The address that opens a document in a new tab (a 60-second signed link behind the room check). */
 export const documentViewHref = (id: string) => `/loads/documents/${id}/file`;
@@ -17,17 +18,36 @@ function byline(d: LoadDocumentView, tz: string, zoneLabels: boolean): string {
   return [SOURCE_LABELS[d.source], who, formatDayTime(d.created_at, tz, undefined, { zone: zoneLabels }), formatFileSize(d.size_bytes)].filter(Boolean).join(" · ");
 }
 
+/** The card's line about the driver upload link (Phase 4, task 5). */
+export function driverLinkLine(state: DriverLinkState, tz: string, now: Date, zoneLabels = false): string {
+  const at = (iso: string) => formatDayTime(iso, tz, now, { zone: zoneLabels });
+  switch (state.state) {
+    case "none":
+      return "No driver upload link";
+    case "active":
+      return `Driver upload link active until ${at(state.expiresAt)} · ${filesCount(state.files)}`;
+    case "inactive":
+      if (state.reason === "expired") return `Driver upload link expired ${at(state.expiresAt)} · ${filesCount(state.files)}`;
+      if (state.reason === "full") return `Driver upload link full · ${filesCount(state.files)}`;
+      return `Driver upload link closed with the load · ${filesCount(state.files)}`;
+  }
+}
+
 /**
  * The load card's Documents section (Phase 4): every live document, newest
  * first, with its kind, file name, source, who uploaded it and when, its
  * review status and a rejection's reason; View for everyone who sees the card;
  * Accept and Reject for accounting editors, Remove and Upload for loads
  * editors (documentOffers). A delivered load without an accepted POD says so
- * on top. Times read in the room's zone `tz`.
+ * on top. Times read in the room's zone `tz`. Below the list, the driver
+ * upload link (Phase 4, task 5): its state for everyone who sees the card
+ * (when there is one), and for loads editors "Copy driver upload link" and
+ * Revoke (DriverLinkControls).
  */
 export function LoadDocuments(p: {
-  load: { id: string; status: LoadStatus; billing_status: BillingStatus };
+  load: { id: string; status: LoadStatus; billing_status: BillingStatus; archived_at: string | null };
   documents: LoadDocumentView[];
+  uploadLink?: LoadUploadLink | null;
   can: { edit: boolean; review: boolean };
   tz: string;
   returnTo: string;
@@ -35,6 +55,10 @@ export function LoadDocuments(p: {
 }) {
   const { load, documents, can, tz, returnTo, zoneLabels = false } = p;
   const line = podLine(load, documents);
+  const now = new Date();
+  const link = driverLinkState(p.uploadLink ?? null, load, now);
+  const linkOffers = driverLinkOffers(link, load, can.edit);
+  const showLink = can.edit || link.state !== "none";
   return (
     <DetailSection title="Documents">
       {line ? <p className="m-0 mb-1.5 font-semibold text-warn">{line}</p> : null}
@@ -70,6 +94,14 @@ export function LoadDocuments(p: {
         </ul>
       )}
       {can.edit ? <DocumentUpload loadId={load.id} returnTo={returnTo} /> : null}
+      {showLink ? (
+        <div className="mt-2.5 flex flex-col gap-2 border-t border-line pt-2.5" aria-label="Driver upload link" role="group">
+          <p className="num m-0 text-secondary text-text2">{driverLinkLine(link, tz, now, zoneLabels)}</p>
+          {linkOffers.issue || linkOffers.revoke ? (
+            <DriverLinkControls loadId={load.id} linkId={link.state === "none" ? null : (p.uploadLink?.id ?? null)} offers={linkOffers} returnTo={returnTo} />
+          ) : null}
+        </div>
+      ) : null}
     </DetailSection>
   );
 }

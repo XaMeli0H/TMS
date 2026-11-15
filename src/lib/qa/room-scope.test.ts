@@ -131,6 +131,8 @@ const ROOM_FUNCTIONS = new Set<string>([
   "document_archive",
   "upload_link_issue",
   "document_object_problem",
+  // ── Phase 4 Task 5 ──
+  "upload_link_revoke",
 ]);
 /** The parameter names a room function takes its room by. */
 const ROOM_PARAMS = new Set(["p_org", "p_organization_id"]);

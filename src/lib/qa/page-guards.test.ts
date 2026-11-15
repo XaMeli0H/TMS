@@ -11,7 +11,10 @@
 //    `return <MasterListPage …/>` or `return csvExportResponse(…)`, which
 //    call requireModule(module, "view") themselves (checked below).
 // 2. No page.tsx calls requireModule(…, "edit").
-// 3. Every route under src/app/api/ checks the cron secret (cronSecretMatches).
+// 3. Every route under src/app/api/ checks the cron secret (cronSecretMatches),
+//    except the driver upload link's routes (src/app/api/u/, Phase 4 task 5):
+//    each of those is exactly `export const POST = <driver handler>;`, whose
+//    limiter and token check live in src/lib/documents/driver-upload.ts.
 //
 // Parsing uses the TypeScript compiler API, so comments and strings cannot fool it.
 import { readdirSync, readFileSync } from "node:fs";
@@ -33,7 +36,25 @@ const PUBLIC: Record<string, string> = {
   "src/app/(auth)/login/page.tsx": "the sign-in page: there is no session yet",
   "src/app/auth/callback/page.tsx": "the one-time link's confirmation page: there is no session yet (the link is the credential)",
   "src/app/dev/ui/page.tsx": "the component gallery: notFound() unless NODE_ENV is development or test",
+  "src/app/u/[token]/page.tsx": "the driver upload link's page: no session by design; the limiter and the token check run first (driverPage)",
 };
+
+/** The driver upload link's routes and the one handler each may export as POST (and nothing else). */
+const DRIVER_ROUTES: Record<string, string> = {
+  "src/app/api/u/[token]/start/route.ts": "handleDriverStart",
+  "src/app/api/u/[token]/confirm/route.ts": "handleDriverConfirm",
+};
+
+/** True when the file's only export is `export const POST = <handler>;`. */
+function handsToDriverHandler(file: string, text: string, handler: string): boolean {
+  const sf = parse(file, text);
+  const exportsFound = sf.statements.filter((st) => exported(st) || ts.isExportAssignment(st) || ts.isExportDeclaration(st));
+  if (exportsFound.length !== 1) return false;
+  const [st] = exportsFound;
+  if (!ts.isVariableStatement(st) || st.declarationList.declarations.length !== 1) return false;
+  const [d] = st.declarationList.declarations;
+  return ts.isIdentifier(d.name) && d.name.text === "POST" && !!d.initializer && ts.isIdentifier(d.initializer) && d.initializer.text === handler;
+}
 
 function parse(file: string, text: string): ts.SourceFile {
   return ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
@@ -224,10 +245,19 @@ describe("pages and routes", () => {
     expect(bad, 'Guard pages at "view"; hide edit controls with hasModuleAccess(session, module, "edit") (AGENTS.md).').toEqual([]);
   });
 
-  it("every API route checks the cron secret", () => {
+  it("every API route checks the cron secret, but the driver link's routes, which hand over to their handler", () => {
     const api = files.filter((f) => f.startsWith("src/app/api/"));
     expect(api.length).toBeGreaterThan(0);
-    expect(api.filter((f) => !checksCronSecret(f, readFileSync(f, "utf8")))).toEqual([]);
+    expect(api.filter((f) => !Object.hasOwn(DRIVER_ROUTES, f) && !checksCronSecret(f, readFileSync(f, "utf8")))).toEqual([]);
+    expect(api.filter((f) => f.startsWith("src/app/api/u/")).sort()).toEqual(Object.keys(DRIVER_ROUTES).sort());
+    for (const [f, handler] of Object.entries(DRIVER_ROUTES)) expect(handsToDriverHandler(f, readFileSync(f, "utf8"), handler), f).toBe(true);
+  });
+
+  it("recognises a driver route that does more than hand over", () => {
+    expect(handsToDriverHandler("r.ts", "export const POST = handleDriverStart;", "handleDriverStart")).toBe(true);
+    expect(handsToDriverHandler("r.ts", "export const POST = handleDriverStart;\nexport const GET = other;", "handleDriverStart")).toBe(false);
+    expect(handsToDriverHandler("r.ts", "export async function POST() { return null; }", "handleDriverStart")).toBe(false);
+    expect(handsToDriverHandler("r.ts", "export const POST = handleDriverConfirm;", "handleDriverStart")).toBe(false);
   });
 
   it("PUBLIC entries name pages that exist, each with a reason", () => {

@@ -39,9 +39,14 @@ import type { LoadDocumentKind, LoadDocumentReviewStatus } from "@/types/databas
 const ENTITY = "load_document";
 const MAX_NOTE = 500;
 
-/** Refreshes /loads, and /live when the form was posted from it (`returnTo`, user input: only its path, through safeNextPath). */
+/**
+ * Refreshes /loads and the Unconfirmed uploads queue (/loads/documents), and
+ * /live when the form was posted from it (`returnTo`, user input: only its
+ * path, through safeNextPath).
+ */
 const revalidate = (returnTo: unknown) => {
   revalidatePath("/loads");
+  revalidatePath("/loads/documents");
   const from = new URL(safeNextPath(returnTo, "/loads"), "https://tms.internal").pathname;
   if (from === "/live") revalidatePath("/live");
 };

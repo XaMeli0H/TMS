@@ -1,6 +1,6 @@
 import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
-import type { LoadDocumentKind, LoadDocumentMime } from "@/types/database";
+import type { LoadDocumentKind, LoadDocumentMime, UploadLinkResolved } from "@/types/database";
 import { SNIFF_BYTES } from "./file-check";
 import { isDocumentPathFor } from "./paths";
 
@@ -96,6 +96,35 @@ export async function fileDocument(
     p_org: organizationId,
     p_actor: actorId,
     p_load_id: doc.loadId,
+    p_kind: doc.kind,
+    p_file_path: doc.path,
+    p_original_name: doc.name,
+    p_size_bytes: doc.size,
+    p_mime: doc.mime,
+  });
+  if (error) return { error };
+  return { id: data as string };
+}
+
+// ── The driver upload link (Phase 4, task 5): the path without a session ──
+// The routes /api/u/<token>/… and the page /u/<token> call these after the
+// limiter, with the token's hash only (src/lib/documents/driver-upload.ts).
+
+/** The live link of `tokenHash` with what its page shows (upload_link_resolve), or null for an unknown or unusable one. A database failure throws. */
+export async function resolveUploadLink(tokenHash: string): Promise<UploadLinkResolved | null> {
+  const { data, error } = await createAdminClient().rpc("upload_link_resolve", { p_token_hash: tokenHash });
+  if (error) throw new Error(`upload link lookup failed: ${error.message}`);
+  const rows = (data ?? []) as UploadLinkResolved[];
+  return rows.length === 1 ? rows[0] : null;
+}
+
+/** upload_link_add_document (service role) for the link of `tokenHash`: the new document's id, or the database error. */
+export async function fileDriverDocument(
+  tokenHash: string,
+  doc: { kind: LoadDocumentKind; path: string; name: string; size: number; mime: LoadDocumentMime },
+): Promise<{ id: string } | { error: DbError }> {
+  const { data, error } = await createAdminClient().rpc("upload_link_add_document", {
+    p_token_hash: tokenHash,
     p_kind: doc.kind,
     p_file_path: doc.path,
     p_original_name: doc.name,

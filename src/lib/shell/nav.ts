@@ -6,7 +6,7 @@ import { MODULES, type ModuleDef, type ModuleKey } from "@/lib/rights/modules";
 import { parseNavMode } from "./choices";
 
 export interface NavItem {
-  key: ModuleKey | "platform" | "settings";
+  key: ModuleKey | "platform" | "settings" | "documents";
   label: string;
   href: string;
   icon: IconName;
@@ -27,11 +27,15 @@ const MODULE_GROUPS: { key: ModuleDef["group"]; label: string }[] = [
   { key: "backOffice", label: "Back office" },
 ];
 
+/** Phase 4, task 6: the Unconfirmed uploads queue, right under Loads, for whoever sees Loads and Accounting. */
+const DOCUMENTS_ITEM: NavItem = { key: "documents", label: "Unconfirmed uploads", href: "/loads/documents", icon: "doc" };
+
 /**
  * Only modules that are built, enabled in the active room and accessible to
- * the session; no placeholder items (spec 5.3). A "Platform" group for platform
- * admins; "Settings" always, last. `modules` defaults to the real catalogue;
- * tests pass their own.
+ * the session; no placeholder items (spec 5.3). Under Loads, "Unconfirmed
+ * uploads" for a session with accounting view too (its page asks the same).
+ * A "Platform" group for platform admins; "Settings" always, last. `modules`
+ * defaults to the real catalogue; tests pass their own.
  */
 export function navFor(s: SessionContext, modules: readonly ModuleDef[] = MODULES): NavGroup[] {
   const room = s.organization;
@@ -43,7 +47,10 @@ export function navFor(s: SessionContext, modules: readonly ModuleDef[] = MODULE
     const items = modules
       .filter((m) => m.group === g.key)
       .filter(visible)
-      .map((m): NavItem => ({ key: m.key, label: m.label, href: m.href, icon: m.icon as IconName }));
+      .flatMap((m): NavItem[] => {
+        const item: NavItem = { key: m.key, label: m.label, href: m.href, icon: m.icon as IconName };
+        return m.key === "loads" && hasModuleAccess(s, "accounting", "view") ? [item, DOCUMENTS_ITEM] : [item];
+      });
     if (items.length > 0) groups.push({ key: g.key, label: g.label, items });
   }
   if (s.isPlatformAdmin) {
@@ -51,6 +58,21 @@ export function navFor(s: SessionContext, modules: readonly ModuleDef[] = MODULE
   }
   groups.push({ key: "settings", label: "Settings", items: [{ key: "settings", label: "Settings", href: "/settings/profile", icon: "settings" }] });
   return groups;
+}
+
+/**
+ * The item the sidebar marks as the current page: the one whose href is the
+ * longest match of `pathname` (the path itself or a page under it), so
+ * /loads/documents is Unconfirmed uploads and not also Loads. Settings covers
+ * every /settings/ page. Null when nothing matches.
+ */
+export function activeNavKey(groups: readonly NavGroup[], pathname: string): NavItem["key"] | null {
+  let best: NavItem | null = null;
+  for (const item of groups.flatMap((g) => g.items)) {
+    const match = pathname === item.href || pathname.startsWith(`${item.href}/`) || (item.key === "settings" && pathname.startsWith("/settings/"));
+    if (match && (!best || item.href.length > best.href.length)) best = item;
+  }
+  return best?.key ?? null;
 }
 
 /**

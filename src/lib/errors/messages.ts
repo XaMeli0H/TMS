@@ -204,6 +204,13 @@ const MESSAGES: Record<string, string> = {
   // The browser's upload to storage failed (network, storage refused it).
   upload_failed: "The upload failed. Check your connection and try again.",
   // ── end Phase 4 Tasks 3–4 ──
+  // ── Phase 4 Task 5: the driver upload link (the page /u/<token> and its routes) ──
+  upload_rate_limited: "Too many uploads from here. Wait 15 minutes and try again.",
+  upload_unavailable: "Uploads are not working right now. Try again in a few minutes.",
+  document_kind_required: "Choose what you are sending.",
+  // The card: the load no longer takes driver uploads (cancelled, or billed or paid).
+  upload_link_closed: "This load no longer takes driver uploads.",
+  // ── end Phase 4 Task 5 ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

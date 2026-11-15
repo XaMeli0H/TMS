@@ -10,7 +10,7 @@ async function headersFor(path: string): Promise<Record<string, string>> {
   const rules = ((await nextConfig.headers?.()) ?? []) as Rule[];
   const out: Record<string, string> = {};
   for (const r of rules) {
-    const re = new RegExp(`^${r.source.replace(/\/:path\*$/, "(?:/.*)?").replace(/:\w+\*/g, ".*")}$`);
+    const re = new RegExp(`^${r.source.replace(/\/:path\*$/, "(?:/.*)?").replace(/:\w+\*/g, ".*").replace(/:\w+/g, "[^/]+")}$`);
     if (re.test(path)) for (const h of r.headers) out[h.key.toLowerCase()] = h.value;
   }
   return out;
@@ -48,5 +48,17 @@ describe("security response headers", () => {
     expect(h["referrer-policy"]).toBe("no-referrer");
     expect(h["x-robots-tag"]).toBe("noindex, nofollow");
     expect(h["x-frame-options"]).toBe("DENY");
+  });
+
+  it("the driver upload link's page and routes: no referrer, noindex, no-store, and the common headers", async () => {
+    const t = "A".repeat(43);
+    for (const path of [`/u/${t}`, `/api/u/${t}/start`, `/api/u/${t}/confirm`]) {
+      const h = await headersFor(path);
+      expect(h["referrer-policy"], path).toBe("no-referrer");
+      expect(h["x-robots-tag"], path).toBe("noindex, nofollow");
+      expect(h["cache-control"], path).toBe("no-store");
+      expect(h["x-frame-options"], path).toBe("DENY");
+    }
+    expect((await headersFor("/loads"))["referrer-policy"]).toBe("strict-origin-when-cross-origin");
   });
 });

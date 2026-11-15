@@ -48,4 +48,20 @@ describe("isPublicPath", () => {
       expect(isPublicPath("/api", env)).toBe(false);
     }
   });
+  it("opens the driver upload link's page and its two routes, one token segment, nothing else", () => {
+    const t = "A".repeat(43);
+    for (const env of ["production", "development", undefined]) {
+      expect(isPublicPath(`/u/${t}`, env)).toBe(true);
+      expect(isPublicPath(`/api/u/${t}/start`, env)).toBe(true);
+      expect(isPublicPath(`/api/u/${t}/confirm`, env)).toBe(true);
+      expect(isPublicPath("/u", env)).toBe(false);
+      expect(isPublicPath("/u/", env)).toBe(false);
+      expect(isPublicPath(`/u/${t}/x`, env)).toBe(false);
+      expect(isPublicPath(`/api/u/${t}`, env)).toBe(false);
+      expect(isPublicPath(`/api/u/${t}/other`, env)).toBe(false);
+      expect(isPublicPath(`/api/u/${t}/start/x`, env)).toBe(false);
+      expect(isPublicPath("/ux/abc", env)).toBe(false);
+      expect(isPublicPath("/loads/u/abc", env)).toBe(false);
+    }
+  });
 });

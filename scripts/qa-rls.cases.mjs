@@ -159,6 +159,11 @@ export const CASES = [
   { table: "load_upload_links", module: "loads", custom: uploadLinksCase, sweep: true },
   { table: "load_documents", module: "loads", custom: documentFunctionsCase, sweep: true },
   // ── end Phase 4 Task 1 ──
+  // ── Phase 4 Task 5: revoking a driver link; the driver link limiter (service key only) ──
+  // No sweep flag: the links live in a table the Task 1 case already sweeps (documents before links).
+  { table: "load_upload_links", module: "loads", custom: uploadLinkRevokeCase },
+  { table: "upload_link_attempts", module: null, custom: uploadLinkAttemptsCase },
+  // ── end Phase 4 Task 5 ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -533,6 +538,9 @@ const AUDIT_FAMILIES = [
   { entity: "member", action: "member.updated", module: "admin" },
   { entity: "organization", action: "organization.updated", module: "admin" },
   { entity: "telematics_connection", action: "update", module: "admin" },
+  // Phase 4 Task 5: the driver upload link's issue and revoke (src/lib/actions/upload-links.ts).
+  { entity: "load_upload_link", action: "issue", module: "loads" },
+  { entity: "load_upload_link", action: "revoke", module: "loads" },
 ];
 /** A refusal whose message is exactly the stable code `want`. */
 function auditRefused(res, want) {
@@ -5724,3 +5732,137 @@ async function uploadLinksCase(ctx) {
   }
 }
 // ── end Phase 4 Task 1 ──
+
+// ── Phase 4 Task 5: revoking a driver upload link; the driver link limiter ──
+// upload_link_revoke (migration 0008 section 10): loads edit in the room; the
+// link must be the room's and unrevoked (not_found otherwise); afterwards the
+// token no longer resolves and files nothing. upload_link_attempt_reserve and
+// upload_link_attempts (migration 0008b): the service key's alone, atomic like
+// the sign-in limiter.
+
+const linkRevoke = (db, org, id) => db.rpc("upload_link_revoke", { p_org: org, p_link_id: id });
+
+async function uploadLinkRevokeCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows } = ctx.expect;
+  await loadFixtures(ctx);
+  const made = [];
+  const T = "load_upload_links";
+  try {
+    const load = await ltNew(ctx);
+    const link = await docIssue(ctx, load);
+    await check("a viewer cannot revoke (forbidden); a member without loads, owner B (as A or B) and anon cannot either", async () => {
+      docRefused(await linkRevoke(u.viewerA.db, A, link.id), "forbidden");
+      docRefused(await linkRevoke(u.memberA.db, A, link.id), "not_found");
+      docRefused(await linkRevoke(u.ownerB.db, A, link.id), "not_found");
+      docRefused(await linkRevoke(u.ownerB.db, B, link.id), "not_found");
+      denied(await linkRevoke(anon, A, link.id));
+      const row = loadMust(await svc.from(T).select("revoked_at").eq("id", link.id).single(), "read link");
+      if (row.revoked_at !== null) throw new Error("a refused revoke revoked the link");
+      rows(await linkResolve(svc, link.hash), 1);
+    });
+    await check("owner A revokes: the load's id comes back, the token no longer resolves or files; a second revoke finds nothing", async () => {
+      const back = docOk(await linkRevoke(u.ownerA.db, A, link.id), "revoke");
+      if (back !== load) throw new Error(`returned ${back}`);
+      const row = loadMust(await svc.from(T).select("revoked_at").eq("id", link.id).single(), "read link");
+      if (!row.revoked_at) throw new Error("not revoked");
+      rows(await linkResolve(svc, link.hash), 0);
+      docRefused(await linkAdd(svc, link.hash, await docObject(ctx, made, A, load)), "link_inactive");
+      docRefused(await linkRevoke(u.ownerA.db, A, link.id), "not_found");
+      docRefused(await linkRevoke(u.ownerA.db, A, randomUUID()), "not_found");
+    });
+    await check("after a revoke a new link can be issued and works", async () => {
+      const next = await docIssue(ctx, load);
+      rows(await linkResolve(svc, next.hash), 1);
+    });
+    await check("a member with loads edit (and nothing else) revokes", async () => {
+      await setMemberAAccess(ctx, { loads: "edit" });
+      const k = await docIssue(ctx, load);
+      docOk(await linkRevoke(u.memberA.db, A, k.id), "member revoke");
+      rows(await linkResolve(svc, k.hash), 0);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    if (made.length) await svc.storage.from(DOC_BUCKET).remove(made);
+  }
+}
+
+async function uploadLinkAttemptsCase(ctx) {
+  const { svc, anon, u, check } = ctx;
+  const { denied, ok } = ctx.expect;
+  const T = "upload_link_attempts";
+  const run = `qa-rls-up-${Date.now()}`;
+  const key = (n) => createHash("sha256").update(`${run}:${n}`).digest("hex");
+  const since = () => new Date(Date.now() - 15 * 60_000).toISOString();
+  const reserve = (db, k, ip, linkLimit = 120, ipLimit = 300) =>
+    db.rpc("upload_link_attempt_reserve", { p_link_key: k, p_ip: ip, p_since: since(), p_link_limit: linkLimit, p_ip_limit: ipLimit }).single();
+  const cleanup = async (ip) => {
+    const { error } = await svc.from(T).delete().eq("ip", ip);
+    if (error) throw new Error(`clean ${T}: ${error.message}`);
+  };
+
+  const ip0 = `${run}-basic`;
+  try {
+    await check("the service key records a request and is answered with no refusal", async () => {
+      const r = await reserve(svc, key(1), ip0);
+      ok(r);
+      if (r.data.refused !== null) throw new Error(JSON.stringify(r.data));
+      const rows = await svc.from(T).select("id").eq("ip", ip0);
+      if (rows.data.length !== 1) throw new Error(`rows ${rows.data.length}`);
+    });
+    for (const [who, db] of [["member", u.memberA.db], ["owner", u.ownerA.db], ["platform admin", u.platform.db], ["anon", anon]]) {
+      await check(`${who} cannot read, write or call the driver link limiter`, async () => {
+        denied(await db.from(T).select("id"));
+        denied(await db.from(T).insert({ link_key: key(1), ip: ip0 }));
+        denied(await db.from(T).update({ ip: "x" }).eq("ip", ip0));
+        denied(await db.from(T).delete().eq("ip", ip0));
+        denied(await reserve(db, key(1), ip0));
+      });
+    }
+    await check("the recorded request is still there after the refused calls", async () => {
+      const r = await svc.from(T).select("id").eq("ip", ip0);
+      if (r.error || r.data.length !== 1) throw new Error(JSON.stringify(r));
+    });
+  } finally {
+    await cleanup(ip0);
+  }
+
+  const ipLink = `${run}-link`;
+  try {
+    await check("30 simultaneous requests on one link with a limit of 12: exactly 12 pass", async () => {
+      const results = await Promise.all(Array.from({ length: 30 }, () => reserve(svc, key(2), ipLink, 12, 300)));
+      for (const r of results) ok(r);
+      const passed = results.filter((r) => r.data.refused === null).length;
+      const refused = results.filter((r) => r.data.refused === "link").length;
+      console.log(`      link burst: ${passed} passed, ${refused} refused (link)`);
+      if (passed !== 12 || refused !== 18) throw new Error(`passed ${passed}, refused ${refused}`);
+    });
+  } finally {
+    await cleanup(ipLink);
+  }
+
+  const ipBurst = `${run}-ip`;
+  try {
+    await check("40 simultaneous requests from one IP on distinct links with a limit of 25: exactly 25 pass", async () => {
+      const results = await Promise.all(Array.from({ length: 40 }, (_, i) => reserve(svc, key(100 + i), ipBurst, 120, 25)));
+      for (const r of results) ok(r);
+      const passed = results.filter((r) => r.data.refused === null).length;
+      const refused = results.filter((r) => r.data.refused === "ip").length;
+      console.log(`      IP burst: ${passed} passed, ${refused} refused (ip)`);
+      if (passed !== 25 || refused !== 15) throw new Error(`passed ${passed}, refused ${refused}`);
+    });
+  } finally {
+    await cleanup(ipBurst);
+  }
+
+  await check("a malformed link key or IP is refused by the table's checks", async () => {
+    const r = await reserve(svc, "not-a-key", `${run}-bad`);
+    if (!r.error) throw new Error("a malformed key was recorded");
+  });
+
+  await check("no limiter rows left behind", async () => {
+    const r = await svc.from(T).select("id").like("ip", `${run}%`);
+    if (r.error || r.data.length !== 0) throw new Error(JSON.stringify(r.data ?? r.error));
+  });
+}
+// ── end Phase 4 Task 5 ──

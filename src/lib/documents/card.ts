@@ -3,8 +3,9 @@
 // document_review and document_archive (migration 0008, section 10), so a
 // button is shown only when the database would take it. Pure.
 import type { StatusOption } from "@/lib/masterdata/list";
-import type { BillingStatus, LoadDocument, LoadDocumentReviewStatus, LoadStatus } from "@/types/database";
+import type { BillingStatus, Load, LoadDocument, LoadDocumentReviewStatus, LoadStatus, LoadUploadLink } from "@/types/database";
 import { REVIEW_STATUS_LABELS } from "./kinds";
+import { linkIssueProblem, linkUsability } from "./link-rules";
 import { podState } from "./pod";
 
 /** The review status as the card's status dot shows it. */
@@ -36,4 +37,33 @@ export function documentOffers(doc: Pick<LoadDocument, "review_status">, load: {
 /** The card's line under Documents: a delivered load without an accepted POD says so; null otherwise. */
 export function podLine(load: { status: LoadStatus }, docs: readonly Pick<LoadDocument, "kind" | "review_status" | "archived_at">[]): string | null {
   return load.status === "delivered" && podState(docs) !== "accepted" ? "No accepted POD yet" : null;
+}
+
+// ── Phase 4 Task 5: the driver upload link on the card ──
+
+export type DriverLinkState =
+  | { state: "none" }
+  | { state: "active"; expiresAt: string; files: number }
+  | { state: "inactive"; reason: "expired" | "full" | "load_closed"; expiresAt: string; files: number };
+
+/**
+ * The card's line about the load's driver link: `link` is its unrevoked link
+ * (or null), read without token_hash. Active while linkUsability says so;
+ * otherwise why it no longer takes files. A revoked link is no link.
+ */
+export function driverLinkState(link: Pick<LoadUploadLink, "expires_at" | "revoked_at" | "archived_at" | "uploads_count"> | null, load: Pick<Load, "status" | "billing_status" | "archived_at">, now: Date): DriverLinkState {
+  if (!link || link.revoked_at !== null || link.archived_at !== null) return { state: "none" };
+  const u = linkUsability(link, load, now);
+  if (u.usable) return { state: "active", expiresAt: link.expires_at, files: link.uploads_count };
+  return { state: "inactive", reason: u.reason === "revoked" ? "load_closed" : u.reason, expiresAt: link.expires_at, files: link.uploads_count };
+}
+
+/** What the card offers about the link (loads edit only): a new link while the load takes uploads, Revoke while an unrevoked link exists. */
+export function driverLinkOffers(state: DriverLinkState, load: Pick<Load, "status" | "billing_status" | "archived_at">, canEdit: boolean): { issue: boolean; revoke: boolean } {
+  return { issue: canEdit && linkIssueProblem(load) === null, revoke: canEdit && state.state !== "none" };
+}
+
+/** "No files yet", "1 file", "3 files". */
+export function filesCount(n: number): string {
+  return n === 0 ? "No files yet" : n === 1 ? "1 file" : `${n} files`;
 }

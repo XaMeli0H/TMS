@@ -4,7 +4,8 @@ import type { FilterDef } from "@/lib/grid/types";
 import { isUuid } from "@/lib/shell/choices";
 import { readAll } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
-import type { LoadCharge, LoadDocumentView, LoadEventView, LoadListRow, LoadStopView } from "@/types/database";
+import { UPLOAD_LINK_COLUMNS } from "@/lib/documents/link-rules";
+import type { LoadCharge, LoadDocumentView, LoadEventView, LoadListRow, LoadStopView, LoadUploadLink } from "@/types/database";
 import { loadFilterDefs } from "./list";
 import type { LoadDetail, LoadFormOptions, PlaceOption } from "./types";
 
@@ -59,6 +60,16 @@ export async function getLoadDetail(organizationId: string, id: string): Promise
       .order("id", { ascending: false })
       .range(from, to),
   ).catch((e: unknown) => fail("documents read", { message: e instanceof Error ? e.message : String(e) }));
+  // Phase 4 Task 5: the load's unrevoked driver upload link (at most one: load_upload_links_one_live_key), by name: token_hash is not readable.
+  const link = await supabase
+    .from("load_upload_links")
+    .select(UPLOAD_LINK_COLUMNS.join(", "))
+    .eq("organization_id", organizationId)
+    .eq("load_id", id)
+    .is("revoked_at", null)
+    .order("created_at", { ascending: false })
+    .limit(1);
+  if (link.error) fail("upload link read", link.error);
 
   return {
     load: load as LoadListRow,
@@ -66,6 +77,7 @@ export async function getLoadDetail(organizationId: string, id: string): Promise
     charges: (charges.data ?? []) as LoadCharge[],
     events,
     documents,
+    uploadLink: ((link.data ?? []) as unknown as LoadUploadLink[])[0] ?? null,
   };
 }
 

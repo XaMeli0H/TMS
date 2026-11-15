@@ -223,7 +223,9 @@ function card(d: LoadDetail = detail(), can: { edit: boolean; bill: boolean; bil
 const row = (text: RegExp) => screen.getByText(text).closest("li") as HTMLElement;
 const panel = () => screen.getByRole("complementary");
 /** The card's buttons outside the Documents section's upload form (Phase 4: office uploads are offered on any load to loads editors). */
-const loadButtons = () => within(panel()).queryAllByRole("button").filter((b) => !b.closest('form[aria-label="Upload a document"]'));
+// The Documents section's upload form and driver link controls are offered on any load an editor sees (their own tests cover them).
+const loadButtons = () =>
+  within(panel()).queryAllByRole("button").filter((b) => !b.closest('form[aria-label="Upload a document"]') && !b.closest('[aria-label="Driver upload link"]'));
 
 // ── The brief's cases ────────────────────────────────────────────────────────
 

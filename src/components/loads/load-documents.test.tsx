@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { RoomScope } from "@/components/shell/room-scope";
 import { ActionError } from "@/lib/actions/action-error";
-import type { BillingStatus, LoadDocumentView, LoadStatus } from "@/types/database";
+import type { BillingStatus, LoadDocumentView, LoadStatus, LoadUploadLink } from "@/types/database";
 
 vi.mock("@/lib/actions/documents", () => ({
   startDocumentUpload: vi.fn(),
@@ -12,6 +12,10 @@ vi.mock("@/lib/actions/documents", () => ({
 let progressSteps: number[] = [];
 let putOk = true;
 const putCalls: { url: string; type: string; name: string }[] = [];
+vi.mock("@/lib/actions/upload-links", () => ({
+  issueUploadLink: vi.fn(async () => ({})),
+  revokeUploadLink: vi.fn(async () => ({})),
+}));
 vi.mock("./upload-put", () => ({
   putFile: vi.fn(async (url: string, file: File, type: string, onProgress: (p: number) => void) => {
     putCalls.push({ url, type, name: file.name });
@@ -21,6 +25,7 @@ vi.mock("./upload-put", () => ({
 }));
 
 import { archiveDocument, confirmDocumentUpload, reviewDocument, startDocumentUpload } from "@/lib/actions/documents";
+import { issueUploadLink, revokeUploadLink } from "@/lib/actions/upload-links";
 import { LoadDocuments } from "./load-documents";
 
 const ROOM = "99999999-9999-4999-8999-999999999999";
@@ -51,12 +56,13 @@ const doc = (over: Partial<LoadDocumentView> = {}): LoadDocumentView => ({
   ...over,
 });
 
-function show(p: { documents?: LoadDocumentView[]; status?: LoadStatus; billing?: BillingStatus; edit?: boolean; review?: boolean } = {}) {
+function show(p: { documents?: LoadDocumentView[]; status?: LoadStatus; billing?: BillingStatus; edit?: boolean; review?: boolean; link?: LoadUploadLink | null } = {}) {
   return render(
     <RoomScope roomId={ROOM}>
       <LoadDocuments
-        load={{ id: LOAD, status: p.status ?? "delivered", billing_status: p.billing ?? "not_ready" }}
+        load={{ id: LOAD, status: p.status ?? "delivered", billing_status: p.billing ?? "not_ready", archived_at: null }}
         documents={p.documents ?? [doc()]}
+        uploadLink={p.link ?? null}
         can={{ edit: p.edit ?? true, review: p.review ?? true }}
         tz={TZ}
         returnTo={`/loads?id=${LOAD}`}
@@ -268,5 +274,120 @@ describe("LoadDocuments: upload", () => {
     await submit();
     expect(screen.getByRole("alert")).toBeTruthy();
     expect(putCalls).toEqual([]);
+  });
+});
+
+describe("LoadDocuments: the driver upload link (Phase 4, task 5)", () => {
+  const LINK = "88888888-8888-4888-8888-888888888888";
+  const TOKEN = "Abcdefghijklmnopqrstuvwxyz0123456789_-ABCDE";
+  const link = (over: Partial<LoadUploadLink> = {}): LoadUploadLink => ({
+    id: LINK,
+    organization_id: ROOM,
+    load_id: LOAD,
+    expires_at: "2026-11-28T21:54:00Z",
+    revoked_at: null,
+    uploads_count: 3,
+    created_by: "u1",
+    archived_at: null,
+    created_at: "2026-11-14T21:54:00Z",
+    updated_at: "2026-11-14T21:54:00Z",
+    ...over,
+  });
+  const group = () => screen.getByRole("group", { name: "Driver upload link" });
+
+  beforeEach(() => {
+    vi.mocked(issueUploadLink).mockReset().mockResolvedValue({ link: { token: TOKEN, expiresAt: "2026-11-30T18:00:00Z", replaced: true } });
+    vi.mocked(revokeUploadLink).mockReset().mockResolvedValue({});
+  });
+
+  it("shows an active link's expiry and file count, with Copy and Revoke for loads editors", () => {
+    show({ link: link() });
+    expect(group().textContent).toContain("Driver upload link active until Sat 11/28 15:54 · 3 files");
+    expect(within(group()).getByRole("button", { name: "Copy driver upload link" })).toBeTruthy();
+    expect(within(group()).getByRole("button", { name: "Revoke" })).toBeTruthy();
+  });
+
+  it("a viewer sees the line but no controls; without a link a viewer sees nothing", () => {
+    show({ link: link(), edit: false });
+    expect(group().textContent).toContain("active until");
+    expect(within(group()).queryByRole("button")).toBeNull();
+    cleanup();
+    show({ link: null, edit: false });
+    expect(screen.queryByRole("group", { name: "Driver upload link" })).toBeNull();
+  });
+
+  it("says when a link expired, filled up or closed with the load; a closed load offers no new link", () => {
+    show({ link: link({ expires_at: "2026-11-16T17:00:00Z" }) });
+    expect(group().textContent).toContain("Driver upload link expired Mon 11/16 11:00 · 3 files");
+    cleanup();
+    show({ link: link({ uploads_count: 30 }) });
+    expect(group().textContent).toContain("Driver upload link full · 30 files");
+    cleanup();
+    show({ link: link(), status: "cancelled" });
+    expect(group().textContent).toContain("closed with the load");
+    expect(within(group()).queryByRole("button", { name: "Copy driver upload link" })).toBeNull();
+    expect(within(group()).getByRole("button", { name: "Revoke" })).toBeTruthy();
+  });
+
+  it("with a live link, a new one is made only after saying the current one stops working; the address is shown once", async () => {
+    vi.useRealTimers();
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    show({ link: link() });
+    fireEvent.click(within(group()).getByRole("button", { name: "Copy driver upload link" }));
+    expect(group().textContent).toContain("A new link replaces the current one. The current link stops working.");
+    expect(issueUploadLink).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(within(group()).getByRole("button", { name: "Make a new link" }));
+    });
+    await waitFor(() => expect(issueUploadLink).toHaveBeenCalled());
+    const posted = vi.mocked(issueUploadLink).mock.calls[0][1] as FormData;
+    expect(posted.get("load_id")).toBe(LOAD);
+    expect(posted.get("room_id")).toBe(ROOM);
+    const field = await screen.findByDisplayValue(`${window.location.origin}/u/${TOKEN}`);
+    expect(field.hasAttribute("readonly")).toBe(true);
+    expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/u/${TOKEN}`);
+    expect(group().textContent).toContain("Link copied");
+    expect(group().textContent).toContain("The previous link no longer works.");
+  });
+
+  it("without a link, Copy issues straight away", async () => {
+    vi.useRealTimers();
+    vi.mocked(issueUploadLink).mockResolvedValue({ link: { token: TOKEN, expiresAt: "2026-11-30T18:00:00Z", replaced: false } });
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async () => Promise.reject(new Error("denied"))) }, configurable: true });
+    show({ link: null });
+    expect(group().textContent).toContain("No driver upload link");
+    await act(async () => {
+      fireEvent.click(within(group()).getByRole("button", { name: "Copy driver upload link" }));
+    });
+    await screen.findByDisplayValue(`${window.location.origin}/u/${TOKEN}`);
+    expect(group().textContent).toContain("Copy this link");
+    expect(group().textContent).not.toContain("The previous link no longer works.");
+  });
+
+  it("Revoke asks first, then posts the link and the room", async () => {
+    vi.useRealTimers();
+    show({ link: link() });
+    fireEvent.click(within(group()).getByRole("button", { name: "Revoke" }));
+    const form = screen.getByRole("form", { name: "Revoke the driver upload link" });
+    expect(form.textContent).toContain("The driver can no longer upload with it.");
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Revoke" }));
+    });
+    await waitFor(() => expect(revokeUploadLink).toHaveBeenCalled());
+    const posted = vi.mocked(revokeUploadLink).mock.calls[0][1] as FormData;
+    expect(posted.get("link_id")).toBe(LINK);
+    expect(posted.get("room_id")).toBe(ROOM);
+  });
+
+  it("a refusal shows as the form's error", async () => {
+    vi.useRealTimers();
+    vi.mocked(issueUploadLink).mockResolvedValue({ error: "billing_started" });
+    show({ link: null });
+    await act(async () => {
+      fireEvent.click(within(group()).getByRole("button", { name: "Copy driver upload link" }));
+    });
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.queryByDisplayValue(/\/u\//)).toBeNull();
   });
 });

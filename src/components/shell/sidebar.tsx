@@ -8,7 +8,7 @@ import { Icon } from "@/components/ui/icon";
 import { errorCode } from "@/lib/actions/action-error";
 import { setNavMode } from "@/lib/actions/shell";
 import { errorMessage } from "@/lib/errors/messages";
-import { navModeFor, type NavGroup } from "@/lib/shell/nav";
+import { activeNavKey, navModeFor, type NavGroup } from "@/lib/shell/nav";
 import { RoomSwitcher, type RoomChoice } from "./room-switcher";
 import { UserMenu } from "./user-menu";
 
@@ -45,6 +45,7 @@ export function Sidebar({
   const [error, setError] = useState<string | null>(null);
   const rail = mode === "rail";
   const canSwitch = rooms.some((r) => r.id !== room?.id);
+  const activeKey = activeNavKey(groups, pathname);
 
   const toggle = () => {
     const next = rail ? "full" : "rail";
@@ -73,6 +74,7 @@ export function Sidebar({
       {canSwitch ? <RoomSwitcher current={room} rooms={rooms} /> : null}
 
       <nav aria-label="Main" className="flex flex-col gap-px">
+        {/* activeKey: the item whose page this is (the longest matching href, so /loads/documents is not also Loads). */}
         {groups.map((g) => (
           <div key={g.key} role="group" aria-label={g.label} className="flex flex-col gap-px">
             <div
@@ -82,7 +84,7 @@ export function Sidebar({
               {g.label}
             </div>
             {g.items.map((item) => {
-              const on = pathname === item.href || pathname.startsWith(`${item.href}/`) || (item.key === "settings" && pathname.startsWith("/settings/"));
+              const on = item.key === activeKey;
               return (
                 <Link
                   key={item.key}

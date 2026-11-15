@@ -46,4 +46,16 @@ describe("getLoadDetail: the status history order", () => {
     expect(docs.some((c) => c.method === "range")).toBe(true);
     expect(detail?.documents).toEqual([]);
   });
+
+  it("Phase 4 Task 5: reads the room's unrevoked driver link of the load by column name, never token_hash", async () => {
+    calls.length = 0;
+    const detail = await getLoadDetail(ROOM, LOAD);
+    const link = calls.filter((c) => c.table === "load_upload_links");
+    expect(link.filter((c) => c.method === "eq").map((c) => c.args)).toEqual([["organization_id", ROOM], ["load_id", LOAD]]);
+    expect(link.filter((c) => c.method === "is").map((c) => c.args)).toEqual([["revoked_at", null]]);
+    const cols = String(link.find((c) => c.method === "select")?.args[0]);
+    expect(cols).not.toContain("token_hash");
+    expect(cols).not.toBe("*");
+    expect(detail?.uploadLink).toBeNull();
+  });
 });

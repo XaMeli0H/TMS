@@ -1,4 +1,4 @@
-import { documentOffers, podLine } from "./card";
+import { documentOffers, driverLinkOffers, driverLinkState, filesCount, podLine } from "./card";
 import type { BillingStatus, LoadDocumentReviewStatus } from "@/types/database";
 
 const all = { edit: true, review: true };
@@ -42,5 +42,46 @@ describe("podLine", () => {
     expect(podLine({ status: "delivered" }, [pod("rejected"), pod("accepted")])).toBeNull();
     expect(podLine({ status: "assigned" }, [])).toBeNull();
     expect(podLine({ status: "cancelled" }, [])).toBeNull();
+  });
+});
+
+describe("driverLinkState and driverLinkOffers", () => {
+  const now = new Date("2026-11-20T12:00:00Z");
+  const open = { status: "assigned", billing_status: "not_ready", archived_at: null } as const;
+  const link = (over: Partial<{ expires_at: string; revoked_at: string | null; archived_at: string | null; uploads_count: number }> = {}) => ({
+    expires_at: "2026-11-28T12:00:00Z",
+    revoked_at: null,
+    archived_at: null,
+    uploads_count: 3,
+    ...over,
+  });
+
+  it("no link, or a revoked one, is none", () => {
+    expect(driverLinkState(null, open, now)).toEqual({ state: "none" });
+    expect(driverLinkState(link({ revoked_at: "2026-11-19T00:00:00Z" }), open, now)).toEqual({ state: "none" });
+  });
+
+  it("active until it expires, with its file count", () => {
+    expect(driverLinkState(link(), open, now)).toEqual({ state: "active", expiresAt: "2026-11-28T12:00:00Z", files: 3 });
+  });
+
+  it("says why a link no longer takes files", () => {
+    expect(driverLinkState(link({ expires_at: "2026-11-20T11:59:59Z" }), open, now)).toMatchObject({ state: "inactive", reason: "expired" });
+    expect(driverLinkState(link({ uploads_count: 30 }), open, now)).toMatchObject({ state: "inactive", reason: "full", files: 30 });
+    expect(driverLinkState(link(), { ...open, status: "cancelled" }, now)).toMatchObject({ state: "inactive", reason: "load_closed" });
+    expect(driverLinkState(link(), { ...open, billing_status: "billed" }, now)).toMatchObject({ state: "inactive", reason: "load_closed" });
+  });
+
+  it("offers a new link while the load takes uploads, Revoke while a link stands, nothing without loads edit", () => {
+    const active = driverLinkState(link(), open, now);
+    expect(driverLinkOffers(active, open, true)).toEqual({ issue: true, revoke: true });
+    expect(driverLinkOffers({ state: "none" }, open, true)).toEqual({ issue: true, revoke: false });
+    expect(driverLinkOffers(active, { ...open, status: "cancelled" }, true)).toEqual({ issue: false, revoke: true });
+    expect(driverLinkOffers(active, { ...open, billing_status: "paid" }, true)).toEqual({ issue: false, revoke: true });
+    expect(driverLinkOffers(active, open, false)).toEqual({ issue: false, revoke: false });
+  });
+
+  it("counts files", () => {
+    expect([0, 1, 2].map(filesCount)).toEqual(["No files yet", "1 file", "2 files"]);
   });
 });

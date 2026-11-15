@@ -2703,7 +2703,7 @@ end $$;
 -- these owner-rights functions do, each checking the room and the right itself
 -- like the functions of 9.4: a load or document invisible in p_org (another
 -- room, archived, no loads:view) is not_found; then the right in p_org:
---   * document_archive, upload_link_issue: loads:edit;
+--   * document_archive, upload_link_issue, upload_link_revoke: loads:edit;
 --   * document_review: accounting:edit (on top of loads:view);
 -- else forbidden (42501). document_add is the service key's alone (Phase 4
 -- review, ruling 1): a document row is written only by server code that has
@@ -3009,6 +3009,49 @@ begin
 end;
 $$;
 
+-- Revokes the driver upload link p_link_id of a live load of p_org: loads:edit
+-- (Phase 4, task 5: the card's Revoke). The link must be the room's and not
+-- revoked yet (not_found otherwise: a second press finds nothing to revoke).
+-- Any load state: a cancelled or billed load's link is already closed, and
+-- revoking it changes nothing the driver sees. The load row is locked first,
+-- then the link, the order upload_link_issue and upload_link_add_document keep.
+-- Returns the link's load id (the audit names it).
+create or replace function public.upload_link_revoke(p_org uuid, p_link_id uuid)
+returns uuid
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := public.verified_uid();
+  v_load uuid;
+begin
+  if v_uid is null or p_org is null or p_link_id is null
+     or not (p_org in (select public.module_org_ids('loads'))) then
+    raise exception 'not_found';
+  end if;
+  select k.load_id into v_load
+    from public.load_upload_links k
+    join public.loads l on l.organization_id = k.organization_id and l.id = k.load_id and l.archived_at is null
+   where k.id = p_link_id and k.organization_id = p_org and k.revoked_at is null and k.archived_at is null;
+  if not found then
+    raise exception 'not_found';
+  end if;
+  if not (p_org in (select public.edit_org_ids('loads'))) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  perform 1 from public.loads l where l.organization_id = p_org and l.id = v_load for update;
+  update public.load_upload_links k
+     set revoked_at = pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp())
+   where k.id = p_link_id and k.organization_id = p_org and k.revoked_at is null;
+  if not found then
+    raise exception 'not_found';
+  end if;
+  return v_load;
+end;
+$$;
+
 -- 10.3 The path without a session (service_role only).
 
 -- The live link of a token hash with the few facts its page shows: the
@@ -3149,12 +3192,14 @@ revoke all on function public.document_add(uuid, uuid, uuid, text, text, text, b
 revoke all on function public.document_review(uuid, uuid, timestamptz, text, text) from public, anon;
 revoke all on function public.document_archive(uuid, uuid, timestamptz) from public, anon;
 revoke all on function public.upload_link_issue(uuid, uuid, text) from public, anon;
+revoke all on function public.upload_link_revoke(uuid, uuid) from public, anon;
 revoke all on function public.upload_link_resolve(text) from public, anon, authenticated;
 revoke all on function public.upload_link_add_document(text, text, text, text, bigint, text) from public, anon, authenticated;
 grant execute on function public.document_add(uuid, uuid, uuid, text, text, text, bigint, text) to service_role;
 grant execute on function public.document_review(uuid, uuid, timestamptz, text, text) to authenticated;
 grant execute on function public.document_archive(uuid, uuid, timestamptz) to authenticated;
 grant execute on function public.upload_link_issue(uuid, uuid, text) to authenticated;
+grant execute on function public.upload_link_revoke(uuid, uuid) to authenticated;
 grant execute on function public.upload_link_resolve(text) to service_role;
 grant execute on function public.upload_link_add_document(text, text, text, text, bigint, text) to service_role;
 
@@ -3207,7 +3252,8 @@ declare
 begin
   -- Grants: the office functions for authenticated, document_add and the link functions for service_role, the helper for nobody.
   foreach f in array array['public.document_review(uuid, uuid, timestamptz, text, text)',
-                           'public.document_archive(uuid, uuid, timestamptz)', 'public.upload_link_issue(uuid, uuid, text)'] loop
+                           'public.document_archive(uuid, uuid, timestamptz)', 'public.upload_link_issue(uuid, uuid, text)',
+                           'public.upload_link_revoke(uuid, uuid)'] loop
     if has_function_privilege('anon', f, 'execute') or not has_function_privilege('authenticated', f, 'execute') then
       raise exception '0008 documents: wrong execute grants on %', f;
     end if;
@@ -3227,7 +3273,7 @@ begin
     select 1 from pg_proc p
      where p.pronamespace = 'public'::regnamespace
        and p.proname in ('document_object_problem', 'document_add', 'document_review', 'document_archive', 'upload_link_issue',
-                         'upload_link_resolve', 'upload_link_add_document')
+                         'upload_link_revoke', 'upload_link_resolve', 'upload_link_add_document')
        and not (p.prosecdef and 'search_path=""' = any (coalesce(p.proconfig, array[]::text[])))
   ) then
     raise exception '0008 documents: a function is not security definer with search_path = ''''';
