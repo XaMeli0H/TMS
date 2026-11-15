@@ -3,7 +3,8 @@ import { createClient } from "@/lib/supabase/server";
 import type { BillingStatus, LoadDocumentView, LoadStatus } from "@/types/database";
 
 // The Unconfirmed uploads queue (Phase 4, task 6): the room's pending
-// documents, newest first, one page at a time, each with its load's number and
+// documents of live loads (an archived load's are left out: nobody can act on
+// them there), newest first, one page at a time, each with its load's number and
 // state. Read as the signed-in user (load_document_list and load_list gate on
 // loads view), every read bound to the session's room. A failed read throws
 // (the page's error boundary shows it).
@@ -11,7 +12,7 @@ import type { BillingStatus, LoadDocumentView, LoadStatus } from "@/types/databa
 export const QUEUE_PAGE_SIZE = 50;
 
 export type QueueRow = LoadDocumentView & {
-  /** Null when the load is archived (load_list shows live loads only): the row is still pending and reviewable. */
+  /** Null only when the load was archived between the two reads (the queue reads documents of live loads only, review ruling 3). */
   load: { id: string; load_number: string; status: LoadStatus; billing_status: BillingStatus } | null;
 };
 
@@ -38,6 +39,7 @@ async function readPage(organizationId: string, page: number) {
     .eq("organization_id", organizationId)
     .eq("review_status", "pending")
     .is("archived_at", null)
+    .is("load_archived_at", null)
     .order("created_at", { ascending: false })
     .order("id", { ascending: false })
     .range(from, from + QUEUE_PAGE_SIZE - 1);

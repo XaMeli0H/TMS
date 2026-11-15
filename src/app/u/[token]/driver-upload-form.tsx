@@ -32,7 +32,9 @@ async function post(url: string, body: unknown): Promise<{ ok: true; data: Recor
  * signs an upload (start), the browser PUTs the file straight to storage with
  * progress, the server checks the stored bytes and files it (confirm). Each
  * file shows its own progress and result; when all are in, "Received". A dead
- * link at any step turns the whole page into the one sentence.
+ * link turns the page into the one sentence; when it dies mid-batch (the link
+ * filled up) after some files arrived, the list stays with each file's status
+ * and the sentence goes under it.
  */
 export function DriverUploadForm({ token }: { token: string }) {
   const [kind, setKind] = useState<DriverKind | null>(null);
@@ -45,10 +47,10 @@ export function DriverUploadForm({ token }: { token: string }) {
 
   const update = (key: string, patch: Partial<Item>) => setItems((list) => list.map((it) => (it.key === key ? { ...it, ...patch } : it)));
 
-  /** One file through start, PUT and confirm; false when the link died on the way. */
+  /** One file through start, PUT and confirm; false when the link died on the way (that file is then not sent, with no message of its own). */
   async function send(file: File, key: string, k: DriverKind): Promise<boolean> {
     const fail = (code: DriverCode) => {
-      update(key, { status: "failed", error: code });
+      update(key, { status: "failed", error: code === "link_inactive" ? null : code });
       return code !== "link_inactive";
     };
     const local = parseDriverStart({ kind: k, name: file.name, size: file.size });
@@ -79,6 +81,9 @@ export function DriverUploadForm({ token }: { token: string }) {
       for (let i = 0; i < files.length; i++) {
         const alive = await send(files[i], batch[i].key, kind);
         if (!alive) {
+          // The files not tried yet were not taken either.
+          const rest = new Set(batch.slice(i + 1).map((b) => b.key));
+          setItems((list) => list.map((it) => (rest.has(it.key) ? { ...it, status: "failed", error: null } : it)));
           setDead(true);
           return;
         }
@@ -95,7 +100,10 @@ export function DriverUploadForm({ token }: { token: string }) {
     if (input.current) input.current.value = "";
   }
 
-  if (dead) {
+  // A dead link with nothing received in this batch: the page is the one sentence.
+  // With some files received (the link filled mid-batch), the list stays and the sentence goes under it.
+  const someIn = items.some((it) => it.status === "received");
+  if (dead && !someIn) {
     return (
       <p role="alert" className="m-0 text-[17px] text-text">
         {LINK_INACTIVE}
@@ -115,7 +123,7 @@ export function DriverUploadForm({ token }: { token: string }) {
         </div>
       ) : null}
 
-      {!finished ? (
+      {!finished && !dead ? (
         <>
           <fieldset className="m-0 flex flex-col gap-2 border-0 p-0" disabled={busy}>
             <legend className="mb-2 text-[17px] font-[650]">What are you sending?</legend>
@@ -189,7 +197,14 @@ export function DriverUploadForm({ token }: { token: string }) {
         </ul>
       ) : null}
 
-      {finished ? (
+      {dead ? (
+        <div role="alert" className="flex flex-col gap-1">
+          <p className="m-0 text-[17px] text-text">{LINK_INACTIVE}</p>
+          <p className="m-0 text-text2">Files marked Not sent did not reach the office.</p>
+        </div>
+      ) : null}
+
+      {finished && !dead ? (
         <button type="button" onClick={again} className="min-h-14 w-full rounded-control border border-line bg-raised px-4 text-[18px] font-[650] text-text">
           {allIn ? "Send more" : "Try again"}
         </button>

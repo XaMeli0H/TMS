@@ -5432,6 +5432,14 @@ const docArchive = async (ctx, db, id, org = ctx.A) =>
   db.rpc("document_archive", { p_org: org, p_document_id: id, p_expected_updated_at: (await docRow(ctx, id)).updated_at });
 const linkIssue = (db, org, load, hash) => db.rpc("upload_link_issue", { p_org: org, p_load_id: load, p_token_hash: hash });
 const linkResolve = (db, hash) => db.rpc("upload_link_resolve", { p_token_hash: hash });
+const linkStart = (db, hash) => db.rpc("upload_link_start", { p_token_hash: hash });
+const objRelease = (db, org, load, path) => db.rpc("document_object_release", { p_org: org, p_load: load, p_path: path });
+const objSweep = (db, org, load, limit = 20) => db.rpc("document_objects_sweep", { p_org: org, p_load: load, p_limit: limit });
+/** Moves an object's created_at back by `hours` (the sweep takes objects older than two hours). */
+const docAge = (path, hours) =>
+  catalogSql(`update storage.objects set created_at = now() - interval '${Number(hours)} hours' where bucket_id = '${DOC_BUCKET}' and name = '${path}'`);
+const docReleased = (path) =>
+  catalogSql(`select coalesce(metadata ? 'tms_released', false) from storage.objects where bucket_id = '${DOC_BUCKET}' and name = '${path}'`);
 const linkAdd = (db, hash, obj, extra = {}) =>
   db.rpc("upload_link_add_document", { p_token_hash: hash, p_kind: "bol", p_file_path: obj.path, p_original_name: "IMG_0001.pdf", p_size_bytes: obj.size, p_mime: "application/pdf", ...extra });
 const LINK_COLUMNS = "id, organization_id, load_id, expires_at, revoked_at, uploads_count, created_by, archived_at, created_at, updated_at";
@@ -5520,9 +5528,9 @@ async function documentFunctionsCase(ctx) {
       docRefused(await docAdd(ctx, u.ownerA, A, load, { path, size: bytes.length }, { p_mime: "image/png" }), "invalid_input");
     });
     await check("load_document_list names the uploader for the room's loads viewers only", async () => {
-      const r = loadMust(await u.viewerA.db.from("load_document_list").select("id, uploaded_by_name, reviewed_by_name, source").eq("organization_id", A).eq("id", docId).single(), "list row");
+      const r = loadMust(await u.viewerA.db.from("load_document_list").select("id, uploaded_by_name, reviewed_by_name, source, load_archived_at").eq("organization_id", A).eq("id", docId).single(), "list row");
       const name = loadMust(await svc.from("profiles").select("full_name").eq("id", u.ownerA.id).single(), "profile").full_name;
-      if (r.uploaded_by_name !== name || r.reviewed_by_name !== null || r.source !== "office") throw new Error(JSON.stringify(r));
+      if (r.uploaded_by_name !== name || r.reviewed_by_name !== null || r.source !== "office" || r.load_archived_at !== null) throw new Error(JSON.stringify(r));
       rows(await u.ownerB.db.from("load_document_list").select("id").eq("id", docId), 0);
       rows(await u.memberA.db.from("load_document_list").select("id").eq("id", docId), 0);
       none(await anon.from("load_document_list").select("id"));
@@ -5578,6 +5586,46 @@ async function documentFunctionsCase(ctx) {
       docRefused(await docArchive(ctx, u.ownerA.db, docId), "not_found");
       docRefused(await docReview(ctx, u.ownerA.db, docId, "accepted"), "not_found");
       if ((await podOf(load)) !== "none") throw new Error("an archived POD still counts");
+    });
+    await check("only the service key may release or sweep objects (review ruling 2)", async () => {
+      const obj = await docObject(ctx, made, A, load);
+      for (const db of [anon, u.ownerA.db, u.viewerA.db, u.platform.db, u.ownerB.db]) {
+        denied(await objRelease(db, A, load, obj.path));
+        denied(await objSweep(db, A, load));
+      }
+      if (docReleased(obj.path) !== "f") throw new Error("a client marked an object");
+    });
+    await check("a release keeps an object a document names, live or archived (ruling 2)", async () => {
+      if (docOk(await objRelease(svc, A, load, first.path), "release a filed object") !== false) throw new Error("a filed object was released");
+      if (docReleased(first.path) !== "f") throw new Error("a filed object was marked");
+    });
+    await check("a released object can no longer be filed, by the office or a driver link (ruling 2)", async () => {
+      const obj = await docObject(ctx, made, A, load);
+      if (docOk(await objRelease(svc, A, load, obj.path), "release") !== true) throw new Error("an unfiled object was not released");
+      if (docReleased(obj.path) !== "t") throw new Error("the object is not marked");
+      docRefused(await docAdd(ctx, u.ownerA, A, load, obj), "document_file_missing");
+      if (docOk(await objRelease(svc, A, load, `${A}/${load}/${randomUUID()}.pdf`), "release a missing object") !== false) throw new Error("a missing object was released");
+      if (docOk(await objRelease(svc, A, load, obj.path.replace(load, loadFx[A].stopLoads[0])), "release outside the load") !== false) throw new Error("a path outside the load was released");
+      if (docOk(await objRelease(svc, B, load, obj.path), "release as another room") !== false) throw new Error("another room released the object");
+    });
+    await check("the sweep hands back only the load's unfiled objects older than two hours, at most the batch (ruling 1)", async () => {
+      const old1 = await docObject(ctx, made, A, load);
+      const old2 = await docObject(ctx, made, A, load);
+      const fresh = await docObject(ctx, made, A, load);
+      const filedOld = await docObject(ctx, made, A, load);
+      docOk(await docAdd(ctx, u.ownerA, A, load, filedOld), "file the old one");
+      const otherLoad = await docObject(ctx, made, A, loadFx[A].stopLoads[0]);
+      for (const o of [old1, old2, filedOld, otherLoad]) docAge(o.path, 3);
+      docAge(fresh.path, 1);
+      const one = docOk(await objSweep(svc, A, load, 1), "sweep 1");
+      if (one.length !== 1) throw new Error(`batch of 1 gave ${JSON.stringify(one)}`);
+      const rest = docOk(await objSweep(svc, A, load), "sweep");
+      const got = new Set([...one, ...rest]);
+      for (const o of [old1, old2]) if (!got.has(o.path) || docReleased(o.path) !== "t") throw new Error(`old unfiled ${o.path} not swept`);
+      for (const o of [fresh, filedOld]) if (got.has(o.path) || docReleased(o.path) !== "f") throw new Error(`${o.path} was swept`);
+      if (got.has(otherLoad.path) || docReleased(otherLoad.path) !== "f") throw new Error("another load's object was swept");
+      rows(await objSweep(svc, B, load), 0);
+      docRefused(await docAdd(ctx, u.ownerA, A, load, old1), "document_file_missing");
     });
     await check("a billed load's documents: an accepted one cannot be removed, and no review changes (ruling 2: billing_started)", async () => {
       const ready = await docBilledLoad(ctx, "ready_to_bill");
@@ -5640,12 +5688,16 @@ async function uploadLinksCase(ctx) {
       denied(await u.ownerA.db.from(T).delete().eq("id", link.id));
       denied(await svc.from(T).update({ organization_id: B }).eq("id", link.id));
     });
-    await check("nobody but the service key may call upload_link_resolve or upload_link_add_document", async () => {
+    await check("nobody but the service key may call upload_link_resolve, upload_link_start or upload_link_add_document", async () => {
       const obj = await docObject(ctx, made, A, load);
       for (const db of [anon, u.ownerA.db, u.viewerA.db, u.platform.db, u.ownerB.db]) {
         denied(await linkResolve(db, link.hash));
+        denied(await linkStart(db, link.hash));
         denied(await linkAdd(db, link.hash, obj));
       }
+      const k = loadMust(await svc.from(T).select("starts_count").eq("id", link.id).single(), "starts");
+      if (k.starts_count !== 0) throw new Error(`a client counted a start: ${k.starts_count}`);
+      denied(await u.ownerA.db.from(T).select("starts_count").eq("id", link.id));
       if ((await svc.from("load_documents").select("id").eq("file_path", obj.path)).data.length !== 0) throw new Error("a client filed a document");
     });
     await check("the service key resolves the live link with the carrier, load number and cities, and nothing else", async () => {
@@ -5689,10 +5741,26 @@ async function uploadLinksCase(ctx) {
       rows(await linkResolve(svc, link.hash), 0);
       loadMust(await svc.from(T).update({ uploads_count: 1 }).eq("id", link.id).select("id").single(), "reset count");
     });
+    await check("each start is counted on the link; the 60th is taken, the 61st refused (link_full, review ruling 1)", async () => {
+      const startsOf = async () => loadMust(await svc.from(T).select("starts_count").eq("id", link.id).single(), "starts").starts_count;
+      const before = await startsOf();
+      docOk(await linkStart(svc, link.hash), "start");
+      if ((await startsOf()) !== before + 1) throw new Error("the start was not counted");
+      loadMust(await svc.from(T).update({ starts_count: 59 }).eq("id", link.id).select("id").single(), "set 59");
+      docOk(await linkStart(svc, link.hash), "60th start");
+      docRefused(await linkStart(svc, link.hash), "link_full");
+      if ((await startsOf()) !== 60) throw new Error("a refused start was counted");
+      loadMust(await svc.from(T).update({ starts_count: 0, uploads_count: 30 }).eq("id", link.id).select("id").single(), "full link");
+      docRefused(await linkStart(svc, link.hash), "link_full");
+      loadMust(await svc.from(T).update({ uploads_count: 1 }).eq("id", link.id).select("id").single(), "reset");
+      docRefused(await linkStart(svc, docHash(docToken())), "link_inactive");
+      docRefused(await linkStart(svc, "not-a-hash"), "link_inactive");
+    });
     await check("an expired link is refused (link_inactive) and does not resolve", async () => {
       loadMust(await svc.from(T).update({ created_at: new Date(Date.now() - 20 * 86_400_000).toISOString(), expires_at: new Date(Date.now() - 1000).toISOString() }).eq("id", link.id).select("id").single(), "expire");
       rows(await linkResolve(svc, link.hash), 0);
       docRefused(await linkAdd(svc, link.hash, await docObject(ctx, made, A, load)), "link_inactive");
+      docRefused(await linkStart(svc, link.hash), "link_inactive");
       loadMust(await svc.from(T).update({ expires_at: new Date(Date.now() + 86_400_000).toISOString() }).eq("id", link.id).select("id").single(), "unexpire");
       rows(await linkResolve(svc, link.hash), 1);
     });

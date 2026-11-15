@@ -16,6 +16,19 @@ const DEV_PREFIX = "/dev";
  */
 const DRIVER_LINK = /^\/(?:u\/[^/]+|api\/u\/[^/]+\/(?:start|confirm))$/;
 
+/** Anything under /u or /api/u, in any letter case: the driver link's area. */
+const DRIVER_AREA = /^\/(?:api\/)?u(?:\/|$)/i;
+
+/**
+ * A path in the driver link's area (/u, /api/u, any letter case) that is not
+ * one of the three admitted shapes (Phase 4 review, ruling 5). The proxy
+ * answers it 404 with no redirect: a mistyped link may carry the token, which
+ * a redirect to /login would copy into `next=` and into access logs.
+ */
+export function isRefusedDriverPath(pathname: string): boolean {
+  return DRIVER_AREA.test(pathname) && !DRIVER_LINK.test(pathname);
+}
+
 /** Development tools (the /dev/ui gallery) exist only when NODE_ENV is exactly development or test. Anything else, undefined included, behaves like production. */
 export function devToolsEnabled(nodeEnv: string | undefined): boolean {
   return nodeEnv === "development" || nodeEnv === "test";

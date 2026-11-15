@@ -53,6 +53,7 @@ const doc = (over: Partial<LoadDocumentView> = {}): LoadDocumentView => ({
   updated_at: "2026-11-14T21:54:00.123Z",
   uploaded_by_name: "Dana Whitfield",
   reviewed_by_name: null,
+  load_archived_at: null,
   ...over,
 });
 

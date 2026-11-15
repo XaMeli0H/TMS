@@ -41,7 +41,7 @@ describe("getPendingDocuments", () => {
     const r = await getPendingDocuments(ROOM, 1);
     const d = calls.filter((c) => c.table === "load_document_list");
     expect(d.filter((c) => c.method === "eq").map((c) => c.args)).toEqual([["organization_id", ROOM], ["review_status", "pending"]]);
-    expect(d.filter((c) => c.method === "is").map((c) => c.args)).toEqual([["archived_at", null]]);
+    expect(d.filter((c) => c.method === "is").map((c) => c.args)).toEqual([["archived_at", null], ["load_archived_at", null]]);
     expect(d.filter((c) => c.method === "order").map((c) => c.args)).toEqual([["created_at", { ascending: false }], ["id", { ascending: false }]]);
     expect(d.find((c) => c.method === "range")?.args).toEqual([0, QUEUE_PAGE_SIZE - 1]);
     const l = calls.filter((c) => c.table === "load_list");
@@ -51,7 +51,14 @@ describe("getPendingDocuments", () => {
     expect(r).toMatchObject({ total: 2, page: 1, pageCount: 1 });
   });
 
-  it("a document of an archived load keeps its row without a load", async () => {
+  it("documents of archived loads are left out by the read itself, so the count and pages agree (review ruling 3)", async () => {
+    docResults = [{ data: [], count: 0 }];
+    const r = await getPendingDocuments(ROOM, 1);
+    expect(calls.filter((c) => c.table === "load_document_list" && c.method === "is").map((c) => c.args)).toContainEqual(["load_archived_at", null]);
+    expect(r.total).toBe(0);
+  });
+
+  it("a load archived between the two reads leaves its row without a load", async () => {
     docResults = [{ data: [doc("d1", "66666666-6666-4666-8666-666666666666")], count: 1 }];
     const r = await getPendingDocuments(ROOM, 1);
     expect(r.rows[0].load).toBeNull();

@@ -203,6 +203,10 @@ create table public.load_upload_links (
   expires_at timestamptz not null,
   revoked_at timestamptz,
   uploads_count int not null default 0 check (uploads_count between 0 and 30),
+  -- Upload URLs signed through the link (upload_link_start), filed or not: at most 60, twice
+  -- the file limit, so a link's holder can put only a bounded number of objects into storage
+  -- (Phase 4 review, ruling 1). Not readable by clients (no column grant).
+  starts_count int not null default 0 check (starts_count between 0 and 60),
   created_by uuid references auth.users (id) on delete set null,
   archived_at timestamptz,
   created_at timestamptz not null default now(),
@@ -2710,8 +2714,10 @@ end $$;
 -- read the stored object's first bytes; the acting user is its argument and
 -- the function checks that user's room and right as the others check the
 -- caller's. The path without a session (the driver's /u/<token>) calls
--- upload_link_resolve and upload_link_add_document with the service key only;
--- no client role may execute them.
+-- upload_link_resolve, upload_link_start and upload_link_add_document with the
+-- service key only; no client role may execute them. Unfiled objects are
+-- released for removal by document_object_release and document_objects_sweep
+-- (10.3b), service key only as well.
 --
 -- Errors are the code as the message (P0001), as in section 9; the app maps
 -- them (src/lib/documents/db-errors.ts): not_found, forbidden, stale_record,
@@ -2721,8 +2727,8 @@ end $$;
 --
 -- Lock order (Phase 4 review, ruling 3): the load row first, then a link row,
 -- then a document row. upload_link_issue locks the load for update, then
--- revokes and inserts links; upload_link_add_document locks the link's load
--- for share, then the link for update (its document insert then takes only a
+-- revokes and inserts links; upload_link_add_document and upload_link_start
+-- lock the link's load for share, then the link for update (its document insert then takes only a
 -- key-share lock on the load it already holds). Both wait on the load before
 -- either touches the link, so they cannot deadlock.
 
@@ -2736,10 +2742,16 @@ end $$;
 -- or type is document_file_missing (ruling 4: never skipped); a recorded one
 -- that differs is invalid_input. Returns null or the code to raise. The caller (the server action or route) has already read the
 -- object's first bytes and decided p_mime from them (src/lib/documents/file-check.ts).
+-- The object row is locked for share until the caller's transaction ends, and
+-- an object marked for removal (metadata tms_released, set by
+-- document_object_release under the row's update lock) is
+-- document_file_missing: a removal and a filing of one object wait for each
+-- other, so a document never names an object that is about to be removed
+-- (Phase 4 review, ruling 2).
 create or replace function public.document_object_problem(p_org uuid, p_load uuid, p_path text, p_size bigint, p_mime text)
 returns text
 language plpgsql
-stable
+volatile
 security definer
 set search_path = ''
 as $$
@@ -2747,6 +2759,7 @@ declare
   v_ext text;
   v_size text;
   v_type text;
+  v_released boolean;
 begin
   v_ext := case p_mime
     when 'application/pdf' then 'pdf' when 'image/jpeg' then 'jpg' when 'image/png' then 'png'
@@ -2762,10 +2775,11 @@ begin
   if p_size > 26214400 then
     return 'file_too_large';
   end if;
-  select o.metadata ->> 'size', o.metadata ->> 'mimetype' into v_size, v_type
+  select o.metadata ->> 'size', o.metadata ->> 'mimetype', o.metadata ? 'tms_released' into v_size, v_type, v_released
     from storage.objects o
-   where o.bucket_id = 'load-documents' and o.name = p_path;
-  if not found or v_size is null or v_size !~ '^\d{1,12}$' or v_type is null then
+   where o.bucket_id = 'load-documents' and o.name = p_path
+     for share;
+  if not found or v_released or v_size is null or v_size !~ '^\d{1,12}$' or v_type is null then
     return 'document_file_missing';
   end if;
   if v_size::bigint <> p_size or pg_catalog.lower(pg_catalog.split_part(v_type, ';', 1)) <> p_mime then
@@ -3187,6 +3201,133 @@ begin
 end;
 $$;
 
+-- Counts one upload start of the driver link with hash p_token_hash before
+-- the route signs an upload URL (Phase 4 review, ruling 1): under the link's
+-- row lock (load for share first, as upload_link_add_document), link_inactive
+-- when the link is unknown or unusable, link_full at 30 files or once 60
+-- starts were counted; else the link's starts_count goes up by one. A start
+-- that is never confirmed still counts, so a link's holder can put at most
+-- 60 objects into storage through it.
+create or replace function public.upload_link_start(p_token_hash text)
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  k public.load_upload_links;
+  v_org uuid;
+  v_load uuid;
+begin
+  if p_token_hash is null or p_token_hash !~ '^[0-9a-f]{64}$' then
+    raise exception 'link_inactive';
+  end if;
+  select x.organization_id, x.load_id into v_org, v_load from public.load_upload_links x where x.token_hash = p_token_hash;
+  if found then
+    perform 1 from public.loads l where l.organization_id = v_org and l.id = v_load for share;
+  end if;
+  select * into k from public.load_upload_links x where x.token_hash = p_token_hash for update;
+  if not found
+     or k.revoked_at is not null or k.archived_at is not null or k.expires_at <= pg_catalog.now()
+     or not exists (
+       select 1
+         from public.loads l
+         join public.organizations o on o.id = l.organization_id
+        where l.organization_id = k.organization_id and l.id = k.load_id
+          and l.archived_at is null and l.status <> 'cancelled'
+          and l.billing_status in ('not_ready', 'missing_paperwork', 'ready_to_bill')
+          and o.archived_at is null) then
+    raise exception 'link_inactive';
+  end if;
+  if k.uploads_count >= 30 or k.starts_count >= 60 then
+    raise exception 'link_full';
+  end if;
+  update public.load_upload_links x set starts_count = x.starts_count + 1 where x.id = k.id;
+end;
+$$;
+
+-- 10.3b Removing unfiled objects (service_role only; Phase 4 review, rulings 1 and 2).
+-- Direct deletes from storage.objects are refused (storage.protect_delete), so
+-- the app removes objects through the Storage API; the decision is made here,
+-- under the object row's update lock: an object no document names is marked
+-- (metadata tms_released) and its name handed back for removal. A filing
+-- (document_object_problem) locks the same row for share and treats a marked
+-- object as missing, so a decision and a filing never overlap: either the
+-- document stands and the object is kept, or the object is marked and can no
+-- longer be filed. A marked object whose removal failed stays unfileable and
+-- is handed back again by the next sweep.
+
+-- Marks the object at p_path (inside p_org's load p_load) for removal unless a
+-- document (live or archived) names it. True when the caller should remove it.
+create or replace function public.document_object_release(p_org uuid, p_load uuid, p_path text)
+returns boolean
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+begin
+  if p_org is null or p_load is null or p_path is null
+     or p_path !~ ('^' || p_org::text || '/' || p_load::text
+                   || '/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(pdf|jpg|png|heic|tif)$') then
+    return false;
+  end if;
+  perform 1 from storage.objects o where o.bucket_id = 'load-documents' and o.name = p_path for update;
+  if not found then
+    return false;
+  end if;
+  -- A new statement after the lock: sees a filing that committed while this call waited.
+  if exists (select 1 from public.load_documents d where d.file_path = p_path) then
+    return false;
+  end if;
+  update storage.objects o
+     set metadata = coalesce(o.metadata, '{}'::jsonb) || pg_catalog.jsonb_build_object('tms_released', pg_catalog.now())
+   where o.bucket_id = 'load-documents' and o.name = p_path;
+  return true;
+end;
+$$;
+
+-- The sweep of one load's folder, run when an upload of that load starts or
+-- is confirmed (office or driver link): at most p_limit (1..100) objects under
+-- <p_org>/<p_load>/ that are older than two hours (a signed upload URL's
+-- term) and that no document names, oldest first, each marked as
+-- document_object_release marks it. Rows another call holds are skipped.
+-- Returns their names for removal.
+create or replace function public.document_objects_sweep(p_org uuid, p_load uuid, p_limit int)
+returns setof text
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_name text;
+begin
+  if p_org is null or p_load is null then
+    return;
+  end if;
+  for v_name in
+    select o.name
+      from storage.objects o
+     where o.bucket_id = 'load-documents'
+       and o.name like (p_org::text || '/' || p_load::text || '/%')
+       and o.created_at < pg_catalog.now() - interval '2 hours'
+       and not exists (select 1 from public.load_documents d where d.file_path = o.name)
+     order by o.created_at, o.name
+     limit least(greatest(coalesce(p_limit, 20), 1), 100)
+       for update of o skip locked
+  loop
+    if not exists (select 1 from public.load_documents d where d.file_path = v_name) then
+      update storage.objects o
+         set metadata = coalesce(o.metadata, '{}'::jsonb) || pg_catalog.jsonb_build_object('tms_released', pg_catalog.now())
+       where o.bucket_id = 'load-documents' and o.name = v_name and not (coalesce(o.metadata, '{}'::jsonb) ? 'tms_released');
+      return next v_name;
+    end if;
+  end loop;
+end;
+$$;
+
 revoke all on function public.document_object_problem(uuid, uuid, text, bigint, text) from public, anon, authenticated;
 revoke all on function public.document_add(uuid, uuid, uuid, text, text, text, bigint, text) from public, anon, authenticated;
 revoke all on function public.document_review(uuid, uuid, timestamptz, text, text) from public, anon;
@@ -3195,6 +3336,12 @@ revoke all on function public.upload_link_issue(uuid, uuid, text) from public, a
 revoke all on function public.upload_link_revoke(uuid, uuid) from public, anon;
 revoke all on function public.upload_link_resolve(text) from public, anon, authenticated;
 revoke all on function public.upload_link_add_document(text, text, text, text, bigint, text) from public, anon, authenticated;
+revoke all on function public.upload_link_start(text) from public, anon, authenticated;
+revoke all on function public.document_object_release(uuid, uuid, text) from public, anon, authenticated;
+revoke all on function public.document_objects_sweep(uuid, uuid, int) from public, anon, authenticated;
+grant execute on function public.upload_link_start(text) to service_role;
+grant execute on function public.document_object_release(uuid, uuid, text) to service_role;
+grant execute on function public.document_objects_sweep(uuid, uuid, int) to service_role;
 grant execute on function public.document_add(uuid, uuid, uuid, text, text, text, bigint, text) to service_role;
 grant execute on function public.document_review(uuid, uuid, timestamptz, text, text) to authenticated;
 grant execute on function public.document_archive(uuid, uuid, timestamptz) to authenticated;
@@ -3209,6 +3356,9 @@ grant execute on function public.upload_link_add_document(text, text, text, text
 -- current and former members come from room_actor_name, which a loads viewer
 -- may not read through profiles; gated on module_org_ids('loads'). A driver
 -- link upload has no uploader (uploaded_by_name null; the source says who).
+-- load_archived_at is the load's archived_at: the queue lists only documents
+-- of live loads (Phase 4 review, ruling 3), filtered in the read so its pages
+-- and count agree.
 create view public.load_document_list with (security_invoker = false, security_barrier = true) as
 select
   d.id,
@@ -3230,8 +3380,10 @@ select
   d.created_at,
   d.updated_at,
   public.room_actor_name(d.organization_id, d.uploaded_by) as uploaded_by_name,
-  public.room_actor_name(d.organization_id, d.reviewed_by) as reviewed_by_name
+  public.room_actor_name(d.organization_id, d.reviewed_by) as reviewed_by_name,
+  l.archived_at as load_archived_at
 from public.load_documents d
+join public.loads l on l.organization_id = d.organization_id and l.id = d.load_id
 where d.organization_id in (select public.module_org_ids('loads'));
 
 revoke all on table public.load_document_list from public, anon, authenticated;
@@ -3259,7 +3411,8 @@ begin
     end if;
   end loop;
   foreach f in array array['public.document_add(uuid, uuid, uuid, text, text, text, bigint, text)', 'public.upload_link_resolve(text)',
-                           'public.upload_link_add_document(text, text, text, text, bigint, text)'] loop
+                           'public.upload_link_add_document(text, text, text, text, bigint, text)', 'public.upload_link_start(text)',
+                           'public.document_object_release(uuid, uuid, text)', 'public.document_objects_sweep(uuid, uuid, int)'] loop
     if has_function_privilege('anon', f, 'execute') or has_function_privilege('authenticated', f, 'execute')
        or not has_function_privilege('service_role', f, 'execute') then
       raise exception '0008 documents: % must be service_role only', f;
@@ -3273,7 +3426,8 @@ begin
     select 1 from pg_proc p
      where p.pronamespace = 'public'::regnamespace
        and p.proname in ('document_object_problem', 'document_add', 'document_review', 'document_archive', 'upload_link_issue',
-                         'upload_link_revoke', 'upload_link_resolve', 'upload_link_add_document')
+                         'upload_link_revoke', 'upload_link_resolve', 'upload_link_add_document', 'upload_link_start',
+                         'document_object_release', 'document_objects_sweep')
        and not (p.prosecdef and 'search_path=""' = any (coalesce(p.proconfig, array[]::text[])))
   ) then
     raise exception '0008 documents: a function is not security definer with search_path = ''''';
@@ -3338,6 +3492,28 @@ begin
   exception when unique_violation then
     null;
   end;
+  -- Starts are counted on the link and refused past 60 (ruling 1).
+  perform public.upload_link_start(v_hash);
+  if (select k.starts_count from public.load_upload_links k where k.id = v_link) <> 1 then
+    raise exception '0008 documents: upload_link_start did not count the start';
+  end if;
+  update public.load_upload_links set starts_count = 60 where id = v_link;
+  begin
+    perform public.upload_link_start(v_hash);
+    v_code := 'none';
+  exception when others then
+    v_code := sqlerrm;
+  end;
+  if v_code <> 'link_full' or (select k.starts_count from public.load_upload_links k where k.id = v_link) <> 60 then
+    raise exception '0008 documents: the 61st start answered %', v_code;
+  end if;
+  update public.load_upload_links set starts_count = 0 where id = v_link;
+  -- The release and the sweep touch nothing outside the room's load folder.
+  if public.document_object_release(v_org, v_load, v_org::text || '/' || v_customer::text || '/' || gen_random_uuid()::text || '.pdf')
+     or public.document_object_release(v_org, v_load, v_org::text || '/' || v_load::text || '/' || gen_random_uuid()::text || '.pdf')
+     or exists (select 1 from public.document_objects_sweep(v_org, v_load, 20)) then
+    raise exception '0008 documents: document_object_release or document_objects_sweep released a missing object';
+  end if;
   -- The link's refusals come before any look at the file.
   update public.load_upload_links set uploads_count = 30 where id = v_link;
   if (select count(*) from public.upload_link_resolve(v_hash)) <> 0 then
@@ -3373,6 +3549,15 @@ begin
     end;
     if v_code <> 'link_inactive' then
       raise exception '0008 documents: a % link answered %', r, v_code;
+    end if;
+    begin
+      perform public.upload_link_start(case when r = 'unknown' then pg_catalog.repeat('00', 32) else v_hash end);
+      v_code := 'none';
+    exception when others then
+      v_code := sqlerrm;
+    end;
+    if v_code <> 'link_inactive' then
+      raise exception '0008 documents: a start on a % link answered %', r, v_code;
     end if;
   end loop;
   -- A path outside the link's load is refused before storage is read.

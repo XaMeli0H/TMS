@@ -3,6 +3,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import type { LoadDocumentKind, LoadDocumentMime, UploadLinkResolved } from "@/types/database";
 import { SNIFF_BYTES } from "./file-check";
 import { isDocumentPathFor } from "./paths";
+import { readHead } from "./read-head";
 
 // The service-key side of an office upload (Phase 4 review, ruling 1). No
 // client may write the load-documents bucket or call document_add: the server
@@ -36,54 +37,83 @@ export async function readStoredObject(organizationId: string, loadId: string, p
   if (info.error || !info.data) return null;
   const size = Number(info.data.size);
   const contentType = typeof info.data.contentType === "string" ? info.data.contentType : null;
-  // The first bytes only: a ranged read through a short-lived signed URL, and the body is cut after SNIFF_BYTES
-  // even if storage ignores the range.
+  // The first bytes only: a ranged read through a short-lived signed URL, cut after SNIFF_BYTES even if storage
+  // ignores the range.
   const signed = await bucket.createSignedUrl(path, 60);
   if (signed.error || !signed.data) {
     logFailure("sign read", signed.error);
     return null;
   }
-  try {
-    const res = await fetch(signed.data.signedUrl, { headers: { range: `bytes=0-${SNIFF_BYTES - 1}` }, cache: "no-store" });
-    if (!res.ok || !res.body) return null;
-    const reader = res.body.getReader();
-    const head = new Uint8Array(SNIFF_BYTES);
-    let got = 0;
-    while (got < SNIFF_BYTES) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const take = Math.min(value.length, SNIFF_BYTES - got);
-      head.set(value.subarray(0, take), got);
-      got += take;
-    }
-    await reader.cancel().catch(() => undefined);
-    return { size, contentType, head: head.slice(0, got) };
-  } catch (e) {
-    logFailure("read head", e instanceof Error ? e : null);
+  // Bounded and with a deadline; the body is released without waiting (read-head.ts says why).
+  const head = await readHead(signed.data.signedUrl, SNIFF_BYTES);
+  if (!head) {
+    logFailure("read head", null);
     return null;
   }
+  return { size, contentType, head };
 }
 
 /**
- * Removes the object at `path` unless a document of the room names it: an
- * upload that was refused or never filed. Returns whether it is gone. A path
- * outside the room's load, or a failed read of the documents, removes nothing.
+ * Removes the object at `path` unless a document names it: an upload that was
+ * refused or never filed. Returns whether it is gone. The decision is the
+ * database's (document_object_release, Phase 4 review, ruling 2): under the
+ * object row's lock it checks that no document names the path and marks the
+ * object so it can no longer be filed; only then is it removed. A path
+ * outside the room's load, or a failed decision, removes nothing.
  */
 export async function removeUnfiledObject(organizationId: string, loadId: string, path: string): Promise<boolean> {
   if (!isDocumentPathFor(path, organizationId, loadId)) return false;
   const admin = createAdminClient();
-  const filed = await admin.from("load_documents").select("id").eq("organization_id", organizationId).eq("file_path", path).limit(1);
-  if (filed.error) {
-    logFailure("filed check", filed.error);
+  const released = await admin.rpc("document_object_release", { p_org: organizationId, p_load: loadId, p_path: path });
+  if (released.error) {
+    logFailure("release", released.error);
     return false;
   }
-  if ((filed.data ?? []).length > 0) return false;
+  if (released.data !== true) return false;
   const { error } = await admin.storage.from("load-documents").remove([path]);
   if (error) {
     logFailure("remove", error);
     return false;
   }
   return true;
+}
+
+/** How many unfiled objects one sweep removes at most. */
+export const SWEEP_BATCH = 20;
+
+/**
+ * The sweep of one load's folder (Phase 4 review, ruling 1), run when an
+ * upload of that load starts or is confirmed: objects older than two hours
+ * that no document names are released (document_objects_sweep, the same lock
+ * as document_object_release) and removed, at most SWEEP_BATCH. Never throws;
+ * returns how many were removed.
+ */
+export async function sweepUnfiledObjects(organizationId: string, loadId: string): Promise<number> {
+  try {
+    const admin = createAdminClient();
+    const { data, error } = await admin.rpc("document_objects_sweep", { p_org: organizationId, p_load: loadId, p_limit: SWEEP_BATCH });
+    if (error) {
+      logFailure("sweep", error);
+      return 0;
+    }
+    const names = ((data ?? []) as string[]).filter((p) => isDocumentPathFor(p, organizationId, loadId));
+    if (names.length === 0) return 0;
+    const removed = await admin.storage.from("load-documents").remove(names);
+    if (removed.error) {
+      logFailure("sweep remove", removed.error);
+      return 0;
+    }
+    return names.length;
+  } catch (e) {
+    logFailure("sweep", e instanceof Error ? e : null);
+    return 0;
+  }
+}
+
+/** upload_link_start (service role): counts one start on the link of `tokenHash`; null when counted, else the database error (link_inactive, link_full, …). */
+export async function countLinkStart(tokenHash: string): Promise<DbError | null> {
+  const { error } = await createAdminClient().rpc("upload_link_start", { p_token_hash: tokenHash });
+  return error ?? null;
 }
 
 /** document_add (service role) on behalf of `actorId`: the new document's id, or the database error. */

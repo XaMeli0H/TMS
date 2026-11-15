@@ -58,11 +58,13 @@ vi.mock("@/lib/supabase/server", () => ({
 const sign = vi.fn();
 const readStored = vi.fn();
 const removeUnfiled = vi.fn();
+const sweep = vi.fn();
 const fileDoc = vi.fn();
 vi.mock("@/lib/documents/storage", () => ({
   signDocumentUpload: (...a: unknown[]) => sign(...a),
   readStoredObject: (...a: unknown[]) => readStored(...a),
   removeUnfiledObject: (...a: unknown[]) => removeUnfiled(...a),
+  sweepUnfiledObjects: (...a: unknown[]) => sweep(...a),
   fileDocument: (...a: unknown[]) => fileDoc(...a),
 }));
 
@@ -80,7 +82,8 @@ beforeEach(() => {
   rpcResult = { data: null, error: null };
   assertError = null;
   accountingEdit = true;
-  for (const f of [rpc, audit, revalidatePath, sign, readStored, removeUnfiled, fileDoc]) f.mockReset();
+  for (const f of [rpc, audit, revalidatePath, sign, readStored, removeUnfiled, sweep, fileDoc]) f.mockReset();
+  sweep.mockResolvedValue(0);
   sign.mockResolvedValue({ signedUrl: "http://storage.test/sign?token=t" });
   readStored.mockResolvedValue({ size: 2048, contentType: "application/pdf", head: PDF_HEAD });
   removeUnfiled.mockResolvedValue(true);
@@ -100,6 +103,16 @@ describe("startDocumentUpload", () => {
     expect(sign).toHaveBeenCalledWith(ROOM, LOAD, res.ticket!.path);
     expect(eqCalls).toContainEqual(["load_list", "organization_id", ROOM]);
     expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("sweeps the load's folder of unfiled objects (ruling 1), only for a load of the room", async () => {
+    tableResults.load_list = [{ data: { id: LOAD }, error: null }];
+    await start();
+    expect(sweep).toHaveBeenCalledWith(ROOM, LOAD);
+    sweep.mockReset();
+    tableResults.load_list = [{ data: null, error: null }];
+    await start();
+    expect(sweep).not.toHaveBeenCalled();
   });
 
   it("refuses a form from another room before reading anything", async () => {
@@ -141,6 +154,7 @@ describe("confirmDocumentUpload", () => {
     expect(removeUnfiled).not.toHaveBeenCalled();
     expect(revalidatePath).toHaveBeenCalledWith("/loads");
     expect(revalidatePath).toHaveBeenCalledWith("/loads/documents");
+    expect(sweep).toHaveBeenCalledWith(ROOM, LOAD);
   });
 
   it("refuses a path outside the session's room or the load without touching storage", async () => {
@@ -149,6 +163,7 @@ describe("confirmDocumentUpload", () => {
     expect(await confirm({ path: `${ROOM}/${LOAD}/../x.pdf` })).toEqual({ error: "invalid_input" });
     expect(readStored).not.toHaveBeenCalled();
     expect(removeUnfiled).not.toHaveBeenCalled();
+    expect(sweep).not.toHaveBeenCalled();
   });
 
   it("an object that is not there: document_file_missing", async () => {

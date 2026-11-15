@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { documentErrorCode } from "./db-errors";
 import { driverCodeForDb, driverFileCode, driverFileRef, driverStatus, parseDriverConfirm, parseDriverStart, type DriverCode } from "./driver-rules";
 import { documentPath } from "./paths";
-import { fileDriverDocument, readStoredObject, removeUnfiledObject, resolveUploadLink, signDocumentUpload } from "./storage";
+import { countLinkStart, fileDriverDocument, readStoredObject, removeUnfiledObject, resolveUploadLink, signDocumentUpload, sweepUnfiledObjects } from "./storage";
 import { hashUploadToken, isWellFormedToken } from "./token";
 import { reserveUploadAttempt } from "./upload-limit";
 import { judgeStoredObject, planUpload } from "./upload-plan";
@@ -20,17 +20,21 @@ import type { UploadLinkResolved } from "@/types/database";
 //   2. the token must have the generated shape, then its SHA-256 is looked up
 //      (upload_link_resolve, service key): unknown, expired, revoked, full or
 //      closed all answer link_inactive with one status;
-//   3. only then is the body read for meaning.
+//   3. only then is the body interpreted (the routes read it, 2 KB at most,
+//      before calling here; nothing in it is looked at before steps 1 and 2).
 // The token itself is never logged, stored or answered: only its hash leaves
 // this file (to the database). Logs say what failed, never with the token.
 //
-// start: the kind, name and size (parseDriverStart), then a one-time upload
-//   URL for <room>/<load>/<uuid>.<ext> of the link's own load. The browser is
+// start: the kind, name and size (parseDriverStart), then the start is counted
+//   on the link (upload_link_start: at most 60 per link, ruling 1), then a
+//   one-time upload URL for <room>/<load>/<uuid>.<ext> of the link's own load. The browser is
 //   told only `<uuid>.<ext>` to confirm with; the room and load are added
 //   here from the link, so a driver can never name another load's object.
 // confirm: reads the stored object (size, recorded type, first bytes), judges
 //   it as the office path does, files it with upload_link_add_document (which
 //   checks the link again under its lock) and removes a refused object.
+// Both sweep the load's folder first (sweepUnfiledObjects: unfiled objects
+// older than two hours go).
 
 export type DriverAnswer = { status: number; body: Record<string, unknown> };
 
@@ -38,6 +42,8 @@ export type DriverAnswer = { status: number; body: Record<string, unknown> };
 export type DriverDeps = {
   reserve: typeof reserveUploadAttempt;
   resolve: typeof resolveUploadLink;
+  begin: typeof countLinkStart;
+  sweep: typeof sweepUnfiledObjects;
   sign: typeof signDocumentUpload;
   read: typeof readStoredObject;
   remove: typeof removeUnfiledObject;
@@ -48,6 +54,8 @@ export type DriverDeps = {
 const REAL: DriverDeps = {
   reserve: reserveUploadAttempt,
   resolve: resolveUploadLink,
+  begin: countLinkStart,
+  sweep: sweepUnfiledObjects,
   sign: signDocumentUpload,
   read: readStoredObject,
   remove: removeUnfiledObject,
@@ -101,6 +109,18 @@ export async function driverStart(token: string, ip: string, body: unknown, deps
   const plan = parseDriverStart(body);
   if (!plan.ok) return refusal(plan.code);
   const { organization_id: org, load_id: load } = g.link;
+  let begun;
+  try {
+    begun = await deps.begin(g.hash);
+  } catch (e) {
+    begun = { message: e instanceof Error ? e.message : String(e) };
+  }
+  if (begun) {
+    const db = documentErrorCode(begun);
+    if (db === null) log("start count", begun.message);
+    return refusal(driverCodeForDb(db));
+  }
+  await deps.sweep(org, load);
   const fileId = deps.newFileId();
   const signed = await deps.sign(org, load, documentPath(org, load, fileId, plan.ext));
   if (!signed) return refusal("upload_unavailable");
@@ -115,6 +135,7 @@ export async function driverConfirm(token: string, ip: string, body: unknown, de
   if (!c.ok) return refusal(c.code);
   const { organization_id: org, load_id: load } = g.link;
   const path = documentPath(org, load, c.fileId, c.ext);
+  await deps.sweep(org, load);
 
   const stored = await deps.read(org, load, path);
   if (!stored) return refusal("document_file_missing");

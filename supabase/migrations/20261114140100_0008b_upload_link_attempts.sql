@@ -5,8 +5,10 @@
 -- the token is looked up, the same way the sign-in limiter counts attempts
 -- (migration 0001b, src/lib/platform/login-limit.ts): per link key and per IP
 -- within a window, reserved atomically under advisory locks. The app sets the
--- window and limits (src/lib/documents/upload-limit.ts). Nothing is given
--- back: every request counts, refused or not.
+-- window and limits (src/lib/documents/upload-limit.ts). A request that is
+-- taken counts whatever its outcome (a dead token, a bad body); nothing is
+-- given back. A request the limiter refuses is not recorded, so a client that
+-- keeps hammering does not push its own window further out.
 --
 -- The link key is a SHA-256 of a fixed prefix and the token's text as the
 -- request carried it (well formed or not), so it is neither the token nor the

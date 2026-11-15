@@ -133,6 +133,9 @@ const ROOM_FUNCTIONS = new Set<string>([
   "document_object_problem",
   // ── Phase 4 Task 5 ──
   "upload_link_revoke",
+  // ── Phase 4 fix 1 (review rulings 1 and 2; upload_link_start takes a token hash, not a room) ──
+  "document_object_release",
+  "document_objects_sweep",
 ]);
 /** The parameter names a room function takes its room by. */
 const ROOM_PARAMS = new Set(["p_org", "p_organization_id"]);

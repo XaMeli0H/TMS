@@ -29,10 +29,12 @@ const LINK: UploadLinkResolved = {
 
 type Calls = Record<string, unknown[][]>;
 function fakes(over: Partial<DriverDeps> = {}): { deps: DriverDeps; calls: Calls } {
-  const calls: Calls = { reserve: [], resolve: [], sign: [], read: [], remove: [], file: [] };
+  const calls: Calls = { reserve: [], resolve: [], begin: [], sweep: [], sign: [], read: [], remove: [], file: [] };
   const deps: DriverDeps = {
     reserve: async (...a) => (calls.reserve.push(a), { ok: true }),
     resolve: async (...a) => (calls.resolve.push(a), a[0] === HASH ? LINK : null),
+    begin: async (...a) => (calls.begin.push(a), null),
+    sweep: async (...a) => (calls.sweep.push(a), 0),
     sign: async (...a) => (calls.sign.push(a), { signedUrl: `http://storage.test/upload/sign/load-documents/${a[2]}?token=jwt` }),
     read: async (...a) => (calls.read.push(a), { size: 2048, contentType: "application/pdf", head: PDF_HEAD }),
     remove: async (...a) => (calls.remove.push(a), true),
@@ -123,6 +125,36 @@ describe("start", () => {
     expect(calls.sign).toEqual([]);
   });
 
+  it("counts the start on the link (by its hash) before signing, and sweeps the load's folder", async () => {
+    const { deps, calls } = fakes();
+    await driverStart(TOKEN, "ip", startBody, deps);
+    expect(calls.begin).toEqual([[HASH]]);
+    expect(calls.sweep).toEqual([[ORG, LOAD]]);
+    expect(calls.sign).toHaveLength(1);
+  });
+
+  it("a link past its starts (or full) gets the dead-link answer and nothing is signed (ruling 1)", async () => {
+    for (const code of ["link_full", "link_inactive"]) {
+      const { deps, calls } = fakes({ begin: async () => ({ code: "P0001", message: code }) });
+      expect(await driverStart(TOKEN, "ip", startBody, deps)).toEqual({ status: 404, body: { error: "link_inactive" } });
+      expect(calls.sign).toEqual([]);
+    }
+  });
+
+  it("a bad body is not counted as a start", async () => {
+    const { deps, calls } = fakes();
+    await driverStart(TOKEN, "ip", { ...startBody, name: "a.html" }, deps);
+    expect(calls.begin).toEqual([]);
+  });
+
+  it("a failed count is unavailable, nothing signed", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { deps, calls } = fakes({ begin: async () => ({ code: "08006", message: "connection lost" }) });
+    expect(await driverStart(TOKEN, "ip", startBody, deps)).toEqual({ status: 503, body: { error: "upload_unavailable" } });
+    expect(calls.sign).toEqual([]);
+    err.mockRestore();
+  });
+
   it("a failed signature is unavailable", async () => {
     const { deps } = fakes({ sign: async () => null });
     expect(await driverStart(TOKEN, "ip", startBody, deps)).toEqual({ status: 503, body: { error: "upload_unavailable" } });
@@ -130,6 +162,12 @@ describe("start", () => {
 });
 
 describe("confirm", () => {
+  it("sweeps the link's load folder", async () => {
+    const { deps, calls } = fakes();
+    await driverConfirm(TOKEN, "ip", confirmBody, deps);
+    expect(calls.sweep).toEqual([[ORG, LOAD]]);
+  });
+
   it("reads the object of the link's load, judges it and files it with the token's hash", async () => {
     const { deps, calls } = fakes();
     expect(await driverConfirm(TOKEN, "ip", confirmBody, deps)).toEqual({ status: 200, body: { received: true } });

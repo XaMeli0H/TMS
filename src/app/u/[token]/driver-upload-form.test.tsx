@@ -135,6 +135,24 @@ describe("DriverUploadForm", () => {
     expect(posts.length).toBe(1);
   });
 
+  it("a link that fills mid-batch keeps the list of what arrived and says the rest were not taken (review ruling 4)", async () => {
+    const ok = (u: string): Answer =>
+      u.endsWith("/start")
+        ? { status: 200, body: { upload: { url: "http://storage.test/up?token=jwt", file: "77777777-7777-4777-8777-777777777777.pdf", contentType: "application/pdf" } } }
+        : { status: 200, body: { received: true } };
+    answers = [ok, ok, () => ({ status: 404, body: { error: "link_inactive" } })];
+    render(<DriverUploadForm token={TOKEN} />);
+    fireEvent.click(screen.getByLabelText("POD"));
+    choose([pdf("a.pdf"), pdf("b.pdf"), pdf("c.pdf")]);
+    await send();
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(LINK_INACTIVE));
+    expect(screen.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["a.pdfReceived", "b.pdfNot sent", "c.pdfNot sent"]);
+    expect(screen.getByRole("alert").textContent).toContain("Files marked Not sent did not reach the office.");
+    expect(screen.queryByRole("heading", { name: "Received" })).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(posts.length).toBe(3);
+  });
+
   it("an answer that is not ours (a proxy's page) is a failed upload, never shown raw", async () => {
     answers = [() => ({ status: 502, body: { error: "<html>Bad gateway</html>" } })];
     render(<DriverUploadForm token={TOKEN} />);

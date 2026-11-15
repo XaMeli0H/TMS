@@ -366,6 +366,8 @@ export type LoadDocumentView = LoadDocument & {
   /** Null for a driver link upload, or an uploader the reader may not name. */
   uploaded_by_name: string | null;
   reviewed_by_name: string | null;
+  /** The load's archived_at (the queue lists live loads' documents only). */
+  load_archived_at: string | null;
 };
 
 /**

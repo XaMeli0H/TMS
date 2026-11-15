@@ -36,6 +36,7 @@ const row = (over: Partial<QueueRow> = {}): QueueRow => ({
   updated_at: "2026-11-14T21:54:00.123Z",
   uploaded_by_name: "Dana Whitfield",
   reviewed_by_name: null,
+  load_archived_at: null,
   load: { id: LOAD, load_number: "L-2611-0042", status: "delivered", billing_status: "not_ready" },
   ...over,
 });

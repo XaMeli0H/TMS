@@ -10,7 +10,7 @@ import { safeNextPath } from "@/lib/auth/safe-next";
 import { recordAuditEvent } from "@/lib/audit/log";
 import { documentErrorCode } from "@/lib/documents/db-errors";
 import { documentPath, isDocumentPathFor } from "@/lib/documents/paths";
-import { fileDocument, readStoredObject, removeUnfiledObject, signDocumentUpload } from "@/lib/documents/storage";
+import { fileDocument, readStoredObject, removeUnfiledObject, signDocumentUpload, sweepUnfiledObjects } from "@/lib/documents/storage";
 import { judgeStoredObject, planUpload } from "@/lib/documents/upload-plan";
 import { isIsoInstant } from "@/lib/loads/status-machine";
 import { formValues, type FormState } from "@/lib/masterdata/form";
@@ -32,7 +32,10 @@ import type { LoadDocumentKind, LoadDocumentReviewStatus } from "@/types/databas
 //      server (size, recorded type, first bytes), judges it
 //      (judgeStoredObject) and only then files it with document_add (service
 //      role, the session's user as the actor) and audits. A refused object is
-//      removed; an object a document already names never is.
+//      removed; an object a document already names never is (the database
+//      decides under the object's lock: document_object_release, ruling 2).
+// Both sweep the load's folder first: unfiled objects older than two hours
+// are removed (sweepUnfiledObjects, Phase 4 review ruling 1).
 // Failures are readable states, never throws, except the guards' refusals and
 // reviewDocument without accounting edit (ActionError("forbidden")).
 
@@ -100,6 +103,7 @@ export async function startDocumentUpload(form: FormData): Promise<StartUploadSt
   }
   if (!data) return { error: "not_found" };
 
+  await sweepUnfiledObjects(organizationId, loadId);
   const path = documentPath(organizationId, loadId, randomUUID(), plan.ext);
   const signed = await signDocumentUpload(organizationId, loadId, path);
   if (!signed) return { error: "save_failed" };
@@ -118,6 +122,7 @@ export async function confirmDocumentUpload(form: FormData): Promise<FormState> 
   const loadId = text(form, "load_id").toLowerCase();
   const path = text(form, "path");
   if (!isUuid(loadId) || !isDocumentPathFor(path, organizationId, loadId)) return { error: "invalid_input" };
+  await sweepUnfiledObjects(organizationId, loadId);
 
   const stored = await readStoredObject(organizationId, loadId, path);
   if (!stored) return { error: "document_file_missing" };

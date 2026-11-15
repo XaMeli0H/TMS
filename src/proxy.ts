@@ -1,5 +1,7 @@
 // Runs before every matched request (Next 16 `proxy`, formerly middleware; Node.js runtime).
 //
+// 0. Answers 404 to a wrong-shaped path in the driver link's area (/u, /api/u)
+//    before anything else: no redirect, so a token in it never reaches `next=`.
 // 1. Refreshes the Supabase session cookie once per request.
 // 2. Sends a request without a session to /login?next=<path>.
 // 3. Tells the app which path is being rendered: request header
@@ -9,7 +11,7 @@
 // session and rights themselves (src/lib/auth/guards.ts), and RLS checks again.
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
-import { isPublicPath } from "@/lib/auth/public-paths";
+import { isPublicPath, isRefusedDriverPath } from "@/lib/auth/public-paths";
 import { safeNextPath } from "@/lib/auth/safe-next";
 import { isAuthOutage } from "@/lib/supabase/auth-outage";
 
@@ -17,6 +19,12 @@ import { isAuthOutage } from "@/lib/supabase/auth-outage";
 const PATHNAME_HEADER = "x-tms-pathname";
 
 export async function proxy(request: NextRequest) {
+  if (isRefusedDriverPath(request.nextUrl.pathname)) {
+    return new NextResponse("Not found", {
+      status: 404,
+      headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex" },
+    });
+  }
   // Always our value, never the client's: set on the request before any
   // NextResponse.next({ request }) below copies its headers on to the app,
   // so the plain path and the refreshed-cookie path both carry it.
