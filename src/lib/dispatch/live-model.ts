@@ -12,7 +12,7 @@
 import { formatMiles } from "@/lib/format/distance";
 import { currentStopIndex } from "@/lib/loads/status-machine";
 import type { DriverHos, LiveTruckRow, LoadListRow, LoadStopView, TruckPosition } from "@/types/database";
-import { isLatLng, type LatLng } from "./distance";
+import { isLatLng, type DistanceSource, type LatLng } from "./distance";
 import { isFreeTruck, STALE_POSITION_MIN, type Risk, type StopEstimate } from "./eta";
 import { estimateStopInput, loadEstimates } from "./load-estimate";
 import { bufferLabel, tripProgress, type TripTone } from "./trip";
@@ -190,12 +190,14 @@ export function buildLiveModel(i: {
   linehaulWeekCents: number;
   /** The room's zone: the day of a fix older than a week ("Nov 3"). */
   tz?: string;
+  /** Miles to each load's current stop (default: the straight line × 1.2). */
+  distance?: DistanceSource;
 }): LiveModel {
   const { now } = i;
   const tz = i.tz ?? "UTC";
   const byLoad = stopsByLoad(i.stops);
   const trucks = new Map(i.trucks.map((t) => [t.truck_id, t]));
-  const estimates = loadEstimates({ loads: i.loads, stops: i.stops, positions: i.positions, clocks: i.clocks, now });
+  const estimates = loadEstimates({ loads: i.loads, stops: i.stops, positions: i.positions, clocks: i.clocks, now, distance: i.distance });
 
   const items: Sorted[] = i.loads.map((l) => {
     const stops = byLoad[l.id] ?? [];

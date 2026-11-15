@@ -4,13 +4,16 @@ import { todayIn } from "@/lib/format/datetime";
 import { isHidden } from "@/lib/grid/prefs";
 import type { ColumnPrefs } from "@/lib/grid/types";
 import { ACTIVE_STATUSES } from "@/lib/loads/model";
+import { roadEtaEnabled, roadMiles } from "@/lib/maps/apple-distance";
 import { readAll } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
 import type { DriverHos, LiveTruckRow, LoadListRow, LoadStopView, TruckPosition } from "@/types/database";
+import type { DistanceSource } from "./distance";
 import type { StopEstimate } from "./eta";
 import { weekRange } from "./kpis";
 import { buildLiveModel, stopsByLoad, type LiveModel } from "./live-model";
 import { loadEstimate, loadEstimates, type TruckMate } from "./load-estimate";
+import { roadDistanceFor } from "./road-distance";
 
 // Reads of the live layer, as the signed-in user (RLS and the views' gates
 // apply). Every read names the active room (.eq("organization_id", …)); the
@@ -99,6 +102,17 @@ async function matesOf(db: Db, organizationId: string, truckIds: readonly string
   return out;
 }
 
+/**
+ * Road miles for the pairs the estimates in `run` measure (one lookup per
+ * render, apple-distance.ts), or undefined (the straight line, exactly as
+ * before) when road estimates are off or Apple is not configured. Never
+ * throws: a pair without road miles keeps the straight line.
+ */
+async function roadDistance(run: (d: DistanceSource) => unknown): Promise<DistanceSource | undefined> {
+  if (!roadEtaEnabled()) return undefined;
+  return roadDistanceFor(run, (pairs) => roadMiles(pairs));
+}
+
 const isActive = (l: Pick<LoadListRow, "status">) => (ACTIVE_STATUSES as readonly string[]).includes(l.status);
 const truckIdsOf = (loads: readonly Pick<LoadListRow, "truck_id">[]) => loads.flatMap((l) => (l.truck_id ? [l.truck_id] : []));
 const driverIdsOf = (loads: readonly Pick<LoadListRow, "driver_id">[]) => loads.flatMap((l) => (l.driver_id ? [l.driver_id] : []));
@@ -158,7 +172,8 @@ export async function getLiveData(organizationId: string, tz: string, now: Date)
     driverIds.length ? rethrow("hours read", clocksOf(db, organizationId, driverIds)) : Promise.resolve([]),
   ]);
   const linehaulWeekCents = weekLoads.reduce((sum, l) => sum + Number(l.linehaul_cents ?? 0), 0);
-  return { ...buildLiveModel({ now, loads, stops, trucks, positions, clocks, linehaulWeekCents, tz }), stopsByLoad: stopsByLoad(stops) };
+  const distance = await roadDistance((d) => loadEstimates({ loads, stops, positions, clocks, now, distance: d }));
+  return { ...buildLiveModel({ now, loads, stops, trucks, positions, clocks, linehaulWeekCents, tz, distance }), stopsByLoad: stopsByLoad(stops) };
 }
 
 /**
@@ -182,7 +197,8 @@ export async function getLoadLiveInfo(
   ]);
   const position = positions[0] ?? null;
   const hos = clocks[0] ?? null;
-  return { estimate: loadEstimate({ load, stops, position, hos, mates, now }), hos, position };
+  const distance = await roadDistance((d) => loadEstimate({ load, stops, position, hos, mates, now, distance: d }));
+  return { estimate: loadEstimate({ load, stops, position, hos, mates, now, distance }), hos, position };
 }
 
 /**
@@ -211,7 +227,8 @@ export async function estimatesFor(organizationId: string, rows: readonly ListLo
     // The trucks' other active loads, also those outside the exported or shown rows.
     truckIds.length ? rethrow("truck loads read", matesOf(db, organizationId, truckIds)) : Promise.resolve([]),
   ]);
-  for (const [id, e] of loadEstimates({ loads: active, stops, positions, clocks, mates, now })) if (e) out.set(id, e);
+  const distance = await roadDistance((d) => loadEstimates({ loads: active, stops, positions, clocks, mates, now, distance: d }));
+  for (const [id, e] of loadEstimates({ loads: active, stops, positions, clocks, mates, now, distance })) if (e) out.set(id, e);
   return out;
 }
 

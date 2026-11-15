@@ -2,7 +2,7 @@
 // The MapKit JS token: a key pair made here (never the real key), header,
 // claims, signature in JOSE form, and every "not configured" case.
 import { createPublicKey, generateKeyPairSync, verify } from "node:crypto";
-import { appleMapsConfig, appleMapsConfigured, normalizePem, signMapKitToken, siteOrigin, TOKEN_TTL_S } from "./apple-token";
+import { appleKeyConfig, appleMapsConfig, appleMapsConfigured, normalizePem, SERVER_TOKEN_TTL_S, signMapKitToken, signServerToken, siteOrigin, TOKEN_TTL_S } from "./apple-token";
 
 const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
 const PEM = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
@@ -84,5 +84,24 @@ describe("appleMapsConfig", () => {
     expect(siteOrigin("ftp://x.example.com")).toBeNull();
     expect(siteOrigin("not a url")).toBeNull();
     expect(siteOrigin(undefined)).toBeNull();
+  });
+});
+
+describe("signServerToken (Maps Server API)", () => {
+  it("needs no site address and claims scope server_api without an origin", () => {
+    const c = appleKeyConfig(env({ NEXT_PUBLIC_SITE_URL: undefined }))!;
+    expect(c).not.toBeNull();
+    expect(appleMapsConfig(env({ NEXT_PUBLIC_SITE_URL: undefined }))).toBeNull();
+    const t = signServerToken(c, 1_800_000_000);
+    expect(part(t, 0)).toEqual({ alg: "ES256", kid: "KEY0000001", typ: "JWT" });
+    expect(part(t, 1)).toEqual({ iss: "TEAM000001", iat: 1_800_000_000, exp: 1_800_000_000 + SERVER_TOKEN_TTL_S, scope: "server_api" });
+    const [h, p, s] = t.split(".");
+    const pub = createPublicKey(publicKey.export({ type: "spki", format: "pem" }));
+    expect(verify("sha256", Buffer.from(`${h}.${p}`), { key: pub, dsaEncoding: "ieee-p1363" }, Buffer.from(s, "base64url"))).toBe(true);
+  });
+
+  it("is not configured when a key part is missing or the key is unusable", () => {
+    for (const k of ["APPLE_MAPS_TEAM_ID", "APPLE_MAPS_KEY_ID", "APPLE_MAPS_PRIVATE_KEY"]) expect(appleKeyConfig(env({ [k]: " " })), k).toBeNull();
+    expect(appleKeyConfig(env({ APPLE_MAPS_PRIVATE_KEY: "not a key" }))).toBeNull();
   });
 });

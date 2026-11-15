@@ -16,11 +16,13 @@
 //     another load of the truck (fix wave C-1). A load under way is never
 //     queued: a truck can haul several at once (R-4, see queuedBehind).
 //
-// Pure: the clock is a parameter.
+// Pure: the clock is a parameter, and so is the distance source (road miles
+// are looked up beforehand by the server query layer, road-distance.ts).
 
 import { ACTIVE_STATUSES } from "@/lib/loads/model";
 import { currentStopIndex } from "@/lib/loads/status-machine";
 import type { DriverHos, LoadListRow, LoadStopView, TruckPosition } from "@/types/database";
+import type { DistanceSource } from "./distance";
 import { estimateStop, isHosCurrent, type StopEstimate } from "./eta";
 import { isInTransit } from "./truck-load";
 
@@ -108,6 +110,8 @@ export function loadEstimate(i: {
   hos: ClockRef | null | undefined;
   mates: readonly TruckMate[];
   now: Date;
+  /** Miles to the stop (default: the straight line × 1.2; road miles from the server query layer). */
+  distance?: DistanceSource;
 }): StopEstimate | null {
   const { load, now } = i;
   if (!isActive(load)) return null;
@@ -123,6 +127,7 @@ export function loadEstimate(i: {
     position: p ? { lat: Number(p.lat), lng: Number(p.lng), located_at: p.located_at } : null,
     driveRemainingMin: knownDriveMin(load, i.hos, now),
     stop: estimateStopInput(stops[at]),
+    distance: i.distance,
   });
 }
 
@@ -139,6 +144,7 @@ export function loadEstimates(i: {
   clocks: readonly ClockRef[];
   mates?: readonly TruckMate[];
   now: Date;
+  distance?: DistanceSource;
 }): Map<string, StopEstimate | null> {
   const stopsOf = new Map<string, LoadStopView[]>();
   for (const s of i.stops) {
@@ -167,6 +173,7 @@ export function loadEstimates(i: {
         hos: l.driver_id ? hosBy.get(l.driver_id) : null,
         mates: l.truck_id ? (matesBy.get(l.truck_id) ?? []) : [],
         now: i.now,
+        distance: i.distance,
       }),
     );
   }
