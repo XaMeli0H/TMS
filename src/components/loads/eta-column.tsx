@@ -1,7 +1,7 @@
 import type { StopEstimate } from "@/lib/dispatch/eta";
 import { bufferLabel } from "@/lib/dispatch/trip";
 import { formatMiles } from "@/lib/format/distance";
-import type { LoadListRow } from "@/types/database";
+import type { LoadListGridRow } from "@/lib/loads/list";
 import type { LoadColumnExtension } from "./load-columns";
 
 const TONE = { ok: "text-ok", warn: "text-warn", bad: "text-bad font-[650]", idle: "text-muted" } as const;
@@ -24,7 +24,7 @@ export function etaExtension(estimates: ReadonlyMap<string, StopEstimate>): Load
         width: 98,
         align: "right",
         hideable: true,
-        cell: (l: LoadListRow) => {
+        cell: (l: LoadListGridRow) => {
           const e = estimates.get(l.id);
           if (!e) return dash;
           const b = bufferLabel(e);
@@ -36,7 +36,7 @@ export function etaExtension(estimates: ReadonlyMap<string, StopEstimate>): Load
             </>
           );
         },
-        csv: (l: LoadListRow) => {
+        csv: (l: LoadListGridRow) => {
           const e = estimates.get(l.id);
           return e?.state === "estimated" ? String(e.bufferMin) : "";
         },

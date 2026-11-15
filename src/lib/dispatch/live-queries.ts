@@ -26,6 +26,8 @@ import { loadEstimate, loadEstimates } from "./load-estimate";
 const CHUNK = 200;
 
 type Db = Awaited<ReturnType<typeof createClient>>;
+/** What the list-side estimate reads of a load (the loads grid passes its narrowed rows; /live its full ones). */
+type ListLoad = Pick<LoadListRow, "id" | "status" | "driver_id" | "truck_id">;
 
 function chunks<T>(items: readonly T[]): T[][] {
   const out: T[][] = [];
@@ -71,9 +73,9 @@ async function clocksOf(db: Db, organizationId: string, driverIds: readonly stri
   return out;
 }
 
-const isActive = (l: LoadListRow) => (ACTIVE_STATUSES as readonly string[]).includes(l.status);
-const truckIdsOf = (loads: readonly LoadListRow[]) => loads.flatMap((l) => (l.truck_id ? [l.truck_id] : []));
-const driverIdsOf = (loads: readonly LoadListRow[]) => loads.flatMap((l) => (l.driver_id ? [l.driver_id] : []));
+const isActive = (l: Pick<LoadListRow, "status">) => (ACTIVE_STATUSES as readonly string[]).includes(l.status);
+const truckIdsOf = (loads: readonly Pick<LoadListRow, "truck_id">[]) => loads.flatMap((l) => (l.truck_id ? [l.truck_id] : []));
+const driverIdsOf = (loads: readonly Pick<LoadListRow, "driver_id">[]) => loads.flatMap((l) => (l.driver_id ? [l.driver_id] : []));
 
 /**
  * Everything /live draws, read once per render: the room's active loads
@@ -160,7 +162,7 @@ export async function getLoadLiveInfo(
  * one chunked read each for their stops, their trucks' fixes and their
  * drivers' hours (not one read per row).
  */
-export async function estimatesFor(organizationId: string, rows: readonly LoadListRow[], now: Date): Promise<Map<string, StopEstimate>> {
+export async function estimatesFor(organizationId: string, rows: readonly ListLoad[], now: Date): Promise<Map<string, StopEstimate>> {
   const active = rows.filter(isActive);
   const out = new Map<string, StopEstimate>();
   if (active.length === 0) return out;
@@ -189,7 +191,7 @@ export async function estimatesFor(organizationId: string, rows: readonly LoadLi
  * "—" and the failure is logged, the list itself still renders. (/live
  * reads through getLiveData and keeps throwing: it is the screen's data.)
  */
-export async function gridEstimates(organizationId: string, rows: readonly LoadListRow[], now: Date, prefs: ColumnPrefs | null): Promise<Map<string, StopEstimate>> {
+export async function gridEstimates(organizationId: string, rows: readonly ListLoad[], now: Date, prefs: ColumnPrefs | null): Promise<Map<string, StopEstimate>> {
   if (isHidden(etaExtension(new Map()).columns[0], prefs)) return new Map();
   try {
     return await estimatesFor(organizationId, rows, now);

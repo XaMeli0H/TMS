@@ -17,7 +17,7 @@ import { hasModuleAccess } from "@/lib/auth/module-access";
 import { cardLiveInfo, gridEstimates } from "@/lib/dispatch/live-queries";
 import { loadTablePrefs } from "@/lib/grid/prefs";
 import { parseGridState } from "@/lib/grid/url-state";
-import { LOAD_LIST } from "@/lib/loads/list";
+import { LOAD_LIST, type LoadListGridRow } from "@/lib/loads/list";
 import { getLoadDetail, getPickerStock, loadFilters } from "@/lib/loads/queries";
 import { billingSwitchedOff } from "@/lib/loads/card";
 import { currentStopIndex } from "@/lib/loads/status-machine";
@@ -25,7 +25,6 @@ import { loadListTotals } from "@/lib/loads/totals";
 import { exportHref, gridSchemaFor, planList } from "@/lib/masterdata/list";
 import { runList, tabCounts } from "@/lib/masterdata/run-list";
 import { withParams } from "@/lib/shell/params";
-import type { LoadListRow } from "@/types/database";
 
 export const metadata: Metadata = { title: "Loads · TMS" };
 
@@ -50,7 +49,7 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
   const plan = planList(LOAD_LIST, state, { tz: session.timezone });
 
   const [{ rows, total, page }, counts, prefs] = await Promise.all([
-    runList<LoadListRow>(organizationId, plan, { page: state.page }),
+    runList<LoadListGridRow>(organizationId, plan, { page: state.page }),
     tabCounts(organizationId, LOAD_LIST),
     loadTablePrefs("loads"),
   ]);

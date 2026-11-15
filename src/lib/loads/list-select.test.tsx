@@ -5,7 +5,7 @@ import type { StopEstimate } from "@/lib/dispatch/eta";
 import { loadEstimates } from "@/lib/dispatch/load-estimate";
 import type { LoadListRow } from "@/types/database";
 import { loadRow, PDX, stopView } from "./form-model.fixtures";
-import { LOAD_LIST, LOAD_LIST_COLUMNS } from "./list";
+import { LOAD_LIST, LOAD_LIST_COLUMNS, type LoadListGridRow } from "./list";
 
 // Fix wave D, fix round 1 (review I-1): the loads list and its export read an
 // explicit column list of load_list. The card-only columns (the crew's other
@@ -57,10 +57,12 @@ function recorded(patch: Partial<LoadListRow>): { row: LoadListRow; seen: Set<st
     customer_ref: "3142728",
     ...patch,
   });
+  // Every string key read is recorded, whether or not the fixture defines it
+  // (fix round 2): a read of a card-only column the fixture leaves out must fail too.
   const seen = new Set<string>();
   const row = new Proxy(full, {
     get(t, k, r) {
-      if (typeof k === "string" && Object.hasOwn(t, k)) seen.add(k);
+      if (typeof k === "string") seen.add(k);
       return Reflect.get(t, k, r);
     },
   });
@@ -73,6 +75,18 @@ describe("LOAD_LIST.select (the list's and the export's read)", () => {
     for (const c of CARD_ONLY) expect(selected).not.toContain(c);
     expect(new Set(selected).size).toBe(selected.length);
     expect(LOAD_LIST.select).toBe(LOAD_LIST_COLUMNS.join(","));
+  });
+
+  it("types the list's rows as the selected columns only: a card-only read does not compile (fix round 2)", () => {
+    const r = {} as LoadListGridRow;
+    // @ts-expect-error the crew's other loads are card-only
+    void r.driver_other_loads;
+    // @ts-expect-error the dated papers are card-only
+    void r.truck_inspection_expires_on;
+    // @ts-expect-error stop_search is filtered on, never selected
+    void r.stop_search;
+    expect(LOAD_LIST_COLUMNS).toContain("current_stop_city");
+    expect(LOAD_LIST_COLUMNS).toContain("current_stop_state");
   });
 
   it("still searches stop_search: filtered on, never selected", () => {

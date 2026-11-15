@@ -2,6 +2,7 @@
 // /loads, its totals footer and its CSV export. Pure.
 import type { FilterDef } from "@/lib/grid/types";
 import type { ListSpec } from "@/lib/masterdata/list";
+import type { LoadListRow } from "@/types/database";
 import { LOAD_STATUSES } from "./model";
 import { LOAD_TABS } from "./tabs";
 
@@ -44,6 +45,9 @@ export const LOAD_LIST_COLUMNS = [
   "last_delivery_city",
   "last_delivery_state",
   "last_delivery_tz",
+  // The ETA buffer cell names its stop (tooltip and CSV).
+  "current_stop_city",
+  "current_stop_state",
   "loaded_mi",
   "loaded_mi_estimated",
   "total_cents",
@@ -51,6 +55,14 @@ export const LOAD_LIST_COLUMNS = [
   "fuel_surcharge_cents",
   "archived_at",
 ] as const;
+
+/**
+ * A row of the list and its export: the selected columns only (fix round 2),
+ * so a grid cell, a CSV function, the row link or the list-side estimate
+ * that reads a column the list does not select does not compile. The card
+ * keeps the full LoadListRow.
+ */
+export type LoadListGridRow = Pick<LoadListRow, (typeof LOAD_LIST_COLUMNS)[number]>;
 
 export const LOAD_LIST: ListSpec = {
   source: "load_list",

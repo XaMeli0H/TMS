@@ -1,5 +1,6 @@
 import { render } from "@testing-library/react";
 import type { ColumnDef } from "@/lib/grid/types";
+import type { LoadListGridRow } from "@/lib/loads/list";
 import type { LoadListRow } from "@/types/database";
 import { LoadFooter } from "./load-footer";
 import { loadColumns } from "./load-columns";
@@ -55,7 +56,7 @@ describe("loadColumns", () => {
   });
 
   it("takes Phase 3's columns after a named column", () => {
-    const eta: ColumnDef<LoadListRow> = { key: "eta", header: "ETA buffer", cell: () => "", csv: () => "" };
+    const eta: ColumnDef<LoadListGridRow> = { key: "eta", header: "ETA buffer", cell: () => "", csv: () => "" };
     expect(
       loadColumns([{ after: "delivery", columns: [eta] }])
         .map((c) => c.key)
