@@ -12,6 +12,7 @@ import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
 import { parseTruckForm } from "@/lib/trucks/form";
 import { TRUCKS_TABLE } from "@/lib/trucks/model";
+import { TRUCK_LIST } from "@/lib/trucks/list";
 
 const PATH = "/trucks";
 
@@ -40,7 +41,8 @@ export async function saveTruck(_prev: FormState, form: FormData): Promise<FormS
   }
 
   revalidatePath(PATH);
-  redirect(savedRecordHref(form.get("returnTo"), PATH, result.id));
+  // The list opens on a tab that holds the saved record (m8: a new driver is Pre-hire, the list opened on Active).
+  redirect(savedRecordHref(form.get("returnTo"), PATH, result.id, { spec: TRUCK_LIST, row: parsed.value, created: id === null || id === "" }));
 }
 
 /** Archive (`archived` true) or restore a truck. Restoring is refused while another live truck has its unit number. */

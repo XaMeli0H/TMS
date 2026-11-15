@@ -2,21 +2,23 @@
 
 import Link from "next/link";
 import { unstable_rethrow } from "next/navigation";
-import { useActionState, useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { InviteLink } from "@/components/team/invite-link";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { useFocusFirstError } from "@/components/ui/focus-first-error";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { SubmitButton } from "@/components/ui/submit-button";
+import { useFormAction } from "@/components/ui/use-form-action";
 import { errorCode } from "@/lib/actions/action-error";
 import { createRoom, enterRoom, setRoomArchived, updateRoom, type CreateRoomResult, type UpdateRoomResult } from "@/lib/actions/platform-rooms";
 import { errorMessage } from "@/lib/errors/messages";
+import { numberedRefusal } from "@/lib/forms/refusal";
 import { US_TIMEZONES } from "@/lib/format/datetime";
 import { DEFAULT_ENABLED_MODULES, type ModuleKey } from "@/lib/rights/modules";
-import { LINK_DELTA_S, LINK_MAX_AGE_S } from "@/lib/team/link-timing";
 import { RoomModules } from "./room-modules";
 
 /** A form action's result, numbered: React resets the form after every action, and keyed controls re-render from state. */
@@ -60,16 +62,13 @@ function TimezoneSelect({ value, onChange, round }: { value: string; onChange: (
   );
 }
 
-/** When a new link starts and stops working, from the link rules themselves. */
-export const LINK_TIMING_NOTE = `The link starts working ${LINK_DELTA_S} seconds after it was made and stays valid for ${Math.round(LINK_MAX_AGE_S / 86400)} days.`;
-
 /**
  * New room: name, time zone, modules, and optionally its owner. The room is
  * created even when the owner cannot be invited; the result says so. On
  * success the form gives way to the owner's one-time link, shown once.
  */
 export function CreateRoomForm({ closeHref, roomsPath }: { closeHref: string; roomsPath: string }) {
-  const [state, action] = useActionState(submitCreate, undefined);
+  const [state, action] = useFormAction(submitCreate, undefined, numberedRefusal(errorMessage));
   const [name, setName] = useState("");
   const [timezone, setTimezone] = useState("America/Chicago");
   const [modules, setModules] = useState<ModuleKey[]>([...DEFAULT_ENABLED_MODULES]);
@@ -77,6 +76,9 @@ export function CreateRoomForm({ closeHref, roomsPath }: { closeHref: string; ro
   const [ownerName, setOwnerName] = useState("");
   const [addExisting, setAddExisting] = useState(false);
   const round = state?.round ?? 0;
+  // A refused save focuses the first bad field, else the alert, as the master-data dialog does (m3).
+  const formRef = useRef<HTMLFormElement>(null);
+  useFocusFirstError(formRef, state, (s) => !!s?.error && !s.roomId);
 
   if (state?.roomId) {
     return (
@@ -87,18 +89,18 @@ export function CreateRoomForm({ closeHref, roomsPath }: { closeHref: string; ro
         {state.inviteLink ? (
           <>
             <p className="m-0 text-text2">
-              Send this link to <span className="font-semibold">{ownerName}</span>, the owner. {LINK_TIMING_NOTE}
+              Send this link to <span className="font-semibold">{ownerName}</span>, the owner.
             </p>
             {state.notice ? <p className="m-0 text-text2">{state.notice}</p> : null}
             <InviteLink link={state.inviteLink} />
           </>
         ) : null}
         {state.ownerError ? <Alert message={`The owner could not be invited: ${state.ownerError} Enter the room and invite them from its team page.`} /> : null}
-        {!state.inviteLink && !state.ownerError ? <p className="m-0 text-text2">The room has no owner yet. Enter it and invite one from its team page.</p> : null}
+        {!state.inviteLink && !state.ownerError ? <p className="m-0 text-text2">The room has no owner yet. Enter it and invite one from Team with Owner ticked.</p> : null}
         {state.auditError ? <Alert message={state.auditError} /> : null}
         <div className="flex justify-end gap-2">
           <Link href={`${roomsPath}?id=${encodeURIComponent(state.roomId)}`} className={buttonClass("secondary")}>
-            Open room
+            Open room card
           </Link>
           <Link href={closeHref} className={buttonClass("primary")}>
             Done
@@ -110,7 +112,7 @@ export function CreateRoomForm({ closeHref, roomsPath }: { closeHref: string; ro
 
   const fieldError = (f: CreateRoomResult["field"]) => (state?.field === f ? state?.error : undefined);
   return (
-    <form action={action} className="flex flex-col gap-3" noValidate>
+    <form ref={formRef} action={action} className="flex flex-col gap-3" noValidate>
       <Alert message={state?.error && !state.field ? state.error : undefined} />
       <Field label="Room name" name="name" hint="The company's name, as its people know it." error={fieldError("name")}>
         <Input name="name" autoComplete="off" required maxLength={120} value={name} onChange={(e) => setName(e.target.value)} autoFocus />
@@ -147,7 +149,7 @@ export function CreateRoomForm({ closeHref, roomsPath }: { closeHref: string; ro
  * updated_at as rendered; a room changed elsewhere since is not overwritten.
  */
 export function EditRoomForm({ room }: { room: { id: string; name: string; timezone: string; enabledModules: ModuleKey[]; updatedAt: string } }) {
-  const [state, action] = useActionState(submitUpdate, undefined);
+  const [state, action] = useFormAction(submitUpdate, undefined, numberedRefusal(errorMessage));
   const [name, setName] = useState(room.name);
   const [timezone, setTimezone] = useState(room.timezone);
   const [modules, setModules] = useState<ModuleKey[]>(room.enabledModules);

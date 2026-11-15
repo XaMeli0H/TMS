@@ -1,5 +1,5 @@
 import type { OrganizationMember } from "@/types/database";
-import { allowedLevels, canChangeMember, canIssueLink, cleanTitle, rightsSummary } from "./rules";
+import { allowedLevels, canChangeMember, canGrantOwner, canInvite, canIssueLink, cleanTitle, memberActions, PLATFORM_ACTOR, rightsSummary } from "./rules";
 
 const ROOM = "00000000-0000-4000-8000-0000000000aa";
 
@@ -30,7 +30,8 @@ describe("canChangeMember: contract values", () => {
     expect(canChangeMember(admin, soleOwner, { ...soleOwner, is_owner: false }, 1)).toEqual({ ok: false, code: "last_owner" });
     expect(canChangeMember(admin, soleOwner, { ...soleOwner, is_active: false }, 1)).toEqual({ ok: false, code: "last_owner" });
     expect(canChangeMember(viewerAdmin, member, { ...member, module_access: { loads: "edit" } }, 2)).toEqual({ ok: false, code: "grant_ceiling" }); // actor holds only loads: view
-    expect(canChangeMember(admin, admin, { ...admin, module_access: {} }, 2)).toEqual({ ok: false, code: "self_demote" });
+    // Fix round 1, ruling 4: one's own module rights do not change at all (was self_demote for a lowering).
+    expect(canChangeMember(admin, admin, { ...admin, module_access: {} }, 2)).toEqual({ ok: false, code: "self_rights" });
   });
 });
 
@@ -69,6 +70,16 @@ describe("canChangeMember", () => {
 
   it("editing oneself without lowering anything is fine (title, same rights)", () => {
     expect(canChangeMember(admin, admin, { ...admin }, 1)).toEqual({ ok: true });
+  });
+
+  // Fix round 1, ruling 4: the form says "You can't change your own rights."; the rule agrees, both ways.
+  it("one's own module rights neither rise nor fall (self_rights); the same rights written differently pass", () => {
+    expect(canChangeMember(viewerAdmin, viewerAdmin, { ...viewerAdmin, module_access: { ...viewerAdmin.module_access, loads: "edit" } }, 1)).toEqual({ ok: false, code: "self_rights" });
+    expect(canChangeMember(admin, admin, { ...admin, module_access: { admin: "edit", trucks: "view" } }, 1)).toEqual({ ok: false, code: "self_rights" });
+    expect(canChangeMember(viewerAdmin, viewerAdmin, { ...viewerAdmin, module_access: { loads: "view" } }, 1)).toEqual({ ok: false, code: "self_rights" });
+    expect(canChangeMember(admin, admin, { ...admin, module_access: { admin: "edit" } }, 1)).toEqual({ ok: true });
+    const withNone = { ...admin, module_access: { admin: "edit", loads: "none" } } as unknown as typeof admin;
+    expect(canChangeMember(admin, admin, withNone, 1)).toEqual({ ok: true });
   });
 
   it("only an owner touches ownership or an owner's row", () => {
@@ -143,10 +154,10 @@ describe("allowedLevels", () => {
     expect(allowedLevels(viewerAdmin, null).loads).toEqual({ none: true, view: true, edit: false });
   });
 
-  it("oneself: nothing below the current level", () => {
+  it("oneself: only the current level (fix round 1, ruling 4)", () => {
     const a = allowedLevels(admin, admin);
     expect(a.admin).toEqual({ none: false, view: false, edit: true });
-    expect(a.loads).toEqual({ none: true, view: true, edit: true });
+    expect(a.loads).toEqual({ none: true, view: false, edit: false });
   });
 
   it("agrees with canChangeMember on every single-module change", () => {
@@ -167,5 +178,66 @@ describe("allowedLevels", () => {
         }
       }
     }
+  });
+});
+
+// B2 (exploratory fix wave): the invite form can make an owner. The membership row is written
+// with the service role, so no database trigger catches a forged flag: this rule is the check.
+describe("canInvite and canGrantOwner", () => {
+  const ownerInvite = { is_owner: true, module_access: {} };
+  it("an owner may invite an owner", () => {
+    expect(canGrantOwner(soleOwner)).toBe(true);
+    expect(canInvite(soleOwner, ownerInvite)).toEqual({ ok: true });
+  });
+
+  it("a platform admin may invite an owner", () => {
+    expect(canGrantOwner(PLATFORM_ACTOR)).toBe(true);
+    expect(canInvite(PLATFORM_ACTOR, ownerInvite)).toEqual({ ok: true });
+  });
+
+  it("an admin with edit who is not an owner is not offered the box", () => {
+    expect(canGrantOwner(admin)).toBe(false);
+    expect(canInvite(admin, { is_owner: false, module_access: { loads: "edit" } })).toEqual({ ok: true });
+  });
+
+  it("a hand-posted owner flag from a non-owner is refused with grant_ceiling", () => {
+    expect(canInvite(admin, ownerInvite)).toEqual({ ok: false, code: "grant_ceiling" });
+    expect(canInvite(viewerAdmin, { is_owner: true, module_access: { loads: "view" } })).toEqual({ ok: false, code: "grant_ceiling" });
+  });
+
+  it("keeps the module ceiling for everyone else", () => {
+    expect(canInvite(viewerAdmin, { is_owner: false, module_access: { loads: "edit" } })).toEqual({ ok: false, code: "grant_ceiling" });
+    expect(canInvite(viewerAdmin, { is_owner: false, module_access: { loads: "view" } })).toEqual({ ok: true });
+  });
+});
+
+// m9: the member panel offers only what the rules would let the viewer do (owner_only: never on an owner's row to a non-owner).
+describe("memberActions", () => {
+  it("a non-owner admin is offered neither Deactivate nor Edit on an owner's row, with one owner or several (fix round 1, ruling 1)", () => {
+    // The owner count is not an input: the review's probe (admin on the sole owner, one owner) was { toggle: true, edit: false }.
+    expect(memberActions(admin, soleOwner)).toEqual({ toggle: false, edit: false });
+    expect(memberActions(admin, owner2)).toEqual({ toggle: false, edit: false });
+    expect(memberActions(admin, { ...owner2, is_active: false })).toEqual({ toggle: false, edit: false });
+    // canChangeMember with one owner answers last_owner, which used to mask owner_only.
+    expect(canChangeMember(admin, soleOwner, { ...soleOwner, is_active: false }, 1)).toEqual({ ok: false, code: "last_owner" });
+  });
+
+  it("an owner and a platform admin are offered both on another owner's row", () => {
+    expect(memberActions(soleOwner, owner2)).toEqual({ toggle: true, edit: true });
+    expect(memberActions(PLATFORM_ACTOR, soleOwner)).toEqual({ toggle: true, edit: true });
+    expect(memberActions(PLATFORM_ACTOR, owner2)).toEqual({ toggle: true, edit: true });
+  });
+
+  it("an admin is offered both on an ordinary member's row", () => {
+    expect(memberActions(admin, memberRow)).toEqual({ toggle: true, edit: true });
+  });
+
+  it("nobody is offered Deactivate on their own row, the sole owner included, but Edit stays", () => {
+    expect(memberActions(admin, admin)).toEqual({ toggle: false, edit: true });
+    expect(memberActions(soleOwner, soleOwner)).toEqual({ toggle: false, edit: true });
+  });
+
+  it("an owner looking at another owner's row is offered both (a last_owner refusal answers after the press)", () => {
+    expect(memberActions(owner2, soleOwner)).toEqual({ toggle: true, edit: true });
   });
 });

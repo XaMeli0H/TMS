@@ -121,3 +121,60 @@ describe("savedRecordHref", () => {
     expect(savedRecordHref(null, "/trucks", "abc")).toBe("/trucks?id=abc");
   });
 });
+
+// m8: after a save the list is on a tab that holds the saved record (every list with status tabs).
+describe("savedRecordHref with the list's tabs", () => {
+  const tabs = {
+    active: { label: "Active", archived: false, eq: { status: "active" } },
+    prehire: { label: "Pre-hire", archived: false, eq: { status: "prehire" } },
+    inactive: { label: "Inactive", archived: false, eq: { status: "inactive" } },
+    all: { label: "All", archived: false },
+    archived: { label: "Archived", archived: true },
+  };
+  const list = (row: Record<string, unknown>) => ({ spec: { tabs, defaultTab: "active" }, row, created: false });
+
+  it("a new driver in Pre-hire, saved from the default tab: the list opens on Pre-hire", () => {
+    expect(savedRecordHref("/drivers?new=1", "/drivers", "abc", list({ status: "prehire" }))).toBe("/drivers?tab=prehire&id=abc");
+  });
+
+  // Fix round 1, ruling 3: a create lands where the new record is in view; an edit keeps the person's selection.
+  it("a create drops the search, every filter and the page, keeping the sort", () => {
+    expect(savedRecordHref("/drivers?sort=-number&f.team=t1&f.driver_type=company&q=zzz&page=2&new=1", "/drivers", "abc", { ...list({ status: "prehire" }), created: true })).toBe(
+      "/drivers?sort=-number&tab=prehire&id=abc",
+    );
+    expect(savedRecordHref("/drivers?tab=all&q=zzz&new=1", "/drivers", "abc", { ...list({ status: "prehire" }), created: true })).toBe("/drivers?tab=all&id=abc");
+  });
+
+  it("an edit keeps the search and filters, also when it follows the record to another tab", () => {
+    expect(savedRecordHref("/drivers?f.team=t1&q=lee&edit=1&id=abc", "/drivers", "abc", { ...list({ status: "inactive" }), created: false })).toBe("/drivers?f.team=t1&q=lee&tab=inactive&id=abc");
+  });
+
+  it("an edit that moves the record to another tab follows it, back to page 1", () => {
+    expect(savedRecordHref("/drivers?tab=prehire&page=3&q=lee&edit=1&id=abc", "/drivers", "abc", list({ status: "active" }))).toBe("/drivers?q=lee&id=abc");
+    expect(savedRecordHref("/drivers?tab=active&edit=1&id=abc", "/drivers", "abc", list({ status: "inactive" }))).toBe("/drivers?tab=inactive&id=abc");
+  });
+
+  it("stays on a tab that still holds the record (All, or its own status)", () => {
+    expect(savedRecordHref("/drivers?tab=all&page=2&new=1", "/drivers", "abc", list({ status: "prehire" }))).toBe("/drivers?tab=all&page=2&id=abc");
+    expect(savedRecordHref("/drivers?new=1", "/drivers", "abc", list({ status: "active" }))).toBe("/drivers?id=abc");
+  });
+
+  it("worklist tabs of places: an IS NULL and a boolean rule", () => {
+    const places = {
+      tabs: {
+        all: { label: "All", archived: false },
+        missing_coordinates: { label: "Missing coordinates", archived: false, isNull: ["lat"] },
+        banned: { label: "Banned", archived: false, eq: { is_banned: true } },
+        archived: { label: "Archived", archived: true },
+      },
+      defaultTab: "all",
+    };
+    expect(savedRecordHref("/places?tab=missing_coordinates&edit=1&id=p1", "/places", "p1", { spec: places, row: { lat: 41.5, is_banned: false }, created: false })).toBe("/places?id=p1");
+    expect(savedRecordHref("/places?tab=banned&edit=1&id=p1", "/places", "p1", { spec: places, row: { lat: null, is_banned: true }, created: false })).toBe("/places?tab=banned&id=p1");
+  });
+
+  it("leaves the Archived tab and a tab it cannot judge alone", () => {
+    expect(savedRecordHref("/drivers?tab=archived&edit=1&id=abc", "/drivers", "abc", list({ status: "prehire" }))).toBe("/drivers?tab=archived&id=abc");
+    expect(savedRecordHref("/drivers?tab=active&new=1", "/drivers", "abc", list({}))).toBe("/drivers?tab=active&id=abc");
+  });
+});

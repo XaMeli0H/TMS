@@ -1,8 +1,6 @@
 import "server-only";
 import type { ReactNode } from "react";
 import { cx } from "@/components/ui/cx";
-import { Icon } from "@/components/ui/icon";
-import { Kbd } from "@/components/ui/kbd";
 import { Pill } from "@/components/ui/pill";
 import { getSessionContext } from "@/lib/auth/session";
 import { isPlatformView } from "@/lib/shell/nav";
@@ -10,9 +8,9 @@ import { isPlatformView } from "@/lib/shell/nav";
 const TONE = { bad: "text-bad", warn: "text-warn" } as const;
 
 /**
- * The mockup's `.top`, rendered by each page: title, optional KPIs, search, main action.
- * Search is a placeholder until a later phase gives it behaviour: a disabled
- * button, not an input that accepts typing. A platform admin inside a room he
+ * The mockup's `.top`, rendered by each page: title, optional KPIs, main action
+ * at the right. There is no search box until search exists (B4: a disabled
+ * control that does nothing is not shown). A platform admin inside a room he
  * does not belong to sees the neutral "Platform admin view" pill next to the
  * title (isPlatformView); the session is the request's cached one.
  */
@@ -30,19 +28,7 @@ export async function TopBar({ title, kpis, action }: { title: string; kpis?: { 
           <b className={cx("num text-[14px] font-[650]", k.tone && TONE[k.tone])}>{k.value}</b>
         </div>
       ))}
-      <button
-        type="button"
-        disabled
-        title="Search is not available yet"
-        className="ml-auto flex w-[270px] items-center gap-2 rounded-control border border-line bg-raised px-2.5 py-1.5 text-left text-muted"
-      >
-        <Icon name="search" />
-        Search or jump to
-        <span className="ml-auto">
-          <Kbd>⌘K</Kbd>
-        </span>
-      </button>
-      {action}
+      {action ? <div className="ml-auto flex items-center">{action}</div> : null}
     </header>
   );
 }

@@ -4,7 +4,7 @@ import { NoRoom } from "@/components/shell/no-room";
 import { requireSession } from "@/lib/auth/guards";
 import { homePath } from "@/lib/auth/home";
 
-export const metadata: Metadata = { title: "No company yet · TMS" };
+export const metadata: Metadata = { title: "No company available · TMS" };
 
 /**
  * A user with no room sees the no-room card from the layout on every URL; this

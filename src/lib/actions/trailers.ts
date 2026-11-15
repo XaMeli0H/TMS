@@ -12,6 +12,7 @@ import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
 import { parseTrailerForm } from "@/lib/trailers/form";
 import { TRAILERS_TABLE } from "@/lib/trailers/model";
+import { TRAILER_LIST } from "@/lib/trailers/list";
 
 const PATH = "/trailers";
 
@@ -40,7 +41,8 @@ export async function saveTrailer(_prev: FormState, form: FormData): Promise<For
   }
 
   revalidatePath(PATH);
-  redirect(savedRecordHref(form.get("returnTo"), PATH, result.id));
+  // The list opens on a tab that holds the saved record (m8: a new driver is Pre-hire, the list opened on Active).
+  redirect(savedRecordHref(form.get("returnTo"), PATH, result.id, { spec: TRAILER_LIST, row: parsed.value, created: id === null || id === "" }));
 }
 
 /** Archive (`archived` true) or restore a trailer. Restoring is refused while another live trailer has its unit number. */

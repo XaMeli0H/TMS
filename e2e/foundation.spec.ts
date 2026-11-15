@@ -360,9 +360,9 @@ test.describe("platform admin", () => {
 
     // Its only member keeps the account but has no room: the no-room page, whatever the URL.
     await owner.reload();
-    await expect(owner.getByRole("heading", { level: 1, name: "No company yet" })).toBeVisible();
+    await expect(owner.getByRole("heading", { level: 1, name: "No company available" })).toBeVisible();
     await owner.goto("/settings/team");
-    await expect(owner.getByRole("heading", { level: 1, name: "No company yet" })).toBeVisible();
+    await expect(owner.getByRole("heading", { level: 1, name: "No company available" })).toBeVisible();
     await owner.context().close();
   });
 

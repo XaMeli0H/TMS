@@ -1,7 +1,9 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useState } from "react";
 import { RoomIdField } from "@/components/shell/room-scope";
+import { useFormAction } from "@/components/ui/use-form-action";
+import { FORM_STATE_REFUSAL } from "@/lib/forms/refusal";
 import { errorMessage } from "@/lib/errors/messages";
 import type { FormState } from "@/lib/masterdata/form";
 
@@ -22,7 +24,7 @@ type Action = (prev: FormState, form: FormData) => Promise<FormState>;
  *   answer stays while the screen shows exactly the saved version.
  */
 export function useLoadAction(action: Action, updatedAt: string) {
-  const [state, formAction, pending] = useActionState(action, EMPTY);
+  const [state, formAction, pending] = useFormAction(action, EMPTY, FORM_STATE_REFUSAL);
   const [mem, setMem] = useState<{ state: FormState; base: string; saved: string | null }>({ state, base: updatedAt, saved: null });
   let cur = mem;
   if (mem.state !== state) {

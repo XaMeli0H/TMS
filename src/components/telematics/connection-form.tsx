@@ -1,8 +1,10 @@
 "use client";
 
 import { unstable_rethrow } from "next/navigation";
-import { startTransition, useActionState, useState, type FormEvent } from "react";
+import { startTransition, useState, type FormEvent } from "react";
 import { RoomIdField } from "@/components/shell/room-scope";
+import { useFormAction } from "@/components/ui/use-form-action";
+import { numberedRefusal } from "@/lib/forms/refusal";
 import { Spinner } from "@/components/ui/spinner";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -53,8 +55,8 @@ export interface ConnectionFormProps {
  * whether one exists. Empty keeps the saved token.
  */
 export function ConnectionForm({ provider, region, isEnabled, version, hasToken, canEdit }: ConnectionFormProps) {
-  const [state, action, pending] = useActionState(save, undefined);
-  const [removeState, removeAction] = useActionState(removeToken, undefined);
+  const [state, action, pending] = useFormAction(save, undefined, numberedRefusal<State>());
+  const [removeState, removeAction] = useFormAction(removeToken, undefined, numberedRefusal<State>());
   const [prov, setProv] = useState<TelematicsProvider>(provider ?? "samsara");
   const [reg, setReg] = useState<string>(region);
   const [enabled, setEnabled] = useState(isEnabled);

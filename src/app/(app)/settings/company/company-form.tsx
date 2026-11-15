@@ -1,15 +1,17 @@
 "use client";
 
 import { unstable_rethrow } from "next/navigation";
-import { useActionState, useState } from "react";
+import { useState } from "react";
 import { RoomIdField } from "@/components/shell/room-scope";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { SubmitButton } from "@/components/ui/submit-button";
+import { useFormAction } from "@/components/ui/use-form-action";
 import { errorCode } from "@/lib/actions/action-error";
 import { updateOrganization, type UpdateOrganizationResult } from "@/lib/actions/organization";
 import { errorMessage } from "@/lib/errors/messages";
+import { numberedRefusal } from "@/lib/forms/refusal";
 import { US_TIMEZONES } from "@/lib/format/datetime";
 
 type State = (UpdateOrganizationResult & { round: number }) | undefined;
@@ -28,7 +30,7 @@ async function submit(prev: State, form: FormData): Promise<State> {
 /** Company name and time zone. Controlled, so a failed save keeps what was typed. Read-only without admin: edit. */
 /** `updatedAt`: the room's version when the page was rendered; posted, so a concurrent change is not overwritten. */
 export function CompanyForm({ name, timezone, updatedAt, readOnly }: { name: string; timezone: string; updatedAt: string; readOnly: boolean }) {
-  const [state, action] = useActionState(submit, undefined);
+  const [state, action] = useFormAction(submit, undefined, numberedRefusal<State>(errorMessage));
   const [value, setValue] = useState(name);
   const [zone, setZone] = useState(timezone);
   const general = state?.error && !state.field ? state.error : undefined;

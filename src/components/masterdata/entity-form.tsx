@@ -1,12 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { buttonClass } from "@/components/ui/button";
 import { RoomIdField } from "@/components/shell/room-scope";
 import { Dialog } from "@/components/ui/dialog";
 import { SubmitButton } from "@/components/ui/submit-button";
+import { useFormAction } from "@/components/ui/use-form-action";
 import { errorMessage } from "@/lib/errors/messages";
+import { FORM_STATE_REFUSAL } from "@/lib/forms/refusal";
 import type { FormState } from "@/lib/masterdata/form";
 
 const EMPTY: FormState = {};
@@ -49,7 +51,8 @@ export function EntityForm({
   secondaryAction?: ReactNode;
   children: (s: FormState) => ReactNode;
 }) {
-  const [state, formAction] = useActionState(action, EMPTY);
+  // A refused guard (rights reduced meanwhile) or room_changed keeps the dialog open with the typed values (B1, m10).
+  const [state, formAction] = useFormAction(action, EMPTY, FORM_STATE_REFUSAL);
   // After "saved but not recorded" the row exists: until the form closes, post its id and
   // new updated_at, so a later Save is an edit of that row, also after a failed validation
   // in between (whose state carries no `saved`). Kept across states, updated when a newer one arrives.

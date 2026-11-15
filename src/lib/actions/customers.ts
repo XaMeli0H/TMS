@@ -11,6 +11,7 @@ import { formValues, savedRecordHref, type FormState } from "@/lib/masterdata/fo
 import { archiveError, insertRecord, setArchived, updateRecord } from "@/lib/masterdata/mutate";
 import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
+import { CUSTOMER_LIST } from "@/lib/customers/list";
 
 const PATH = "/customers";
 
@@ -39,7 +40,8 @@ export async function saveCustomer(_prev: FormState, form: FormData): Promise<Fo
   }
 
   revalidatePath(PATH);
-  redirect(savedRecordHref(form.get("returnTo"), PATH, result.id));
+  // The list opens on a tab that holds the saved record (m8: a new driver is Pre-hire, the list opened on Active).
+  redirect(savedRecordHref(form.get("returnTo"), PATH, result.id, { spec: CUSTOMER_LIST, row: parsed.value, created: id === null || id === "" }));
 }
 
 /** Archive (`archived` true) or restore a customer. Restoring is refused while another live customer has its MC number. */

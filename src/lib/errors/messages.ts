@@ -6,7 +6,8 @@ const MESSAGES: Record<string, string> = {
   unauthenticated: "Your session has ended. Sign in again.",
   session_unavailable: "We could not check your session right now. Try again in a moment.",
   forbidden: "You don't have access to this.",
-  no_room: "You are not in a company yet. Ask your admin for an invite.",
+  // True for a person never invited, deactivated, or whose company was archived (fix round 1, ruling 2; as the no-room page).
+  no_room: "You have no active company. Ask your company's admin for access.",
   not_found: "This record no longer exists.",
   invalid_input: "Some fields are not valid. Check them and try again.",
   stale_record: "Someone else changed this record. Reload it and try again.",
@@ -18,6 +19,8 @@ const MESSAGES: Record<string, string> = {
   last_owner: "A company needs at least one active owner.",
   grant_ceiling: "You can only give access you have yourself.",
   self_demote: "You can't reduce your own access.",
+  // Fix round 1, ruling 4: one's own module rights are locked (the form says the same).
+  self_rights: "You can't change your own rights.",
   link_expired: "This link has expired. Ask your admin for a new one.",
   save_failed: "We could not save that. Try again.",
   // Team and company settings (Task 7).
@@ -53,7 +56,7 @@ const MESSAGES: Record<string, string> = {
   invalid: "Check this value.",
   invalid_state: "Use a 2-letter US state code.",
   invalid_email: "Enter a valid email.",
-  invalid_phone: "Enter a 10-digit US phone number.",
+  invalid_phone: "Enter a valid US phone number, like 312-555-0100.",
   invalid_zip: "Use a 5-digit ZIP or ZIP+4.",
   invalid_vin: "A VIN has 17 letters and digits, without I, O or Q.",
   invalid_date: "Enter a real date.",

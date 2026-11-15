@@ -115,11 +115,11 @@ describe("the hand-written forms post the room", () => {
   });
 
   it("invite and member forms", () => {
-    const invite = inRoom(<InviteForm rows={rows} allowed={allowed} closeHref="/settings/team" platform={false} />);
+    const invite = inRoom(<InviteForm rows={rows} allowed={allowed} closeHref="/settings/team" platform={false} ownerAllowed />);
     expect(posted(invite.container.querySelector("form"))).toBe(ROOM);
     invite.unmount();
     const member = inRoom(
-      <MemberForm member={{ id: "m1", title: null, isOwner: false, moduleAccess: {}, updatedAt: "v" }} rows={rows} allowed={allowed} ownerChoice="edit" locked={null} closeHref="/settings/team" />,
+      <MemberForm member={{ id: "m1", title: null, isOwner: false, moduleAccess: {}, updatedAt: "v" }} rows={rows} allowed={allowed} ownerChoice="edit" self={false} locked={null} closeHref="/settings/team" />,
     );
     expect(posted(member.container.querySelector("form"))).toBe(ROOM);
   });
