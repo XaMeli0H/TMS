@@ -19,6 +19,7 @@ import { equipmentTypeText, TRAILER_FIELDS, TRAILER_STATUSES, TRAILERS_TABLE } f
 import { OWNERSHIP_OPTIONS } from "@/lib/trucks/model";
 import type { Trailer } from "@/types/database";
 import { TrailerForm } from "./trailer-form";
+import { SafetyPapers } from "@/components/safety/compliance-section"; // Safety (Phase 7)
 
 /** One trailer of the active room (RLS permitting), or null: a trailer of another room is not found. */
 async function loadTrailer(id: string, organizationId: string): Promise<Trailer | null> {
@@ -88,6 +89,8 @@ export async function renderTrailerDetail(id: string, c: DetailCtx): Promise<Rea
           ]}
         />
       </DetailSection>
+      {/* Safety (Phase 7): the trailer's Safety papers and their dialog. */}
+      <SafetyPapers owner={{ type: "trailer", id: t.id, name: t.unit_number }} c={c} archived={archived} />
       <UnitDriverSections
         organizationId={c.organizationId}
         type="trailer"

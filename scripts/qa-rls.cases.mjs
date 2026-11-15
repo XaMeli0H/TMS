@@ -37,6 +37,10 @@ export const OWNER_RIGHTS_VIEWS = {
   invoice_list: { reason: "an accounting viewer needs each invoice's load version and billing status without loads:view; gated on module_org_ids('accounting')", qaCase: "invoiceViewsCase" },
   accounting_ready_list: { reason: "the Ready to bill tab reads loads, customers, stops, charges and PODs for an accounting viewer without those modules; gated on module_org_ids('accounting')", qaCase: "invoiceViewsCase" },
   load_invoice_summary: { reason: "a loads viewer sees a load's invoice number, state and dates on the card without accounting:view; gated on module_org_ids('loads')", qaCase: "invoiceViewsCase" },
+  // ── Safety (Phase 7) ──
+  compliance_expirations: { reason: "a safety viewer sees every dated paper with its driver's or unit's name without the drivers, trucks or trailers right; gated on module_org_ids('safety')", qaCase: "safetyViewsCase" },
+  accident_list: { reason: "a safety viewer sees an accident's driver, units and load by name without those modules' rights; gated on module_org_ids('safety')", qaCase: "safetyViewsCase" },
+  // ── end Safety ──
 };
 
 export const CASES = [
@@ -175,6 +179,14 @@ export const CASES = [
   // ── Phase 6 Task 1: the report functions (no table of their own; the loads they read are swept with loads) ──
   { table: "report_summary, report_breakdown, report_trend", module: "reports", custom: reportsCase },
   // ── end Phase 6 Task 1 ──
+  // ── Safety (Phase 7) Task 1: compliance items, accidents, their views, the crew's papers on loads ──
+  // Last: sweep() walks the cases in reverse, so items and accidents go before drivers, units and loads.
+  { table: "compliance_items", module: "safety", prepare: loadFixtures, insertRow: complianceItemRow, patch: { note: "qa" } },
+  { table: "accidents", module: "safety", prepare: loadFixtures, insertRow: accidentRow, patch: { notes: "qa" } },
+  { table: "compliance_items", module: "safety", custom: safetyRulesCase, sweep: true },
+  { table: "accidents", module: "safety", custom: safetyViewsCase, sweep: true },
+  { table: "compliance_items", module: "safety", custom: safetyCrewPapersCase },
+  // ── end Safety ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -557,6 +569,9 @@ const AUDIT_FAMILIES = [
   { entity: "invoice", action: "mark_paid", module: "accounting" },
   { entity: "invoice", action: "void", module: "accounting" },
   { entity: "accounting_settings", action: "update", module: "admin" },
+  // Safety (Phase 7): src/lib/actions/safety.ts.
+  { entity: "compliance_item", action: "update", module: "safety" },
+  { entity: "accident", action: "close", module: "safety" },
 ];
 /** A refusal whose message is exactly the stable code `want`. */
 function auditRefused(res, want) {
@@ -3441,11 +3456,16 @@ async function loadWorkflowCase(ctx) {
     try {
       const o = ltOk(await u.viewerA.db.rpc("load_form_options", { p_org: A }));
       const keys = (x) => Object.keys(x).sort().join(",");
+      // Keys later phases add to every driver, truck and trailer option, each phase its own line.
+      const added = [
+        "compliance_expired", // Safety (Phase 7)
+      ];
+      const want = (base) => [...base.split(","), ...added].sort().join(",");
       if (o.drivers.find((x) => x.id === d)?.status !== "suspended" || o.trucks.find((x) => x.id === t)?.status !== "needs_repair" || o.trailers.find((x) => x.id === r)?.status !== "out_of_service") throw new Error("status missing");
       if (o.drivers.find((x) => x.id === fx.drivers[0])?.status !== "active") throw new Error("active driver");
-      if (keys(o.drivers[0]) !== "busy,driver_number,expired,id,name,status,trailer_id,truck_id") throw new Error(`driver keys ${keys(o.drivers[0])}`);
-      if (keys(o.trucks[0]) !== "busy,expired,holder_name,id,last_drop,status,unit_number") throw new Error(`truck keys ${keys(o.trucks[0])}`);
-      if (keys(o.trailers[0]) !== "busy,expired,holder_name,id,status,unit_number") throw new Error(`trailer keys ${keys(o.trailers[0])}`);
+      if (keys(o.drivers[0]) !== want("busy,driver_number,expired,id,name,status,trailer_id,truck_id")) throw new Error(`driver keys ${keys(o.drivers[0])}`);
+      if (keys(o.trucks[0]) !== want("busy,expired,holder_name,id,last_drop,status,unit_number")) throw new Error(`truck keys ${keys(o.trucks[0])}`);
+      if (keys(o.trailers[0]) !== want("busy,expired,holder_name,id,status,unit_number")) throw new Error(`trailer keys ${keys(o.trailers[0])}`);
     } finally {
       await svc.from("drivers").delete().eq("id", d);
       await svc.from("trucks").delete().eq("id", t);
@@ -6414,3 +6434,157 @@ async function reportsCase(ctx) {
   }
 }
 // ── end Phase 6 Task 1 ──
+
+// ── Safety (Phase 7) ────────────────────────────────────────────────────────
+// compliance_items and accidents are plain room tables of the safety module
+// (generic matrix above); these cases prove what the matrix cannot: the item's
+// rules, the two owner-rights views' gate, and the crew's papers on loads
+// (crew_compliance through load_list and load_form_options).
+
+/** A Safety paper of the room's fixture driver: `other` (named), so the owner may add several. */
+function complianceItemRow(orgId) {
+  return { organization_id: orgId, owner_type: "driver", driver_id: loadFx[orgId].driver, kind: "other", title: "QA paper", expires_on: "2030-01-01" };
+}
+
+function accidentRow(orgId) {
+  return { organization_id: orgId, occurred_at: "2026-01-02T10:00:00Z", description: "QA accident", driver_id: loadFx[orgId].driver };
+}
+
+async function safetyRulesCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const { denied, ok, count } = ctx.expect;
+  await loadFixtures(ctx);
+  const fx = loadFx[A];
+  const item = (extra) => ({ organization_id: A, owner_type: "driver", driver_id: fx.driver, expires_on: "2030-06-01", ...extra });
+  await check("an item cannot name another room's driver (composite key)", async () =>
+    denied(await u.ownerA.db.from("compliance_items").insert(item({ driver_id: loadFx[B].driver, kind: "mvr" })), ["23503"]));
+  await check("one live item per owner and kind: a second MVR is refused, after archiving the first it is not", async () => {
+    const first = loadMust(await u.ownerA.db.from("compliance_items").insert(item({ kind: "mvr" })).select("id").single(), "first MVR");
+    denied(await u.ownerA.db.from("compliance_items").insert(item({ kind: "mvr" })), ["23505"]);
+    count(await u.ownerA.db.from("compliance_items").update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", first.id), 1);
+    ok(await u.ownerA.db.from("compliance_items").insert(item({ kind: "mvr" })));
+  });
+  await check("a unit's paper on a driver, a driver's on a truck and an unnamed other are refused", async () => {
+    denied(await u.ownerA.db.from("compliance_items").insert(item({ kind: "insurance" })), ["23514"]);
+    denied(await u.ownerA.db.from("compliance_items").insert({ organization_id: A, owner_type: "truck", truck_id: fx.truck, kind: "mvr", expires_on: "2030-01-01" }), ["23514"]);
+    denied(await u.ownerA.db.from("compliance_items").insert({ organization_id: A, owner_type: "truck", truck_id: fx.truck, kind: "other", expires_on: "2030-01-01" }), ["23514"]);
+  });
+  await check("an item's owner is fixed: the owner cannot move it to another driver or type", async () => {
+    const row = loadMust(await svc.from("compliance_items").insert(item({ kind: "drug_test" })).select("id").single(), "drug test");
+    denied(await u.ownerA.db.from("compliance_items").update({ driver_id: fx.driver }).eq("id", row.id));
+    denied(await u.ownerA.db.from("compliance_items").update({ owner_type: "truck" }).eq("id", row.id));
+  });
+  try {
+    await setMemberAAccess(ctx, { safety: "view", drivers: "edit" });
+    await check("a safety viewer (with drivers edit) cannot add or change a paper or an accident", async () => {
+      denied(await u.memberA.db.from("compliance_items").insert(item({ kind: "annual_review" })));
+      denied(await u.memberA.db.from("accidents").insert({ organization_id: A, occurred_at: "2026-01-02T10:00:00Z", description: "x" }));
+    });
+    await setMemberAAccess(ctx, { safety: "edit" });
+    await check("a safety editor without the drivers right adds a paper and closes an accident", async () => {
+      ok(await u.memberA.db.from("compliance_items").insert(item({ kind: "annual_review" })));
+      const acc = loadMust(await u.memberA.db.from("accidents").insert({ organization_id: A, occurred_at: "2026-01-02T10:00:00Z", description: "QA close" }).select("id").single(), "accident");
+      denied(await u.memberA.db.from("accidents").update({ status: "closed" }).eq("id", acc.id), ["23514"]);
+      count(await u.memberA.db.from("accidents").update({ status: "closed", closed_at: new Date().toISOString(), closing_note: "qa" }, { count: "exact" }).eq("id", acc.id), 1);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+}
+
+async function safetyViewsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { rows, none } = ctx.expect;
+  const one = async (T, row) => loadMust(await svc.from(T).insert(row).select("id").single(), T).id;
+  const tag = Math.random().toString(16).slice(2, 8).toUpperCase();
+  const driver = await one("drivers", { organization_id: A, driver_number: `QA-SV${tag}`, first_name: "Quinn", last_name: `Safety ${tag}`, cdl_expires_on: "2026-01-01", status: "active" });
+  const gone = await one("drivers", { organization_id: A, driver_number: `QA-SG${tag}`, first_name: "Gone", last_name: `Driver ${tag}`, cdl_expires_on: "2026-01-01", status: "terminated", terminated_on: "2026-01-01" });
+  const truck = await one("trucks", { organization_id: A, unit_number: `QA-SV${tag}`, registration_expires_on: "2027-01-01" });
+  const parked = await one("trucks", { organization_id: A, unit_number: `QA-SP${tag}`, registration_expires_on: "2027-01-01", archived_at: new Date().toISOString() });
+  const itemId = await one("compliance_items", { organization_id: A, owner_type: "truck", truck_id: truck, kind: "insurance", expires_on: "2026-12-01", note: "QA policy" });
+  await one("compliance_items", { organization_id: A, owner_type: "driver", driver_id: gone, kind: "mvr", expires_on: "2026-12-01" });
+  const accident = await one("accidents", { organization_id: A, occurred_at: "2026-02-03T15:00:00Z", description: "QA view", driver_id: driver, truck_id: truck });
+  const mine = (db) => db.from("compliance_expirations").select("id, source, item_id, owner_type, owner_id, owner_name, kind, expires_on").eq("organization_id", A).in("owner_id", [driver, gone, truck, parked]);
+  try {
+    await setMemberAAccess(ctx, { safety: "view" });
+    await check("a safety viewer without fleet rights reads the papers of live drivers and units, with their names", async () => {
+      rows(await u.memberA.db.from("drivers").select("id").eq("organization_id", A), 0);
+      const r = loadMust(await mine(u.memberA.db), "expirations");
+      const got = r.map((x) => `${x.owner_name}:${x.kind}:${x.source}`).sort();
+      const want = [`QA-SV${tag}:insurance:item`, `QA-SV${tag}:registration:record`, `Quinn Safety ${tag}:cdl:record`].sort();
+      if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+      if (r.find((x) => x.source === "item").item_id !== itemId) throw new Error("item id");
+    });
+    await check("a safety viewer reads the accident with the driver's and truck's names", async () => {
+      const r = loadMust(await u.memberA.db.from("accident_list").select("driver_name, truck_unit").eq("organization_id", A).eq("id", accident).single(), "accident_list");
+      if (r.driver_name !== `Quinn Safety ${tag}` || r.truck_unit !== `QA-SV${tag}`) throw new Error(JSON.stringify(r));
+    });
+    await setMemberAAccess(ctx, { drivers: "edit", trucks: "edit", loads: "edit" });
+    await check("a member without the safety right reads neither view", async () => {
+      rows(await mine(u.memberA.db), 0);
+      rows(await u.memberA.db.from("accident_list").select("id").eq("organization_id", A), 0);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+  await check("another room's owner and anon read nothing of room A", async () => {
+    rows(await mine(u.ownerB.db), 0);
+    rows(await u.ownerB.db.from("accident_list").select("id").eq("id", accident), 0);
+    rows(await u.ownerB.db.from("compliance_expirations").select("id").eq("organization_id", A), 0);
+    none(await anon.from("compliance_expirations").select("id"));
+    none(await anon.from("accident_list").select("id"));
+  });
+  await check("the views cannot be written", async () => {
+    ctx.expect.denied(await u.ownerA.db.from("accident_list").update({ description: "x" }).eq("id", accident), ["42501", "55000"]);
+  });
+  await check("the platform admin reads room A's views", async () => {
+    ctx.expect.atLeast(await mine(u.platform.db), 1);
+  });
+  void B;
+}
+
+async function safetyCrewPapersCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  await loadFixtures(ctx);
+  const fx = loadFx[A];
+  const one = async (row) => loadMust(await svc.from("compliance_items").insert(row).select("id").single(), "item").id;
+  const expired = await one({ organization_id: A, owner_type: "driver", driver_id: fx.driver, kind: "clearinghouse_query", expires_on: "2020-01-01" });
+  const later = await one({ organization_id: A, owner_type: "trailer", trailer_id: fx.trailer, kind: "permit", expires_on: "2099-01-01" });
+  loadMust(await svc.from("loads").update({ driver_id: fx.driver, trailer_id: fx.trailer }).eq("id", fx.load).select("id").single(), "crew the load");
+  const kinds = (list) => (Array.isArray(list) ? list.map((x) => `${x.kind}:${x.expires_on ?? ""}`) : list);
+  try {
+    await setMemberAAccess(ctx, { loads: "view" });
+    await check("a loads viewer without safety reads the crew's Safety papers on the load card (load_list)", async () => {
+      const row = loadMust(await u.memberA.db.from("load_list").select("driver_compliance, truck_compliance, trailer_compliance").eq("organization_id", A).eq("id", fx.load).single(), "load_list");
+      if (!kinds(row.driver_compliance).includes("clearinghouse_query:2020-01-01")) throw new Error(JSON.stringify(row.driver_compliance));
+      if (!kinds(row.trailer_compliance).includes("permit:2099-01-01")) throw new Error(JSON.stringify(row.trailer_compliance));
+      if (JSON.stringify(row.truck_compliance) !== "[]") throw new Error(JSON.stringify(row.truck_compliance));
+    });
+    await check("load_form_options marks the expired Safety papers only", async () => {
+      const all = loadMust(await u.memberA.db.rpc("load_form_options", { p_org: A }), "options");
+      const d = all.drivers.find((x) => x.id === fx.driver);
+      const r = all.trailers.find((x) => x.id === fx.trailer);
+      if (!d.compliance_expired.some((x) => x.kind === "clearinghouse_query")) throw new Error(JSON.stringify(d.compliance_expired));
+      if (r.compliance_expired.length !== 0) throw new Error(JSON.stringify(r.compliance_expired));
+    });
+    await setMemberAAccess(ctx, {});
+    await check("crew_compliance answers [] to a member with neither loads nor safety, and to another room's owner", async () => {
+      ctx.expect.equals({ data: JSON.stringify(loadMust(await u.memberA.db.rpc("crew_compliance", { p_org: A, p_owner_type: "driver", p_owner_id: fx.driver }), "rpc")), error: null }, "[]");
+      ctx.expect.equals({ data: JSON.stringify(loadMust(await u.ownerB.db.rpc("crew_compliance", { p_org: A, p_owner_type: "driver", p_owner_id: fx.driver }), "rpc")), error: null }, "[]");
+    });
+    await setMemberAAccess(ctx, { safety: "view" });
+    await check("crew_compliance answers a safety viewer; an archived item leaves it", async () => {
+      const got = loadMust(await u.memberA.db.rpc("crew_compliance", { p_org: A, p_owner_type: "driver", p_owner_id: fx.driver }), "rpc");
+      if (!kinds(got).includes("clearinghouse_query:2020-01-01")) throw new Error(JSON.stringify(got));
+      loadMust(await svc.from("compliance_items").update({ archived_at: new Date().toISOString() }).eq("id", expired).select("id").single(), "archive");
+      const after = loadMust(await u.memberA.db.rpc("crew_compliance", { p_org: A, p_owner_type: "driver", p_owner_id: fx.driver }), "rpc");
+      if (kinds(after).includes("clearinghouse_query:2020-01-01")) throw new Error(JSON.stringify(after));
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    await svc.from("loads").update({ driver_id: null, trailer_id: null }).eq("id", fx.load);
+    await svc.from("compliance_items").delete().in("id", [expired, later]);
+  }
+  void B;
+}
+// ── end Safety ──

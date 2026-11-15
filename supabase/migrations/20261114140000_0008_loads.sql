@@ -502,6 +502,25 @@ grant all on table public.loads, public.load_stops, public.load_charges, public.
 -- filter is evaluated before the where clause. Columns are listed one by one:
 -- nothing of a joined table is exposed beyond the named columns.
 
+-- ── Safety (Phase 7, migration 0012) ──
+-- The crew's dated papers of the Safety module (compliance_items), for the
+-- load card's warnings and the pickers' marks: [{kind, title, expires_on}] of
+-- the live items of one driver, truck or trailer. compliance_items comes in
+-- 0012, which replaces this body with the real one (same signature, so
+-- load_list and load_form_options below keep calling it); until then: none.
+create or replace function public.crew_compliance(p_org uuid, p_owner_type text, p_owner_id uuid)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select '[]'::jsonb;
+$$;
+revoke all on function public.crew_compliance(uuid, text, uuid) from public, anon, authenticated;
+grant execute on function public.crew_compliance(uuid, text, uuid) to authenticated, service_role;
+-- ── end Safety ──
+
 create view public.load_list with (security_invoker = false, security_barrier = true) as
 select
   l.id,
@@ -621,7 +640,12 @@ select
                 when pg_catalog.bool_or(dd.review_status = 'pending') then 'pending' end
       from public.load_documents dd
      where dd.load_id = l.id and dd.organization_id = l.organization_id and dd.kind = 'pod' and dd.archived_at is null
-  ), 'none') as pod_state
+  ), 'none') as pod_state,
+  -- ── Safety (Phase 7): the crew's Safety papers (crew_compliance above), card only (never LOAD_LIST_COLUMNS) ──
+  public.crew_compliance(l.organization_id, 'driver', l.driver_id) as driver_compliance,
+  public.crew_compliance(l.organization_id, 'truck', l.truck_id) as truck_compliance,
+  public.crew_compliance(l.organization_id, 'trailer', l.trailer_id) as trailer_compliance
+  -- ── end Safety ──
 from public.loads l
 join public.customers c
   on c.organization_id = l.organization_id and c.id = l.customer_id
@@ -2378,6 +2402,11 @@ begin
                'expired', pg_catalog.to_jsonb(pg_catalog.array_remove(array[
                             case when d.cdl_expires_on < v_today then 'cdl' end,
                             case when d.medical_card_expires_on < v_today then 'medical_card' end], null)),
+               -- Safety (Phase 7): the Safety papers past their date today, [{kind, title}] (crew_compliance).
+               'compliance_expired', (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('kind', e ->> 'kind', 'title', e -> 'title')
+                                                                          order by e ->> 'expires_on', e ->> 'kind'), '[]'::jsonb)
+                                        from pg_catalog.jsonb_array_elements(public.crew_compliance(p_org, 'driver', d.id)) e
+                                       where (e ->> 'expires_on')::date < v_today),
                'busy', coalesce((select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', o.id, 'load_number', o.load_number, 'status', o.status)
                                           order by (o.status = 'assigned'), o.load_number)
                                    from public.loads o
@@ -2397,6 +2426,11 @@ begin
                'expired', pg_catalog.to_jsonb(pg_catalog.array_remove(array[
                             case when t.annual_inspection_expires_on < v_today then 'inspection' end,
                             case when t.registration_expires_on < v_today then 'registration' end], null)),
+               -- Safety (Phase 7): the Safety papers past their date today, [{kind, title}] (crew_compliance).
+               'compliance_expired', (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('kind', e ->> 'kind', 'title', e -> 'title')
+                                                                          order by e ->> 'expires_on', e ->> 'kind'), '[]'::jsonb)
+                                        from pg_catalog.jsonb_array_elements(public.crew_compliance(p_org, 'truck', t.id)) e
+                                       where (e ->> 'expires_on')::date < v_today),
                'busy', coalesce((select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', o.id, 'load_number', o.load_number, 'status', o.status)
                                           order by (o.status = 'assigned'), o.load_number)
                                    from public.loads o
@@ -2428,6 +2462,11 @@ begin
                'expired', pg_catalog.to_jsonb(pg_catalog.array_remove(array[
                             case when r.annual_inspection_expires_on < v_today then 'inspection' end,
                             case when r.registration_expires_on < v_today then 'registration' end], null)),
+               -- Safety (Phase 7): the Safety papers past their date today, [{kind, title}] (crew_compliance).
+               'compliance_expired', (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('kind', e ->> 'kind', 'title', e -> 'title')
+                                                                          order by e ->> 'expires_on', e ->> 'kind'), '[]'::jsonb)
+                                        from pg_catalog.jsonb_array_elements(public.crew_compliance(p_org, 'trailer', r.id)) e
+                                       where (e ->> 'expires_on')::date < v_today),
                'busy', coalesce((select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', o.id, 'load_number', o.load_number, 'status', o.status)
                                           order by (o.status = 'assigned'), o.load_number)
                                    from public.loads o

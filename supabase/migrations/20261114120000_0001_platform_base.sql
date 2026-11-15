@@ -564,6 +564,14 @@ as $$
       -- src/lib/actions/telematics.ts: assertModule("admin", "edit")
       ('telematics_connection', 'create', 'admin', 'edit'), ('telematics_connection', 'update', 'admin', 'edit'),
       ('telematics_connection', 'test', 'admin', 'edit'), ('telematics_connection', 'sync', 'admin', 'edit'),
+      -- ── Safety (Phase 7) ── src/lib/actions/safety.ts behind assertModule("safety", "edit"):
+      -- saveComplianceItem, archiveComplianceItem; saveAccident, closeAccident, reopenAccident, setAccidentArchived
+      ('compliance_item', 'create', 'safety', 'edit'), ('compliance_item', 'update', 'safety', 'edit'),
+      ('compliance_item', 'archive', 'safety', 'edit'), ('compliance_item', 'restore', 'safety', 'edit'),
+      ('accident', 'create', 'safety', 'edit'), ('accident', 'update', 'safety', 'edit'),
+      ('accident', 'close', 'safety', 'edit'), ('accident', 'reopen', 'safety', 'edit'),
+      ('accident', 'archive', 'safety', 'edit'), ('accident', 'restore', 'safety', 'edit'),
+      -- ── end Safety ──
       -- src/lib/actions/accounting.ts (Phase 5): createInvoice, markInvoicePaid and voidInvoice behind
       -- assertModule("accounting", "edit"); saveAccountingSettings behind assertModule("admin", "edit")
       ('invoice', 'create', 'accounting', 'edit'), ('invoice', 'mark_paid', 'accounting', 'edit'),
