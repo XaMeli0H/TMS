@@ -89,15 +89,18 @@ export const LOAD_LIST: ListSpec = {
     customer: { column: "customer_id" },
     status: { column: "status" },
     pickup: { column: "first_pickup_at" },
+    // Phase 6: the Reports screen's rows lead to the Delivered tab with the period's delivery days.
+    delivered: { column: "delivered_at" },
   },
 };
 
-/** The grid's filters: the room's active members as dispatchers, the customers its live loads refer to, every status, a pickup date range. */
+/** The grid's filters: the room's active members as dispatchers, the customers its live loads refer to, every status, pickup and delivery date ranges. */
 export function loadFilterDefs(o: { members: { id: string; name: string }[]; customers: { id: string; name: string }[] }): FilterDef[] {
   return [
     { key: "dispatcher", label: "Dispatcher", type: "enum", options: o.members.map((m) => ({ value: m.id, label: m.name })) },
     { key: "customer", label: "Customer", type: "enum", options: o.customers.map((c) => ({ value: c.id, label: c.name })) },
     { key: "status", label: "Status", type: "enum", options: LOAD_STATUSES.map((s) => ({ value: s.value, label: s.label })) },
     { key: "pickup", label: "Pickup", type: "date" },
+    { key: "delivered", label: "Delivered", type: "date" },
   ];
 }

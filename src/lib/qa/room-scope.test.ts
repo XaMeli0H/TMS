@@ -150,6 +150,12 @@ const ROOM_FUNCTIONS = new Set<string>([
   "invoice_create",
   "invoice_mark_paid",
   "invoice_void",
+  // ── Phase 6 Task 1 ──
+  "report_period",
+  "report_loads",
+  "report_summary",
+  "report_breakdown",
+  "report_trend",
 ]);
 /** The parameter names a room function takes its room by. */
 const ROOM_PARAMS = new Set(["p_org", "p_organization_id"]);

@@ -773,3 +773,45 @@ export type LoadInvoiceSummary = {
   created_at: string;
 };
 // ── end Phase 5 Tasks 1–3 ──
+
+// ── Phase 6 Task 1: reports (migration 0011) ──
+
+/** The one row of report_summary(p_org, p_from, p_to): integers only (cents, tenths of a mile, counts). */
+export type ReportSummaryRow = {
+  loads: number;
+  revenue_cents: number;
+  linehaul_cents: number;
+  /** Loaded miles × 10 of the loads that have them. */
+  loaded_tenths: number;
+  /** Loads with loaded miles above zero, and their revenue (the rate per mile's numerator). */
+  miles_loads: number;
+  miles_revenue_cents: number;
+  /** Empty and loaded miles × 10 of the loads that have both, and how many such loads. */
+  empty_tenths: number;
+  empty_base_loaded_tenths: number;
+  empty_known: number;
+  /** Loads that arrived at their last delivery by the window's end, and loads with both times. */
+  on_time: number;
+  on_time_known: number;
+  /** Cancelled, not archived loads with charges above zero, cancelled in the period. */
+  cancelled_loads: number;
+  cancelled_cents: number;
+};
+
+export type ReportBy = "customer" | "driver" | "dispatcher" | "truck";
+
+/** A row of report_breakdown(p_org, p_from, p_to, p_by). `key` is null for loads without a driver, dispatcher or truck. */
+export type ReportBreakdownRow = {
+  key: string | null;
+  name: string | null;
+  loads: number;
+  revenue_cents: number;
+  loaded_tenths: number;
+  miles_revenue_cents: number;
+  on_time: number;
+  on_time_known: number;
+};
+
+/** A row of report_trend: a bucket (day, or week from Monday) that has loads. */
+export type ReportTrendRow = { bucket_start: string; loads: number; revenue_cents: number };
+// ── end Phase 6 Task 1 ──

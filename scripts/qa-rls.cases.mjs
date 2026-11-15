@@ -172,6 +172,9 @@ export const CASES = [
   { table: "invoices", module: "accounting", custom: invoiceFunctionsCase, sweep: true },
   { table: "invoice_lines", module: "accounting", custom: invoiceViewsCase, sweep: true },
   // ── end Phase 5 Task 1 ──
+  // ── Phase 6 Task 1: the report functions (no table of their own; the loads they read are swept with loads) ──
+  { table: "report_summary, report_breakdown, report_trend", module: "reports", custom: reportsCase },
+  // ── end Phase 6 Task 1 ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -6276,3 +6279,138 @@ async function invoiceViewsCase(ctx) {
   }
 }
 // ── end Phase 5 Task 1 ──
+
+// ── Phase 6 Task 1: the report functions (migration 0011) ──
+// They read room A's delivered loads of a period as integers. The loads here
+// are delivered through the functions, then dated in January 2031 with the
+// service key (no other case delivers loads then), so the sums are exact:
+// L1 at 2031-01-15 05:59:59Z (Jan 14 23:59:59 in Chicago, 00:59:59 Jan 15 in
+// New York), L2 at 06:00:00Z (Jan 15 00:00 in Chicago). Rooms are in
+// America/Chicago (the default).
+
+const repCall = (db, fn, org, from, to, extra = {}) => db.rpc(fn, { p_org: org, p_from: from, p_to: to, ...extra });
+const repSummary = async (db, org, from, to) => {
+  const r = await repCall(db, "report_summary", org, from, to);
+  if (r.error) throw new Error(`report_summary: ${r.error.code} ${r.error.message}`);
+  return r.data[0];
+};
+function repSame(got, want, what) {
+  const g = Object.fromEntries(Object.keys(want).map((k) => [k, got?.[k]]));
+  if (JSON.stringify(g) !== JSON.stringify(want)) throw new Error(`${what}: expected ${JSON.stringify(want)}, got ${JSON.stringify(g)}`);
+}
+
+async function reportsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied } = ctx.expect;
+  const owner = u.ownerA.db;
+  const set = async (T, id, patch, what) => loadMust(await svc.from(T).update(patch).eq("id", id).select("id").single(), what);
+  const lastDelivery = async (id) => (await ltStops(ctx, id)).filter((s) => s.stop_type === "delivery").at(-1);
+
+  // L1: on time (arrival = window end), 500.5 loaded and 40.0 empty miles; L2: a minute late, 250.0 loaded, no empty miles.
+  const l1 = await accDelivered(ctx, { ready: false });
+  const l2 = await accDelivered(ctx, { ready: false });
+  await set("loads", l1, { delivered_at: "2031-01-15T05:59:59Z", loaded_mi: 500.5, empty_mi: 40 }, "date L1");
+  await set("loads", l2, { delivered_at: "2031-01-15T06:00:00Z", loaded_mi: 250, empty_mi: null }, "date L2");
+  await set("load_stops", (await lastDelivery(l1)).id, { appointment_end: "2031-01-14T22:00:00Z", arrived_at: "2031-01-14T22:00:00Z", departed_at: "2031-01-14T23:00:00Z" }, "L1 stop");
+  await set("load_stops", (await lastDelivery(l2)).id, { appointment_end: "2031-01-14T22:00:00Z", arrived_at: "2031-01-14T22:01:00Z", departed_at: "2031-01-14T23:00:00Z" }, "L2 stop");
+  // Not loads of the period: an archived delivered one; room B's delivered one the same day.
+  const archived = await accDelivered(ctx, { ready: false });
+  await set("loads", archived, { delivered_at: "2031-01-15T12:00:00Z", archived_at: new Date().toISOString() }, "archive");
+  const inB = await accDelivered(ctx, { org: B, db: u.ownerB.db, ready: false });
+  await set("loads", inB, { delivered_at: "2031-01-15T12:00:00Z", loaded_mi: 900 }, "date B's load");
+  // Cancelled on Jan 15: one with a $150.00 charge (counted on its own line), one with a zero charge (not counted).
+  const tonu = await ltNew(ctx, { charges: [{ id: null, kind: "misc", amount_cents: 15000, description: "Truck order not used" }] });
+  ltOk(await ltCancel(ctx, tonu), "cancel TONU");
+  await set("loads", tonu, { cancelled_at: "2031-01-15T15:00:00Z" }, "date TONU");
+  const free = await ltNew(ctx, { charges: [{ id: null, kind: "misc", amount_cents: 0, description: null }] });
+  ltOk(await ltCancel(ctx, free), "cancel free");
+  await set("loads", free, { cancelled_at: "2031-01-15T15:00:00Z" }, "date free");
+
+  const fx = await ltFixtures(ctx);
+  const oneDay = { loads: 1, revenue_cents: 280050, linehaul_cents: 250000, loaded_tenths: 2500, miles_loads: 1, miles_revenue_cents: 280050,
+    empty_tenths: 0, empty_base_loaded_tenths: 0, empty_known: 0, on_time: 0, on_time_known: 1, cancelled_loads: 1, cancelled_cents: 15000 };
+  const twoDays = { loads: 2, revenue_cents: 560100, linehaul_cents: 500000, loaded_tenths: 7505, miles_loads: 2, miles_revenue_cents: 560100,
+    empty_tenths: 400, empty_base_loaded_tenths: 5005, empty_known: 1, on_time: 1, on_time_known: 2, cancelled_loads: 1, cancelled_cents: 15000 };
+  try {
+    await check("report_summary: the day's delivered loads in the room's zone, exact cents and tenths; archived and room B's loads left out; cancelled with charges apart", async () => {
+      repSame(await repSummary(owner, A, "2031-01-15", "2031-01-15"), oneDay, "Jan 15");
+      repSame(await repSummary(owner, A, "2031-01-14", "2031-01-14"), { loads: 1, revenue_cents: 280050, loaded_tenths: 5005, empty_tenths: 400, on_time: 1, on_time_known: 1, cancelled_loads: 0 }, "Jan 14");
+      repSame(await repSummary(owner, A, "2031-01-14", "2031-01-15"), twoDays, "Jan 14–15");
+      repSame(await repSummary(owner, A, "2031-01-16", "2031-01-31"), { loads: 0, revenue_cents: 0, loaded_tenths: 0, on_time_known: 0, cancelled_loads: 0, cancelled_cents: 0 }, "after");
+      repSame(await repSummary(u.ownerB.db, B, "2031-01-15", "2031-01-15"), { loads: 1, revenue_cents: 280050, loaded_tenths: 9000 }, "room B's own");
+    });
+
+    await check("a reversed range is read the right way round; 400 days pass, 401 are period_too_long; a missing date is period_invalid", async () => {
+      repSame(await repSummary(owner, A, "2031-01-15", "2031-01-14"), twoDays, "reversed");
+      ltOk(await repCall(owner, "report_summary", A, "2030-01-01", "2031-02-04"), "400 days");
+      ltRefused(await repCall(owner, "report_summary", A, "2030-01-01", "2031-02-05"), "period_too_long");
+      ltRefused(await repCall(owner, "report_trend", A, "2031-02-05", "2030-01-01", { p_bucket: "week" }), "period_too_long");
+      ltRefused(await repCall(owner, "report_summary", A, null, "2031-01-15"), "period_invalid");
+      ltRefused(await repCall(owner, "report_breakdown", A, "2031-01-14", "2031-01-15", { p_by: "route" }), "invalid_choice");
+      ltRefused(await repCall(owner, "report_trend", A, "2031-01-14", "2031-01-15", { p_bucket: "month" }), "invalid_choice");
+    });
+
+    await check("the day boundary follows the room's zone: in New York L1 (00:59:59 Jan 15) is a load of Jan 15", async () => {
+      await set("organizations", A, { timezone: "America/New_York" }, "zone to New York");
+      try {
+        repSame(await repSummary(owner, A, "2031-01-15", "2031-01-15"), { loads: 2, revenue_cents: 560100 }, "Jan 15 in New York");
+        repSame(await repSummary(owner, A, "2031-01-14", "2031-01-14"), { loads: 0 }, "Jan 14 in New York");
+      } finally {
+        await set("organizations", A, { timezone: "America/Chicago" }, "zone back");
+      }
+    });
+
+    await check("report_breakdown: one row per customer, driver and truck; loads without a dispatcher under a null key", async () => {
+      const by = async (p_by) => ltOk(await repCall(owner, "report_breakdown", A, "2031-01-14", "2031-01-15", { p_by }), `by ${p_by}`);
+      const row = { loads: 2, revenue_cents: 560100, loaded_tenths: 7505, miles_revenue_cents: 560100, on_time: 1, on_time_known: 2 };
+      const customer = await by("customer");
+      if (customer.length !== 1 || customer[0].key !== fx.customer || customer[0].name !== "QA Harbor Feed") throw new Error(JSON.stringify(customer));
+      repSame(customer[0], row, "customer row");
+      const driver = await by("driver");
+      if (driver.length !== 1 || driver[0].key !== fx.drivers[0] || !/^Lee Brand /.test(driver[0].name)) throw new Error(JSON.stringify(driver));
+      repSame(driver[0], row, "driver row");
+      const truck = await by("truck");
+      if (truck.length !== 1 || truck[0].key !== fx.trucks[0] || !/^QA-LBT/.test(truck[0].name)) throw new Error(JSON.stringify(truck));
+      const dispatcher = await by("dispatcher");
+      if (dispatcher.length !== 1 || dispatcher[0].key !== null || dispatcher[0].name !== null) throw new Error(JSON.stringify(dispatcher));
+      repSame(dispatcher[0], row, "dispatcher row");
+    });
+
+    await check("report_trend: by day the two days; by week one bucket on its Monday (2031-01-13)", async () => {
+      const day = ltOk(await repCall(owner, "report_trend", A, "2031-01-14", "2031-01-15", { p_bucket: "day" }), "by day");
+      if (JSON.stringify(day) !== JSON.stringify([{ bucket_start: "2031-01-14", loads: 1, revenue_cents: 280050 }, { bucket_start: "2031-01-15", loads: 1, revenue_cents: 280050 }])) throw new Error(JSON.stringify(day));
+      const week = ltOk(await repCall(owner, "report_trend", A, "2031-01-01", "2031-01-31", { p_bucket: "week" }), "by week");
+      if (JSON.stringify(week) !== JSON.stringify([{ bucket_start: "2031-01-13", loads: 2, revenue_cents: 560100 }])) throw new Error(JSON.stringify(week));
+    });
+
+    await check("rights: room B's owner, a member without rights and a loads editor are forbidden in room A; anon is refused; reports view alone is enough", async () => {
+      for (const fn of ["report_summary", "report_breakdown", "report_trend"]) {
+        const extra = fn === "report_breakdown" ? { p_by: "customer" } : fn === "report_trend" ? { p_bucket: "day" } : {};
+        ltRefused(await repCall(u.ownerB.db, fn, A, "2031-01-14", "2031-01-15", extra), "forbidden");
+        ltRefused(await repCall(u.memberA.db, fn, A, "2031-01-14", "2031-01-15", extra), "forbidden");
+        denied(await repCall(anon, fn, A, "2031-01-14", "2031-01-15", extra));
+      }
+      // An unknown choice says nothing to a caller without the right.
+      ltRefused(await repCall(u.memberA.db, "report_breakdown", A, "2031-01-14", "2031-01-15", { p_by: "route" }), "forbidden");
+      await setMemberAAccess(ctx, { loads: "edit", accounting: "edit" });
+      ltRefused(await repCall(u.memberA.db, "report_summary", A, "2031-01-14", "2031-01-15"), "forbidden");
+      await setMemberAAccess(ctx, { reports: "view" });
+      repSame(await repSummary(u.memberA.db, A, "2031-01-14", "2031-01-15"), twoDays, "reports view only");
+      repSame(await repSummary(u.platform.db, A, "2031-01-14", "2031-01-15"), { loads: 2, revenue_cents: 560100 }, "platform admin");
+    });
+
+    await check("a room with Reports switched off answers nobody but the platform, the owner included", async () => {
+      const { enabled_modules } = loadMust(await svc.from("organizations").select("enabled_modules").eq("id", A).single(), "modules");
+      await set("organizations", A, { enabled_modules: enabled_modules.filter((m) => m !== "reports") }, "reports off");
+      try {
+        ltRefused(await repCall(owner, "report_summary", A, "2031-01-14", "2031-01-15"), "forbidden");
+        ltRefused(await repCall(u.memberA.db, "report_summary", A, "2031-01-14", "2031-01-15"), "forbidden");
+      } finally {
+        await set("organizations", A, { enabled_modules }, "reports back on");
+      }
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+}
+// ── end Phase 6 Task 1 ──

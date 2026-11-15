@@ -36,6 +36,11 @@ const EXTRA_PURE = [
   "src/lib/documents/card.ts",
   // Phase 4 Task 5: the driver page's client component imports the codes, the kinds and the start check.
   "src/lib/documents/driver-rules.ts",
+  // Phase 6 Task 2: the Reports screen's periods, indicators, URL state and CSV (queries.ts is server only).
+  "src/lib/reports/period.ts",
+  "src/lib/reports/metrics.ts",
+  "src/lib/reports/screen.ts",
+  "src/lib/reports/csv.ts",
 ];
 /** Files of src/lib/loads that are server-only by design. */
 const LOADS_SERVER_ONLY = new Set(["queries.ts", "totals.ts"]);

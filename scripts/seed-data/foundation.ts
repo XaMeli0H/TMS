@@ -42,9 +42,9 @@ export const DEMO_ACCOUNTS: readonly DemoAccount[] = [
       moduleAccess: { loads: EDIT, dispatch: EDIT, customers: EDIT, places: EDIT, drivers: EDIT, trucks: EDIT, trailers: EDIT },
     },
   },
-  // Phase 5: view on Accounting too (the screen and invoices, no actions).
-  { email: "accounting@demo.tms.local", fullName: "Priya Nair", membership: { room: "demo", isOwner: false, title: "Accounting", moduleAccess: { loads: VIEW, customers: VIEW, accounting: VIEW } } },
-  // Billing clerk (Phase 2): sees loads and moves their billing status, nothing else.
+  // Phase 5: view on Accounting too (the screen and invoices, no actions). Phase 6: view on Reports (the back office reads the period's money).
+  { email: "accounting@demo.tms.local", fullName: "Priya Nair", membership: { room: "demo", isOwner: false, title: "Accounting", moduleAccess: { loads: VIEW, customers: VIEW, accounting: VIEW, reports: VIEW } } },
+  // Billing clerk (Phase 2): sees loads and moves their billing status, nothing else (no Reports: the e2e's person without the right).
   { email: "billing@demo.tms.local", fullName: "Elena Marsh", membership: { room: "demo", isOwner: false, title: "Billing", moduleAccess: { loads: VIEW, accounting: EDIT } } },
   { email: "nomodules@demo.tms.local", fullName: "Sam Brennan", membership: { room: "demo", isOwner: false, title: null, moduleAccess: {} } },
   { email: "owner@other.tms.local", fullName: "Jordan Reyes", membership: { room: "other", isOwner: true, title: "Owner", moduleAccess: {} } },

@@ -94,8 +94,8 @@ All demo accounts use the password `tms-demo-2026`. It is for the local stack on
 | `admin@tms.local` | Platform admin | No room. Sees Platform › Rooms and can enter any room |
 | `owner@demo.tms.local` | Owner | Demo Carrier: owner, full access |
 | `dispatch@demo.tms.local` | Dispatcher | Demo Carrier: edit on Loads, Live map, Customers, Places, Drivers, Trucks and Trailers |
-| `accounting@demo.tms.local` | Accounting | Demo Carrier: view on Loads, Customers and Accounting (sees the Accounting screen and invoices, changes nothing) |
-| `billing@demo.tms.local` | Billing | Demo Carrier: view on Loads, edit on Accounting (billing status, invoices, payments) |
+| `accounting@demo.tms.local` | Accounting | Demo Carrier: view on Loads, Customers, Accounting and Reports (sees the Accounting screen, invoices and Reports, changes nothing) |
+| `billing@demo.tms.local` | Billing | Demo Carrier: view on Loads, edit on Accounting (billing status, invoices, payments); no Reports |
 | `nomodules@demo.tms.local` | No rights | Demo Carrier: member with no module rights |
 | `owner@other.tms.local` | Owner | Other Carrier: owner, full access |
 
