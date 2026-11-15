@@ -12,38 +12,22 @@ export type MapTheme = keyof typeof MAP_STYLES;
 
 export const MAP_ATTRIBUTION = "OpenFreeMap © OpenMapTiles Data from OpenStreetMap";
 
-/**
- * Images some layers of the base styles ask for that the styles' sprites do
- * not have: MapLibre warns "Image "circle-11" could not be loaded" for each
- * (seen on /live in the dark theme, R-6). Nothing is drawn for them anyway.
- */
-const MISSING_ICONS: readonly string[] = ["circle-11"];
-
-const icon = (k: string) => k.startsWith("icon-");
-const names = (v: unknown): boolean => (typeof v === "string" ? MISSING_ICONS.includes(v) : Array.isArray(v) ? v.some(names) : false);
+/** What answerMissingImage needs of the map (typed structurally: only live-map.tsx imports maplibre-gl). */
+export interface ImageHost {
+  hasImage(id: string): boolean;
+  addImage(id: string, image: { width: number; height: number; data: Uint8Array }): void;
+}
 
 /**
- * The base style without a request for a missing image (MapOptions and
- * setStyle `transformStyle`): a layer that also draws text loses its icon
- * properties, a layer that draws only the icon is dropped. No network: the
- * style is changed as it arrives, never fetched again.
+ * The map's "styleimagemissing" answer (R-6, fix round 1): a layer of the
+ * base style asks for an image its sprite does not have (circle-11 in the
+ * dark style), and MapLibre warns "Image … could not be loaded" unless the
+ * image is added while the event is handled. An empty 1×1 transparent image
+ * under that id draws nothing, as before, without the warning. No request;
+ * the style and every image it has are left as they are.
  */
-// Typed structurally: only live-map.tsx imports maplibre-gl (src/lib/qa/maplibre-scope.test.ts).
-export function withoutMissingIcons<S extends { layers: readonly object[] }>(_previous: unknown, next: S): S {
-  const layoutOf = (l: object): Record<string, unknown> | undefined => {
-    const v = (l as { layout?: unknown }).layout;
-    return typeof v === "object" && v !== null ? (v as Record<string, unknown>) : undefined;
-  };
-  if (!next.layers.some((l) => names(layoutOf(l)?.["icon-image"]))) return next;
-  const layers: object[] = [];
-  for (const l of next.layers) {
-    const layout = layoutOf(l);
-    if (!layout || !names(layout["icon-image"])) {
-      layers.push(l);
-      continue;
-    }
-    if (layout["text-field"] === undefined) continue;
-    layers.push({ ...l, layout: Object.fromEntries(Object.entries(layout).filter(([k]) => !icon(k))) });
-  }
-  return { ...next, layers };
+export function answerMissingImage(map: ImageHost, e: { id: string }): void {
+  const id = e?.id;
+  if (typeof id !== "string" || id === "" || map.hasImage(id)) return;
+  map.addImage(id, { width: 1, height: 1, data: new Uint8Array(4) });
 }

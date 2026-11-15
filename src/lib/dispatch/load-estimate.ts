@@ -96,9 +96,10 @@ export function queuedBehind(load: LoadRef, mates: readonly TruckMate[]): TruckM
 /**
  * The estimate at the current stop of an active load; null for a load that is
  * not active (booked, delivered, cancelled) or has no current stop (no stops,
- * or every stop departed). `stops` are the load's own, in any order. A load
- * that is not its truck's load among `mates` (the truck's other active
- * loads) is "queued" behind that load, without an estimate of its own.
+ * or every stop departed). `stops` are the load's own, in any order. An
+ * assigned load that waits for its truck by queuedBehind among `mates` (the
+ * truck's other active loads) is "queued" behind the load queuedBehind names,
+ * without an estimate of its own; a load under way is never queued.
  */
 export function loadEstimate(i: {
   load: LoadRef;
@@ -128,8 +129,8 @@ export function loadEstimate(i: {
 /**
  * loadEstimate for many loads at once: positions keyed by truck, clocks by
  * driver (rows of other trucks or drivers are simply not looked at). The
- * truck-load rule sees `loads` and `mates` together (`mates`: the other
- * active loads of the same trucks, when `loads` is not all of them).
+ * queue rule (queuedBehind) sees `loads` and `mates` together (`mates`: the
+ * other active loads of the same trucks, when `loads` is not all of them).
  */
 export function loadEstimates(i: {
   loads: readonly (LoadRef & TruckMate)[];

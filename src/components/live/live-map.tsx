@@ -23,7 +23,7 @@ import type { GeoJSONSource, Map as MapLibreMap, Marker } from "maplibre-gl";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { MapMarker, RouteLines } from "@/lib/dispatch/live-model";
-import { MAP_STYLES, type MapTheme, withoutMissingIcons } from "@/lib/dispatch/map-style";
+import { answerMissingImage, MAP_STYLES, type MapTheme } from "@/lib/dispatch/map-style";
 import { LIVE_REFRESH_EVENT } from "./events";
 import { MapFallback } from "./map-fallback";
 import { isMarkerSelected, markerAttributes, markerClass, markerHref, markerText } from "./marker";
@@ -174,8 +174,7 @@ export function LiveMap(p: Props): ReactNode {
         const theme = currentTheme();
         let map: MapLibreMap;
         try {
-          // transformStyle: no layer asks for an image the style's sprite lacks (no console warning, R-6).
-          map = new lib.Map({ container: container.current, style: MAP_STYLES[theme], transformStyle: withoutMissingIcons, ...US_VIEW, attributionControl: false, dragRotate: false, pitchWithRotate: false, touchPitch: false });
+          map = new lib.Map({ container: container.current, style: MAP_STYLES[theme], ...US_VIEW, attributionControl: false, dragRotate: false, pitchWithRotate: false, touchPitch: false });
         } catch {
           fail("webgl");
           return;
@@ -200,6 +199,9 @@ export function LiveMap(p: Props): ReactNode {
           errors = [...errors.filter((t) => now - t < BURST_MS), now];
           if (errors.length >= BURST_COUNT) fail("tiles");
         });
+        // An image a base style asks for and its sprite lacks (circle-11 in the dark style): an empty
+        // transparent one, so MapLibre does not warn; in either theme, for every style (R-6, fix round 1).
+        map.on("styleimagemissing", (e) => answerMissingImage(map, e));
         map.on("style.load", () => {
           entry.swapping = false;
           addRouteLayers(map, latest.current.route);
@@ -243,7 +245,7 @@ export function LiveMap(p: Props): ReactNode {
       c.theme = t;
       c.swapping = true;
       // A full swap fires style.load, which puts our layers back and repaints them.
-      c.map.setStyle(MAP_STYLES[t], { diff: false, transformStyle: withoutMissingIcons });
+      c.map.setStyle(MAP_STYLES[t], { diff: false });
     };
     check();
     const mo = new MutationObserver(check);

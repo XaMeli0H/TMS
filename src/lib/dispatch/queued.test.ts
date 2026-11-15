@@ -171,3 +171,28 @@ describe("several loads under way on one truck (R-4)", () => {
     }
   });
 });
+
+// ── Stream R, fix round 1 (ruling 1): the truck's marker never sits on a load the rule calls queued ──
+describe("the map's marker follows the queue rule, not only the view's choice (R-4 fix round 1)", () => {
+  const truck = (activeLoadId: string | null) =>
+    ({ truck_id: "T1034", organization_id: "room", unit_number: "1034", truck_status: "active", driver_id: "D1", driver_name: "Victor Okafor", active_load_id: activeLoadId, is_free: false, lat: 40, lng: -90, heading_deg: 0, speed_mph: 60, located_at: at(-1), location_label: null, duty_status: "driving", drive_remaining_min: 600, shift_remaining_min: 600, cycle_remaining_min: 3000, hos_captured_at: at(-2) }) satisfies LiveTruckRow;
+
+  it("two assigned loads with equal first pickups, the lower number on the higher id: the marker is on the lower number", () => {
+    // The view breaks the tie by id (a-id), the rule by load number (2611-00050, id b-id).
+    const a = load("a-id", "2611-00051", "assigned", at(500));
+    const b = load("b-id", "2611-00050", "assigned", at(500));
+    const st = [stop("a-id", 1), stop("a-id", 2), stop("b-id", 1), stop("b-id", 2)];
+    const m = buildLiveModel({ now: NOW, loads: [a, b], stops: st, trucks: [truck("a-id")], positions: [POSITION], clocks: [HOS], linehaulWeekCents: 0 });
+    const queued = m.groups.find((g) => g.key === "queued")!;
+    expect(queued.items.map((i) => [i.loadId, i.buffer.text])).toEqual([["a-id", "After 2611-00050"]]);
+    expect(m.markers).toHaveLength(1);
+    expect(m.markers[0].loadId).toBe("b-id");
+  });
+
+  it("one load under way and one assigned: the marker is on the one under way, whatever the view names", () => {
+    for (const named of ["L16", "L19", null]) {
+      const m = buildLiveModel({ now: NOW, loads: [L19, L16], stops: STOPS, trucks: [truck(named)], positions: [POSITION], clocks: [HOS], linehaulWeekCents: 0 });
+      expect(m.markers.map((x) => x.loadId), String(named)).toEqual(["L16"]);
+    }
+  });
+});

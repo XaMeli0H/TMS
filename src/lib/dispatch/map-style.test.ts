@@ -1,30 +1,42 @@
-// Stream R (R-6): no layer of the base style asks for an image its sprite does not have
-// ("Image "circle-11" could not be loaded" in the console on /live, dark theme).
-import { withoutMissingIcons } from "./map-style";
+// Stream R (R-6, fix round 1 ruling 2): an image the base style asks for but its sprite lacks
+// ("Image "circle-11" could not be loaded" on /live, dark theme) is answered with an empty,
+// transparent image through the map's own image-missing event; the style itself is not changed.
+import { answerMissingImage } from "./map-style";
 
-const style = (layers: object[]) => ({ version: 8, sources: {}, layers });
+function fakeMap(has: string[] = []) {
+  const images = new Map<string, { width: number; height: number; data: Uint8Array }>(has.map((id) => [id, { width: 9, height: 9, data: new Uint8Array(324).fill(255) }]));
+  return {
+    images,
+    hasImage: (id: string) => images.has(id),
+    addImage: vi.fn((id: string, img: { width: number; height: number; data: Uint8Array }) => {
+      images.set(id, img);
+    }),
+  };
+}
 
-describe("withoutMissingIcons", () => {
-  it("removes a request for circle-11 (a literal or inside an expression); a label keeps its text, an icon-only layer goes", () => {
-    const next = style([
-      { id: "bg", type: "background", paint: { "background-color": "black" } },
-      { id: "place_city", type: "symbol", source: "openmaptiles", "source-layer": "place", layout: { "icon-image": "circle-11", "text-field": "{name}", "icon-size": 0.4 } },
-      { id: "capital", type: "symbol", source: "openmaptiles", "source-layer": "place", layout: { "icon-image": ["case", ["==", ["get", "capital"], 2], "circle-11", ""] } },
-      { id: "poi", type: "symbol", source: "openmaptiles", "source-layer": "poi", layout: { "icon-image": "{class}_11", "text-field": "{name}" } },
-    ]);
-    const out = withoutMissingIcons(undefined, next);
-    expect(out.layers.map((l) => (l as { id: string }).id)).toEqual(["bg", "place_city", "poi"]);
-    const city = out.layers[1] as { layout: Record<string, unknown> };
-    expect(city.layout).toEqual({ "text-field": "{name}" });
-    expect(JSON.stringify(out)).not.toContain("circle-11");
-    // Other icons are left alone.
-    expect((out.layers[2] as { layout: Record<string, unknown> }).layout["icon-image"]).toBe("{class}_11");
-    // The input is not changed.
-    expect(JSON.stringify(next)).toContain("circle-11");
+describe("answerMissingImage", () => {
+  it("adds a 1×1 fully transparent image under the requested id", () => {
+    const map = fakeMap();
+    answerMissingImage(map, { id: "circle-11" });
+    expect(map.addImage).toHaveBeenCalledTimes(1);
+    const img = map.images.get("circle-11")!;
+    expect([img.width, img.height]).toEqual([1, 1]);
+    expect(Array.from(img.data)).toEqual([0, 0, 0, 0]);
   });
 
-  it("a style without such a layer comes back as it was", () => {
-    const next = style([{ id: "bg", type: "background" }]);
-    expect(withoutMissingIcons(undefined, next)).toEqual(next);
+  it("leaves an image the map has alone, and adds each missing id once", () => {
+    const map = fakeMap(["star-11"]);
+    answerMissingImage(map, { id: "star-11" });
+    expect(map.addImage).not.toHaveBeenCalled();
+    answerMissingImage(map, { id: "circle-11" });
+    answerMissingImage(map, { id: "circle-11" });
+    expect(map.addImage).toHaveBeenCalledTimes(1);
+    expect(map.images.get("star-11")!.width).toBe(9);
+  });
+
+  it("ignores an event without a usable id", () => {
+    const map = fakeMap();
+    for (const e of [{ id: "" }, {} as { id: string }, { id: 7 as unknown as string }]) answerMissingImage(map, e);
+    expect(map.addImage).not.toHaveBeenCalled();
   });
 });
