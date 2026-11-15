@@ -6,6 +6,8 @@ import { CUSTOMER_STATUSES } from "@/lib/customers/model";
 import { DRIVER_STATUSES } from "@/lib/drivers/model";
 import { TRAILER_STATUSES } from "@/lib/trailers/model";
 import { TRUCK_STATUSES } from "@/lib/trucks/model";
+import type { LoadRef } from "@/types/database";
+import { LOAD_STATUSES } from "./model";
 import type { LoadFormOptions, PlaceOption } from "./types";
 
 /** At most this many options in a picker list (the search functions return 20 too). */
@@ -59,7 +61,50 @@ export function statusNote(kind: keyof typeof STATUS_LABELS, status: unknown): s
   return (known?.label ?? status.replace(/_/g, " ")).toLowerCase();
 }
 
-const marked = (label: string, note: string | null) => (note ? `${label} · ${note}` : label);
+const marked = (label: string, ...notes: (string | null)[]) => [label, ...notes.filter((n): n is string => n !== null && n !== "")].join(" · ");
+
+// ── Papers and other loads (fix wave D, D-1 and D-2) ──
+// After the status: what has expired today in the room's zone ("CDL
+// expired", "inspection expired"), then the other load the driver or unit is
+// on ("on 2611-00016 · loaded", "+1 more" when there are more; under-way
+// loads come first from load_form_options). Read defensively like `status`.
+
+const PAPER_WORDS: Record<string, string> = {
+  cdl: "CDL",
+  medical_card: "medical card",
+  inspection: "inspection",
+  registration: "registration",
+};
+
+/** "CDL expired · medical card expired": the known papers in `expired`, in their order; null for none. */
+export function expiredNote(expired: unknown): string | null {
+  if (!Array.isArray(expired)) return null;
+  const words = expired.filter((k): k is string => typeof k === "string" && Object.hasOwn(PAPER_WORDS, k)).map((k) => `${PAPER_WORDS[k]} expired`);
+  return words.length ? words.join(" · ") : null;
+}
+
+/** "loaded", "en route to receiver": a load status in words. */
+export function loadStatusWords(status: string): string {
+  return (LOAD_STATUSES.find((o) => o.value === status)?.label ?? status.replace(/_/g, " ")).toLowerCase();
+}
+
+/** The well-formed load references of `busy`; [] for anything else. */
+export function loadRefs(busy: unknown): LoadRef[] {
+  if (!Array.isArray(busy)) return [];
+  return busy.filter(
+    (b): b is LoadRef => typeof b === "object" && b !== null && typeof (b as LoadRef).id === "string" && typeof (b as LoadRef).load_number === "string" && typeof (b as LoadRef).status === "string",
+  );
+}
+
+/** "on 2611-00016 · loaded", "on 2611-00016 · loaded +1 more": the first other load; null for none. */
+export function busyNote(busy: unknown): string | null {
+  const refs = loadRefs(busy);
+  if (refs.length === 0) return null;
+  const more = refs.length > 1 ? ` +${refs.length - 1} more` : "";
+  return `on ${refs[0].load_number} · ${loadStatusWords(refs[0].status)}${more}`;
+}
+
+const field = (row: object, key: string): unknown => (row as Record<string, unknown>)[key];
 
 /** Active rows (and rows without a status) first, then the others; each group keeps its order. */
 export function activeFirst<T extends object>(rows: readonly T[]): T[] {
@@ -81,15 +126,15 @@ export function placeOption(p: PlaceOption): ComboOption {
   return p.is_banned ? { value: p.id, label: p.name, detail: `${line} · banned`, tone: "bad", data: p } : { value: p.id, label: p.name, detail: line, data: p };
 }
 
-/** A driver: name (with a non-active status), driver number as detail. */
+/** A driver: name (with a non-active status, expired papers and the other load the driver is on), driver number as detail. */
 export function driverOption(d: Omit<LoadFormOptions["drivers"][number], "status"> & { status?: string }): ComboOption {
-  return { value: d.id, label: marked(d.name, statusNote("driver", statusOf(d))), detail: d.driver_number };
+  return { value: d.id, label: marked(d.name, statusNote("driver", statusOf(d)), expiredNote(field(d, "expired")), busyNote(field(d, "busy"))), detail: d.driver_number };
 }
 
-/** A truck or trailer: unit number (with a non-active status), the driver who holds it as detail. Truck and trailer statuses share their labels. */
-export function unitOption(u: { id: string; unit_number: string; holder_name: string | null; status?: string }): ComboOption {
+/** A truck or trailer: unit number (with a non-active status, expired papers and the other load it is on), the driver who holds it as detail. Truck and trailer statuses share their labels. */
+export function unitOption(u: { id: string; unit_number: string; holder_name: string | null; status?: string; expired?: string[]; busy?: LoadRef[] }): ComboOption {
   const s = statusOf(u);
-  const label = marked(u.unit_number, statusNote(s !== null && TRUCK_STATUSES.some((o) => o.value === s) ? "truck" : "trailer", s));
+  const label = marked(u.unit_number, statusNote(s !== null && TRUCK_STATUSES.some((o) => o.value === s) ? "truck" : "trailer", s), expiredNote(u.expired), busyNote(u.busy));
   return u.holder_name ? { value: u.id, label, detail: u.holder_name } : { value: u.id, label };
 }
 

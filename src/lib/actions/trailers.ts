@@ -11,6 +11,7 @@ import { archiveError, insertRecord, setArchived, updateRecord } from "@/lib/mas
 import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
 import { parseTrailerForm } from "@/lib/trailers/form";
+import { restoreVinRefusal, withVinTaken } from "@/lib/trucks/form";
 import { TRAILERS_TABLE } from "@/lib/trailers/model";
 
 const PATH = "/trailers";
@@ -36,14 +37,14 @@ export async function saveTrailer(_prev: FormState, form: FormData): Promise<For
   if (!result.ok) {
     // Saved but not recorded in the history: the list must show the saved row behind the dialog.
     if (result.state.saved) revalidatePath(PATH);
-    return { ...result.state, values };
+    return { ...withVinTaken(result.state, "vin_taken_trailer"), values };
   }
 
   revalidatePath(PATH);
   redirect(savedRecordHref(form.get("returnTo"), PATH, result.id));
 }
 
-/** Archive (`archived` true) or restore a trailer. Restoring is refused while another live trailer has its unit number. */
+/** Archive (`archived` true) or restore a trailer. Restoring is refused while another live trailer has its unit number or its VIN. */
 export async function setTrailerArchived(roomId: string, id: string, archived: boolean): Promise<void> {
   const s = await assertModule("trailers", "edit");
   assertRoom(s, roomId);
@@ -52,7 +53,8 @@ export async function setTrailerArchived(roomId: string, id: string, archived: b
   const r = await setArchived(ctx, TRAILERS_TABLE, id, archived);
   if (!r.ok) {
     if (r.state.saved) revalidatePath(PATH);
-    throw archiveError(r.state, archived);
+    const vin = restoreVinRefusal(r.state, archived, "restore_duplicate_vin_trailer");
+    throw vin ? new ActionError(vin) : archiveError(r.state, archived);
   }
   revalidatePath(PATH);
 }

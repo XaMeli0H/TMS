@@ -60,9 +60,22 @@ describe("LOAD_LIST: the plan of the loads screen and its export", () => {
     });
   });
 
-  it("search looks in load number, customer reference, customer, driver and truck", () => {
+  it("search looks in load number, customer reference, customer, driver, truck, trailer and every stop's place and city", () => {
     expect(planList(LOAD_LIST, parseGridState({ q: "1041" }, schema)).or).toBe(
-      "load_number.ilike.%1041%,customer_ref.ilike.%1041%,customer_name.ilike.%1041%,driver_name.ilike.%1041%,truck_unit.ilike.%1041%",
+      "load_number.ilike.%1041%,customer_ref.ilike.%1041%,customer_name.ilike.%1041%,driver_name.ilike.%1041%,truck_unit.ilike.%1041%,trailer_unit.ilike.%1041%,stop_search.ilike.%1041%",
     );
+  });
+
+  // Fix wave D, D-3: a city or a place name of any stop; still one filter on the one view, so one row per load and an exact count.
+  it("a city or place name is one or() on load_list, with no join that could repeat a load", () => {
+    const plan = planList(LOAD_LIST, parseGridState({ q: "Circle City", tab: "all" }, schema));
+    expect(plan.source).toBe("load_list");
+    expect(plan.or).toContain("stop_search.ilike.%Circle City%");
+    expect(plan.select).toBe("*");
+  });
+
+  it("the search box says what it searches and that Enter runs it", () => {
+    expect(schema.searchPlaceholder).toBe("Load, city, driver — press Enter");
+    expect(schema.searchPlaceholder!.length).toBeLessThanOrEqual(34);
   });
 });

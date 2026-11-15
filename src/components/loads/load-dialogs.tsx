@@ -113,7 +113,8 @@ export async function LoadDialogs(p: { session: OrgSessionContext; pathname: str
     return <CancelDialog key={l.id} loadId={l.id} loadNumber={l.load_number} updatedAt={l.updated_at} closeHref={closeHref} returnTo={returnTo} />;
   }
   if (!offers.assign) return null;
-  const options = await getLoadFormOptions(organizationId);
+  // The load itself is not "another load" its crew is on (fix wave D).
+  const options = await getLoadFormOptions(organizationId, l.id);
   const drivers = activeFirst(options.drivers).map((d) => ({ option: driverOption(d), truck_id: d.truck_id, trailer_id: d.trailer_id }));
   const trucks = activeFirst(options.trucks).map(unitOption);
   const trailers = activeFirst(options.trailers).map(unitOption);

@@ -1,5 +1,5 @@
 // Shapes the load screens and pickers share (pure: client components import them).
-import type { Driver, LoadCharge, LoadEventView, LoadListRow, LoadStopView, Trailer, Truck } from "@/types/database";
+import type { Driver, LoadCharge, LoadEventView, LoadListRow, LoadRef, LoadStopView, Trailer, Truck } from "@/types/database";
 
 /** A place as the stop picker offers it (search_load_places, load_places_by_id). */
 export interface PlaceOption {
@@ -14,13 +14,24 @@ export interface PlaceOption {
   is_banned: boolean;
 }
 
-/** The small lists of the load form (load_form_options). */
+/** A driver's papers that can expire (load_form_options `expired`: past their date today in the room's zone). */
+export type DriverPaper = "cdl" | "medical_card";
+/** A truck's or trailer's papers that can expire. */
+export type UnitPaper = "inspection" | "registration";
+
+/**
+ * The small lists of the load form (load_form_options). Fix wave D: every
+ * driver, truck and trailer also carries `expired` (its papers past their
+ * date) and `busy` (the other loads, assigned or under way, that name it;
+ * never the load being edited; under-way loads first). Optional like
+ * `status`, so fixtures written before them still type-check.
+ */
 export interface LoadFormOptions {
   /** Neither terminated nor archived; truck_id and trailer_id are the driver's current units (open assignments); status is the driver's: load_form_options always sends it; optional here so fixtures written before it still type-check (absent reads as active). */
-  drivers: { id: string; name: string; driver_number: string; status?: Driver["status"]; truck_id: string | null; trailer_id: string | null }[];
+  drivers: { id: string; name: string; driver_number: string; status?: Driver["status"]; truck_id: string | null; trailer_id: string | null; expired?: DriverPaper[]; busy?: LoadRef[] }[];
   /** Not archived; holder_name is the driver who holds the truck; last_drop is the last delivery place of its latest non-cancelled load (other than the load being edited, when one is given); status as for drivers. */
-  trucks: { id: string; unit_number: string; status?: Truck["status"]; holder_name: string | null; last_drop: { lat: number; lng: number } | null }[];
-  trailers: { id: string; unit_number: string; status?: Trailer["status"]; holder_name: string | null }[];
+  trucks: { id: string; unit_number: string; status?: Truck["status"]; holder_name: string | null; last_drop: { lat: number; lng: number } | null; expired?: UnitPaper[]; busy?: LoadRef[] }[];
+  trailers: { id: string; unit_number: string; status?: Trailer["status"]; holder_name: string | null; expired?: UnitPaper[]; busy?: LoadRef[] }[];
   /** Active members of the room. */
   members: { id: string; name: string }[];
 }

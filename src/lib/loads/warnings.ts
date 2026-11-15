@@ -1,0 +1,104 @@
+// What a dispatcher should know about a load before it rolls (fix wave D,
+// D-1 and D-2): a driver who is not active or whose CDL or medical card has
+// expired, a truck or trailer that is not in service or whose papers have
+// expired, a banned place on the route, a driver or unit that is also on
+// another load. Nothing here blocks anything: the card shows the lines.
+// Pure: the facts are the card's own (load_list, load_stop_list).
+import { formatDate, todayIn } from "@/lib/format/datetime";
+import type { LoadListRow, LoadRef, LoadStatus } from "@/types/database";
+import { ACTIVE_STATUSES } from "./model";
+import { loadRefs, loadStatusWords, statusNote } from "./pickers";
+import type { LoadDetail } from "./types";
+
+export interface LoadWarning {
+  /** "bad" for a banned place and an expired CDL or medical card; "warn" for the rest. */
+  tone: "warn" | "bad";
+  /** One short sentence that names the person, unit or place (and the date). */
+  text: string;
+  /** The other load a busy line names: its number appears in `text` and links to it. */
+  link?: { id: string; number: string };
+}
+
+/** The statuses whose card shows warnings: booked, assigned and under way. */
+const SHOWN: readonly LoadStatus[] = ["booked", ...ACTIVE_STATUSES];
+
+/**
+ * The calendar day (YYYY-MM-DD) the load's last delivery window ends, in the
+ * delivery place's zone: the end of the window, else its start; null without
+ * a delivery.
+ */
+export function lastDeliveryDay(d: LoadDetail, roomTz: string): string | null {
+  const deliveries = d.stops.filter((s) => s.stop_type === "delivery");
+  const last = deliveries.length ? deliveries.reduce((a, b) => (b.sequence > a.sequence ? b : a)) : null;
+  if (last) return todayIn(last.place_timezone || roomTz, new Date(last.appointment_end ?? last.appointment_start));
+  const at = d.load.last_delivery_end ?? d.load.last_delivery_at;
+  return at ? todayIn(d.load.last_delivery_tz ?? roomTz, new Date(at)) : null;
+}
+
+/**
+ * A dated paper: expired before `today` ("CDL expired Oct 1, 2025"), or valid
+ * today but ending before the last delivery day ("CDL expires Nov 20, 2026,
+ * before delivery"); null otherwise. A paper is good through its date.
+ */
+function paper(who: string, what: string, date: string | null | undefined, today: string, deliveryDay: string | null, expiredTone: LoadWarning["tone"]): LoadWarning | null {
+  if (!date) return null;
+  if (date < today) return { tone: expiredTone, text: `${who}: ${what} expired ${formatDate(date)}` };
+  if (deliveryDay !== null && date < deliveryDay) return { tone: "warn", text: `${who}: ${what} expires ${formatDate(date)}, before delivery` };
+  return null;
+}
+
+/** "Victor Okafor is also on 2611-00016 (loaded)", "+1 more" after it when there are more; null for none. */
+function busy(who: string, refs: LoadRef[] | undefined): LoadWarning | null {
+  const list = loadRefs(refs);
+  if (list.length === 0) return null;
+  const first = list[0];
+  const more = list.length > 1 ? ` +${list.length - 1} more` : "";
+  return { tone: "warn", text: `${who} is also on ${first.load_number} (${loadStatusWords(first.status)})${more}`, link: { id: first.id, number: first.load_number } };
+}
+
+function crewWarnings(l: LoadListRow, today: string, deliveryDay: string | null): (LoadWarning | null)[] {
+  const out: (LoadWarning | null)[] = [];
+  if (l.driver_id !== null) {
+    const name = l.driver_name ?? "Driver";
+    const note = statusNote("driver", l.driver_status);
+    out.push(note ? { tone: "warn", text: `${name}: status ${note}` } : null);
+    out.push(paper(name, "CDL", l.driver_cdl_expires_on, today, deliveryDay, "bad"));
+    out.push(paper(name, "medical card", l.driver_medical_card_expires_on, today, deliveryDay, "bad"));
+    out.push(busy(name, l.driver_other_loads));
+  }
+  if (l.truck_id !== null) {
+    const name = `Truck ${l.truck_unit ?? ""}`.trim();
+    const note = statusNote("truck", l.truck_status);
+    out.push(note ? { tone: "warn", text: `${name}: status ${note}` } : null);
+    out.push(paper(name, "annual inspection", l.truck_inspection_expires_on, today, deliveryDay, "warn"));
+    out.push(paper(name, "registration", l.truck_registration_expires_on, today, deliveryDay, "warn"));
+    out.push(busy(name, l.truck_other_loads));
+  }
+  if (l.trailer_id !== null) {
+    const name = `Trailer ${l.trailer_unit ?? ""}`.trim();
+    const note = statusNote("trailer", l.trailer_status);
+    out.push(note ? { tone: "warn", text: `${name}: status ${note}` } : null);
+    out.push(paper(name, "annual inspection", l.trailer_inspection_expires_on, today, deliveryDay, "warn"));
+    out.push(paper(name, "registration", l.trailer_registration_expires_on, today, deliveryDay, "warn"));
+    out.push(busy(name, l.trailer_other_loads));
+  }
+  return out;
+}
+
+/**
+ * The load's warnings, the "bad" ones first, each group in the order driver,
+ * truck, trailer, stops: [] for a delivered or cancelled load. `today` is
+ * todayIn(room zone); `roomTz` is the fallback zone of a delivery day.
+ */
+export function loadWarnings(d: LoadDetail, today: string, roomTz: string): LoadWarning[] {
+  if (!SHOWN.includes(d.load.status)) return [];
+  const deliveryDay = lastDeliveryDay(d, roomTz);
+  const all = crewWarnings(d.load, today, deliveryDay);
+  const count = { pickup: 0, delivery: 0 };
+  for (const s of [...d.stops].sort((a, b) => a.sequence - b.sequence)) {
+    count[s.stop_type] += 1;
+    if (s.place_is_banned) all.push({ tone: "bad", text: `${s.stop_type === "pickup" ? "Pickup" : "Delivery"} ${count[s.stop_type]}, ${s.place_name}, is banned` });
+  }
+  const list = all.filter((w): w is LoadWarning => w !== null);
+  return [...list.filter((w) => w.tone === "bad"), ...list.filter((w) => w.tone === "warn")];
+}

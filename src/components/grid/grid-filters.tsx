@@ -98,11 +98,11 @@ export function GridFilters({ pathname, schema, state, filters, children }: { pa
             type="search"
             name="q"
             aria-label="Search"
-            placeholder="Search"
+            placeholder={schema.searchPlaceholder ?? "Search"}
             defaultValue={state.q}
             maxLength={100}
             onBlur={submitOnBlur}
-            className={cx(SMALL_FIELD, "w-48! pl-8")}
+            className={cx(SMALL_FIELD, schema.searchPlaceholder ? "w-64! pl-8" : "w-48! pl-8")}
           />
         </span>
         {filters

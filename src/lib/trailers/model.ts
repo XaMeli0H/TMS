@@ -28,7 +28,7 @@ export type EquipmentType = (typeof EQUIPMENT_TYPES)[number]["value"];
 export const TRAILERS_TABLE: EntityTable = {
   table: "trailers",
   entityType: "trailer",
-  constraints: { trailers_unit_number_active_key: "unit_number" },
+  constraints: { trailers_unit_number_active_key: "unit_number", trailers_vin_active_key: "vin" },
 };
 
 type FieldLabel = { label: string; options?: readonly { value: string; label: string }[] };

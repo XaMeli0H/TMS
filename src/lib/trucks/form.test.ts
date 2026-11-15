@@ -1,4 +1,8 @@
-import { parseTruckForm } from "./form";
+import { errorMessage } from "@/lib/errors/messages";
+import { fieldErrorFromPg } from "@/lib/masterdata/pg-errors";
+import { TRAILERS_TABLE } from "@/lib/trailers/model";
+import { compactVin, parseTruckForm, restoreVinRefusal, withVinTaken } from "./form";
+import { TRUCKS_TABLE } from "./model";
 
 describe("parseTruckForm", () => {
   it("year may be at most next year in the room's calendar", () => {
@@ -58,5 +62,43 @@ describe("parseTruckForm", () => {
         notes: "Left mirror",
       },
     });
+  });
+});
+
+// ── Fix wave D, D-4: a VIN is one vehicle ──
+describe("VIN: spaces and case do not make another VIN; the unique key's refusal names the kind", () => {
+  const base = { unit_number: "XD-T2", status: "active", ownership: "owned" };
+
+  it("a VIN typed with spaces or in lower case is stored as the one VIN", () => {
+    expect(parseTruckForm({ ...base, vin: " 1fu jhh dr2 nlm k1234 " }, "2026-11-14")).toMatchObject({ ok: true, value: { vin: "1FUJHHDR2NLMK1234" } });
+    const fd = new FormData();
+    for (const [k, v] of Object.entries({ ...base, vin: "1FUJHHDR2 NLMK1234" })) fd.set(k, v);
+    expect(parseTruckForm(fd, "2026-11-14")).toMatchObject({ ok: true, value: { vin: "1FUJHHDR2NLMK1234", unit_number: "XD-T2" } });
+    expect(parseTruckForm({ ...base, vin: "   " }, "2026-11-14")).toMatchObject({ ok: true, value: { vin: null } });
+  });
+
+  it("compactVin leaves other fields and a VIN without spaces alone", () => {
+    const rec = { ...base, vin: "1FUJHHDR2NLMK1234", notes: "a  b" };
+    expect(compactVin(rec)).toBe(rec);
+    expect(compactVin({ ...rec, vin: "1FU JHH" })).toEqual({ ...rec, vin: "1FUJHH" });
+  });
+
+  it("the database's duplicate on the VIN key becomes the sentence of the kind, under the VIN field", () => {
+    expect(fieldErrorFromPg({ code: "23505", message: 'duplicate key value violates unique constraint "trucks_vin_active_key"' }, TRUCKS_TABLE.constraints)).toEqual({ field: "vin", code: "duplicate" });
+    expect(fieldErrorFromPg({ code: "23505", message: 'duplicate key value violates unique constraint "trailers_vin_active_key"' }, TRAILERS_TABLE.constraints)).toEqual({ field: "vin", code: "duplicate" });
+    expect(withVinTaken({ fieldErrors: { vin: "duplicate" } }, "vin_taken_truck")).toEqual({ fieldErrors: { vin: "vin_taken_truck" } });
+    expect(errorMessage("vin_taken_truck")).toBe("Another truck has this VIN.");
+    expect(errorMessage("vin_taken_trailer")).toBe("Another trailer has this VIN.");
+    const other = { fieldErrors: { unit_number: "duplicate" } };
+    expect(withVinTaken(other, "vin_taken_truck")).toBe(other);
+  });
+
+  it("restoring a unit whose VIN another live unit has is refused with its own sentence; archiving is not", () => {
+    const taken = { fieldErrors: { vin: "duplicate" } };
+    expect(restoreVinRefusal(taken, false, "restore_duplicate_vin_truck")).toBe("restore_duplicate_vin_truck");
+    expect(restoreVinRefusal(taken, true, "restore_duplicate_vin_truck")).toBeNull();
+    expect(restoreVinRefusal({ fieldErrors: { unit_number: "duplicate" } }, false, "restore_duplicate_vin_truck")).toBeNull();
+    expect(errorMessage("restore_duplicate_vin_truck")).toBe("Another active truck already uses this VIN. Change or archive it first, then restore.");
+    expect(errorMessage("restore_duplicate_vin_trailer")).toBe("Another active trailer already uses this VIN. Change or archive it first, then restore.");
   });
 });

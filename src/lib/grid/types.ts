@@ -61,6 +61,8 @@ export interface GridSchema {
   sortable: readonly string[];
   filters: readonly FilterSchema[];
   defaultSort?: { readonly key: string; readonly dir: "asc" | "desc" };
+  /** The search box's placeholder; "Search" without one (ListSpec.searchPlaceholder). */
+  searchPlaceholder?: string;
 }
 
 export interface ColumnPrefs {

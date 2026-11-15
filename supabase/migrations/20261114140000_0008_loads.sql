@@ -476,7 +476,46 @@ select
   ]::text[], l.status) as status_rank,
   -- Appended (fix round 1): the card says when a load's unit is not active.
   t.status as truck_status,
-  tr.status as trailer_status
+  tr.status as trailer_status,
+  -- Appended (fix wave D): the card's warnings read the crew's dated papers,
+  -- the other live loads of its driver, truck and trailer, and the list's
+  -- search reads the trailer and every stop's place name and city.
+  d.cdl_expires_on as driver_cdl_expires_on,
+  d.medical_card_expires_on as driver_medical_card_expires_on,
+  t.annual_inspection_expires_on as truck_inspection_expires_on,
+  t.registration_expires_on as truck_registration_expires_on,
+  tr.annual_inspection_expires_on as trailer_inspection_expires_on,
+  tr.registration_expires_on as trailer_registration_expires_on,
+  -- Other loads of the same room, not archived, assigned or under way, that
+  -- name this load's driver (truck, trailer): under-way loads first, then by
+  -- number; [] when there are none or no such crew member.
+  coalesce((
+    select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', o.id, 'load_number', o.load_number, 'status', o.status)
+             order by (o.status = 'assigned'), o.load_number)
+      from public.loads o
+     where o.organization_id = l.organization_id and o.driver_id = l.driver_id and o.id <> l.id and o.archived_at is null
+       and o.status in ('assigned', 'en_route_to_shipper', 'at_shipper', 'loaded', 'en_route_to_receiver', 'at_receiver')
+  ), '[]'::jsonb) as driver_other_loads,
+  coalesce((
+    select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', o.id, 'load_number', o.load_number, 'status', o.status)
+             order by (o.status = 'assigned'), o.load_number)
+      from public.loads o
+     where o.organization_id = l.organization_id and o.truck_id = l.truck_id and o.id <> l.id and o.archived_at is null
+       and o.status in ('assigned', 'en_route_to_shipper', 'at_shipper', 'loaded', 'en_route_to_receiver', 'at_receiver')
+  ), '[]'::jsonb) as truck_other_loads,
+  coalesce((
+    select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', o.id, 'load_number', o.load_number, 'status', o.status)
+             order by (o.status = 'assigned'), o.load_number)
+      from public.loads o
+     where o.organization_id = l.organization_id and o.trailer_id = l.trailer_id and o.id <> l.id and o.archived_at is null
+       and o.status in ('assigned', 'en_route_to_shipper', 'at_shipper', 'loaded', 'en_route_to_receiver', 'at_receiver')
+  ), '[]'::jsonb) as trailer_other_loads,
+  -- Every stop's place name and city, in route order, for the list's search
+  -- (one text per load: a search matching two stops still finds one row).
+  (select pg_catalog.string_agg(p.name || ' ' || p.city, ' / ' order by s.sequence)
+     from public.load_stops s
+     join public.places p on p.organization_id = s.organization_id and p.id = s.place_id
+    where s.organization_id = l.organization_id and s.load_id = l.id) as stop_search
 from public.loads l
 join public.customers c
   on c.organization_id = l.organization_id and c.id = l.customer_id
@@ -2143,6 +2182,11 @@ $$;
 -- it, so neither estimates empty miles from the load's own delivery);
 -- active members by name. Every driver, truck and trailer carries its status
 -- (the pickers mark and sort what is not active; nothing is blocked here).
+-- Fix wave D: each also carries `expired`, its papers past their date today
+-- in the room's zone (a driver's 'cdl', 'medical_card'; a unit's
+-- 'inspection', 'registration'), and `busy`, the other loads of the room
+-- (not archived, assigned or under way, never p_exclude_load_id) that name
+-- it: [{id, load_number, status}], under-way loads first, then by number.
 create or replace function public.load_form_options(p_org uuid, p_exclude_load_id uuid default null)
 returns jsonb
 language plpgsql
@@ -2150,15 +2194,27 @@ stable
 security definer
 set search_path = ''
 as $$
+declare
+  v_today date;
 begin
   if p_org is null or not (p_org in (select public.module_org_ids('loads'))) then
     raise exception 'forbidden' using errcode = '42501';
   end if;
+  select (pg_catalog.now() at time zone o.timezone)::date into v_today from public.organizations o where o.id = p_org;
   return pg_catalog.jsonb_build_object(
     'drivers', coalesce((
       select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
                'id', d.id, 'name', d.first_name || ' ' || d.last_name, 'driver_number', d.driver_number, 'status', d.status,
-               'truck_id', et.truck_id, 'trailer_id', er.trailer_id)
+               'truck_id', et.truck_id, 'trailer_id', er.trailer_id,
+               'expired', pg_catalog.to_jsonb(pg_catalog.array_remove(array[
+                            case when d.cdl_expires_on < v_today then 'cdl' end,
+                            case when d.medical_card_expires_on < v_today then 'medical_card' end], null)),
+               'busy', coalesce((select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', o.id, 'load_number', o.load_number, 'status', o.status)
+                                          order by (o.status = 'assigned'), o.load_number)
+                                   from public.loads o
+                                  where o.organization_id = p_org and o.driver_id = d.id and o.archived_at is null
+                                    and o.id is distinct from p_exclude_load_id
+                                    and o.status in ('assigned', 'en_route_to_shipper', 'at_shipper', 'loaded', 'en_route_to_receiver', 'at_receiver')), '[]'::jsonb))
              order by d.last_name, d.first_name, d.id)
         from public.drivers d
         left join public.equipment_assignments et
@@ -2169,6 +2225,15 @@ begin
     'trucks', coalesce((
       select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
                'id', t.id, 'unit_number', t.unit_number, 'status', t.status,
+               'expired', pg_catalog.to_jsonb(pg_catalog.array_remove(array[
+                            case when t.annual_inspection_expires_on < v_today then 'inspection' end,
+                            case when t.registration_expires_on < v_today then 'registration' end], null)),
+               'busy', coalesce((select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', o.id, 'load_number', o.load_number, 'status', o.status)
+                                          order by (o.status = 'assigned'), o.load_number)
+                                   from public.loads o
+                                  where o.organization_id = p_org and o.truck_id = t.id and o.archived_at is null
+                                    and o.id is distinct from p_exclude_load_id
+                                    and o.status in ('assigned', 'en_route_to_shipper', 'at_shipper', 'loaded', 'en_route_to_receiver', 'at_receiver')), '[]'::jsonb),
                'holder_name', (select hd.first_name || ' ' || hd.last_name
                                  from public.equipment_assignments ea
                                  join public.drivers hd on hd.organization_id = ea.organization_id and hd.id = ea.driver_id
@@ -2191,6 +2256,15 @@ begin
     'trailers', coalesce((
       select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
                'id', r.id, 'unit_number', r.unit_number, 'status', r.status,
+               'expired', pg_catalog.to_jsonb(pg_catalog.array_remove(array[
+                            case when r.annual_inspection_expires_on < v_today then 'inspection' end,
+                            case when r.registration_expires_on < v_today then 'registration' end], null)),
+               'busy', coalesce((select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', o.id, 'load_number', o.load_number, 'status', o.status)
+                                          order by (o.status = 'assigned'), o.load_number)
+                                   from public.loads o
+                                  where o.organization_id = p_org and o.trailer_id = r.id and o.archived_at is null
+                                    and o.id is distinct from p_exclude_load_id
+                                    and o.status in ('assigned', 'en_route_to_shipper', 'at_shipper', 'loaded', 'en_route_to_receiver', 'at_receiver')), '[]'::jsonb),
                'holder_name', (select hd.first_name || ' ' || hd.last_name
                                  from public.equipment_assignments ea
                                  join public.drivers hd on hd.organization_id = ea.organization_id and hd.id = ea.driver_id
@@ -2470,6 +2544,15 @@ begin
   if (select pg_catalog.count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = 'load_form_options') <> 1 then
     raise exception '0008 behaviour: load_form_options has more than one signature';
   end if;
+  -- Fix wave D: load_list carries the crew's papers, the crew's other live
+  -- loads and the stops' search text, one row per load however many stops.
+  foreach f in array array['driver_cdl_expires_on', 'driver_medical_card_expires_on', 'truck_inspection_expires_on', 'truck_registration_expires_on',
+                           'trailer_inspection_expires_on', 'trailer_registration_expires_on', 'driver_other_loads', 'truck_other_loads',
+                           'trailer_other_loads', 'stop_search'] loop
+    if not exists (select 1 from pg_attribute a where a.attrelid = 'public.load_list'::regclass and a.attname = f and not a.attisdropped) then
+      raise exception '0008 behaviour: load_list lacks %', f;
+    end if;
+  end loop;
   delete from public.load_charges where organization_id = v_org;
   delete from public.load_status_events where organization_id = v_org;
   delete from public.organizations where id = v_org;

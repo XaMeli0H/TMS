@@ -77,3 +77,13 @@ describe("TRAILER_LIST", () => {
     expect(Object.keys(TRAILER_LIST.tabs)).toEqual(["active", "needs_repair", "out_of_service", "for_sale", "inactive", "all", "archived"]);
   });
 });
+
+// ── Fix wave D, D-4 ──
+describe("trailer VIN", () => {
+  it("a VIN typed with spaces or in lower case is stored as the one VIN", () => {
+    expect(parseTrailerForm({ unit_number: "27726", status: "active", equipment_type: "dry_van", ownership: "owned", vin: "1jjv532d8 kl123456" }, "2026-11-14")).toMatchObject({
+      ok: true,
+      value: { vin: "1JJV532D8KL123456" },
+    });
+  });
+});

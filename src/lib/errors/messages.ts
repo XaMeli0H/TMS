@@ -152,6 +152,12 @@ const MESSAGES: Record<string, string> = {
   truck_on_active_load: "This truck is on an active load. Reassign the load first.",
   trailer_on_active_load: "This trailer is on an active load. Reassign the load first.",
   // ── end fix wave W2 ──
+  // ── Fix wave D: a VIN is one vehicle (the unique keys trucks_vin_active_key, trailers_vin_active_key) ──
+  vin_taken_truck: "Another truck has this VIN.",
+  vin_taken_trailer: "Another trailer has this VIN.",
+  restore_duplicate_vin_truck: "Another active truck already uses this VIN. Change or archive it first, then restore.",
+  restore_duplicate_vin_trailer: "Another active trailer already uses this VIN. Change or archive it first, then restore.",
+  // ── end fix wave D ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */
