@@ -15,7 +15,7 @@ export function truckFormSchema(today: string) {
     plate_state: { kind: "state" },
     ownership: { kind: "enum", values: OWNERSHIP_OPTIONS.map((o) => o.value), required: true },
     vendor: { kind: "text", max: 100 },
-    odometer_mi: { kind: "decimal", min: 0, max: 9_999_999, scale: 1 },
+    odometer_mi: { kind: "decimal", min: 0, max: 9_999_999, scale: 1, invalid: "invalid_miles" },
     annual_inspection_expires_on: { kind: "date" },
     registration_expires_on: { kind: "date" },
     external_vehicle_id: { kind: "text", max: 64 },

@@ -30,35 +30,53 @@ function closesLabel(windowEnd: string, late: boolean, tz: string, zone: boolean
   return `ETA · appointment ${late ? "closed" : "closes"} ${formatDayTime(windowEnd, tz, undefined, { zone })}`;
 }
 
+/** "ETA Memphis, TN · appointment closes …" when the strip's miles are about another stop. */
+function etaAt(label: string, stopName: string | null | undefined, other: boolean): string {
+  return other && stopName ? label.replace(/^ETA/, `ETA ${stopName}`) : label;
+}
+
 /**
  * The trip strip of the selected load; `stopTz` is the current stop's place
  * zone. `zone`: the load card's decision (cardShowsZones) — every day-time
  * carries its zone's name when the load's times span more than one zone.
+ * `stopName`: the current stop ("Memphis, TN"). `target` labels the miles,
+ * driving time and rest: "To Memphis, TN", or — for a truck already at the
+ * current stop with stops ahead (estimate.next) — "To El Paso, TX (next
+ * stop)" with the next leg's numbers, the ETA cell then naming the current
+ * stop its risk is judged at. "Left" without a name.
  */
 export function tripStrip(
   e: StopEstimate,
   stopTz: string,
-  { zone = false }: { zone?: boolean } = {},
-): { left: string; driving: string; rest: string; etaLabel: string; etaValue: string | null; tone: TripTone; note: string | null } {
+  { zone = false, stopName = null }: { zone?: boolean; stopName?: string | null } = {},
+): { target: string; left: string; driving: string; rest: string; etaLabel: string; etaValue: string | null; tone: TripTone; note: string | null } {
+  const target = stopName ? `To ${stopName}` : "Left";
+  const next = e.state === "estimated" || e.state === "arrived" ? e.next : undefined;
+  const leg = next
+    ? { target: `To ${next.place} (next stop)`, left: `${formatMiles(next.miles)} mi`, driving: formatDuration(next.drivingMin), rest: restLabel(next.breaks) }
+    : null;
   switch (e.state) {
     case "estimated":
       return {
+        target,
         left: `${formatMiles(e.milesLeft)} mi`,
         driving: formatDuration(e.drivingMin),
         rest: restLabel(e.breaks),
-        etaLabel: closesLabel(e.windowEnd, e.risk === "late", stopTz, zone),
+        ...leg,
+        etaLabel: etaAt(closesLabel(e.windowEnd, e.risk === "late", stopTz, zone), stopName, leg !== null),
         etaValue: formatDayTime(e.eta, stopTz, undefined, { zone }),
         tone: riskTone(e.risk),
         note: e.clockKnown ? null : "Driver hours unknown, full clock assumed",
       };
     case "arrived":
-      return { left: "0 mi", driving: DASH, rest: DASH, etaLabel: "ETA", etaValue: null, tone: "ok", note: "At stop" };
+      return { target, left: "0 mi", driving: DASH, rest: DASH, ...leg, etaLabel: "ETA", etaValue: null, tone: "ok", note: leg && stopName ? `At ${stopName}` : "At stop" };
     case "queued":
-      return { left: DASH, driving: DASH, rest: DASH, etaLabel: "ETA", etaValue: null, tone: "idle", note: queuedText(e) };
+      return { target: "Left", left: DASH, driving: DASH, rest: DASH, etaLabel: "ETA", etaValue: null, tone: "idle", note: queuedText(e) };
     case "no_position":
     case "no_coordinates":
     case "stale_position":
       return {
+        target,
         left: DASH,
         driving: DASH,
         rest: DASH,
@@ -73,6 +91,22 @@ export function tripStrip(
               : "This stop has no coordinates, so there is no ETA.",
       };
   }
+}
+
+/**
+ * The miles under a load's buffer in the loads grid and the risk list: "412
+ * mi left" to the current stop, or "412 mi to next stop" for a truck already
+ * at it with stops ahead (estimate.next); null without an estimate of miles.
+ * `title` names the stop(s) the numbers are about.
+ */
+export function milesLine(e: StopEstimate, currentStop: string | null): { text: string; title: string | null } | null {
+  const next = e.state === "estimated" || e.state === "arrived" ? e.next : undefined;
+  if (next) {
+    const mi = `${formatMiles(next.miles)} mi`;
+    return { text: `${mi} to next stop`, title: `${currentStop ? `At ${currentStop}` : "At stop"} · next stop ${next.place}, ${mi}` };
+  }
+  if (e.state !== "estimated") return null;
+  return { text: `${formatMiles(e.milesLeft)} mi left`, title: currentStop ? `Next stop: ${currentStop}` : null };
 }
 
 /** "After 2611-00016": a load queued behind its truck's load (fix wave C-1). */

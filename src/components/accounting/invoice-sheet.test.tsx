@@ -1,6 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
 import type { InvoiceLine, InvoiceListRow } from "@/types/database";
-import { InvoiceSheet } from "./invoice-sheet";
+import { InvoiceSheet, mcLine } from "./invoice-sheet";
 
 const ROOM = "99999999-9999-4999-8999-999999999999";
 const invoice = (over: Partial<InvoiceListRow> = {}): InvoiceListRow =>
@@ -76,6 +76,8 @@ describe("the printable invoice", () => {
     expect(bill).toHaveTextContent("Chicago, IL 60607");
     expect(bill).toHaveTextContent("MC-123456");
     const meta = screen.getByRole("region", { name: "Invoice details" });
+    // Fix wave 1115, item 7: the invoice number never wraps.
+    expect(within(meta).getByText("INV-2611-00012-2")).toHaveClass("whitespace-nowrap");
     for (const t of ["Nov 10, 2026", "Dec 10, 2026", "Net 30", "2611-00012", "UF-2207731"]) expect(meta).toHaveTextContent(t);
     const route = screen.getByRole("region", { name: "Route" });
     expect(route).toHaveTextContent("Columbus, OH · Nov 3, 2026");
@@ -124,5 +126,12 @@ describe("the printable invoice", () => {
     expect(screen.getByRole("region", { name: "Remit to" })).not.toHaveTextContent("Demo Carrier LLC");
     expect(screen.getByText("Old notice")).toBeInTheDocument();
     expect(screen.queryByText("Thank you for your business.")).toBeNull();
+  });
+});
+
+describe("mcLine (fix wave 1115, item 7: the number under Bill to is the customer's MC, labelled)", () => {
+  it("labels bare digits, keeps a value that names itself", () => {
+    expect(mcLine("91000322")).toBe("MC 91000322");
+    expect(mcLine("MC-123456")).toBe("MC-123456");
   });
 });

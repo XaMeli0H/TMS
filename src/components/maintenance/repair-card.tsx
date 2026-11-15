@@ -11,6 +11,7 @@ import { repairKindLabel, repairStatusLabel, repairUrgencyLabel, unitLabel } fro
 import { daysInWork } from "@/lib/maintenance/screen";
 import type { RepairOrderEventView, RepairOrderListRow, RepairStatus, RepairUrgency } from "@/types/database";
 import { RepairActions } from "./repair-actions";
+import { ClampedText } from "@/components/ui/clamped-text";
 
 const dash = (v: ReactNode) => (v === null || v === undefined || v === "" ? <span className="text-muted">—</span> : v);
 const cost = (c: number | null) => (c === null ? null : formatCents(c));
@@ -80,7 +81,7 @@ export function RepairCard({
         ) : undefined
       }
     >
-      <p className="m-0 whitespace-pre-wrap break-words">{r.problem}</p>
+      <ClampedText text={r.problem} />
       <DetailSection title="Details">
         <KeyValues
           rows={[
@@ -114,7 +115,7 @@ export function RepairCard({
       ) : null}
       {r.notes ? (
         <DetailSection title="Notes">
-          <p className="m-0 whitespace-pre-wrap break-words text-text2">{r.notes}</p>
+          <ClampedText text={r.notes} className="text-text2" />
         </DetailSection>
       ) : null}
       {events.length > 0 ? (

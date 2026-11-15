@@ -45,6 +45,16 @@ const NEXT: Partial<Record<RepairStatus, { to: RepairStatus; label: string }>> =
 };
 const PREVIOUS: Partial<Record<RepairStatus, RepairStatus>> = { scheduled: "reported", in_service: "scheduled", completed: "in_service" };
 
+/**
+ * The planned day may not come before the reported day (fix wave 1115, item
+ * 4): "scheduled_date_before_report", else null (no planned day is fine).
+ * guard_repair_order and the table check repair_orders_scheduled_after_report
+ * (migration 0013) hold the same rule; the parity script compares them.
+ */
+export function plannedDayError(r: { reported_on: string; scheduled_on: string | null }): "scheduled_date_before_report" | null {
+  return r.scheduled_on !== null && r.scheduled_on < r.reported_on ? "scheduled_date_before_report" : null;
+}
+
 /** The next state and its button's label; null after completed or cancelled. */
 export function nextStep(status: RepairStatus): { to: RepairStatus; label: string } | null {
   return NEXT[status] ?? null;

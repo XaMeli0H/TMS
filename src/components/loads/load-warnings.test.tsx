@@ -67,3 +67,22 @@ describe("LoadWarnings", () => {
     expect(container).toBeEmptyDOMElement();
   });
 });
+
+describe("fix wave 1115, item 2: busy lines", () => {
+  it("links every named load; a chained load gets no line", () => {
+    const d = detail("assigned");
+    d.load.truck_other_loads = [
+      { id: "L-16", load_number: "2611-00016", status: "loaded" },
+      { id: "L-21", load_number: "2611-00021", status: "assigned" },
+    ];
+    render(<LoadWarnings detail={d} tz="America/Chicago" chained={["L-21"]} />);
+    const list = screen.getByRole("list", { name: "Warnings" });
+    expect(within(list).getByText(/Truck 1031 is also on/)).toHaveTextContent("Truck 1031 is also on 2611-00016 (loaded)");
+    cleanup();
+    render(<LoadWarnings detail={d} tz="America/Chicago" />);
+    const line = within(screen.getByRole("list", { name: "Warnings" })).getByText(/Truck 1031 is also on/);
+    expect(line).toHaveTextContent("Truck 1031 is also on 2611-00016 (loaded) and 2611-00021 (assigned)");
+    expect(within(line).getByRole("link", { name: "2611-00016" })).toHaveAttribute("href", "/loads?id=L-16");
+    expect(within(line).getByRole("link", { name: "2611-00021" })).toHaveAttribute("href", "/loads?id=L-21");
+  });
+});

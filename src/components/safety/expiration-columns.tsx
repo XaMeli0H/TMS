@@ -21,6 +21,6 @@ export function expirationColumns({ today }: ListContext): ColumnDef<ExpirationR
     { key: "kind", header: "Paper", width: 190, sortable: true, cell: (r) => paperName(r.kind, r.title), csv: (r) => paperName(r.kind, r.title) },
     { key: "expires", header: "Expires", width: 120, sortable: true, cell: (r) => formatDate(r.expires_on), csv: (r) => r.expires_on },
     { key: "state", header: "State", width: 170, cell: (r) => <ExpirationState expiresOn={r.expires_on} today={today} />, csv: (r) => expirationStateText(r.expires_on, today) },
-    { key: "note", header: "Note", cell: (r) => r.note ?? "", csv: (r) => r.note ?? "" },
+    { key: "note", header: "Note", width: 280, cell: (r) => r.note ?? "", csv: (r) => r.note ?? "" },
   ];
 }

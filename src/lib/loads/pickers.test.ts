@@ -191,9 +191,11 @@ describe("expired papers and other loads in the crew pickers", () => {
     expect(driverOption({ ...base, status: "active", busy: [on16] })).toEqual({ value: "d", label: "Victor Okafor · on 2611-00016 · loaded", detail: "D-104" });
   });
 
-  it("several other loads: the first (the server sends under-way ones first) and +N more", () => {
-    expect(driverOption({ ...base, busy: [on16, on21] }).label).toBe("Victor Okafor · on 2611-00016 · loaded +1 more");
-    expect(busyNote([on16, on21, { ...on21, id: "l22", load_number: "2611-00022" }])).toBe("on 2611-00016 · loaded +2 more");
+  it("several other loads: up to three by number (under-way ones first, as the server sends them), then 'and N more'", () => {
+    expect(driverOption({ ...base, busy: [on16, on21] }).label).toBe("Victor Okafor · on 2611-00016 · loaded, 2611-00021 · assigned");
+    expect(busyNote([on16, on21, { ...on21, id: "l22", load_number: "2611-00022" }])).toBe("on 2611-00016 · loaded, 2611-00021 · assigned, 2611-00022 · assigned");
+    const four = [on16, on21, { ...on21, id: "l22", load_number: "2611-00022" }, { ...on21, id: "l23", load_number: "2611-00023" }];
+    expect(busyNote(four)).toBe("on 2611-00016 · loaded, 2611-00021 · assigned, 2611-00022 · assigned and 1 more");
   });
 
   it("an expired CDL or medical card follows the status, before the other load", () => {

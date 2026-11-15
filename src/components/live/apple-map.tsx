@@ -73,7 +73,8 @@ export function AppleMap(p: Props): ReactNode {
   const current = useRef<{ mk: MapKit; map: MkMap } | null>(null);
   const recs = useRef(new Map<string, Rec>());
   const routeItems = useRef<{ overlays: MkOverlay[]; annotations: MkAnnotation[] }>({ overlays: [], annotations: [] });
-  const fitted = useRef(false);
+  /** The layer the view was last fitted to: fit once per layer, then the view is the user's (fix wave 1115, item 8). */
+  const fitted = useRef<Props["layer"] | null>(null);
   const latest = useRef(p);
   const nav = useRef(router);
   const [ready, setReady] = useState(0);
@@ -127,7 +128,7 @@ export function AppleMap(p: Props): ReactNode {
       unsubscribe();
       records.clear();
       routeItems.current = { overlays: [], annotations: [] };
-      fitted.current = false;
+      fitted.current = null;
       const c = current.current;
       current.current = null;
       try {
@@ -182,9 +183,10 @@ export function AppleMap(p: Props): ReactNode {
       map.removeAnnotation(rec.annotation);
       recs.current.delete(id);
     }
-    // Fit to the trucks once; after that the view is the user's.
-    if (!fitted.current && shown.length > 0) {
-      fitted.current = true;
+    // Fit to the layer's trucks once per layer (a layer change fits again, the
+    // minute refresh never does); after that the view is the user's.
+    if (fitted.current !== p.layer && shown.length > 0) {
+      fitted.current = p.layer;
       const span = shown.length === 1 ? ONE_TRUCK_SPAN : MIN_SPAN;
       try {
         map.showItems(

@@ -10,6 +10,7 @@ import { ownerHref, ownerLabel, ownerTypeWord, paperName } from "@/lib/safety/mo
 import { getExpiration } from "@/lib/safety/queries";
 import type { ExpirationRow } from "@/types/database";
 import { ExpirationState } from "./expiration-columns";
+import { ClampedText } from "@/components/ui/clamped-text";
 
 type Ctx = {
   organizationId: string;
@@ -69,7 +70,7 @@ export async function renderExpirationDetail(id: string, c: Ctx): Promise<ReactN
       </DetailSection>
       {r.note ? (
         <DetailSection title="Note">
-          <p className="m-0 whitespace-pre-wrap break-words text-text2">{r.note}</p>
+          <ClampedText text={r.note} className="text-text2" />
         </DetailSection>
       ) : null}
       {!item ? <p className="m-0 text-secondary text-muted">{recordHint(r)}</p> : null}

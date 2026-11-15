@@ -33,6 +33,8 @@ export interface LoadCardSlots {
   crewExtra?: ReactNode | ((ctx: CardZoneContext) => ReactNode);
   /** Times a slot prints in a stop's zone (the ETA), so the card's zone decision counts them. */
   zoneInstants?: ZonedInstant[];
+  /** Loads queued with this one on its truck (queueChain): the warnings name no "is also on" line for them. */
+  chainedLoadIds?: readonly string[];
 }
 
 /** What the card tells each part, slots included: whether every day-time carries its zone's name (cardShowsZones). */
@@ -139,7 +141,7 @@ export function LoadCard(p: {
       closeHref={loadHref(pathname, searchParams, CLOSE)}
       footer={actions.length ? <>{actions}</> : undefined}
     >
-      <LoadWarnings detail={detail} tz={tz} />
+      <LoadWarnings detail={detail} tz={tz} chained={slots?.chainedLoadIds} />
       <div>
         {from || to ? (
           <div className="break-words">

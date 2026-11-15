@@ -68,8 +68,10 @@ export interface GridSchema {
   sortable: readonly string[];
   filters: readonly FilterSchema[];
   defaultSort?: { readonly key: string; readonly dir: "asc" | "desc" };
-  /** The search box's placeholder; "Search" without one (ListSpec.searchPlaceholder). */
+  /** The search box's short placeholder ("Search loads"); "Search" without one (ListSpec.searchPlaceholder). */
   searchPlaceholder?: string;
+  /** The fuller hint (what it searches, that Enter runs it): the box's accessible name and tooltip (fix wave 1115, item 9). */
+  searchHint?: string;
 }
 
 export interface ColumnPrefs {

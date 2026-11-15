@@ -102,12 +102,12 @@ describe("parseLoadForm (the window is read in the place's zone, not the room's)
   it("load-level fields go through the Phase 1 parser", () => {
     expect(parseLoadForm({ ...f, customer_id: "", load_type: "charter", weight_lb: "100001", loaded_mi: "abc" }, tz)).toMatchObject({
       ok: false,
-      fieldErrors: { customer_id: "required", load_type: "invalid", weight_lb: "out_of_range", loaded_mi: "invalid" },
+      fieldErrors: { customer_id: "required", load_type: "invalid", weight_lb: "out_of_range", loaded_mi: "invalid_miles" },
     });
   });
 
   it("miles with a misplaced comma are refused, grouped thousands are read (polish A, item 7)", () => {
-    expect(parseLoadForm({ ...f, loaded_mi: "4,12", empty_mi: "1,25" }, tz)).toMatchObject({ ok: false, fieldErrors: { loaded_mi: "invalid", empty_mi: "invalid" } });
+    expect(parseLoadForm({ ...f, loaded_mi: "4,12", empty_mi: "1,25" }, tz)).toMatchObject({ ok: false, fieldErrors: { loaded_mi: "invalid_miles", empty_mi: "invalid_miles" } });
     expect(parseLoadForm({ ...f, loaded_mi: "2,443.6", empty_mi: "412" }, tz)).toMatchObject({ ok: true, value: { loaded_mi: 2443.6, empty_mi: 412 } });
   });
 
@@ -152,7 +152,7 @@ describe("parseLoadForm keeps the good values when another field fails (review P
     expect(parseLoadForm({ ...f, "stops.1.end_local": "2027-03-14T02:30" }, tz)).toEqual({ ok: false, fieldErrors: { "stops.1.end_local": "nonexistent_time" } });
     expect(parseLoadForm({ ...f, customer_id: "", load_type: "charter", weight_lb: "100001", loaded_mi: "abc" }, tz)).toEqual({
       ok: false,
-      fieldErrors: { customer_id: "required", load_type: "invalid", weight_lb: "out_of_range", loaded_mi: "invalid" },
+      fieldErrors: { customer_id: "required", load_type: "invalid", weight_lb: "out_of_range", loaded_mi: "invalid_miles" },
     });
     expect(parseLoadForm({ ...f, "charges.0.amount": "6,500.005", "charges.1.kind": "lumper", "charges.1.amount": "-5" }, tz)).toEqual({
       ok: false,

@@ -159,10 +159,16 @@ describe("AppleMap", () => {
     free.click();
     expect(push).toHaveBeenCalledWith("/live?layer=free&truck=T2", { scroll: false });
     // A refresh moves markers in place and keeps the user's view.
+    rerender(<AppleMap {...base} markers={[marker({ lat: 42 }), base.markers[1]]} onFail={onFail} />);
+    await waitFor(() => expect(mk.state.annotations[0].coordinate.latitude).toBe(42));
+    expect(mk.state.shown).toHaveLength(1);
+    // Another layer fits to its own trucks once (fix wave 1115, item 8); its refresh does not.
     rerender(<AppleMap {...base} markers={[marker({ lat: 42 })]} layer="loads" onFail={onFail} />);
     await waitFor(() => expect(screen.getAllByTestId("truck-marker")).toHaveLength(1));
-    expect(mk.state.annotations[0].coordinate.latitude).toBe(42);
-    expect(mk.state.shown).toHaveLength(1);
+    expect(mk.state.shown).toHaveLength(2);
+    rerender(<AppleMap {...base} markers={[marker({ lat: 42.5 })]} layer="loads" onFail={onFail} />);
+    await waitFor(() => expect(mk.state.annotations[0].coordinate.latitude).toBe(42.5));
+    expect(mk.state.shown).toHaveLength(2);
     expect(onFail).not.toHaveBeenCalled();
   });
 

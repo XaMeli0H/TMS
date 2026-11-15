@@ -14,7 +14,8 @@ export const ACCIDENT_LIST: ListSpec = {
   tabs: statusTabs(ACCIDENT_STATUSES),
   defaultTab: "open",
   search: ["driver_name", "truck_unit", "trailer_unit", "load_number", "city", "description"],
-  searchPlaceholder: "Driver, unit, load, city — press Enter",
+  searchPlaceholder: "Search accidents",
+  searchHint: "Search by driver, unit, load, city or description, then press Enter",
   sort: { date: "occurred_at", driver: "driver_name", severity: "severity", status: "status" },
   defaultSort: { key: "date", dir: "desc" },
   // `driver` lists the room's drivers (enum); `period` is the day of the accident in the room's zone (date).

@@ -17,6 +17,7 @@ const lib = vi.hoisted(() => {
     maps: [] as { handlers: Record<string, ((e?: unknown) => void)[]>; fire: (t: string, e?: unknown) => void; style: string }[],
     markers: [] as { el: HTMLElement; lngLat: [number, number] | null; removed: boolean }[],
     jumps: [] as unknown[],
+    fits: [] as unknown[],
   };
   class FakeMap {
     handlers: Record<string, ((e?: unknown) => void)[]> = {};
@@ -67,7 +68,8 @@ const lib = vi.hoisted(() => {
     isStyleLoaded() {
       return false;
     }
-    fitBounds() {
+    fitBounds(b: unknown) {
+      state.fits.push(b);
       return this;
     }
     jumpTo(o: unknown) {
@@ -250,6 +252,24 @@ describe("LiveMap", () => {
     await waitFor(() => expect(lib.state.jumps).toEqual([{ center: [-97, 35] }]));
     expect(lib.state.markers[0].el).toHaveAttribute("aria-pressed", "true");
     rerender(<LiveMap {...props} markers={[...markers]} layer="free" selectedTruckId="T8" />);
+    expect(lib.state.jumps).toHaveLength(1);
+  });
+
+  it("fits to the layer's trucks once per layer: a layer change fits again, a refresh never (fix wave 1115, item 8)", async () => {
+    const markers = [marker(1), marker(2), marker(8, { layer: "free", loadId: null, tone: "idle", lat: 32, lng: -106 })];
+    lib.state.fits.length = 0;
+    lib.state.jumps.length = 0;
+    const { rerender } = render(<LiveMap {...props} markers={markers} />);
+    await waitFor(() => expect(lib.state.fits).toHaveLength(1));
+    // The minute refresh: same layer, moved trucks; the view stays the user's.
+    rerender(<LiveMap {...props} markers={markers.map((m) => ({ ...m, lat: m.lat + 0.1 }))} />);
+    await waitFor(() => expect(lib.state.markers[0].lngLat?.[1]).toBeCloseTo(markers[0].lat + 0.1));
+    expect(lib.state.fits).toHaveLength(1);
+    expect(lib.state.jumps).toHaveLength(0);
+    // The Free trucks layer: its one truck, far away, is brought into view.
+    rerender(<LiveMap {...props} markers={markers} layer="free" />);
+    await waitFor(() => expect(lib.state.jumps).toEqual([{ center: [-106, 32], zoom: 7 }]));
+    rerender(<LiveMap {...props} markers={[...markers]} layer="free" />);
     expect(lib.state.jumps).toHaveLength(1);
   });
 

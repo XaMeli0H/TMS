@@ -21,6 +21,12 @@ describe("parseTruckForm", () => {
     });
   });
 
+  it("fix wave 1115, item 5: an odometer that is not a number gets the miles sentence", () => {
+    const r = parseTruckForm({ unit_number: "1041", status: "active", ownership: "owned", odometer_mi: "abc1.2.3" }, "2026-11-14");
+    expect(r).toMatchObject({ ok: false, fieldErrors: { odometer_mi: "invalid_miles" } });
+    expect(errorMessage("invalid_miles")).toBe("Enter miles as a number such as 412,300.");
+  });
+
   it("normalises a full truck", () => {
     expect(
       parseTruckForm(

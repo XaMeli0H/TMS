@@ -107,6 +107,14 @@ describe("PlannerScreen", () => {
     expect(days[2]).toHaveAttribute("aria-current", "date");
   });
 
+  it("fix wave 1115, item 10: a legend of the bar tones in the loads list's status names; day lines in the line token", () => {
+    show();
+    const legend = within(screen.getByRole("list", { name: "Bar colors" })).getAllByRole("listitem");
+    expect(legend.map((l) => l.textContent)).toEqual(["Assigned, en route to shipper", "At shipper", "Loaded, en route to receiver", "At receiver", "Delivered"]);
+    const days = within(screen.getByRole("list", { name: "Days" })).getAllByRole("listitem");
+    for (const d of days) expect(d).toHaveClass("border-line");
+  });
+
   it("lists every driver, the free one too, with the truck", () => {
     show();
     const rows = within(screen.getByRole("list", { name: "Drivers" })).getAllByRole("listitem");

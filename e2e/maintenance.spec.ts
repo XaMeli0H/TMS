@@ -183,8 +183,9 @@ test("tabs count and total each tab; the export has the same rows; a truck card 
   await expect(rows(page).filter({ hasText: "Trailer 27732" }).filter({ hasText: "Urgent" })).toHaveCount(1);
 
   // Truck 1031's completed work (seed): $426.40, $780.00 and $180.00.
-  await page.getByLabel("Unit").selectOption({ label: "Truck 1031" });
-  await page.getByRole("button", { name: "Apply" }).click();
+  // The filters are chips in one row (fix wave 1115, item 3): the Unit menu's options are links.
+  await page.locator('summary[aria-label="Unit filter"]').click();
+  await page.getByRole("group", { name: "Unit filter" }).getByRole("link", { name: /^Truck 1031\s*not selected$/ }).click();
   await expect(page).toHaveURL(/unit=truck%3A/);
   await expect(page.getByText("0 repair orders · $0.00")).toBeVisible();
   await tabs.filter({ hasText: "Completed" }).click();

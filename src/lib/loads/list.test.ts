@@ -85,9 +85,10 @@ describe("LOAD_LIST: the plan of the loads screen and its export", () => {
     expect(plan.select.split(",")).not.toContain("stop_search");
   });
 
-  it("the search box says what it searches and that Enter runs it", () => {
-    expect(schema.searchPlaceholder).toBe("Load, city, driver — press Enter");
-    expect(schema.searchPlaceholder!.length).toBeLessThanOrEqual(34);
+  it("the search box: a short placeholder that never gets cut; what it searches and that Enter runs it in its name (fix wave 1115, item 9)", () => {
+    expect(schema.searchPlaceholder).toBe("Search loads");
+    expect(schema.searchPlaceholder!.length).toBeLessThanOrEqual(20);
+    expect(schema.searchHint).toBe("Search by load, customer, city, driver or unit, then press Enter");
   });
 });
 

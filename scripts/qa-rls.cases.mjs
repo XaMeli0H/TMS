@@ -6753,9 +6753,12 @@ async function repairFunctionsCase(ctx) {
       denied(await u.ownerA.db.from("repair_orders").update({ truck_id: loadFx[B].truck }).eq("id", id));
       denied(await u.ownerA.db.from("repair_orders").update({ ro_number: "RO-0000-0002" }).eq("id", id));
     });
-    await check("another room's truck, a reported day after today and an archived unit are refused", async () => {
+    await check("another room's truck, a reported day after today, a planned day before the report and an archived unit are refused", async () => {
       denied(await u.ownerA.db.from("repair_orders").insert({ organization_id: A, unit_type: "truck", truck_id: loadFx[B].truck, problem: "x", reported_on: today }), ["23503"]);
       ltRefused(await u.ownerA.db.from("repair_orders").insert({ organization_id: A, unit_type: "truck", truck_id: truck, problem: "x", reported_on: accToday("America/Chicago", 2) }), "reported_date_invalid");
+      // Fix wave 1115, item 4: a planned day before the report, new or edited.
+      ltRefused(await u.ownerA.db.from("repair_orders").insert({ organization_id: A, unit_type: "truck", truck_id: truck, problem: "x", reported_on: "2026-01-02", scheduled_on: "2026-01-01" }), "scheduled_date_before_report");
+      ltRefused(await u.ownerA.db.from("repair_orders").update({ scheduled_on: "2026-01-01" }).eq("id", id).select("id"), "scheduled_date_before_report");
       const gone = loadMust(await svc.from("trailers").insert({ organization_id: A, unit_number: `QA-RO-ARCH-${Date.now() % 100000}`, archived_at: new Date().toISOString() }).select("id").single(), "archived trailer").id;
       ltRefused(await u.ownerA.db.from("repair_orders").insert({ organization_id: A, unit_type: "trailer", trailer_id: gone, problem: "x", reported_on: today }), "unit_archived");
     });

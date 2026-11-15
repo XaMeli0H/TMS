@@ -136,7 +136,7 @@ describe("saveRepairOrder", () => {
     expect(await saveRepairOrder({}, form(edit))).toMatchObject({ error: "repair_closed" });
     tableResults.repair_order_list = [stored("scheduled")];
     tableResults.repair_orders = [{ data: [], error: null }];
-    expect(await saveRepairOrder({}, form({ ...edit, scheduled_on: "2026-11-12" }))).toMatchObject({ error: "stale_record" });
+    expect(await saveRepairOrder({}, form({ ...edit, scheduled_on: "2026-11-18" }))).toMatchObject({ error: "stale_record" });
     roomBound("repair_orders");
     expect(calls.some(([t, m, a]) => t === "repair_orders" && m === "eq" && a[0] === "updated_at" && a[1] === UPDATED)).toBe(true);
   });

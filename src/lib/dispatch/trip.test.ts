@@ -47,6 +47,7 @@ describe("restLabel", () => {
 describe("tripStrip", () => {
   it("W4 in Portland's zone (brief)", () => {
     expect(tripStrip(W4, "America/Los_Angeles")).toEqual({
+      target: "Left",
       left: "2,444 mi",
       driving: "44h 26m",
       rest: "4 10-hour breaks",
@@ -61,6 +62,7 @@ describe("tripStrip", () => {
   });
   it("W1 on time, W2 one break", () => {
     expect(tripStrip(W1, "America/Chicago")).toEqual({
+      target: "Left",
       left: "600 mi",
       driving: "10h 55m",
       rest: "None",
@@ -76,6 +78,7 @@ describe("tripStrip", () => {
   });
   it("without an estimate: no numbers, the state in words", () => {
     expect(tripStrip(NO_POS, "America/Chicago")).toEqual({
+      target: "Left",
       left: "—",
       driving: "—",
       rest: "—",
@@ -87,7 +90,7 @@ describe("tripStrip", () => {
     expect(tripStrip(NO_POS_LATE, "America/Chicago")).toMatchObject({ tone: "bad", etaValue: null, etaLabel: "ETA · appointment closed Mon 11/16 08:00" });
     expect(tripStrip(STALE, "America/Chicago")).toMatchObject({ etaValue: null, tone: "idle", note: "Position is 42 min old" });
     expect(tripStrip(NO_COORDS, "America/Chicago")).toMatchObject({ etaValue: null, tone: "idle", note: "This stop has no coordinates, so there is no ETA." });
-    expect(tripStrip(ARRIVED, "America/Chicago")).toEqual({ left: "0 mi", driving: "—", rest: "—", etaLabel: "ETA", etaValue: null, tone: "ok", note: "At stop" });
+    expect(tripStrip(ARRIVED, "America/Chicago")).toEqual({ target: "Left", left: "0 mi", driving: "—", rest: "—", etaLabel: "ETA", etaValue: null, tone: "ok", note: "At stop" });
   });
 });
 

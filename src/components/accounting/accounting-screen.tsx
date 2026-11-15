@@ -265,8 +265,9 @@ export function AccountingScreen(p: {
           <input
             type="search"
             name="q"
-            aria-label="Search"
-            placeholder="Invoice, load, customer or reference"
+            aria-label="Search by invoice, load, customer or reference"
+            title="Search by invoice, load, customer or reference"
+            placeholder="Search invoices"
             defaultValue={state.q}
             maxLength={MAX_ACCOUNTING_SEARCH}
             className={`${FIELD_CLASS} w-[280px] py-1`}

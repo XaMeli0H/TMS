@@ -22,8 +22,8 @@
 import { ACTIVE_STATUSES } from "@/lib/loads/model";
 import { currentStopIndex } from "@/lib/loads/status-machine";
 import type { DriverHos, LoadListRow, LoadStopView, TruckPosition } from "@/types/database";
-import type { DistanceSource } from "./distance";
-import { estimateStop, isHosCurrent, type StopEstimate } from "./eta";
+import { isLatLng, straightLineDistance, type DistanceSource } from "./distance";
+import { AT_STOP_MI, displayMiles, estimateStop, isHosCurrent, legTime, type NextLeg, type StopEstimate } from "./eta";
 import { isInTransit } from "./truck-load";
 
 /** What the queue rule needs of a truck's load: its status, first pickup, last delivery window and truck. */
@@ -41,6 +41,39 @@ export function estimateStopInput(s: LoadStopView) {
     appointment_end: s.appointment_end,
     arrived_at: s.arrived_at,
   };
+}
+
+/** "Memphis, TN": a stop's place as the screens name it. */
+export function stopPlace(s: Pick<LoadStopView, "place_city" | "place_state" | "place_name">): string {
+  return s.place_city ? [s.place_city, s.place_state].filter(Boolean).join(", ") : s.place_name;
+}
+
+/**
+ * The next leg for a truck at the current stop `stops[at]` (arrival stamped,
+ * or an estimate under AT_STOP_MI): from that stop's place to the next stop
+ * not yet reached. Null when the truck is not at the stop, no later stop
+ * remains, or either place has no coordinates. `stops` in sequence order.
+ */
+export function nextLegOf(
+  e: StopEstimate,
+  stops: readonly LoadStopView[],
+  at: number,
+  driveRemainingMin: number | null,
+  distance: DistanceSource = straightLineDistance,
+): NextLeg | null {
+  const atStop = e.state === "arrived" || (e.state === "estimated" && e.milesLeft < AT_STOP_MI);
+  if (!atStop) return null;
+  const next = stops.slice(at + 1).find((s) => s.arrived_at === null);
+  if (!next) return null;
+  const from = estimateStopInput(stops[at]);
+  const to = estimateStopInput(next);
+  const a = { lat: from.lat, lng: from.lng };
+  const b = { lat: to.lat, lng: to.lng };
+  if (!isLatLng(a) || !isLatLng(b)) return null;
+  const raw = distance.miles(a, b);
+  if (!Number.isFinite(raw) || raw < 0) return null;
+  const { drivingMin, breaks } = legTime(raw, driveRemainingMin);
+  return { stopId: next.id, place: stopPlace(next), stopType: next.stop_type, miles: displayMiles(raw), drivingMin, breaks };
 }
 
 const isActive = (l: Pick<LoadListRow, "status">) => (ACTIVE_STATUSES as readonly string[]).includes(l.status);
@@ -96,6 +129,27 @@ export function queuedBehind(load: LoadRef, mates: readonly TruckMate[]): TruckM
 }
 
 /**
+ * The loads chained with this one on its truck by the queue rule
+ * (queuedBehind): the load it waits behind, and the truck's assigned loads
+ * that wait behind it. Planned one after another, so the card's "is also on"
+ * lines leave them out (fix wave 1115, item 2); any other load of the same
+ * driver, truck or trailer is still a genuine overlap. Ids, in no order.
+ */
+export function queueChain(load: LoadRef & TruckMate, mates: readonly TruckMate[]): string[] {
+  const out = new Set<string>();
+  const ahead = queuedBehind(load, mates);
+  if (ahead) out.add(ahead.id);
+  if (load.truck_id !== null && isActive(load)) {
+    const all = [load, ...mates.filter((m) => m.id !== load.id)];
+    for (const m of all) {
+      if (m.id === load.id || m.truck_id !== load.truck_id || m.status !== "assigned") continue;
+      if (queuedBehind({ ...m, driver_id: null }, all)?.id === load.id) out.add(m.id);
+    }
+  }
+  return [...out];
+}
+
+/**
  * The estimate at the current stop of an active load; null for a load that is
  * not active (booked, delivered, cancelled) or has no current stop (no stops,
  * or every stop departed). `stops` are the load's own, in any order. An
@@ -122,13 +176,18 @@ export function loadEstimate(i: {
   const at = currentStopIndex(stops);
   if (at === null) return null;
   const p = i.position && load.truck_id !== null && i.position.truck_id === load.truck_id ? i.position : null;
-  return estimateStop({
+  const clock = knownDriveMin(load, i.hos, now);
+  const e = estimateStop({
     now,
     position: p ? { lat: Number(p.lat), lng: Number(p.lng), located_at: p.located_at } : null,
-    driveRemainingMin: knownDriveMin(load, i.hos, now),
+    driveRemainingMin: clock,
     stop: estimateStopInput(stops[at]),
     distance: i.distance,
   });
+  // A truck at its current stop with stops ahead: the screens show the next
+  // leg, not "0 mi"; the risk stays the current stop's (fix wave 1115, item 1).
+  const next = nextLegOf(e, stops, at, clock, i.distance);
+  return next && (e.state === "estimated" || e.state === "arrived") ? { ...e, next } : e;
 }
 
 /**

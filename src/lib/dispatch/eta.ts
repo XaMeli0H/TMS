@@ -29,7 +29,30 @@ export const FUTURE_FIX_TOLERANCE_MIN = 5;
  */
 export const STALE_HOS_MIN = 30;
 
+/**
+ * A truck this close to its current stop (miles left as shown, to a tenth) is at it,
+ * arrival stamped or not: the screens then show the next leg instead of
+ * "0 mi" (fix wave 1115, item 1). Risk stays judged at the current stop.
+ */
+export const AT_STOP_MI = 0.5;
+
 export type Risk = "late" | "at_risk" | "on_time" | "unknown";
+
+/**
+ * The leg after the current stop, for a truck already at that stop with
+ * stops still ahead: miles from the current stop's place to the next stop not
+ * yet reached, the driving minutes and 10-hour breaks they take on the
+ * driver's clock. Display only: risk is never judged on it.
+ */
+export interface NextLeg {
+  stopId: string;
+  /** "El Paso, TX". */
+  place: string;
+  stopType: "pickup" | "delivery";
+  miles: number;
+  drivingMin: number;
+  breaks: number;
+}
 
 /**
  * Plain data in. `position` is the truck's latest fix (the telematics seam's
@@ -65,8 +88,10 @@ export type StopEstimate =
       clockKnown: boolean;
       /** Whole minutes since the fix (0 for a fix up to 5 minutes ahead of now). */
       positionAgeMin: number;
+      /** Set when the truck is at the current stop (under AT_STOP_MI) and a later stop remains. */
+      next?: NextLeg;
     }
-  | { state: "arrived"; risk: "on_time" }
+  | { state: "arrived"; risk: "on_time"; next?: NextLeg }
   | { state: "no_position" | "no_coordinates"; risk: "late" | "unknown"; windowEnd: string }
   | { state: "stale_position"; risk: "late" | "unknown"; ageMin: number; windowEnd: string }
   /**
@@ -87,6 +112,22 @@ function instant(iso: string, what: string): number {
 const round1 = (x: number) => Math.round(x * 10) / 10;
 /** Whole minutes, rounded up; the epsilon keeps float noise (180.0000000001) from adding a minute. */
 const ceilMin = (x: number) => Math.max(0, Math.ceil(x - 1e-9));
+
+/**
+ * Driving minutes (rounded up) and the 10-hour breaks the 11-hour clock forces
+ * for `rawMiles` at AVG_SPEED_MPH. `driveRemainingMin` null: unknown, a full
+ * clock is assumed; negative (over the limit): a break before any driving.
+ */
+export function legTime(rawMiles: number, driveRemainingMin: number | null): { drivingMin: number; breaks: number; clockKnown: boolean } {
+  const drivingMin = ceilMin((rawMiles * 60) / AVG_SPEED_MPH);
+  const clockKnown = typeof driveRemainingMin === "number" && Number.isFinite(driveRemainingMin);
+  const clock = clockKnown ? Math.max(0, driveRemainingMin as number) : DRIVE_LIMIT_MIN;
+  const breaks = drivingMin <= clock ? 0 : Math.ceil((drivingMin - clock) / DRIVE_LIMIT_MIN);
+  return { drivingMin, breaks, clockKnown };
+}
+
+/** Miles rounded to a tenth for display; -0 becomes 0. */
+export const displayMiles = (raw: number) => round1(raw) + 0;
 
 /**
  * Estimate arrival at the current stop. The algorithm of the Phase 3 plan,
@@ -124,16 +165,11 @@ export function estimateStop(i: EstimateInput): StopEstimate {
 
   const raw = (i.distance ?? straightLineDistance).miles({ lat: p.lat, lng: p.lng }, target);
   if (!Number.isFinite(raw) || raw < 0) throw new RangeError(`Distance source returned ${String(raw)} miles`);
-  const milesLeft = round1(raw) + 0; // + 0 turns -0 into 0 (display)
+  const milesLeft = displayMiles(raw);
   // An estimate may err only on the pessimistic side: driving minutes from the
   // unrounded miles, rounded up; the ETA from the exact now, rounded up to the
   // minute; the buffer floored.
-  const drivingMin = ceilMin((raw * 60) / AVG_SPEED_MPH);
-
-  const clockKnown = typeof i.driveRemainingMin === "number" && Number.isFinite(i.driveRemainingMin);
-  // A negative clock (driver over the limit) means a break before any driving.
-  const clock = clockKnown ? Math.max(0, i.driveRemainingMin as number) : DRIVE_LIMIT_MIN;
-  const breaks = drivingMin <= clock ? 0 : Math.ceil((drivingMin - clock) / DRIVE_LIMIT_MIN);
+  const { drivingMin, breaks, clockKnown } = legTime(raw, i.driveRemainingMin);
 
   const etaMs = Math.ceil((now + (drivingMin + breaks * BREAK_MIN) * MINUTE_MS) / MINUTE_MS) * MINUTE_MS;
   const bufferMin = Math.floor((windowEndMs - etaMs) / MINUTE_MS);

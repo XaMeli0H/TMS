@@ -9,9 +9,10 @@ import { FIELD_CLASS } from "@/components/ui/input";
 import { Icon } from "@/components/ui/icon";
 import { dateRangeText, emptyFilters, gridHref, hasActiveFilters } from "@/lib/grid/url-state";
 import type { FilterDef, GridSchema, GridState } from "@/lib/grid/types";
+import { FILTER_CHIP, FILTER_GHOST } from "./filter-chip";
 
-const CHIP = "inline-flex items-center gap-1.5 whitespace-nowrap rounded-small border border-line bg-raised px-[9px] py-1 text-text2";
-const GHOST = "inline-flex items-center gap-1.5 whitespace-nowrap rounded-small border border-dashed border-line px-[9px] py-1 text-muted hover:text-text";
+const CHIP = FILTER_CHIP;
+const GHOST = FILTER_GHOST;
 const SMALL_FIELD = cx(FIELD_CLASS, "py-1");
 function withoutFilter(f: GridState["filters"], key: string): GridState["filters"] {
   const enums = { ...f.enums };
@@ -96,12 +97,13 @@ export function GridFilters({ pathname, schema, state, filters, children }: { pa
             key={`q${state.q}`}
             type="search"
             name="q"
-            aria-label="Search"
+            aria-label={schema.searchHint ?? "Search"}
+            title={schema.searchHint}
             placeholder={schema.searchPlaceholder ?? "Search"}
             defaultValue={state.q}
             maxLength={100}
             onBlur={submitOnBlur}
-            className={cx(SMALL_FIELD, schema.searchPlaceholder ? "w-64! pl-8" : "w-48! pl-8")}
+            className={cx(SMALL_FIELD, schema.searchPlaceholder ? "w-52! pl-8" : "w-48! pl-8")}
           />
         </span>
         {filters

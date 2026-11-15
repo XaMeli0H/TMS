@@ -97,5 +97,6 @@ export const EXPIRATIONS_SCHEMA: GridSchema = {
   sortable: Object.keys(EXPIRATION_SORT),
   filters: filterSchemas(EXPIRATION_FILTERS),
   defaultSort: { key: "expires", dir: "asc" },
-  searchPlaceholder: "Name, unit or note — press Enter",
+  searchPlaceholder: "Search papers",
+  searchHint: "Search by name, unit or note, then press Enter",
 };

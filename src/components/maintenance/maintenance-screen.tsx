@@ -4,6 +4,8 @@ import { buttonClass } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icon";
 import { FIELD_CLASS } from "@/components/ui/input";
+import { ChoiceFilter } from "@/components/grid/choice-filter";
+import { FILTER_CHIP } from "@/components/grid/filter-chip";
 import { Tabs } from "@/components/ui/tabs";
 import { formatDate } from "@/lib/format/datetime";
 import { formatCents } from "@/lib/format/money";
@@ -85,8 +87,9 @@ export function MaintenanceScreen(p: {
     );
   } else {
     body = (
-      <div className="min-h-0 flex-1 overflow-auto">
-        <table className="num w-full border-collapse text-left">
+      // Narrow (the card open beside it): the table keeps its columns and scrolls sideways inside the panel.
+      <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+        <table className="num w-full min-w-[880px] border-collapse text-left">
           <thead className="sticky top-0 bg-panel">
             <tr className="text-label uppercase tracking-[.06em] text-muted">
               <th scope="col" className={TH}>Number</th>
@@ -111,8 +114,8 @@ export function MaintenanceScreen(p: {
                     </Link>
                   </td>
                   <td className={`${TD} whitespace-nowrap`}>{unitLabel(r.unit_type, r.unit_number)}</td>
-                  <td className={`${TD} max-w-[320px] truncate`} title={r.problem}>
-                    {r.problem}
+                  <td className={TD} title={r.problem}>
+                    <div className="max-w-[320px] truncate">{r.problem}</div>
                   </td>
                   <td className={TD}>
                     <RepairStatusPill status={r.status} />
@@ -120,9 +123,11 @@ export function MaintenanceScreen(p: {
                   <td className={TD}>
                     <UrgencyLabel urgency={r.urgency} />
                   </td>
-                  <td className={`${TD} text-text2`}>{r.vendor ?? "—"}</td>
+                  <td className={`${TD} text-text2`} title={r.vendor ?? undefined}>
+                    <div className="max-w-[180px] truncate">{r.vendor ?? "—"}</div>
+                  </td>
                   <td className={`${TD} whitespace-nowrap`}>{r.scheduled_on ? formatDate(r.scheduled_on) : "—"}</td>
-                  <td className={`${TD} text-right`}>{r.total_cents === null ? "—" : formatCents(r.total_cents)}</td>
+                  <td className={`${TD} whitespace-nowrap text-right`}>{r.total_cents === null ? "—" : formatCents(r.total_cents)}</td>
                   <td className={`${TD} text-right`}>{days === null ? "—" : days}</td>
                 </tr>
               );
@@ -136,52 +141,66 @@ export function MaintenanceScreen(p: {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <Tabs label="Views" active={state.tab} items={MAINTENANCE_TABS.map((t) => ({ key: t.key, label: t.label, count: counts[t.key], href: maintenanceHref(state, { tab: t.key }) }))} />
-      <div className="flex flex-wrap items-center gap-3 border-b border-line px-[18px] py-2">
-        <form action={MAINTENANCE_PATH} method="get" role="search" aria-label="Search repair orders" className="flex flex-wrap items-center gap-2">
+      {/* One compact row, as the grid lists (Safety) draw theirs: search, one chip per filter, then the totals and tools (fix wave 1115, item 3). */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-line px-[18px] py-2">
+        <form action={MAINTENANCE_PATH} method="get" role="search" aria-label="Search repair orders" className="flex items-center gap-2">
           {state.tab !== "open" ? <input type="hidden" name="tab" value={state.tab} /> : null}
-          <input
-            type="search"
-            name="q"
-            aria-label="Search"
-            placeholder="Number, unit, problem or vendor"
-            defaultValue={state.q}
-            maxLength={MAX_MAINTENANCE_SEARCH}
-            className={`${FIELD_CLASS} w-[240px] py-1`}
-          />
-          <select name="unit" aria-label="Unit" defaultValue={state.unit} className={`${FIELD_CLASS} w-auto py-1`}>
-            <option value="">All units</option>
-            {units.map((u) => (
-              <option key={`${u.unit_type}:${u.id}`} value={unitKey(u.unit_type, u.id)}>
-                {unitLabel(u.unit_type, u.unit_number)}
-              </option>
-            ))}
-          </select>
-          <select name="kind" aria-label="Kind" defaultValue={state.kind} className={`${FIELD_CLASS} w-auto py-1`}>
-            <option value="">All kinds</option>
-            {REPAIR_KINDS.map((k) => (
-              <option key={k.value} value={k.value}>
-                {k.label}
-              </option>
-            ))}
-          </select>
-          <select name="urgency" aria-label="Urgency" defaultValue={state.urgency} className={`${FIELD_CLASS} w-auto py-1`}>
-            <option value="">Any urgency</option>
-            {REPAIR_URGENCIES.map((k) => (
-              <option key={k.value} value={k.value}>
-                {k.label}
-              </option>
-            ))}
-          </select>
-          <button type="submit" className={buttonClass("secondary", "sm")}>
-            Apply
+          {state.unit ? <input type="hidden" name="unit" value={state.unit} /> : null}
+          {state.kind ? <input type="hidden" name="kind" value={state.kind} /> : null}
+          {state.urgency ? <input type="hidden" name="urgency" value={state.urgency} /> : null}
+          <span className="relative">
+            <Icon name="search" className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-muted" />
+            <input
+              type="search"
+              name="q"
+              aria-label="Search by number, unit, problem or vendor"
+              title="Search by number, unit, problem or vendor"
+              placeholder="Search repair orders"
+              defaultValue={state.q}
+              maxLength={MAX_MAINTENANCE_SEARCH}
+              className={`${FIELD_CLASS} w-52! py-1 pl-8`}
+            />
+          </span>
+          <button type="submit" className="sr-only">
+            Search
           </button>
-          {filtering ? (
-            <Link href={clear} className="inline-flex items-center gap-1 rounded-small px-1 text-muted hover:text-text">
-              <Icon name="x" />
-              Clear
-            </Link>
-          ) : null}
         </form>
+        <ChoiceFilter
+          label="Unit"
+          value={state.unit}
+          clearHref={maintenanceHref(state, { unit: "" })}
+          options={units.map((u) => {
+            const value = unitKey(u.unit_type, u.id);
+            return { value, label: unitLabel(u.unit_type, u.unit_number), href: maintenanceHref(state, { unit: value }) };
+          })}
+        />
+        <ChoiceFilter
+          label="Kind"
+          value={state.kind}
+          clearHref={maintenanceHref(state, { kind: "" })}
+          options={REPAIR_KINDS.map((k) => ({ value: k.value, label: k.label, href: maintenanceHref(state, { kind: k.value }) }))}
+        />
+        <ChoiceFilter
+          label="Urgency"
+          value={state.urgency}
+          clearHref={maintenanceHref(state, { urgency: "" })}
+          options={REPAIR_URGENCIES.map((k) => ({ value: k.value, label: k.label, href: maintenanceHref(state, { urgency: k.value }) }))}
+        />
+        {state.q ? (
+          <span className={FILTER_CHIP}>
+            <span>
+              Search: <b className="font-semibold">{state.q}</b>
+            </span>
+            <Link href={maintenanceHref(state, { q: "" })} scroll={false} aria-label="Clear search" className="inline-flex rounded-small text-muted hover:text-text">
+              <Icon name="x" className="size-3" />
+            </Link>
+          </span>
+        ) : null}
+        {filtering ? (
+          <Link href={clear} scroll={false} className="rounded-small px-1 text-muted underline hover:text-text">
+            Clear all
+          </Link>
+        ) : null}
         <span className="num ml-auto text-text2">{maintenanceTotalsText(totals)}</span>
         {data.total > 0 ? (
           <a href={maintenanceExportHref(state)} download className="rounded-small px-1 text-muted hover:text-text">

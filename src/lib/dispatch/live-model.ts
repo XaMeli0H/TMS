@@ -14,7 +14,7 @@ import { currentStopIndex } from "@/lib/loads/status-machine";
 import type { DriverHos, LiveTruckRow, LoadListRow, LoadStopView, TruckPosition } from "@/types/database";
 import { isLatLng, type DistanceSource, type LatLng } from "./distance";
 import { isFreeTruck, STALE_POSITION_MIN, type Risk, type StopEstimate } from "./eta";
-import { estimateStopInput, loadEstimates } from "./load-estimate";
+import { estimateStopInput, loadEstimates, stopPlace } from "./load-estimate";
 import { bufferLabel, tripProgress, type TripTone } from "./trip";
 import { relativeAge, shortPlace, truckState, type TruckState } from "./truck-view";
 
@@ -31,7 +31,7 @@ export interface LiveItem {
   lane: string;
   /** "2611-0184 · Marcus Hill · 1041", or "… · at shipper" while parked. */
   sub: string;
-  /** "912 mi", "96 mi to pickup", "At pickup", "No live data"; empty for a queued load (no miles). */
+  /** "912 mi", "96 mi to pickup", "At pickup", "At delivery · 412 mi to El Paso, TX" (at the stop, stops ahead), "No live data"; empty for a queued load (no miles). */
   milesText: string;
   buffer: ReturnType<typeof bufferLabel>;
   /** 0..1 of the trip from the first stop to the last. */
@@ -206,8 +206,12 @@ export function buildLiveModel(i: {
     const estimate = estimates.get(l.id) ?? null;
 
     let milesText = "No live data";
-    if (estimate?.state === "estimated") milesText = `${formatMiles(estimate.milesLeft)} mi${current?.stop_type === "pickup" ? " to pickup" : ""}`;
-    else if (estimate?.state === "arrived") milesText = current?.stop_type === "pickup" ? "At pickup" : "At delivery";
+    const atText = current?.stop_type === "pickup" ? "At pickup" : "At delivery";
+    const next = estimate?.state === "estimated" || estimate?.state === "arrived" ? estimate.next : undefined;
+    // A truck at its current stop with stops ahead: the next leg, never "0 mi" (fix wave 1115, item 1).
+    if (next) milesText = `${atText} · ${formatMiles(next.miles)} mi to ${next.place}`;
+    else if (estimate?.state === "estimated") milesText = `${formatMiles(estimate.milesLeft)} mi${current?.stop_type === "pickup" ? " to pickup" : ""}`;
+    else if (estimate?.state === "arrived") milesText = atText;
     else if (estimate?.state === "queued") milesText = "";
 
     const from = place(l.first_pickup_city, l.first_pickup_state, l.first_pickup_place_name) ?? "—";
@@ -371,7 +375,8 @@ export function schematicLayout(points: readonly LatLng[], box: { width: number;
 
 /**
  * The trip strip of the selected load: the estimate at its current stop in
- * that stop's zone (`roomTz` when the place has none). When the card is open
+ * that stop's zone (`roomTz` when the place has none) and its name
+ * ("Memphis, TN": the strip says which stop its numbers are about). When the card is open
  * for that load its estimate (the load's own driver's hours) is used, so the
  * strip and the card's ETA line never disagree; else the list's. Null
  * without a selection or a current stop.
@@ -381,10 +386,10 @@ export function selectedTrip(
   stops: readonly LoadStopView[],
   cardEstimate: StopEstimate | null | undefined,
   roomTz: string,
-): { estimate: StopEstimate; stopTz: string } | null {
+): { estimate: StopEstimate; stopTz: string; stopName: string } | null {
   if (!item) return null;
   const at = currentStopIndex(stops);
   if (at === null) return null;
   const estimate = cardEstimate ?? item.estimate;
-  return estimate ? { estimate, stopTz: stops[at].place_timezone || roomTz } : null;
+  return estimate ? { estimate, stopTz: stops[at].place_timezone || roomTz, stopName: stopPlace(stops[at]) } : null;
 }

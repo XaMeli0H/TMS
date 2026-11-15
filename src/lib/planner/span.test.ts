@@ -1,3 +1,4 @@
+import { barFace, barPx, MIN_BAR_PX } from "./bar-face";
 import { inWeek, MIN_BAR_DAYS, placeOnWeek, tripSpan, weekPosition } from "./span";
 import { plannerWeek } from "./week";
 
@@ -74,6 +75,16 @@ describe("placeOnWeek", () => {
     expect(placeOnWeek({ start: at(2, 6), end: at(2, 9) }, B)).toEqual({ from: 2.25, to: 2.25 + MIN_BAR_DAYS, before: false, after: false });
     expect(placeOnWeek({ start: at(2, 6), end: at(2, 6) }, B)?.to).toBe(2.25 + MIN_BAR_DAYS);
     expect(placeOnWeek({ start: at(6, 22), end: at(6, 23) }, B)).toEqual({ from: 7 - MIN_BAR_DAYS, to: 7, before: false, after: false });
+  });
+
+  it("a trip that starts in the last hours of the week is drawn whole inside the grid, anchored to its right edge, clickable and numbered (fix wave 1115)", () => {
+    const at23 = placeOnWeek({ start: at(6, 23), end: at(8, 10) }, B)!;
+    expect(at23).toEqual({ from: 7 - MIN_BAR_DAYS, to: 7, before: false, after: true });
+    expect(barPx(at23.to - at23.from)).toBeGreaterThanOrEqual(MIN_BAR_PX);
+    expect(barFace("2611-00013", at23.to - at23.from, 1)).toEqual({ mode: "tail", text: "013" });
+    const lastMinute = placeOnWeek({ start: at(6, 23.9), end: at(6, 23.95) }, B)!;
+    expect(lastMinute.to).toBe(7);
+    expect(lastMinute.from).toBe(7 - MIN_BAR_DAYS);
   });
 
   it("is null off the week", () => {

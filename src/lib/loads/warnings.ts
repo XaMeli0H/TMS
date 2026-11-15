@@ -16,8 +16,8 @@ export interface LoadWarning {
   tone: "warn" | "bad";
   /** One short sentence that names the person, unit or place (and the date). */
   text: string;
-  /** The other load a busy line names: its number appears in `text` and links to it. */
-  link?: { id: string; number: string };
+  /** The other loads a busy line names: each number appears in `text` and links to it. */
+  links?: { id: string; number: string }[];
 }
 
 /** The statuses whose card shows warnings: booked, assigned and under way. */
@@ -56,17 +56,31 @@ function safetyPapers(who: string, items: CrewCompliance[] | undefined, today: s
 }
 // ── end Safety ──
 
-/** "Victor Okafor is also on 2611-00016 (loaded)", "+1 more" after it when there are more; null for none. */
-function busy(who: string, refs: LoadRef[] | undefined): LoadWarning | null {
-  const list = loadRefs(refs);
+/** How many other loads a busy line names before "and N more". */
+export const BUSY_NAMED_MAX = 3;
+
+/** "A", "A and B", "A, B and C". */
+function series(parts: string[]): string {
+  return parts.length <= 1 ? (parts[0] ?? "") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+}
+
+/**
+ * "Victor Okafor is also on 2611-00016 (loaded)", "… on 2611-00016 (loaded)
+ * and 2611-00019 (assigned)", up to BUSY_NAMED_MAX loads by number, then
+ * "and N more"; null for none. `chained` loads (queued with this one on its
+ * truck, queueChain) are planned in turn, not a conflict: left out.
+ */
+function busy(who: string, refs: LoadRef[] | undefined, chained: ReadonlySet<string>): LoadWarning | null {
+  const list = loadRefs(refs).filter((r) => !chained.has(r.id));
   if (list.length === 0) return null;
-  const first = list[0];
-  const more = list.length > 1 ? ` +${list.length - 1} more` : "";
-  return { tone: "warn", text: `${who} is also on ${first.load_number} (${loadStatusWords(first.status)})${more}`, link: { id: first.id, number: first.load_number } };
+  const named = list.length <= BUSY_NAMED_MAX ? list : list.slice(0, BUSY_NAMED_MAX);
+  const parts = named.map((r) => `${r.load_number} (${loadStatusWords(r.status)})`);
+  if (list.length > named.length) parts.push(`${list.length - named.length} more`);
+  return { tone: "warn", text: `${who} is also on ${series(parts)}`, links: named.map((r) => ({ id: r.id, number: r.load_number })) };
 }
 
 /** The crew's lines, driver, truck, trailer; the "is also on" lines apart (they come last). */
-function crewWarnings(l: LoadListRow, today: string, deliveryDay: string | null): { own: (LoadWarning | null)[]; busy: (LoadWarning | null)[] } {
+function crewWarnings(l: LoadListRow, today: string, deliveryDay: string | null, chained: ReadonlySet<string>): { own: (LoadWarning | null)[]; busy: (LoadWarning | null)[] } {
   const out: (LoadWarning | null)[] = [];
   const also: (LoadWarning | null)[] = [];
   if (l.driver_id !== null) {
@@ -76,7 +90,7 @@ function crewWarnings(l: LoadListRow, today: string, deliveryDay: string | null)
     out.push(paper(name, "CDL", l.driver_cdl_expires_on, today, deliveryDay, "bad"));
     out.push(paper(name, "medical card", l.driver_medical_card_expires_on, today, deliveryDay, "bad"));
     out.push(...safetyPapers(name, l.driver_compliance, today, deliveryDay, "bad")); // Safety (Phase 7)
-    also.push(busy(name, l.driver_other_loads));
+    also.push(busy(name, l.driver_other_loads, chained));
   }
   if (l.truck_id !== null) {
     const name = `Truck ${l.truck_unit ?? ""}`.trim();
@@ -85,7 +99,7 @@ function crewWarnings(l: LoadListRow, today: string, deliveryDay: string | null)
     out.push(paper(name, "annual inspection", l.truck_inspection_expires_on, today, deliveryDay, "warn"));
     out.push(paper(name, "registration", l.truck_registration_expires_on, today, deliveryDay, "warn"));
     out.push(...safetyPapers(name, l.truck_compliance, today, deliveryDay, "warn")); // Safety (Phase 7)
-    also.push(busy(name, l.truck_other_loads));
+    also.push(busy(name, l.truck_other_loads, chained));
   }
   if (l.trailer_id !== null) {
     const name = `Trailer ${l.trailer_unit ?? ""}`.trim();
@@ -94,7 +108,7 @@ function crewWarnings(l: LoadListRow, today: string, deliveryDay: string | null)
     out.push(paper(name, "annual inspection", l.trailer_inspection_expires_on, today, deliveryDay, "warn"));
     out.push(paper(name, "registration", l.trailer_registration_expires_on, today, deliveryDay, "warn"));
     out.push(...safetyPapers(name, l.trailer_compliance, today, deliveryDay, "warn")); // Safety (Phase 7)
-    also.push(busy(name, l.trailer_other_loads));
+    also.push(busy(name, l.trailer_other_loads, chained));
   }
   return { own: out, busy: also };
 }
@@ -129,12 +143,13 @@ function repairWarnings(l: LoadListRow): LoadWarning[] {
  * trailer's lines, then the units' open repairs (Maintenance), then the "is
  * also on" lines (driver, truck, trailer).
  * [] for a delivered or cancelled load. `today` is todayIn(room zone);
- * `roomTz` is the fallback zone of a delivery day.
+ * `roomTz` is the fallback zone of a delivery day. `chained`: the loads queued
+ * with this one on its truck (queueChain), left out of the "is also on" lines.
  */
-export function loadWarnings(d: LoadDetail, today: string, roomTz: string): LoadWarning[] {
+export function loadWarnings(d: LoadDetail, today: string, roomTz: string, chained: readonly string[] = []): LoadWarning[] {
   if (!SHOWN.includes(d.load.status)) return [];
   const deliveryDay = lastDeliveryDay(d, roomTz);
-  const crew = crewWarnings(d.load, today, deliveryDay);
+  const crew = crewWarnings(d.load, today, deliveryDay, new Set(chained));
   const banned: LoadWarning[] = [];
   const count = { pickup: 0, delivery: 0 };
   for (const s of [...d.stops].sort((a, b) => a.sequence - b.sequence)) {

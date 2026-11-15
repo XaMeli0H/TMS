@@ -81,7 +81,7 @@ export function RiskList({
                           <span className="truncate font-semibold">{it.lane}</span>
                           <span className={cx("num text-right font-[650]", BUFFER[it.buffer.tone])}>{it.buffer.text}</span>
                           <span className="truncate text-secondary text-muted">{it.sub}</span>
-                          <span className="num text-right text-secondary text-muted">
+                          <span className="num truncate text-right text-secondary text-muted" title={it.milesText || undefined}>
                             {it.buffer.uncertain ? "assumed hours · " : ""}
                             {it.milesText}
                           </span>

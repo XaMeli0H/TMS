@@ -47,10 +47,17 @@ describe("parseRepairFields", () => {
     const done = parseRepairFields({ ...good, scheduled_on: "2026-11-14", parts: "", labor: "0" }, { ...ctx, status: "completed" });
     expect(done).toEqual({ ok: false, fieldErrors: { parts: "cost_required" } });
   });
+  it("fix wave 1115, item 4: refuses a planned day before the reported day; the reported day itself is fine", () => {
+    expect(parseRepairFields({ ...good, scheduled_on: "2026-11-13" }, ctx)).toEqual({ ok: false, fieldErrors: { scheduled_on: "scheduled_date_before_report" } });
+    expect(parseRepairFields({ ...good, scheduled_on: "2026-11-14" }, ctx)).toMatchObject({ ok: true, value: { scheduled_on: "2026-11-14" } });
+  });
+  it("fix wave 1115, item 5: an odometer that is not a number says how to type miles", () => {
+    expect(parseRepairFields({ ...good, odometer_mi: "abc1.2.3" }, ctx)).toEqual({ ok: false, fieldErrors: { odometer_mi: "invalid_miles" } });
+  });
   it("gives a trailer no odometer and checks money and miles", () => {
     expect(parseRepairFields(good, { ...ctx, unitType: "trailer" })).toEqual({ ok: false, fieldErrors: { odometer_mi: "odometer_truck_only" } });
     const r = parseRepairFields({ ...good, odometer_mi: "12.34", parts: "-5", labor: "2,000,000,000" }, ctx);
-    expect(r.ok ? {} : r.fieldErrors).toEqual({ odometer_mi: "invalid", parts: "invalid_money", labor: "out_of_range" });
+    expect(r.ok ? {} : r.fieldErrors).toEqual({ odometer_mi: "invalid_miles", parts: "invalid_money", labor: "out_of_range" });
   });
 });
 

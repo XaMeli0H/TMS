@@ -94,3 +94,14 @@ describe("etaExtension", () => {
     expect(f.map((x) => x.csv(row("L3")))).toEqual(["", "Memphis, TN"]);
   });
 });
+
+describe("etaExtension: a truck at its current stop with stops ahead (fix wave 1115, item 1)", () => {
+  it("shows the next leg, not '0 mi left', and the tooltip names both stops", () => {
+    const base = estimateStop({ now: NOW, position: { ...GRV, located_at: "2026-11-16T15:00:00Z" }, driveRemainingMin: 600, stop: { ...GRV, appointment_start: "2026-11-16T13:00:00Z", appointment_end: "2026-11-16T20:00:00Z", arrived_at: null } });
+    const e = { ...base, next: { stopId: "S3", place: "El Paso, TX", stopType: "delivery", miles: 412, drivingMin: 450, breaks: 0 } } as ReturnType<typeof estimateStop>;
+    const c = cell(new Map([["L1", e]]), "L1");
+    expect(c).toHaveTextContent("412 mi to next stop");
+    expect(c).not.toHaveTextContent("0 mi left");
+    expect(c.querySelector("[title]")).toHaveAttribute("title", "At Memphis, TN · next stop El Paso, TX, 412 mi");
+  });
+});

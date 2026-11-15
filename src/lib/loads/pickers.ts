@@ -67,7 +67,7 @@ const marked = (label: string, ...notes: (string | null)[]) => [label, ...notes.
 // ── Papers and other loads (fix wave D, D-1 and D-2) ──
 // After the status: what has expired today in the room's zone ("CDL
 // expired", "inspection expired"), then the other load the driver or unit is
-// on ("on 2611-00016 · loaded", "+1 more" when there are more; under-way
+// on ("on 2611-00016 · loaded", up to three by number, then "and N more"; under-way
 // loads come first from load_form_options). Read defensively like `status`.
 
 const PAPER_WORDS: Record<string, string> = {
@@ -108,12 +108,17 @@ export function loadRefs(busy: unknown): LoadRef[] {
   );
 }
 
-/** "on 2611-00016 · loaded", "on 2611-00016 · loaded +1 more": the first other load; null for none. */
+/**
+ * "on 2611-00016 · loaded", "on 2611-00016 · loaded, 2611-00021 · assigned":
+ * up to three other loads by number, then "and N more" (fix wave 1115,
+ * item 2: "+1 more" did not say which load); null for none.
+ */
 export function busyNote(busy: unknown): string | null {
   const refs = loadRefs(busy);
   if (refs.length === 0) return null;
-  const more = refs.length > 1 ? ` +${refs.length - 1} more` : "";
-  return `on ${refs[0].load_number} · ${loadStatusWords(refs[0].status)}${more}`;
+  const named = refs.slice(0, 3).map((r) => `${r.load_number} · ${loadStatusWords(r.status)}`);
+  const more = refs.length > 3 ? ` and ${refs.length - 3} more` : "";
+  return `on ${named.join(", ")}${more}`;
 }
 
 const field = (row: object, key: string): unknown => (row as Record<string, unknown>)[key];

@@ -26,7 +26,8 @@ export type FieldSpec =
   | { kind: "code"; required?: boolean; max?: number }
   | { kind: "enum"; values: readonly string[]; required?: boolean }
   | { kind: "int"; min: number; max: number; required?: boolean }
-  | { kind: "decimal"; min: number; max: number; scale: number; required?: boolean }
+  /** `invalid`: the code of a value that is not a number (default "invalid"; "invalid_miles" for miles). */
+  | { kind: "decimal"; min: number; max: number; scale: number; required?: boolean; invalid?: string }
   | { kind: "date" | "state" | "email" | "phone" | "zip" | "vin" | "digits" | "uuid"; required?: boolean; max?: number }
   | { kind: "bool" }
   | { kind: "tags"; maxItems: number; maxLength: number };
@@ -91,7 +92,7 @@ function parseField(spec: FieldSpec, input: string): Outcome {
       return n < spec.min || n > spec.max ? { error: "out_of_range" } : { value: n };
     }
     case "decimal": {
-      if (!DECIMAL_RE.test(s)) return { error: "invalid" };
+      if (!DECIMAL_RE.test(s)) return { error: spec.invalid ?? "invalid" };
       const t = s.replace(/,/g, "");
       const f = 10 ** spec.scale;
       const n = Math.round(Number(t) * f) / f;

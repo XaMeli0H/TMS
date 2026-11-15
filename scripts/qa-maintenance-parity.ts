@@ -1,8 +1,8 @@
 // Parity of the repair order rule (Phase 8): the same scenarios through the
 // pure TypeScript functions (src/lib/maintenance/status-machine.ts: advance,
-// stepBack, cancel, isOpenRepair, openRepairOf) and the database (migration
-// 0013: repair_order_advance, repair_order_step_back, repair_order_cancel,
-// unit_open_repair), compared after every step: the refusal code, and the
+// stepBack, cancel, isOpenRepair, openRepairOf, plannedDayError) and the
+// database (migration 0013: repair_order_advance, repair_order_step_back,
+// repair_order_cancel, unit_open_repair, guard_repair_order's planned day), compared after every step: the refusal code, and the
 // state (status, planned day, completion day, both costs). Each step reads
 // the repair order from the database, asks the TypeScript function what
 // should happen, calls the SQL function, reads it again and compares.
@@ -13,7 +13,7 @@ import { randomBytes } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { addDays } from "../src/lib/accounting/dates";
 import { todayIn } from "../src/lib/format/datetime";
-import { advance, cancel, isOpenRepair, openRepairOf, stepBack, type Completion, type MachineRepair } from "../src/lib/maintenance/status-machine";
+import { advance, cancel, isOpenRepair, openRepairOf, plannedDayError, stepBack, type Completion, type MachineRepair } from "../src/lib/maintenance/status-machine";
 import type { RepairStatus, RepairUrgency } from "../src/types/database";
 
 process.loadEnvFile(".env.local");
@@ -123,6 +123,37 @@ async function main(db: SupabaseClient, org: string, newTruck: () => Promise<str
   await doCancel("cancelled: cancel", a, null);
   const b = await create(truck, { scheduled_on: today });
   await doCancel("reported: cancel without a note", b, null);
+
+  // The planned day against the reported day (fix wave 1115, item 4): a new
+  // repair order and an edit of either day, the refusal code and the stored days.
+  const days = async (label: string, write: () => PromiseLike<Res>, want: { reported_on: string; scheduled_on: string | null }, id: string | null) => {
+    scenarios++;
+    comparisons++;
+    const before = id ? await read(id) : null;
+    const res = await write();
+    const code = plannedDayError(want);
+    const got = res.error ? res.error.message : null;
+    if (got !== code) differences.push(`${label}: TypeScript says ${code ?? "ok"}, SQL says ${got ?? "ok"}`);
+    if (before && code) {
+      const after = await read(id!);
+      if (after.reported_on !== before.reported_on || after.scheduled_on !== before.scheduled_on) differences.push(`${label}: a refused edit changed the days`);
+    }
+  };
+  const insert = (row: { reported_on: string; scheduled_on: string | null }) => () =>
+    db.from("repair_orders").insert({ organization_id: org, unit_type: "truck", truck_id: truck, problem: "Parity", ...row }).select("id") as unknown as PromiseLike<Res>;
+  for (const [label, row] of [
+    ["new: planned the day before the report", { reported_on: addDays(today, -3), scheduled_on: addDays(today, -4) }],
+    ["new: planned on the reported day", { reported_on: addDays(today, -3), scheduled_on: addDays(today, -3) }],
+    ["new: planned after the report", { reported_on: addDays(today, -3), scheduled_on: today }],
+    ["new: no planned day", { reported_on: addDays(today, -3), scheduled_on: null }],
+  ] as const) {
+    await days(label, insert(row), row, null);
+  }
+  const c = await create(truck, { scheduled_on: addDays(today, -2) });
+  const patch = (p: Record<string, unknown>) => () => db.from("repair_orders").update(p).eq("organization_id", org).eq("id", c).select("id") as unknown as PromiseLike<Res>;
+  await days("edit: planned day moved before the report", patch({ scheduled_on: addDays(today, -4) }), { reported_on: addDays(today, -3), scheduled_on: addDays(today, -4) }, c);
+  await days("edit: reported day moved after the planned day", patch({ reported_on: addDays(today, -1) }), { reported_on: addDays(today, -1), scheduled_on: addDays(today, -2) }, c);
+  await days("edit: both days moved together", patch({ reported_on: addDays(today, -1), scheduled_on: today }), { reported_on: addDays(today, -1), scheduled_on: today }, c);
 
   // The open repair: every state and urgency, one truck each; then which one a truck with several shows.
   const STATES: RepairStatus[] = ["reported", "scheduled", "in_service", "completed", "cancelled"];

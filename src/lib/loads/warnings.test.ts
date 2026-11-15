@@ -43,10 +43,34 @@ describe("loadWarnings", () => {
     const on16 = { id: "L-16", load_number: "2611-00016", status: "loaded" as const };
     const w = loadWarnings(crewed({ driver_other_loads: [on16], truck_other_loads: [on16], trailer_other_loads: [on16, { id: "L-21", load_number: "2611-00021", status: "assigned" }] }), TODAY, TZ);
     expect(w).toEqual([
-      { tone: "warn", text: "Victor Okafor is also on 2611-00016 (loaded)", link: { id: "L-16", number: "2611-00016" } },
-      { tone: "warn", text: "Truck 1034 is also on 2611-00016 (loaded)", link: { id: "L-16", number: "2611-00016" } },
-      { tone: "warn", text: "Trailer 27724 is also on 2611-00016 (loaded) +1 more", link: { id: "L-16", number: "2611-00016" } },
+      { tone: "warn", text: "Victor Okafor is also on 2611-00016 (loaded)", links: [{ id: "L-16", number: "2611-00016" }] },
+      { tone: "warn", text: "Truck 1034 is also on 2611-00016 (loaded)", links: [{ id: "L-16", number: "2611-00016" }] },
+      // Fix wave 1115, item 2: the other loads by number, not "+1 more".
+      {
+        tone: "warn",
+        text: "Trailer 27724 is also on 2611-00016 (loaded) and 2611-00021 (assigned)",
+        links: [
+          { id: "L-16", number: "2611-00016" },
+          { id: "L-21", number: "2611-00021" },
+        ],
+      },
     ]);
+  });
+
+  it("fix wave 1115, item 2: up to three loads by number, then 'and N more'", () => {
+    const ref = (n: number) => ({ id: `L-${n}`, load_number: `2611-000${n}`, status: "assigned" as const });
+    expect(texts(crewed({ driver_other_loads: [ref(31), ref(32), ref(33)] }))).toEqual(["Victor Okafor is also on 2611-00031 (assigned), 2611-00032 (assigned) and 2611-00033 (assigned)"]);
+    const w = loadWarnings(crewed({ driver_other_loads: [ref(31), ref(32), ref(33), ref(34), ref(35)] }), TODAY, TZ);
+    expect(w.map((x) => x.text)).toEqual(["Victor Okafor is also on 2611-00031 (assigned), 2611-00032 (assigned), 2611-00033 (assigned) and 2 more"]);
+    expect(w[0].links?.map((l) => l.number)).toEqual(["2611-00031", "2611-00032", "2611-00033"]);
+  });
+
+  it("fix wave 1115, item 2: no line for a load chained with this one on its truck; genuine overlaps stay", () => {
+    const on15 = { id: "L-15", load_number: "2611-00015", status: "at_shipper" as const };
+    const on40 = { id: "L-40", load_number: "2611-00040", status: "assigned" as const };
+    const d = crewed({ driver_other_loads: [on15], truck_other_loads: [on15], trailer_other_loads: [on15, on40] });
+    expect(loadWarnings(d, TODAY, TZ, ["L-15"]).map((x) => x.text)).toEqual(["Trailer 27724 is also on 2611-00040 (assigned)"]);
+    expect(loadWarnings(d, TODAY, TZ).map((x) => x.text)).toHaveLength(3);
   });
 
   it("D-2: a driver who is not active; an expired CDL and medical card in the danger tone", () => {

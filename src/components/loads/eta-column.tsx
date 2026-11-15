@@ -1,6 +1,5 @@
 import type { StopEstimate } from "@/lib/dispatch/eta";
-import { bufferLabel, queuedText } from "@/lib/dispatch/trip";
-import { formatMiles } from "@/lib/format/distance";
+import { bufferLabel, milesLine, queuedText } from "@/lib/dispatch/trip";
 import type { LoadListGridRow } from "@/lib/loads/list";
 import type { LoadColumnExtension } from "./load-columns";
 
@@ -14,7 +13,9 @@ function stopText(l: LoadListGridRow): string | null {
 
 /**
  * The loads grid's "ETA buffer" column (Phase 3), after Delivery: the buffer
- * at the next stop (the current one) toned by risk with "N mi left" under it,
+ * at the next stop (the current one) toned by risk with "N mi left" under it
+ * ("N mi to next stop" once the truck is at the current stop with stops
+ * ahead: the next leg, never "0 mi left"; the tooltip names both stops),
  * "assumed hours" when the driver's clock is unknown, the plain state without
  * live data, "Queued after" over "2611-00016" (both muted; tooltip "After
  * 2611-00016": one line would not fit 98 px, R-5) for a load queued behind
@@ -53,10 +54,10 @@ export function etaExtension(estimates: ReadonlyMap<string, StopEstimate>): Load
             );
           }
           const b = bufferLabel(e);
-          const sub = e.state === "estimated" ? `${formatMiles(e.milesLeft)} mi left${b.uncertain ? " · assumed hours" : ""}` : null;
-          const where = stopText(l);
+          const miles = milesLine(e, stopText(l));
+          const sub = miles ? `${miles.text}${b.uncertain ? " · assumed hours" : ""}` : null;
           return (
-            <div title={where ? `Next stop: ${where}` : undefined}>
+            <div title={miles?.title ?? (stopText(l) ? `Next stop: ${stopText(l)}` : undefined)}>
               <div className={`num overflow-hidden text-ellipsis ${TONE[b.tone]}`}>{b.text}</div>
               {sub ? <div className="num overflow-hidden text-ellipsis text-secondary text-muted">{sub}</div> : null}
             </div>

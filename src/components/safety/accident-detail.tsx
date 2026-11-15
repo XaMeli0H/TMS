@@ -20,6 +20,7 @@ import { accidentPlace } from "./accident-columns";
 import { AccidentForm } from "./accident-form";
 import { ActionButton } from "./action-button";
 import { CloseAccidentDialog } from "./close-accident-dialog";
+import { ClampedText } from "@/components/ui/clamped-text";
 
 const dash = (v: ReactNode) => (v === null || v === undefined || v === "" ? <span className="text-muted">—</span> : v);
 const yesNo = (v: boolean) => (v ? "Yes" : "No");
@@ -86,7 +87,7 @@ export async function renderAccidentDetail(id: string, c: DetailCtx): Promise<Re
           {place ? <span>· {place}</span> : null}
         </p>
         <DetailSection title="What happened">
-          <p className="m-0 whitespace-pre-wrap break-words">{a.description}</p>
+          <ClampedText text={a.description} />
         </DetailSection>
         <DetailSection title="Involved">
           <KeyValues
@@ -114,12 +115,12 @@ export async function renderAccidentDetail(id: string, c: DetailCtx): Promise<Re
         </DetailSection>
         {a.closing_note ? (
           <DetailSection title="Closing note">
-            <p className="m-0 whitespace-pre-wrap break-words text-text2">{a.closing_note}</p>
+            <ClampedText text={a.closing_note} className="text-text2" />
           </DetailSection>
         ) : null}
         {a.notes ? (
           <DetailSection title="Notes">
-            <p className="m-0 whitespace-pre-wrap break-words text-text2">{a.notes}</p>
+            <ClampedText text={a.notes} className="text-text2" />
           </DetailSection>
         ) : null}
         <AuditFeed organizationId={c.organizationId} entityType={ACCIDENTS_TABLE.entityType} entityId={a.id} tz={c.tz} fields={ACCIDENT_FIELDS} />

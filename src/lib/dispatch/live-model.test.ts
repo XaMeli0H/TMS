@@ -209,7 +209,8 @@ describe("buildLiveModel", () => {
     const byId = Object.fromEntries(m.groups.flatMap((g) => g.items).map((i) => [i.loadId, i]));
     expect(byId.L1.lane).toBe("Groveport, OH to Portland, OR");
     expect(byId.L1.sub).toBe("2611-001 · Driver 1 · at shipper");
-    expect(byId.L1.milesText).toBe("At pickup");
+    // At the pickup with the delivery ahead: the next leg, not "0 mi" (fix wave 1115, item 1).
+    expect(byId.L1.milesText).toMatch(/^At pickup · \d[\d,]*(\.\d)? mi to City, IL$/);
     expect(byId.L1.buffer.text).toBe("At stop");
     expect(byId.L2.sub).toBe("2611-002 · Driver 2 · 102");
     expect(byId.L2.milesText).toMatch(/^\d+(\.\d)? mi to pickup$/);
@@ -408,11 +409,11 @@ describe("selectedTrip (minor 3: the strip and the card show one estimate)", () 
 
   it("uses the card's estimate when the card is open for the selected load", () => {
     expect(item.estimate).toMatchObject({ clockKnown: false });
-    expect(selectedTrip(item, stops, card, "America/New_York")).toEqual({ estimate: card, stopTz: "America/Chicago" });
+    expect(selectedTrip(item, stops, card, "America/New_York")).toEqual({ estimate: card, stopTz: "America/Chicago", stopName: "City, IL" });
   });
 
   it("falls back to the list's estimate without a card estimate; nothing without a selection or a current stop", () => {
-    expect(selectedTrip(item, stops, null, "America/New_York")).toEqual({ estimate: item.estimate, stopTz: "America/Chicago" });
+    expect(selectedTrip(item, stops, null, "America/New_York")).toEqual({ estimate: item.estimate, stopTz: "America/Chicago", stopName: "City, IL" });
     expect(selectedTrip(item, stops.map((s) => ({ ...s, place_timezone: "" })), undefined, "America/New_York")!.stopTz).toBe("America/New_York");
     expect(selectedTrip(null, stops, card, "America/Chicago")).toBeNull();
     expect(selectedTrip(item, stops.map((s) => ({ ...s, departed_at: at(-1) })), card, "America/Chicago")).toBeNull();

@@ -73,7 +73,8 @@ export const LOAD_LIST: ListSpec = {
   defaultTab: "active",
   // stop_search is every stop's place name and city (fix wave D, D-3): one text per load, so paging and the count stay one row per load.
   search: ["load_number", "customer_ref", "customer_name", "driver_name", "truck_unit", "trailer_unit", "stop_search"],
-  searchPlaceholder: "Load, city, driver — press Enter",
+  searchPlaceholder: "Search loads",
+  searchHint: "Search by load, customer, city, driver or unit, then press Enter",
   sort: {
     load: "load_number",
     status: "status_rank",

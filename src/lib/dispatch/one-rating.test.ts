@@ -227,5 +227,8 @@ describe("a load queued behind its truck's load (fix wave C-1)", () => {
     expect(etaExtension(grid).columns[0].csv!(NEXT)).toBe("");
     // The load the truck hauls keeps its own estimate.
     expect((await getLoadLiveInfo(ORG, LOAD, STOPS, NOW)).estimate).toMatchObject({ state: "estimated" });
+    // Fix wave 1115, item 2: the two are chained on the truck, so neither card warns about the other.
+    expect((await getLoadLiveInfo(ORG, NEXT, NEXT_STOPS, NOW)).chained).toEqual(["L1"]);
+    expect((await getLoadLiveInfo(ORG, LOAD, STOPS, NOW)).chained).toEqual(["L2"]);
   });
 });

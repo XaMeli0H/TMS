@@ -22,6 +22,7 @@ export const MAINTENANCE_ERROR_CODES = [
   "repair_closed",
   "unit_archived",
   "reported_date_invalid",
+  "scheduled_date_before_report",
 ] as const;
 
 export type MaintenanceErrorCode = (typeof MAINTENANCE_ERROR_CODES)[number];
@@ -50,5 +51,6 @@ export const MAINTENANCE_CODE_FIELD: Partial<Record<MaintenanceErrorCode, string
   note_required: "note",
   note_too_long: "note",
   reported_date_invalid: "reported_on",
+  scheduled_date_before_report: "scheduled_on",
   unit_archived: "unit",
 };

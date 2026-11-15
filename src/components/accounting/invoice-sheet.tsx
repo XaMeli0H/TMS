@@ -44,16 +44,22 @@ function stopLine(city: string | null, state: string | null, on: string | null):
  * accounting settings when the invoice was issued (invoice_create), never
  * read from the settings as they are now. All text is rendered as text.
  */
+/** The customer's MC number labelled as on the customer card ("MC 123456"); a stored value that already names itself is kept. */
+export function mcLine(mc: string): string {
+  return /^\d+$/.test(mc.trim()) ? `MC ${mc.trim()}` : mc;
+}
+
 export function InvoiceSheet(p: { invoice: InvoiceListRow; lines: InvoiceLine[]; tz: string; backHref: string }) {
   const { invoice: inv, lines, tz } = p;
   const cityLine = [[inv.customer_city, inv.customer_state].filter(Boolean).join(", "), inv.customer_zip].filter(Boolean).join(" ");
-  const meta: [string, string][] = [
+  // Values that must stay on one line (the invoice number above all); a long customer reference may wrap.
+  const meta: [string, string, boolean?][] = [
     ["Invoice number", inv.invoice_number],
     ["Invoice date", formatDate(inv.issued_on)],
     ["Due date", formatDate(inv.due_on)],
     ["Terms", `Net ${inv.payment_terms_days}`],
     ["Load", inv.load_number],
-    ...(inv.customer_ref ? [["Customer reference", inv.customer_ref] as [string, string]] : []),
+    ...(inv.customer_ref ? [["Customer reference", inv.customer_ref, true] as [string, string, boolean]] : []),
   ];
   return (
     <main data-theme="light" className="min-h-screen bg-bg text-text print:min-h-0">
@@ -97,7 +103,7 @@ export function InvoiceSheet(p: { invoice: InvoiceListRow; lines: InvoiceLine[];
             <p className="m-0 font-semibold">{inv.customer_name}</p>
             {inv.customer_address_line1 ? <p className="m-0">{inv.customer_address_line1}</p> : null}
             {cityLine ? <p className="m-0">{cityLine}</p> : null}
-            {inv.customer_mc_number ? <p className="m-0">{inv.customer_mc_number}</p> : null}
+            {inv.customer_mc_number ? <p className="m-0">{mcLine(inv.customer_mc_number)}</p> : null}
             {inv.customer_billing_email ? <p className="m-0">{inv.customer_billing_email}</p> : null}
           </Block>
           {inv.remit_to ? (
@@ -108,11 +114,12 @@ export function InvoiceSheet(p: { invoice: InvoiceListRow; lines: InvoiceLine[];
             <div />
           )}
           <Block id="invoice-details" title="Invoice details">
-            <dl className="num m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
-              {meta.map(([k, v]) => (
+            {/* The values never wrap (an invoice number on two lines misreads); the label column gives way. */}
+            <dl className="num m-0 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-0.5">
+              {meta.map(([k, v, wraps]) => (
                 <div key={k} className="contents">
-                  <dt className="text-muted">{k}</dt>
-                  <dd className="m-0 break-words text-right">{v}</dd>
+                  <dt className="min-w-0 break-words text-muted">{k}</dt>
+                  <dd className={wraps ? "m-0 max-w-[1.6in] break-words text-right" : "m-0 whitespace-nowrap text-right"}>{v}</dd>
                 </div>
               ))}
             </dl>

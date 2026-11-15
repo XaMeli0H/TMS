@@ -5,7 +5,7 @@ import { EtaLine } from "./eta-line";
 import { HosTiles } from "./hos-tiles";
 import { RiskPill } from "./risk-pill";
 
-export type LoadLiveInfo = { estimate: StopEstimate | null; hos: DriverHos | null; position: TruckPosition | null };
+export type LoadLiveInfo = { estimate: StopEstimate | null; hos: DriverHos | null; position: TruckPosition | null; chained?: readonly string[] };
 
 /**
  * What the live layer adds to the shared load card (on /live and /loads):
@@ -24,5 +24,7 @@ export function liveCardSlots(info: LoadLiveInfo, stopTz: string, currentStopId:
     crewExtra: ({ zoneLabels }) => <HosTiles hos={info.hos} tz={tz} now={now} zoneLabels={zoneLabels} />,
     // The ETA is printed in the stop's zone: the card counts it when it decides on zone names.
     zoneInstants: estimate?.state === "estimated" ? [{ iso: estimate.eta, tz: stopTz }] : [],
+    // The loads queued with this one on its truck: planned in turn, not a conflict.
+    chainedLoadIds: info.chained ?? [],
   };
 }

@@ -105,7 +105,9 @@ test.describe("the dispatcher (dispatch and loads, an ordinary employee)", () =>
 
     const trip = page.getByRole("region", { name: "Trip" });
     await expect(trip).toBeVisible();
-    for (const label of ["Left", "Driving time", "Rest required"]) await expect(trip.getByText(label, { exact: true })).toBeVisible();
+    // The miles cell names its stop ("To Memphis, TN"), fix wave 1115 item 1.
+    await expect(trip.getByText(/^To [^,]+, [A-Z]{2}( \(next stop\))?$/)).toBeVisible();
+    for (const label of ["Driving time", "Rest required"]) await expect(trip.getByText(label, { exact: true })).toBeVisible();
     await expect(trip.getByText(/^ETA · appointment closes /)).toBeVisible();
     await expect(trip).toContainText(/\d mi/);
     await expect(trip).toContainText("None"); // one driving day: no 10-hour break on the way

@@ -24,8 +24,8 @@ export const LOAD_FIELDS = {
   trailer_id: { kind: "uuid" },
   commodity: { kind: "text", max: TEXT_LIMITS.commodity },
   weight_lb: { kind: "int", min: 0, max: 100000 },
-  loaded_mi: { kind: "decimal", min: 0, max: 10000, scale: 1 },
-  empty_mi: { kind: "decimal", min: 0, max: 10000, scale: 1 },
+  loaded_mi: { kind: "decimal", min: 0, max: 10000, scale: 1, invalid: "invalid_miles" },
+  empty_mi: { kind: "decimal", min: 0, max: 10000, scale: 1, invalid: "invalid_miles" },
   notes: { kind: "text", max: TEXT_LIMITS.notes },
 } as const satisfies Record<string, FieldSpec>;
 

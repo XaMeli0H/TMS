@@ -6,6 +6,7 @@ import { StatusDot } from "@/components/ui/status-dot";
 import type { AssigningState } from "@/lib/planner/assigning";
 import { BOARD_MIN_PX, MIN_BAR_PX, NAME_COL_PX } from "@/lib/planner/bar-face";
 import type { BarTone, PlannerBar, PlannerBoard, PlannerRow, UnassignedLoad } from "@/lib/planner/board";
+import { plannerLegend } from "@/lib/planner/legend";
 import { dayHeading, WEEK_DAYS, type PlannerWeek } from "@/lib/planner/week";
 import { AssigningEscape } from "./assigning-escape";
 
@@ -88,6 +89,7 @@ export function PlannerScreen(p: {
           </nav>
           <p className="m-0 ml-auto text-secondary text-muted">{assign ? "Assign a load from the list, or on its card" : "Assign drivers on the load card"}</p>
         </div>
+        <Legend />
         {placing ? <AssigningBanner state={placing.state} cancelHref={placing.cancelHref} escape={placing.escape} /> : null}
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_280px] gap-3">
           <Board board={board} week={week} hrefFor={p.hrefFor} selectedId={p.selectedId} placing={placing} />
@@ -96,6 +98,20 @@ export function PlannerScreen(p: {
       </div>
       {p.card}
     </div>
+  );
+}
+
+/** What the bar tones mean, in the loads list's status names (fix wave 1115, item 10a). */
+function Legend(): ReactNode {
+  return (
+    <ul aria-label="Bar colors" className="m-0 -mt-1 flex list-none flex-wrap items-center gap-x-4 gap-y-1 p-0 text-secondary text-muted">
+      {plannerLegend().map((i) => (
+        <li key={i.tone} className="inline-flex items-center gap-1.5">
+          <span aria-hidden="true" className={cx("inline-block h-[10px] w-[16px] rounded-[3px] border-l-[3px]", i.tone === "muted" ? MUTED : BAR_TONE[i.tone])} />
+          {i.label}
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -128,7 +144,7 @@ function Board({ board, week, hrefFor, selectedId, placing }: { board: PlannerBo
                 const h = dayHeading(day);
                 const today = i === week.todayIndex;
                 return (
-                  <li key={day} aria-current={today ? "date" : undefined} className={cx("border-l border-line2 px-2.5 py-2 text-secondary", today ? "bg-sel font-[650] text-ok" : "text-muted")}>
+                  <li key={day} aria-current={today ? "date" : undefined} className={cx("border-l border-line px-2.5 py-2 text-secondary", today ? "bg-sel font-[650] text-ok" : "text-muted")}>
                     {`${h.weekday} ${h.date}`}
                     {today ? " · Today" : ""}
                   </li>
@@ -191,7 +207,7 @@ function DriverRow({ row, todayIndex, hrefFor, selectedId, placing }: { row: Pla
       <div className="relative" style={{ height: row.lanes * LANE_PX + 2 * ROW_PAD_PX }}>
         <div aria-hidden="true" className="absolute inset-0 grid grid-cols-7">
           {Array.from({ length: WEEK_DAYS }, (_, i) => (
-            <div key={i} className={cx("border-l border-line2", i === todayIndex && "bg-sel")} />
+            <div key={i} className={cx("border-l border-line", i === todayIndex && "bg-sel")} />
           ))}
         </div>
         {row.bars.map((b) => (

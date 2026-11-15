@@ -19,6 +19,7 @@ import {
   MAX_VENDOR,
   MAX_VENDOR_INVOICE,
 } from "./model";
+import { plannedDayError } from "./status-machine";
 
 /** The fields a person writes (never the number, state or completion day). */
 export interface RepairFields {
@@ -66,7 +67,7 @@ const raw = (input: Input, key: string): string => {
  * has no odometer), `status` (scheduled and later keep a planned day;
  * completed keeps both costs) and `today`. Field codes: required, too_long,
  * invalid, invalid_date, reported_date_invalid (after today),
- * scheduled_date_required, invalid_money, cost_required, out_of_range,
+ * scheduled_date_required, scheduled_date_before_report, invalid_money, cost_required, out_of_range,
  * odometer_truck_only.
  */
 export function parseRepairFields(
@@ -112,12 +113,17 @@ export function parseRepairFields(
   const vendor = text("vendor", MAX_VENDOR);
   const scheduledOn = day("scheduled_on");
   if (scheduledOn === null && !errors.scheduled_on && ctx.status !== "reported" && ctx.status !== "cancelled") errors.scheduled_on = "scheduled_date_required";
+  // The planned day is not before the report (plannedDayError: the database's rule too).
+  if (scheduledOn !== null && reportedOn !== null && !errors.scheduled_on && !errors.reported_on) {
+    const code = plannedDayError({ reported_on: reportedOn, scheduled_on: scheduledOn });
+    if (code) errors.scheduled_on = code;
+  }
 
   let odometer: number | null = null;
   const odo = raw(input, "odometer_mi");
   if (odo !== "") {
     if (ctx.unitType !== "truck") errors.odometer_mi = "odometer_truck_only";
-    else if (!ODOMETER.test(odo)) errors.odometer_mi = "invalid";
+    else if (!ODOMETER.test(odo)) errors.odometer_mi = "invalid_miles";
     else {
       odometer = Number(odo.replace(/,/g, ""));
       if (odometer > MAX_ODOMETER_MI) errors.odometer_mi = "out_of_range";

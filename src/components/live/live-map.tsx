@@ -127,7 +127,8 @@ export function LiveMap(p: Props): ReactNode {
   const markers = useRef(new Map<string, { marker: Marker; el: HTMLButtonElement; data: MapMarker; styled: string[] }>());
   /** The cluster badges on the map now; made again on every move and marker change. */
   const clusters = useRef<Marker[]>([]);
-  const fitted = useRef(false);
+  /** The layer the view was last fitted to: fit once per layer, then the view is the user's (fix wave 1115, item 8). */
+  const fitted = useRef<Props["layer"] | null>(null);
   const latest = useRef(p);
   const nav = useRef(router);
   const [failure, setFailure] = useState<Failure | null>(null);
@@ -187,7 +188,7 @@ export function LiveMap(p: Props): ReactNode {
     markers.current.clear();
     for (const k of clusters.current) k.remove();
     clusters.current = [];
-    fitted.current = false;
+    fitted.current = null;
     const c = current.current;
     current.current = null;
     c?.map.remove();
@@ -331,9 +332,10 @@ export function LiveMap(p: Props): ReactNode {
       rec.marker.remove();
       markers.current.delete(id);
     }
-    // Fit to the trucks once; after that the view is the user's.
-    if (!fitted.current && shown.length > 0) {
-      fitted.current = true;
+    // Fit to the layer's trucks once per layer (a layer change fits again, the
+    // minute refresh never does); after that the view is the user's.
+    if (fitted.current !== p.layer && shown.length > 0) {
+      fitted.current = p.layer;
       if (shown.length === 1) c.map.jumpTo({ center: [shown[0].lng, shown[0].lat], zoom: 7 });
       else {
         const b = new c.lib.LngLatBounds();

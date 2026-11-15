@@ -26,8 +26,10 @@ export interface ListSpec {
   defaultTab: string;
   /** Text columns the search box looks in (ILIKE). */
   search: string[];
-  /** What the search box says while empty (what it searches, that Enter runs it); "Search" without one. */
+  /** What the search box says while empty, short ("Search loads"); "Search" without one. */
   searchPlaceholder?: string;
+  /** What it searches and that Enter runs it: the box's accessible name and tooltip. */
+  searchHint?: string;
   /** Sort key (= column key in the grid) → database column. */
   sort: Record<string, string>;
   defaultSort: { key: string; dir: "asc" | "desc" };
@@ -83,6 +85,7 @@ export function gridSchemaFor(spec: ListSpec, filters: FilterDef[]): GridSchema 
     filters: filterSchemas(filters),
     defaultSort: spec.defaultSort,
     ...(spec.searchPlaceholder ? { searchPlaceholder: spec.searchPlaceholder } : {}),
+    ...(spec.searchHint ? { searchHint: spec.searchHint } : {}),
   };
 }
 

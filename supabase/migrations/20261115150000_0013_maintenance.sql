@@ -99,6 +99,8 @@ create table public.repair_orders (
   constraint repair_orders_odometer check (odometer_mi is null or unit_type = 'truck'),
   -- Scheduled and later have their planned day.
   constraint repair_orders_scheduled check (status not in ('scheduled', 'in_service', 'completed') or scheduled_on is not null),
+  -- The planned day is not before the report (fix wave 1115, item 4; guard_repair_order names it first).
+  constraint repair_orders_scheduled_after_report check (scheduled_on is null or scheduled_on >= reported_on),
   -- Completed: its day (not before the report) and both costs.
   constraint repair_orders_completed check (
     (status = 'completed') = (completed_on is not null)
@@ -196,6 +198,10 @@ $$;
 --   * a new repair order names a unit that is not archived (unit_archived);
 --   * the reported day is not after today in the room's zone
 --     (reported_date_invalid; checked when it is set or changed);
+--   * the planned day is not before the reported day
+--     (scheduled_date_before_report; the table check holds it too, this
+--     names it for the form; src/lib/maintenance/status-machine.ts
+--     plannedDayError is the same rule);
 --   * an edit that leaves the state alone: a cancelled repair order is
 --     closed, a completed one changes only its costs, vendor, vendor invoice
 --     number and notes (repair_closed). A change of state comes only from
@@ -231,6 +237,9 @@ begin
   if (tg_op = 'INSERT' or new.reported_on is distinct from old.reported_on)
      and new.reported_on > public.room_today(new.organization_id) then
     raise exception 'reported_date_invalid';
+  end if;
+  if new.scheduled_on is not null and new.scheduled_on < new.reported_on then
+    raise exception 'scheduled_date_before_report';
   end if;
   return new;
 end;
@@ -791,7 +800,7 @@ begin
     $q$insert into public.repair_orders (organization_id, unit_type, truck_id, problem, reported_on) values ('%1$s', 'truck', '%2$s', '  ', '2020-01-01')$q$,
     $q$insert into public.repair_orders (organization_id, unit_type, truck_id, problem, reported_on, status) values ('%1$s', 'truck', '%2$s', 'x', '2020-01-01', 'scheduled')$q$,
     $q$insert into public.repair_orders (organization_id, unit_type, truck_id, problem, reported_on, status, scheduled_on, completed_on) values ('%1$s', 'truck', '%2$s', 'x', '2020-01-01', 'completed', '2020-01-02', '2020-01-03')$q$,
-    $q$insert into public.repair_orders (organization_id, unit_type, truck_id, problem, reported_on, status, scheduled_on, completed_on, parts_cents, labor_cents) values ('%1$s', 'truck', '%2$s', 'x', '2020-01-05', 'completed', '2020-01-02', '2020-01-03', 0, 0)$q$,
+    $q$insert into public.repair_orders (organization_id, unit_type, truck_id, problem, reported_on, status, scheduled_on, completed_on, parts_cents, labor_cents) values ('%1$s', 'truck', '%2$s', 'x', '2020-01-05', 'completed', '2020-01-05', '2020-01-03', 0, 0)$q$,
     $q$insert into public.repair_orders (organization_id, unit_type, truck_id, problem, reported_on, status) values ('%1$s', 'truck', '%2$s', 'x', '2020-01-01', 'cancelled')$q$,
     $q$insert into public.repair_orders (organization_id, unit_type, truck_id, problem, reported_on, parts_cents) values ('%1$s', 'truck', '%2$s', 'x', '2020-01-01', -1)$q$] loop
     begin
@@ -814,6 +823,36 @@ begin
   if not v_failed then
     raise exception '0013: a reported day after today was accepted';
   end if;
+  -- A planned day before the report is refused, on insert and on an edit of either day (fix wave 1115, item 4).
+  begin
+    v_failed := false;
+    insert into public.repair_orders (organization_id, unit_type, truck_id, problem, reported_on, scheduled_on) values (v_org, 'truck', v_truck, 'x', '2020-01-05', '2020-01-04');
+  exception when raise_exception then
+    v_failed := sqlerrm = 'scheduled_date_before_report';
+  end;
+  if not v_failed then
+    raise exception '0013: a planned day before the report was accepted';
+  end if;
+  begin
+    v_failed := false;
+    update public.repair_orders set scheduled_on = '2019-12-31' where id = v_ro;
+  exception when raise_exception then
+    v_failed := sqlerrm = 'scheduled_date_before_report';
+  end;
+  if not v_failed then
+    raise exception '0013: an edit to a planned day before the report was accepted';
+  end if;
+  update public.repair_orders set scheduled_on = '2020-01-01' where id = v_ro;
+  begin
+    v_failed := false;
+    update public.repair_orders set reported_on = '2020-01-02' where id = v_ro;
+  exception when raise_exception then
+    v_failed := sqlerrm = 'scheduled_date_before_report';
+  end;
+  if not v_failed then
+    raise exception '0013: a reported day after the planned day was accepted';
+  end if;
+  update public.repair_orders set scheduled_on = null where id = v_ro;
   update public.trailers set archived_at = now() where id = v_trailer;
   begin
     v_failed := false;

@@ -1,4 +1,4 @@
-import { advance, canCancel, cancel, isOpenRepair, nextStep, openRepairOf, previousStatus, stepBack, type MachineRepair } from "./status-machine";
+import { advance, canCancel, cancel, isOpenRepair, nextStep, openRepairOf, plannedDayError, previousStatus, stepBack, type MachineRepair } from "./status-machine";
 
 const base: MachineRepair = {
   status: "reported",
@@ -111,5 +111,14 @@ describe("open repair (the loads' warning and picker mark)", () => {
     expect(openRepairOf([row("RO-2611-0001", "reported", "urgent", "2026-11-01"), row("RO-2611-0002", "scheduled", "urgent", "2026-11-03")])?.ro_number).toBe("RO-2611-0002");
     expect(openRepairOf([row("RO-2611-0001", "reported", "urgent", "2026-11-03"), row("RO-2611-0002", "reported", "urgent", "2026-11-03")])?.ro_number).toBe("RO-2611-0002");
     expect(openRepairOf([row("RO-2611-0003", "completed", "urgent", "2026-11-03")])).toBeNull();
+  });
+});
+
+describe("plannedDayError (fix wave 1115, item 4; guard_repair_order holds the same rule)", () => {
+  it("refuses a planned day before the reported day; none, the same day or later is fine", () => {
+    expect(plannedDayError({ reported_on: "2026-11-14", scheduled_on: "2026-11-13" })).toBe("scheduled_date_before_report");
+    expect(plannedDayError({ reported_on: "2026-11-14", scheduled_on: "2026-11-14" })).toBeNull();
+    expect(plannedDayError({ reported_on: "2026-11-14", scheduled_on: "2026-12-01" })).toBeNull();
+    expect(plannedDayError({ reported_on: "2026-11-14", scheduled_on: null })).toBeNull();
   });
 });

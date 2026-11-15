@@ -4,7 +4,7 @@
 import { riskPillText } from "@/components/live/risk-pill";
 import type { DriverHos, LiveTruckRow, LoadListRow, LoadStopView, TruckPosition } from "@/types/database";
 import { buildLiveModel } from "./live-model";
-import { loadEstimate, loadEstimates, queuedBehind } from "./load-estimate";
+import { loadEstimate, loadEstimates, queueChain, queuedBehind } from "./load-estimate";
 import { bufferLabel, tripStrip } from "./trip";
 
 const NOW = new Date("2026-11-14T15:00:00Z");
@@ -96,7 +96,7 @@ describe("a load queued behind its truck's load", () => {
   it("reads 'After 2611-00016', muted, with no buffer, no miles, no On time — in the buffer, the strip and the pill", () => {
     const e = QUEUED_19 as Parameters<typeof bufferLabel>[0];
     expect(bufferLabel(e)).toEqual({ text: "After 2611-00016", tone: "idle", uncertain: false });
-    expect(tripStrip(e, "America/Chicago")).toEqual({ left: "—", driving: "—", rest: "—", etaLabel: "ETA", etaValue: null, tone: "idle", note: "After 2611-00016" });
+    expect(tripStrip(e, "America/Chicago")).toEqual({ target: "Left", left: "—", driving: "—", rest: "—", etaLabel: "ETA", etaValue: null, tone: "idle", note: "After 2611-00016" });
     expect(riskPillText(e)).toEqual({ text: "After 2611-00016", tone: "neutral" });
   });
 
@@ -206,5 +206,26 @@ describe("the map's marker follows the queue rule, not only the view's choice (R
         expect(m.markers.map((x) => x.loadId), `${named} ${loads.map((l) => l.id)}`).toEqual(["U2"]);
       }
     }
+  });
+});
+
+describe("queueChain (fix wave 1115, item 2: chained work is not a conflict)", () => {
+  it("names the load this one waits behind, and the loads waiting behind this one", () => {
+    expect(queueChain(L19, [L16, L19])).toEqual(["L16"]);
+    expect(queueChain(L16, [L16, L19])).toEqual(["L19"]);
+  });
+
+  it("two planned loads: the later one waits behind the earlier; another truck's load is never chained", () => {
+    const A = load("LA", "2611-00030", "assigned", at(100));
+    const B = load("LB", "2611-00031", "assigned", at(400));
+    const other = load("LC", "2611-00032", "assigned", at(50), { truck_id: "T9" });
+    expect(queueChain(B, [A, B, other])).toEqual(["LA"]);
+    expect(queueChain(A, [A, B, other])).toEqual(["LB"]);
+    expect(queueChain(other, [A, B, other])).toEqual([]);
+  });
+
+  it("nothing for a load without a truck or not active", () => {
+    expect(queueChain(load("LX", "2611-00040", "assigned", at(10), { truck_id: null }), [L16])).toEqual([]);
+    expect(queueChain(load("LY", "2611-00041", "delivered", at(10)), [L16, L19])).toEqual([]);
   });
 });

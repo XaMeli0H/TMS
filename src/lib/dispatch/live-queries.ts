@@ -12,7 +12,7 @@ import type { DistanceSource } from "./distance";
 import type { StopEstimate } from "./eta";
 import { weekRange } from "./kpis";
 import { buildLiveModel, stopsByLoad, type LiveModel } from "./live-model";
-import { loadEstimate, loadEstimates, type TruckMate } from "./load-estimate";
+import { loadEstimate, loadEstimates, queueChain, type TruckMate } from "./load-estimate";
 import { roadDistanceFor } from "./road-distance";
 
 // Reads of the live layer, as the signed-in user (RLS and the views' gates
@@ -179,7 +179,8 @@ export async function getLiveData(organizationId: string, tz: string, now: Date)
 /**
  * The card's live data for one load (on /live and /loads): its truck's last
  * fix, its driver's hours, the estimate at its current stop (or the load it
- * is queued behind, from the truck's active loads). Three small reads,
+ * is queued behind, from the truck's active loads), and the loads chained
+ * with it on the truck (queueChain: no "is also on" line for those). Three small reads,
  * none for a load that is not active (delivered, cancelled, booked).
  */
 export async function getLoadLiveInfo(
@@ -187,8 +188,8 @@ export async function getLoadLiveInfo(
   load: LoadListRow,
   stops: LoadStopView[],
   now: Date,
-): Promise<{ estimate: StopEstimate | null; hos: DriverHos | null; position: TruckPosition | null }> {
-  if (!isActive(load)) return { estimate: null, hos: null, position: null };
+): Promise<{ estimate: StopEstimate | null; hos: DriverHos | null; position: TruckPosition | null; chained: string[] }> {
+  if (!isActive(load)) return { estimate: null, hos: null, position: null, chained: [] };
   const db = await createClient();
   const [positions, clocks, mates] = await Promise.all([
     load.truck_id ? rethrow("position read", positionsOf(db, organizationId, [load.truck_id])) : Promise.resolve([]),
@@ -198,7 +199,7 @@ export async function getLoadLiveInfo(
   const position = positions[0] ?? null;
   const hos = clocks[0] ?? null;
   const distance = await roadDistance((d) => loadEstimate({ load, stops, position, hos, mates, now, distance: d }));
-  return { estimate: loadEstimate({ load, stops, position, hos, mates, now, distance }), hos, position };
+  return { estimate: loadEstimate({ load, stops, position, hos, mates, now, distance }), hos, position, chained: queueChain(load, mates) };
 }
 
 /**

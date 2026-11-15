@@ -90,25 +90,30 @@ export function DataGrid<Row extends { id: string }>(p: {
               const href = gridHref(pathname, schema, state, { id: row.id });
               return (
                 <tr key={row.id} data-row="" data-row-id={row.id} aria-selected={selected} tabIndex={-1} className="cursor-pointer focus-visible:[outline-offset:-2px]">
-                  {visible.map((c, i) => (
-                    <td
-                      key={c.key}
-                      className={cx(
-                        "overflow-hidden text-ellipsis whitespace-nowrap border-b border-line2 px-2 py-2 align-top first:pl-[18px] last:pr-[18px]",
-                        c.align === "right" && "text-right",
-                        selected && "bg-sel",
-                        selected && i === 0 && "shadow-[inset_2px_0_0_var(--selbar)]",
-                      )}
-                    >
-                      {i === 0 ? (
-                        <Link href={href} scroll={false} className="block overflow-hidden text-ellipsis">
-                          {c.cell(row)}
-                        </Link>
-                      ) : (
-                        c.cell(row)
-                      )}
-                    </td>
-                  ))}
+                  {visible.map((c, i) => {
+                    const content = c.cell(row);
+                    return (
+                      <td
+                        key={c.key}
+                        // Plain text is cut to one line: the full text is the cell's tooltip (fix wave 1115, item 6).
+                        title={typeof content === "string" && content !== "" ? content : undefined}
+                        className={cx(
+                          "overflow-hidden text-ellipsis whitespace-nowrap border-b border-line2 px-2 py-2 align-top first:pl-[18px] last:pr-[18px]",
+                          c.align === "right" && "text-right",
+                          selected && "bg-sel",
+                          selected && i === 0 && "shadow-[inset_2px_0_0_var(--selbar)]",
+                        )}
+                      >
+                        {i === 0 ? (
+                          <Link href={href} scroll={false} className="block overflow-hidden text-ellipsis">
+                            {content}
+                          </Link>
+                        ) : (
+                          content
+                        )}
+                      </td>
+                    );
+                  })}
                 </tr>
               );
             })}
