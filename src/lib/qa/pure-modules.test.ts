@@ -41,6 +41,12 @@ const EXTRA_PURE = [
   "src/lib/reports/metrics.ts",
   "src/lib/reports/screen.ts",
   "src/lib/reports/csv.ts",
+  // ── Maintenance (Phase 8): the screen's URL state, CSV, state rule and codes (client components and the seed import them; queries.ts is server only) ──
+  "src/lib/maintenance/screen.ts",
+  "src/lib/maintenance/csv.ts",
+  "src/lib/maintenance/status-machine.ts",
+  "src/lib/maintenance/db-errors.ts",
+  // ── end Maintenance ──
 ];
 /** Files of src/lib/loads that are server-only by design. */
 const LOADS_SERVER_ONLY = new Set(["queries.ts", "totals.ts"]);

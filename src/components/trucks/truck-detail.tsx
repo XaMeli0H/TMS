@@ -7,6 +7,7 @@ import { ExpiryValue } from "@/components/masterdata/expiry-value";
 import type { DetailCtx, FormCtx } from "@/components/masterdata/master-list-page";
 import { StatusLabel } from "@/components/masterdata/status-label";
 import { UnitDriverSections } from "@/components/equipment/equipment-section";
+import { UnitMaintenance } from "@/components/maintenance/unit-maintenance";
 import { DetailPanel } from "@/components/shell/detail-panel";
 import { buttonClass } from "@/components/ui/button";
 import { Pill } from "@/components/ui/pill";
@@ -93,6 +94,16 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
         tz={c.tz}
         canRelease={hasModuleAccess(s, "drivers", "edit")}
         canOpenDrivers={hasModuleAccess(s, "drivers", "view")}
+      />
+      {/* Maintenance (Phase 8): open and recent repair orders, the 12 months' cost, Report a problem. */}
+      <UnitMaintenance
+        organizationId={c.organizationId}
+        type="truck"
+        unitId={t.id}
+        today={c.today}
+        canView={hasModuleAccess(s, "maintenance", "view")}
+        canEdit={hasModuleAccess(s, "maintenance", "edit")}
+        archived={archived}
       />
       {t.notes ? (
         <DetailSection title="Notes">

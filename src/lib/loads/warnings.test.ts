@@ -168,3 +168,31 @@ describe("loadWarnings", () => {
     expect(loadWarnings(crewed({ driver_cdl_expires_on: undefined, driver_other_loads: undefined }), TODAY, TZ)).toEqual([]);
   });
 });
+
+// ── Maintenance (Phase 8): a unit with an open repair (load_list's truck_open_repair / trailer_open_repair) ──
+describe("loadWarnings: open repairs", () => {
+  const repair = (problem: string, status: "in_service" | "reported" = "in_service") => ({ id: "RO", ro_number: "RO-2611-0001", problem, status, urgency: "urgent" as const });
+
+  it("one line per unit with an open repair, after the units' own lines and before the busy lines", () => {
+    const on16 = { id: "L-16", load_number: "2611-00016", status: "loaded" as const };
+    const w = loadWarnings(crewed({ truck_status: "needs_repair", truck_open_repair: repair("Air leak at the left brake chamber"), trailer_open_repair: repair("Door seal torn", "reported"), truck_other_loads: [on16] }), TODAY, TZ);
+    expect(w.map((x) => x.text)).toEqual([
+      "Truck 1034: status needs repair",
+      "Truck 1034 has an open repair: Air leak at the left brake chamber",
+      "Trailer 27724 has an open repair: Door seal torn",
+      "Truck 1034 is also on 2611-00016 (loaded)",
+    ]);
+    expect(w[1].tone).toBe("warn");
+  });
+
+  it("quotes a long problem up to 80 characters; nothing without the unit or the repair", () => {
+    const [line] = texts(crewed({ truck_open_repair: repair("x".repeat(120)) }));
+    expect(line).toBe(`Truck 1034 has an open repair: ${"x".repeat(79)}…`);
+    expect(texts(crewed({ truck_id: null, truck_open_repair: repair("Gone") }))).toEqual([]);
+    expect(texts(crewed({ truck_open_repair: null, trailer_open_repair: undefined }))).toEqual([]);
+  });
+
+  it("none on a delivered load", () => {
+    expect(texts(crewed({ status: "delivered", truck_open_repair: repair("Air leak") }))).toEqual([]);
+  });
+});

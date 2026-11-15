@@ -475,6 +475,11 @@ export type LoadListRow = Load & {
   stop_search?: string | null;
   /** Phase 4: the load's POD at a glance (the list's Docs column, the card's POD line). */
   pod_state: PodState;
+  // ── Maintenance (Phase 8): the open repair of the truck and trailer (unit_open_repair). Optional like the
+  // fix wave D columns; the card reads them (select *), the list's columns do not. ──
+  truck_open_repair?: OpenRepair | null;
+  trailer_open_repair?: OpenRepair | null;
+  // ── end Maintenance ──
 };
 
 /** Another load named by its id, number and status (load_list's *_other_loads, load_form_options' busy). */
@@ -815,3 +820,69 @@ export type ReportBreakdownRow = {
 /** A row of report_trend: a bucket (day, or week from Monday) that has loads. */
 export type ReportTrendRow = { bucket_start: string; loads: number; revenue_cents: number };
 // ── end Phase 6 Task 1 ──
+
+// ── Phase 8 Task 1: maintenance, repair orders (migration 0013) ──
+
+export type RepairStatus = "reported" | "scheduled" | "in_service" | "completed" | "cancelled";
+export type RepairKind = "repair" | "preventive" | "inspection" | "tires" | "other";
+export type RepairUrgency = "low" | "normal" | "urgent";
+
+/** A row of repair_orders. Money in integer cents; days as YYYY-MM-DD in the room's zone. */
+export type RepairOrder = {
+  id: string;
+  organization_id: string;
+  /** RO-YYMM-NNNN, issued by the database. */
+  ro_number: string;
+  unit_type: AssetType;
+  truck_id: string | null;
+  trailer_id: string | null;
+  problem: string;
+  kind: RepairKind;
+  urgency: RepairUrgency;
+  reported_by: string | null;
+  reported_on: string;
+  vendor: string | null;
+  scheduled_on: string | null;
+  /** Trucks only. */
+  odometer_mi: number | null;
+  parts_cents: number | null;
+  labor_cents: number | null;
+  vendor_invoice_number: string | null;
+  notes: string | null;
+  status: RepairStatus;
+  completed_on: string | null;
+  cancelled_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** A row of the view repair_order_list (maintenance:view): the repair order with its unit's number and total cost. */
+export type RepairOrderListRow = RepairOrder & {
+  unit_id: string;
+  unit_number: string;
+  unit_archived_at: string | null;
+  /** parts + labor; null while neither is known. */
+  total_cents: number | null;
+  urgency_rank: number;
+  status_rank: number;
+};
+
+/** A row of the view repair_order_event_list: one change of state with the actor's name. */
+export type RepairOrderEventView = {
+  id: string;
+  organization_id: string;
+  repair_order_id: string;
+  from_status: RepairStatus | null;
+  to_status: RepairStatus;
+  note: string | null;
+  occurred_at: string;
+  created_at: string;
+  actor_name: string | null;
+};
+
+/** A row of repair_unit_options(p_org): a truck or trailer a repair order may name. */
+export type RepairUnitOption = { unit_type: AssetType; id: string; unit_number: string };
+
+/** unit_open_repair: a unit's repair order in service, or an urgent one still open (load_list's truck_open_repair / trailer_open_repair). */
+export type OpenRepair = { id: string; ro_number: string; problem: string; status: RepairStatus; urgency: RepairUrgency };
+// ── end Phase 8 Task 1 ──

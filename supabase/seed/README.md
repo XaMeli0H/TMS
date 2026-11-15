@@ -59,6 +59,20 @@ The last step (`scripts/seed-steps/invoices.ts`) keeps the Phase 5 rule that a l
 
 Other Carrier's paid load `KLB-20417` has its paid invoice. Running the seed again creates nothing: a load with any invoice is left alone, a load the screens moved since is skipped with a note, and the settings are written only when the room has none.
 
+### Repair orders (Maintenance)
+
+The step after invoices (`scripts/seed-steps/maintenance.ts`, data in `scripts/seed-data/maintenance.ts`) writes fictional repair orders in every state with the service key, numbered by the database (`RO-YYMM-NNNN` of the month reported), with the history each would have had, recorded by the dispatcher (Other Carrier: its owner).
+
+| Demo Carrier | Content |
+| --- | --- |
+| In service | Truck `1041`: engine derate, urgent (the loads warn about it; no live load uses 1041) |
+| Reported | Trailer `27732`: door hinge, urgent; truck `1035`: steer tires, low |
+| Scheduled | Truck `1033`: annual inspection, planned 6 days ahead (stepped back once, with a note) |
+| Completed | Truck `1031` (3: two within 12 months, one 400 days ago), truck `1034`, trailer `27722` |
+| Cancelled | Truck `1037`: cab heater, with a note |
+
+Other Carrier has one reported repair order on its truck `1042`. Running the seed again creates nothing: a unit that already has a repair order with the same problem is left alone.
+
 ### Telematics and the live map
 
 The fourth step (`scripts/seed-steps/telematics.ts`, data in `scripts/seed-data/live.ts`) gives Demo Carrier an enabled simulator connection (no token, no outside service), three more trucks and drivers and three loads on the road, then syncs once, so the live map shows moving trucks right away.
@@ -93,9 +107,9 @@ All demo accounts use the password `tms-demo-2026`. It is for the local stack on
 | --- | --- | --- |
 | `admin@tms.local` | Platform admin | No room. Sees Platform › Rooms and can enter any room |
 | `owner@demo.tms.local` | Owner | Demo Carrier: owner, full access |
-| `dispatch@demo.tms.local` | Dispatcher | Demo Carrier: edit on Loads, Live map, Customers, Places, Drivers, Trucks and Trailers |
-| `accounting@demo.tms.local` | Accounting | Demo Carrier: view on Loads, Customers, Accounting and Reports (sees the Accounting screen, invoices and Reports, changes nothing) |
-| `billing@demo.tms.local` | Billing | Demo Carrier: view on Loads, edit on Accounting (billing status, invoices, payments); no Reports |
+| `dispatch@demo.tms.local` | Dispatcher | Demo Carrier: edit on Loads, Live map, Customers, Places, Drivers, Trucks, Trailers and Maintenance |
+| `accounting@demo.tms.local` | Accounting | Demo Carrier: view on Loads, Customers, Accounting, Reports and Maintenance (sees the Accounting screen, invoices, Reports and repair costs, changes nothing) |
+| `billing@demo.tms.local` | Billing | Demo Carrier: view on Loads, edit on Accounting (billing status, invoices, payments); no Reports, no Maintenance |
 | `nomodules@demo.tms.local` | No rights | Demo Carrier: member with no module rights |
 | `owner@other.tms.local` | Owner | Other Carrier: owner, full access |
 

@@ -497,6 +497,27 @@ grant select (id, organization_id, load_id, expires_at, revoked_at, uploads_coun
 grant all on table public.loads, public.load_stops, public.load_charges, public.load_status_events,
   public.load_documents, public.load_upload_links, public.load_number_counters to service_role;
 
+-- ── Maintenance (Phase 8): a unit's open repair ────────────────────────────
+-- The open repair of a truck or trailer that load_list (truck_open_repair,
+-- trailer_open_repair) and load_form_options (in_repair) show. Declared here,
+-- where they call it, with an empty body: repair_orders does not exist yet.
+-- Migration 0013 (maintenance) replaces the body with the rule; the
+-- signature, return type and grants stay as they are here.
+create or replace function public.unit_open_repair(p_org uuid, p_unit_type text, p_unit_id uuid)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select null::jsonb;
+$$;
+
+revoke all on function public.unit_open_repair(uuid, text, uuid) from public, anon, authenticated;
+-- load_list calls it as the caller (a function in a view runs with the caller's execute right).
+grant execute on function public.unit_open_repair(uuid, text, uuid) to authenticated;
+-- ── end Maintenance ──
+
 -- ── 6. Views ───────────────────────────────────────────────────────────────
 -- Owner rights on purpose (see the header); security_barrier so no caller
 -- filter is evaluated before the where clause. Columns are listed one by one:
@@ -621,7 +642,13 @@ select
                 when pg_catalog.bool_or(dd.review_status = 'pending') then 'pending' end
       from public.load_documents dd
      where dd.load_id = l.id and dd.organization_id = l.organization_id and dd.kind = 'pod' and dd.archived_at is null
-  ), 'none') as pod_state
+  ), 'none') as pod_state,
+  -- ── Maintenance (Phase 8): the open repair of the load's truck and trailer
+  -- (unit_open_repair; its body is in 0013): {id, ro_number, problem, status,
+  -- urgency} or null. The card reads them; the list's columns do not.
+  public.unit_open_repair(l.organization_id, 'truck', l.truck_id) as truck_open_repair,
+  public.unit_open_repair(l.organization_id, 'trailer', l.trailer_id) as trailer_open_repair
+  -- ── end Maintenance ──
 from public.loads l
 join public.customers c
   on c.organization_id = l.organization_id and c.id = l.customer_id
@@ -2394,6 +2421,8 @@ begin
     'trucks', coalesce((
       select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
                'id', t.id, 'unit_number', t.unit_number, 'status', t.status,
+               -- Maintenance (Phase 8): an open repair (unit_open_repair, 0013); the picker marks it.
+               'in_repair', public.unit_open_repair(p_org, 'truck', t.id) is not null,
                'expired', pg_catalog.to_jsonb(pg_catalog.array_remove(array[
                             case when t.annual_inspection_expires_on < v_today then 'inspection' end,
                             case when t.registration_expires_on < v_today then 'registration' end], null)),
@@ -2425,6 +2454,8 @@ begin
     'trailers', coalesce((
       select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
                'id', r.id, 'unit_number', r.unit_number, 'status', r.status,
+               -- Maintenance (Phase 8): an open repair (unit_open_repair, 0013); the picker marks it.
+               'in_repair', public.unit_open_repair(p_org, 'trailer', r.id) is not null,
                'expired', pg_catalog.to_jsonb(pg_catalog.array_remove(array[
                             case when r.annual_inspection_expires_on < v_today then 'inspection' end,
                             case when r.registration_expires_on < v_today then 'registration' end], null)),

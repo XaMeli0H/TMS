@@ -92,6 +92,13 @@ const ROOM_TABLES = new Set<string>([
   "invoice_list",
   "accounting_ready_list",
   "load_invoice_summary",
+  // ── Maintenance (Phase 8) ──
+  "repair_orders",
+  "repair_order_events",
+  "repair_order_number_counters",
+  "repair_order_list",
+  "repair_order_event_list",
+  // ── end Maintenance ──
 ]);
 
 /** Database functions that act in one room: their room argument (p_org or p_organization_id) must be passed. Each module adds its own. */
@@ -156,6 +163,15 @@ const ROOM_FUNCTIONS = new Set<string>([
   "report_summary",
   "report_breakdown",
   "report_trend",
+  // ── Maintenance (Phase 8) ──
+  "next_repair_order_number",
+  "lock_repair_order",
+  "repair_order_advance",
+  "repair_order_step_back",
+  "repair_order_cancel",
+  "repair_unit_options",
+  "unit_open_repair",
+  // ── end Maintenance ──
 ]);
 /** The parameter names a room function takes its room by. */
 const ROOM_PARAMS = new Set(["p_org", "p_organization_id"]);

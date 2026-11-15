@@ -39,11 +39,13 @@ export const DEMO_ACCOUNTS: readonly DemoAccount[] = [
       room: "demo",
       isOwner: false,
       title: "Dispatcher",
-      moduleAccess: { loads: EDIT, dispatch: EDIT, customers: EDIT, places: EDIT, drivers: EDIT, trucks: EDIT, trailers: EDIT },
+      // Maintenance (Phase 8): the dispatcher reports and moves repair orders.
+      moduleAccess: { loads: EDIT, dispatch: EDIT, customers: EDIT, places: EDIT, drivers: EDIT, trucks: EDIT, trailers: EDIT, maintenance: EDIT },
     },
   },
   // Phase 5: view on Accounting too (the screen and invoices, no actions). Phase 6: view on Reports (the back office reads the period's money).
-  { email: "accounting@demo.tms.local", fullName: "Priya Nair", membership: { room: "demo", isOwner: false, title: "Accounting", moduleAccess: { loads: VIEW, customers: VIEW, accounting: VIEW, reports: VIEW } } },
+  // Maintenance (Phase 8): view on Maintenance too (the repair costs).
+  { email: "accounting@demo.tms.local", fullName: "Priya Nair", membership: { room: "demo", isOwner: false, title: "Accounting", moduleAccess: { loads: VIEW, customers: VIEW, accounting: VIEW, reports: VIEW, maintenance: VIEW } } },
   // Billing clerk (Phase 2): sees loads and moves their billing status, nothing else (no Reports: the e2e's person without the right).
   { email: "billing@demo.tms.local", fullName: "Elena Marsh", membership: { room: "demo", isOwner: false, title: "Billing", moduleAccess: { loads: VIEW, accounting: EDIT } } },
   { email: "nomodules@demo.tms.local", fullName: "Sam Brennan", membership: { room: "demo", isOwner: false, title: null, moduleAccess: {} } },

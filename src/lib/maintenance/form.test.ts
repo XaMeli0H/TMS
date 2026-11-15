@@ -1,0 +1,63 @@
+import { parseCompletion, parseRepairFields, parseUnitKey, unitKey } from "./form";
+
+const TODAY = "2026-11-15";
+const ID = "0b5f4f1e-6c1a-4f3e-9a51-2f9e8c7d6b5a";
+const good = { problem: " Air leak at the left brake chamber ", kind: "repair", urgency: "urgent", reported_on: "2026-11-14", reported_by: "Driver", odometer_mi: "412,380.5", parts: "1,250.50", labor: "300" };
+const ctx = { unitType: "truck" as const, status: "reported" as const, today: TODAY };
+
+describe("parseUnitKey", () => {
+  it("reads truck:<id> and trailer:<id>, nothing else", () => {
+    expect(parseUnitKey(unitKey("truck", ID))).toEqual({ type: "truck", id: ID });
+    expect(parseUnitKey(`trailer:${ID.toUpperCase()}`)).toEqual({ type: "trailer", id: ID });
+    for (const bad of ["", "truck", `bus:${ID}`, "truck:abc", `:${ID}`, null]) expect(parseUnitKey(bad)).toBeNull();
+  });
+});
+
+describe("parseRepairFields", () => {
+  it("trims, keeps cents and miles, and blanks become null", () => {
+    const r = parseRepairFields(good, ctx);
+    expect(r).toEqual({
+      ok: true,
+      value: {
+        problem: "Air leak at the left brake chamber",
+        kind: "repair",
+        urgency: "urgent",
+        reported_by: "Driver",
+        reported_on: "2026-11-14",
+        vendor: null,
+        scheduled_on: null,
+        odometer_mi: 412380.5,
+        parts_cents: 125050,
+        labor_cents: 30000,
+        vendor_invoice_number: null,
+        notes: null,
+      },
+    });
+  });
+  it("needs the problem, kind, urgency and reported day", () => {
+    const r = parseRepairFields({}, ctx);
+    expect(r).toEqual({ ok: false, fieldErrors: { problem: "required", kind: "required", urgency: "required", reported_on: "required" } });
+  });
+  it("refuses a reported day after today, a bad day, unknown choices and long texts", () => {
+    const r = parseRepairFields({ ...good, reported_on: "2026-11-16", scheduled_on: "2026-02-30", kind: "paint", urgency: "now", problem: "x".repeat(501) }, ctx);
+    expect(r.ok ? {} : r.fieldErrors).toEqual({ reported_on: "reported_date_invalid", scheduled_on: "invalid_date", kind: "invalid", urgency: "invalid", problem: "too_long" });
+  });
+  it("keeps a planned day from scheduled on, and both costs once completed", () => {
+    expect(parseRepairFields(good, { ...ctx, status: "scheduled" })).toEqual({ ok: false, fieldErrors: { scheduled_on: "scheduled_date_required" } });
+    const done = parseRepairFields({ ...good, scheduled_on: "2026-11-14", parts: "", labor: "0" }, { ...ctx, status: "completed" });
+    expect(done).toEqual({ ok: false, fieldErrors: { parts: "cost_required" } });
+  });
+  it("gives a trailer no odometer and checks money and miles", () => {
+    expect(parseRepairFields(good, { ...ctx, unitType: "trailer" })).toEqual({ ok: false, fieldErrors: { odometer_mi: "odometer_truck_only" } });
+    const r = parseRepairFields({ ...good, odometer_mi: "12.34", parts: "-5", labor: "2,000,000,000" }, ctx);
+    expect(r.ok ? {} : r.fieldErrors).toEqual({ odometer_mi: "invalid", parts: "invalid_money", labor: "out_of_range" });
+  });
+});
+
+describe("parseCompletion", () => {
+  it("needs a day and both costs; zero is a cost", () => {
+    expect(parseCompletion({ completed_on: TODAY, parts: "0", labor: "$45.10" })).toEqual({ ok: true, value: { completed_on: TODAY, parts_cents: 0, labor_cents: 4510 } });
+    expect(parseCompletion({})).toEqual({ ok: false, fieldErrors: { completed_on: "completed_date_required", parts: "cost_required", labor: "cost_required" } });
+    expect(parseCompletion({ completed_on: "11/15/2026", parts: "abc", labor: "1" })).toEqual({ ok: false, fieldErrors: { completed_on: "invalid_date", parts: "invalid_money" } });
+  });
+});

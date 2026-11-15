@@ -87,11 +87,35 @@ function crewWarnings(l: LoadListRow, today: string, deliveryDay: string | null)
   return { own: out, busy: also };
 }
 
+// ── Maintenance (Phase 8): a truck or trailer with an open repair ──
+// load_list's truck_open_repair / trailer_open_repair (unit_open_repair in
+// migration 0013: in service, or urgent and not closed). A loads viewer sees
+// the line of his own load's units without the maintenance right.
+
+/** The longest problem text a warning quotes; longer ones end in "…". */
+const REPAIR_TEXT_MAX = 80;
+
+/** "Truck 1031 has an open repair: Air leak at the left brake chamber" for the truck, then the trailer. */
+function repairWarnings(l: LoadListRow): LoadWarning[] {
+  const out: LoadWarning[] = [];
+  const line = (name: string, r: LoadListRow["truck_open_repair"]) => {
+    if (!r || typeof r.problem !== "string") return;
+    const p = r.problem.trim();
+    const text = p.length > REPAIR_TEXT_MAX ? `${p.slice(0, REPAIR_TEXT_MAX - 1).trimEnd()}…` : p;
+    out.push({ tone: "warn", text: `${name} has an open repair: ${text}` });
+  };
+  if (l.truck_id !== null) line(`Truck ${l.truck_unit ?? ""}`.trim(), l.truck_open_repair);
+  if (l.trailer_id !== null) line(`Trailer ${l.trailer_unit ?? ""}`.trim(), l.trailer_open_repair);
+  return out;
+}
+// ── end Maintenance ──
+
 /**
  * The load's warnings in a fixed order (R-6): the danger lines first (banned
  * places by stop, then an expired CDL or medical card), then the driver's
  * status (and papers ending before delivery), then the truck's and the
- * trailer's lines, then the "is also on" lines (driver, truck, trailer).
+ * trailer's lines, then the units' open repairs (Maintenance), then the "is
+ * also on" lines (driver, truck, trailer).
  * [] for a delivered or cancelled load. `today` is todayIn(room zone);
  * `roomTz` is the fallback zone of a delivery day.
  */
@@ -107,5 +131,7 @@ export function loadWarnings(d: LoadDetail, today: string, roomTz: string): Load
   }
   const own = crew.own.filter((w): w is LoadWarning => w !== null);
   const busyLines = crew.busy.filter((w): w is LoadWarning => w !== null);
-  return [...banned, ...own.filter((w) => w.tone === "bad"), ...own.filter((w) => w.tone === "warn"), ...busyLines];
+  // Maintenance (Phase 8): the units' open repairs come after their own lines, before the "is also on" lines.
+  const repairLines = repairWarnings(d.load);
+  return [...banned, ...own.filter((w) => w.tone === "bad"), ...own.filter((w) => w.tone === "warn"), ...repairLines, ...busyLines];
 }
