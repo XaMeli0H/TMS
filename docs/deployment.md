@@ -63,18 +63,10 @@ Keep the env files out of git: `.gitignore` ignores every `.env*` file except `.
 
 The live map's positions and driver hours come from a sweep of every room with an enabled connection: `GET` or `POST /api/telematics/sync` with the header `Authorization: Bearer <CRON_SECRET>`. Both methods run the same guarded handler; the response is `no-store` and names room ids, counts and codes only.
 
-**Nothing in this repository schedules the sync.** There is no `vercel.json` or other host configuration, because the host is not decided. Until the deployer creates a schedule, nothing calls the route and the live map never updates.
+**The repository schedules the sync for Vercel only.** `vercel.json` at the repository root asks Vercel to call the route once a minute and runs the functions in `iad1` (US East), next to a Supabase project in the US East region. On any other host nothing calls the route until the deployer creates a schedule, and the live map never updates.
 
 - The sweep is meant to run **once a minute**. Each room is claimed for at most one run per 55 seconds by the database, so a faster schedule only adds refused claims; a slower one makes the map staler.
-- **On Vercel:** add a cron entry to the project's configuration, for example a `vercel.json` at the repository root that you create for that deployment:
-
-  ```json
-  {
-    "crons": [{ "path": "/api/telematics/sync", "schedule": "* * * * *" }]
-  }
-  ```
-
-  Vercel then calls the path with `GET` and, when the project has a `CRON_SECRET` environment variable, adds `Authorization: Bearer <CRON_SECRET>` itself. A per-minute schedule needs a Vercel plan that allows it; on one that does not, use an external scheduler instead.
+- **On Vercel:** the cron entry of `vercel.json` is picked up on deploy. Vercel calls the path with `GET` and, when the project has a `CRON_SECRET` environment variable, adds `Authorization: Bearer <CRON_SECRET>` itself. A per-minute schedule needs a Vercel plan that allows it (Pro); on one that does not, the deploy is refused: remove the entry and use an external scheduler instead.
 - **Anywhere else:** any scheduler that can call `https://<app address>/api/telematics/sync` once a minute with `GET` or `POST` and the header `Authorization: Bearer <CRON_SECRET>`.
 - **How to tell it works:** in Settings › Telematics, the connection's status line reads "Last sync" with a time that moves on every minute. "Not synced yet" means nothing has called the route since the connection was saved; "No sync for …" means the calls stopped; "Last sync failed: …" means the route ran and the provider answered with an error.
 - Check after setup: without the header the route answers 401; with `CRON_SECRET` unset it answers 503.
@@ -109,7 +101,7 @@ Read-only calls only. Do these against the real account before relying on the li
 2. **`GET /fleet/vehicles?limit=1`:** 200, `pagination.endCursor`, and `name`, `vin` and `licensePlate` as in the test fixture. Check whether the vehicle names match the TMS unit numbers: matching depends on it.
 3. **`GET /fleet/vehicles/stats/feed?types=gps,obdOdometerMeters,gpsOdometerMeters` without `after`:** are the three types accepted together; what is the `gps[]` shape; is `endCursor` ever `""`, especially when `hasNextPage` is false?
 4. **The same call with a deliberately bogus `after`:** which status comes back? Any first-page 4xx other than 401, 403 and 429 is recovered by one restart; record which one Samsara uses.
-5. **`GET /fleet/hos/clocks?limit=1`:** 200 or 403? Does a missing licence or scope answer 403 or an empty `data` (empty reads as "hours available")? Field names as documented, with `currentVehicle.ExternalIds` capitalised. Is there a `Date` header (it is used as the capture time)?
+5. **`GET /fleet/hos/clocks?limit=1`:** seen on a real account on 2026-11-15: a valid token without the hours scope gets **401** (not 403) with the message "Token requires ELD Compliance Settings (US) read permissions to call this endpoint". The driver reads that as "not licensed" and keeps syncing positions. Still to check with a token that has the scope: field names as documented, with `currentVehicle.ExternalIds` capitalised, and whether there is a `Date` header (it is used as the capture time).
 6. **`GET /fleet/vehicles/stats?types=gps`:** 200 (the capability probe; a 404 falls back to the feed). What does a Safety-only account get, 403 or 200?
 7. **The real 429 and its `Retry-After` format.** Under normal polling (one feed call per room per minute) it should never appear. Any `rate_limited` means something polls too often.
 8. **Compare with the Samsara dashboard:** a few positions and hours clocks; `locatedAt` is recent, no fixes dropped as `future`, and `rejected.future` stays 0 in the cron output; odometer miles are plausible; drive and shift minutes match.
@@ -125,7 +117,7 @@ So that nobody expects it in production:
 - **No email service.** Invite and reset links are shown once to the admin who made them and passed on by hand. Whoever holds a link is that account until the person sets a password.
 - **No self-service password reset.** A platform administrator issues a new link ("Reset access" on the team screen).
 - **No two-factor sign-in.** MFA enrolment stays off (section 2).
-- **Load documents:** the private storage bucket and its policies exist; the screen to upload and view documents does not.
-- **Accounting** is the billing status on loads only. Payroll, Safety, Maintenance and Reports are placeholders in the module list.
-- **Telematics:** Samsara and the built-in simulator only. The Samsara path has been tested against recorded fixtures, not a real account (section 8).
+- **Payroll, fuel cards, tolls and IFTA** are not built. Load documents (with the driver upload link), accounting (invoices and payments), reports, safety and maintenance are.
+- **Telematics:** Samsara and the built-in simulator only. Against a real Samsara account, the vehicle list and positions have been seen to work (2026-11-15); driver hours have not (section 8, item 5).
+- **No SMS.** A driver upload link is copied and sent by hand.
 - **A start-up check of the Auth settings** is not built: apply section 2 by hand and verify with the settings endpoint.
