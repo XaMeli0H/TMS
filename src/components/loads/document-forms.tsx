@@ -1,0 +1,202 @@
+"use client";
+
+import { useRef, useState } from "react";
+import { RoomIdField } from "@/components/shell/room-scope";
+import { Button } from "@/components/ui/button";
+import { Field } from "@/components/ui/field";
+import { Select } from "@/components/ui/select";
+import { SubmitButton } from "@/components/ui/submit-button";
+import { Textarea } from "@/components/ui/textarea";
+import { useFormAction } from "@/components/ui/use-form-action";
+import { archiveDocument, confirmDocumentUpload, reviewDocument, startDocumentUpload } from "@/lib/actions/documents";
+import type { DocumentOffers } from "@/lib/documents/card";
+import { ACCEPT_ATTRIBUTE } from "@/lib/documents/file-check";
+import { DOCUMENT_KINDS, KIND_LABELS } from "@/lib/documents/kinds";
+import { FORM_STATE_REFUSAL } from "@/lib/forms/refusal";
+import type { FormState } from "@/lib/masterdata/form";
+import { fieldError, FormAlert } from "./form-state";
+import { putFile } from "./upload-put";
+
+const EMPTY: FormState = {};
+
+/** The fields every document form posts besides its own: where to go back and the room it was opened in. */
+function Common({ returnTo }: { returnTo: string }) {
+  return (
+    <>
+      <input type="hidden" name="returnTo" value={returnTo} />
+      <RoomIdField />
+    </>
+  );
+}
+
+/**
+ * Upload on the load card (loads edit): a kind and a file. Three steps behind
+ * one form action, so a guard refusal in either server call becomes the
+ * form's error (useFormAction): the server signs an upload URL for the
+ * file's name and size, the browser PUTs the file to storage (progress shown),
+ * then the server checks the stored bytes and files the document. Only the
+ * name and size reach the server actions, never the file itself.
+ */
+export function DocumentUpload({ loadId, returnTo }: { loadId: string; returnTo: string }) {
+  const [kind, setKind] = useState("");
+  const [progress, setProgress] = useState<number | null>(null);
+  const [uploaded, setUploaded] = useState<string | null>(null);
+  // The chosen file is read from the input itself: the form's data goes to the server actions without it.
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  async function upload(_prev: FormState, form: FormData): Promise<FormState> {
+    setUploaded(null);
+    const file = fileInput.current?.files?.[0] ?? null;
+    if (!file || file.name === "") return { fieldErrors: { file: "required" }, values: { kind } };
+    const meta = new FormData();
+    for (const k of ["room_id", "load_id", "kind", "returnTo"]) meta.set(k, String(form.get(k) ?? ""));
+    meta.set("name", file.name);
+    meta.set("size", String(file.size));
+
+    const started = await startDocumentUpload(meta);
+    if (!started.ticket) return { error: started.error, fieldErrors: started.fieldErrors, values: { kind } };
+    setProgress(0);
+    let done: FormState;
+    try {
+      const put = await putFile(started.ticket.signedUrl, file, started.ticket.contentType, setProgress);
+      if (!put) return { error: "upload_failed", values: { kind } };
+      const confirm = new FormData();
+      for (const [k, v] of meta) confirm.set(k, v);
+      confirm.set("path", started.ticket.path);
+      done = await confirmDocumentUpload(confirm);
+    } finally {
+      setProgress(null);
+    }
+    if (done.error || done.fieldErrors) return { ...done, values: { kind } };
+    setUploaded(file.name);
+    setKind("");
+    return EMPTY;
+  }
+
+  const [state, formAction, pending] = useFormAction(upload, EMPTY, FORM_STATE_REFUSAL);
+
+  return (
+    <form action={formAction} className="mt-2.5 flex flex-col gap-2 border-t border-line pt-2.5" aria-label="Upload a document">
+      <input type="hidden" name="load_id" value={loadId} />
+      <Common returnTo={returnTo} />
+      <Field label="Kind" name="document-kind" error={fieldError(state, "kind")}>
+        <Select id="document-kind" name="kind" value={kind} onChange={(e) => setKind(e.target.value)}>
+          <option value="">Choose a kind</option>
+          {DOCUMENT_KINDS.map((k) => (
+            <option key={k} value={k}>
+              {KIND_LABELS[k]}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      <Field label="File" name="document-file" error={fieldError(state, "file")} hint="PDF, JPEG, PNG, HEIC or TIFF, up to 25 MB">
+        <input ref={fileInput} id="document-file" type="file" accept={ACCEPT_ATTRIBUTE} className="min-w-0 text-secondary text-text2 file:mr-2 file:rounded-small file:border file:border-line file:bg-raised file:px-2 file:py-1 file:text-text" />
+      </Field>
+      {progress !== null ? (
+        <div className="flex items-center gap-2">
+          <div role="progressbar" aria-label="Upload progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress} className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-pill bg-line">
+            <div className="h-full bg-btn-bg" style={{ width: `${progress}%` }} />
+          </div>
+          <span className="num whitespace-nowrap text-secondary text-muted">{progress < 100 ? `Uploading ${progress}%` : "Checking the file"}</span>
+        </div>
+      ) : null}
+      <FormAlert state={state} fields={["kind", "file"]} />
+      {uploaded && !pending ? (
+        <p role="status" className="m-0 break-words text-secondary text-muted">
+          Uploaded {uploaded}
+        </p>
+      ) : null}
+      <div>
+        <SubmitButton variant="secondary" size="sm">
+          Upload
+        </SubmitButton>
+      </div>
+    </form>
+  );
+}
+
+/** The hidden fields of a form on one document: it and the version it was shown at. */
+function DocumentIds({ id, updatedAt, returnTo }: { id: string; updatedAt: string; returnTo: string }) {
+  return (
+    <>
+      <input type="hidden" name="id" value={id} />
+      <input type="hidden" name="updated_at" value={updatedAt} />
+      <Common returnTo={returnTo} />
+    </>
+  );
+}
+
+/**
+ * Accept, Reject (with a reason) and Remove of one document, as `offers`
+ * allows (documentOffers: the rights and the load's billing). Reject and
+ * Remove open a small form under the row first. Rendered keyed by the
+ * document's version, so a refreshed row starts closed and without old errors.
+ */
+export function DocumentActions({ doc, offers, returnTo }: { doc: { id: string; updated_at: string; original_name: string }; offers: DocumentOffers; returnTo: string }) {
+  const [open, setOpen] = useState<"reject" | "remove" | null>(null);
+  const [accepted, acceptAction] = useFormAction(reviewDocument, EMPTY, FORM_STATE_REFUSAL);
+  const [rejected, rejectAction] = useFormAction(reviewDocument, EMPTY, FORM_STATE_REFUSAL);
+  const [removed, removeAction] = useFormAction(archiveDocument, EMPTY, FORM_STATE_REFUSAL);
+  const ids = <DocumentIds id={doc.id} updatedAt={doc.updated_at} returnTo={returnTo} />;
+  const noteId = `document-note-${doc.id}`;
+
+  return (
+    <>
+      {offers.accept ? (
+        <form action={acceptAction} className="contents">
+          {ids}
+          <input type="hidden" name="decision" value="accepted" />
+          <SubmitButton variant="secondary" size="sm">
+            Accept
+          </SubmitButton>
+        </form>
+      ) : null}
+      {offers.reject ? (
+        <Button size="sm" aria-expanded={open === "reject"} onClick={() => setOpen(open === "reject" ? null : "reject")}>
+          Reject
+        </Button>
+      ) : null}
+      {offers.remove ? (
+        <Button size="sm" variant="ghost" aria-expanded={open === "remove"} onClick={() => setOpen(open === "remove" ? null : "remove")}>
+          Remove
+        </Button>
+      ) : null}
+      <div className="basis-full empty:hidden">
+        <FormAlert state={accepted} fields={[]} />
+        {open === "reject" ? (
+          <form action={rejectAction} className="flex flex-col gap-2 pt-1" aria-label={`Reject ${doc.original_name}`}>
+            {ids}
+            <input type="hidden" name="decision" value="rejected" />
+            <Field label="Reason" name={noteId} error={fieldError(rejected, "note")}>
+              <Textarea id={noteId} name="note" rows={2} maxLength={500} defaultValue={rejected.values?.note ?? ""} />
+            </Field>
+            <FormAlert state={rejected} fields={["note"]} />
+            <div className="flex gap-1.5">
+              <SubmitButton variant="danger" size="sm">
+                Reject
+              </SubmitButton>
+              <Button size="sm" variant="ghost" onClick={() => setOpen(null)}>
+                Cancel
+              </Button>
+            </div>
+          </form>
+        ) : null}
+        {open === "remove" ? (
+          <form action={removeAction} className="flex flex-col gap-2 pt-1" aria-label={`Remove ${doc.original_name}`}>
+            {ids}
+            <p className="m-0 text-text2">Remove this file from the load?</p>
+            <FormAlert state={removed} fields={[]} />
+            <div className="flex gap-1.5">
+              <SubmitButton variant="danger" size="sm">
+                Remove
+              </SubmitButton>
+              <Button size="sm" variant="ghost" onClick={() => setOpen(null)}>
+                Keep
+              </Button>
+            </div>
+          </form>
+        ) : null}
+      </div>
+    </>
+  );
+}

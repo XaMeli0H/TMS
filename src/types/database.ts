@@ -361,6 +361,13 @@ export type LoadDocument = {
   updated_at: string;
 };
 
+/** A row of the view load_document_list (0008 section 10.4): the document with who uploaded and who reviewed it, by name (room_actor_name). */
+export type LoadDocumentView = LoadDocument & {
+  /** Null for a driver link upload, or an uploader the reader may not name. */
+  uploaded_by_name: string | null;
+  reviewed_by_name: string | null;
+};
+
 /**
  * A row of load_upload_links as a client may read it: every column but
  * token_hash, which no client role can select (select these by name; `*` is

@@ -199,6 +199,11 @@ const MESSAGES: Record<string, string> = {
   review_note_too_long: "Keep the reason under 500 characters.",
   // reason_required, billing_started, load_cancelled, stale_record, conflict: defined above.
   // ── end Phase 4 Tasks 1–2 ──
+  // ── Phase 4 Tasks 3–4: office uploads ──
+  file_name_too_long: "Rename the file to under 255 characters.",
+  // The browser's upload to storage failed (network, storage refused it).
+  upload_failed: "The upload failed. Check your connection and try again.",
+  // ── end Phase 4 Tasks 3–4 ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

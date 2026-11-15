@@ -86,6 +86,7 @@ const ALLOW_UNAUDITED: Record<string, string> = {
   "src/lib/actions/load-pickers.ts:searchLoadPlaces": "read-only search",
   "src/lib/actions/places.ts:findPlaceCoordinates": "writes nothing: returns coordinates to the form",
   "src/lib/actions/platform-rooms.ts:enterRoom": "the platform administrator's active room, a personal setting (unaudited by ruling, Phase 0)",
+  "src/lib/actions/documents.ts:startDocumentUpload": "writes no row: signs a one-time upload URL; the document exists, and is audited, only when confirmDocumentUpload files it",
 };
 
 /** Calls that write an audit row (directly, or inside the master-data write helpers). */

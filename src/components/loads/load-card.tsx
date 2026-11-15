@@ -15,6 +15,7 @@ import { withParams } from "@/lib/shell/params";
 import type { LoadListRow, LoadStopView } from "@/types/database";
 import { LoadCharges } from "./load-charges";
 import { LoadCrew } from "./load-crew";
+import { LoadDocuments } from "./load-documents";
 import { LoadHistory } from "./load-history";
 import { LoadStops } from "./load-stops";
 import { LoadWarnings } from "./load-warnings";
@@ -79,6 +80,7 @@ export function cardShowsZones(detail: Pick<LoadDetail, "stops" | "events">, tz:
  * The shared load card (the mockup's `.detail`), on /loads and later on /live.
  * A server component: it gets the detail read for the active room and the
  * member's rights, and offers only what the rules can accept (cardOffers).
+ * `can.bill` (accounting edit) also reviews documents (Accept, Reject).
  * `tz` is the room's zone (history steps without a stop, the change feed).
  */
 export function LoadCard(p: { detail: LoadDetail; can: { edit: boolean; bill: boolean; billingOff?: boolean; accountingOff?: boolean }; tz: string; pathname: string; searchParams: SearchParams; slots?: LoadCardSlots }): ReactNode {
@@ -143,6 +145,7 @@ export function LoadCard(p: { detail: LoadDetail; can: { edit: boolean; bill: bo
       <LoadStops detail={detail} offers={offers} canEdit={can.edit} returnTo={returnTo} assignHref={href({ assign: "1" })} stopExtra={slots?.stopExtra} zoneLabels={zoneLabels} />
       <LoadCrew load={l} offers={offers} assignHref={offers.assign ? href({ assign: "1" }) : null} crewExtra={crewExtra} />
       <LoadCharges charges={detail.charges} loadedMi={l.loaded_mi} note={billingNote(l, can)} />
+      <LoadDocuments load={l} documents={detail.documents ?? []} can={{ edit: can.edit, review: can.bill }} tz={tz} returnTo={returnTo} zoneLabels={zoneLabels} />
       <LoadHistory events={detail.events} stops={detail.stops} tz={tz} zoneLabels={zoneLabels} />
       <AuditFeed organizationId={l.organization_id} entityType="load" entityId={l.id} tz={tz} zoneLabels={zoneLabels} />
     </DetailPanel>

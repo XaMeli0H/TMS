@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { StatusLabel, statusText } from "@/components/masterdata/status-label";
 import { formatCsvDateTime, formatDayTime, formatWindow } from "@/lib/format/datetime";
 import { formatMiles } from "@/lib/format/distance";
+import { POD_STATE_LABELS } from "@/lib/documents/pod";
 import { formatCents } from "@/lib/format/money";
 import type { ColumnDef } from "@/lib/grid/types";
 import { loadRatePerMile } from "@/lib/loads/money";
@@ -83,6 +84,7 @@ function dollarsCsv(cents: number): string {
 
 const dispatcherText = (l: LoadListGridRow) => memberReferenceName(l.dispatcher_member_id, l.dispatcher_name);
 const typeText = (l: LoadListGridRow) => LOAD_TYPES.find((t) => t.value === l.load_type)?.label ?? l.load_type;
+const podText = (l: LoadListGridRow) => POD_STATE_LABELS[l.pod_state] ?? "";
 
 /**
  * Columns of /loads and its export, in order; sortable keys match LOAD_LIST.sort.
@@ -175,6 +177,9 @@ export function loadColumns(extensions: readonly LoadColumnExtension[] = []): Co
       csv: (l) => (l.loaded_mi === null ? "" : String(l.loaded_mi)),
     },
     { key: "type", header: "Type", width: 90, defaultHidden: true, cell: typeText, csv: typeText },
+    // Phase 4: the POD at a glance (load_list.pod_state). Hidden by default on every tab: the grid's
+    // defaults are per table, not per tab, so Delivered and Needs billing cannot show it by default alone.
+    { key: "docs", header: "Docs", width: 96, defaultHidden: true, cell: (l) => <span className={l.pod_state === "accepted" ? undefined : "text-muted"}>{podText(l)}</span>, csv: podText },
   ];
   for (const ext of extensions) {
     const at = columns.findIndex((c) => c.key === ext.after);

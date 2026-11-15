@@ -58,7 +58,7 @@ describe("loadColumns", () => {
 
   it("shows the mockup's columns minus ETA; the rest are hidden by default", () => {
     expect(loadColumns().filter((c) => !c.defaultHidden).map((c) => c.key)).toEqual(["load", "status", "customer", "driver", "pickup", "delivery", "rate"]);
-    expect(loadColumns().filter((c) => c.defaultHidden).map((c) => c.key)).toEqual(["reference", "billing", "trailer", "dispatcher", "miles", "type"]);
+    expect(loadColumns().filter((c) => c.defaultHidden).map((c) => c.key)).toEqual(["reference", "billing", "trailer", "dispatcher", "miles", "type", "docs"]);
     expect(loadColumns().filter((c) => c.hideable === false).map((c) => c.key)).toEqual(["load", "status"]);
     expect(loadColumns().every((c) => typeof c.csv === "function" || (c.csvColumns?.length ?? 0) > 0)).toBe(true);
   });
@@ -132,6 +132,18 @@ describe("loadColumns", () => {
     const sum = shown.reduce((n, c) => n + (c.width ?? 0), 0) + 98;
     expect(shown.every((c) => typeof c.width === "number")).toBe(true);
     expect(sum).toBeLessThanOrEqual(928);
+  });
+
+  it("Docs (Phase 4): POD state from pod_state, hidden by default everywhere (the grid has no per-tab defaults)", () => {
+    const docs = col("docs");
+    expect(docs).toMatchObject({ header: "Docs", defaultHidden: true });
+    expect(docs.hideable).not.toBe(false);
+    expect(text(docs, { ...row, pod_state: "accepted" })).toBe("POD ✓");
+    expect(text(docs, { ...row, pod_state: "pending" })).toBe("POD pending");
+    expect(text(docs, { ...row, pod_state: "none" })).toBe("No POD");
+    expect(docs.csv!({ ...row, pod_state: "pending" })).toBe("POD pending");
+    // Shown, it still leaves the default layout inside 1440 px with the card open once the ETA buffer is hidden.
+    expect(docs.width).toBeLessThanOrEqual(98);
   });
 
   it("CSV money is plain dollars; statuses are their labels", () => {

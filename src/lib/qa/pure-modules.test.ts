@@ -31,6 +31,9 @@ const EXTRA_PURE = [
   "src/lib/documents/link-rules.ts",
   "src/lib/documents/paths.ts",
   "src/lib/documents/db-errors.ts",
+  // Phase 4 Tasks 3–4: the upload's two checks and the card's offers (the upload form imports them).
+  "src/lib/documents/upload-plan.ts",
+  "src/lib/documents/card.ts",
 ];
 /** Files of src/lib/loads that are server-only by design. */
 const LOADS_SERVER_ONLY = new Set(["queries.ts", "totals.ts"]);

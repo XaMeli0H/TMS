@@ -74,6 +74,8 @@ const ROOM_TABLES = new Set<string>([
   "load_event_list",
   // ── Phase 4 Task 1 ──
   "load_upload_links",
+  // ── Phase 4 Task 3 ──
+  "load_document_list",
   // ── Phase 1 Task 4 ──
   "equipment_assignments",
   // ── Phase 3 Task 1 ──

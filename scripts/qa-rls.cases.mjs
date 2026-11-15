@@ -32,6 +32,7 @@ export const OWNER_RIGHTS_VIEWS = {
   load_list: { reason: "a loads viewer needs the customer, places, crew and member names of a load without the rights of those modules; gated on module_org_ids('loads')", qaCase: "loadViewsCase" },
   load_stop_list: { reason: "the stops of a load with their place names and zones for any loads viewer; gated on module_org_ids('loads')", qaCase: "loadViewsCase" },
   load_event_list: { reason: "status history with the names of current and former members (room_actor_name); gated on module_org_ids('loads')", qaCase: "loadEventNamesCase" },
+  load_document_list: { reason: "a load's documents with the names of who uploaded and who reviewed them (room_actor_name); gated on module_org_ids('loads')", qaCase: "documentFunctionsCase" },
   live_truck_list: { reason: "the live map joins trucks, positions, drivers, hours and loads for any dispatch viewer; gated per room on module_org_ids('dispatch')", qaCase: "liveTruckListCase" },
 };
 
@@ -2360,9 +2361,10 @@ async function loadCountersCase(ctx) {
 }
 
 // Item 5: the private bucket load-documents. Policies on storage.objects read
-// the first folder of the path as the room: read with loads view, upload with
-// loads edit, no update or delete for clients, nothing for anon. Malformed
-// paths are refused, never a server error.
+// the first folder of the path as the room: read with loads view; no insert,
+// update or delete for any client (Phase 4 review, ruling 1: objects come only
+// through upload URLs the server signs with the service key); nothing for
+// anon. Malformed paths are refused, never a server error.
 async function loadStorageCase(ctx) {
   const { svc, anon, A, B, u, check } = ctx;
   await loadFixtures(ctx);
@@ -2421,13 +2423,24 @@ async function loadStorageCase(ctx) {
       const pub = await fetch(st(anon).getPublicUrl(seeded).data.publicUrl);
       if (pub.ok) throw new Error(`public URL answered ${pub.status}`);
     });
-    await check("owner A uploads into A's folder", async () => {
-      const r = await upload(u.ownerA.db, `${A}/${load}/rate-con.pdf`);
-      if (r.error) throw new Error(r.error.message);
+    await check("no client uploads into A's folder, not even owner A or the platform admin (ruling 1)", async () => {
+      for (const db of [u.ownerA.db, u.adminA.db, u.platform.db, u.viewerA.db, u.memberA.db]) refused(await upload(db, `${A}/${load}/${randomUUID()}.pdf`));
+      if ((await listed(svc, `${A}/${load}`)) !== 0) throw new Error("an object was written");
     });
-    await check("viewer A (view only) and member A cannot upload into A's folder", async () => {
-      refused(await upload(u.viewerA.db, `${A}/${load}/viewer.pdf`));
-      refused(await upload(u.memberA.db, `${A}/${load}/member.pdf`));
+    await check("no client signs an upload URL; one signed by the service key takes one upload of an allowed type", async () => {
+      for (const db of [u.ownerA.db, u.platform.db, anon]) refused(await st(db).createSignedUploadUrl(`${A}/${load}/${randomUUID()}.pdf`));
+      const path = `${A}/${load}/${randomUUID()}.pdf`;
+      const signed = await st(svc).createSignedUploadUrl(path);
+      if (signed.error) throw new Error(signed.error.message);
+      const html = await fetch(signed.data.signedUrl, { method: "PUT", headers: { "content-type": "text/html" }, body: "<html></html>" });
+      if (html.ok) throw new Error("an html upload was taken");
+      const put = await fetch(signed.data.signedUrl, { method: "PUT", headers: { "content-type": "application/pdf" }, body: "%PDF-1.7\n% signed\n" });
+      if (!put.ok) throw new Error(`signed upload answered ${put.status}`);
+      made.push(path);
+      const again = await fetch(signed.data.signedUrl, { method: "PUT", headers: { "content-type": "application/pdf" }, body: "%PDF-1.7\n% again\n" });
+      if (again.ok) throw new Error("the signed URL overwrote the object");
+      const info = await st(svc).info(path);
+      if (info.error || info.data.contentType !== "application/pdf" || info.data.size !== 18) throw new Error(JSON.stringify(info.data ?? info.error));
     });
     await check("owner A, an editor of A, cannot upload into room B's folder", async () => {
       refused(await upload(u.ownerA.db, `${B}/${loadFx[B].load}/evil.pdf`));
@@ -5363,10 +5376,11 @@ async function unitVinCase(ctx) {
 
 // ── Phase 4 Task 1: load documents and the driver upload link ──────────────
 // Migration 0008 section 10. Clients write documents and links only through
-// document_add, document_review, document_archive and upload_link_issue, each
-// checking room and right itself (add, archive, issue: loads edit; review:
-// accounting edit); the path without a session (upload_link_resolve,
-// upload_link_add_document) is the service key's alone. No client reads
+// document_review, document_archive and upload_link_issue, each checking room
+// and right itself (archive, issue: loads edit; review: accounting edit);
+// document_add is the service key's, with the acting user as an argument whose
+// room and right it checks (ruling 1); the path without a session
+// (upload_link_resolve, upload_link_add_document) is the service key's alone. No client reads
 // load_upload_links.token_hash. A link stops working when revoked (a new link
 // revokes the previous one), expired, at 30 files, or when its load is
 // cancelled or billed.
@@ -5397,10 +5411,12 @@ async function docObject(ctx, made, org, load) {
   return { path, size: blob.size };
 }
 
-const docAdd = (db, org, load, obj, extra = {}) =>
+/** document_add as the service key on behalf of `actor` (a user id); `db` is the client making the call. */
+const docAddAs = (db, actor, org, load, obj, extra = {}) =>
   db.rpc("document_add", {
-    p_org: org, p_load_id: load, p_kind: "pod", p_file_path: obj.path, p_original_name: "pod.pdf", p_size_bytes: obj.size, p_mime: "application/pdf", ...extra,
+    p_org: org, p_actor: actor, p_load_id: load, p_kind: "pod", p_file_path: obj.path, p_original_name: "pod.pdf", p_size_bytes: obj.size, p_mime: "application/pdf", ...extra,
   });
+const docAdd = (ctx, user, org, load, obj, extra = {}) => docAddAs(ctx.svc, user.id, org, load, obj, extra);
 const docRow = async (ctx, id) => loadMust(await ctx.svc.from("load_documents").select("*").eq("id", id).single(), "read document");
 const docReview = async (ctx, db, id, decision, note = null, org = ctx.A) =>
   db.rpc("document_review", { p_org: org, p_document_id: id, p_expected_updated_at: (await docRow(ctx, id)).updated_at, p_decision: decision, p_note: note });
@@ -5444,8 +5460,12 @@ async function documentFunctionsCase(ctx) {
     await check("pod_state is none before any POD", async () => {
       if ((await podOf(load)) !== "none") throw new Error(await podOf(load));
     });
+    await check("no client may call document_add, not even owner A or the platform admin (ruling 1)", async () => {
+      for (const db of [u.ownerA.db, u.platform.db, u.viewerA.db, anon]) denied(await docAddAs(db, u.ownerA.id, A, load, first));
+      if ((await svc.from("load_documents").select("id").eq("file_path", first.path)).data.length !== 0) throw new Error("a client filed a document");
+    });
     await check("owner A adds an office document: pending, source office, uploader owner A, size and type as given", async () => {
-      docId = docOk(await docAdd(u.ownerA.db, A, load, first), "document_add");
+      docId = docOk(await docAdd(ctx, u.ownerA, A, load, first), "document_add");
       const d = await docRow(ctx, docId);
       if (d.source !== "office" || d.uploaded_by !== u.ownerA.id || d.review_status !== "pending" || d.size_bytes !== first.size
           || d.mime !== "application/pdf" || d.original_name !== "pod.pdf" || d.upload_link_id !== null || d.organization_id !== A) {
@@ -5453,27 +5473,52 @@ async function documentFunctionsCase(ctx) {
       }
       if ((await podOf(load)) !== "pending") throw new Error("pod_state is not pending");
     });
-    await check("a loads viewer (view only) cannot add: forbidden", async () => docRefused(await docAdd(u.viewerA.db, A, load, await docObject(ctx, made, A, load)), "forbidden"));
-    await check("a member without loads, owner B (as room A or as room B) and anon cannot add", async () => {
+    await check("as a loads viewer (view only) the add is forbidden", async () => docRefused(await docAdd(ctx, u.viewerA, A, load, await docObject(ctx, made, A, load)), "forbidden"));
+    await check("as a member without loads, owner B (as room A or as room B), or no user, the add is not_found", async () => {
       const obj = await docObject(ctx, made, A, load);
-      docRefused(await docAdd(u.memberA.db, A, load, obj), "not_found");
-      docRefused(await docAdd(u.ownerB.db, A, load, obj), "not_found");
-      docRefused(await docAdd(u.ownerB.db, B, load, obj), "not_found");
-      denied(await docAdd(anon, A, load, obj));
+      docRefused(await docAdd(ctx, u.memberA, A, load, obj), "not_found");
+      docRefused(await docAdd(ctx, u.ownerB, A, load, obj), "not_found");
+      docRefused(await docAdd(ctx, u.ownerB, B, load, obj), "not_found");
+      docRefused(await docAddAs(svc, null, A, load, obj), "not_found");
+      docRefused(await docAddAs(svc, randomUUID(), A, load, obj), "not_found");
+    });
+    await check("as the platform admin (not a member of A) the add is taken", async () => {
+      const id = docOk(await docAdd(ctx, u.platform, A, load, await docObject(ctx, made, A, load)), "platform add");
+      if ((await docRow(ctx, id)).uploaded_by !== u.platform.id) throw new Error("uploader is not the platform admin");
+      docOk(await docArchive(ctx, u.ownerA.db, id), "archive the platform admin's file");
     });
     await check("owner B cannot file a document of room B under room A's path, nor A's object under B", async () => {
-      docRefused(await docAdd(u.ownerB.db, B, loadB, await docObject(ctx, made, A, load)), "invalid_input");
-      docRefused(await docAdd(u.ownerA.db, A, load, await docObject(ctx, made, B, loadB)), "invalid_input");
+      docRefused(await docAdd(ctx, u.ownerB, B, loadB, await docObject(ctx, made, A, load)), "invalid_input");
+      docRefused(await docAdd(ctx, u.ownerA, A, load, await docObject(ctx, made, B, loadB)), "invalid_input");
     });
     await check("the object must exist, match the size, the type and the load; one row per path; known kinds only", async () => {
-      docRefused(await docAdd(u.ownerA.db, A, load, { path: `${A}/${load}/${randomUUID()}.pdf`, size: 10 }), "document_file_missing");
+      docRefused(await docAdd(ctx, u.ownerA, A, load, { path: `${A}/${load}/${randomUUID()}.pdf`, size: 10 }), "document_file_missing");
       const obj = await docObject(ctx, made, A, load);
-      docRefused(await docAdd(u.ownerA.db, A, load, { ...obj, size: obj.size + 1 }), "invalid_input");
-      docRefused(await docAdd(u.ownerA.db, A, load, obj, { p_mime: "image/png" }), "invalid_input");
-      docRefused(await docAdd(u.ownerA.db, A, load, obj, { p_kind: "invoice" }), "invalid_choice");
-      docRefused(await docAdd(u.ownerA.db, A, load, obj, { p_original_name: "   " }), "invalid_input");
-      docRefused(await docAdd(u.ownerA.db, A, loadFx[A].stopLoads[0], obj), "invalid_input");
-      docRefused(await docAdd(u.ownerA.db, A, load, { ...first, size: first.size }), "conflict");
+      docRefused(await docAdd(ctx, u.ownerA, A, load, { ...obj, size: obj.size + 1 }), "invalid_input");
+      docRefused(await docAdd(ctx, u.ownerA, A, load, obj, { p_mime: "image/png" }), "invalid_input");
+      docRefused(await docAdd(ctx, u.ownerA, A, load, obj, { p_kind: "invoice" }), "invalid_choice");
+      docRefused(await docAdd(ctx, u.ownerA, A, load, obj, { p_original_name: "   " }), "invalid_input");
+      docRefused(await docAdd(ctx, u.ownerA, A, loadFx[A].stopLoads[0], obj), "invalid_input");
+      docRefused(await docAdd(ctx, u.ownerA, A, load, { ...first, size: first.size }), "conflict");
+    });
+    await check("the type storage recorded must be the type given (ruling 1): PNG bytes recorded as JPEG at a .png path are refused", async () => {
+      const path = `${A}/${load}/${randomUUID()}.png`;
+      const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
+      const r = await svc.storage.from(DOC_BUCKET).upload(path, bytes, { contentType: "image/jpeg" });
+      if (r.error) throw new Error(r.error.message);
+      made.push(path);
+      const recorded = catalogSql(`select metadata ->> 'mimetype' from storage.objects where bucket_id = '${DOC_BUCKET}' and name = '${path}'`);
+      if (recorded !== "image/jpeg") throw new Error(`storage recorded ${recorded}`);
+      docRefused(await docAdd(ctx, u.ownerA, A, load, { path, size: bytes.length }, { p_mime: "image/png" }), "invalid_input");
+    });
+    await check("load_document_list names the uploader for the room's loads viewers only", async () => {
+      const r = loadMust(await u.viewerA.db.from("load_document_list").select("id, uploaded_by_name, reviewed_by_name, source").eq("organization_id", A).eq("id", docId).single(), "list row");
+      const name = loadMust(await svc.from("profiles").select("full_name").eq("id", u.ownerA.id).single(), "profile").full_name;
+      if (r.uploaded_by_name !== name || r.reviewed_by_name !== null || r.source !== "office") throw new Error(JSON.stringify(r));
+      rows(await u.ownerB.db.from("load_document_list").select("id").eq("id", docId), 0);
+      rows(await u.memberA.db.from("load_document_list").select("id").eq("id", docId), 0);
+      none(await anon.from("load_document_list").select("id"));
+      denied(await u.ownerA.db.from("load_document_list").update({ review_status: "accepted" }).eq("id", docId), ["42501", "55000"]);
     });
     await check("owner B and a member without loads read none of A's documents; the viewer reads them", async () => {
       rows(await u.ownerB.db.from("load_documents").select("id").eq("id", docId), 0);
@@ -5526,12 +5571,16 @@ async function documentFunctionsCase(ctx) {
       docRefused(await docReview(ctx, u.ownerA.db, docId, "accepted"), "not_found");
       if ((await podOf(load)) !== "none") throw new Error("an archived POD still counts");
     });
-    await check("an accepted document of a billed load cannot be removed (billing_started)", async () => {
-      const billed = await docBilledLoad(ctx, "billed");
-      const obj = await docObject(ctx, made, A, billed);
-      const id = docOk(await docAdd(u.ownerA.db, A, billed, obj), "add to billed load");
+    await check("a billed load's documents: an accepted one cannot be removed, and no review changes (ruling 2: billing_started)", async () => {
+      const ready = await docBilledLoad(ctx, "ready_to_bill");
+      const id = docOk(await docAdd(ctx, u.ownerA, A, ready, await docObject(ctx, made, A, ready)), "add to a ready load");
+      const pending = docOk(await docAdd(ctx, u.ownerA, A, ready, await docObject(ctx, made, A, ready)), "second add");
       docOk(await docReview(ctx, u.ownerA.db, id, "accepted"), "accept");
+      ltOk(await ltBilling(ctx, ready, "billed", null, u.ownerA.db), "billed");
       docRefused(await docArchive(ctx, u.ownerA.db, id), "billing_started");
+      docRefused(await docReview(ctx, u.ownerA.db, id, "rejected", "after billing"), "billing_started");
+      docRefused(await docReview(ctx, u.ownerA.db, pending, "accepted"), "billing_started");
+      if ((await docRow(ctx, id)).review_status !== "accepted" || (await docRow(ctx, pending)).review_status !== "pending") throw new Error("a review changed");
     });
   } finally {
     await setMemberAAccess(ctx, {});
@@ -5603,6 +5652,13 @@ async function uploadLinksCase(ctx) {
       const keys = Object.keys(d).sort().join(",");
       if (keys !== "carrier_name,delivery_city,delivery_state,expires_at,link_id,load_id,load_number,organization_id,pickup_city,pickup_state,uploads_count,uploads_left") throw new Error(keys);
       rows(await linkResolve(svc, docHash(docToken())), 0);
+    });
+    await check("an object without a recorded size or type is not a file (ruling 4: document_file_missing)", async () => {
+      for (const drop of ["size", "mimetype"]) {
+        const obj = await docObject(ctx, made, A, load);
+        catalogSql(`update storage.objects set metadata = metadata - '${drop}' where bucket_id = '${DOC_BUCKET}' and name = '${obj.path}'`);
+        docRefused(await linkAdd(svc, link.hash, obj), "document_file_missing");
+      }
     });
     await check("a driver upload files a pending driver_link document without an uploader and counts it", async () => {
       const obj = await docObject(ctx, made, A, load);

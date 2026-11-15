@@ -4,7 +4,7 @@ import type { FilterDef } from "@/lib/grid/types";
 import { isUuid } from "@/lib/shell/choices";
 import { readAll } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
-import type { LoadCharge, LoadEventView, LoadListRow, LoadStopView } from "@/types/database";
+import type { LoadCharge, LoadDocumentView, LoadEventView, LoadListRow, LoadStopView } from "@/types/database";
 import { loadFilterDefs } from "./list";
 import type { LoadDetail, LoadFormOptions, PlaceOption } from "./types";
 
@@ -20,7 +20,7 @@ function fail(what: string, error: DbError): never {
   throw new Error(`${what} failed`);
 }
 
-/** The load `id` of room `organizationId` with its stops, charges and history; null when it is not in that room (or not visible, or archived). */
+/** The load `id` of room `organizationId` with its stops, charges, history and live documents; null when it is not in that room (or not visible, or archived). */
 export async function getLoadDetail(organizationId: string, id: string): Promise<LoadDetail | null> {
   if (!isUuid(id)) return null;
   const supabase = await createClient();
@@ -47,12 +47,25 @@ export async function getLoadDetail(organizationId: string, id: string): Promise
       .order("id", { ascending: false })
       .range(from, to),
   ).catch((e: unknown) => fail("events read", { message: e instanceof Error ? e.message : String(e) }));
+  // Phase 4: the load's documents not removed, newest first, page by page (a driver link adds up to 30 per link).
+  const documents = await readAll<LoadDocumentView>((from, to) =>
+    supabase
+      .from("load_document_list")
+      .select("*")
+      .eq("organization_id", organizationId)
+      .eq("load_id", id)
+      .is("archived_at", null)
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(from, to),
+  ).catch((e: unknown) => fail("documents read", { message: e instanceof Error ? e.message : String(e) }));
 
   return {
     load: load as LoadListRow,
     stops: (stops.data ?? []) as LoadStopView[],
     charges: (charges.data ?? []) as LoadCharge[],
     events,
+    documents,
   };
 }
 

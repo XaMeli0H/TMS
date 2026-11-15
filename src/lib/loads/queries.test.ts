@@ -7,7 +7,7 @@ const calls: { table: string; method: string; args: unknown[] }[] = [];
 
 function builder(table: string) {
   const b: Record<string, unknown> = {};
-  for (const m of ["select", "eq", "order", "limit", "range", "maybeSingle"]) {
+  for (const m of ["select", "eq", "is", "order", "limit", "range", "maybeSingle"]) {
     b[m] = (...args: unknown[]) => {
       calls.push({ table, method: m, args });
       return b;
@@ -34,5 +34,16 @@ describe("getLoadDetail: the status history order", () => {
       ["id", { ascending: false }],
     ]);
     expect(ev.filter((c) => c.method === "eq").map((c) => c.args)).toEqual([["organization_id", ROOM], ["load_id", LOAD]]);
+  });
+
+  it("Phase 4: reads the room's live documents of the load, newest first, page by page", async () => {
+    calls.length = 0;
+    const detail = await getLoadDetail(ROOM, LOAD);
+    const docs = calls.filter((c) => c.table === "load_document_list");
+    expect(docs.filter((c) => c.method === "eq").map((c) => c.args)).toEqual([["organization_id", ROOM], ["load_id", LOAD]]);
+    expect(docs.filter((c) => c.method === "is").map((c) => c.args)).toEqual([["archived_at", null]]);
+    expect(docs.filter((c) => c.method === "order").map((c) => c.args)).toEqual([["created_at", { ascending: false }], ["id", { ascending: false }]]);
+    expect(docs.some((c) => c.method === "range")).toBe(true);
+    expect(detail?.documents).toEqual([]);
   });
 });

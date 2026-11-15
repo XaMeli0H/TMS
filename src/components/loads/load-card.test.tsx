@@ -222,6 +222,8 @@ function card(d: LoadDetail = detail(), can: { edit: boolean; bill: boolean; bil
 
 const row = (text: RegExp) => screen.getByText(text).closest("li") as HTMLElement;
 const panel = () => screen.getByRole("complementary");
+/** The card's buttons outside the Documents section's upload form (Phase 4: office uploads are offered on any load to loads editors). */
+const loadButtons = () => within(panel()).queryAllByRole("button").filter((b) => !b.closest('form[aria-label="Upload a document"]'));
 
 // ── The brief's cases ────────────────────────────────────────────────────────
 
@@ -254,14 +256,16 @@ describe("LoadCard", () => {
     expect(within(row(/City, OH$/)).getByRole("button", { name: "Mark assigned" })).toBeInTheDocument();
   });
 
-  it("never shows Documents, Message driver, ETA or miles left", () => {
+  it("never shows Message driver, ETA or miles left; Documents since Phase 4", () => {
     card();
-    expect(screen.queryByText(/Documents|Message driver|ETA|mi left/)).toBeNull();
+    expect(screen.queryByText(/Message driver|ETA|mi left/)).toBeNull();
+    expect(screen.getByText("Documents")).toBeInTheDocument();
+    expect(screen.getByText("No documents yet.")).toBeInTheDocument();
   });
 
   it("shows no action buttons to a viewer, and only Update status to billing when delivered", () => {
     const { unmount } = card(detail(), { edit: false, bill: false });
-    expect(within(panel()).queryAllByRole("button")).toHaveLength(0);
+    expect(loadButtons()).toHaveLength(0);
     expect(within(panel()).getAllByRole("link").map((a) => a.textContent)).toEqual([""]); // the × close link only
     expect(screen.queryByText(/^(Assign|Change)$/)).toBeNull();
     unmount();
@@ -271,7 +275,7 @@ describe("LoadCard", () => {
       stops: [GROVEPORT, { ...PORTLAND, arrived_at: "2026-11-16T16:00:00Z", departed_at: "2026-11-16T18:00:00Z" }],
     });
     card(delivered, { edit: false, bill: true });
-    expect(within(panel()).queryAllByRole("button")).toHaveLength(0);
+    expect(loadButtons()).toHaveLength(0);
     const links = within(panel()).getAllByRole("link").filter((a) => a.textContent);
     expect(links.map((a) => a.textContent)).toEqual(["Update status"]);
     expect(links[0]).toHaveAttribute("href", `/loads?tab=active&id=${LOAD_ID}&status=1`);
@@ -400,7 +404,7 @@ describe("LoadCard", () => {
 
   it("shows no next-step button and one plain line on a malformed route", () => {
     card(detail({ load: { status: "booked" }, stops: [stop("s2", 1, { stop_type: "delivery" }), stop("s1", 2, {})] }));
-    expect(within(panel()).queryAllByRole("button")).toHaveLength(0);
+    expect(loadButtons()).toHaveLength(0);
     expect(screen.getByText(/The stops need fixing before this load can move/)).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Update status" })).toBeNull();
   });
@@ -417,7 +421,7 @@ describe("LoadCard", () => {
     expect(screen.queryByRole("link", { name: /^(Assign|Change)$/ })).toBeNull();
     expect(screen.queryByRole("link", { name: "Edit" })).toBeNull();
     expect(screen.getByText(/Billed: charges, stops and crew are locked/)).toBeInTheDocument();
-    expect(within(panel()).queryAllByRole("button")).toHaveLength(0);
+    expect(loadButtons()).toHaveLength(0);
     unmount();
     card(billed, { edit: true, bill: true });
     expect(screen.getByRole("link", { name: "Update status" })).toBeInTheDocument();
@@ -426,7 +430,7 @@ describe("LoadCard", () => {
   it("offers nothing to change on a cancelled load", () => {
     card(detail({ load: { status: "cancelled" } }), { edit: true, bill: true });
     expect(within(panel()).getAllByRole("link").filter((a) => a.textContent)).toHaveLength(0);
-    expect(within(panel()).queryAllByRole("button")).toHaveLength(0);
+    expect(loadButtons()).toHaveLength(0);
   });
 });
 
