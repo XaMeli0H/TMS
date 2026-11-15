@@ -5,9 +5,56 @@ import type { ListSpec } from "@/lib/masterdata/list";
 import { LOAD_STATUSES } from "./model";
 import { LOAD_TABS } from "./tabs";
 
+/**
+ * What the list and its CSV export read of load_list (fix wave D, fix round
+ * 1): the columns the grid's cells and CSV, its row link and the list-side
+ * ETA estimate use, and nothing more. Never the card-only columns (the
+ * crew's other loads and dated papers: the view computes them per row, and
+ * the security barrier makes it do so for every load the room filter
+ * passes, before the page is cut) nor stop_search, which is only filtered
+ * on. list-select.test.tsx records every read of a grid row against this
+ * list. The card reads the whole row (queries.ts getLoadDetail).
+ */
+export const LOAD_LIST_COLUMNS = [
+  "id",
+  "organization_id",
+  "load_number",
+  "customer_id",
+  "customer_ref",
+  "customer_name",
+  "status",
+  "billing_status",
+  "load_type",
+  "dispatcher_member_id",
+  "dispatcher_name",
+  "driver_id",
+  "driver_name",
+  "truck_id",
+  "truck_unit",
+  "trailer_id",
+  "trailer_unit",
+  "first_pickup_at",
+  "first_pickup_place_name",
+  "first_pickup_city",
+  "first_pickup_state",
+  "first_pickup_tz",
+  "last_delivery_at",
+  "last_delivery_end",
+  "last_delivery_place_name",
+  "last_delivery_city",
+  "last_delivery_state",
+  "last_delivery_tz",
+  "loaded_mi",
+  "loaded_mi_estimated",
+  "total_cents",
+  "linehaul_cents",
+  "fuel_surcharge_cents",
+  "archived_at",
+] as const;
+
 export const LOAD_LIST: ListSpec = {
   source: "load_list",
-  select: "*",
+  select: LOAD_LIST_COLUMNS.join(","),
   tabs: LOAD_TABS,
   defaultTab: "active",
   // stop_search is every stop's place name and city (fix wave D, D-3): one text per load, so paging and the count stay one row per load.

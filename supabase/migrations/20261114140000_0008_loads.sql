@@ -95,6 +95,8 @@ create index loads_organization_id_status_idx on public.loads (organization_id, 
 create index loads_organization_id_customer_id_idx on public.loads (organization_id, customer_id);
 create index loads_organization_id_driver_id_idx on public.loads (organization_id, driver_id) where driver_id is not null;
 create index loads_organization_id_truck_id_idx on public.loads (organization_id, truck_id) where truck_id is not null;
+-- Fix wave D, fix round 1: the card's trailer_other_loads (load_list) and load_form_options' trailer busy list look loads up by trailer.
+create index loads_organization_id_trailer_id_idx on public.loads (organization_id, trailer_id) where trailer_id is not null;
 
 create table public.load_stops (
   id uuid primary key default gen_random_uuid(),

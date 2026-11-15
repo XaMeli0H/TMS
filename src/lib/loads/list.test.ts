@@ -71,7 +71,8 @@ describe("LOAD_LIST: the plan of the loads screen and its export", () => {
     const plan = planList(LOAD_LIST, parseGridState({ q: "Circle City", tab: "all" }, schema));
     expect(plan.source).toBe("load_list");
     expect(plan.or).toContain("stop_search.ilike.%Circle City%");
-    expect(plan.select).toBe("*");
+    expect(plan.select).toBe(LOAD_LIST.select);
+    expect(plan.select.split(",")).not.toContain("stop_search");
   });
 
   it("the search box says what it searches and that Enter runs it", () => {
