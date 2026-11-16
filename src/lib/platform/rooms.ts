@@ -41,6 +41,49 @@ export function validateRoomInput(i: RoomInput): { ok: true; value: ValidRoom } 
   return { ok: true, value: { name, timezone: i.timezone, enabledModules: SWITCHABLE_MODULES.filter((k) => wanted.has(k)) } };
 }
 
+// ── Decision 9: room names on the platform side ──
+
+/** A room name as names are compared: trimmed, inner spaces collapsed (cleanName), case ignored. */
+export function roomNameKey(name: string): string {
+  return cleanName(name).toLowerCase();
+}
+
+/**
+ * Whether `name` is another live room's name among `liveRooms` (rooms not
+ * archived; `selfId`, the room being renamed or restored, does not count).
+ * Only the platform admin's create, rename and restore ask this: a room's
+ * owner renaming their company in Settings › Company is never checked
+ * against other rooms, since a refusal would tell them the name is taken.
+ * Duplicates therefore exist only through owners' renames (sharedRoomNames).
+ */
+export function roomNameTaken(name: string, liveRooms: readonly { id: string; name: string }[], selfId?: string): boolean {
+  const key = roomNameKey(name);
+  return liveRooms.some((r) => r.id !== selfId && roomNameKey(r.name) === key);
+}
+
+/** The name keys that more than one of `rooms` share: those rooms show a second line (roomTwinLine). */
+export function sharedRoomNames(rooms: readonly { name: string }[]): Set<string> {
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  for (const r of rooms) {
+    const key = roomNameKey(r.name);
+    if (seen.has(key)) shared.add(key);
+    seen.add(key);
+  }
+  return shared;
+}
+
+/** "Central · created Mar 4, 2026": tells same-named rooms apart (the creation day in the room's own zone). */
+export function roomTwinLine(r: { timezone: string; createdAt: string }): string {
+  let created = "";
+  try {
+    created = new Intl.DateTimeFormat("en-US", { timeZone: r.timezone, month: "short", day: "numeric", year: "numeric" }).format(new Date(r.createdAt));
+  } catch {
+    created = "";
+  }
+  return created ? `${timezoneLabel(r.timezone)} · created ${created}` : timezoneLabel(r.timezone);
+}
+
 function text(form: FormData, key: string): string {
   const v = form.get(key);
   return typeof v === "string" ? v : "";

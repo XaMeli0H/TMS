@@ -9,7 +9,7 @@ import { emailLink } from "@/lib/email/link-email";
 import { errorMessage } from "@/lib/errors/messages";
 import { recordPlatformAuditEvent } from "@/lib/platform/audit";
 import { inviteToRoom } from "@/lib/platform/invites";
-import { parseRoomForm, SWITCHABLE_MODULES, validateRoomInput, type ValidRoom } from "@/lib/platform/rooms";
+import { parseRoomForm, roomNameKey, roomNameTaken, SWITCHABLE_MODULES, validateRoomInput, type ValidRoom } from "@/lib/platform/rooms";
 import type { ModuleKey } from "@/lib/rights/modules";
 import { cleanName, isUuid, roomVerdict } from "@/lib/shell/choices";
 import { writeActiveRoomCookie } from "@/lib/shell/cookie-options";
@@ -95,6 +95,28 @@ function normalModules(stored: readonly string[]): ModuleKey[] {
   return SWITCHABLE_MODULES.filter((k) => stored.includes(k));
 }
 
+type Svc = ReturnType<typeof createAdminClient>;
+const ROOM_PAGE = 1000;
+
+/**
+ * Whether `name` is the name of another live room (decision 9: roomNameTaken),
+ * read page by page in id order; "failed" when the rooms cannot be read. Two
+ * platform requests racing to the same new name are not serialised: there is
+ * no database guard, as one would also fire for an owner's own rename.
+ */
+async function nameTakenByLiveRoom(svc: Svc, name: string, selfId?: string): Promise<boolean | "failed"> {
+  for (let from = 0; ; from += ROOM_PAGE) {
+    const { data, error } = await svc.from("organizations").select("id, name").is("archived_at", null).order("id").range(from, from + ROOM_PAGE - 1);
+    if (error) {
+      console.error("[platform-rooms] name check failed:", error.message);
+      return "failed";
+    }
+    const rows = (data ?? []) as { id: string; name: string }[];
+    if (roomNameTaken(name, rows, selfId)) return true;
+    if (rows.length < ROOM_PAGE) return false;
+  }
+}
+
 /** The sidebar's room list and the grid change with every room write. */
 function refresh(): void {
   revalidatePath(ROOMS_PATH);
@@ -126,7 +148,12 @@ export async function createRoom(_p: unknown, form: FormData): Promise<CreateRoo
   const addExisting = field(form, "add_existing") === "on";
 
   const room = valid.value;
-  const { data, error } = await createAdminClient()
+  const svc = createAdminClient();
+  // Decision 9: no second live room of the same name from the platform side.
+  const taken = await nameTakenByLiveRoom(svc, room.name);
+  if (taken === "failed") return { error: errorMessage("save_failed") };
+  if (taken) return { error: errorMessage("room_name_taken"), field: "name" };
+  const { data, error } = await svc
     .from("organizations")
     .insert({ name: room.name, timezone: room.timezone, enabled_modules: room.enabledModules })
     .select("id, name")
@@ -217,6 +244,12 @@ export async function updateRoom(_p: unknown, form: FormData): Promise<UpdateRoo
     [before.enabled_modules, after.enabled_modules] = [room.enabled_modules, next.enabledModules];
   }
   if (Object.keys(after).length === 0) return { saved: true };
+  // Decision 9: a rename (not a change of case or spacing of its own name) may not take another live room's name.
+  if (roomNameKey(room.name) !== roomNameKey(next.name)) {
+    const taken = await nameTakenByLiveRoom(svc, next.name, id);
+    if (taken === "failed") return { error: errorMessage("save_failed") };
+    if (taken) return { error: errorMessage("room_name_taken"), field: "name" };
+  }
 
   // Filtered on the posted version too: a change committed since this request read the room makes it a no-op.
   const { data, error } = await svc.from("organizations").update(after).eq("id", id).eq("updated_at", version).select("id");
@@ -231,7 +264,9 @@ export async function updateRoom(_p: unknown, form: FormData): Promise<UpdateRoo
 }
 
 /**
- * Archives (true) or restores (false) a room. Idempotent: a room already in
+ * Archives (true) or restores (false) a room. A room whose name another live
+ * room has meanwhile taken is not restored (room_name_taken_restore: rename
+ * it first). Idempotent: a room already in
  * that state is left alone and nothing is recorded. Nothing is deleted or
  * deactivated: the room's members simply lose it (every helper skips archived
  * rooms) until it is restored.
@@ -240,14 +275,20 @@ export async function setRoomArchived(roomId: string, archived: boolean): Promis
   await requirePlatform();
   if (!isUuid(roomId) || typeof archived !== "boolean") throw new ActionError("invalid_input");
   const svc = createAdminClient();
-  const cur = await svc.from("organizations").select("archived_at").eq("id", roomId).maybeSingle();
+  const cur = await svc.from("organizations").select("archived_at, name").eq("id", roomId).maybeSingle();
   if (cur.error) {
     console.error("[platform-rooms] read failed:", cur.error.message);
     throw new ActionError("save_failed");
   }
   if (!cur.data) throw new ActionError("not_found");
-  const was = (cur.data as { archived_at: string | null }).archived_at;
+  const { archived_at: was, name } = cur.data as { archived_at: string | null; name: string };
   if ((was !== null) === archived) return {};
+  // Decision 9: a room whose name a live room now has comes back only after a rename.
+  if (!archived) {
+    const taken = await nameTakenByLiveRoom(svc, name, roomId);
+    if (taken === "failed") throw new ActionError("save_failed");
+    if (taken) throw new ActionError("room_name_taken_restore");
+  }
 
   const stamp = archived ? new Date().toISOString() : null;
   const base = svc.from("organizations").update({ archived_at: stamp }).eq("id", roomId);

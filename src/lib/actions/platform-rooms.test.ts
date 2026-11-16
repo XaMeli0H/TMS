@@ -45,6 +45,8 @@ function from(table: string) {
       filters.push((r) => r[k] === v);
       return b;
     },
+    order: () => b,
+    range: () => b,
     not: (k: string, _op: "is", v: null) => {
       filters.push((r) => r[k] !== v);
       return b;
@@ -330,5 +332,37 @@ describe("enterRoom", () => {
     isPlatformAdmin = false;
     await expect(enterRoom(ROOM)).rejects.toMatchObject({ code: "forbidden" });
     expect(setCookie).not.toHaveBeenCalled();
+  });
+});
+
+// Decision 9: no second live room of the same name from the platform side.
+describe("room names (decision 9)", () => {
+  const other = (extra: Record<string, unknown> = {}) => ({ ...room, id: "00000000-0000-4000-8000-0000000000bb", name: "South  haul ", ...extra });
+
+  it("create refuses a live room's name (case and spaces ignored) under the name field, before writing", async () => {
+    tables.organizations.push(other());
+    expect(await createRoom(undefined, newRoom())).toEqual({ error: "A company with this name already exists.", field: "name" });
+    expect(writes).toEqual([]);
+  });
+
+  it("an archived room's name is free", async () => {
+    tables.organizations.push(other({ archived_at: V1 }));
+    expect((await createRoom(undefined, newRoom())).roomId).toBeTruthy();
+  });
+
+  it("a rename to another live room's name is refused; a change of case of its own name is not", async () => {
+    tables.organizations.push(other());
+    const edit = (name: string) => form({ room_id: ROOM, updated_at: V1, name, timezone: "America/Chicago", enabled_modules: ["loads"] });
+    expect(await updateRoom(undefined, edit("SOUTH HAUL"))).toEqual({ error: "A company with this name already exists.", field: "name" });
+    expect(writes).toEqual([]);
+    expect(await updateRoom(undefined, edit("NORTH freight"))).toEqual({ saved: true });
+  });
+
+  it("restoring a room whose name a live room now has is refused: rename first", async () => {
+    tables.organizations = [{ ...room, archived_at: V1 }, other({ name: "north freight" })];
+    await expect(setRoomArchived(ROOM, false)).rejects.toMatchObject({ code: "room_name_taken_restore" });
+    expect(writes).toEqual([]);
+    tables.organizations[1].archived_at = V1;
+    expect(await setRoomArchived(ROOM, false)).toEqual({});
   });
 });

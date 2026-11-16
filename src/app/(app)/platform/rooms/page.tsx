@@ -15,7 +15,7 @@ import { loadTablePrefs } from "@/lib/grid/prefs";
 import { gridHref, parseGridState } from "@/lib/grid/url-state";
 import type { ColumnDef } from "@/lib/grid/types";
 import { getRoom, listRooms, roomTabCounts, type RoomDetail } from "@/lib/platform/room-queries";
-import { moduleLabel, ROOM_STATUS_LABEL, ROOMS_SCHEMA, SWITCHABLE_MODULES, timezoneLabel, type RoomRow } from "@/lib/platform/rooms";
+import { moduleLabel, ROOM_STATUS_LABEL, roomNameKey, ROOMS_SCHEMA, roomTwinLine, sharedRoomNames, SWITCHABLE_MODULES, timezoneLabel, type RoomRow } from "@/lib/platform/rooms";
 import { withParams } from "@/lib/shell/params";
 
 export const metadata: Metadata = { title: "Rooms · Platform · TMS" };
@@ -28,10 +28,27 @@ function day(iso: string, tz: string): string {
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** `displayTz`: the reader's zone for the shown day; the CSV keeps `tz` (the active room's zone, as before). */
-function columns(tz: string, displayTz: string): ColumnDef<RoomRow>[] {
+/**
+ * `displayTz`: the reader's zone for the shown day; the CSV keeps `tz` (the active room's zone, as before).
+ * `shared`: name keys two listed rooms share (an owner may rename into another room's name, decision 9):
+ * those rows add the time zone and creation day under the name.
+ */
+function columns(tz: string, displayTz: string, shared: Set<string>): ColumnDef<RoomRow>[] {
   return [
-    { key: "name", header: "Name", width: 220, sortable: true, hideable: false, cell: (r) => <span className="font-semibold">{r.name}</span>, csv: (r) => r.name },
+    {
+      key: "name",
+      header: "Name",
+      width: 220,
+      sortable: true,
+      hideable: false,
+      cell: (r) => (
+        <span className="flex min-w-0 flex-col">
+          <span className="truncate font-semibold">{r.name}</span>
+          {shared.has(roomNameKey(r.name)) ? <span className="truncate text-secondary text-muted">{roomTwinLine(r)}</span> : null}
+        </span>
+      ),
+      csv: (r) => r.name,
+    },
     { key: "timezone", header: "Time zone", width: 130, sortable: true, cell: (r) => timezoneLabel(r.timezone), csv: (r) => r.timezone },
     { key: "members", header: "Members", width: 100, align: "right", sortable: true, cell: (r) => String(r.memberCount), csv: (r) => String(r.memberCount) },
     { key: "modules", header: "Modules", width: 110, align: "right", sortable: true, cell: (r) => `${r.moduleCount} of ${SWITCHABLE_MODULES.length}`, csv: (r) => String(r.moduleCount) },
@@ -140,7 +157,7 @@ export default async function RoomsPage({ searchParams }: { searchParams: Promis
           schema={ROOMS_SCHEMA}
           searchParams={sp}
           state={state}
-          columns={columns(tz, s.displayTimezone)}
+          columns={columns(tz, s.displayTimezone, sharedRoomNames(list.rows))}
           rows={list.rows}
           total={list.total}
           tabs={[
