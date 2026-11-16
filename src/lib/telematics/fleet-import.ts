@@ -17,9 +17,15 @@
 // took is skipped naming that vehicle. A VIN is kept only when it is a valid
 // VIN that no other provider vehicle carries; one an existing truck carries
 // skips the vehicle (most likely the same truck under another link); any other
-// unusable VIN just leaves the new truck without one.
+// unusable VIN just leaves the new truck without one. The provider's plate is
+// kept when usable (plateOf); its state is never guessed.
+//
+// One implementation for both callers: "Add N trucks" (the settings action,
+// with the user's client) and the sweep's automatic import (auto-import.ts,
+// through a service-only function) plan with planFleetImport and write with
+// runFleetImport; only the insert of one row differs.
 
-import { matchTrucks, normalizeUnit, type AmbiguousVehicle, type MatchTruck } from "./match";
+import { matchTrucks, normalizeUnit, type AmbiguousVehicle, type MatchTruck, type TruckMatch } from "./match";
 import type { TelematicsVehicle } from "./types";
 import { splitVehicleName } from "./vehicle-name";
 
@@ -32,6 +38,20 @@ const YEAR_MIN = 1980;
 const YEAR_MAX = 2100;
 /** trucks.external_vehicle_id is at most 64 characters. */
 const EXTERNAL_ID_MAX = 64;
+/** trucks.plate_number is at most 12 characters. */
+const PLATE_MAX = 12;
+const CONTROL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+
+/**
+ * The provider's plate as a truck stores it: trimmed, inner spaces single,
+ * upper case (as the truck form saves it); null when blank, longer than the
+ * column allows or carrying control characters.
+ */
+export function plateOf(v: string | null | undefined): string | null {
+  if (typeof v !== "string") return null;
+  const s = v.trim().replace(/\s+/g, " ").toUpperCase();
+  return s === "" || s.length > PLATE_MAX || CONTROL.test(s) ? null : s;
+}
 
 export interface PlannedTruck {
   externalId: string;
@@ -44,6 +64,8 @@ export interface PlannedTruck {
   year: number | null;
   /** The name without its unit number, or null. */
   label: string | null;
+  /** The provider's plate (plateOf), or null. */
+  plate: string | null;
   /** The provider name of another vehicle reporting the same VIN (the truck is then added without one), or null. */
   sharedVinWith: string | null;
 }
@@ -207,6 +229,7 @@ export function planFleetImport(vehicles: readonly TelematicsVehicle[], trucks: 
       model: text(v.model),
       year: yearOf(v.year),
       label,
+      plate: plateOf(v.plate),
       sharedVinWith: shared ? otherName(v, (w) => vinKey(w.vin) === vin) : null,
     });
   }
@@ -222,7 +245,93 @@ export function plannedTruckValues(p: PlannedTruck): Record<string, string | num
     make: p.make,
     model: p.model,
     year: p.year,
+    plate_number: p.plate,
     external_vehicle_id: p.externalId,
     notes: importNotes(p.name),
   };
+}
+
+/** What writing one planned truck came to. */
+export type ImportInsertResult =
+  /** Written; `auditFailed` when its own history row could not be written. */
+  | { kind: "created"; id: string; auditFailed?: boolean }
+  /** A unit number, VIN or vehicle id another truck took since the plan was made, or a value the table refused: skipped. */
+  | { kind: "taken" }
+  /** The write cannot go on (no right, a failed call, a lost claim): the next rows would fail the same way. */
+  | { kind: "failed"; code: string };
+
+export interface FleetImportRun {
+  /** Ids of the trucks created, in plan order. */
+  created: string[];
+  /** Vehicles left out: by the plan, taken meanwhile, or not tried because the deadline stopped the run (a failure's rows are not counted: the failure is reported). */
+  skipped: number;
+  /** The failure that stopped the run, or null. */
+  failure: string | null;
+  /** Some truck was written without its own history row. */
+  auditFailed: boolean;
+}
+
+/**
+ * Writes the plan's trucks one by one with `insert` (each gets
+ * plannedTruckValues), so a row another save took meanwhile skips only that
+ * vehicle. A failure stops the run; so does `stop()` (a deadline), checked
+ * before each row. Never throws for a failed row: an `insert` that throws
+ * counts as a failure "internal".
+ */
+export async function runFleetImport(
+  plan: Pick<FleetImportPlan, "create" | "skipped">,
+  insert: (values: Record<string, string | number | null>) => Promise<ImportInsertResult>,
+  opts: { stop?: () => boolean } = {},
+): Promise<FleetImportRun> {
+  const created: string[] = [];
+  let skipped = plan.skipped.length;
+  let failure: string | null = null;
+  let auditFailed = false;
+  for (let i = 0; i < plan.create.length; i++) {
+    if (opts.stop?.()) {
+      skipped += plan.create.length - i;
+      break;
+    }
+    let r: ImportInsertResult;
+    try {
+      r = await insert(plannedTruckValues(plan.create[i]));
+    } catch {
+      r = { kind: "failed", code: "internal" };
+    }
+    if (r.kind === "created") {
+      created.push(r.id);
+      if (r.auditFailed) auditFailed = true;
+    } else if (r.kind === "taken") {
+      skipped += 1;
+    } else {
+      failure = r.code;
+      break;
+    }
+  }
+  return { created, skipped, failure, auditFailed };
+}
+
+/**
+ * The plates the provider knows for trucks already linked to its vehicles
+ * (matched by stored vehicle id) whose plate is empty: never one a person
+ * typed. One row per truck, in the match's order.
+ */
+export function plateFills(
+  vehicles: readonly TelematicsVehicle[],
+  trucks: readonly (MatchTruck & { plate_number?: string | null })[],
+  matched: readonly TruckMatch[],
+): { truck_id: string; plate: string }[] {
+  const plateOfVehicle = new Map(vehicles.map((v) => [v.externalId, plateOf(v.plate)]));
+  const byId = new Map(trucks.map((t) => [t.id, t]));
+  const out: { truck_id: string; plate: string }[] = [];
+  const seen = new Set<string>();
+  for (const m of matched) {
+    if (m.via !== "external_id" || seen.has(m.truckId)) continue;
+    const t = byId.get(m.truckId);
+    const plate = plateOfVehicle.get(m.externalId) ?? null;
+    if (!t || plate === null || (t.plate_number ?? "").trim() !== "") continue;
+    seen.add(m.truckId);
+    out.push({ truck_id: m.truckId, plate });
+  }
+  return out;
 }

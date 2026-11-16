@@ -39,7 +39,7 @@ export function driverLinkLine(state: DriverLinkState, tz: string, now: Date, zo
  * review status and a rejection's reason; View for everyone who sees the card;
  * Accept and Reject for accounting editors, Remove and Upload for loads
  * editors (documentOffers). A delivered load without an accepted POD says so
- * on top. Times read in the room's zone `tz`. Below the list, the driver
+ * on top. Times read in `tz`, the reader's display zone (their own, else the room's). Below the list, the driver
  * upload link (Phase 4, task 5): its state for everyone who sees the card
  * (when there is one), and for loads editors "Copy driver upload link" and
  * Revoke (DriverLinkControls).

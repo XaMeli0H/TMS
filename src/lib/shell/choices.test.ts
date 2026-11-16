@@ -1,6 +1,6 @@
 import type { SessionContext } from "@/lib/auth/session";
 import type { Organization, OrganizationMember } from "@/types/database";
-import { cleanName, isThemeChoice, isUuid, parseNavMode, roomVerdict } from "./choices";
+import { cleanName, isThemeChoice, isUuid, parseNavMode, parseTimezoneChoice, roomVerdict } from "./choices";
 
 const A = "00000000-0000-4000-8000-00000000000a";
 const B = "00000000-0000-4000-8000-00000000000b";
@@ -77,5 +77,14 @@ describe("cleanName", () => {
   it("is not fooled by non-strings", () => {
     expect(cleanName(null)).toBe("");
     expect(cleanName(42)).toBe("");
+  });
+});
+
+describe("parseTimezoneChoice", () => {
+  it("an allowed zone, or null for 'Same as company'; anything else is refused (undefined)", () => {
+    expect(parseTimezoneChoice("America/Anchorage")).toBe("America/Anchorage");
+    expect(parseTimezoneChoice(null)).toBeNull();
+    expect(parseTimezoneChoice("")).toBeNull();
+    for (const bad of ["Europe/Paris", "america/chicago", " America/Chicago", undefined, 1, ["America/Chicago"]]) expect(parseTimezoneChoice(bad), String(bad)).toBeUndefined();
   });
 });

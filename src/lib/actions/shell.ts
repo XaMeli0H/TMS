@@ -6,13 +6,13 @@ import { redirect } from "next/navigation";
 import { ActionError } from "@/lib/actions/action-error";
 import { COOKIE } from "@/lib/auth/cookies";
 import { requireSession } from "@/lib/auth/guards";
-import { cleanName, isThemeChoice, parseNavMode, roomVerdict } from "@/lib/shell/choices";
+import { cleanName, isThemeChoice, parseNavMode, parseTimezoneChoice, roomVerdict } from "@/lib/shell/choices";
 import { cookieOptions, writeActiveRoomCookie } from "@/lib/shell/cookie-options";
 import { createClient } from "@/lib/supabase/server";
 import type { ThemeChoice } from "@/lib/theme/theme";
 
 // Shell preferences of the signed-in user: active room, sidebar mode, theme,
-// and the profile name. Personal preferences, not room data: they run under
+// the profile name and the personal time zone. Personal preferences, not room data: they run under
 // requireSession and are not audited (AGENTS.md).
 
 const MAX_NAME = 120;
@@ -57,6 +57,25 @@ export async function setTheme(choice: ThemeChoice): Promise<void> {
     throw new ActionError("save_failed");
   }
   (await cookies()).set(COOKIE.theme, choice, cookieOptions(false));
+}
+
+/**
+ * Writes profiles.timezone: one of the allowed zones, or null ("Same as
+ * company": follow the room's zone). Only event times read it (displayTimezone);
+ * business days and stop times do not. Every screen re-renders with the new zone.
+ */
+export async function setTimezone(choice: string | null): Promise<void> {
+  const s = await requireSession();
+  const timezone = parseTimezoneChoice(choice);
+  if (timezone === undefined) throw new ActionError("invalid_input");
+
+  const supabase = await createClient();
+  const { data, error } = await supabase.from("profiles").update({ timezone }).eq("id", s.userId).select("id");
+  if (error || !data || data.length !== 1) {
+    console.error("[shell] time zone save failed:", error?.message ?? "no row updated");
+    throw new ActionError("save_failed");
+  }
+  revalidatePath("/", "layout");
 }
 
 /** Brings this browser's theme cookie in line with the profile (another browser changed it). Takes nothing from the client. */

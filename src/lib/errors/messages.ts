@@ -6,6 +6,7 @@ const MESSAGES: Record<string, string> = {
   unauthenticated: "Your session has ended. Sign in again.",
   session_unavailable: "We could not check your session right now. Try again in a moment.",
   forbidden: "You don't have access to this.",
+  auto_import_needs_trucks_edit: "Turning this on needs the right to edit trucks.",
   // True for a person never invited, deactivated, or whose company was archived (fix round 1, ruling 2; as the no-room page).
   no_room: "You have no active company. Ask your company's admin for access.",
   not_found: "This record no longer exists.",

@@ -92,6 +92,7 @@ function truck(n: number, o: Partial<LiveTruckRow> = {}): LiveTruckRow {
     truck_id: `T${n}`,
     organization_id: "room",
     unit_number: `10${n}`,
+    plate_number: null,
     truck_status: "active",
     driver_id: `D${n}`,
     driver_name: `Driver ${n}`,
@@ -275,7 +276,7 @@ describe("buildLiveModel", () => {
     expect(n.kpis.freeTrucks).toBe(2);
     // The list: every truck, by unit; one without a fix is listed with no location.
     expect(n.allTrucks.map((t) => t.unit)).toEqual(["101", "102", "103", "104", "105", "106", "107", "108", "109", "1011", "1012"]);
-    expect(n.allTrucks.find((t) => t.unit === "1011")).toEqual({ truckId: "T11", unit: "1011", driverName: null, location: "Gary, IN", locatedAt: at(0), state: "moving", place: "Gary, IN", ago: "now" });
+    expect(n.allTrucks.find((t) => t.unit === "1011")).toEqual({ truckId: "T11", unit: "1011", plate: null, driverName: null, location: "Gary, IN", locatedAt: at(0), state: "moving", place: "Gary, IN", ago: "now" });
     expect(n.allTrucks.find((t) => t.unit === "1012")).toMatchObject({ location: null, locatedAt: null });
     expect(model({ now: NOW, loads: [], stops: [], trucks: [], linehaulWeekCents: 0 }).allTrucks).toEqual([]);
   });
@@ -284,12 +285,23 @@ describe("buildLiveModel", () => {
     const trucks = [free(12, { located_at: at(-3), location_label: "Joliet, IL" }), free(9, { driver_name: null, location_label: null }), free(3, { lat: null, lng: null, located_at: null }), truck(4)];
     const m = model({ now: NOW, loads: [], stops: [], trucks, linehaulWeekCents: 0 });
     expect(m.freeTrucks).toEqual([
-      { truckId: "T3", unit: "103", driverName: "Driver 3", location: null, locatedAt: null, state: "offline", place: null, ago: null },
-      { truckId: "T9", unit: "109", driverName: null, location: null, locatedAt: at(0), state: "stopped", place: null, ago: "now" },
-      { truckId: "T12", unit: "1012", driverName: "Driver 12", location: "Joliet, IL", locatedAt: at(-3), state: "stopped", place: "Joliet, IL", ago: "3 min ago" },
+      { truckId: "T3", unit: "103", plate: null, driverName: "Driver 3", location: null, locatedAt: null, state: "offline", place: null, ago: null },
+      { truckId: "T9", unit: "109", plate: null, driverName: null, location: null, locatedAt: at(0), state: "stopped", place: null, ago: "now" },
+      { truckId: "T12", unit: "1012", plate: null, driverName: "Driver 12", location: "Joliet, IL", locatedAt: at(-3), state: "stopped", place: "Joliet, IL", ago: "3 min ago" },
     ]);
     expect(m.freeTrucks).toHaveLength(m.kpis.freeTrucks);
     expect(model({ now: NOW, loads: [], stops: [], trucks: [truck(4)], linehaulWeekCents: 0 }).freeTrucks).toEqual([]);
+  });
+
+  it("names a truck by its plate (the unit number after it), and by its unit number without one", () => {
+    const trucks = [free(12, { plate_number: "P1012TM", located_at: at(-3), location_label: "Joliet, IL" }), free(9, { location_label: null })];
+    const m = model({ now: NOW, loads: [], stops: [], trucks, linehaulWeekCents: 0 });
+    const plated = m.markers.find((k) => k.truckId === "T12")!;
+    expect(plated).toMatchObject({ unit: "1012", plate: "P1012TM" });
+    expect(plated.label.startsWith("P1012TM · unit 1012")).toBe(true);
+    expect(plated.hover.startsWith("P1012TM · unit 1012 · Driver 12")).toBe(true);
+    expect(m.markers.find((k) => k.truckId === "T9")!.label.startsWith("109")).toBe(true);
+    expect(m.freeTrucks.find((t) => t.truckId === "T12")).toMatchObject({ unit: "1012", plate: "P1012TM" });
   });
 
   it("a stale position on a load: the marker says its age and the estimate is stale", () => {

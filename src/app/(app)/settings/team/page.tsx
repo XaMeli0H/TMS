@@ -35,7 +35,8 @@ function lastSignIn(iso: string | null, tz: string): string {
   return formatDayTime(iso, tz);
 }
 
-function columns(tz: string): ColumnDef<TeamMember>[] {
+/** `displayTz`: the reader's zone for the shown sign-in time; the CSV keeps the room's `tz` (an export does not depend on who downloads it). */
+function columns(tz: string, displayTz: string): ColumnDef<TeamMember>[] {
   return [
     { key: "name", header: "Name", width: 180, sortable: true, hideable: false, cell: (m) => <span className="font-semibold">{m.name || m.email}</span>, csv: (m) => m.name },
     { key: "email", header: "Email", width: 220, sortable: true, cell: (m) => m.email, csv: (m) => m.email },
@@ -60,7 +61,7 @@ function columns(tz: string): ColumnDef<TeamMember>[] {
       width: 160,
       sortable: true,
       // No value until the invite is finished (R-10).
-      cell: (m) => (m.status === "invited" ? "—" : lastSignIn(memberSignInAt(m), tz)),
+      cell: (m) => (m.status === "invited" ? "—" : lastSignIn(memberSignInAt(m), displayTz)),
       csv: (m) => {
         const at = memberSignInAt(m);
         return at ? formatCsvDateTime(at, tz) : "";
@@ -214,7 +215,7 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
         schema={TEAM_SCHEMA}
         searchParams={sp}
         state={state}
-        columns={columns(tz)}
+        columns={columns(tz, s.displayTimezone)}
         rows={rows.slice(range.from, range.to + 1)}
         total={rows.length}
         filters={TEAM_FILTERS}
@@ -224,7 +225,7 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
       {open ? (
         <MemberPanel
           m={open}
-          tz={tz}
+          tz={s.displayTimezone}
           closeHref={closePanelHref}
           editHref={editHref}
           canEdit={canEdit}

@@ -13,10 +13,15 @@
 // runtime. Apple's logo and legal link are MapKit's own and are never hidden.
 // Any failure (script, token, authorization, init, timeout, a later MapKit
 // error) calls onFail, and the switch draws the MapLibre map instead.
+// With `mapTypeHref` it shows the "Map type" control (Map or Satellite, the
+// latter as MapKit's hybrid type); a change only sets map.mapType, so the view
+// is kept. Truck markers carry a solid token background, legible on imagery.
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { markersOn, type LiveLayer, type MapMarker, type RouteLines } from "@/lib/dispatch/live-model";
+import { MAPKIT_TYPE, type MapType } from "./map-choice";
+import { MapTypeToggle } from "./map-type-toggle";
 import { clusterElement, isClusterable, isMarkerSelected, markerAttributes, markerClass, markerHref, markerText } from "./marker";
 import { currentTheme, onThemeChange, themeToken } from "./map-theme";
 import { loadMapKit, onMapKitFailure, type MapKit, type MkAnnotation, type MkMap, type MkOverlay } from "./mapkit-loader";
@@ -30,6 +35,10 @@ type Props = {
   truckHrefFor?: Record<string, string>;
   selectedTruckId?: string | null;
   onFail: () => void;
+  /** The map's type (`?map=`); standard by default. */
+  mapType?: MapType;
+  /** The links of the "Map type" control; without them it is not shown. */
+  mapTypeHref?: Record<MapType, string>;
 };
 
 /** The contiguous United States before the first fit (the MapLibre map's centre -96, 38.5 at zoom 3.2). */
@@ -100,6 +109,7 @@ export function AppleMap(p: Props): ReactNode {
             region: new mk.CoordinateRegion(new mk.Coordinate(US.lat, US.lng), new mk.CoordinateSpan(US.latSpan, US.lngSpan)),
             isRotationEnabled: false,
             showsMapTypeControl: false,
+            mapType: MAPKIT_TYPE[latest.current.mapType ?? "standard"],
             showsPointsOfInterest: false,
             ...(mk.FeatureVisibility ? { showsCompass: mk.FeatureVisibility.Hidden } : {}),
           });
@@ -258,5 +268,23 @@ export function AppleMap(p: Props): ReactNode {
     return onThemeChange(check);
   }, [ready]);
 
-  return <div ref={container} role="region" aria-label="Map" data-testid="live-map" data-map="apple" className="h-full w-full" />;
+  // Map type: only the type changes, never the camera.
+  const mapType = p.mapType ?? "standard";
+  useEffect(() => {
+    const c = current.current;
+    if (!c) return;
+    const t = MAPKIT_TYPE[mapType];
+    try {
+      if (c.map.mapType !== t) c.map.mapType = t;
+    } catch {
+      // A type MapKit refuses leaves the map as it is.
+    }
+  }, [mapType, ready]);
+
+  return (
+    <>
+      <div ref={container} role="region" aria-label="Map" data-testid="live-map" data-map="apple" data-map-type={mapType} className="h-full w-full" />
+      {p.mapTypeHref ? <MapTypeToggle mapType={mapType} hrefFor={p.mapTypeHref} /> : null}
+    </>
+  );
 }

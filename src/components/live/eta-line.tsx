@@ -8,15 +8,15 @@ import { formatMiles } from "@/lib/format/distance";
 const TONE = { ok: "text-ok", warn: "text-warn", bad: "text-bad", idle: "text-muted" } as const;
 
 /**
- * The current stop's ETA in the card: "ETA Thu 19:26 (estimate)" in the
- * stop's zone, toned by risk, "assumed hours" when the driver's clock is
+ * The current stop's ETA in the card: "ETA Thu 19:26 (estimate)" in
+ * `etaTz`, the reader's display zone (default: the stop's zone), toned by risk, "assumed hours" when the driver's clock is
  * unknown; without an estimate the plain reason ("No truck position yet").
  * Nothing once the truck has arrived (the stop shows its arrival). With
  * `zoneLabels` (the card shows more than one zone): "ETA Mon 11/16 18:26 PST".
  * A truck at this stop with stops ahead (estimate.next) also gets the next
  * leg: "Next stop El Paso, TX · 412 mi · 7h 30m driving".
  */
-export function EtaLine({ estimate, stopTz, zoneLabels = false }: { estimate: StopEstimate; stopTz: string; zoneLabels?: boolean }): ReactNode {
+export function EtaLine({ estimate, stopTz, etaTz, zoneLabels = false }: { estimate: StopEstimate; stopTz: string; etaTz?: string; zoneLabels?: boolean }): ReactNode {
   const next = estimate.state === "estimated" || estimate.state === "arrived" ? estimate.next : undefined;
   const nextLine = next ? (
     <div className="num text-secondary text-muted">
@@ -31,7 +31,7 @@ export function EtaLine({ estimate, stopTz, zoneLabels = false }: { estimate: St
   return (
     <>
       <div className="num text-secondary">
-        <span className={cx("font-semibold", TONE[tone])}>ETA {formatDayTime(estimate.eta, stopTz, undefined, { zone: zoneLabels })}</span>
+        <span className={cx("font-semibold", TONE[tone])}>ETA {formatDayTime(estimate.eta, etaTz ?? stopTz, undefined, { zone: zoneLabels })}</span>
         <span className="text-muted"> (estimate{estimate.clockKnown ? "" : ", assumed hours"})</span>
       </div>
       {nextLine}

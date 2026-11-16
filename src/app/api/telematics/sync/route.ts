@@ -28,6 +28,10 @@ function publicResult(r: RoomSyncResult): RoomSyncResult {
     const c = r.rejectedClocks;
     out.rejectedClocks = { future: c.future, invalid: c.invalid, unmatched: c.unmatched, ambiguous: c.ambiguous };
   }
+  if (r.autoImport) {
+    const a = r.autoImport;
+    out.autoImport = { added: a.added, skipped: a.skipped, plates: a.plates, ...(a.code ? { code: a.code } : {}) };
+  }
   return out;
 }
 

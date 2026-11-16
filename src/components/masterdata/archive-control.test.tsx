@@ -30,6 +30,7 @@ function ctx(searchParams: Record<string, string>): DetailCtx {
     organizationId: ORG,
     canEdit: true,
     tz: "America/Chicago",
+    displayTz: "America/Chicago",
     today: "2026-11-16",
     closeHref: "/trucks",
     searchParams,

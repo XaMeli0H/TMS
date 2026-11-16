@@ -13,6 +13,36 @@ export const US_TIMEZONES: { value: string; label: string }[] = [
   { value: "Pacific/Honolulu", label: "Hawaii" },
 ];
 
+/** One of US_TIMEZONES (organizations.timezone and profiles.timezone allow exactly these). */
+export function isUsTimezone(v: unknown): v is string {
+  return typeof v === "string" && US_TIMEZONES.some((z) => z.value === v);
+}
+
+/**
+ * The zone a person's EVENT times are shown in (created, changed, history,
+ * last sync, ETA): their own zone when they chose one of the allowed zones,
+ * else the room's. Business days (todayIn, pay weeks, report periods, due
+ * dates) never use it: they stay in the room's zone, so two people see the
+ * same numbers; stop times stay in the place's zone.
+ */
+export function displayZone(personal: string | null | undefined, roomTz: string): string {
+  return isUsTimezone(personal) ? personal : roomTz;
+}
+
+/** "Central" for America/Chicago; the IANA name for a zone outside the list. */
+export function usTimezoneName(tz: string): string {
+  return US_TIMEZONES.find((z) => z.value === tz)?.label ?? tz;
+}
+
+/**
+ * "CT", "ET", "MST" (Arizona), "AKT", "HST": the zone's short generic name,
+ * the same in summer and winter (unlike zoneName's "CST"/"CDT"). For the
+ * header's zone control and labels that name a zone rather than an instant.
+ */
+export function zoneShortLabel(tz: string, now: Date = new Date()): string {
+  return partsOf(formatter(tz, { timeZoneName: "shortGeneric" }), validDate(now, now)).timeZoneName ?? tz;
+}
+
 /** Formatter for `tz`; a RangeError naming the zone if it is not a valid IANA zone. */
 function formatter(tz: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
   // An empty or missing zone would silently mean the server's own zone.

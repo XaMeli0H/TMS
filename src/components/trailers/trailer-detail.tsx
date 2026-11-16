@@ -115,7 +115,7 @@ export async function renderTrailerDetail(id: string, c: DetailCtx): Promise<Rea
           <p className="m-0 whitespace-pre-wrap break-words text-text2">{t.notes}</p>
         </DetailSection>
       ) : null}
-      <AuditFeed organizationId={c.organizationId} entityType={TRAILERS_TABLE.entityType} entityId={t.id} tz={c.tz} fields={TRAILER_FIELDS} />
+      <AuditFeed organizationId={c.organizationId} entityType={TRAILERS_TABLE.entityType} entityId={t.id} tz={c.displayTz} fields={TRAILER_FIELDS} />
     </DetailPanel>
   );
 }

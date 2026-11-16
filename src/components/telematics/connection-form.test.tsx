@@ -88,9 +88,9 @@ describe("ConnectionForm", () => {
 
   it("after the token is removed the page's Enabled (now off) reaches the checkbox", () => {
     const { rerender } = render(<ConnectionForm {...base} hasToken />);
-    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("checkbox", { name: "Enabled" }) as HTMLInputElement).checked).toBe(true);
     rerender(<ConnectionForm {...base} isEnabled={false} version="samsara|https://api.samsara.com|off" hasToken={false} />);
-    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole("checkbox", { name: "Enabled" }) as HTMLInputElement).checked).toBe(false);
   });
 
   // Fix round 1, ruling 3: only a saved Samsara connection is turned off by the removal.
@@ -99,5 +99,42 @@ describe("ConnectionForm", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove saved token" }));
     expect(screen.getByText("Remove the saved token?")).toBeTruthy();
     expect(screen.queryByText(/turned off/)).toBeNull();
+  });
+
+  describe("Add new vehicles automatically", () => {
+    const LABEL = "Add new vehicles automatically";
+    const HINT = "New vehicles from the provider become trucks within about 15 minutes. Vehicles removed there stay here.";
+
+    it("is off by default, with its one hint line, and is posted with the rest of the form", async () => {
+      save.mockReset();
+      save.mockResolvedValue({ saved: { id: "c1", updatedAt: "x" } });
+      const { container } = render(<ConnectionForm {...base} hasToken />);
+      const box = screen.getByRole("checkbox", { name: LABEL }) as HTMLInputElement;
+      expect(box.checked).toBe(false);
+      expect(screen.getByText(HINT)).toBeTruthy();
+      fireEvent.click(box);
+      await act(async () => {
+        fireEvent.submit(container.querySelector("form") as HTMLFormElement);
+      });
+      expect((save.mock.calls[0][1] as FormData).get("auto_import")).toBe("on");
+    });
+
+    it("shows the saved value and the last check's status line", () => {
+      render(<ConnectionForm {...base} hasToken autoImport autoImportStatus={{ tone: "ok", text: "Last check 3:05 PM · 2 trucks added" }} />);
+      expect((screen.getByRole("checkbox", { name: LABEL }) as HTMLInputElement).checked).toBe(true);
+      expect(screen.getByTestId("auto-import-status").textContent).toBe("Last check 3:05 PM · 2 trucks added");
+    });
+
+    it("is not offered to a member who can only view; the status line still says it is on", () => {
+      render(<ConnectionForm {...base} canEdit={false} hasToken autoImport autoImportStatus={{ tone: "bad", text: "Last check 3:05 PM failed: x" }} />);
+      expect(screen.queryByRole("checkbox", { name: LABEL })).toBeNull();
+      expect(screen.queryByText(HINT)).toBeNull();
+      expect(screen.getByTestId("auto-import-status").textContent).toBe("New vehicles are added automatically. Last check 3:05 PM failed: x");
+    });
+
+    it("is not offered for the simulator (its vehicles are the room's own trucks)", () => {
+      render(<ConnectionForm {...base} provider="simulator" hasToken={false} />);
+      expect(screen.queryByRole("checkbox", { name: LABEL })).toBeNull();
+    });
   });
 });

@@ -15,7 +15,8 @@ export function eventTitle(e: LoadEventView): string {
  * The "Status history" section, newest first (as getLoadDetail reads it).
  * Each step at the time it happened, in the zone it was entered in (eventZone:
  * the stop it acted on; the first stop for "Assigned" and the start of the
- * trip; the room's zone otherwise), with who recorded it as the view
+ * trip, both stop times; otherwise `tz`, the reader's display zone: their
+ * own zone, else the room's), with who recorded it as the view
  * names them; "recorded …" when it was entered more than 5 minutes later;
  * then the note. With `zoneLabels` (the card shows more than one zone) every
  * time carries its zone's short name.

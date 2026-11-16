@@ -1,12 +1,13 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 
-vi.mock("@/lib/actions/shell", () => ({ updateProfile: vi.fn(), setTheme: vi.fn() }));
+vi.mock("@/lib/actions/shell", () => ({ updateProfile: vi.fn(), setTheme: vi.fn(), setTimezone: vi.fn(async () => undefined) }));
 vi.mock("@/lib/actions/auth", () => ({ changePassword: vi.fn() }));
 vi.mock("next/navigation", () => ({ unstable_rethrow: vi.fn() }));
 
 import { changePassword } from "@/lib/actions/auth";
-import { updateProfile } from "@/lib/actions/shell";
-import { PasswordForm, ProfileForm } from "./profile-controls";
+import { setTimezone, updateProfile } from "@/lib/actions/shell";
+import { timezoneMenuModel } from "@/lib/shell/timezone";
+import { PasswordForm, ProfileForm, TimezonePicker } from "./profile-controls";
 
 describe("ProfileForm", () => {
   it("shows the new name when the server re-renders it with new props", () => {
@@ -98,5 +99,42 @@ describe("PasswordForm", () => {
     expect(screen.getByLabelText("Current password")).toHaveValue("");
     expect(screen.getByLabelText("New password")).toHaveValue("");
     expect(screen.getByLabelText("Confirm new password")).toHaveValue("");
+  });
+});
+
+describe("TimezonePicker", () => {
+  const options = timezoneMenuModel(null, "America/Chicago", new Date("2026-11-16T12:00:00Z")).options;
+
+  beforeEach(() => vi.mocked(setTimezone).mockReset().mockResolvedValue(undefined));
+
+  it("offers 'Same as company (<zone>)' first and shows it without a personal zone", () => {
+    render(<TimezonePicker value={null} options={options} />);
+    const select = screen.getByLabelText("Time zone");
+    expect(select).toHaveDisplayValue("Same as company (Central)");
+    expect(screen.getAllByRole("option").map((o) => o.textContent)[0]).toBe("Same as company (Central)");
+    expect(screen.getAllByRole("option")).toHaveLength(8);
+  });
+
+  it("saves a zone at once, and null for 'Same as company'", async () => {
+    render(<TimezonePicker value={null} options={options} />);
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Time zone"), { target: { value: "America/Denver" } });
+    });
+    expect(setTimezone).toHaveBeenLastCalledWith("America/Denver");
+    expect(screen.getByLabelText("Time zone")).toHaveDisplayValue("Mountain (MT)");
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Time zone"), { target: { value: "" } });
+    });
+    expect(setTimezone).toHaveBeenLastCalledWith(null);
+  });
+
+  it("a failed save puts the previous choice back and says why", async () => {
+    vi.mocked(setTimezone).mockRejectedValueOnce(Object.assign(new Error("x"), { digest: "save_failed" }));
+    render(<TimezonePicker value="America/New_York" options={options} />);
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Time zone"), { target: { value: "Pacific/Honolulu" } });
+    });
+    expect(screen.getByLabelText("Time zone")).toHaveDisplayValue("Eastern (ET)");
+    expect(screen.getByRole("alert")).not.toBeEmptyDOMElement();
   });
 });

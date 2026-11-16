@@ -100,7 +100,7 @@ export async function renderPlaceDetail(id: string, c: DetailCtx): Promise<React
           <p className="m-0 whitespace-pre-wrap break-words text-text2">{r.notes}</p>
         </DetailSection>
       ) : null}
-      <AuditFeed organizationId={c.organizationId} entityType={PLACES_TABLE.entityType} entityId={r.id} tz={c.tz} fields={PLACE_FIELDS} />
+      <AuditFeed organizationId={c.organizationId} entityType={PLACES_TABLE.entityType} entityId={r.id} tz={c.displayTz} fields={PLACE_FIELDS} />
     </DetailPanel>
   );
 }

@@ -2,12 +2,13 @@
 // MapLibre markers) and the schematic fallback (React buttons). Token classes
 // only: the colours follow the theme without any code.
 import type { LiveLayer, MapMarker } from "@/lib/dispatch/live-model";
+import { truckName } from "@/lib/dispatch/truck-label";
 
 const TONE = { ok: "bg-d-ok", warn: "bg-d-warn", bad: "bg-d-bad", idle: "bg-d-idle" } as const;
 /** A truck marker's border and text by state: moving in the on-time tone, stopped in the idle tone, offline muted (and dimmed). */
 const STATE = { moving: "border-d-ok text-text", stopped: "border-d-idle text-text", offline: "border-line text-muted" } as const;
 
-/** Visible name of a marker: "Truck 1041 · 64 mph · I-80 W", "…, free", "…, selected" is said by aria-pressed. */
+/** Visible name of a marker: "Truck P1041TM · unit 1041 · 64 mph · I-80 W" ("Truck 1041 · …" without a plate), "… · free"; selected is said by aria-pressed. */
 export function markerName(m: MapMarker): string {
   return `Truck ${m.label}${m.layer === "free" ? " · free" : ""}`;
 }
@@ -18,7 +19,7 @@ const isTruckMarker = (m: MapMarker) => m.layer !== "loads";
 /**
  * A load's marker is a dot toned by risk. A free truck's marker (and any
  * other truck's on the All trucks layer) is a compact pill that carries its
- * unit number (markerText), its border toned by the truck's state.
+ * plate, or unit number without one (markerText), its border toned by the truck's state.
  */
 export function markerClass(m: MapMarker, selected: boolean): string {
   const free = isTruckMarker(m);
@@ -33,9 +34,9 @@ export function markerClass(m: MapMarker, selected: boolean): string {
     .join(" ");
 }
 
-/** The text inside the marker: a truck marker's unit number; nothing on a load's dot. */
+/** The text inside the marker: a truck marker's plate (its unit number without one); nothing on a load's dot. */
 export function markerText(m: MapMarker): string {
-  return isTruckMarker(m) ? m.unit : "";
+  return isTruckMarker(m) ? truckName(m) : "";
 }
 
 /** Whether the marker is the chosen one: its load, or (a free truck) the truck itself. */

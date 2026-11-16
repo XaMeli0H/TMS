@@ -18,7 +18,8 @@ function Cell({ label, children, className }: { label: string; children: ReactNo
  * The selected load's trip strip over the map (the mockup's `.trip`): miles
  * to the stop it names ("To Memphis, TN"; the next stop's leg once the truck
  * is at the current stop with stops ahead), driving time, the rest the 11-hour clock forces, and the ETA against
- * the appointment, all in the current stop's zone. Without an estimate the
+ * the appointment: the appointment in the current stop's zone, the ETA in
+ * the reader's display zone (`etaTz`). Without an estimate the
  * reason replaces the ETA; an assumed clock is said in a muted note.
  * `zoneLabels`: the open card's decision (cardShowsZones), so the strip and
  * the card name zones alike (R-3).
@@ -27,14 +28,17 @@ export function TripStrip({
   estimate,
   stopTz,
   stopName = null,
+  etaTz,
   zoneLabels = false,
 }: {
   estimate: StopEstimate;
   stopTz: string;
   stopName?: string | null;
+  /** The ETA's zone: the reader's display zone (default: the stop's). */
+  etaTz?: string;
   zoneLabels?: boolean;
 }): ReactNode {
-  const t = tripStrip(estimate, stopTz, { zone: zoneLabels, stopName });
+  const t = tripStrip(estimate, stopTz, { zone: zoneLabels, stopName, etaTz });
   return (
     <section
       aria-label="Trip"

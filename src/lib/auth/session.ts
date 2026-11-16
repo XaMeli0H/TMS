@@ -2,6 +2,7 @@ import "server-only";
 import { cache } from "react";
 import { cookies } from "next/headers";
 import { ActionError } from "@/lib/actions/action-error";
+import { displayZone } from "@/lib/format/datetime";
 import { isAuthOutage } from "@/lib/supabase/auth-outage";
 import { createClient } from "@/lib/supabase/server";
 import type { Organization, OrganizationMember, Profile } from "@/types/database";
@@ -25,8 +26,17 @@ export interface SessionContext {
   organization: Organization | null;
   /** The user's membership in the active room; null only for a platform admin in a room he does not belong to. */
   member: OrganizationMember | null;
-  /** IANA zone of the active room, or the default. */
+  /**
+   * IANA zone of the active room, or the default. Business days and periods
+   * (todayIn, pay weeks, report periods, due dates, exports, print) use only this.
+   */
   timezone: string;
+  /**
+   * The zone EVENT times are shown in to this person (created, changed,
+   * history, last sync, ETA): profiles.timezone when set, else `timezone`.
+   * Never for business days or stop times.
+   */
+  displayTimezone: string;
 }
 
 export type OrgSessionContext = SessionContext & { organization: Organization };
@@ -131,12 +141,15 @@ export const getSessionContext = cache(async (): Promise<SessionContext | null> 
   }
 
   const rooms = resolveRooms({ rows, cookieOrgId, isPlatformAdmin, cookieRoom });
+  const profile = profileRes.data as Profile;
+  const timezone = rooms.organization?.timezone ?? DEFAULT_TIMEZONE;
   return {
     userId: user.id,
     email: user.email ?? "",
-    profile: profileRes.data as Profile,
+    profile,
     isPlatformAdmin,
     ...rooms,
-    timezone: rooms.organization?.timezone ?? DEFAULT_TIMEZONE,
+    timezone,
+    displayTimezone: displayZone(profile.timezone, timezone),
   };
 });

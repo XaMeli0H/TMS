@@ -6,6 +6,7 @@ import { cx } from "@/components/ui/cx";
 import { FIELD_CLASS } from "@/components/ui/input";
 import { StatusDot, type StatusTone } from "@/components/ui/status-dot";
 import type { TruckListItem, TruckState } from "@/lib/dispatch/live-model";
+import { truckNameParts } from "@/lib/dispatch/truck-label";
 
 /** The list's groups, in order; "No signal" (offline) starts collapsed. Dots in the markers' tones. */
 export const TRUCK_GROUPS: { state: TruckState; label: string; dot: StatusTone }[] = [
@@ -14,11 +15,11 @@ export const TRUCK_GROUPS: { state: TruckState; label: string; dot: StatusTone }
   { state: "offline", label: "No signal", dot: "idle" },
 ];
 
-/** Trucks whose unit number or driver's name contains `query` (case-insensitive, trimmed); all for an empty query. */
+/** Trucks whose plate, unit number or driver's name contains `query` (case-insensitive, trimmed); all for an empty query. */
 export function filterTrucks(trucks: readonly TruckListItem[], query: string): TruckListItem[] {
   const q = query.trim().toLowerCase();
   if (q === "") return [...trucks];
-  return trucks.filter((t) => t.unit.toLowerCase().includes(q) || (t.driverName ?? "").toLowerCase().includes(q));
+  return trucks.filter((t) => (t.plate ?? "").toLowerCase().includes(q) || t.unit.toLowerCase().includes(q) || (t.driverName ?? "").toLowerCase().includes(q));
 }
 
 /** The groups that have trucks, in TRUCK_GROUPS order; each keeps the input's order (the model's, by unit number). */
@@ -28,7 +29,7 @@ export function groupTrucks(trucks: readonly TruckListItem[]): { state: TruckSta
 
 /**
  * The side panel on the Free trucks layer (fix wave C-4) and, titled "All
- * trucks", on the All trucks layer: a search over unit and driver, then the
+ * trucks", on the All trucks layer: a search over plate, unit and driver, then the
  * trucks grouped Moving, Stopped and No signal (collapsed), each a link
  * (`?truck=`) that centres the map on it and marks it. ↑/↓ (and Home/End)
  * move between the visible rows, across groups. The rows scroll inside the panel.
@@ -78,7 +79,7 @@ export function TruckList({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search unit or driver"
+              placeholder="Search plate, unit or driver"
               autoComplete="off"
               className={`${FIELD_CLASS} py-1`}
             />
@@ -103,6 +104,7 @@ export function TruckList({
                 {g.trucks.map((t) => {
                   const on = t.truckId === selectedId;
                   const where = t.locatedAt ? [t.place, t.ago].filter(Boolean).join(" · ") : "No position yet";
+                  const name = truckNameParts(t);
                   return (
                     <li key={t.truckId}>
                       <Link
@@ -114,7 +116,8 @@ export function TruckList({
                         className={cx("grid border-l-2 px-3.5 py-1 text-text no-underline hover:bg-hover", on ? "border-selbar bg-sel" : "border-transparent")}
                       >
                         <span className="truncate">
-                          <span className="num font-semibold">{t.unit}</span>
+                          <span className="num font-semibold">{name.primary}</span>
+                          {name.secondary ? <span className="num text-muted">{` ${name.secondary}`}</span> : null}
                           {t.driverName ? <span className="text-text2">{` · ${t.driverName}`}</span> : null}
                         </span>
                         <span className="num truncate text-secondary text-muted">{where}</span>

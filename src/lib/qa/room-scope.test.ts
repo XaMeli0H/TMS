@@ -162,6 +162,10 @@ const ROOM_FUNCTIONS = new Set<string>([
   "claim_telematics_sync",
   "finish_telematics_sync",
   "reset_telematics_sync",
+  // ── 0017: "Add new vehicles automatically" ──
+  "claim_telematics_auto_import",
+  "telematics_import_truck",
+  "finish_telematics_auto_import",
   // ── Phase 4 Task 1 (upload_link_resolve and upload_link_add_document take a token hash, not a room) ──
   "document_add",
   "document_review",

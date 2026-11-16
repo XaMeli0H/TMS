@@ -28,6 +28,8 @@ export type MkAnnotation = {
 export type MkOverlay = { style: unknown };
 export type MkMap = {
   colorScheme: string;
+  /** "standard", "hybrid", … (MapKit's Map.MapTypes values). */
+  mapType?: string;
   addAnnotation(a: MkAnnotation): void;
   removeAnnotation(a: MkAnnotation): void;
   addOverlay(o: MkOverlay): void;

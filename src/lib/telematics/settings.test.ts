@@ -4,6 +4,7 @@
 // refused syncs.
 import { errorMessage } from "@/lib/errors/messages";
 import {
+  autoImportStatus,
   ambiguityLabel,
   capabilityLines,
   connectionStatus,
@@ -30,7 +31,7 @@ describe("the brief's cases", () => {
   it("parses, keeps the token out of the values and words capabilities, ambiguity and status", () => {
     expect(parseConnectionForm({ provider: "samsara", region: "eu", token: "  abc123  ", is_enabled: "on" })).toEqual({
       ok: true,
-      value: { provider: "samsara", baseUrl: "https://api.eu.samsara.com", isEnabled: true, token: "abc123" },
+      value: { provider: "samsara", baseUrl: "https://api.eu.samsara.com", isEnabled: true, autoImport: false, token: "abc123" },
     });
     expect(parseConnectionForm({ provider: "samsara", region: "us", token: "" })).toMatchObject({ ok: true, value: { token: null, isEnabled: false } });
     expect(parseConnectionForm({ provider: "geotab", region: "mars", token: "a b" })).toEqual({
@@ -67,7 +68,7 @@ describe("parseConnectionForm", () => {
     expect(base("eu")).toBe("https://api.eu.samsara.com");
     expect(parseConnectionForm({ provider: "simulator", region: "mars", token: "x y" })).toEqual({
       ok: true,
-      value: { provider: "simulator", baseUrl: null, isEnabled: false, token: null },
+      value: { provider: "simulator", baseUrl: null, isEnabled: false, autoImport: false, token: null },
     });
   });
 
@@ -95,7 +96,7 @@ describe("parseConnectionForm", () => {
     fd.set("provider", "samsara");
     fd.set("region", "ca");
     fd.set("is_enabled", "true");
-    expect(parseConnectionForm(fd)).toEqual({ ok: true, value: { provider: "samsara", baseUrl: "https://api.ca.samsara.com", isEnabled: true, token: null } });
+    expect(parseConnectionForm(fd)).toEqual({ ok: true, value: { provider: "samsara", baseUrl: "https://api.ca.samsara.com", isEnabled: true, autoImport: false, token: null } });
   });
 });
 
@@ -224,5 +225,35 @@ describe("waitText (fix round 1, ruling 1)", () => {
   it("says until when, in the room's zone", () => {
     expect(waitText("2026-11-14T20:05:00.000Z", "America/Chicago")).toBe("Samsara asked us to wait. Try again after Sat 11/14 14:05.");
     expect(waitText("2026-11-14T20:05:00.000Z", "America/New_York")).toBe("Samsara asked us to wait. Try again after Sat 11/14 15:05.");
+  });
+});
+
+describe("Add new vehicles automatically", () => {
+  it("is parsed for Samsara only (the simulator's vehicles are the room's own trucks)", () => {
+    expect(parseConnectionForm({ provider: "samsara", region: "us", auto_import: "on" })).toMatchObject({ ok: true, value: { autoImport: true } });
+    expect(parseConnectionForm({ provider: "samsara", region: "us" })).toMatchObject({ ok: true, value: { autoImport: false } });
+    expect(parseConnectionForm({ provider: "simulator", auto_import: "on" })).toMatchObject({ ok: true, value: { autoImport: false } });
+  });
+
+  it("is part of the form's version only while on, so older versions stay the same", () => {
+    const c = { provider: "samsara" as const, config: {}, is_enabled: true };
+    expect(connectionVersion("r", c)).toBe("r|samsara||on");
+    expect(connectionVersion("r", { ...c, auto_import: false })).toBe("r|samsara||on");
+    expect(connectionVersion("r", { ...c, auto_import: true })).toBe("r|samsara||on|auto");
+  });
+
+  it("words the last check: none yet, running, added, failed; nothing while off", () => {
+    const now = new Date("2026-11-14T18:00:00Z");
+    const off = { auto_import: false, auto_import_checked_at: null, auto_import_added: null, auto_import_error_code: null };
+    expect(autoImportStatus(off, now, "America/Chicago")).toBeNull();
+    const on = { ...off, auto_import: true };
+    expect(autoImportStatus(on, now, "America/Chicago")).toEqual({ tone: "idle", text: "Not checked yet" });
+    const at = "2026-11-14T17:50:00Z";
+    expect(autoImportStatus({ ...on, auto_import_checked_at: at }, now, "America/Chicago")?.text).toMatch(/^Last check \S.*$/);
+    expect(autoImportStatus({ ...on, auto_import_checked_at: at, auto_import_added: 1 }, now, "America/Chicago")?.text).toMatch(/ · 1 truck added$/);
+    expect(autoImportStatus({ ...on, auto_import_checked_at: at, auto_import_added: 0 }, now, "America/Chicago")).toMatchObject({ tone: "ok", text: expect.stringMatching(/ · 0 trucks added$/) });
+    const failed = autoImportStatus({ ...on, auto_import_checked_at: at, auto_import_added: 0, auto_import_error_code: "auth" }, now, "America/Chicago");
+    expect(failed).toMatchObject({ tone: "bad" });
+    expect(failed?.text).toContain(`failed: ${errorMessage("telematics_auth")}`);
   });
 });

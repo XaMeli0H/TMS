@@ -37,7 +37,8 @@ function etaAt(label: string, stopName: string | null | undefined, other: boolea
 
 /**
  * The trip strip of the selected load; `stopTz` is the current stop's place
- * zone. `zone`: the load card's decision (cardShowsZones) — every day-time
+ * zone (the appointment's close). `etaTz` (default `stopTz`): the zone of the
+ * ETA's clock time, an event time — the reader's display zone on /live. `zone`: the load card's decision (cardShowsZones) — every day-time
  * carries its zone's name when the load's times span more than one zone.
  * `stopName`: the current stop ("Memphis, TN"). `target` labels the miles,
  * driving time and rest: "To Memphis, TN", or — for a truck already at the
@@ -48,7 +49,7 @@ function etaAt(label: string, stopName: string | null | undefined, other: boolea
 export function tripStrip(
   e: StopEstimate,
   stopTz: string,
-  { zone = false, stopName = null }: { zone?: boolean; stopName?: string | null } = {},
+  { zone = false, stopName = null, etaTz = stopTz }: { zone?: boolean; stopName?: string | null; etaTz?: string } = {},
 ): { target: string; left: string; driving: string; rest: string; etaLabel: string; etaValue: string | null; tone: TripTone; note: string | null } {
   const target = stopName ? `To ${stopName}` : "Left";
   const next = e.state === "estimated" || e.state === "arrived" ? e.next : undefined;
@@ -64,7 +65,7 @@ export function tripStrip(
         rest: restLabel(e.breaks),
         ...leg,
         etaLabel: etaAt(closesLabel(e.windowEnd, e.risk === "late", stopTz, zone), stopName, leg !== null),
-        etaValue: formatDayTime(e.eta, stopTz, undefined, { zone }),
+        etaValue: formatDayTime(e.eta, etaTz, undefined, { zone }),
         tone: riskTone(e.risk),
         note: e.clockKnown ? null : "Driver hours unknown, full clock assumed",
       };

@@ -20,8 +20,8 @@ import { AddedTrucksNotice, FleetImport } from "./fleet-import";
 
 const plan: FleetImportPlan = {
   create: [
-    { externalId: "v-1", name: "201", unit: "201", vin: null, make: null, model: null, year: null, label: null, sharedVinWith: null },
-    { externalId: "v-2", name: "202", unit: "202", vin: null, make: null, model: null, year: null, label: null, sharedVinWith: null },
+    { externalId: "v-1", name: "201", unit: "201", vin: null, make: null, model: null, year: null, label: null, plate: null, sharedVinWith: null },
+    { externalId: "v-2", name: "202", unit: "202", vin: null, make: null, model: null, year: null, label: null, plate: null, sharedVinWith: null },
   ],
   skipped: [],
   vehicles: 2,

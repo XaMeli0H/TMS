@@ -182,7 +182,8 @@ export function stepZone(d: LoadDetail, step: Step, roomTz: string): string {
  * ruling 6): an event at a stop in that stop's zone; "Assigned" and the start
  * of the trip, which carry no stop, in the first stop's zone where they were
  * entered; everything else (creation, steps back without a stop, cancel,
- * billing) in the room's zone.
+ * billing) in `roomTz` — on the card, the reader's display zone
+ * (SessionContext.displayTimezone: an event time, not a stop time).
  */
 export function eventZone(
   stops: LoadDetail["stops"],

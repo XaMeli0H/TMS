@@ -108,7 +108,7 @@ export async function renderTeamDetail(id: string, c: DetailCtx): Promise<ReactN
           </ul>
         )}
       </DetailSection>
-      <AuditFeed organizationId={c.organizationId} entityType={TEAMS_TABLE.entityType} entityId={t.id} tz={c.tz} fields={TEAM_FIELDS} />
+      <AuditFeed organizationId={c.organizationId} entityType={TEAMS_TABLE.entityType} entityId={t.id} tz={c.displayTz} fields={TEAM_FIELDS} />
     </DetailPanel>
   );
 }

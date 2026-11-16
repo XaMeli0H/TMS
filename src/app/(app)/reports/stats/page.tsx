@@ -4,7 +4,7 @@ import { StatsScreen } from "@/components/reports/stats-screen";
 import { TopBar } from "@/components/shell/top-bar";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
-import { todayIn } from "@/lib/format/datetime";
+import { todayIn, zoneShortLabel } from "@/lib/format/datetime";
 import { ownershipMonths, parseStatsState, resolveDay, resolveWeeks, weekPair } from "@/lib/reports/stats";
 import { enteredStats, expenseMonthlyStats, expenseWeeklyStats, maintenanceStats, movedStats, ownershipStats, salesStats, trucksByHour, weeklyStats } from "@/lib/reports/stats-charts";
 import {
@@ -69,7 +69,9 @@ export default async function StatsPage({ searchParams }: { searchParams: Promis
         fuelByMonth={expenseMonthlyStats(expensesMonthly, months.months)}
         ownership={ownershipStats(ownership, months.months)}
         day={day}
+        // The hours are the room's day, counted by the database in the room's zone: labelled in it (a business chart, not the reader's zone).
         hours={trucksByHour(hours, session.timezone)}
+        hoursZone={zoneShortLabel(session.timezone)}
         canLoads={hasModuleAccess(session, "loads", "view")}
       />
     </>

@@ -153,7 +153,7 @@ function form(fields: Record<string, string | null>): FormData {
 }
 
 function connection(over: Row = {}): Row {
-  return { id: CONN, organization_id: ROOM, provider: "samsara", config: { baseUrl: "https://api.samsara.com" }, is_enabled: true, created_at: V1, updated_at: V1, ...over };
+  return { id: CONN, organization_id: ROOM, provider: "samsara", config: { baseUrl: "https://api.samsara.com" }, is_enabled: true, auto_import: false, created_at: V1, updated_at: V1, ...over };
 }
 
 const consoleSpies: ReturnType<typeof vi.spyOn>[] = [];
@@ -293,7 +293,7 @@ describe("saveTelematicsConnection", () => {
     expect(putRoomToken).toHaveBeenCalledWith(ROOM, TOKEN);
     const audit = recordAuditEvent.mock.calls[0][0] as { payload: Record<string, unknown> };
     expect(audit).toMatchObject({ organizationId: ROOM, entityType: "telematics_connection", entityId: CONN, action: "update" });
-    expect(audit.payload).toEqual({ provider: "samsara", is_enabled: true, base_url: "https://api.samsara.com", token_changed: true });
+    expect(audit.payload).toEqual({ provider: "samsara", is_enabled: true, auto_import: false, base_url: "https://api.samsara.com", token_changed: true });
     expect(JSON.stringify(audit)).not.toContain(TOKEN);
     expect(everything([failed, ok])).not.toContain(TOKEN);
     expect(everything([failed, ok])).not.toContain("tok-");
@@ -409,6 +409,21 @@ describe("saveTelematicsConnection", () => {
     expect(recordAuditEvent.mock.calls[0][0]).toMatchObject({ payload: { is_enabled: false, token_changed: false } });
   });
 
+  it("switches Add new vehicles automatically on and off as a guarded connection change, audited, without a reset", async () => {
+    const on = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", is_enabled: "on", auto_import: "on", version: VER }));
+    expect(on.error).toBeUndefined();
+    expect(db.telematics_connections[0]).toMatchObject({ auto_import: true });
+    expect(order).toEqual(["update:telematics_connections", "audit"]);
+    expect(resetSyncState).not.toHaveBeenCalled();
+    expect(recordAuditEvent.mock.calls[0][0]).toMatchObject({ action: "update", payload: { auto_import: true, token_changed: false } });
+    // The form now posts the version with "|auto": a form still showing the old version is stale.
+    const stale = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", is_enabled: "on", version: VER }));
+    expect(stale.error).toBe("stale_record");
+    const off = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", is_enabled: "on", version: `${VER}|auto` }));
+    expect(off.error).toBeUndefined();
+    expect(db.telematics_connections[0]).toMatchObject({ auto_import: false });
+  });
+
   it("inserts the first connection for the session's room, then writes the token", async () => {
     db.telematics_connections = [connection({ id: "c2", organization_id: OTHER_ROOM })];
     const res = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", token: TOKEN, is_enabled: "on", version: NONE, organization_id: OTHER_ROOM }));
@@ -416,7 +431,7 @@ describe("saveTelematicsConnection", () => {
     expect(order).toEqual(["insert:telematics_connections", "token", "clear", "reset", "audit"]);
     const inserted = db.telematics_connections.find((r) => r.id === CONN);
     expect(inserted).toMatchObject({ organization_id: ROOM, provider: "samsara", config: { baseUrl: "https://api.samsara.com" }, is_enabled: true });
-    expect(Object.keys(inserted ?? {}).sort()).toEqual(["config", "created_at", "id", "is_enabled", "organization_id", "provider", "updated_at"]);
+    expect(Object.keys(inserted ?? {}).sort()).toEqual(["auto_import", "config", "created_at", "id", "is_enabled", "organization_id", "provider", "updated_at"]);
     expect(recordAuditEvent.mock.calls[0][0]).toMatchObject({ action: "create", organizationId: ROOM });
     expect(putRoomToken).toHaveBeenCalledWith(ROOM, TOKEN);
   });

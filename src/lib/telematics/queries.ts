@@ -34,7 +34,7 @@ import { loadSimWorld } from "./world";
 export const SETTINGS_PROVIDER_DEADLINE_MS = 10_000;
 
 const CONNECTION_COLUMNS =
-  "id, organization_id, provider, config, is_enabled, last_sync_at, last_attempt_at, last_error, last_error_code, capabilities, created_at, updated_at";
+  "id, organization_id, provider, config, is_enabled, last_sync_at, last_attempt_at, last_error, last_error_code, capabilities, auto_import, auto_import_checked_at, auto_import_added, auto_import_error_code, created_at, updated_at";
 
 /**
  * The room's connection and whether a token is saved. `hasToken` is null when

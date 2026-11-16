@@ -58,7 +58,7 @@ export default async function MaintenancePage({ searchParams }: { searchParams: 
               editHref={maintenanceHref(state, {}, { id: card.id, edit: card.id })}
               unitHref={unitHref(card.unit_type, card.unit_id)}
               today={today}
-              tz={session.timezone}
+              tz={session.displayTimezone}
             />
           ) : (
             <MissingRecordPanel key="missing" closeHref={listHref} />

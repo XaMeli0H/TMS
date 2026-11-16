@@ -4,16 +4,18 @@ import { unstable_rethrow } from "next/navigation";
 import { useState, useTransition } from "react";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import { Segmented } from "@/components/ui/segmented";
 import { Spinner } from "@/components/ui/spinner";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { useFormAction } from "@/components/ui/use-form-action";
 import { errorCode } from "@/lib/actions/action-error";
 import { changePassword, type ChangePasswordState } from "@/lib/actions/auth";
-import { setTheme, updateProfile } from "@/lib/actions/shell";
+import { setTheme, setTimezone, updateProfile } from "@/lib/actions/shell";
 import { errorMessage } from "@/lib/errors/messages";
 import type { RefusalOptions } from "@/lib/forms/refusal";
 import { MIN_PASSWORD } from "@/lib/auth/password";
+import type { TimezoneOption } from "@/lib/shell/timezone";
 import { parseThemeChoice, type ThemeChoice } from "@/lib/theme/theme";
 
 /** The action's answer, plus the posted name after a failed save (React resets the form after its action). */
@@ -130,6 +132,59 @@ export function ThemePicker({ value }: { value: ThemeChoice }) {
         {pending ? <Spinner label="Saving" /> : null}
       </div>
       <p className="m-0 text-secondary text-muted">System follows your computer&apos;s light or dark setting.</p>
+      {error ? (
+        <p role="alert" className="m-0 text-secondary font-semibold text-bad">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** The select's value of "Same as company" (profiles.timezone = null). */
+const COMPANY = "";
+
+/**
+ * Settings › Profile: the zone event times are shown in. Applies at once, like
+ * the theme: the action saves the profile and every screen re-renders.
+ * `options` come from timezoneMenuModel ("Same as company (Central)" first).
+ */
+export function TimezonePicker({ value, options }: { value: string | null; options: TimezoneOption[] }) {
+  const [choice, setChoice] = useState<string>(value ?? COMPANY);
+  const [pending, start] = useTransition();
+  const [error, setError] = useState<string | null>(null);
+
+  const change = (next: string) => {
+    const previous = choice;
+    setChoice(next);
+    setError(null);
+    start(async () => {
+      try {
+        await setTimezone(next === COMPANY ? null : next);
+      } catch (e) {
+        unstable_rethrow(e);
+        setChoice(previous);
+        setError(errorMessage(errorCode(e)));
+      }
+    });
+  };
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center gap-2.5">
+        <div className="min-w-0 flex-1">
+          <Field label="Time zone" name="timezone" hint="Created, changed and other event times are shown in this zone. Stop times stay in each place's zone; pay weeks and reports stay in the company's.">
+            <Select name="timezone" value={choice} onChange={(e) => change(e.target.value)} disabled={pending}>
+              {options.map((o) => (
+                <option key={o.value ?? COMPANY} value={o.value ?? COMPANY}>
+                  {o.label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+        {pending ? <Spinner label="Saving" /> : null}
+      </div>
       {error ? (
         <p role="alert" className="m-0 text-secondary font-semibold text-bad">
           {error}

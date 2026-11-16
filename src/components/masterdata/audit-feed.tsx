@@ -61,14 +61,14 @@ async function refNames(supabase: Supabase, organizationId: string, keys: string
 
 /**
  * The record's "Changes" section: the last 20 audit rows, newest first, with
- * who and when (room time zone), of the active room only. Rows come from
+ * who and when (`tz`: the reader's display zone, their own or the room's), of the active room only. Rows come from
  * audit_entity_feed (room admins only, spec 5.6: for anyone else it returns
  * nothing and the section is omitted), which names the actor by the rule of
  * the load's status history: a current or former member by name, a platform
  * admin outside the room as "Platform support". Every line is built by the
  * total functions of src/lib/audit/feed.ts: a malformed row is a plain line.
  * `zoneLabels`: the record's card shows times in more than one zone, so each
- * time here carries the room zone's short name ("Sat 11/14 18:54 EST").
+ * time here carries its zone's short name ("Sat 11/14 18:54 EST").
  */
 export async function AuditFeed({
   organizationId,

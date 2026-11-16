@@ -16,6 +16,7 @@ import { isLatLng, type DistanceSource, type LatLng } from "./distance";
 import { isFreeTruck, STALE_POSITION_MIN, type Risk, type StopEstimate } from "./eta";
 import { estimateStopInput, loadEstimates, stopPlace } from "./load-estimate";
 import { bufferLabel, tripProgress, type TripTone } from "./trip";
+import { truckNameLong } from "./truck-label";
 import { relativeAge, shortPlace, truckState, type TruckState } from "./truck-view";
 
 export { estimateStopInput };
@@ -52,6 +53,8 @@ export function markersOn<M extends Pick<MapMarker, "layer">>(markers: readonly 
 export interface MapMarker {
   truckId: string;
   unit: string;
+  /** The truck's plate, or null: the marker is named by it (truck-label.ts). */
+  plate: string | null;
   lat: number;
   lng: number;
   headingDeg: number | null;
@@ -65,12 +68,12 @@ export interface MapMarker {
    */
   layer: LiveLayer;
   loadId: string | null;
-  /** The marker's title: "1041 · 64 mph · I-80 W", "· 42 min old" when stale. */
+  /** The marker's title: "P1041TM · unit 1041 · 64 mph · I-80 W" ("1041 · …" without a plate), "· 42 min old" when stale. */
   label: string;
   stale: boolean;
   /** The truck's state from its fix (truckState): tones a truck marker on the truck layers. */
   state: TruckState;
-  /** A truck marker's hover text: unit, driver, location label, the fix's age ("1041 · Marcus Hill · I-80 W · 5 min ago"). */
+  /** A truck marker's hover text: plate and unit, driver, location label, the fix's age ("P1041TM · unit 1041 · Marcus Hill · I-80 W · 5 min ago"). */
   hover: string;
 }
 
@@ -97,6 +100,8 @@ export interface LiveModel {
 export interface TruckListItem {
   truckId: string;
   unit: string;
+  /** The truck's plate, or null: the row is named by it, the unit number after it. */
+  plate: string | null;
   driverName: string | null;
   /** The position's label ("I-39 N"), or null. */
   location: string | null;
@@ -126,7 +131,7 @@ function truckView(t: LiveTruckRow, now: Date, tz: string) {
 
 const listItem = (now: Date, tz: string) => (t: LiveTruckRow): TruckListItem => {
   const v = truckView(t, now, tz);
-  return { truckId: t.truck_id, unit: t.unit_number, driverName: t.driver_name, location: v.location, locatedAt: v.fix?.located_at ?? null, state: v.state, place: v.place, ago: v.ago };
+  return { truckId: t.truck_id, unit: t.unit_number, plate: t.plate_number ?? null, driverName: t.driver_name, location: v.location, locatedAt: v.fix?.located_at ?? null, state: v.state, place: v.place, ago: v.ago };
 };
 const byUnit = (a: TruckListItem, b: TruckListItem) => a.unit.localeCompare(b.unit, "en", { numeric: true }) || (a.truckId < b.truckId ? -1 : 1);
 
@@ -168,8 +173,8 @@ export function stopsByLoad(stops: readonly LoadStopView[]): Record<string, Load
   return out;
 }
 
-function markerLabel(unit: string, speedMph: number | null, where: string | null, staleAge: number | null): string {
-  return [unit, speedMph === null ? null : `${Math.round(Number(speedMph))} mph`, where, staleAge === null ? null : `${staleAge} min old`].filter(Boolean).join(" · ");
+function markerLabel(name: string, speedMph: number | null, where: string | null, staleAge: number | null): string {
+  return [name, speedMph === null ? null : `${Math.round(Number(speedMph))} mph`, where, staleAge === null ? null : `${staleAge} min old`].filter(Boolean).join(" · ");
 }
 
 type Sorted = LiveItem & { windowEndMs: number };
@@ -188,7 +193,7 @@ export function buildLiveModel(i: {
   positions: readonly TruckPosition[];
   clocks: readonly DriverHos[];
   linehaulWeekCents: number;
-  /** The room's zone: the day of a fix older than a week ("Nov 3"). */
+  /** The reader's display zone (an event time): the day of a fix older than a week ("Nov 3"). */
   tz?: string;
   /** Miles to each load's current stop (default: the straight line × 1.2). */
   distance?: DistanceSource;
@@ -286,6 +291,7 @@ export function buildLiveModel(i: {
     markers.push({
       truckId: t.truck_id,
       unit: t.unit_number,
+      plate: t.plate_number ?? null,
       lat: fix.lat,
       lng: fix.lng,
       headingDeg: t.heading_deg,
@@ -293,10 +299,10 @@ export function buildLiveModel(i: {
       tone: item ? item.buffer.tone : "idle",
       layer: item ? "loads" : isFreeTruck(t) ? "free" : "all",
       loadId: item ? item.loadId : null,
-      label: markerLabel(t.unit_number, t.speed_mph, t.location_label, stale ? age : null),
+      label: markerLabel(truckNameLong({ plate: t.plate_number, unit: t.unit_number }), t.speed_mph, t.location_label, stale ? age : null),
       stale,
       state: view.state,
-      hover: [t.unit_number, t.driver_name, view.location, view.ago].filter(Boolean).join(" · "),
+      hover: [truckNameLong({ plate: t.plate_number, unit: t.unit_number }), t.driver_name, view.location, view.ago].filter(Boolean).join(" · "),
     });
   }
 

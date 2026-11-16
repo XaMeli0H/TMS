@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { signOut } from "@/lib/actions/auth";
 import { requireSession } from "@/lib/auth/guards";
-import { PasswordForm, ProfileForm, ThemePicker } from "./profile-controls";
+import { timezoneMenuModel } from "@/lib/shell/timezone";
+import { PasswordForm, ProfileForm, ThemePicker, TimezonePicker } from "./profile-controls";
 
 export const metadata: Metadata = { title: "Settings · TMS" };
 
@@ -26,6 +27,10 @@ export default async function ProfilePage() {
         </Section>
         <Section title="Password">
           <PasswordForm email={s.email} />
+        </Section>
+        <Section title="Time zone">
+          {/* Keyed by the saved value: the header's control may change it, and the server's re-render then shows it here. */}
+          <TimezonePicker key={s.profile.timezone ?? ""} value={s.profile.timezone} options={timezoneMenuModel(s.profile.timezone, s.timezone).options} />
         </Section>
         <Section title="Theme">
           <ThemePicker value={s.profile.theme} />

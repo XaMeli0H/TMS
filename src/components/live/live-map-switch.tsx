@@ -8,10 +8,16 @@
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { AppleMap } from "./apple-map";
 import { LiveMap } from "./live-map";
-import { chooseLiveMap } from "./map-choice";
+import { chooseLiveMap, type MapType } from "./map-choice";
 
-export function LiveMapSwitch({ appleMaps, ...p }: ComponentProps<typeof LiveMap> & { appleMaps: boolean }): ReactNode {
+/** `mapType` and `mapTypeHref` reach the Apple map only: MapLibre and the schematic have no imagery, so no "Map type" control. */
+export function LiveMapSwitch({
+  appleMaps,
+  mapType,
+  mapTypeHref,
+  ...p
+}: ComponentProps<typeof LiveMap> & { appleMaps: boolean; mapType?: MapType; mapTypeHref?: Record<MapType, string> }): ReactNode {
   const [appleFailed, setAppleFailed] = useState(false);
-  if (chooseLiveMap(appleMaps, appleFailed) === "apple") return <AppleMap {...p} onFail={() => setAppleFailed(true)} />;
+  if (chooseLiveMap(appleMaps, appleFailed) === "apple") return <AppleMap {...p} mapType={mapType} mapTypeHref={mapTypeHref} onFail={() => setAppleFailed(true)} />;
   return <LiveMap {...p} />;
 }

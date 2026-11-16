@@ -6,7 +6,7 @@ import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { enRouteDetail } from "@/lib/loads/form-model.fixtures";
 
 vi.mock("@/lib/auth/guards", () => ({
-  requireModule: vi.fn(async () => ({ organization: { id: "ORG", enabled_modules: ["loads", "accounting"] }, timezone: "America/Chicago", userId: "u1", isPlatformAdmin: false, member: { id: "m1" } })),
+  requireModule: vi.fn(async () => ({ organization: { id: "ORG", enabled_modules: ["loads", "accounting"] }, timezone: "America/Chicago", displayTimezone: "America/Chicago", userId: "u1", isPlatformAdmin: false, member: { id: "m1" } })),
 }));
 vi.mock("@/lib/auth/module-access", () => ({ hasModuleAccess: () => true }));
 vi.mock("@/lib/loads/queries", () => ({

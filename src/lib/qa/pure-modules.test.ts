@@ -64,6 +64,8 @@ const EXTRA_PURE = [
   "src/lib/payroll/csv.ts",
   "src/lib/payroll/db-errors.ts",
   // ── end Payroll ──
+  // The personal time zone: the header control, the profile select and the first sign-in form import it.
+  "src/lib/shell/timezone.ts",
 ];
 /** Files of src/lib/loads that are server-only by design. */
 const LOADS_SERVER_ONLY = new Set(["queries.ts", "totals.ts"]);

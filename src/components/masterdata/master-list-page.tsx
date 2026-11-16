@@ -24,7 +24,10 @@ export interface DetailCtx {
   /** The active room: entity loaders filter by it, so a record of another room is "not found". */
   organizationId: string;
   canEdit: boolean;
+  /** The room's zone: business days (expiry, assignment periods) and anything entered in it. */
   tz: string;
+  /** The reader's display zone (SessionContext.displayTimezone): event times such as the change feed. */
+  displayTz: string;
   /** todayIn(tz): the room's calendar day, for expiry tones. */
   today: string;
   /** The list without the open record. */
@@ -101,7 +104,7 @@ export async function MasterListPage<Row extends { id: string }>(p: {
   const closeDetail = gridHref(p.pathname, schema, state, { id: null });
   // An id that is not a record of this room (another room's, mistyped, gone) says so, as the loads and team screens do.
   const detail = state.id
-    ? ((await p.renderDetail(state.id, { organizationId, canEdit, tz, today, closeHref: closeDetail, searchParams: p.searchParams, href })) ?? <MissingRecordPanel key="missing" closeHref={closeDetail} />)
+    ? ((await p.renderDetail(state.id, { organizationId, canEdit, tz, displayTz: session.displayTimezone, today, closeHref: closeDetail, searchParams: p.searchParams, href })) ?? <MissingRecordPanel key="missing" closeHref={closeDetail} />)
     : null;
 
   const editId = first(p.searchParams.edit);

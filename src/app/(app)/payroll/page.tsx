@@ -51,7 +51,7 @@ export default async function PayrollPage({ searchParams }: { searchParams: Prom
               canSeeLoads={hasModuleAccess(session, "loads", "view")}
               closeHref={listHref}
               today={today}
-              tz={session.timezone}
+              tz={session.displayTimezone}
             />
           ) : (
             <MissingRecordPanel key="missing" closeHref={listHref} />

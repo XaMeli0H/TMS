@@ -107,9 +107,10 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
           detail={detail}
           can={{ edit: canEdit, bill: hasModuleAccess(s, "accounting", "edit"), accountingView: hasModuleAccess(s, "accounting", "view"), billingOff: billingSwitchedOff(s), accountingOff: accountingSwitchedOff(s) }}
           tz={s.timezone}
+          displayTz={s.displayTimezone}
           pathname={PATHNAME}
           searchParams={sp}
-          slots={live ? liveCardSlots(live, current?.place_timezone ?? s.timezone, current?.id ?? null, s.timezone, now) : undefined}
+          slots={live ? liveCardSlots(live, current?.place_timezone ?? s.timezone, current?.id ?? null, s.displayTimezone, now) : undefined}
         />
       );
     } else {

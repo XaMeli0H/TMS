@@ -4,7 +4,7 @@
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import type { TelematicsConnection } from "@/types/database";
 
-vi.mock("@/lib/auth/guards", () => ({ requireModule: vi.fn(async () => ({ organization: { id: "org-1" }, timezone: "America/Chicago" })) }));
+vi.mock("@/lib/auth/guards", () => ({ requireModule: vi.fn(async () => ({ organization: { id: "org-1" }, timezone: "America/Chicago", displayTimezone: "America/Chicago" })) }));
 const access = vi.hoisted(() => ({ denied: [] as string[] }));
 vi.mock("@/lib/auth/session", () => ({ hasModuleAccess: (_s: unknown, module: string, level: string) => !access.denied.includes(`${module}:${level}`) }));
 vi.mock("@/lib/telematics/queries", () => ({ getTelematicsSettings: vi.fn() }));
@@ -31,6 +31,10 @@ function connection(updatedAt: string): TelematicsConnection {
     last_error: null,
     last_error_code: null,
     capabilities: null,
+    auto_import: false,
+    auto_import_checked_at: null,
+    auto_import_added: null,
+    auto_import_error_code: null,
     created_at: "2026-11-14T10:00:00Z",
     updated_at: updatedAt,
   };

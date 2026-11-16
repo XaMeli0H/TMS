@@ -285,6 +285,40 @@ async function platformChecks(ctx) {
   await check("member cannot insert a profile", async () =>
     denied(await u.memberA.db.from("profiles").insert({ id: u.memberA.id, full_name: "Twice" })));
   await check("member cannot delete own profile", async () => denied(await u.memberA.db.from("profiles").delete().eq("id", u.memberA.id)));
+  // 0020: the personal time zone, written like the name and the theme (own row, column grant, check list).
+  await check("a new profile follows the room's zone (timezone null)", async () => {
+    const p = must(await s.from("profiles").select("timezone").eq("id", u.memberA.id).single(), "read profile");
+    if (p.timezone !== null) throw new Error(JSON.stringify(p));
+  });
+  await check("member sets own timezone and clears it again", async () => {
+    count(await u.memberA.db.from("profiles").update({ timezone: "America/Los_Angeles" }, { count: "exact" }).eq("id", u.memberA.id), 1);
+    const p = must(await s.from("profiles").select("timezone, full_name, theme").eq("id", u.memberA.id).single(), "read profile");
+    // Only the zone changed: the name and the theme (dark, from the check above) are as they were.
+    if (p.timezone !== "America/Los_Angeles" || p.full_name !== "QA Member A" || p.theme !== "dark") throw new Error(JSON.stringify(p));
+    count(await u.memberA.db.from("profiles").update({ timezone: null }, { count: "exact" }).eq("id", u.memberA.id), 1);
+  });
+  await check("member cannot store a zone outside the list", async () => {
+    for (const tz of ["Europe/Berlin", "America/Detroit", ""]) denied(await u.memberA.db.from("profiles").update({ timezone: tz }).eq("id", u.memberA.id), ["23514"]);
+  });
+  await check("member cannot set a roommate's timezone", async () => {
+    count(await u.memberA.db.from("profiles").update({ timezone: "Pacific/Honolulu" }, { count: "exact" }).eq("id", u.ownerA.id), 0);
+    const p = must(await s.from("profiles").select("timezone").eq("id", u.ownerA.id).single(), "read profile");
+    if (p.timezone !== null) throw new Error(`roommate's zone changed: ${p.timezone}`);
+  });
+  await check("owner B cannot set a timezone in room A", async () =>
+    count(await u.ownerB.db.from("profiles").update({ timezone: "America/Denver" }, { count: "exact" }).eq("id", u.memberA.id), 0));
+  await check("a timezone write cannot carry another protected column", async () => {
+    denied(await u.memberA.db.from("profiles").update({ timezone: "America/Denver", created_at: "2000-01-01T00:00:00Z" }).eq("id", u.memberA.id));
+    denied(await u.memberA.db.from("profiles").update({ timezone: "America/Denver", id: u.ownerA.id }).eq("id", u.memberA.id));
+    const p = must(await s.from("profiles").select("timezone").eq("id", u.memberA.id).single(), "read profile");
+    if (p.timezone !== null) throw new Error(`zone written by a refused update: ${p.timezone}`);
+  });
+  await check("anon cannot set a timezone", async () => {
+    const res = await a.from("profiles").update({ timezone: "America/Denver" }).eq("id", u.memberA.id).select("id");
+    if (!(res.error && DENIED.includes(res.error.code)) && (res.error || res.data.length !== 0)) throw new Error(`anon update: ${describe(res)}`);
+    const p = must(await s.from("profiles").select("timezone").eq("id", u.memberA.id).single(), "read profile");
+    if (p.timezone !== null) throw new Error(`anon changed the zone: ${p.timezone}`);
+  });
   await check("platform admin reads any member's profile", async () =>
     rows(await u.platform.db.from("profiles").select("id").in("id", [u.ownerA.id, u.ownerB.id]), 2));
   await check("anon reads nothing", async () => none(await a.from("profiles").select("id")));

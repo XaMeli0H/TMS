@@ -43,6 +43,10 @@ export interface ConnectionFormProps {
   /** The region shown back from the stored base URL; "custom" for a value outside the list. */
   region: Region | "custom";
   isEnabled: boolean;
+  /** "Add new vehicles automatically" as saved. */
+  autoImport?: boolean;
+  /** The line under it while it is saved on (autoImportStatus), or null. */
+  autoImportStatus?: { tone: "ok" | "bad" | "idle"; text: string } | null;
   /** connectionVersion of the room and the row the page showed. */
   version: string;
   /** Whether a token is saved; null when that could not be checked. */
@@ -51,11 +55,13 @@ export interface ConnectionFormProps {
 }
 
 /**
- * Provider, region, token and Enabled. The token field is a password input
- * that is always empty: a saved token is never sent to the browser, only
- * whether one exists. Empty keeps the saved token.
+ * Provider, region, token, Enabled and (Samsara) "Add new vehicles
+ * automatically". The token field is a password input that is always empty: a
+ * saved token is never sent to the browser, only whether one exists. Empty
+ * keeps the saved token. The automatic import's checkbox is shown only to
+ * those who can edit; its status line to everyone while it is on.
  */
-export function ConnectionForm({ provider, region, isEnabled, version, hasToken, canEdit }: ConnectionFormProps) {
+export function ConnectionForm({ provider, region, isEnabled, autoImport = false, autoImportStatus = null, version, hasToken, canEdit }: ConnectionFormProps) {
   const [state, action, pending] = useFormAction(save, undefined, numberedRefusal<State>());
   const [removeState, removeAction] = useFormAction(removeToken, undefined, numberedRefusal<State>());
   const [prov, setProv] = useState<TelematicsProvider>(provider ?? "samsara");
@@ -67,10 +73,18 @@ export function ConnectionForm({ provider, region, isEnabled, version, hasToken,
     setShownEnabled(isEnabled);
     setEnabled(isEnabled);
   }
+  const [auto, setAuto] = useState(autoImport);
+  const [shownAuto, setShownAuto] = useState(autoImport);
+  if (shownAuto !== autoImport) {
+    setShownAuto(autoImport);
+    setAuto(autoImport);
+  }
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [tokenTyped, setTokenTyped] = useState(false);
   // Unsaved changes: what the form shows differs from what the page was given (the saved row), or a token is typed.
-  useReportDraft(prov !== (provider ?? "samsara") || (prov === "samsara" && reg !== region) || enabled !== isEnabled || tokenTyped);
+  useReportDraft(
+    prov !== (provider ?? "samsara") || (prov === "samsara" && reg !== region) || enabled !== isEnabled || (prov === "samsara" && auto !== autoImport) || tokenTyped,
+  );
   const fe = state?.fieldErrors ?? {};
   const general = state?.error ? errorMessage(state.error) : undefined;
   const readOnly = !canEdit;
@@ -163,6 +177,22 @@ export function ConnectionForm({ provider, region, isEnabled, version, hasToken,
           <p className="m-0 text-secondary text-muted">The simulator moves your own trucks along their loads. It needs no token and calls no outside service.</p>
         )}
         <Checkbox name="is_enabled" label="Enabled" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} disabled={readOnly} />
+        {prov === "samsara" && canEdit ? (
+          <div className="flex flex-col gap-1">
+            <Checkbox name="auto_import" label="Add new vehicles automatically" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
+            <p className="m-0 text-secondary text-muted">New vehicles from the provider become trucks within about 15 minutes. Vehicles removed there stay here.</p>
+            {fe.auto_import ? (
+              <p role="alert" className="m-0 text-secondary text-bad">
+                {errorMessage(fe.auto_import)}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+        {prov === "samsara" && autoImportStatus ? (
+          <p data-testid="auto-import-status" className={`m-0 text-secondary ${autoImportStatus.tone === "bad" ? "text-bad" : autoImportStatus.tone === "ok" ? "text-text2" : "text-muted"}`}>
+            {canEdit ? autoImportStatus.text : `New vehicles are added automatically. ${autoImportStatus.text}`}
+          </p>
+        ) : null}
         {readOnly ? (
           <p className="m-0 text-secondary text-muted">You can view these settings. Ask an admin to change them.</p>
         ) : (

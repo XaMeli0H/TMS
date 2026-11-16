@@ -29,7 +29,7 @@ export type Region = (typeof REGIONS)[number]["value"];
 const TOKEN_RE = /^[\x21-\x7e]+$/;
 const TOKEN_MAX = 512;
 
-export type ConnectionInput = { provider: TelematicsProvider; baseUrl: string | null; isEnabled: boolean; token: string | null };
+export type ConnectionInput = { provider: TelematicsProvider; baseUrl: string | null; isEnabled: boolean; autoImport: boolean; token: string | null };
 
 function raw(input: FormData | Record<string, string>, key: string): string {
   const v = input instanceof FormData ? input.get(key) : Object.hasOwn(input, key) ? input[key] : undefined;
@@ -38,8 +38,10 @@ function raw(input: FormData | Record<string, string>, key: string): string {
 
 /**
  * The connection form: provider, region (Samsara only; stored as its canonical
- * `https://<host>`), Enabled and the token. The token is trimmed; empty means
- * "keep the saved one" (null). For the simulator, region and token are ignored.
+ * `https://<host>`), Enabled, "Add new vehicles automatically" and the token.
+ * The token is trimmed; empty means "keep the saved one" (null). For the
+ * simulator, region and token are ignored and the automatic import is off
+ * (its vehicles are the room's own trucks).
  */
 export function parseConnectionForm(
   input: FormData | Record<string, string>,
@@ -49,6 +51,7 @@ export function parseConnectionForm(
   const provider = providerRaw === "samsara" || providerRaw === "simulator" ? providerRaw : null;
   if (!provider) fieldErrors.provider = "invalid";
   const isEnabled = ["on", "true"].includes(raw(input, "is_enabled"));
+  const autoImport = provider === "samsara" && ["on", "true"].includes(raw(input, "auto_import"));
 
   let baseUrl: string | null = null;
   let token: string | null = null;
@@ -61,20 +64,24 @@ export function parseConnectionForm(
     else token = t === "" ? null : t;
   }
   if (Object.keys(fieldErrors).length > 0 || !provider) return { ok: false, fieldErrors };
-  return { ok: true, value: { provider, baseUrl, isEnabled, token } };
+  return { ok: true, value: { provider, baseUrl, isEnabled, autoImport, token } };
 }
 
 /**
  * The version the connection form posts: the room it was opened in and what it
- * showed of the row (provider, base URL, Enabled), or "none" when there was no
+ * showed of the row (provider, base URL, Enabled, and "|auto" while "Add new
+ * vehicles automatically" is on), or "none" when there was no
  * row. The room makes two rooms' forms differ even when both rooms have no
  * connection yet or the same provider and region (final review A-I1). Not
  * updated_at: every sync writes the row (claim and finish), so updated_at moves
  * each minute while an admin is still typing.
  */
-export function connectionVersion(organizationId: string, c: { provider: TelematicsProvider; config: { baseUrl?: string } | null; is_enabled: boolean } | null): string {
+export function connectionVersion(
+  organizationId: string,
+  c: { provider: TelematicsProvider; config: { baseUrl?: string } | null; is_enabled: boolean; auto_import?: boolean | null } | null,
+): string {
   if (!c) return `${organizationId}|none`;
-  return `${organizationId}|${c.provider}|${c.config?.baseUrl ?? ""}|${c.is_enabled ? "on" : "off"}`;
+  return `${organizationId}|${c.provider}|${c.config?.baseUrl ?? ""}|${c.is_enabled ? "on" : "off"}${c.auto_import === true ? "|auto" : ""}`;
 }
 
 /** The posted strings to refill the form after a failed save, without any secret field. */
@@ -191,7 +198,26 @@ export function syncResultText(r: SyncRunSummary): string {
   return errorMessage(`telematics_${r.code ?? "internal"}`);
 }
 
-/** The sentence while the provider asks us to wait (a stored 429, or one this screen met), in the room's zone. */
+/** The sentence while the provider asks us to wait (a stored 429, or one this screen met), in `tz`: the reader's display zone. */
 export function waitText(untilIso: string, tz: string): string {
   return `Samsara asked us to wait. Try again after ${formatDayTime(untilIso, tz)}.`;
+}
+
+/**
+ * The line under "Add new vehicles automatically" while it is on: the last
+ * check and what it added, its failure, or that none has run yet. Null when
+ * the switch is off.
+ */
+export function autoImportStatus(
+  c: Pick<TelematicsConnection, "auto_import" | "auto_import_checked_at" | "auto_import_added" | "auto_import_error_code">,
+  now: Date,
+  tz: string,
+): { tone: "ok" | "bad" | "idle"; text: string } | null {
+  if (!c.auto_import) return null;
+  if (!c.auto_import_checked_at) return { tone: "idle", text: "Not checked yet" };
+  const when = formatDayTime(c.auto_import_checked_at, tz, now);
+  if (c.auto_import_error_code) return { tone: "bad", text: `Last check ${when} failed: ${errorMessage(`telematics_${c.auto_import_error_code}`)}` };
+  // A check still running (claimed, not finished) has no count yet.
+  if (c.auto_import_added === null) return { tone: "idle", text: `Last check ${when}` };
+  return { tone: "ok", text: `Last check ${when} · ${plural(c.auto_import_added, "truck", "trucks")} added` };
 }

@@ -60,8 +60,9 @@ function laneSub(l: LoadListRow): string {
 
 /**
  * Whether the card shows times in more than one zone: stop times and steps
- * read in each stop's zone, everything else (changes, billing, the driver's
- * clock) in the room's `tz`. Zones differ for a reader when, at a time the
+ * read in each stop's zone, everything else (changes, documents, the driver's
+ * clock, the ETA) in `tz`, the reader's display zone (SessionContext.displayTimezone:
+ * their own zone, else the room's). Zones differ for a reader when, at a time the
  * card prints in a stop's zone, that zone's short name or offset is not the
  * room's (Detroit in a New York room never; Phoenix in a Denver room in
  * summer only). Only then does every day-time on the card carry its zone's
@@ -88,15 +89,18 @@ export function cardShowsZones(detail: Pick<LoadDetail, "stops" | "events">, tz:
  * `can.bill` (accounting edit) also reviews documents (Accept, Reject) and
  * acts on the invoice (Billing); `can.accountingView` links its number to the
  * printable invoice.
- * `tz` is the room's zone (history steps without a stop, the change feed).
+ * `tz` is the room's zone: business days (warnings, billing's "today").
+ * `displayTz` (default `tz`) is the reader's zone for event times: history
+ * steps without a stop, documents, the change feed, and the zone decision.
  */
 export function LoadCard(p: {
   detail: LoadDetail;
-  can: { edit: boolean; bill: boolean; accountingView?: boolean; billingOff?: boolean; accountingOff?: boolean }; tz: string; pathname: string; searchParams: SearchParams; slots?: LoadCardSlots }): ReactNode {
+  can: { edit: boolean; bill: boolean; accountingView?: boolean; billingOff?: boolean; accountingOff?: boolean }; tz: string; displayTz?: string; pathname: string; searchParams: SearchParams; slots?: LoadCardSlots }): ReactNode {
   const { detail, can, tz, pathname, searchParams, slots } = p;
+  const displayTz = p.displayTz ?? tz;
   const l = detail.load;
   const offers = cardOffers(detail, can);
-  const zoneLabels = cardShowsZones(detail, tz, slots?.zoneInstants);
+  const zoneLabels = cardShowsZones(detail, displayTz, slots?.zoneInstants);
   const crewExtra = typeof slots?.crewExtra === "function" ? slots.crewExtra({ zoneLabels }) : slots?.crewExtra;
   const href = (patch: Record<string, string | null>) => loadHref(pathname, searchParams, { ...OPEN, ...patch });
   const returnTo = withParams(pathname, searchParams, {});
@@ -162,9 +166,9 @@ export function LoadCard(p: {
         statusHref={href({ status: "1" })}
         papersMissing={papersMissing(detail.documents ?? [])}
       />
-      <LoadDocuments load={l} documents={detail.documents ?? []} uploadLink={detail.uploadLink ?? null} can={{ edit: can.edit, review: can.bill }} tz={tz} returnTo={returnTo} zoneLabels={zoneLabels} />
-      <LoadHistory events={detail.events} stops={detail.stops} tz={tz} zoneLabels={zoneLabels} />
-      <AuditFeed organizationId={l.organization_id} entityType="load" entityId={l.id} tz={tz} zoneLabels={zoneLabels} />
+      <LoadDocuments load={l} documents={detail.documents ?? []} uploadLink={detail.uploadLink ?? null} can={{ edit: can.edit, review: can.bill }} tz={displayTz} returnTo={returnTo} zoneLabels={zoneLabels} />
+      <LoadHistory events={detail.events} stops={detail.stops} tz={displayTz} zoneLabels={zoneLabels} />
+      <AuditFeed organizationId={l.organization_id} entityType="load" entityId={l.id} tz={displayTz} zoneLabels={zoneLabels} />
     </DetailPanel>
   );
 }

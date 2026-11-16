@@ -47,7 +47,7 @@ export function CompanyForm({ name, timezone, updatedAt, readOnly }: { name: str
       <Field label="Company name" name="name" error={state?.field === "name" ? state.error : undefined}>
         <Input name="name" autoComplete="organization" required maxLength={120} value={value} onChange={(e) => setValue(e.target.value)} disabled={readOnly} />
       </Field>
-      <Field label="Time zone" name="timezone" hint="Dates and times in this company are shown in this zone." error={state?.field === "timezone" ? state.error : undefined}>
+      <Field label="Time zone" name="timezone" hint="Days, pay weeks and reports use this zone. It is also the default zone for times, which each person can change for themselves." error={state?.field === "timezone" ? state.error : undefined}>
         <Select key={state?.round ?? 0} name="timezone" value={zone} onChange={(e) => setZone(e.target.value)} disabled={readOnly}>
           {US_TIMEZONES.map((z) => (
             <option key={z.value} value={z.value}>

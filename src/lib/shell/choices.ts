@@ -1,6 +1,7 @@
 // Validation and decisions behind the shell actions (src/lib/actions/shell.ts).
 // Pure, so the rules are tested without a request.
 import type { SessionContext } from "@/lib/auth/session";
+import { isUsTimezone } from "@/lib/format/datetime";
 import type { ThemeChoice } from "@/lib/theme/theme";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -15,6 +16,12 @@ export function parseNavMode(v: unknown): "full" | "rail" | null {
 
 export function isThemeChoice(v: unknown): v is ThemeChoice {
   return v === "system" || v === "light" || v === "dark";
+}
+
+/** A personal zone as posted: one of US_TIMEZONES; null or "" = "Same as company"; undefined = refused. */
+export function parseTimezoneChoice(v: unknown): string | null | undefined {
+  if (v === null || v === "") return null;
+  return isUsTimezone(v) ? v : undefined;
 }
 
 /**

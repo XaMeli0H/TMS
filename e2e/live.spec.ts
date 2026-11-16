@@ -91,6 +91,10 @@ test.describe("the dispatcher (dispatch and loads, an ordinary employee)", () =>
     await expect(page.getByTestId("map-fallback")).toContainText(SCHEMATIC);
     expect(await page.getByTestId("truck-marker").count()).toBeGreaterThanOrEqual(3);
     for (const unit of LIVE_LOADS.map((l) => l.truck)) await expect(page.locator(`[data-testid="truck-marker"][data-unit="${unit}"]`)).toHaveCount(1);
+    // A truck is named by its plate (the seed's fictional P<unit>TM), the unit number after it.
+    for (const unit of LIVE_LOADS.map((l) => l.truck)) {
+      await expect(page.locator(`[data-testid="truck-marker"][data-unit="${unit}"]`)).toHaveAttribute("aria-label", new RegExp(`^Truck P${unit}TM · unit ${unit}( · |$)`));
+    }
     await expect(page.getByText(/^Positions as of /)).toBeVisible();
     // Refused tiles are the test's own doing (the tile host, and Chromium's echo of a failed load); nothing else may fail.
     expect(health.problems.filter((p) => !p.includes("tiles.openfreemap.org") && !/Failed to load resource: net::ERR_FAILED/.test(p))).toEqual([]);

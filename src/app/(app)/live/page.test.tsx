@@ -16,6 +16,7 @@ vi.mock("@/lib/auth/guards", () => ({
   requireModule: vi.fn(async () => ({
     organization: { id: "ORG", enabled_modules: enabledModules },
     timezone: "America/Chicago",
+    displayTimezone: "America/Chicago",
     userId: "u1",
     isPlatformAdmin: false,
     member: { id: "m1", is_owner: false, is_active: true, module_access: { loads: "edit", dispatch: "view", accounting: "edit" } },

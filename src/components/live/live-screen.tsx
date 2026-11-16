@@ -4,6 +4,8 @@ import type { LiveLayer, LiveModel, RouteLines } from "@/lib/dispatch/live-model
 import { TruckList } from "./free-truck-list";
 import { LayerToggle } from "./layer-toggle";
 import { LiveMapSwitch } from "./live-map-switch";
+import { mapTypeOf } from "./map-choice";
+import { withParams } from "@/lib/shell/params";
 import { RiskList } from "./risk-list";
 import { TripStrip } from "./trip-strip";
 
@@ -26,13 +28,16 @@ export function LiveScreen(p: {
   layer: LiveLayer;
   route: RouteLines | null;
   /** `zoneLabels`: the open card's zone decision (cardShowsZones), followed by the strip. */
-  trip: { estimate: StopEstimate; stopTz: string; stopName?: string | null; zoneLabels: boolean } | null;
+  trip: { estimate: StopEstimate; stopTz: string; stopName?: string | null; etaTz?: string; zoneLabels: boolean } | null;
+  /** The reader's display zone: "Positions as of". */
   tz: string;
   searchParams: SearchParams;
   card: ReactNode;
   /** The server has Apple Maps credentials: the map is drawn with MapKit JS, MapLibre being the fallback. */
   appleMaps?: boolean;
 }): ReactNode {
+  // The Apple map's type lives in the URL (`?map=satellite`), like the layer.
+  const mapTypeHref = { standard: withParams("/live", p.searchParams, { map: null }), satellite: withParams("/live", p.searchParams, { map: "satellite" }) };
   return (
     <div className="flex min-h-0 flex-1">
       <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[300px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)]">
@@ -54,10 +59,12 @@ export function LiveScreen(p: {
               hrefFor={p.hrefFor}
               truckHrefFor={p.truckHrefFor}
               selectedTruckId={p.selectedTruckId}
+              mapType={mapTypeOf(p.searchParams.map)}
+              mapTypeHref={mapTypeHref}
             />
           </div>
           <LayerToggle layer={p.layer} searchParams={p.searchParams} />
-          {p.trip ? <TripStrip estimate={p.trip.estimate} stopTz={p.trip.stopTz} stopName={p.trip.stopName} zoneLabels={p.trip.zoneLabels} /> : null}
+          {p.trip ? <TripStrip estimate={p.trip.estimate} stopTz={p.trip.stopTz} stopName={p.trip.stopName} etaTz={p.trip.etaTz} zoneLabels={p.trip.zoneLabels} /> : null}
         </div>
       </div>
       {p.card}

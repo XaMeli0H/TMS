@@ -105,6 +105,7 @@ The live map's positions and driver hours come from a sweep of every room with a
 - Check after setup: without the header the route answers 401; with `CRON_SECRET` unset it answers 503.
 - The route has `maxDuration = 60` seconds; the host must allow a function to run that long.
 - Locally, `npm run telematics:sync` (optionally `-- --watch`) does the same against `localhost:3200`.
+- **Adding new vehicles automatically.** A Samsara room with "Add new vehicles automatically" on (Settings › Telematics, off by default) is also checked by this sweep, at most once per 15 minutes per room: the vehicle list the sync has just read (no extra provider call) is planned exactly like the "Add N trucks" button, and each new vehicle becomes an active truck linked to it, with its provider plate. A linked truck whose plate is empty gets the provider's plate; a typed plate is never changed. A vehicle removed in Samsara is never archived or changed here. The 15-minute window is claimed in the database (`claim_telematics_auto_import`), so two overlapping sweeps never both import. A failed check never fails the room's position sync: its code is shown under the switch and it is tried again at the next window. The trucks it adds are audited with no user (`source: "auto_import"`); a check that adds nothing writes no audit row. The cron output adds `autoImport` (counts and a code) for a room whose check ran; `npm run telematics:sync` prints it as `· auto import N added M skipped K plates`. The simulator never imports (its vehicles are the room's own trucks).
 
 ## 5. Postgres settings
 
@@ -141,7 +142,8 @@ Read-only calls only. Do these against the real account before relying on the li
 9. **The sync:** save the token through Settings › Telematics and run `npm run telematics:sync` locally. Expect `ok N positions M clocks`, with `rejected.unmatched` equal to the number of Samsara vehicles that match no truck. Then check that the feed cursor is stored and that a second run inside a minute is `not_claimed`.
 10. **A backlog:** after a pause of several hours, the feed may need more pages than one run allows. The cursor should advance on every run until the feed is current.
 11. **Production:** set `CRON_SECRET` and create the schedule (section 4); check the route answers 503 while the secret is unset; keep `log_statement` at `ddl` or `none` (section 5).
-12. **Duplicate VINs:** a vehicle whose VIN appears on several Samsara vehicles is never matched by VIN or unit number and must be linked with a manual vehicle id in Settings › Telematics. If the account has placeholder VINs on many vehicles, raise it: the rule can be relaxed to "treat a duplicated VIN as unknown".
+12. **Adding vehicles automatically:** before switching on "Add new vehicles automatically", press "Add N trucks" once and read the list it offers and the vehicles it leaves out: the switch adds exactly what that button would, every 15 minutes, without asking. Check that `licensePlate` comes as the plate (up to 12 characters; a longer one is left out) and that the vehicle names hold the unit numbers. After the first check, the line under the switch reads "Last check … · N trucks added".
+13. **Duplicate VINs:** a vehicle whose VIN appears on several Samsara vehicles is never matched by VIN or unit number and must be linked with a manual vehicle id in Settings › Telematics. If the account has placeholder VINs on many vehicles, raise it: the rule can be relaxed to "treat a duplicated VIN as unknown".
 
 ## 9. What is not built
 
@@ -152,6 +154,7 @@ So that nobody expects it in production:
 - **No history row for "Forgot password".** The history (audit log) belongs to a room and has an actor; a request has neither, so each one leaves only a server log line with an outcome code.
 - **No two-factor sign-in.** MFA enrolment stays off (section 2).
 - **Fuel card and toll imports and IFTA** are not built: truck expenses (fuel, tolls) are entered by hand. Load documents (with the driver upload link), accounting (invoices, payments and truck expenses), reports, safety, maintenance, the Planner board and payroll (weekly driver settlements) are.
+- **Vehicles removed in Samsara stay** as trucks here: the automatic import only adds trucks and fills empty plates; archiving a truck stays a person's decision.
 - **Planner** is read only in this version: drivers are assigned on the load card; no drag and drop, no team hierarchy, no driver time off.
 - **Telematics:** Samsara and the built-in simulator only. Against a real Samsara account, the vehicle list and positions have been seen to work (2026-11-15); driver hours have not (section 8, item 5).
 - **No SMS.** A driver upload link is copied and sent by hand.

@@ -85,6 +85,7 @@ const VIEW_ROW = {
   truck_id: "T1",
   organization_id: ORG,
   unit_number: "101",
+  plate_number: null,
   truck_status: "active",
   driver_id: "D-HOLD",
   driver_name: "Holder",
