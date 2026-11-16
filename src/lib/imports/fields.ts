@@ -48,6 +48,13 @@ export interface MatchKey {
    * A fallback key (a name) is asked only when no strong key found any record.
    */
   strong: boolean;
+  /**
+   * A fallback key that names a person or a company (a driver's or a
+   * customer's name): it never finds a stored record whose strong key the row
+   * contradicts. A row with driver number D-300 is not the stored Ray Okafor
+   * numbered D-104, however the names agree; it is a new record.
+   */
+  distinct?: boolean;
   /** The normalised key, or null when the row does not carry it. */
   of: (get: Getter) => string | null;
 }
@@ -220,7 +227,7 @@ const DRIVERS: SectionDef = {
         return n && st ? `${n}|${st}` : null;
       },
     },
-    { name: "name", label: "name", fields: ["first_name", "last_name"], strong: false, of: (get) => nameKey(get("first_name"), get("last_name")) },
+    { name: "name", label: "name", fields: ["first_name", "last_name"], strong: false, distinct: true, of: (get) => nameKey(get("first_name"), get("last_name")) },
   ],
   formKeys: Object.keys(DRIVER_FORM_SCHEMA),
   defaults: { status: "pre_hire", driver_type: "company" },
@@ -251,7 +258,7 @@ const CUSTOMERS: SectionDef = {
   keys: [
     { name: "mc_number", label: "MC number", fields: ["mc_number"], strong: true, of: (get) => docketKey(get("mc_number"), normalizeMcNumber) },
     { name: "dot_number", label: "DOT number", fields: ["dot_number"], strong: true, of: (get) => docketKey(get("dot_number"), normalizeDotNumber) },
-    one("name", "name", false),
+    { ...one("name", "name", false), distinct: true },
   ],
   formKeys: Object.keys(CUSTOMER_FORM_SCHEMA),
   defaults: { status: "active" },

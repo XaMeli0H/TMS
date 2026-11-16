@@ -190,31 +190,47 @@ describe("drivers", () => {
   it("a name two drivers share is a conflict; the name is asked only when number and CDL found nobody", () => {
     const twin = driver({ driver_number: "D-200", first_name: "Ray", last_name: "Okafor" });
     expect(row(plan("drivers", ["First name", "Last name"], [["Ray", "Okafor"]], [ray, twin]), 2).conflict).toMatchObject({ code: "several", key: "name" });
-    // The design's order: number, then CDL and state, then the name. An unknown number with the one Ray Okafor is that driver; his number is kept.
-    expect(row(plan("drivers", ["Driver #", "First name", "Last name"], [["D-300", "Ray", "Okafor"]], [ray]), 2)).toMatchObject({ label: "same", recordId: ray.id, kept: ["driver_number"] });
+    // A number the room does not have, with the name of a driver numbered otherwise, is another driver: New, not a fill of Ray.
+    expect(row(plan("drivers", ["Driver #", "First name", "Last name"], [["D-300", "Ray", "Okafor"]], [ray]), 2)).toMatchObject({ label: "new", recordId: null });
+    // A row without a number or a CDL still finds the one Ray Okafor by name.
+    expect(row(plan("drivers", ["First name", "Last name", "Phone"], [["Ray", "Okafor", "312-555-0143"]], [ray]), 2)).toMatchObject({ label: "fill", recordId: ray.id });
     // The number found a driver: the name is not asked, even if another driver has it.
     const sam = driver({ driver_number: "D-105", first_name: "Sam", last_name: "Ito" });
     expect(row(plan("drivers", ["Driver #", "First name", "Last name"], [["D-105", "Ray", "Okafor"]], [ray, sam]), 2)).toMatchObject({ label: "same", recordId: sam.id, kept: ["first_name", "last_name"] });
   });
 
-  it("FL-2: a CDL or a name repeated on new rows is a conflict", () => {
+  it("FL-2: a CDL repeated on new rows is a conflict; a shared name with different numbers is two drivers", () => {
     const p = plan(
       "drivers",
       ["Driver #", "First name", "Last name", "CDL #", "CDL state"],
       [
         ["D-501", "Ana", "Ruiz", "A1", "IL"],
         ["D-502", "Bo", "Lee", "a-1", "il"],
-        ["D-503", "Cy", "Park", "", ""],
-        ["D-504", "Park", "Cy", "", ""],
+        ["D-503", "John", "Smith", "", ""],
+        ["D-504", "Smith", "John", "", ""],
       ],
       records,
     );
     expect(p.rows.map((r) => [r.label, r.conflict?.key ?? null])).toEqual([
       ["conflict", "CDL number and state"],
       ["conflict", "CDL number and state"],
-      ["conflict", "name"],
-      ["conflict", "name"],
+      ["new", null],
+      ["new", null],
     ]);
+    expect(row(p, 4).separate).toEqual({ key: "name", rows: [5], by: "driver number" });
+    expect(row(p, 5).separate).toEqual({ key: "name", rows: [4], by: "driver number" });
+  });
+
+  it("FL-2: a shared name is a conflict when one of the rows has no number or CDL to tell them apart", () => {
+    const p = plan("drivers", ["Driver #", "First name", "Last name"], [["", "John", "Smith"], ["D-504", "John", "Smith"]], records);
+    // The first row has no number (nor CDL): the two cannot be told apart, so both are conflicts.
+    expect(row(p, 2)).toMatchObject({ label: "conflict", conflict: { code: "duplicate_in_file", key: "name", rows: [3] } });
+    expect(row(p, 3)).toMatchObject({ label: "conflict", conflict: { code: "duplicate_in_file", key: "name", rows: [2] } });
+  });
+
+  it("a new driver whose name matches a stored driver with another CDL is New", () => {
+    const sam = driver({ driver_number: "D-105", first_name: "Sam", last_name: "Ito", cdl_number: "S7654321", cdl_state: "IN" });
+    expect(row(plan("drivers", ["Driver #", "CDL #", "CDL state", "First name", "Last name"], [["D-900", "Z9999999", "IN", "Sam", "Ito"]], [ray, sam]), 2)).toMatchObject({ label: "new", recordId: null });
   });
 
   it("a number and a CDL of two different drivers is a conflict", () => {
@@ -289,6 +305,19 @@ describe("customers", () => {
     expect(conflictText(row(p, 3).conflict!)).toBe("Another row of this file has the same name (row 2).");
   });
 
+  it("FL-2: two new customers of one name with different MC numbers are two customers, each noted", () => {
+    const p = plan("customers", ["Name", "MC", "DOT"], [["Twin Freight", "MC-111", ""], ["Twin Freight", "MC-222", ""], ["Other Co", "", "DOT 555"], ["Other Co", "MC-333", ""]], records);
+    expect(labels(p)).toEqual(["new", "new", "new", "new"]);
+    expect(row(p, 2).separate).toEqual({ key: "name", rows: [3], by: "MC number" });
+    // One has only a DOT, the other only an MC: both carry a strong key, so they are kept apart.
+    expect(row(p, 4).separate).toEqual({ key: "name", rows: [5], by: "DOT number" });
+  });
+
+  it("a new customer whose name matches a stored customer with another MC number is New; without MC or DOT it fills", () => {
+    expect(row(plan("customers", ["Name", "MC"], [["Prairie Freight Brokers", "MC-999"]], records), 2)).toMatchObject({ label: "new", recordId: null });
+    expect(row(plan("customers", ["Name", "City"], [["Prairie Freight Brokers", "Peoria"]], records), 2)).toMatchObject({ label: "fill", recordId: prairie.id });
+  });
+
   it("two stored customers of one name, each named by its MC number, are no conflict", () => {
     const a = customer({ name: "Twin Co", mc_number: "111" });
     const b = customer({ name: "Twin Co", mc_number: "222" });
@@ -326,7 +355,7 @@ describe("places", () => {
     expect(row(p, 3).values).toMatchObject({ timezone: "America/Los_Angeles", is_banned: false });
   });
 
-  it("FL-2: name and ZIP, or address and ZIP, repeated on new rows is a conflict", () => {
+  it("FL-2: name and ZIP repeated on new rows is a conflict; one address under two names is two places", () => {
     const p = plan(
       "places",
       ["Name", "Address", "City", "State", "ZIP"],
@@ -335,6 +364,7 @@ describe("places", () => {
         ["dock a", "11 Port Rd", "Newark", "NJ", "7105"],
         ["Dock C", "20 Port Rd", "Newark", "NJ", "07105"],
         ["Dock D", "20 Port Rd", "Newark", "NJ", "07105"],
+        ["", "20 Port Rd", "Newark", "NJ", "07105"],
         ["Dock E", "30 Port Rd", "Newark", "NJ", "07105"],
       ],
       [dc],
@@ -342,9 +372,18 @@ describe("places", () => {
     expect(p.rows.map((r) => [r.label, r.conflict?.key ?? null])).toEqual([
       ["conflict", "name and ZIP"],
       ["conflict", "name and ZIP"],
+      // Dock C and Dock D are told apart by their names; the row without a name is not, so all three clash.
+      ["conflict", "address and ZIP"],
       ["conflict", "address and ZIP"],
       ["conflict", "address and ZIP"],
       ["new", null],
+    ]);
+    expect(row(p, 4).conflict?.rows).toEqual([6]);
+    expect(row(p, 6).conflict?.rows).toEqual([4, 5]);
+    const two = plan("places", ["Name", "Address", "City", "State", "ZIP"], [["Dock C", "20 Port Rd", "Newark", "NJ", "07105"], ["Dock D", "20 Port Rd", "Newark", "NJ", "07105"]], [dc]);
+    expect(two.rows.map((r) => [r.label, r.separate])).toEqual([
+      ["new", { key: "address and ZIP", rows: [3], by: "name and ZIP" }],
+      ["new", { key: "address and ZIP", rows: [2], by: "name and ZIP" }],
     ]);
   });
 

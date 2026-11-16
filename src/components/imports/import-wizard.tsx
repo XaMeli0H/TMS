@@ -360,6 +360,7 @@ function Preview({ view, formAction, pending, error }: { view: PreviewView; form
                 r.kept.length > 0 ? `Kept: ${r.kept.join(", ")}` : null,
                 r.conflict,
                 ...r.errors,
+                r.note,
                 r.unknownId,
               ].filter((x): x is string => !!x);
               // A row the filter leaves out stays in the form (hidden), so its tick still counts.

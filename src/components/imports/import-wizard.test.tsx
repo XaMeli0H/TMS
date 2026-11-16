@@ -20,6 +20,7 @@ const row = (n: number, label: RowView["label"], over: Partial<RowView> = {}): R
   kept: [],
   conflict: null,
   unknownId: null,
+  note: null,
   errors: [],
   ...over,
 });

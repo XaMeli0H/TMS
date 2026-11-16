@@ -19,7 +19,12 @@
 //    a conflict for every row that has it: a strong key (unit number, VIN,
 //    MC number…) on any rows; a fallback key (a customer's or a driver's
 //    name, a place's address and ZIP) on rows that would each make a new
-//    record, since the second would then find the first (FL-2).
+//    record and cannot be told apart, i.e. one of them has no strong key at
+//    all (FL-2). Two new rows whose strong keys differ are two records: both
+//    New, each with a note naming the other row.
+//  - A driver's or a customer's name (a `distinct` fallback key) never finds a
+//    stored record whose strong key the row contradicts: driver number D-300
+//    is not the stored D-104 of the same name, it is New.
 //  - Every row goes through the section's form parser (same checks and codes
 //    as the form); its errors are cell errors, all of them at once: a cell
 //    that cannot be read does not hide the form's errors of the others (FL-4).
@@ -82,6 +87,8 @@ export interface PlannedRow {
   conflict: Conflict | null;
   /** The row's Record ID was not a live record of this room and was ignored. */
   unknownId: boolean;
+  /** New rows that share a fallback key with this one but differ in a strong key: kept as separate records (`key`: the shared key, `by`: the strong key that differs). */
+  separate: { key: string; rows: number[]; by: string } | null;
   errors: CellError[];
   /** New: every value of the form; fill and update: the changed fields only. */
   values: Record<string, unknown> | null;
@@ -215,13 +222,19 @@ const keyValue = (k: MatchKey, input: Record<string, string>) =>
     .filter(Boolean)
     .join(" ");
 
+/** A stored record's strong key `k`, normalised, or null. */
+const recordKey = (k: MatchKey, r: StoredRecord) => k.of((f) => formString(r[f]));
+
 /** The record a row's keys find (no Record ID). */
 function resolveByKeys(def: SectionDef, keys: Map<string, string>, index: KeyIndex, input: Record<string, string>): Resolution {
   const hits: { key: MatchKey; live: StoredRecord[]; archived: StoredRecord[] }[] = [];
+  const strongOfRow = def.keys.filter((k) => k.strong && keys.has(k.name));
+  // A distinct fallback key (a name) skips records whose strong key the row contradicts.
+  const compatible = (k: MatchKey, r: StoredRecord) => !k.distinct || strongOfRow.every((sk) => recordKey(sk, r) === null || recordKey(sk, r) === keys.get(sk.name));
   const consult = (k: MatchKey) => {
     const v = keys.get(k.name);
     if (v === undefined) return;
-    const all = index.get(k.name)?.get(v) ?? [];
+    const all = (index.get(k.name)?.get(v) ?? []).filter((r) => k.strong || compatible(k, r));
     hits.push({ key: k, live: all.filter((r) => r.archived_at === null), archived: all.filter((r) => r.archived_at !== null) });
   };
   for (const k of def.keys) if (k.strong) consult(k);
@@ -274,8 +287,10 @@ export function planImport(table: ImportTable, records: readonly StoredRecord[],
     return resolveByKeys(def, r.keys, index, r.input);
   });
 
-  // Keys repeated on two rows of the file (FL-2): a strong key on any rows, a
-  // fallback key on rows that would each make a new record.
+  // Keys repeated on two rows of the file (FL-2): a strong key on any rows; a
+  // fallback key on rows that would each make a new record, when one of the
+  // two has no strong key (they cannot be told apart). Rows whose strong keys
+  // differ are separate records, each noted.
   const counts = (i: number, k: MatchKey) => k.strong || "none" in resolved[i];
   const seen = new Map<string, number[]>();
   read.forEach((r, i) => {
@@ -283,15 +298,31 @@ export function planImport(table: ImportTable, records: readonly StoredRecord[],
       const v = r.keys.get(k.name);
       if (v === undefined || !counts(i, k)) continue;
       const tag = `${k.name}=${v}`;
-      seen.set(tag, [...(seen.get(tag) ?? []), r.row.rowNumber]);
+      seen.set(tag, [...(seen.get(tag) ?? []), i]);
     }
   });
-  const repeated = (r: (typeof read)[number], i: number): { key: MatchKey; rows: number[] } | null => {
+  const strongKeys = def.keys.filter((k) => k.strong);
+  const hasStrong = (j: number) => strongKeys.some((k) => read[j].keys.has(k.name));
+  /** The strong key two rows both carry with different values (else the first one either carries). */
+  const differingKey = (a: number, b: number) =>
+    strongKeys.find((k) => read[a].keys.has(k.name) && read[b].keys.has(k.name) && read[a].keys.get(k.name) !== read[b].keys.get(k.name)) ?? strongKeys.find((k) => read[a].keys.has(k.name)) ?? strongKeys[0];
+  const repeated = (i: number): { key: MatchKey; rows: number[] } | null => {
+    const r = read[i];
     for (const k of def.keys) {
       const v = r.keys.get(k.name);
       if (v === undefined || !counts(i, k)) continue;
-      const rows = (seen.get(`${k.name}=${v}`) ?? []).filter((n) => n !== r.row.rowNumber);
-      if (rows.length > 0) return { key: k, rows };
+      const others = (seen.get(`${k.name}=${v}`) ?? []).filter((j) => j !== i && (k.strong || !hasStrong(i) || !hasStrong(j)));
+      if (others.length > 0) return { key: k, rows: others.map((j) => read[j].row.rowNumber) };
+    }
+    return null;
+  };
+  const separateFrom = (i: number): PlannedRow["separate"] => {
+    const r = read[i];
+    for (const k of def.keys) {
+      const v = r.keys.get(k.name);
+      if (k.strong || v === undefined || !counts(i, k)) continue;
+      const others = (seen.get(`${k.name}=${v}`) ?? []).filter((j) => j !== i);
+      if (others.length > 0) return { key: k.label, rows: others.map((j) => read[j].row.rowNumber), by: differingKey(i, others[0]).label };
     }
     return null;
   };
@@ -320,6 +351,7 @@ export function planImport(table: ImportTable, records: readonly StoredRecord[],
       kept: [],
       conflict: null,
       unknownId: r.unknownId,
+      separate: null,
       errors: [],
       values: null,
       expectedUpdatedAt: target?.updated_at ?? null,
@@ -331,7 +363,7 @@ export function planImport(table: ImportTable, records: readonly StoredRecord[],
       const more = p.ok ? [] : parseErrors(p.fieldErrors, r.text, target ? base : def.defaults).filter((e) => !r.errors.some((x) => x.field === e.field));
       return { ...out, errors: [...r.errors, ...more].sort(byField) };
     }
-    const dup = repeated(r, i);
+    const dup = repeated(i);
     if (dup) return { ...out, label: "conflict", conflict: { code: "duplicate_in_file", key: dup.key.label, rows: dup.rows } };
     if ("conflict" in res) return { ...out, label: "conflict", conflict: res.conflict, recordId: null, expectedUpdatedAt: null };
     const others = target ? (targetRows.get(target.id) ?? []).filter((n) => n !== r.row.rowNumber) : [];
@@ -340,7 +372,7 @@ export function planImport(table: ImportTable, records: readonly StoredRecord[],
     if (!target) {
       const p = def.parse({ ...def.defaults, ...r.input }, today);
       if (!p.ok) return { ...out, errors: parseErrors(p.fieldErrors, r.text, def.defaults).sort(byField) };
-      return { ...out, label: "new", changed: Object.keys(r.input), values: p.value };
+      return { ...out, label: "new", changed: Object.keys(r.input), values: p.value, separate: separateFrom(i) };
     }
 
     const same = sameKeySpelling(def, r.input, base);

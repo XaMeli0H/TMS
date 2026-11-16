@@ -22,7 +22,15 @@ export interface RowView {
   conflict: string | null;
   /** The note of a Record ID that is not a record of this company (UNKNOWN_ID_NOTE), or null. */
   unknownId: string | null;
+  /** "Same name as row 5; kept as a separate record because the driver number differs.", or null. */
+  note: string | null;
   errors: string[];
+}
+
+/** The note of a new row that shares a name (or address) with other new rows but differs in a strong key. */
+export function separateNote(s: NonNullable<PlannedRow["separate"]>): string {
+  const rows = `row${s.rows.length === 1 ? "" : "s"} ${s.rows.slice(0, 5).join(", ")}${s.rows.length > 5 ? "…" : ""}`;
+  return `Same ${s.key} as ${rows}; kept as a separate record because the ${s.by} differs.`;
 }
 
 /** A row whose Record ID was malformed or another company's (FL-13). */
@@ -97,6 +105,7 @@ export function previewView(plan: Plan, table: ImportTable, run: { id: string; f
     kept: r.kept.map(label),
     conflict: r.conflict ? conflictText(r.conflict) : null,
     unknownId: r.unknownId ? UNKNOWN_ID_NOTE : null,
+    note: r.separate ? separateNote(r.separate) : null,
     errors: r.errors.map((e) => `${label(e.field)}: ${cellErrorMessage(s, e.field, e.code)}`),
   }));
   const all = plan.rows.flatMap((r) => r.errors.map((e) => ({ row: r.rowNumber, field: e.field, label: label(e.field), value: e.value, message: cellErrorMessage(s, e.field, e.code) })));

@@ -1,4 +1,4 @@
-import { cellErrorMessage, countOutcomes, countsText, UNKNOWN_ID_NOTE } from "./view";
+import { cellErrorMessage, countOutcomes, countsText, separateNote, UNKNOWN_ID_NOTE } from "./view";
 
 describe("countsText", () => {
   it("FL-10: names what happened to every row, zeros left out, no inflated skipped", () => {
@@ -29,6 +29,10 @@ describe("cellErrorMessage", () => {
     expect(cellErrorMessage("customers", "payment_terms_days", "invalid")).toBe("Use a number of days from 0 to 180, for example Net 30, or Due on receipt.");
     expect(cellErrorMessage("trucks", "vin", "invalid_vin")).not.toMatch(/Check this value/);
     expect(cellErrorMessage("drivers", "cdl_expires_on", "import_two_digit_year")).toBe("Use a 4-digit year, for example 01/15/2031.");
+  });
+
+  it("the note of a new row kept apart from another of the same name", () => {
+    expect(separateNote({ key: "name", rows: [5], by: "driver number" })).toBe("Same name as row 5; kept as a separate record because the driver number differs.");
   });
 
   it("the note of a foreign Record ID", () => {
