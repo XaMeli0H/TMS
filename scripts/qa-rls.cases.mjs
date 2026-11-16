@@ -230,6 +230,11 @@ export const CASES = [
   { table: "unit_expenses", module: null, custom: expensesCase, sweep: true },
   { table: "stats_expenses, stats_expenses_monthly, report_truck_costs", module: null, custom: expenseReportsCase },
   // ── end Truck expenses ──
+  // ── Imports (Phase 12): the journal, the snapshots and the bucket "imports". Runs before snapshots, so sweep()
+  // (reverse order) empties snapshots first. `module: null`: the cases set member A's rights themselves.
+  { table: "import_runs", module: null, custom: importRunsCase, sweep: true },
+  { table: "import_row_snapshots", module: null, custom: importSnapshotsCase, sweep: true },
+  // ── end Imports ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -7971,3 +7976,105 @@ function rows0(list, n) {
   if (list.length !== n) throw new Error(`expected ${n} rows, got ${list.length}`);
 }
 // ── end Truck expenses ──
+
+// ── Imports (Phase 12) ──────────────────────────────────────────────────────
+// No client writes the journal, the snapshots or the bucket: the server does,
+// with the service key, after the action's guard. A client reads a run of its
+// room only with the edit right of the run's section; snapshots and objects
+// are never readable by a client.
+
+const imTrailerRun = (org, over = {}) => {
+  const id = randomUUID();
+  return { id, organization_id: org, section: "trailers", status: "previewed", file_name: "qa-trailers.csv", file_path: `${org}/${id}/qa-trailers.csv`, file_kind: "csv", file_size_bytes: 42, created_by_name: "QA", ...over };
+};
+
+async function importRunsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none } = ctx.expect;
+  const T = "import_runs";
+  const runA = imTrailerRun(A);
+  const runB = imTrailerRun(B);
+  loadMust(await svc.from(T).insert([runA, runB]).select("id"), "runs");
+  try {
+    await check("a run is read in its room with the edit right of its section only", async () => {
+      rows(await u.ownerA.db.from(T).select("id").eq("organization_id", A).eq("id", runA.id), 1);
+      await setMemberAAccess(ctx, { trailers: "view" });
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 0);
+      await setMemberAAccess(ctx, { trucks: "edit", drivers: "edit" });
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 0);
+      await setMemberAAccess(ctx, { trailers: "edit" });
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A).eq("id", runA.id), 1);
+      rows(await u.memberA.db.from(T).select("id").eq("id", runB.id), 0);
+      rows(await u.ownerB.db.from(T).select("id").eq("id", runA.id), 0);
+      none(await anon.from(T).select("id"));
+    });
+    await check("no client inserts, updates or deletes a run, not even the owner or with the section's edit right", async () => {
+      await setMemberAAccess(ctx, { trailers: "edit" });
+      for (const db of [u.ownerA.db, u.memberA.db, u.adminA.db]) {
+        denied(await db.from(T).insert(imTrailerRun(A)));
+        denied(await db.from(T).update({ status: "undone" }).eq("id", runA.id));
+        denied(await db.from(T).delete().eq("id", runA.id));
+      }
+      const still = loadMust(await svc.from(T).select("status").eq("id", runA.id).single(), "run");
+      if (still.status !== "previewed") throw new Error(`run changed to ${still.status}`);
+    });
+    await check("a run cannot move to another room, a path outside its room is refused", async () => {
+      if (!(await svc.from(T).update({ organization_id: B }).eq("id", runA.id)).error) throw new Error("moved to room B");
+      const bad = imTrailerRun(A);
+      denied(await svc.from(T).insert({ ...bad, file_path: `${B}/${bad.id}/x.csv` }), ["23514"]);
+      denied(await svc.from(T).insert(imTrailerRun(A, { status: "applied" })), ["23514"]);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+}
+
+async function importSnapshotsCase(ctx) {
+  const { svc, anon, A, u, check } = ctx;
+  const { denied, none } = ctx.expect;
+  const T = "import_row_snapshots";
+  const run = imTrailerRun(A, { status: "applied", applied_at: new Date().toISOString() });
+  loadMust(await svc.from("import_runs").insert(run).select("id"), "run");
+  loadMust(await svc.from(T).insert({ organization_id: A, run_id: run.id, row_number: 2, action: "filled", before: { notes: null }, changed_fields: ["notes"] }).select("id"), "snapshot");
+  const path = `${A}/${run.id}/qa-trailers.csv`;
+  const bucket = (db) => db.storage.from("imports");
+  /** A refusal from the storage API: an error with a 4xx status. */
+  const refused = (res) => {
+    if (!res.error) throw new Error(`expected a refusal, got ${JSON.stringify(res.data)}`);
+    const status = Number(res.error.status ?? res.error.statusCode);
+    if (!(status >= 400 && status < 500)) throw new Error(`expected a 4xx refusal, got ${status} ${res.error.message}`);
+  };
+  const up = await bucket(svc).upload(path, new Blob(["Unit,Type\nT-1,Reefer\n"], { type: "text/csv" }), { contentType: "text/csv" });
+  if (up.error) throw new Error(`svc upload: ${up.error.message}`);
+  try {
+    await check("snapshots are never readable or writable by a client, owner and platform admin included", async () => {
+      await setMemberAAccess(ctx, { trailers: "edit" });
+      for (const db of [u.ownerA.db, u.memberA.db, u.adminA.db, u.platform.db]) {
+        denied(await db.from(T).select("id").eq("organization_id", A));
+        denied(await db.from(T).insert({ organization_id: A, run_id: run.id, row_number: 3, action: "created" }));
+        denied(await db.from(T).update({ undo_state: "restored" }).eq("run_id", run.id));
+      }
+      none(await anon.from(T).select("id"));
+    });
+    await check("a snapshot of a created record has no before; it cannot move rooms", async () => {
+      denied(await svc.from(T).insert({ organization_id: A, run_id: run.id, row_number: 4, action: "created", before: {} }), ["23514"]);
+      if (!(await svc.from(T).update({ organization_id: ctx.B }).eq("run_id", run.id)).error) throw new Error("moved to room B");
+    });
+    await check("the bucket imports is private: no client lists, reads or writes it, not even the owner", async () => {
+      const b = await svc.storage.getBucket("imports");
+      if (b.error || b.data.public !== false) throw new Error(`bucket: ${b.error?.message ?? "public"}`);
+      for (const db of [u.ownerA.db, u.memberA.db, u.adminA.db, u.platform.db, u.ownerB.db]) {
+        const listed = await bucket(db).list(`${A}/${run.id}`);
+        if (!listed.error && listed.data.length !== 0) throw new Error("a client listed import files");
+        refused(await bucket(db).download(path));
+        refused(await bucket(db).upload(`${A}/${run.id}/other.csv`, new Blob(["x"], { type: "text/csv" }), { contentType: "text/csv" }));
+      }
+      refused(await bucket(anon).download(path));
+      const pub = await fetch(bucket(anon).getPublicUrl(path).data.publicUrl);
+      if (pub.ok) throw new Error(`public URL answered ${pub.status}`);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    await bucket(svc).remove([path]);
+  }
+}

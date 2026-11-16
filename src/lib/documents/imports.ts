@@ -1,0 +1,234 @@
+import "server-only";
+import { isImportPathFor } from "@/lib/imports/upload";
+import type { ImportSection } from "@/lib/imports/sections";
+import { FILE_DAYS } from "@/lib/imports/undo";
+import { createAdminClient } from "@/lib/supabase/admin";
+import type { ImportResultCounts, ImportResultRow, ImportRun, ImportUndoResult } from "@/types/database";
+
+// The service-key side of Import (Phase 12): the journal (import_runs), the
+// snapshots undo needs (import_row_snapshots) and the uploaded file (bucket
+// "imports"). No client may write any of it, and snapshots and files are
+// never readable by clients (migration 0018). Every function here runs after
+// the calling action's own guard (src/lib/actions/imports.ts), takes the
+// session's room and works only on rows and objects of that room: each query
+// filters organization_id, each object name is checked against the room and
+// the run. The service client never leaves this file. Allowed to import
+// createAdminClient by AGENTS.md (src/lib/documents/).
+
+/** How long a signed URL to the uploaded file is valid (a minute, as the load documents). */
+const VIEW_URL_SECONDS = 60;
+
+const log = (what: string, e: { message?: string } | null | undefined) => console.error(`[imports] ${what} failed:`, e?.message ?? "unknown");
+
+/** The run `runId` of the room, or null (missing, another room's, or a failed read: logged). */
+export async function getImportRun(organizationId: string, runId: string): Promise<ImportRun | null> {
+  const { data, error } = await createAdminClient().from("import_runs").select("*").eq("organization_id", organizationId).eq("id", runId).maybeSingle();
+  if (error) log("read run", error);
+  return (data as ImportRun | null) ?? null;
+}
+
+/** Opens a run for an upload that is about to happen; false when the row could not be written. */
+export async function createImportRun(
+  organizationId: string,
+  run: { id: string; path: string; name: string; kind: "xlsx" | "csv"; size: number; userId: string; userName: string },
+): Promise<boolean> {
+  if (!isImportPathFor(run.path, organizationId, run.id)) return false;
+  const { error } = await createAdminClient()
+    .from("import_runs")
+    .insert({
+      id: run.id,
+      organization_id: organizationId,
+      file_name: run.name,
+      file_path: run.path,
+      file_kind: run.kind,
+      file_size_bytes: run.size,
+      created_by: run.userId,
+      created_by_name: run.userName.slice(0, 200),
+    });
+  if (error) log("create run", error);
+  return !error;
+}
+
+/** A one-time upload URL for the run's object, or null. */
+export async function signImportUpload(organizationId: string, runId: string, path: string): Promise<{ signedUrl: string } | null> {
+  if (!isImportPathFor(path, organizationId, runId)) return null;
+  const { data, error } = await createAdminClient().storage.from("imports").createSignedUploadUrl(path);
+  if (error || !data) {
+    log("sign upload", error);
+    return null;
+  }
+  return { signedUrl: data.signedUrl };
+}
+
+/** The bytes of the run's uploaded file, or null when it is missing (never uploaded, removed) or over `maxBytes`. */
+export async function downloadImportFile(organizationId: string, run: Pick<ImportRun, "id" | "file_path" | "file_removed_at">, maxBytes: number): Promise<Uint8Array | null> {
+  if (run.file_removed_at !== null || !isImportPathFor(run.file_path, organizationId, run.id)) return null;
+  const { data, error } = await createAdminClient().storage.from("imports").download(run.file_path);
+  if (error || !data) {
+    log("download", error);
+    return null;
+  }
+  if (data.size > maxBytes) return null;
+  return new Uint8Array(await data.arrayBuffer());
+}
+
+/** A signed URL (a minute) to the run's uploaded file, or null. */
+export async function signImportFile(organizationId: string, run: Pick<ImportRun, "id" | "file_path" | "file_removed_at" | "file_name">): Promise<string | null> {
+  if (run.file_removed_at !== null || !isImportPathFor(run.file_path, organizationId, run.id)) return null;
+  const { data, error } = await createAdminClient().storage.from("imports").createSignedUrl(run.file_path, VIEW_URL_SECONDS, { download: run.file_name });
+  if (error || !data) {
+    log("sign file", error);
+    return null;
+  }
+  return data.signedUrl;
+}
+
+/** Records what the preview found: the section and the number of rows. False when the run is no longer open for a preview. */
+export async function markImportPreviewed(organizationId: string, runId: string, section: ImportSection, rowCount: number): Promise<boolean> {
+  const { data, error } = await createAdminClient()
+    .from("import_runs")
+    .update({ section, status: "previewed", row_count: rowCount })
+    .eq("organization_id", organizationId)
+    .eq("id", runId)
+    .in("status", ["uploaded", "previewed"])
+    .select("id");
+  if (error) log("mark previewed", error);
+  return !error && (data ?? []).length === 1;
+}
+
+/** Claims a previewed run for its one apply (status applied); false when another apply took it first. */
+export async function claimImportApply(organizationId: string, runId: string, section: ImportSection): Promise<boolean> {
+  const { data, error } = await createAdminClient()
+    .from("import_runs")
+    .update({ status: "applied", applied_at: new Date().toISOString() })
+    .eq("organization_id", organizationId)
+    .eq("id", runId)
+    .eq("section", section)
+    .eq("status", "previewed")
+    .select("id");
+  if (error) log("claim apply", error);
+  return !error && (data ?? []).length === 1;
+}
+
+/** The apply's result per row and in total. */
+export async function finishImportApply(organizationId: string, runId: string, counts: ImportResultCounts, rows: ImportResultRow[]): Promise<void> {
+  const { error } = await createAdminClient().from("import_runs").update({ result_counts: counts, result_rows: rows }).eq("organization_id", organizationId).eq("id", runId);
+  if (error) log("finish apply", error);
+}
+
+/** Claims an applied run for its one undo (status undone); false when it is not applied or another undo took it first. */
+export async function claimImportUndo(organizationId: string, runId: string, userId: string): Promise<boolean> {
+  const { data, error } = await createAdminClient()
+    .from("import_runs")
+    .update({ status: "undone", undone_at: new Date().toISOString(), undone_by: userId })
+    .eq("organization_id", organizationId)
+    .eq("id", runId)
+    .eq("status", "applied")
+    .select("id");
+  if (error) log("claim undo", error);
+  return !error && (data ?? []).length === 1;
+}
+
+export async function finishImportUndo(organizationId: string, runId: string, result: ImportUndoResult): Promise<void> {
+  const { error } = await createAdminClient().from("import_runs").update({ undo_result: result }).eq("organization_id", organizationId).eq("id", runId);
+  if (error) log("finish undo", error);
+}
+
+// ── Snapshots ──
+
+export type SnapshotRow = {
+  id: string;
+  organization_id: string;
+  run_id: string;
+  row_number: number;
+  record_id: string | null;
+  action: "created" | "filled" | "updated";
+  before: Record<string, unknown> | null;
+  changed_fields: string[];
+  state: "pending" | "written" | "failed";
+  after_updated_at: string | null;
+  undo_state: "restored" | "archived" | "changed_since" | "failed" | null;
+  undone_at: string | null;
+};
+
+/**
+ * Saves snapshots (insert or replace by id), each bound to the room: written
+ * before the records they describe (state pending), and again after the
+ * writes with the outcome. Throws on failure: an apply must not write a
+ * record whose "before" was not kept.
+ */
+export async function saveSnapshots(organizationId: string, rows: SnapshotRow[]): Promise<void> {
+  if (rows.length === 0) return;
+  if (rows.some((r) => r.organization_id !== organizationId)) throw new Error("[imports] snapshot of another room");
+  const { error } = await createAdminClient().from("import_row_snapshots").upsert(rows, { onConflict: "id" });
+  if (error) throw new Error(`[imports] save snapshots failed: ${error.message}`);
+}
+
+/** Every snapshot of the run, in row order (paged). */
+export async function readSnapshots(organizationId: string, runId: string): Promise<SnapshotRow[]> {
+  const admin = createAdminClient();
+  const out: SnapshotRow[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await admin
+      .from("import_row_snapshots")
+      .select("*")
+      .eq("organization_id", organizationId)
+      .eq("run_id", runId)
+      .order("row_number")
+      .order("id")
+      .range(from, from + 999);
+    if (error) throw new Error(`[imports] read snapshots failed: ${error.message}`);
+    const rows = (data ?? []) as SnapshotRow[];
+    out.push(...rows);
+    if (rows.length < 1000) return out;
+  }
+}
+
+// ── Files older than FILE_DAYS ──
+
+/** How many old files one sweep removes at most. */
+export const FILE_SWEEP_BATCH = 20;
+
+/**
+ * Removes the room's uploaded files older than FILE_DAYS (the design: 90
+ * days), at most FILE_SWEEP_BATCH, and marks their runs. Run when the room
+ * uploads again. Never throws; returns how many were removed.
+ */
+export async function sweepOldImportFiles(organizationId: string, now: Date = new Date()): Promise<number> {
+  try {
+    const admin = createAdminClient();
+    const before = new Date(now.getTime() - FILE_DAYS * 86_400_000).toISOString();
+    const { data, error } = await admin
+      .from("import_runs")
+      .select("id, file_path")
+      .eq("organization_id", organizationId)
+      .is("file_removed_at", null)
+      .lt("created_at", before)
+      .order("created_at")
+      .limit(FILE_SWEEP_BATCH);
+    if (error) {
+      log("sweep read", error);
+      return 0;
+    }
+    const runs = ((data ?? []) as { id: string; file_path: string }[]).filter((r) => isImportPathFor(r.file_path, organizationId, r.id));
+    if (runs.length === 0) return 0;
+    const removed = await admin.storage.from("imports").remove(runs.map((r) => r.file_path));
+    if (removed.error) {
+      log("sweep remove", removed.error);
+      return 0;
+    }
+    const marked = await admin
+      .from("import_runs")
+      .update({ file_removed_at: now.toISOString() })
+      .eq("organization_id", organizationId)
+      .in(
+        "id",
+        runs.map((r) => r.id),
+      );
+    if (marked.error) log("sweep mark", marked.error);
+    return runs.length;
+  } catch (e) {
+    log("sweep", e instanceof Error ? e : null);
+    return 0;
+  }
+}

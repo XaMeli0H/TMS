@@ -286,6 +286,19 @@ const MESSAGES: Record<string, string> = {
   expense_archived: "This expense was archived.",
   // invalid_choice, invalid_date, invalid_money, invalid_state, invalid_miles, out_of_range, too_long, stale_record, not_found: defined above.
   // ── end Truck expenses ──
+  // ── Imports (Phase 12): src/lib/actions/imports.ts, src/lib/imports/ ──
+  import_file_type: "Upload an Excel (.xlsx) or CSV file.",
+  import_file_too_large: "The file is over 5 MB. Split it and upload the parts.",
+  import_file_unreadable: "We could not read this file. Save it as .xlsx or CSV and try again.",
+  import_file_missing: "The uploaded file is gone. Upload it again.",
+  import_empty: "The file has no header row or no rows to import.",
+  import_too_many_rows: "The file has more than 5,000 rows. Split it and upload the parts.",
+  import_section_unknown: "We could not tell what this file holds. Choose a section.",
+  import_section_forbidden: "You can't import into this section.",
+  import_run_gone: "This upload is no longer open. Upload the file again.",
+  import_already_applied: "This upload was already applied. See the import history.",
+  import_undo_closed: "Undo is open for 30 days after an import.",
+  // ── end Imports ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

@@ -122,6 +122,10 @@ const ROOM_TABLES = new Set<string>([
   "unit_expenses",
   "unit_expense_list",
   // ── end Truck expenses ──
+  // ── Imports (Phase 12) ──
+  "import_runs",
+  "import_row_snapshots",
+  // ── end Imports ──
 ]);
 
 /** Database functions that act in one room: their room argument (p_org or p_organization_id) must be passed. Each module adds its own. */
@@ -251,6 +255,8 @@ const FILE_EXEMPT: Record<string, Record<string, string>> = {
 const DYNAMIC_ALLOW: Record<string, string> = {
   "src/lib/masterdata/run-list.ts": "src/lib/masterdata/run-list.test.ts",
   "src/lib/masterdata/mutate.ts": "src/lib/masterdata/mutate.test.ts",
+  // Phase 12: Import reads the section's table (trucks, trailers, drivers, customers or places) by its EntityTable.
+  "src/lib/imports/records.ts": "src/lib/imports/records.test.ts",
 };
 
 /** src/lib/telematics/testing/ holds the sync tests' in-memory service client, never imported by app code. */

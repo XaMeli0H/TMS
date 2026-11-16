@@ -64,6 +64,17 @@ const EXTRA_PURE = [
   "src/lib/payroll/csv.ts",
   "src/lib/payroll/db-errors.ts",
   // ── end Payroll ──
+  // ── Imports (Phase 12): the wizard and the menu import these; workbook.ts, records.ts, service.ts and queries.ts are server only.
+  "src/lib/imports/sections.ts",
+  "src/lib/imports/fields.ts",
+  "src/lib/imports/values.ts",
+  "src/lib/imports/csv.ts",
+  "src/lib/imports/table.ts",
+  "src/lib/imports/match.ts",
+  "src/lib/imports/undo.ts",
+  "src/lib/imports/upload.ts",
+  "src/lib/imports/view.ts",
+  // ── end Imports ──
 ];
 /** Files of src/lib/loads that are server-only by design. */
 const LOADS_SERVER_ONLY = new Set(["queries.ts", "totals.ts"]);

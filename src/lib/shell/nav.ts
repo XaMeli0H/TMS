@@ -2,11 +2,12 @@
 import type { IconName } from "@/components/ui/icon";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import type { SessionContext } from "@/lib/auth/session";
+import { importSectionsFor } from "@/lib/imports/sections";
 import { MODULES, type ModuleDef, type ModuleKey } from "@/lib/rights/modules";
 import { parseNavMode } from "./choices";
 
 export interface NavItem {
-  key: ModuleKey | "platform" | "settings" | "documents" | "planner";
+  key: ModuleKey | "platform" | "settings" | "documents" | "planner" | "import";
   label: string;
   href: string;
   icon: IconName;
@@ -33,12 +34,16 @@ const DOCUMENTS_ITEM: NavItem = { key: "documents", label: "Unconfirmed uploads"
 /** Phase 9: the Planner board, right under Live map, for the same people (it belongs to the dispatch module; its page asks the same right). */
 const PLANNER_ITEM: NavItem = { key: "planner", label: "Planner", href: "/planner", icon: "cal" };
 
+/** Phase 12: Import, in the Settings group after Settings, for a session that may import at least one section (edit on trucks, trailers, drivers, customers or places). */
+const IMPORT_ITEM: NavItem = { key: "import", label: "Import", href: "/import", icon: "upload" };
+
 /**
  * Only modules that are built, enabled in the active room and accessible to
  * the session; no placeholder items (spec 5.3). Under Loads, "Unconfirmed
  * uploads" for a session with accounting view too (its page asks the same);
  * under Live map, "Planner" (Phase 9: the same dispatch module and right).
- * A "Platform" group for platform admins; "Settings" always, last. `modules`
+ * A "Platform" group for platform admins; "Settings" always, last, with
+ * "Import" under it for whoever may import a section (importSectionsFor). `modules`
  * defaults to the real catalogue; tests pass their own.
  */
 export function navFor(s: SessionContext, modules: readonly ModuleDef[] = MODULES): NavGroup[] {
@@ -61,7 +66,8 @@ export function navFor(s: SessionContext, modules: readonly ModuleDef[] = MODULE
   if (s.isPlatformAdmin) {
     groups.push({ key: "platform", label: "Platform", items: [{ key: "platform", label: "Rooms", href: "/platform/rooms", icon: "building" }] });
   }
-  groups.push({ key: "settings", label: "Settings", items: [{ key: "settings", label: "Settings", href: "/settings/profile", icon: "settings" }] });
+  const settings: NavItem = { key: "settings", label: "Settings", href: "/settings/profile", icon: "settings" };
+  groups.push({ key: "settings", label: "Settings", items: importSectionsFor(s).length > 0 ? [settings, IMPORT_ITEM] : [settings] });
   return groups;
 }
 
