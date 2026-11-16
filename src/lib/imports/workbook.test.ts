@@ -2,7 +2,7 @@ import ExcelJS from "exceljs";
 import { customer, driver, place, trailer, truck } from "./fixtures/records";
 import { planImport, type StoredRecord } from "./match";
 import { IMPORT_SECTIONS, type ImportSection } from "./sections";
-import { buildTable, MARKER_SHEET } from "./table";
+import { buildTable, MARKER_SHEET, MAX_ROWS } from "./table";
 import { buildSectionWorkbook, EMPTY_ROWS, rawCellOf, readImportFile } from "./workbook";
 
 // The downloaded file and the reader (Phase 12): what we write reads back as
@@ -131,5 +131,30 @@ describe("reading files", () => {
       ["Unit", "Make"],
       ["1031", "Volvo"],
     ]);
+  });
+
+  it("refuses a workbook whose zip declares a huge entry before exceljs unzips it", async () => {
+    const xlsx = new Uint8Array(await buildSectionWorkbook("trucks", []));
+    // The first central directory header's uncompressed size, raised to 1 GB.
+    const view = new DataView(xlsx.buffer, xlsx.byteOffset, xlsx.byteLength);
+    let cdh = -1;
+    for (let i = 0; i + 4 <= xlsx.length; i++) {
+      if (view.getUint32(i, true) === 0x02014b50) {
+        cdh = i;
+        break;
+      }
+    }
+    expect(cdh).toBeGreaterThan(0);
+    view.setUint32(cdh + 24, 1024 * 1024 * 1024, true);
+    expect(await readImportFile("xlsx", xlsx)).toEqual({ ok: false, code: "import_file_unreadable" });
+  });
+
+  it("refuses a sheet whose last row is far below the limit's end even when few rows hold values", async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("Trucks");
+    ws.addRow(["Unit number", "VIN"]);
+    ws.getCell(MAX_ROWS + 2 + EMPTY_ROWS + 1001, 1).value = "far away";
+    expect(ws.actualRowCount).toBe(2);
+    expect(await readImportFile("xlsx", new Uint8Array(await wb.xlsx.writeBuffer()))).toEqual({ ok: false, code: "import_too_many_rows" });
   });
 });

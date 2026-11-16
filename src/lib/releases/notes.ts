@@ -22,9 +22,17 @@ export const RELEASES: readonly Release[] = [
   {
     id: "2026-11-17.1",
     date: "2026-11-17",
-    title: "Password and live map menu",
+    title: "Passwords, email links, live map, time zone and import",
     items: [
       "You can change your password in Settings › Profile.",
+      "The sign-in page has \"Forgot password?\": it emails you a link to set a new password.",
+      "Invitations and access resets now arrive by email.",
+      "The live map shows trucks by license plate.",
+      "When there are no active loads, the live map opens on All trucks.",
+      "The live map has a Satellite view.",
+      "New vehicles from Samsara can be added automatically: turn it on in Settings › Telematics.",
+      "Choose the time zone your times are shown in from the top bar.",
+      "Import trucks, trailers, drivers, customers and places from Excel or CSV: open Import in the menu.",
       "The menu no longer folds by itself when you open the live map.",
     ],
   },

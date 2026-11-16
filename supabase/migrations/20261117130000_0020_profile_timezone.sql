@@ -27,7 +27,8 @@ alter table public.profiles
 grant update (timezone) on table public.profiles to authenticated;
 
 -- Self-check: the column is nullable with no default, and only the expected
--- columns of profiles are writable by clients.
+-- columns of profiles are writable by clients (release_seen comes from 0019,
+-- which applies first).
 do $$
 begin
   if (select c.is_nullable from information_schema.columns c
@@ -39,7 +40,7 @@ begin
   if (select pg_catalog.string_agg(p.column_name, ',' order by p.column_name)
         from information_schema.column_privileges p
        where p.table_schema = 'public' and p.table_name = 'profiles'
-         and p.grantee = 'authenticated' and p.privilege_type = 'UPDATE') <> 'full_name,theme,timezone' then
+         and p.grantee = 'authenticated' and p.privilege_type = 'UPDATE') <> 'full_name,release_seen,theme,timezone' then
     raise exception '0020: unexpected update grants on profiles';
   end if;
 end $$;

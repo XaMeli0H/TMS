@@ -5,6 +5,7 @@ import { exportCell, isTextColumn, RECORD_ID_KEY, RECORD_ID_LABEL, SECTION_DEFS,
 import { isImportSection, type ImportSection } from "./sections";
 import { MARKER_SHEET, MARKER_TAG, MARKER_VERSION, MAX_ROWS, type FileGrid } from "./table";
 import type { RawCell } from "./values";
+import { checkZipSize } from "./zip-size";
 
 // The spreadsheet side of Import (Phase 12), on the server only: exceljs
 // never reaches the browser (the design's dependency rule). Writing: the
@@ -86,8 +87,13 @@ function markerOf(wb: ExcelJS.Workbook): ImportSection | null {
   return isImportSection(section) ? section : null;
 }
 
+/** The most rows an xlsx data sheet may have: headers, the key row, MAX_ROWS, the prepared empty rows and a few blank lines. */
+const XLSX_ROW_LIMIT = MAX_ROWS + 2 + EMPTY_ROWS + 1000;
+
 /** The rows of an xlsx file's data sheet (the first sheet that is not the marker). */
 async function readXlsx(bytes: Uint8Array): Promise<ReadResult> {
+  // Before exceljs inflates anything: what the zip declares must stay small (src/lib/imports/zip-size.ts).
+  if (!checkZipSize(bytes).ok) return { ok: false, code: "import_file_unreadable" };
   const wb = new ExcelJS.Workbook();
   try {
     await wb.xlsx.load(Buffer.from(bytes) as unknown as Parameters<typeof wb.xlsx.load>[0]);
@@ -97,10 +103,12 @@ async function readXlsx(bytes: Uint8Array): Promise<ReadResult> {
   const ws = wb.worksheets.find((w) => w.name !== MARKER_SHEET);
   if (!ws) return { ok: false, code: "import_empty" };
   // Headers, the key row and the data, with room for the prepared empty rows and a few blank lines.
-  if (ws.actualRowCount > MAX_ROWS + 2 + EMPTY_ROWS + 1000) return { ok: false, code: "import_too_many_rows" };
+  // rowCount (the last row number) bounds the loop below, so it is capped too, not only the rows with values.
+  if (ws.actualRowCount > XLSX_ROW_LIMIT || ws.rowCount > XLSX_ROW_LIMIT) return { ok: false, code: "import_too_many_rows" };
   const rows: RawCell[][] = [];
   const width = Math.min(ws.columnCount, 200);
-  for (let r = 1; r <= ws.rowCount; r++) {
+  const height = Math.min(ws.rowCount, XLSX_ROW_LIMIT);
+  for (let r = 1; r <= height; r++) {
     const row = ws.getRow(r);
     const line: RawCell[] = [];
     for (let c = 1; c <= width; c++) line.push(rawCellOf(row.getCell(c).value));

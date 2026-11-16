@@ -76,6 +76,8 @@ const EXTRA_PURE = [
   "src/lib/imports/undo.ts",
   "src/lib/imports/upload.ts",
   "src/lib/imports/view.ts",
+  // The declared-size check of an uploaded xlsx (workbook.ts calls it before exceljs unzips anything).
+  "src/lib/imports/zip-size.ts",
   // ── end Imports ──
   // Release notes: the What's new dialog (a client component) and the seed import them.
   "src/lib/releases/notes.ts",
