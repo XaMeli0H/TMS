@@ -5,6 +5,7 @@
 // without a driver, drivers with nothing. They are planned with the room's
 // other loads exactly as the seed step does (loadsForRoom), and the board is
 // built from the plans with the board's own code.
+import { HISTORY_LOADS } from "../../../scripts/seed-data/history";
 import { DEMO_LOADS, planRoom, type SeedFleet } from "../../../scripts/seed-data/loads";
 import { LIVE_LOADS } from "../../../scripts/seed-data/live";
 import { assignmentPeriods, DEMO_MASTER_DATA, type SeedMasterData } from "../../../scripts/seed-data/master-data";
@@ -56,7 +57,7 @@ describe("the planner's demo loads", () => {
   it("are six new references, apart from every other seeded load, with active customers and known places", () => {
     const loads = plannerLoads("2026-11-15");
     expect(loads.map((l) => l.ref)).toEqual(REFS);
-    const others = new Set([...DEMO_LOADS.map((l) => l.ref), ...LIVE_LOADS.map((l) => l.ref)]);
+    const others = new Set([...DEMO_LOADS.map((l) => l.ref), ...HISTORY_LOADS.demo.map((l) => l.ref), ...LIVE_LOADS.map((l) => l.ref)]);
     for (const l of loads) {
       expect(others.has(l.ref), l.ref).toBe(false);
       expect(DEMO_MASTER_DATA.customers.find((c) => c.name === l.customer)?.status, l.ref).toBe("active");
@@ -70,7 +71,7 @@ describe("the planner's demo loads", () => {
   });
 
   it("are the demo room's loads after its own (and only the demo room's)", () => {
-    expect(loadsForRoom("demo", "2026-11-15").map((l) => l.ref)).toEqual([...DEMO_LOADS.map((l) => l.ref), ...REFS]);
+    expect(loadsForRoom("demo", "2026-11-15").map((l) => l.ref)).toEqual([...DEMO_LOADS.map((l) => l.ref), ...HISTORY_LOADS.demo.map((l) => l.ref), ...REFS]);
     expect(loadsForRoom("other", "2026-11-15").some((l) => l.ref.startsWith("PLN-"))).toBe(false);
   });
 });

@@ -89,7 +89,7 @@ test("the owner's indicators for a period are the Delivered tab's sums for the s
   // The default period is this month, and it says so.
   await expect(page.getByRole("navigation", { name: "Period" }).getByRole("link", { name: "This month" })).toHaveAttribute("aria-current", "page");
 
-  // Last 90 days: the seeded deliveries (down to 44 days back) and whatever other specs delivered today.
+  // Last 90 days: the seeded deliveries (the history goes 12 weeks back) and whatever other specs delivered today.
   const today = todayIn(TZ);
   const last90 = presetPeriod("last_90", today);
   await page.getByRole("navigation", { name: "Period" }).getByRole("link", { name: "Last 90 days" }).click();
@@ -191,7 +191,7 @@ test("billing (no Reports right) has no Reports menu item, and the page and its 
 test("another room's loads never reach the numbers: each owner sees exactly their own Delivered tab", async ({ page, browser }) => {
   const last90 = presetPeriod("last_90", todayIn(TZ));
 
-  // The other room: its one seeded delivery (Kestrel Lane Brokerage) and nothing of Demo Carrier.
+  // The other room: its own seeded deliveries (Kestrel Lane Brokerage) and nothing of Demo Carrier.
   const other = await (await browser.newContext()).newPage();
   await signIn(other, "otherOwner");
   await openReports(other, "?period=last_90");

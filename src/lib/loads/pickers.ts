@@ -9,7 +9,7 @@ import { TRUCK_STATUSES } from "@/lib/trucks/model";
 import type { LoadRef } from "@/types/database";
 import { LOAD_STATUSES } from "./model";
 import { paperInSentence } from "@/lib/safety/model"; // Safety (Phase 7)
-import { driverRefusal, placeRefusal, unitRefusal, type Refusal } from "./assign-rules";
+import { driverRefusal, placeRefusal, unitRefusal, type AssignRefusal, type Refusal } from "./assign-rules";
 import type { LoadFormOptions, PlaceOption } from "./types";
 
 /** At most this many options in a picker list (the search functions return 20 too). */
@@ -81,10 +81,14 @@ const PAPER_WORDS: Record<string, string> = {
   registration: "registration",
 };
 
-/** "CDL expired · medical card expired": the known papers in `expired`, in their order; null for none. */
-export function expiredNote(expired: unknown): string | null {
+/**
+ * "CDL expired · medical card expired": the known papers in `expired`, in
+ * their order, except `omit` (the paper a blocked option's reason already
+ * names); null for none.
+ */
+export function expiredNote(expired: unknown, omit: string | null = null): string | null {
   if (!Array.isArray(expired)) return null;
-  const words = expired.filter((k): k is string => typeof k === "string" && Object.hasOwn(PAPER_WORDS, k)).map((k) => `${PAPER_WORDS[k]} expired`);
+  const words = expired.filter((k): k is string => typeof k === "string" && k !== omit && Object.hasOwn(PAPER_WORDS, k)).map((k) => `${PAPER_WORDS[k]} expired`);
   return words.length ? words.join(" · ") : null;
 }
 
@@ -141,21 +145,37 @@ export function customerOption(c: { id: string; name: string; mc_number: string 
   return c.mc_number ? { value: c.id, label, detail: `MC ${c.mc_number}` } : { value: c.id, label };
 }
 
-/** The `blocked` text of an option the server would refuse ("Can't assign: CDL expired"), unless it is `keep` (the load's own). */
-function blockedText(id: string, r: Refusal | null, verb: string, keep: string | null | undefined): { blocked?: string } {
-  return r === null || id === keep ? {} : { blocked: `Can't ${verb}: ${r.reason}` };
+/** The refusal that blocks an option: `r`, unless the option is `keep` (the load's own, never judged). */
+const blocking = (id: string, r: Refusal | null, keep: string | null | undefined): Refusal | null => (r === null || id === keep ? null : r);
+
+/** The `blocked` text of an option the server would refuse ("Can't assign: CDL expired"). */
+function blockedText(r: Refusal | null, verb: string): { blocked?: string } {
+  return r === null ? {} : { blocked: `Can't ${verb}: ${r.reason}` };
 }
 
 /**
- * "Chicago, IL 60607"; a banned place adds " · banned" in the bad tone and is
- * not choosable for a new or moved stop ("Can't use: banned"). `data` is the
- * whole place (time zone, coordinates).
+ * The paper a refusal names ("cdl" for CDL expired): a blocked option leaves
+ * it out of its label, since the reason line under it says it (fix: the
+ * reason was shown twice, "Nolan Prewitt · CDL expired" over "Can't assign:
+ * CDL expired"). Other papers past their date stay in the label.
+ */
+const REFUSED_PAPER: Partial<Record<AssignRefusal, string>> = {
+  driver_cdl_expired: "cdl",
+  driver_medical_card_expired: "medical_card",
+  unit_inspection_expired: "inspection",
+  unit_registration_expired: "registration",
+};
+const refusedPaper = (r: Refusal | null): string | null => (r === null ? null : (REFUSED_PAPER[r.code] ?? null));
+
+/**
+ * "Chicago, IL 60607"; a banned place is in the bad tone and not choosable
+ * for a new or moved stop, with the reason under it ("Can't use: banned"),
+ * said once. `data` is the whole place (time zone, coordinates).
  */
 export function placeOption(p: PlaceOption): ComboOption {
   const line = `${p.city}, ${p.state}${p.zip ? ` ${p.zip}` : ""}`;
-  return p.is_banned
-    ? { value: p.id, label: p.name, detail: `${line} · banned`, tone: "bad", ...blockedText(p.id, placeRefusal(p), "use", null), data: p }
-    : { value: p.id, label: p.name, detail: line, data: p };
+  const r = placeRefusal(p);
+  return r === null ? { value: p.id, label: p.name, detail: line, data: p } : { value: p.id, label: p.name, detail: line, tone: "bad", ...blockedText(r, "use"), data: p };
 }
 
 /**
@@ -165,11 +185,14 @@ export function placeOption(p: PlaceOption): ComboOption {
  * (an unchanged crew is never judged).
  */
 export function driverOption(d: Omit<LoadFormOptions["drivers"][number], "status"> & { status?: string }, keep?: string | null): ComboOption {
+  const r = blocking(d.id, driverRefusal({ status: statusOf(d), expired: field(d, "expired") }), keep);
+  // The reason is said once, under the name: a terminated driver's status and the refused paper leave the label.
+  const status = r?.code === "driver_inactive" ? null : statusNote("driver", statusOf(d));
   return {
     value: d.id,
-    label: marked(d.name, statusNote("driver", statusOf(d)), expiredNote(field(d, "expired")), complianceExpiredNote(field(d, "compliance_expired")) /* Safety */, busyNote(field(d, "busy"))),
+    label: marked(d.name, status, expiredNote(field(d, "expired"), refusedPaper(r)), complianceExpiredNote(field(d, "compliance_expired")) /* Safety */, busyNote(field(d, "busy"))),
     detail: d.driver_number,
-    ...blockedText(d.id, driverRefusal({ status: statusOf(d), expired: field(d, "expired") }), "assign", keep),
+    ...blockedText(r, "assign"),
   };
 }
 
@@ -181,16 +204,18 @@ export function driverOption(d: Omit<LoadFormOptions["drivers"][number], "status
  */
 export function unitOption(u: { id: string; unit_number: string; holder_name: string | null; status?: string; expired?: string[]; busy?: LoadRef[]; in_repair?: boolean }, keep?: string | null): ComboOption {
   const s = statusOf(u);
+  const r = blocking(u.id, unitRefusal(u), keep);
   const base = marked(
     u.unit_number,
     statusNote(s !== null && TRUCK_STATUSES.some((o) => o.value === s) ? "truck" : "trailer", s),
-    expiredNote(u.expired),
+    // The refused paper is said once, in the reason under the unit.
+    expiredNote(u.expired, refusedPaper(r)),
     complianceExpiredNote(field(u, "compliance_expired")) /* Safety */,
     busyNote(u.busy),
   );
   // Maintenance (Phase 8): an open repair (load_form_options' in_repair) is marked last: "1036 · in repair".
   const label = u.in_repair === true ? marked(base, "in repair") : base;
-  const blocked = blockedText(u.id, unitRefusal(u), "assign", keep);
+  const blocked = blockedText(r, "assign");
   return u.holder_name ? { value: u.id, label, detail: u.holder_name, ...blocked } : { value: u.id, label, ...blocked };
 }
 

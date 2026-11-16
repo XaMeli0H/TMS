@@ -115,7 +115,7 @@ describe("searchLoadPlaces", () => {
     rpcResult = { data: [place], error: null };
     const out = await searchLoadPlaces("  dock_9 ");
     expect(rpc).toHaveBeenCalledWith("search_load_places", { p_org: ROOM, p_q: "dock_9" });
-    expect(out).toEqual([{ value: "p1", label: "Dock 9", detail: "Chicago, IL 60607 · banned", tone: "bad", blocked: "Can't use: banned", data: place }]);
+    expect(out).toEqual([{ value: "p1", label: "Dock 9", detail: "Chicago, IL 60607", tone: "bad", blocked: "Can't use: banned", data: place }]);
   });
 
   it("returns [] for a blank query without calling the database", async () => {

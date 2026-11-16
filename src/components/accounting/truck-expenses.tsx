@@ -10,8 +10,11 @@ import { formatCents } from "@/lib/format/money";
 /**
  * The Expenses section of a truck's card (Phase 11), for people with
  * accounting view (`canView`): what the truck cost over the last 90 days by
- * kind, the total, and a link to the Expenses tab filtered to the truck and
- * those days. Nothing for anyone else. `today` is todayIn of the room.
+ * kind (the amounts in a right-aligned column of tabular figures, as every
+ * block of the card), the total in bold, and a link to the Expenses tab
+ * filtered to the truck and those days. Without expenses it says so and
+ * offers no link to an empty list. Nothing for anyone else. `today` is
+ * todayIn of the room.
  */
 export async function TruckExpenses({ organizationId, truckId, today, canView }: { organizationId: string; truckId: string; today: string; canView: boolean }) {
   if (!canView) return null;
@@ -19,16 +22,21 @@ export async function TruckExpenses({ organizationId, truckId, today, canView }:
   const { lines, total_cents } = sumsByKind(await getTruckExpenseSums(organizationId, truckId, from, today));
   return (
     <DetailSection title={`Expenses, last ${TRUCK_EXPENSE_DAYS} days`}>
-      <div className="flex flex-col gap-2">
-        {lines.length === 0 ? (
-          <p className="m-0 text-muted">No expenses.</p>
-        ) : (
-          <KeyValues rows={[...lines.map((l) => ({ label: l.label, value: formatCents(l.cents) })), { label: "Total", value: formatCents(total_cents) }]} />
-        )}
-        <Link href={truckExpensesHref(truckId, from, today)} className="text-secondary text-muted underline-offset-2 hover:text-text hover:underline">
-          Open these expenses
-        </Link>
-      </div>
+      {lines.length === 0 ? (
+        <p className="m-0 text-muted">No expenses in the last {TRUCK_EXPENSE_DAYS} days.</p>
+      ) : (
+        <div className="flex flex-col gap-2">
+          <KeyValues
+            rows={[
+              ...lines.map((l) => ({ label: l.label, value: formatCents(l.cents) })),
+              { label: "Total", value: <span className="font-semibold text-text">{formatCents(total_cents)}</span> },
+            ]}
+          />
+          <Link href={truckExpensesHref(truckId, from, today)} className="w-fit text-secondary text-muted underline-offset-2 hover:text-text hover:underline">
+            Open these expenses
+          </Link>
+        </div>
+      )}
     </DetailSection>
   );
 }

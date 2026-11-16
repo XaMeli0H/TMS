@@ -68,7 +68,8 @@ describe("option helpers", () => {
   });
 
   it("placeOption: city line as detail, banned flagged in the bad tone, the whole place as data", () => {
-    expect(placeOption({ ...dock, city: "Chicago", state: "IL", zip: "60607", is_banned: true })).toMatchObject({ detail: "Chicago, IL 60607 · banned", tone: "bad", blocked: "Can't use: banned" });
+    // The reason is said once: under the place, not in its city line too.
+    expect(placeOption({ ...dock, city: "Chicago", state: "IL", zip: "60607", is_banned: true })).toMatchObject({ detail: "Chicago, IL 60607", tone: "bad", blocked: "Can't use: banned" });
     expect(placeOption(dock).blocked).toBeUndefined();
     const ok = placeOption(dock);
     expect(ok).toMatchObject({ value: "p1", label: "Midwest Cold Storage", detail: "Joliet, IL 60431", data: dock });
@@ -207,13 +208,36 @@ describe("expired papers and other loads in the crew pickers", () => {
   });
 
   it("a unit with an expired inspection or registration, and on another load; the holder stays the detail", () => {
+    // Blocked: the reason is said once, under the unit; the label keeps the rest.
     expect(unitOption({ id: "t", unit_number: "1034", holder_name: "Victor Okafor", status: "active", expired: ["inspection"], busy: [on16] })).toEqual({
       value: "t",
-      label: "1034 · inspection expired · on 2611-00016 · loaded",
+      label: "1034 · on 2611-00016 · loaded",
       detail: "Victor Okafor",
       blocked: "Can't assign: annual inspection expired",
     });
-    expect(unitOption({ id: "r", unit_number: "27724", holder_name: null, status: "out_of_service", expired: ["registration"] }).label).toBe("27724 · out of service · registration expired");
+    expect(unitOption({ id: "r", unit_number: "27724", holder_name: null, status: "out_of_service", expired: ["registration"] })).toEqual({ value: "r", label: "27724 · out of service", blocked: "Can't assign: registration expired" });
+    // Both expired: the inspection is the reason; the registration stays in the label.
+    expect(unitOption({ id: "b", unit_number: "1035", holder_name: null, expired: ["inspection", "registration"] })).toEqual({ value: "b", label: "1035 · registration expired", blocked: "Can't assign: annual inspection expired" });
+    // The load's own unit is not blocked: its label keeps every paper (the card's warning).
+    expect(unitOption({ id: "t", unit_number: "1034", holder_name: null, expired: ["inspection"] }, "t")).toEqual({ value: "t", label: "1034 · inspection expired" });
+  });
+
+  it("a blocked driver: the reason once, under the name; what is not the reason stays in the label", () => {
+    expect(driverOption({ ...base, status: "active", expired: ["cdl"] })).toEqual({ value: "d", label: "Victor Okafor", detail: "D-104", blocked: "Can't assign: CDL expired" });
+    expect(driverOption({ ...base, status: "active", expired: ["medical_card"], busy: [on21] })).toEqual({
+      value: "d",
+      label: "Victor Okafor · on 2611-00021 · assigned",
+      detail: "D-104",
+      blocked: "Can't assign: medical card expired",
+    });
+    // CDL is the reason; the medical card stays.
+    expect(driverOption({ ...base, status: "active", expired: ["cdl", "medical_card"] }).label).toBe("Victor Okafor · medical card expired");
+    // Not active: the status says which (suspended, pre-hire); an expired paper is not the reason and stays.
+    expect(driverOption({ ...base, status: "suspended", expired: ["cdl"] })).toEqual({ value: "d", label: "Victor Okafor · suspended · CDL expired", detail: "D-104", blocked: "Can't assign: not active" });
+    // Terminated: the reason is the status.
+    expect(driverOption({ ...base, status: "terminated" })).toEqual({ value: "d", label: "Victor Okafor", detail: "D-104", blocked: "Can't assign: terminated" });
+    // The load's own driver is never judged: the label keeps it all.
+    expect(driverOption({ ...base, status: "active", expired: ["cdl"] }, "d")).toEqual({ value: "d", label: "Victor Okafor · CDL expired", detail: "D-104" });
   });
 
   it("company rules: what the server refuses is not choosable, except the load's own driver or unit", () => {
@@ -231,6 +255,8 @@ describe("expired papers and other loads in the crew pickers", () => {
 
   it("nothing is added without papers or other loads, or for malformed values", () => {
     expect(driverOption({ ...base, expired: [], busy: [] }).label).toBe("Victor Okafor");
+    expect(expiredNote(["cdl", "medical_card"], "cdl")).toBe("medical card expired");
+    expect(expiredNote(["cdl"], "cdl")).toBeNull();
     expect(expiredNote(undefined)).toBeNull();
     expect(expiredNote(["passport"])).toBeNull();
     expect(busyNote(null)).toBeNull();
@@ -247,9 +273,12 @@ describe("expired papers and other loads in the crew pickers", () => {
 describe("Safety papers in the pickers", () => {
   it("a driver's and a unit's expired Safety papers follow their own papers, before the other load", () => {
     const d = { id: "d", name: "Victor Okafor", driver_number: "D-104", truck_id: null, trailer_id: null, status: "active" as const };
-    expect(driverOption({ ...d, expired: ["cdl"], compliance_expired: [{ kind: "mvr", title: null }], busy: [] } as Parameters<typeof driverOption>[0]).label).toBe(
+    // The load's own driver (not blocked, so the CDL stays in the label).
+    expect(driverOption({ ...d, expired: ["cdl"], compliance_expired: [{ kind: "mvr", title: null }], busy: [] } as Parameters<typeof driverOption>[0], "d").label).toBe(
       "Victor Okafor · CDL expired · MVR expired",
     );
+    // Blocked for the CDL: the reason is under the name, the Safety paper stays a warning.
+    expect(driverOption({ ...d, expired: ["cdl"], compliance_expired: [{ kind: "mvr", title: null }], busy: [] } as Parameters<typeof driverOption>[0]).label).toBe("Victor Okafor · MVR expired");
     expect(unitOption({ id: "t", unit_number: "1034", holder_name: null, status: "active", compliance_expired: [{ kind: "other", title: "Oversize permit" }, { kind: "insurance", title: null }] } as Parameters<typeof unitOption>[0]).label).toBe(
       "1034 · Oversize permit expired · insurance expired",
     );
@@ -265,7 +294,10 @@ describe("Safety papers in the pickers", () => {
 describe("unitOption: an open repair", () => {
   it("is marked last, after the status, papers and other load", () => {
     expect(unitOption({ id: "1", unit_number: "1036", holder_name: "Kevin Brandt", in_repair: true }).label).toBe("1036 · in repair");
-    expect(unitOption({ id: "1", unit_number: "1041", holder_name: null, status: "needs_repair", expired: ["inspection"], in_repair: true }).label).toBe("1041 · needs repair · inspection expired · in repair");
+    // The load's own unit (not blocked): every mark in its order.
+    expect(unitOption({ id: "1", unit_number: "1041", holder_name: null, status: "needs_repair", expired: ["inspection"], in_repair: true }, "1").label).toBe("1041 · needs repair · inspection expired · in repair");
+    // Blocked for the inspection: said once, in the reason.
+    expect(unitOption({ id: "1", unit_number: "1041", holder_name: null, status: "needs_repair", expired: ["inspection"], in_repair: true }).label).toBe("1041 · needs repair · in repair");
     expect(unitOption({ id: "1", unit_number: "1036", holder_name: null, in_repair: false }).label).toBe("1036");
   });
 });
