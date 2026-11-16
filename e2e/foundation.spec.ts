@@ -304,13 +304,13 @@ test.describe("password", () => {
 
     // A wrong current password: said under that field, nothing changes.
     await form.getByLabel("Current password").fill(`${unique("pw")}-Wrong`);
-    await form.getByLabel("New password").fill(second);
+    await form.getByLabel("New password", { exact: true }).fill(second);
     await form.getByLabel("Confirm new password").fill(second);
     await form.getByRole("button", { name: "Change password" }).click();
     await expect(alertWith(form, "The current password is not right.")).toBeVisible();
 
     await form.getByLabel("Current password").fill(first);
-    await form.getByLabel("New password").fill(second);
+    await form.getByLabel("New password", { exact: true }).fill(second);
     await form.getByLabel("Confirm new password").fill(second);
     await form.getByRole("button", { name: "Change password" }).click();
     await expect(form.getByRole("status")).toHaveText("Password changed.");

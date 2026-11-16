@@ -25,7 +25,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
       </>
     );
   }
-  // The saved mode wins; without one the live map opens with the rail (x-tms-pathname is set by src/proxy.ts).
+  // The saved mode wins; without one every page opens with the full menu (x-tms-pathname is set by src/proxy.ts).
   const navCookie = store.get(COOKIE.nav)?.value;
   const navMode = navModeFor((await headers()).get("x-tms-pathname") ?? "", navCookie);
   // Forms post the room this screen was rendered for; actions refuse another one (room_changed).

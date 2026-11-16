@@ -89,13 +89,16 @@ export function isPlatformView(s: Pick<SessionContext, "isPlatformAdmin" | "orga
   return s.isPlatformAdmin && s.organization !== null && s.member === null;
 }
 
-/** Pages that open with the rail when the user has not chosen a menu mode (spec 5.7: the live map). */
-const RAIL_BY_DEFAULT = ["/live"];
+/**
+ * Pages that open with the rail when the user has not chosen a menu mode. None:
+ * the live map used to, and the owner read the menu folding by itself as a
+ * fault (2026-11-16). The menu changes only when the user folds it.
+ */
+const RAIL_BY_DEFAULT: readonly string[] = [];
 
 /**
  * The sidebar mode for `pathname`: the saved cookie ("full" or "rail") wins;
- * without one (or with an unknown value) the live map gets the rail and every
- * other page the full menu.
+ * without one (or with an unknown value) every page gets the full menu.
  */
 export function navModeFor(pathname: string, cookie: string | undefined): "full" | "rail" {
   const saved = parseNavMode(cookie);

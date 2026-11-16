@@ -33,7 +33,7 @@ export function Sidebar({
   /**
    * The saved mode cookie (null: none). When given, the mode follows the path
    * on client-side navigation too (the layout does not re-render then): the
-   * rail on /live unless the user chose a mode.
+   * full menu unless the user chose the rail.
    */
   navCookie?: string | null;
   /** The saved theme choice; only the first paint of the theme button uses it. */

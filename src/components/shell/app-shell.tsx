@@ -30,8 +30,10 @@ async function roomChoices(s: SessionContext): Promise<RoomChoice[]> {
 export async function AppShell({ session, navMode, navCookie, children }: { session: SessionContext; navMode: "full" | "rail"; navCookie?: string | null; children: ReactNode }) {
   const rooms = await roomChoices(session);
   const room = session.organization ? { id: session.organization.id, name: session.organization.name } : null;
+  // relative + overflow-hidden: visually hidden labels (sr-only is absolutely positioned) deep in a long scrolling
+  // table would otherwise be laid out against the page and let the whole document scroll past the shell.
   return (
-    <div className="grid h-dvh grid-cols-[auto_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] bg-bg text-text">
+    <div className="relative grid h-dvh grid-cols-[auto_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden bg-bg text-text">
       <a
         href="#main"
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-40 focus:rounded-control focus:border focus:border-line focus:bg-raised focus:px-3 focus:py-2 focus:text-text focus:shadow-pop"
