@@ -9,7 +9,9 @@ describe("formatCents", () => {
   it("small, zero and negative amounts", () => {
     expect(formatCents(5)).toBe("$0.05");
     expect(formatCents(0)).toBe("$0.00");
-    expect(formatCents(-12345)).toBe("-$123.45");
+    expect(formatCents(-12345)).toBe("−$123.45"); // the minus sign (U+2212) everywhere, never a hyphen (QA MON-2)
+    expect(formatCents(-5000)).not.toContain("-");
+    expect(formatCents(-0)).toBe("$0.00");
   });
 
   it("without cents rounds to whole dollars", () => {
@@ -18,8 +20,8 @@ describe("formatCents", () => {
   });
 
   it("halves round away from zero, symmetrically", () => {
-    expect(formatCents(-650050, { cents: false })).toBe("-$6,501");
-    expect(formatCents(-650049, { cents: false })).toBe("-$6,500");
+    expect(formatCents(-650050, { cents: false })).toBe("−$6,501");
+    expect(formatCents(-650049, { cents: false })).toBe("−$6,500");
     expect(formatCents(-40, { cents: false })).toBe("$0");
   });
 });
@@ -39,9 +41,9 @@ describe("formatCents with { cents: \"if_any\" } (exploratory fix A2-2: never ro
   });
 
   it("negative amounts and zero", () => {
-    expect(formatCents(-90050, { cents: "if_any" })).toBe("-$900.50");
-    expect(formatCents(-185000, { cents: "if_any" })).toBe("-$1,850");
-    expect(formatCents(-40, { cents: "if_any" })).toBe("-$0.40");
+    expect(formatCents(-90050, { cents: "if_any" })).toBe("−$900.50");
+    expect(formatCents(-185000, { cents: "if_any" })).toBe("−$1,850");
+    expect(formatCents(-40, { cents: "if_any" })).toBe("−$0.40");
     expect(formatCents(0, { cents: "if_any" })).toBe("$0");
   });
 });
