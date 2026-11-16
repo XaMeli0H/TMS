@@ -3,7 +3,7 @@
 // (logged), chunked by 200 ids, always bound to the room.
 import type { LoadListRow } from "@/types/database";
 
-type Call = { table: string; eq: [string, unknown][]; inIds: number };
+type Call = { table: string; eq: [string, unknown][]; inIds: number; select?: string };
 const calls: Call[] = [];
 let failTable: string | null = null;
 const createClient = vi.fn();
@@ -12,7 +12,11 @@ function builder(table: string) {
   const call: Call = { table, eq: [], inIds: 0 };
   calls.push(call);
   const b: Record<string, unknown> = {};
-  for (const m of ["select", "order", "range", "neq", "gte", "lt"]) b[m] = () => b;
+  for (const m of ["order", "range", "neq", "gte", "lt"]) b[m] = () => b;
+  b.select = (cols: string) => {
+    call.select = cols;
+    return b;
+  };
   b.eq = (c: string, v: unknown) => {
     call.eq.push([c, v]);
     return b;
@@ -33,7 +37,7 @@ vi.mock("@/lib/supabase/server", () => ({
   },
 }));
 
-import { cardLiveInfo, getLiveData, getLoadLiveInfo, gridEstimates } from "./live-queries";
+import { cardLiveInfo, getLiveData, getLoadLiveInfo, gridEstimates, LIVE_TRUCK_COLUMNS } from "./live-queries";
 
 const ROOM = "11111111-1111-4111-8111-111111111111";
 const rows = Array.from({ length: 450 }, (_, i) => ({ id: `L${i}`, status: "en_route_to_receiver", truck_id: `T${i}`, driver_id: `D${i}` }) as LoadListRow);
@@ -93,6 +97,17 @@ describe("cardLiveInfo (the card on /loads)", () => {
     // The truck's other active loads (load_list) decide whether this load is queued behind one (fix wave C-1).
     expect(calls.map((c) => c.table).sort()).toEqual(["driver_hos", "load_list", "truck_positions"]);
     expect(calls.every((c) => c.eq.some(([k, v]) => k === "organization_id" && v === ROOM))).toBe(true);
+  });
+});
+
+describe("the live trucks read", () => {
+  it("names its columns (the plate included, never *) and is bound to the room", async () => {
+    await getLiveData(ROOM, "America/Chicago", NOW);
+    const read = calls.find((c) => c.table === "live_truck_list")!;
+    expect(read.select).toBe(LIVE_TRUCK_COLUMNS);
+    expect(read.select).not.toContain("*");
+    expect(LIVE_TRUCK_COLUMNS.split(", ")).toEqual(expect.arrayContaining(["truck_id", "unit_number", "plate_number", "lat", "lng", "located_at", "is_free", "active_load_id"]));
+    expect(read.eq).toContainEqual(["organization_id", ROOM]);
   });
 });
 

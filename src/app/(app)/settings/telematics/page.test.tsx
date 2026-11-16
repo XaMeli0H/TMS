@@ -31,6 +31,10 @@ function connection(updatedAt: string): TelematicsConnection {
     last_error: null,
     last_error_code: null,
     capabilities: null,
+    auto_import: false,
+    auto_import_checked_at: null,
+    auto_import_added: null,
+    auto_import_error_code: null,
     created_at: "2026-11-14T10:00:00Z",
     updated_at: updatedAt,
   };

@@ -11,7 +11,7 @@ const mk = vi.hoisted(() => {
     overlays: [] as { points: unknown[]; style: Record<string, unknown> }[],
     shown: [] as unknown[],
     centred: [] as unknown[],
-    maps: [] as { colorScheme: string; destroyed: boolean; annotationForCluster?: (c: unknown) => { element: HTMLElement } | undefined }[],
+    maps: [] as { colorScheme: string; mapType: string; destroyed: boolean; annotationForCluster?: (c: unknown) => { element: HTMLElement } | undefined }[],
     throwOnMap: false,
   };
   class Coordinate {
@@ -32,12 +32,14 @@ const mk = vi.hoisted(() => {
   }
   class Map {
     colorScheme: string;
+    mapType: string;
     destroyed = false;
     container: HTMLElement;
-    constructor(parent: HTMLElement, o: { colorScheme: string }) {
+    constructor(parent: HTMLElement, o: { colorScheme: string; mapType?: string }) {
       if (state.throwOnMap) throw new Error("no WebGL");
       this.container = parent;
       this.colorScheme = o.colorScheme;
+      this.mapType = o.mapType ?? "standard";
       state.maps.push(this);
     }
     addAnnotation(a: Annotation & { element: HTMLElement }) {
@@ -210,6 +212,33 @@ describe("AppleMap", () => {
     expect(badge).toHaveTextContent("2");
     badge.click();
     expect(mk.state.shown.at(-1)).toMatchObject({ items: members });
+  });
+
+  it("Map type: standard by default; Satellite is MapKit's hybrid type, switched in place without moving the view", async () => {
+    const hrefs = { standard: "/live?layer=all", satellite: "/live?layer=all&map=satellite" };
+    const { rerender } = render(<AppleMap {...base} mapTypeHref={hrefs} onFail={vi.fn()} />);
+    await waitFor(() => expect(mk.state.maps).toHaveLength(1));
+    expect(mk.state.maps[0].mapType).toBe("standard");
+    const nav = screen.getByRole("navigation", { name: "Map type" });
+    const map = screen.getByRole("link", { name: "Map" });
+    const sat = screen.getByRole("link", { name: "Satellite" });
+    expect(nav).toContainElement(sat);
+    expect(map).toHaveAttribute("aria-current", "true");
+    expect(sat).toHaveAttribute("href", "/live?layer=all&map=satellite");
+    await waitFor(() => expect(mk.state.shown).toHaveLength(1));
+    rerender(<AppleMap {...base} mapType="satellite" mapTypeHref={hrefs} onFail={vi.fn()} />);
+    await waitFor(() => expect(mk.state.maps[0].mapType).toBe("hybrid"));
+    expect(screen.getByRole("link", { name: "Satellite" })).toHaveAttribute("aria-current", "true");
+    // Same map, same view: no new map, no new fit.
+    expect(mk.state.maps).toHaveLength(1);
+    expect(mk.state.shown).toHaveLength(1);
+  });
+
+  it("starts in the remembered type (the URL's) and shows no control without its links", async () => {
+    render(<AppleMap {...base} mapType="satellite" onFail={vi.fn()} />);
+    await waitFor(() => expect(mk.state.maps).toHaveLength(1));
+    expect(mk.state.maps[0].mapType).toBe("hybrid");
+    expect(screen.queryByRole("navigation", { name: "Map type" })).toBeNull();
   });
 });
 

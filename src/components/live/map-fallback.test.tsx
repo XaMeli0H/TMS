@@ -9,6 +9,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 const m = (n: number, o: Partial<MapMarker> = {}): MapMarker => ({
   truckId: `T${n}`,
   unit: `10${n}`,
+  plate: null,
   lat: 40,
   lng: -90 - n,
   headingDeg: null,

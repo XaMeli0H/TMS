@@ -11,7 +11,7 @@ import { TrucksSection } from "@/components/telematics/trucks-section";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/session";
 import { getTelematicsSettings } from "@/lib/telematics/queries";
-import { connectionStatus, connectionVersion, regionOfBaseUrl } from "@/lib/telematics/settings";
+import { autoImportStatus, connectionStatus, connectionVersion, regionOfBaseUrl } from "@/lib/telematics/settings";
 
 export const metadata: Metadata = { title: "Telematics · Settings · TMS" };
 
@@ -28,7 +28,8 @@ export default async function TelematicsPage() {
   const canAddTrucks = canEdit && hasModuleAccess(s, "trucks", "edit");
   const org = s.organization.id;
   const { connection, hasToken } = await getTelematicsSettings(org);
-  const status = connection ? connectionStatus(connection, new Date(), s.timezone) : { tone: "idle" as const, text: "Not set up" };
+  const now = new Date();
+  const status = connection ? connectionStatus(connection, now, s.timezone) : { tone: "idle" as const, text: "Not set up" };
 
   return (
     <div className="min-h-0 flex-1 overflow-auto px-[18px] py-4">
@@ -41,6 +42,8 @@ export default async function TelematicsPage() {
                 provider={connection?.provider ?? null}
                 region={regionOfBaseUrl(connection?.config?.baseUrl)}
                 isEnabled={connection?.is_enabled ?? false}
+                autoImport={connection?.auto_import ?? false}
+                autoImportStatus={connection ? autoImportStatus(connection, now, s.timezone) : null}
                 version={connectionVersion(org, connection)}
                 hasToken={hasToken}
                 canEdit={canEdit}

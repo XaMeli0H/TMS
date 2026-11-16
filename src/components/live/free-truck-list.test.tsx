@@ -22,7 +22,7 @@ afterAll(() => {
 });
 
 type Item = Parameters<typeof TruckList>[0]["trucks"][number];
-const item = (o: Partial<Item> & Pick<Item, "truckId" | "unit">): Item => ({ driverName: null, location: null, locatedAt: null, state: "offline", place: null, ago: null, ...o });
+const item = (o: Partial<Item> & Pick<Item, "truckId" | "unit">): Item => ({ plate: null, driverName: null, location: null, locatedAt: null, state: "offline", place: null, ago: null, ...o });
 
 const TRUCKS: Item[] = [
   item({ truckId: "T1", unit: "1041", driverName: "Marcus Hill", location: "1200 W Jefferson St, Joliet, IL, 60431", place: "Joliet, IL", locatedAt: "2026-11-16T14:58:00Z", ago: "2 min ago", state: "moving" }),
@@ -93,7 +93,7 @@ describe("TruckList on the All trucks layer", () => {
   it("filters by unit or driver as you type, keeps the heading's total, and says when nothing matches", () => {
     render(<TruckList title="All trucks" trucks={MIXED} hrefFor={HREFS} selectedId={null} />);
     const search = screen.getByRole("searchbox", { name: "Search trucks" });
-    expect(search).toHaveAttribute("placeholder", "Search unit or driver");
+    expect(search).toHaveAttribute("placeholder", "Search plate, unit or driver");
     fireEvent.change(search, { target: { value: "110" } });
     expect(units()).toEqual(["1103"]);
     fireEvent.change(search, { target: { value: "  ANA " } });
@@ -140,7 +140,7 @@ describe("the list helpers", () => {
   });
 });
 
-const free: MapMarker = { truckId: "T1", unit: "1041", lat: 41, lng: -88, headingDeg: 0, speedMph: 0, tone: "idle", layer: "free", loadId: null, label: "1041 · 0 mph", stale: false, state: "stopped", hover: "1041 · Marcus Hill · Joliet, IL · 2 min ago" };
+const free: MapMarker = { truckId: "T1", unit: "1041", plate: null, lat: 41, lng: -88, headingDeg: 0, speedMph: 0, tone: "idle", layer: "free", loadId: null, label: "1041 · 0 mph", stale: false, state: "stopped", hover: "1041 · Marcus Hill · Joliet, IL · 2 min ago" };
 const onLoad: MapMarker = { ...free, truckId: "T2", unit: "1052", tone: "ok", layer: "loads", loadId: "L2" };
 
 describe("a free truck's marker", () => {
@@ -161,6 +161,30 @@ describe("a free truck's marker", () => {
     expect(isMarkerSelected(onLoad, "L2", "T2")).toBe(true);
     expect(isMarkerSelected(onLoad, null, "T2")).toBe(false);
     expect(markerClass(free, true)).toContain("ring-4");
+  });
+});
+
+describe("a truck with a plate", () => {
+  it("is named by its plate on the marker; data-unit stays the unit number", () => {
+    const plated: MapMarker = { ...free, plate: "P1041TM", label: "P1041TM · unit 1041 · 0 mph" };
+    expect(markerText(plated)).toBe("P1041TM");
+    expect(markerAttributes(plated, false)).toMatchObject({ "data-unit": "1041", "aria-label": "Truck P1041TM · unit 1041 · 0 mph · free" });
+    expect(markerText({ ...plated, layer: "loads", loadId: "L1" })).toBe("");
+  });
+
+  it("is found by its plate too", () => {
+    const list = [{ ...MIXED[0], plate: "IL 77K" }, ...MIXED.slice(1)];
+    expect(filterTrucks(list, "77k").map((t) => t.unit)).toEqual([MIXED[0].unit]);
+    expect(filterTrucks(list, MIXED[0].unit).map((t) => t.unit)).toEqual([MIXED[0].unit]);
+  });
+
+  it("lists the plate first and the unit number after it, muted; a truck without one shows its unit", () => {
+    const trucks = [item({ truckId: "T1", unit: "1041", plate: "P1041TM", state: "moving" }), item({ truckId: "T2", unit: "1052", state: "moving" })];
+    render(<TruckList title="All trucks" trucks={trucks} hrefFor={{}} selectedId={null} />);
+    const rows = screen.getAllByRole("link");
+    expect(rows[0].textContent).toContain("P1041TM 1041");
+    expect(rows[0].querySelector(".text-muted")?.textContent).toBe(" 1041");
+    expect(rows[1].textContent?.startsWith("1052")).toBe(true);
   });
 });
 

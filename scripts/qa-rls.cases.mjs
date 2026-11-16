@@ -171,6 +171,9 @@ export const CASES = [
   { table: "truck_positions", module: "dispatch", custom: liveTruckLoadRuleCase, sweep: true },
   { table: "driver_hos", module: "admin", custom: telematicsResetDropsLiveDataCase, sweep: true },
   // ── end Fix wave W3 ──
+  // ── 0017: "Add new vehicles automatically" and the plate on the live view ──
+  { table: "telematics_connections", module: "admin", custom: telematicsAutoImportCase, sweep: true },
+  // ── end 0017 ──
   // ── Fix wave D (stream D, dispatch safety): busy crew and papers on a load, search by every stop, one VIN per live unit ──
   // No sweep flag: the rows live in tables earlier cases already sweep (loads before units).
   { table: "loads", module: "loads", custom: crewWarningsCase },
@@ -5242,6 +5245,94 @@ async function telematicsSyncCase(ctx) {
   }
 }
 // ── end Phase 3 Task 5 ──
+
+// ── 0017: "Add new vehicles automatically" ──────────────────────────────────
+// auto_import is a connection option: read with admin:view, written by room
+// admins only (the update policy of 0009). The last check's columns are read
+// only. The three functions of the sweep's check are the service role's alone
+// (security definer, search_path '' — catalogCase checks every definer
+// function). live_truck_list carries the truck's plate.
+async function telematicsAutoImportCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, count, equals } = ctx.expect;
+  const T = "telematics_connections";
+  tmMust(await svc.from(T).upsert([{ organization_id: A, provider: "samsara", is_enabled: false }, { organization_id: B, provider: "samsara", is_enabled: false }], { onConflict: "organization_id" }).select("id"), "connections");
+  const read = async (org) => tmMust(await svc.from(T).select("auto_import, auto_import_checked_at, auto_import_added, auto_import_error_code").eq("organization_id", org).single(), "read");
+  const flip = (db, org, on) => db.from(T).update({ auto_import: on }, { count: "exact" }).eq("organization_id", org);
+  const COLS = "auto_import, auto_import_checked_at, auto_import_added, auto_import_error_code";
+  try {
+    await check("a new connection has the automatic import off", async () => {
+      if ((await read(A)).auto_import !== false) throw new Error("on by default");
+    });
+    await check("admin A reads and flips A's setting (1 row); owner A reads it", async () => {
+      rows(await u.adminA.db.from(T).select(COLS).eq("organization_id", A), 1);
+      rows(await u.ownerA.db.from(T).select(COLS).eq("organization_id", A), 1);
+      count(await flip(u.adminA.db, A, true), 1);
+      if ((await read(A)).auto_import !== true) throw new Error("not saved");
+    });
+    await check("owner B (another room) neither reads nor flips A's setting", async () => {
+      rows(await u.ownerB.db.from(T).select(COLS).eq("organization_id", A), 0);
+      count(await flip(u.ownerB.db, A, false), 0);
+      if ((await read(A)).auto_import !== true) throw new Error("changed by another room");
+    });
+    await check("a member with admin: view reads the setting and cannot flip it; viewer A and member A without admin read nothing", async () => {
+      rows(await u.viewerA.db.from(T).select(COLS).eq("organization_id", A), 0);
+      count(await flip(u.memberA.db, A, false), 0);
+      try {
+        await setMemberAAccess(ctx, { admin: "view" });
+        rows(await u.memberA.db.from(T).select(COLS).eq("organization_id", A), 1);
+        count(await flip(u.memberA.db, A, false), 0);
+      } finally {
+        await setMemberAAccess(ctx, {});
+      }
+      if ((await read(A)).auto_import !== true) throw new Error("changed by a viewer");
+    });
+    await check("no client writes the last check's columns, the room's own owner included (42501)", async () => {
+      const now = new Date().toISOString();
+      for (const patch of [{ auto_import_checked_at: now }, { auto_import_checked_at: null }, { auto_import_added: 5 }, { auto_import_error_code: "auth" }]) {
+        denied(await u.ownerA.db.from(T).update(patch).eq("organization_id", A));
+      }
+      denied(await u.ownerA.db.from(T).insert({ organization_id: A, provider: "simulator", auto_import_checked_at: now }));
+    });
+    await check("no client may call the automatic import's functions: owner A, admin A, viewer A, member A, owner B, platform admin, anon (42501)", async () => {
+      const claim = new Date().toISOString();
+      for (const db of [u.ownerA.db, u.adminA.db, u.viewerA.db, u.memberA.db, u.ownerB.db, u.platform.db, anon]) {
+        denied(await db.rpc("claim_telematics_auto_import", { p_org: A }));
+        denied(await db.rpc("telematics_import_truck", { p_org: A, p_claim: claim, p_row: { unit_number: "QA-AUTO1", external_vehicle_id: "qa-auto-1" } }));
+        denied(await db.rpc("finish_telematics_auto_import", { p_org: A, p_claim: claim, p_code: null, p_truck_ids: [], p_skipped: 0, p_plates: [] }));
+      }
+      rows(await svc.from("trucks").select("id").eq("organization_id", A).eq("unit_number", "QA-AUTO1"), 0);
+    });
+    await check("the service role: the claim only for an enabled Samsara room with the switch on, once per window, per room", async () => {
+      equals(await svc.rpc("claim_telematics_auto_import", { p_org: A }), null); // switched off connection
+      tmMust(await svc.from(T).update({ is_enabled: true }).eq("organization_id", A).select("id"), "enable A");
+      const first = await svc.rpc("claim_telematics_auto_import", { p_org: A });
+      if (first.error || typeof first.data !== "string") throw new Error(`no claim: ${JSON.stringify(first)}`);
+      equals(await svc.rpc("claim_telematics_auto_import", { p_org: A }), null);
+      // Room B has the switch off: never claimed, whatever A did.
+      equals(await svc.rpc("claim_telematics_auto_import", { p_org: B }), null);
+      const made = tmMust(await svc.rpc("telematics_import_truck", { p_org: A, p_claim: first.data, p_row: { unit_number: "QA-AUTO2", external_vehicle_id: "qa-auto-2", plate_number: "QA 2" } }), "import");
+      if (made.status !== "created") throw new Error(JSON.stringify(made));
+      // A claim of another room never writes into this one.
+      const stale = tmMust(await svc.rpc("telematics_import_truck", { p_org: B, p_claim: first.data, p_row: { unit_number: "QA-AUTO3" } }), "stale");
+      if (stale.status !== "stale") throw new Error(JSON.stringify(stale));
+      equals(await svc.rpc("finish_telematics_auto_import", { p_org: A, p_claim: first.data, p_code: null, p_truck_ids: [made.id], p_skipped: 0, p_plates: [] }), 0);
+      const r = await read(A);
+      if (r.auto_import_added !== 1 || r.auto_import_error_code !== null) throw new Error(JSON.stringify(r));
+      const audit = tmMust(await svc.from("audit_log").select("action, actor_id, payload").eq("organization_id", A).eq("entity_id", made.id), "audit");
+      if (audit.length !== 1 || audit[0].action !== "create" || audit[0].actor_id !== null || audit[0].payload.source !== "auto_import") throw new Error(JSON.stringify(audit));
+    });
+    await check("live_truck_list carries the truck's plate", async () => {
+      const truck = await tmFixture.truck(svc, A, { plate_number: "QA PLATE" });
+      const r = tmMust(await u.ownerA.db.from("live_truck_list").select("truck_id, unit_number, plate_number").eq("organization_id", A).eq("truck_id", truck.id).single(), "view row");
+      if (r.plate_number !== "QA PLATE") throw new Error(JSON.stringify(r));
+    });
+  } finally {
+    await svc.from("trucks").delete().eq("organization_id", A).in("unit_number", ["QA-AUTO1", "QA-AUTO2", "QA-AUTO3"]);
+    await svc.from(T).delete().in("organization_id", [A, B]);
+  }
+}
+// ── end 0017 ──
 
 // ── Fix wave W3 ─────────────────────────────────────────────────────────────
 // live_truck_list.active_load_id follows one rule (the same as

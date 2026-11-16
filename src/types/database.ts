@@ -558,6 +558,14 @@ export type TelematicsConnection = {
   last_error_code: TelematicsErrorCode | null;
   /** Structurally CapabilityReport of src/lib/telematics/types.ts. */
   capabilities: { vehicles: number; gps: CapabilityState; hos: CapabilityState } | null;
+  /** "Add new vehicles automatically": the sweep adds the provider's new vehicles as trucks (Samsara only). */
+  auto_import: boolean;
+  /** When the last automatic check started (its claim; at most one per 15 minutes). */
+  auto_import_checked_at: string | null;
+  /** Trucks the last automatic check added. */
+  auto_import_added: number | null;
+  /** Why the last automatic check failed, or null. */
+  auto_import_error_code: TelematicsErrorCode | null;
   created_at: string;
   updated_at: string;
 };
@@ -638,6 +646,8 @@ export type LiveTruckRow = {
   truck_id: string;
   organization_id: string;
   unit_number: string;
+  /** The truck's plate: the live map names the truck by it (the unit number when null). */
+  plate_number: string | null;
   /** The truck's status (same union as Truck["status"], declared above in this file). */
   truck_status: Truck["status"];
   /** Driver of the open truck assignment. */

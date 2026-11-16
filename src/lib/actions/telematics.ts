@@ -4,7 +4,7 @@
 // "edit") before it reads the form; the room is always the session's.
 //
 // The connection row is written with the user's client in the columns clients
-// may write (provider, config, is_enabled; organization_id on insert). The
+// may write (provider, config, is_enabled, auto_import; organization_id on insert). The
 // token goes to Vault through putRoomToken, and the sync state is cleared
 // through resetSyncState (both service-only, in src/lib/telematics/). Order:
 // row first (optimistically locked on what the form showed, see writeExisting),
@@ -23,7 +23,7 @@ import { formValues, type FormState } from "@/lib/masterdata/form";
 import { insertRecord, updateRecord } from "@/lib/masterdata/mutate";
 import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
-import { plannedTruckValues } from "@/lib/telematics/fleet-import";
+import { runFleetImport, type ImportInsertResult } from "@/lib/telematics/fleet-import";
 import { getMatchSummary, probeRoomConnection, readSyncGate } from "@/lib/telematics/queries";
 import { clearRoom } from "@/lib/telematics/screen-cache";
 import { hasRoomToken, putRoomToken, resetSyncState, restartPositionsFeed, saveCapabilities } from "@/lib/telematics/secrets";
@@ -35,7 +35,14 @@ import { TRUCKS_TABLE } from "@/lib/trucks/model";
 const PATH = "/settings/telematics";
 const ENTITY = "telematics_connection";
 
-type ConnectionRow = { id: string; provider: TelematicsProvider; config: { baseUrl?: string } | null; is_enabled: boolean; updated_at: string };
+type ConnectionRow = {
+  id: string;
+  provider: TelematicsProvider;
+  config: { baseUrl?: string } | null;
+  is_enabled: boolean;
+  auto_import: boolean;
+  updated_at: string;
+};
 
 /** Audits one change of the connection; false when the audit row could not be written. */
 async function audit(organizationId: string, entityId: string, action: string, payload: Record<string, unknown>): Promise<boolean> {
@@ -125,15 +132,16 @@ async function writeExisting(
 async function readConnection(supabase: Awaited<ReturnType<typeof createClient>>, org: string): Promise<{ ok: true; row: ConnectionRow | null } | { ok: false }> {
   const { data, error } = await supabase
     .from("telematics_connections")
-    .select("id, provider, config, is_enabled, updated_at")
+    .select("id, provider, config, is_enabled, auto_import, updated_at")
     .eq("organization_id", org)
     .maybeSingle<ConnectionRow>();
   return error ? { ok: false } : { ok: true, row: data ?? null };
 }
 
 /**
- * Saves the room's connection: provider, region (base URL), Enabled and,
- * when pasted, a new token (empty keeps the saved one). Posts `version`
+ * Saves the room's connection: provider, region (base URL), Enabled, "Add new
+ * vehicles automatically" and, when pasted, a new token (empty keeps the
+ * saved one). Posts `version`
  * (connectionVersion of the room and the row the page showed). Samsara
  * cannot be switched on without a token, typed or saved.
  */
@@ -147,7 +155,7 @@ export async function saveTelematicsConnection(_prev: FormState, form: FormData)
   if (typeof posted !== "string") return { error: "invalid_input", values };
 
   const org = s.organization.id;
-  const { provider, baseUrl, isEnabled, token } = parsed.value;
+  const { provider, baseUrl, isEnabled, autoImport, token } = parsed.value;
   const config = baseUrl === null ? {} : { baseUrl };
 
   // Samsara on needs a token: one typed now or one already saved (fix wave C-5). Off, it may wait for one.
@@ -176,7 +184,7 @@ export async function saveTelematicsConnection(_prev: FormState, form: FormData)
     if (posted !== connectionVersion(org, null)) return { error: "stale_record", values };
     const { data, error } = await supabase
       .from("telematics_connections")
-      .insert({ organization_id: org, provider, config, is_enabled: isEnabled })
+      .insert({ organization_id: org, provider, config, is_enabled: isEnabled, auto_import: autoImport })
       .select("id, updated_at")
       .single<Written>();
     if (error || !data) return { error: error?.code === "23505" ? "stale_record" : error?.code === "42501" ? "forbidden" : "save_failed", values };
@@ -184,9 +192,10 @@ export async function saveTelematicsConnection(_prev: FormState, form: FormData)
     created = true;
   } else {
     if (posted !== connectionVersion(org, current)) return { error: "stale_record", values };
-    const unchanged = current.provider === provider && (current.config?.baseUrl ?? "") === (baseUrl ?? "") && current.is_enabled === isEnabled;
+    const unchanged =
+      current.provider === provider && (current.config?.baseUrl ?? "") === (baseUrl ?? "") && current.is_enabled === isEnabled && current.auto_import === autoImport;
     if (unchanged && token === null) return { saved: { id: current.id, updatedAt: current.updated_at } };
-    const w = await writeExisting(supabase, org, posted, current, { provider, config, is_enabled: isEnabled });
+    const w = await writeExisting(supabase, org, posted, current, { provider, config, is_enabled: isEnabled, auto_import: autoImport });
     if (w.kind === "stale") return { error: "stale_record", values };
     if (w.kind === "failed") return { error: w.code, values };
     row = w.row;
@@ -219,6 +228,7 @@ export async function saveTelematicsConnection(_prev: FormState, form: FormData)
   const audited = await audit(org, row.id, created ? "create" : "update", {
     provider,
     is_enabled: isEnabled,
+    auto_import: autoImport,
     base_url: baseUrl,
     token_changed: token !== null && !tokenFailed,
   });
@@ -388,28 +398,20 @@ export async function addTrucksFromProvider(_prev: AddTrucksState, form: FormDat
   if (plan.create.length === 0) return { error: "telematics_import_nothing", added: 0, skipped: plan.skipped.length };
 
   const ctx = { supabase: await createClient(), organizationId: org };
-  const created: string[] = [];
-  let raced = 0;
-  let failure: string | null = null;
-  let truckAuditFailed = false;
-  for (const p of plan.create) {
-    const r = await insertRecord(ctx, TRUCKS_TABLE, plannedTruckValues(p));
-    if (r.ok) {
-      created.push(r.id);
-    } else if (r.state.saved) {
-      // Written, but its own history row failed.
-      created.push(r.state.saved.id);
-      truckAuditFailed = true;
-    } else if (r.state.fieldErrors) {
-      // A unit, VIN or vehicle id taken since the plan was made (unique index), or a value the table refused.
-      raced += 1;
-    } else {
-      // forbidden, save_failed: the next rows would fail the same way.
-      failure = r.state.error ?? "save_failed";
-      break;
-    }
-  }
-  const skipped = plan.skipped.length + raced;
+  // The one import core (fleet-import.ts), shared with the sweep's automatic import; only the row's insert is this action's.
+  const insert = async (values: Record<string, string | number | null>): Promise<ImportInsertResult> => {
+    const r = await insertRecord(ctx, TRUCKS_TABLE, values);
+    if (r.ok) return { kind: "created", id: r.id };
+    // Written, but its own history row failed.
+    if (r.state.saved) return { kind: "created", id: r.state.saved.id, auditFailed: true };
+    // A unit, VIN or vehicle id taken since the plan was made (unique index), or a value the table refused.
+    if (r.state.fieldErrors) return { kind: "taken" };
+    // forbidden, save_failed: the next rows would fail the same way.
+    return { kind: "failed", code: r.state.error ?? "save_failed" };
+  };
+  const run = await runFleetImport(plan, insert);
+  const { created, skipped, failure } = run;
+  const truckAuditFailed = run.auditFailed;
   if (created.length === 0) return { error: failure ?? "telematics_import_nothing", added: 0, skipped };
 
   revalidatePath(PATH);

@@ -129,6 +129,7 @@ import { LiveMap } from "./live-map";
 const marker = (n: number, o: Partial<MapMarker> = {}): MapMarker => ({
   truckId: `T${n}`,
   unit: `10${n}`,
+  plate: null,
   lat: 40 + n,
   lng: -90 - n,
   headingDeg: 0,

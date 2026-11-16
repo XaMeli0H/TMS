@@ -76,6 +76,10 @@ async function clocksOf(db: Db, organizationId: string, driverIds: readonly stri
   return out;
 }
 
+/** The live_truck_list columns the live screen reads (no select *): LiveTruckRow, the plate included. */
+export const LIVE_TRUCK_COLUMNS =
+  "truck_id, organization_id, unit_number, plate_number, truck_status, driver_id, driver_name, active_load_id, is_free, lat, lng, heading_deg, speed_mph, located_at, location_label, duty_status, drive_remaining_min, shift_remaining_min, cycle_remaining_min, hos_captured_at";
+
 const MATE_COLUMNS = "id, load_number, status, truck_id, first_pickup_at, last_delivery_at, last_delivery_end";
 
 /**
@@ -141,7 +145,10 @@ export async function getLiveData(organizationId: string, tz: string, now: Date)
           .range(from, to),
       ),
     ),
-    rethrow("live trucks read", readAll<LiveTruckRow>((from, to) => db.from("live_truck_list").select("*").eq("organization_id", organizationId).order("truck_id").range(from, to))),
+    rethrow(
+      "live trucks read",
+      readAll<LiveTruckRow>((from, to) => db.from("live_truck_list").select(LIVE_TRUCK_COLUMNS).eq("organization_id", organizationId).order("truck_id").range(from, to)),
+    ),
     rethrow(
       "week linehaul read",
       readAll<{ id: string; linehaul_cents: number }>((from, to) =>

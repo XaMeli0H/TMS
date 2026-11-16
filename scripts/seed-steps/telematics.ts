@@ -67,7 +67,8 @@ async function ensureSimulator(admin: SupabaseClient, organizationId: string, lo
   const updated = must(
     await admin
       .from("telematics_connections")
-      .update({ provider: "simulator", config: {}, is_enabled: true })
+      // The automatic import stays off: a seed never adds trucks from a provider.
+      .update({ provider: "simulator", config: {}, is_enabled: true, auto_import: false })
       .eq("organization_id", organizationId)
       .eq("id", conn.id)
       .select("id"),

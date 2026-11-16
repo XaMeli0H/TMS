@@ -101,7 +101,7 @@ describe("a load queued behind its truck's load", () => {
   });
 
   it("on the map: not counted on time, at risk or late; listed under Queued; the truck's marker follows the load it hauls", () => {
-    const truck = { truck_id: "T1034", organization_id: "room", unit_number: "1034", truck_status: "active", driver_id: "D1", driver_name: "Victor Okafor", active_load_id: null, is_free: false, lat: 40, lng: -90, heading_deg: 0, speed_mph: 60, located_at: at(-1), location_label: null, duty_status: "driving", drive_remaining_min: 600, shift_remaining_min: 600, cycle_remaining_min: 3000, hos_captured_at: at(-2) } satisfies LiveTruckRow;
+    const truck = { truck_id: "T1034", organization_id: "room", unit_number: "1034", plate_number: null, truck_status: "active", driver_id: "D1", driver_name: "Victor Okafor", active_load_id: null, is_free: false, lat: 40, lng: -90, heading_deg: 0, speed_mph: 60, located_at: at(-1), location_label: null, duty_status: "driving", drive_remaining_min: 600, shift_remaining_min: 600, cycle_remaining_min: 3000, hos_captured_at: at(-2) } satisfies LiveTruckRow;
     const m = buildLiveModel({ now: NOW, loads: [L19, L16], stops: STOPS, trucks: [truck], positions: [POSITION], clocks: [HOS], linehaulWeekCents: 0 });
     const counted = m.groups.filter((g) => g.key !== "queued").flatMap((g) => g.items.map((i) => i.loadId));
     expect(counted).toEqual(["L16"]);
@@ -175,7 +175,7 @@ describe("several loads under way on one truck (R-4)", () => {
 // ── Stream R, fix round 1 (ruling 1): the truck's marker never sits on a load the rule calls queued ──
 describe("the map's marker follows the queue rule, not only the view's choice (R-4 fix round 1)", () => {
   const truck = (activeLoadId: string | null) =>
-    ({ truck_id: "T1034", organization_id: "room", unit_number: "1034", truck_status: "active", driver_id: "D1", driver_name: "Victor Okafor", active_load_id: activeLoadId, is_free: false, lat: 40, lng: -90, heading_deg: 0, speed_mph: 60, located_at: at(-1), location_label: null, duty_status: "driving", drive_remaining_min: 600, shift_remaining_min: 600, cycle_remaining_min: 3000, hos_captured_at: at(-2) }) satisfies LiveTruckRow;
+    ({ truck_id: "T1034", organization_id: "room", unit_number: "1034", plate_number: null, truck_status: "active", driver_id: "D1", driver_name: "Victor Okafor", active_load_id: activeLoadId, is_free: false, lat: 40, lng: -90, heading_deg: 0, speed_mph: 60, located_at: at(-1), location_label: null, duty_status: "driving", drive_remaining_min: 600, shift_remaining_min: 600, cycle_remaining_min: 3000, hos_captured_at: at(-2) }) satisfies LiveTruckRow;
 
   it("two assigned loads with equal first pickups, the lower number on the higher id: the marker is on the lower number", () => {
     // The view breaks the tie by id (a-id), the rule by load number (2611-00050, id b-id).

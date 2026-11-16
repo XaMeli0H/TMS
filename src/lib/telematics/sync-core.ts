@@ -4,9 +4,11 @@
 // (row-level security does not apply). The room list comes only from
 // telematics_enabled_rooms(); every other read names the room in the same
 // chain (`.eq("organization_id", organizationId)`) and every function call
-// passes it as p_org. Writes go only through four service-only functions:
+// passes it as p_org. Writes go only through service-only functions:
 // claim_telematics_sync, upsert_truck_positions, upsert_driver_hos and
-// finish_telematics_sync. Telematics never touches loads (spec 10а.3).
+// finish_telematics_sync, and, for a room with "Add new vehicles
+// automatically" on, at most once per 15 minutes, the automatic import's
+// three (auto-import.ts). Telematics never touches loads (spec 10а.3).
 //
 // The provider token is read only for a Samsara room, only through
 // secret-store, and handed to the driver in memory. What is stored or returned
@@ -17,10 +19,11 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { readAll } from "@/lib/supabase/paged";
+import { autoImportDue, claimAutoImport, failAutoImport, runAutoImport, type AutoImportResult, type ImportTruck } from "./auto-import";
 import { deadlineIn, ROOM_HEADROOM_MS, SYNC_BUDGET_MS, type Deadline } from "./budget";
 import { createDriver } from "./driver";
 import { errorCodeOf, TelematicsError } from "./errors";
-import { matchTrucks, type MatchTruck } from "./match";
+import { matchTrucks } from "./match";
 import { getRoomSecret, TOKEN_SECRET } from "./secret-store";
 import { clockRows, positionRows, rotateRooms, syncErrorText, type ClockRejects, type PositionRejects } from "./sync-plan";
 import type {
@@ -30,6 +33,7 @@ import type {
   TelematicsErrorCode,
   TelematicsHosClock,
   TelematicsProvider,
+  TelematicsVehicle,
 } from "./types";
 import { isInTransit, truckLoads } from "@/lib/dispatch/truck-load";
 import { loadSimWorld, readActiveLoads } from "./world";
@@ -59,6 +63,8 @@ export interface RoomSyncResult {
   rejected?: PositionRejects;
   /** Provider clocks dropped before writing. */
   rejectedClocks?: ClockRejects;
+  /** The automatic import's check, when this run held one. */
+  autoImport?: AutoImportResult;
 }
 
 export interface SyncOptions {
@@ -67,7 +73,13 @@ export interface SyncOptions {
   fetch?: typeof fetch;
 }
 
-type ConnectionRow = { provider: TelematicsProvider; config: TelematicsConfig | null; feed_cursor: string | null };
+type ConnectionRow = {
+  provider: TelematicsProvider;
+  config: TelematicsConfig | null;
+  feed_cursor: string | null;
+  auto_import: boolean | null;
+  auto_import_checked_at: string | null;
+};
 
 /** A failure of our own database calls: reported as "internal", never with its text. */
 class SyncStepError extends Error {
@@ -159,7 +171,7 @@ export async function runRoomSync(
     // 2. The connection, and the token of a Samsara room.
     const { data: conn, error: connError } = await admin
       .from("telematics_connections")
-      .select("provider, config, feed_cursor")
+      .select("provider, config, feed_cursor, auto_import, auto_import_checked_at")
       .eq("organization_id", org)
       .maybeSingle<ConnectionRow>();
     if (connError || !conn) throw new SyncStepError("connection");
@@ -177,23 +189,41 @@ export async function runRoomSync(
     const driver = createDriver({ provider: conn.provider, config: conn.config ?? {} }, { token, fetch: opts.fetch, now, world });
     token = null;
 
-    // 4. Vehicles, matched to the room's non-archived trucks.
-    const vehicles = await driver.listVehicles({ deadline });
-    const trucks = await readAll<MatchTruck>((from, to) =>
-      admin
-        .from("trucks")
-        .select("id, unit_number, vin, external_vehicle_id")
-        .eq("organization_id", org)
-        .is("archived_at", null)
-        .order("id")
-        .range(from, to),
-    );
+    // 4. Vehicles, matched to the room's non-archived trucks. The automatic
+    //    import's check (the sweep only, at most once per 15 minutes) is claimed
+    //    first, so a list that fails is recorded on it too; it then adds the
+    //    new vehicles from this same list. It never fails this run.
+    const autoClaim = opts.manual !== true && autoImportDue(conn, now()) ? await claimAutoImport(admin, org) : null;
+    const readTrucks = () =>
+      readAll<ImportTruck>((from, to) =>
+        admin
+          .from("trucks")
+          .select("id, unit_number, vin, external_vehicle_id, plate_number")
+          .eq("organization_id", org)
+          .is("archived_at", null)
+          .order("id")
+          .range(from, to),
+      );
+    let vehicles: TelematicsVehicle[];
+    let trucks: ImportTruck[];
+    try {
+      vehicles = await driver.listVehicles({ deadline });
+      trucks = await readTrucks();
+    } catch (e) {
+      if (autoClaim) result.autoImport = await failAutoImport(admin, org, autoClaim, errorCodeOf(e));
+      throw e;
+    }
+    if (autoClaim) {
+      result.autoImport = await runAutoImport(admin, org, autoClaim, vehicles, trucks, deadline);
+      if (result.autoImport.added > 0) trucks = await readTrucks();
+    }
     // A simulator vehicle is "sim-<truck id>": match it by that id, whatever provider id a truck stores.
     const matchable = simulator ? trucks.map((t) => ({ ...t, external_vehicle_id: `sim-${t.id}` })) : trucks;
     const { matched } = matchTrucks(matchable, vehicles);
 
-    // 5. Positions since the stored cursor.
-    const page = await driver.getPositions({ after: conn.feed_cursor, deadline });
+    // 5. Positions since the stored cursor; after trucks were added, the latest
+    //    of every vehicle, so a parked new truck gets its position now.
+    const page = await driver.getPositions({ after: result.autoImport && result.autoImport.added > 0 ? null : conn.feed_cursor, deadline });
     const planned = positionRows(page.positions, matched, now());
     result.rejected = planned.rejected;
     result.positions = await rpcCount(admin, "upsert_truck_positions", org, planned.rows);

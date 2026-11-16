@@ -1,5 +1,5 @@
-import { importNotes, planFleetImport, plannedTruckValues, skipReasonText } from "./fleet-import";
-import type { MatchTruck } from "./match";
+import { importNotes, planFleetImport, plannedTruckValues, plateFills, plateOf, runFleetImport, skipReasonText, type ImportInsertResult } from "./fleet-import";
+import { matchTrucks, type MatchTruck } from "./match";
 import type { TelematicsVehicle } from "./types";
 
 const VIN_A = "1FUJGLDR5CLBP8834";
@@ -18,8 +18,8 @@ describe("planFleetImport", () => {
     const plan = planFleetImport([v("1", "024 - 8530 Rafael"), v("2", "Dmytro 074")], []);
     expect(plan.skipped).toEqual([]);
     expect(plan.create).toEqual([
-      { externalId: "1", name: "024 - 8530 Rafael", unit: "024", vin: null, make: null, model: null, year: null, label: "8530 Rafael", sharedVinWith: null },
-      { externalId: "2", name: "Dmytro 074", unit: "074", vin: null, make: null, model: null, year: null, label: "Dmytro", sharedVinWith: null },
+      { externalId: "1", name: "024 - 8530 Rafael", unit: "024", vin: null, make: null, model: null, year: null, label: "8530 Rafael", plate: null, sharedVinWith: null },
+      { externalId: "2", name: "Dmytro 074", unit: "074", vin: null, make: null, model: null, year: null, label: "Dmytro", plate: null, sharedVinWith: null },
     ]);
   });
 
@@ -194,7 +194,7 @@ describe("planFleetImport", () => {
 
 describe("plannedTruckValues", () => {
   it("is an active truck linked to the vehicle, with the provider's name in the notes and no ownership (the default)", () => {
-    const [p] = planFleetImport([v("v-1", "024 - 8530 Rafael", { vin: VIN_A, make: "Volvo", model: "VNL", year: 2020 })], []).create;
+    const [p] = planFleetImport([v("v-1", "024 - 8530 Rafael", { vin: VIN_A, make: "Volvo", model: "VNL", year: 2020, plate: " ab  1234 " })], []).create;
     expect(plannedTruckValues(p)).toEqual({
       unit_number: "024",
       status: "active",
@@ -202,6 +202,7 @@ describe("plannedTruckValues", () => {
       make: "Volvo",
       model: "VNL",
       year: 2020,
+      plate_number: "AB 1234",
       external_vehicle_id: "v-1",
       notes: "Provider name: 024 - 8530 Rafael",
     });
@@ -209,5 +210,68 @@ describe("plannedTruckValues", () => {
 
   it("notes stay within 2000 characters", () => {
     expect(importNotes("n".repeat(3000))).toHaveLength(2000);
+  });
+});
+
+describe("plateOf", () => {
+  it("keeps a usable plate as the truck form stores it, else null", () => {
+    expect(plateOf(" il  p1041 ")).toBe("IL P1041");
+    expect(plateOf("")).toBeNull();
+    expect(plateOf("   ")).toBeNull();
+    expect(plateOf(null)).toBeNull();
+    expect(plateOf(undefined)).toBeNull();
+    expect(plateOf("X".repeat(13))).toBeNull();
+    expect(plateOf("X".repeat(12))).toBe("X".repeat(12));
+    expect(plateOf("AB\u200b12")).toBeNull();
+  });
+});
+
+describe("runFleetImport (the core shared by Add N trucks and the sweep)", () => {
+  const plan = planFleetImport([v("v1", "201", { plate: "p201" }), v("v2", "202"), v("v3", "203"), v("v4", "no number")], []);
+
+  it("inserts every planned truck with plannedTruckValues, counts the plan's refusals and rows taken meanwhile", async () => {
+    const seen: Record<string, string | number | null>[] = [];
+    const answers: ImportInsertResult[] = [{ kind: "created", id: "t1" }, { kind: "taken" }, { kind: "created", id: "t3", auditFailed: true }];
+    const run = await runFleetImport(plan, async (values) => {
+      seen.push(values);
+      return answers[seen.length - 1];
+    });
+    expect(seen.map((x) => [x.unit_number, x.plate_number, x.external_vehicle_id])).toEqual([
+      ["201", "P201", "v1"],
+      ["202", null, "v2"],
+      ["203", null, "v3"],
+    ]);
+    expect(run).toEqual({ created: ["t1", "t3"], skipped: 2, failure: null, auditFailed: true });
+  });
+
+  it("stops at a failure (the rest would fail the same way); a throwing insert is a failure", async () => {
+    let n = 0;
+    const run = await runFleetImport(plan, async () => (++n === 1 ? { kind: "created", id: "t1" } : { kind: "failed", code: "forbidden" }));
+    expect(n).toBe(2);
+    expect(run).toEqual({ created: ["t1"], skipped: 1, failure: "forbidden", auditFailed: false });
+    const thrown = await runFleetImport(plan, async () => {
+      throw new Error("network");
+    });
+    expect(thrown).toMatchObject({ created: [], failure: "internal" });
+  });
+
+  it("stops before a row when told to (the deadline), counting the untried rows as skipped", async () => {
+    let n = 0;
+    const run = await runFleetImport(plan, async () => ({ kind: "created", id: `t${++n}` }), { stop: () => n >= 1 });
+    expect(run).toEqual({ created: ["t1"], skipped: 3, failure: null, auditFailed: false });
+  });
+});
+
+describe("plateFills", () => {
+  it("fills only trucks linked by vehicle id whose plate is empty, never a typed one", () => {
+    const vehicles = [v("v1", "101", { plate: "p101" }), v("v2", "102", { plate: "p102" }), v("v3", "103", { plate: "p103" }), v("v4", "104", { plate: null })];
+    const trucks = [
+      { ...t("a", "101", { external_vehicle_id: "v1" }), plate_number: null },
+      { ...t("b", "102", { external_vehicle_id: "v2" }), plate_number: "TYPED" },
+      // Matched by unit number only: not linked, left alone.
+      { ...t("c", "103"), plate_number: "" },
+      { ...t("d", "104", { external_vehicle_id: "v4" }), plate_number: "  " },
+    ];
+    expect(plateFills(vehicles, trucks, matchTrucks(trucks, vehicles).matched)).toEqual([{ truck_id: "a", plate: "P101" }]);
   });
 });
