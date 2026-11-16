@@ -54,7 +54,7 @@ test("an amount from the driver's card goes on last week's settlement, which is 
   const terms = page.getByRole("dialog", { name: `Pay terms · ${DRIVER}` });
   await terms.getByLabel("Loaded mile rate ($)").fill("0.6x");
   await terms.getByRole("button", { name: "Save" }).click();
-  await expect(terms.getByText("Enter a dollar amount such as 1,250.00.")).toBeVisible();
+  await expect(terms.getByText("Enter a rate per mile, for example 0.64.")).toBeVisible();
   await terms.getByLabel("Loaded mile rate ($)").fill("0.61");
   await terms.getByRole("button", { name: "Save" }).click();
   await expect(terms).toHaveCount(0);

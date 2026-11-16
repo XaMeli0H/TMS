@@ -20,7 +20,8 @@ function multiline(v: FormDataEntryValue | null): string | null {
 /**
  * The posted settings, or field errors: carrier_details and remit_to at most
  * 500 characters, invoice_footer at most 2000 (too_long); the default terms a
- * whole number of days 0..180 (required, out_of_range).
+ * whole number of days 0..180 (required; terms_days_invalid for anything
+ * that is not a whole number, terms_days_out_of_range above 180: QA MON-6).
  */
 export function parseAccountingSettings(form: FormData): { ok: true; value: AccountingSettingsInput } | { ok: false; fieldErrors: Record<string, string> } {
   const errors: Record<string, string> = {};
@@ -34,7 +35,8 @@ export function parseAccountingSettings(form: FormData): { ok: true; value: Acco
   const termsText = typeof rawTerms === "string" ? rawTerms.trim() : "";
   let terms = 0;
   if (termsText === "") errors.default_payment_terms_days = "required";
-  else if (!/^\d{1,3}$/.test(termsText) || Number(termsText) > MAX_TERMS_DAYS) errors.default_payment_terms_days = "out_of_range";
+  else if (!/^\d+$/.test(termsText)) errors.default_payment_terms_days = "terms_days_invalid";
+  else if (Number(termsText) > MAX_TERMS_DAYS) errors.default_payment_terms_days = "terms_days_out_of_range";
   else terms = Number(termsText);
   if (Object.keys(errors).length > 0) return { ok: false, fieldErrors: errors };
   return { ok: true, value: { carrier_details: carrier, remit_to: remit, invoice_footer: footer, default_payment_terms_days: terms } };

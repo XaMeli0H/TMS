@@ -1,3 +1,4 @@
+import { errorMessage } from "@/lib/errors/messages";
 import { parseAccountingSettings } from "./settings";
 
 const form = (v: Record<string, string>) => {
@@ -15,10 +16,12 @@ describe("accounting settings form", () => {
   });
   it("bounds the lengths and the terms", () => {
     const r = parseAccountingSettings(form({ carrier_details: "x".repeat(501), remit_to: "x".repeat(501), invoice_footer: "x".repeat(2001), default_payment_terms_days: "181" }));
-    expect(r).toEqual({ ok: false, fieldErrors: { carrier_details: "too_long", remit_to: "too_long", invoice_footer: "too_long", default_payment_terms_days: "out_of_range" } });
+    expect(r).toEqual({ ok: false, fieldErrors: { carrier_details: "too_long", remit_to: "too_long", invoice_footer: "too_long", default_payment_terms_days: "terms_days_out_of_range" } });
     expect(parseAccountingSettings(form({ default_payment_terms_days: "" }))).toEqual({ ok: false, fieldErrors: { default_payment_terms_days: "required" } });
-    expect(parseAccountingSettings(form({ default_payment_terms_days: "-1" }))).toEqual({ ok: false, fieldErrors: { default_payment_terms_days: "out_of_range" } });
-    expect(parseAccountingSettings(form({ default_payment_terms_days: "7.5" }))).toEqual({ ok: false, fieldErrors: { default_payment_terms_days: "out_of_range" } });
+    // QA MON-6: what is not a whole number of days says so, with an example.
+    for (const bad of ["-1", "7.5", "abc", "1e1"]) expect(parseAccountingSettings(form({ default_payment_terms_days: bad }))).toEqual({ ok: false, fieldErrors: { default_payment_terms_days: "terms_days_invalid" } });
+    expect(errorMessage("terms_days_invalid")).toBe("Enter a whole number of days, for example 30.");
+    expect(parseAccountingSettings(form({ default_payment_terms_days: "0030" }))).toMatchObject({ ok: true, value: { default_payment_terms_days: 30 } });
     expect(parseAccountingSettings(form({ default_payment_terms_days: "0" }))).toMatchObject({ ok: true, value: { default_payment_terms_days: 0 } });
   });
 });

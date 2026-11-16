@@ -7968,6 +7968,15 @@ async function payrollTermsCase(ctx) {
       denied(await u.memberA.db.from(T).insert(pyTerms(A, d2, { pay_method: "percent", loaded_rate_cents: null, pay_percent: 0 })), ["23514"]);
       denied(await u.memberA.db.from(T).insert(pyTerms(A, d2, { detention_share_pct: 101 })), ["23514"]);
     });
+    await check("0024 (QA MON-7): per mile pays a loaded rate above zero; an escrow target needs a weekly amount up to it", async () => {
+      const d3 = await pyDriver(ctx);
+      denied(await u.memberA.db.from(T).insert(pyTerms(A, d3, { loaded_rate_cents: 0 })), ["23514"]);
+      denied(await u.memberA.db.from(T).insert(pyTerms(A, d3, { escrow_weekly_cents: 0, escrow_target_cents: 7000 })), ["23514"]);
+      denied(await u.memberA.db.from(T).insert(pyTerms(A, d3, { escrow_weekly_cents: 7001, escrow_target_cents: 7000 })), ["23514"]);
+      // An empty-mile rate of zero, and a weekly amount equal to the target, are fine.
+      ltOk(await u.memberA.db.from(T).insert(pyTerms(A, d3, { empty_rate_cents: 0, escrow_weekly_cents: 7000, escrow_target_cents: 7000 })).select("id").single(), "terms at the edges");
+      denied(await u.memberA.db.from(T).update({ escrow_weekly_cents: 0 }).eq("driver_id", d3), ["23514"]);
+    });
     await check("terms are read with payroll view in their room only; no move to another driver or room", async () => {
       rows(await u.memberA.db.from(T).select("id").eq("organization_id", A).eq("driver_id", d), 1);
       count(await u.memberA.db.from(T).update({ loaded_rate_cents: 65 }, { count: "exact" }).eq("driver_id", d), 1);
@@ -8066,6 +8075,13 @@ async function payrollSettlementsCase(ctx) {
       ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_add_item", s1, { p_kind: "tip", p_item_on: "2026-03-06", p_amount_cents: 5000 }), "invalid_choice");
       ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_add_item", s1, { p_kind: "bonus", p_item_on: "2026-03-06", p_amount_cents: 0 }), "invalid_input");
       ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_add_item", s1, { p_kind: "bonus", p_item_on: "2026-03-06", p_amount_cents: 5, p_load_id: randomUUID() }), "invalid_input");
+      // 0024 (QA MON-3): a day from a year before the week's end (2026-03-09) to 31 days after it.
+      ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_add_item", s1, { p_kind: "bonus", p_item_on: "1900-01-01", p_amount_cents: 5 }), "item_date_out_of_window");
+      ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_add_item", s1, { p_kind: "bonus", p_item_on: "2025-03-08", p_amount_cents: 5 }), "item_date_out_of_window");
+      ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_add_item", s1, { p_kind: "bonus", p_item_on: "2026-04-10", p_amount_cents: 5 }), "item_date_out_of_window");
+      // 0024 (QA MON-2): the draft holds this driver's only escrow, 5,000: a refund of one cent more is refused.
+      ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_add_item", s1, { p_kind: "escrow_refund", p_item_on: "2026-03-06", p_amount_cents: 5001 }), "escrow_refund_over_balance");
+      if ((await pyRow(ctx, s1)).net_cents !== 24459) throw new Error("net after the refused lines");
       ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_remove_item", s1, { p_item_id: L1 }), "not_found");
       ltOk(await pyCall(ctx, u.ownerA.db, "settlement_remove_item", s1, { p_item_id: item }), "remove item");
       const back = loadMust(await svc.from("driver_pay_items").select("settlement_id").eq("id", item).single(), "item");
@@ -8138,7 +8154,8 @@ async function payrollItemsCase(ctx) {
   const { denied, rows, none } = ctx.expect;
   const T = "driver_pay_items";
   const d = await pyDriver(ctx);
-  const item = { organization_id: A, driver_id: d, kind: "reimbursement", item_on: "2026-03-05", amount_cents: 8500, note: "Lumper" };
+  // Dated today (the room's zone): a client's waiting amount is dated within a year back (0024).
+  const item = { organization_id: A, driver_id: d, kind: "reimbursement", item_on: accToday("America/Chicago"), amount_cents: 8500, note: "Lumper" };
   try {
     await check("payroll edit adds an amount in its room; payroll view and another room cannot", async () => {
       await setMemberAAccess(ctx, { payroll: "view" });
@@ -8149,6 +8166,18 @@ async function payrollItemsCase(ctx) {
       denied(await u.ownerB.db.from(T).insert(item));
       denied(await u.memberA.db.from(T).insert({ ...item, amount_cents: 0 }), ["23514"]);
       denied(await u.memberA.db.from(T).insert({ ...item, kind: "tip" }), ["23514"]);
+    });
+    await check("0024 (QA MON-2, MON-3): a waiting amount is dated from a year back to 31 days past this week; a refund needs escrow to refund", async () => {
+      await setMemberAAccess(ctx, { payroll: "edit" });
+      const today = accToday("America/Chicago");
+      ltRefused(await u.memberA.db.from(T).insert({ ...item, item_on: "1900-01-01" }).select("id"), "item_date_out_of_window");
+      ltRefused(await u.memberA.db.from(T).insert({ ...item, item_on: accToday("America/Chicago", 400) }).select("id"), "item_date_out_of_window");
+      ltRefused(await u.memberA.db.from(T).insert({ ...item, item_on: accToday("America/Chicago", -370) }).select("id"), "item_date_out_of_window");
+      // The driver has no escrow at all: even one cent is refused.
+      ltRefused(await u.memberA.db.from(T).insert({ ...item, kind: "escrow_refund", item_on: today, amount_cents: 1 }).select("id"), "escrow_refund_over_balance");
+      // An amount kept as it is may still be edited (the day is checked only when it changes).
+      const fresh = ltOk(await u.memberA.db.from(T).insert({ ...item, item_on: today, note: "Edge" }).select("id").single(), "dated today").id;
+      ltOk(await u.memberA.db.from(T).update({ note: "Edge, edited" }).eq("id", fresh).select("id"), "note edit");
     });
     await check("amounts are read with payroll view in their room only", async () => {
       rows(await u.memberA.db.from(T).select("id").eq("organization_id", A).eq("driver_id", d), 1);
@@ -8254,6 +8283,11 @@ async function expensesCase(ctx) {
       const res = await u.memberA.db.from(T).insert({ ...row, occurred_on: "2099-01-01" });
       denied(res, ["P0001"]);
       if (res.error.message !== "date_in_future") throw new Error(res.error.message);
+    });
+    await check("0024 (QA MON-3): a day more than 5 years before today in the room's zone is refused (expense_date_too_old)", async () => {
+      const res = await u.memberA.db.from(T).insert({ ...row, occurred_on: "1900-01-01" });
+      denied(res, ["P0001"]);
+      if (res.error.message !== "expense_date_too_old") throw new Error(res.error.message);
     });
     await check("expenses are read with accounting view in their room only; the view names the truck, driver and load without their rights", async () => {
       await setMemberAAccess(ctx, { accounting: "view" });

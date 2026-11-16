@@ -57,7 +57,8 @@ export const DEMO_ITEMS: readonly SeedItem[] = [
   { driver: "D-107", kind: "fine", daysAgo: 2, dollars: "50.00", note: "Late paperwork" },
   // Taken by the seeded settlements.
   { driver: "D-109", kind: "advance", daysAgo: 35, dollars: "500.00", note: "Advance for tires", attach: true },
-  { driver: "D-112", kind: "escrow_refund", daysAgo: 41, dollars: "400.00", note: "Escrow returned on leaving", attach: true },
+  // D-112 holds no escrow: an escrow refund for him would be refused (QA MON-2), so his amount is a bonus.
+  { driver: "D-112", kind: "bonus", daysAgo: 41, dollars: "400.00", note: "Safe driving bonus", attach: true },
 ];
 
 /** The other room's own driver pays per mile; nothing of it may show in Demo Carrier. */

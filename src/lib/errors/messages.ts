@@ -1,4 +1,6 @@
 // English sentence for each ActionError code. Later modules add their own codes here.
+import { formatDate } from "@/lib/format/datetime";
+import { formatCents } from "@/lib/format/money";
 
 const GENERIC = "Something went wrong. Try again.";
 
@@ -305,9 +307,46 @@ const MESSAGES: Record<string, string> = {
   qbo_item_name_invalid: "Use one line, without tabs.",
   qbo_mark_failed: "The file was downloaded, but its invoices were not marked as exported. Reload and try again.",
   // ── end QuickBooks file ──
+  // ── Money fixes (QA MON-2, MON-3, MON-6, MON-7; migration 0024) ──
+  amount_not_positive: "Enter an amount greater than zero.",
+  invalid_rate: "Enter a rate per mile, for example 0.64.",
+  terms_days_invalid: "Enter a whole number of days, for example 30.",
+  terms_days_out_of_range: "Enter a number of days from 0 to 180.",
+  loaded_rate_zero: "Enter a loaded rate above zero.",
+  escrow_weekly_over_target: "The weekly amount can't be more than the target.",
+  escrow_weekly_required: "Enter the weekly amount, or clear the target.",
+  // Raised by the database (0024) when the form's own check was passed a moment before.
+  escrow_refund_over_balance: "A refund can't be more than the driver's escrow balance.",
+  item_date_out_of_window: "Enter a date from a year before the settlement's week to 31 days after it.",
+  expense_date_too_old: "The date can't be more than 5 years ago.",
+  // ── end Money fixes ──
 };
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Codes that carry values for their sentence, written by `withValues`:
+ * "escrow_refund_over:5000" (cents), "date_window:2025-11-17:2027-01-19".
+ */
+const WITH_VALUES: Record<string, (values: string[]) => string | null> = {
+  escrow_refund_over: ([cents]) => (/^\d+$/.test(cents ?? "") ? `The escrow balance is ${formatCents(Number(cents))}. A refund can't be more than that.` : null),
+  date_window: ([from, to]) => (DAY.test(from ?? "") && DAY.test(to ?? "") ? `Enter a date from ${formatDate(from)} to ${formatDate(to)}.` : null),
+};
+/** A code with the values its sentence names: withValues("escrow_refund_over", 5000) → "escrow_refund_over:5000". */
+export function withValues(code: keyof typeof WITH_VALUES, ...values: (string | number)[]): string {
+  return [code, ...values.map(String)].join(":");
+}
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */
 export function errorMessage(code: string): string {
-  return Object.hasOwn(MESSAGES, code) ? MESSAGES[code] : GENERIC;
+  if (Object.hasOwn(MESSAGES, code)) return MESSAGES[code];
+  const [head, ...values] = code.split(":");
+  if (values.length > 0 && Object.hasOwn(WITH_VALUES, head)) {
+    try {
+      return WITH_VALUES[head](values) ?? GENERIC;
+    } catch {
+      return GENERIC;
+    }
+  }
+  return GENERIC;
 }

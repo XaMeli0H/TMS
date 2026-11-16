@@ -4,6 +4,7 @@
 // cents; rates per mile are typed in dollars too ("0.62" is 62 cents);
 // percents with up to two decimals. Pure: the forms and the seed import it.
 import { isCalendarDate } from "@/lib/accounting/dates";
+import { withValues } from "@/lib/errors/messages";
 import { parseDollarsToCents } from "@/lib/format/money";
 import type { DriverPaymentMethod, PayItemKind, PayMethod } from "@/types/database";
 import {
@@ -55,17 +56,22 @@ export function parsePercent(v: string): number | null {
   return n <= 100 ? n : null;
 }
 
-/** Codes: required, invalid_choice, invalid_money, invalid_percent, out_of_range. */
+/**
+ * Codes: required, invalid_choice, invalid_money, invalid_rate, invalid_percent,
+ * out_of_range, loaded_rate_zero (per mile), escrow_weekly_over_target,
+ * escrow_weekly_required (a target needs a weekly amount). The table's checks
+ * (migrations 0015, 0024) state the same rules.
+ */
 export function parsePayTerms(input: Input): { ok: true; value: PayTermsFields } | { ok: false; fieldErrors: Record<string, string> } {
   const errors: Record<string, string> = {};
-  const money = (key: string, max: number, required: boolean): number | null => {
+  const money = (key: string, max: number, required: boolean, invalid = "invalid_money"): number | null => {
     const v = raw(input, key);
     if (v === "") {
       if (required) errors[key] = "required";
       return null;
     }
     const cents = parseDollarsToCents(v);
-    if (cents === null) errors[key] = "invalid_money";
+    if (cents === null) errors[key] = invalid;
     else if (cents > max) errors[key] = "out_of_range";
     return cents;
   };
@@ -83,13 +89,18 @@ export function parsePayTerms(input: Input): { ok: true; value: PayTermsFields }
   const method = raw(input, "pay_method");
   if (!isPayMethod(method)) errors.pay_method = method === "" ? "required" : "invalid_choice";
   const perMile = method === "per_mile";
-  const loaded = perMile ? money("loaded_rate", MAX_RATE_CENTS, true) : null;
+  const loaded = perMile ? money("loaded_rate", MAX_RATE_CENTS, true, "invalid_rate") : null;
+  if (loaded === 0) errors.loaded_rate = "loaded_rate_zero";
   const pct = method === "percent" ? percent("pay_percent", true, true) : null;
-  const empty = money("empty_rate", MAX_RATE_CENTS, false);
+  const empty = money("empty_rate", MAX_RATE_CENTS, false, "invalid_rate");
   const detention = percent("detention_share_pct", false, false);
   const weekly = money("escrow_weekly", MAX_ESCROW_WEEKLY_CENTS, false);
   const target = money("escrow_target", MAX_ESCROW_TARGET_CENTS, false);
   if (target === 0) errors.escrow_target = "out_of_range";
+  else if (target !== null && errors.escrow_weekly === undefined && errors.escrow_target === undefined) {
+    if (!weekly) errors.escrow_weekly = "escrow_weekly_required";
+    else if (weekly > target) errors.escrow_weekly = "escrow_weekly_over_target";
+  }
   const fuel = method === "percent" && (raw(input, "percent_includes_fuel") === "on" || raw(input, "percent_includes_fuel") === "true");
   if (Object.keys(errors).length > 0) return { ok: false, fieldErrors: errors };
   return {
@@ -107,21 +118,27 @@ export function parsePayTerms(input: Input): { ok: true; value: PayTermsFields }
   };
 }
 
-/** Codes: required, invalid_choice, invalid_date, invalid_money, out_of_range, too_long, invalid. */
-export function parsePayItem(input: Input): { ok: true; value: PayItemFields } | { ok: false; fieldErrors: Record<string, string> } {
+/**
+ * Codes: required, invalid_choice, invalid_date, date_window:<from>:<to> (a
+ * day outside `window`, itemDateWindow), invalid_money, amount_not_positive,
+ * out_of_range, too_long, invalid.
+ */
+export function parsePayItem(input: Input, window?: { from: string; to: string }): { ok: true; value: PayItemFields } | { ok: false; fieldErrors: Record<string, string> } {
   const errors: Record<string, string> = {};
   const kind = raw(input, "kind");
   if (!isPayItemKind(kind)) errors.kind = kind === "" ? "required" : "invalid_choice";
   const day = raw(input, "item_on");
   if (day === "") errors.item_on = "required";
   else if (!isCalendarDate(day)) errors.item_on = "invalid_date";
+  else if (window && (day < window.from || day > window.to)) errors.item_on = withValues("date_window", window.from, window.to);
   const amountRaw = raw(input, "amount");
   let amount = 0;
   if (amountRaw === "") errors.amount = "required";
   else {
     const cents = parseDollarsToCents(amountRaw);
     if (cents === null) errors.amount = "invalid_money";
-    else if (cents < 1 || cents > MAX_ITEM_CENTS) errors.amount = "out_of_range";
+    else if (cents === 0) errors.amount = "amount_not_positive";
+    else if (cents > MAX_ITEM_CENTS) errors.amount = "out_of_range";
     else amount = cents;
   }
   const note = raw(input, "note");

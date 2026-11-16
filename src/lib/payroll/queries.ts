@@ -4,6 +4,7 @@ import { readAll } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
 import type { DriverPayItemRow, DriverPayTerms, PayrollLoadOption, PayrollUnsettledRow, SettlementLine, SettlementListRow } from "@/types/database";
 import { DRIVER_RECENT_SETTLEMENTS } from "./model";
+import type { ShownLine } from "./sheet";
 
 // Reads of the payroll screens (Phase 10), as the signed-in user: the views'
 // own gates (payroll:view) and RLS apply. Every read is bound to the active
@@ -52,11 +53,11 @@ export async function getSettlement(organizationId: string, id: string): Promise
   return (data as SettlementListRow | null) ?? null;
 }
 
-/** A settlement's lines in their order. */
-export async function getSettlementLines(organizationId: string, id: string): Promise<SettlementLine[]> {
+/** A settlement's lines in their order; a one-off line with its amount's day (`item_on`). */
+export async function getSettlementLines(organizationId: string, id: string): Promise<ShownLine[]> {
   if (!isUuid(id)) return [];
   const supabase = await createClient();
-  return readAll<SettlementLine>((from, to) =>
+  const lines = await readAll<SettlementLine>((from, to) =>
     supabase
       .from("driver_settlement_lines")
       .select("id, organization_id, settlement_id, sequence, kind, load_id, pay_item_id, load_number, route, delivered_on, description, quantity, rate_cents, pay_percent, base_cents, amount_cents, is_live")
@@ -66,12 +67,21 @@ export async function getSettlementLines(organizationId: string, id: string): Pr
       .order("id", { ascending: true })
       .range(from, to) as unknown as PromiseLike<{ data: SettlementLine[] | null; error: { message: string } | null }>,
   ).catch(failed("settlement lines read"));
+  const itemIds = [...new Set(lines.map((l) => l.pay_item_id).filter((x): x is string => x !== null))];
+  const days = new Map<string, string>();
+  for (let i = 0; i < itemIds.length; i += 200) {
+    const chunk = itemIds.slice(i, i + 200);
+    const { data, error } = await supabase.from("driver_pay_items").select("id, item_on").eq("organization_id", organizationId).in("id", chunk).order("id").limit(chunk.length);
+    if (error) fail("settlement item days read", error);
+    for (const r of (data ?? []) as { id: string; item_on: string }[]) days.set(r.id, r.item_on);
+  }
+  return lines.map((l) => ({ ...l, item_on: l.pay_item_id ? (days.get(l.pay_item_id) ?? null) : null }));
 }
 
 /** Every live settlement of a week with its lines, for the combined print. */
-export async function getWeekSheets(organizationId: string, week: string): Promise<{ settlement: SettlementListRow; lines: SettlementLine[] }[]> {
+export async function getWeekSheets(organizationId: string, week: string): Promise<{ settlement: SettlementListRow; lines: ShownLine[] }[]> {
   const rows = (await getWeekSettlements(organizationId, week)).filter((s) => s.status !== "void");
-  const out: { settlement: SettlementListRow; lines: SettlementLine[] }[] = [];
+  const out: { settlement: SettlementListRow; lines: ShownLine[] }[] = [];
   for (const s of rows) out.push({ settlement: s, lines: await getSettlementLines(organizationId, s.id) });
   return out;
 }

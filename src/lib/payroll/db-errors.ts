@@ -24,6 +24,9 @@ export const PAYROLL_ERROR_CODES = [
   "item_in_settlement",
   "item_archived",
   "settlement_conflict",
+  // Migration 0024 (QA MON-2, MON-3).
+  "escrow_refund_over_balance",
+  "item_date_out_of_window",
 ] as const;
 
 export type PayrollErrorCode = (typeof PAYROLL_ERROR_CODES)[number];
@@ -56,4 +59,6 @@ export const PAYROLL_CODE_FIELD: Partial<Record<PayrollErrorCode, string>> = {
   invalid_choice: "payment_method",
   note_required: "note",
   note_too_long: "note",
+  escrow_refund_over_balance: "amount",
+  item_date_out_of_window: "item_on",
 };

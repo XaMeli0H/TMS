@@ -257,7 +257,7 @@ describe("saveAccountingSettings", () => {
   });
 
   it("field errors before any read", async () => {
-    expect(await saveAccountingSettings({}, settings({ default_payment_terms_days: "200" }))).toMatchObject({ fieldErrors: { default_payment_terms_days: "out_of_range" } });
+    expect(await saveAccountingSettings({}, settings({ default_payment_terms_days: "200" }))).toMatchObject({ fieldErrors: { default_payment_terms_days: "terms_days_out_of_range" } });
     expect(calls).toEqual([]);
   });
 });

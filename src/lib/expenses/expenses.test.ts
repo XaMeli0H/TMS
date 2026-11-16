@@ -1,3 +1,4 @@
+import { errorMessage } from "@/lib/errors/messages";
 import { CSV_BOM } from "@/lib/grid/csv";
 import { expenseTotals, formatGallons, gallonsToThousandths, pricePerGallonCents, sumsByKind, totalsLine } from "./calc";
 import { expensesCsv, type ExpenseCsvRow } from "./csv";
@@ -31,7 +32,8 @@ describe("the expense form", () => {
     expect(parseExpense({ ...base, kind: "toll", gallons: "5" }, TODAY)).toEqual({ ok: false, fieldErrors: { gallons: "gallons_not_allowed" } });
     expect(parseExpense({ ...base, kind: "toll", gallons: "" }, TODAY).ok).toBe(true);
     expect(parseExpense({ ...base, gallons: "1.2345" }, TODAY)).toEqual({ ok: false, fieldErrors: { gallons: "invalid_gallons" } });
-    expect(parseExpense({ ...base, gallons: "0" }, TODAY)).toEqual({ ok: false, fieldErrors: { gallons: "out_of_range" } });
+    expect(parseExpense({ ...base, gallons: "0" }, TODAY)).toEqual({ ok: false, fieldErrors: { gallons: "amount_not_positive" } });
+    expect(parseExpense({ ...base, gallons: "100,000.001" }, TODAY)).toEqual({ ok: false, fieldErrors: { gallons: "out_of_range" } });
   });
 
   it("the day: required, real, not after the room's today", () => {
@@ -41,9 +43,24 @@ describe("the expense form", () => {
     expect(parseExpense({ ...base, occurred_on: "" }, TODAY)).toEqual({ ok: false, fieldErrors: { occurred_on: "required" } });
   });
 
+  it("the day: within the last 5 years, through today (QA MON-3)", () => {
+    expect(parseExpense({ ...base, occurred_on: "2021-11-16" }, TODAY).ok).toBe(true);
+    for (const day of ["2021-11-15", "1900-01-01"]) {
+      expect(parseExpense({ ...base, occurred_on: day }, TODAY)).toEqual({ ok: false, fieldErrors: { occurred_on: "date_window:2021-11-16:2026-11-16" } });
+    }
+    expect(errorMessage("date_window:2021-11-16:2026-11-16")).toBe("Enter a date from Nov 16, 2021 to Nov 16, 2026.");
+    expect(expenseErrorCode({ code: "P0001", message: "expense_date_too_old" })).toBe("expense_date_too_old");
+    expect(errorMessage("expense_date_too_old")).toBe("The date can't be more than 5 years ago.");
+  });
+
+  it("an amount of zero says so (QA MON-6)", () => {
+    expect(parseExpense({ ...base, amount: "0.00" }, TODAY)).toEqual({ ok: false, fieldErrors: { amount: "amount_not_positive" } });
+    expect(errorMessage("amount_not_positive")).toBe("Enter an amount greater than zero.");
+  });
+
   it("every other field's code", () => {
     const r = parseExpense({ kind: "tip", occurred_on: "2026-11-01", truck_id: "", amount: "0", state: "XX", driver_id: "nope", odometer_mi: "12.34", vendor: "x".repeat(121) }, TODAY);
-    expect(r).toEqual({ ok: false, fieldErrors: { kind: "invalid_choice", truck_id: "required", amount: "out_of_range", state: "invalid_state", driver_id: "invalid", odometer_mi: "invalid_miles", vendor: "too_long" } });
+    expect(r).toEqual({ ok: false, fieldErrors: { kind: "invalid_choice", truck_id: "required", amount: "amount_not_positive", state: "invalid_state", driver_id: "invalid", odometer_mi: "invalid_miles", vendor: "too_long" } });
     expect(parseExpense({ ...base, amount: "12.345" }, TODAY)).toEqual({ ok: false, fieldErrors: { amount: "invalid_money" } });
   });
 

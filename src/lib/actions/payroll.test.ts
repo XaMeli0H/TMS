@@ -14,6 +14,8 @@ const UPDATED = "2026-11-18T15:00:00.123456+00:00";
 type Result = { data: unknown; error: { code?: string; message: string; details?: string | null } | null };
 let tableResults: Record<string, Result[]> = {};
 let rpcResult: Result = { data: null, error: null };
+/** Answers of named functions (the escrow balance); every other call gets rpcResult. */
+let rpcByName: Record<string, Result> = {};
 const rpc = vi.fn();
 const calls: [string, string, unknown[]][] = [];
 const audit = vi.fn();
@@ -22,7 +24,7 @@ const redirect = vi.fn();
 function builder(table: string) {
   const result = () => (tableResults[table]?.shift() ?? { data: null, error: null }) as Result;
   const b: Record<string, unknown> = {};
-  for (const m of ["select", "eq", "is", "maybeSingle", "single", "insert", "update"]) {
+  for (const m of ["select", "eq", "is", "maybeSingle", "single", "insert", "update", "order", "limit"]) {
     b[m] = (...a: unknown[]) => {
       calls.push([table, m, a]);
       return b;
@@ -60,11 +62,12 @@ vi.mock("@/lib/supabase/server", () => ({
     from: (t: string) => builder(t),
     rpc: async (name: string, args: unknown) => {
       rpc(name, args);
-      return rpcResult;
+      return rpcByName[name] ?? rpcResult;
     },
   }),
 }));
 
+import { errorMessage } from "@/lib/errors/messages";
 import { ActionError } from "./action-error";
 import { addPayItem, addSettlementItem, approveSettlement, archivePayItem, buildSettlements, markSettlementPaid, savePayTerms, voidSettlement } from "./payroll";
 
@@ -74,7 +77,7 @@ const form = (fields: Record<string, string>) => {
   return f;
 };
 const head = (extra: Record<string, unknown> = {}) => ({
-  data: { id: ST, settlement_number: "ST-2611-0004", driver_id: DRIVER, status: "draft", net_cents: 123_456, updated_at: UPDATED, ...extra },
+  data: { id: ST, settlement_number: "ST-2611-0004", driver_id: DRIVER, status: "draft", net_cents: 123_456, week_start: "2026-11-10", updated_at: UPDATED, ...extra },
   error: null,
 });
 const on = { id: ST, updated_at: UPDATED };
@@ -86,12 +89,20 @@ const roomBound = (table: string) => {
 };
 
 beforeEach(() => {
+  // "Today" of the room is 2026-11-17 (a Tuesday) in every test: the amounts' date window depends on it.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-11-17T18:00:00Z"));
   tableResults = {};
+  rpcByName = {};
   rpcResult = { data: null, error: null };
   assertError = null;
   auditError = null;
   calls.length = 0;
   for (const f of [rpc, audit, guard, redirect]) f.mockReset();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("guards", () => {
@@ -168,6 +179,40 @@ describe("one-off amounts", () => {
     expect(row.payload).toEqual({ driver_id: DRIVER, kind: "advance", item_on: "2026-11-12" });
   });
 
+  it("refuses an escrow refund above the balance less the refunds already waiting, with the balance in the sentence (QA MON-2)", async () => {
+    rpcByName.driver_escrow_balance = { data: 12_000, error: null };
+    tableResults.driver_pay_items = [{ data: [{ amount_cents: 7_000 }], error: null }];
+    const r = await addPayItem({}, form({ driver_id: DRIVER, kind: "escrow_refund", item_on: "2026-11-12", amount: "50.01", note: "", load_id: "" }));
+    expect(r).toMatchObject({ fieldErrors: { amount: "escrow_refund_over:5000" } });
+    expect(errorMessage("escrow_refund_over:5000")).toBe("The escrow balance is $50.00. A refund can't be more than that.");
+    expect(calls.some(([t, m]) => t === "driver_pay_items" && m === "insert")).toBe(false);
+    expect(calls).toContainEqual(["driver_pay_items", "eq", ["kind", "escrow_refund"]]);
+    roomBound("driver_pay_items");
+  });
+
+  it("a refund for a driver without escrow is refused; one within the balance is added", async () => {
+    rpcByName.driver_escrow_balance = { data: 0, error: null };
+    tableResults.driver_pay_items = [{ data: [], error: null }];
+    expect(await addPayItem({}, form({ driver_id: DRIVER, kind: "escrow_refund", item_on: "2026-11-12", amount: "1", note: "", load_id: "" }))).toMatchObject({ fieldErrors: { amount: "escrow_refund_over:0" } });
+    rpcByName.driver_escrow_balance = { data: 12_000, error: null };
+    tableResults.driver_pay_items = [{ data: [], error: null }, { data: { id: ITEM }, error: null }];
+    await expect(addPayItem({}, form({ driver_id: DRIVER, kind: "escrow_refund", item_on: "2026-11-12", amount: "120", note: "", load_id: "" }))).rejects.toThrow("NEXT_REDIRECT");
+  });
+
+  it("the database's refusals land on their fields (QA MON-2, MON-3)", async () => {
+    tableResults.driver_pay_items = [{ data: null, error: { code: "P0001", message: "item_date_out_of_window" } }];
+    expect(await addPayItem({}, form({ driver_id: DRIVER, kind: "bonus", item_on: "2026-11-12", amount: "5", note: "", load_id: "" }))).toMatchObject({ fieldErrors: { item_on: "item_date_out_of_window" } });
+  });
+
+  it("refuses a day outside the window: a year back to 31 days after the current week (QA MON-3)", async () => {
+    for (const day of ["1900-01-01", "2025-11-16", "2027-01-19"]) {
+      const r = await addPayItem({}, form({ driver_id: DRIVER, kind: "bonus", item_on: day, amount: "5", note: "", load_id: "" }));
+      expect(r).toMatchObject({ fieldErrors: { item_on: "date_window:2025-11-17:2026-12-24" } });
+    }
+    expect(errorMessage("date_window:2025-11-17:2026-12-24")).toBe("Enter a date from Nov 17, 2025 to Dec 24, 2026.");
+    expect(calls).toEqual([]);
+  });
+
   it("archives a waiting one only; one on a settlement is changed there", async () => {
     tableResults.driver_pay_items = [{ data: { id: ITEM, driver_id: DRIVER, kind: "fine", item_on: "2026-11-12", settlement_id: ST, archived_at: null, updated_at: UPDATED }, error: null }];
     expect(await archivePayItem({}, form({ id: ITEM, updated_at: UPDATED }))).toEqual({ error: "item_in_settlement" });
@@ -223,6 +268,21 @@ describe("settlements", () => {
     const row = audit.mock.calls[0][0] as { action: string; payload: Record<string, unknown> };
     expect(row.action).toBe("add_item");
     expect(row.payload).toEqual({ settlement_number: "ST-2611-0004", driver_id: DRIVER, net_cents: 103_456 });
+  });
+
+  it("a line on a draft is dated within its own week's window, and a refund within the balance (QA MON-2, MON-3)", async () => {
+    tableResults.driver_settlement_list = [head()];
+    expect(await addSettlementItem({}, form({ ...on, kind: "bonus", item_on: "2031-01-01", amount: "5", note: "", load_id: "" }))).toMatchObject({ fieldErrors: { item_on: "date_window:2025-11-16:2026-12-17" } });
+    tableResults.driver_settlement_list = [head()];
+    rpcByName.driver_escrow_balance = { data: 3_000, error: null };
+    tableResults.driver_pay_items = [{ data: [], error: null }];
+    expect(await addSettlementItem({}, form({ ...on, kind: "escrow_refund", item_on: "2026-11-12", amount: "30.01", note: "", load_id: "" }))).toMatchObject({ fieldErrors: { amount: "escrow_refund_over:3000" } });
+    expect(rpc).not.toHaveBeenCalledWith("settlement_add_item", expect.anything());
+    tableResults.driver_settlement_list = [head()];
+    rpcResult = { data: null, error: { code: "P0001", message: "escrow_refund_over_balance" } };
+    rpcByName.driver_escrow_balance = { data: 3_000, error: null };
+    tableResults.driver_pay_items = [{ data: [], error: null }];
+    expect(await addSettlementItem({}, form({ ...on, kind: "escrow_refund", item_on: "2026-11-12", amount: "30", note: "", load_id: "" }))).toMatchObject({ fieldErrors: { amount: "escrow_refund_over_balance" } });
   });
 
   it("voids with a note; a failed audit says the change stands but is not recorded", async () => {
