@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import { RoomIdField } from "@/components/shell/room-scope";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
@@ -129,8 +129,9 @@ function DocumentIds({ id, updatedAt, returnTo }: { id: string; updatedAt: strin
 /**
  * Accept, Reject (with a reason) and Remove of one document, as `offers`
  * allows (documentOffers: the rights and the load's billing). Reject and
- * Remove open a small form under the row first. Rendered keyed by the
- * document's version, so a refreshed row starts closed and without old errors.
+ * Remove open a small form under the row first; Escape, Cancel and Keep close
+ * it and put the focus back on the button that opened it. Rendered keyed by
+ * the document's version, so a refreshed row starts closed and without old errors.
  */
 export function DocumentActions({ doc, offers, returnTo }: { doc: { id: string; updated_at: string; original_name: string }; offers: DocumentOffers; returnTo: string }) {
   const [open, setOpen] = useState<"reject" | "remove" | null>(null);
@@ -139,6 +140,21 @@ export function DocumentActions({ doc, offers, returnTo }: { doc: { id: string; 
   const [removed, removeAction] = useFormAction(archiveDocument, EMPTY, FORM_STATE_REFUSAL);
   const ids = <DocumentIds id={doc.id} updatedAt={doc.updated_at} returnTo={returnTo} />;
   const noteId = `document-note-${doc.id}`;
+  const rejectButton = useRef<HTMLButtonElement>(null);
+  const removeButton = useRef<HTMLButtonElement>(null);
+  /** Closes the open form; the focus goes back to its opener (QA ops: Escape left it in the void). */
+  const close = () => {
+    const opener = open === "reject" ? rejectButton.current : open === "remove" ? removeButton.current : null;
+    setOpen(null);
+    opener?.focus();
+  };
+  const onFormKey = (e: KeyboardEvent<HTMLFormElement>) => {
+    if (e.key !== "Escape") return;
+    // Not the dialog's or the page's Escape: this one closes the small form only.
+    e.preventDefault();
+    e.stopPropagation();
+    close();
+  };
 
   return (
     <>
@@ -152,19 +168,19 @@ export function DocumentActions({ doc, offers, returnTo }: { doc: { id: string; 
         </form>
       ) : null}
       {offers.reject ? (
-        <Button size="sm" aria-expanded={open === "reject"} onClick={() => setOpen(open === "reject" ? null : "reject")}>
+        <Button ref={rejectButton} size="sm" aria-expanded={open === "reject"} onClick={() => setOpen(open === "reject" ? null : "reject")}>
           Reject
         </Button>
       ) : null}
       {offers.remove ? (
-        <Button size="sm" variant="ghost" aria-expanded={open === "remove"} onClick={() => setOpen(open === "remove" ? null : "remove")}>
+        <Button ref={removeButton} size="sm" variant="ghost" aria-expanded={open === "remove"} onClick={() => setOpen(open === "remove" ? null : "remove")}>
           Remove
         </Button>
       ) : null}
       <div className="basis-full empty:hidden">
         <FormAlert state={accepted} fields={[]} />
         {open === "reject" ? (
-          <form action={rejectAction} className="flex flex-col gap-2 pt-1" aria-label={`Reject ${doc.original_name}`}>
+          <form action={rejectAction} onKeyDown={onFormKey} className="flex flex-col gap-2 pt-1" aria-label={`Reject ${doc.original_name}`}>
             {ids}
             <input type="hidden" name="decision" value="rejected" />
             <Field label="Reason" name={noteId} error={fieldError(rejected, "note")}>
@@ -175,14 +191,14 @@ export function DocumentActions({ doc, offers, returnTo }: { doc: { id: string; 
               <SubmitButton variant="danger" size="sm">
                 Reject
               </SubmitButton>
-              <Button size="sm" variant="ghost" onClick={() => setOpen(null)}>
+              <Button size="sm" variant="ghost" onClick={close}>
                 Cancel
               </Button>
             </div>
           </form>
         ) : null}
         {open === "remove" ? (
-          <form action={removeAction} className="flex flex-col gap-2 pt-1" aria-label={`Remove ${doc.original_name}`}>
+          <form action={removeAction} onKeyDown={onFormKey} className="flex flex-col gap-2 pt-1" aria-label={`Remove ${doc.original_name}`}>
             {ids}
             <p className="m-0 text-text2">Remove this file from the load?</p>
             <FormAlert state={removed} fields={[]} />
@@ -190,7 +206,7 @@ export function DocumentActions({ doc, offers, returnTo }: { doc: { id: string; 
               <SubmitButton variant="danger" size="sm">
                 Remove
               </SubmitButton>
-              <Button size="sm" variant="ghost" onClick={() => setOpen(null)}>
+              <Button size="sm" variant="ghost" onClick={close}>
                 Keep
               </Button>
             </div>

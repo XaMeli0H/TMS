@@ -2,6 +2,7 @@ import { isValidElement, type ReactElement } from "react";
 import type { OrgSessionContext } from "@/lib/auth/session";
 import { detail, fixtureOptions, loadRow } from "@/lib/loads/form-model.fixtures";
 import type { LoadDetail } from "@/lib/loads/types";
+import { DialogNotice } from "./dialog-notice";
 import { LoadForm, type LoadFormProps } from "./load-form";
 import { isLoadEditable, LoadFormDialog } from "./load-form-dialog";
 
@@ -36,6 +37,13 @@ vi.mock("./load-form", () => ({ LoadForm: () => null }));
 
 function session(memberId: string | null): OrgSessionContext {
   return { organization: { id: ROOM }, member: memberId ? { id: memberId } : null, timezone: "America/Chicago" } as unknown as OrgSessionContext;
+}
+
+/** The notice LoadFormDialog shows instead of the form (OPS-8), or null. */
+async function notice(sp: Record<string, string>) {
+  const el = await LoadFormDialog({ session: session("M-1"), searchParams: sp, returnTo: "/loads", closeHref: "/loads?tab=all" });
+  if (!isValidElement(el) || (el as ReactElement).type !== DialogNotice) return null;
+  return (el as ReactElement<{ title: string; text: string; closeHref: string }>).props;
 }
 
 async function dialog(sp: Record<string, string>, s = session("M-1")) {
@@ -84,15 +92,23 @@ describe("LoadFormDialog", () => {
     expect(calls).toEqual([]);
   });
 
-  it("renders nothing for a malformed or unknown id, a cancelled load, a billed or paid one", async () => {
-    expect(await dialog({ edit: "nope" })).toBeNull();
-    expect(await dialog({ edit: "66666666-6666-4666-8666-666666666666" })).toBeNull();
-    for (const o of [{ status: "cancelled" }, { billing_status: "billed" }, { billing_status: "paid" }] as const) {
+  it("a malformed or unknown id gets the not-found notice of ?id= (one sentence for both); a cancelled, billed or paid load says why (OPS-8)", async () => {
+    const notFound = { title: "Load not found", text: "This load was not found. It may have been removed, or it belongs to another company.", closeHref: "/loads?tab=all" };
+    expect(await notice({ edit: "nope" })).toEqual(notFound);
+    expect(await notice({ edit: "66666666-6666-4666-8666-666666666666" })).toEqual(notFound);
+    stored = { ...detail, load: loadRow({ id: LOAD, status: "cancelled" }) };
+    expect((await notice({ edit: LOAD }))?.text).toBe("This load is cancelled. It can no longer be edited.");
+    for (const o of [{ billing_status: "billed" }, { billing_status: "paid" }] as const) {
       stored = { ...detail, load: loadRow({ id: LOAD, ...o }) };
-      expect(await dialog({ edit: LOAD })).toBeNull();
+      expect((await notice({ edit: LOAD }))?.text).toBe("This load is billed. It can't be edited until its billing status is reset.");
     }
     stored = { ...detail, load: loadRow({ id: LOAD, status: "delivered", billing_status: "ready_to_bill" }) };
     expect(await dialog({ edit: LOAD })).not.toBeNull();
+  });
+
+  it("new wins over edit: ?new=1&edit=<id> opens the create dialog without reading the load", async () => {
+    expect((await dialog({ new: "1", edit: LOAD }))?.detail).toBeNull();
+    expect(calls.some((c) => c.fn === "detail")).toBe(false);
   });
 
   it("an empty edit parameter is absent: ?new=1&edit= opens the create dialog", async () => {

@@ -803,6 +803,15 @@ test("the other room's owner sees exactly their own loads, numbered from the sam
     await demo.goto(`/loads?id=${otherId}`);
     // Fix wave E-3: the load's own sentence, the same as for an id that names no load.
     await expect(card(demo).getByText("This load was not found. It may have been removed, or it belongs to another company.")).toBeVisible();
+    // QA ops, OPS-8: ?edit= behaves like ?id=: the same sentence for another room's id and a malformed one.
+    for (const edit of [otherId, "not-a-uuid"]) {
+      await demo.goto(`/loads?edit=${edit}`);
+      await expect(demo.getByRole("dialog", { name: "Load not found" })).toContainText("This load was not found. It may have been removed, or it belongs to another company.");
+    }
+    // Both new and edit: new wins and edit leaves the URL.
+    await demo.goto(`/loads?new=1&edit=${otherId}`);
+    await expect(demo).toHaveURL(/\/loads\?new=1$/);
+    await expect(demo.getByRole("dialog", { name: "New load" })).toBeVisible();
   } finally {
     await ctx.close();
   }

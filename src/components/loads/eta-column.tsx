@@ -54,7 +54,7 @@ export function etaExtension(estimates: ReadonlyMap<string, StopEstimate>): Load
             );
           }
           const b = bufferLabel(e);
-          const miles = milesLine(e, stopText(l));
+          const miles = milesLine(e, stopText(l), l.current_stop_type);
           const sub = miles ? `${miles.text}${b.uncertain ? " · assumed hours" : ""}` : null;
           return (
             <div title={miles?.title ?? (stopText(l) ? `Next stop: ${stopText(l)}` : undefined)}>

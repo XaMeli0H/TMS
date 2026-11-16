@@ -13,12 +13,14 @@ export const MAX_ESTIMATED_MI = 10000;
 
 /**
  * Loaded miles over the stops in order: legs summed, × 1.2, rounded to 0.1 once.
- * Unknown when a stop lacks usable coordinates (their indexes), or when the
- * estimate is above MAX_ESTIMATED_MI (`missing` empty).
+ * Unknown when a stop lacks usable coordinates (their indexes), when there
+ * are fewer than two stops (no leg: not "0 miles", QA ops OPS-7) or when the
+ * estimate is above MAX_ESTIMATED_MI (`missing` empty in both).
  */
 export function estimateLoadedMiles(stops: readonly Coord[]): MilesEstimate {
   const missing = stops.flatMap((s, i) => (isLatLng(s) ? [] : [i]));
   if (missing.length) return { miles: null, missing };
+  if (stops.length < 2) return { miles: null, missing: [] };
   let total = 0;
   for (let i = 1; i < stops.length; i++) total += greatCircleMiles(stops[i - 1] as { lat: number; lng: number }, stops[i] as { lat: number; lng: number });
   const miles = round1(total * ROAD_FACTOR);

@@ -2,6 +2,7 @@
 // buffer in the risk list and the progress bar. Times are shown in the stop's
 // place zone; numbers come only from estimateStop().
 
+import type { StopType } from "@/types/database";
 import { formatDayTime, formatDuration } from "@/lib/format/datetime";
 import { formatMiles } from "@/lib/format/distance";
 import { isLatLng, straightLineDistance, type DistanceSource, type LatLng } from "./distance";
@@ -96,18 +97,19 @@ export function tripStrip(
 
 /**
  * The miles under a load's buffer in the loads grid and the risk list: "412
- * mi left" to the current stop, or "412 mi to next stop" for a truck already
+ * mi left" to the current stop ("412 mi to pickup" when it is a pickup, as the live list says), or "412 mi to next stop" for a truck already
  * at it with stops ahead (estimate.next); null without an estimate of miles.
  * `title` names the stop(s) the numbers are about.
  */
-export function milesLine(e: StopEstimate, currentStop: string | null): { text: string; title: string | null } | null {
+export function milesLine(e: StopEstimate, currentStop: string | null, stopType: StopType | null = null): { text: string; title: string | null } | null {
   const next = e.state === "estimated" || e.state === "arrived" ? e.next : undefined;
   if (next) {
     const mi = `${formatMiles(next.miles)} mi`;
     return { text: `${mi} to next stop`, title: `${currentStop ? `At ${currentStop}` : "At stop"} · next stop ${next.place}, ${mi}` };
   }
   if (e.state !== "estimated") return null;
-  return { text: `${formatMiles(e.milesLeft)} mi left`, title: currentStop ? `Next stop: ${currentStop}` : null };
+  // To a pickup the live list's words, "412 mi to pickup" (QA ops: one phrase for one load); else "412 mi left".
+  return { text: `${formatMiles(e.milesLeft)} mi ${stopType === "pickup" ? "to pickup" : "left"}`, title: currentStop ? `Next stop: ${currentStop}` : null };
 }
 
 /** "After 2611-00016": a load queued behind its truck's load (fix wave C-1). */

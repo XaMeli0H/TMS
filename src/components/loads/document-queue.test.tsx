@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { RoomScope } from "@/components/shell/room-scope";
 import type { QueueRow } from "@/lib/documents/queue";
 
@@ -94,9 +94,13 @@ describe("DocumentQueue", () => {
     expect(within(body2).getByRole("link", { name: "View" })).toBeTruthy();
   });
 
-  it("a billed load's upload can no longer be reviewed; an archived load's row has no link", () => {
+  it("a billed load's upload can no longer be reviewed and is grouped with the reason; an archived load's row has no link", () => {
     show({ rows: [row({ load: { id: LOAD, load_number: "L-1", status: "delivered", billing_status: "billed" } }), row({ id: "77777777-7777-4777-8777-000000000000", load: null })] });
-    const [, billed, archived] = screen.getAllByRole("row");
+    const [, archived, group, billed] = screen.getAllByRole("row");
+    // QA ops: not a row with only View and no word why.
+    expect(group).toHaveTextContent("Cannot be reviewed: the load is billed");
+    expect(group).toHaveTextContent("Remove a file on its load card if it is not needed.");
+    expect(billed).toHaveTextContent("L-1");
     expect(within(billed).queryByRole("button")).toBeNull();
     expect(archived.textContent).toContain("Archived load");
     expect(within(archived).queryByRole("button")).toBeNull();
@@ -124,5 +128,19 @@ describe("DocumentQueue", () => {
     show({ rows: [], total: 0 });
     expect(screen.getByText("No unconfirmed uploads")).toBeTruthy();
     expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("the inline Reject form closes on Escape and gives the focus back to its Reject button", () => {
+    show();
+    const [, body] = screen.getAllByRole("row");
+    const reject = within(body).getByRole("button", { name: "Reject" });
+    fireEvent.click(reject);
+    const form = screen.getByRole("form", { name: "Reject pod-signed.pdf" });
+    const note = within(form).getByLabelText("Reason");
+    note.focus();
+    fireEvent.keyDown(note, { key: "Escape" });
+    expect(screen.queryByRole("form", { name: "Reject pod-signed.pdf" })).toBeNull();
+    expect(document.activeElement).toBe(reject);
+    expect(reject).toHaveAttribute("aria-expanded", "false");
   });
 });

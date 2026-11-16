@@ -209,13 +209,17 @@ test.describe("the dispatcher (dispatch and loads)", () => {
     health.expectClean();
   });
 
-  test("a stale assigning id is dropped from the URL without an error", async ({ page }) => {
+  test("an assigning id that names no load of the week says so; Close removes it (QA ops, OPS-8)", async ({ page }) => {
     await signIn(page, "dispatch");
     const monday = nextMonday();
     await page.goto(`/planner?week=${monday}&assigning=00000000-0000-4000-8000-000000000000`);
-    await expect(page).toHaveURL(new RegExp(`/planner\\?week=${monday}$`));
+    const notice = page.locator("[data-planner-assigning-missing]");
+    await expect(notice).toContainText("This load is not on this week's board. It may be on another week, or it was not found.");
     await expect(page.locator("[data-planner-assigning]")).toHaveCount(0);
     await expect(row(page, "D-103").getByText("Assign here")).toHaveCount(0);
+    await notice.getByRole("link", { name: "Close" }).click();
+    await expect(page).toHaveURL(new RegExp(`/planner\\?week=${monday}$`));
+    await expect(notice).toHaveCount(0);
   });
 });
 

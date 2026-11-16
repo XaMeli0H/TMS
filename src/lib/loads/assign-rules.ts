@@ -103,3 +103,30 @@ export function unitRefusal(u: { expired?: unknown }): Refusal | null {
 export function placeRefusal(p: { is_banned?: boolean | null }): Refusal | null {
   return p.is_banned === true ? refusal("place_banned") : null;
 }
+
+// ── The driver's own units (QA ops, OPS-1) ──
+// The assign dialog fills in the chosen driver's truck and trailer, and an
+// empty one is filled by the server from the driver's own: a driver whose own
+// unit the server would refuse cannot be assigned as he stands. The Planner
+// says so on his row instead of "Assign here".
+
+const UNIT_SHORT: Partial<Record<AssignRefusal, string>> = {
+  unit_inspection_expired: "inspection expired",
+  unit_registration_expired: "registration expired",
+};
+
+type PaperUnit = { id: string; unit_number: string; expired?: unknown };
+
+/**
+ * "Can't assign: truck 1031 inspection expired": the first of the driver's
+ * own truck and trailer (`truck_id`, `trailer_id`, as load_form_options sends
+ * them) that unitRefusal refuses, truck first; null when neither is.
+ */
+export function ownUnitBlocked(d: { truck_id: string | null; trailer_id: string | null }, units: { trucks: readonly PaperUnit[]; trailers: readonly PaperUnit[] }): string | null {
+  const check = (kind: "truck" | "trailer", id: string | null, list: readonly PaperUnit[]) => {
+    const u = id ? list.find((x) => x.id === id) : undefined;
+    const r = u ? unitRefusal(u) : null;
+    return u && r ? `Can't assign: ${kind} ${u.unit_number} ${UNIT_SHORT[r.code] ?? r.reason}` : null;
+  };
+  return check("truck", d.truck_id, units.trucks) ?? check("trailer", d.trailer_id, units.trailers);
+}

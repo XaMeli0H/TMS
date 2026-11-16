@@ -92,6 +92,8 @@ const MESSAGES: Record<string, string> = {
   nonexistent_time: "This time does not exist that day because the clocks change.",
   invalid_money: "Enter a dollar amount such as 1,250.00.",
   invalid_miles: "Enter miles as a number such as 412,300.",
+  // The load form's miles (numeric(10,1)): more decimals are refused, not rounded (QA ops, OPS-7).
+  miles_one_decimal: "Enter miles with one decimal place, such as 412.5.",
   too_many_stops: "A load can have up to 20 stops.",
   too_many_charges: "A load can have up to 20 charges.",
   stop_locked: "This stop has been reached already. It cannot be moved, removed or changed to another place.",

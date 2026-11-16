@@ -120,6 +120,8 @@
   box-shadow: var(--shadow);
 }
 .maplibregl-map .maplibregl-ctrl-attrib a { color: var(--text2); }
+/* Above the live map's layer bar (z-10): an opened attribution is never covered (QA ops, OPS-5). */
+.maplibregl-map .maplibregl-ctrl-top-right { z-index: 20; }
 /* Transparent: the box behind it is the surface; only the icon is inverted in dark. */
 .maplibregl-map .maplibregl-ctrl-attrib .maplibregl-ctrl-attrib-button { background-color: transparent; }
 /* The package's "i" icon is drawn dark; light it up on the dark surfaces. */

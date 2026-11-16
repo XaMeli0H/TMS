@@ -3,6 +3,8 @@
 // `week`. The write itself is the load card's assign dialog and its
 // assignLoad action; this only says which load is being placed and which
 // drivers already have a load over its trip. Pure.
+import { ownUnitBlocked } from "@/lib/loads/assign-rules";
+import type { LoadFormOptions } from "@/lib/loads/types";
 import type { PlannerLoadRow } from "@/types/database";
 import { BOARD_STATUSES, type PlannerBoard } from "./board";
 import { tripSpan, type Span } from "./span";
@@ -42,19 +44,51 @@ export function busyDrivers(loads: readonly PlannerLoadRow[], loadId: string, sp
   return [...out].sort();
 }
 
+/** What the board says for an `?assigning=` value that names no load of this week's board (OPS-8). */
+export const ASSIGNING_MISSING_TEXT = "This load is not on this week's board. It may be on another week, or it was not found.";
+
 /**
  * The assigning state `value` (the URL's) names: a load in the board's
- * Unassigned list, for a member who may edit loads. Anything else (no such
- * load on this week, assigned since, another room's, malformed, or no edit
- * right) is `drop: true` when there was a value, so the page removes it.
+ * Unassigned list, for a member who may edit loads. A load of this week's
+ * board that is no longer unassigned (assigned since: the dialog's success
+ * lands here), an empty value or no edit right is `drop: true`, so the page
+ * removes it quietly. A value that names no load read for this week (an
+ * unknown, another room's or a malformed id, or a load of another week) is
+ * `missing: true` (QA ops, OPS-8): the board says so, the same words for
+ * each, and its Cancel removes it.
  */
-export function readAssigning(i: { value: string | undefined; canEdit: boolean; board: PlannerBoard; loads: readonly PlannerLoadRow[] }): { assigning: AssigningState | null; drop: boolean } {
-  if (i.value === undefined) return { assigning: null, drop: false };
-  const u = i.canEdit ? i.board.unassigned.find((x) => x.loadId === i.value) : undefined;
+export function readAssigning(i: { value: string | undefined; canEdit: boolean; board: PlannerBoard; loads: readonly PlannerLoadRow[] }): {
+  assigning: AssigningState | null;
+  drop: boolean;
+  missing: boolean;
+} {
+  if (i.value === undefined) return { assigning: null, drop: false, missing: false };
+  if (!i.canEdit || i.value === "") return { assigning: null, drop: true, missing: false };
+  const u = i.board.unassigned.find((x) => x.loadId === i.value);
   const row = u ? i.loads.find((l) => l.id === u.loadId) : undefined;
-  if (!u || !row) return { assigning: null, drop: true };
+  if (!u || !row) {
+    const known = i.loads.some((l) => l.id === i.value);
+    return { assigning: null, drop: known, missing: !known };
+  }
   return {
     assigning: { loadId: u.loadId, loadNumber: u.loadNumber, route: u.route, pickup: u.pickup, busyDriverIds: busyDrivers(i.loads, u.loadId, tripSpan(row)) },
     drop: false,
+    missing: false,
   };
+}
+
+/**
+ * Why each driver cannot be assigned because of his own truck or trailer
+ * ("Can't assign: truck 1031 inspection expired"), by driver id; drivers
+ * whose units are fine are left out. From load_form_options, the same list
+ * the assign dialog's pickers use (QA ops, OPS-1: the planner_driver_list
+ * view has no unit papers).
+ */
+export function unitBlocks(options: Pick<LoadFormOptions, "drivers" | "trucks" | "trailers">): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const d of options.drivers) {
+    const why = ownUnitBlocked(d, options);
+    if (why !== null) out[d.id] = why;
+  }
+  return out;
 }

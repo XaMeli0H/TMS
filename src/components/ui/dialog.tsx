@@ -34,6 +34,9 @@ function formsSnapshot(el: HTMLElement): string {
   return JSON.stringify(out);
 }
 
+/** The key of the history entry a changed dialog pushes over its own URL, so Back asks first (QA ops, OPS-2). */
+const BACK_GUARD_KEY = "__tmsDialogBackGuard";
+
 const FIRST_FIELD = 'input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled)';
 
 /**
@@ -73,6 +76,13 @@ export function DialogCloseLink({ onClick, ...props }: ComponentProps<typeof Lin
  * compared with the ones it opened with), every way of closing — Esc, the Close link, a backdrop
  * click, a DialogCloseLink, the dialog closing natively — first asks `question`, with "Keep
  * editing" (focused; Esc too) and "Discard". Nothing is asked while nothing has changed.
+ *
+ * With `closeHref` (a URL-driven dialog) the browser's Back asks too (QA ops, OPS-2): on the first
+ * edit inside the dialog an extra history entry with the same URL is pushed over the dialog's own,
+ * so Back only pops that entry. Then, when the form has changed, the entry is pushed again and the
+ * question comes up (Discard goes back for real, past the dialog's entry); when it has not, Back
+ * carries on. A clean dialog never pushes anything: Back works as usual. Reload and closing the tab
+ * ask through the browser's own beforeunload prompt while the form has changed.
  */
 export function Dialog({
   open,
@@ -111,8 +121,13 @@ export function Dialog({
   // Where focus was when the question came up: it goes back there on Keep editing.
   const askedFrom = useRef<HTMLElement | null>(null);
   const [asking, setAsking] = useState(false);
+  // The question came from Back: Discard goes back past the dialog's entry instead of to closeHref.
+  const askedByBack = useRef(false);
+  // The extra history entry of the Back guard, while it is the current one (its token), else null.
+  const backGuard = useRef<string | null>(null);
   const question = confirmDiscard?.question;
   const baseline = confirmDiscard?.baseline;
+  const urlDriven = closeHref !== undefined;
 
   useEffect(() => {
     const el = ref.current;
@@ -143,6 +158,52 @@ export function Dialog({
     if (asking) keepRef.current?.focus();
   }, [asking]);
 
+  // Back and reload while the form has changed (see the doc comment).
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (!open || question === undefined || !urlDriven || !body) return;
+    const isChanged = () => opened.current !== null && formsSnapshot(body) !== opened.current;
+    const push = () => {
+      const token = Math.random().toString(36).slice(2);
+      // No URL and no Next.js keys: the app router copies its own state into the entry (same page).
+      window.history.pushState({ [BACK_GUARD_KEY]: token }, "");
+      backGuard.current = token;
+    };
+    const onEdit = () => {
+      if (backGuard.current === null && isChanged()) push();
+    };
+    const onPop = () => {
+      const token = backGuard.current;
+      if (token === null || (window.history.state as Record<string, unknown> | null)?.[BACK_GUARD_KEY] === token) return;
+      // Our entry was popped: the user went back from the dialog.
+      backGuard.current = null;
+      if (opened.current !== null && isChanged()) {
+        push();
+        askedByBack.current = true;
+        askedFrom.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        setAsking(true);
+      } else {
+        window.history.back();
+      }
+    };
+    const onUnload = (e: BeforeUnloadEvent) => {
+      if (!isChanged()) return;
+      e.preventDefault();
+      // Older browsers need returnValue set to show their prompt.
+      e.returnValue = "";
+    };
+    body.addEventListener("input", onEdit);
+    body.addEventListener("change", onEdit);
+    window.addEventListener("popstate", onPop);
+    window.addEventListener("beforeunload", onUnload);
+    return () => {
+      body.removeEventListener("input", onEdit);
+      body.removeEventListener("change", onEdit);
+      window.removeEventListener("popstate", onPop);
+      window.removeEventListener("beforeunload", onUnload);
+    };
+  }, [open, question, urlDriven]);
+
   if (!open) return null;
 
   const changed = () => opened.current !== null && bodyRef.current !== null && formsSnapshot(bodyRef.current) !== opened.current;
@@ -164,6 +225,7 @@ export function Dialog({
     }
   };
   const keepEditing = () => {
+    askedByBack.current = false;
     setAsking(false);
     const back = askedFrom.current;
     askedFrom.current = null;
@@ -172,6 +234,13 @@ export function Dialog({
   const discard = () => {
     opened.current = null;
     setAsking(false);
+    if (askedByBack.current && backGuard.current !== null) {
+      // Back was asked for: past the guard entry and the dialog's own.
+      askedByBack.current = false;
+      backGuard.current = null;
+      window.history.go(-2);
+      return;
+    }
     leave();
   };
 

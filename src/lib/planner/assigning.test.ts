@@ -1,5 +1,6 @@
+import { describe, expect, it } from "vitest";
 import type { PlannerDriverRow, PlannerLoadRow } from "@/types/database";
-import { busyDrivers, readAssigning, spansOverlap } from "./assigning";
+import { busyDrivers, readAssigning, spansOverlap, unitBlocks } from "./assigning";
 import { buildBoard } from "./board";
 import { plannerWeek } from "./week";
 
@@ -77,21 +78,48 @@ describe("readAssigning", () => {
     expect(readAssigning({ value: "9", canEdit: true, board, loads: LOADS })).toEqual({
       assigning: { loadId: "9", loadNumber: "2611-00009", route: "Chicago, IL → Columbus, OH", pickup: "Thu 11/19 06:00", busyDriverIds: ["a", "e"] },
       drop: false,
+      missing: false,
     });
   });
 
   it("is nothing to drop without a value", () => {
-    expect(readAssigning({ value: undefined, canEdit: true, board, loads: LOADS })).toEqual({ assigning: null, drop: false });
-    expect(readAssigning({ value: undefined, canEdit: false, board, loads: LOADS })).toEqual({ assigning: null, drop: false });
+    expect(readAssigning({ value: undefined, canEdit: true, board, loads: LOADS })).toEqual({ assigning: null, drop: false, missing: false });
+    expect(readAssigning({ value: undefined, canEdit: false, board, loads: LOADS })).toEqual({ assigning: null, drop: false, missing: false });
   });
 
-  it("drops a stale or foreign value: an assigned load, a cancelled one, an unknown id, garbage", () => {
-    for (const value of ["1", "4", "00000000-0000-4000-8000-000000000000", "", "x'; drop"]) {
-      expect(readAssigning({ value, canEdit: true, board, loads: LOADS }), value).toEqual({ assigning: null, drop: true });
+  it("drops a stale value quietly: a load of the board assigned since, a cancelled one, an empty value", () => {
+    for (const value of ["1", "4", ""]) {
+      expect(readAssigning({ value, canEdit: true, board, loads: LOADS }), value).toEqual({ assigning: null, drop: true, missing: false });
+    }
+  });
+
+  it("an id that names no load of this week's board is missing, not silent (OPS-8): unknown, foreign, garbage alike", () => {
+    for (const value of ["00000000-0000-4000-8000-000000000000", "x'; drop"]) {
+      expect(readAssigning({ value, canEdit: true, board, loads: LOADS }), value).toEqual({ assigning: null, drop: false, missing: true });
     }
   });
 
   it("drops it for a member who may only view loads", () => {
-    expect(readAssigning({ value: "9", canEdit: false, board, loads: LOADS })).toEqual({ assigning: null, drop: true });
+    expect(readAssigning({ value: "9", canEdit: false, board, loads: LOADS })).toEqual({ assigning: null, drop: true, missing: false });
+    expect(readAssigning({ value: "00000000-0000-4000-8000-000000000000", canEdit: false, board, loads: LOADS })).toEqual({ assigning: null, drop: true, missing: false });
+  });
+});
+
+describe("unitBlocks (QA ops, OPS-1)", () => {
+  it("says why for each driver whose own truck or trailer the server would refuse", () => {
+    const drivers = [
+      { id: "d1", name: "A", driver_number: "D-1", truck_id: "t1", trailer_id: null },
+      { id: "d2", name: "B", driver_number: "D-2", truck_id: "t2", trailer_id: "r1" },
+      { id: "d3", name: "C", driver_number: "D-3", truck_id: "t2", trailer_id: null },
+    ];
+    const trucks = [
+      { id: "t1", unit_number: "1031", holder_name: "A", last_drop: null, expired: ["inspection" as const] },
+      { id: "t2", unit_number: "1032", holder_name: "B", last_drop: null },
+    ];
+    const trailers = [{ id: "r1", unit_number: "53-07", holder_name: "B", expired: ["registration" as const] }];
+    expect(unitBlocks({ drivers, trucks, trailers })).toEqual({
+      d1: "Can't assign: truck 1031 inspection expired",
+      d2: "Can't assign: trailer 53-07 registration expired",
+    });
   });
 });

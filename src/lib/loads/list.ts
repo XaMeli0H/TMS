@@ -45,7 +45,9 @@ export const LOAD_LIST_COLUMNS = [
   "last_delivery_city",
   "last_delivery_state",
   "last_delivery_tz",
-  // The ETA buffer cell names its stop (tooltip and CSV).
+  // The ETA buffer cell names its stop (tooltip and CSV) and says "to pickup" for a pickup (the
+  // live list's words); the same current-stop join of load_list, nothing computed per row on top.
+  "current_stop_type",
   "current_stop_city",
   "current_stop_state",
   "loaded_mi",

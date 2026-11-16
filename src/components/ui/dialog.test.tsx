@@ -425,3 +425,90 @@ describe("onClose instead of closeHref (the What's new notice)", () => {
     expect(push).not.toHaveBeenCalled();
   });
 });
+
+describe("Dialog: the browser's Back asks too while the form has changed (QA ops, OPS-2)", () => {
+  /** Back as the browser does it: the entry is popped, then popstate. */
+  const back = async () => {
+    await new Promise<void>((resolve) => {
+      window.addEventListener("popstate", () => resolve(), { once: true });
+      window.history.back();
+    });
+  };
+  function renderForm(urlDriven = true) {
+    const onClose = vi.fn();
+    const utils = render(
+      urlDriven ? (
+        <Dialog open title="T" closeHref="/back" confirmDiscard={{ question: "Discard this load?" }}>
+          <form>
+            <input aria-label="Name" name="name" defaultValue="a" />
+          </form>
+        </Dialog>
+      ) : (
+        <Dialog open title="T" onClose={onClose} confirmDiscard={{ question: "Discard this load?" }}>
+          <form>
+            <input aria-label="Name" name="name" defaultValue="a" />
+          </form>
+        </Dialog>
+      ),
+    );
+    const change = (v: string) => fireEvent.change(screen.getByLabelText("Name"), { target: { value: v } });
+    return { ...utils, change };
+  }
+
+  it("a clean form pushes nothing: Back is the browser's own", () => {
+    const before = window.history.length;
+    renderForm();
+    expect(window.history.length).toBe(before);
+  });
+
+  it("a changed form: Back pops only the guard entry, the question comes up and the guard is pushed again", async () => {
+    const r = renderForm();
+    const before = window.history.length;
+    r.change("b");
+    expect(window.history.length).toBe(before + 1);
+    await back();
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("Discard this load?");
+    expect(push).not.toHaveBeenCalled();
+    // Pushed again: a second Back asks again.
+    expect((window.history.state as Record<string, unknown>).__tmsDialogBackGuard).toBeTruthy();
+    // Discard goes back for real, past the guard and the dialog's entry.
+    const go = vi.spyOn(window.history, "go").mockImplementation(() => {});
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(go).toHaveBeenCalledWith(-2);
+    expect(push).not.toHaveBeenCalled();
+    go.mockRestore();
+    r.unmount();
+  });
+
+  it("a change taken back: Back carries on", async () => {
+    const r = renderForm();
+    r.change("b");
+    r.change("a");
+    const backSpy = vi.spyOn(window.history, "back");
+    await back();
+    expect(backSpy).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    backSpy.mockRestore();
+    r.unmount();
+  });
+
+  it("reload asks through beforeunload only while changed", () => {
+    const r = renderForm();
+    const e1 = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(e1);
+    expect(e1.defaultPrevented).toBe(false);
+    r.change("b");
+    const e2 = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(e2);
+    expect(e2.defaultPrevented).toBe(true);
+    r.unmount();
+  });
+
+  it("a dialog that is not in the URL leaves history alone", () => {
+    const r = renderForm(false);
+    const before = window.history.length;
+    r.change("b");
+    expect(window.history.length).toBe(before);
+    r.unmount();
+  });
+});

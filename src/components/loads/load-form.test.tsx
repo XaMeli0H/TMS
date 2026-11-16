@@ -620,4 +620,20 @@ describe("fix wave E: the load form's dialog", () => {
     expect(screen.getByText("Enter a whole number.")).toBeInTheDocument();
     expect(screen.queryByText("Enter a number.")).toBeNull();
   });
+
+  it("OPS-3: the total leaves out an amount the server refuses, which is marked once the field is left", () => {
+    renderForm();
+    typeIn(byId("charges.0.amount"), "1 000");
+    expect(screen.getByText(/^Total/)).toHaveTextContent("Total $0.00");
+    // Not yet: the user is still typing.
+    expect(screen.queryByText(errorMessage("invalid_money"))).toBeNull();
+    fireEvent.blur(byId("charges.0.amount"));
+    expect(screen.getByText(errorMessage("invalid_money"))).toBeInTheDocument();
+    typeIn(byId("charges.0.amount"), "10,000,000.01");
+    expect(screen.getByText(errorMessage("out_of_range"))).toBeInTheDocument();
+    expect(screen.getByText(/^Total/)).toHaveTextContent("Total $0.00");
+    typeIn(byId("charges.0.amount"), "1,000");
+    expect(screen.queryByText(errorMessage("out_of_range"))).toBeNull();
+    expect(screen.getByText(/^Total/)).toHaveTextContent("Total $1,000.00");
+  });
 });

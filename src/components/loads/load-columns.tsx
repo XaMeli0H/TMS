@@ -149,7 +149,7 @@ export function loadColumns(extensions: readonly LoadColumnExtension[] = []): Co
         { header: "Total", csv: (l) => dollarsCsv(l.total_cents) },
       ],
     },
-    { key: "reference", header: "Reference", width: 100, defaultHidden: true, cell: (l) => l.customer_ref ?? dash, csv: (l) => l.customer_ref ?? "" },
+    { key: "reference", header: "Reference", width: 100, defaultHidden: true, cell: (l) => (l.customer_ref ? <Lines main={<span title={l.customer_ref}>{l.customer_ref}</span>} /> : dash), csv: (l) => l.customer_ref ?? "" },
     {
       key: "billing",
       header: "Billing",

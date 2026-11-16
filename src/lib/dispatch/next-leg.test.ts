@@ -105,6 +105,9 @@ describe("next leg (fix wave 1115, item 1)", () => {
 
   it("milesLine: miles left to the current stop, or the next leg once at it", () => {
     expect(milesLine(estimate({ lat: 36.5, lng: -88.5 })!, "Memphis, TN")).toMatchObject({ text: expect.stringMatching(/ mi left$/), title: "Next stop: Memphis, TN" });
+    // QA ops: to a pickup the grid says what the live list says.
+    expect(milesLine(estimate({ lat: 36.5, lng: -88.5 })!, "Memphis, TN", "pickup")!.text).toMatch(/^\d[\d,]*(\.\d)? mi to pickup$/);
+    expect(milesLine(estimate({ lat: 36.5, lng: -88.5 })!, "Memphis, TN", "delivery")!.text).toMatch(/ mi left$/);
     const next = milesLine(estimate(MEM)!, "Memphis, TN")!;
     expect(next.text).toMatch(/^\d[\d,]*(\.\d)? mi to next stop$/);
     expect(next.title).toMatch(/^At Memphis, TN · next stop Little Rock, AR, \d/);

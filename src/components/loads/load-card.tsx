@@ -149,11 +149,14 @@ export function LoadCard(p: {
       <LoadWarnings detail={detail} tz={tz} chained={slots?.chainedLoadIds} />
       <div>
         {from || to ? (
-          <div className="break-words">
+          <div className="[overflow-wrap:anywhere]">
             <b>{from ?? "—"}</b> to <b>{to ?? "—"}</b>
           </div>
         ) : null}
-        <div className="num text-secondary text-muted">{laneSub(l)}</div>
+        {/* A long reference without spaces breaks instead of running off the card (OPS-6). */}
+        <div data-card-sub className="num text-secondary text-muted [overflow-wrap:anywhere]">
+          {laneSub(l)}
+        </div>
       </div>
       <LoadStops detail={detail} offers={offers} canEdit={can.edit} returnTo={returnTo} assignHref={href({ assign: "1" })} stopExtra={slots?.stopExtra} zoneLabels={zoneLabels} />
       <LoadCrew load={l} offers={offers} assignHref={offers.assign ? href({ assign: "1" }) : null} crewExtra={crewExtra} />

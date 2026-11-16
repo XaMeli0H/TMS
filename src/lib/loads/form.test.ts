@@ -109,6 +109,9 @@ describe("parseLoadForm (the window is read in the place's zone, not the room's)
   it("miles with a misplaced comma are refused, grouped thousands are read (polish A, item 7)", () => {
     expect(parseLoadForm({ ...f, loaded_mi: "4,12", empty_mi: "1,25" }, tz)).toMatchObject({ ok: false, fieldErrors: { loaded_mi: "invalid_miles", empty_mi: "invalid_miles" } });
     expect(parseLoadForm({ ...f, loaded_mi: "2,443.6", empty_mi: "412" }, tz)).toMatchObject({ ok: true, value: { loaded_mi: 2443.6, empty_mi: 412 } });
+    // OPS-7: more than one decimal is refused, not rounded; a trailing zero is no extra decimal.
+    expect(parseLoadForm({ ...f, loaded_mi: "12.36", empty_mi: "4.05" }, tz)).toMatchObject({ ok: false, fieldErrors: { loaded_mi: "miles_one_decimal", empty_mi: "miles_one_decimal" } });
+    expect(parseLoadForm({ ...f, loaded_mi: "12.30", empty_mi: "4." }, tz)).toMatchObject({ ok: true, value: { loaded_mi: 12.3, empty_mi: 4 } });
   });
 
   it("missing stops are a form error on stops", () => {

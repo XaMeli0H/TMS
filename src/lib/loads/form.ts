@@ -33,6 +33,12 @@ const STOP_TYPES: readonly StopType[] = ["pickup", "delivery"];
 const ROW_KEY = /^(stops|charges)\.(\d{1,4})\.[a-z_]+$/;
 const LOCAL = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 
+/** "12.36": more than one decimal that is not a zero ("12.30" is 12.3 and fine). */
+export function tooManyDecimals(text: string): boolean {
+  const m = /\.(\d*)$/.exec(text.trim());
+  return m !== null && m[1].replace(/0+$/, "").length > 1;
+}
+
 function keysOf(input: Input): string[] {
   return input instanceof FormData ? [...new Set(input.keys())] : Object.keys(input);
 }
@@ -98,6 +104,13 @@ export function parseLoadForm(
   /** Posted names whose value in `value` is a placeholder: the validator does not judge them. */
   const placeholder = new Set<string>();
   const b = parseEach(input, LOAD_FIELDS, errors);
+  // Miles are kept to one decimal (numeric(10,1)): more is refused, never rounded silently (QA ops, OPS-7).
+  for (const k of ["loaded_mi", "empty_mi"] as const) {
+    if (Object.hasOwn(b, k) && b[k] !== null && tooManyDecimals(raw(input, k))) {
+      errors[k] = "miles_one_decimal";
+      delete b[k];
+    }
+  }
   for (const k of Object.keys(LOAD_FIELDS)) if (!Object.hasOwn(b, k)) placeholder.add(k);
 
   const stopRows = rowIndexes(input, "stops", MAX_STOPS + 1);

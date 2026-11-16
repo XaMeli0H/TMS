@@ -90,6 +90,11 @@ describe("TruckList on the All trucks layer", () => {
     expect(groupOf("offline")!.open).toBe(true);
   });
 
+  it("No signal is open when it is the only group: every truck without a signal does not look like an empty list (QA ops)", () => {
+    render(<TruckList title="All trucks" trucks={MIXED.filter((t) => t.state === "offline")} hrefFor={HREFS} selectedId={null} />);
+    expect(groupOf("offline")!.open).toBe(true);
+  });
+
   it("filters by unit or driver as you type, keeps the heading's total, and says when nothing matches", () => {
     render(<TruckList title="All trucks" trucks={MIXED} hrefFor={HREFS} selectedId={null} />);
     const search = screen.getByRole("searchbox", { name: "Search trucks" });
@@ -161,6 +166,15 @@ describe("a free truck's marker", () => {
     expect(isMarkerSelected(onLoad, "L2", "T2")).toBe(true);
     expect(isMarkerSelected(onLoad, null, "T2")).toBe(false);
     expect(markerClass(free, true)).toContain("ring-4");
+  });
+
+  it("the chosen marker is ringed in the selection colour, raised and never dimmed (QA ops)", () => {
+    for (const m of [free, { ...free, state: "offline" as const, stale: true }, onLoad]) {
+      const cls = markerClass(m, true).split(" ");
+      expect(cls).toEqual(expect.arrayContaining(["ring-4", "ring-selbar", "z-20"]));
+      expect(cls).not.toContain("opacity-60");
+      expect(markerClass(m, false).split(" ")).not.toContain("z-20");
+    }
   });
 });
 

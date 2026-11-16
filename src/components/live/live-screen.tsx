@@ -50,7 +50,7 @@ export function LiveScreen(p: {
         ) : (
           <RiskList groups={p.model.groups} hrefFor={p.hrefFor} selectedId={p.selectedId} dataAt={p.model.dataAt} tz={p.tz} />
         )}
-        <div className="relative min-h-0 overflow-hidden bg-map-bg">
+        <div className="@container relative min-h-0 overflow-hidden bg-map-bg">
           <div className="absolute inset-0">
             <LiveMapSwitch
               appleMaps={p.appleMaps ?? false}

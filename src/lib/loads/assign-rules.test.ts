@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { driverRefusal, expiredDriverPapers, expiredUnitPapers, isExpired, placeRefusal, unitRefusal } from "./assign-rules";
+import { driverRefusal, expiredDriverPapers, expiredUnitPapers, isExpired, ownUnitBlocked, placeRefusal, unitRefusal } from "./assign-rules";
 
 const TODAY = "2026-11-16";
 
@@ -59,5 +59,25 @@ describe("unitRefusal and placeRefusal", () => {
   it("a banned place", () => {
     expect(placeRefusal({ is_banned: true })).toEqual({ code: "place_banned", reason: "banned" });
     expect(placeRefusal({ is_banned: false })).toBeNull();
+  });
+});
+
+describe("ownUnitBlocked (the driver's own truck or trailer)", () => {
+  const trucks = [
+    { id: "t1", unit_number: "1031", expired: ["inspection"] },
+    { id: "t2", unit_number: "1032", expired: [] },
+  ];
+  const trailers = [
+    { id: "r1", unit_number: "53-07", expired: ["registration"] },
+    { id: "r2", unit_number: "53-08" },
+  ];
+  it("names the unit and the paper, truck first", () => {
+    expect(ownUnitBlocked({ truck_id: "t1", trailer_id: "r1" }, { trucks, trailers })).toBe("Can't assign: truck 1031 inspection expired");
+    expect(ownUnitBlocked({ truck_id: "t2", trailer_id: "r1" }, { trucks, trailers })).toBe("Can't assign: trailer 53-07 registration expired");
+  });
+  it("null when the units are fine, missing or unknown", () => {
+    expect(ownUnitBlocked({ truck_id: "t2", trailer_id: "r2" }, { trucks, trailers })).toBeNull();
+    expect(ownUnitBlocked({ truck_id: null, trailer_id: null }, { trucks, trailers })).toBeNull();
+    expect(ownUnitBlocked({ truck_id: "x", trailer_id: "y" }, { trucks, trailers })).toBeNull();
   });
 });

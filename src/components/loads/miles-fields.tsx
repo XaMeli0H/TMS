@@ -6,6 +6,9 @@ import { Input } from "@/components/ui/input";
 import { withEmptyMi, withLoadedMi, type LoadFormModel } from "@/lib/loads/form-model";
 import type { LoadFormOptions } from "@/lib/loads/types";
 
+/** The miles keep one decimal (numeric(10,1)); the server refuses more (OPS-7). */
+export const MILES_HINT = "One decimal place.";
+
 type Update = (fn: (m: LoadFormModel) => LoadFormModel) => void;
 type Name = "loaded_mi" | "empty_mi";
 
@@ -25,7 +28,7 @@ export function MilesFields({ model, update, options, error }: { model: LoadForm
   const field = (name: Name, label: string, value: string, hint: string | null) => {
     const set = name === "loaded_mi" ? withLoadedMi : withEmptyMi;
     return (
-      <Field label={label} name={name} error={error(name)} hint={hint ?? undefined}>
+      <Field label={label} name={name} error={error(name)} hint={[hint, MILES_HINT].filter(Boolean).join(" · ")}>
         <Input
           id={name}
           value={draft[name] ?? value}

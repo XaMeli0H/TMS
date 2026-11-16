@@ -1,4 +1,4 @@
-import { afterActionHref, LOAD_DIALOG_PARAMS, loadHref } from "./urls";
+import { afterActionHref, LOAD_DIALOG_PARAMS, loadHref, dialogParamsToDrop } from "./urls";
 
 describe("load URLs", () => {
   it("contract values", () => {
@@ -18,5 +18,16 @@ describe("load URLs", () => {
   it("loadHref keeps repeated values and the open record when a dialog closes", () => {
     expect(loadHref("/loads", { id: "X", assign: "1", "f.status": ["booked", "assigned"] }, { assign: null })).toBe("/loads?id=X&f.status=booked&f.status=assigned");
     expect(loadHref("/loads", { id: "X" }, { status: "1" })).toBe("/loads?id=X&status=1");
+  });
+});
+
+describe("dialogParamsToDrop (OPS-8)", () => {
+  it("drops edit beside new=1; nothing otherwise", () => {
+    expect(dialogParamsToDrop({ new: "1", edit: "x" })).toEqual({ edit: null });
+    expect(dialogParamsToDrop({ new: "1", edit: ["x", "y"] })).toEqual({ edit: null });
+    expect(dialogParamsToDrop({ new: "1", edit: "" })).toBeNull();
+    expect(dialogParamsToDrop({ new: "1" })).toBeNull();
+    expect(dialogParamsToDrop({ edit: "x" })).toBeNull();
+    expect(dialogParamsToDrop({ new: "0", edit: "x" })).toBeNull();
   });
 });

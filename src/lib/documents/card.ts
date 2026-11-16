@@ -18,6 +18,15 @@ export const REVIEW_STATUS_OPTIONS: readonly StatusOption<LoadDocumentReviewStat
 /** Billing statuses after which the documents stand as the invoice saw them (billing_started). */
 const BILLED: readonly BillingStatus[] = ["billed", "paid"];
 
+/**
+ * True when the documents of a load with this billing status can no longer be
+ * accepted or rejected (document_review: billing_started). A pending upload of
+ * such a load stays pending; it can only be removed on the load card.
+ */
+export function reviewClosed(load: { billing_status: BillingStatus }): boolean {
+  return BILLED.includes(load.billing_status);
+}
+
 export type DocumentOffers = { accept: boolean; reject: boolean; remove: boolean };
 
 /**

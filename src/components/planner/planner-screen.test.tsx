@@ -209,6 +209,23 @@ describe("PlannerScreen", () => {
     expect(document.querySelectorAll("[data-planner-assign-here]")).toHaveLength(1);
   });
 
+  it("a driver whose own truck or trailer is blocked: the reason instead of Assign here (OPS-1)", () => {
+    const p = placing();
+    show(null, { ...p, current: p.current && { ...p.current, unitBlockedFor: { "2": "Can't assign: truck 1031 inspection expired" } } }, busyBoard);
+    expect(screen.getByRole("link", { name: "Assign 2611-00005 to Angela Ruiz" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /to Curtis Pell/ })).toBeNull();
+    expect(screen.getByText("Can't assign: truck 1031 inspection expired")).toHaveClass("text-bad");
+    expect(document.querySelectorAll("[data-planner-assign-here]")).toHaveLength(1);
+  });
+
+  it("an assigning id that names no load of the week: a notice with Close instead of silence (OPS-8)", () => {
+    show(null, { startHrefFor: START, current: null, missingHref: "/planner?week=2026-11-16" });
+    const box = document.querySelector("[data-planner-assigning-missing]") as HTMLElement;
+    expect(box).toHaveTextContent("This load is not on this week's board. It may be on another week, or it was not found.");
+    expect(screen.getByRole("link", { name: "Close" })).toHaveAttribute("href", "/planner?week=2026-11-16");
+    expect(document.querySelector("[data-planner-assigning]")).toBeNull();
+  });
+
   it("Escape cancels the placing, unless a dialog has it", () => {
     replace.mockClear();
     const r = show(null, placing(), busyBoard);

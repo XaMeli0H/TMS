@@ -19,5 +19,11 @@ export function LoadFooter({ totals }: { totals: LoadTotals }) {
       `${formatMiles(totals.sums.loadedMi)} loaded mi`,
     );
   }
-  return <span className="num">{parts.join(" · ")}</span>;
+  const text = parts.join(" · ");
+  // Cut with an ellipsis on a narrow list (the grid's footer stays one line); the whole line is the title.
+  return (
+    <span className="num" title={text}>
+      {text}
+    </span>
+  );
 }

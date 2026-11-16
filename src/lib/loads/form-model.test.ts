@@ -48,6 +48,8 @@ describe("load form model (brief)", () => {
     const typed = { ...m, loaded_mi: "2500", loadedTouched: true };
     expect(withStops(typed, [...typed.stops, { ...typed.stops[1], key: "x", id: null, place: GRV_ }], o).loaded_mi).toBe("2500"); // never overwrite typed miles
     expect(withStops(m, [{ ...m.stops[0], place: NOC_ }, m.stops[1]], o)).toMatchObject({ loaded_mi: "", loadedHint: "No estimate: Nowhere Cold Storage has no coordinates." });
+    // OPS-7: one located stop has no leg, so no estimate: the field stays empty and no note is shown.
+    expect(withStops(initialLoadFormModel(o, null), [{ ...m.stops[0], place: GRV_ }], o)).toMatchObject({ loaded_mi: "", loadedTouched: false, loadedHint: null });
     expect(initialLoadFormModel(o, enRouteDetail).stops.map((s) => s.locked)).toEqual(["place", "type", "none"]); // visited, current, later
     expect(initialLoadFormModel(o, detail).stops[1].start_local).toBe("2026-11-16T07:00"); // shown in the place's zone (PDX)
     expect(initialLoadFormModel(o, detail, { "charges.0.amount": "6,5x" }).charges[0].amount).toBe("6,5x"); // input survives a failed save
@@ -137,8 +139,20 @@ describe("rows keep their values when moved or removed, and untouched miles foll
       ["linehaul", "6,500.00", ""],
       ["detention", "250", "4 h"],
     ]);
-    expect(chargeAmounts(m)).toEqual({ rows: [650000, 25000], totalCents: 675000 });
-    expect(chargeAmounts(setCharge(m, 1, { amount: "2x" }))).toEqual({ rows: [650000, null], totalCents: 650000 });
+    expect(chargeAmounts(m)).toEqual({ rows: [650000, 25000], errors: [null, null], totalCents: 675000 });
+    expect(chargeAmounts(setCharge(m, 1, { amount: "2x" }))).toEqual({ rows: [650000, null], errors: [null, "invalid_money"], totalCents: 650000 });
+  });
+
+  it("the live total uses the server's parser and range: what the server refuses is left out and named (OPS-3)", () => {
+    let m = filled(); // 6,500.00 and 412.50
+    m = setCharge(m, 1, { amount: "1 000" });
+    expect(chargeAmounts(m)).toEqual({ rows: [650000, null], errors: [null, "invalid_money"], totalCents: 650000 });
+    m = setCharge(m, 1, { amount: "10,000,000.01" });
+    expect(chargeAmounts(m)).toEqual({ rows: [650000, null], errors: [null, "out_of_range"], totalCents: 650000 });
+    m = setCharge(m, 1, { amount: "10,000,000.00" });
+    expect(chargeAmounts(m)).toEqual({ rows: [650000, 1_000_000_000], errors: [null, null], totalCents: 1_000_650_000 });
+    m = setCharge(m, 1, { amount: "  " });
+    expect(chargeAmounts(m).errors).toEqual([null, null]);
   });
 
   it("stops at MAX_STOPS and MAX_CHARGES", () => {
