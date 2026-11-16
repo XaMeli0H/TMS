@@ -5,6 +5,7 @@ import { exportCell, isTextColumn, RECORD_ID_KEY, RECORD_ID_LABEL, SECTION_DEFS,
 import { isImportSection, type ImportSection } from "./sections";
 import { MARKER_SHEET, MARKER_TAG, MARKER_VERSION, MAX_ROWS, type FileGrid } from "./table";
 import type { RawCell } from "./values";
+import { verifyZipInflates } from "./zip-inflate";
 import { checkZipSize } from "./zip-size";
 
 // The spreadsheet side of Import (Phase 12), on the server only: exceljs
@@ -92,8 +93,12 @@ const XLSX_ROW_LIMIT = MAX_ROWS + 2 + EMPTY_ROWS + 1000;
 
 /** The rows of an xlsx file's data sheet (the first sheet that is not the marker). */
 async function readXlsx(bytes: Uint8Array): Promise<ReadResult> {
-  // Before exceljs inflates anything: what the zip declares must stay small (src/lib/imports/zip-size.ts).
-  if (!checkZipSize(bytes).ok) return { ok: false, code: "import_file_unreadable" };
+  // Before exceljs inflates anything: one unambiguous directory whose declared sizes stay small
+  // (src/lib/imports/zip-size.ts), then the real inflate of every entry with a capped output
+  // (src/lib/imports/zip-inflate.ts): declared sizes are written by whoever made the file, and
+  // JSZip inside exceljs inflates without any output cap. Only then do the same bytes go to exceljs.
+  const directory = checkZipSize(bytes);
+  if (!directory.ok || !verifyZipInflates(bytes, directory).ok) return { ok: false, code: "import_file_unreadable" };
   const wb = new ExcelJS.Workbook();
   try {
     await wb.xlsx.load(Buffer.from(bytes) as unknown as Parameters<typeof wb.xlsx.load>[0]);
