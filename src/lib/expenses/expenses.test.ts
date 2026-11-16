@@ -89,8 +89,10 @@ describe("the numbers", () => {
       { kind: "def", amount_cents: 2000, gallons: 5 },
       { kind: "toll", amount_cents: 1475, gallons: null },
     ]);
-    expect(t).toEqual({ count: 4, amount_cents: 78475, gallons_milli: 205000, fuel_cents: 75000, fuel_gallons_milli: 200000 });
-    expect(totalsLine(t)).toBe("4 expenses · $784.75 · 205 gal · $3.75/gal fuel");
+    expect(t).toEqual({ count: 4, amount_cents: 78475, gallons_milli: 205000, fuel_cents: 75000, fuel_gallons_milli: 200000, def_gallons_milli: 5000 });
+    // Fuel's gallons beside fuel's price; DEF's gallons apart, never mixed in.
+    expect(totalsLine(t)).toBe("4 expenses · $784.75 · 200 gal fuel · $3.75/gal · 5 gal DEF");
+    expect(totalsLine(expenseTotals([{ kind: "def", amount_cents: 2000, gallons: 5.5 }]))).toBe("1 expense · $20.00 · 5.5 gal DEF");
     expect(totalsLine(expenseTotals([{ kind: "toll", amount_cents: 1475, gallons: null }]))).toBe("1 expense · $14.75");
   });
 
