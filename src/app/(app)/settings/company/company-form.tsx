@@ -30,13 +30,14 @@ async function submit(prev: State, form: FormData): Promise<State> {
 /** Company name and time zone. Controlled, so a failed save keeps what was typed. Read-only without admin: edit. */
 /** `updatedAt`: the room's version when the page was rendered; posted, so a concurrent change is not overwritten. */
 export function CompanyForm({ name, timezone, updatedAt, readOnly }: { name: string; timezone: string; updatedAt: string; readOnly: boolean }) {
-  const [state, action] = useFormAction(submit, undefined, numberedRefusal<State>(errorMessage));
+  // An edit after an answer drops its message and "Saved" (ACC-7: the name's browser check can block the next submit); `round` stays, it keys the select.
+  const [state, action, , onEdit] = useFormAction(submit, undefined, { ...numberedRefusal<State>(errorMessage), clearOnEdit: (s) => (s ? { round: s.round } : s) });
   const [value, setValue] = useState(name);
   const [zone, setZone] = useState(timezone);
   const general = state?.error && !state.field ? state.error : undefined;
 
   return (
-    <form action={action} className="flex flex-col gap-3">
+    <form action={action} onChange={onEdit} className="flex flex-col gap-3">
       <RoomIdField />
       <input type="hidden" name="updated_at" value={updatedAt} />
       {general ? (
