@@ -20,6 +20,18 @@ export interface MutationCtx {
   organizationId: string;
 }
 
+/**
+ * Options of a write for callers other than the forms (Phase 12, Import):
+ * `audit` adds keys to the audit row's payload (the source of the change),
+ * `written` is told the row's id and new updated_at as soon as the row is
+ * written, before its audit row (undo needs the version the write left).
+ * The forms pass nothing: their writes and audit rows are unchanged.
+ */
+export interface WriteOptions {
+  audit?: Record<string, unknown>;
+  written?: (row: { id: string; updatedAt: string }) => void;
+}
+
 type PgError = { code?: string; message: string; details?: string | null };
 
 /** The archive refusals the database itself raises (migration 0008, refuse_archive_on_active_load); the load number is the detail. */
@@ -63,14 +75,16 @@ async function readRow(c: MutationCtx, t: EntityTable, id: string): Promise<{ ro
 }
 
 /** Inserts into the session's room (an `organization_id` in `values` is overridden); audit "create". */
-export async function insertRecord(c: MutationCtx, t: EntityTable, values: Record<string, unknown>): Promise<MutationResult> {
+export async function insertRecord(c: MutationCtx, t: EntityTable, values: Record<string, unknown>, opts: WriteOptions = {}): Promise<MutationResult> {
   const { data, error } = await c.supabase
     .from(t.table)
     .insert({ ...values, organization_id: c.organizationId })
     .select("id, updated_at")
     .single();
   if (error || !data) return failed(t, error ?? { message: "no row returned" }, "insert");
-  return audited(c, t, data as { id: string; updated_at: string }, "create", {});
+  const row = data as { id: string; updated_at: string };
+  opts.written?.({ id: row.id, updatedAt: row.updated_at });
+  return audited(c, t, row, "create", { ...opts.audit });
 }
 
 /**
@@ -79,7 +93,7 @@ export async function insertRecord(c: MutationCtx, t: EntityTable, values: Recor
  * row (someone saved in between), is `stale_record`. Only changed fields are
  * written; nothing changed means no write and no audit. Audit "update" { changes }.
  */
-export async function updateRecord(c: MutationCtx, t: EntityTable, id: string, expectedUpdatedAt: string, values: Record<string, unknown>): Promise<MutationResult> {
+export async function updateRecord(c: MutationCtx, t: EntityTable, id: string, expectedUpdatedAt: string, values: Record<string, unknown>, opts: WriteOptions = {}): Promise<MutationResult> {
   const read = await readRow(c, t, id);
   if ("fail" in read) return read.fail;
   const { row } = read;
@@ -99,7 +113,9 @@ export async function updateRecord(c: MutationCtx, t: EntityTable, id: string, e
     .select("id, updated_at");
   if (error) return failed(t, error, "update");
   if (!data || data.length !== 1) return { ok: false, state: { error: "stale_record" } };
-  return audited(c, t, data[0] as { id: string; updated_at: string }, "update", { changes });
+  const saved = data[0] as { id: string; updated_at: string };
+  opts.written?.({ id: saved.id, updatedAt: saved.updated_at });
+  return audited(c, t, saved, "update", { changes, ...opts.audit });
 }
 
 // ── Fix wave W2, item 3: crew on an active load is not archived ──
@@ -154,7 +170,7 @@ export async function activeLoadOf(c: MutationCtx, t: EntityTable, id: string): 
  * (`<driver|truck|trailer>_on_active_load`) before anything is written.
  * Restoring can hit a unique key that a live record took meanwhile: the field error comes back.
  */
-export async function setArchived(c: MutationCtx, t: EntityTable, id: string, archived: boolean): Promise<MutationResult> {
+export async function setArchived(c: MutationCtx, t: EntityTable, id: string, archived: boolean, opts: WriteOptions = {}): Promise<MutationResult> {
   const read = await readRow(c, t, id);
   if ("fail" in read) return read.fail;
   if ((read.row.archived_at !== null) === archived) return { ok: true, id };
@@ -172,7 +188,9 @@ export async function setArchived(c: MutationCtx, t: EntityTable, id: string, ar
     .select("id, updated_at");
   if (error) return failed(t, error, archived ? "archive" : "restore");
   if (!data || data.length !== 1) return { ok: false, state: { error: "not_found" } };
-  return audited(c, t, data[0] as { id: string; updated_at: string }, archived ? "archive" : "restore", {});
+  const saved = data[0] as { id: string; updated_at: string };
+  opts.written?.({ id: saved.id, updatedAt: saved.updated_at });
+  return audited(c, t, saved, archived ? "archive" : "restore", { ...opts.audit });
 }
 
 /**

@@ -1,0 +1,218 @@
+// Reading the cells of an imported file (Phase 12): one value of a
+// spreadsheet or CSV cell becomes the string the section's form parser reads
+// (the same validators and codes as the forms), or an error code. Pure: the
+// preview and the apply run the same code on the server, and the tests run it
+// here. Formulas are never evaluated: the reader keeps the result the
+// spreadsheet saved.
+import { US_STATES } from "@/lib/format/us";
+
+/**
+ * One cell as the readers give it: text (CSV, text cells), a number, a
+ * boolean, a date (exceljs gives a date-formatted cell as a Date at UTC
+ * midnight), empty, or a spreadsheet error such as #N/A.
+ */
+export type RawCell = string | number | boolean | Date | null | { error: string };
+
+/** What the import of a field is: decides how a cell becomes the form's string. */
+export type ValueKind = "code" | "text" | "vin" | "int" | "decimal" | "miles" | "date" | "enum" | "state" | "phone" | "email" | "zip" | "bool" | "tags" | "docket";
+
+export type Coerced = { value: string } | { error: string };
+
+export type Option = { value: string; label: string };
+
+/** A number as plain digits ("1031", "12.5"), never "1e+21"-style when it can be helped. */
+export function numberText(n: number): string {
+  if (!Number.isFinite(n)) return "";
+  if (Number.isInteger(n) && Math.abs(n) < 1e21) return BigInt(n).toString();
+  return String(Math.round(n * 1e9) / 1e9);
+}
+
+/** True when a cell holds nothing: null, or text that is only spaces. */
+export function isBlank(c: RawCell): boolean {
+  return c === null || (typeof c === "string" && c.trim() === "");
+}
+
+/** Text of a cell for messages and for editing in place ("" for empty; dates as MM/DD/YYYY). */
+export function cellText(c: RawCell): string {
+  if (c === null) return "";
+  if (typeof c === "string") return c;
+  if (typeof c === "number") return numberText(c);
+  if (typeof c === "boolean") return c ? "Yes" : "No";
+  if (c instanceof Date) return Number.isNaN(c.getTime()) ? "" : `${pad(c.getUTCMonth() + 1)}/${pad(c.getUTCDate())}/${c.getUTCFullYear()}`;
+  return c.error;
+}
+
+const pad = (n: number, w = 2) => String(n).padStart(w, "0");
+
+// ── Numbers, money, miles ──
+
+/** A grouped or plain number ("1,234.5", "-12", "$1,000"): the number, or null. A comma only between groups of three. */
+export function parseNumber(raw: string): number | null {
+  const s = raw.trim().replace(/^\$/, "").replace(/^\((.*)\)$/, "-$1").trim();
+  if (!/^-?\$?(\d{1,3}(,\d{3})+|\d+)?(\.\d+)?$/.test(s) || !/\d/.test(s)) return null;
+  const n = Number(s.replace(/[$,]/g, ""));
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Dollars as whole cents ("$1,234.56" → 123456; 12.345 rounds to 1235); null for anything else. */
+export function toCents(c: RawCell): number | null {
+  const n = typeof c === "number" ? c : typeof c === "string" ? parseNumber(c) : null;
+  if (n === null || !Number.isFinite(n)) return null;
+  return Math.round(n * 100);
+}
+
+/** Miles to the tenth ("123,456.75 mi" → 123456.8); null for anything else. */
+export function toMiles(c: RawCell): number | null {
+  const n = typeof c === "number" ? c : typeof c === "string" ? parseNumber(c.trim().replace(/\s*(mi|miles)\.?$/i, "")) : null;
+  if (n === null || !Number.isFinite(n)) return null;
+  return Math.round(n * 10) / 10;
+}
+
+// ── Dates ──
+
+/** Days between the spreadsheet epoch (1899-12-30, which absorbs Excel's 1900 leap-year bug for every date after February 1900) and a date. */
+const EXCEL_EPOCH_MS = Date.UTC(1899, 11, 30);
+const DAY_MS = 86_400_000;
+
+function isoOf(y: number, m: number, d: number): string | null {
+  if (y < 1900 || y > 2200 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  const t = new Date(Date.UTC(y, m - 1, d));
+  if (t.getUTCFullYear() !== y || t.getUTCMonth() !== m - 1 || t.getUTCDate() !== d) return null;
+  return `${pad(y, 4)}-${pad(m)}-${pad(d)}`;
+}
+
+/** A spreadsheet serial day number (45000 is 2023-03-15) as an ISO date; null outside 1900–2200 or for a fraction-only time. */
+export function serialToIso(n: number): string | null {
+  if (!Number.isFinite(n) || n < 61) return null;
+  const t = new Date(EXCEL_EPOCH_MS + Math.floor(n) * DAY_MS);
+  return isoOf(t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate());
+}
+
+/**
+ * A calendar date: a Date (read at UTC, as the spreadsheet stored it), a serial
+ * number, or text as MM/DD/YYYY, M/D/YY (00–29 is 20xx, 30–99 is 19xx, as
+ * Excel reads it), MM-DD-YYYY or YYYY-MM-DD (a time after the date is
+ * ignored). Null for anything else, and for a day that does not exist.
+ */
+export function toIsoDate(c: RawCell): string | null {
+  if (c instanceof Date) return Number.isNaN(c.getTime()) ? null : isoOf(c.getUTCFullYear(), c.getUTCMonth() + 1, c.getUTCDate());
+  if (typeof c === "number") return serialToIso(c);
+  if (typeof c !== "string") return null;
+  const s = c.trim().replace(/[ T]\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?\s*([ap]m|z|[+-]\d{2}:?\d{2})?$/i, "");
+  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s);
+  if (m) return isoOf(Number(m[1]), Number(m[2]), Number(m[3]));
+  m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2})$/.exec(s);
+  if (m) {
+    let y = Number(m[3]);
+    if (m[3].length === 2) y += y < 30 ? 2000 : 1900;
+    return isoOf(y, Number(m[1]), Number(m[2]));
+  }
+  if (/^\d+(\.\d+)?$/.test(s)) return serialToIso(Number(s));
+  return null;
+}
+
+// ── Choices ──
+
+const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** The value of an option named by its value or its label, ignoring case, spaces and punctuation ("Dry Van", "dry_van"); null when none matches. */
+export function matchOption(raw: string, options: readonly Option[]): string | null {
+  const k = squash(raw);
+  if (k === "") return null;
+  return options.find((o) => squash(o.value) === k || squash(o.label) === k)?.value ?? null;
+}
+
+const STATE_BY_NAME = new Map(US_STATES.map((s) => [squash(s.name), s.code]));
+
+/** A state as its two-letter code: "il", " IL ", "Illinois" → "IL". Anything else is returned upper-cased for the form to refuse. */
+export function stateCode(raw: string): string {
+  const s = raw.trim();
+  return STATE_BY_NAME.get(squash(s)) ?? s.toUpperCase();
+}
+
+const YES = new Set(["yes", "y", "true", "t", "1", "x", "on", "banned", "✓", "✔"]);
+const NO = new Set(["no", "n", "false", "f", "0", "off"]);
+
+/** Yes or no: true, false, or null when the text is neither. */
+export function toBool(c: RawCell): boolean | null {
+  if (typeof c === "boolean") return c;
+  if (typeof c === "number") return c === 1 ? true : c === 0 ? false : null;
+  if (typeof c !== "string") return null;
+  const s = c.trim().toLowerCase();
+  return YES.has(s) ? true : NO.has(s) ? false : null;
+}
+
+/** A ZIP as text with its leading zeros: 2134 → "02134", 606011234 → "60601-1234", "2134" → "02134". Other text is returned trimmed. */
+export function zipText(c: RawCell): string {
+  const digits = typeof c === "number" ? (Number.isInteger(c) && c >= 0 ? String(c) : null) : typeof c === "string" && /^\d+$/.test(c.trim()) ? c.trim() : null;
+  if (digits !== null) {
+    if (digits.length <= 5 && digits.length >= 3) return digits.padStart(5, "0");
+    if (digits.length >= 7 && digits.length <= 9) {
+      const p = digits.padStart(9, "0");
+      return `${p.slice(0, 5)}-${p.slice(5)}`;
+    }
+    return digits;
+  }
+  return typeof c === "string" ? c.trim() : cellText(c);
+}
+
+// ── One cell for one field ──
+
+/**
+ * The string the section's form parser reads for a cell of a field of `kind`
+ * (`options` for an enum), or an error code from the forms' own list
+ * (invalid, invalid_date, invalid_miles). An empty cell is "" (the field is
+ * not in the row). Values the form itself checks (lengths, ranges, formats)
+ * pass through as text, so the form gives its usual code.
+ */
+export function coerceCell(c: RawCell, kind: ValueKind, options?: readonly Option[]): Coerced {
+  if (c !== null && typeof c === "object" && !(c instanceof Date)) return { error: "invalid" };
+  if (c === null || isBlank(c)) return { value: "" };
+  switch (kind) {
+    case "date": {
+      const iso = toIsoDate(c);
+      return iso ? { value: iso } : { error: "invalid_date" };
+    }
+    case "bool": {
+      const b = toBool(c);
+      return b === null ? { error: "invalid" } : { value: b ? "true" : "" };
+    }
+    case "miles": {
+      if (typeof c === "boolean" || c instanceof Date) return { error: "invalid_miles" };
+      const n = toMiles(c);
+      return n === null ? { error: "invalid_miles" } : { value: numberText(n) };
+    }
+    case "int":
+    case "decimal": {
+      if (typeof c === "boolean" || c instanceof Date) return { error: "invalid" };
+      if (typeof c === "number") return { value: numberText(c) };
+      const n = parseNumber(c);
+      return n === null ? { value: c.trim() } : { value: numberText(n) };
+    }
+    case "zip":
+      return c instanceof Date || typeof c === "boolean" ? { error: "invalid_zip" } : { value: zipText(c) };
+    case "enum": {
+      if (c instanceof Date) return { error: "invalid" };
+      const text = typeof c === "boolean" ? (c ? "Yes" : "No") : cellText(c);
+      return { value: matchOption(text, options ?? []) ?? text.trim() };
+    }
+    case "state":
+      return c instanceof Date ? { error: "invalid_state" } : { value: stateCode(cellText(c)) };
+    case "tags":
+      return {
+        value: cellText(c)
+          .split(/[;,\n]/)
+          .map((t) => t.trim())
+          .filter(Boolean)
+          .join(", "),
+      };
+    case "code":
+    case "vin":
+    case "docket":
+    case "phone":
+    case "email":
+    case "text":
+      if (c instanceof Date) return kind === "text" ? { value: cellText(c) } : { error: "invalid" };
+      return { value: cellText(c).trim() };
+  }
+}

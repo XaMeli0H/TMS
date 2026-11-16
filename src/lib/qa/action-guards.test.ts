@@ -94,6 +94,8 @@ const ALLOW_UNAUDITED: Record<string, string> = {
   "src/lib/actions/places.ts:findPlaceCoordinates": "writes nothing: returns coordinates to the form",
   "src/lib/actions/platform-rooms.ts:enterRoom": "the platform administrator's active room, a personal setting (unaudited by ruling, Phase 0)",
   "src/lib/actions/documents.ts:startDocumentUpload": "writes no row: signs a one-time upload URL; the document exists, and is audited, only when confirmDocumentUpload files it",
+  "src/lib/actions/imports.ts:startImportUpload": "changes no record: opens the upload's journal row (import_runs) and signs a one-time upload URL; an import is audited when applied (import.applied)",
+  "src/lib/actions/imports.ts:previewImport": "changes no record: reads the file and the room's records and returns the plan; only the journal row learns the section and row count",
 };
 
 /** Calls that write an audit row (directly, or inside the master-data write helpers). */

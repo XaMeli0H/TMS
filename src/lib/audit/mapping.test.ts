@@ -12,7 +12,19 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 
-const MIGRATION = "supabase/migrations/20261114120000_0001_platform_base.sql";
+/**
+ * The migration whose audit_required_rights is in force: the last one (by file
+ * name, the order they apply in) that defines the function. 0001 created it;
+ * a migration applied after production took 0001 replaces it whole (Phase 12:
+ * 0018 adds the import pairs) instead of editing 0001.
+ */
+function mappingMigration(): string {
+  const dir = "supabase/migrations";
+  const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
+  const defining = files.filter((f) => /create\s+or\s+replace\s+function\s+public\.audit_required_rights\s*\(/i.test(readFileSync(join(dir, f), "utf8")));
+  return join(dir, defining.at(-1) ?? "20261114120000_0001_platform_base.sql");
+}
+const MIGRATION = mappingMigration();
 
 /** The rows of audit_required_rights: [entity_type, action, module, level]. */
 function sqlMapping(text: string): [string, string, string, string][] {
@@ -177,9 +189,16 @@ it("lists exactly the (entity type, action) pairs the app records in audit_requi
   expect(unresolved, "pass entityType and action as literals, same-file constants, conditionals or wrapper parameters").toEqual([]);
   expect(pairs.size).toBeGreaterThan(20);
   const missing = [...pairs.entries()].filter(([p]) => !known.has(p)).map(([p, where]) => `${p} (${where.join(", ")})`);
-  expect(missing, "add the pair and its right to audit_required_rights in migration 0001").toEqual([]);
+  expect(missing, "add the pair and its right to audit_required_rights in the latest migration that defines it (a new migration replaces the function whole)").toEqual([]);
   const unused = [...known].filter((p) => !pairs.has(p));
   expect(unused, "the SQL lists pairs no call site records: drop them from audit_required_rights").toEqual([]);
+});
+
+it("reads the latest definition, which keeps every pair of migration 0001 (a replacement never drops one by accident)", () => {
+  expect(MIGRATION).toMatch(/_0018_imports\.sql$/);
+  const first = sqlMapping(readFileSync("supabase/migrations/20261114120000_0001_platform_base.sql", "utf8")).map((r) => r.join(" "));
+  const latest = new Set(sqlMapping(readFileSync(MIGRATION, "utf8")).map((r) => r.join(" ")));
+  expect(first.filter((r) => !latest.has(r))).toEqual([]);
 });
 
 it("uses only known levels and modules, and gives a load's billing status loads view plus accounting edit", () => {

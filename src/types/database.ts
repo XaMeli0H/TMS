@@ -1251,3 +1251,43 @@ export type StatsExpenseMonthRow = { month_start: string; kind: UnitExpenseKind;
 /** A row of report_truck_costs: a truck's fuel, tolls and completed repairs of a period. */
 export type ReportTruckCostRow = { truck_id: string; unit_number: string | null; fuel_cents: number; toll_cents: number; maintenance_cents: number };
 // ── end Truck expenses ──
+
+// ── Imports (Phase 12, migration 0018) ──
+import type { ImportSection } from "@/lib/imports/sections";
+
+export type ImportRunStatus = "uploaded" | "previewed" | "applied" | "undone";
+export type ImportOutcome = "created" | "filled" | "updated" | "skipped" | "failed";
+
+/** One row of the file as the apply left it (import_runs.result_rows). */
+export type ImportResultRow = { row: number; outcome: ImportOutcome; record: string; record_id: string | null; reason: string | null };
+
+/** Counts of an applied run (import_runs.result_counts). */
+export type ImportResultCounts = Record<ImportOutcome, number>;
+
+/** What an undo did (import_runs.undo_result). */
+export type ImportUndoResult = { restored: number; archived: number; changed_since: string[]; failed: string[] };
+
+export type ImportRun = {
+  id: string;
+  organization_id: string;
+  section: ImportSection | null;
+  status: ImportRunStatus;
+  file_name: string;
+  file_path: string;
+  file_kind: "xlsx" | "csv";
+  file_size_bytes: number;
+  file_removed_at: string | null;
+  row_count: number | null;
+  created_by: string | null;
+  created_by_name: string;
+  applied_at: string | null;
+  result_counts: Partial<ImportResultCounts>;
+  result_rows: ImportResultRow[];
+  undone_at: string | null;
+  undone_by: string | null;
+  undo_result: ImportUndoResult | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+// ── end Imports ──

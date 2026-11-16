@@ -72,7 +72,25 @@ describe("navFor", () => {
 
   it("does not show a module the room has not enabled, even to a platform admin or an owner", () => {
     expect(keys(navFor(session({ isPlatformAdmin: true }), CATALOGUE))).not.toContain("customers");
-    expect(keys(navFor(session({ member: member({}, { is_owner: true }) }), CATALOGUE))).toEqual(["loads", "drivers", "trucks", "settings"]);
+    // An owner may edit drivers and trucks, so Import follows Settings (Phase 12).
+    expect(keys(navFor(session({ member: member({}, { is_owner: true }) }), CATALOGUE))).toEqual(["loads", "drivers", "trucks", "settings", "import"]);
+  });
+
+  it("puts Import after Settings for edit on at least one importable section, and only then (Phase 12)", () => {
+    const settingsGroup = (s: SessionContext) => navFor(s, CATALOGUE).at(-1)!.items.map((i) => [i.key, i.label, i.href, i.icon]);
+    expect(settingsGroup(session({ member: member({ trucks: "edit" }) }))).toEqual([
+      ["settings", "Settings", "/settings/profile", "settings"],
+      ["import", "Import", "/import", "upload"],
+    ]);
+    // View-only rights, or edit on modules that are not imported, give no Import.
+    expect(keys(navFor(session({ member: member({ trucks: "view", drivers: "view", loads: "edit", dispatch: "edit" }) }), CATALOGUE))).not.toContain("import");
+    // Edit on a section the room has switched off does not count.
+    expect(keys(navFor(session({ member: member({ customers: "edit" }) }), CATALOGUE))).not.toContain("import");
+    expect(keys(navFor(session({ organization: org(["customers"]), member: member({ customers: "edit" }) }), CATALOGUE))).toContain("import");
+    // A platform admin in a room imports what the room has on; no room, no Import.
+    expect(keys(navFor(session({ isPlatformAdmin: true, member: null }), CATALOGUE))).toContain("import");
+    expect(keys(navFor(session({ isPlatformAdmin: true, organization: null, member: null, memberships: [] }), CATALOGUE))).not.toContain("import");
+    expect(activeNavKey(navFor(session({ member: member({ trucks: "edit" }) }), CATALOGUE), "/import/runs")).toBe("import");
   });
 
   it("keeps catalogue order inside named groups and drops empty groups", () => {

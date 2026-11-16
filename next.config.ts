@@ -23,6 +23,8 @@ function securityHeaders(): { key: string; value: string }[] {
 const nextConfig: NextConfig = {
   // AGENTS.md holds the project conventions; `next dev` must not rewrite it.
   agentRules: false,
+  // Phase 12, Import: the spreadsheet library runs on the server only and is loaded from node_modules as is.
+  serverExternalPackages: ["exceljs"],
   async headers() {
     return [
       { source: "/:path*", headers: securityHeaders() },
