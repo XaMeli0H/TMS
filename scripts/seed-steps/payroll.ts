@@ -8,6 +8,9 @@
 // src/lib/payroll/calc.ts, the rule settlement_fill applies), over the
 // room's delivered loads as the loads step left them.
 //
+// With the twelve weeks of load history (scripts/seed-data/history.ts) that
+// is twelve weeks of settlements for most drivers, built the same way.
+//
 // Every week of delivered loads before today's gets its settlements; today's
 // week is left to Build settlements. States by age (planSettlements): older
 // weeks paid and marked sent, the newest older one approved, last week's
@@ -24,6 +27,7 @@ import { parseDollarsToCents } from "@/lib/format/money";
 import { buildSettlement, type ItemInput, type LoadInput, type PayTermsInput } from "@/lib/payroll/calc";
 import { parsePayTerms } from "@/lib/payroll/form";
 import { defaultWeek, payDayOf, weekOfInstant, weekStartOf } from "@/lib/payroll/week";
+import { readAll } from "@/lib/supabase/paged";
 import type { PayItemKind, SettlementStatus } from "@/types/database";
 import { DEMO_ROOMS, type RoomKey } from "../seed-data/foundation";
 import { ITEMS_BY_ROOM, TERMS_BY_ROOM, termsFields, VOID_NOTE, type SeedItem } from "../seed-data/payroll";
@@ -89,11 +93,19 @@ async function seedRoom(ctx: SeedContext, admin: SupabaseClient, room: RoomKey, 
     (must(await admin.from("driver_pay_terms").select("*").eq("organization_id", organizationId).limit(1000), `terms of ${name}`) as (PayTermsInput & { driver_id: string })[]).map((t) => [t.driver_id, t]),
   );
 
-  // Delivered loads with their charge sums and routes.
-  const loads = must(
-    await admin.from("loads").select("id, load_number, driver_id, delivered_at, loaded_mi, empty_mi, customer_ref").eq("organization_id", organizationId).eq("status", "delivered").is("archived_at", null).not("driver_id", "is", null).order("id").limit(1000),
-    `loads of ${name}`,
-  ) as DbLoad[];
+  // Delivered loads with their charge sums and routes (twelve weeks of history: read page by page).
+  const loads = await readAll<DbLoad>(
+    (from, to) =>
+      admin
+        .from("loads")
+        .select("id, load_number, driver_id, delivered_at, loaded_mi, empty_mi, customer_ref")
+        .eq("organization_id", organizationId)
+        .eq("status", "delivered")
+        .is("archived_at", null)
+        .not("driver_id", "is", null)
+        .order("id")
+        .range(from, to) as unknown as PromiseLike<{ data: DbLoad[] | null; error: { message: string } | null }>,
+  );
   const loadByRef = new Map(loads.map((l) => [`${l.driver_id}:${l.customer_ref}`, l]));
 
   // Amounts: added once (driver, kind, note).
@@ -118,16 +130,21 @@ async function seedRoom(ctx: SeedContext, admin: SupabaseClient, room: RoomKey, 
     if (x.attach) toAttach.push({ id: row.id, driver: x.driver, kind: x.kind, item_on, amount_cents: parseDollarsToCents(x.dollars)!, created_at: row.created_at, note: x.note });
   }
 
-  const charges = loads.length
-    ? (must(await admin.from("load_charges").select("load_id, kind, amount_cents").eq("organization_id", organizationId).in("load_id", loads.map((l) => l.id)).limit(5000), `charges of ${name}`) as { load_id: string; kind: string; amount_cents: number }[])
-    : [];
-  const sum = (loadId: string, kind: string) => charges.filter((c) => c.load_id === loadId && c.kind === kind).reduce((a, c) => a + c.amount_cents, 0);
-  const stops = loads.length
-    ? (must(
-        await admin.from("load_stops").select("load_id, sequence, stop_type, places(city, state)").eq("organization_id", organizationId).in("load_id", loads.map((l) => l.id)).order("sequence").limit(5000),
+  // Charges and stops of those loads, a hundred loads a request (each answer well under the 1000-row cap, and a short URL).
+  const loadIds = loads.map((l) => l.id);
+  const charges: { load_id: string; kind: string; amount_cents: number }[] = [];
+  const stops: { load_id: string; sequence: number; stop_type: string; places: { city: string; state: string } | null }[] = [];
+  for (let i = 0; i < loadIds.length; i += 100) {
+    const chunk = loadIds.slice(i, i + 100);
+    charges.push(...(must(await admin.from("load_charges").select("load_id, kind, amount_cents").eq("organization_id", organizationId).in("load_id", chunk).order("id"), `charges of ${name}`) as typeof charges));
+    stops.push(
+      ...(must(
+        await admin.from("load_stops").select("load_id, sequence, stop_type, places(city, state)").eq("organization_id", organizationId).in("load_id", chunk).order("sequence").order("id"),
         `stops of ${name}`,
-      ) as unknown as { load_id: string; sequence: number; stop_type: string; places: { city: string; state: string } | null }[])
-    : [];
+      ) as unknown as typeof stops),
+    );
+  }
+  const sum = (loadId: string, kind: string) => charges.filter((c) => c.load_id === loadId && c.kind === kind).reduce((a, c) => a + c.amount_cents, 0);
   const routeOf = (loadId: string) => {
     const mine = stops.filter((s) => s.load_id === loadId);
     const p = mine.find((s) => s.stop_type === "pickup")?.places;

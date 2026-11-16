@@ -4,6 +4,7 @@
 // moment, 20 minutes, 3 hours and 6 hours later, on ordinary and
 // daylight-saving days; plus that the people, units and references are new,
 // fictional and leave the earlier phases' data alone.
+import { HISTORY_LOADS } from "../../../scripts/seed-data/history";
 import { DEMO_LOADS, OTHER_ROOM_LOADS } from "../../../scripts/seed-data/loads";
 import {
   buildLiveSeed,
@@ -156,7 +157,7 @@ describe("buildLiveSeed", () => {
 describe("the live fleet", () => {
   const demoUnits = new Set([...DEMO_MASTER_DATA.trucks, ...OTHER_ROOM_MASTER_DATA.trucks].map((t) => t.unit_number));
   const demoDrivers = DEMO_MASTER_DATA.drivers.map((d) => d.fields);
-  const demoRefs = new Set([...DEMO_LOADS, ...OTHER_ROOM_LOADS].map((l) => l.ref));
+  const demoRefs = new Set([...DEMO_LOADS, ...OTHER_ROOM_LOADS, ...HISTORY_LOADS.demo, ...HISTORY_LOADS.other].map((l) => l.ref));
 
   it("uses fictional people and units not used by Phases 1-2", () => {
     expect(LIVE_FLEET.trucks.map((t) => t.unit_number)).toEqual(["1045", "1046", "1047"]);
@@ -188,7 +189,7 @@ describe("the live fleet", () => {
     // No earlier phase's load uses the live drivers (and through them their trucks).
     const liveDrivers = new Set(LIVE_LOADS.map((l) => l.driver));
     expect([...DEMO_LOADS, ...OTHER_ROOM_LOADS].filter((l) => l.driver !== null && liveDrivers.has(l.driver) && (ACTIVE_STATUSES as readonly string[]).includes(l.target))).toEqual([]);
-    expect([...DEMO_LOADS, ...OTHER_ROOM_LOADS].filter((l) => l.driver !== null && liveDrivers.has(l.driver))).toEqual([]);
+    expect([...DEMO_LOADS, ...OTHER_ROOM_LOADS, ...HISTORY_LOADS.demo, ...HISTORY_LOADS.other].filter((l) => l.driver !== null && liveDrivers.has(l.driver))).toEqual([]);
   });
 });
 

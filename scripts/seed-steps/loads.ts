@@ -1,5 +1,6 @@
 // Seed step 3: loads (Phase 2). The loads of both demo rooms, exactly as
-// scripts/seed-data/loads.ts lists and plans them: the load row with its final
+// scripts/seed-data/loads.ts lists and plans them (with the twelve weeks of
+// history of scripts/seed-data/history.ts): the load row with its final
 // status, billing status, stamps and crew, its stops and charges, and one
 // load_status_events row per replayed step.
 //
@@ -36,14 +37,18 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { todayIn } from "@/lib/format/datetime";
 import { readAll } from "@/lib/supabase/paged";
 import { DEMO_ROOMS, type RoomKey } from "../seed-data/foundation";
+import { HISTORY_LOADS } from "../seed-data/history";
 import { DEMO_LOADS, OTHER_ROOM_LOADS, planLoad, planRoom, SALES_REP_BY_CUSTOMER, type PlannedLoad, type SeedFleet, type SeedLoad } from "../seed-data/loads";
 import { plannerLoads } from "../seed-data/planner";
 import { must, type SeedContext } from "./context";
 import type { Foundation } from "./foundation";
 import { memberIdByEmail } from "./master-data";
 
-/** The data each room gets. */
-export const LOADS_BY_ROOM: Record<RoomKey, readonly SeedLoad[]> = { demo: DEMO_LOADS, other: OTHER_ROOM_LOADS };
+/** The data each room gets: its loads of this week (loads.ts) and its twelve weeks of history (history.ts). */
+export const LOADS_BY_ROOM: Record<RoomKey, readonly SeedLoad[]> = {
+  demo: [...DEMO_LOADS, ...HISTORY_LOADS.demo],
+  other: [...OTHER_ROOM_LOADS, ...HISTORY_LOADS.other],
+};
 
 /** What a room gets on `today` (its own day): its loads, and in the demo room the Planner's week ahead (Phase 9, scripts/seed-data/planner.ts). */
 export function loadsForRoom(room: RoomKey, today: string): readonly SeedLoad[] {
@@ -280,12 +285,27 @@ export async function seedLoads(
   defaultDispatcher: string | null = null,
 ): Promise<RoomLoads> {
   const refs = loads.map((l) => l.ref);
-  type Existing = { id: string; customer_ref: string; status: string; driver_id: string | null; truck_id: string | null; trailer_id: string | null };
-  const existing = async () =>
-    must(
-      await admin.from("loads").select("id, customer_ref, status, driver_id, truck_id, trailer_id").eq("organization_id", organizationId).in("customer_ref", refs).order("created_at").order("id"),
-      "existing loads",
-    ) as Existing[];
+  type Existing = { id: string; customer_ref: string; status: string; driver_id: string | null; truck_id: string | null; trailer_id: string | null; created_at: string };
+  // By a hundred references at a time (the history has a few hundred: one request would make a very long URL).
+  const existing = async () => {
+    const out: Existing[] = [];
+    for (let i = 0; i < refs.length; i += 100) {
+      out.push(
+        ...(must(
+          await admin
+            .from("loads")
+            .select("id, customer_ref, status, driver_id, truck_id, trailer_id, created_at")
+            .eq("organization_id", organizationId)
+            .in("customer_ref", refs.slice(i, i + 100))
+            .order("created_at")
+            .order("id"),
+          "existing loads",
+        ) as Existing[]),
+      );
+    }
+    // Oldest first over all the chunks (the oldest row with a reference is the seeded one).
+    return out.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id.localeCompare(b.id));
+  };
   const found = await existing();
   // A load without stops is the seed's own half-written leftover (no screen can
   // save one): it does not count as seeded; it is removed and written again.

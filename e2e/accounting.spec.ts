@@ -4,7 +4,8 @@
 // view-only member, a member without Accounting and another room see.
 // Against the production build and the seeded stack: the seed
 // (scripts/seed-steps/invoices.ts) gives Demo Carrier accounting settings,
-// issued, paid and void invoices.
+// issued, paid and void invoices, and twelve weeks of history invoiced and
+// paid (scripts/seed-data/history.ts); every search here is by reference.
 //
 // Reruns, and any order of the spec files (the loads checks count tabs):
 // - the paid invoice is on a load this spec creates (an E2E- reference), so
@@ -19,6 +20,8 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 import { buildPdf } from "../scripts/seed-data/documents";
+import { HISTORY_LOADS } from "../scripts/seed-data/history";
+import { OTHER_ROOM_LOADS } from "../scripts/seed-data/loads";
 import { DEMO_ACCOUNTING_SETTINGS } from "../scripts/seed-steps/invoices";
 import { todayIn } from "../src/lib/format/datetime";
 import { alertWith, expectRefused, HOMES, parseCsv, signIn, unique, watchPage, type Who } from "./helpers";
@@ -378,10 +381,10 @@ test("another room's owner cannot open a Demo Carrier invoice and sees only thei
   const res = await page.goto(href!);
   expect(res!.status()).toBe(404);
   await expect(page.getByText("JBH-59877")).toHaveCount(0);
-  // Their own screen: their own paid invoice, none of Demo Carrier's.
+  // Their own screen: their own paid invoices (this week's data and the history's), none of Demo Carrier's.
   await page.goto("/accounting?tab=paid");
-  await expect(rows(page)).toHaveCount(1);
-  await expect(rows(page)).toContainText("Kestrel Lane Brokerage");
+  await expect(rows(page)).toHaveCount([...OTHER_ROOM_LOADS, ...HISTORY_LOADS.other].filter((l) => l.billing === "paid").length);
+  for (const row of await rows(page).all()) await expect(row).toContainText("Kestrel Lane Brokerage");
   for (const q of ["JBH-59877", "E1129044"]) {
     await page.goto(`/accounting?tab=paid&q=${q}`);
     await expect(rows(page)).toHaveCount(0);

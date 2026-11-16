@@ -31,7 +31,7 @@ Running it again creates nothing. Rows are matched by unit number, driver number
 
 ### Loads
 
-The third step (`scripts/seed-steps/loads.ts`, data and plan in `scripts/seed-data/loads.ts`) gives both rooms fictional loads: a week of a small dry-van carrier. Each load is planned from day offsets of the room's today and local times at its places, then replayed through the status machine, so its stamps and status history are ones the app could have produced. Nothing lies in the future or more than 60 days back. Every load passes the same validation as the load dialog.
+The third step (`scripts/seed-steps/loads.ts`, data and plan in `scripts/seed-data/loads.ts`) gives both rooms fictional loads: a week of a small dry-van carrier, and twelve weeks of history before it (`scripts/seed-data/history.ts`). Each load is planned from day offsets of the room's today and local times at its places, then replayed through the status machine, so its stamps and status history are ones the app could have produced; each step is judged at the moment it happened (the 60-day limit on an entered time binds a person typing an old time today). Nothing lies in the future; the week's loads lie within 60 days, the history within 12 weeks and a few days. Every load passes the same validation as the load dialog.
 
 | Demo Carrier | Content |
 | --- | --- |
@@ -41,6 +41,8 @@ The third step (`scripts/seed-steps/loads.ts`, data and plan in `scripts/seed-da
 | Cancelled (3) | Each with its reason in the history |
 
 Other Carrier has three loads (booked, en route to receiver, delivered) with its own driver `D-101`, and the same first load number as Demo Carrier on purpose (numbers count per room and month). Two steps in the demo history were entered later than they happened, so the card shows "recorded …".
+
+The history (`scripts/seed-data/history.ts`) is built by a fixed rule from the master data, never a random number: each driver runs a chain of delivered loads between his loads of this week and inside the periods he held his truck (`D-101` on `1041` until it broke down, then `1031`; `D-112` on `1040` until he left; `D-102` and `D-103` from when they got their trucks), one load at a time, the next pickup near the last drop, a day off after six on the road. `D-105`, `D-107` and `D-109` run in the West, the others east of the Rockies. 234 loads over 12 weeks from day −84 to day −3, 16–25 a week, nine brokers (each with its own kind of reference, in ranges the week's loads do not use), spot, contract and dedicated, both dispatchers, a fuel surcharge on most, a few with detention or a lumper, a few delivered late. Per week: about $36,000–$53,000 for 9–11 trucks (a truck mostly $4,000–$7,500 a week), $2.40–$3.10 per loaded mile, 8–16% empty miles. Billing: invoiced the morning after delivery and paid on each broker's terms (most older loads paid, the last four or five weeks billed, a few old ones still unpaid), the three most recent in Ready to bill. Other Carrier gets five: about one every two weeks between its two places, the first booked on Demo Carrier's first history day.
 
 Today's appointment windows move with today's steps when the seed runs earlier in the day than the plan (a step is never in the future): a load at its receiver is shown at its window, whatever the hour of the run.
 
@@ -57,7 +59,9 @@ The last step (`scripts/seed-steps/invoices.ts`) keeps the Phase 5 rule that a l
 | Paid (2) | `E1129044` (ACH), `JBH-59877` (check) |
 | Void (1) | `472905562`: its first invoice was voided ("rate confirmation was revised"); the load is back in Ready to bill, so the next invoice is numbered `-2` |
 
-Other Carrier's paid load `KLB-20417` has its paid invoice. Running the seed again creates nothing: a load with any invoice is left alone, a load the screens moved since is skipped with a note, and the settings are written only when the room has none.
+Every billed or paid history load gets its invoice the same way (several hundred; most paid). The step before it files each history load's three papers an invoice needs (company rules: rate confirmation, BOL, POD), real small PDF files in the bucket, filed by the dispatcher and accepted by the billing clerk the morning after delivery (Other Carrier: its owner), so every history invoice is one `invoice_create` would have accepted.
+
+Other Carrier's paid load `KLB-20417` has its paid invoice, and its history its own. Running the seed again creates nothing: a load with any invoice is left alone, a load the screens moved since is skipped with a note, and the settings are written only when the room has none; a history load with any live document gets no papers from the seed.
 
 ### Repair orders (Maintenance)
 
@@ -75,7 +79,11 @@ Other Carrier has one reported repair order on its truck `1042`. Running the see
 
 ### Pay (Payroll)
 
-The step after repair orders (`scripts/seed-steps/payroll.ts`, data in `scripts/seed-data/payroll.ts`) gives the demo drivers fictional pay terms (per mile and percent of linehaul; D-110 has none), a few one-off amounts (some waiting, some on a settlement), and settles every week of delivered loads before today's with the pure rule (`src/lib/payroll/calc.ts`): older weeks paid and marked sent, the newest older one approved, last week's drafts (its first driver approved), and one void settlement of D-109 built with an old rate. Today's week is left to Build settlements. Numbers come from the database (`ST-YYMM-NNNN`).
+The step after repair orders (`scripts/seed-steps/payroll.ts`, data in `scripts/seed-data/payroll.ts`) gives the demo drivers fictional pay terms (per mile and percent of linehaul; D-110 has none), a few one-off amounts (some waiting, some on a settlement), and settles every week of delivered loads before today's with the pure rule (`src/lib/payroll/calc.ts`): older weeks paid and marked sent, the newest older one approved, last week's drafts (its first driver approved), and one void settlement of D-109 built with an old rate. Today's week is left to Build settlements. Numbers come from the database (`ST-YYMM-NNNN`). With the history that is about twelve weeks of settlements for each driver who drove then.
+
+### Truck expenses
+
+The last step (`scripts/seed-steps/expenses.ts`, data in `scripts/seed-data/expenses.ts`) gives the demo trucks twelve weeks of fuel, DEF, tolls, scales, parking and washes along the miles of their delivered loads (the history and this week's): a fill every 900–1,300 miles at 6.0–6.6 miles a gallon and $3.59–$4.19 a gallon, bought by the driver on the run in the state the truck was in; a truck that stood still bought nothing. Fuel comes to about a quarter to a third of a truck's revenue, so the fuel-adjusted rate on Stats is about $1.70–$2.40 a loaded mile and Net by truck on Reports is positive. Trips still under way have no receipts yet. Other Carrier's truck `1041` has eight weeks of its own. A room that has any expense is left alone.
 
 ### Telematics and the live map
 

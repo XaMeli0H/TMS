@@ -16,6 +16,11 @@
 // invoice on a load that is back in Ready to bill (VOIDED below), so every
 // tab of the Accounting screen has something in it.
 //
+// The twelve weeks of history (scripts/seed-data/history.ts) are in
+// LOADS_BY_ROOM too: each of their billed or paid loads gets its invoice the
+// same way, after the documents step has filed the three papers the company
+// rules ask of an invoice (rate confirmation, BOL, POD, accepted).
+//
 // Idempotent, and it never overwrites: a load that has any invoice is left as
 // it is; a load the screens moved out of billed or paid since is skipped with
 // a note. A half-written invoice (lines failed) is removed again. Settings are
@@ -67,8 +72,26 @@ async function billingDay(admin: SupabaseClient, organizationId: string, loadId:
   return rows.length ? { day: dayIn(rows[0].occurred_at, tz), at: rows[0].occurred_at } : null;
 }
 
+type Settings = { default_payment_terms_days: number; carrier_details: string | null; remit_to: string | null; invoice_footer: string | null } | null;
+
+/**
+ * What every invoice of a room reads the same: its settings, its name and its
+ * customers, read once per run of the step (the history has a few hundred
+ * invoices). Nothing here changes while the step runs.
+ */
+type RoomCache = { settings?: Settings; roomName?: string; customers: Map<string, SnapshotInput["customer"]> };
+
 /** Writes the invoice of one billed or paid load (or, with `voidReason`, the voided invoice of a load in Ready to bill); returns false when it was skipped. */
-async function invoiceLoad(admin: SupabaseClient, organizationId: string, tz: string, loadId: string, paidIndex: number, note: (what: string) => void, voidReason: string | null = null): Promise<boolean> {
+async function invoiceLoad(
+  admin: SupabaseClient,
+  organizationId: string,
+  tz: string,
+  loadId: string,
+  paidIndex: number,
+  note: (what: string) => void,
+  voidReason: string | null = null,
+  cache: RoomCache = { customers: new Map() },
+): Promise<boolean> {
   const load = must(
     await admin.from("loads").select("id, load_number, customer_ref, customer_id, billing_status, delivered_at").eq("organization_id", organizationId).eq("id", loadId).single(),
     `load ${loadId}`,
@@ -81,10 +104,16 @@ async function invoiceLoad(admin: SupabaseClient, organizationId: string, tz: st
   const have = must(await admin.from("invoices").select("id").eq("organization_id", organizationId).eq("load_id", loadId).limit(1), `invoices of ${load.load_number}`) as { id: string }[];
   if (have.length > 0) return false;
 
-  const customer = must(
-    await admin.from("customers").select("id, name, address_line1, city, state, zip, mc_number, billing_email, payment_terms_days").eq("organization_id", organizationId).eq("id", load.customer_id).single(),
-    `customer of ${load.load_number}`,
-  ) as SnapshotInput["customer"];
+  if (!cache.customers.has(load.customer_id)) {
+    cache.customers.set(
+      load.customer_id,
+      must(
+        await admin.from("customers").select("id, name, address_line1, city, state, zip, mc_number, billing_email, payment_terms_days").eq("organization_id", organizationId).eq("id", load.customer_id).single(),
+        `customer of ${load.load_number}`,
+      ) as SnapshotInput["customer"],
+    );
+  }
+  const customer = cache.customers.get(load.customer_id)!;
   const stops = (
     must(
       await admin.from("load_stops").select("sequence, stop_type, arrived_at, appointment_start, places(city, state, timezone)").eq("organization_id", organizationId).eq("load_id", loadId).order("sequence"),
@@ -95,11 +124,15 @@ async function invoiceLoad(admin: SupabaseClient, organizationId: string, tz: st
     await admin.from("load_charges").select("sequence, kind, description, amount_cents").eq("organization_id", organizationId).eq("load_id", loadId).order("sequence"),
     `charges of ${load.load_number}`,
   ) as SnapshotInput["charges"];
-  const settings = must(
-    await admin.from("accounting_settings").select("default_payment_terms_days, carrier_details, remit_to, invoice_footer").eq("organization_id", organizationId).maybeSingle(),
-    "accounting settings",
-  ) as { default_payment_terms_days: number; carrier_details: string | null; remit_to: string | null; invoice_footer: string | null } | null;
-  const roomName = (must(await admin.from("organizations").select("name").eq("id", organizationId).single(), "room") as { name: string }).name;
+  if (cache.settings === undefined) {
+    cache.settings = must(
+      await admin.from("accounting_settings").select("default_payment_terms_days, carrier_details, remit_to, invoice_footer").eq("organization_id", organizationId).maybeSingle(),
+      "accounting settings",
+    ) as Settings;
+  }
+  const settings = cache.settings;
+  cache.roomName ??= (must(await admin.from("organizations").select("name").eq("id", organizationId).single(), "room") as { name: string }).name;
+  const roomName = cache.roomName;
 
   const billed = await billingDay(admin, organizationId, loadId, "billed", tz);
   const issuedOn = billed?.day ?? (load.delivered_at ? dayIn(load.delivered_at, tz) : null);
@@ -163,16 +196,18 @@ export async function seedInvoicesStep(ctx: SeedContext, foundation: Foundation,
     const billedOrPaid = LOADS_BY_ROOM[room.key].filter((l) => l.target === "delivered" && (l.billing === "billed" || l.billing === "paid"));
     let created = 0;
     let paidIndex = 0;
+    const cache: RoomCache = { customers: new Map() };
+    const note = (what: string) => console.log(`  ${what} in ${name}`);
     for (const l of billedOrPaid) {
       const seeded = loads[room.key].loads[l.ref];
       if (!seeded) continue; // skipped by the loads step (it said why)
-      if (await invoiceLoad(ctx.svc, id, room.timezone, seeded.id, l.billing === "paid" ? paidIndex : 0, (what) => console.log(`  ${what} in ${name}`))) created++;
+      if (await invoiceLoad(ctx.svc, id, room.timezone, seeded.id, l.billing === "paid" ? paidIndex : 0, note, null, cache)) created++;
       if (l.billing === "paid") paidIndex++;
     }
     for (const v of VOIDED.filter((x) => x.room === room.key)) {
       const seeded = loads[room.key].loads[v.ref];
       if (!seeded) continue;
-      if (await invoiceLoad(ctx.svc, id, room.timezone, seeded.id, 0, (what) => console.log(`  ${what} in ${name}`), v.reason)) created++;
+      if (await invoiceLoad(ctx.svc, id, room.timezone, seeded.id, 0, note, v.reason, cache)) created++;
     }
     if (created > 0) ctx.created(`${created} invoice${created === 1 ? "" : "s"} in ${name}`);
     console.log(`  ${name} invoices: created ${created}`);

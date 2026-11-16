@@ -6,8 +6,9 @@
 // tolls of this week is the list's toll total for the same days.
 //
 // Against the production build and the seeded stack: the seed
-// (scripts/seed-data/expenses.ts) gives trucks 1031–1039 eight weeks of
-// fuel, DEF, tolls and the rest, and the other room's truck 1041 its own.
+// (scripts/seed-data/expenses.ts) gives the demo trucks twelve weeks of
+// fuel, DEF, tolls and the rest along the miles of their loads, and the other
+// room's truck 1041 its own.
 // Reruns, and any order of the spec files: every added expense carries a
 // unique vendor; every number is read from the screens at the moment of the
 // check.

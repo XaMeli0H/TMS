@@ -3,7 +3,7 @@
 // Later phases add their step below (master data, loads, telematics), taking
 // the results of the steps before it. See supabase/seed/README.md.
 import { openLocalSeed } from "./seed-steps/context";
-import { seedDocumentsStep } from "./seed-steps/documents";
+import { seedDocumentsStep, seedHistoryPapersStep } from "./seed-steps/documents";
 import { seedExpensesStep } from "./seed-steps/expenses"; // Truck expenses (Phase 11)
 import { seedFoundation } from "./seed-steps/foundation";
 import { seedInvoicesStep } from "./seed-steps/invoices";
@@ -21,13 +21,15 @@ async function main() {
   const loads = await seedLoadsStep(seed, foundation);
   await seedTelematicsStep(seed, foundation);
   await seedDocumentsStep(seed, foundation, loads);
+  // The history's papers (rate confirmation, BOL, POD), which its invoices need (company rules).
+  await seedHistoryPapersStep(seed, foundation, loads);
   await seedInvoicesStep(seed, foundation, loads);
   await seedSafetyStep(seed, foundation); // Safety (Phase 7)
   // Maintenance (Phase 8): repair orders in every state.
   await seedMaintenanceStep(seed, foundation);
   // Payroll (Phase 10): pay terms, one-off amounts and settlements in every state, after the loads.
   await seedPayrollStep(seed, foundation);
-  // Truck expenses (Phase 11): eight weeks of fuel, tolls and the rest for the demo trucks; expenses only.
+  // Truck expenses (Phase 11): twelve weeks of fuel, tolls and the rest for the demo trucks, following the miles of the loads; expenses only.
   await seedExpensesStep(seed, foundation);
   console.log(seed.summary());
 }

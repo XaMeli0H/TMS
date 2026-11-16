@@ -37,6 +37,8 @@ export interface SeedStop {
   end: string | null;
   reference?: string;
   notes?: string;
+  /** The truck arrived this many minutes after the window closed (a late delivery); default: shortly before the window opens. */
+  arriveLateMin?: number;
 }
 
 export interface SeedLoad {
@@ -64,6 +66,8 @@ export interface SeedLoad {
   cancelFrom?: "booked" | "assigned";
   /** Step labels (as the card shows them) that were entered later than they happened. */
   recordedLate?: string[];
+  /** For a paid load: days from the invoice to the payment (default 28). */
+  paidAfterDays?: number;
 }
 
 // ── Builders ────────────────────────────────────────────────────────────────
@@ -340,7 +344,11 @@ export function planLoad(load: SeedLoad, today: string, tz: string, now: Date, f
   const lead = load.bookedDaysAhead ?? Math.max(3, firstDay + 1);
   const bookedAt = `${String(8 + jitter(load.ref, 1, 8)).padStart(2, "0")}:${String(jitter(load.ref, 2, 12) * 5).padStart(2, "0")}`;
   const created = wall(today, firstDay - lead, bookedAt, tz);
-  const arrivalPlan = (i: number) => windows[i].start + (ARRIVAL_OFFSET[i % ARRIVAL_OFFSET.length] + jitter(load.ref, 10 + i, 11) - 5) * MIN;
+  const arrivalPlan = (i: number) => {
+    const late = load.stops[i].arriveLateMin;
+    if (late !== undefined) return (windows[i].end ?? windows[i].start) + late * MIN;
+    return windows[i].start + (ARRIVAL_OFFSET[i % ARRIVAL_OFFSET.length] + jitter(load.ref, 10 + i, 11) - 5) * MIN;
+  };
   const times: number[] = [created];
   for (const step of steps) {
     const prev = times[times.length - 1];
@@ -384,7 +392,7 @@ export function planLoad(load: SeedLoad, today: string, tz: string, now: Date, f
     let from: BillingStatus = "not_ready";
     for (const to of path[load.billing]) {
       const prev = times[times.length - 1];
-      times.push(to === "paid" ? morningAfter(prev, 28) : to === "billed" ? prev + 2 * HOUR + 10 * MIN : morningAfter(prev, 1));
+      times.push(to === "paid" ? morningAfter(prev, load.paidAfterDays ?? 28) : to === "billed" ? prev + 2 * HOUR + 10 * MIN : morningAfter(prev, 1));
       extras.push({ field: "billing_status", from, to, note: null, label: `Billing: ${to}` });
       from = to;
     }
@@ -420,11 +428,16 @@ export function planLoad(load: SeedLoad, today: string, tz: string, now: Date, f
   }
 
   // 4. Replay for real with those times: the machine checks order, the future and the 60 days.
+  //    Each step is judged at the moment it was entered, which is when it
+  //    happened (shortly after, at most): the 60-day limit binds a person who
+  //    types an old time today, not a trip entered as it went (the history of
+  //    scripts/seed-data/history.ts goes back 12 weeks). A step at or before
+  //    now is stored exactly as planned either way.
   m = { ...m, status: "booked", billing_status: "not_ready", delivered_at: null, stops: machineStops };
   const events: PlannedEvent[] = [{ field: "status", from: null, to: "booked", stop: null, occurredAt: iso(times[0]), recordedAt: iso(times[0]), note: null, label: "Booked" }];
   steps.forEach((planned, k) => {
     const at = iso(times[k + 1]);
-    const r = advance(m, at, now.toISOString());
+    const r = advance(m, at, iso(Math.min(nowMs, times[k + 1] + HOUR)));
     if (!r.ok) throw new Error(`load ${load.ref}: ${planned.label} at ${at}: ${r.code}`);
     events.push({ field: "status", from: m.status, to: r.load.status, stop: r.step.stopId === null ? null : Number(r.step.stopId), occurredAt: at, recordedAt: at, note: null, label: r.step.label });
     m = r.load;
