@@ -10,7 +10,7 @@ import { TopBar } from "@/components/shell/top-bar";
 import { EmptyState } from "@/components/ui/empty-state";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
-import { selectedRoute, selectedTrip, type LiveLayer } from "@/lib/dispatch/live-model";
+import { defaultLiveLayer, liveLayerOf, selectedRoute, selectedTrip } from "@/lib/dispatch/live-model";
 import { getLiveData, getLoadLiveInfo } from "@/lib/dispatch/live-queries";
 import { formatCents } from "@/lib/format/money";
 import { accountingSwitchedOff, billingSwitchedOff } from "@/lib/loads/card";
@@ -24,8 +24,6 @@ export const metadata: Metadata = { title: "Live map · TMS" };
 
 const PATHNAME = "/live";
 const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
-/** `?layer=`: "free" and "all" name their layers; anything else is Loads. */
-const liveLayer = (v: string | undefined): LiveLayer => (v === "free" || v === "all" ? v : "loads");
 /** Choosing a load closes any open dialog. */
 const CLOSE_DIALOGS = Object.fromEntries(LOAD_DIALOG_PARAMS.map((k) => [k, null])) as Record<string, null>;
 
@@ -52,10 +50,11 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
   const now = new Date();
   // The room's zone for the week's KPIs; the reader's display zone for event times (a fix's day, "as of", the ETA).
   const data = await getLiveData(organizationId, s.timezone, now, s.displayTimezone);
-  const layer = liveLayer(first(sp.layer));
   const openId = first(sp.id) ?? null;
 
   const items = data.groups.flatMap((g) => g.items);
+  const defaultLayer = defaultLiveLayer(items.length);
+  const layer = liveLayerOf(first(sp.layer), defaultLayer);
   const hrefFor = Object.fromEntries(items.map((it) => [it.loadId, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: it.loadId })]));
   const selected = openId ? (items.find((it) => it.loadId === openId) ?? null) : null;
   // The truck list of the Free trucks (or All trucks) layer: choosing a truck (`?truck=`) centres the map on it.
@@ -124,6 +123,7 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
         selectedId={openId}
         selectedTruckId={selectedTruckId}
         layer={layer}
+        defaultLayer={defaultLayer}
         route={route}
         trip={trip}
         tz={s.displayTimezone}

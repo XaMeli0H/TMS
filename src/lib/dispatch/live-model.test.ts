@@ -456,3 +456,15 @@ describe("selectedTrip (minor 3: the strip and the card show one estimate)", () 
     expect(byUnit["105"]).toBeUndefined();
   });
 });
+
+describe("the layer a page opens on", () => {
+  it("is Loads while there are active loads, All trucks without any", async () => {
+    const { defaultLiveLayer, liveLayerOf } = await import("./live-model");
+    expect(defaultLiveLayer(3)).toBe("loads");
+    expect(defaultLiveLayer(0)).toBe("all");
+    expect(liveLayerOf(undefined, "all")).toBe("all");
+    expect(liveLayerOf("loads", "all")).toBe("loads");
+    expect(liveLayerOf("free", "loads")).toBe("free");
+    expect(liveLayerOf("sideways", "loads")).toBe("loads");
+  });
+});

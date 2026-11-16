@@ -136,12 +136,13 @@ describe("LivePage: ?layer=", () => {
     return (screenEl!.props as { layer: string; selectedTruckId: string | null }).layer;
   };
 
-  it("selects the All trucks layer for 'all', Free trucks for 'free', Loads otherwise", async () => {
+  // This room has no active loads, so the page opens on All trucks (defaultLiveLayer); a named layer always wins.
+  it("selects the named layer; without one (or with an unknown one) a room without active loads opens on All trucks", async () => {
     expect(await layerOf("all")).toBe("all");
     expect(await layerOf("free")).toBe("free");
     expect(await layerOf("loads")).toBe("loads");
-    expect(await layerOf("bogus")).toBe("loads");
-    expect(await layerOf()).toBe("loads");
+    expect(await layerOf("bogus")).toBe("all");
+    expect(await layerOf()).toBe("all");
   });
 
   it("ignores a ?truck= that the room's list does not have", async () => {

@@ -4947,7 +4947,7 @@ async function liveTruckListCase(ctx) {
   const COLUMNS = [
     "truck_id", "organization_id", "unit_number", "truck_status", "driver_id", "driver_name", "active_load_id", "is_free",
     "lat", "lng", "heading_deg", "speed_mph", "located_at", "location_label",
-    "duty_status", "drive_remaining_min", "shift_remaining_min", "cycle_remaining_min", "hos_captured_at",
+    "duty_status", "drive_remaining_min", "shift_remaining_min", "cycle_remaining_min", "hos_captured_at", "plate_number",
   ];
   await tmConnection(svc, A, true);
   await tmConnection(svc, B, true);

@@ -26,6 +26,8 @@ export function LiveScreen(p: {
   /** The chosen truck (`?truck=`), on the Free trucks or All trucks layer. */
   selectedTruckId: string | null;
   layer: LiveLayer;
+  /** The layer the page opens on without `?layer=` (defaultLiveLayer). */
+  defaultLayer?: LiveLayer;
   route: RouteLines | null;
   /** `zoneLabels`: the open card's zone decision (cardShowsZones), followed by the strip. */
   trip: { estimate: StopEstimate; stopTz: string; stopName?: string | null; etaTz?: string; zoneLabels: boolean } | null;
@@ -63,7 +65,7 @@ export function LiveScreen(p: {
               mapTypeHref={mapTypeHref}
             />
           </div>
-          <LayerToggle layer={p.layer} searchParams={p.searchParams} />
+          <LayerToggle layer={p.layer} searchParams={p.searchParams} defaultLayer={p.defaultLayer} />
           {p.trip ? <TripStrip estimate={p.trip.estimate} stopTz={p.trip.stopTz} stopName={p.trip.stopName} etaTz={p.trip.etaTz} zoneLabels={p.trip.zoneLabels} /> : null}
         </div>
       </div>

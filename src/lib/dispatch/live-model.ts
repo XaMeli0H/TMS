@@ -45,6 +45,20 @@ export interface LiveItem {
 /** The map's layers (`?layer=`): trucks on active loads, free trucks, every truck of the room. */
 export type LiveLayer = "loads" | "free" | "all";
 
+/**
+ * The layer a page opens on when the URL names none: Loads while the room has
+ * active loads, else All trucks — an empty Loads layer shows a bare map, which
+ * read as "no trucks" to the owner on a room that had not entered loads yet (2026-11-16).
+ */
+export function defaultLiveLayer(activeLoads: number): LiveLayer {
+  return activeLoads > 0 ? "loads" : "all";
+}
+
+/** `?layer=`: "loads", "free" and "all" name their layers; anything else is the default. */
+export function liveLayerOf(v: string | undefined, fallback: LiveLayer): LiveLayer {
+  return v === "loads" || v === "free" || v === "all" ? v : fallback;
+}
+
 /** The markers a layer draws: its own, or every marker on the All trucks layer. */
 export function markersOn<M extends Pick<MapMarker, "layer">>(markers: readonly M[], layer: LiveLayer): M[] {
   return layer === "all" ? [...markers] : markers.filter((m) => m.layer === layer);

@@ -11,9 +11,10 @@ type SearchParams = Record<string, string | string[] | undefined>;
  * layers as links (`?layer=free`, `?layer=all`), so the choice lives in the
  * URL. No Weather (spec 10а.5).
  */
-export function LayerToggle({ layer, searchParams }: { layer: LiveLayer; searchParams: SearchParams }): ReactNode {
+export function LayerToggle({ layer, searchParams, defaultLayer = "loads" }: { layer: LiveLayer; searchParams: SearchParams; defaultLayer?: LiveLayer }): ReactNode {
   const items = [
-    { key: "loads", label: "Loads", href: withParams("/live", searchParams, { layer: null, truck: null }) },
+    // Without active loads the page opens on All trucks (defaultLiveLayer), so Loads must then be asked for by name.
+    { key: "loads", label: "Loads", href: withParams("/live", searchParams, { layer: defaultLayer === "loads" ? null : "loads", truck: null }) },
     { key: "free", label: "Free trucks", href: withParams("/live", searchParams, { layer: "free" }) },
     { key: "all", label: "All trucks", href: withParams("/live", searchParams, { layer: "all" }) },
   ] as const;
