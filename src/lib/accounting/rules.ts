@@ -5,18 +5,21 @@
 import type { BillingStatus, InvoiceStatus, LoadStatus } from "@/types/database";
 import { daysBetween, isCalendarDate } from "./dates";
 import { isPaymentMethod, MAX_PAYMENT_REFERENCE, MAX_VOID_REASON } from "./model";
+import { paperMissingCode, type InvoicePaper } from "./papers";
 
-export type CreateRefusal = "not_delivered" | "not_ready_to_bill" | "invoice_exists" | "issue_date_invalid" | "no_charges";
+export type CreateRefusal = "not_delivered" | "not_ready_to_bill" | "invoice_exists" | "issue_date_invalid" | "no_charges" | `${InvoicePaper}_missing`;
 
 /**
  * Why invoice_create would refuse the load, or null: only a delivered load
  * (not_delivered) in ready_to_bill (not_ready_to_bill) without a live invoice
  * (invoice_exists); the invoice date from the delivery day through today, in
  * the room's zone (issue_date_invalid); at least one charge and a total above
- * zero (no_charges).
+ * zero (no_charges); then the first paper the load lacks (company rules,
+ * 2026-11-16: `papers_missing` as papersMissing gives it, in INVOICE_PAPERS
+ * order): rate_confirmation_missing, bol_missing, pod_missing.
  */
 export function createInvoiceProblem(
-  l: { status: LoadStatus; billing_status: BillingStatus; has_live_invoice: boolean; delivered_on: string | null; charge_count: number; total_cents: number },
+  l: { status: LoadStatus; billing_status: BillingStatus; has_live_invoice: boolean; delivered_on: string | null; charge_count: number; total_cents: number; papers_missing: readonly InvoicePaper[] },
   issuedOn: string,
   today: string,
 ): CreateRefusal | null {
@@ -25,6 +28,7 @@ export function createInvoiceProblem(
   if (l.has_live_invoice) return "invoice_exists";
   if (!isCalendarDate(issuedOn) || daysBetween(today, issuedOn) > 0 || (l.delivered_on !== null && daysBetween(l.delivered_on, issuedOn) < 0)) return "issue_date_invalid";
   if (l.charge_count === 0 || l.total_cents <= 0) return "no_charges";
+  if (l.papers_missing.length > 0) return paperMissingCode(l.papers_missing[0]);
   return null;
 }
 

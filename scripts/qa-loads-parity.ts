@@ -9,7 +9,10 @@
 // and for time_before_previous the reference the database names (DETAIL)
 // against stepReference. Each step reads the load from the database, asks the
 // TypeScript function what should happen, calls the SQL function, reads the
-// load again and compares.
+// load again and compares. Company rules (2026-11-16): the invoice's papers
+// (papers.ts papersMissing in createInvoiceProblem against
+// invoice_papers_missing_row inside invoice_create), with a scenario that
+// lacks each paper in turn.
 //
 // Runs against the LOCAL stack only (part of `npm run qa:rls`), in a throwaway
 // room it deletes afterwards. Prints one line per difference and a summary.
@@ -17,6 +20,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { dayIn } from "../src/lib/accounting/dates";
 import { invoiceNumber } from "../src/lib/accounting/number";
+import { papersMissing } from "../src/lib/accounting/papers";
 import { createInvoiceProblem } from "../src/lib/accounting/rules";
 import { buildInvoiceSnapshot, type SnapshotInput } from "../src/lib/accounting/snapshot";
 import { podState } from "../src/lib/documents/pod";
@@ -463,7 +467,24 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
   scenarios++;
   const room = must(await svc.from("organizations").select("timezone").eq("id", org).single(), "room") as { timezone: string };
   type Charge = { kind: ChargeKind; amount_cents: number; description: string | null };
-  const billable = async (stops: { type: StopType; place: string }[], charges: Charge[], ready = true) => {
+  /**
+   * The papers an invoice needs (company rules, 2026-11-16), as document rows written with the service key (no stored
+   * file: invoice_papers_missing_row reads the rows only), accepted unless `review` says. setPod above clears a load's
+   * documents, so these go on loads of this section only.
+   */
+  const addPapers = async (id: string, kinds: readonly ("rate_confirmation" | "bol" | "pod")[] = ["rate_confirmation", "bol", "pod"], review: "accepted" | "pending" | "rejected" = "accepted") => {
+    for (const kind of kinds) {
+      must(
+        await svc.from("load_documents").insert({
+          organization_id: org, load_id: id, kind, file_path: `${org}/${id}/${randomUUID()}.pdf`, original_name: `${kind}.pdf`, size_bytes: 10, mime: "application/pdf",
+          review_status: review, review_note: review === "rejected" ? "Parity" : null, reviewed_at: review === "pending" ? null : new Date().toISOString(),
+        }).select("id"),
+        `${kind} paper`,
+      );
+    }
+  };
+  /** A delivered load with `charges`, moved to ready_to_bill (the POD override) unless `ready` is false; with the three accepted papers unless `papers` is false. */
+  const billable = async (stops: { type: StopType; place: string }[], charges: Charge[], ready = true, papers = true) => {
     const id = must(
       await db.rpc("save_load", {
         p_org: org, p_load_id: null, p_expected_updated_at: null, p_load: { customer_id: fx.customer, load_type: "spot", customer_ref: "PAR-REF", ...crew },
@@ -481,6 +502,7 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
       const l = (await read(id)).load;
       must(await db.rpc("set_load_billing_status", { p_org: org, p_load_id: id, p_expected_updated_at: l.updated_at, p_to: "ready_to_bill", p_note: "Parity", p_pod_override: true }), "ready");
     }
+    if (papers) await addPapers(id);
     return id;
   };
   /** What the pure functions say of invoicing `id` on `issuedOn`: the refusal, else the snapshot and the number. */
@@ -490,10 +512,11 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
     };
     const charges = must(await svc.from("load_charges").select("sequence, kind, description, amount_cents").eq("load_id", id), "charges") as SnapshotInput["charges"];
     const invoices = must(await svc.from("invoices").select("status").eq("load_id", id), "invoices") as { status: string }[];
+    const documents = must(await svc.from("load_documents").select("kind, review_status, archived_at").eq("load_id", id), "documents") as Parameters<typeof papersMissing>[0];
     const total = charges.reduce((sum, c) => sum + c.amount_cents, 0);
     const today = todayIn(room.timezone);
     const code = createInvoiceProblem(
-      { status: l.status, billing_status: l.billing_status, has_live_invoice: invoices.some((i) => i.status !== "void"), delivered_on: l.delivered_at === null ? null : dayIn(l.delivered_at, room.timezone), charge_count: charges.length, total_cents: total },
+      { status: l.status, billing_status: l.billing_status, has_live_invoice: invoices.some((i) => i.status !== "void"), delivered_on: l.delivered_at === null ? null : dayIn(l.delivered_at, room.timezone), charge_count: charges.length, total_cents: total, papers_missing: papersMissing(documents) },
       issuedOn,
       today,
     );
@@ -539,16 +562,36 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
   await invoiceStep("invoice a delivered load not ready to bill", await billable(PD, LINES, false), null);
   await invoiceStep("invoice a load without charges", await billable(PD, []), null);
   await invoiceStep("invoice a load whose charges are zero", await billable(PD, [{ kind: "misc", amount_cents: 0, description: null }]), null);
-  const multi = await billable(PPDD, LINES);
-  await invoiceStep("invoice dated tomorrow", multi, todayIn(room.timezone, new Date(Date.now() + 86_400_000)));
-  await invoiceStep("invoice dated before the delivery", multi, todayIn(room.timezone, new Date(Date.now() - 86_400_000)));
-  const first = await invoiceStep("invoice a two-pickup two-delivery load", multi, null);
-  await invoiceStep("invoice it again while billed", multi, null);
   // Each of these is meant to issue an invoice: a scenario that stops short compares nothing.
   const issued = (label: string, id: string | null) => {
     comparisons++;
     if (id === null) differences.push(`${label}: meant to issue an invoice, both sides refused`);
   };
+  /** A step meant to be refused with `want` by the papers rule: both sides must agree (invoiceStep), and on this code. */
+  const refusedFor = async (label: string, id: string, want: string) => {
+    comparisons++;
+    const ts = await tsInvoice(id, todayIn(room.timezone));
+    if (ts.code !== want) differences.push(`${label}: meant to be refused with ${want}, TypeScript says ${ts.code ?? "ok"}`);
+    await invoiceStep(label, id, null);
+  };
+  // Company rules (2026-11-16): the papers. Both sides refuse with the same code at each stage, then issue once all three count.
+  const paperless = await billable(PD, LINES, true, false);
+  await refusedFor("invoice a load without any paper", paperless, "rate_confirmation_missing");
+  await addPapers(paperless, ["rate_confirmation"], "pending");
+  await addPapers(paperless, ["bol"], "rejected");
+  await refusedFor("invoice with a pending rate confirmation and a rejected BOL", paperless, "bol_missing");
+  await addPapers(paperless, ["bol"], "pending");
+  await refusedFor("invoice without a POD", paperless, "pod_missing");
+  must(await svc.from("load_documents").update({ archived_at: new Date().toISOString() }).eq("load_id", paperless).eq("kind", "rate_confirmation").select("id"), "archive the rate confirmation");
+  await addPapers(paperless, ["pod"]);
+  await refusedFor("invoice with the rate confirmation archived", paperless, "rate_confirmation_missing");
+  await addPapers(paperless, ["rate_confirmation"]);
+  issued("invoice once the three papers count", await invoiceStep("invoice once the three papers count", paperless, null));
+  const multi = await billable(PPDD, LINES);
+  await invoiceStep("invoice dated tomorrow", multi, todayIn(room.timezone, new Date(Date.now() + 86_400_000)));
+  await invoiceStep("invoice dated before the delivery", multi, todayIn(room.timezone, new Date(Date.now() - 86_400_000)));
+  const first = await invoiceStep("invoice a two-pickup two-delivery load", multi, null);
+  await invoiceStep("invoice it again while billed", multi, null);
   issued("invoice a two-pickup two-delivery load", first);
   if (first) {
     const l = (await read(multi)).load;

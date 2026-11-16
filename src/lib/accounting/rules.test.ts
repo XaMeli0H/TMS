@@ -1,6 +1,6 @@
 import { createInvoiceProblem, invoiceOffers, markPaidProblem, voidProblem } from "./rules";
 
-const ready = { status: "delivered" as const, billing_status: "ready_to_bill" as const, has_live_invoice: false, delivered_on: "2026-11-12", charge_count: 2, total_cents: 125_000 };
+const ready = { status: "delivered" as const, billing_status: "ready_to_bill" as const, has_live_invoice: false, delivered_on: "2026-11-12", charge_count: 2, total_cents: 125_000, papers_missing: [] as ("rate_confirmation" | "bol" | "pod")[] };
 const TODAY = "2026-11-15";
 
 describe("createInvoiceProblem (invoice_create's refusals, in order)", () => {
@@ -19,6 +19,11 @@ describe("createInvoiceProblem (invoice_create's refusals, in order)", () => {
     expect(createInvoiceProblem({ ...ready, charge_count: 0, total_cents: 0 }, "2026-11-16", TODAY)).toBe("issue_date_invalid");
     expect(createInvoiceProblem({ ...ready, charge_count: 0, total_cents: 0 }, TODAY, TODAY)).toBe("no_charges");
     expect(createInvoiceProblem({ ...ready, charge_count: 1, total_cents: 0 }, TODAY, TODAY)).toBe("no_charges");
+    // Company rules (2026-11-16): then the first paper missing, after every other refusal.
+    expect(createInvoiceProblem({ ...ready, charge_count: 0, total_cents: 0, papers_missing: ["rate_confirmation"] }, TODAY, TODAY)).toBe("no_charges");
+    expect(createInvoiceProblem({ ...ready, papers_missing: ["rate_confirmation", "bol", "pod"] }, TODAY, TODAY)).toBe("rate_confirmation_missing");
+    expect(createInvoiceProblem({ ...ready, papers_missing: ["bol", "pod"] }, TODAY, TODAY)).toBe("bol_missing");
+    expect(createInvoiceProblem({ ...ready, papers_missing: ["pod"] }, TODAY, TODAY)).toBe("pod_missing");
   });
 });
 
