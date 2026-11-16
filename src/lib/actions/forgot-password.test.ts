@@ -91,7 +91,7 @@ describe("requestPasswordReset", () => {
     expect(handle).toHaveBeenCalledWith({ email: EMAIL, ip: "203.0.113.7" });
   });
 
-  it.each(["sent_reset", "sent_invite", "send_failed", "no_account", "platform_admin", "no_room", "pending_elsewhere", "limited_email", "limited_ip", "issue_failed"])(
+  it.each(["sent_reset", "pending_invite", "send_failed", "no_account", "platform_admin", "no_room", "pending_elsewhere", "limited_email", "limited_ip", "issue_failed"])(
     "the same answer whatever happens behind it (%s)",
     async (code) => {
       handle.mockResolvedValue(code);

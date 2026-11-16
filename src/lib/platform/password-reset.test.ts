@@ -174,22 +174,11 @@ describe("handlePasswordResetRequest", () => {
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
-  it("waiting on its first invite: that room's invite again, through the invite flow with the system actor", async () => {
+  it("waiting on its first invite: nothing is re-issued or sent (a stranger must not void the link in the mailbox)", async () => {
     state.account = [{ ...established, claim_id: "c1", claim_organization_id: ROOM, claim_user_id: "u1", enrolled: false }];
-    await expect(handlePasswordResetRequest({ email: EMAIL, ip: "203.0.113.7" })).resolves.toBe("sent_invite");
-    expect(relink).toHaveBeenCalledWith(svc, { organizationId: ROOM, userId: "u1", actor: { kind: "room_admin", userId: null } });
+    await expect(handlePasswordResetRequest({ email: EMAIL, ip: "203.0.113.7" })).resolves.toBe("pending_invite");
+    expect(relink).not.toHaveBeenCalled();
     expect(calls.updates).toHaveLength(0);
-    const msg = sentTo()!;
-    expect(msg.to).toBe(EMAIL);
-    expect(msg.subject).toBe("A TMS administrator invited you to Demo Freight in TMS");
-    expect(msg.text).toContain("type=invite");
-  });
-
-  it("the invite flow refuses under its locks: nothing sent", async () => {
-    state.account = [{ ...established, claim_id: "c1", claim_organization_id: ROOM, claim_user_id: "u1", enrolled: false }];
-    const { ActionError } = await import("@/lib/actions/action-error");
-    relink.mockRejectedValue(new ActionError("invite_not_pending"));
-    await expect(handlePasswordResetRequest({ email: EMAIL, ip: "203.0.113.7" })).resolves.toBe("issue_failed");
     expect(sendEmail).not.toHaveBeenCalled();
   });
 

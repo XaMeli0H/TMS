@@ -4,7 +4,7 @@ import { emailLink } from "@/lib/email/link-email";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { normalizeEmail } from "@/lib/team/invite";
 import { SELF_RESET_MAX_AGE_S } from "@/lib/team/link-timing";
-import { LINK_TOKEN_RE, linkHash, newLink, relink } from "./invite-core";
+import { LINK_TOKEN_RE, linkHash, newLink } from "./invite-core";
 import { emailKey } from "./login-limit";
 
 // Self-service "Forgot password", server side (migration 0021). Called by
@@ -23,7 +23,7 @@ import { emailKey } from "./login-limit";
 // Logged: an outcome code only. Never the address, a link, a token or a hash.
 
 /** What happened to one request; the server log's code. */
-export type ResetRequestCode = "limited_email" | "limited_ip" | ResetSkip | "sent_reset" | "sent_invite" | "send_failed" | "issue_failed";
+export type ResetRequestCode = "limited_email" | "limited_ip" | ResetSkip | "sent_reset" | "pending_invite" | "send_failed" | "issue_failed";
 
 type StateRow = {
   user_id: string | null;
@@ -77,12 +77,6 @@ async function facts(email: string): Promise<ResetFacts> {
   return { ...base, liveRooms: ((rooms.data ?? []) as { id: string }[]).map((o) => o.id) };
 }
 
-async function roomName(room: string): Promise<string> {
-  const { data, error } = await createAdminClient().from("organizations").select("name").eq("id", room).maybeSingle();
-  if (error) throw new Error(`room name: ${error.code ?? "failed"}`);
-  return (data as { name: string } | null)?.name ?? "";
-}
-
 /**
  * Handles one request whose answer has already gone out. Never throws for an
  * expected outcome; a database failure throws (the caller logs its name).
@@ -95,17 +89,10 @@ export async function handlePasswordResetRequest(input: { email: string; ip: str
   const decision = resetDecision(email, await facts(email));
   if (decision.kind === "skip") return decision.reason;
 
-  if (decision.kind === "reinvite") {
-    let link: string;
-    try {
-      link = (await relink(createAdminClient(), { organizationId: decision.room, userId: decision.userId, actor: { kind: "room_admin", userId: null } })).inviteLink;
-    } catch {
-      // The room's rules refused under the database's locks (it changed meanwhile): nothing was issued.
-      return "issue_failed";
-    }
-    const mail = await emailLink({ kind: "invite", to: decision.email, inviterName: "", roomName: await roomName(decision.room), link });
-    return mail.emailSent ? "sent_invite" : "send_failed";
-  }
+  // An account still waiting on its first invite: a public request changes nothing. Re-issuing here would void the
+  // link already in the person's mailbox and could interrupt a Continue under way, on a stranger's say-so
+  // (security review, 2026-11-16). The room's admin sends a new invite from Team.
+  if (decision.kind === "reinvite") return "pending_invite";
 
   const link = newLink("reset");
   const { data, error } = await createAdminClient()
