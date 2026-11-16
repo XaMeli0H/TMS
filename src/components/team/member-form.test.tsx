@@ -124,3 +124,23 @@ describe("InviteForm focus (R-8)", () => {
     opener.remove();
   });
 });
+
+describe("InviteForm role presets", () => {
+  it("a preset fills the rows and the empty title; a typed title stays", () => {
+    render(
+      <RoomScope roomId="r1">
+        <InviteForm rows={rows} allowed={allowed} closeHref="/settings/team" platform={false} ownerAllowed />
+      </RoomScope>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Fleet manager" }));
+    expect(screen.getByLabelText("Title")).toHaveValue("Fleet manager");
+    expect(screen.getByRole("radio", { name: "Trucks: Edit" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Loads: View" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Accounting: None" })).toBeChecked();
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Night shift" } });
+    fireEvent.click(screen.getByRole("button", { name: "Accounting" }));
+    expect(screen.getByLabelText("Title")).toHaveValue("Night shift");
+    expect(screen.getByRole("radio", { name: "Accounting: Edit" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Trucks: None" })).toBeChecked();
+  });
+});

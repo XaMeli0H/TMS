@@ -16,6 +16,7 @@ import { inviteMember, setMemberActive, updateMember, type InviteResult, type Up
 import { errorMessage } from "@/lib/errors/messages";
 import { numberedRefusal } from "@/lib/forms/refusal";
 import type { ModuleAccess, ModuleKey } from "@/lib/rights/modules";
+import { presetAccess, ROLE_PRESETS, type RolePreset } from "@/lib/team/role-presets";
 import type { LevelChoice } from "@/lib/team/rules";
 import { InviteLink, LINK_NOTE } from "./invite-link";
 import { RightsMatrix, type MatrixRow } from "./rights-matrix";
@@ -82,6 +83,11 @@ export function InviteForm({ rows, allowed, closeHref, platform, ownerAllowed }:
   const [access, setAccess] = useState<ModuleAccess>({});
   const [isOwner, setIsOwner] = useState(false);
   const [addExisting, setAddExisting] = useState(false);
+  // A preset fills the rows (within what this person may give) and the title, unless one was typed or came from another preset.
+  const fillFrom = (preset: RolePreset) => {
+    setAccess(presetAccess(preset, rows.map((r) => r.key), allowed));
+    if (title.trim() === "" || ROLE_PRESETS.some((p) => p.label === title)) setTitle(preset.label);
+  };
 
   if (state?.inviteLink || state?.notice) {
     return (
@@ -123,6 +129,16 @@ export function InviteForm({ rows, allowed, closeHref, platform, ownerAllowed }:
           <p className="m-0 text-secondary text-muted">{OWNER_HINT.edit}</p>
         </div>
       ) : null}
+      {isOwner ? null : (
+        <div role="group" aria-label="Start from a role" className="flex flex-wrap items-center gap-1.5">
+          <span className="text-secondary text-muted">Start from</span>
+          {ROLE_PRESETS.map((p) => (
+            <Button key={p.key} type="button" variant="secondary" size="sm" onClick={() => fillFrom(p)}>
+              {p.label}
+            </Button>
+          ))}
+        </div>
+      )}
       {isOwner ? <p className="m-0 text-text2">{OWNER_ACCESS_NOTE}</p> : <RightsMatrix key={state?.round ?? 0} rows={rows} value={access} onChange={setAccess} allowed={allowed} />}
       {platform ? (
         <div className="flex flex-col gap-1">
