@@ -6485,7 +6485,7 @@ async function invoiceViewsCase(ctx) {
       const l = await ltRow(ctx, billed);
       if (list.length !== 1 || Date.parse(list[0].load_updated_at) !== Date.parse(l.updated_at) || list[0].load_billing_status !== "billed" || list[0].total_cents !== 280050) throw new Error(JSON.stringify(list));
       const r = loadMust(await u.memberA.db.from("accounting_ready_list").select("*").eq("organization_id", A).eq("id", ready), "accounting_ready_list");
-      if (r.length !== 1 || r[0].total_cents !== 280050 || r[0].pod_state !== "none" || r[0].first_pickup_city !== "Peoria" || r[0].last_delivery_city !== "Omaha" || r[0].voided_count !== 0) throw new Error(JSON.stringify(r));
+      if (r.length !== 1 || r[0].total_cents !== 280050 || r[0].pod_state !== "accepted" || (r[0].documents_missing ?? []).length !== 0 || r[0].first_pickup_city !== "Peoria" || r[0].last_delivery_city !== "Omaha" || r[0].voided_count !== 0) throw new Error(JSON.stringify(r));
       rows(await u.memberA.db.from("accounting_ready_list").select("id").eq("organization_id", A).eq("id", billed), 0);
       atLeast(await u.memberA.db.from("invoice_lines").select("id").eq("organization_id", A).eq("invoice_id", invoiceId), 2);
       rows(await u.memberA.db.from("loads").select("id").eq("organization_id", A), 0);
