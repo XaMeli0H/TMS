@@ -36,7 +36,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { todayIn } from "@/lib/format/datetime";
 import { readAll } from "@/lib/supabase/paged";
 import { DEMO_ROOMS, type RoomKey } from "../seed-data/foundation";
-import { DEMO_LOADS, OTHER_ROOM_LOADS, planLoad, planRoom, type PlannedLoad, type SeedFleet, type SeedLoad } from "../seed-data/loads";
+import { DEMO_LOADS, OTHER_ROOM_LOADS, planLoad, planRoom, SALES_REP_BY_CUSTOMER, type PlannedLoad, type SeedFleet, type SeedLoad } from "../seed-data/loads";
 import { plannerLoads } from "../seed-data/planner";
 import { must, type SeedContext } from "./context";
 import type { Foundation } from "./foundation";
@@ -158,7 +158,7 @@ export async function writeLoad(
   admin: SupabaseClient,
   organizationId: string,
   p: PlannedLoad,
-  ref: { customer: string; driver: string | null; truck: string | null; trailer: string | null; dispatcher: string | null; places: string[]; type: string; commodity: string | null; weight: number | null; notes: string | null },
+  ref: { customer: string; driver: string | null; truck: string | null; trailer: string | null; dispatcher: string | null; salesRep?: string | null; places: string[]; type: string; commodity: string | null; weight: number | null; notes: string | null },
 ): Promise<string> {
   const made = must(
     await admin
@@ -171,6 +171,7 @@ export async function writeLoad(
         billing_status: p.billing,
         load_type: ref.type,
         dispatcher_member_id: ref.dispatcher,
+        sales_rep_member_id: ref.salesRep ?? null,
         driver_id: ref.driver,
         truck_id: ref.truck,
         trailer_id: ref.trailer,
@@ -313,7 +314,7 @@ export async function seedLoads(
         members.set(
           email,
           await memberIdByEmail(admin, organizationId, email).catch(() => {
-            log.note(`${email} is not a member of the room: its loads are written without a dispatcher`);
+            log.note(`${email} is not a member of the room: its loads are written without that dispatcher or sales rep`);
             return null;
           }),
         );
@@ -352,6 +353,8 @@ export async function seedLoads(
         truck: p.truck === null ? null : ids.trucks[p.truck],
         trailer: p.trailer === null ? null : ids.trailers[p.trailer],
         dispatcher: await memberId(l.dispatcher ?? defaultDispatcher),
+        // Stats charts (Phase 6b): the customer's sales rep, if the demo names one.
+        salesRep: await memberId(SALES_REP_BY_CUSTOMER[l.customer] ?? null),
         places: l.stops.map((s) => ids.places[s.place]),
         type: l.type,
         commodity: l.commodity ?? null,

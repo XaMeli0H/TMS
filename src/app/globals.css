@@ -133,3 +133,31 @@
   @page { size: letter; margin: 0.5in; }
   html, body { background: transparent; }
 }
+
+/* ── Stats charts (Phase 6b) ──────────────────────────────────────────────
+   Series of the Stats tab's charts (src/lib/reports/stats-charts.ts SeriesTone):
+   six hues, each at least 3:1 against the page in its theme (stats-tokens.test.ts);
+   "other" is the grey of the rest. Segments are also split by a line in the page colour, lines
+   carry direct labels, and every chart has its table. */
+:root,
+[data-theme="light"] {
+  --series-1:#1e3a8a;--series-2:#0d9488;--series-3:#c2410c;--series-4:#7c3aed;--series-5:#db2777;--series-6:#4d7c0f;--series-other:#71717a;
+}
+[data-theme="dark"] {
+  --series-1:#93c5fd;--series-2:#14b8a6;--series-3:#fbbf24;--series-4:#a78bfa;--series-5:#f472b6;--series-6:#a3e635;--series-other:#71717a;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --series-1:#93c5fd;--series-2:#14b8a6;--series-3:#fbbf24;--series-4:#a78bfa;--series-5:#f472b6;--series-6:#a3e635;--series-other:#71717a;
+  }
+}
+@theme inline {
+  --color-series-1: var(--series-1);
+  --color-series-2: var(--series-2);
+  --color-series-3: var(--series-3);
+  --color-series-4: var(--series-4);
+  --color-series-5: var(--series-5);
+  --color-series-6: var(--series-6);
+  --color-series-other: var(--series-other);
+}
+/* ── end Stats charts (Phase 6b) ── */

@@ -885,4 +885,72 @@ begin
   delete from public.organizations where id = v_org;
 end $$;
 
+-- ── 10. Stats charts (Phase 6b) ────────────────────────────────────────────
+-- The Weekly maintenance cost chart of /reports/stats (docs/superpowers/
+-- specs/2026-11-16-phase-6b-stats-charts-design.md). Here and not in 0011
+-- with the other stats functions because it reads repair_orders. Reports
+-- view is enough (stats_period of 0011 checks it): the caller learns only
+-- sums per week and unit type, never a repair order.
+
+create index repair_orders_organization_id_completed_on_idx on public.repair_orders (organization_id, completed_on)
+  where status = 'completed' and archived_at is null;
+
+-- Completed, not archived repair orders of the room whose completion day
+-- (a day of the room's zone already) falls in the range, by week of that day
+-- (from Sunday) and unit type: how many, and parts plus labor in cents.
+create or replace function public.stats_maintenance(p_org uuid, p_from date, p_to date)
+returns table (week_start date, unit_type text, orders int, cost_cents bigint)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+declare
+  v_first date;
+  v_last date;
+begin
+  select b.o_first, b.o_last into v_first, v_last from public.stats_period(p_org, p_from, p_to) b;
+  return query
+    select (r.completed_on - extract(dow from r.completed_on)::int)::date,
+           r.unit_type,
+           pg_catalog.count(*)::int,
+           coalesce(pg_catalog.sum(coalesce(r.parts_cents, 0) + coalesce(r.labor_cents, 0)), 0)::bigint
+      from public.repair_orders r
+     where r.organization_id = p_org
+       and r.status = 'completed'
+       and r.archived_at is null
+       and r.completed_on >= v_first
+       and r.completed_on <= v_last
+     group by 1, 2
+     order by 1, 2;
+end;
+$$;
+
+revoke all on function public.stats_maintenance(uuid, date, date) from public, anon, authenticated;
+grant execute on function public.stats_maintenance(uuid, date, date) to authenticated;
+
+do $$
+declare
+  v_failed boolean;
+begin
+  if has_function_privilege('anon', 'public.stats_maintenance(uuid, date, date)', 'execute')
+     or not has_function_privilege('authenticated', 'public.stats_maintenance(uuid, date, date)', 'execute') then
+    raise exception '0013: wrong execute grants on stats_maintenance';
+  end if;
+  if not exists (select 1 from pg_proc p where p.oid = 'public.stats_maintenance(uuid, date, date)'::regprocedure
+                  and p.prosecdef and 'search_path=""' = any (coalesce(p.proconfig, array[]::text[]))) then
+    raise exception '0013: stats_maintenance is not security definer with search_path = ''''';
+  end if;
+  begin
+    v_failed := false;
+    perform * from public.stats_maintenance(gen_random_uuid(), '2030-01-01', '2030-03-31');
+  exception when insufficient_privilege then
+    v_failed := true;
+  end;
+  if not v_failed then
+    raise exception '0013: stats_maintenance answered without a caller';
+  end if;
+end $$;
+
 commit;

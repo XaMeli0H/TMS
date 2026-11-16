@@ -1039,3 +1039,39 @@ export type PlannerLoadRow = {
   trip_end: string | null;
 };
 // ── end Planner ──
+
+// ── Stats charts (Phase 6b, migrations 0011 §4 and 0013 §10) ──
+/** A row of stats_entered: loads created on a day of the room's zone by one dispatcher (null key: none). */
+export type StatsEnteredRow = { day: string; dispatcher_member_id: string | null; dispatcher_name: string | null; loads: number; linehaul_cents: number };
+export type StatsMovedBy = "delivered" | "picked_up";
+/** A row of stats_moved: loads delivered or picked up on a day, with each kind of charge summed. */
+export type StatsMovedRow = {
+  day: string;
+  loads: number;
+  linehaul_cents: number;
+  fuel_surcharge_cents: number;
+  detention_cents: number;
+  lumper_cents: number;
+  storage_cents: number;
+  misc_cents: number;
+};
+/** A row of stats_weekly: delivered loads of a week (from Sunday) and load type. */
+export type StatsWeeklyRow = {
+  week_start: string;
+  load_type: LoadType;
+  loads: number;
+  revenue_cents: number;
+  linehaul_cents: number;
+  loaded_tenths: number;
+  empty_tenths: number;
+  miles_revenue_cents: number;
+};
+/** A row of stats_sales: delivered loads of a week by sales rep (null key: none). */
+export type StatsSalesRow = { week_start: string; sales_rep_member_id: string | null; sales_rep_name: string | null; inactive: boolean; loads: number; revenue_cents: number };
+/** A row of stats_fleet_ownership: units alive at the end of a month, by type and ownership (as it is now). */
+export type StatsOwnershipRow = { month_start: string; unit_type: AssetType; ownership: Ownership; units: number };
+/** A row of stats_trucks_by_hour: an hour of the day that has begun, active trucks busy with a load and free. */
+export type StatsTrucksHourRow = { hour_start: string; busy: number; free: number };
+/** A row of stats_maintenance: completed repair orders of a week (from Sunday) by unit type. */
+export type StatsMaintenanceRow = { week_start: string; unit_type: AssetType; orders: number; cost_cents: number };
+// ── end Stats charts (Phase 6b) ──

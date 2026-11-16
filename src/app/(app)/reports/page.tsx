@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { ReportsScreen } from "@/components/reports/reports-screen";
+import { ReportsTabs } from "@/components/reports/reports-tabs";
 import { TopBar } from "@/components/shell/top-bar";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
@@ -33,6 +34,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   return (
     <>
       <TopBar title="Reports" />
+      <ReportsTabs active="overview" />
       <ReportsScreen
         state={state}
         period={period}

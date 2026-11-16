@@ -26,7 +26,7 @@ describe("LOAD_LIST: the plan of the loads screen and its export", () => {
     });
   });
 
-  it("tabs in order; filters dispatcher, customer, status, pickup, delivered", () => {
+  it("tabs in order; filters dispatcher, customer, status, pickup, delivered, entered", () => {
     expect(Object.keys(LOAD_LIST.tabs)).toEqual(["active", "booked", "delivered", "needs_billing", "all", "cancelled"]);
     expect(filters.map((f) => [f.key, f.type])).toEqual([
       ["dispatcher", "enum"],
@@ -34,8 +34,9 @@ describe("LOAD_LIST: the plan of the loads screen and its export", () => {
       ["status", "enum"],
       ["pickup", "date"],
       ["delivered", "date"],
+      ["entered", "date"],
     ]);
-    expect(filters.map((f) => f.label)).toEqual(["Dispatcher", "Customer", "Status", "Pickup", "Delivered"]);
+    expect(filters.map((f) => f.label)).toEqual(["Dispatcher", "Customer", "Status", "Pickup", "Delivered", "Entered"]);
   });
 
   it("a delivered range (Phase 6: the Reports screen's links) is whole days of delivered_at in the room's zone", () => {

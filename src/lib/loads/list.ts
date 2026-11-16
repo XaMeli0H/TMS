@@ -92,12 +92,14 @@ export const LOAD_LIST: ListSpec = {
     pickup: { column: "first_pickup_at" },
     // Phase 6: the Reports screen's rows lead to the Delivered tab with the period's delivery days.
     delivered: { column: "delivered_at" },
+    // Stats charts (Phase 6b): the Stats tab's "Loads this week" and "Loads last week" lead to the All tab of the days the loads were entered.
+    entered: { column: "created_at" },
   },
 };
 
 /**
  * The grid's filters: the room's active members as dispatchers, the customers
- * its live loads refer to, every status, pickup and delivery date ranges.
+ * its live loads refer to, every status, pickup, delivery and entry date ranges.
  * `inactiveDispatchers` are former members a link asked for (the Reports
  * screen's row of a dispatcher deactivated since): accepted and named
  * "<name> · inactive" in the chip, never offered in the menu.
@@ -114,6 +116,7 @@ export function loadFilterDefs(o: {
     { key: "status", label: "Status", type: "enum", options: LOAD_STATUSES.map((s) => ({ value: s.value, label: s.label })) },
     { key: "pickup", label: "Pickup", type: "date" },
     { key: "delivered", label: "Delivered", type: "date" },
+    { key: "entered", label: "Entered", type: "date" },
   ];
 }
 

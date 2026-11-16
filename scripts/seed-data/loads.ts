@@ -211,6 +211,25 @@ export const OTHER_ROOM_LOADS: SeedLoad[] = [
     stops: [pu("Riverside Can Co", 2, "07:00", "10:00"), del("Prairie Junction Grain", 2, "14:00", "17:00")], charges: [lh("850.00")] },
 ];
 
+// ── Stats charts (Phase 6b): who sold each customer's freight ───────────────
+
+/**
+ * The sales rep of a seeded load, by its customer (a member's sign-in e-mail),
+ * so the Stats tab's Sales distribution has several people and a "No sales
+ * rep" share (Uber Freight, Landstar and C.H. Robinson have none). Invented
+ * like the rest of the demo.
+ */
+export const SALES_REP_BY_CUSTOMER: Readonly<Record<string, string>> = {
+  TQL: "owner@demo.tms.local",
+  "Coyote Logistics": "owner@demo.tms.local",
+  RXO: "owner@demo.tms.local",
+  "Echo Global Logistics": "dispatch@demo.tms.local",
+  "J.B. Hunt": "dispatch@demo.tms.local",
+  Schneider: "accounting@demo.tms.local",
+  "Kestrel Lane Brokerage": "owner@other.tms.local",
+};
+// ── end Stats charts (Phase 6b) ──
+
 // ── The plan of one load ────────────────────────────────────────────────────
 
 /** What the planner needs to know about the room: its places and who held which unit when. */

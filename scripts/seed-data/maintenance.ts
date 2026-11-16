@@ -83,6 +83,29 @@ export const DEMO_REPAIRS: readonly SeedRepair[] = [
     unit: truck("1031"), problem: "Clutch adjustment.", kind: "repair", urgency: "low", status: "completed", reportedBy: "Driver", reportedDaysAgo: 402,
     scheduledDaysAgo: 401, completedDaysAgo: 400, vendor: "Midway Diesel Service", odometerMi: 268_900, partsCents: 0, laborCents: 18_000, vendorInvoice: "MDS-6120",
   }),
+  // Stats charts (Phase 6b): completed work spread over the last weeks, trucks and trailers, so the
+  // weekly maintenance cost chart has a line of each (none on 1031 or 1036, which the e2e counts on).
+  r({
+    unit: truck("1035"), problem: "Coolant leak at the upper radiator hose.", kind: "repair", urgency: "normal", status: "completed", reportedBy: "Driver", reportedDaysAgo: 6,
+    scheduledDaysAgo: 5, completedDaysAgo: 4, vendor: "Lakeside Truck Center", odometerMi: 96_120, partsCents: 9_850, laborCents: 15_000, vendorInvoice: "LTC-41077",
+  }),
+  r({
+    unit: trailer("27724"), problem: "Marker lights out on the right side; harness repaired.", kind: "repair", urgency: "normal", status: "completed", reportedBy: "Yard check", reportedDaysAgo: 13,
+    scheduledDaysAgo: 12, completedDaysAgo: 12, vendor: "Roadside Tire Co.", partsCents: 4_200, laborCents: 12_500, vendorInvoice: "RT-119310",
+  }),
+  r({
+    unit: truck("1038"), problem: "PM service A: oil, filters, chassis grease.", kind: "preventive", urgency: "normal", status: "completed", reportedBy: "PM schedule", reportedDaysAgo: 30,
+    scheduledDaysAgo: 28, completedDaysAgo: 27, vendor: "Prairie Fleet Leasing shop", odometerMi: 39_960, partsCents: 38_900, laborCents: 29_000, vendorInvoice: "PFL-2287",
+  }),
+  r({
+    unit: trailer("27725"), problem: "Floor patch behind the landing gear.", kind: "repair", urgency: "low", status: "completed", reportedBy: "Driver", reportedDaysAgo: 40,
+    scheduledDaysAgo: 37, completedDaysAgo: 36, vendor: "Midway Diesel Service", partsCents: 21_000, laborCents: 34_000, vendorInvoice: "MDS-7790",
+  }),
+  r({
+    unit: truck("1033"), problem: "Two drive tires replaced, uneven wear.", kind: "tires", urgency: "normal", status: "completed", reportedBy: "Pre-trip inspection", reportedDaysAgo: 62,
+    scheduledDaysAgo: 61, completedDaysAgo: 60, vendor: "Roadside Tire Co.", odometerMi: 196_820, partsCents: 96_000, laborCents: 8_000, vendorInvoice: "RT-117420",
+  }),
+  // ── end Stats charts (Phase 6b) ──
   // Cancelled.
   r({
     unit: truck("1037"), problem: "Cab heater blowing cold.", kind: "repair", urgency: "low", status: "cancelled", reportedBy: "Driver", reportedDaysAgo: 15,

@@ -190,6 +190,16 @@ const ROOM_FUNCTIONS = new Set<string>([
   "unit_open_repair_row",
   "unit_in_repair",
   // ── end Maintenance ──
+  // ── Stats charts (Phase 6b) ──
+  "stats_period",
+  "stats_entered",
+  "stats_moved",
+  "stats_weekly",
+  "stats_sales",
+  "stats_fleet_ownership",
+  "stats_trucks_by_hour",
+  "stats_maintenance",
+  // ── end Stats charts (Phase 6b) ──
 ]);
 /** The parameter names a room function takes its room by. */
 const ROOM_PARAMS = new Set(["p_org", "p_organization_id"]);

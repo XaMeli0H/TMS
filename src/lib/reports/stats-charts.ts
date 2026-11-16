@@ -1,0 +1,441 @@
+// The charts of the Stats tab (Phase 6b): the database's rows (stats_* of
+// migrations 0011 §4 and 0013 §10) laid out as categories × series, the
+// empty days, weeks, months and hours filled with zero; the series named and
+// toned; the axis scale; the values as the charts, their tables and the CSV
+// write them. Every ratio is one integer division (metrics.ts). Pure.
+import { centsToDecimal } from "@/lib/accounting/csv";
+import { formatDate } from "@/lib/format/datetime";
+import { formatCents } from "@/lib/format/money";
+import { toCsv } from "@/lib/grid/csv";
+import type { ColumnDef } from "@/lib/grid/types";
+import { CHARGE_KINDS, inactiveMemberLabel, LOAD_TYPES } from "@/lib/loads/model";
+import { OWNERSHIP_OPTIONS } from "@/lib/trucks/model";
+import type {
+  AssetType,
+  StatsEnteredRow,
+  StatsMaintenanceRow,
+  StatsMovedRow,
+  StatsOwnershipRow,
+  StatsSalesRow,
+  StatsTrucksHourRow,
+  StatsWeeklyRow,
+} from "@/types/database";
+import { formatTenths, perMileCents, relativeChange, type Change } from "./metrics";
+import type { DateRange } from "./period";
+import { daysOf, WEEKDAY_LABELS } from "./stats";
+
+/** What a chart's numbers are: counts, cents, tenths of a mile, or cents per mile. */
+export type ValueUnit = "count" | "cents" | "tenths" | "per_mile";
+
+/** A series' colour: one of the six series tokens (--series-1 … --series-6) or the muted "Other" (--series-other). */
+export type SeriesTone = 1 | 2 | 3 | 4 | 5 | 6 | "other";
+
+export type Series = { key: string; label: string; tone: SeriesTone };
+/** A point of the x axis: its short label under the chart and its full name in the table and tooltips. */
+export type Category = { key: string; label: string; title: string };
+/** The bars side by side in one category (last week and this week), the earlier one faded. */
+export type BarGroup = { key: string; label: string; faded: boolean };
+
+/** Stacked bars: values[category][group][series]. */
+export type BarChart = { kind: "bars"; unit: ValueUnit; categories: Category[]; groups: BarGroup[]; series: Series[]; values: number[][][] };
+/** Lines: values[series][category]; null where the value is not defined (no miles). */
+export type LineChart = { kind: "lines"; unit: ValueUnit; categories: Category[]; series: Series[]; values: (number | null)[][] };
+export type Chart = BarChart | LineChart;
+
+/** A dispatcher or sales rep chart shows this many people; the rest are one "Other" series. */
+export const TOP_SERIES = 5;
+
+export const WEEK_GROUPS: BarGroup[] = [
+  { key: "last", label: "Last week", faded: true },
+  { key: "this", label: "This week", faded: false },
+];
+const ONE_GROUP: BarGroup[] = [{ key: "all", label: "", faded: false }];
+const TONES: SeriesTone[] = [1, 2, 3, 4, 5, 6];
+const COUNT = new Intl.NumberFormat("en-US");
+
+/** No value above zero anywhere: the chart says "No data for this period". */
+export function isEmpty(c: Chart): boolean {
+  return c.kind === "bars" ? !c.values.some((g) => g.some((s) => s.some((v) => v > 0))) : !c.values.some((s) => s.some((v) => v !== null && v > 0));
+}
+
+/** The sum of a bar (one group of one category). */
+export function barTotal(c: BarChart, cat: number, group: number): number {
+  return c.values[cat][group].reduce((a, v) => a + v, 0);
+}
+
+// ── Values as people read them ──────────────────────────────────────────────
+
+/** A value in a table or tooltip: "1,234", "$1,234.50", "1,234" miles, "$2.45". "—" for null. */
+export function formatValue(unit: ValueUnit, v: number | null): string {
+  if (v === null) return "—";
+  switch (unit) {
+    case "count":
+      return COUNT.format(v);
+    case "cents":
+      return formatCents(v, { cents: "if_any" });
+    case "tenths":
+      return formatTenths(v);
+    case "per_mile":
+      return formatCents(v);
+  }
+}
+
+/** A value on the axis: whole dollars, whole miles. */
+export function formatAxis(unit: ValueUnit, v: number): string {
+  if (unit === "cents") return formatCents(v, { cents: false });
+  return formatValue(unit, v);
+}
+
+/** A value in the CSV: a plain number a spreadsheet reads (dollars with cents, miles with their tenth). */
+export function csvValue(unit: ValueUnit, v: number | null): string {
+  if (v === null) return "";
+  if (unit === "cents" || unit === "per_mile") return centsToDecimal(v);
+  if (unit === "tenths") return `${Math.trunc(v / 10)}.${Math.abs(v % 10)}`;
+  return String(v);
+}
+
+/** The smallest step of each unit: a load, a dollar, a mile, a cent. */
+const MIN_STEP: Record<ValueUnit, number> = { count: 1, cents: 100, tenths: 10, per_mile: 1 };
+
+/**
+ * The value axis for values up to `max`: a "nice" step (1, 2 or 5 × a power
+ * of ten, never below the unit's smallest step) giving at most about five
+ * gridlines, the top at a whole step at or above `max`, and the ticks from 0.
+ */
+export function niceScale(max: number, unit: ValueUnit): { top: number; ticks: number[] } {
+  const min = MIN_STEP[unit];
+  let step = min;
+  if (max > 0) {
+    const rough = max / 4;
+    const mag = 10 ** Math.floor(Math.log10(rough));
+    step = Math.max(min, [1, 2, 5, 10].map((m) => m * mag).find((s) => s >= rough)!);
+    step = Math.ceil(step / min) * min;
+  }
+  const top = max > 0 ? Math.ceil(max / step) * step : step * 4;
+  const ticks: number[] = [];
+  for (let t = 0; t <= top; t += step) ticks.push(t);
+  return { top, ticks };
+}
+
+// ── Series of people ────────────────────────────────────────────────────────
+
+/**
+ * People as series: the TOP_SERIES largest by `value` (ties by name) each its
+ * own series, the rest together as "Other" — unless only one would be left,
+ * which then keeps its own series. A null key (no dispatcher, no sales rep)
+ * is "none". `index` maps a key to its series.
+ */
+export function topSeries(totals: readonly { key: string | null; label: string; value: number }[]): { series: Series[]; index: (key: string | null) => number } {
+  const sorted = [...totals].sort((a, b) => b.value - a.value || a.label.localeCompare(b.label, "en-US"));
+  const own = sorted.length <= TOP_SERIES + 1 ? sorted : sorted.slice(0, TOP_SERIES);
+  const series: Series[] = own.map((t, i) => ({ key: t.key ?? "none", label: t.label, tone: TONES[i] }));
+  if (own.length < sorted.length) series.push({ key: "other", label: "Other", tone: "other" });
+  const at = new Map(own.map((t, i) => [t.key ?? "none", i]));
+  return { series, index: (key) => at.get(key ?? "none") ?? series.length - 1 };
+}
+
+/** A person's name on a chart: the name, "… · inactive" for a former member, `none` without a person. */
+function personLabel(key: string | null, name: string | null, none: string, inactive = false): string {
+  if (key === null) return none;
+  if (inactive) return inactiveMemberLabel(name);
+  return name ?? "Unnamed member";
+}
+
+/** Totals per key, keeping the first label seen. */
+function totalsBy<R>(rows: readonly R[], key: (r: R) => string | null, label: (r: R) => string, value: (r: R) => number) {
+  const m = new Map<string | null, { key: string | null; label: string; value: number }>();
+  for (const r of rows) {
+    const k = key(r);
+    const t = m.get(k) ?? { key: k, label: label(r), value: 0 };
+    t.value += value(r);
+    m.set(k, t);
+  }
+  return [...m.values()];
+}
+
+// ── This week against last week ─────────────────────────────────────────────
+
+export type WeekPair = { thisWeek: DateRange; lastWeek: DateRange };
+
+/** The seven weekdays; the table names both dates ("Sun, Nov 8 and Nov 15"). */
+export function weekdayCategories(p: WeekPair): Category[] {
+  const last = daysOf(p.lastWeek);
+  const cur = daysOf(p.thisWeek);
+  return WEEKDAY_LABELS.map((label, i) => ({ key: label, label, title: `${label}, ${shortDate(last[i])} and ${shortDate(cur[i])}` }));
+}
+
+/** "Nov 8". */
+export function shortDate(d: string): string {
+  return formatDate(d).replace(/, \d{4}$/, "");
+}
+
+/** [last week, this week] → day index 0–6 of `day`, or null outside both weeks. */
+function slotOf(p: WeekPair, day: string): { group: number; day: number } | null {
+  for (const [group, w] of [p.lastWeek, p.thisWeek].entries()) {
+    if (day >= w.from && day <= w.to) return { group, day: daysOf(w).indexOf(day) };
+  }
+  return null;
+}
+
+function emptyBars(cats: number, groups: number, series: number): number[][][] {
+  return Array.from({ length: cats }, () => Array.from({ length: groups }, () => Array<number>(series).fill(0)));
+}
+
+export type EnteredStats = {
+  /** Loads entered by day and dispatcher, last week beside this week. */
+  loads: BarChart;
+  /** Linehaul of the loads entered by day. */
+  linehaul: BarChart;
+  thisWeekLoads: number;
+  lastWeekLoads: number;
+  /** This week's loads against last week's, in percent. */
+  change: Change;
+};
+
+export function enteredStats(rows: readonly StatsEnteredRow[], p: WeekPair): EnteredStats {
+  const people = topSeries(
+    totalsBy(rows, (r) => r.dispatcher_member_id, (r) => personLabel(r.dispatcher_member_id, r.dispatcher_name, "No dispatcher"), (r) => r.loads),
+  );
+  const categories = weekdayCategories(p);
+  const loads = emptyBars(7, 2, people.series.length);
+  const linehaul = emptyBars(7, 2, 1);
+  const weekLoads = [0, 0];
+  for (const r of rows) {
+    const s = slotOf(p, r.day);
+    if (!s) continue;
+    loads[s.day][s.group][people.index(r.dispatcher_member_id)] += r.loads;
+    linehaul[s.day][s.group][0] += r.linehaul_cents;
+    weekLoads[s.group] += r.loads;
+  }
+  return {
+    loads: { kind: "bars", unit: "count", categories, groups: WEEK_GROUPS, series: people.series, values: loads },
+    linehaul: { kind: "bars", unit: "cents", categories, groups: WEEK_GROUPS, series: [{ key: "linehaul", label: "Linehaul", tone: 1 }], values: linehaul },
+    thisWeekLoads: weekLoads[1],
+    lastWeekLoads: weekLoads[0],
+    change: relativeChange(weekLoads[1], weekLoads[0]),
+  };
+}
+
+const CHARGE_COLUMNS = {
+  linehaul: "linehaul_cents",
+  fuel_surcharge: "fuel_surcharge_cents",
+  detention: "detention_cents",
+  lumper: "lumper_cents",
+  storage: "storage_cents",
+  misc: "misc_cents",
+} as const satisfies Record<(typeof CHARGE_KINDS)[number]["value"], keyof StatsMovedRow>;
+
+export type MovedStats = {
+  /** Charges by day and kind, last week beside this week. */
+  charges: BarChart;
+  /** Loads by day. */
+  count: BarChart;
+  /** Each week's charges: [last week, this week]. */
+  weekCents: [number, number];
+};
+
+/** Delivered or picked up loads (stats_moved) by day: every kind of charge that has an amount (linehaul always). */
+export function movedStats(rows: readonly StatsMovedRow[], p: WeekPair): MovedStats {
+  const kinds = CHARGE_KINDS.filter((k) => k.value === "linehaul" || rows.some((r) => r[CHARGE_COLUMNS[k.value]] > 0));
+  const series: Series[] = kinds.map((k) => ({ key: k.value, label: k.label, tone: TONES[CHARGE_KINDS.findIndex((x) => x.value === k.value)] }));
+  const categories = weekdayCategories(p);
+  const charges = emptyBars(7, 2, series.length);
+  const count = emptyBars(7, 2, 1);
+  const weekCents: [number, number] = [0, 0];
+  for (const r of rows) {
+    const s = slotOf(p, r.day);
+    if (!s) continue;
+    kinds.forEach((k, i) => {
+      charges[s.day][s.group][i] += r[CHARGE_COLUMNS[k.value]];
+      weekCents[s.group] += r[CHARGE_COLUMNS[k.value]];
+    });
+    count[s.day][s.group][0] += r.loads;
+  }
+  return {
+    charges: { kind: "bars", unit: "cents", categories, groups: WEEK_GROUPS, series, values: charges },
+    count: { kind: "bars", unit: "count", categories, groups: WEEK_GROUPS, series: [{ key: "loads", label: "Loads", tone: 1 }], values: count },
+    weekCents,
+  };
+}
+
+// ── By week ─────────────────────────────────────────────────────────────────
+
+/** The weeks of the range by their Sunday: "Nov 8" under the chart, "Week of Nov 8, 2026" in the table. */
+export function weekCategories(weeks: readonly string[]): Category[] {
+  return weeks.map((w) => ({ key: w, label: shortDate(w), title: `Week of ${formatDate(w)}` }));
+}
+
+export type WeeklyStats = {
+  /** Loaded and empty miles of the delivered loads, stacked. */
+  miles: BarChart;
+  /** Revenue per loaded mile of all delivered loads. */
+  perMile: LineChart;
+  /** Revenue per loaded mile by load type (the types the range has). */
+  byType: LineChart;
+  /** Linehaul of the delivered loads. */
+  linehaul: BarChart;
+};
+
+export function weeklyStats(rows: readonly StatsWeeklyRow[], weeks: readonly string[]): WeeklyStats {
+  const categories = weekCategories(weeks);
+  const at = new Map(weeks.map((w, i) => [w, i]));
+  const n = weeks.length;
+  const miles = emptyBars(n, 1, 2);
+  const linehaul = emptyBars(n, 1, 1);
+  const revenue = Array<number>(n).fill(0);
+  const loaded = Array<number>(n).fill(0);
+  const types = LOAD_TYPES.filter((t) => rows.some((r) => r.load_type === t.value));
+  const typeRevenue = types.map(() => Array<number>(n).fill(0));
+  const typeLoaded = types.map(() => Array<number>(n).fill(0));
+  for (const r of rows) {
+    const i = at.get(r.week_start);
+    if (i === undefined) continue;
+    miles[i][0][0] += r.loaded_tenths;
+    miles[i][0][1] += r.empty_tenths;
+    linehaul[i][0][0] += r.linehaul_cents;
+    revenue[i] += r.miles_revenue_cents;
+    loaded[i] += r.loaded_tenths;
+    const t = types.findIndex((x) => x.value === r.load_type);
+    typeRevenue[t][i] += r.miles_revenue_cents;
+    typeLoaded[t][i] += r.loaded_tenths;
+  }
+  return {
+    miles: {
+      kind: "bars",
+      unit: "tenths",
+      categories,
+      groups: ONE_GROUP,
+      series: [
+        { key: "loaded", label: "Loaded", tone: 1 },
+        { key: "empty", label: "Empty", tone: 3 },
+      ],
+      values: miles,
+    },
+    perMile: { kind: "lines", unit: "per_mile", categories, series: [{ key: "all", label: "All loads", tone: 1 }], values: [revenue.map((c, i) => perMileCents(c, loaded[i]))] },
+    byType: {
+      kind: "lines",
+      unit: "per_mile",
+      categories,
+      series: types.map((t) => ({ key: t.value, label: t.label, tone: TONES[LOAD_TYPES.findIndex((x) => x.value === t.value)] })),
+      values: types.map((_, k) => typeRevenue[k].map((c, i) => perMileCents(c, typeLoaded[k][i]))),
+    },
+    linehaul: { kind: "bars", unit: "cents", categories, groups: ONE_GROUP, series: [{ key: "linehaul", label: "Linehaul", tone: 1 }], values: linehaul },
+  };
+}
+
+/** Revenue of the delivered loads by week and sales rep: the TOP_SERIES largest over the range, the rest as "Other". */
+export function salesStats(rows: readonly StatsSalesRow[], weeks: readonly string[]): BarChart {
+  const people = topSeries(
+    totalsBy(rows, (r) => r.sales_rep_member_id, (r) => personLabel(r.sales_rep_member_id, r.sales_rep_name, "No sales rep", r.inactive), (r) => r.revenue_cents),
+  );
+  const at = new Map(weeks.map((w, i) => [w, i]));
+  const values = emptyBars(weeks.length, 1, people.series.length);
+  for (const r of rows) {
+    const i = at.get(r.week_start);
+    if (i !== undefined) values[i][0][people.index(r.sales_rep_member_id)] += r.revenue_cents;
+  }
+  return { kind: "bars", unit: "cents", categories: weekCategories(weeks), groups: ONE_GROUP, series: people.series, values };
+}
+
+const UNIT_SERIES: Record<AssetType, Series> = {
+  truck: { key: "truck", label: "Trucks", tone: 1 },
+  trailer: { key: "trailer", label: "Trailers", tone: 3 },
+};
+
+/** Completed repair cost by week of completion: a line for trucks and one for trailers, and the range's total. */
+export function maintenanceStats(rows: readonly StatsMaintenanceRow[], weeks: readonly string[]): { chart: LineChart; totalCents: number } {
+  const at = new Map(weeks.map((w, i) => [w, i]));
+  const values = [Array<number>(weeks.length).fill(0), Array<number>(weeks.length).fill(0)];
+  let totalCents = 0;
+  for (const r of rows) {
+    const i = at.get(r.week_start);
+    if (i === undefined) continue;
+    values[r.unit_type === "truck" ? 0 : 1][i] += r.cost_cents;
+    totalCents += r.cost_cents;
+  }
+  return { chart: { kind: "lines", unit: "cents", categories: weekCategories(weeks), series: [UNIT_SERIES.truck, UNIT_SERIES.trailer], values }, totalCents };
+}
+
+// ── Fleet ───────────────────────────────────────────────────────────────────
+
+/** Units alive at each month's end by ownership (the kinds the room has), one chart per unit type. */
+export function ownershipStats(rows: readonly StatsOwnershipRow[], months: readonly string[]): Record<AssetType, BarChart> {
+  const categories = months.map((m) => ({ key: m, label: MONTH.format(new Date(`${m}T12:00:00Z`)), title: MONTH_YEAR.format(new Date(`${m}T12:00:00Z`)) }));
+  const at = new Map(months.map((m, i) => [m, i]));
+  const chart = (type: AssetType): BarChart => {
+    const own = rows.filter((r) => r.unit_type === type);
+    const kinds = OWNERSHIP_OPTIONS.filter((o) => own.some((r) => r.ownership === o.value));
+    const values = emptyBars(months.length, 1, kinds.length);
+    for (const r of own) {
+      const i = at.get(r.month_start);
+      if (i !== undefined) values[i][0][kinds.findIndex((k) => k.value === r.ownership)] += r.units;
+    }
+    return {
+      kind: "bars",
+      unit: "count",
+      categories,
+      groups: ONE_GROUP,
+      series: kinds.map((k) => ({ key: k.value, label: k.label, tone: TONES[OWNERSHIP_OPTIONS.findIndex((o) => o.value === k.value)] })),
+      values,
+    };
+  };
+  return { truck: chart("truck"), trailer: chart("trailer") };
+}
+
+const MONTH = new Intl.DateTimeFormat("en-US", { month: "short", timeZone: "UTC" });
+const MONTH_YEAR = new Intl.DateTimeFormat("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
+
+/** "1 AM" of an instant in `tz`. */
+export function hourLabel(iso: string, tz: string): string {
+  return new Intl.DateTimeFormat("en-US", { hour: "numeric", timeZone: tz }).format(new Date(iso));
+}
+
+/** Active trucks busy with a load and free, by hour of the day (the hours that have begun). */
+export function trucksByHour(rows: readonly StatsTrucksHourRow[], tz: string): BarChart {
+  const categories = rows.map((r) => {
+    const label = hourLabel(r.hour_start, tz);
+    return { key: r.hour_start, label, title: label };
+  });
+  return {
+    kind: "bars",
+    unit: "count",
+    categories,
+    groups: ONE_GROUP,
+    series: [
+      { key: "busy", label: "On a load", tone: 1 },
+      { key: "free", label: "Free", tone: "other" },
+    ],
+    values: rows.map((r) => [[r.busy, r.free]]),
+  };
+}
+
+// ── The weekly charts' CSV ──────────────────────────────────────────────────
+
+export const WEEKLY_CHARTS = [
+  { key: "miles", title: "Weekly total miles" },
+  { key: "per_mile", title: "Weekly $ per loaded mile" },
+  { key: "by_type", title: "Contract vs spot $ per mile" },
+  { key: "linehaul", title: "Weekly linehaul" },
+  { key: "sales", title: "Sales distribution" },
+  { key: "maintenance", title: "Weekly maintenance cost" },
+] as const;
+export type WeeklyChartKey = (typeof WEEKLY_CHARTS)[number]["key"];
+
+export function isWeeklyChart(v: unknown): v is WeeklyChartKey {
+  return typeof v === "string" && WEEKLY_CHARTS.some((c) => c.key === v);
+}
+
+/**
+ * A weekly chart as CSV: one row per week (its Sunday, ISO), a column per
+ * series, and for stacked bars of more than one series their total.
+ */
+export function chartCsv(c: Chart): string {
+  const n = c.series.length;
+  const value = (i: number, s: number): number | null => (c.kind === "bars" ? c.values[i][0][s] : c.values[s][i]);
+  const cols: ColumnDef<number>[] = [
+    { key: "week", header: "Week of", cell: (i) => c.categories[i].key, csv: (i) => c.categories[i].key },
+    ...c.series.map((s, k): ColumnDef<number> => ({ key: s.key, header: s.label, cell: (i) => csvValue(c.unit, value(i, k)), csv: (i) => csvValue(c.unit, value(i, k)) })),
+  ];
+  if (c.kind === "bars" && n > 1) cols.push({ key: "total", header: "Total", cell: (i) => csvValue(c.unit, barTotal(c, i, 0)), csv: (i) => csvValue(c.unit, barTotal(c, i, 0)) });
+  return toCsv(cols, c.categories.map((_, i) => i));
+}

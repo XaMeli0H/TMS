@@ -207,6 +207,9 @@ export const CASES = [
   // No sweep flag: its rows live in tables earlier cases already sweep (stops and assignments before loads, drivers and units).
   { table: "planner_driver_list, planner_load_list", module: "dispatch", custom: plannerViewsCase },
   // ── end Planner ──
+  // ── Stats charts (Phase 6b): the stats functions (no table of their own; the loads, units and repair orders they read are swept with theirs) ──
+  { table: "stats_entered, stats_moved, stats_weekly, stats_sales, stats_fleet_ownership, stats_trucks_by_hour, stats_maintenance", module: "reports", custom: statsCase },
+  // ── end Stats charts (Phase 6b) ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -7246,3 +7249,212 @@ async function plannerViewsCase(ctx) {
   }
 }
 // ── end Planner ──
+
+// ── Stats charts (Phase 6b): the stats functions (migrations 0011 §4, 0013 §10) ──
+// Room A's loads here are delivered through the functions, then dated in
+// March 2031 with the service key (no other case uses those days), so the
+// sums are exact. Weeks start on Sunday: 2031-03-02 and 2031-03-09. Rooms are
+// in America/Chicago (the default); New York moves the day boundaries.
+//   S1: entered 2031-03-03 15:00Z, picked up 2031-03-04 14:00Z, delivered
+//       2031-03-09 05:30Z (Sat Mar 8 in Chicago), spot, 100.0 loaded and
+//       10.0 empty miles, no sales rep;
+//   S2: entered 2031-03-09 05:59Z (Mar 8 in Chicago, Mar 9 00:59 in New
+//       York), delivered 2031-03-09 06:30Z (Sun Mar 9), contract, 200.0
+//       loaded miles, owner A as sales rep.
+// Each has $2,500.00 linehaul and $300.50 fuel surcharge. Not counted: an
+// archived delivered load the same day; room B's delivered load.
+
+const stCall = (db, fn, args) => db.rpc(fn, args);
+const stRange = (org, from, to, extra = {}) => ({ p_org: org, p_from: from, p_to: to, ...extra });
+function stSame(got, want, what) {
+  if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`${what}: expected ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
+}
+const stPick = (rows, keys) => rows.map((r) => Object.fromEntries(keys.map((k) => [k, r[k]])));
+
+async function statsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied } = ctx.expect;
+  const owner = u.ownerA.db;
+  const set = async (T, id, patch, what) => loadMust(await svc.from(T).update(patch).eq("id", id).select("id").single(), what);
+  const fx = await ltFixtures(ctx);
+  const ownerMember = loadMust(await svc.from("organization_members").select("id").eq("organization_id", A).eq("user_id", u.ownerA.id).single(), "owner A's membership").id;
+
+  const s1 = await accDelivered(ctx, { ready: false });
+  const s2 = await accDelivered(ctx, { ready: false });
+  await set("loads", s1, { created_at: "2031-03-03T15:00:00Z", delivered_at: "2031-03-09T05:30:00Z", loaded_mi: 100, empty_mi: 10 }, "date S1");
+  await set("loads", s2, { created_at: "2031-03-09T05:59:00Z", delivered_at: "2031-03-09T06:30:00Z", loaded_mi: 200, empty_mi: null, load_type: "contract", sales_rep_member_id: ownerMember }, "date S2");
+  const firstPickup = (await ltStops(ctx, s1)).find((x) => x.stop_type === "pickup");
+  await set("load_stops", firstPickup.id, { arrived_at: "2031-03-04T13:00:00Z", departed_at: "2031-03-04T14:00:00Z" }, "S1 pickup");
+  const archived = await accDelivered(ctx, { ready: false });
+  await set("loads", archived, { created_at: "2031-03-05T15:00:00Z", delivered_at: "2031-03-09T12:00:00Z", archived_at: new Date().toISOString() }, "archive");
+  const inB = await accDelivered(ctx, { org: B, db: u.ownerB.db, ready: false });
+  await set("loads", inB, { created_at: "2031-03-05T15:00:00Z", delivered_at: "2031-03-10T15:00:00Z", loaded_mi: 900 }, "date B's load");
+
+  // Repair orders, written with the service key as completed: a truck's in the week of Mar 2, a trailer's in the week of Mar 9; an archived one and room B's not counted.
+  const ro = async (org, row) =>
+    loadMust(await svc.from("repair_orders").insert({ organization_id: org, problem: "QA stats repair", reported_on: "2026-01-02", scheduled_on: "2026-01-02", status: "completed", ...row }).select("id").single(), "repair order").id;
+  await ro(A, { unit_type: "truck", truck_id: fx.trucks[1], completed_on: "2031-03-05", parts_cents: 10000, labor_cents: 5000 });
+  await ro(A, { unit_type: "trailer", trailer_id: fx.trailers[0], completed_on: "2031-03-10", parts_cents: 0, labor_cents: 20000 });
+  await ro(A, { unit_type: "truck", truck_id: fx.trucks[1], completed_on: "2031-03-06", parts_cents: 99900, labor_cents: 0, archived_at: new Date().toISOString() });
+  const fxB = await ltFixtures(ctx, B);
+  await ro(B, { unit_type: "truck", truck_id: fxB.trucks[0], completed_on: "2031-03-05", parts_cents: 77700, labor_cents: 0 });
+
+  // Units for the ownership by month: T1 trip lease, created 2031-03-01 05:30Z (Feb 28 in Chicago, Mar 1 in New York);
+  // T2 trip lease, created 2030-12-01 and archived 2031-02-01 05:30Z (Jan 31 in Chicago, Feb 1 in New York).
+  const truckNo = () => `QA-ST${++ltSeq}`;
+  loadMust(await svc.from("trucks").insert({ organization_id: A, unit_number: truckNo(), ownership: "trip_lease", created_at: "2031-03-01T05:30:00Z" }).select("id").single(), "T1");
+  loadMust(
+    await svc.from("trucks").insert({ organization_id: A, unit_number: truckNo(), ownership: "trip_lease", created_at: "2030-12-01T12:00:00Z", archived_at: "2031-02-01T05:30:00Z" }).select("id").single(),
+    "T2",
+  );
+  const tripLease = async () => {
+    const rows = ltOk(await stCall(owner, "stats_fleet_ownership", stRange(A, "2030-12-01", "2031-03-31")), "ownership");
+    const n = (m) => rows.find((r) => r.month_start === m && r.unit_type === "truck" && r.ownership === "trip_lease")?.units ?? 0;
+    return ["2030-12-01", "2031-01-01", "2031-02-01", "2031-03-01"].map(n);
+  };
+
+  const day = (d, k, loads, linehaul) => ({ day: d, dispatcher_member_id: k, loads, linehaul_cents: linehaul });
+  const movedRow = (d) => ({ day: d, loads: 1, linehaul_cents: 250000, fuel_surcharge_cents: 30050, detention_cents: 0, lumper_cents: 0, storage_cents: 0, misc_cents: 0 });
+  const weekly = [
+    { week_start: "2031-03-02", load_type: "spot", loads: 1, revenue_cents: 280050, linehaul_cents: 250000, loaded_tenths: 1000, empty_tenths: 100, miles_revenue_cents: 280050 },
+    { week_start: "2031-03-09", load_type: "contract", loads: 1, revenue_cents: 280050, linehaul_cents: 250000, loaded_tenths: 2000, empty_tenths: 0, miles_revenue_cents: 280050 },
+  ];
+  const WEEKLY_KEYS = Object.keys(weekly[0]);
+  try {
+    await check("stats_entered: the loads created on each day of the room's zone with their linehaul; archived and room B's left out", async () => {
+      const got = ltOk(await stCall(owner, "stats_entered", stRange(A, "2031-03-01", "2031-03-14")), "entered");
+      stSame(stPick(got, ["day", "dispatcher_member_id", "loads", "linehaul_cents"]), [day("2031-03-03", null, 1, 250000), day("2031-03-08", null, 1, 250000)], "entered");
+      stSame(ltOk(await stCall(owner, "stats_entered", stRange(A, "2031-03-14", "2031-03-01")), "reversed").length, 2, "reversed range");
+    });
+
+    await check("stats_moved: delivered by delivery day, picked up by the first pickup's departure, every kind of charge; an unknown choice is invalid_choice", async () => {
+      const del = ltOk(await stCall(owner, "stats_moved", stRange(A, "2031-03-01", "2031-03-14", { p_by: "delivered" })), "delivered");
+      stSame(del, [movedRow("2031-03-08"), movedRow("2031-03-09")], "delivered");
+      const pu = ltOk(await stCall(owner, "stats_moved", stRange(A, "2031-03-01", "2031-03-14", { p_by: "picked_up" })), "picked up");
+      stSame(pu, [movedRow("2031-03-04")], "picked up");
+      ltRefused(await stCall(owner, "stats_moved", stRange(A, "2031-03-01", "2031-03-14", { p_by: "loaded" })), "invalid_choice");
+    });
+
+    await check("stats_weekly: by week from Sunday and load type, exact cents and tenths; 53 weeks pass, one day more is period_too_long", async () => {
+      stSame(stPick(ltOk(await stCall(owner, "stats_weekly", stRange(A, "2031-03-02", "2031-03-15")), "weekly"), WEEKLY_KEYS), weekly, "weekly");
+      ltOk(await stCall(owner, "stats_weekly", stRange(A, "2031-01-01", "2032-01-06")), "371 days");
+      ltRefused(await stCall(owner, "stats_weekly", stRange(A, "2031-01-01", "2032-01-07")), "period_too_long");
+      ltRefused(await stCall(owner, "stats_sales", stRange(A, "2032-01-07", "2031-01-01")), "period_too_long");
+      ltRefused(await stCall(owner, "stats_maintenance", stRange(A, "2031-01-01", "2032-01-07")), "period_too_long");
+      ltRefused(await stCall(owner, "stats_weekly", stRange(A, null, "2031-03-15")), "period_invalid");
+    });
+
+    await check("stats_sales: by week and sales rep, named; a load without one under a null key", async () => {
+      const got = ltOk(await stCall(owner, "stats_sales", stRange(A, "2031-03-02", "2031-03-15")), "sales");
+      stSame(stPick(got, ["week_start", "sales_rep_member_id", "inactive", "loads", "revenue_cents"]), [
+        { week_start: "2031-03-02", sales_rep_member_id: null, inactive: false, loads: 1, revenue_cents: 280050 },
+        { week_start: "2031-03-09", sales_rep_member_id: ownerMember, inactive: false, loads: 1, revenue_cents: 280050 },
+      ], "sales");
+      if (got[0].sales_rep_name !== null || !(typeof got[1].sales_rep_name === "string" && got[1].sales_rep_name.length > 0)) throw new Error(JSON.stringify(got));
+    });
+
+    await check("stats_maintenance: completed cost by week of completion and unit type; archived and room B's left out", async () => {
+      const got = ltOk(await stCall(owner, "stats_maintenance", stRange(A, "2031-03-02", "2031-03-15")), "maintenance");
+      stSame(got, [
+        { week_start: "2031-03-02", unit_type: "truck", orders: 1, cost_cents: 15000 },
+        { week_start: "2031-03-09", unit_type: "trailer", orders: 1, cost_cents: 20000 },
+      ], "maintenance");
+    });
+
+    await check("stats_fleet_ownership: units alive at each month's end in the room's zone, archived ones until their archive", async () => {
+      const [dec, jan, feb, mar] = await tripLease();
+      stSame([dec - jan, feb - jan, mar - feb], [1, 1, 0], "Chicago month ends");
+    });
+
+    await check("the day boundaries follow the room's zone: New York moves S2's entry to Mar 9 and the units across the month ends", async () => {
+      await set("organizations", A, { timezone: "America/New_York" }, "zone to New York");
+      try {
+        const got = ltOk(await stCall(owner, "stats_entered", stRange(A, "2031-03-01", "2031-03-14")), "entered in New York");
+        stSame(stPick(got, ["day", "loads"]), [{ day: "2031-03-03", loads: 1 }, { day: "2031-03-09", loads: 1 }], "entered in New York");
+        const [dec, jan, feb, mar] = await tripLease();
+        stSame([dec - feb, jan - feb, mar - feb], [1, 1, 1], "New York month ends");
+      } finally {
+        await set("organizations", A, { timezone: "America/Chicago" }, "zone back");
+      }
+    });
+
+    await check("stats_trucks_by_hour: an active truck counts free, busy from its load's assignment on; an inactive one not at all", async () => {
+      const today = accToday();
+      const hours = async () => {
+        const rows = ltOk(await stCall(owner, "stats_trucks_by_hour", { p_org: A, p_day: today }), "by hour");
+        return new Map(rows.map((r) => [Date.parse(r.hour_start), r]));
+      };
+      const diff = (a, b) => [...b.keys()].filter((k) => a.has(k)).map((k) => [k, b.get(k).busy - a.get(k).busy, b.get(k).free - a.get(k).free]);
+      const before = await hours();
+      if (before.size === 0) throw new Error("no hour of today has begun");
+      const truck = loadMust(await svc.from("trucks").insert({ organization_id: A, unit_number: truckNo() }).select("id").single(), "truck").id;
+      const driver = loadMust(await svc.from("drivers").insert({ organization_id: A, driver_number: `QA-SD${++ltSeq}`, first_name: "Sam", last_name: "Hour", status: "active" }).select("id").single(), "driver").id;
+      const added = await hours();
+      if (!diff(before, added).every(([, busy, free]) => busy === 0 && free === 1)) throw new Error(`a new truck: ${JSON.stringify(diff(before, added))}`);
+      const load = await ltNew(ctx, { extra: { driver_id: driver, truck_id: truck } });
+      try {
+        const assigned = (await ltEvents(ctx, load)).filter((e) => e.field === "status" && e.to_status === "assigned").at(-1);
+        if (!assigned) throw new Error("no assigned step");
+        const at = Date.parse(assigned.occurred_at);
+        const onLoad = await hours();
+        for (const [k, busy, free] of diff(added, onLoad)) {
+          const want = k + 3_600_000 > at ? [1, -1] : [0, 0];
+          if (busy !== want[0] || free !== want[1]) throw new Error(`hour ${new Date(k).toISOString()}: busy ${busy}, free ${free}, want ${want}`);
+        }
+        await set("trucks", truck, { status: "inactive" }, "truck inactive");
+        const inactive = await hours();
+        if (!diff(before, inactive).every(([, busy, free]) => busy === 0 && free === 0)) throw new Error(`an inactive truck: ${JSON.stringify(diff(before, inactive))}`);
+        ltRefused(await stCall(owner, "stats_trucks_by_hour", { p_org: A, p_day: null }), "period_invalid");
+      } finally {
+        await set("trucks", truck, { status: "active" }, "truck active");
+        ltOk(await ltCancel(ctx, load), "cancel the load");
+      }
+    });
+
+    await check("rights: room B's owner, a member without rights and a loads editor are forbidden in room A; anon is refused; reports view alone is enough", async () => {
+      const calls = [
+        ["stats_entered", stRange(A, "2031-03-01", "2031-03-14")],
+        ["stats_moved", stRange(A, "2031-03-01", "2031-03-14", { p_by: "delivered" })],
+        ["stats_weekly", stRange(A, "2031-03-02", "2031-03-15")],
+        ["stats_sales", stRange(A, "2031-03-02", "2031-03-15")],
+        ["stats_fleet_ownership", stRange(A, "2031-01-01", "2031-03-31")],
+        ["stats_trucks_by_hour", { p_org: A, p_day: "2031-03-09" }],
+        ["stats_maintenance", stRange(A, "2031-03-02", "2031-03-15")],
+      ];
+      for (const [fn, args] of calls) {
+        ltRefused(await stCall(u.ownerB.db, fn, args), "forbidden");
+        ltRefused(await stCall(u.memberA.db, fn, args), "forbidden");
+        denied(await stCall(anon, fn, args));
+      }
+      // An unknown choice says nothing to a caller without the right.
+      ltRefused(await stCall(u.memberA.db, "stats_moved", stRange(A, "2031-03-01", "2031-03-14", { p_by: "loaded" })), "forbidden");
+      // Nobody calls the helper.
+      denied(await stCall(owner, "stats_period", stRange(A, "2031-03-01", "2031-03-14")));
+      await setMemberAAccess(ctx, { loads: "edit", maintenance: "edit", trucks: "edit" });
+      ltRefused(await stCall(u.memberA.db, "stats_weekly", stRange(A, "2031-03-02", "2031-03-15")), "forbidden");
+      ltRefused(await stCall(u.memberA.db, "stats_maintenance", stRange(A, "2031-03-02", "2031-03-15")), "forbidden");
+      await setMemberAAccess(ctx, { reports: "view" });
+      stSame(stPick(ltOk(await stCall(u.memberA.db, "stats_weekly", stRange(A, "2031-03-02", "2031-03-15")), "reports view only"), WEEKLY_KEYS), weekly, "reports view only");
+      stSame(ltOk(await stCall(u.memberA.db, "stats_maintenance", stRange(A, "2031-03-02", "2031-03-15")), "maintenance with reports view").length, 2, "maintenance with reports view");
+      stSame(ltOk(await stCall(u.platform.db, "stats_weekly", stRange(A, "2031-03-02", "2031-03-15")), "platform admin").length, 2, "platform admin");
+    });
+
+    await check("room B sees its own week only; a room with Reports switched off answers nobody but the platform", async () => {
+      const b = ltOk(await stCall(u.ownerB.db, "stats_weekly", stRange(B, "2031-03-02", "2031-03-15")), "room B");
+      stSame(stPick(b, ["week_start", "loads", "loaded_tenths"]), [{ week_start: "2031-03-09", loads: 1, loaded_tenths: 9000 }], "room B");
+      const bm = ltOk(await stCall(u.ownerB.db, "stats_maintenance", stRange(B, "2031-03-02", "2031-03-15")), "room B maintenance");
+      stSame(stPick(bm, ["week_start", "cost_cents"]), [{ week_start: "2031-03-02", cost_cents: 77700 }], "room B maintenance");
+      const { enabled_modules } = loadMust(await svc.from("organizations").select("enabled_modules").eq("id", A).single(), "modules");
+      await set("organizations", A, { enabled_modules: enabled_modules.filter((m) => m !== "reports") }, "reports off");
+      try {
+        ltRefused(await stCall(owner, "stats_weekly", stRange(A, "2031-03-02", "2031-03-15")), "forbidden");
+        ltRefused(await stCall(owner, "stats_trucks_by_hour", { p_org: A, p_day: "2031-03-09" }), "forbidden");
+      } finally {
+        await set("organizations", A, { enabled_modules }, "reports back on");
+      }
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+}
+// ── end Stats charts (Phase 6b) ──
