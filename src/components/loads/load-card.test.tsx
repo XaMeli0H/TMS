@@ -1239,7 +1239,7 @@ describe("LoadDialogs: the create and edit dialog (Task 7 slot)", () => {
     for (const load of [{ status: "delivered", billing_status: "billed" }, { status: "delivered", billing_status: "paid" }, { status: "cancelled" }] as const) {
       vi.mocked(getLoadDetail).mockResolvedValue(detail({ load }));
       const r = await open({ loads: "edit" }, { id: LOAD_ID, edit: LOAD_ID });
-      expect(screen.getByRole("dialog", { name: /^Edit load / })).toHaveTextContent(/can no longer be edited|can't be edited until/);
+      expect(screen.getByRole("dialog", { name: /^Edit / })).toHaveTextContent(/can no longer be edited|can't be edited until/);
       expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
       r?.unmount();
     }

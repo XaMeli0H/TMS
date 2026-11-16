@@ -60,7 +60,7 @@ export async function LoadFormDialog({
   if (edit !== undefined && !create) {
     detail = isUuid(edit) ? await getLoadDetail(organizationId, edit) : null;
     if (!detail) return <DialogNotice title="Load not found" text={errorMessage("load_not_found")} closeHref={closeHref} />;
-    if (!isLoadEditable(detail.load)) return <DialogNotice title={`Edit load ${detail.load.load_number}`} text={notEditableText(detail.load)} closeHref={closeHref} />;
+    if (!isLoadEditable(detail.load)) return <DialogNotice title={`Edit ${detail.load.load_number}`} text={notEditableText(detail.load)} closeHref={closeHref} />;
   }
   const [options, places, stock] = await Promise.all([
     // On an edit a truck's last drop leaves out this load (saveLoad reads the same).
