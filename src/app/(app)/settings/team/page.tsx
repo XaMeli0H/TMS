@@ -11,6 +11,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Pill } from "@/components/ui/pill";
 import { StatusDot, type StatusTone } from "@/components/ui/status-dot";
 import { requireModule } from "@/lib/auth/guards";
+import { emailConfigured } from "@/lib/email/send";
 import { hasModuleAccess, type OrgSessionContext } from "@/lib/auth/session";
 import { formatCsvDateTime, formatDayTime } from "@/lib/format/datetime";
 import { loadTablePrefs } from "@/lib/grid/prefs";
@@ -237,7 +238,7 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
       {/* focusFirstField, not autoFocus: the dialog notes the opener first and gives the focus back on close (R-8). */}
       {inviteOpen ? (
         <Dialog open title="Invite member" closeHref={listHref} width="lg" focusFirstField>
-          <InviteForm rows={matrixRows(enabled)} allowed={allowedLevels(viewer, null)} closeHref={listHref} platform={s.isPlatformAdmin} ownerAllowed={canGrantOwner(viewer)} />
+          <InviteForm rows={matrixRows(enabled)} allowed={allowedLevels(viewer, null)} closeHref={listHref} platform={s.isPlatformAdmin} ownerAllowed={canGrantOwner(viewer)} emailReady={emailConfigured()} />
         </Dialog>
       ) : null}
       {editOpen && open && target ? (

@@ -21,14 +21,21 @@ export function takeoverNotice(o: Pick<InviteOutcome, "kind" | "firstInvitedBy" 
 /**
  * The audit payload of an invite: the outcome and, only when the invite wrote a
  * membership, the columns it wrote (`after`). An existing membership that was
- * kept as it was is recorded as `membership: "kept"`, with no `after`. Never a
- * link, a token or an email; other rooms are named only in the notice.
+ * kept as it was is recorded as `membership: "kept"`, with no `after`.
+ * `email_sent`: whether the link also went out by email (true or false only).
+ * Never a link, a token or an email address; other rooms are named only in
+ * the notice.
  */
-export function inviteAuditPayload(o: Pick<InviteOutcome, "kind" | "userId" | "voided" | "existingMember">, after: Record<string, unknown>): Record<string, unknown> {
+export function inviteAuditPayload(
+  o: Pick<InviteOutcome, "kind" | "userId" | "voided" | "existingMember">,
+  after: Record<string, unknown>,
+  emailSent: boolean,
+): Record<string, unknown> {
   return {
     outcome: o.kind,
     user_id: o.userId,
     credentials_voided: o.voided,
     ...(o.existingMember ? { membership: "kept" } : { membership: "created", after }),
+    email_sent: emailSent,
   };
 }

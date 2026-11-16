@@ -21,10 +21,11 @@ import { inviteMember } from "./team";
 
 const org = { id: ROOM, name: "Demo Freight", timezone: "America/Chicago", enabled_modules: [], settings: {}, archived_at: null, created_at: V1, updated_at: V1 };
 const row = (extra: Record<string, unknown>) => ({ id: "m-actor", organization_id: ROOM, user_id: "u1", is_owner: false, is_active: true, title: null, module_access: {}, created_at: V1, updated_at: V1, ...extra });
+const profile = { full_name: "Ann Admin" };
 const as = (kind: "owner" | "admin" | "platform") =>
   kind === "platform"
-    ? { userId: "u1", isPlatformAdmin: true, member: null, organization: org, timezone: "America/Chicago", memberships: [] }
-    : { userId: "u1", isPlatformAdmin: false, member: row(kind === "owner" ? { is_owner: true } : { module_access: { admin: "edit" } }), organization: org, timezone: "America/Chicago", memberships: [] };
+    ? { userId: "u1", profile, isPlatformAdmin: true, member: null, organization: org, timezone: "America/Chicago", memberships: [] }
+    : { userId: "u1", profile, isPlatformAdmin: false, member: row(kind === "owner" ? { is_owner: true } : { module_access: { admin: "edit" } }), organization: org, timezone: "America/Chicago", memberships: [] };
 
 function form(isOwner: string | null): FormData {
   const f = new FormData();

@@ -83,13 +83,15 @@ vi.mock("next/navigation", () => ({ redirect: (to: string) => redirect(to) }));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => ({ from }) }));
 vi.mock("@/lib/platform/audit", () => ({ recordPlatformAuditEvent: (e: Record<string, unknown>) => audit(e) }));
 vi.mock("@/lib/platform/invites", () => ({ inviteToRoom: (r: unknown) => invite(r) }));
+const sendEmail = vi.fn();
+vi.mock("@/lib/email/send", () => ({ sendEmail: (...a: unknown[]) => sendEmail(...a), emailConfigured: () => true }));
 vi.mock("@/lib/shell/cookie-options", () => ({ writeActiveRoomCookie: (id: string) => setCookie(id) }));
 vi.mock("@/lib/auth/guards", async () => {
   const { ActionError } = await import("./action-error");
   return {
     requirePlatform: async () => {
       if (!isPlatformAdmin) throw new ActionError("forbidden");
-      return { userId: "p1", isPlatformAdmin: true, memberships: [], organization: null, member: null, timezone: "America/Chicago" };
+      return { userId: "p1", profile: { full_name: "Pat Platform" }, isPlatformAdmin: true, memberships: [], organization: null, member: null, timezone: "America/Chicago" };
     },
   };
 });
@@ -105,6 +107,7 @@ beforeEach(() => {
   isPlatformAdmin = true;
   audit.mockClear();
   invite.mockReset();
+  sendEmail.mockReset().mockResolvedValue({ sent: false, reason: "not_configured" });
   setCookie.mockClear();
   redirect.mockClear();
   tables.organizations = [{ ...room }];
@@ -159,6 +162,31 @@ describe("createRoom", () => {
     const member = audit.mock.calls.map((c) => c[0]).find((e) => e.action === "member.invited")!;
     expect(JSON.stringify(member)).not.toContain("token_hash");
     expect(JSON.stringify(member)).not.toContain("dana@example.com");
+  });
+
+  it("emails the owner's link; the audit records only that it was sent", async () => {
+    invite.mockResolvedValue(outcome);
+    sendEmail.mockResolvedValue({ sent: true });
+    const res = await createRoom(undefined, newRoom({ owner_email: "dana@example.com", owner_name: "Dana Kowal" }));
+    expect(res).toMatchObject({ inviteLink: outcome.inviteLink, emailSent: true, emailTo: "dana@example.com" });
+    const msg = sendEmail.mock.calls[0][0] as { to: string; subject: string; text: string };
+    expect(msg).toMatchObject({ to: "dana@example.com", subject: "Pat Platform invited you to South Haul in TMS" });
+    expect(msg.text).toContain(outcome.inviteLink);
+    const member = audit.mock.calls.map((c) => c[0]).find((e) => e.action === "member.invited")!;
+    expect(member.payload).toMatchObject({ email_sent: true });
+  });
+
+  it("a failed email keeps the room, the owner and the link", async () => {
+    invite.mockResolvedValue(outcome);
+    sendEmail.mockResolvedValue({ sent: false, reason: "refused" });
+    const res = await createRoom(undefined, newRoom({ owner_email: "dana@example.com", owner_name: "Dana Kowal" }));
+    expect(res).toMatchObject({ inviteLink: outcome.inviteLink, emailSent: false, emailError: "We could not email the link. Copy it and pass it on." });
+    expect(res.ownerError).toBeUndefined();
+  });
+
+  it("no owner, no email", async () => {
+    await createRoom(undefined, newRoom());
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 
   it("keeps the room when the owner cannot be invited, and says why", async () => {

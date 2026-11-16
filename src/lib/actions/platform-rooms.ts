@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { ActionError } from "@/lib/actions/action-error";
 import { requirePlatform } from "@/lib/auth/guards";
 import { homePath } from "@/lib/auth/home";
+import { emailLink } from "@/lib/email/link-email";
 import { errorMessage } from "@/lib/errors/messages";
 import { recordPlatformAuditEvent } from "@/lib/platform/audit";
 import { inviteToRoom } from "@/lib/platform/invites";
@@ -14,6 +15,7 @@ import { cleanName, isUuid, roomVerdict } from "@/lib/shell/choices";
 import { writeActiveRoomCookie } from "@/lib/shell/cookie-options";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { normalizeEmail, validateInvite } from "@/lib/team/invite";
+import type { EmailOutcome } from "@/lib/team/email-note";
 import { inviteAuditPayload, takeoverNotice } from "@/lib/team/invite-notice";
 import type { Organization } from "@/types/database";
 
@@ -24,7 +26,8 @@ import type { Organization } from "@/types/database";
 // closed to room admins); ids from the browser are validated as uuids first.
 // Audit rows go to the touched room through recordPlatformAuditEvent (an
 // archived room is outside the client insert policy), with the changed fields
-// as before/after; never a link, a token or an email.
+// as before/after; never a link, a token or an email. The owner's link is also
+// emailed to the owner's address; that never undoes or fails the invite.
 
 export type RoomField = "name" | "timezone" | "ownerEmail" | "ownerName";
 
@@ -43,7 +46,7 @@ export type CreateRoomResult = {
   ownerError?: string;
   /** The room (or the invite) exists but its history row could not be written. */
   auditError?: string;
-};
+} & Partial<EmailOutcome>;
 
 export type UpdateRoomResult = {
   error?: string;
@@ -163,12 +166,14 @@ export async function createRoom(_p: unknown, form: FormData): Promise<CreateRoo
   result.inviteLink = outcome.inviteLink;
   const notice = takeoverNotice(outcome);
   if (notice) result.notice = notice;
+  const mail = await emailLink({ kind: "invite", to: owner.email, inviterName: s.profile.full_name, roomName: created.name, link: outcome.inviteLink });
+  Object.assign(result, mail);
   const inviteAudit = await auditSaved({
     organizationId: created.id,
     entityType: "member",
     entityId: outcome.memberId,
     action: "member.invited",
-    payload: inviteAuditPayload(outcome, { is_owner: true, is_active: true, title: null, module_access: {} }),
+    payload: inviteAuditPayload(outcome, { is_owner: true, is_active: true, title: null, module_access: {} }, mail.emailSent),
   });
   if (inviteAudit) result.auditError = inviteAudit;
   return result;

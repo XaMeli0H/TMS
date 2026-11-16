@@ -1,7 +1,8 @@
 // Who may be invited into a room, and who may be issued a one-time link (spec
 // 5.3; Task 7 rulings R1, R3, D1–D7). Pure, no I/O.
 //
-// There is no email service: whoever holds a link IS the account. Issuing a
+// Auth sends no email, and the link may be passed on by hand (or emailed by the
+// app, src/lib/email/): whoever holds a link IS the account. Issuing a
 // link always locks the account down first (migration 0001c, invite_issue): a
 // fresh random password nobody knows, a ban, no sessions, no tokens, no other
 // sign-in routes. The account opens again only when the holder of our link

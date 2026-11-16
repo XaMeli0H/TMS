@@ -89,10 +89,11 @@ export function CreateRoomForm({ closeHref, roomsPath }: { closeHref: string; ro
         {state.inviteLink ? (
           <>
             <p className="m-0 text-text2">
-              Send this link to <span className="font-semibold">{ownerName}</span>, the owner.
+              {state.emailSent ? "The link is for " : "Send this link to "}
+              <span className="font-semibold">{ownerName}</span>, the owner.
             </p>
             {state.notice ? <p className="m-0 text-text2">{state.notice}</p> : null}
-            <InviteLink link={state.inviteLink} />
+            <InviteLink link={state.inviteLink} email={state} />
           </>
         ) : null}
         {state.ownerError ? <Alert message={`The owner could not be invited: ${state.ownerError} Enter the room and invite them from its team page.`} /> : null}
@@ -122,7 +123,7 @@ export function CreateRoomForm({ closeHref, roomsPath }: { closeHref: string; ro
       </Field>
       <RoomModules key={round} value={modules} onChange={setModules} />
       <div className="flex flex-col gap-3 border-t border-line pt-3">
-        <p className="m-0 text-secondary text-muted">Owner, optional. You get a one-time link to send them; without an owner, invite one later from the room&apos;s team page.</p>
+        <p className="m-0 text-secondary text-muted">Owner, optional. You get a one-time link for them; without an owner, invite one later from the room&apos;s team page.</p>
         <Field label="Owner email" name="owner_email" error={fieldError("ownerEmail")}>
           <Input name="owner_email" type="email" autoComplete="off" maxLength={254} value={ownerEmail} onChange={(e) => setOwnerEmail(e.target.value)} />
         </Field>
