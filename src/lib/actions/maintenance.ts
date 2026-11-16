@@ -203,7 +203,7 @@ export async function advanceRepairOrder(_prev: FormState, form: FormData): Prom
 
   let completion: { completed_on: string; parts_cents: number; labor_cents: number } | null = null;
   if (was.status === "in_service") {
-    const parsed = parseCompletion(form);
+    const parsed = parseCompletion(form, { today: todayIn(s.timezone), reportedOn: was.reported_on });
     if (!parsed.ok) return { fieldErrors: parsed.fieldErrors, values };
     completion = parsed.value;
   }

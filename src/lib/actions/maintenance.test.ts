@@ -175,6 +175,18 @@ describe("the state actions", () => {
     expect(rpc).toHaveBeenCalledWith("repair_order_advance", expect.objectContaining({ p_completed_on: "2026-11-16", p_parts_cents: 12_050, p_labor_cents: 0 }));
   });
 
+  it("ACC-5: completing reports the day's errors with the costs' in one pass, before any call", async () => {
+    tableResults.repair_order_list = [stored("in_service")];
+    expect(await advanceRepairOrder({}, form({ ...ids, completed_on: "2026-11-20", parts: "", labor: "abc" }))).toMatchObject({
+      fieldErrors: { completed_on: "completed_date_in_future", parts: "cost_required", labor: "invalid_money" },
+    });
+    tableResults.repair_order_list = [stored("in_service")];
+    expect(await advanceRepairOrder({}, form({ ...ids, completed_on: "2026-11-01", parts: "" }))).toMatchObject({
+      fieldErrors: { completed_on: "completed_date_before_report", parts: "cost_required", labor: "cost_required" },
+    });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
   it("the database's codes land on their fields, or the form", async () => {
     tableResults.repair_order_list = [stored("in_service")];
     rpcResult = { data: null, error: { code: "P0001", message: "completed_date_before_report" } };

@@ -171,12 +171,29 @@ export function parseRepairFields(
   };
 }
 
-/** The completion form: its day and the two costs in dollars. Codes: required (day), invalid_date, invalid_money, cost_required, out_of_range. */
-export function parseCompletion(input: Input): { ok: true; value: { completed_on: string; parts_cents: number; labor_cents: number } } | { ok: false; fieldErrors: Record<string, string> } {
+/**
+ * The completion form: its day and the two costs in dollars, every field
+ * judged in one pass (ACC-5: the day's rules no longer wait for the costs).
+ * The day: completed_date_required, invalid_date, completed_date_in_future
+ * (after `today`), a day before 1950 (src/lib/format/date-range.ts),
+ * completed_date_before_report (before `reportedOn`): the same rules and
+ * codes as repair_order_advance and status-machine.ts advance, which stay the
+ * backstop. Each cost: cost_required, invalid_money, out_of_range.
+ */
+export function parseCompletion(
+  input: Input,
+  ctx: { today: string; reportedOn: string },
+): { ok: true; value: { completed_on: string; parts_cents: number; labor_cents: number } } | { ok: false; fieldErrors: Record<string, string> } {
   const errors: Record<string, string> = {};
   const day = raw(input, "completed_on");
   if (day === "") errors.completed_on = "completed_date_required";
   else if (!isCalendarDate(day)) errors.completed_on = "invalid_date";
+  else if (day > ctx.today) errors.completed_on = "completed_date_in_future";
+  else {
+    const range = plausibleDateError(day, "happened", ctx.today);
+    if (range) errors.completed_on = range;
+    else if (day < ctx.reportedOn) errors.completed_on = "completed_date_before_report";
+  }
   const cost = (key: string): number => {
     const v = raw(input, key);
     if (v === "") {
