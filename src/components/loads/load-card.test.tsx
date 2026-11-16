@@ -948,9 +948,26 @@ describe("LoadDialogs", () => {
     expect(new FormData(form()).get("truck_id")).toBe("t2");
   });
 
-  it("renders no cancel dialog for a delivered load", async () => {
+  it("a delivered load gets no cancel dialog: a notice says why instead of nothing (OPS-8)", async () => {
     vi.mocked(getLoadDetail).mockResolvedValue(detail({ load: { status: "delivered" } }));
-    expect(await dialogs({ loads: "edit" }, { cancel: "1" })).toBeNull();
+    await dialogs({ loads: "edit" }, { cancel: "1" });
+    const d = screen.getByRole("dialog", { name: /^Cancel load / });
+    expect(d).toHaveTextContent("A delivered load can't be cancelled.");
+    expect(screen.queryByRole("button", { name: "Cancel load" })).toBeNull();
+    expect(within(d).getAllByRole("link", { name: "Close" })[0]).toHaveAttribute("href", `/loads?id=${LOAD_ID}`);
+  });
+
+  it("a cancelled load's crew dialog says why it does not open (OPS-8)", async () => {
+    vi.mocked(getLoadDetail).mockResolvedValue(detail({ load: { status: "cancelled" } }));
+    await dialogs({ loads: "edit" }, { assign: "1" });
+    expect(screen.getByRole("dialog", { name: /^Crew of load / })).toHaveTextContent("This load is cancelled. Its crew can no longer be changed.");
+  });
+
+  it("a card dialog without a load id says the load was not found; a viewer still gets nothing (OPS-8)", async () => {
+    const node = await LoadDialogs({ session: session({ loads: "edit" }), pathname: "/loads", searchParams: { cancel: "1" } });
+    render(<>{node}</>);
+    expect(screen.getByRole("dialog", { name: "Load not found" })).toHaveTextContent("This load was not found.");
+    expect(await LoadDialogs({ session: session({ loads: "view" }), pathname: "/loads", searchParams: { cancel: "1" } })).toBeNull();
   });
 });
 
@@ -1216,15 +1233,19 @@ describe("LoadDialogs: the create and edit dialog (Task 7 slot)", () => {
     expect(getLoadDetail).not.toHaveBeenCalled();
   });
 
-  it("?edit= renders nothing for a viewer, a billed, paid or cancelled load, or another room's id", async () => {
+  it("?edit= renders nothing for a viewer; a billed, paid or cancelled load says why; another room's id is not found like ?id= (OPS-8)", async () => {
     expect(await open({ loads: "view" }, { id: LOAD_ID, edit: LOAD_ID })).toBeNull();
     expect(getLoadDetail).not.toHaveBeenCalled();
     for (const load of [{ status: "delivered", billing_status: "billed" }, { status: "delivered", billing_status: "paid" }, { status: "cancelled" }] as const) {
       vi.mocked(getLoadDetail).mockResolvedValue(detail({ load }));
-      expect(await open({ loads: "edit" }, { id: LOAD_ID, edit: LOAD_ID })).toBeNull();
+      const r = await open({ loads: "edit" }, { id: LOAD_ID, edit: LOAD_ID });
+      expect(screen.getByRole("dialog", { name: /^Edit load / })).toHaveTextContent(/can no longer be edited|can't be edited until/);
+      expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+      r?.unmount();
     }
     vi.mocked(getLoadDetail).mockResolvedValue(null);
-    expect(await open({ loads: "edit" }, { edit: LOAD_ID })).toBeNull();
+    await open({ loads: "edit" }, { edit: LOAD_ID });
+    expect(screen.getByRole("dialog", { name: "Load not found" })).toHaveTextContent("This load was not found. It may have been removed, or it belongs to another company.");
   });
 });
 

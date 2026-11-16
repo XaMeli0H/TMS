@@ -1,3 +1,4 @@
+import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
 import type { ComboOption } from "@/components/ui/combobox";
 import type { OrgSessionContext } from "@/lib/auth/session";
@@ -7,11 +8,13 @@ import { activeFirst, driverOption, unitOption } from "@/lib/loads/pickers";
 import { getLoadDetail, getLoadFormOptions } from "@/lib/loads/queries";
 import { stepReference } from "@/lib/loads/status-machine";
 import type { LoadDetail } from "@/lib/loads/types";
-import { ASSIGN_DRIVER_PARAM, LOAD_DIALOG_PARAMS, loadHref } from "@/lib/loads/urls";
+import { errorMessage } from "@/lib/errors/messages";
+import { ASSIGN_DRIVER_PARAM, dialogParamsToDrop, LOAD_DIALOG_PARAMS, loadHref } from "@/lib/loads/urls";
 import { isUuid } from "@/lib/shell/choices";
 import { withParams } from "@/lib/shell/params";
 import { AssignDialog } from "./assign-dialog";
 import { CancelDialog } from "./cancel-dialog";
+import { DialogNotice } from "./dialog-notice";
 import { LoadFormDialog } from "./load-form-dialog";
 import { StatusDialog, type StatusDialogProps } from "./status-dialog";
 
@@ -28,6 +31,19 @@ function withOneParam(href: string, key: string, value: string): string {
   const u = new URL(href, "https://tms.internal");
   u.searchParams.set(key, value);
   return `${u.pathname}?${u.searchParams.toString()}`;
+}
+
+/**
+ * What a card dialog says instead of opening for a member who may use it but
+ * whose load cannot take it now (QA ops, OPS-8: never silent); null when it opens.
+ */
+export function cardDialogRefusal(which: "cancel" | "assign", l: Pick<LoadDetail["load"], "status" | "billing_status">, offers: Pick<ReturnType<typeof cardOffers>, "cancel" | "assign">): string | null {
+  if (which === "cancel") {
+    if (offers.cancel) return null;
+    return l.status === "cancelled" ? "This load is already cancelled." : "A delivered load can't be cancelled.";
+  }
+  if (offers.assign) return null;
+  return l.status === "cancelled" ? "This load is cancelled. Its crew can no longer be changed." : "This load is billed. Its crew can't be changed until its billing status is reset.";
 }
 
 /** The status dialog's plain props for `detail` (pure; nothing depends on the time of the render). */
@@ -77,6 +93,9 @@ function currentCrew(detail: LoadDetail, lists: { drivers: ComboOption[]; trucks
  */
 export async function LoadDialogs(p: { session: OrgSessionContext; pathname: string; searchParams: SearchParams }): Promise<ReactNode> {
   const { session, pathname, searchParams } = p;
+  // `new` wins over `edit`; the other is dropped from the URL (OPS-8).
+  const drop = dialogParamsToDrop(searchParams);
+  if (drop) redirect(withParams(pathname, searchParams, drop));
   // ── Task 7 slot: the create and edit dialog (`?new=1`, `?edit=<id>`) renders here. ──
   // It checks loads edit itself and renders nothing for a load that cannot be edited; it wins over
   // the card dialogs when the URL names several. Closing removes every dialog parameter.
@@ -91,17 +110,20 @@ export async function LoadDialogs(p: { session: OrgSessionContext; pathname: str
 
   const which: CardDialog | undefined = CARD_DIALOGS.find((k) => first(searchParams[k]) === "1");
   const id = first(searchParams.id);
-  if (!which || !isUuid(id) || !hasModuleAccess(session, "loads", "view")) return null;
+  if (!which || !hasModuleAccess(session, "loads", "view")) return null;
   const can: CardRights = { edit: hasModuleAccess(session, "loads", "edit"), bill: hasModuleAccess(session, "accounting", "edit"), accountingOff: accountingSwitchedOff(session) };
   if (which === "status" ? !can.edit && !can.bill : !can.edit) return null;
+  // Closing removes every dialog parameter, so a URL naming several never reveals the next one.
+  const closeHref = loadHref(pathname, searchParams, Object.fromEntries(LOAD_DIALOG_PARAMS.map((k) => [k, null])));
+  // A card dialog without a load (no `id`) says so; an `id` that names no load of this room has the card's own "not found" (OPS-8).
+  if (id === undefined || id === "") return <DialogNotice title="Load not found" text={errorMessage("load_not_found")} closeHref={closeHref} />;
+  if (!isUuid(id)) return null;
 
   const organizationId = session.organization.id;
   const detail = await getLoadDetail(organizationId, id);
   if (!detail) return null;
   const offers = cardOffers(detail, can);
   const l = detail.load;
-  // Closing removes every dialog parameter, so a URL naming several never reveals the next one.
-  const closeHref = loadHref(pathname, searchParams, Object.fromEntries(LOAD_DIALOG_PARAMS.map((k) => [k, null])));
   const returnTo = withParams(pathname, searchParams, {});
 
   if (which === "status") {
@@ -110,10 +132,12 @@ export async function LoadDialogs(p: { session: OrgSessionContext; pathname: str
     return <StatusDialog key={l.id} {...statusDialogProps(detail, can, session.timezone, { closeHref, returnTo })} />;
   }
   if (which === "cancel") {
-    if (!offers.cancel) return null;
+    const refused = cardDialogRefusal("cancel", l, offers);
+    if (refused) return <DialogNotice title={`Cancel load ${l.load_number}`} text={refused} closeHref={closeHref} />;
     return <CancelDialog key={l.id} loadId={l.id} loadNumber={l.load_number} updatedAt={l.updated_at} closeHref={closeHref} returnTo={returnTo} />;
   }
-  if (!offers.assign) return null;
+  const refused = cardDialogRefusal("assign", l, offers);
+  if (refused) return <DialogNotice title={`Crew of load ${l.load_number}`} text={refused} closeHref={closeHref} />;
   // The load itself is not "another load" its crew is on (fix wave D).
   const options = await getLoadFormOptions(organizationId, l.id);
   // The load's own crew stays choosable whatever its papers say now (an unchanged crew is never judged).

@@ -3,7 +3,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { cx } from "@/components/ui/cx";
 import { Pill } from "@/components/ui/pill";
 import { StatusDot } from "@/components/ui/status-dot";
-import type { AssigningState } from "@/lib/planner/assigning";
+import { ASSIGNING_MISSING_TEXT, type AssigningState } from "@/lib/planner/assigning";
 import { BOARD_MIN_PX, MIN_BAR_PX, NAME_COL_PX } from "@/lib/planner/bar-face";
 import type { BarTone, PlannerBar, PlannerBoard, PlannerRow, UnassignedLoad } from "@/lib/planner/board";
 import { plannerLegend } from "@/lib/planner/legend";
@@ -36,6 +36,8 @@ const SMALL_LINK = "rounded-small border border-line bg-raised px-2 py-0.5 text-
 export interface PlannerAssign {
   /** The Assign link of each unassigned load, by id. */
   startHrefFor: Record<string, string>;
+  /** `?assigning=` names no load of this week's board: the notice's Close (the URL without it), else null or absent (OPS-8). */
+  missingHref?: string | null;
   /** The load being placed (`?assigning=`), or null. */
   current: {
     state: AssigningState;
@@ -93,6 +95,16 @@ export function PlannerScreen(p: {
         </div>
         <Legend />
         {placing ? <AssigningBanner state={placing.state} cancelHref={placing.cancelHref} escape={placing.escape} /> : null}
+        {assign?.missingHref ? (
+          <div data-planner-assigning-missing className="flex flex-wrap items-center gap-3 rounded-[10px] border border-line bg-raised px-3.5 py-2">
+            <p role="status" className="m-0 min-w-0 flex-1">
+              {ASSIGNING_MISSING_TEXT}
+            </p>
+            <Link href={assign.missingHref} scroll={false} className={SMALL_LINK}>
+              Close
+            </Link>
+          </div>
+        ) : null}
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_280px] gap-3">
           <Board board={board} week={week} hrefFor={p.hrefFor} selectedId={p.selectedId} placing={placing} />
           <Unassigned loads={board.unassigned} hrefFor={p.hrefFor} selectedId={p.selectedId} startHrefFor={assign?.startHrefFor ?? null} placingId={placing?.state.loadId ?? null} />

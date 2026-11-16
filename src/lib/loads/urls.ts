@@ -25,3 +25,13 @@ export function afterActionHref(returnTo: unknown, loadId: string): string {
   u.searchParams.set("id", loadId);
   return `${u.pathname}?${u.searchParams.toString()}`;
 }
+
+/**
+ * The parameters a load URL must lose before it renders (QA ops, OPS-8):
+ * `edit` beside `new=1` (the create dialog wins); null when there is nothing
+ * to drop. An empty `edit` is no edit and is left alone.
+ */
+export function dialogParamsToDrop(params: Record<string, string | string[] | undefined>): Record<string, null> | null {
+  const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+  return one(params.new) === "1" && (one(params.edit) ?? "") !== "" ? { edit: null } : null;
+}

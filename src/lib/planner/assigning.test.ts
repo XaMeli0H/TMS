@@ -78,22 +78,30 @@ describe("readAssigning", () => {
     expect(readAssigning({ value: "9", canEdit: true, board, loads: LOADS })).toEqual({
       assigning: { loadId: "9", loadNumber: "2611-00009", route: "Chicago, IL → Columbus, OH", pickup: "Thu 11/19 06:00", busyDriverIds: ["a", "e"] },
       drop: false,
+      missing: false,
     });
   });
 
   it("is nothing to drop without a value", () => {
-    expect(readAssigning({ value: undefined, canEdit: true, board, loads: LOADS })).toEqual({ assigning: null, drop: false });
-    expect(readAssigning({ value: undefined, canEdit: false, board, loads: LOADS })).toEqual({ assigning: null, drop: false });
+    expect(readAssigning({ value: undefined, canEdit: true, board, loads: LOADS })).toEqual({ assigning: null, drop: false, missing: false });
+    expect(readAssigning({ value: undefined, canEdit: false, board, loads: LOADS })).toEqual({ assigning: null, drop: false, missing: false });
   });
 
-  it("drops a stale or foreign value: an assigned load, a cancelled one, an unknown id, garbage", () => {
-    for (const value of ["1", "4", "00000000-0000-4000-8000-000000000000", "", "x'; drop"]) {
-      expect(readAssigning({ value, canEdit: true, board, loads: LOADS }), value).toEqual({ assigning: null, drop: true });
+  it("drops a stale value quietly: a load of the board assigned since, a cancelled one, an empty value", () => {
+    for (const value of ["1", "4", ""]) {
+      expect(readAssigning({ value, canEdit: true, board, loads: LOADS }), value).toEqual({ assigning: null, drop: true, missing: false });
+    }
+  });
+
+  it("an id that names no load of this week's board is missing, not silent (OPS-8): unknown, foreign, garbage alike", () => {
+    for (const value of ["00000000-0000-4000-8000-000000000000", "x'; drop"]) {
+      expect(readAssigning({ value, canEdit: true, board, loads: LOADS }), value).toEqual({ assigning: null, drop: false, missing: true });
     }
   });
 
   it("drops it for a member who may only view loads", () => {
-    expect(readAssigning({ value: "9", canEdit: false, board, loads: LOADS })).toEqual({ assigning: null, drop: true });
+    expect(readAssigning({ value: "9", canEdit: false, board, loads: LOADS })).toEqual({ assigning: null, drop: true, missing: false });
+    expect(readAssigning({ value: "00000000-0000-4000-8000-000000000000", canEdit: false, board, loads: LOADS })).toEqual({ assigning: null, drop: true, missing: false });
   });
 });
 

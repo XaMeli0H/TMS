@@ -43,7 +43,9 @@ const CLOSE_DIALOGS = Object.fromEntries(LOAD_DIALOG_PARAMS.map((k) => [k, null]
  * preselected (`?id=<load>&assign=1&assign_driver=<driver>`), so the write is
  * assignLoad as everywhere. A value that names no unassigned load of this
  * room and week (assigned since: the dialog's success lands here), or without
- * the edit right, is removed from the URL by a redirect.
+ * the edit right, is removed from the URL by a redirect; one that names no
+ * load read for the week (unknown, another room's, malformed, another week's)
+ * gets a notice on the board instead (OPS-8).
  */
 export default async function PlannerPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const s = await requireModule("dispatch");
@@ -63,7 +65,7 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
   const data = await getPlannerData(organizationId, week.boundaries);
   const board = buildBoard({ drivers: data.drivers, loads: data.loads, boundaries: week.boundaries, tz: s.timezone, now });
   const canEdit = hasModuleAccess(s, "loads", "edit");
-  const { assigning, drop } = readAssigning({ value: first(sp[ASSIGNING_PARAM]), canEdit, board, loads: data.loads });
+  const { assigning, drop, missing } = readAssigning({ value: first(sp[ASSIGNING_PARAM]), canEdit, board, loads: data.loads });
   if (drop) redirect(withParams(PATHNAME, sp, { [ASSIGNING_PARAM]: null }));
 
   const ids = [...board.rows.flatMap((r) => [...r.bars.map((b) => b.loadId), ...r.undated.map((c) => c.loadId)]), ...board.unassigned.map((u) => u.loadId)];
@@ -88,6 +90,8 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
   const assign: PlannerAssign | null = canEdit
     ? {
         startHrefFor: Object.fromEntries(board.unassigned.map((u) => [u.loadId, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: null, [ASSIGNING_PARAM]: u.loadId })])),
+        // An `?assigning=` that names no load of this week's board says so (OPS-8); Close removes it.
+        missingHref: missing ? withParams(PATHNAME, sp, { [ASSIGNING_PARAM]: null }) : null,
         current: assigning
           ? {
               state: assigning,
