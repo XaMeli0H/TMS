@@ -175,6 +175,13 @@ export async function saveTelematicsConnection(_prev: FormState, form: FormData)
   if (!read.ok) return { error: "save_failed", values };
   const current = read.row;
 
+  // Turning the automatic import on creates trucks without anyone pressing "Add trucks", so it needs the same
+  // right as that button (trucks: edit) on top of admin: edit. Leaving it on, or turning it off, does not.
+  // The database trigger guard_telematics_auto_import (migration 0017) refuses the same change.
+  if (autoImport && current?.auto_import !== true && !hasModuleAccess(s, "trucks", "edit")) {
+    return { fieldErrors: { auto_import: "auto_import_needs_trucks_edit" }, values };
+  }
+
   // 1. The row: insert the first one, else the guarded update (a token-only save
   //    writes the row too, so a second tab's change is caught before the token).
   let row: Written;

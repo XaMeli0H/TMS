@@ -181,6 +181,11 @@ export function ConnectionForm({ provider, region, isEnabled, autoImport = false
           <div className="flex flex-col gap-1">
             <Checkbox name="auto_import" label="Add new vehicles automatically" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
             <p className="m-0 text-secondary text-muted">New vehicles from the provider become trucks within about 15 minutes. Vehicles removed there stay here.</p>
+            {fe.auto_import ? (
+              <p role="alert" className="m-0 text-secondary text-bad">
+                {errorMessage(fe.auto_import)}
+              </p>
+            ) : null}
           </div>
         ) : null}
         {prov === "samsara" && autoImportStatus ? (

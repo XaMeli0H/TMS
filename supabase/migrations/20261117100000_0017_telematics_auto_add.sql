@@ -43,6 +43,32 @@ grant select (auto_import, auto_import_checked_at, auto_import_added, auto_impor
 grant insert (auto_import) on table public.telematics_connections to authenticated;
 grant update (auto_import) on table public.telematics_connections to authenticated;
 
+-- Turning the automatic import on makes the sweep create trucks, so a signed-in
+-- user may do it only with trucks: edit in that room, the right the "Add trucks"
+-- button needs (admin: edit alone edits the rest of the connection). Leaving it
+-- on, turning it off, and the service role (no signed-in user) are not checked.
+create or replace function public.guard_telematics_auto_import()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if new.auto_import
+     and (tg_op = 'INSERT' or old.auto_import is distinct from new.auto_import)
+     and public.verified_uid() is not null
+     and not (new.organization_id in (select public.edit_org_ids('trucks'))) then
+    raise exception 'auto_import_needs_trucks_edit' using errcode = '42501';
+  end if;
+  return new;
+end;
+$$;
+revoke all on function public.guard_telematics_auto_import() from public, anon, authenticated;
+
+create trigger telematics_connections_guard_auto_import
+  before insert or update of auto_import on public.telematics_connections
+  for each row execute function public.guard_telematics_auto_import();
+
 -- ── 2. The live view: the truck's plate ─────────────────────────────────────
 -- The body of 0009 unchanged, plate_number appended. Its grants stay (create or
 -- replace keeps them); they are stated again below for clarity.
