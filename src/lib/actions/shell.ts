@@ -6,13 +6,14 @@ import { redirect } from "next/navigation";
 import { ActionError } from "@/lib/actions/action-error";
 import { COOKIE } from "@/lib/auth/cookies";
 import { requireSession } from "@/lib/auth/guards";
+import { latestReleaseId } from "@/lib/releases/notes";
 import { cleanName, isThemeChoice, parseNavMode, parseTimezoneChoice, roomVerdict } from "@/lib/shell/choices";
 import { cookieOptions, writeActiveRoomCookie } from "@/lib/shell/cookie-options";
 import { createClient } from "@/lib/supabase/server";
 import type { ThemeChoice } from "@/lib/theme/theme";
 
 // Shell preferences of the signed-in user: active room, sidebar mode, theme,
-// the profile name and the personal time zone. Personal preferences, not room data: they run under
+// the profile name, the personal time zone, and the release notes they marked as read. Personal preferences, not room data: they run under
 // requireSession and are not audited (AGENTS.md).
 
 const MAX_NAME = 120;
@@ -82,6 +83,26 @@ export async function setTimezone(choice: string | null): Promise<void> {
 export async function syncThemeCookie(): Promise<void> {
   const s = await requireSession();
   (await cookies()).set(COOKIE.theme, s.profile.theme, cookieOptions(false));
+}
+
+export type ReleasesReadState = { error?: string; saved?: boolean } | undefined;
+
+/**
+ * "Mark as read" of the What's new dialog: stores the newest release id in the
+ * user's own profile. Takes nothing from the client: the id is always
+ * latestReleaseId() of this build. Nothing is
+ * revalidated: the dialog closes itself, and the next page load reads the
+ * stored id.
+ */
+export async function markReleasesRead(): Promise<ReleasesReadState> {
+  const s = await requireSession();
+  const supabase = await createClient();
+  const { data, error } = await supabase.from("profiles").update({ release_seen: latestReleaseId() }).eq("id", s.userId).select("id");
+  if (error || !data || data.length !== 1) {
+    console.error("[shell] release notes save failed:", error?.message ?? "no row updated");
+    return { error: "We could not save that. Try again." };
+  }
+  return { saved: true };
 }
 
 /** Profile form on /settings/profile: the user's own full name. */

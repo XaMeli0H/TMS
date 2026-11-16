@@ -27,6 +27,8 @@ export type Profile = {
   theme: ThemeChoice;
   /** The person's own zone for event times (migration 0020); null = follow the active room's. One of US_TIMEZONES. */
   timezone: string | null;
+  /** Id of the newest release the person marked as read (src/lib/releases/notes.ts); null: never (migration 0019). */
+  release_seen: string | null;
   created_at: string;
   updated_at: string;
 };

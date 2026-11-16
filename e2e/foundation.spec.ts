@@ -6,6 +6,7 @@
 // main path runs as the dispatcher, an ordinary employee: what he has no
 // right to must be neither shown nor reachable, and never a server error.
 import { expect, test } from "@playwright/test";
+import { RELEASES } from "../src/lib/releases/notes";
 import { DEFAULT_ENABLED_MODULES } from "../src/lib/rights/modules";
 import {
   alertWith,
@@ -21,6 +22,7 @@ import {
   PASSWORD,
   PROFILE,
   readOneTimeLink,
+  releaseNotesState,
   settingsTabs,
   sidebarGroups,
   signIn,
@@ -293,6 +295,39 @@ test.describe("team", () => {
     const row = await teamRow(page, email);
     await expect(row).toContainText("Active");
     await expect(row).not.toContainText("Invited");
+  });
+
+  test("a new member sees What's new after the first sign-in; Mark as read keeps it away after a reload; Settings › Profile lists it", async ({ page, browser }) => {
+    test.slow();
+    test.setTimeout(240_000);
+    await signIn(page, "owner");
+    const email = uniqueEmail("whats.new");
+    const name = `Reader ${unique("rd").slice(-4)}`;
+    const link = await inviteWithViewOnLoads(page, email, name);
+    const person = await freshPage(browser);
+    const health = watchPage(person);
+    await walkInviteLink(person, link, `${unique("pw")}-Reader`, { keepReleaseNotes: true });
+
+    // Only the latest release for someone who never read any.
+    expect(await releaseNotesState(person)).toBe("open");
+    const dialog = person.getByRole("dialog", { name: "What's new" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("heading", { level: 3, name: RELEASES[0].title })).toBeVisible();
+    await expect(dialog.getByRole("listitem")).toHaveText([...RELEASES[0].items]);
+    await dialog.getByRole("button", { name: "Mark as read" }).click();
+    await expect(dialog).toHaveCount(0);
+
+    await person.reload();
+    expect(await releaseNotesState(person)).toBe("absent");
+    await expect(person.getByRole("dialog", { name: "What's new" })).toHaveCount(0);
+
+    // Still there to read again.
+    await person.goto(PROFILE);
+    expect(await releaseNotesState(person)).toBe("absent");
+    const section = person.locator("section").filter({ has: person.getByRole("heading", { level: 2, name: "What's new" }) });
+    await expect(section.getByRole("heading", { level: 3, name: RELEASES[0].title })).toBeVisible();
+    health.expectClean();
+    await person.context().close();
   });
 });
 

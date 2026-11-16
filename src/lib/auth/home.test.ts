@@ -31,7 +31,7 @@ function member(orgId: string, access: ModuleAccess = {}, isOwner = false): Orga
   };
 }
 
-const profile: Profile = { id: "u1", full_name: "Test User", theme: "system", timezone: null, created_at: "", updated_at: "" };
+const profile: Profile = { id: "u1", full_name: "Test User", theme: "system", timezone: null, release_seen: null, created_at: "", updated_at: "" };
 
 function sessionWith(p: Partial<SessionContext> & Pick<SessionContext, "memberships" | "isPlatformAdmin">): SessionContext {
   const first = p.memberships[0] ?? null;

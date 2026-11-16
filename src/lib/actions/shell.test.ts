@@ -2,6 +2,7 @@
 // it asks Next to re-render the layout (form and sidebar show the saved name).
 const revalidatePath = vi.fn();
 const update = vi.fn();
+const eq = vi.fn();
 let updateResult: { data: { id: string }[] | null; error: { message: string } | null } = { data: [{ id: "u1" }], error: null };
 
 vi.mock("next/cache", () => ({ revalidatePath: (...a: unknown[]) => revalidatePath(...a) }));
@@ -13,13 +14,19 @@ vi.mock("@/lib/supabase/server", () => ({
     from: () => ({
       update: (row: unknown) => {
         update(row);
-        return { eq: () => ({ select: async () => updateResult }) };
+        return {
+          eq: (...a: unknown[]) => {
+            eq(...a);
+            return { select: async () => updateResult };
+          },
+        };
       },
     }),
   }),
 }));
 
-import { setTimezone, updateProfile } from "./shell";
+import { latestReleaseId } from "@/lib/releases/notes";
+import { markReleasesRead, setTimezone, updateProfile } from "./shell";
 
 const form = (name: string) => {
   const f = new FormData();
@@ -30,6 +37,7 @@ const form = (name: string) => {
 beforeEach(() => {
   revalidatePath.mockClear();
   update.mockClear();
+  eq.mockClear();
   updateResult = { data: [{ id: "u1" }], error: null };
 });
 
@@ -77,5 +85,25 @@ describe("setTimezone", () => {
     updateResult = { data: [], error: null };
     await expect(setTimezone("America/Denver")).rejects.toMatchObject({ digest: "save_failed" });
     expect(revalidatePath).not.toHaveBeenCalled();
+  });
+});
+
+describe("markReleasesRead", () => {
+  it("takes nothing from the client, stores the newest release id in the user's own row, and revalidates nothing", async () => {
+    expect(markReleasesRead.length).toBe(0);
+    await expect(markReleasesRead()).resolves.toEqual({ saved: true });
+    expect(update).toHaveBeenCalledWith({ release_seen: latestReleaseId() });
+    expect(eq).toHaveBeenCalledWith("id", "u1");
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("says so when no row was updated", async () => {
+    updateResult = { data: [], error: null };
+    expect(await markReleasesRead()).toEqual({ error: "We could not save that. Try again." });
+  });
+
+  it("says so when the update fails", async () => {
+    updateResult = { data: null, error: { message: "boom" } };
+    expect(await markReleasesRead()).toEqual({ error: "We could not save that. Try again." });
   });
 });

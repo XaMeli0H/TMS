@@ -80,6 +80,11 @@ export const CASES = [
     custom: prefsCase,
   },
   {
+    table: "profiles (release_seen)",
+    module: null,
+    custom: releaseSeenCase,
+  },
+  {
     table: "login_attempts",
     module: null,
     custom: loginAttemptsCase,
@@ -906,6 +911,63 @@ async function auditFeedChecks(ctx) {
   } finally {
     await setMemberAAccess(ctx, {});
   }
+}
+
+// Migration 0019: profiles.release_seen, the newest release a person marked as
+// read. Protected as full_name and theme: a column grant plus the own-row
+// "profiles update" policy. memberA writes it; nobody writes anyone else's.
+async function releaseSeenCase(ctx) {
+  const { svc, anon, u, check } = ctx;
+  const { denied, count, none } = ctx.expect;
+  const T = "profiles";
+  const seen = async (id) => {
+    const { data, error } = await svc.from(T).select("release_seen, full_name, created_at").eq("id", id).single();
+    if (error) throw new Error(error.message);
+    return data;
+  };
+  const ownerBefore = await seen(u.ownerA.id);
+
+  await check("member sets own release_seen", async () => {
+    count(await u.memberA.db.from(T).update({ release_seen: "2026-11-17.1" }, { count: "exact" }).eq("id", u.memberA.id), 1);
+    const now = await seen(u.memberA.id);
+    if (now.release_seen !== "2026-11-17.1") throw new Error(`release_seen is ${now.release_seen}`);
+  });
+  await check("member clears own release_seen", async () =>
+    count(await u.memberA.db.from(T).update({ release_seen: null }, { count: "exact" }).eq("id", u.memberA.id), 1));
+  await check("a value that is not a release id is refused by the check", async () => {
+    for (const bad of ["", "latest", "2026-11-17", "2026-11-17.1234", "2026-11-17.1 ", "x".repeat(200)]) {
+      denied(await u.memberA.db.from(T).update({ release_seen: bad }).eq("id", u.memberA.id), ["23514"]);
+    }
+  });
+  await check("member cannot set a roommate's release_seen", async () => {
+    count(await u.memberA.db.from(T).update({ release_seen: "2099-01-01.1" }, { count: "exact" }).eq("id", u.ownerA.id), 0);
+    if ((await seen(u.ownerA.id)).release_seen !== ownerBefore.release_seen) throw new Error("owner's release_seen changed");
+  });
+  await check("owner of the room cannot set a member's release_seen", async () => {
+    count(await u.ownerA.db.from(T).update({ release_seen: "2099-01-01.1" }, { count: "exact" }).eq("id", u.memberA.id), 0);
+    if ((await seen(u.memberA.id)).release_seen !== null) throw new Error("member's release_seen changed");
+  });
+  await check("owner B cannot set release_seen in room A", async () =>
+    count(await u.ownerB.db.from(T).update({ release_seen: "2099-01-01.1" }, { count: "exact" }).eq("id", u.memberA.id), 0));
+  await check("platform admin cannot set another user's release_seen", async () => {
+    count(await u.platform.db.from(T).update({ release_seen: "2099-01-01.1" }, { count: "exact" }).eq("id", u.memberA.id), 0);
+    if ((await seen(u.memberA.id)).release_seen !== null) throw new Error("member's release_seen changed");
+  });
+  await check("release_seen does not open the other columns: id and timestamps stay closed", async () => {
+    const before = await seen(u.memberA.id);
+    denied(await u.memberA.db.from(T).update({ release_seen: "2026-11-17.1", id: u.ownerA.id }).eq("id", u.memberA.id));
+    denied(await u.memberA.db.from(T).update({ release_seen: "2026-11-17.1", created_at: "2000-01-01T00:00:00Z" }).eq("id", u.memberA.id));
+    const after = await seen(u.memberA.id);
+    if (after.release_seen !== before.release_seen || after.created_at !== before.created_at) throw new Error("profile changed by a refused update");
+  });
+  await check("member cannot insert a profile with release_seen", async () =>
+    denied(await u.memberA.db.from(T).insert({ id: u.memberA.id, release_seen: "2026-11-17.1" })));
+  await check("anon cannot set release_seen", async () => {
+    const res = await anon.from(T).update({ release_seen: "2099-01-01.1" }, { count: "exact" }).eq("id", u.memberA.id);
+    if (!res.error && res.count !== 0) throw new Error(`anon updated ${res.count} rows`);
+    if ((await seen(u.memberA.id)).release_seen !== null) throw new Error("member's release_seen changed");
+  });
+  await check("anon reads nothing", async () => none(await anon.from(T).select("release_seen")));
 }
 
 async function prefsCase(ctx) {
