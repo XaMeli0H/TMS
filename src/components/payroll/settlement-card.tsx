@@ -6,15 +6,15 @@ import { buttonClass } from "@/components/ui/button";
 import { formatDate, formatDayTime } from "@/lib/format/datetime";
 import { driverPaymentMethodLabel, payMethodLabel } from "@/lib/payroll/model";
 import { settlementSheetHref } from "@/lib/payroll/screen";
-import { groupLines, lineFormula, lineTitle, signedCents } from "@/lib/payroll/sheet";
+import { groupLines, lineDetail, lineFormula, lineTitle, signedCents, type ShownLine } from "@/lib/payroll/sheet";
 import { isEditable } from "@/lib/payroll/status-machine";
 import { weekLabel } from "@/lib/payroll/week";
-import type { PayrollLoadOption, SettlementLine, SettlementListRow } from "@/types/database";
+import type { PayrollLoadOption, SettlementListRow } from "@/types/database";
 import { SettlementStatusPill } from "./payroll-screen";
 import { RemoveItemButton, SettlementActions } from "./settlement-actions";
 
 /** One line: its name (the load's number links to the load's card for a loads viewer), its route or formula, its amount. */
-function LineRow({ l, loadHref, remove }: { l: SettlementLine; loadHref: string | null; remove: ReactNode }) {
+function LineRow({ l, loadHref, remove }: { l: ShownLine; loadHref: string | null; remove: ReactNode }) {
   const title = lineTitle(l);
   const formula = lineFormula(l);
   return (
@@ -35,13 +35,13 @@ function LineRow({ l, loadHref, remove }: { l: SettlementLine; loadHref: string 
         <span className="num whitespace-nowrap">{signedCents(l.amount_cents)}</span>
         {remove}
       </span>
-      {l.route ? <span className="truncate text-secondary text-text2">{[l.route, l.delivered_on ? formatDate(l.delivered_on) : null].filter(Boolean).join(" · ")}</span> : null}
+      {lineDetail(l) ? <span className="truncate text-secondary text-text2">{lineDetail(l)}</span> : null}
       {formula ? <span className="num text-secondary text-muted">{formula}</span> : null}
     </li>
   );
 }
 
-function Lines({ label, lines, render }: { label: string; lines: SettlementLine[]; render: (l: SettlementLine) => ReactNode }) {
+function Lines({ label, lines, render }: { label: string; lines: ShownLine[]; render: (l: ShownLine) => ReactNode }) {
   return (
     <ul aria-label={label} className="m-0 flex list-none flex-col gap-2 p-0">
       {lines.map((l) => render(l))}
@@ -69,7 +69,7 @@ export function SettlementCard({
   tz,
 }: {
   s: SettlementListRow;
-  lines: SettlementLine[];
+  lines: ShownLine[];
   loads: PayrollLoadOption[];
   canEdit: boolean;
   canSeeLoads: boolean;
@@ -79,7 +79,7 @@ export function SettlementCard({
 }) {
   const g = groupLines(lines);
   const draft = isEditable(s.status) && canEdit;
-  const loadHref = (l: SettlementLine) => (canSeeLoads && l.load_id ? `/loads?tab=all&id=${l.load_id}` : null);
+  const loadHref = (l: ShownLine) => (canSeeLoads && l.load_id ? `/loads?tab=all&id=${l.load_id}` : null);
   return (
     <DetailPanel
       key={s.id}

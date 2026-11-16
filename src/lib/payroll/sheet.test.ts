@@ -1,6 +1,6 @@
 import type { SettlementLine } from "@/types/database";
 import { payrollErrorCode, shownPayrollCode } from "./db-errors";
-import { groupLines, lineFormula, lineTitle, signedCents } from "./sheet";
+import { groupLines, lineDetail, lineFormula, lineTitle, signedCents } from "./sheet";
 
 const line = (x: Partial<SettlementLine>): SettlementLine => ({
   id: "l",
@@ -58,5 +58,27 @@ describe("payroll database codes", () => {
     expect(payrollErrorCode({ code: "08006", message: "x" })).toBeNull();
     expect(shownPayrollCode("paid_date_invalid")).toBe("settlement_paid_date_invalid");
     expect(shownPayrollCode("not_draft")).toBe("not_draft");
+  });
+});
+
+describe("lineDetail (QA MON-3: a one-off amount shows its day)", () => {
+  it("a load's route and delivery day; an amount's own day; nothing for escrow", () => {
+    expect(lineDetail({ route: "Peoria, IL → Omaha, NE", delivered_on: "2026-11-12", item_on: null })).toBe("Peoria, IL → Omaha, NE · Nov 12, 2026");
+    expect(lineDetail({ route: null, delivered_on: null, item_on: "2026-11-09" })).toBe("Nov 9, 2026");
+    expect(lineDetail({ route: null, delivered_on: null, item_on: null })).toBe("");
+    expect(lineDetail({ route: null, delivered_on: null })).toBe("");
+  });
+
+  it("a negative amount and balance use the minus sign, as everywhere (QA MON-2)", () => {
+    expect(signedCents(-5000)).toBe("−$50.00");
+    expect(lineFormula({ kind: "escrow", quantity: null, rate_cents: null, pay_percent: null, base_cents: -5000, description: null })).toBe("Balance before −$50.00");
+  });
+});
+
+describe("payroll codes of migration 0024", () => {
+  it("land on their fields", () => {
+    expect(payrollErrorCode({ code: "P0001", message: "escrow_refund_over_balance" })).toBe("escrow_refund_over_balance");
+    expect(payrollErrorCode({ code: "P0001", message: "item_date_out_of_window" })).toBe("item_date_out_of_window");
+    expect(shownPayrollCode("escrow_refund_over_balance")).toBe("escrow_refund_over_balance");
   });
 });

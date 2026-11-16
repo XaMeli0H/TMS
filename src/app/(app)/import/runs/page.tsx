@@ -23,8 +23,8 @@ export default async function ImportRunsPage({ searchParams }: { searchParams: P
   const sections = importSectionsFor(s);
   if (sections.length === 0) notFound();
   const sp = await searchParams;
-  const page = typeof sp.page === "string" && /^\d{1,5}$/.test(sp.page) ? Math.max(1, Number(sp.page)) : 1;
-  const { rows, total } = await listImportRuns(s.organization.id, sections, page);
+  const requested = typeof sp.page === "string" && /^\d{1,5}$/.test(sp.page) ? Math.max(1, Number(sp.page)) : 1;
+  const { rows, total, page } = await listImportRuns(s.organization.id, sections, requested);
   return (
     <>
       <TopBar title="Import" />

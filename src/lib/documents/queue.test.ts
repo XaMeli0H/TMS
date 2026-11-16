@@ -4,7 +4,7 @@
 const ROOM = "11111111-1111-4111-8111-111111111111";
 const LOAD = "55555555-5555-4555-8555-555555555555";
 const calls: { table: string; method: string; args: unknown[] }[] = [];
-let docResults: { data: unknown[]; count: number }[] = [];
+let docResults: { data: unknown[] | null; count: number | null; error?: { code: string; message: string } }[] = [];
 let loadRows: unknown[] = [];
 
 function builder(table: string) {
@@ -16,7 +16,7 @@ function builder(table: string) {
     };
   }
   b.then = (ok: (r: unknown) => unknown) => {
-    const r = table === "load_document_list" ? { ...(docResults.shift() ?? { data: [], count: 0 }), error: null } : { data: loadRows, error: null };
+    const r = table === "load_document_list" ? { error: null, ...(docResults.shift() ?? { data: [], count: 0 }) } : { data: loadRows, error: null };
     return Promise.resolve(r).then(ok);
   };
   return b;
@@ -71,11 +71,22 @@ describe("getPendingDocuments", () => {
   });
 
   it("a page past the end reads the last page", async () => {
-    docResults = [{ data: [], count: 60 }, { data: [doc("d51")], count: 60 }];
+    docResults = [{ data: [], count: 60 }, { data: [doc("d1")], count: 60 }, { data: [doc("d51")], count: 60 }];
     const r = await getPendingDocuments(ROOM, 9);
     const ranges = calls.filter((c) => c.method === "range").map((c) => c.args);
-    expect(ranges).toEqual([[400, 449], [50, 99]]);
+    expect(ranges).toEqual([[400, 449], [0, 49], [50, 99]]);
     expect(r.page).toBe(2);
+  });
+
+  it("an offset PostgREST refuses (416, PGRST103) reads the last page instead of failing (QA MON-1)", async () => {
+    docResults = [
+      { data: null, count: null, error: { code: "PGRST103", message: "Requested range not satisfiable" } },
+      { data: [doc("d1")], count: 60 },
+      { data: [doc("d51")], count: 60 },
+    ];
+    const r = await getPendingDocuments(ROOM, 99);
+    expect(r).toMatchObject({ page: 2, total: 60, pageCount: 2 });
+    expect(r.rows.map((x) => x.id)).toEqual(["d51"]);
   });
 });
 

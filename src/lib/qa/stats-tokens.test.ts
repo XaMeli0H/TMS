@@ -48,3 +48,12 @@ describe("stats series tokens", () => {
     for (const t of [light, dark]) expect(new Set(NAMES.map((n) => t[n].toLowerCase())).size).toBe(NAMES.length);
   });
 });
+
+describe("last week's tints (QA MON-10)", () => {
+  it("each series has a tint: the series mixed with the theme's page colour, mapped for Tailwind", () => {
+    for (const n of NAMES) {
+      expect(stats).toContain(`--${n}-tint:color-mix(in srgb, var(--${n}) 45%, var(--bg));`);
+      expect(stats).toContain(`--color-${n}-tint: var(--${n}-tint);`);
+    }
+  });
+});

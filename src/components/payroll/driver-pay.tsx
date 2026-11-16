@@ -80,7 +80,7 @@ async function PaySection({ driver, c, archived }: { driver: PayDriver; c: Ctx; 
                 <span className="min-w-0 flex-1 truncate text-text2" title={i.note ?? undefined}>
                   {[payItemKindLabel(i.kind), formatDate(i.item_on), i.load_number].filter(Boolean).join(" · ")}
                 </span>
-                <span className="num whitespace-nowrap">{`${isDeductionKind(i.kind) ? "−" : ""}${formatCents(i.amount_cents)}`}</span>
+                <span className="num whitespace-nowrap">{formatCents(isDeductionKind(i.kind) ? -i.amount_cents : i.amount_cents)}</span>
                 {canEdit ? <ArchiveItemButton id={i.id} updatedAt={i.updated_at} label={payItemKindLabel(i.kind)} /> : null}
               </li>
             ))}

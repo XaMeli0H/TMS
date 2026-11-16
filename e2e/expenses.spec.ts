@@ -90,6 +90,13 @@ test("an expense added on the Expenses tab is in the list and in its totals, is 
   await add.getByLabel("Date").fill("2099-01-01");
   await add.getByRole("button", { name: "Save" }).click();
   await expect(add.getByText("The date can't be after today.")).toBeVisible();
+  // QA MON-3, MON-6: a day more than 5 years back, and gallons or an amount of zero, each say so.
+  await add.getByLabel("Date").fill("1900-01-01");
+  await add.getByLabel("Gallons").fill("0");
+  await add.getByRole("button", { name: "Save" }).click();
+  await expect(add.getByText(/^Enter a date from [A-Z][a-z]{2} \d{1,2}, \d{4} to [A-Z][a-z]{2} \d{1,2}, \d{4}\.$/)).toBeVisible();
+  await expect(add.getByText("Enter an amount greater than zero.")).toBeVisible();
+  await add.getByLabel("Gallons").fill("118.25");
   await add.getByLabel("Date").fill(today);
   await add.getByLabel("State").selectOption("IL");
   await add.getByRole("button", { name: "Save" }).click();
@@ -105,6 +112,9 @@ test("an expense added on the Expenses tab is in the list and in its totals, is 
   expect(after.count).toBe(before.count + 1);
   expect(after.cents).toBe(before.cents + 41235);
   expect(after.cents).toBe(await amountColumn(page));
+  // Fuel's gallons beside fuel's own price; DEF's gallons, when any, apart.
+  await expect(totals(page)).toContainText(/ gal fuel · \$[\d,.]+\/gal/);
+  await expect(totals(page)).not.toContainText("/gal fuel");
 
   // The export is the filtered list.
   const href = await page.getByRole("link", { name: "Export" }).getAttribute("href");

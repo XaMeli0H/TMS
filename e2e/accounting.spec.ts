@@ -366,6 +366,9 @@ test("Ready to bill without an accepted POD is refused, and goes through with th
     await expect(billing(page).getByText("Add the rate confirmation, BOL and POD before invoicing.")).toBeVisible();
     const accounting = await accountingRows(page, "ready", OVERRIDE_LOAD);
     await expect(accounting.getByRole("list", { name: /^Documents of / }).getByRole("listitem")).toHaveText(["No rate confirmation", "No BOL", "No POD"]);
+    // The list says so before any click: Create invoice is off, with the papers it needs (the card still offers it and the database refuses).
+    await expect(accounting.getByRole("button", { name: "Create invoice" })).toBeDisabled();
+    await expect(accounting.getByText("Add the rate confirmation, BOL and POD before invoicing.")).toBeVisible();
     await page.goto(url);
     await billing(page).getByRole("button", { name: "Create invoice" }).click();
     await billing(page).getByRole("form", { name: /^Create invoice for / }).getByRole("button", { name: "Create invoice" }).click();
@@ -392,6 +395,30 @@ test("accounting (view only) sees the screen and the invoices without any action
   await expect(tabs).toHaveText([/^Ready to bill\d+$/, /^Billed\d+$/, /^Paid\d+$/, /^Void\d+$/, "Expenses"]);
   await expect(rows(page).first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Create invoice" })).toHaveCount(0);
+  // QA MON-1: a page past the end shows the last page, never an error.
+  for (const url of ["/accounting?page=99", "/accounting?tab=billed&page=2", "/accounting?tab=void&page=999999", "/accounting/expenses?page=99"]) {
+    await page.goto(url);
+    await expect(page.getByRole("heading", { level: 1, name: "Accounting" })).toBeVisible();
+    await expect(page.getByText("Something went wrong")).toHaveCount(0);
+  }
+  // QA MON-5: "_" and "%" are searched literally; a search of nothing to search clears the box.
+  await page.goto("/accounting?tab=billed&q=%25%25%25");
+  await expect(page.getByText("No matches")).toBeVisible();
+  await page.goto("/accounting?tab=billed&q=***");
+  await expect(page.getByRole("searchbox", { name: "Search by invoice, load, customer or reference" })).toHaveValue("");
+  await expect(page.getByText(/^Search: /)).toHaveCount(0);
+  // QA MON-9: at 1024 and 1280 px the amount and the actions stay on screen, on every tab.
+  for (const tab of ["ready", "billed", "paid", "void"]) {
+    await page.goto(`/accounting?tab=${tab}`);
+    for (const width of [1024, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      if ((await rows(page).count()) === 0) continue;
+      await expect(page.getByRole("columnheader", { name: "Amount" })).toBeInViewport();
+      await expect(page.getByRole("columnheader", { name: "Customer" })).toBeInViewport();
+      await expect(rows(page).first().getByRole("cell").last()).toBeInViewport();
+    }
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto("/accounting?tab=billed");
   await expect(rows(page).first()).toBeVisible();
   await expect(page.getByRole("button", { name: /^(Mark paid|Void)$/ })).toHaveCount(0);

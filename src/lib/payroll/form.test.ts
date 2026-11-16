@@ -1,4 +1,6 @@
+import { errorMessage } from "@/lib/errors/messages";
 import { parsePayItem, parsePayment, parsePayTerms, parsePercent } from "./form";
+import { itemDateWindow } from "./week";
 
 describe("pay terms form", () => {
   it("per mile: the loaded rate in dollars per mile, the rest optional", () => {
@@ -20,12 +22,38 @@ describe("pay terms form", () => {
     expect(parsePayTerms({ pay_method: "" })).toMatchObject({ fieldErrors: { pay_method: "required" } });
     expect(parsePayTerms({ pay_method: "hourly" })).toMatchObject({ fieldErrors: { pay_method: "invalid_choice" } });
     expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "" })).toMatchObject({ fieldErrors: { loaded_rate: "required" } });
-    expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "0.625" })).toMatchObject({ fieldErrors: { loaded_rate: "invalid_money" } });
+    expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "0.625" })).toMatchObject({ fieldErrors: { loaded_rate: "invalid_rate" } });
     expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "10.01" })).toMatchObject({ fieldErrors: { loaded_rate: "out_of_range" } });
     expect(parsePayTerms({ pay_method: "percent", pay_percent: "0" })).toMatchObject({ fieldErrors: { pay_percent: "out_of_range" } });
     expect(parsePayTerms({ pay_method: "percent", pay_percent: "100.5" })).toMatchObject({ fieldErrors: { pay_percent: "invalid_percent" } });
     expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "0.5", detention_share_pct: "12.345" })).toMatchObject({ fieldErrors: { detention_share_pct: "invalid_percent" } });
     expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "0.5", escrow_target: "0" })).toMatchObject({ fieldErrors: { escrow_target: "out_of_range" } });
+  });
+
+  it("a bad rate per mile says so with a rate example; fractions of a cent stay refused (QA MON-6)", () => {
+    for (const bad of ["abc", "0.625", "1e1"]) {
+      expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: bad })).toMatchObject({ fieldErrors: { loaded_rate: "invalid_rate" } });
+      expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "0.6", empty_rate: bad })).toMatchObject({ fieldErrors: { empty_rate: "invalid_rate" } });
+    }
+    expect(errorMessage("invalid_rate")).toBe("Enter a rate per mile, for example 0.64.");
+  });
+
+  it("per mile needs a loaded rate above zero; the empty rate may be zero (QA MON-7)", () => {
+    expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "0.00" })).toMatchObject({ fieldErrors: { loaded_rate: "loaded_rate_zero" } });
+    expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "0" })).toMatchObject({ fieldErrors: { loaded_rate: "loaded_rate_zero" } });
+    expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "0.01", empty_rate: "0" })).toMatchObject({ ok: true, value: { loaded_rate_cents: 1, empty_rate_cents: 0 } });
+    expect(errorMessage("loaded_rate_zero")).toBe("Enter a loaded rate above zero.");
+  });
+
+  it("escrow: the weekly amount up to the target, and a target only with a weekly amount (QA MON-7)", () => {
+    const base = { pay_method: "per_mile", loaded_rate: "0.6" };
+    expect(parsePayTerms({ ...base, escrow_weekly: "1,600", escrow_target: "1,500" })).toMatchObject({ fieldErrors: { escrow_weekly: "escrow_weekly_over_target" } });
+    expect(parsePayTerms({ ...base, escrow_weekly: "", escrow_target: "1,500" })).toMatchObject({ fieldErrors: { escrow_weekly: "escrow_weekly_required" } });
+    expect(parsePayTerms({ ...base, escrow_weekly: "0", escrow_target: "1,500" })).toMatchObject({ fieldErrors: { escrow_weekly: "escrow_weekly_required" } });
+    expect(parsePayTerms({ ...base, escrow_weekly: "1,500", escrow_target: "1,500" })).toMatchObject({ ok: true, value: { escrow_weekly_cents: 150_000, escrow_target_cents: 150_000 } });
+    expect(parsePayTerms({ ...base, escrow_weekly: "50", escrow_target: "" })).toMatchObject({ ok: true, value: { escrow_weekly_cents: 5_000, escrow_target_cents: null } });
+    expect(errorMessage("escrow_weekly_over_target")).toBe("The weekly amount can't be more than the target.");
+    expect(errorMessage("escrow_weekly_required")).toBe("Enter the weekly amount, or clear the target.");
   });
 
   it("reads a percent with up to two decimals, a % sign allowed", () => {
@@ -48,10 +76,32 @@ describe("one-off amount form", () => {
 
   it("refuses a missing or unknown kind, a bad day, a zero or too large amount, a long note, a bad load", () => {
     const r = parsePayItem({ kind: "tip", item_on: "2026-02-30", amount: "0", note: "n".repeat(201), load_id: "x" });
-    expect(r).toEqual({ ok: false, fieldErrors: { kind: "invalid_choice", item_on: "invalid_date", amount: "out_of_range", note: "too_long", load_id: "invalid" } });
+    expect(r).toEqual({ ok: false, fieldErrors: { kind: "invalid_choice", item_on: "invalid_date", amount: "amount_not_positive", note: "too_long", load_id: "invalid" } });
+    expect(errorMessage("amount_not_positive")).toBe("Enter an amount greater than zero.");
     expect(parsePayItem({ kind: "", item_on: "", amount: "" })).toMatchObject({ fieldErrors: { kind: "required", item_on: "required", amount: "required" } });
     expect(parsePayItem({ kind: "bonus", item_on: "2026-11-12", amount: "1,000,000.01" })).toMatchObject({ fieldErrors: { amount: "out_of_range" } });
     expect(parsePayItem({ kind: "bonus", item_on: "2026-11-12", amount: "-5" })).toMatchObject({ fieldErrors: { amount: "invalid_money" } });
+  });
+});
+
+describe("one-off amount: the day's window (QA MON-3)", () => {
+  it("a waiting amount: from a year before today to 31 days after the end of the current week", () => {
+    expect(itemDateWindow({ today: "2026-11-17" })).toEqual({ from: "2025-11-17", to: "2026-12-24" });
+    expect(itemDateWindow({ today: "2026-11-23" })).toEqual({ from: "2025-11-23", to: "2026-12-24" }); // Monday: still the week of Nov 17
+    expect(itemDateWindow({ today: "2028-02-29" })).toMatchObject({ from: "2027-02-28" });
+  });
+
+  it("an amount on a draft: within a year before the settlement's week to 31 days after it", () => {
+    expect(itemDateWindow({ weekStart: "2024-01-02" })).toEqual({ from: "2023-01-08", to: "2024-02-08" });
+  });
+
+  it("the form refuses a day outside the window with both ends in the sentence", () => {
+    const w = itemDateWindow({ today: "2026-11-17" });
+    for (const day of ["1900-01-01", "2025-11-16", "2026-12-25", "2031-01-01"]) {
+      expect(parsePayItem({ kind: "bonus", item_on: day, amount: "5" }, w)).toMatchObject({ fieldErrors: { item_on: "date_window:2025-11-17:2026-12-24" } });
+    }
+    for (const day of ["2025-11-17", "2026-12-24"]) expect(parsePayItem({ kind: "bonus", item_on: day, amount: "5" }, w)).toMatchObject({ ok: true });
+    expect(errorMessage("date_window:2025-11-17:2026-12-24")).toBe("Enter a date from Nov 17, 2025 to Dec 24, 2026.");
   });
 });
 

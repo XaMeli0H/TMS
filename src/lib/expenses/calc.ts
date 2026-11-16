@@ -36,11 +36,13 @@ export type ExpenseTotals = {
   /** Fuel only: its cents and gallons, for the average price per gallon. */
   fuel_cents: number;
   fuel_gallons_milli: number;
+  /** DEF's gallons, shown apart: they have no place in the fuel's price per gallon. */
+  def_gallons_milli: number;
 };
 
 /** The totals of `rows`: how many, how much, the gallons and the fuel's own sums. */
 export function expenseTotals(rows: readonly { kind: UnitExpenseKind; amount_cents: number; gallons: number | string | null }[]): ExpenseTotals {
-  const t: ExpenseTotals = { count: 0, amount_cents: 0, gallons_milli: 0, fuel_cents: 0, fuel_gallons_milli: 0 };
+  const t: ExpenseTotals = { count: 0, amount_cents: 0, gallons_milli: 0, fuel_cents: 0, fuel_gallons_milli: 0, def_gallons_milli: 0 };
   for (const r of rows) {
     const g = gallonsToThousandths(r.gallons);
     t.count += 1;
@@ -49,19 +51,25 @@ export function expenseTotals(rows: readonly { kind: UnitExpenseKind; amount_cen
     if (r.kind === "fuel") {
       t.fuel_cents += r.amount_cents;
       t.fuel_gallons_milli += g;
-    }
+    } else if (r.kind === "def") t.def_gallons_milli += g;
   }
   return t;
 }
 
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
-/** The totals line: "12 expenses · $4,210.35 · 1,250.5 gal · $3.37/gal fuel" (gallons and price only when there are any). */
+/**
+ * The totals line: "12 expenses · $4,210.35 · 1,250.5 gal fuel · $3.37/gal ·
+ * 21.5 gal DEF". The fuel's gallons sit next to the fuel's own price per
+ * gallon; DEF's gallons are shown apart, never added to the fuel's (QA). Each
+ * part only when there is any.
+ */
 export function totalsLine(t: ExpenseTotals): string {
   const parts = [plural(t.count, "expense", "expenses"), formatCents(t.amount_cents)];
-  if (t.gallons_milli > 0) parts.push(`${formatGallons(t.gallons_milli)} gal`);
+  if (t.fuel_gallons_milli > 0) parts.push(`${formatGallons(t.fuel_gallons_milli)} gal fuel`);
   const ppg = pricePerGallonCents(t.fuel_cents, t.fuel_gallons_milli);
-  if (ppg !== null) parts.push(`${formatCents(ppg)}/gal fuel`);
+  if (ppg !== null) parts.push(`${formatCents(ppg)}/gal`);
+  if (t.def_gallons_milli > 0) parts.push(`${formatGallons(t.def_gallons_milli)} gal DEF`);
   return parts.join(" · ");
 }
 

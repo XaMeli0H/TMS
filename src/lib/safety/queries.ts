@@ -1,10 +1,10 @@
 import "server-only";
 import { ActionError } from "@/lib/actions/action-error";
-import { pageRange } from "@/lib/grid/query";
+import { PAGE_SIZE } from "@/lib/grid/query";
 import type { FilterDef, GridState } from "@/lib/grid/types";
-import { clampPage, sanitizeSearch } from "@/lib/masterdata/list";
+import { searchOr } from "@/lib/grid/search";
 import { EXPORT_CAP } from "@/lib/masterdata/run-list";
-import { readAll } from "@/lib/supabase/paged";
+import { readAll, readPage } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
 import type { AccidentListRow, ComplianceItem, ComplianceOwnerType, ExpirationRow, SafetyCrewOptionRow } from "@/types/database";
 import { DEFAULT_EXPIRATION_TAB, EXPIRATION_FILTER_COLUMNS, EXPIRATION_SEARCH, EXPIRATION_SORT, EXPIRATION_TABS, isExpirationTab, tabRange, type ExpirationTab } from "./expirations";
@@ -53,8 +53,8 @@ function expirationsQuery(supabase: Supabase, organizationId: string, tab: Expir
     const values = Object.hasOwn(state.filters.enums, key) ? state.filters.enums[key] : undefined;
     if (values?.length) q = q.in(column, values);
   }
-  const s = sanitizeSearch(state.q);
-  if (s) q = q.or(EXPIRATION_SEARCH.map((c) => `${c}.ilike.%${s}%`).join(","));
+  const or = searchOr(state.q, EXPIRATION_SEARCH);
+  if (or) q = q.or(or);
   return q;
 }
 
@@ -87,23 +87,9 @@ export async function listExpirations(organizationId: string, state: GridState, 
     const rows = await readAll<unknown>((from, to) => ordered(rowsQuery(), state).range(from, to));
     return { rows: rows as ExpirationRow[], total: rows.length, page: 1 };
   }
-  const read = (page: number) => {
-    const { from, to } = pageRange(page);
-    return ordered(rowsQuery(), state).range(from, to);
-  };
-  let res = await read(range.page);
-  // An offset past the end (PGRST103) or an empty page with rows before it: show the last page.
-  if (res.error?.code === "PGRST103" || (!res.error && (res.data ?? []).length === 0 && (res.count ?? 0) > 0 && range.page > 1)) {
-    const head = await count();
-    if (head.error) fail("expirations count", head.error);
-    const shown = clampPage(range.page, head.count ?? 0);
-    if ((head.count ?? 0) === 0) return { rows: [], total: 0, page: 1 };
-    res = await read(shown);
-    if (res.error) fail("expirations read", res.error);
-    return { rows: (res.data ?? []) as ExpirationRow[], total: res.count ?? 0, page: shown };
-  }
-  if (res.error) fail("expirations read", res.error);
-  return { rows: (res.data ?? []) as ExpirationRow[], total: res.count ?? 0, page: range.page };
+  const r = await readPage(range.page, PAGE_SIZE, (from, to) => ordered(rowsQuery(), state).range(from, to));
+  if (r.error) fail("expirations read", r.error);
+  return { rows: r.rows as ExpirationRow[], total: r.total, page: r.page };
 }
 
 /** Rows per tab of the expirations list, without filters and search. */

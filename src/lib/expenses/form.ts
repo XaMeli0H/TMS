@@ -4,7 +4,8 @@
 // miles with one. The rules are the table's (migration 0016): gallons
 // required for fuel, allowed for DEF, refused for the rest; the day not after
 // `today` (todayIn of the room). Pure: the form and the seed import it.
-import { isCalendarDate } from "@/lib/accounting/dates";
+import { addYears, isCalendarDate } from "@/lib/accounting/dates";
+import { withValues } from "@/lib/errors/messages";
 import { parseDollarsToCents } from "@/lib/format/money";
 import { isUsState } from "@/lib/format/us";
 import type { UnitExpenseKind } from "@/types/database";
@@ -56,9 +57,17 @@ export function parseTenths(v: string): number | null {
 
 /**
  * Codes: required, invalid_choice, invalid_date, date_in_future,
- * invalid_money, out_of_range, invalid_gallons, gallons_required,
+ * date_window:<from>:<today> (more than EXPENSE_YEARS_BACK years ago),
+ * invalid_money, amount_not_positive (an amount or gallons of zero),
+ * out_of_range, invalid_gallons, gallons_required,
  * gallons_not_allowed, invalid_state, invalid_miles, too_long, invalid.
  */
+/** How far back an expense may be dated, in years (QA MON-3; the guard of migration 0024 says the same). */
+export const EXPENSE_YEARS_BACK = 5;
+
+/** The first day an expense may be dated when today (todayIn of the room) is `today`. */
+export const firstExpenseDay = (today: string): string => addYears(today, -EXPENSE_YEARS_BACK);
+
 export function parseExpense(input: Input, today: string): { ok: true; value: ParsedExpense } | { ok: false; fieldErrors: Record<string, string> } {
   const errors: Record<string, string> = {};
   const kind = raw(input, "kind");
@@ -68,6 +77,7 @@ export function parseExpense(input: Input, today: string): { ok: true; value: Pa
   if (day === "") errors.occurred_on = "required";
   else if (!isCalendarDate(day)) errors.occurred_on = "invalid_date";
   else if (day > today) errors.occurred_on = "date_in_future";
+  else if (day < firstExpenseDay(today)) errors.occurred_on = withValues("date_window", firstExpenseDay(today), today);
 
   const truck = raw(input, "truck_id");
   if (truck === "") errors.truck_id = "required";
@@ -81,7 +91,8 @@ export function parseExpense(input: Input, today: string): { ok: true; value: Pa
   else {
     const cents = parseDollarsToCents(amountRaw);
     if (cents === null) errors.amount = "invalid_money";
-    else if (cents < 1 || cents > MAX_EXPENSE_CENTS) errors.amount = "out_of_range";
+    else if (cents === 0) errors.amount = "amount_not_positive";
+    else if (cents > MAX_EXPENSE_CENTS) errors.amount = "out_of_range";
     else amount = cents;
   }
 
@@ -94,7 +105,8 @@ export function parseExpense(input: Input, today: string): { ok: true; value: Pa
     else {
       const g = parseThousandths(gallonsRaw);
       if (g === null) errors.gallons = "invalid_gallons";
-      else if (g < 1 || g > MAX_GALLONS * 1000) errors.gallons = "out_of_range";
+      else if (g === 0) errors.gallons = "amount_not_positive";
+      else if (g > MAX_GALLONS * 1000) errors.gallons = "out_of_range";
       else gallons = g / 1000;
     }
   }

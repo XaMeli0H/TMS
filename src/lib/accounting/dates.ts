@@ -41,6 +41,19 @@ export function addDays(date: string, days: number): string {
   return format(must(date) + Math.trunc(days) * DAY_MS);
 }
 
+/**
+ * `date` plus `years` calendar years, the day kept; Feb 29 in a year without
+ * one becomes Feb 28 (as Postgres's `date + interval 'n years'`).
+ */
+export function addYears(date: string, years: number): string {
+  must(date);
+  const [y, m, d] = date.split("-").map(Number);
+  const year = y + Math.trunc(years);
+  const last = new Date(Date.UTC(year, m, 0)).getUTCDate();
+  const pad = (n: number, w = 2) => String(n).padStart(w, "0");
+  return `${pad(year, 4)}-${pad(m)}-${pad(Math.min(d, last))}`;
+}
+
 /** Calendar days from `from` to `to` (negative when `to` is earlier). */
 export function daysBetween(from: string, to: string): number {
   return Math.round((must(to) - must(from)) / DAY_MS);

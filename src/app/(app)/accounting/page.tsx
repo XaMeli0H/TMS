@@ -34,7 +34,7 @@ export default async function AccountingPage({ searchParams }: { searchParams: P
     <>
       <TopBar title="Accounting" />
       <AccountingScreen
-        state={state}
+        state={{ ...state, page: data.page }}
         counts={counts}
         totals={totals}
         data={data}

@@ -1,7 +1,7 @@
 import "server-only";
-import { sanitizeSearch } from "@/lib/masterdata/list";
+import { searchOr } from "@/lib/grid/search";
 import { isUuid } from "@/lib/shell/choices";
-import { readAll } from "@/lib/supabase/paged";
+import { readAll, readPage } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
 import { addDays } from "@/lib/accounting/dates";
 import type { AssetType, RepairOrderEventView, RepairOrderListRow, RepairUnitOption } from "@/types/database";
@@ -27,11 +27,8 @@ const failed = (what: string) => (e: unknown) => fail(what, { message: e instanc
 /** Search: the number, the problem, the vendor, the unit, the vendor's invoice, who reported it. */
 const SEARCH = ["ro_number", "problem", "vendor", "unit_number", "vendor_invoice_number", "reported_by"] as const;
 
-/** The PostgREST `or` of a search, or null without one. Characters PostgREST reads as syntax are dropped. */
-function searchOr(q: string): string | null {
-  const s = sanitizeSearch(q);
-  return s === "" ? null : SEARCH.map((c) => `${c}.ilike.%${s}%`).join(",");
-}
+/** The PostgREST `or` of a search, or null without one (src/lib/grid/search.ts: wildcards escaped, value quoted). */
+const searchFor = (q: string): string | null => searchOr(q, SEARCH);
 
 type Filters = Pick<MaintenanceState, "tab" | "q" | "unit" | "kind" | "urgency">;
 
@@ -50,7 +47,7 @@ function filtered<Q>(query: Q, f: Filters): Q {
   if (unit) q = q.eq("unit_type", unit.type).eq("unit_id", unit.id);
   if (f.kind !== "") q = q.eq("kind", f.kind);
   if (f.urgency !== "") q = q.eq("urgency", f.urgency);
-  const or = searchOr(f.q);
+  const or = searchFor(f.q);
   if (or) q = q.or(or);
   return q as unknown as Q;
 }
@@ -76,12 +73,11 @@ export type MaintenancePage = { rows: RepairOrderListRow[]; total: number; page:
 /** One page of a tab with its search and filters. */
 export async function getRepairOrders(organizationId: string, s: MaintenanceState): Promise<MaintenancePage> {
   const supabase = await createClient();
-  const p = Number.isInteger(s.page) && s.page >= 1 ? s.page : 1;
-  const [from, to] = [(p - 1) * MAINTENANCE_PAGE_SIZE, p * MAINTENANCE_PAGE_SIZE - 1];
-  const query = filtered(supabase.from("repair_order_list").select("*", { count: "exact" }).eq("organization_id", organizationId), s);
-  const { data, error, count } = await ordered(query, s.tab).range(from, to);
-  if (error) fail("repair orders read", error);
-  return { rows: (data ?? []) as RepairOrderListRow[], total: count ?? 0, page: p, pageSize: MAINTENANCE_PAGE_SIZE };
+  const r = await readPage(s.page, MAINTENANCE_PAGE_SIZE, (from, to) =>
+    ordered(filtered(supabase.from("repair_order_list").select("*", { count: "exact" }).eq("organization_id", organizationId), s), s.tab).range(from, to),
+  );
+  if (r.error) fail("repair orders read", r.error);
+  return { rows: r.rows as RepairOrderListRow[], total: r.total, page: r.page, pageSize: MAINTENANCE_PAGE_SIZE };
 }
 
 /** How many repair orders each tab holds (the tab labels), with the filters and search on screen. */

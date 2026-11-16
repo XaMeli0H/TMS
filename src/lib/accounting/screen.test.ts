@@ -5,6 +5,9 @@ describe("the Accounting screen's URL state", () => {
   it("reads the tab, the search and the page; anything else falls back", () => {
     expect(parseAccountingState({})).toEqual({ tab: "ready", q: "", page: 1, qbo: null });
     expect(parseAccountingState({ tab: "billed", q: "  TQL ", page: "3" })).toEqual({ tab: "billed", q: "TQL", page: 3, qbo: null });
+    // QA MON-5: a query with nothing to search is no search (the box is cleared); _ and % are kept, searched literally.
+    expect(parseAccountingState({ q: " *** " }).q).toBe("");
+    expect(parseAccountingState({ q: "INV_1%" }).q).toBe("INV_1%");
     expect(parseAccountingState({ tab: "nope", page: "0" })).toEqual({ tab: "ready", q: "", page: 1, qbo: null });
     expect(parseAccountingState({ tab: ["paid", "void"], page: "2x" })).toEqual({ tab: "paid", q: "", page: 1, qbo: null });
     expect(parseAccountingState({ q: "x".repeat(300) }).q).toHaveLength(100);

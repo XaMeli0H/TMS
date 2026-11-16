@@ -151,6 +151,7 @@ export function MaintenanceScreen(p: {
           <span className="relative">
             <Icon name="search" className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-muted" />
             <input
+              key={`q${state.q}`}
               type="search"
               name="q"
               aria-label="Search by number, unit, problem or vendor"

@@ -5,6 +5,7 @@ const ID = "0b5f4f1e-6c1a-4f3e-9a51-2f9e8c7d6b5a";
 describe("parseMaintenanceState", () => {
   it("defaults to Open, page 1, no search or filters", () => {
     expect(parseMaintenanceState({})).toEqual({ tab: "open", q: "", page: 1, unit: "", kind: "", urgency: "" });
+    expect(parseMaintenanceState({ q: "**" }).q).toBe(""); // QA MON-5: nothing to search, the box is cleared
   });
   it("reads known values and drops unknown ones", () => {
     expect(parseMaintenanceState({ tab: "completed", q: "  brake ", page: "3", unit: `truck:${ID}`, kind: "tires", urgency: "urgent" })).toEqual({

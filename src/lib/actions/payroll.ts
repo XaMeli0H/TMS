@@ -7,11 +7,14 @@ import { roomChanged } from "@/lib/auth/room";
 import { safeNextPath } from "@/lib/auth/safe-next";
 import { recordAuditEvent } from "@/lib/audit/log";
 import { isIsoInstant } from "@/lib/loads/status-machine";
+import { withValues } from "@/lib/errors/messages";
+import { todayIn } from "@/lib/format/datetime";
 import { formValues, type FormState } from "@/lib/masterdata/form";
+import { escrowRefundRoom } from "@/lib/payroll/calc";
 import { PAYROLL_CODE_FIELD, payrollErrorCode, shownPayrollCode } from "@/lib/payroll/db-errors";
 import { parsePayItem, parsePayment, parsePayTerms, type PayTermsFields } from "@/lib/payroll/form";
 import { PAYROLL_PATH } from "@/lib/payroll/screen";
-import { isWeekStart } from "@/lib/payroll/week";
+import { isWeekStart, itemDateWindow } from "@/lib/payroll/week";
 import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
 import type { SettlementStatus } from "@/types/database";
@@ -105,12 +108,12 @@ function target(form: FormData): { id: string; updatedAt: string } | null {
 }
 
 /** What the settlement actions read of a settlement, in the session's room. */
-type Head = { id: string; settlement_number: string; driver_id: string; status: SettlementStatus; net_cents: number; updated_at: string };
+type Head = { id: string; settlement_number: string; driver_id: string; status: SettlementStatus; net_cents: number; week_start: string; updated_at: string };
 async function head(organizationId: string, id: string): Promise<Head | null | "failed"> {
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("driver_settlement_list")
-    .select("id, settlement_number, driver_id, status, net_cents, updated_at")
+    .select("id, settlement_number, driver_id, status, net_cents, week_start, updated_at")
     .eq("organization_id", organizationId)
     .eq("id", id)
     .maybeSingle();
@@ -126,6 +129,43 @@ async function auditSettlement(organizationId: string, id: string, action: Settl
   const after = await head(organizationId, id);
   const h = after && after !== "failed" ? after : fallback;
   return auditSettlementRow(organizationId, id, action, { settlement_number: h.settlement_number, driver_id: h.driver_id, net_cents: h.net_cents });
+}
+
+/**
+ * The most an escrow refund for `driverId` may be now (escrowRefundRoom): his
+ * balance (a draft's lines included) less the refunds waiting for a
+ * settlement; "failed" when a read fails. The database guard (0024) checks
+ * the same again under a lock.
+ */
+async function refundRoom(organizationId: string, driverId: string): Promise<number | "failed"> {
+  const supabase = await createClient();
+  const [balance, waiting] = await Promise.all([
+    supabase.rpc("driver_escrow_balance", { p_org: organizationId, p_driver_id: driverId }),
+    supabase
+      .from("driver_pay_items")
+      .select("amount_cents")
+      .eq("organization_id", organizationId)
+      .eq("driver_id", driverId)
+      .eq("kind", "escrow_refund")
+      .is("settlement_id", null)
+      .is("archived_at", null)
+      .order("id")
+      .limit(1000),
+  ]);
+  if (balance.error || waiting.error) {
+    const e = balance.error ?? waiting.error!;
+    console.error("[payroll] escrow read failed:", e.code, e.message);
+    return "failed";
+  }
+  const pending = ((waiting.data ?? []) as { amount_cents: number }[]).reduce((a, r) => a + Number(r.amount_cents), 0);
+  return escrowRefundRoom(Number(balance.data ?? 0), pending);
+}
+
+/** A refused escrow refund as the amount field's error, or null when it fits (or the read failed: the database decides). */
+async function refundError(organizationId: string, driverId: string, kind: string, amountCents: number): Promise<string | null> {
+  if (kind !== "escrow_refund") return null;
+  const room = await refundRoom(organizationId, driverId);
+  return room !== "failed" && amountCents > room ? withValues("escrow_refund_over", room) : null;
 }
 
 /** Where a driver-card form returns: the posted `returnTo` when it is a /drivers link, else the driver's card. */
@@ -207,8 +247,10 @@ export async function addPayItem(_prev: FormState, form: FormData): Promise<Form
   const organizationId = s.organization.id;
   const driverId = form.get("driver_id");
   if (!isUuid(driverId)) return { error: "invalid_input", values };
-  const parsed = parsePayItem(form);
+  const parsed = parsePayItem(form, itemDateWindow({ today: todayIn(s.timezone) }));
   if (!parsed.ok) return { fieldErrors: parsed.fieldErrors, values };
+  const over = await refundError(organizationId, driverId.toLowerCase(), parsed.value.kind, parsed.value.amount_cents);
+  if (over) return { fieldErrors: { amount: over }, values };
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("driver_pay_items")
@@ -217,7 +259,7 @@ export async function addPayItem(_prev: FormState, form: FormData): Promise<Form
     .single();
   if (error) {
     if (error.code === "23503") return { error: "not_found", values };
-    return dbFailure(error, values, "create pay item");
+    return dbFailure(error, values, "create pay item", ["amount", "item_on"]);
   }
   const id = (data as { id: string }).id;
   const failed = await auditItem(organizationId, id, "create", { driver_id: driverId.toLowerCase(), kind: parsed.value.kind, item_on: parsed.value.item_on });
@@ -337,13 +379,15 @@ export async function addSettlementItem(_prev: FormState, form: FormData): Promi
   const values = formValues(form);
   const t = target(form);
   if (!t) return { error: "invalid_input", values };
-  const parsed = parsePayItem(form);
-  if (!parsed.ok) return { fieldErrors: parsed.fieldErrors, values };
   const organizationId = s.organization.id;
   const was = await head(organizationId, t.id);
   if (was === "failed") return { error: "save_failed", values };
   if (!was) return { error: "not_found", values };
+  const parsed = parsePayItem(form, itemDateWindow({ weekStart: was.week_start }));
+  if (!parsed.ok) return { fieldErrors: parsed.fieldErrors, values };
   const v = parsed.value;
+  const over = await refundError(organizationId, was.driver_id, v.kind, v.amount_cents);
+  if (over) return { fieldErrors: { amount: over }, values };
   const supabase = await createClient();
   const { error } = await supabase.rpc("settlement_add_item", {
     p_org: organizationId,
@@ -355,7 +399,7 @@ export async function addSettlementItem(_prev: FormState, form: FormData): Promi
     p_note: v.note,
     p_load_id: v.load_id,
   });
-  if (error) return dbFailure(error, values, "add settlement item", ["kind"]);
+  if (error) return dbFailure(error, values, "add settlement item", ["kind", "amount", "item_on"]);
   const failed = await auditSettlement(organizationId, t.id, "add_item", was);
   revalidate();
   return failed ? { error: failed, values } : {};

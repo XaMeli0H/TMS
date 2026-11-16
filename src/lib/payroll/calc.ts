@@ -192,6 +192,16 @@ export function buildSettlement(input: {
   return { lines, totals: settlementTotals(lines), figures };
 }
 
+/**
+ * The most an escrow refund may be now (QA MON-2): the driver's escrow
+ * balance (his escrow and refund lines in settlements not void, a draft's
+ * included) less the refunds already waiting for a settlement; never below
+ * zero. The database guard (migration 0024) states the same rule.
+ */
+export function escrowRefundRoom(balance: number, waitingRefunds: number): number {
+  return Math.max(balance - waitingRefunds, 0);
+}
+
 /** The escrow balance of a driver from his lines: minus the escrow and escrow refund lines of settlements that are not void. */
 export function escrowBalance(lines: readonly { kind: SettlementLineKind; amount_cents: number; status: string }[]): number {
   let sum = 0;

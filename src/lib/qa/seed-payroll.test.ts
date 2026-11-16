@@ -7,7 +7,7 @@ import { DEMO_ITEMS, DEMO_TERMS, OTHER_ROOM_TERMS, termsFields } from "../../../
 import { planSettlements, settlementForItem } from "../../../scripts/seed-steps/payroll";
 import { addDays } from "@/lib/accounting/dates";
 import { parsePayItem, parsePayTerms } from "@/lib/payroll/form";
-import { weekStartOf } from "@/lib/payroll/week";
+import { itemDateWindow, weekStartOf } from "@/lib/payroll/week";
 
 const today = "2026-11-18"; // a Wednesday
 const numbers = (d: typeof DEMO_MASTER_DATA) => d.drivers.map((x) => x.fields.driver_number);
@@ -30,11 +30,16 @@ describe("demo pay", () => {
   it("amounts pass the form, with waiting and attached ones", () => {
     for (const x of DEMO_ITEMS) {
       expect(numbers(DEMO_MASTER_DATA)).toContain(x.driver);
-      const r = parsePayItem({ kind: x.kind, item_on: addDays(today, -x.daysAgo), amount: x.dollars, note: x.note, load_id: "" });
+      const r = parsePayItem({ kind: x.kind, item_on: addDays(today, -x.daysAgo), amount: x.dollars, note: x.note, load_id: "" }, itemDateWindow({ today }));
       expect(r.ok ? null : `${x.note}: ${JSON.stringify(r.fieldErrors)}`).toBeNull();
     }
     expect(DEMO_ITEMS.some((x) => x.attach)).toBe(true);
     expect(DEMO_ITEMS.some((x) => !x.attach)).toBe(true);
+  });
+
+  it("an escrow refund is seeded only for a driver who pays into escrow (QA MON-2: no negative balance)", () => {
+    const withEscrow = new Set(DEMO_TERMS.filter((t) => t.escrowWeekly).map((t) => t.driver));
+    for (const x of DEMO_ITEMS.filter((i) => i.kind === "escrow_refund")) expect(withEscrow.has(x.driver)).toBe(true);
   });
 
   it("plans every state from the delivered weeks and leaves today's week to Build settlements", () => {

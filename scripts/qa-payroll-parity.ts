@@ -8,7 +8,9 @@
 // (around midnight Monday and across both DST nights), every line (kind,
 // load, item, formula and amount, rounded half up), the totals and the week's
 // figures, escrow up to its target over several weeks, and the states'
-// refusal codes.
+// refusal codes; and (migration 0024, QA MON-2/MON-3) the window a one-off
+// amount may be dated in (week.ts itemDateWindow) and the most an escrow
+// refund may be (calc.ts escrowRefundRoom), both for a client's write.
 //
 // Runs against the LOCAL stack only (part of `npm run qa:rls`), in a throwaway
 // room it deletes afterwards. Prints one line per difference and a summary.
@@ -16,9 +18,9 @@ import { randomBytes } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { addDays } from "../src/lib/accounting/dates";
 import { todayIn } from "../src/lib/format/datetime";
-import { buildSettlement, type ItemInput, type LoadInput, type PayTermsInput } from "../src/lib/payroll/calc";
+import { buildSettlement, escrowRefundRoom, type ItemInput, type LoadInput, type PayTermsInput } from "../src/lib/payroll/calc";
 import { approve, markPaid, markSent, voidSettlement, type MachineSettlement } from "../src/lib/payroll/status-machine";
-import { inWeek, payDayOf, weekStartOf } from "../src/lib/payroll/week";
+import { inWeek, itemDateWindow, payDayOf, weekStartOf } from "../src/lib/payroll/week";
 
 process.loadEnvFile(".env.local");
 const URL_ = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
@@ -232,7 +234,7 @@ async function main(db: SupabaseClient, fx: Fx) {
     if (id) {
       // An item added on the draft, dated after its pay day, and a waiting one dated before it.
       const s0 = await read(id);
-      must(await db.rpc("settlement_add_item", { p_org: fx.org, p_id: id, p_expected_updated_at: s0.updated_at, p_kind: "bonus", p_item_on: addDays(payDayOf(week), 30), p_amount_cents: 1_111 }), "add item");
+      must(await db.rpc("settlement_add_item", { p_org: fx.org, p_id: id, p_expected_updated_at: s0.updated_at, p_kind: "bonus", p_item_on: addDays(payDayOf(week), 20), p_amount_cents: 1_111 }), "add item");
       must(await svc.from("driver_pay_items").insert({ organization_id: fx.org, driver_id: driver, kind: "advance", item_on: week, amount_cents: 999 }).select("id"), "waiting item");
       const terms: PayTermsInput = { ...PERCENT, pay_percent: 31.17, percent_includes_fuel: true, detention_share_pct: 66.67, empty_rate_cents: 11, escrow_weekly_cents: 3_000, escrow_target_cents: null };
       await setTerms(fx, driver, terms);
@@ -302,6 +304,57 @@ async function main(db: SupabaseClient, fx: Fx) {
       const res = (await db.rpc("settlement_approve", { p_org: fx.org, p_id: cur, p_expected_updated_at: before.updated_at })) as Res;
       compareState("current week: approve", approve(before, today), res, before, await read(cur));
     }
+  }
+
+  // 6. A one-off amount's day window and an escrow refund's ceiling (migration 0024).
+  await itemRules(db, fx, nextWeek());
+}
+
+/** One write both sides judge: TypeScript says ok or the code, SQL answers; a difference is recorded. */
+function compareRefusal(label: string, want: string | null, res: Res) {
+  comparisons++;
+  const got = res.error ? res.error.message : null;
+  if (got !== want) differences.push(`${label}: TypeScript says ${want ?? "ok"}, SQL says ${got ?? "ok"}`);
+}
+
+/**
+ * 6. A one-off amount's day and an escrow refund (migration 0024), written by
+ * the client: the day just inside and just outside each end of its window, on
+ * a draft and waiting; a refund of exactly what the balance allows and one
+ * cent more, on a draft and waiting.
+ */
+async function itemRules(db: SupabaseClient, fx: Fx, week: string) {
+  const today = todayIn(TZ);
+  const driver = await newDriver(fx);
+  const terms: PayTermsInput = { ...PER_MILE, escrow_weekly_cents: 4_000, escrow_target_cents: null };
+  await setTerms(fx, driver, terms);
+  await newLoad(fx, driver, { at: `${addDays(week, 1)}T18:00:00Z`, loaded: 100, empty: 0, linehaul: 50_000 });
+  const id = await buildBoth(db, fx, "item rules: build", driver, terms, week);
+  if (!id) return;
+  scenarios++;
+  const onDraft = itemDateWindow({ weekStart: week });
+  for (const [day, inside] of [[addDays(onDraft.from, -1), false], [onDraft.from, true], [onDraft.to, true], [addDays(onDraft.to, 1), false]] as const) {
+    const res = (await db.rpc("settlement_add_item", { p_org: fx.org, p_id: id, p_expected_updated_at: (await read(id)).updated_at, p_kind: "bonus", p_item_on: day, p_amount_cents: 1 })) as Res;
+    compareRefusal(`item rules: on the draft dated ${day}`, inside ? null : "item_date_out_of_window", res);
+  }
+  const waiting = itemDateWindow({ today });
+  for (const [day, inside] of [[addDays(waiting.from, -1), false], [waiting.from, true], [waiting.to, true], [addDays(waiting.to, 1), false]] as const) {
+    const res = (await db.from("driver_pay_items").insert({ organization_id: fx.org, driver_id: driver, kind: "bonus", item_on: day, amount_cents: 1 }).select("id")) as Res;
+    compareRefusal(`item rules: waiting, dated ${day}`, inside ? null : "item_date_out_of_window", res);
+  }
+  // The draft holds 4,000 of escrow: the room for a refund, then one cent more, waiting and on the draft.
+  const waitingRefunds = async () =>
+    (must(await svc.from("driver_pay_items").select("amount_cents").eq("driver_id", driver).eq("kind", "escrow_refund").is("settlement_id", null).is("archived_at", null), "refunds") as { amount_cents: number }[]).reduce((a, r) => a + Number(r.amount_cents), 0);
+  let room = escrowRefundRoom(await balanceOf(db, fx, driver), await waitingRefunds());
+  const over = (await db.from("driver_pay_items").insert({ organization_id: fx.org, driver_id: driver, kind: "escrow_refund", item_on: today, amount_cents: room + 1 }).select("id")) as Res;
+  compareRefusal(`item rules: a waiting refund of ${room + 1} cents`, "escrow_refund_over_balance", over);
+  const part = Math.floor(room / 2);
+  const fits = (await db.from("driver_pay_items").insert({ organization_id: fx.org, driver_id: driver, kind: "escrow_refund", item_on: today, amount_cents: part }).select("id")) as Res;
+  compareRefusal(`item rules: a waiting refund of ${part} cents`, part >= 1 ? null : "escrow_refund_over_balance", fits);
+  room = escrowRefundRoom(await balanceOf(db, fx, driver), await waitingRefunds());
+  for (const [cents, ok] of [[room + 1, false], [room, true]] as const) {
+    const res = (await db.rpc("settlement_add_item", { p_org: fx.org, p_id: id, p_expected_updated_at: (await read(id)).updated_at, p_kind: "escrow_refund", p_item_on: addDays(week, 2), p_amount_cents: cents })) as Res;
+    compareRefusal(`item rules: a refund of ${cents} cents on the draft`, ok && cents >= 1 ? null : cents < 1 ? "invalid_input" : "escrow_refund_over_balance", res);
   }
 }
 

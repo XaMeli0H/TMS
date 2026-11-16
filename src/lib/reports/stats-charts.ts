@@ -545,15 +545,40 @@ export function isWeeklyChart(v: unknown): v is WeeklyChartKey {
   return typeof v === "string" && WEEKLY_CHARTS.some((c) => c.key === v);
 }
 
+/** The charts by month (the last OWNERSHIP_MONTHS months) and of the fleet, exported too (QA MON-8). */
+export const MONTHLY_CHARTS = [
+  { key: "fuel_month", title: "Fuel cost by month" },
+  { key: "gallons_month", title: "Gallons by month" },
+  { key: "price_month", title: "Average price per gallon by month" },
+  { key: "truck_ownership", title: "Truck ownership" },
+  { key: "trailer_ownership", title: "Trailer ownership" },
+] as const;
+export type MonthlyChartKey = (typeof MONTHLY_CHARTS)[number]["key"];
+/** Trucks by hour of one day (the URL's `day`). */
+export const HOURS_CHART = "trucks_by_hour";
+
+/** Every chart of the Stats tab with an Export link (the four week-against-week ones have none). */
+export type StatsChartKey = WeeklyChartKey | MonthlyChartKey | typeof HOURS_CHART;
+
+export function isStatsChart(v: unknown): v is StatsChartKey {
+  return isWeeklyChart(v) || v === HOURS_CHART || (typeof v === "string" && MONTHLY_CHARTS.some((c) => c.key === v));
+}
+
+/** The CSV's first column of a chart: "Week of" (its Sunday), "Month" (its first day) or "Hour" (its start). */
+export function chartFirstHeader(key: StatsChartKey): string {
+  return isWeeklyChart(key) ? "Week of" : key === HOURS_CHART ? "Hour" : "Month";
+}
+
 /**
- * A weekly chart as CSV: one row per week (its Sunday, ISO), a column per
- * series, and for stacked bars of more than one series their total.
+ * A chart as CSV: one row per category (a week's Sunday, a month's first day
+ * or an hour's start, ISO; `first` names that column), a column per series,
+ * and for stacked bars of more than one series their total.
  */
-export function chartCsv(c: Chart): string {
+export function chartCsv(c: Chart, first = "Week of"): string {
   const n = c.series.length;
   const value = (i: number, s: number): number | null => (c.kind === "bars" ? c.values[i][0][s] : c.values[s][i]);
   const cols: ColumnDef<number>[] = [
-    { key: "week", header: "Week of", cell: (i) => c.categories[i].key, csv: (i) => c.categories[i].key },
+    { key: "week", header: first, cell: (i) => c.categories[i].key, csv: (i) => c.categories[i].key },
     ...c.series.map((s, k): ColumnDef<number> => ({ key: s.key, header: s.label, cell: (i) => csvValue(c.unit, value(i, k)), csv: (i) => csvValue(c.unit, value(i, k)) })),
   ];
   if (c.kind === "bars" && n > 1) cols.push({ key: "total", header: "Total", cell: (i) => csvValue(c.unit, barTotal(c, i, 0)), csv: (i) => csvValue(c.unit, barTotal(c, i, 0)) });

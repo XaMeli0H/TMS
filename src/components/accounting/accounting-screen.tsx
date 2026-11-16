@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { invoiceHref, overdueText } from "@/components/loads/load-billing";
 import { buttonClass } from "@/components/ui/button";
+import { cx } from "@/components/ui/cx";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icon";
 import { FIELD_CLASS } from "@/components/ui/input";
@@ -28,6 +29,15 @@ const FILTER_LINK = "rounded-small px-2 py-0.5 text-text2 hover:text-text";
 const FILTER_ON = "bg-raised font-semibold text-text";
 const TH = "border-b border-line px-2 py-2 font-normal first:pl-[18px] last:pr-[18px]";
 const TD = "border-b border-line px-2 py-2 align-top first:pl-[18px] last:pr-[18px]";
+/**
+ * The essential columns (number, customer, amount, the actions) stay on screen
+ * at 1024 and 1280 px (QA MON-9): secondary ones show from a wider screen up
+ * (WIDE: 1280 px, WIDEST: 1536 px), the table scrolls inside its box, and the
+ * actions column sticks to the right edge.
+ */
+const WIDE = "hidden xl:table-cell";
+const WIDEST = "hidden 2xl:table-cell";
+const STICKY = "sticky right-0 z-[1] border-l bg-panel";
 
 export type AccountingData =
   | { tab: "ready"; rows: AccountingReadyRow[]; total: number; page: number; pageSize: number }
@@ -93,7 +103,7 @@ function OpenInvoice({ id, number }: { id: string; number: string }) {
 }
 
 function Actions({ children }: { children: ReactNode }) {
-  return <div className="flex min-w-[220px] flex-wrap items-center justify-end gap-1.5">{children}</div>;
+  return <div className="flex min-w-[200px] flex-wrap items-center justify-end gap-1.5">{children}</div>;
 }
 
 /**
@@ -127,12 +137,11 @@ function ReadyTable({ rows, can, today, tz }: { rows: AccountingReadyRow[]; can:
         <tr className="text-label uppercase tracking-[.06em] text-muted">
           <th scope="col" className={TH}>Load</th>
           <th scope="col" className={TH}>Customer</th>
-          <th scope="col" className={TH}>Reference</th>
-          <th scope="col" className={TH}>Route</th>
-          <th scope="col" className={TH}>Delivered</th>
+          <th scope="col" className={`${TH} ${WIDEST}`}>Route</th>
+          <th scope="col" className={`${TH} ${WIDE}`}>Delivered</th>
           <th scope="col" className={TH}>Documents</th>
           <th scope="col" className={`${TH} text-right`}>Amount</th>
-          <th scope="col" className={TH}>
+          <th scope="col" className={`${TH} ${STICKY}`}>
             <span className="sr-only">Actions</span>
           </th>
         </tr>
@@ -144,18 +153,20 @@ function ReadyTable({ rows, can, today, tz }: { rows: AccountingReadyRow[]; can:
               <LoadNumber id={r.id} number={r.load_number} canOpen={can.loads} />
               {r.voided_count > 0 ? <div className="text-secondary font-normal text-muted">{plural(r.voided_count, "void invoice", "void invoices")}</div> : null}
             </td>
-            <td className={TD}>{r.customer_name}</td>
-            <td className={TD}>{r.customer_ref ?? "—"}</td>
-            <td className={`${TD} text-text2`}>
+            <td className={TD}>
+              {r.customer_name}
+              {r.customer_ref ? <div className="text-secondary text-muted">Ref {r.customer_ref}</div> : null}
+            </td>
+            <td className={`${TD} ${WIDEST} text-text2`}>
               {place(r.first_pickup_city, r.first_pickup_state)} to {place(r.last_delivery_city, r.last_delivery_state)}
             </td>
-            <td className={`${TD} whitespace-nowrap`}>{r.delivered_at ? formatDate(r.delivered_at, tz) : "—"}</td>
+            <td className={`${TD} ${WIDE} whitespace-nowrap`}>{r.delivered_at ? formatDate(r.delivered_at, tz) : "—"}</td>
             <td className={`${TD} whitespace-nowrap`}>
               <Papers row={r} />
             </td>
-            <td className={`${TD} text-right`}>{formatCents(r.total_cents)}</td>
-            <td className={TD}>
-              <Actions>{can.edit ? <CreateInvoiceAction key={`${r.id}:${r.updated_at}`} load={r} today={today} /> : null}</Actions>
+            <td className={`${TD} whitespace-nowrap text-right`}>{formatCents(r.total_cents)}</td>
+            <td className={`${TD} ${STICKY}`}>
+              <Actions>{can.edit ? <CreateInvoiceAction key={`${r.id}:${r.updated_at}`} load={r} today={today} missing={missingFromRow(r.documents_missing)} /> : null}</Actions>
             </td>
           </tr>
         ))}
@@ -165,14 +176,14 @@ function ReadyTable({ rows, can, today, tz }: { rows: AccountingReadyRow[]; can:
 }
 
 function InvoiceTable({ tab, rows, can, today, tz }: { tab: Exclude<AccountingTab, "ready">; rows: InvoiceListRow[]; can: { edit: boolean; loads: boolean }; today: string; tz: string }) {
-  const heads: { label: string; right?: boolean }[] = [
+  const heads: { label: string; right?: boolean; at?: string }[] = [
     { label: "Invoice" },
     { label: "Customer" },
-    { label: "Load" },
-    { label: "Invoice date" },
-    ...(tab === "billed" ? [{ label: "Due" }, { label: "Days", right: true }] : []),
-    ...(tab === "paid" ? [{ label: "Paid on" }, { label: "Payment" }] : []),
-    ...(tab === "void" ? [{ label: "Voided" }, { label: "Reason" }] : []),
+    { label: "Load", at: WIDEST },
+    { label: "Invoice date", at: WIDE },
+    ...(tab === "billed" ? [{ label: "Due" }, { label: "Days", right: true, at: WIDEST }] : []),
+    ...(tab === "paid" ? [{ label: "Paid on" }, { label: "Payment", at: WIDE }] : []),
+    ...(tab === "void" ? [{ label: "Voided" }, { label: "Reason", at: WIDE }] : []),
     { label: "Amount", right: true },
   ];
   return (
@@ -180,11 +191,11 @@ function InvoiceTable({ tab, rows, can, today, tz }: { tab: Exclude<AccountingTa
       <thead className="sticky top-0 bg-panel">
         <tr className="text-label uppercase tracking-[.06em] text-muted">
           {heads.map((h) => (
-            <th key={h.label} scope="col" className={`${TH} ${h.right ? "text-right" : ""}`}>
+            <th key={h.label} scope="col" className={cx(TH, h.right && "text-right", h.at)}>
               {h.label}
             </th>
           ))}
-          <th scope="col" className={TH}>
+          <th scope="col" className={`${TH} ${STICKY}`}>
             <span className="sr-only">Actions</span>
           </th>
         </tr>
@@ -203,10 +214,10 @@ function InvoiceTable({ tab, rows, can, today, tz }: { tab: Exclude<AccountingTa
                 {r.customer_name}
                 {r.customer_ref ? <div className="text-secondary text-muted">Ref {r.customer_ref}</div> : null}
               </td>
-              <td className={`${TD} whitespace-nowrap`}>
+              <td className={`${TD} ${WIDEST} whitespace-nowrap`}>
                 <LoadNumber id={r.load_id} number={r.load_number} canOpen={can.loads} />
               </td>
-              <td className={`${TD} whitespace-nowrap`}>{formatDate(r.issued_on)}</td>
+              <td className={`${TD} ${WIDE} whitespace-nowrap`}>{formatDate(r.issued_on)}</td>
               {tab === "billed" ? (
                 <>
                   <td className={`${TD} whitespace-nowrap`}>
@@ -217,13 +228,13 @@ function InvoiceTable({ tab, rows, can, today, tz }: { tab: Exclude<AccountingTa
                       </div>
                     ) : null}
                   </td>
-                  <td className={`${TD} text-right`}>{invoiceAgeDays(r.issued_on, today)}</td>
+                  <td className={`${TD} ${WIDEST} text-right`}>{invoiceAgeDays(r.issued_on, today)}</td>
                 </>
               ) : null}
               {tab === "paid" ? (
                 <>
                   <td className={`${TD} whitespace-nowrap`}>{r.paid_on ? formatDate(r.paid_on) : "—"}</td>
-                  <td className={TD}>
+                  <td className={`${TD} ${WIDE}`}>
                     {r.payment_method ? paymentMethodLabel(r.payment_method) : "—"}
                     {r.payment_reference ? <div className="text-secondary text-muted">{r.payment_reference}</div> : null}
                   </td>
@@ -232,11 +243,11 @@ function InvoiceTable({ tab, rows, can, today, tz }: { tab: Exclude<AccountingTa
               {tab === "void" ? (
                 <>
                   <td className={`${TD} whitespace-nowrap`}>{r.voided_at ? formatDate(r.voided_at, tz) : "—"}</td>
-                  <td className={`${TD} max-w-[280px] break-words text-text2`}>{r.void_reason ?? "—"}</td>
+                  <td className={`${TD} ${WIDE} max-w-[280px] break-words text-text2`}>{r.void_reason ?? "—"}</td>
                 </>
               ) : null}
-              <td className={`${TD} text-right`}>{formatCents(r.total_cents)}</td>
-              <td className={TD}>
+              <td className={`${TD} whitespace-nowrap text-right`}>{formatCents(r.total_cents)}</td>
+              <td className={`${TD} ${STICKY}`}>
                 <Actions>
                   <OpenInvoice id={r.id} number={r.invoice_number} />
                   {offers.markPaid || offers.void ? (
@@ -315,7 +326,7 @@ export function AccountingScreen(p: {
     );
   } else {
     body = (
-      <div className="min-h-0 flex-1 overflow-auto">
+      <div className="min-h-0 min-w-0 flex-1 overflow-auto">
         {data.tab === "ready" ? <ReadyTable rows={data.rows} can={can} today={today} tz={tz} /> : <InvoiceTable tab={data.tab} rows={data.rows} can={can} today={today} tz={tz} />}
       </div>
     );
@@ -337,6 +348,7 @@ export function AccountingScreen(p: {
           {state.tab !== "ready" ? <input type="hidden" name="tab" value={state.tab} /> : null}
           {state.tab === "billed" && state.qbo === "new" ? <input type="hidden" name="qbo" value="new" /> : null}
           <input
+            key={`q${state.q}`}
             type="search"
             name="q"
             aria-label="Search by invoice, load, customer or reference"

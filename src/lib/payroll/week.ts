@@ -4,7 +4,7 @@
 // Tuesday ("YYYY-MM-DD"). The database states the same rule
 // (payroll_week_start and settlement_fill in migration 0015);
 // scripts/qa-payroll-parity.ts compares them. Pure.
-import { addDays, dayIn, isCalendarDate } from "@/lib/accounting/dates";
+import { addDays, addYears, dayIn, isCalendarDate } from "@/lib/accounting/dates";
 import { zonedTimeToUtc } from "@/lib/format/datetime";
 
 const DAY_MS = 86_400_000;
@@ -28,6 +28,29 @@ export function isWeekStart(v: unknown): v is string {
 export const weekEndOf = (start: string): string => addDays(start, 6);
 /** The Friday a week is paid on. */
 export const payDayOf = (start: string): string => addDays(start, 10);
+
+/** How many days after the end of its week a one-off amount may be dated. */
+export const ITEM_DAYS_AFTER_WEEK = 31;
+
+/**
+ * The days a one-off amount may be dated (QA MON-3), both ends included. A
+ * waiting amount is taken by the driver's first settlement paid on or after
+ * its date (pay day = the week's Tuesday + 10), so its date picks the week:
+ * from a year before today, so a late entry still lands in the next
+ * settlement, up to 31 days after the end of the current week, so an amount
+ * can be put about a month ahead and no further. An amount added on a draft
+ * belongs to that settlement whatever its date; the window is the
+ * settlement's own week: from a year before its end to 31 days after it.
+ * The database guard (migration 0024, guard_driver_pay_item_values) states
+ * the same window; scripts/qa-payroll-parity.ts compares them.
+ */
+export function itemDateWindow(anchor: { today: string } | { weekStart: string }): { from: string; to: string } {
+  if ("weekStart" in anchor) {
+    const end = weekEndOf(anchor.weekStart);
+    return { from: addYears(end, -1), to: addDays(end, ITEM_DAYS_AFTER_WEEK) };
+  }
+  return { from: addYears(anchor.today, -1), to: addDays(weekEndOf(weekStartOf(anchor.today)), ITEM_DAYS_AFTER_WEEK) };
+}
 
 /** The week of an instant (a Delivered step) in zone `tz`. */
 export function weekOfInstant(iso: string, tz: string): string {

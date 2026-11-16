@@ -196,17 +196,17 @@ export function StatsScreen(p: {
         <section aria-labelledby="stats-monthly" className="flex flex-col gap-3">
           <GroupHeading id="stats-monthly" title="By month" sub="Fuel bought in each of the last 12 months" />
           <div className={GRID}>
-            <StatsChart id="chart-fuel-month" title="Fuel cost by month" chart={p.fuelByMonth.fuelCost} firstColumn="Month" />
-            <StatsChart id="chart-gallons-month" title="Gallons by month" chart={p.fuelByMonth.gallons} firstColumn="Month" />
-            <StatsChart id="chart-price-month" title="Average price per gallon by month" chart={p.fuelByMonth.pricePerGallon} firstColumn="Month" />
+            <StatsChart id="chart-fuel-month" title="Fuel cost by month" chart={p.fuelByMonth.fuelCost} firstColumn="Month" exportHref={statsExportHref("fuel_month")} />
+            <StatsChart id="chart-gallons-month" title="Gallons by month" chart={p.fuelByMonth.gallons} firstColumn="Month" exportHref={statsExportHref("gallons_month")} />
+            <StatsChart id="chart-price-month" title="Average price per gallon by month" chart={p.fuelByMonth.pricePerGallon} firstColumn="Month" exportHref={statsExportHref("price_month")} />
           </div>
         </section>
 
         <section aria-labelledby="stats-fleet" className="flex flex-col gap-3">
           <GroupHeading id="stats-fleet" title="Fleet" sub="Units at each month's end by their ownership today; trucks by hour of a day" />
           <div className={GRID}>
-            <StatsChart id="chart-truck-ownership" title="Truck ownership" chart={p.ownership.truck} firstColumn="Month" />
-            <StatsChart id="chart-trailer-ownership" title="Trailer ownership" chart={p.ownership.trailer} firstColumn="Month" />
+            <StatsChart id="chart-truck-ownership" title="Truck ownership" chart={p.ownership.truck} firstColumn="Month" exportHref={statsExportHref("truck_ownership")} />
+            <StatsChart id="chart-trailer-ownership" title="Trailer ownership" chart={p.ownership.trailer} firstColumn="Month" exportHref={statsExportHref("trailer_ownership")} />
             <div className="flex min-w-0 flex-col gap-2">
               <form action={STATS_PATH} method="get" aria-label="Day" className="flex flex-wrap items-center gap-2">
                 <KeepWeeks state={state} />
@@ -218,7 +218,7 @@ export function StatsScreen(p: {
                   Show
                 </button>
               </form>
-              <StatsChart id="chart-trucks-by-hour" title={`Trucks by hour, ${formatDate(p.day)}${p.hoursZone ? ` (${p.hoursZone})` : ""}`} chart={p.hours} firstColumn="Hour" />
+              <StatsChart id="chart-trucks-by-hour" title={`Trucks by hour, ${formatDate(p.day)}${p.hoursZone ? ` (${p.hoursZone})` : ""}`} chart={p.hours} firstColumn="Hour" exportHref={statsExportHref("trucks_by_hour", null, p.day)} />
             </div>
           </div>
         </section>

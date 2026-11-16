@@ -1,4 +1,4 @@
-import { buildSettlement, escrowBalance, escrowContribution, itemAmount, loadLines, mileFigures, milesPay, percentOf, settlementTotals, type ItemInput, type LoadInput, type PayTermsInput } from "./calc";
+import { buildSettlement, escrowBalance, escrowContribution, escrowRefundRoom, itemAmount, loadLines, mileFigures, milesPay, percentOf, settlementTotals, type ItemInput, type LoadInput, type PayTermsInput } from "./calc";
 
 const perMile: PayTermsInput = {
   pay_method: "per_mile",
@@ -188,5 +188,15 @@ describe("the screen's mile figures", () => {
     expect(mileFigures({ gross_cents: 100_000, loaded_mi: 900, empty_mi: 100 })).toEqual({ centsPerMile: 100, loadedPct: 90, emptyPct: 10 });
     expect(mileFigures({ gross_cents: 71_500, loaded_mi: 412.3, empty_mi: 48 })).toEqual({ centsPerMile: 155, loadedPct: 89.6, emptyPct: 10.4 });
     expect(mileFigures({ gross_cents: 5_000, loaded_mi: 0, empty_mi: 0 })).toEqual({ centsPerMile: null, loadedPct: null, emptyPct: null });
+  });
+});
+
+describe("escrowRefundRoom (QA MON-2)", () => {
+  it("is the balance less the refunds already waiting, never below zero", () => {
+    expect(escrowRefundRoom(12_000, 0)).toBe(12_000);
+    expect(escrowRefundRoom(12_000, 7_000)).toBe(5_000);
+    expect(escrowRefundRoom(0, 0)).toBe(0);
+    expect(escrowRefundRoom(1_000, 4_000)).toBe(0);
+    expect(escrowRefundRoom(-500, 0)).toBe(0);
   });
 });

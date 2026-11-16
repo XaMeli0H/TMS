@@ -6,14 +6,14 @@ import { driverTypeText } from "@/lib/drivers/model";
 import { formatDate } from "@/lib/format/datetime";
 import { formatMiles } from "@/lib/format/distance";
 import { driverPaymentMethodLabel, payMethodLabel } from "@/lib/payroll/model";
-import { groupLines, lineFormula, lineTitle, signedCents } from "@/lib/payroll/sheet";
+import { groupLines, lineDetail, lineFormula, lineTitle, signedCents, type ShownLine } from "@/lib/payroll/sheet";
 import { usDate, weekLabel } from "@/lib/payroll/week";
-import type { SettlementLine, SettlementListRow } from "@/types/database";
+import type { SettlementListRow } from "@/types/database";
 
 const LABEL = "m-0 mb-1 text-label uppercase tracking-[.07em] text-muted";
 const CELL = "border-b border-line py-1.5";
 
-function LineTable({ id, title, lines }: { id: string; title: string; lines: SettlementLine[] }) {
+function LineTable({ id, title, lines }: { id: string; title: string; lines: ShownLine[] }) {
   if (lines.length === 0) return null;
   return (
     <section aria-labelledby={id}>
@@ -26,7 +26,7 @@ function LineTable({ id, title, lines }: { id: string; title: string; lines: Set
             <tr key={l.id}>
               <td className={`${CELL} pr-4`}>
                 <div>{lineTitle(l)}</div>
-                {l.route ? <div className="text-text2">{[l.route, l.delivered_on ? formatDate(l.delivered_on) : null].filter(Boolean).join(" · ")}</div> : null}
+                {lineDetail(l) ? <div className="text-text2">{lineDetail(l)}</div> : null}
               </td>
               <td className={`${CELL} pr-4 text-text2`}>{lineFormula(l)}</td>
               <td className={`${CELL} whitespace-nowrap text-right`}>{signedCents(l.amount_cents)}</td>
@@ -45,7 +45,7 @@ function LineTable({ id, title, lines }: { id: string; title: string; lines: Set
  * printed page, so the week's print puts every settlement on its own pages.
  * All text is rendered as text.
  */
-export function SettlementSheet({ s, lines, carrier }: { s: SettlementListRow; lines: SettlementLine[]; carrier: string }) {
+export function SettlementSheet({ s, lines, carrier }: { s: SettlementListRow; lines: ShownLine[]; carrier: string }) {
   const g = groupLines(lines);
   const idp = `sheet-${s.id}`;
   return (
