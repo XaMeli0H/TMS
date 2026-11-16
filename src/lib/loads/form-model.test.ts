@@ -48,6 +48,8 @@ describe("load form model (brief)", () => {
     const typed = { ...m, loaded_mi: "2500", loadedTouched: true };
     expect(withStops(typed, [...typed.stops, { ...typed.stops[1], key: "x", id: null, place: GRV_ }], o).loaded_mi).toBe("2500"); // never overwrite typed miles
     expect(withStops(m, [{ ...m.stops[0], place: NOC_ }, m.stops[1]], o)).toMatchObject({ loaded_mi: "", loadedHint: "No estimate: Nowhere Cold Storage has no coordinates." });
+    // OPS-7: one located stop has no leg, so no estimate: the field stays empty and no note is shown.
+    expect(withStops(initialLoadFormModel(o, null), [{ ...m.stops[0], place: GRV_ }], o)).toMatchObject({ loaded_mi: "", loadedTouched: false, loadedHint: null });
     expect(initialLoadFormModel(o, enRouteDetail).stops.map((s) => s.locked)).toEqual(["place", "type", "none"]); // visited, current, later
     expect(initialLoadFormModel(o, detail).stops[1].start_local).toBe("2026-11-16T07:00"); // shown in the place's zone (PDX)
     expect(initialLoadFormModel(o, detail, { "charges.0.amount": "6,5x" }).charges[0].amount).toBe("6,5x"); // input survives a failed save

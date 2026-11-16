@@ -24,9 +24,9 @@ describe("miles estimate (spec 10а.2, 5.8: great circle × 1.2)", () => {
     expect(estimateLoadedMiles([{ lat: Number.NaN, lng: 1 }, CHI])).toEqual({ miles: null, missing: [0] });
   });
 
-  it("one stop or none is zero miles; the same place twice is zero", () => {
-    expect(estimateLoadedMiles([])).toEqual({ miles: 0 });
-    expect(estimateLoadedMiles([CHI])).toEqual({ miles: 0 });
+  it("one stop or none has no estimate (OPS-7: not zero miles); the same place twice is zero", () => {
+    expect(estimateLoadedMiles([])).toEqual({ miles: null, missing: [] });
+    expect(estimateLoadedMiles([CHI])).toEqual({ miles: null, missing: [] });
     expect(estimateLoadedMiles([CHI, CHI])).toEqual({ miles: 0 });
   });
 
