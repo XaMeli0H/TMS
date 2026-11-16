@@ -29,6 +29,9 @@ const LINK_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
  * The token appears only in the URL and the forms' hidden field; next.config.ts
  * sends Referrer-Policy: no-referrer and X-Robots-Tag: noindex for this path.
  */
+/** How long the page waits before pressing Continue again after an early press (the link's gap is LINK_DELTA_S). */
+const NOT_YET_RETRY_S = 8;
+
 export default async function CallbackPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const sp = await searchParams;
   const token = typeof sp.token_hash === "string" ? sp.token_hash : "";
@@ -67,13 +70,22 @@ export default async function CallbackPage({ searchParams }: { searchParams: Pro
     );
   }
 
+  // Pressed before the link's first δ had passed (an emailed link is often opened within seconds): no error to
+  // read and no button to find again. The page waits and presses Continue itself; an early press is refused again.
+  if (sp.notice === "not_yet") {
+    return (
+      <CenteredCard title={type === "reset" ? "Set a new password" : "Set your password"}>
+        <p className="m-0 text-text2">Your link is almost ready.</p>
+        <form action={continueFromLink} className="flex flex-col gap-3 [&>button]:w-full">
+          {hidden}
+          <FinishCountdown seconds={NOT_YET_RETRY_S} />
+        </form>
+      </CenteredCard>
+    );
+  }
+
   return (
     <CenteredCard title={type === "reset" ? "Set a new password" : "Set your password"}>
-      {sp.notice === "not_yet" ? (
-        <p role="alert" className="m-0 rounded-control bg-pill-bg px-2.5 py-2 text-pill-fg">
-          This link is not active yet. Try again in a few seconds.
-        </p>
-      ) : null}
       <p className="m-0 text-text2">
         {type === "reset" ? "Continue to set a new password for TMS. Your current password stops working when you continue." : "Continue to set your password for TMS."}
       </p>

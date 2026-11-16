@@ -39,6 +39,16 @@ describe("CallbackPage with a self-service link", () => {
     expect(hidden("type")).toBe("invite");
   });
 
+  it("an early press: no error, the page says the link is almost ready and counts down to press Continue itself", async () => {
+    await page({ token_hash: TOKEN, type: "invite", notice: "not_yet" });
+    expect(screen.getByRole("heading", { level: 1, name: "Set your password" })).toBeInTheDocument();
+    expect(screen.getByText("Your link is almost ready.")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Continuing in 8 s.");
+    expect(hidden("type")).toBe("invite");
+    expect(hidden("token_hash")).toBe(TOKEN);
+  });
+
   it("another type is refused", async () => {
     await expect(CallbackPage({ searchParams: Promise.resolve({ token_hash: TOKEN, type: "recovery" }) })).rejects.toMatchObject({ to: "/login?error=link_invalid" });
   });

@@ -335,7 +335,8 @@ export async function walkInviteLink(page: Page, link: string, password: string,
   await page.reload();
   await expect(page.getByRole("heading", { level: 1, name: "Set your password" })).toBeVisible();
 
-  const notYet = alertWith(page, "This link is not active yet. Try again in a few seconds.");
+  // An early press: the page says the link is almost ready, waits and presses Continue itself.
+  const notYet = page.getByText("Your link is almost ready.", { exact: true });
   const preparing = page.getByRole("heading", { level: 1, name: "Preparing your account" });
   const onFinish = (u: URL) => u.pathname === "/auth/callback" && u.searchParams.get("step") === "finish";
   /** Presses Continue and reads where the server sends the press (Next's action redirect): the finish step, or the notice. */
