@@ -98,4 +98,22 @@ describe("AuditFeed", () => {
       vi.useRealTimers();
     }
   });
+
+  it("FL-3: an import's row says so and links to Import history; the provider's truck says it came from the provider", async () => {
+    const RUN = "00000000-0000-4000-8000-0000000000f1";
+    rpc.mockResolvedValue({
+      data: [
+        { id: "1", action: "archive", actor_name: "Ann", payload: { source: "import_undo", import_run_id: RUN }, created_at: "2026-11-15T12:00:00Z" },
+        { id: "2", action: "create", actor_name: "Ann", payload: { source: "import", import_run_id: RUN }, created_at: "2026-11-14T12:00:00Z" },
+        { id: "3", action: "create", actor_name: null, payload: { source: "auto_import" }, created_at: "2026-11-13T12:00:00Z" },
+      ],
+      error: null,
+    });
+    from.mockReset();
+    render((await AuditFeed({ organizationId: ORG, entityType: "truck", entityId: LOAD, tz: "America/Chicago" }))!);
+    expect(screen.getByRole("link", { name: "Created by import" })).toHaveAttribute("href", "/import/runs");
+    expect(screen.getByRole("link", { name: "Archived by undo of an import" })).toHaveAttribute("href", "/import/runs");
+    expect(screen.getByText("Added automatically from the provider").tagName).toBe("SPAN");
+    expect(screen.getByText(/^Telematics provider ·/)).toBeInTheDocument();
+  });
 });

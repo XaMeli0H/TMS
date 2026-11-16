@@ -1,4 +1,5 @@
-import { defaultAuditFields, feedLines, refKeys, type FieldLabels, type RefKind, type RefNames } from "@/lib/audit/feed";
+import Link from "next/link";
+import { defaultAuditFields, feedActor, feedLines, feedLink, refKeys, type FieldLabels, type RefKind, type RefNames } from "@/lib/audit/feed";
 import { formatDateTime } from "@/lib/format/datetime";
 import { createClient } from "@/lib/supabase/server";
 import type { AuditFeedRow } from "@/types/database";
@@ -100,16 +101,26 @@ export async function AuditFeed({
   return (
     <DetailSection title="Changes">
       <ol className="m-0 flex list-none flex-col gap-2 p-0">
-        {rows.map((e) => (
-          <li key={e.id} className="flex flex-col">
-            {feedLines(e, labels, names).map((l, i) => (
-              <span key={i}>{l}</span>
-            ))}
-            <span className="num text-secondary text-muted">
-              {e.actor_name || "Unknown user"} · {formatDateTime(e.created_at, tz, undefined, { zone: zoneLabels })}
-            </span>
-          </li>
-        ))}
+        {rows.map((e) => {
+          // An import's or an undo's row links to Import history (every reader of this feed is a room admin, who may open it).
+          const link = feedLink(e.payload);
+          return (
+            <li key={e.id} className="flex flex-col">
+              {feedLines(e, labels, names).map((l, i) =>
+                link && i === 0 ? (
+                  <Link key={i} href={link} className="underline">
+                    {l}
+                  </Link>
+                ) : (
+                  <span key={i}>{l}</span>
+                ),
+              )}
+              <span className="num text-secondary text-muted">
+                {feedActor(e)} · {formatDateTime(e.created_at, tz, undefined, { zone: zoneLabels })}
+              </span>
+            </li>
+          );
+        })}
       </ol>
     </DetailSection>
   );

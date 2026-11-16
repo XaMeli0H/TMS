@@ -1,5 +1,5 @@
 import { TRUCK_FIELDS } from "@/lib/trucks/model";
-import { changeLines, feedLines, LOAD_AUDIT_FIELDS, type RefNames, refKeys } from "./feed";
+import { changeLines, feedActor, feedLines, feedLink, feedSource, LOAD_AUDIT_FIELDS, type RefNames, refKeys } from "./feed";
 
 const RAW = /\b[a-z]+_[a-z_]+\b/; // a column name such as dispatcher_member_id
 const BARE = /^(Advance|Assign|Step back|Billing status|Cancel|Test|Sync|Update)$/;
@@ -269,5 +269,50 @@ describe("an Edit load form that clears the crew, and the miles flags (R-1)", ()
     expect(changeLines({ loaded_mi_estimated: { from: false, to: true } }, LOAD_AUDIT_FIELDS)).toEqual(["Loaded miles are now estimated"]);
     expect(changeLines({ loaded_mi_estimated: { from: true, to: false } }, LOAD_AUDIT_FIELDS)).toEqual(["Loaded miles were entered by hand"]);
     for (const l of changeLines({ loaded_mi_estimated: "x", empty_mi_estimated: { to: "yes" } }, LOAD_AUDIT_FIELDS)) expect(l).not.toMatch(/estimate\b/i);
+  });
+});
+
+describe("where a change came from (FL-3)", () => {
+  const RUN = "00000000-0000-4000-8000-0000000000f1";
+  const imp = { source: "import", import_run_id: RUN };
+  const undo = { source: "import_undo", import_run_id: RUN };
+
+  it("an import's rows say so", () => {
+    expect(feedLines({ action: "create", payload: imp }, TRUCK_FIELDS)).toEqual(["Created by import"]);
+    expect(feedLines({ action: "update", payload: { changes: { plate_number: { from: null, to: "AB 1" }, vin: { from: null, to: "X" } }, ...imp } }, TRUCK_FIELDS)).toEqual([
+      "Changed by import: plate number, VIN",
+    ]);
+    expect(feedLines({ action: "update", payload: { changes: { status: { from: "active", to: "on_hold" } }, ...imp } }, TRUCK_FIELDS)).toEqual(["Changed by import: status from Active to On hold"]);
+  });
+
+  it("an undo's rows say so", () => {
+    expect(feedLines({ action: "archive", payload: undo }, TRUCK_FIELDS)).toEqual(["Archived by undo of an import"]);
+    expect(feedLines({ action: "update", payload: { changes: { plate_number: { from: "AB 1", to: null } }, ...undo } }, TRUCK_FIELDS)).toEqual(["Put back by undo of an import: plate number"]);
+  });
+
+  it("a truck the provider added says so, and names the provider as who", () => {
+    const row = { action: "create", actor_name: null, payload: { source: "auto_import" } };
+    expect(feedLines(row, TRUCK_FIELDS)).toEqual(["Added automatically from the provider"]);
+    expect(feedActor(row)).toBe("Telematics provider");
+    expect(feedActor({ actor_name: null, payload: imp })).toBe("Unknown user");
+    expect(feedActor({ actor_name: "Ana Ruiz", payload: imp })).toBe("Ana Ruiz");
+  });
+
+  it("only listed sources count; anything else is a change by hand", () => {
+    expect(feedSource({ source: "import" })).toBe("import");
+    expect(feedSource({ source: "Import" })).toBeNull();
+    expect(feedSource({ source: "__proto__" })).toBeNull();
+    expect(feedSource("garbage")).toBeNull();
+    expect(feedLines({ action: "create", payload: { source: "spreadsheet" } })).toEqual(["Created"]);
+    expect(feedLines({ action: "create", payload: {} })).toEqual(["Created"]);
+  });
+
+  it("an import's or an undo's row links to Import history; others, or a row without a run id, do not", () => {
+    expect(feedLink(imp)).toBe("/import/runs");
+    expect(feedLink(undo)).toBe("/import/runs");
+    expect(feedLink({ source: "import" })).toBeNull();
+    expect(feedLink({ source: "import", import_run_id: "../x" })).toBeNull();
+    expect(feedLink({ source: "auto_import", import_run_id: RUN })).toBeNull();
+    expect(feedLink(null)).toBeNull();
   });
 });

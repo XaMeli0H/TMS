@@ -271,12 +271,69 @@ const ACTION_LINES = new Map<string, string>([
   ["sync", "Synced with the provider"],
 ]);
 
+// ── Where a change came from (FL-3) ──
+// Writes of Import mark their rows with `source: "import"` (and the run's
+// id), Undo with `source: "import_undo"`; trucks the telematics provider adds
+// by itself carry `source: "auto_import"`. Any other value, or none, is a
+// change made by hand.
+
+/** Where an audit row's change came from; null for a change made by hand (or a source the feed does not know). */
+export type FeedSource = "import" | "import_undo" | "auto_import" | null;
+
+const SOURCES = new Set<FeedSource>(["import", "import_undo", "auto_import"]);
+
+/** The row's source, only when it is a listed one. */
+export function feedSource(payload: unknown): FeedSource {
+  const v = isObject(payload) ? payload.source : undefined;
+  return typeof v === "string" && SOURCES.has(v as FeedSource) ? (v as FeedSource) : null;
+}
+
+const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Import's History, where the run of an import or undo row is listed; null for any other row (or one without a run id). */
+export function feedLink(payload: unknown): string | null {
+  const source = feedSource(payload);
+  if (source !== "import" && source !== "import_undo") return null;
+  const run = isObject(payload) ? payload.import_run_id : undefined;
+  return typeof run === "string" && RUN_ID.test(run) ? "/import/runs" : null;
+}
+
+/** "Changed plate number" → "plate number"; null for a line that is not a "Changed …" line. */
+const changedPart = (line: string) => (line.startsWith("Changed ") ? line.slice("Changed ".length) : null);
+
+/** The lines of a row whose change came from `source`. */
+function sourcedLines(action: string, source: Exclude<FeedSource, null>, lines: string[]): string[] {
+  if (source === "auto_import") return action === "create" ? ["Added automatically from the provider"] : lines;
+  const by = source === "import" ? "import" : "undo of an import";
+  if (action === "create") return [`Created by ${by}`];
+  if (action === "archive") return [`Archived by ${by}`];
+  if (action === "restore") return [`Restored by ${by}`];
+  if (action !== "update") return lines;
+  const verb = source === "import" ? "Changed by import" : "Put back by undo of an import";
+  return lines.map((l) => {
+    const part = changedPart(l);
+    return part === null ? l : `${verb}: ${part}`;
+  });
+}
+
 /**
  * The lines of one audit row. Never throws: an unknown action is humanised, a
  * payload of an unexpected shape falls back to the action's plain sentence.
+ * A row written by Import, its Undo or the telematics provider says so
+ * ("Created by import", "Changed by import: plate number", "Archived by undo
+ * of an import", "Added automatically from the provider").
  */
 export function feedLines(e: { action: unknown; payload: unknown }, fields: FieldLabels = {}, names: RefNames = new Map()): string[] {
-  return rowLines(e, fields, names).map(clip);
+  const lines = rowLines(e, fields, names);
+  const source = feedSource(e.payload);
+  const action = typeof e.action === "string" ? e.action : "";
+  return (source ? sourcedLines(action, source, lines) : lines).map(clip);
+}
+
+/** Who made the change, as the feed's second line names them: the actor, or the provider for its own additions. */
+export function feedActor(e: { actor_name: unknown; payload: unknown }): string {
+  if (typeof e.actor_name === "string" && e.actor_name !== "") return e.actor_name;
+  return feedSource(e.payload) === "auto_import" ? "Telematics provider" : "Unknown user";
 }
 
 function rowLines(e: { action: unknown; payload: unknown }, fields: FieldLabels, names: RefNames): string[] {
