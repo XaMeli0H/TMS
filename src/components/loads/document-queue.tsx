@@ -2,7 +2,7 @@ import Link from "next/link";
 import { EmptyState } from "@/components/ui/empty-state";
 import { buttonClass } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { documentOffers } from "@/lib/documents/card";
+import { documentOffers, reviewClosed } from "@/lib/documents/card";
 import { KIND_LABELS, SOURCE_LABELS } from "@/lib/documents/kinds";
 import type { QueueRow } from "@/lib/documents/queue";
 import { formatDayTime } from "@/lib/format/datetime";
@@ -24,6 +24,12 @@ function source(d: QueueRow): string {
  * View for everyone who sees the page, Accept and Reject (with a reason) for
  * accounting editors (`can.review`), the card's own forms and rules
  * (documentOffers; Remove stays on the card). Times in `tz`, the reader's display zone (their own, else the room's).
+ *
+ * A pending upload of a load that is already billed or paid can never be
+ * accepted or rejected (document_review refuses: the invoice was built on the
+ * documents as they stood). Such rows are listed last on the page under
+ * "Cannot be reviewed: the load is billed", with what can still be done (QA
+ * ops): they leave the queue when removed on the load card.
  */
 export function DocumentQueue(p: { rows: QueueRow[]; total: number; page: number; pageCount: number; can: { review: boolean }; tz: string; pathname: string }) {
   const { rows, total, page, pageCount, can, tz, pathname } = p;
@@ -31,6 +37,37 @@ export function DocumentQueue(p: { rows: QueueRow[]; total: number; page: number
   const returnTo = page > 1 ? `${pathname}?page=${page}` : pathname;
   const href = (n: number) => (n > 1 ? `${pathname}?page=${n}` : pathname);
   const now = new Date();
+  // Reviewable rows first; a billed load's pending uploads in their own group (see above).
+  const open = rows.filter((d) => !d.load || !reviewClosed(d.load));
+  const closed = rows.filter((d) => d.load && reviewClosed(d.load));
+  const rowOf = (d: QueueRow) => {
+    const offers = d.load ? documentOffers(d, d.load, { edit: false, review: can.review }) : { accept: false, reject: false, remove: false };
+    return (
+      <tr key={d.id} className="align-top">
+        <td className="num whitespace-nowrap border-b border-line px-[18px] py-2">
+          {d.load ? (
+            <Link href={`/loads?id=${d.load.id}`} className="font-semibold text-text underline-offset-2 hover:underline">
+              {d.load.load_number}
+            </Link>
+          ) : (
+            <span className="text-muted">Archived load</span>
+          )}
+        </td>
+        <td className="whitespace-nowrap border-b border-line px-2 py-2">{KIND_LABELS[d.kind]}</td>
+        <td className="max-w-[280px] break-words border-b border-line px-2 py-2">{d.original_name}</td>
+        <td className="border-b border-line px-2 py-2 text-text2">{source(d)}</td>
+        <td className="num whitespace-nowrap border-b border-line px-2 py-2 text-text2">{formatDayTime(d.created_at, tz, now)}</td>
+        <td className="border-b border-line px-[18px] py-2">
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            <a href={documentViewHref(d.id)} target="_blank" rel="noopener noreferrer" className={buttonClass("secondary", "sm")}>
+              View
+            </a>
+            {offers.accept || offers.reject ? <DocumentActions key={`${d.id}:${d.updated_at}`} doc={{ id: d.id, updated_at: d.updated_at, original_name: d.original_name }} offers={offers} returnTo={returnTo} /> : null}
+          </div>
+        </td>
+      </tr>
+    );
+  };
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="min-h-0 flex-1 overflow-auto">
@@ -48,34 +85,16 @@ export function DocumentQueue(p: { rows: QueueRow[]; total: number; page: number
             </tr>
           </thead>
           <tbody>
-            {rows.map((d) => {
-              const offers = d.load ? documentOffers(d, d.load, { edit: false, review: can.review }) : { accept: false, reject: false, remove: false };
-              return (
-                <tr key={d.id} className="align-top">
-                  <td className="num whitespace-nowrap border-b border-line px-[18px] py-2">
-                    {d.load ? (
-                      <Link href={`/loads?id=${d.load.id}`} className="font-semibold text-text underline-offset-2 hover:underline">
-                        {d.load.load_number}
-                      </Link>
-                    ) : (
-                      <span className="text-muted">Archived load</span>
-                    )}
-                  </td>
-                  <td className="whitespace-nowrap border-b border-line px-2 py-2">{KIND_LABELS[d.kind]}</td>
-                  <td className="max-w-[280px] break-words border-b border-line px-2 py-2">{d.original_name}</td>
-                  <td className="border-b border-line px-2 py-2 text-text2">{source(d)}</td>
-                  <td className="num whitespace-nowrap border-b border-line px-2 py-2 text-text2">{formatDayTime(d.created_at, tz, now)}</td>
-                  <td className="border-b border-line px-[18px] py-2">
-                    <div className="flex flex-wrap items-center justify-end gap-1.5">
-                      <a href={documentViewHref(d.id)} target="_blank" rel="noopener noreferrer" className={buttonClass("secondary", "sm")}>
-                        View
-                      </a>
-                      {offers.accept || offers.reject ? <DocumentActions key={`${d.id}:${d.updated_at}`} doc={{ id: d.id, updated_at: d.updated_at, original_name: d.original_name }} offers={offers} returnTo={returnTo} /> : null}
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
+            {open.map(rowOf)}
+            {closed.length > 0 ? (
+              <tr data-queue-billed>
+                <th scope="colgroup" colSpan={6} className="border-b border-line px-[18px] pt-4 pb-2 text-left font-normal">
+                  <span className="block font-semibold text-text">Cannot be reviewed: the load is billed</span>
+                  <span className="block text-secondary text-muted">An invoice was built on these loads&apos; documents. Remove a file on its load card if it is not needed.</span>
+                </th>
+              </tr>
+            ) : null}
+            {closed.map(rowOf)}
           </tbody>
         </table>
       </div>

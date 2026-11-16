@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes } from "react";
+import type { ButtonHTMLAttributes, Ref } from "react";
 import { cx } from "./cx";
 
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
@@ -29,6 +29,6 @@ export function Button({
   type = "button",
   className,
   ...rest
-}: { variant?: ButtonVariant; size?: ButtonSize } & ButtonHTMLAttributes<HTMLButtonElement>) {
+}: { variant?: ButtonVariant; size?: ButtonSize; ref?: Ref<HTMLButtonElement> } & ButtonHTMLAttributes<HTMLButtonElement>) {
   return <button type={type} className={buttonClass(variant, size, className)} {...rest} />;
 }
