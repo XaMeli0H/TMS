@@ -295,9 +295,12 @@ describe("unitOption: an open repair", () => {
   it("is marked last, after the status, papers and other load", () => {
     expect(unitOption({ id: "1", unit_number: "1036", holder_name: "Kevin Brandt", in_repair: true }).label).toBe("1036 · in repair");
     // The load's own unit (not blocked): every mark in its order.
-    expect(unitOption({ id: "1", unit_number: "1041", holder_name: null, status: "needs_repair", expired: ["inspection"], in_repair: true }, "1").label).toBe("1041 · needs repair · inspection expired · in repair");
+    expect(unitOption({ id: "1", unit_number: "1041", holder_name: null, status: "needs_repair", expired: ["inspection"], in_repair: true }, "1").label).toBe("1041 · inspection expired · in repair");
     // Blocked for the inspection: said once, in the reason.
-    expect(unitOption({ id: "1", unit_number: "1041", holder_name: null, status: "needs_repair", expired: ["inspection"], in_repair: true }).label).toBe("1041 · needs repair · in repair");
+    expect(unitOption({ id: "1", unit_number: "1041", holder_name: null, status: "needs_repair", expired: ["inspection"], in_repair: true }).label).toBe("1041 · in repair");
+    // QA ops: "needs repair" and an open repair are one fact, said once ("in repair"); another status stays.
+    expect(unitOption({ id: "1", unit_number: "1041", holder_name: null, status: "needs_repair" }).label).toBe("1041 · needs repair");
+    expect(unitOption({ id: "1", unit_number: "1041", holder_name: null, status: "out_of_service", in_repair: true }).label).toBe("1041 · out of service · in repair");
     expect(unitOption({ id: "1", unit_number: "1036", holder_name: null, in_repair: false }).label).toBe("1036");
   });
 });

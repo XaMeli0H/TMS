@@ -205,9 +205,11 @@ export function driverOption(d: Omit<LoadFormOptions["drivers"][number], "status
 export function unitOption(u: { id: string; unit_number: string; holder_name: string | null; status?: string; expired?: string[]; busy?: LoadRef[]; in_repair?: boolean }, keep?: string | null): ComboOption {
   const s = statusOf(u);
   const r = blocking(u.id, unitRefusal(u), keep);
+  // "Needs repair" beside an open repair is the same fact: "in repair" alone says it (QA ops).
+  const repairSaid = u.in_repair === true && s === "needs_repair";
   const base = marked(
     u.unit_number,
-    statusNote(s !== null && TRUCK_STATUSES.some((o) => o.value === s) ? "truck" : "trailer", s),
+    repairSaid ? null : statusNote(s !== null && TRUCK_STATUSES.some((o) => o.value === s) ? "truck" : "trailer", s),
     // The refused paper is said once, in the reason under the unit.
     expiredNote(u.expired, refusedPaper(r)),
     complianceExpiredNote(field(u, "compliance_expired")) /* Safety */,
