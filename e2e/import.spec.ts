@@ -118,6 +118,9 @@ test("trailers: download, preview with New, Will fill and Conflict, apply, undo"
   await run.getByRole("button", { name: "Undo" }).click();
   await run.getByRole("button", { name: "Undo upload" }).click();
   await expect(run.locator("[data-undo-result]")).toContainText("1 archived, 1 put back", { timeout: 60_000 });
+  // Who undid it and when, and the word "Undone" said once.
+  await expect(run.locator("[data-undone-by]")).toContainText(/^Undone by .+ · /);
+  await expect(run).not.toContainText("Undone Undone");
   await expect(run.getByRole("button", { name: "Undo" })).toHaveCount(0);
 
   await page.goto(`/trailers?tab=archived&q=${n}`);

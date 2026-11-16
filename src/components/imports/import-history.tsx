@@ -1,7 +1,6 @@
 import Link from "next/link";
 import { cx } from "@/components/ui/cx";
 import { EmptyState } from "@/components/ui/empty-state";
-import { Pill } from "@/components/ui/pill";
 import { formatDayTime } from "@/lib/format/datetime";
 import type { RunListRow } from "@/lib/imports/queries";
 import { SECTION_LABELS } from "@/lib/imports/sections";
@@ -12,15 +11,31 @@ import { UndoButton } from "./undo-button";
 const TH = "border-b border-line px-2 py-2 font-normal text-muted first:pl-0";
 const TD = "border-b border-line px-2 py-2 align-top first:pl-0";
 
-/** What an undo did, in one line. */
-function undoneText(r: RunListRow): string {
-  const u = r.undo_result;
-  if (!u) return "Undone";
+const names = (list: string[]) => `${list.slice(0, 10).join(", ")}${list.length > 10 ? ` and ${list.length - 10} more` : ""}`;
+
+/**
+ * What an undo did, in one line, under "Undone by …" (so the word is not said
+ * twice, FL-16): "1 archived, 1 put back. Left as they are: 1032 (changed
+ * since); 1040 (in use now)." Runs undone before 2026-11-17 have no in_use.
+ */
+export function undoneText(u: RunListRow["undo_result"]): string {
+  if (!u) return "";
+  const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+  const changed = list(u.changed_since);
+  const inUse = list(u.in_use);
+  const failed = list(u.failed);
   const parts = [u.archived > 0 ? `${u.archived} archived` : null, u.restored > 0 ? `${u.restored} put back` : null].filter(Boolean);
-  const head = `Undone${parts.length > 0 ? `: ${parts.join(", ")}` : ""}`;
-  const kept = u.changed_since.length > 0 ? ` Left as they are (changed since): ${u.changed_since.slice(0, 10).join(", ")}${u.changed_since.length > 10 ? ` and ${u.changed_since.length - 10} more` : ""}.` : "";
-  const failed = u.failed.length > 0 ? ` Could not undo: ${u.failed.slice(0, 10).join(", ")}.` : "";
-  return `${head}.${kept}${failed}`;
+  const head = parts.length > 0 ? `${parts.join(", ")}.` : "Nothing to undo.";
+  const left = [changed.length > 0 ? `${names(changed)} (changed since)` : null, inUse.length > 0 ? `${names(inUse)} (in use now)` : null].filter(Boolean);
+  const kept = left.length > 0 ? ` Left as they are: ${left.join("; ")}.` : "";
+  const notDone = failed.length > 0 ? ` Could not undo: ${names(failed)}.` : "";
+  return `${head}${kept}${notDone}`;
+}
+
+/** "Undone by Ana Ruiz · Mon 11/16 14:05" (FL-12); without the name on runs undone before names were kept. */
+export function undoneByText(r: Pick<RunListRow, "undone_at" | "undo_result">, tz: string, now: Date): string {
+  const by = typeof r.undo_result?.by_name === "string" && r.undo_result.by_name.trim() !== "" ? ` by ${r.undo_result.by_name.trim()}` : "";
+  return `Undone${by}${r.undone_at ? ` · ${formatDayTime(r.undone_at, tz, now)}` : ""}`;
 }
 
 /** The History list: who, when, section, file and result of each applied upload, with Undo while it is open. */
@@ -61,9 +76,16 @@ export function ImportHistory({ rows, total, page, pageSize, tz, now }: { rows: 
                   <div className="flex flex-col gap-1">
                     <span>{countsText(r.result_counts)}</span>
                     {r.status === "undone" ? (
-                      <span className="text-text2">
-                        <Pill tone="neutral">Undone</Pill> <span data-undo-result>{undoneText(r)}</span>
-                      </span>
+                      <>
+                        <span className="font-semibold" data-undone-by>
+                          {undoneByText(r, tz, at)}
+                        </span>
+                        {r.undo_result ? (
+                          <span className="text-text2 [overflow-wrap:anywhere]" data-undo-result>
+                            {undoneText(r.undo_result)}
+                          </span>
+                        ) : null}
+                      </>
                     ) : null}
                   </div>
                 </td>

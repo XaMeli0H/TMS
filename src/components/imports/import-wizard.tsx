@@ -1,13 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FormAlert } from "@/components/loads/form-state";
 import { putFile } from "@/components/loads/upload-put";
 import { RoomIdField } from "@/components/shell/room-scope";
 import { Button } from "@/components/ui/button";
 import { cx } from "@/components/ui/cx";
 import { Field } from "@/components/ui/field";
+import { focusElement, focusIsLost } from "@/components/ui/focus-return";
 import { Input } from "@/components/ui/input";
 import { Pill, type PillTone } from "@/components/ui/pill";
 import { Select } from "@/components/ui/select";
@@ -20,7 +21,7 @@ import type { RefusalOptions } from "@/lib/forms/refusal";
 import { editKey, isPreselected, isSelectable, LABEL_TEXT, type RowLabel } from "@/lib/imports/match";
 import { isImportSection, SECTION_LABELS, SECTION_PATHS, type ImportSection } from "@/lib/imports/sections";
 import { IMPORT_ACCEPT } from "@/lib/imports/upload";
-import { OUTCOME_TEXT, countsText, type PreviewView } from "@/lib/imports/view";
+import { OUTCOME_TEXT, countsText, outcomeTone, type PreviewView } from "@/lib/imports/view";
 
 type Step =
   | { kind: "upload" }
@@ -37,6 +38,12 @@ const REFUSAL: RefusalOptions<WizardState> = { refused: (code, _form, prev) => (
 
 const TONE: Record<RowLabel, PillTone> = { new: "ok", fill: "ok", update: "warn", same: "neutral", conflict: "bad", error: "bad" };
 const LABEL_ORDER: RowLabel[] = ["new", "fill", "update", "same", "conflict", "error"];
+
+/** The heading of each step, which takes focus when the step replaces another. */
+const STEP_HEADING: Record<Step["kind"], string> = { upload: "import-upload", choose: "import-choose", preview: "import-preview", done: "import-done" };
+
+/** Rows a write can come from. */
+const WRITES = (l: RowLabel) => l === "new" || l === "fill" || l === "update";
 
 const str = (form: FormData, k: string) => {
   const v = form.get(k);
@@ -78,6 +85,7 @@ export function ImportWizard({ sections }: { sections: { key: ImportSection; lab
     if (intent === "upload") {
       const file = fileInput.current?.files?.[0] ?? null;
       if (!file || file.name === "") return { ...prev, error: undefined, fieldErrors: { file: "required" }, round };
+      if (file.size === 0) return { ...prev, error: undefined, fieldErrors: { file: "import_file_empty" }, round };
       const meta = new FormData();
       meta.set(ROOM_FIELD, room);
       meta.set("name", file.name);
@@ -122,6 +130,14 @@ export function ImportWizard({ sections }: { sections: { key: ImportSection; lab
 
   const [state, formAction, pending] = useFormAction(act, START, REFUSAL);
   const step = state.step;
+
+  // A step that replaces the one whose button had focus (Cancel, Apply, Continue, Check again)
+  // would leave focus on the page's top: it goes to the new step's heading instead (FL-15).
+  useEffect(() => {
+    if (state.round === 0 || !focusIsLost()) return;
+    const h = document.getElementById(STEP_HEADING[step.kind]);
+    if (h) focusElement(h);
+  }, [state.round, step.kind]);
 
   return (
     <div className="flex max-w-[1100px] flex-col gap-6">
@@ -181,6 +197,9 @@ export function ImportWizard({ sections }: { sections: { key: ImportSection; lab
         <form action={formAction} className="flex max-w-[560px] flex-col gap-3" aria-label="Choose a section">
           <RoomIdField />
           <input type="hidden" name="intent" value="choose" />
+          <h2 id="import-choose" className="m-0 text-[15px] font-semibold">
+            Choose a section
+          </h2>
           <p className="m-0 text-text2">
             We could not tell what <b className="text-text">{step.fileName}</b> holds. Choose the section it belongs to.
           </p>
@@ -221,15 +240,37 @@ function ResetButton({ label = "Start over" }: { label?: string }) {
 /** Step 3: what the file would do, row by row. Nothing is written yet. */
 function Preview({ view, formAction, pending, error }: { view: PreviewView; formAction: (f: FormData) => void; pending: boolean; error?: string }) {
   const writable = view.counts.new + view.counts.fill + view.counts.update;
+  const [chosen, setChosen] = useState<ReadonlySet<number>>(() => new Set(view.rows.filter(isPreselected).map((r) => r.row)));
+  const [filter, setFilter] = useState<RowLabel | "all">("all");
+  const shown = view.rows.filter((r) => filter === "all" || r.label === filter);
+  const chosenWrites = view.rows.filter((r) => chosen.has(r.row) && WRITES(r.label)).length;
+  const toggle = (row: number, on: boolean) =>
+    setChosen((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(row);
+      else next.delete(row);
+      return next;
+    });
+  /** Select all / none act on the rows shown (every row, or the ones the filter keeps). */
+  const setShown = (on: boolean) =>
+    setChosen((prev) => {
+      const next = new Set(prev);
+      for (const r of shown) {
+        if (!isSelectable(r)) continue;
+        if (on) next.add(r.row);
+        else next.delete(r.row);
+      }
+      return next;
+    });
   return (
-    <form action={formAction} className="flex flex-col gap-4" aria-label="Preview">
+    <form action={formAction} className="flex min-w-0 flex-col gap-4" aria-label="Preview">
       <RoomIdField />
       <div className="flex flex-col gap-1">
-        <h2 className="m-0 text-[15px] font-semibold">
+        <h2 id="import-preview" className="m-0 text-[15px] font-semibold [overflow-wrap:anywhere]">
           3. Check: {SECTION_LABELS[view.section]} from {view.fileName}
         </h2>
         <p className="m-0 text-text2">Nothing is written yet. Rows in conflict or with errors are left out; fix the file or the cells below and check again.</p>
-        {view.ignored.length > 0 ? <p className="m-0 text-secondary text-muted">Not loaded: {view.ignored.join(", ")}</p> : null}
+        {view.ignored.length > 0 ? <p className="m-0 text-secondary text-muted [overflow-wrap:anywhere]">Not loaded: {view.ignored.join(", ")}</p> : null}
       </div>
 
       <ul aria-label="Counts" className="m-0 flex list-none flex-wrap items-center gap-x-4 gap-y-1.5 p-0" data-import-counts>
@@ -264,11 +305,38 @@ function Preview({ view, formAction, pending, error }: { view: PreviewView; form
         </section>
       ) : null}
 
-      <div className="overflow-x-auto">
-        <table aria-label="Rows" className="w-full border-collapse text-left">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2" data-import-row-tools>
+        <Button type="button" size="sm" variant="ghost" onClick={() => setShown(true)}>
+          Select all
+        </Button>
+        <Button type="button" size="sm" variant="ghost" onClick={() => setShown(false)}>
+          Select none
+        </Button>
+        <label className="ml-auto flex items-center gap-2 text-text2">
+          Show
+          <Select aria-label="Show rows" value={filter} onChange={(e) => setFilter(e.target.value as RowLabel | "all")} className="w-auto">
+            <option value="all">All rows ({view.rows.length})</option>
+            {LABEL_ORDER.map((l) => (
+              <option key={l} value={l}>
+                {LABEL_TEXT[l]} ({view.counts[l]})
+              </option>
+            ))}
+          </Select>
+        </label>
+      </div>
+
+      <div className="min-w-0 overflow-x-auto">
+        <table aria-label="Rows" className="w-full table-fixed border-collapse text-left">
+          <colgroup>
+            <col className="w-8" />
+            <col className="w-16" />
+            <col className="w-[30%]" />
+            <col className="w-44" />
+            <col />
+          </colgroup>
           <thead>
             <tr>
-              <th scope="col" className="w-8 border-b border-line py-2 pr-2 font-normal text-muted">
+              <th scope="col" className="border-b border-line py-2 pr-2 font-normal text-muted">
                 <span className="sr-only">Write</span>
               </th>
               <th scope="col" className="border-b border-line px-2 py-2 font-normal text-muted">
@@ -292,27 +360,31 @@ function Preview({ view, formAction, pending, error }: { view: PreviewView; form
                 r.kept.length > 0 ? `Kept: ${r.kept.join(", ")}` : null,
                 r.conflict,
                 ...r.errors,
-                r.unknownId ? "Its record ID is not a record of this company; matched by its other columns." : null,
+                r.unknownId,
               ].filter((x): x is string => !!x);
+              // A row the filter leaves out stays in the form (hidden), so its tick still counts.
               return (
-                <tr key={r.row} data-row={r.row} data-label={r.label}>
+                <tr key={r.row} data-row={r.row} data-label={r.label} hidden={filter !== "all" && r.label !== filter}>
                   <td className="border-b border-line py-2 pr-2 align-top">
                     <input
                       type="checkbox"
                       name="row"
                       value={r.row}
-                      defaultChecked={isPreselected(r)}
+                      checked={isSelectable(r) && chosen.has(r.row)}
+                      onChange={(e) => toggle(r.row, e.target.checked)}
                       disabled={!isSelectable(r)}
                       aria-label={`Write row ${r.row}`}
                       className="size-3.5 cursor-pointer accent-[var(--btn-bg)] disabled:cursor-not-allowed"
                     />
                   </td>
                   <td className="num border-b border-line px-2 py-2 align-top text-text2">{r.row}</td>
-                  <td className="border-b border-line px-2 py-2 align-top font-semibold">{r.record}</td>
+                  <td className="truncate border-b border-line px-2 py-2 align-top font-semibold" title={r.record}>
+                    {r.record}
+                  </td>
                   <td className="border-b border-line px-2 py-2 align-top whitespace-nowrap">
                     <Pill tone={TONE[r.label]}>{r.text}</Pill>
                   </td>
-                  <td className={cx("border-b border-line px-2 py-2 align-top", r.label === "conflict" || r.label === "error" ? "text-bad" : "text-text2")}>
+                  <td className={cx("border-b border-line px-2 py-2 align-top [overflow-wrap:anywhere]", r.label === "conflict" || r.label === "error" ? "text-bad" : "text-text2")}>
                     {details.length > 0 ? details.map((d) => <div key={d}>{d}</div>) : <span className="text-muted">—</span>}
                   </td>
                 </tr>
@@ -320,15 +392,18 @@ function Preview({ view, formAction, pending, error }: { view: PreviewView; form
             })}
           </tbody>
         </table>
+        {shown.length === 0 ? <p className="m-0 py-2 text-text2">No rows with this label.</p> : null}
       </div>
 
       <FormAlert state={{ error }} fields={[]} />
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="submit" variant="primary" name="intent" value="apply" disabled={pending || writable === 0} aria-busy={pending || undefined}>
+        <Button type="submit" variant="primary" name="intent" value="apply" disabled={pending || chosenWrites === 0} aria-busy={pending || undefined} aria-describedby="import-apply-hint">
           Apply chosen rows
         </Button>
         <ResetButton label="Cancel" />
-        {writable === 0 ? <span className="text-text2">Nothing to write.</span> : null}
+        <span id="import-apply-hint" className="text-text2">
+          {writable === 0 ? "Nothing to write." : chosenWrites === 0 ? "Choose at least one row." : `${chosenWrites} row${chosenWrites === 1 ? "" : "s"} to write.`}
+        </span>
       </div>
     </form>
   );
@@ -340,7 +415,9 @@ function Done({ result, fileName, error, formAction }: { result: NonNullable<App
     <form action={formAction} className="flex flex-col gap-4" aria-label="Import result">
       <RoomIdField />
       <div className="flex flex-col gap-1">
-        <h2 className="m-0 text-[15px] font-semibold">Done: {fileName}</h2>
+        <h2 id="import-done" className="m-0 text-[15px] font-semibold [overflow-wrap:anywhere]">
+          Done: {fileName}
+        </h2>
         <p role="status" className="m-0 text-text2" data-import-result>
           {countsText(result.counts)}
         </p>
@@ -354,8 +431,14 @@ function Done({ result, fileName, error, formAction }: { result: NonNullable<App
           Import history
         </Link>
       </div>
-      <div className="overflow-x-auto">
-        <table aria-label="Result" className="w-full border-collapse text-left">
+      <div className="min-w-0 overflow-x-auto">
+        <table aria-label="Result" className="w-full table-fixed border-collapse text-left">
+          <colgroup>
+            <col className="w-16" />
+            <col className="w-[30%]" />
+            <col className="w-36" />
+            <col />
+          </colgroup>
           <thead>
             <tr>
               {["Row", "Record", "Result", "Details"].map((h) => (
@@ -369,11 +452,13 @@ function Done({ result, fileName, error, formAction }: { result: NonNullable<App
             {result.rows.map((r) => (
               <tr key={r.row} data-row={r.row} data-outcome={r.outcome}>
                 <td className="num border-b border-line py-2 pr-2 align-top text-text2">{r.row}</td>
-                <td className="border-b border-line px-2 py-2 align-top font-semibold">{r.record}</td>
-                <td className="border-b border-line px-2 py-2 align-top whitespace-nowrap">
-                  <Pill tone={r.outcome === "failed" ? "bad" : r.outcome === "skipped" ? "neutral" : "ok"}>{OUTCOME_TEXT[r.outcome]}</Pill>
+                <td className="truncate border-b border-line px-2 py-2 align-top font-semibold" title={r.record}>
+                  {r.record}
                 </td>
-                <td className={cx("border-b border-line px-2 py-2 align-top", r.outcome === "failed" ? "text-bad" : "text-text2")}>{r.reason ?? ""}</td>
+                <td className="border-b border-line px-2 py-2 align-top whitespace-nowrap">
+                  <Pill tone={outcomeTone(r.outcome)}>{OUTCOME_TEXT[r.outcome] ?? r.outcome}</Pill>
+                </td>
+                <td className={cx("border-b border-line px-2 py-2 align-top [overflow-wrap:anywhere]", outcomeTone(r.outcome) === "bad" ? "text-bad" : "text-text2")}>{r.reason ?? ""}</td>
               </tr>
             ))}
           </tbody>
