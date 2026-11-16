@@ -1,0 +1,107 @@
+// @vitest-environment node
+// The platform admin's Send again and Show link: guarded by requirePlatform
+// before anything else, member looked up inside the named room, a NEW link
+// issued each time; Send again returns no link while email is set up; Show
+// link returns it and records member.link_shown. Audits never hold the link
+// or the address.
+const ROOM = "00000000-0000-4000-8000-0000000000aa";
+const MEMBER = "00000000-0000-4000-8000-0000000000bb";
+const LINK = "https://tms.example/auth/callback?token_hash=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&type=invite";
+
+const requirePlatform = vi.fn();
+const issueLinkForMember = vi.fn();
+const teamDirectory = vi.fn();
+const sendEmail = vi.fn();
+const emailConfigured = vi.fn(() => true);
+const audit = vi.fn(async (e: unknown) => void e);
+const member = { data: { user_id: "u-target" } as unknown, error: null };
+
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("@/lib/auth/guards", () => ({ requirePlatform: () => requirePlatform() }));
+vi.mock("@/lib/platform/audit", () => ({ recordPlatformAuditEvent: (e: unknown) => audit(e) }));
+vi.mock("@/lib/platform/invites", () => ({ issueLinkForMember: (...a: unknown[]) => issueLinkForMember(...a) }));
+vi.mock("@/lib/platform/team-directory", () => ({ teamDirectory: (...a: unknown[]) => teamDirectory(...a) }));
+vi.mock("@/lib/email/send", () => ({ sendEmail: (...a: unknown[]) => sendEmail(...a), emailConfigured: () => emailConfigured() }));
+vi.mock("@/lib/supabase/admin", () => ({
+  createAdminClient: () => ({
+    from: (t: string) => {
+      const b = { select: () => b, eq: () => b, maybeSingle: async () => (t === "organizations" ? { data: { name: "South Haul" }, error: null } : member) };
+      return b;
+    },
+  }),
+}));
+
+import { platformResendLink, platformShowLink } from "./platform-links";
+
+beforeEach(() => {
+  requirePlatform.mockReset().mockResolvedValue({ userId: "p1", profile: { full_name: "Pat Platform" } });
+  issueLinkForMember.mockReset().mockResolvedValue({ kind: "relinked", inviteLink: LINK });
+  teamDirectory.mockReset().mockResolvedValue(new Map([["u-target", { email: "dana@example.com" }]]));
+  sendEmail.mockReset().mockResolvedValue({ sent: true });
+  emailConfigured.mockReset().mockReturnValue(true);
+  audit.mockClear();
+  member.data = { user_id: "u-target" };
+});
+
+const lastAudit = () => audit.mock.calls.at(-1)?.[0] as { organizationId: string; action: string; payload: Record<string, unknown> };
+
+describe("platformResendLink", () => {
+  it("issues a new link as the platform for the member of that room and emails it; no link back", async () => {
+    const res = await platformResendLink(ROOM, MEMBER);
+    expect(issueLinkForMember).toHaveBeenCalledWith({ organizationId: ROOM, userId: "u-target", actor: { kind: "platform", userId: "p1" } });
+    expect(res).toEqual({ emailSent: true, emailTo: "dana@example.com" });
+    const msg = sendEmail.mock.calls[0][0] as { to: string; subject: string };
+    expect(msg).toMatchObject({ to: "dana@example.com", subject: "Pat Platform invited you to South Haul in TMS" });
+    expect(lastAudit()).toMatchObject({ organizationId: ROOM, action: "member.link_issued", payload: { email_sent: true } });
+    expect(JSON.stringify(audit.mock.calls)).not.toContain("token_hash");
+    expect(JSON.stringify(audit.mock.calls)).not.toContain("dana@example.com");
+  });
+
+  it("sending fails again: still no link", async () => {
+    sendEmail.mockResolvedValue({ sent: false, reason: "unavailable" });
+    expect(await platformResendLink(ROOM, MEMBER)).toEqual({ emailSent: false, emailFailed: true, emailTo: "dana@example.com" });
+  });
+
+  it("email not set up: the link comes back, as everywhere else", async () => {
+    emailConfigured.mockReturnValue(false);
+    expect(await platformResendLink(ROOM, MEMBER)).toEqual({ inviteLink: LINK, emailSent: false });
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("not a platform admin: refused before anything is read or issued", async () => {
+    const { ActionError } = await import("./action-error");
+    requirePlatform.mockRejectedValue(new ActionError("forbidden"));
+    await expect(platformResendLink(ROOM, MEMBER)).rejects.toMatchObject({ code: "forbidden" });
+    expect(issueLinkForMember).not.toHaveBeenCalled();
+  });
+
+  it("bad ids or a member of another room: refused, nothing issued", async () => {
+    await expect(platformResendLink("x", MEMBER)).rejects.toMatchObject({ code: "invalid_input" });
+    member.data = null;
+    await expect(platformResendLink(ROOM, MEMBER)).rejects.toMatchObject({ code: "not_found" });
+    expect(issueLinkForMember).not.toHaveBeenCalled();
+  });
+});
+
+describe("platformShowLink", () => {
+  it("issues a new link and returns it to the platform admin only; recorded without the link", async () => {
+    const res = await platformShowLink(ROOM, MEMBER);
+    expect(res).toEqual({ inviteLink: LINK });
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(lastAudit()).toEqual({
+      organizationId: ROOM,
+      entityType: "member",
+      entityId: MEMBER,
+      action: "member.link_shown",
+      payload: { outcome: "relinked", user_id: "u-target", credentials_voided: true, email_sent: false },
+    });
+    expect(JSON.stringify(audit.mock.calls)).not.toContain("token_hash");
+  });
+
+  it("not a platform admin: refused before anything is issued", async () => {
+    const { ActionError } = await import("./action-error");
+    requirePlatform.mockRejectedValue(new ActionError("forbidden"));
+    await expect(platformShowLink(ROOM, MEMBER)).rejects.toMatchObject({ code: "forbidden" });
+    expect(issueLinkForMember).not.toHaveBeenCalled();
+  });
+});

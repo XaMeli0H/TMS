@@ -1,8 +1,8 @@
 // The one-time link also goes out by email (inviteMember, regenerateInviteLink).
-// Sending never undoes or fails the invite: the link is returned in every case.
-// The result says whether it was emailed; the audit records email_sent only,
-// never the address or the link.
-import { EMAIL_FAILED_NOTE } from "@/lib/team/email-note";
+// Sending never undoes or fails the invite. When email is set up the link is
+// never returned to the browser (emailed or failed alike); only without email
+// is it returned, as before. The audit records email_sent only, never the
+// address or the link.
 
 const ROOM = "00000000-0000-4000-8000-0000000000aa";
 const MEMBER = "00000000-0000-4000-8000-0000000000bb";
@@ -72,8 +72,8 @@ beforeEach(() => {
 describe("inviteMember: the link by email", () => {
   it("emails the invite to the normalised address and says so", async () => {
     const res = await inviteMember(undefined, form());
-    expect(res).toMatchObject({ inviteLink: LINK, emailSent: true, emailTo: "dana.price@example.com" });
-    expect(res.emailError).toBeUndefined();
+    expect(res).toEqual({ memberId: "m-new", emailSent: true, emailTo: "dana.price@example.com" });
+    expect(JSON.stringify(res)).not.toContain("token_hash");
     expect(sendEmail).toHaveBeenCalledTimes(1);
     const msg = sendEmail.mock.calls[0][0] as { to: string; subject: string; text: string };
     expect(msg.to).toBe("dana.price@example.com");
@@ -85,21 +85,22 @@ describe("inviteMember: the link by email", () => {
   it("email not set up: the link as before, no reason line", async () => {
     sendEmail.mockResolvedValue({ sent: false, reason: "not_configured" });
     const res = await inviteMember(undefined, form());
-    expect(res).toEqual({ inviteLink: LINK, emailSent: false });
+    expect(res).toEqual({ inviteLink: LINK, memberId: "m-new", emailSent: false });
     expect(auditPayload()).toMatchObject({ email_sent: false });
   });
 
-  it.each(["refused", "unavailable"] as const)("sending %s: the invite stands and the link is still returned", async (reason) => {
+  it.each(["refused", "unavailable"] as const)("sending %s: the invite stands, the link stays on the server", async (reason) => {
     sendEmail.mockResolvedValue({ sent: false, reason });
     const res = await inviteMember(undefined, form());
-    expect(res).toEqual({ inviteLink: LINK, emailSent: false, emailError: EMAIL_FAILED_NOTE });
+    expect(res).toEqual({ memberId: "m-new", emailSent: false, emailFailed: true, emailTo: "dana.price@example.com" });
+    expect(JSON.stringify(res)).not.toContain("token_hash");
     expect(auditPayload()).toMatchObject({ email_sent: false });
   });
 
-  it("a sender that throws anyway does not fail the invite", async () => {
+  it("a sender that throws anyway does not fail the invite, and no link comes back", async () => {
     sendEmail.mockRejectedValue(new Error("boom"));
     const res = await inviteMember(undefined, form());
-    expect(res).toMatchObject({ inviteLink: LINK, emailSent: false, emailError: EMAIL_FAILED_NOTE });
+    expect(res).toEqual({ memberId: "m-new", emailSent: false, emailFailed: true, emailTo: "dana.price@example.com" });
   });
 
   it("the audit holds neither the address nor the link", async () => {
@@ -121,7 +122,7 @@ describe("inviteMember: the link by email", () => {
 describe("regenerateInviteLink: the link by email", () => {
   it("Reset access: the reset email to the member's address", async () => {
     const res = await regenerateInviteLink(ROOM, MEMBER);
-    expect(res).toEqual({ inviteLink: LINK, emailSent: true, emailTo: "sam.ortiz@example.com" });
+    expect(res).toEqual({ emailSent: true, emailTo: "sam.ortiz@example.com" });
     expect(teamDirectory).toHaveBeenCalledWith(ROOM, ["u-target"]);
     const msg = sendEmail.mock.calls[0][0] as { to: string; subject: string; text: string };
     expect(msg.to).toBe("sam.ortiz@example.com");
@@ -148,14 +149,14 @@ describe("regenerateInviteLink: the link by email", () => {
   it("the address cannot be read: the link stands, sending counts as failed", async () => {
     teamDirectory.mockRejectedValue(new Error("team directory: down"));
     const res = await regenerateInviteLink(ROOM, MEMBER);
-    expect(res).toEqual({ inviteLink: LINK, emailSent: false, emailError: EMAIL_FAILED_NOTE });
+    expect(res).toEqual({ emailSent: false, emailFailed: true });
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
-  it("sending fails: the link stands", async () => {
+  it("sending fails: the link stands on the server, none comes back", async () => {
     sendEmail.mockResolvedValue({ sent: false, reason: "unavailable" });
     const res = await regenerateInviteLink(ROOM, MEMBER);
-    expect(res).toEqual({ inviteLink: LINK, emailSent: false, emailError: EMAIL_FAILED_NOTE });
+    expect(res).toEqual({ emailSent: false, emailFailed: true, emailTo: "sam.ortiz@example.com" });
     expect(auditPayload()).toMatchObject({ email_sent: false });
   });
 });

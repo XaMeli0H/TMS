@@ -114,7 +114,7 @@ function MemberPanel({
   canEdit: boolean;
   viewer: MemberRights;
   relink: boolean;
-  /** The button voids credentials (platform admin): it asks for confirmation first. */
+  /** The button voids credentials (platform admin): it asks for confirmation first. The same viewer also gets "Show link" when an email fails. */
   relinkVoids: boolean;
 }) {
   const granted = MODULES.filter((d) => m.moduleAccess[d.key]);
@@ -164,6 +164,7 @@ function MemberPanel({
             name={m.name || m.email}
             label={m.status === "invited" ? "New invite link" : "Reset access"}
             voids={relinkVoids}
+            platform={relinkVoids}
           />
         </Section>
       ) : null}

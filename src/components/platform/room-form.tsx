@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { unstable_rethrow } from "next/navigation";
 import { useRef, useState, useTransition } from "react";
-import { InviteLink } from "@/components/team/invite-link";
+import { LinkOutcome } from "@/components/team/invite-link";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useFocusFirstError } from "@/components/ui/focus-first-error";
@@ -14,6 +14,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { useFormAction } from "@/components/ui/use-form-action";
 import { errorCode } from "@/lib/actions/action-error";
+import { platformResendLink, platformShowLink } from "@/lib/actions/platform-links";
 import { createRoom, enterRoom, setRoomArchived, updateRoom, type CreateRoomResult, type UpdateRoomResult } from "@/lib/actions/platform-rooms";
 import { errorMessage } from "@/lib/errors/messages";
 import { numberedRefusal } from "@/lib/forms/refusal";
@@ -62,10 +63,18 @@ function TimezoneSelect({ value, onChange, round }: { value: string; onChange: (
   );
 }
 
+/** "Send again" or "Show link" for the new room's owner, bound to the room and the owner's membership. */
+function ownerAction<T>(state: CreateRoomResult, act: (roomId: string, memberId: string) => Promise<T>): (() => Promise<T>) | undefined {
+  const { roomId, ownerMemberId } = state;
+  return roomId && ownerMemberId ? () => act(roomId, ownerMemberId) : undefined;
+}
+
 /**
  * New room: name, time zone, modules, and optionally its owner. The room is
  * created even when the owner cannot be invited; the result says so. On
- * success the form gives way to the owner's one-time link, shown once.
+ * success the form gives way to what became of the owner's one-time link
+ * (emailed; sending failed, with "Send again" and "Show link"; or, when email
+ * is not set up, the link itself, shown once).
  */
 export function CreateRoomForm({ closeHref, roomsPath }: { closeHref: string; roomsPath: string }) {
   const [state, action] = useFormAction(submitCreate, undefined, numberedRefusal(errorMessage));
@@ -86,18 +95,19 @@ export function CreateRoomForm({ closeHref, roomsPath }: { closeHref: string; ro
         <p className="m-0 text-text">
           <span className="font-semibold">{state.roomName}</span> was created.
         </p>
-        {state.inviteLink ? (
+        {state.inviteLink || state.ownerMemberId ? (
           <>
             <p className="m-0 text-text2">
-              {state.emailSent ? "The link is for " : "Send this link to "}
-              <span className="font-semibold">{ownerName}</span>, the owner.
+              {state.inviteLink ? "Send this link to " : "The owner is "}
+              <span className="font-semibold">{ownerName}</span>
+              {state.inviteLink ? ", the owner." : "."}
             </p>
             {state.notice ? <p className="m-0 text-text2">{state.notice}</p> : null}
-            <InviteLink link={state.inviteLink} email={state} />
+            <LinkOutcome key={state.round} result={state} resend={ownerAction(state, platformResendLink)} showLink={ownerAction(state, platformShowLink)} />
           </>
         ) : null}
         {state.ownerError ? <Alert message={`The owner could not be invited: ${state.ownerError} Enter the room and invite them from its team page.`} /> : null}
-        {!state.inviteLink && !state.ownerError ? <p className="m-0 text-text2">The room has no owner yet. Enter it and invite one from Team with Owner ticked.</p> : null}
+        {!state.inviteLink && !state.ownerMemberId && !state.ownerError ? <p className="m-0 text-text2">The room has no owner yet. Enter it and invite one from Team with Owner ticked.</p> : null}
         {state.auditError ? <Alert message={state.auditError} /> : null}
         <div className="flex justify-end gap-2">
           <Link href={`${roomsPath}?id=${encodeURIComponent(state.roomId)}`} className={buttonClass("secondary")}>

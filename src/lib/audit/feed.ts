@@ -265,6 +265,7 @@ const ACTION_LINES = new Map<string, string>([
   ["member.activated", "Activated"],
   ["member.deactivated", "Deactivated"],
   ["member.link_issued", "Issued a new sign-in link"],
+  ["member.link_shown", "Issued a new sign-in link and showed it to a platform administrator"],
   ["organization.updated", "Changed company settings"],
   ["test", "Tested the connection"],
   ["sync", "Synced with the provider"],

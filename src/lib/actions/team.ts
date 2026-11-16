@@ -16,7 +16,7 @@ import type { ModuleAccess } from "@/lib/rights/modules";
 import { cleanName, isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
 import { normalizeEmail, validateInvite } from "@/lib/team/invite";
-import { emailOutcome, type EmailOutcome } from "@/lib/team/email-note";
+import { emailOutcome, linkForBrowser, type EmailOutcome } from "@/lib/team/email-note";
 import { inviteAuditPayload, takeoverNotice } from "@/lib/team/invite-notice";
 import type { ActorKind } from "@/lib/team/invite-policy";
 import { canChangeMember, canInvite, canIssueLink, cleanTitle, PLATFORM_ACTOR, type MemberRights } from "@/lib/team/rules";
@@ -35,19 +35,24 @@ import type { OrganizationMember } from "@/types/database";
 // Audit payloads hold the outcome and the changed rights columns only: never a
 // link, token or password. A link that was issued is also emailed to the person
 // (src/lib/email/link-email.ts); sending never undoes or fails the invite, and
-// the audit records only whether it went out (email_sent).
+// the audit records only whether it went out (email_sent). When email is set
+// up, the link is never returned to the browser (linkForBrowser): the result
+// says where it went, or that sending failed (the dialog then offers "Send
+// again", which calls regenerateInviteLink).
 
 export type InviteResult = {
   error?: string;
   field?: "email" | "fullName" | "title";
-  /** Shown once to the admin; never stored, logged or audited. */
+  /** Shown once to the admin, only when email is not set up; never stored, logged or audited. */
   inviteLink?: string;
+  /** The member the invite wrote or kept: "Send again" re-issues for it. */
+  memberId?: string;
   /** A line about what happened: an attached account (no link) or a takeover (the earlier link died). */
   notice?: string;
 } & Partial<EmailOutcome>;
 
-/** A fresh link (shown once; never stored, logged or audited) and whether it was also emailed. */
-export type NewLinkResult = { inviteLink: string } & EmailOutcome;
+/** A fresh link (returned only when email is not set up; never stored, logged or audited) and whether it was emailed. */
+export type NewLinkResult = { inviteLink?: string } & EmailOutcome;
 
 export type UpdateMemberResult = { error?: string; field?: "title"; saved?: boolean };
 
@@ -192,7 +197,8 @@ export async function inviteMember(_p: unknown, form: FormData): Promise<InviteR
     payload: inviteAuditPayload(outcome, { is_owner: isOwner, is_active: true, title: title.value, module_access: access }, mail.emailSent),
   });
   const notice = takeoverNotice(outcome);
-  return { inviteLink: outcome.inviteLink, ...(notice ? { notice } : {}), ...mail };
+  const link = linkForBrowser(outcome.inviteLink, mail);
+  return { ...(link ? { inviteLink: link } : {}), memberId: outcome.memberId, ...(notice ? { notice } : {}), ...mail };
 }
 
 /**
@@ -293,7 +299,8 @@ export async function regenerateInviteLink(roomId: string, memberId: string): Pr
     action: "member.link_issued",
     payload: { outcome: result.kind, user_id: target.user_id, credentials_voided: true, email_sent: mail.emailSent },
   });
-  return { inviteLink: result.inviteLink, ...mail };
+  const link = linkForBrowser(result.inviteLink, mail);
+  return { ...(link ? { inviteLink: link } : {}), ...mail };
 }
 
 /**
@@ -310,6 +317,7 @@ async function emailNewLink(s: OrgSessionContext, userId: string, result: { kind
   } catch (e) {
     console.error("[team] member address lookup failed:", e instanceof Error ? e.message : "unknown");
   }
+  // Email is set up, so the link must not fall back to the browser: a failed send.
   if (!to) return emailOutcome({ sent: false, reason: "unavailable" }, "");
   return emailLink({ kind: result.kind === "reset" ? "reset" : "invite", to, inviterName: s.profile.full_name, roomName: s.organization.name, link: result.inviteLink });
 }

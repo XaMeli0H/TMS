@@ -48,6 +48,8 @@ const ALLOW: Record<string, string> = {
   "src/lib/actions/auth.ts:setInitialPassword": "runs on the invite or recovery session from /auth/callback, before the user has a room; checks the session's link freshness itself",
   "src/lib/actions/auth.ts:continueFromLink": "runs before there is a session: step 1 of a one-time link (prepares the account it names)",
   "src/lib/actions/auth.ts:finishFromLink": "runs before there is a session: step 2 of a one-time link (opens the account it names and creates the session)",
+  "src/lib/actions/auth.ts:requestPasswordReset":
+    "Forgot password runs before there is a session: like signIn it is public by nature. It answers the same for every address, is limited per address and per IP (migration 0021), and changes nothing on any account (the link it emails locks the account only when its holder presses Continue)",
 };
 
 /** assertModule actions that need no room check, each with its reason. */
@@ -68,6 +70,7 @@ const NON_ROOM_FILES: Record<string, string> = {
   "src/lib/actions/shell.ts": "personal settings (AGENTS.md): theme, menu mode, active room, own name; requireSession, may run without a room",
   "src/lib/actions/table-prefs.ts": "the user's own column layout; requireSession, a personal preference kept per room",
   "src/lib/actions/platform-rooms.ts": "the platform's own actions behind requirePlatform; each names the room it acts on",
+  "src/lib/actions/platform-links.ts": "the platform's one-time links (Send again, Show link) behind requirePlatform; each names the room and member it acts on",
 };
 
 /** Exports that change nothing in a room (or nothing at all), each with why it is not audited. */
@@ -77,6 +80,7 @@ const ALLOW_UNAUDITED: Record<string, string> = {
   "src/lib/actions/auth.ts:setInitialPassword": "the person's own password, set through the invite flow (which audits the invite)",
   "src/lib/actions/auth.ts:continueFromLink": "authentication step of a one-time link",
   "src/lib/actions/auth.ts:finishFromLink": "authentication step of a one-time link",
+  "src/lib/actions/auth.ts:requestPasswordReset": "authentication, not room data: changes no account; there is no room and no actor to record it under, so each request leaves a code-only server log line (src/lib/platform/password-reset.ts)",
   "src/lib/actions/auth.ts:changePassword": "personal setting (AGENTS.md): the user's own password, after the current one is checked; no room data",
   "src/lib/actions/shell.ts:setActiveOrg": "personal setting (AGENTS.md): the active room",
   "src/lib/actions/shell.ts:setNavMode": "personal setting (AGENTS.md): the menu mode",

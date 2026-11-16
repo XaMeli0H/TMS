@@ -1,5 +1,5 @@
 import { LINK_MAX_AGE_S } from "@/lib/team/link-timing";
-import { buildLinkEmail, escapeHtml, FALLBACK_INVITER, IGNORE_LINE, LINK_LIFETIME_LINE } from "./link-messages";
+import { buildLinkEmail, escapeHtml, FALLBACK_INVITER, IGNORE_LINE, LINK_LIFETIME_LINE, SELF_RESET_IGNORE_LINE, SELF_RESET_LIFETIME_LINE } from "./link-messages";
 
 const LINK = "https://tms.example/auth/callback?token_hash=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&type=invite";
 
@@ -30,6 +30,20 @@ describe("buildLinkEmail", () => {
     expect(m.text).toContain(IGNORE_LINE);
   });
 
+  it("self_reset: the person asked; the same button, the real 1-hour lifetime, nobody named", () => {
+    const m = buildLinkEmail({ kind: "self_reset", link: LINK });
+    expect(m.subject).toBe("Set a new password for TMS");
+    expect(m.text.split("\n")[0]).toBe("You asked to set a new password for TMS.");
+    expect(m.text).toContain(`Set a new password: ${LINK}`);
+    expect(m.html).toContain(">Set a new password</a>");
+    expect(SELF_RESET_LIFETIME_LINE).toBe("This link works once and expires in 1 hour.");
+    expect(m.text).toContain(SELF_RESET_LIFETIME_LINE);
+    expect(m.text).not.toContain(LINK_LIFETIME_LINE);
+    expect(m.text).toContain(SELF_RESET_IGNORE_LINE);
+    expect(m.html).toContain(SELF_RESET_LIFETIME_LINE);
+    expect(m.text).not.toContain(FALLBACK_INVITER);
+  });
+
   it("escapes every interpolated value in the HTML", () => {
     const m = buildLinkEmail({ kind: "invite", inviterName: `<script>alert("x")</script>`, roomName: `Tom & Jerry's <b>Haul</b>`, link: LINK });
     expect(m.html).not.toContain("<script>");
@@ -53,8 +67,12 @@ describe("buildLinkEmail", () => {
   });
 
   it("plain: no images, no external assets, no tracking, no exclamation marks", () => {
-    for (const kind of ["invite", "reset"] as const) {
-      const m = buildLinkEmail({ kind, inviterName: "Ann", roomName: "Demo", link: LINK });
+    for (const input of [
+      { kind: "invite", inviterName: "Ann", roomName: "Demo", link: LINK },
+      { kind: "reset", inviterName: "Ann", roomName: "Demo", link: LINK },
+      { kind: "self_reset", link: LINK },
+    ] as const) {
+      const m = buildLinkEmail(input);
       expect(m.html).not.toMatch(/<img|<script|<link|<style|url\(|src=/i);
       // The only addresses in the message are the link itself.
       const hrefs = [...m.html.matchAll(/https?:\/\/[^\s"<]+/g)].map((x) => x[0]);

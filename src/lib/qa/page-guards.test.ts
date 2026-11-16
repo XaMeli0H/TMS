@@ -36,6 +36,7 @@ const SHELL_FILES: Record<string, RegExp> = {
 /** Pages and routes that run without a session by design, each with its reason. */
 const PUBLIC: Record<string, string> = {
   "src/app/(auth)/login/page.tsx": "the sign-in page: there is no session yet",
+  "src/app/(auth)/login/forgot/page.tsx": "Forgot password: there is no session yet; it reads no data, and its action answers the same for every address",
   "src/app/auth/callback/page.tsx": "the one-time link's confirmation page: there is no session yet (the link is the credential)",
   "src/app/dev/ui/page.tsx": "the component gallery: notFound() unless NODE_ENV is development or test",
   "src/app/u/[token]/page.tsx": "the driver upload link's page: no session by design; the limiter and the token check run first (driverPage)",

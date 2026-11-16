@@ -245,6 +245,10 @@ const FILE_EXEMPT: Record<string, Record<string, string>> = {
   "src/lib/auth/session.ts": {
     organization_members: "the session loader reads the user's OWN memberships in every room (by user_id) to choose the active room; nothing else reads the table without the room",
   },
+  "src/lib/platform/password-reset.ts": {
+    organization_members:
+      "Forgot password runs with no session and no active room: it reads one account's active memberships (by user_id) only to decide whether it may get a link; nothing is shown or returned",
+  },
 };
 
 /** Generic-layer files that may call `.from(<expression>)`, each with the unit test that proves the room filter. */
