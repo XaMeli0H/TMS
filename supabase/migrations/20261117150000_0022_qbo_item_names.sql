@@ -15,7 +15,9 @@
 --   * invoice_list gains qbo_exported_at (the last column; the rest unchanged).
 --   * audit_required_rights gains ('invoice', 'qbo_exported', 'accounting', 'edit')
 --     (src/lib/actions/accounting.ts, markInvoicesInQboFile); the list is
---     otherwise the one of 0001.
+--     otherwise the one in force before it: 0018's (the list of 0001 plus the
+--     ten import pairs). Production applied 0018 already, so a list without
+--     the import pairs would refuse every import's audit event.
 --
 -- Codes (P0001, the code as the message): not_found, forbidden, invalid_input.
 
@@ -141,8 +143,9 @@ join public.loads l on l.organization_id = i.organization_id and l.id = i.load_i
 where i.organization_id in (select public.module_org_ids('accounting'));
 
 -- ── 4. The audit pair ──────────────────────────────────────────────────────
--- The list of 0001 with one pair added (src/lib/audit/mapping.test.ts reads
--- the last definition of the function across the migrations).
+-- The list of 0018 (0001's rows plus the import pairs) with one pair added.
+-- src/lib/audit/mapping.test.ts reads the last definition of the function
+-- across the migrations and checks it keeps every pair of every earlier one.
 
 create or replace function public.audit_required_rights(p_entity_type text, p_action text)
 returns table (module text, level text)
@@ -221,11 +224,21 @@ as $$
       ('invoice', 'create', 'accounting', 'edit'), ('invoice', 'mark_paid', 'accounting', 'edit'),
       ('invoice', 'void', 'accounting', 'edit'),
       ('accounting_settings', 'update', 'admin', 'edit'),
+      -- ── Imports (Phase 12, 0018): src/lib/actions/imports.ts, applyImport and undoImport behind
+      -- assertModule(<section>, "edit"); one event per upload, entity "<section>_import" (the run) ──
+      ('truck_import', 'import.applied', 'trucks', 'edit'), ('truck_import', 'import.undone', 'trucks', 'edit'),
+      ('trailer_import', 'import.applied', 'trailers', 'edit'), ('trailer_import', 'import.undone', 'trailers', 'edit'),
+      ('driver_import', 'import.applied', 'drivers', 'edit'), ('driver_import', 'import.undone', 'drivers', 'edit'),
+      ('customer_import', 'import.applied', 'customers', 'edit'), ('customer_import', 'import.undone', 'customers', 'edit'),
+      ('place_import', 'import.applied', 'places', 'edit'), ('place_import', 'import.undone', 'places', 'edit'),
+      -- ── end Imports ──
       -- ── QuickBooks file (0022): markInvoicesInQboFile behind assertModule("accounting", "edit") ──
       ('invoice', 'qbo_exported', 'accounting', 'edit')
     ) as m (entity_type, action, module, level)
    where m.entity_type = p_entity_type and m.action = p_action;
 $$;
+
+revoke all on function public.audit_required_rights(text, text) from public, anon, authenticated;
 
 -- ── 5. Checks ──────────────────────────────────────────────────────────────
 
@@ -248,6 +261,13 @@ begin
   end if;
   if (select count(*) from public.audit_required_rights('invoice', 'create')) <> 1 then
     raise exception '0022: the audit list of 0001 was not kept';
+  end if;
+  if (select pg_catalog.array_agg(x.module || ':' || x.level) from public.audit_required_rights('truck_import', 'import.applied') x) is distinct from array['trucks:edit']
+     or (select pg_catalog.array_agg(x.module || ':' || x.level) from public.audit_required_rights('place_import', 'import.undone') x) is distinct from array['places:edit'] then
+    raise exception '0022: the import pairs of 0018 were not kept';
+  end if;
+  if has_function_privilege('authenticated', 'public.audit_required_rights(text, text)', 'execute') then
+    raise exception '0022: clients may execute audit_required_rights';
   end if;
 end;
 $$;

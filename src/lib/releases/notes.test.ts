@@ -4,7 +4,7 @@ const r = (id: string): Release => ({ id, date: id.slice(0, 10), title: `Release
 const LIST = [r("2026-12-02.10"), r("2026-12-02.9"), r("2026-12-01.1"), r("2026-11-17.1")];
 
 /** Words after the first that may start with a capital: names of screens and products the notes quote. */
-const PROPER = new Set(["Settings", "Profile", "Team", "Company", "Accounting", "Telematics", "Loads", "Live", "Planner", "Payroll", "Reports", "Stats", "Safety", "Maintenance", "Expenses", "Samsara", "What's", "Forgot", "All", "Satellite", "Import", "Excel"]);
+const PROPER = new Set(["Settings", "Profile", "Team", "Company", "Accounting", "Telematics", "Loads", "Live", "Planner", "Payroll", "Reports", "Stats", "Safety", "Maintenance", "Expenses", "Samsara", "What's", "Forgot", "All", "Satellite", "Import", "Excel", "QuickBooks", "Online", "Billed", "Paid"]);
 
 /** Sentence case: the first letter a capital, any later capitalised word a quoted name or an acronym. */
 function sentenceCaseProblems(text: string): string[] {

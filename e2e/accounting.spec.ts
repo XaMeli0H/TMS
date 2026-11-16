@@ -302,6 +302,9 @@ test("Export for QuickBooks: the file of a billed invoice, its In QuickBooks fil
   const loadNumber = (await found.locator("td").nth(2).innerText()).trim();
 
   // Reruns: the invoice may be in a file already, so the export includes the exported ones.
+  // The file is the tab with its search: the seed's history leaves well over a
+  // hundred invoices on the Billed and Paid tabs (more than one QuickBooks
+  // file holds), so the search narrows it to this one invoice and one file.
   await page.getByRole("checkbox", { name: "Include already exported" }).check();
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Export for QuickBooks" }).click();
@@ -312,6 +315,8 @@ test("Export for QuickBooks: the file of a billed invoice, its In QuickBooks fil
   expect(text).toContain("\r\n");
   const csv = parseCsv(text);
   expect(csv[0]).toEqual(["InvoiceNo", "Customer", "InvoiceDate", "DueDate", "Terms", "Memo", "Item(Product/Service)", "ItemDescription", "ItemQuantity", "ItemRate", "ItemAmount", "ServiceDate"]);
+  // Only this invoice: the search, not the whole tab, went into the file (no "Next file").
+  expect([...new Set(csv.slice(1).map((r) => r[0]))]).toEqual([number]);
   const mine = csv.slice(1).filter((r) => r[0] === number);
   // One row per line, each repeating the invoice's columns.
   expect(mine.map((r) => [r[1], r[5], r[6], r[8], r[9], r[10]])).toEqual([

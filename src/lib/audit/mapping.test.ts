@@ -1,6 +1,6 @@
 // The audit mapping (final review A-I2; fix round 1, review I3): record_audit_event
 // accepts exactly the (entity type, action) pairs listed in audit_required_rights
-// (SQL, migration 0001), each with the right that guards the actions recording
+// (SQL; its last definition in the migrations), each with the right that guards the actions recording
 // it. This test reads every recordAuditEvent call under src/, resolves the
 // entity types and the actions each one can pass (through same-file wrappers
 // such as `audited(…, "advance", …)`), and fails when a pair is missing from
@@ -12,21 +12,25 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 
-/**
- * The migration whose audit_required_rights is in force: the last one (by file
- * name, the order they apply in) that defines the function. 0001 created it;
- * a migration applied after production took 0001 replaces it whole (Phase 12:
- * 0018 adds the import pairs) instead of editing 0001.
- */
-function mappingMigration(): string {
-  const dir = "supabase/migrations";
-  const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
-  const defining = files.filter((f) => /create\s+or\s+replace\s+function\s+public\.audit_required_rights\s*\(/i.test(readFileSync(join(dir, f), "utf8")));
-  return join(dir, defining.at(-1) ?? "20261114120000_0001_platform_base.sql");
-}
-const MIGRATION = mappingMigration();
+const MIGRATIONS = "supabase/migrations";
+const DEFINES = /create\s+or\s+replace\s+function\s+public\.audit_required_rights\s*\(/i;
 
-/** The text of that migration (0022, the QuickBooks file, is the last one now). */
+/**
+ * Every migration that defines audit_required_rights, in the order they apply
+ * (by file name). 0001 created it; a migration applied after production took
+ * the earlier ones replaces it whole instead of editing them (0018 adds the
+ * import pairs, 0022 the QuickBooks pair), so the last one is in force.
+ */
+function definingMigrations(): string[] {
+  return readdirSync(MIGRATIONS)
+    .filter((f) => f.endsWith(".sql"))
+    .sort()
+    .filter((f) => DEFINES.test(readFileSync(join(MIGRATIONS, f), "utf8")));
+}
+const DEFINING = definingMigrations();
+const MIGRATION = join(MIGRATIONS, DEFINING.at(-1) ?? "20261114120000_0001_platform_base.sql");
+
+/** The text of the migration whose definition is in force. */
 function lastMappingMigration(): string {
   return readFileSync(MIGRATION, "utf8");
 }
@@ -199,11 +203,17 @@ it("lists exactly the (entity type, action) pairs the app records in audit_requi
   expect(unused, "the SQL lists pairs no call site records: drop them from audit_required_rights").toEqual([]);
 });
 
-it("reads the latest definition, which keeps every pair of migration 0001 (a replacement never drops one by accident)", () => {
-  expect(MIGRATION).toMatch(/_0018_imports\.sql$/);
-  const first = sqlMapping(readFileSync("supabase/migrations/20261114120000_0001_platform_base.sql", "utf8")).map((r) => r.join(" "));
-  const latest = new Set(sqlMapping(readFileSync(MIGRATION, "utf8")).map((r) => r.join(" ")));
-  expect(first.filter((r) => !latest.has(r))).toEqual([]);
+it("reads the latest definition, which keeps every pair of every earlier one (a replacement never drops one by accident)", () => {
+  // 0001 and 0018 are applied in production; the last definition must still hold their pairs.
+  expect(DEFINING).toEqual(expect.arrayContaining(["20261114120000_0001_platform_base.sql", "20261117110000_0018_imports.sql"]));
+  expect(DEFINING.length).toBeGreaterThanOrEqual(3);
+  expect(MIGRATION).toBe(join(MIGRATIONS, DEFINING.at(-1)!));
+  const latest = new Set(sqlMapping(lastMappingMigration()).map((r) => r.join(" ")));
+  for (const file of DEFINING.slice(0, -1)) {
+    const earlier = sqlMapping(readFileSync(join(MIGRATIONS, file), "utf8")).map((r) => r.join(" "));
+    expect(earlier.length, file).toBeGreaterThan(20);
+    expect(earlier.filter((r) => !latest.has(r)), `${file}: pairs the last definition dropped`).toEqual([]);
+  }
 });
 
 it("uses only known levels and modules, and gives a load's billing status loads view plus accounting edit", () => {

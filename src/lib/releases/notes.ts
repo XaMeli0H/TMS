@@ -20,6 +20,17 @@ export interface Release {
 /** Newest first. Edit on each release; src/lib/releases/notes.test.ts checks the list. */
 export const RELEASES: readonly Release[] = [
   {
+    id: "2026-11-18.1",
+    date: "2026-11-18",
+    title: "Invoices for QuickBooks and smaller fixes",
+    items: [
+      "Export invoices for QuickBooks Online from Accounting, on the Billed and Paid tabs.",
+      "Set the names of your QuickBooks items in Settings › Accounting.",
+      "A link opened before it is ready now waits and continues by itself.",
+      "A blocked driver, truck or trailer in the load form shows its reason once.",
+    ],
+  },
+  {
     id: "2026-11-17.1",
     date: "2026-11-17",
     title: "Passwords, email links, live map, time zone and import",
