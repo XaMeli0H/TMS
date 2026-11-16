@@ -362,3 +362,27 @@ describe("focus returns to the opener (R-8)", () => {
     expect(screen.getByRole("link", { name: "Invite member" })).toHaveFocus();
   });
 });
+
+describe("onClose instead of closeHref (the What's new notice)", () => {
+  it("every way of closing calls onClose and nothing navigates; the close control is a button", async () => {
+    const onClose = vi.fn();
+    render(
+      <Dialog open title="Notice" onClose={onClose}>
+        <p>inside</p>
+      </Dialog>,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Notice" });
+    await Promise.resolve(); // the close event of the hydration swap, ignored
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.queryByRole("link", { name: "Close" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+    fireEvent.mouseDown(dialog);
+    fireEvent.mouseUp(dialog);
+    expect(onClose).toHaveBeenCalledTimes(3);
+    dialog.removeAttribute("open");
+    fireEvent(dialog, new Event("close"));
+    expect(onClose).toHaveBeenCalledTimes(4);
+    expect(push).not.toHaveBeenCalled();
+  });
+});

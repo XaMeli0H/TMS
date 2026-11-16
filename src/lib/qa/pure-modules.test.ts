@@ -64,6 +64,8 @@ const EXTRA_PURE = [
   "src/lib/payroll/csv.ts",
   "src/lib/payroll/db-errors.ts",
   // ── end Payroll ──
+  // Release notes: the What's new dialog (a client component) and the seed import them.
+  "src/lib/releases/notes.ts",
 ];
 /** Files of src/lib/loads that are server-only by design. */
 const LOADS_SERVER_ONLY = new Set(["queries.ts", "totals.ts"]);

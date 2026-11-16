@@ -323,8 +323,13 @@ const STEP_WAIT_MS = (LINK_DELTA_S + 25) * 1000;
  * redirect the server action returns: the notice, or step=finish), then the
  * redirect to set-password. `notYetIssuedAt` (when the link was read) asks for
  * the early refusal to be shown first, while the link is safely young.
+ *
+ * A person invited here has read no release notes, so the What's new dialog
+ * would cover their first page and every later one: the walk marks them read
+ * (markReleaseNotesRead), unless `keepReleaseNotes` asks to leave the dialog
+ * for the test itself.
  */
-export async function walkInviteLink(page: Page, link: string, password: string, opts: { notYetIssuedAt?: number } = {}): Promise<void> {
+export async function walkInviteLink(page: Page, link: string, password: string, opts: { notYetIssuedAt?: number; keepReleaseNotes?: boolean } = {}): Promise<void> {
   await page.goto(link);
   await expect(page.getByRole("heading", { level: 1, name: "Set your password" })).toBeVisible();
   await page.reload();
@@ -371,6 +376,29 @@ export async function walkInviteLink(page: Page, link: string, password: string,
   await page.getByLabel("Repeat password").fill(password);
   await page.getByRole("button", { name: "Set password" }).click();
   await page.waitForURL((u) => u.pathname !== "/auth/set-password");
+  if (!opts.keepReleaseNotes) await markReleaseNotesRead(page);
+}
+
+/**
+ * The What's new dialog's state on this page: absent when the server found
+ * nothing unread (the seeded accounts have read everything), else what the
+ * client decided once the shell was up ("open" or "closed"). Waits for the
+ * shell (or the no-room card) first: the marker comes with the layout.
+ */
+export async function releaseNotesState(page: Page): Promise<"absent" | "open" | "closed"> {
+  await expect(page.locator("#main").or(page.getByRole("heading", { level: 1, name: "No company available" })).first()).toBeVisible();
+  const marker = page.locator("[data-release-notes]");
+  if ((await marker.count()) === 0) return "absent";
+  await expect(marker).not.toHaveAttribute("data-release-notes", "pending");
+  return (await marker.getAttribute("data-release-notes")) === "open" ? "open" : "closed";
+}
+
+/** Presses "Mark as read" when the What's new dialog is open, and waits until it is stored (the dialog closes only then). */
+export async function markReleaseNotesRead(page: Page): Promise<void> {
+  if ((await releaseNotesState(page)) !== "open") return;
+  const dialog = page.getByRole("dialog", { name: "What's new" });
+  await dialog.getByRole("button", { name: "Mark as read" }).click();
+  await expect(dialog).toHaveCount(0);
 }
 
 /** Opens the team screen with a quick search for `text` and returns that member's row. */

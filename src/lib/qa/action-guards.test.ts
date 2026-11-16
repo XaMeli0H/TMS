@@ -64,7 +64,7 @@ const ROOM_CHECK_EXEMPT: Record<string, string> = {
  * actions start with assertModule and the room check.
  */
 const NON_ROOM_FILES: Record<string, string> = {
-  "src/lib/actions/shell.ts": "personal settings (AGENTS.md): theme, menu mode, active room, own name; requireSession, may run without a room",
+  "src/lib/actions/shell.ts": "personal settings (AGENTS.md): theme, menu mode, active room, own name, release notes read; requireSession, may run without a room",
   "src/lib/actions/table-prefs.ts": "the user's own column layout; requireSession, a personal preference kept per room",
   "src/lib/actions/platform-rooms.ts": "the platform's own actions behind requirePlatform; each names the room it acts on",
 };
@@ -81,6 +81,7 @@ const ALLOW_UNAUDITED: Record<string, string> = {
   "src/lib/actions/shell.ts:setTheme": "personal setting (AGENTS.md): the theme",
   "src/lib/actions/shell.ts:syncThemeCookie": "personal setting (AGENTS.md): the theme cookie",
   "src/lib/actions/shell.ts:updateProfile": "personal setting (AGENTS.md): the user's own name",
+  "src/lib/actions/shell.ts:markReleasesRead": "personal setting (AGENTS.md): the release notes the user marked as read",
   "src/lib/actions/table-prefs.ts:saveTablePrefs": "personal setting: the user's own column layout",
   "src/lib/actions/load-pickers.ts:searchLoadCustomers": "read-only search",
   "src/lib/actions/load-pickers.ts:searchLoadPlaces": "read-only search",

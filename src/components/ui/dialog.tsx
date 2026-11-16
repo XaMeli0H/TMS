@@ -56,6 +56,9 @@ export function DialogCloseLink({ onClick, ...props }: ComponentProps<typeof Lin
  * URL-driven modal: the page decides `open` from the URL; closing is navigation to `closeHref`
  * (close link, Esc, click on the backdrop, or the native dialog closing by itself).
  *
+ * A dialog that is not in the URL (the What's new notice) passes `onClose` instead of `closeHref`:
+ * every way of closing calls it, nothing navigates, and the close control is a button.
+ *
  * The server HTML is an open, non-modal dialog with its content and close link, so it reads and
  * closes as plain HTML before hydration or without JavaScript. On hydration it becomes a modal.
  * Focus moves into the dialog (the first field with `focusFirstField`, else the browser's choice)
@@ -72,6 +75,7 @@ export function Dialog({
   open,
   title,
   closeHref,
+  onClose,
   children,
   width = "md",
   confirmDiscard,
@@ -79,16 +83,20 @@ export function Dialog({
 }: {
   open: boolean;
   title: string;
-  closeHref: string;
   children: ReactNode;
   width?: "md" | "lg";
   confirmDiscard?: ConfirmDiscard;
   focusFirstField?: boolean;
-}) {
+} & ({ closeHref: string; onClose?: never } | { onClose: () => void; closeHref?: never })) {
   const ref = useRef<HTMLDialogElement>(null);
   const router = useRouter();
   const titleId = useId();
-  const href = safeNextPath(closeHref);
+  const href = safeNextPath(closeHref ?? "/");
+  /** Closes for good: the caller's onClose, or navigation to closeHref. */
+  const leave = () => {
+    if (onClose) onClose();
+    else router.push(href);
+  };
   // Close events that our own close()-then-showModal() swap will produce; they must not navigate.
   const ignoreClose = useRef(0);
   const pressedOnBackdrop = useRef(false);
@@ -141,7 +149,7 @@ export function Dialog({
   const requestClose = () => {
     if (asking) return;
     if (changed()) ask();
-    else router.push(href);
+    else leave();
   };
   const guard: CloseGuard = (e) => {
     if ((e.button !== undefined && e.button !== 0) || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -159,7 +167,7 @@ export function Dialog({
   const discard = () => {
     opened.current = null;
     setAsking(false);
-    router.push(href);
+    leave();
   };
 
   return (
@@ -185,8 +193,8 @@ export function Dialog({
           ask();
           return;
         }
-        // Closed natively without the URL changing: bring the URL along.
-        router.push(href);
+        // Closed natively without the URL changing: bring the URL along (or tell the caller).
+        leave();
       }}
       onMouseDown={(e) => {
         pressedOnBackdrop.current = e.target === e.currentTarget;
@@ -205,9 +213,15 @@ export function Dialog({
         <h2 id={titleId} className="m-0 mr-auto text-base font-semibold tracking-tight">
           {title}
         </h2>
-        <Link href={href} aria-label="Close" onClick={guard} className="inline-flex rounded-small p-1 text-muted hover:bg-hover hover:text-text">
-          <Icon name="x" />
-        </Link>
+        {onClose ? (
+          <button type="button" aria-label="Close" onClick={requestClose} className="inline-flex rounded-small p-1 text-muted hover:bg-hover hover:text-text">
+            <Icon name="x" />
+          </button>
+        ) : (
+          <Link href={href} aria-label="Close" onClick={guard} className="inline-flex rounded-small p-1 text-muted hover:bg-hover hover:text-text">
+            <Icon name="x" />
+          </Link>
+        )}
       </div>
       <div ref={bodyRef} inert={asking} className="max-h-[calc(85vh-52px)] overflow-auto p-4">
         <CloseGuardContext.Provider value={guard}>{children}</CloseGuardContext.Provider>

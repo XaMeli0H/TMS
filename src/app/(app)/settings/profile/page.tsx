@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
+import { ReleaseList } from "@/components/releases/release-list";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { signOut } from "@/lib/actions/auth";
 import { requireSession } from "@/lib/auth/guards";
+import { RELEASES } from "@/lib/releases/notes";
 import { ProfileForm, ThemePicker } from "./profile-controls";
 
 export const metadata: Metadata = { title: "Settings · TMS" };
@@ -31,6 +33,10 @@ export default async function ProfilePage() {
           <form action={signOut}>
             <SubmitButton variant="secondary">Sign out</SubmitButton>
           </form>
+        </Section>
+        {/* Every release, newest first, to read again after "Mark as read". */}
+        <Section title="What's new">
+          <ReleaseList releases={RELEASES} />
         </Section>
       </div>
     </div>

@@ -25,6 +25,8 @@ export type Profile = {
   id: string;
   full_name: string;
   theme: ThemeChoice;
+  /** Id of the newest release the person marked as read (src/lib/releases/notes.ts); null: never (migration 0019). */
+  release_seen: string | null;
   created_at: string;
   updated_at: string;
 };

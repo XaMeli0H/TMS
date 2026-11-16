@@ -8,7 +8,11 @@
 // put back; an account that was locked by an invite or reset (banned,
 // unconfirmed, or with an invite claim) gets the demo password back. A password
 // changed through the app is not detected and is left alone. Extra rows
-// (another member, another room) are left alone.
+// (another member, another room) are left alone. Every demo account has read
+// the release notes up to the latest one (profiles.release_seen), so the What's
+// new dialog does not cover the demo screens or the end-to-end checks; a person
+// invited later sees it on the first sign-in.
+import { latestReleaseId } from "@/lib/releases/notes";
 import { MODULE_KEYS, type ModuleAccess } from "@/lib/rights/modules";
 import { DEMO_ACCOUNTS, DEMO_PASSWORD, DEMO_ROOMS, type RoomKey } from "../seed-data/foundation";
 import { findUserByEmail } from "../lib/target";
@@ -56,9 +60,12 @@ async function seedRoom(ctx: SeedContext, room: (typeof DEMO_ROOMS)[number]): Pr
 
 async function seedAccount(ctx: SeedContext, email: string, fullName: string): Promise<string> {
   const user = await findUserByEmail(ctx.svc, email);
+  const latest = latestReleaseId();
   if (!user) {
     const made = await ctx.svc.auth.admin.createUser({ email, password: DEMO_PASSWORD, email_confirm: true, user_metadata: { full_name: fullName } });
     if (made.error || !made.data.user) throw new Error(`create account ${email}: ${made.error?.message ?? "no user"}`);
+    // The profile row comes from the auth trigger (handle_new_user).
+    must(await ctx.svc.from("profiles").update({ release_seen: latest }).eq("id", made.data.user.id).select("id").single(), `release notes of ${email}`);
     ctx.created(`account ${email}`);
     return made.data.user.id;
   }
@@ -71,10 +78,17 @@ async function seedAccount(ctx: SeedContext, email: string, fullName: string): P
     if (fixed.error) throw new Error(`unlock ${email}: ${fixed.error.message}`);
     changed.push("sign-in with the demo password");
   }
-  const profile = must(await ctx.svc.from("profiles").select("full_name").eq("id", user.id).single(), `profile of ${email}`) as { full_name: string };
+  const profile = must(await ctx.svc.from("profiles").select("full_name, release_seen").eq("id", user.id).single(), `profile of ${email}`) as {
+    full_name: string;
+    release_seen: string | null;
+  };
   if (profile.full_name !== fullName) {
     must(await ctx.svc.from("profiles").update({ full_name: fullName }).eq("id", user.id).select("id").single(), `name of ${email}`);
     changed.push("name");
+  }
+  if (profile.release_seen !== latest) {
+    must(await ctx.svc.from("profiles").update({ release_seen: latest }).eq("id", user.id).select("id").single(), `release notes of ${email}`);
+    changed.push("release notes read");
   }
   if (changed.length > 0) ctx.restored(`account ${email} (${changed.join(", ")})`);
   return user.id;

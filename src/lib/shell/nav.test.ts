@@ -39,7 +39,7 @@ function session(over: Partial<SessionContext> = {}): SessionContext {
   return {
     userId: "u1",
     email: "a@example.com",
-    profile: { id: "u1", full_name: "Alex Moore", theme: "system", created_at: "", updated_at: "" },
+    profile: { id: "u1", full_name: "Alex Moore", theme: "system", release_seen: null, created_at: "", updated_at: "" },
     isPlatformAdmin: false,
     memberships: [{ organization, member: m }],
     organization,
