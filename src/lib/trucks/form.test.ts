@@ -14,6 +14,14 @@ describe("parseTruckForm", () => {
     expect(parseTruckForm({ unit_number: "1041", status: "active", ownership: "owned", year: "2027" }, "2026-11-14")).toMatchObject({ ok: true });
   });
 
+  it("holds the inspection and registration expiry to 1990 … today + 30 years, with every other error (ACC-6)", () => {
+    expect(parseTruckForm({ unit_number: "1041", status: "parked", ownership: "owned", annual_inspection_expires_on: "1900-01-01", registration_expires_on: "2060-01-01" }, "2026-11-14")).toEqual({
+      ok: false,
+      fieldErrors: { status: "invalid", annual_inspection_expires_on: "date_out_of_range:1990-01-01:2056-11-14", registration_expires_on: "date_out_of_range:1990-01-01:2056-11-14" },
+    });
+    expect(errorMessage("date_out_of_range:1990-01-01:2056-11-14")).toBe("Check the year: use a date between Jan 1, 1990 and Nov 14, 2056.");
+  });
+
   it("refuses an unknown status", () => {
     expect(parseTruckForm({ unit_number: "1041", status: "parked", ownership: "owned" }, "2026-11-14")).toMatchObject({
       ok: false,

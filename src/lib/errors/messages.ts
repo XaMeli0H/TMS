@@ -1,4 +1,5 @@
 // English sentence for each ActionError code. Later modules add their own codes here.
+import { dateRangeMessage } from "@/lib/format/date-range";
 
 const GENERIC = "Something went wrong. Try again.";
 
@@ -309,7 +310,8 @@ const MESSAGES: Record<string, string> = {
   // ── end QuickBooks file ──
 };
 
-/** Sentence for `code`; an unknown code gets the generic sentence. */
+/** Sentence for `code`; an unknown code gets the generic sentence. A date outside its plausible range (date_out_of_range:<from>:<to>, ACC-6) names its bounds. */
 export function errorMessage(code: string): string {
-  return Object.hasOwn(MESSAGES, code) ? MESSAGES[code] : GENERIC;
+  if (Object.hasOwn(MESSAGES, code)) return MESSAGES[code];
+  return dateRangeMessage(code) ?? GENERIC;
 }

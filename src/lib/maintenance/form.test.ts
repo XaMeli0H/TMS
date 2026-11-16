@@ -51,6 +51,10 @@ describe("parseRepairFields", () => {
     expect(parseRepairFields({ ...good, scheduled_on: "2026-11-13" }, ctx)).toEqual({ ok: false, fieldErrors: { scheduled_on: "scheduled_date_before_report" } });
     expect(parseRepairFields({ ...good, scheduled_on: "2026-11-14" }, ctx)).toMatchObject({ ok: true, value: { scheduled_on: "2026-11-14" } });
   });
+  it("refuses a slip of the year: a reported day before 1950, a planned day outside 1990 … today + 30 years (ACC-6)", () => {
+    expect(parseRepairFields({ ...good, reported_on: "1900-01-01" }, ctx)).toEqual({ ok: false, fieldErrors: { reported_on: "date_out_of_range:1950-01-01:2026-11-15" } });
+    expect(parseRepairFields({ ...good, scheduled_on: "2099-01-01" }, ctx)).toEqual({ ok: false, fieldErrors: { scheduled_on: "date_out_of_range:1990-01-01:2056-11-15" } });
+  });
   it("fix wave 1115, item 5: an odometer that is not a number says how to type miles", () => {
     expect(parseRepairFields({ ...good, odometer_mi: "abc1.2.3" }, ctx)).toEqual({ ok: false, fieldErrors: { odometer_mi: "invalid_miles" } });
   });

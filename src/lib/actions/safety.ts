@@ -7,6 +7,7 @@ import { assertModule } from "@/lib/auth/guards";
 import { assertRoom, roomChanged } from "@/lib/auth/room";
 import { safeNextPath } from "@/lib/auth/safe-next";
 import { recordAuditEvent } from "@/lib/audit/log";
+import { todayIn } from "@/lib/format/datetime";
 import { formValues, savedRecordHref, type FormState } from "@/lib/masterdata/form";
 import { archiveError, insertRecord, setArchived, updateRecord } from "@/lib/masterdata/mutate";
 import { checkOffered } from "@/lib/masterdata/references";
@@ -73,7 +74,7 @@ export async function saveComplianceItem(_prev: FormState, form: FormData): Prom
   const s = await assertModule("safety", "edit");
   if (roomChanged(s, form)) return { error: "room_changed" };
   const values = formValues(form);
-  const parsed = parseComplianceForm(form);
+  const parsed = parseComplianceForm(form, todayIn(s.timezone));
   if (!parsed.ok) return { fieldErrors: parsed.fieldErrors, values };
   const v = parsed.value;
 

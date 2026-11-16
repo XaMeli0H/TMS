@@ -231,7 +231,7 @@ export async function seedMasterData(
             // A team someone archived is not pointed at again: the driver starts without one.
             team_id: (x.team && teams[x.team]) || "",
             fleet_manager_member_id: x.fleetManagerEmail ? members.get(x.fleetManagerEmail)! : "",
-          }),
+          }, today),
           `driver ${x.fields.driver_number}`,
         ),
     })),

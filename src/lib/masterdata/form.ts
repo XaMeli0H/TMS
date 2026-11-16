@@ -3,6 +3,7 @@
 // normalised value or one error code (errorMessage() turns codes into text).
 // Pure: imported by client forms and by the seed script.
 import { safeNextPath } from "@/lib/auth/safe-next";
+import { plausibleDateError, type PlausibleDateKind } from "@/lib/format/date-range";
 import { normalizeUsPhone, isUsState } from "@/lib/format/us";
 import { isIsoDate } from "@/lib/grid/url-state";
 import { isUuid } from "@/lib/shell/choices";
@@ -139,6 +140,25 @@ export function parseForm<S extends Record<string, FieldSpec>>(
     else value[key] = r.value;
   }
   return Object.keys(fieldErrors).length > 0 ? { ok: false, fieldErrors } : { ok: true, value: value as Parsed<S> };
+}
+
+/**
+ * `result` with each date field of `fields` held to its plausible range for
+ * the room's `today` (ACC-6, src/lib/format/date-range.ts): a field that
+ * already has an error, is blank or is not a date is left as it is; every
+ * other field's error is kept, so a form reports everything in one pass.
+ */
+export function withPlausibleDates(result: ParseResult, input: FormData | Record<string, string>, fields: Record<string, PlausibleDateKind>, today: string): ParseResult {
+  const errors: Record<string, string> = {};
+  for (const [key, kind] of Object.entries(fields)) {
+    if (!result.ok && Object.hasOwn(result.fieldErrors, key)) continue;
+    const v = raw(input, key).trim();
+    if (v === "" || !isIsoDate(v)) continue;
+    const code = plausibleDateError(v, kind, today);
+    if (code) errors[key] = code;
+  }
+  if (Object.keys(errors).length === 0) return result;
+  return { ok: false, fieldErrors: { ...(result.ok ? {} : result.fieldErrors), ...errors } };
 }
 
 /** The posted strings, to refill the form after a failed save (Next's own `$ACTION…` fields and files left out). */

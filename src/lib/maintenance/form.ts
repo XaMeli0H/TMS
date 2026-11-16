@@ -4,6 +4,7 @@
 // cents; days are "YYYY-MM-DD" in the room's zone (`today` is todayIn of the
 // room). Pure: the form component and the seed import it.
 import { isCalendarDate } from "@/lib/accounting/dates";
+import { plausibleDateError } from "@/lib/format/date-range";
 import { parseDollarsToCents } from "@/lib/format/money";
 import { isUuid } from "@/lib/shell/choices";
 import type { AssetType, RepairKind, RepairStatus, RepairUrgency } from "@/types/database";
@@ -68,7 +69,8 @@ const raw = (input: Input, key: string): string => {
  * completed keeps both costs) and `today`. Field codes: required, too_long,
  * invalid, invalid_date, reported_date_invalid (after today),
  * scheduled_date_required, scheduled_date_before_report, invalid_money, cost_required, out_of_range,
- * odometer_truck_only.
+ * odometer_truck_only, and a day outside its plausible range (reported: from
+ * 1950; planned: 1990 to today + 30 years; src/lib/format/date-range.ts).
  */
 export function parseRepairFields(
   input: Input,
@@ -109,10 +111,21 @@ export function parseRepairFields(
   if (!isRepairUrgency(urgencyRaw)) errors.urgency = urgencyRaw === "" ? "required" : "invalid";
   const reportedBy = text("reported_by", MAX_REPORTED_BY);
   const reportedOn = day("reported_on", true);
-  if (reportedOn !== null && !errors.reported_on && reportedOn > ctx.today) errors.reported_on = "reported_date_invalid";
+  if (reportedOn !== null && !errors.reported_on) {
+    // After today keeps its own sentence; the plausible range adds the lower bound (ACC-6).
+    if (reportedOn > ctx.today) errors.reported_on = "reported_date_invalid";
+    else {
+      const range = plausibleDateError(reportedOn, "happened", ctx.today);
+      if (range) errors.reported_on = range;
+    }
+  }
   const vendor = text("vendor", MAX_VENDOR);
   const scheduledOn = day("scheduled_on");
   if (scheduledOn === null && !errors.scheduled_on && ctx.status !== "reported" && ctx.status !== "cancelled") errors.scheduled_on = "scheduled_date_required";
+  if (scheduledOn !== null && !errors.scheduled_on) {
+    const range = plausibleDateError(scheduledOn, "planned", ctx.today);
+    if (range) errors.scheduled_on = range;
+  }
   // The planned day is not before the report (plannedDayError: the database's rule too).
   if (scheduledOn !== null && reportedOn !== null && !errors.scheduled_on && !errors.reported_on) {
     const code = plannedDayError({ reported_on: reportedOn, scheduled_on: scheduledOn });

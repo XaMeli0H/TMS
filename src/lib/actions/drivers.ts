@@ -8,6 +8,7 @@ import { assertModule } from "@/lib/auth/guards";
 import { assertRoom, roomChanged } from "@/lib/auth/room";
 import { listTeamOptions } from "@/lib/drivers/filters";
 import { parseDriverForm } from "@/lib/drivers/form";
+import { todayIn } from "@/lib/format/datetime";
 import { DRIVERS_TABLE } from "@/lib/drivers/model";
 import { formValues, savedRecordHref, type FormState } from "@/lib/masterdata/form";
 import { listMemberOptions } from "@/lib/masterdata/member-options";
@@ -48,7 +49,7 @@ export async function saveDriver(_prev: FormState, form: FormData): Promise<Form
   const s = await assertModule("drivers", "edit");
   if (roomChanged(s, form)) return { error: "room_changed" };
   const values = formValues(form);
-  const parsed = parseDriverForm(form);
+  const parsed = parseDriverForm(form, todayIn(s.timezone));
   if (!parsed.ok) return { fieldErrors: parsed.fieldErrors, values };
 
   const rawId = form.get("id");

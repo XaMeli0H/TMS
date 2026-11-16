@@ -1,5 +1,5 @@
 // The truck form's server-side schema. Pure.
-import { parseForm, type FieldSpec, type FormState, type ParseResult } from "@/lib/masterdata/form";
+import { parseForm, withPlausibleDates, type FieldSpec, type FormState, type ParseResult } from "@/lib/masterdata/form";
 import { OWNERSHIP_OPTIONS, TRUCK_STATUSES } from "./model";
 
 /** Fields in spec order; the latest model year is next year in the room's calendar. */
@@ -23,9 +23,12 @@ export function truckFormSchema(today: string) {
   } satisfies Record<string, FieldSpec>;
 }
 
+/** The unit's expiry dates and their plausible range (ACC-6): from 1990 to today + 30 years. Trailers share it. */
+export const UNIT_DATE_RANGES = { annual_inspection_expires_on: "expiry", registration_expires_on: "expiry" } as const;
+
 /** `today` is todayIn(room tz). Plate numbers are kept as printed, upper-cased. */
 export function parseTruckForm(input: FormData | Record<string, string>, today: string): ParseResult {
-  const r = parseForm(compactVin(input), truckFormSchema(today));
+  const r = withPlausibleDates(parseForm(compactVin(input), truckFormSchema(today)), input, UNIT_DATE_RANGES, today);
   if (r.ok && typeof r.value.plate_number === "string") r.value.plate_number = r.value.plate_number.toUpperCase();
   return r;
 }

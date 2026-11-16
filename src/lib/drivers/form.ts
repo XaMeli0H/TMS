@@ -1,5 +1,5 @@
 // The driver form's server-side schema. Pure.
-import { parseForm, type FieldSpec, type ParseResult } from "@/lib/masterdata/form";
+import { parseForm, withPlausibleDates, type FieldSpec, type ParseResult } from "@/lib/masterdata/form";
 import { DRIVER_STATUSES, DRIVER_TYPES } from "./model";
 
 /** Fields in spec order. References (team, fleet manager) are uuids here; the action checks they were offered. */
@@ -25,12 +25,18 @@ export const DRIVER_FORM_SCHEMA = {
   notes: { kind: "text", max: 2000 },
 } satisfies Record<string, FieldSpec>;
 
+/** The driver's dates held to a plausible range (ACC-6): the papers' expiry from 1990 to today + 30 years, the hire day from 1950 to today. */
+export const DRIVER_DATE_RANGES = { cdl_expires_on: "expiry", medical_card_expires_on: "expiry", hired_on: "happened" } as const;
+
 /**
  * Parses the driver form. CDL numbers are kept as printed, upper-cased.
  * A terminated driver needs a termination date (`required`), never before the hire date (`before_hire`).
+ * With the room's `today` (todayIn), the dates of DRIVER_DATE_RANGES are held
+ * to their plausible range; without it (the import, until it adopts the rule) they are not.
  */
-export function parseDriverForm(input: FormData | Record<string, string>): ParseResult {
-  const r = parseForm(input, DRIVER_FORM_SCHEMA);
+export function parseDriverForm(input: FormData | Record<string, string>, today?: string): ParseResult {
+  const parsed = parseForm(input, DRIVER_FORM_SCHEMA);
+  const r = today === undefined ? parsed : withPlausibleDates(parsed, input, DRIVER_DATE_RANGES, today);
   const errors: Record<string, string> = r.ok ? {} : { ...r.fieldErrors };
   const v = r.ok ? r.value : null;
   if (v && typeof v.cdl_number === "string") v.cdl_number = v.cdl_number.toUpperCase();

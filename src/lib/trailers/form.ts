@@ -1,6 +1,6 @@
 // The trailer form's server-side schema. Pure.
-import { parseForm, type FieldSpec, type ParseResult } from "@/lib/masterdata/form";
-import { compactVin } from "@/lib/trucks/form";
+import { parseForm, withPlausibleDates, type FieldSpec, type ParseResult } from "@/lib/masterdata/form";
+import { compactVin, UNIT_DATE_RANGES } from "@/lib/trucks/form";
 import { OWNERSHIP_OPTIONS } from "@/lib/trucks/model";
 import { EQUIPMENT_TYPES, TRAILER_STATUSES } from "./model";
 
@@ -26,7 +26,7 @@ export function trailerFormSchema(today: string) {
 
 /** `today` is todayIn(room tz). Plate numbers are kept as printed, upper-cased. */
 export function parseTrailerForm(input: FormData | Record<string, string>, today: string): ParseResult {
-  const r = parseForm(compactVin(input), trailerFormSchema(today));
+  const r = withPlausibleDates(parseForm(compactVin(input), trailerFormSchema(today)), input, UNIT_DATE_RANGES, today);
   if (r.ok && typeof r.value.plate_number === "string") r.value.plate_number = r.value.plate_number.toUpperCase();
   return r;
 }
