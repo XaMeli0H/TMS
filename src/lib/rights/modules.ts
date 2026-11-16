@@ -68,13 +68,17 @@ export function unbuiltModuleLabels(modules: readonly ModuleDef[] = MODULES): st
   return modules.filter((m) => !m.built && !m.summary && m.key !== "admin").map((m) => m.label);
 }
 
+/** The hint of the `admin` row of the rights matrix (decision 10). */
+export const ADMIN_RIGHTS_HINT = "Edit gives full access to every module.";
+
 /**
  * The rights matrix's note on a module's row: what Settings covers, what a
  * right without its own page covers ("Billing status on loads"), and whether
  * the room has switched the module off.
  */
 export function rightsHint(m: ModuleDef, enabled: readonly string[]): string | undefined {
-  if (m.key === "admin") return "Team, rights and company";
+  // Decision 10: the row is "Settings and team" (rightsLabel), and Edit on it is full access.
+  if (m.key === "admin") return ADMIN_RIGHTS_HINT;
   const off = !enabled.includes(m.key);
   if (m.summary) return off ? `${m.summary} · off for this company` : m.summary;
   return off ? "Off for this company" : undefined;

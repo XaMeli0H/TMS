@@ -166,16 +166,25 @@ export function cleanTitle(raw: unknown): { ok: true; value: string | null } | {
   return { ok: true, value: v === "" ? null : v };
 }
 
-/** Name of a module on the team screens; the catalogue calls `admin` "Settings" for the menu. */
+/**
+ * Name of a module's rights row on the team screens (the matrix, the panel, the
+ * summary). The stored key `admin` reads "Settings and team" here (decision 10):
+ * Edit on it is full access to every module. The menu keeps calling it "Settings".
+ */
+export const ADMIN_RIGHTS_LABEL = "Settings and team";
+
+/** Under the matrix when the `admin` row is set to Edit (decision 10). */
+export const FULL_ACCESS_WARNING = "This person will have full access to every module of this company, whatever the other rows say.";
+
 export function rightsLabel(key: ModuleKey): string {
-  if (key === "admin") return "Admin";
+  if (key === "admin") return ADMIN_RIGHTS_LABEL;
   return MODULES.find((m) => m.key === key)?.label ?? key;
 }
 
-/** One line for the team table: "Owner, full access", "Loads: edit, Trucks: view", "No access". */
+/** One line for the team table: "Owner, full access", "Settings and team, full access", "Loads: edit, Trucks: view", "No access". */
 export function rightsSummary(m: { is_owner: boolean; module_access: ModuleAccess }): string {
   if (m.is_owner) return "Owner, full access";
-  if (m.module_access.admin === "edit") return "Admin, full access";
+  if (m.module_access.admin === "edit") return `${ADMIN_RIGHTS_LABEL}, full access`;
   const parts = MODULES.filter((d) => m.module_access[d.key] === "view" || m.module_access[d.key] === "edit").map((d) => `${rightsLabel(d.key)}: ${m.module_access[d.key]}`);
   return parts.length > 0 ? parts.join(", ") : "No access";
 }

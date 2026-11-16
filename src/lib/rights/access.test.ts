@@ -147,7 +147,7 @@ describe("module catalogue", () => {
     expect(rightsHint(m("accounting"), ["loads"])).toBe("Off for this company");
     expect(rightsHint(m("loads"), ["loads"])).toBeUndefined();
     expect(rightsHint(m("payroll"), ["loads"])).toBe("Off for this company");
-    expect(rightsHint(m("admin"), [])).toBe("Team, rights and company");
+    expect(rightsHint(m("admin"), [])).toBe("Edit gives full access to every module.");
   });
 
   it("DEFAULT_ENABLED_MODULES is every key except admin", () => {
