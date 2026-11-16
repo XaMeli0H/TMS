@@ -37,6 +37,9 @@ const lib = vi.hoisted(() => {
       (this.handlers[t] ??= []).push(f);
       return this;
     }
+    once(t: string, f: (e?: unknown) => void) {
+      return this.on(t, f);
+    }
     off() {
       return this;
     }
@@ -124,7 +127,7 @@ const push = vi.fn();
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 
 import { LIVE_REFRESH_EVENT } from "./events";
-import { LiveMap } from "./live-map";
+import { collapseAttribution, LiveMap } from "./live-map";
 
 const marker = (n: number, o: Partial<MapMarker> = {}): MapMarker => ({
   truckId: `T${n}`,
@@ -475,5 +478,25 @@ describe("LiveMap fallback rules", () => {
     tileError();
     expect(screen.queryByText(SCHEMATIC)).toBeNull();
     expect(lib.state.removed).toBe(0);
+  });
+});
+
+describe("collapseAttribution (OPS-5)", () => {
+  const build = (width: number) => {
+    const el = document.createElement("div");
+    Object.defineProperty(el, "offsetWidth", { value: width });
+    el.innerHTML = '<details class="maplibregl-ctrl maplibregl-ctrl-attrib maplibregl-compact maplibregl-compact-show" open></details>';
+    return { el, attrib: el.firstElementChild as HTMLElement };
+  };
+  it("a narrow map starts with the attribution's button only", () => {
+    const { el, attrib } = build(212);
+    collapseAttribution(el);
+    expect(attrib).not.toHaveClass("maplibregl-compact-show");
+    expect(attrib).toHaveClass("maplibregl-compact");
+  });
+  it("a wide map keeps it open", () => {
+    const { el, attrib } = build(1000);
+    collapseAttribution(el);
+    expect(attrib).toHaveClass("maplibregl-compact-show");
   });
 });

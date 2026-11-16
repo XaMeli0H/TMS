@@ -116,6 +116,18 @@ function setRoute(map: MapLibreMap, route: RouteLines | null) {
   for (const id of SOURCES) map.getSource<GeoJSONSource>(id)?.setData(data[id]);
 }
 
+/** Below this width of the map the attribution starts collapsed (OPS-5). */
+export const ATTRIBUTION_COLLAPSE_PX = 760;
+
+/** Closes MapLibre's compact attribution of a map narrower than ATTRIBUTION_COLLAPSE_PX, as a drag of the map does. */
+export function collapseAttribution(el: HTMLElement | null): void {
+  if (!el || el.offsetWidth >= ATTRIBUTION_COLLAPSE_PX) return;
+  const attrib = el.querySelector(".maplibregl-ctrl-attrib.maplibregl-compact-show");
+  if (!attrib) return;
+  attrib.classList.remove("maplibregl-compact-show");
+  attrib.setAttribute("open", "");
+}
+
 export function LiveMap(p: Props): ReactNode {
   const router = useRouter();
   const container = useRef<HTMLDivElement>(null);
@@ -222,6 +234,12 @@ export function LiveMap(p: Props): ReactNode {
         current.current = entry;
         // The OpenFreeMap style carries the attribution (MAP_ATTRIBUTION); compact, away from the layer bar and the trip strip.
         map.addControl(new lib.AttributionControl({ compact: true }), "top-right");
+        // MapLibre opens a compact attribution at first; on a narrow map (the card open) the open box
+        // would reach under the layer bar, so it starts as its "i" button there (OPS-5). It opens on a
+        // click, above the layer bar (globals.css).
+        const collapseOnNarrow = () => collapseAttribution(container.current);
+        map.once("load", collapseOnNarrow);
+        map.once("idle", collapseOnNarrow);
         // Before the first load an error is the style, the worker or the first
         // tiles: fall back at once. After it, one failed tile or sprite is
         // noise; only a burst means the tile host is gone. An error while a
