@@ -1,0 +1,53 @@
+# Nightly backup of the production database (docs/deployment.md, section 5).
+# The free Supabase plan keeps no backups, and the database is the only copy of
+# the data. The dump is encrypted before it leaves the runner; the passphrase
+# and the connection string are repository secrets and are never printed.
+#
+# Restore: download the artifact, then
+#   gpg --batch --passphrase "<BACKUP_PASSPHRASE>" -d tms-*.dump.gpg > tms.dump
+#   pg_restore --no-owner --clean --if-exists -d "<connection string>" tms.dump
+# Files in Storage (load documents) are NOT in this backup, only their rows.
+name: Backup
+
+on:
+  schedule:
+    - cron: "17 8 * * *" # 08:17 UTC, the middle of the US night
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup
+  cancel-in-progress: false
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Dump and encrypt
+        env:
+          CLOUD_DB_URL: ${{ secrets.CLOUD_DB_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          test -n "$CLOUD_DB_URL" && test -n "$BACKUP_PASSPHRASE"
+          stamp="$(date -u +%Y%m%d-%H%M)"
+          docker run --rm -e PGURL="$CLOUD_DB_URL" postgres:17 \
+            sh -c 'pg_dump "$PGURL" --format=custom --no-owner --no-privileges --schema=public --schema=auth --schema=storage' \
+            > tms.dump
+          size=$(stat -c %s tms.dump)
+          echo "dump bytes: $size"
+          test "$size" -gt 100000
+          docker run --rm -v "$PWD:/w" postgres:17 pg_restore --list /w/tms.dump | grep -c "TABLE DATA" | sed 's/^/tables with data: /'
+          gpg --batch --yes --pinentry-mode loopback --passphrase "$BACKUP_PASSPHRASE" --symmetric --cipher-algo AES256 -o "tms-$stamp.dump.gpg" tms.dump
+          rm -f tms.dump
+      - name: Keep for 30 days
+        uses: actions/upload-artifact@v4
+        with:
+          name: tms-backup-${{ github.run_id }}
+          path: tms-*.dump.gpg
+          retention-days: 30
+          if-no-files-found: error
+          compression-level: 0
