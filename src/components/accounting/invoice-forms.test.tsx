@@ -39,6 +39,20 @@ function actions(offers = { markPaid: true, void: true }) {
 }
 
 describe("Create invoice", () => {
+  it("a load without its papers shows the button off with the papers it needs, and never posts", () => {
+    render(
+      <RoomScope roomId={ROOM}>
+        <CreateInvoiceAction load={{ id: LOAD, load_number: "2611-00012", updated_at: VERSION }} today="2026-11-15" missing={["bol", "pod"]} />
+      </RoomScope>,
+    );
+    const button = screen.getByRole("button", { name: "Create invoice" });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription("Add the BOL and POD before invoicing.");
+    fireEvent.click(button);
+    expect(screen.queryByRole("form")).toBeNull();
+    expect(createInvoice).not.toHaveBeenCalled();
+  });
+
   it("opens a small form: the invoice date is optional (empty means today), and posts the load and its version", async () => {
     create();
     expect(screen.queryByRole("form")).toBeNull();

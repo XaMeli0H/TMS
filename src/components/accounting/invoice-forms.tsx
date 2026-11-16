@@ -13,6 +13,7 @@ import { useFormAction } from "@/components/ui/use-form-action";
 import { createInvoice, markInvoicePaid, voidInvoice, type AccountingFormState } from "@/lib/actions/accounting";
 import { centsToDecimal } from "@/lib/accounting/csv";
 import { MAX_PAYMENT_REFERENCE, MAX_VOID_REASON, PAYMENT_METHODS } from "@/lib/accounting/model";
+import { papersMissingText, type InvoicePaper } from "@/lib/accounting/papers";
 import { FORM_STATE_REFUSAL } from "@/lib/forms/refusal";
 
 const EMPTY: AccountingFormState = {};
@@ -26,11 +27,40 @@ const fieldsKey = (state: AccountingFormState) => JSON.stringify(state.values ??
  * database refuses a day before delivery or after today). Posts the load and
  * the version it was shown at. Render it keyed by that version, so a refreshed
  * load starts closed and without an old answer.
+ *
+ * `missing` (the Ready to bill list, from accounting_ready_list.documents_missing):
+ * the papers the load lacks. With any, the button is shown disabled with the
+ * sentence that names them, instead of a refusal after the click (QA). The
+ * database still refuses such a load (invoice_create), whatever the screen.
  */
-export function CreateInvoiceAction({ load, today, size = "sm" }: { load: { id: string; load_number: string; updated_at: string }; today: string; size?: "sm" | "md" }) {
+export function CreateInvoiceAction({
+  load,
+  today,
+  size = "sm",
+  missing = [],
+}: {
+  load: { id: string; load_number: string; updated_at: string };
+  today: string;
+  size?: "sm" | "md";
+  missing?: readonly InvoicePaper[];
+}) {
   const [open, setOpen] = useState(false);
   const [state, action] = useFormAction(createInvoice, EMPTY, FORM_STATE_REFUSAL);
   const dateId = `invoice-date-${load.id}`;
+  const blocked = papersMissingText(missing);
+  if (blocked) {
+    const hintId = `invoice-blocked-${load.id}`;
+    return (
+      <>
+        <Button size={size} variant="primary" disabled aria-describedby={hintId}>
+          Create invoice
+        </Button>
+        <p id={hintId} className="m-0 basis-full text-right text-secondary text-warn">
+          {blocked}
+        </p>
+      </>
+    );
+  }
   return (
     <>
       <Button size={size} variant="primary" aria-expanded={open} onClick={() => setOpen(!open)}>

@@ -112,6 +112,30 @@ describe("AccountingScreen", () => {
     for (const li of within(full).getAllByRole("listitem")) expect(li).toHaveClass("text-text2");
   });
 
+  it("Ready to bill: a load without its papers has Create invoice off, with the papers it needs; one with them has it on", () => {
+    show({ tab: "ready", rows: [ready({ documents_missing: ["rate_confirmation", "bol", "pod"] }), ready({ id: "33333333-3333-4333-8333-333333333333", load_number: "2611-00013", pod_state: "accepted", documents_missing: [] })], ...page });
+    const [, blocked, ok] = screen.getAllByRole("row");
+    expect(within(blocked).getByRole("button", { name: "Create invoice" })).toBeDisabled();
+    expect(within(blocked).getByRole("button", { name: "Create invoice" })).toHaveAccessibleDescription("Add the rate confirmation, BOL and POD before invoicing.");
+    expect(within(ok).getByRole("button", { name: "Create invoice" })).toBeEnabled();
+  });
+
+  it("1024 and 1280 px (QA MON-9): number, customer, amount and actions are never hidden; secondary columns are; the actions stick to the right", () => {
+    for (const data of [{ tab: "ready", rows: [ready()], ...page }, { tab: "billed", rows: [invoice()], ...page }, { tab: "paid", rows: [invoice({ status: "paid" })], ...page }, { tab: "void", rows: [invoice({ status: "void" })], ...page }] as AccountingData[]) {
+      const { unmount } = show(data, { edit: true });
+      const heads = screen.getAllByRole("columnheader");
+      const byName = (name: string) => heads.find((h) => h.textContent === name);
+      for (const name of [data.tab === "ready" ? "Load" : "Invoice", "Customer", "Amount"]) expect(byName(name)?.className ?? "missing").not.toMatch(/\bhidden\b/);
+      for (const name of ["Route", "Delivered", "Load", "Invoice date", "Days", "Payment", "Reason"]) {
+        const h = data.tab === "ready" && name === "Load" ? undefined : byName(name);
+        if (h) expect(h.className).toMatch(/\bhidden (xl|2xl):table-cell\b/);
+      }
+      expect(heads.at(-1)!.className).toContain("sticky");
+      expect(within(screen.getAllByRole("row")[1]).getAllByRole("cell").at(-1)!.className).toContain("sticky");
+      unmount();
+    }
+  });
+
   it("a view-only member sees the rows without actions; without loads view the number is plain", () => {
     show({ tab: "ready", rows: [ready()], ...page }, { edit: false, loads: false });
     expect(screen.queryByRole("button", { name: "Create invoice" })).toBeNull();
