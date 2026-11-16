@@ -30,7 +30,7 @@ export function groupTrucks(trucks: readonly TruckListItem[]): { state: TruckSta
 /**
  * The side panel on the Free trucks layer (fix wave C-4) and, titled "All
  * trucks", on the All trucks layer: a search over plate, unit and driver, then the
- * trucks grouped Moving, Stopped and No signal (collapsed), each a link
+ * trucks grouped Moving, Stopped and No signal (collapsed, unless it is the only group), each a link
  * (`?truck=`) that centres the map on it and marks it. ↑/↓ (and Home/End)
  * move between the visible rows, across groups. The rows scroll inside the panel.
  */
@@ -89,8 +89,8 @@ export function TruckList({
       <div className="min-h-0 flex-1 overflow-y-auto pb-2">
         {trucks.length === 0 ? <p className="m-0 px-3.5 py-6 text-text2">{empty}</p> : groups.length === 0 ? <p className="m-0 px-3.5 py-6 text-text2">No trucks match</p> : null}
         {groups.map((g) => {
-          // No signal starts collapsed, unless a search is on or the chosen truck is in it.
-          const open = g.state !== "offline" || searching || g.trucks.some((t) => t.truckId === selectedId);
+          // No signal starts collapsed, unless a search is on, the chosen truck is in it or it is the only group with trucks (QA ops: the list looked empty).
+          const open = g.state !== "offline" || searching || groups.length === 1 || g.trucks.some((t) => t.truckId === selectedId);
           return (
             <details key={g.state} open={open || undefined} data-group={g.state} className="group">
               <summary className="flex cursor-pointer list-none items-center gap-1.5 px-3.5 pt-2 pb-1 text-label font-normal tracking-[.07em] text-muted uppercase select-none hover:text-text2 [&::-webkit-details-marker]:hidden">

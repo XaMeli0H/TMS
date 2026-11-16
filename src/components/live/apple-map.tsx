@@ -22,7 +22,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { markersOn, type LiveLayer, type MapMarker, type RouteLines } from "@/lib/dispatch/live-model";
 import { MAPKIT_TYPE, type MapType } from "./map-choice";
 import { MapTypeToggle } from "./map-type-toggle";
-import { clusterElement, isClusterable, isMarkerSelected, markerAttributes, markerClass, markerHref, markerText } from "./marker";
+import { clusterElement, isClusterable, isMarkerSelected, markerAttributes, markerClass, markerHref, markerText, SELECTED_Z } from "./marker";
 import { currentTheme, onThemeChange, themeToken } from "./map-theme";
 import { loadMapKit, onMapKitFailure, type MapKit, type MkAnnotation, type MkMap, type MkOverlay } from "./mapkit-loader";
 
@@ -187,6 +187,8 @@ export function AppleMap(p: Props): ReactNode {
       rec.el.classList.remove(...rec.styled);
       rec.styled = markerClass(m, selected).split(" ").filter(Boolean);
       rec.el.classList.add(...rec.styled);
+      // MapKit positions the holder, not the marker: the chosen one's holder is raised above the others.
+      if (rec.el.parentElement) rec.el.parentElement.style.zIndex = selected ? SELECTED_Z : "";
     }
     for (const [id, rec] of recs.current) {
       if (keep.has(id)) continue;

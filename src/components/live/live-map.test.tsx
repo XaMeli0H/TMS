@@ -219,8 +219,11 @@ describe("LiveMap", () => {
     rerender(<LiveMap {...props} selectedLoadId="L2" markers={five.map((m) => ({ ...m, tone: "bad" as const, stale: true }))} />);
     await waitFor(() => expect(lib.state.markers[1].el).toHaveAttribute("aria-pressed", "true"));
     for (const m of lib.state.markers) {
-      expect(m.el).toHaveClass("maplibregl-marker", "maplibregl-marker-anchor-center", "bg-d-bad", "opacity-60");
+      expect(m.el).toHaveClass("maplibregl-marker", "maplibregl-marker-anchor-center", "bg-d-bad");
       expect(m.el).not.toHaveClass("bg-d-ok");
+      // The chosen one is raised and not dimmed (QA ops); the others stay dimmed while stale.
+      if (m.el.getAttribute("aria-pressed") === "true") expect(m.el).toHaveClass("z-20", "ring-selbar");
+      else expect(m.el).toHaveClass("opacity-60");
     }
   });
 

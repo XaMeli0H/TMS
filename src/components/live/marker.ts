@@ -8,6 +8,11 @@ const TONE = { ok: "bg-d-ok", warn: "bg-d-warn", bad: "bg-d-bad", idle: "bg-d-id
 /** A truck marker's border and text by state: moving in the on-time tone, stopped in the idle tone, offline muted (and dimmed). */
 const STATE = { moving: "border-d-ok text-text", stopped: "border-d-idle text-text", offline: "border-line text-muted" } as const;
 
+/** The chosen marker's look: a ring in the selection colour and a raised z-index (both renderers and the schematic map). */
+export const SELECTED = "z-20 ring-4 ring-selbar";
+/** The z-index of the chosen marker's box where the renderer positions a wrapper around it (MapKit's annotation element). */
+export const SELECTED_Z = "20";
+
 /** Visible name of a marker: "Truck P1041TM · unit 1041 · 64 mph · I-80 W" ("Truck 1041 · …" without a plate), "… · free"; selected is said by aria-pressed. */
 export function markerName(m: MapMarker): string {
   return `Truck ${m.label}${m.layer === "free" ? " · free" : ""}`;
@@ -26,8 +31,9 @@ export function markerClass(m: MapMarker, selected: boolean): string {
   return [
     "block rounded-pill border-2 shadow-pop focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-selbar",
     free ? `bg-raised px-1 py-0 text-[10.5px] leading-[13px] font-semibold whitespace-nowrap ${STATE[m.state] ?? STATE.stopped}` : `border-map-land p-0 ${TONE[m.tone]}`,
-    free ? (selected ? "ring-4 ring-route/30" : "") : selected ? "size-[15px] ring-4 ring-route/30" : "size-[13px]",
-    m.stale || (free && m.state === "offline") ? "opacity-60" : "",
+    // The chosen marker (QA ops): a ring in the selection colour, above its neighbours, never dimmed.
+    free ? (selected ? SELECTED : "") : selected ? `size-[15px] ${SELECTED}` : "size-[13px]",
+    !selected && (m.stale || (free && m.state === "offline")) ? "opacity-60" : "",
     m.loadId || free ? "cursor-pointer" : "cursor-default",
   ]
     .filter(Boolean)
