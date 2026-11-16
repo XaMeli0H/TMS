@@ -17,8 +17,9 @@ import { payDayOf, usDate, weekEndOf, weekLabel, weekNumberOf, weekStrip } from 
 import type { PayrollUnsettledRow, SettlementListRow, SettlementStatus } from "@/types/database";
 import { BuildSettlements } from "./build-settlements";
 
-const TH = "border-b border-line px-2 py-2 font-normal whitespace-nowrap first:pl-[18px] last:pr-[18px]";
-const TD = "border-b border-line px-2 py-2 align-top whitespace-nowrap first:pl-[18px] last:pr-[18px]";
+// Headers may wrap ("Fuel surcharge", "Settlement date") so sixteen columns fit a 1440 screen; cells never do.
+const TH = "border-b border-line px-1.5 py-2 align-bottom font-normal first:pl-[18px] last:pr-[18px]";
+const TD = "border-b border-line px-1.5 py-2 align-top whitespace-nowrap first:pl-[18px] last:pr-[18px]";
 const PAGER_LINK = "inline-flex items-center gap-1 rounded-small px-1 text-text2 hover:text-text";
 const PAGER_OFF = "inline-flex items-center gap-1 px-1 opacity-50";
 
@@ -74,7 +75,7 @@ export function PayrollScreen(p: {
   } else {
     body = (
       <div className="min-h-0 min-w-0 flex-1 overflow-auto">
-        <table className="num w-full min-w-[1280px] border-collapse text-left">
+        <table className="num w-full border-collapse text-left">
           <thead className="sticky top-0 bg-panel">
             <tr className="text-label uppercase tracking-[.06em] text-muted">
               <th scope="col" className={TH}>Number</th>

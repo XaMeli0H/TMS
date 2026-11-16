@@ -7,7 +7,8 @@ import { barTotal, formatAxis, formatValue, isEmpty, niceScale, type BarChart, t
 // decorative for assistive technology: the table under it carries the same
 // numbers. Series are told apart by colour, by a legend in stacking order, by
 // a page-coloured line between stacked segments, and for lines by a dash
-// pattern and a label at the line's end; last week's bars are lighter.
+// pattern (a label at the line's end sat on the neighbouring line, so the
+// legend names them); last week's bars are lighter.
 
 const W = 640;
 const H = 220;
@@ -135,18 +136,6 @@ function Lines({ chart }: { chart: LineChart }) {
   const slot = INNER_W / Math.max(1, chart.categories.length);
   const x = (i: number) => PAD.left + slot * i + slot / 2;
   const y = (v: number) => PAD.top + INNER_H - (v / top) * INNER_H;
-  // Direct labels at each line's last point, nudged apart so they never overlap.
-  const ends = chart.series
-    .map((s, si) => {
-      let last = -1;
-      chart.values[si].forEach((v, i) => {
-        if (v !== null) last = i;
-      });
-      return { si, i: last, y: last < 0 ? 0 : y(chart.values[si][last]!) - 7 };
-    })
-    .filter((e) => e.i >= 0)
-    .sort((a, b) => a.y - b.y);
-  for (let k = 1; k < ends.length; k++) ends[k].y = Math.max(ends[k].y, ends[k - 1].y + 11);
   return (
     <svg viewBox={`0 0 ${W} ${H}`} className="block h-auto w-full overflow-visible" aria-hidden="true" focusable="false">
       <Axis ticks={ticks} top={top} unit={chart.unit} />
@@ -182,13 +171,6 @@ function Lines({ chart }: { chart: LineChart }) {
           </g>
         );
       })}
-      {chart.series.length > 1
-        ? ends.map((e) => (
-            <text key={e.si} x={x(e.i) - 5} y={e.y} textAnchor="end" className={cx(FILL[tone(chart.series[e.si].tone)], "text-[10px] font-semibold")}>
-              {chart.series[e.si].label}
-            </text>
-          ))
-        : null}
       <XLabels chart={chart} />
     </svg>
   );
