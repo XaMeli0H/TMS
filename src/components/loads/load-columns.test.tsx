@@ -84,6 +84,13 @@ describe("loadColumns", () => {
     expect(loadColumns().some((c) => /eta|left/i.test(c.header))).toBe(false);
   });
 
+  it("the Reference cell is cut with an ellipsis and carries the whole reference as its title (OPS-6)", () => {
+    const long = "QAOPS-LONGREFERENCEWITHOUTANYSPACES-0123456789";
+    const { container } = render(<>{col("reference").cell({ ...row, customer_ref: long })}</>);
+    expect(container.querySelector(".text-ellipsis")).toHaveTextContent(long);
+    expect(container.querySelector(`[title="${long}"]`)).not.toBeNull();
+  });
+
   it("renders Pickup and Delivery in each place's zone", () => {
     expect(text(col("pickup"), row)).toBe("Groveport, OHWed 11/18 14:00");
     expect(text(col("delivery"), row)).toBe("Portland, ORMon 11/23 07:00–14:00");

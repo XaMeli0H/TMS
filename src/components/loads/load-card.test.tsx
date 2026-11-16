@@ -236,6 +236,8 @@ describe("LoadCard", () => {
     expect(screen.getByRole("heading", { name: /2611-00184/ })).toBeInTheDocument();
     expect(panel()).toHaveTextContent("Groveport, OH to Portland, OR");
     expect(screen.getByText("TQL · ref 3142728 · 2,402 mi · Spot")).toBeInTheDocument();
+    // A long reference without spaces breaks inside the card (OPS-6).
+    expect(screen.getByText("TQL · ref 3142728 · 2,402 mi · Spot")).toHaveClass("[overflow-wrap:anywhere]");
     expect(screen.getByText("Arrived Wed 11/11 13:42 EST · departed 15:10")).toBeInTheDocument();
     expect(screen.getByText("Appointment Mon 11/16 07:00–14:00 PST")).toBeInTheDocument();
     expect(screen.getByText("Pickup · Prairie Foods DC, Groveport, OH")).toBeInTheDocument();

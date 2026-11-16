@@ -76,7 +76,7 @@ export function LoadStops({
               className={cx("mt-[3px] block size-[11px] rounded-pill", isCurrent ? "border-2 border-d-bad bg-bg" : done ? "bg-d-ok" : "bg-d-idle")}
             />
             <div className="min-w-0">
-              <div className="break-words">
+              <div className="[overflow-wrap:anywhere]">
                 {s.stop_type === "pickup" ? "Pickup" : "Delivery"} · {place(s)}
                 {isCurrent ? <span className="sr-only"> (current stop)</span> : null}
               </div>
