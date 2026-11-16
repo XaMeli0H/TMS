@@ -1,6 +1,7 @@
 import "server-only";
 import { requirePlatform } from "@/lib/auth/guards";
-import { pageRange, PAGE_SIZE } from "@/lib/grid/query";
+import { PAGE_SIZE } from "@/lib/grid/query";
+import { readPage } from "@/lib/supabase/paged";
 import type { GridState } from "@/lib/grid/types";
 import type { ModuleKey } from "@/lib/rights/modules";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -52,27 +53,23 @@ function toRow(r: ListRow): RoomRow {
  * sort, with the total of the filtered list. Ordered by the chosen column, then
  * name, then id, so pages never overlap.
  */
-export async function listRooms(state: GridState): Promise<{ rows: RoomRow[]; total: number }> {
+export async function listRooms(state: GridState): Promise<{ rows: RoomRow[]; total: number; page: number }> {
   await requirePlatform();
   const svc = createAdminClient();
-  const range = pageRange(state.page);
   const args = {
     p_archived: state.tab === "archived",
     p_q: state.q,
     p_sort: state.sort?.key ?? "name",
     p_desc: state.sort?.dir === "desc",
-    p_limit: PAGE_SIZE,
   };
-  const { data, error } = await svc.rpc("platform_room_list", { ...args, p_offset: range.from });
-  if (error) failed("list", error.message);
-  const rows = (data ?? []) as ListRow[];
-  if (rows.length > 0) return { rows: rows.map(toRow), total: Number(rows[0].total_count) };
-  if (range.from === 0) return { rows: [], total: 0 };
-  // A page past the end (an old link): no rows carry the total, so ask for it with the first row.
-  const first = await svc.rpc("platform_room_list", { ...args, p_limit: 1, p_offset: 0 });
-  if (first.error) failed("count", first.error.message);
-  const head = ((first.data ?? []) as ListRow[])[0];
-  return { rows: [], total: head ? Number(head.total_count) : 0 };
+  // Every row carries the filtered total; a page past the end (an old link) shows the last page.
+  const r = await readPage(state.page, PAGE_SIZE, async (from, to) => {
+    const { data, error } = await svc.rpc("platform_room_list", { ...args, p_limit: to - from + 1, p_offset: from });
+    const rows = (data ?? []) as ListRow[];
+    return { data: rows, error, count: rows.length > 0 ? Number(rows[0].total_count) : null };
+  });
+  if (r.error) failed("list", r.error.message);
+  return { rows: r.rows.map(toRow), total: r.total, page: r.page };
 }
 
 /** Rooms per tab, for the tab labels. */

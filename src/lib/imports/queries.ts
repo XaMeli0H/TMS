@@ -1,4 +1,5 @@
 import "server-only";
+import { readPage } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
 import type { ImportRun } from "@/types/database";
 import type { ImportSection } from "./sections";
@@ -15,22 +16,23 @@ export type RunListRow = Pick<
   "id" | "section" | "status" | "file_name" | "file_removed_at" | "row_count" | "created_by_name" | "applied_at" | "result_counts" | "undone_at" | "undo_result" | "created_at"
 >;
 
-/** Applied (and undone) runs of the room in `sections`, newest first: page `page` (from 1) and the total. */
-export async function listImportRuns(organizationId: string, sections: readonly ImportSection[], page: number): Promise<{ rows: RunListRow[]; total: number }> {
-  if (sections.length === 0) return { rows: [], total: 0 };
+/** Applied (and undone) runs of the room in `sections`, newest first: page `page` (from 1; past the end, the last page), the total and the page shown. */
+export async function listImportRuns(organizationId: string, sections: readonly ImportSection[], page: number): Promise<{ rows: RunListRow[]; total: number; page: number }> {
+  if (sections.length === 0) return { rows: [], total: 0, page: 1 };
   const supabase = await createClient();
-  const from = (Math.max(1, page) - 1) * RUNS_PAGE;
-  const { data, error, count } = await supabase
-    .from("import_runs")
-    .select("id, section, status, file_name, file_removed_at, row_count, created_by_name, applied_at, result_counts, undone_at, undo_result, created_at", { count: "exact" })
-    .eq("organization_id", organizationId)
-    .in("section", sections as ImportSection[])
-    .in("status", ["applied", "undone"])
-    .order("created_at", { ascending: false })
-    .order("id")
-    .range(from, from + RUNS_PAGE - 1);
-  if (error) throw new Error(`[imports] history read failed: ${error.code} ${error.message}`);
-  return { rows: (data ?? []) as RunListRow[], total: count ?? 0 };
+  const r = await readPage(page, RUNS_PAGE, (from, to) =>
+    supabase
+      .from("import_runs")
+      .select("id, section, status, file_name, file_removed_at, row_count, created_by_name, applied_at, result_counts, undone_at, undo_result, created_at", { count: "exact" })
+      .eq("organization_id", organizationId)
+      .in("section", sections as ImportSection[])
+      .in("status", ["applied", "undone"])
+      .order("created_at", { ascending: false })
+      .order("id")
+      .range(from, to),
+  );
+  if (r.error) throw new Error(`[imports] history read failed: ${r.error.code} ${r.error.message}`);
+  return { rows: r.rows as RunListRow[], total: r.total, page: r.page };
 }
 
 /** One run of the room, as RLS shows it to this user (null when not visible). */

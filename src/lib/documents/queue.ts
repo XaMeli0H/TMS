@@ -1,4 +1,5 @@
 import "server-only";
+import { readPage } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
 import type { BillingStatus, LoadDocumentView, LoadStatus } from "@/types/database";
 
@@ -18,10 +19,10 @@ export type QueueRow = LoadDocumentView & {
 
 export type QueuePage = { rows: QueueRow[]; total: number; page: number; pageCount: number };
 
-const fail = (what: string, error: { code?: string; message: string }): never => {
+function fail(what: string, error: { code?: string; message: string }): never {
   console.error(`[documents] ${what} failed:`, error.code, error.message);
   throw new Error(`${what} failed`);
-};
+}
 
 /** The page number in `?page=`: a whole number from 1; anything else is 1. */
 export function queuePageParam(v: string | string[] | undefined): number {
@@ -30,37 +31,28 @@ export function queuePageParam(v: string | string[] | undefined): number {
   return Math.max(1, Number(s));
 }
 
-async function readPage(organizationId: string, page: number) {
-  const supabase = await createClient();
-  const from = (page - 1) * QUEUE_PAGE_SIZE;
-  const { data, error, count } = await supabase
-    .from("load_document_list")
-    .select("*", { count: "exact" })
-    .eq("organization_id", organizationId)
-    .eq("review_status", "pending")
-    .is("archived_at", null)
-    .is("load_archived_at", null)
-    .order("created_at", { ascending: false })
-    .order("id", { ascending: false })
-    .range(from, from + QUEUE_PAGE_SIZE - 1);
-  if (error) fail("queue read", error);
-  return { docs: (data ?? []) as LoadDocumentView[], total: count ?? 0 };
-}
-
 /** Page `page` of the room's pending documents (a page past the end reads the last one). */
 export async function getPendingDocuments(organizationId: string, page: number): Promise<QueuePage> {
-  let at = Math.max(1, Math.floor(page));
-  let { docs, total } = await readPage(organizationId, at);
-  const pageCount = Math.max(1, Math.ceil(total / QUEUE_PAGE_SIZE));
-  if (docs.length === 0 && at > pageCount) {
-    at = pageCount;
-    ({ docs, total } = await readPage(organizationId, at));
-  }
+  const supabase = await createClient();
+  const r = await readPage(page, QUEUE_PAGE_SIZE, (from, to) =>
+    supabase
+      .from("load_document_list")
+      .select("*", { count: "exact" })
+      .eq("organization_id", organizationId)
+      .eq("review_status", "pending")
+      .is("archived_at", null)
+      .is("load_archived_at", null)
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(from, to),
+  );
+  if (r.error) fail("queue read", r.error);
+  const docs = r.rows as LoadDocumentView[];
+  const { total, page: at } = r;
 
   const ids = [...new Set(docs.map((d) => d.load_id))];
   const loads = new Map<string, NonNullable<QueueRow["load"]>>();
   if (ids.length > 0) {
-    const supabase = await createClient();
     const { data, error } = await supabase.from("load_list").select("id, load_number, status, billing_status").eq("organization_id", organizationId).in("id", ids).limit(ids.length);
     if (error) fail("queue loads read", error);
     for (const l of (data ?? []) as NonNullable<QueueRow["load"]>[]) loads.set(l.id, l);

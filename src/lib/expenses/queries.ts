@@ -1,6 +1,6 @@
 import "server-only";
 import { isUuid } from "@/lib/shell/choices";
-import { readAll } from "@/lib/supabase/paged";
+import { readAll, readPage } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
 import type { ExpenseOption, UnitExpenseKind, UnitExpenseListRow } from "@/types/database";
 import type { ExpenseCsvRow } from "./csv";
@@ -37,19 +37,16 @@ export type ExpensesPage = { rows: UnitExpenseListRow[]; total: number; page: nu
 /** One page of the Expenses tab with its filters: the newest day first, then the id. */
 export async function getExpenses(organizationId: string, f: ExpenseFilters, page: number): Promise<ExpensesPage> {
   const supabase = await createClient();
-  const p = Number.isInteger(page) && page >= 1 ? page : 1;
-  const from = (p - 1) * EXPENSES_PAGE_SIZE;
   const c = conditions(f);
-  let q = supabase.from("unit_expense_list").select("*", { count: "exact" }).eq("organization_id", organizationId).is("archived_at", null);
-  for (const [k, v] of c.eq) q = q.eq(k, v);
-  for (const [k, v] of c.gte) q = q.gte(k, v);
-  for (const [k, v] of c.lte) q = q.lte(k, v);
-  const { data, error, count } = await q
-    .order("occurred_on", { ascending: false })
-    .order("id", { ascending: true })
-    .range(from, from + EXPENSES_PAGE_SIZE - 1);
-  if (error) fail("expenses read", error);
-  return { rows: (data ?? []) as UnitExpenseListRow[], total: count ?? 0, page: p, pageSize: EXPENSES_PAGE_SIZE };
+  const r = await readPage(page, EXPENSES_PAGE_SIZE, (from, to) => {
+    let q = supabase.from("unit_expense_list").select("*", { count: "exact" }).eq("organization_id", organizationId).is("archived_at", null);
+    for (const [k, v] of c.eq) q = q.eq(k, v);
+    for (const [k, v] of c.gte) q = q.gte(k, v);
+    for (const [k, v] of c.lte) q = q.lte(k, v);
+    return q.order("occurred_on", { ascending: false }).order("id", { ascending: true }).range(from, to);
+  });
+  if (r.error) fail("expenses read", r.error);
+  return { rows: r.rows as UnitExpenseListRow[], total: r.total, page: r.page, pageSize: EXPENSES_PAGE_SIZE };
 }
 
 export type ExpenseSumRow = { kind: UnitExpenseKind; amount_cents: number; gallons: number | null };

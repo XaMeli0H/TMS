@@ -47,7 +47,7 @@ export default async function MaintenancePage({ searchParams }: { searchParams: 
     <>
       <TopBar title="Maintenance" />
       <div className="flex min-h-0 flex-1">
-        <MaintenanceScreen state={state} counts={counts} totals={totals} data={data} units={units} canEdit={canEdit} today={today} selectedId={panel.id} />
+        <MaintenanceScreen state={{ ...state, page: data.page }} counts={counts} totals={totals} data={data} units={units} canEdit={canEdit} today={today} selectedId={panel.id} />
         {panel.id ? (
           card ? (
             <RepairCard

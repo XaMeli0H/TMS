@@ -52,7 +52,7 @@ export default async function ExpensesPage({ searchParams }: { searchParams: Pro
     <>
       <TopBar title="Accounting" />
       <ExpensesScreen
-        state={state}
+        state={{ ...state, page: page.page }}
         counts={counts}
         rows={page.rows}
         total={page.total}

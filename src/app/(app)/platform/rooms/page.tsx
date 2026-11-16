@@ -139,7 +139,7 @@ export default async function RoomsPage({ searchParams }: { searchParams: Promis
           pathname={PATH}
           schema={ROOMS_SCHEMA}
           searchParams={sp}
-          state={state}
+          state={{ ...state, page: list.page }}
           columns={columns(tz, s.displayTimezone)}
           rows={list.rows}
           total={list.total}

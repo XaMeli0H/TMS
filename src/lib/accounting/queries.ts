@@ -1,7 +1,7 @@
 import "server-only";
 import { sanitizeSearch } from "@/lib/masterdata/list";
 import { isUuid } from "@/lib/shell/choices";
-import { readAll } from "@/lib/supabase/paged";
+import { readAll, readPage } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
 import type { AccountingReadyRow, AccountingSettings, InvoiceLine, InvoiceListRow, LoadInvoiceSummary } from "@/types/database";
 import type { InvoiceCsvRow } from "./csv";
@@ -35,38 +35,31 @@ const READY_SEARCH = ["load_number", "customer_name", "customer_ref"] as const;
 
 export type AccountingPage<Row> = { rows: Row[]; total: number; page: number; pageSize: number };
 
-const pageRange = (page: number): [number, number] => {
-  const p = Number.isInteger(page) && page >= 1 ? page : 1;
-  return [(p - 1) * ACCOUNTING_PAGE_SIZE, p * ACCOUNTING_PAGE_SIZE - 1];
-};
-
 /** One page of the Ready to bill tab: delivered loads in ready_to_bill, the longest waiting first. */
 export async function getReadyToBill(organizationId: string, opts: { q?: string; page?: number } = {}): Promise<AccountingPage<AccountingReadyRow>> {
   const supabase = await createClient();
-  const [from, to] = pageRange(opts.page ?? 1);
-  let query = supabase.from("accounting_ready_list").select("*", { count: "exact" }).eq("organization_id", organizationId);
   const or = searchOr(opts.q ?? "", READY_SEARCH);
-  if (or) query = query.or(or);
-  const { data, error, count } = await query.order("delivered_at", { ascending: true }).order("id", { ascending: true }).range(from, to);
-  if (error) fail("ready to bill read", error);
-  return { rows: (data ?? []) as AccountingReadyRow[], total: count ?? 0, page: from / ACCOUNTING_PAGE_SIZE + 1, pageSize: ACCOUNTING_PAGE_SIZE };
+  const r = await readPage(opts.page ?? 1, ACCOUNTING_PAGE_SIZE, (from, to) => {
+    let query = supabase.from("accounting_ready_list").select("*", { count: "exact" }).eq("organization_id", organizationId);
+    if (or) query = query.or(or);
+    return query.order("delivered_at", { ascending: true }).order("id", { ascending: true }).range(from, to);
+  });
+  if (r.error) fail("ready to bill read", r.error);
+  return { rows: r.rows as AccountingReadyRow[], total: r.total, page: r.page, pageSize: ACCOUNTING_PAGE_SIZE };
 }
 
 /** One page of an invoice tab (Billed: issued; Paid; Void), the newest invoice first. */
 export async function getInvoices(organizationId: string, tab: Exclude<AccountingTab, "ready">, opts: { q?: string; page?: number; notExported?: boolean } = {}): Promise<AccountingPage<InvoiceListRow>> {
   const supabase = await createClient();
-  const [from, to] = pageRange(opts.page ?? 1);
-  let query = supabase.from("invoice_list").select("*", { count: "exact" }).eq("organization_id", organizationId).eq("status", TAB_STATUS[tab]);
   const or = searchOr(opts.q ?? "", INVOICE_SEARCH);
-  if (or) query = query.or(or);
-  if (opts.notExported) query = query.is("qbo_exported_at", null);
-  const { data, error, count } = await query
-    .order("issued_on", { ascending: false })
-    .order("invoice_number", { ascending: false })
-    .order("id", { ascending: true })
-    .range(from, to);
-  if (error) fail("invoices read", error);
-  return { rows: (data ?? []) as InvoiceListRow[], total: count ?? 0, page: from / ACCOUNTING_PAGE_SIZE + 1, pageSize: ACCOUNTING_PAGE_SIZE };
+  const r = await readPage(opts.page ?? 1, ACCOUNTING_PAGE_SIZE, (from, to) => {
+    let query = supabase.from("invoice_list").select("*", { count: "exact" }).eq("organization_id", organizationId).eq("status", TAB_STATUS[tab]);
+    if (or) query = query.or(or);
+    if (opts.notExported) query = query.is("qbo_exported_at", null);
+    return query.order("issued_on", { ascending: false }).order("invoice_number", { ascending: false }).order("id", { ascending: true }).range(from, to);
+  });
+  if (r.error) fail("invoices read", r.error);
+  return { rows: r.rows as InvoiceListRow[], total: r.total, page: r.page, pageSize: ACCOUNTING_PAGE_SIZE };
 }
 
 /** How many rows each tab holds (the tab labels), without a search. */
