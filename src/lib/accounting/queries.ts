@@ -1,5 +1,5 @@
 import "server-only";
-import { sanitizeSearch } from "@/lib/masterdata/list";
+import { searchOr } from "@/lib/grid/search";
 import { isUuid } from "@/lib/shell/choices";
 import { readAll, readPage } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
@@ -23,11 +23,6 @@ function fail(what: string, error: DbError): never {
   throw new Error(`${what} failed`);
 }
 
-/** The PostgREST `or` of a search over `columns`, or null without a search. Characters PostgREST reads as syntax are dropped. */
-function searchOr(q: string, columns: readonly string[]): string | null {
-  const s = sanitizeSearch(q);
-  return s === "" ? null : columns.map((c) => `${c}.ilike.%${s}%`).join(",");
-}
 
 /** Search: the invoice or load number, the customer, the customer's reference. */
 const INVOICE_SEARCH = ["invoice_number", "load_number", "customer_name", "customer_ref"] as const;

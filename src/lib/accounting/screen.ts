@@ -1,6 +1,7 @@
 // The Accounting screen's URL state (Phase 5, task 4): the tab, the quick
 // search, the Billed tab's "Not exported yet" filter (QuickBooks file, 0022)
 // and the page, read from the query and written back into links. Pure.
+import { sanitizeSearch } from "@/lib/grid/search";
 import { DEFAULT_ACCOUNTING_TAB, isAccountingTab, type AccountingTab } from "./model";
 
 export const ACCOUNTING_PATH = "/accounting";
@@ -16,7 +17,9 @@ const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v
 /** The state of a request's query: an unknown tab is Ready to bill, a bad page is 1. */
 export function parseAccountingState(sp: Params): AccountingState {
   const tab = first(sp.tab);
-  const q = (first(sp.q) ?? "").trim().slice(0, MAX_ACCOUNTING_SEARCH);
+  // A query with nothing to search (only `*`, say) is no search: the box is cleared too (QA MON-5).
+  const typed = (first(sp.q) ?? "").trim().slice(0, MAX_ACCOUNTING_SEARCH);
+  const q = sanitizeSearch(typed) === "" ? "" : typed;
   const page = first(sp.page) ?? "";
   const t = isAccountingTab(tab) ? tab : DEFAULT_ACCOUNTING_TAB;
   return { tab: t, q, page: /^[1-9]\d{0,5}$/.test(page) ? Number(page) : 1, qbo: t === "billed" && first(sp.qbo) === "new" ? "new" : null };

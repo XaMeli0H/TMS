@@ -1,5 +1,5 @@
 import "server-only";
-import { sanitizeSearch } from "@/lib/masterdata/list";
+import { searchOr } from "@/lib/grid/search";
 import { isUuid } from "@/lib/shell/choices";
 import { readAll, readPage } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
@@ -27,11 +27,8 @@ const failed = (what: string) => (e: unknown) => fail(what, { message: e instanc
 /** Search: the number, the problem, the vendor, the unit, the vendor's invoice, who reported it. */
 const SEARCH = ["ro_number", "problem", "vendor", "unit_number", "vendor_invoice_number", "reported_by"] as const;
 
-/** The PostgREST `or` of a search, or null without one. Characters PostgREST reads as syntax are dropped. */
-function searchOr(q: string): string | null {
-  const s = sanitizeSearch(q);
-  return s === "" ? null : SEARCH.map((c) => `${c}.ilike.%${s}%`).join(",");
-}
+/** The PostgREST `or` of a search, or null without one (src/lib/grid/search.ts: wildcards escaped, value quoted). */
+const searchFor = (q: string): string | null => searchOr(q, SEARCH);
 
 type Filters = Pick<MaintenanceState, "tab" | "q" | "unit" | "kind" | "urgency">;
 
@@ -50,7 +47,7 @@ function filtered<Q>(query: Q, f: Filters): Q {
   if (unit) q = q.eq("unit_type", unit.type).eq("unit_id", unit.id);
   if (f.kind !== "") q = q.eq("kind", f.kind);
   if (f.urgency !== "") q = q.eq("urgency", f.urgency);
-  const or = searchOr(f.q);
+  const or = searchFor(f.q);
   if (or) q = q.or(or);
   return q as unknown as Q;
 }

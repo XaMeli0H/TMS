@@ -16,7 +16,7 @@ describe("list plans (also the CSV export of a filtered list)", () => {
       eq: [["status", "needs_repair"]],
       in: [["ownership", ["owned"]]],
       isNull: [],
-      or: "unit_number.ilike.%104%,vin.ilike.%104%,plate_number.ilike.%104%,make.ilike.%104%,model.ilike.%104%,vendor.ilike.%104%",
+      or: 'unit_number.ilike."%10,4)%",vin.ilike."%10,4)%",plate_number.ilike."%10,4)%",make.ilike."%10,4)%",model.ilike."%10,4)%",vendor.ilike."%10,4)%"',
       range: [],
       order: [
         { column: "unit_number", ascending: false },
@@ -57,9 +57,16 @@ describe("list plans (also the CSV export of a filtered list)", () => {
     });
   });
 
-  it("search text cannot break out of the or() expression", () => {
-    expect(sanitizeSearch(` a,b(c)*d%e\\f"g'h `)).toBe("abcdefgh");
+  it("search text cannot break out of the or() expression: it is one quoted value (src/lib/grid/search.test.ts)", () => {
+    expect(sanitizeSearch(` a,b(c)*d%e\\f"g'h `)).toBe(`a,b(c)d%e\\f"g'h`);
     expect(sanitizeSearch("x".repeat(80))).toHaveLength(60);
+    expect(planList(TRUCK_LIST, parseGridState({ q: "1_0" }, schema)).or).toContain('unit_number.ilike."%1\\\\_0%"');
+  });
+
+  it("a query of only stripped characters is no search, and the box is cleared (QA MON-5)", () => {
+    const st = parseGridState({ q: " ** " }, schema);
+    expect(st.q).toBe("");
+    expect(planList(TRUCK_LIST, st).or).toBeNull();
   });
 });
 

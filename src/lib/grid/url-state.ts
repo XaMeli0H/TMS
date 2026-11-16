@@ -3,6 +3,7 @@
 // Everything read from the URL is validated against the screen's schema here, so
 // the resulting GridState is safe for a query builder (see GridState).
 import { formatDate } from "@/lib/format/datetime";
+import { sanitizeSearch } from "./search";
 import type { FilterDef, FilterSchema, GridSchema, GridState } from "./types";
 
 type Params = Record<string, string | string[] | undefined>;
@@ -131,7 +132,9 @@ export function parseGridState(searchParams: Params, schema: GridSchema): GridSt
     }
   }
 
-  const q = cleanText(first(searchParams.q) ?? "", MAX_Q);
+  // A query with nothing to search (only `*`, say) is no search: the box is cleared too (QA MON-5).
+  const typed = cleanText(first(searchParams.q) ?? "", MAX_Q);
+  const q = sanitizeSearch(typed) === "" ? "" : typed;
 
   const rawPage = first(searchParams.page);
   const n = rawPage !== undefined && /^\d{1,6}$/.test(rawPage) ? Number(rawPage) : 1;

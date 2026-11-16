@@ -337,6 +337,7 @@ export function AccountingScreen(p: {
           {state.tab !== "ready" ? <input type="hidden" name="tab" value={state.tab} /> : null}
           {state.tab === "billed" && state.qbo === "new" ? <input type="hidden" name="qbo" value="new" /> : null}
           <input
+            key={`q${state.q}`}
             type="search"
             name="q"
             aria-label="Search by invoice, load, customer or reference"

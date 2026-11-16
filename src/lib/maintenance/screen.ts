@@ -2,6 +2,7 @@
 // the filters (unit, kind, urgency) and the page, read from the query and
 // written back into links; and what the screen derives from a row (days in
 // work, the tab's totals). Pure.
+import { sanitizeSearch } from "@/lib/grid/search";
 import { daysBetween } from "@/lib/accounting/dates";
 import type { RepairKind, RepairStatus, RepairUrgency } from "@/types/database";
 import { parseUnitKey } from "./form";
@@ -31,7 +32,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The list state of a request's query: unknown values fall back to their default. */
 export function parseMaintenanceState(sp: Params): MaintenanceState {
   const tab = first(sp.tab);
-  const q = (first(sp.q) ?? "").trim().slice(0, MAX_MAINTENANCE_SEARCH);
+  // A query with nothing to search (only `*`, say) is no search: the box is cleared too (QA MON-5).
+  const typed = (first(sp.q) ?? "").trim().slice(0, MAX_MAINTENANCE_SEARCH);
+  const q = sanitizeSearch(typed) === "" ? "" : typed;
   const page = first(sp.page) ?? "";
   const unit = first(sp.unit) ?? "";
   const kind = first(sp.kind);

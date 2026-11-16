@@ -2,7 +2,7 @@ import "server-only";
 import { ActionError } from "@/lib/actions/action-error";
 import { PAGE_SIZE } from "@/lib/grid/query";
 import type { FilterDef, GridState } from "@/lib/grid/types";
-import { sanitizeSearch } from "@/lib/masterdata/list";
+import { searchOr } from "@/lib/grid/search";
 import { EXPORT_CAP } from "@/lib/masterdata/run-list";
 import { readAll, readPage } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
@@ -53,8 +53,8 @@ function expirationsQuery(supabase: Supabase, organizationId: string, tab: Expir
     const values = Object.hasOwn(state.filters.enums, key) ? state.filters.enums[key] : undefined;
     if (values?.length) q = q.in(column, values);
   }
-  const s = sanitizeSearch(state.q);
-  if (s) q = q.or(EXPIRATION_SEARCH.map((c) => `${c}.ilike.%${s}%`).join(","));
+  const or = searchOr(state.q, EXPIRATION_SEARCH);
+  if (or) q = q.or(or);
   return q;
 }
 

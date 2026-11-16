@@ -4,6 +4,7 @@
 import type { StatusTone } from "@/components/ui/status-dot";
 import { zonedTimeToUtc } from "@/lib/format/datetime";
 import { lastPage } from "@/lib/grid/query";
+import { searchOr } from "@/lib/grid/search";
 import { filterSchemas, gridHref } from "@/lib/grid/url-state";
 import type { ColumnDef, FilterDef, GridSchema, GridState } from "@/lib/grid/types";
 
@@ -89,16 +90,8 @@ export function gridSchemaFor(spec: ListSpec, filters: FilterDef[]): GridSchema 
   };
 }
 
-const SEARCH_MAX = 60;
-
-/** The search text, safe to splice into a PostgREST or() expression: no , ( ) * % \ or quotes; trimmed; at most 60 characters. */
-export function sanitizeSearch(q: string): string {
-  return q
-    .replace(/[,()*%\\"'`]/g, "")
-    .trim()
-    .slice(0, SEARCH_MAX)
-    .trim();
-}
+/** The search box's text and its PostgREST filter: src/lib/grid/search.ts (wildcards escaped, value quoted). */
+export { sanitizeSearch } from "@/lib/grid/search";
 
 /** "YYYY-MM-DD" → the next calendar day. */
 function nextDay(date: string): string {
@@ -142,7 +135,6 @@ export function planList(spec: ListSpec, state: GridState, opts: { tz?: string }
       range.push([f.column, r]);
     }
   }
-  const q = sanitizeSearch(state.q);
   const sort = state.sort && Object.hasOwn(spec.sort, state.sort.key) ? state.sort : spec.defaultSort;
   const order = [{ column: spec.sort[sort.key], ascending: sort.dir === "asc" }];
   if (order[0].column !== "id") order.push({ column: "id", ascending: true });
@@ -153,7 +145,7 @@ export function planList(spec: ListSpec, state: GridState, opts: { tz?: string }
     eq: Object.entries(tab.eq ?? {}),
     in: inList,
     isNull: [...(tab.isNull ?? [])],
-    or: q && spec.search.length ? spec.search.map((c) => `${c}.ilike.%${q}%`).join(",") : null,
+    or: searchOr(state.q, spec.search),
     range,
     order,
   };
