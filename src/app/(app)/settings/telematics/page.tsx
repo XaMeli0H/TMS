@@ -29,7 +29,7 @@ export default async function TelematicsPage() {
   const org = s.organization.id;
   const { connection, hasToken } = await getTelematicsSettings(org);
   const now = new Date();
-  const status = connection ? connectionStatus(connection, now, s.timezone) : { tone: "idle" as const, text: "Not set up" };
+  const status = connection ? connectionStatus(connection, now, s.displayTimezone) : { tone: "idle" as const, text: "Not set up" };
 
   return (
     <div className="min-h-0 flex-1 overflow-auto px-[18px] py-4">
@@ -43,7 +43,7 @@ export default async function TelematicsPage() {
                 region={regionOfBaseUrl(connection?.config?.baseUrl)}
                 isEnabled={connection?.is_enabled ?? false}
                 autoImport={connection?.auto_import ?? false}
-                autoImportStatus={connection ? autoImportStatus(connection, now, s.timezone) : null}
+                autoImportStatus={connection ? autoImportStatus(connection, now, s.displayTimezone) : null}
                 version={connectionVersion(org, connection)}
                 hasToken={hasToken}
                 canEdit={canEdit}
@@ -51,7 +51,7 @@ export default async function TelematicsPage() {
             </div>
           </DetailSection>
           <DetailSection title="Test">
-            <TestResult canEdit={canEdit} hasConnection={connection !== null} tz={s.timezone} />
+            <TestResult canEdit={canEdit} hasConnection={connection !== null} tz={s.displayTimezone} />
           </DetailSection>
           <DetailSection title="Status">
             <SyncStatus tone={status.tone} text={status.text} canEdit={canEdit && connection !== null} />
@@ -61,7 +61,7 @@ export default async function TelematicsPage() {
             <AddedTrucksNotice>
               <TrucksBoundary key={connection?.updated_at ?? "none"}>
                 <Suspense fallback={<p className="m-0 text-text2">Checking the provider&apos;s vehicles…</p>}>
-                  <TrucksSection organizationId={org} tz={s.timezone} canEdit={canEdit} enabled={connection?.is_enabled ?? false} canAddTrucks={canAddTrucks} />
+                  <TrucksSection organizationId={org} tz={s.displayTimezone} canEdit={canEdit} enabled={connection?.is_enabled ?? false} canAddTrucks={canAddTrucks} />
                 </Suspense>
               </TrucksBoundary>
             </AddedTrucksNotice>

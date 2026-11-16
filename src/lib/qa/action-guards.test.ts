@@ -65,7 +65,7 @@ const ROOM_CHECK_EXEMPT: Record<string, string> = {
  */
 const NON_ROOM_FILES: Record<string, string> = {
   "src/lib/actions/auth.ts": "authentication; its one guarded action, changePassword, is the user's own password (a personal setting under requireSession, may run without a room)",
-  "src/lib/actions/shell.ts": "personal settings (AGENTS.md): theme, menu mode, active room, own name; requireSession, may run without a room",
+  "src/lib/actions/shell.ts": "personal settings (AGENTS.md): theme, menu mode, active room, own name, own time zone; requireSession, may run without a room",
   "src/lib/actions/table-prefs.ts": "the user's own column layout; requireSession, a personal preference kept per room",
   "src/lib/actions/platform-rooms.ts": "the platform's own actions behind requirePlatform; each names the room it acts on",
 };
@@ -83,6 +83,7 @@ const ALLOW_UNAUDITED: Record<string, string> = {
   "src/lib/actions/shell.ts:setTheme": "personal setting (AGENTS.md): the theme",
   "src/lib/actions/shell.ts:syncThemeCookie": "personal setting (AGENTS.md): the theme cookie",
   "src/lib/actions/shell.ts:updateProfile": "personal setting (AGENTS.md): the user's own name",
+  "src/lib/actions/shell.ts:setTimezone": "personal setting: the zone the user's own screens show event times in (profiles.timezone); no room data, may run without a room",
   "src/lib/actions/table-prefs.ts:saveTablePrefs": "personal setting: the user's own column layout",
   "src/lib/actions/load-pickers.ts:searchLoadCustomers": "read-only search",
   "src/lib/actions/load-pickers.ts:searchLoadPlaces": "read-only search",

@@ -511,18 +511,25 @@ describe("exploratory fix A2-1: zone names on a card that shows more than one zo
     expect(cardShowsZones({ stops: [winterStop], events: [] }, "America/Denver", [{ iso: SUMMER, tz: "America/Phoenix" }])).toBe(true);
   });
 
-  it("the live slots follow the card: \"ETA 18:26\" in the stop's zone beside \"as of 17:25\" in the room's both carry their names (A2-3)", () => {
+  it("the live slots follow the card: the ETA and \"as of\" are event times in the reader's zone, and carry their names on a card of several zones (A2-3)", () => {
     const now = new Date("2026-11-16T23:30:00Z");
-    // Room in Chicago, current stop in Portland: the ETA reads in Pacific time, the driver's clock in Central.
+    // Room in Chicago, current stop in Portland: the ETA and the driver's clock read in the reader's zone (here the room's, Central).
     const info = {
       estimate: { state: "estimated", risk: "on_time", milesLeft: 40, drivingMin: 56, breaks: 0, eta: "2026-11-17T02:26:00Z", windowEnd: "2026-11-17T04:00:00Z", bufferMin: 94, clockKnown: true, positionAgeMin: 2 },
       hos: { id: "h", organization_id: ORG, driver_id: "d1", duty_status: "off_duty", drive_remaining_min: 600, shift_remaining_min: 840, cycle_remaining_min: 3000, captured_at: "2026-11-16T23:25:00Z" },
       position: null,
     } as unknown as LoadLiveInfo;
     const { unmount } = card(detail(), EDIT, liveCardSlots(info, PORTLAND.place_timezone, "s2", ROOM_TZ, now));
-    expect(screen.getByText("ETA Mon 11/16 18:26 PST")).toBeInTheDocument();
+    expect(screen.getByText("ETA Mon 11/16 20:26 CST")).toBeInTheDocument();
     expect(screen.getByText(/^Off duty · as of Mon 11\/16 17:25 CST/)).toBeInTheDocument();
     unmount();
+    // A reader who chose Pacific: the ETA and the clock follow; the stop's appointment stays in its place's zone.
+    const pacific = render(
+      <LoadCard detail={detail()} can={EDIT} tz={ROOM_TZ} displayTz="America/Los_Angeles" pathname="/loads" searchParams={{ id: LOAD_ID }} slots={liveCardSlots(info, PORTLAND.place_timezone, "s2", "America/Los_Angeles", now)} />,
+    );
+    expect(screen.getByText("ETA Mon 11/16 18:26 PST")).toBeInTheDocument();
+    expect(screen.getByText(/^Off duty · as of Mon 11\/16 15:25 PST/)).toBeInTheDocument();
+    pacific.unmount();
     // One zone on the card: the same lines without names.
     const chicago = (st: LoadStopView) => ({ ...st, place_timezone: ROOM_TZ });
     render(
@@ -777,6 +784,7 @@ function session(access: Record<string, "view" | "edit">): OrgSessionContext {
     organization: { id: ORG, name: "Room", timezone: ROOM_TZ, enabled_modules: ["loads", "accounting"], settings: {}, archived_at: null, created_at: "", updated_at: "" },
     member: { id: "m1", organization_id: ORG, user_id: "u1", is_owner: false, is_active: true, title: null, module_access: access, created_at: "", updated_at: "" },
     timezone: ROOM_TZ,
+    displayTimezone: ROOM_TZ,
   } as OrgSessionContext;
 }
 

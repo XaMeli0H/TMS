@@ -50,7 +50,8 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
 
   const organizationId = s.organization.id;
   const now = new Date();
-  const data = await getLiveData(organizationId, s.timezone, now);
+  // The room's zone for the week's KPIs; the reader's display zone for event times (a fix's day, "as of", the ETA).
+  const data = await getLiveData(organizationId, s.timezone, now, s.displayTimezone);
   const layer = liveLayer(first(sp.layer));
   const openId = first(sp.id) ?? null;
 
@@ -79,13 +80,14 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
       cardEstimate = info.estimate;
       const at = currentStopIndex(detail.stops);
       const current = at === null ? null : detail.stops[at];
-      const slots = liveCardSlots(info, current?.place_timezone ?? s.timezone, current?.id ?? null, s.timezone, now);
-      cardZones = cardShowsZones(detail, s.timezone, slots.zoneInstants);
+      const slots = liveCardSlots(info, current?.place_timezone ?? s.timezone, current?.id ?? null, s.displayTimezone, now);
+      cardZones = cardShowsZones(detail, s.displayTimezone, slots.zoneInstants);
       card = (
         <LoadCard
           detail={detail}
           can={{ edit: hasModuleAccess(s, "loads", "edit"), bill: hasModuleAccess(s, "accounting", "edit"), accountingView: hasModuleAccess(s, "accounting", "view"), billingOff: billingSwitchedOff(s), accountingOff: accountingSwitchedOff(s) }}
           tz={s.timezone}
+          displayTz={s.displayTimezone}
           pathname={PATHNAME}
           searchParams={sp}
           slots={slots}
@@ -99,7 +101,7 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
 
   // The strip shows the card's estimate when the card is open for it, so the two never disagree.
   const strip = selectedTrip(selected, selectedStops, cardEstimate, s.timezone);
-  const trip = strip ? { ...strip, zoneLabels: cardZones } : null;
+  const trip = strip ? { ...strip, etaTz: s.displayTimezone, zoneLabels: cardZones } : null;
 
   const k = data.kpis;
   return (
@@ -124,7 +126,7 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
         layer={layer}
         route={route}
         trip={trip}
-        tz={s.timezone}
+        tz={s.displayTimezone}
         searchParams={sp}
         card={card}
         appleMaps={appleMapsConfigured()}

@@ -9,10 +9,12 @@ export type LoadLiveInfo = { estimate: StopEstimate | null; hos: DriverHos | nul
 
 /**
  * What the live layer adds to the shared load card (on /live and /loads):
- * the risk pill in the header, the ETA line under the current stop (in that
- * stop's zone, `stopTz` when the stop row has none), the driver's hours under
- * the crew; the ETA and the clock carry their zone's name when the card says
- * so (`zoneLabels`, exploratory fix A2-3). Server-only use: `stopExtra` is a function and never reaches a
+ * the risk pill in the header, the ETA line under the current stop, the
+ * driver's hours under the crew. The ETA's clock time and the hours' "as of"
+ * are event times, shown in `tz`, the reader's display zone
+ * (SessionContext.displayTimezone); the appointment they are judged against
+ * stays in the stop's zone (`stopTz` when the stop row has none). Both carry
+ * their zone's name when the card says so (`zoneLabels`, exploratory fix A2-3). Server-only use: `stopExtra` is a function and never reaches a
  * client component.
  */
 export function liveCardSlots(info: LoadLiveInfo, stopTz: string, currentStopId: string | null, tz: string, now: Date = new Date()): LoadCardSlots {
@@ -20,10 +22,10 @@ export function liveCardSlots(info: LoadLiveInfo, stopTz: string, currentStopId:
   return {
     headerExtra: estimate ? <RiskPill estimate={estimate} /> : undefined,
     stopExtra: (stop: LoadStopView, { zoneLabels }) =>
-      estimate && stop.id === currentStopId ? <EtaLine estimate={estimate} stopTz={stop.place_timezone || stopTz} zoneLabels={zoneLabels} /> : null,
+      estimate && stop.id === currentStopId ? <EtaLine estimate={estimate} stopTz={stop.place_timezone || stopTz} etaTz={tz} zoneLabels={zoneLabels} /> : null,
     crewExtra: ({ zoneLabels }) => <HosTiles hos={info.hos} tz={tz} now={now} zoneLabels={zoneLabels} />,
-    // The ETA is printed in the stop's zone: the card counts it when it decides on zone names.
-    zoneInstants: estimate?.state === "estimated" ? [{ iso: estimate.eta, tz: stopTz }] : [],
+    // The ETA is printed in the display zone: the card counts it when it decides on zone names.
+    zoneInstants: estimate?.state === "estimated" ? [{ iso: estimate.eta, tz }] : [],
     // The loads queued with this one on its truck: planned in turn, not a conflict.
     chainedLoadIds: info.chained ?? [],
   };

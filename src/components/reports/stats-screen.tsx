@@ -84,6 +84,8 @@ export function StatsScreen(p: {
   ownership: { truck: BarChart; trailer: BarChart };
   day: string;
   hours: BarChart;
+  /** "CT": the room's zone the hours are counted in (stats_trucks_by_hour), named in the title since a person may show event times in another zone. */
+  hoursZone?: string;
   canLoads: boolean;
 }) {
   const { state, pair, entered, delivered, pickedUp, range, weekly } = p;
@@ -216,7 +218,7 @@ export function StatsScreen(p: {
                   Show
                 </button>
               </form>
-              <StatsChart id="chart-trucks-by-hour" title={`Trucks by hour, ${formatDate(p.day)}`} chart={p.hours} firstColumn="Hour" />
+              <StatsChart id="chart-trucks-by-hour" title={`Trucks by hour, ${formatDate(p.day)}${p.hoursZone ? ` (${p.hoursZone})` : ""}`} chart={p.hours} firstColumn="Hour" />
             </div>
           </div>
         </section>

@@ -129,7 +129,7 @@ const driverIdsOf = (loads: readonly Pick<LoadListRow, "driver_id">[]) => loads.
  * trucks only) and the linehaul of the non-cancelled loads whose first pickup
  * falls in this week (Monday to Monday in the room's zone).
  */
-export async function getLiveData(organizationId: string, tz: string, now: Date): Promise<LiveModel & { stopsByLoad: Record<string, LoadStopView[]> }> {
+export async function getLiveData(organizationId: string, tz: string, now: Date, displayTz: string = tz): Promise<LiveModel & { stopsByLoad: Record<string, LoadStopView[]> }> {
   const db = await createClient();
   const week = weekRange(todayIn(tz, now), tz);
   const [loads, trucks, weekLoads] = await Promise.all([
@@ -180,7 +180,7 @@ export async function getLiveData(organizationId: string, tz: string, now: Date)
   ]);
   const linehaulWeekCents = weekLoads.reduce((sum, l) => sum + Number(l.linehaul_cents ?? 0), 0);
   const distance = await roadDistance((d) => loadEstimates({ loads, stops, positions, clocks, now, distance: d }));
-  return { ...buildLiveModel({ now, loads, stops, trucks, positions, clocks, linehaulWeekCents, tz, distance }), stopsByLoad: stopsByLoad(stops) };
+  return { ...buildLiveModel({ now, loads, stops, trucks, positions, clocks, linehaulWeekCents, tz: displayTz, distance }), stopsByLoad: stopsByLoad(stops) };
 }
 
 /**

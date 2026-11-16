@@ -40,7 +40,8 @@ export function repairEventTitle(e: RepairOrderEventView): string {
  * A repair order's card on /maintenance (`?id=`): what it is, the unit, the
  * days and costs, the state controls (maintenance edit: `canEdit`) and the
  * history, newest first. `unitHref` opens the unit's own card when the
- * person may view trucks (trailers).
+ * person may view trucks (trailers). `today` is the room's day; `tz` is
+ * the reader's display zone, for the history's times.
  */
 export function RepairCard({
   r,

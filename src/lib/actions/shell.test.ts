@@ -19,7 +19,7 @@ vi.mock("@/lib/supabase/server", () => ({
   }),
 }));
 
-import { updateProfile } from "./shell";
+import { setTimezone, updateProfile } from "./shell";
 
 const form = (name: string) => {
   const f = new FormData();
@@ -50,5 +50,32 @@ describe("updateProfile", () => {
   it("refuses an empty name without writing", async () => {
     expect(await updateProfile(undefined, form(" \u0000 "))).toEqual({ error: "Enter your name." });
     expect(update).not.toHaveBeenCalled();
+  });
+});
+
+describe("setTimezone", () => {
+  it("saves an allowed zone on the user's own profile and re-renders every screen", async () => {
+    await setTimezone("America/Los_Angeles");
+    expect(update).toHaveBeenCalledWith({ timezone: "America/Los_Angeles" });
+    expect(revalidatePath).toHaveBeenCalledWith("/", "layout");
+  });
+
+  it("'Same as company' stores null", async () => {
+    await setTimezone(null);
+    expect(update).toHaveBeenCalledWith({ timezone: null });
+  });
+
+  it("refuses a zone outside the list without writing", async () => {
+    for (const bad of ["Europe/Berlin", "America/Detroit", "UTC", 5 as unknown as string]) {
+      await expect(setTimezone(bad)).rejects.toMatchObject({ digest: "invalid_input" });
+    }
+    expect(update).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("a save that changed no row fails and does not re-render", async () => {
+    updateResult = { data: [], error: null };
+    await expect(setTimezone("America/Denver")).rejects.toMatchObject({ digest: "save_failed" });
+    expect(revalidatePath).not.toHaveBeenCalled();
   });
 });

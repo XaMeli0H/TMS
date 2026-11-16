@@ -130,7 +130,7 @@ function driverSections(d: DriverListRow, c: DetailCtx, equipment: EquipmentRigh
     },
     {
       key: "changes",
-      node: <AuditFeed organizationId={c.organizationId} entityType={DRIVERS_TABLE.entityType} entityId={d.id} tz={c.tz} fields={DRIVER_FIELDS} />,
+      node: <AuditFeed organizationId={c.organizationId} entityType={DRIVERS_TABLE.entityType} entityId={d.id} tz={c.displayTz} fields={DRIVER_FIELDS} />,
     },
   ];
 }

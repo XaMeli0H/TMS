@@ -35,6 +35,7 @@ function ageText(iso: string, now: Date): string {
  * them. A driver without a clock says so instead of showing zeros. A clock
  * older than STALE_HOS_MIN (or from the future) still shows its values, with
  * its age and that the ETA does not use it (it assumes a full clock).
+ * `tz`: the reader's display zone (an event time).
  * `zoneLabels`: the card shows more than one zone, so "as of" names it.
  */
 export function HosTiles({ hos, tz, now, zoneLabels = false }: { hos: DriverHos | null; tz: string; now: Date; zoneLabels?: boolean }): ReactNode {

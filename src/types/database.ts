@@ -25,6 +25,8 @@ export type Profile = {
   id: string;
   full_name: string;
   theme: ThemeChoice;
+  /** The person's own zone for event times (migration 0020); null = follow the active room's. One of US_TIMEZONES. */
+  timezone: string | null;
   created_at: string;
   updated_at: string;
 };

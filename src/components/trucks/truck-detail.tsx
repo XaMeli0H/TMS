@@ -116,7 +116,7 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
           <p className="m-0 whitespace-pre-wrap break-words text-text2">{t.notes}</p>
         </DetailSection>
       ) : null}
-      <AuditFeed organizationId={c.organizationId} entityType={TRUCKS_TABLE.entityType} entityId={t.id} tz={c.tz} fields={TRUCK_FIELDS} />
+      <AuditFeed organizationId={c.organizationId} entityType={TRUCKS_TABLE.entityType} entityId={t.id} tz={c.displayTz} fields={TRUCK_FIELDS} />
     </DetailPanel>
   );
 }

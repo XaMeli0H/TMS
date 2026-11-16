@@ -25,7 +25,7 @@ export default async function UnconfirmedUploadsPage({ searchParams }: { searchP
   return (
     <>
       <TopBar title="Unconfirmed uploads" />
-      <DocumentQueue {...queue} can={{ review: hasModuleAccess(session, "accounting", "edit") }} tz={session.timezone} pathname={PATHNAME} />
+      <DocumentQueue {...queue} can={{ review: hasModuleAccess(session, "accounting", "edit") }} tz={session.displayTimezone} pathname={PATHNAME} />
     </>
   );
 }

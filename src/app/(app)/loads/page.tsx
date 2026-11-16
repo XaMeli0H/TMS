@@ -99,9 +99,10 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
         detail={detail}
         can={{ edit: canEdit, bill: hasModuleAccess(session, "accounting", "edit"), accountingView: hasModuleAccess(session, "accounting", "view"), billingOff: billingSwitchedOff(session), accountingOff }}
         tz={session.timezone}
+        displayTz={session.displayTimezone}
         pathname={PATHNAME}
         searchParams={sp}
-        slots={live ? liveCardSlots(live, current?.place_timezone ?? session.timezone, current?.id ?? null, session.timezone, now) : undefined}
+        slots={live ? liveCardSlots(live, current?.place_timezone ?? session.timezone, current?.id ?? null, session.displayTimezone, now) : undefined}
       />
     ) : (
       <LoadNotFound pathname={PATHNAME} searchParams={sp} />

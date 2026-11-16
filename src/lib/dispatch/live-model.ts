@@ -193,7 +193,7 @@ export function buildLiveModel(i: {
   positions: readonly TruckPosition[];
   clocks: readonly DriverHos[];
   linehaulWeekCents: number;
-  /** The room's zone: the day of a fix older than a week ("Nov 3"). */
+  /** The reader's display zone (an event time): the day of a fix older than a week ("Nov 3"). */
   tz?: string;
   /** Miles to each load's current stop (default: the straight line × 1.2). */
   distance?: DistanceSource;

@@ -4,6 +4,8 @@ import { cx } from "@/components/ui/cx";
 import { Pill } from "@/components/ui/pill";
 import { getSessionContext } from "@/lib/auth/session";
 import { isPlatformView } from "@/lib/shell/nav";
+import { timezoneMenuModel } from "@/lib/shell/timezone";
+import { TimezoneMenu } from "./timezone-menu";
 
 const TONE = { bad: "text-bad", warn: "text-warn" } as const;
 
@@ -12,7 +14,9 @@ const TONE = { bad: "text-bad", warn: "text-warn" } as const;
  * at the right. There is no search box until search exists (B4: a disabled
  * control that does nothing is not shown). A platform admin inside a room he
  * does not belong to sees the neutral "Platform admin view" pill next to the
- * title (isPlatformView); the session is the request's cached one.
+ * title (isPlatformView); the session is the request's cached one. At the
+ * right edge, the zone control (TimezoneMenu): the zone event times are shown
+ * in, switched in two clicks.
  */
 export async function TopBar({ title, kpis, action }: { title: string; kpis?: { label: string; value: string; tone?: "bad" | "warn" }[]; action?: ReactNode }) {
   const session = await getSessionContext();
@@ -28,7 +32,12 @@ export async function TopBar({ title, kpis, action }: { title: string; kpis?: { 
           <b className={cx("num text-[14px] font-[650]", k.tone && TONE[k.tone])}>{k.value}</b>
         </div>
       ))}
-      {action ? <div className="ml-auto flex items-center">{action}</div> : null}
+      {action || session ? (
+        <div className="ml-auto flex items-center gap-3">
+          {action}
+          {session ? <TimezoneMenu model={timezoneMenuModel(session.profile.timezone, session.timezone)} /> : null}
+        </div>
+      ) : null}
     </header>
   );
 }

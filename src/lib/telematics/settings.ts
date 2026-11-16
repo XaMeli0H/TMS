@@ -198,7 +198,7 @@ export function syncResultText(r: SyncRunSummary): string {
   return errorMessage(`telematics_${r.code ?? "internal"}`);
 }
 
-/** The sentence while the provider asks us to wait (a stored 429, or one this screen met), in the room's zone. */
+/** The sentence while the provider asks us to wait (a stored 429, or one this screen met), in `tz`: the reader's display zone. */
 export function waitText(untilIso: string, tz: string): string {
   return `Samsara asked us to wait. Try again after ${formatDayTime(untilIso, tz)}.`;
 }

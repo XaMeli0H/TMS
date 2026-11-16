@@ -9,7 +9,7 @@ import { formatDayTime } from "@/lib/format/datetime";
 
 const DOT: Record<string, StatusTone> = { late: "bad", at_risk: "warn", on_time: "ok", unknown: "idle", queued: "idle" };
 
-/** "as of Mon 11/16 09:00": when a position was reported, in the room's zone (the list's footer, the free trucks). */
+/** "as of Mon 11/16 09:00": when a position was reported, in the reader's display zone (the list's footer). */
 export function asOfText(iso: string, tz: string): string {
   return `as of ${formatDayTime(iso, tz)}`;
 }

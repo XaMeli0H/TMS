@@ -109,7 +109,7 @@ export async function renderAccidentDetail(id: string, c: DetailCtx): Promise<Re
               { label: ACCIDENT_FIELDS.citation_issued.label, value: yesNo(a.citation_issued) },
               { label: ACCIDENT_FIELDS.preventable.label, value: preventableText(a.preventable) },
               { label: ACCIDENT_FIELDS.damage_estimate_cents.label, value: dash(a.damage_estimate_cents === null ? null : formatCents(a.damage_estimate_cents)) },
-              ...(a.closed_at ? [{ label: ACCIDENT_FIELDS.closed_at.label, value: formatDateTime(a.closed_at, c.tz) }] : []),
+              ...(a.closed_at ? [{ label: ACCIDENT_FIELDS.closed_at.label, value: formatDateTime(a.closed_at, c.displayTz) }] : []),
             ]}
           />
         </DetailSection>
@@ -123,7 +123,7 @@ export async function renderAccidentDetail(id: string, c: DetailCtx): Promise<Re
             <ClampedText text={a.notes} className="text-text2" />
           </DetailSection>
         ) : null}
-        <AuditFeed organizationId={c.organizationId} entityType={ACCIDENTS_TABLE.entityType} entityId={a.id} tz={c.tz} fields={ACCIDENT_FIELDS} />
+        <AuditFeed organizationId={c.organizationId} entityType={ACCIDENTS_TABLE.entityType} entityId={a.id} tz={c.displayTz} fields={ACCIDENT_FIELDS} />
       </DetailPanel>
       {closing ? (
         <CloseAccidentDialog key={`close-${a.updated_at}`} id={a.id} updatedAt={a.updated_at} title={`Close ${title.charAt(0).toLowerCase()}${title.slice(1)}`} closeHref={c.href({ close: null })} returnTo={c.href({ close: null, tab: "closed" })} />

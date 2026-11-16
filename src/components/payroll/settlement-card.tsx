@@ -55,7 +55,8 @@ function Lines({ label, lines, render }: { label: string; lines: SettlementLine[
  * formulas, the totals, the payment and the controls (payroll edit:
  * `canEdit`). A load's number links to its card only for a loads viewer
  * (`canSeeLoads`): a payroll user without the loads right sees the number,
- * the route and the amounts.
+ * the route and the amounts. `today` is the room's day; `tz` is the
+ * reader's display zone, for the sent and void times.
  */
 export function SettlementCard({
   s,

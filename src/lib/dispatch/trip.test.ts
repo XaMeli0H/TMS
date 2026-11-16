@@ -164,3 +164,14 @@ describe("tripProgress", () => {
     expect(tripProgress([GRV, PDX], 1, Number.NaN)).toBe(0);
   });
 });
+
+describe("tripStrip with the reader's zone (personal time zone)", () => {
+  it("the ETA follows etaTz; the appointment's close stays in the stop's zone", () => {
+    const inStop = tripStrip(LATE, "America/Chicago");
+    const forReader = tripStrip(LATE, "America/Chicago", { etaTz: "America/New_York" });
+    expect(forReader.etaLabel).toBe(inStop.etaLabel);
+    expect(forReader.etaLabel).toBe("ETA · appointment closed Mon 11/16 08:00");
+    expect(forReader.etaValue).toBe("Mon 11/16 10:29");
+    expect(tripStrip(LATE, "America/Chicago", { etaTz: "America/New_York", zone: true })).toMatchObject({ etaLabel: "ETA · appointment closed Mon 11/16 08:00 CST", etaValue: "Mon 11/16 10:29 EST" });
+  });
+});

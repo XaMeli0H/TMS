@@ -23,7 +23,7 @@ function source(d: QueueRow): string {
  * opens the load card), the kind, the file name, the source, who and when;
  * View for everyone who sees the page, Accept and Reject (with a reason) for
  * accounting editors (`can.review`), the card's own forms and rules
- * (documentOffers; Remove stays on the card). Times in the room's zone `tz`.
+ * (documentOffers; Remove stays on the card). Times in `tz`, the reader's display zone (their own, else the room's).
  */
 export function DocumentQueue(p: { rows: QueueRow[]; total: number; page: number; pageCount: number; can: { review: boolean }; tz: string; pathname: string }) {
   const { rows, total, page, pageCount, can, tz, pathname } = p;

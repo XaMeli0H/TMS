@@ -8,6 +8,7 @@ import { homePath } from "@/lib/auth/home";
 import { hasFreshLinkSession, requireSession } from "@/lib/auth/guards";
 import { changePasswordProblems, passwordProblem, SAME_PASSWORD, WRONG_CURRENT, type PasswordFields } from "@/lib/auth/password";
 import { safeNextPath } from "@/lib/auth/safe-next";
+import { isUsTimezone } from "@/lib/format/datetime";
 import { getSessionContext } from "@/lib/auth/session";
 import { bindInviteSession, finishInviteLink, inviteEnroll, inviteEnrollCheck, LINK_TOKEN_RE, prepareInviteLink } from "@/lib/platform/invites";
 import { clearLoginFailures, clientIp, emailKey, releaseLoginAttempt, reserveLoginAttempt, type LoginKey } from "@/lib/platform/login-limit";
@@ -24,10 +25,14 @@ import { parseThemeChoice } from "@/lib/theme/theme";
 
 type FormState = { error?: string } | undefined;
 
+/** The first-password form's answer: a sentence for the form, or the time zone field's own error. Never carries a password back. */
+export type SetPasswordState = { error?: string; fieldErrors?: { timezone?: string } } | undefined;
+
 const BAD_CREDENTIALS = "Email or password is incorrect.";
 const TOO_MANY = "Too many attempts. Try again in a few minutes.";
 const AUTH_DOWN = "We could not sign you in right now. Try again in a moment.";
 const YEAR = 60 * 60 * 24 * 365;
+const BAD_ZONE = "Choose a time zone from the list.";
 const WRONG_SESSION = "This page can't be used from this session. Open your link again, or ask your admin for a new one.";
 
 function field(form: FormData, name: string): string {
@@ -183,12 +188,17 @@ export async function finishFromLink(form: FormData): Promise<void> {
  * The first password (or a reset one), without the current password: allowed
  * only on a session that a link created minutes ago (isFreshLinkSession).
  */
-export async function setInitialPassword(_prev: FormState, form: FormData): Promise<{ error?: string }> {
+export async function setInitialPassword(_prev: SetPasswordState, form: FormData): Promise<SetPasswordState> {
   if (!(await hasFreshLinkSession())) throw new ActionError("link_expired");
   const supabase = await createClient();
 
   const problem = passwordProblem(field(form, "password"), field(form, "confirm"));
   if (problem) return { error: problem };
+  // The person's time zone, chosen on the same form: one of the allowed zones,
+  // refused before anything is written. A form without the field (an older
+  // page) leaves the profile following the room.
+  const zone = form.get("timezone");
+  if (zone !== null && !isUsTimezone(zone)) return { fieldErrors: { timezone: BAD_ZONE } };
 
   // An account our invite flow issued a link for may be enrolled only from the
   // session Continue created and bound; any other session is signed out.
@@ -212,6 +222,14 @@ export async function setInitialPassword(_prev: FormState, form: FormData): Prom
   if (binding === "bound") {
     const done = await inviteEnroll(userId, sessionId);
     if (done !== "enrolled") console.error("[auth] enrolment after setting the password returned", done);
+  }
+  // Only now, with the password set: the zone is the person's own profile
+  // column (a personal setting, like the name and theme; not audited). A
+  // failed write does not undo the password: the person follows the room's
+  // zone and can choose one in Settings › Profile or the header.
+  if (typeof zone === "string") {
+    const { data, error: zoneError } = await supabase.from("profiles").update({ timezone: zone }).eq("id", userId).select("id");
+    if (zoneError || !data || data.length !== 1) console.error("[auth] time zone save after setting the password failed:", zoneError?.message ?? "no row updated");
   }
   const session = await getSessionContext();
   redirect(session ? homePath(session) : "/login");

@@ -99,7 +99,7 @@ describe("resolveRooms", () => {
   });
 });
 
-const profile: Profile = { id: "u1", full_name: "", theme: "system", created_at: "", updated_at: "" };
+const profile: Profile = { id: "u1", full_name: "", theme: "system", timezone: null, created_at: "", updated_at: "" };
 
 function session(access: ModuleAccess, over: Partial<SessionContext> = {}): SessionContext {
   const o = org(A);
@@ -113,6 +113,7 @@ function session(access: ModuleAccess, over: Partial<SessionContext> = {}): Sess
     organization: o,
     member: m,
     timezone: o.timezone,
+    displayTimezone: o.timezone,
     ...over,
   };
 }

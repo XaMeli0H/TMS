@@ -28,13 +28,14 @@ function day(iso: string, tz: string): string {
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-function columns(tz: string): ColumnDef<RoomRow>[] {
+/** `displayTz`: the reader's zone for the shown day; the CSV keeps `tz` (the active room's zone, as before). */
+function columns(tz: string, displayTz: string): ColumnDef<RoomRow>[] {
   return [
     { key: "name", header: "Name", width: 220, sortable: true, hideable: false, cell: (r) => <span className="font-semibold">{r.name}</span>, csv: (r) => r.name },
     { key: "timezone", header: "Time zone", width: 130, sortable: true, cell: (r) => timezoneLabel(r.timezone), csv: (r) => r.timezone },
     { key: "members", header: "Members", width: 100, align: "right", sortable: true, cell: (r) => String(r.memberCount), csv: (r) => String(r.memberCount) },
     { key: "modules", header: "Modules", width: 110, align: "right", sortable: true, cell: (r) => `${r.moduleCount} of ${SWITCHABLE_MODULES.length}`, csv: (r) => String(r.moduleCount) },
-    { key: "created", header: "Created", width: 130, sortable: true, cell: (r) => day(r.createdAt, tz), csv: (r) => formatCsvDateTime(r.createdAt, tz) },
+    { key: "created", header: "Created", width: 130, sortable: true, cell: (r) => day(r.createdAt, displayTz), csv: (r) => formatCsvDateTime(r.createdAt, tz) },
     {
       key: "status",
       header: "Status",
@@ -139,7 +140,7 @@ export default async function RoomsPage({ searchParams }: { searchParams: Promis
           schema={ROOMS_SCHEMA}
           searchParams={sp}
           state={state}
-          columns={columns(tz)}
+          columns={columns(tz, s.displayTimezone)}
           rows={list.rows}
           total={list.total}
           tabs={[
@@ -163,7 +164,7 @@ export default async function RoomsPage({ searchParams }: { searchParams: Promis
             )
           }
         />
-        {open ? <RoomPanel room={open} tz={tz} closeHref={closePanelHref} /> : state.id ? <MissingRecordPanel closeHref={closePanelHref} /> : null}
+        {open ? <RoomPanel room={open} tz={s.displayTimezone} closeHref={closePanelHref} /> : state.id ? <MissingRecordPanel closeHref={closePanelHref} /> : null}
       </div>
       {createOpen ? (
         <Dialog open title="New room" closeHref={listHref} width="lg">
