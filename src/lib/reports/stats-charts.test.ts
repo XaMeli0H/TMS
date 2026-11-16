@@ -12,6 +12,7 @@ import {
   isWeeklyChart,
   maintenanceStats,
   movedStats,
+  niceRange,
   niceScale,
   ownershipStats,
   salesStats,
@@ -230,5 +231,22 @@ describe("sales, maintenance, ownership, trucks by hour", () => {
   });
   it("knows the weekly charts' keys", () => {
     expect([isWeeklyChart("miles"), isWeeklyChart("sales"), isWeeklyChart("hours"), isWeeklyChart(undefined)]).toEqual([true, true, false, false]);
+  });
+});
+
+describe("niceRange", () => {
+  it("is niceScale from zero when nothing is negative", () => {
+    expect(niceRange(0, 7, "count")).toEqual({ bottom: 0, top: 8, ticks: [0, 2, 4, 6, 8] });
+  });
+  it("covers a dip below zero with zero on a tick", () => {
+    const r = niceRange(-830, 140, "per_mile");
+    expect(r.bottom).toBeLessThanOrEqual(-830);
+    expect(r.top).toBeGreaterThanOrEqual(140);
+    expect(r.ticks).toContain(0);
+    expect(r.ticks[0]).toBe(r.bottom);
+    expect(r.ticks.at(-1)).toBe(r.top);
+  });
+  it("all below zero ends at zero", () => {
+    expect(niceRange(-300, -100, "cents").top).toBe(0);
   });
 });

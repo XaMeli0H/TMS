@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { cx } from "@/components/ui/cx";
-import { barTotal, formatAxis, formatValue, isEmpty, niceScale, type BarChart, type Chart, type LineChart, type SeriesTone } from "@/lib/reports/stats-charts";
+import { barTotal, formatAxis, formatValue, isEmpty, niceRange, niceScale, type BarChart, type Chart, type LineChart, type SeriesTone } from "@/lib/reports/stats-charts";
 
 // The Stats tab's charts (Phase 6b): plain SVG as trend-chart.tsx draws it, in
 // the theme's series tokens (globals.css, "Stats charts"). The drawing is
@@ -48,8 +48,8 @@ const DASH = [undefined, "7 4", "2 3", "9 3 2 3"];
 
 const tone = (t: SeriesTone) => String(t);
 
-function Axis({ ticks, top, unit }: { ticks: number[]; top: number; unit: Chart["unit"] }) {
-  const y = (v: number) => PAD.top + INNER_H - (v / top) * INNER_H;
+function Axis({ ticks, top, unit, bottom = 0 }: { ticks: number[]; top: number; unit: Chart["unit"]; bottom?: number }) {
+  const y = (v: number) => PAD.top + INNER_H - ((v - bottom) / (top - bottom)) * INNER_H;
   return (
     <>
       {ticks.map((t) => (
@@ -131,14 +131,15 @@ function Bars({ chart }: { chart: BarChart }) {
 }
 
 function Lines({ chart }: { chart: LineChart }) {
-  const max = Math.max(0, ...chart.values.flat().map((v) => v ?? 0));
-  const { top, ticks } = niceScale(max, chart.unit);
+  const all = chart.values.flat().map((v) => v ?? 0);
+  // A line may go below zero (fuel-adjusted revenue), so the scale covers the whole span.
+  const { bottom, top, ticks } = niceRange(Math.min(0, ...all), Math.max(0, ...all), chart.unit);
   const slot = INNER_W / Math.max(1, chart.categories.length);
   const x = (i: number) => PAD.left + slot * i + slot / 2;
-  const y = (v: number) => PAD.top + INNER_H - (v / top) * INNER_H;
+  const y = (v: number) => PAD.top + INNER_H - ((v - bottom) / (top - bottom)) * INNER_H;
   return (
     <svg viewBox={`0 0 ${W} ${H}`} className="block h-auto w-full overflow-visible" aria-hidden="true" focusable="false">
-      <Axis ticks={ticks} top={top} unit={chart.unit} />
+      <Axis ticks={ticks} top={top} bottom={bottom} unit={chart.unit} />
       {chart.series.map((s, si) => {
         const vals = chart.values[si];
         // Runs of defined values: a week without miles breaks the line.

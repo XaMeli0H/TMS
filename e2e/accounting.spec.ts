@@ -333,7 +333,7 @@ test("accounting (view only) sees the screen and the invoices without any action
   await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Accounting" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Accounting" })).toBeVisible();
   const tabs = page.getByRole("navigation", { name: "Views" }).getByRole("link");
-  await expect(tabs).toHaveText([/^Ready to bill\d+$/, /^Billed\d+$/, /^Paid\d+$/, /^Void\d+$/]);
+  await expect(tabs).toHaveText([/^Ready to bill\d+$/, /^Billed\d+$/, /^Paid\d+$/, /^Void\d+$/, "Expenses"]);
   await expect(rows(page).first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Create invoice" })).toHaveCount(0);
   await page.goto("/accounting?tab=billed");

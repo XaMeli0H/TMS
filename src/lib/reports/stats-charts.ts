@@ -126,6 +126,21 @@ export function niceScale(max: number, unit: ValueUnit): { top: number; ticks: n
   return { top, ticks };
 }
 
+/**
+ * The scale of a line chart, which may dip below zero (a week whose fuel cost
+ * more than its loads brought): niceScale's steps over the whole span, zero
+ * always on a tick. Without negatives it is niceScale with bottom 0.
+ */
+export function niceRange(min: number, max: number, unit: ValueUnit): { bottom: number; top: number; ticks: number[] } {
+  if (min >= 0) return { bottom: 0, ...niceScale(max, unit) };
+  const step = niceScale(Math.max(max, 0) - min, unit).ticks[1];
+  const bottom = Math.floor(min / step) * step;
+  const top = max > 0 ? Math.ceil(max / step) * step : 0;
+  const ticks: number[] = [];
+  for (let t = bottom; t <= top; t += step) ticks.push(t);
+  return { bottom, top, ticks };
+}
+
 // ── Series of people ────────────────────────────────────────────────────────
 
 /**
