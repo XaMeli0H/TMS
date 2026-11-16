@@ -1075,3 +1075,122 @@ export type StatsTrucksHourRow = { hour_start: string; busy: number; free: numbe
 /** A row of stats_maintenance: completed repair orders of a week (from Sunday) by unit type. */
 export type StatsMaintenanceRow = { week_start: string; unit_type: AssetType; orders: number; cost_cents: number };
 // ── end Stats charts (Phase 6b) ──
+// ── Payroll (Phase 10, migration 0015) ──
+export type PayMethod = "per_mile" | "percent";
+export type SettlementStatus = "draft" | "approved" | "paid" | "void";
+export type PayItemKind = "advance" | "fine" | "deduction" | "reimbursement" | "bonus" | "escrow_refund";
+export type SettlementLineKind = "load_pay" | "empty_miles" | "detention" | "escrow" | PayItemKind;
+export type DriverPaymentMethod = "ach" | "check" | "cash" | "other";
+
+/** A row of driver_pay_terms: one driver's pay terms. Rates in cents per mile; percents with two decimals. */
+export type DriverPayTerms = {
+  id: string;
+  organization_id: string;
+  driver_id: string;
+  pay_method: PayMethod;
+  loaded_rate_cents: number | null;
+  /** Null: empty miles are not paid. */
+  empty_rate_cents: number | null;
+  pay_percent: number | null;
+  percent_includes_fuel: boolean;
+  detention_share_pct: number;
+  escrow_weekly_cents: number;
+  /** Null: no limit. */
+  escrow_target_cents: number | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** A row of the view driver_pay_item_list: a one-off amount with its load's and settlement's numbers. amount_cents is positive; the kind gives the sign. */
+export type DriverPayItemRow = {
+  id: string;
+  organization_id: string;
+  driver_id: string;
+  kind: PayItemKind;
+  item_on: string;
+  amount_cents: number;
+  note: string | null;
+  load_id: string | null;
+  load_number: string | null;
+  settlement_id: string | null;
+  settlement_number: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** A row of the view driver_settlement_list (payroll:view): one driver's week. */
+export type SettlementListRow = {
+  id: string;
+  organization_id: string;
+  /** ST-YYMM-NNNN, issued by the database. */
+  settlement_number: string;
+  driver_id: string;
+  driver_number: string;
+  driver_name: string;
+  driver_type: DriverType;
+  /** The Tuesday, the Monday, the Friday it is paid on. */
+  week_start: string;
+  week_end: string;
+  pay_on: string;
+  status: SettlementStatus;
+  pay_method: PayMethod;
+  loads_count: number;
+  loaded_mi: number;
+  empty_mi: number;
+  linehaul_cents: number;
+  fuel_surcharge_cents: number;
+  detention_cents: number;
+  gross_cents: number;
+  adjustments_cents: number;
+  earnings_cents: number;
+  deductions_cents: number;
+  net_cents: number;
+  approved_at: string | null;
+  paid_on: string | null;
+  payment_method: DriverPaymentMethod | null;
+  payment_reference: string | null;
+  paid_at: string | null;
+  sent_at: string | null;
+  voided_at: string | null;
+  void_note: string | null;
+  created_at: string;
+  updated_at: string;
+  status_rank: number;
+};
+
+/** A row of driver_settlement_lines: one line with its formula and its signed amount. */
+export type SettlementLine = {
+  id: string;
+  organization_id: string;
+  settlement_id: string;
+  sequence: number;
+  kind: SettlementLineKind;
+  load_id: string | null;
+  pay_item_id: string | null;
+  load_number: string | null;
+  route: string | null;
+  delivered_on: string | null;
+  description: string | null;
+  quantity: number | null;
+  rate_cents: number | null;
+  pay_percent: number | null;
+  base_cents: number | null;
+  amount_cents: number;
+  is_live: boolean;
+};
+
+/** A row of payroll_unsettled(p_org, p_week_start): a driver with something to pay and no settlement of the week. */
+export type PayrollUnsettledRow = {
+  driver_id: string;
+  driver_number: string;
+  driver_name: string;
+  driver_type: DriverType;
+  has_terms: boolean;
+  loads_count: number;
+  items_count: number;
+};
+
+/** A row of payroll_load_options(p_org, p_driver_id): a load the one-off form may name. */
+export type PayrollLoadOption = { id: string; load_number: string; status: LoadStatus; route: string };
+// ── end Payroll ──

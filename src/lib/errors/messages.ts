@@ -262,6 +262,21 @@ const MESSAGES: Record<string, string> = {
   bol_missing: "Add the BOL before invoicing.",
   pod_missing: "Add the POD before invoicing.",
   // ── end company rules ──
+  // ── Payroll (Phase 10): pay terms, one-off amounts, settlements (migration 0015, src/lib/payroll/) ──
+  week_invalid: "Choose a week that has started.",
+  no_pay_terms: "This driver has no pay terms. Add them on the driver's card first.",
+  not_draft: "Only a draft settlement can change. Reload to see it.",
+  not_approved: "Approve the settlement first.",
+  week_not_ended: "The week has not ended yet. Approve it from Tuesday on.",
+  already_sent: "This settlement is already marked as sent.",
+  cannot_void: "This settlement is already void.",
+  item_in_settlement: "This amount is on a settlement. Change it there, or void the settlement first.",
+  item_archived: "This amount was removed.",
+  settlement_conflict: "Another settlement of this week, or one of its loads, was saved at the same moment. Reload and try again.",
+  settlement_paid_date_invalid: "Use a payment date after the week ends, through today.",
+  invalid_percent: "Enter a percent from 0 to 100, with up to two decimals.",
+  // note_required, note_too_long, invalid_choice, invalid_money, out_of_range, stale_record, not_found: defined above.
+  // ── end Payroll ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

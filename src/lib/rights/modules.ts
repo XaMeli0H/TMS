@@ -52,7 +52,8 @@ export const MODULES: readonly ModuleDef[] = [
   { key: "places", label: "Places", group: "company", href: "/places", icon: "flag", built: true },
   // Phase 5: the Accounting screen (invoices and payments); its edit right also moves the billing status on delivered loads.
   { key: "accounting", label: "Accounting", group: "backOffice", href: "/accounting", icon: "dollar", built: true },
-  { key: "payroll", label: "Payroll", group: "backOffice", href: "/payroll", icon: "wallet", built: false },
+  // ── Payroll (Phase 10): weekly driver settlements, the Pay section of the driver card ──
+  { key: "payroll", label: "Payroll", group: "backOffice", href: "/payroll", icon: "wallet", built: true },
   // Phase 7 (Safety): expirations of every dated paper, compliance items and the accident log.
   { key: "safety", label: "Safety", group: "backOffice", href: "/safety", icon: "shield", built: true },
   // ── Maintenance (Phase 8): the Maintenance screen (repair orders of trucks and trailers) ──

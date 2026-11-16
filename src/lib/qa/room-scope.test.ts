@@ -109,6 +109,15 @@ const ROOM_TABLES = new Set<string>([
   "planner_driver_list",
   "planner_load_list",
   // ── end Planner ──
+  // ── Payroll (Phase 10) ──
+  "settlement_number_counters",
+  "driver_pay_terms",
+  "driver_settlements",
+  "driver_pay_items",
+  "driver_settlement_lines",
+  "driver_settlement_list",
+  "driver_pay_item_list",
+  // ── end Payroll ──
 ]);
 
 /** Database functions that act in one room: their room argument (p_org or p_organization_id) must be passed. Each module adds its own. */
@@ -200,6 +209,22 @@ const ROOM_FUNCTIONS = new Set<string>([
   "stats_trucks_by_hour",
   "stats_maintenance",
   // ── end Stats charts (Phase 6b) ──
+  // ── Payroll (Phase 10) ──
+  "next_settlement_number",
+  "escrow_balance_of",
+  "lock_settlement",
+  "settlement_build",
+  "settlement_recalculate",
+  "settlement_add_item",
+  "settlement_remove_item",
+  "settlement_approve",
+  "settlement_mark_paid",
+  "settlement_mark_sent",
+  "settlement_void",
+  "driver_escrow_balance",
+  "payroll_unsettled",
+  "payroll_load_options",
+  // ── end Payroll ──
 ]);
 /** The parameter names a room function takes its room by. */
 const ROOM_PARAMS = new Set(["p_org", "p_organization_id"]);

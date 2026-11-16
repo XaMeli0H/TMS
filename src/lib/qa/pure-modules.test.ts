@@ -55,6 +55,15 @@ const EXTRA_PURE = [
   "src/lib/planner/lanes.ts",
   "src/lib/planner/board.ts",
   // ── end Planner ──
+  // ── Payroll (Phase 10): the week, the rule of a line, the states, the screen's URL, the sheet, the CSV and the codes (queries.ts is server only).
+  "src/lib/payroll/week.ts",
+  "src/lib/payroll/calc.ts",
+  "src/lib/payroll/status-machine.ts",
+  "src/lib/payroll/screen.ts",
+  "src/lib/payroll/sheet.ts",
+  "src/lib/payroll/csv.ts",
+  "src/lib/payroll/db-errors.ts",
+  // ── end Payroll ──
 ];
 /** Files of src/lib/loads that are server-only by design. */
 const LOADS_SERVER_ONLY = new Set(["queries.ts", "totals.ts"]);

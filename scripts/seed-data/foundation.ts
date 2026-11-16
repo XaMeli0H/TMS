@@ -46,7 +46,8 @@ export const DEMO_ACCOUNTS: readonly DemoAccount[] = [
   },
   // Phase 5: view on Accounting too (the screen and invoices, no actions). Phase 6: view on Reports (the back office reads the period's money).
   // Maintenance (Phase 8): view on Maintenance too (the repair costs).
-  { email: "accounting@demo.tms.local", fullName: "Priya Nair", membership: { room: "demo", isOwner: false, title: "Accounting", moduleAccess: { loads: VIEW, customers: VIEW, accounting: VIEW, reports: VIEW, maintenance: VIEW } } },
+  // Payroll (Phase 10): edit on Payroll (the back office builds and pays the weekly settlements).
+  { email: "accounting@demo.tms.local", fullName: "Priya Nair", membership: { room: "demo", isOwner: false, title: "Accounting", moduleAccess: { loads: VIEW, customers: VIEW, accounting: VIEW, reports: VIEW, maintenance: VIEW, payroll: EDIT } } },
   // Billing clerk (Phase 2): sees loads and moves their billing status, nothing else (no Reports: the e2e's person without the right).
   { email: "billing@demo.tms.local", fullName: "Elena Marsh", membership: { room: "demo", isOwner: false, title: "Billing", moduleAccess: { loads: VIEW, accounting: EDIT } } },
   { email: "nomodules@demo.tms.local", fullName: "Sam Brennan", membership: { room: "demo", isOwner: false, title: null, moduleAccess: {} } },

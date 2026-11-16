@@ -28,6 +28,7 @@ import type { AssetType } from "@/types/database";
 import { DriverForm } from "./driver-form";
 import { memberReferenceName } from "@/lib/masterdata/references";
 import { SafetyPapers } from "@/components/safety/compliance-section"; // Safety (Phase 7)
+import { DriverPay } from "@/components/payroll/driver-pay"; // Payroll (Phase 10)
 
 /** One driver of the active room from driver_list (with the team and fleet manager names), or null: another room's driver is not found. */
 async function loadDriver(id: string, organizationId: string): Promise<DriverListRow | null> {
@@ -100,6 +101,11 @@ function driverSections(d: DriverListRow, c: DetailCtx, equipment: EquipmentRigh
           />
         </DetailSection>
       ),
+    },
+    {
+      // Payroll (Phase 10): the driver's pay terms, waiting amounts, escrow balance and latest settlements, and their dialogs.
+      key: "pay",
+      node: <DriverPay driver={{ id: d.id, name: driverName(d) }} c={c} archived={d.archived_at !== null} />,
     },
     {
       // Task 4: the current truck and trailer, and the closed assignments.

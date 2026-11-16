@@ -1,0 +1,57 @@
+// How a settlement reads on its card and its printed sheet (Phase 10): the
+// lines in three groups and each line's formula in words. Pure.
+import { formatCents } from "@/lib/format/money";
+import type { SettlementLine, SettlementLineKind } from "@/types/database";
+import { isLoadLineKind, lineKindLabel } from "./model";
+
+export type LineGroups<L> = { loads: L[]; escrow: L[]; items: L[] };
+
+/** The loads' lines (load pay, empty miles, detention), the escrow contribution, the one-off lines; each in its order. */
+export function groupLines<L extends { kind: SettlementLineKind }>(lines: readonly L[]): LineGroups<L> {
+  const out: LineGroups<L> = { loads: [], escrow: [], items: [] };
+  for (const l of lines) {
+    if (isLoadLineKind(l.kind)) out.loads.push(l);
+    else if (l.kind === "escrow") out.escrow.push(l);
+    else out.items.push(l);
+  }
+  return out;
+}
+
+const MILES = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
+/** "1,412.3": the miles as entered, one decimal kept. */
+const miles = (n: number) => MILES.format(n);
+/** "$0.62" for 62 cents (a rate per mile). */
+const rate = (cents: number) => formatCents(cents);
+/** "27.5%". */
+const pct = (p: number) => `${Number(p.toFixed(2))}%`;
+
+/**
+ * The formula of a line in words: "412.3 mi × $0.62/mi", "27.5% of
+ * $2,600.00", "50% of $225.00 detention", "Balance before $1,200.00"; the
+ * item's note for a one-off line; "" when there is nothing to say.
+ */
+export function lineFormula(l: Pick<SettlementLine, "kind" | "quantity" | "rate_cents" | "pay_percent" | "base_cents" | "description">): string {
+  switch (l.kind) {
+    case "load_pay":
+      if (l.rate_cents !== null) return `${l.quantity === null ? "No miles" : `${miles(l.quantity)} mi`} × ${rate(l.rate_cents)}/mi`;
+      return `${pct(l.pay_percent ?? 0)} of ${formatCents(l.base_cents ?? 0)}`;
+    case "empty_miles":
+      return `${miles(l.quantity ?? 0)} mi × ${rate(l.rate_cents ?? 0)}/mi`;
+    case "detention":
+      return `${pct(l.pay_percent ?? 0)} of ${formatCents(l.base_cents ?? 0)} detention`;
+    case "escrow":
+      return `Balance before ${formatCents(l.base_cents ?? 0)}`;
+    default:
+      return l.description ?? "";
+  }
+}
+
+/** The line's name: its kind, with the load number for a load's line or an item tied to a load. */
+export function lineTitle(l: Pick<SettlementLine, "kind" | "load_number">): string {
+  return l.load_number ? `${lineKindLabel(l.kind)} · ${l.load_number}` : lineKindLabel(l.kind);
+}
+
+/** A signed amount as the sheet shows it: "−$150.00" for a deduction. */
+export function signedCents(cents: number): string {
+  return cents < 0 ? `−${formatCents(-cents)}` : formatCents(cents);
+}

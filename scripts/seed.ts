@@ -9,6 +9,7 @@ import { seedInvoicesStep } from "./seed-steps/invoices";
 import { seedLoadsStep } from "./seed-steps/loads";
 import { seedMaintenanceStep } from "./seed-steps/maintenance";
 import { seedMasterDataStep } from "./seed-steps/master-data";
+import { seedPayrollStep } from "./seed-steps/payroll"; // Payroll (Phase 10)
 import { seedSafetyStep } from "./seed-steps/safety"; // Safety (Phase 7)
 import { seedTelematicsStep } from "./seed-steps/telematics";
 
@@ -23,6 +24,8 @@ async function main() {
   await seedSafetyStep(seed, foundation); // Safety (Phase 7)
   // Maintenance (Phase 8): repair orders in every state.
   await seedMaintenanceStep(seed, foundation);
+  // Payroll (Phase 10): pay terms, one-off amounts and settlements in every state, after the loads.
+  await seedPayrollStep(seed, foundation);
   console.log(seed.summary());
 }
 

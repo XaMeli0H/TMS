@@ -135,7 +135,7 @@ So that nobody expects it in production:
 - **No email service.** Invite and reset links are shown once to the admin who made them and passed on by hand. Whoever holds a link is that account until the person sets a password.
 - **No self-service password reset.** A platform administrator issues a new link ("Reset access" on the team screen).
 - **No two-factor sign-in.** MFA enrolment stays off (section 2).
-- **Payroll, fuel cards, tolls and IFTA** are not built. Load documents (with the driver upload link), accounting (invoices and payments), reports, safety, maintenance and the Planner board are.
+- **Fuel cards, tolls and IFTA** are not built. Load documents (with the driver upload link), accounting (invoices and payments), reports, safety, maintenance, the Planner board and payroll (weekly driver settlements) are.
 - **Planner** is read only in this version: drivers are assigned on the load card; no drag and drop, no team hierarchy, no driver time off.
 - **Telematics:** Samsara and the built-in simulator only. Against a real Samsara account, the vehicle list and positions have been seen to work (2026-11-15); driver hours have not (section 8, item 5).
 - **No SMS.** A driver upload link is copied and sent by hand.

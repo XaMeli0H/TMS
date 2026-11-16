@@ -49,6 +49,10 @@ export const OWNER_RIGHTS_VIEWS = {
   planner_driver_list: { reason: "the planner board lists the room's drivers with their truck numbers for any dispatch viewer without the drivers or trucks right; gated on module_org_ids('dispatch')", qaCase: "plannerViewsCase" },
   planner_load_list: { reason: "the planner board's lean loads (customer name, first pickup, last delivery, trip span) without the customers or places right; gated on module_org_ids('dispatch') and module_org_ids('loads')", qaCase: "plannerViewsCase" },
   // ── end Planner ──
+  // ── Payroll (Phase 10) ──
+  driver_settlement_list: { reason: "a payroll viewer sees each settlement's driver number, name and type without the drivers right; gated on module_org_ids('payroll')", qaCase: "payrollViewsCase" },
+  driver_pay_item_list: { reason: "a payroll viewer sees a one-off amount's load number without the loads right; gated on module_org_ids('payroll')", qaCase: "payrollViewsCase" },
+  // ── end Payroll ──
 };
 
 export const CASES = [
@@ -210,6 +214,14 @@ export const CASES = [
   // ── Stats charts (Phase 6b): the stats functions (no table of their own; the loads, units and repair orders they read are swept with theirs) ──
   { table: "stats_entered, stats_moved, stats_weekly, stats_sales, stats_fleet_ownership, stats_trucks_by_hour, stats_maintenance", module: "reports", custom: statsCase },
   // ── end Stats charts (Phase 6b) ──
+  // ── Payroll (Phase 10): last, so sweep() empties lines before items, items before settlements, settlements before drivers and loads.
+  // `module: null` on purpose: room B keeps payroll switched off (qa-rls.mjs's platform checks name payroll as the off module); the cases set member A's rights.
+  { table: "settlement_number_counters", module: null, custom: payrollCountersCase, sweep: true },
+  { table: "driver_pay_terms", module: null, custom: payrollTermsCase, sweep: true },
+  { table: "driver_settlements", module: null, custom: payrollSettlementsCase, sweep: true },
+  { table: "driver_pay_items", module: null, custom: payrollItemsCase, sweep: true },
+  { table: "driver_settlement_lines", module: null, custom: payrollViewsCase, sweep: true },
+  // ── end Payroll ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -599,6 +611,11 @@ const AUDIT_FAMILIES = [
   { entity: "repair_order", action: "create", module: "maintenance" },
   { entity: "repair_order", action: "advance", module: "maintenance" },
   { entity: "repair_order", action: "cancel", module: "maintenance" },
+  // Payroll (Phase 10): src/lib/actions/payroll.ts.
+  { entity: "driver_pay_terms", action: "update", module: "payroll" },
+  { entity: "driver_pay_item", action: "create", module: "payroll" },
+  { entity: "driver_settlement", action: "create", module: "payroll" },
+  { entity: "driver_settlement", action: "void", module: "payroll" },
 ];
 /** A refusal whose message is exactly the stable code `want`. */
 function auditRefused(res, want) {
@@ -7458,3 +7475,331 @@ async function statsCase(ctx) {
   }
 }
 // ── end Stats charts (Phase 6b) ──
+
+// ── Payroll (Phase 10): pay terms, one-off amounts, settlements (migration 0015) ──
+// The rights (read with payroll view, write terms and amounts with payroll
+// edit, settlements only through their functions), the build of a week in
+// the room's zone across a DST night, each line's amount (the same numbers
+// src/lib/payroll/calc.test.ts states; scripts/qa-payroll-parity.ts compares
+// the two rules scenario by scenario), a load paid once, escrow up to its
+// target, the states and the views a payroll user without the drivers or
+// loads right reads. Rooms are in America/Chicago. The cases set member A's
+// rights themselves (`module: null` in CASES: room B keeps payroll off, which
+// the platform checks of qa-rls.mjs use as their switched-off module).
+
+let pySeq = 0;
+/** A fresh driver of room `org` (service key), so other cases' loads never reach these weeks. */
+const pyDriver = async (ctx, org = ctx.A) =>
+  loadMust(await ctx.svc.from("drivers").insert({ organization_id: org, driver_number: `QA-PY${++pySeq}`, first_name: "Pat", last_name: `Payne ${pySeq}`, status: "active" }).select("id").single(), "payroll driver").id;
+const pyTruck = async (ctx) => loadMust(await ctx.svc.from("trucks").insert({ organization_id: ctx.A, unit_number: `QA-PYT${++pySeq}` }).select("id").single(), "payroll truck").id;
+/** A delivered load of room A written by the service key: its Delivered step at `at`, its miles and charges, a pickup in Peoria, IL and a delivery in Omaha, NE. */
+async function pyLoad(ctx, { driver, truck, at, loaded = null, empty = null, charges = [] }) {
+  const fx = await ltFixtures(ctx);
+  const id = loadMust(
+    await ctx.svc.from("loads").insert({ organization_id: ctx.A, customer_id: fx.customer, driver_id: driver, truck_id: truck, status: "delivered", delivered_at: at, loaded_mi: loaded, empty_mi: empty }).select("id").single(),
+    "payroll load",
+  ).id;
+  loadMust(
+    await ctx.svc.from("load_stops").insert([
+      { organization_id: ctx.A, load_id: id, sequence: 1, stop_type: "pickup", place_id: fx.pickups[0], appointment_start: "2026-03-01T14:00:00Z" },
+      { organization_id: ctx.A, load_id: id, sequence: 2, stop_type: "delivery", place_id: fx.deliveries[0], appointment_start: "2026-03-02T14:00:00Z" },
+    ]).select("id"),
+    "payroll stops",
+  );
+  for (const [kind, amount_cents] of charges) loadMust(await ctx.svc.from("load_charges").insert({ organization_id: ctx.A, load_id: id, kind, amount_cents }).select("id"), "payroll charge");
+  return id;
+}
+const pyRow = async (ctx, id) => loadMust(await ctx.svc.from("driver_settlements").select("*").eq("id", id).single(), "read settlement");
+const pyLines = async (ctx, id) => loadMust(await ctx.svc.from("driver_settlement_lines").select("*").eq("settlement_id", id).order("sequence"), "read lines");
+/** A settlement function called with the settlement's current version. */
+const pyCall = async (ctx, db, fn, id, extra = {}, org = ctx.A) => {
+  const { updated_at } = await pyRow(ctx, id);
+  return db.rpc(fn, { p_org: org, p_id: id, p_expected_updated_at: updated_at, ...extra });
+};
+const pyBuild = (db, org, week) => db.rpc("settlement_build", { p_org: org, p_week_start: week });
+const pyTerms = (org, driver, extra = {}) => ({
+  organization_id: org, driver_id: driver, pay_method: "per_mile", loaded_rate_cents: 62, empty_rate_cents: 30, detention_share_pct: 50, escrow_weekly_cents: 5000, escrow_target_cents: 7000, ...extra,
+});
+const pyShape = (lines) => lines.map((l) => `${l.kind}:${l.amount_cents}`).join(" ");
+
+async function payrollCountersCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, none } = ctx.expect;
+  const T = "settlement_number_counters";
+  ok(await svc.from(T).upsert({ organization_id: A, period: "2901", last_value: 7 }));
+  await check("owner A and the platform admin cannot read settlement counters (42501)", async () => {
+    denied(await u.ownerA.db.from(T).select("period").eq("organization_id", A));
+    denied(await u.platform.db.from(T).select("period").eq("organization_id", A));
+  });
+  await check("owner A cannot write counters or call next_settlement_number (42501); the service key can", async () => {
+    denied(await u.ownerA.db.from(T).insert({ organization_id: A, period: "2902", last_value: 1 }));
+    denied(await u.ownerA.db.rpc("next_settlement_number", { p_org: A, p_at: "2029-01-15T12:00:00Z" }));
+    const n = await svc.rpc("next_settlement_number", { p_org: A, p_at: "2029-01-15T12:00:00Z" });
+    if (n.error || n.data !== "ST-2901-0008") throw new Error(`service number ${JSON.stringify(n)}`);
+  });
+  await check("service key cannot move a counter to room B; anon reads nothing", async () => {
+    denied(await svc.from(T).update({ organization_id: B }).eq("organization_id", A).eq("period", "2901"));
+    none(await anon.from(T).select("period"));
+  });
+}
+
+async function payrollTermsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, count, none } = ctx.expect;
+  const T = "driver_pay_terms";
+  const d = await pyDriver(ctx);
+  const dB = await pyDriver(ctx, B);
+  try {
+    await check("payroll view cannot write terms; payroll edit writes them in its room only", async () => {
+      await setMemberAAccess(ctx, { payroll: "view" });
+      denied(await u.memberA.db.from(T).insert(pyTerms(A, d)));
+      await setMemberAAccess(ctx, { payroll: "edit" });
+      ltOk(await u.memberA.db.from(T).insert(pyTerms(A, d)).select("id").single(), "insert terms");
+      denied(await u.memberA.db.from(T).insert(pyTerms(B, dB)));
+      // Another room's driver: the composite foreign key.
+      denied(await u.memberA.db.from(T).insert(pyTerms(A, dB)), ["23503"]);
+      // One row per driver.
+      denied(await u.memberA.db.from(T).insert(pyTerms(A, d)), ["23505"]);
+    });
+    await check("the method check: per mile needs its rate and no percent; percent its percent and no rate", async () => {
+      const d2 = await pyDriver(ctx);
+      denied(await u.memberA.db.from(T).insert(pyTerms(A, d2, { loaded_rate_cents: null })), ["23514"]);
+      denied(await u.memberA.db.from(T).insert(pyTerms(A, d2, { pay_method: "percent", pay_percent: 25 })), ["23514"]);
+      denied(await u.memberA.db.from(T).insert(pyTerms(A, d2, { pay_method: "percent", loaded_rate_cents: null, pay_percent: 0 })), ["23514"]);
+      denied(await u.memberA.db.from(T).insert(pyTerms(A, d2, { detention_share_pct: 101 })), ["23514"]);
+    });
+    await check("terms are read with payroll view in their room only; no move to another driver or room", async () => {
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A).eq("driver_id", d), 1);
+      count(await u.memberA.db.from(T).update({ loaded_rate_cents: 65 }, { count: "exact" }).eq("driver_id", d), 1);
+      denied(await u.memberA.db.from(T).update({ driver_id: dB }).eq("driver_id", d));
+      denied(await u.memberA.db.from(T).update({ organization_id: B }).eq("driver_id", d));
+      rows(await u.ownerB.db.from(T).select("id").eq("organization_id", A), 0);
+      rows(await u.viewerA.db.from(T).select("id").eq("organization_id", A), 0);
+      await setMemberAAccess(ctx, { drivers: "edit" });
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 0);
+      none(await anon.from(T).select("id"));
+      denied(await u.ownerA.db.from(T).delete().eq("driver_id", d));
+      if ((await svc.from(T).select("loaded_rate_cents").eq("driver_id", d).single()).data?.loaded_rate_cents !== 65) throw new Error("terms changed by a refused write");
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+}
+
+async function payrollSettlementsCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const { denied } = ctx.expect;
+  const W1 = "2026-03-03"; // Tuesday; Chicago springs forward on Sunday 2026-03-08: the week is 167 hours.
+  const W2 = "2026-03-10";
+  const W3 = "2026-03-17";
+  const d = await pyDriver(ctx);
+  const noTerms = await pyDriver(ctx);
+  const t = await pyTruck(ctx);
+  ltOk(await svc.from("driver_pay_terms").insert(pyTerms(A, d)).select("id"), "terms");
+  const L1 = await pyLoad(ctx, { driver: d, truck: t, at: "2026-03-03T06:00:00Z", loaded: 412.3, empty: 48, charges: [["linehaul", 260000], ["fuel_surcharge", 34500], ["detention", 22500]] });
+  const L2 = await pyLoad(ctx, { driver: d, truck: t, at: "2026-03-10T04:59:59Z", loaded: 100.1, empty: 0, charges: [["linehaul", 90000]] });
+  const L3 = await pyLoad(ctx, { driver: d, truck: t, at: "2026-03-10T05:00:00Z", loaded: 200, empty: 10, charges: [["linehaul", 100000]] });
+  await pyLoad(ctx, { driver: d, truck: t, at: "2026-03-03T05:59:59Z", loaded: 50, charges: [["linehaul", 10000]] });
+  await pyLoad(ctx, { driver: noTerms, truck: t, at: "2026-03-05T18:00:00Z", loaded: 50, charges: [["linehaul", 10000]] });
+  const advance = loadMust(await svc.from("driver_pay_items").insert({ organization_id: A, driver_id: d, kind: "advance", item_on: "2026-03-05", amount_cents: 20000, note: "Fuel advance" }).select("id").single(), "advance").id;
+  loadMust(await svc.from("driver_pay_items").insert({ organization_id: A, driver_id: d, kind: "bonus", item_on: "2026-03-20", amount_cents: 7500 }).select("id").single(), "bonus");
+  let s1;
+  try {
+    await check("build: payroll edit in the room; a viewer, room B's owner and a member without payroll are refused; the week is a Tuesday that has started", async () => {
+      await setMemberAAccess(ctx, { payroll: "view" });
+      denied(await pyBuild(u.memberA.db, A, W1));
+      await setMemberAAccess(ctx, { drivers: "edit" });
+      denied(await pyBuild(u.memberA.db, A, W1));
+      denied(await pyBuild(u.ownerB.db, A, W1));
+      ltRefused(await pyBuild(u.ownerA.db, A, "2026-03-04"), "week_invalid");
+      ltRefused(await pyBuild(u.ownerA.db, A, "2099-01-06"), "week_invalid");
+    });
+    await check("the drivers to pay before the build: a driver without terms says so", async () => {
+      const r = ltOk(await u.ownerA.db.rpc("payroll_unsettled", { p_org: A, p_week_start: W1 }), "unsettled");
+      const mine = r.find((x) => x.driver_id === d);
+      const other = r.find((x) => x.driver_id === noTerms);
+      if (!mine || !mine.has_terms || mine.loads_count !== 2 || mine.items_count !== 1) throw new Error(`driver ${JSON.stringify(mine)}`);
+      if (!other || other.has_terms || other.loads_count !== 1) throw new Error(`no terms ${JSON.stringify(other)}`);
+      denied(await u.ownerB.db.rpc("payroll_unsettled", { p_org: A, p_week_start: W1 }));
+    });
+    await check("build W1: one draft for the driver with terms; loads by the Delivered step in Chicago (Tuesday 00:00 CST in, Monday 23:59:59 CDT in, Tuesday 00:00 CDT out)", async () => {
+      await setMemberAAccess(ctx, { payroll: "edit" });
+      const made = ltOk(await pyBuild(u.memberA.db, A, W1), "build");
+      const mine = made.filter((m) => m.driver_id === d);
+      if (mine.length !== 1 || made.some((m) => m.driver_id === noTerms)) throw new Error(JSON.stringify(made));
+      s1 = mine[0].settlement_id;
+      const s = await pyRow(ctx, s1);
+      if (!/^ST-\d{4}-\d{4,}$/.test(s.settlement_number) || s.status !== "draft" || s.week_end !== "2026-03-09" || s.pay_on !== "2026-03-13" || s.created_by !== u.memberA.id) throw new Error(JSON.stringify(s));
+      const lines = await pyLines(ctx, s1);
+      const want = "load_pay:25563 empty_miles:1440 detention:11250 load_pay:6206 escrow:-5000 advance:-20000";
+      if (pyShape(lines) !== want) throw new Error(pyShape(lines));
+      if (lines[0].load_id !== L1 || lines[3].load_id !== L2 || lines[0].route !== "Peoria, IL → Omaha, NE" || lines[0].quantity !== 412.3 || lines[0].rate_cents !== 62) throw new Error(JSON.stringify(lines[0]));
+      if (lines[5].pay_item_id !== advance || lines[5].description !== "Fuel advance") throw new Error(JSON.stringify(lines[5]));
+      const totals = [s.loads_count, s.loaded_mi, s.empty_mi, s.linehaul_cents, s.fuel_surcharge_cents, s.detention_cents, s.gross_cents, s.adjustments_cents, s.earnings_cents, s.deductions_cents, s.net_cents];
+      if (JSON.stringify(totals) !== JSON.stringify([2, 512.4, 48, 350000, 34500, 22500, 44459, -25000, 44459, 25000, 19459])) throw new Error(JSON.stringify(totals));
+      // A second build makes nothing: the driver has his live settlement of the week.
+      if (ltOk(await pyBuild(u.memberA.db, A, W1), "build again").some((m) => m.driver_id === d)) throw new Error("built twice");
+    });
+    await check("a client writes no settlement, line or item's settlement (42501)", async () => {
+      denied(await u.ownerA.db.from("driver_settlements").update({ status: "paid" }).eq("id", s1));
+      denied(await u.ownerA.db.from("driver_settlement_lines").update({ amount_cents: 1 }).eq("settlement_id", s1));
+      denied(await u.ownerA.db.from("driver_settlement_lines").insert({ organization_id: A, settlement_id: s1, sequence: 99, kind: "escrow", amount_cents: -1 }));
+      denied(await u.ownerA.db.from("driver_pay_items").insert({ organization_id: A, driver_id: d, kind: "bonus", item_on: W1, amount_cents: 1, settlement_id: s1 }));
+      denied(await u.ownerA.db.from("driver_pay_items").update({ settlement_id: null }).eq("id", advance));
+    });
+    await check("an item on a settlement is changed only there (item_in_settlement)", async () => {
+      ltRefused(await u.ownerA.db.from("driver_pay_items").update({ amount_cents: 1 }).eq("id", advance).select("id"), "item_in_settlement");
+      ltRefused(await u.ownerA.db.from("driver_pay_items").update({ archived_at: new Date().toISOString() }).eq("id", advance).select("id"), "item_in_settlement");
+    });
+    await check("rights and versions: room B's owner and a member without payroll get not_found; a viewer forbidden; an old version stale_record", async () => {
+      ltRefused(await pyCall(ctx, u.ownerB.db, "settlement_recalculate", s1), "not_found");
+      ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_recalculate", s1, {}, B), "not_found");
+      await setMemberAAccess(ctx, { drivers: "edit" });
+      ltRefused(await pyCall(ctx, u.memberA.db, "settlement_recalculate", s1), "not_found");
+      await setMemberAAccess(ctx, { payroll: "view" });
+      ltRefused(await pyCall(ctx, u.memberA.db, "settlement_recalculate", s1), "forbidden");
+      ltRefused(await u.ownerA.db.rpc("settlement_recalculate", { p_org: A, p_id: s1, p_expected_updated_at: "2020-01-01T00:00:00Z" }), "stale_record");
+    });
+    await check("a one-off line on the draft and off again; the item waits again", async () => {
+      const item = ltOk(await pyCall(ctx, u.ownerA.db, "settlement_add_item", s1, { p_kind: "bonus", p_item_on: "2026-03-06", p_amount_cents: 5000, p_note: "Clean inspection" }), "add item");
+      if ((await pyRow(ctx, s1)).net_cents !== 24459) throw new Error("net after add");
+      ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_add_item", s1, { p_kind: "tip", p_item_on: "2026-03-06", p_amount_cents: 5000 }), "invalid_choice");
+      ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_add_item", s1, { p_kind: "bonus", p_item_on: "2026-03-06", p_amount_cents: 0 }), "invalid_input");
+      ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_add_item", s1, { p_kind: "bonus", p_item_on: "2026-03-06", p_amount_cents: 5, p_load_id: randomUUID() }), "invalid_input");
+      ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_remove_item", s1, { p_item_id: L1 }), "not_found");
+      ltOk(await pyCall(ctx, u.ownerA.db, "settlement_remove_item", s1, { p_item_id: item }), "remove item");
+      const back = loadMust(await svc.from("driver_pay_items").select("settlement_id").eq("id", item).single(), "item");
+      if (back.settlement_id !== null || (await pyRow(ctx, s1)).net_cents !== 19459) throw new Error("not removed");
+      // Archived from the driver's card, it is closed.
+      ltOk(await u.ownerA.db.from("driver_pay_items").update({ archived_at: new Date().toISOString() }).eq("id", item).select("id"), "archive item");
+      ltRefused(await u.ownerA.db.from("driver_pay_items").update({ note: "x" }).eq("id", item).select("id"), "item_archived");
+    });
+    await check("recalculate takes the current terms and keeps the items", async () => {
+      ltOk(await svc.from("driver_pay_terms").update({ loaded_rate_cents: 70 }).eq("driver_id", d).select("id"), "new rate");
+      ltOk(await pyCall(ctx, u.ownerA.db, "settlement_recalculate", s1), "recalculate");
+      const lines = await pyLines(ctx, s1);
+      if (pyShape(lines) !== "load_pay:28861 empty_miles:1440 detention:11250 load_pay:7007 escrow:-5000 advance:-20000") throw new Error(pyShape(lines));
+      if ((await pyRow(ctx, s1)).net_cents !== 23558) throw new Error("net after recalculate");
+    });
+    await check("approve once the week has ended; then no recalculation or new line (not_draft); sent once", async () => {
+      ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_mark_paid", s1, { p_paid_on: "2026-03-13", p_method: "ach" }), "not_approved");
+      ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_mark_sent", s1), "not_approved");
+      ltOk(await pyCall(ctx, u.ownerA.db, "settlement_approve", s1), "approve");
+      ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_approve", s1), "not_draft");
+      ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_recalculate", s1), "not_draft");
+      ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_add_item", s1, { p_kind: "bonus", p_item_on: W1, p_amount_cents: 1 }), "not_draft");
+      ltOk(await pyCall(ctx, u.ownerA.db, "settlement_mark_sent", s1), "sent");
+      ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_mark_sent", s1), "already_sent");
+    });
+    await check("mark paid: a day after the week's Monday and not after today, a method of the list", async () => {
+      ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_mark_paid", s1, { p_paid_on: "2026-03-09", p_method: "ach" }), "paid_date_invalid");
+      ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_mark_paid", s1, { p_paid_on: accToday("America/Chicago", 2), p_method: "ach" }), "paid_date_invalid");
+      ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_mark_paid", s1, { p_paid_on: "2026-03-13", p_method: "wire" }), "invalid_choice");
+      ltOk(await pyCall(ctx, u.ownerA.db, "settlement_mark_paid", s1, { p_paid_on: "2026-03-13", p_method: "check", p_reference: " 4411 " }), "paid");
+      const s = await pyRow(ctx, s1);
+      if (s.status !== "paid" || s.paid_on !== "2026-03-13" || s.payment_reference !== "4411" || s.paid_by !== u.ownerA.id || !s.sent_at) throw new Error(JSON.stringify(s));
+    });
+    await check("escrow: the balance, then the next week's contribution stops at the target", async () => {
+      if (ltOk(await u.ownerA.db.rpc("driver_escrow_balance", { p_org: A, p_driver_id: d }), "balance") !== 5000) throw new Error("balance after W1");
+      const made = ltOk(await pyBuild(u.ownerA.db, A, W2), "build W2").filter((m) => m.driver_id === d);
+      if (made.length !== 1) throw new Error("W2 not built");
+      const lines = await pyLines(ctx, made[0].settlement_id);
+      // The bonus dated 2026-03-20 waited for the first pay day on or after it (W2's Friday).
+      if (pyShape(lines) !== "load_pay:14000 empty_miles:300 escrow:-2000 bonus:7500" || lines[0].load_id !== L3) throw new Error(pyShape(lines));
+      if (ltOk(await u.ownerA.db.rpc("driver_escrow_balance", { p_org: A, p_driver_id: d }), "balance") !== 7000) throw new Error("balance after W2");
+      // Nothing left to pay in W3: no settlement for him.
+      if (ltOk(await pyBuild(u.ownerA.db, A, W3), "build W3").some((m) => m.driver_id === d)) throw new Error("W3 built with nothing to pay");
+      denied(await u.ownerB.db.rpc("driver_escrow_balance", { p_org: A, p_driver_id: d }));
+    });
+    await check("a load is paid once: a second live line with it is refused (23505)", async () => {
+      const w2 = loadMust(await svc.from("driver_settlements").select("id").eq("driver_id", d).eq("week_start", W2).single(), "W2").id;
+      denied(await svc.from("driver_settlement_lines").insert({ organization_id: A, settlement_id: w2, sequence: 50, kind: "load_pay", load_id: L1, amount_cents: 1 }), ["23505"]);
+    });
+    await check("void needs a note; a void settlement frees its loads and items, and the week is built again", async () => {
+      ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_void", s1, { p_note: "  " }), "note_required");
+      ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_void", s1, { p_note: "x".repeat(501) }), "note_too_long");
+      ltOk(await pyCall(ctx, u.ownerA.db, "settlement_void", s1, { p_note: "Wrong rate" }), "void");
+      ltRefused(await pyCall(ctx, u.ownerA.db, "settlement_void", s1, { p_note: "again" }), "cannot_void");
+      const s = await pyRow(ctx, s1);
+      const lines = await pyLines(ctx, s1);
+      if (s.status !== "void" || s.void_note !== "Wrong rate" || lines.some((l) => l.is_live)) throw new Error(JSON.stringify(s));
+      if (ltOk(await u.ownerA.db.rpc("driver_escrow_balance", { p_org: A, p_driver_id: d }), "balance") !== 2000) throw new Error("balance after void");
+      const made = ltOk(await pyBuild(u.ownerA.db, A, W1), "rebuild W1").filter((m) => m.driver_id === d);
+      if (made.length !== 1 || made[0].settlement_id === s1) throw new Error("W1 not rebuilt");
+      if (pyShape(await pyLines(ctx, made[0].settlement_id)) !== "load_pay:28861 empty_miles:1440 detention:11250 load_pay:7007 escrow:-5000 advance:-20000") throw new Error("rebuilt lines");
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+}
+
+async function payrollItemsCase(ctx) {
+  const { anon, A, B, u, check } = ctx;
+  const { denied, rows, none } = ctx.expect;
+  const T = "driver_pay_items";
+  const d = await pyDriver(ctx);
+  const item = { organization_id: A, driver_id: d, kind: "reimbursement", item_on: "2026-03-05", amount_cents: 8500, note: "Lumper" };
+  try {
+    await check("payroll edit adds an amount in its room; payroll view and another room cannot", async () => {
+      await setMemberAAccess(ctx, { payroll: "view" });
+      denied(await u.memberA.db.from(T).insert(item));
+      await setMemberAAccess(ctx, { payroll: "edit" });
+      ltOk(await u.memberA.db.from(T).insert(item).select("id").single(), "insert item");
+      denied(await u.memberA.db.from(T).insert({ ...item, organization_id: B }));
+      denied(await u.ownerB.db.from(T).insert(item));
+      denied(await u.memberA.db.from(T).insert({ ...item, amount_cents: 0 }), ["23514"]);
+      denied(await u.memberA.db.from(T).insert({ ...item, kind: "tip" }), ["23514"]);
+    });
+    await check("amounts are read with payroll view in their room only", async () => {
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A).eq("driver_id", d), 1);
+      rows(await u.ownerB.db.from(T).select("id").eq("organization_id", A), 0);
+      rows(await u.viewerA.db.from(T).select("id").eq("organization_id", A), 0);
+      none(await anon.from(T).select("id"));
+      denied(await u.ownerA.db.from(T).delete().eq("driver_id", d));
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+}
+
+async function payrollViewsCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const { rows, denied } = ctx.expect;
+  const W = "2026-04-07";
+  const d = await pyDriver(ctx);
+  const t = await pyTruck(ctx);
+  ltOk(await svc.from("driver_pay_terms").insert(pyTerms(A, d, { pay_method: "percent", loaded_rate_cents: null, pay_percent: 27.5, percent_includes_fuel: true, escrow_weekly_cents: 0, escrow_target_cents: null })).select("id"), "terms");
+  const L = await pyLoad(ctx, { driver: d, truck: t, at: "2026-04-08T18:00:00Z", loaded: 300, empty: 20, charges: [["linehaul", 260000], ["fuel_surcharge", 34500]] });
+  ltOk(await svc.from("driver_pay_items").insert({ organization_id: A, driver_id: d, kind: "reimbursement", item_on: "2026-04-08", amount_cents: 8500, load_id: L }).select("id"), "lumper");
+  try {
+    await check("a payroll-only member builds and reads the week: driver number and name, the load's number, route and amounts, but no drivers or loads", async () => {
+      await setMemberAAccess(ctx, { payroll: "edit" });
+      const made = ltOk(await pyBuild(u.memberA.db, A, W), "build").filter((m) => m.driver_id === d);
+      if (made.length !== 1) throw new Error("not built");
+      const id = made[0].settlement_id;
+      await setMemberAAccess(ctx, { payroll: "view" });
+      const l = loadMust(await u.memberA.db.from("driver_settlement_list").select("driver_number, driver_name, driver_type, gross_cents, net_cents, linehaul_cents").eq("organization_id", A).eq("id", id), "list");
+      // 27.5% of (260,000 + 34,500) = 80,987.5 → 80,988; empty miles are paid at 30 cents: 600.
+      if (l.length !== 1 || !l[0].driver_number.startsWith("QA-PY") || !l[0].driver_name.startsWith("Pat Payne") || l[0].gross_cents !== 81588 || l[0].net_cents !== 90088 || l[0].linehaul_cents !== 260000) throw new Error(JSON.stringify(l));
+      const lines = loadMust(await u.memberA.db.from("driver_settlement_lines").select("kind, load_number, route, amount_cents, base_cents, pay_percent").eq("organization_id", A).eq("settlement_id", id).order("sequence"), "lines");
+      if (pyShape(lines) !== "load_pay:80988 empty_miles:600 reimbursement:8500" || !lines[0].load_number || lines[0].route !== "Peoria, IL → Omaha, NE" || lines[2].load_number !== lines[0].load_number) throw new Error(JSON.stringify(lines));
+      const items = loadMust(await u.memberA.db.from("driver_pay_item_list").select("load_number, settlement_number").eq("organization_id", A).eq("driver_id", d), "items");
+      if (items.length !== 1 || items[0].load_number !== lines[0].load_number || !items[0].settlement_number) throw new Error(JSON.stringify(items));
+      const opts = ltOk(await u.memberA.db.rpc("payroll_load_options", { p_org: A, p_driver_id: d }), "load options");
+      if (opts.length !== 1 || opts[0].id !== L || opts[0].route !== "Peoria, IL → Omaha, NE") throw new Error(JSON.stringify(opts));
+      rows(await u.memberA.db.from("loads").select("id").eq("organization_id", A), 0);
+      rows(await u.memberA.db.from("drivers").select("id").eq("organization_id", A), 0);
+      denied(await u.memberA.db.rpc("payroll_load_options", { p_org: B, p_driver_id: d }));
+    });
+    await check("room B's owner, a member without payroll and the service key read none of A's payroll views", async () => {
+      for (const v of ["driver_settlement_list", "driver_pay_item_list", "driver_settlements", "driver_settlement_lines"]) rows(await u.ownerB.db.from(v).select("id").eq("organization_id", A), 0);
+      await setMemberAAccess(ctx, { loads: "edit", drivers: "edit" });
+      for (const v of ["driver_settlement_list", "driver_pay_item_list", "driver_settlement_lines"]) rows(await u.memberA.db.from(v).select("id").eq("organization_id", A), 0);
+      rows(await svc.from("driver_settlement_list").select("id").eq("organization_id", A), 0);
+      rows(await svc.from("driver_pay_item_list").select("id").eq("organization_id", A), 0);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+}
+// ── end Payroll ──
