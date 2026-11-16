@@ -27,6 +27,8 @@ const MESSAGES: Record<string, string> = {
   save_failed: "We could not save that. Try again.",
   // Team and company settings (Task 7).
   owner_only: "Only an owner can change an owner or make someone an owner.",
+  // ACC-11: a non-owner's Owner flag (posted by hand); the member form says the same under the box.
+  owner_flag_only: "Only an owner can change who is an owner.",
   cannot_deactivate_self: "You can't deactivate yourself.",
   member_inactive: "This member is deactivated. Activate them first.",
   already_member: "This person is already on the team. Find them in the list.",

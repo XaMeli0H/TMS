@@ -104,7 +104,7 @@ export function InviteForm({
   const [addExisting, setAddExisting] = useState(false);
   // A preset fills the rows (within what this person may give) and the title, unless one was typed or came from another preset.
   const fillFrom = (preset: RolePreset) => {
-    setAccess(presetAccess(preset, rows.map((r) => r.key), allowed));
+    setAccess(presetAccess(preset, rows, allowed));
     if (title.trim() === "" || ROLE_PRESETS.some((p) => p.label === title)) setTitle(preset.label);
   };
 

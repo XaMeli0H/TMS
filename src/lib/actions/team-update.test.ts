@@ -10,7 +10,7 @@ const V1 = "2026-11-14T12:00:00.123456+00:00";
 const writes: Record<string, unknown>[] = [];
 const recordAuditEvent = vi.fn(async (e: unknown) => void e);
 const self = { id: SELF, organization_id: ROOM, user_id: "u2", is_owner: false, is_active: true, title: "Dispatcher", module_access: { admin: "edit", loads: "view" }, created_at: V1, updated_at: V1 };
-const session = { userId: "u2", isPlatformAdmin: false, member: { ...self }, organization: { id: ROOM, name: "Demo Freight", timezone: "America/Chicago", enabled_modules: [], settings: {}, archived_at: null, created_at: V1, updated_at: V1 }, timezone: "America/Chicago", memberships: [] };
+const session = { userId: "u2", isPlatformAdmin: false, member: { ...self }, organization: { id: ROOM, name: "Demo Freight", timezone: "America/Chicago", enabled_modules: ["loads"], settings: {}, archived_at: null, created_at: V1, updated_at: V1 }, timezone: "America/Chicago", memberships: [] };
 
 function from() {
   let patch: Record<string, unknown> | null = null;
@@ -68,5 +68,10 @@ describe("updateMember on one's own row", () => {
     await expect(updateMember(undefined, form("Lead dispatcher", { admin: "edit", loads: "view" }))).resolves.toEqual({ saved: true });
     expect(writes).toEqual([{ title: "Lead dispatcher" }]);
     expect(recordAuditEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it("a level posted for a module switched off for the room is dropped; the stored rights stand", async () => {
+    await expect(updateMember(undefined, form("Lead dispatcher", { admin: "edit", loads: "view", safety: "edit" }))).resolves.toEqual({ saved: true });
+    expect(writes).toEqual([{ title: "Lead dispatcher" }]);
   });
 });

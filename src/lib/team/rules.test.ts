@@ -1,5 +1,5 @@
 import type { OrganizationMember } from "@/types/database";
-import { allowedLevels, canChangeMember, canGrantOwner, canInvite, canIssueLink, cleanTitle, memberActions, PLATFORM_ACTOR, rightsSummary } from "./rules";
+import { allowedLevels, canChangeMember, canGrantOwner, canInvite, canIssueLink, cleanTitle, keepOffModules, memberActions, PLATFORM_ACTOR, rightsSummary } from "./rules";
 
 const ROOM = "00000000-0000-4000-8000-0000000000aa";
 
@@ -83,8 +83,9 @@ describe("canChangeMember", () => {
   });
 
   it("only an owner touches ownership or an owner's row", () => {
-    expect(canChangeMember(admin, memberRow, { ...memberRow, is_owner: true }, 1)).toEqual({ ok: false, code: "grant_ceiling" });
-    expect(canChangeMember(admin, admin, { ...admin, is_owner: true }, 1)).toEqual({ ok: false, code: "grant_ceiling" });
+    // ACC-11: a non-owner's owner flag is refused with the box's own sentence, not the module ceiling's.
+    expect(canChangeMember(admin, memberRow, { ...memberRow, is_owner: true }, 1)).toEqual({ ok: false, code: "owner_flag_only" });
+    expect(canChangeMember(admin, admin, { ...admin, is_owner: true }, 1)).toEqual({ ok: false, code: "owner_flag_only" });
     expect(canChangeMember(admin, owner2, { ...owner2, is_owner: false }, 2)).toEqual({ ok: false, code: "owner_only" });
     expect(canChangeMember(admin, owner2, { ...owner2, is_active: false }, 2)).toEqual({ ok: false, code: "owner_only" });
     expect(canChangeMember(admin, owner2, { ...owner2, module_access: { loads: "view" } }, 2)).toEqual({ ok: false, code: "owner_only" });
@@ -200,9 +201,9 @@ describe("canInvite and canGrantOwner", () => {
     expect(canInvite(admin, { is_owner: false, module_access: { loads: "edit" } })).toEqual({ ok: true });
   });
 
-  it("a hand-posted owner flag from a non-owner is refused with grant_ceiling", () => {
-    expect(canInvite(admin, ownerInvite)).toEqual({ ok: false, code: "grant_ceiling" });
-    expect(canInvite(viewerAdmin, { is_owner: true, module_access: { loads: "view" } })).toEqual({ ok: false, code: "grant_ceiling" });
+  it("a hand-posted owner flag from a non-owner is refused with owner_flag_only (ACC-11)", () => {
+    expect(canInvite(admin, ownerInvite)).toEqual({ ok: false, code: "owner_flag_only" });
+    expect(canInvite(viewerAdmin, { is_owner: true, module_access: { loads: "view" } })).toEqual({ ok: false, code: "owner_flag_only" });
   });
 
   it("keeps the module ceiling for everyone else", () => {
@@ -239,5 +240,16 @@ describe("memberActions", () => {
 
   it("an owner looking at another owner's row is offered both (a last_owner refusal answers after the press)", () => {
     expect(memberActions(owner2, soleOwner)).toEqual({ toggle: true, edit: true });
+  });
+});
+
+describe("keepOffModules", () => {
+  const enabled = ["loads", "drivers", "trucks"];
+  it("drops a posted level for a module switched off for the room; an invite stores nothing there", () => {
+    expect(keepOffModules({ loads: "edit", safety: "edit", maintenance: "view", admin: "view" }, {}, enabled)).toEqual({ loads: "edit", admin: "view" });
+  });
+  it("keeps what the member holds on an off module, whatever was posted", () => {
+    expect(keepOffModules({ loads: "view" }, { safety: "edit", loads: "edit" }, enabled)).toEqual({ loads: "view", safety: "edit" });
+    expect(keepOffModules({ loads: "view", safety: "view" }, {}, enabled)).toEqual({ loads: "view" });
   });
 });

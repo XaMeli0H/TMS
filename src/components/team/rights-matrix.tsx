@@ -4,7 +4,8 @@ import { cx } from "@/components/ui/cx";
 import type { AccessLevel, ModuleAccess, ModuleKey } from "@/lib/rights/modules";
 import type { LevelChoice } from "@/lib/team/rules";
 
-export type MatrixRow = { key: ModuleKey; label: string; hint?: string };
+/** `off`: the module is switched off for the room ("Off for this company"): the row shows what is held, disabled. */
+export type MatrixRow = { key: ModuleKey; label: string; hint?: string; off?: boolean };
 
 const CHOICES: { value: LevelChoice; label: string }[] = [
   { value: "none", label: "None" },
@@ -14,8 +15,9 @@ const CHOICES: { value: LevelChoice; label: string }[] = [
 
 /**
  * One row per module (built or future), three choices: None, View, Edit.
- * Choices the actor may not give are disabled (allowedLevels); the server
- * checks again. Controlled: the form posts `value` as one JSON field.
+ * Choices the actor may not give are disabled (allowedLevels), and so is
+ * every choice of a module switched off for the room (`off`); the server
+ * checks again (keepOffModules, the grant rules). Controlled: the form posts `value` as one JSON field.
  */
 export function RightsMatrix({
   rows,
@@ -61,7 +63,7 @@ export function RightsMatrix({
                 {r.hint ? <span className="ml-2 text-secondary text-muted">{r.hint}</span> : null}
               </th>
               {CHOICES.map((c) => {
-                const off = disabled || !allowed[r.key][c.value];
+                const off = disabled || r.off || !allowed[r.key][c.value];
                 return (
                   <td key={c.value} className="border-b border-line2 py-1.5 text-center">
                     <input

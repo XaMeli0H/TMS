@@ -143,4 +143,22 @@ describe("InviteForm role presets", () => {
     expect(screen.getByRole("radio", { name: "Accounting: Edit" })).toBeChecked();
     expect(screen.getByRole("radio", { name: "Trucks: None" })).toBeChecked();
   });
+
+  it("a room with Safety and Maintenance off: the Safety preset leaves them at None, and their rows are disabled", () => {
+    const offRows = MODULES.map((m) => ({ key: m.key, label: m.label, off: m.key === "safety" || m.key === "maintenance" }));
+    render(
+      <RoomScope roomId="r1">
+        <InviteForm rows={offRows} allowed={allowed} closeHref="/settings/team" platform={false} ownerAllowed />
+      </RoomScope>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Safety" }));
+    expect(screen.getByRole("radio", { name: "Safety: None" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Maintenance: None" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Drivers: Edit" })).toBeChecked();
+    for (const c of ["None", "View", "Edit"]) {
+      expect(screen.getByRole("radio", { name: `Safety: ${c}` })).toBeDisabled();
+      expect(screen.getByRole("radio", { name: `Maintenance: ${c}` })).toBeDisabled();
+    }
+    expect(screen.getByRole("radio", { name: "Drivers: View" })).toBeEnabled();
+  });
 });

@@ -37,13 +37,15 @@ export const ROLE_PRESETS: readonly RolePreset[] = [
 ];
 
 /**
- * The preset as the inviting person may give it: rows the room does not show
- * are dropped, and a level above the person's own ceiling falls to the highest
- * one they may pick (edit, then view, then nothing).
+ * The preset as the inviting person may give it: modules without a row, and
+ * rows of modules switched off for the room (`off`: shown as "Off for this
+ * company"), get nothing; a level above the person's own ceiling falls to the
+ * highest one they may pick (edit, then view, then nothing).
  */
-export function presetAccess(preset: RolePreset, rowKeys: readonly ModuleKey[], allowed: Record<ModuleKey, Record<LevelChoice, boolean>>): ModuleAccess {
+export function presetAccess(preset: RolePreset, rows: readonly { key: ModuleKey; off?: boolean }[], allowed: Record<ModuleKey, Record<LevelChoice, boolean>>): ModuleAccess {
   const out: ModuleAccess = {};
-  for (const key of rowKeys) {
+  for (const { key, off } of rows) {
+    if (off) continue;
     const want = preset.access[key];
     if (!want) continue;
     if (want === "edit" && allowed[key].edit) out[key] = "edit";
