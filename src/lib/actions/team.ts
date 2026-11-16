@@ -6,13 +6,17 @@ import { recordAuditEvent } from "@/lib/audit/log";
 import { assertModule } from "@/lib/auth/guards";
 import { assertRoom, roomChanged } from "@/lib/auth/room";
 import type { OrgSessionContext } from "@/lib/auth/session";
+import { emailLink } from "@/lib/email/link-email";
+import { emailConfigured } from "@/lib/email/send";
 import { errorMessage } from "@/lib/errors/messages";
 import { deactivateMember, inviteToRoom, issueLinkForMember } from "@/lib/platform/invites";
+import { teamDirectory } from "@/lib/platform/team-directory";
 import { sanitizeModuleAccess } from "@/lib/rights/access";
 import type { ModuleAccess } from "@/lib/rights/modules";
 import { cleanName, isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
 import { normalizeEmail, validateInvite } from "@/lib/team/invite";
+import { emailOutcome, type EmailOutcome } from "@/lib/team/email-note";
 import { inviteAuditPayload, takeoverNotice } from "@/lib/team/invite-notice";
 import type { ActorKind } from "@/lib/team/invite-policy";
 import { canChangeMember, canInvite, canIssueLink, cleanTitle, PLATFORM_ACTOR, type MemberRights } from "@/lib/team/rules";
@@ -29,7 +33,9 @@ import type { OrganizationMember } from "@/types/database";
 // (src/lib/platform/invite-core.ts, rulings R1–R5): a room admin creates new
 // accounts only; the actor kind comes from the session, never from the form.
 // Audit payloads hold the outcome and the changed rights columns only: never a
-// link, token or password.
+// link, token or password. A link that was issued is also emailed to the person
+// (src/lib/email/link-email.ts); sending never undoes or fails the invite, and
+// the audit records only whether it went out (email_sent).
 
 export type InviteResult = {
   error?: string;
@@ -38,7 +44,10 @@ export type InviteResult = {
   inviteLink?: string;
   /** A line about what happened: an attached account (no link) or a takeover (the earlier link died). */
   notice?: string;
-};
+} & Partial<EmailOutcome>;
+
+/** A fresh link (shown once; never stored, logged or audited) and whether it was also emailed. */
+export type NewLinkResult = { inviteLink: string } & EmailOutcome;
 
 export type UpdateMemberResult = { error?: string; field?: "title"; saved?: boolean };
 
@@ -172,16 +181,18 @@ export async function inviteMember(_p: unknown, form: FormData): Promise<InviteR
   }
 
   revalidatePath(TEAM_PATH);
+  // The account was found or made by this address, so the link goes to it.
+  const mail = await emailLink({ kind: "invite", to: email, inviterName: s.profile.full_name, roomName: s.organization.name, link: outcome.inviteLink });
   await recordAuditEvent({
     organizationId: s.organization.id,
     entityType: "member",
     entityId: outcome.memberId,
     action: "member.invited",
     // Other rooms are named only in the notice to the platform admin: their ids are not written where this room's admins read.
-    payload: inviteAuditPayload(outcome, { is_owner: isOwner, is_active: true, title: title.value, module_access: access }),
+    payload: inviteAuditPayload(outcome, { is_owner: isOwner, is_active: true, title: title.value, module_access: access }, mail.emailSent),
   });
   const notice = takeoverNotice(outcome);
-  return { inviteLink: outcome.inviteLink, ...(notice ? { notice } : {}) };
+  return { inviteLink: outcome.inviteLink, ...(notice ? { notice } : {}), ...mail };
 }
 
 /**
@@ -263,7 +274,7 @@ export async function setMemberActive(roomId: string, memberId: string, active: 
  * member who is not a platform admin, voiding the password first ("Reset
  * access"). The previous link and every session of the account end.
  */
-export async function regenerateInviteLink(roomId: string, memberId: string): Promise<{ inviteLink: string }> {
+export async function regenerateInviteLink(roomId: string, memberId: string): Promise<NewLinkResult> {
   const s = await assertModule("admin", "edit");
   assertRoom(s, roomId);
   if (!isUuid(memberId)) throw new ActionError("invalid_input");
@@ -274,12 +285,31 @@ export async function regenerateInviteLink(roomId: string, memberId: string): Pr
 
   const result = await issueLinkForMember({ organizationId: s.organization.id, userId: target.user_id, actor: { kind: actorKind(s), userId: s.userId } });
   revalidatePath(TEAM_PATH);
+  const mail = await emailNewLink(s, target.user_id, result);
   await recordAuditEvent({
     organizationId: s.organization.id,
     entityType: "member",
     entityId: target.id,
     action: "member.link_issued",
-    payload: { outcome: result.kind, user_id: target.user_id, credentials_voided: true },
+    payload: { outcome: result.kind, user_id: target.user_id, credentials_voided: true, email_sent: mail.emailSent },
   });
-  return { inviteLink: result.inviteLink };
+  return { inviteLink: result.inviteLink, ...mail };
+}
+
+/**
+ * Emails a re-issued link to the member's address (read from Auth for this
+ * room's member only): this room's own unfinished invite gets the invite
+ * email again, any other account the access-reset email. An address that
+ * cannot be read counts as a failed send; the link stands either way.
+ */
+async function emailNewLink(s: OrgSessionContext, userId: string, result: { kind: "relinked" | "reset"; inviteLink: string }): Promise<EmailOutcome> {
+  if (!emailConfigured()) return { emailSent: false };
+  let to: string | undefined;
+  try {
+    to = (await teamDirectory(s.organization.id, [userId])).get(userId)?.email;
+  } catch (e) {
+    console.error("[team] member address lookup failed:", e instanceof Error ? e.message : "unknown");
+  }
+  if (!to) return emailOutcome({ sent: false, reason: "unavailable" }, "");
+  return emailLink({ kind: result.kind === "reset" ? "reset" : "invite", to, inviterName: s.profile.full_name, roomName: s.organization.name, link: result.inviteLink });
 }

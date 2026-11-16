@@ -18,7 +18,7 @@ import { numberedRefusal } from "@/lib/forms/refusal";
 import type { ModuleAccess, ModuleKey } from "@/lib/rights/modules";
 import { presetAccess, ROLE_PRESETS, type RolePreset } from "@/lib/team/role-presets";
 import type { LevelChoice } from "@/lib/team/rules";
-import { InviteLink, LINK_NOTE } from "./invite-link";
+import { InviteLink, LINK_EMAIL_NOTE, LINK_NOTE } from "./invite-link";
 import { RightsMatrix, type MatrixRow } from "./rights-matrix";
 
 type Allowed = Record<ModuleKey, Record<LevelChoice, boolean>>;
@@ -73,9 +73,25 @@ export const SELF_RIGHTS_NOTE = errorMessage("self_rights");
  * `ownerAllowed`: an owner or a platform admin; the server decides again),
  * rights. On success the form gives way to the one-time link (or a note when
  * the person already has an account). Inputs are controlled, so they survive
- * React's form reset after an error.
+ * React's form reset after an error. `emailReady`: the server can email the
+ * link (only the note before sending depends on it; after sending, the
+ * action's result says what happened).
  */
-export function InviteForm({ rows, allowed, closeHref, platform, ownerAllowed }: { rows: MatrixRow[]; allowed: Allowed; closeHref: string; platform: boolean; ownerAllowed: boolean }) {
+export function InviteForm({
+  rows,
+  allowed,
+  closeHref,
+  platform,
+  ownerAllowed,
+  emailReady = false,
+}: {
+  rows: MatrixRow[];
+  allowed: Allowed;
+  closeHref: string;
+  platform: boolean;
+  ownerAllowed: boolean;
+  emailReady?: boolean;
+}) {
   const [state, action] = useFormAction(submitInvite, undefined, numberedRefusal(errorMessage));
   const [email, setEmail] = useState("");
   const [fullName, setFullName] = useState("");
@@ -96,7 +112,7 @@ export function InviteForm({ rows, allowed, closeHref, platform, ownerAllowed }:
           <span className="font-semibold">{fullName}</span> was added to the team.
         </p>
         {state.notice ? <p className="m-0 text-text2">{state.notice}</p> : null}
-        {state.inviteLink ? <InviteLink link={state.inviteLink} /> : null}
+        {state.inviteLink ? <InviteLink link={state.inviteLink} email={state} /> : null}
         <div className="flex justify-end">
           <Link href={closeHref} className={buttonClass("secondary")}>
             Done
@@ -110,7 +126,7 @@ export function InviteForm({ rows, allowed, closeHref, platform, ownerAllowed }:
   return (
     <form action={action} className="flex flex-col gap-3" noValidate>
       <RoomIdField />
-      <p className="m-0 text-secondary text-muted">{LINK_NOTE}</p>
+      <p className="m-0 text-secondary text-muted">{emailReady ? LINK_EMAIL_NOTE : LINK_NOTE}</p>
       <FormError message={state?.error && !state.field ? state.error : undefined} />
       <Field label="Email" name="email" error={fieldError("email")}>
         <Input name="email" type="email" autoComplete="off" required maxLength={254} value={email} onChange={(e) => setEmail(e.target.value)} />

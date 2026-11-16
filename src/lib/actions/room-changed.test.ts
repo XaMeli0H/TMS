@@ -35,6 +35,7 @@ vi.mock("next/navigation", () => ({ redirect: (href: string) => redirect(href) }
 vi.mock("@/lib/auth/guards", () => ({
   assertModule: async () => ({
     userId: "u1",
+    profile: { full_name: "Ann Admin" },
     isPlatformAdmin: false,
     member: { id: "m1", is_owner: true, is_active: true, module_access: {} },
     organization: { id: ROOM_B, name: "Room B", timezone: "America/Chicago", updated_at: "2026-11-14T12:00:00+00:00" },

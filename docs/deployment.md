@@ -28,8 +28,8 @@ These values are part of the design, not tuning. The reason for each is given so
 | Anonymous sign-ins | Off | No anonymous sessions exist in this app. |
 | Email provider | On | Password sign-in uses it. (With the provider off, password sign-in fails.) |
 | Confirm email | On | An address must be confirmed before password sign-in. |
-| Secure email change (double confirmation) | On | Without an email service, whoever holds a one-time link is signed in as that account; this stops a signed-in session from moving the account to another address without both mailboxes. |
-| Secure password change | On | Changing a password needs a recent sign-in (24 hours). Without an email service no reauthentication code can be delivered, so Settings › Profile tells an older session to sign out and in again before changing the password. |
+| Secure email change (double confirmation) | On | Auth sends no email, and whoever holds a one-time link is signed in as that account; this stops a signed-in session from moving the account to another address without both mailboxes. |
+| Secure password change | On | Changing a password needs a recent sign-in (24 hours). Auth sends no email, so no reauthentication code can be delivered: Settings › Profile tells an older session to sign out and in again before changing the password. |
 | Minimum password length | 10 | The app's own rule; both must agree. |
 | Email OTP length | 10 (the maximum) | The server mints a one-time code and verifies it at once; nobody types it. The default of 6 digits could be guessed through the public Auth endpoint. |
 | Email OTP expiry | 20 seconds | Two Auth requests (mint, verify), each capped by Auth's 10-second request limit. The default of one hour would leave a guessable code alive for an hour. |
@@ -40,7 +40,7 @@ These values are part of the design, not tuning. The reason for each is given so
 | Auth request time limit | 10 seconds or less (the default) | The invite link's two steps are 20 seconds apart: twice this limit. If the limit is ever raised, raise `LINK_DELTA_S` in `src/lib/team/link-timing.ts` to twice the new limit (the database functions take it as an argument). |
 | Site URL and redirect URLs | The app's public address only | Links are built from `NEXT_PUBLIC_SITE_URL` (section 3); nothing else may be a redirect target. |
 | CAPTCHA or attack protection | On, before the app is reachable from the internet | The Auth endpoint is public with the publishable key, so the app's own sign-in limiter protects only the app's form, not Auth itself. |
-| SMTP | Not needed yet | Without an email service, email changes never complete, which is the intended direction. Invite and reset links are shown to the admin, who passes them on. |
+| SMTP | Leave unset, on purpose | Auth sends no email at all: email changes never complete, which is the intended direction, and Auth's own templates are never used. Invite and reset links are the app's own; the app emails them itself through Resend when `RESEND_API_KEY` and `EMAIL_FROM` are set (section 3b), and always shows them to the admin too. |
 
 A one-line check after applying them: sign out, open the Auth settings endpoint of the project (`GET https://<project>.supabase.co/auth/v1/settings` with the publishable key as `apikey`) and confirm `disable_signup` is `true` and the phone provider is off.
 
@@ -60,6 +60,8 @@ Set on the app's host (for example the Vercel project's Environment Variables, P
 | `APPLE_MAPS_PRIVATE_KEY` | The `.p8` file's PEM text; real newlines or `\n` escapes, in double quotes | Server only: signs the Apple Maps token. Never in a `NEXT_PUBLIC_` variable, never in the browser, never in a log. Unset, blank or unreadable: the live map uses MapLibre. |
 | `TMS_ROAD_ETA` | `apple` (default) or `off` | `apple`: when Apple Maps is configured, arrival estimates use Apple's road miles (section 3a). `off`, or any other value: the straight line × 1.2, and nothing is sent to Apple for estimates. |
 | `TMS_GEOCODER` | `none` (default) or `census` | `census` sends a typed address to the US Census Bureau geocoder when a user presses "Find coordinates" on a place. `none` sends nothing anywhere. |
+| `RESEND_API_KEY` | A Resend API key with sending access only | Server only: emails the app's own invite and reset links (section 3b). Never in a `NEXT_PUBLIC_` variable, never in the browser, never in a log. Unset or blank: no email is sent, and the admin passes the link on by hand. |
+| `EMAIL_FROM` | The sender, for example `TMS <noreply@your-domain>` | The From address of those emails. Its domain must be verified in Resend (section 3b). Unset or blank: no email is sent. |
 
 Keep the env files out of git: `.gitignore` ignores every `.env*` file except `.env.example`.
 
@@ -76,6 +78,15 @@ The live map (`/live`) is drawn with Apple Maps (MapKit JS) when `APPLE_MAPS_TEA
 - **Fallback for estimates:** a pair without a usable answer keeps the straight line × 1.2, exactly as without Apple: Apple not configured or `TMS_ROAD_ETA=off` (no call at all), an HTTP error, a call slower than 2 seconds, the whole lookup past 2.5 seconds, an unreadable answer, or miles below 0.9× or above 6× the straight line. A failure is remembered for 2 minutes; a 429 stops all calls for its `Retry-After` time (5 minutes when absent). The server logs at most one line a minute, with a status and a count only.
 - **Quota for estimates (the same 25,000 daily service calls MapKit JS uses):** calls happen only while someone has `/live`, the loads grid or a load card open. Answers are cached per stop for 10 minutes together with the truck position they were measured from; a truck within 15 miles of that position reuses the answer, scaled by the ratio of straight-line distances (within a mile of the stop it is not scaled and serves only a truck within a mile of the original position). Up to 4 answers are kept per stop, 2,000 in all. At most 40 uncached pairs are looked up per screen render; one call answers one truck. At 55 mph a truck covers 15 miles in about 16 minutes, so the 10-minute cache life decides: at most 6 calls an hour per truck and stop. Arithmetic for 50 active loads with `/live` open 24 hours (it refreshes every minute): at most 50 × 144 = 7,200 calls a day, plus about 50 token exchanges (one per access token, which lives 30 minutes). A failure is remembered for 2 minutes for the same stop within 15 miles. As a backstop each server process stops at 20,000 Apple calls per UTC day and uses the straight line for the rest of that day. The cache, the cap and that count live in one process's memory: several server instances each keep their own. Set `TMS_ROAD_ETA=off` when another app of the membership needs those service calls.
 - **Locally:** `npm run env:local` copies the values from `.env.apple` and `.env.apple.p8` in the repository root when both exist (both are git-ignored), and otherwise keeps the `APPLE_MAPS_*` lines already in `.env.local`. The tests and the e2e servers run without these variables, so they always use MapLibre.
+
+### 3b. Email of invite and reset links
+
+When both `RESEND_API_KEY` and `EMAIL_FROM` are set, inviting a person, creating a room with an owner, "New invite link" and "Reset access" also email the one-time link to the person's address through the Resend HTTP API (`POST https://api.resend.com/emails`; only that host is ever called, with a 5-second limit). The link itself does not change: it is the app's own link (section 2), made, timed and used exactly as before, and the admin still sees it once and can copy it.
+
+- **Sending never undoes an invite.** If Resend refuses or does not answer, the invite stands and the dialog says "We could not email the link. Copy it and pass it on." The history records only whether the email went out (`email_sent`), never the address or the link.
+- **The sending domain needs Resend's DNS records.** Add the domain of `EMAIL_FROM` in Resend (Domains) and create the SPF, DKIM (and, recommended, DMARC) records it lists at the domain's DNS host; until Resend shows the domain as verified, it refuses to send and every link has to be passed on by hand.
+- **Logs** carry the HTTP status or the error name only: never the key, the recipient, the message or the link.
+- **Locally and in the tests** the variables are unset, so nothing is emailed and the dialogs read as before.
 
 ## 4. The telematics scheduler
 
@@ -133,7 +144,7 @@ Read-only calls only. Do these against the real account before relying on the li
 
 So that nobody expects it in production:
 
-- **No email service.** Invite and reset links are shown once to the admin who made them and passed on by hand. Whoever holds a link is that account until the person sets a password.
+- **Email for invite and reset links only.** With Resend configured (section 3b), the app emails its own one-time links; without it, they are shown once to the admin and passed on by hand. Either way, whoever holds a link is that account until the person sets a password. Supabase Auth itself sends no email (its SMTP stays unset, section 2), so an email change still never completes and there are no Auth emails or templates.
 - **No self-service password reset.** A forgotten password needs a new link from a platform administrator ("Reset access" on the team screen). A signed-in user can change their own password in Settings › Profile with the current one; a session older than 24 hours is asked to sign out and in again first (section 2, "Secure password change").
 - **No two-factor sign-in.** MFA enrolment stays off (section 2).
 - **Fuel card and toll imports and IFTA** are not built: truck expenses (fuel, tolls) are entered by hand. Load documents (with the driver upload link), accounting (invoices, payments and truck expenses), reports, safety, maintenance, the Planner board and payroll (weekly driver settlements) are.
