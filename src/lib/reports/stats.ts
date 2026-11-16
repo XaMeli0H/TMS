@@ -143,9 +143,18 @@ export function statsHref(s: StatsState, patch: Partial<StatsState> = {}): strin
   return `${STATS_PATH}${query(next)}`;
 }
 
-/** The CSV of weekly chart `chart` over the resolved range `r` (so the file matches the page). */
-export function statsExportHref(chart: string, r: DateRange): string {
-  const u = new URLSearchParams({ chart, from: r.from, to: r.to });
+/**
+ * The CSV of chart `chart`: a weekly one over the resolved range `r` (so the
+ * file matches the page); a monthly or fleet one needs no range (the last
+ * OWNERSHIP_MONTHS months); Trucks by hour takes its `day`.
+ */
+export function statsExportHref(chart: string, r?: DateRange | null, day?: string): string {
+  const u = new URLSearchParams({ chart });
+  if (r) {
+    u.set("from", r.from);
+    u.set("to", r.to);
+  }
+  if (day) u.set("day", day);
   return `${STATS_PATH}/export?${u.toString()}`;
 }
 

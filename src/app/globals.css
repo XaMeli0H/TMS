@@ -151,7 +151,26 @@
     --series-1:#93c5fd;--series-2:#14b8a6;--series-3:#fbbf24;--series-4:#a78bfa;--series-5:#f472b6;--series-6:#a3e635;--series-other:#71717a;
   }
 }
+/* Last week's bars beside this week's (Loads entered and the other week-against-week charts): the same
+   series in a lighter tint, mixed with the page colour of the theme, so the split by series reads on both
+   bars in light and dark (QA MON-10). One rule for every theme: the mix reads the theme's own tokens. */
+:root {
+  --series-1-tint:color-mix(in srgb, var(--series-1) 45%, var(--bg));
+  --series-2-tint:color-mix(in srgb, var(--series-2) 45%, var(--bg));
+  --series-3-tint:color-mix(in srgb, var(--series-3) 45%, var(--bg));
+  --series-4-tint:color-mix(in srgb, var(--series-4) 45%, var(--bg));
+  --series-5-tint:color-mix(in srgb, var(--series-5) 45%, var(--bg));
+  --series-6-tint:color-mix(in srgb, var(--series-6) 45%, var(--bg));
+  --series-other-tint:color-mix(in srgb, var(--series-other) 45%, var(--bg));
+}
 @theme inline {
+  --color-series-1-tint: var(--series-1-tint);
+  --color-series-2-tint: var(--series-2-tint);
+  --color-series-3-tint: var(--series-3-tint);
+  --color-series-4-tint: var(--series-4-tint);
+  --color-series-5-tint: var(--series-5-tint);
+  --color-series-6-tint: var(--series-6-tint);
+  --color-series-other-tint: var(--series-other-tint);
   --color-series-1: var(--series-1);
   --color-series-2: var(--series-2);
   --color-series-3: var(--series-3);

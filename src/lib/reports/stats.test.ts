@@ -100,6 +100,9 @@ describe("links", () => {
   });
   it("the export names the chart and the resolved weeks; the tiles open the All tab by entry day", () => {
     expect(statsExportHref("miles", { from: "2026-08-30", to: "2026-11-21" })).toBe("/reports/stats/export?chart=miles&from=2026-08-30&to=2026-11-21");
+    // QA MON-8: the monthly and fleet charts export too; Trucks by hour keeps its day.
+    expect(statsExportHref("fuel_month")).toBe("/reports/stats/export?chart=fuel_month");
+    expect(statsExportHref("trucks_by_hour", null, "2026-11-12")).toBe("/reports/stats/export?chart=trucks_by_hour&day=2026-11-12");
     expect(enteredHref({ from: "2026-11-15", to: "2026-11-21" })).toBe("/loads?tab=all&f.entered=2026-11-15..2026-11-21");
   });
 });

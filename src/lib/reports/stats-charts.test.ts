@@ -3,12 +3,14 @@ import { weekPair } from "./stats";
 import {
   barTotal,
   chartCsv,
+  chartFirstHeader,
   csvValue,
   enteredStats,
   formatAxis,
   formatValue,
   hourLabel,
   isEmpty,
+  isStatsChart,
   isWeeklyChart,
   maintenanceStats,
   movedStats,
@@ -158,6 +160,13 @@ describe("weeklyStats", () => {
     ]);
     expect(isEmpty(s.byType)).toBe(false);
   });
+  it("every chart with an Export link is one the export route serves; its first column is named for its categories (QA MON-8)", () => {
+    for (const k of ["miles", "fuel_per_mile", "fuel_month", "gallons_month", "price_month", "truck_ownership", "trailer_ownership", "trucks_by_hour"]) expect(isStatsChart(k)).toBe(true);
+    for (const k of ["", "entered", "fuel_monthly", "__proto__"]) expect(isStatsChart(k)).toBe(false);
+    expect([chartFirstHeader("miles"), chartFirstHeader("fuel_month"), chartFirstHeader("truck_ownership"), chartFirstHeader("trucks_by_hour")]).toEqual(["Week of", "Month", "Month", "Hour"]);
+    expect(chartCsv(s.perMile, "Month").replace(/^\uFEFF/, "").split("\r\n")[0]).toBe("Month,All loads");
+  });
+
   it("the CSV has a row per week and the total of stacked series", () => {
     const lines = chartCsv(s.miles).replace(/^﻿/, "").trim().split("\r\n");
     expect(lines).toEqual(["Week of,Loaded,Empty,Total", "2026-11-01,750.5,40.0,790.5", "2026-11-08,0.0,0.0,0.0", "2026-11-15,0.0,0.0,0.0"]);
@@ -248,5 +257,16 @@ describe("niceRange", () => {
   });
   it("all below zero ends at zero", () => {
     expect(niceRange(-300, -100, "cents").top).toBe(0);
+  });
+});
+
+describe("the Stats screen's Export links (QA MON-8)", () => {
+  it("name only charts the export route serves", async () => {
+    const { readFileSync } = await import("node:fs");
+    const text = readFileSync("src/components/reports/stats-screen.tsx", "utf8");
+    const keys = [...text.matchAll(/(?:statsExportHref|exp)\("(\w+)"/g)].map((m) => m[1]);
+    expect(keys.length).toBeGreaterThanOrEqual(15);
+    for (const k of keys) expect(isStatsChart(k), k).toBe(true);
+    for (const k of ["fuel_month", "gallons_month", "price_month", "truck_ownership", "trailer_ownership", "trucks_by_hour"]) expect(keys).toContain(k);
   });
 });

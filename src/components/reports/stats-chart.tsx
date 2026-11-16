@@ -8,7 +8,7 @@ import { barTotal, formatAxis, formatValue, isEmpty, niceRange, niceScale, type 
 // numbers. Series are told apart by colour, by a legend in stacking order, by
 // a page-coloured line between stacked segments, and for lines by a dash
 // pattern (a label at the line's end sat on the neighbouring line, so the
-// legend names them); last week's bars are lighter.
+// legend names them); last week's bars are the same series in lighter tints (QA MON-10).
 
 const W = 640;
 const H = 220;
@@ -24,6 +24,16 @@ const FILL: Record<string, string> = {
   5: "fill-series-5",
   6: "fill-series-6",
   other: "fill-series-other",
+};
+/** Last week's bars (a faded group): the same series, lighter (globals.css, the series' tints). */
+const FILL_TINT: Record<string, string> = {
+  1: "fill-series-1-tint",
+  2: "fill-series-2-tint",
+  3: "fill-series-3-tint",
+  4: "fill-series-4-tint",
+  5: "fill-series-5-tint",
+  6: "fill-series-6-tint",
+  other: "fill-series-other-tint",
 };
 const STROKE: Record<string, string> = {
   1: "stroke-series-1",
@@ -42,6 +52,15 @@ const SWATCH: Record<string, string> = {
   5: "bg-series-5",
   6: "bg-series-6",
   other: "bg-series-other",
+};
+const SWATCH_TINT: Record<string, string> = {
+  1: "bg-series-1-tint",
+  2: "bg-series-2-tint",
+  3: "bg-series-3-tint",
+  4: "bg-series-4-tint",
+  5: "bg-series-5-tint",
+  6: "bg-series-6-tint",
+  other: "bg-series-other-tint",
 };
 /** Dash patterns of the lines, by series position: solid, dashed, dotted, dash-dot. */
 const DASH = [undefined, "7 4", "2 3", "9 3 2 3"];
@@ -101,7 +120,7 @@ function Bars({ chart }: { chart: BarChart }) {
               let acc = 0;
               const total = barTotal(chart, i, gi);
               return (
-                <g key={g.key} opacity={g.faded ? 0.45 : 1}>
+                <g key={g.key} data-group={g.key} data-faded={g.faded || undefined}>
                   {chart.series.map((s, si) => {
                     const v = chart.values[i][gi][si];
                     if (v <= 0) return null;
@@ -109,7 +128,7 @@ function Bars({ chart }: { chart: BarChart }) {
                     const h = y(acc) - y1;
                     acc += v;
                     return (
-                      <rect key={s.key} x={x} y={y1} width={barW} height={h} className={cx(FILL[tone(s.tone)], "stroke-bg")} strokeWidth={chart.series.length > 1 ? 1 : 0}>
+                      <rect key={s.key} x={x} y={y1} width={barW} height={h} className={cx((g.faded ? FILL_TINT : FILL)[tone(s.tone)], "stroke-bg")} strokeWidth={chart.series.length > 1 ? 1 : 0}>
                         <title>{`${c.title}${g.label ? ` · ${g.label}` : ""} · ${s.label}: ${formatValue(chart.unit, v)}`}</title>
                       </rect>
                     );
@@ -189,7 +208,10 @@ function Legend({ chart }: { chart: Chart }) {
               <line x1="1" x2="17" y1="4" y2="4" className={STROKE[tone(s.tone)]} strokeWidth={2} strokeDasharray={DASH[i % DASH.length]} />
             </svg>
           ) : (
-            <span className={cx("inline-block size-2.5 rounded-[2px]", SWATCH[tone(s.tone)])} />
+            <>
+              {weeks ? <span className={cx("inline-block size-2.5 rounded-[2px]", SWATCH_TINT[tone(s.tone)])} /> : null}
+              <span className={cx("inline-block size-2.5 rounded-[2px]", SWATCH[tone(s.tone)])} />
+            </>
           )}
           {s.label}
         </li>

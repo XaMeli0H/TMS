@@ -149,6 +149,38 @@ test("a weekly chart's export is its table", async ({ page }) => {
   expect(csv.slice(1).map((r) => Math.round(Number(r[1]) * 100))).toEqual(table.rows.map((r) => cents(r.cells[0])));
 });
 
+test("the monthly and fleet charts export too, and a range longer than 53 weeks says where it starts (QA MON-8)", async ({ page }) => {
+  await signIn(page, "owner");
+  await openStats(page);
+  for (const [name, first] of [
+    ["Fuel cost by month", "Month"],
+    ["Gallons by month", "Month"],
+    ["Average price per gallon by month", "Month"],
+    ["Truck ownership", "Month"],
+    ["Trailer ownership", "Month"],
+  ] as const) {
+    const link = page.getByRole("link", { name: `Export ${name}`, exact: true });
+    if ((await link.count()) === 0) continue; // an empty chart offers no export
+    const res = await page.request.get((await link.getAttribute("href"))!);
+    expect(res.status(), name).toBe(200);
+    expect(parseCsv(await res.text())[0][0], name).toBe(first);
+  }
+  const hours = page.getByRole("link", { name: /^Export Trucks by hour, / });
+  if ((await hours.count()) > 0) {
+    const res = await page.request.get((await hours.getAttribute("href"))!);
+    expect(res.status()).toBe(200);
+    expect(parseCsv(await res.text())[0][0]).toBe("Hour");
+  }
+  expect((await page.request.get("/reports/stats/export?chart=fuel_month")).status()).toBe(200);
+  expect((await page.request.get("/reports/stats/export?chart=nope")).status()).toBe(400);
+
+  const today = todayIn(TZ);
+  await openStats(page, `?from=2020-01-01&to=${today}`);
+  const range = resolveWeeks(parseStatsState({ from: "2020-01-01", to: today }), today);
+  expect(range.clipped).toBe(true);
+  await expect(page.getByRole("status").filter({ hasText: "A range is at most 53 weeks: this one starts on" })).toBeVisible();
+});
+
 test("billing (no Reports right) has no Stats page and no export", async ({ page }) => {
   await signIn(page, "billing");
   await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Reports" })).toHaveCount(0);
