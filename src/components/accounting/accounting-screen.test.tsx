@@ -2,7 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import { RoomScope } from "@/components/shell/room-scope";
 import type { AccountingReadyRow, InvoiceListRow } from "@/types/database";
 
-vi.mock("@/lib/actions/accounting", () => ({ createInvoice: vi.fn(), markInvoicePaid: vi.fn(), voidInvoice: vi.fn() }));
+vi.mock("@/lib/actions/accounting", () => ({ createInvoice: vi.fn(), markInvoicePaid: vi.fn(), voidInvoice: vi.fn(), markInvoicesInQboFile: vi.fn(async () => ({})) }));
 
 import { AccountingScreen, totalsText, type AccountingData } from "./accounting-screen";
 
@@ -61,11 +61,11 @@ const invoice = (over: Partial<InvoiceListRow> = {}): InvoiceListRow =>
     ...over,
   }) as InvoiceListRow;
 
-function show(data: AccountingData, opts: { q?: string; edit?: boolean; loads?: boolean; totals?: typeof NO_TOTALS } = {}) {
+function show(data: AccountingData, opts: { q?: string; edit?: boolean; loads?: boolean; totals?: typeof NO_TOTALS; qbo?: "new" } = {}) {
   return render(
     <RoomScope roomId={ROOM}>
       <AccountingScreen
-        state={{ tab: data.tab, q: opts.q ?? "", page: data.page }}
+        state={{ tab: data.tab, q: opts.q ?? "", page: data.page, qbo: opts.qbo ?? null }}
         counts={COUNTS}
         totals={opts.totals ?? NO_TOTALS}
         data={data}
@@ -164,6 +164,50 @@ describe("AccountingScreen", () => {
     show({ tab: "paid", rows: [], total: 0, page: 1, pageSize: 50 }, { q: "zzz" });
     expect(screen.getByText("No matches")).toBeInTheDocument();
     for (const clear of screen.getAllByRole("link", { name: "Clear search" })) expect(clear).toHaveAttribute("href", "/accounting?tab=paid");
+  });
+
+  it("QuickBooks file: Export for QuickBooks on Billed and Paid only; Billed has the Not exported yet filter", () => {
+    const r = show({ tab: "billed", rows: [invoice()], ...page });
+    expect(screen.getByRole("button", { name: "Export for QuickBooks" })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Include already exported" })).not.toBeChecked();
+    expect(screen.getByText(/Each customer must exist in QuickBooks with the same name/)).toBeInTheDocument();
+    const filter = within(screen.getByRole("navigation", { name: "QuickBooks filter" }));
+    expect(filter.getByRole("link", { name: "All open" })).toHaveAttribute("aria-current", "page");
+    expect(filter.getByRole("link", { name: "Not exported yet" })).toHaveAttribute("href", "/accounting?tab=billed&qbo=new");
+    r.unmount();
+    const p = show({ tab: "paid", rows: [invoice({ status: "paid" })], ...page });
+    expect(screen.getByRole("button", { name: "Export for QuickBooks" })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "QuickBooks filter" })).toBeNull();
+    p.unmount();
+    const v = show({ tab: "void", rows: [invoice({ status: "void" })], ...page });
+    expect(screen.queryByRole("button", { name: "Export for QuickBooks" })).toBeNull();
+    v.unmount();
+    show({ tab: "ready", rows: [ready()], ...page });
+    expect(screen.queryByRole("button", { name: "Export for QuickBooks" })).toBeNull();
+  });
+
+  it("the filter on: no Include already exported; an empty list says everything is exported", () => {
+    const r = show({ tab: "billed", rows: [invoice()], ...page }, { qbo: "new" });
+    expect(screen.queryByRole("checkbox", { name: "Include already exported" })).toBeNull();
+    expect(within(screen.getByRole("navigation", { name: "QuickBooks filter" })).getByRole("link", { name: "Not exported yet" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Export" })).toHaveAttribute("href", "/accounting/export?tab=billed&qbo=new");
+    r.unmount();
+    show({ tab: "billed", rows: [], total: 0, page: 1, pageSize: 50 }, { qbo: "new" });
+    expect(screen.getByText("Everything is exported")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Show all open invoices" })).toHaveAttribute("href", "/accounting?tab=billed");
+    expect(screen.queryByRole("button", { name: "Export for QuickBooks" })).toBeNull();
+  });
+
+  it("the QuickBooks mark: the date of the file, and Changed after export for an invoice voided or changed since", () => {
+    const at = "2026-11-14T18:00:00.123456+00:00";
+    const r = show({ tab: "billed", rows: [invoice({ qbo_exported_at: at, updated_at: at }), invoice({ id: "33333333-3333-4333-8333-333333333333", invoice_number: "INV-2611-00013" })], total: 2, page: 1, pageSize: 50 });
+    const [first, second] = screen.getAllByRole("row").slice(1);
+    expect(first).toHaveTextContent("In QuickBooks file Nov 14, 2026");
+    expect(first).not.toHaveTextContent("Changed after export");
+    expect(second).not.toHaveTextContent("In QuickBooks file");
+    r.unmount();
+    show({ tab: "void", rows: [invoice({ status: "void", qbo_exported_at: at, voided_at: "2026-11-15T15:00:00Z", updated_at: "2026-11-15T15:00:00Z", void_reason: "Wrong rate" })], ...page });
+    expect(screen.getAllByRole("row")[1]).toHaveTextContent("Changed after export");
   });
 
   it("the totals line of each tab", () => {

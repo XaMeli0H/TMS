@@ -688,6 +688,8 @@ export type AccountingSettings = {
   invoice_footer: string | null;
   /** Used when a customer has no payment terms of its own. */
   default_payment_terms_days: number;
+  /** Migration 0022: the QuickBooks product/service name of each line kind; a kind left out uses its default (src/lib/accounting/qbo.ts). */
+  qbo_item_names: Partial<Record<ChargeKind, string>>;
   created_at: string;
   updated_at: string;
 };
@@ -745,6 +747,8 @@ export type Invoice = InvoiceSnapshotColumns & {
   created_by: string | null;
   created_at: string;
   updated_at: string;
+  /** Migration 0022: when the invoice last went into a QuickBooks file downloaded with accounting edit; null before. */
+  qbo_exported_at: string | null;
 };
 
 export type InvoiceLine = {

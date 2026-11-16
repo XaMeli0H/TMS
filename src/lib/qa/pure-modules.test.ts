@@ -81,6 +81,10 @@ const EXTRA_PURE = [
   // ── end Imports ──
   // Release notes: the What's new dialog (a client component) and the seed import them.
   "src/lib/releases/notes.ts",
+  // ── QuickBooks file (0022): the rows, the split, the item names and the export mark (the settings form and the Accounting screen import it) ──
+  "src/lib/accounting/qbo.ts",
+  "src/lib/accounting/screen.ts",
+  // ── end QuickBooks file ──
 ];
 /** Files of src/lib/loads that are server-only by design. */
 const LOADS_SERVER_ONLY = new Set(["queries.ts", "totals.ts"]);

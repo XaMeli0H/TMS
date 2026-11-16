@@ -300,6 +300,11 @@ const MESSAGES: Record<string, string> = {
   import_already_applied: "This upload was already applied. See the import history.",
   import_undo_closed: "Undo is open for 30 days after an import.",
   // ── end Imports ──
+  // ── QuickBooks file (migration 0022, src/lib/accounting/qbo.ts) ──
+  qbo_item_name_too_long: "Keep the name under 100 characters.",
+  qbo_item_name_invalid: "Use one line, without tabs.",
+  qbo_mark_failed: "The file was downloaded, but its invoices were not marked as exported. Reload and try again.",
+  // ── end QuickBooks file ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

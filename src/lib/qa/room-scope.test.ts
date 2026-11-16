@@ -244,6 +244,9 @@ const ROOM_FUNCTIONS = new Set<string>([
   "stats_expenses_monthly",
   "report_truck_costs",
   // ── end Truck expenses ──
+  // ── QuickBooks file (0022) ──
+  "invoice_mark_qbo_exported",
+  // ── end QuickBooks file ──
 ]);
 /** The parameter names a room function takes its room by. */
 const ROOM_PARAMS = new Set(["p_org", "p_organization_id"]);

@@ -158,4 +158,5 @@ So that nobody expects it in production:
 - **Planner** is read only in this version: drivers are assigned on the load card; no drag and drop, no team hierarchy, no driver time off.
 - **Telematics:** Samsara and the built-in simulator only. Against a real Samsara account, the vehicle list and positions have been seen to work (2026-11-15); driver hours have not (section 8, item 5).
 - **No SMS.** A driver upload link is copied and sent by hand.
+- **QuickBooks Online: no API connection.** Invoices go to QuickBooks as a CSV file (Accounting, Billed or Paid tab, "Export for QuickBooks"; up to 100 invoices per file), which the accountant imports by hand through QuickBooks' Settings › Import data › Invoices. Payments are not sent to or read from QuickBooks. The product/service names of the invoice lines are set in Settings › Accounting.
 - **A start-up check of the Auth settings** is not built: apply section 2 by hand and verify with the settings endpoint.

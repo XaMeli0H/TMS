@@ -11,7 +11,7 @@ export const metadata: Metadata = { title: "Accounting · TMS" };
 
 /**
  * Accounting (Phase 5): the loads ready to bill and the invoices by state,
- * with the tab's totals, a search and the CSV export. Guarded at accounting
+ * with the tab's totals, a search, the CSV export and the QuickBooks file. Guarded at accounting
  * view; Create invoice, Mark paid and Void show for accounting edit only.
  * Every read is bound to the active room (src/lib/accounting/queries.ts).
  */
@@ -20,10 +20,12 @@ export default async function AccountingPage({ searchParams }: { searchParams: P
   const state = parseAccountingState(await searchParams);
   const organizationId = session.organization.id;
   const today = todayIn(session.timezone);
-  const opts = { q: state.q, page: state.page };
+  // The Billed tab's "Not exported yet" filter (QuickBooks file, 0022) narrows the list and its totals, not the tab counts.
+  const notExported = state.tab === "billed" && state.qbo === "new";
+  const opts = { q: state.q, page: state.page, notExported };
   const [counts, totals, data] = await Promise.all([
     getAccountingTabCounts(organizationId),
-    getAccountingTotals(organizationId, state.tab, today, { q: state.q }),
+    getAccountingTotals(organizationId, state.tab, today, { q: state.q, notExported }),
     state.tab === "ready"
       ? getReadyToBill(organizationId, opts).then((p): AccountingData => ({ tab: "ready", ...p }))
       : getInvoices(organizationId, state.tab, opts).then((p): AccountingData => ({ tab: state.tab as Exclude<typeof state.tab, "ready">, ...p })),

@@ -7,6 +7,7 @@ import { recordAuditEvent } from "@/lib/audit/log";
 import { isCalendarDate } from "@/lib/accounting/dates";
 import { accountingErrorCode, accountingErrorField } from "@/lib/accounting/db-errors";
 import { isPaymentMethod, MAX_PAYMENT_REFERENCE, MAX_VOID_REASON } from "@/lib/accounting/model";
+import { parseQboItemNames, QBO_LINE_KINDS, QBO_MAX_INVOICES_PER_FILE } from "@/lib/accounting/qbo";
 import { parseAccountingSettings, type AccountingSettingsInput } from "@/lib/accounting/settings";
 import { parseDollarsToCents } from "@/lib/format/money";
 import { isIsoInstant } from "@/lib/loads/status-machine";
@@ -284,6 +285,121 @@ export async function saveAccountingSettings(_prev: FormState, form: FormData): 
   for (const k of SETTINGS_FIELDS) {
     const from = was === null ? null : was[k];
     if (from !== v[k]) [before[k], after[k]] = [from, v[k]];
+  }
+  let failed: string | null = null;
+  if (Object.keys(after).length > 0) {
+    try {
+      await recordAuditEvent({ organizationId, entityType: "accounting_settings", entityId: id, action: "update", payload: { before, after } });
+    } catch (e) {
+      console.error(`[accounting] settings ${id}: saved but not audited:`, e instanceof Error ? e.message : e);
+      failed = "audit_failed";
+    }
+  }
+  revalidatePath("/settings/accounting");
+  revalidatePath("/accounting");
+  return failed ? { error: failed, values } : {};
+}
+
+// ── QuickBooks file (migration 0022) ────────────────────────────────────────
+
+/** What marking a downloaded QuickBooks file returns: how many invoices were marked. */
+export type QboMarkState = { error?: string; marked?: number; round?: number };
+
+/**
+ * Marks the invoices of a QuickBooks file just downloaded (fields
+ * `invoice_id`, 1..100 of them, as the route listed them in X-Qbo-Invoice-Ids)
+ * as put into a QuickBooks file now. Accounting edit; invoice_mark_qbo_exported
+ * checks the room and the right again, and skips an id of another room or of
+ * a void invoice. One audit row per invoice marked.
+ */
+export async function markInvoicesInQboFile(prev: QboMarkState, form: FormData): Promise<QboMarkState> {
+  const s = await assertModule("accounting", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed", round: (prev.round ?? 0) + 1 };
+  const round = (prev.round ?? 0) + 1;
+  const posted = form.getAll("invoice_id");
+  if (posted.length === 0 || posted.length > QBO_MAX_INVOICES_PER_FILE || !posted.every(isUuid)) return { error: "invalid_input", round };
+  const ids = [...new Set(posted.map((v) => (v as string).toLowerCase()))];
+  const organizationId = s.organization.id;
+
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("invoice_mark_qbo_exported", { p_org: organizationId, p_ids: ids });
+  if (error) {
+    const code = accountingErrorCode(error);
+    if (code === null) console.error("[accounting] QuickBooks mark failed:", error.code, error.message);
+    return { error: code ?? "qbo_mark_failed", round };
+  }
+  const marked = (data ?? []) as { invoice_id: string; number: string; exported_at: string }[];
+  let failed: string | null = null;
+  for (const m of marked) {
+    try {
+      await recordAuditEvent({ organizationId, entityType: ENTITY, entityId: m.invoice_id, action: "qbo_exported", payload: { invoice_number: m.number, qbo_exported_at: m.exported_at } });
+    } catch (e) {
+      console.error(`[accounting] invoice ${m.invoice_id}: marked as exported but not audited:`, e instanceof Error ? e.message : e);
+      failed = "audit_failed";
+    }
+  }
+  revalidatePath("/accounting");
+  return failed ? { error: failed, marked: marked.length, round } : { marked: marked.length, round };
+}
+
+/**
+ * Save the room's QuickBooks item names (fields `qbo_item_<kind>`, empty for
+ * the default, and `updated_at` of the stored settings row: empty before the
+ * first save). A room admin (admin:edit), like the other accounting settings,
+ * and audited the same way (accounting_settings update, before and after).
+ */
+export async function saveQboItemNames(_prev: FormState, form: FormData): Promise<FormState> {
+  const s = await assertModule("admin", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed" };
+  const values = formValues(form);
+  const parsed = parseQboItemNames(form);
+  if (!parsed.ok) return { fieldErrors: parsed.fieldErrors, values };
+  const names = parsed.value;
+  const postedVersion = text(form, "updated_at");
+  if (postedVersion !== "" && !isIsoInstant(postedVersion)) return { error: "invalid_input", values };
+  const organizationId = s.organization.id;
+
+  const supabase = await createClient();
+  const { data: stored, error: readError } = await supabase.from("accounting_settings").select("id, updated_at, qbo_item_names").eq("organization_id", organizationId).maybeSingle();
+  if (readError) {
+    console.error("[accounting] settings read failed:", readError.code, readError.message);
+    return { error: "save_failed", values };
+  }
+  const was = stored as { id: string; updated_at: string; qbo_item_names: Record<string, string> | null } | null;
+  if ((was === null) !== (postedVersion === "") || (was !== null && was.updated_at !== postedVersion)) return { error: "stale_record", values };
+
+  let id: string;
+  if (was === null) {
+    const { data, error } = await supabase.from("accounting_settings").insert({ organization_id: organizationId, qbo_item_names: names }).select("id").single();
+    if (error) {
+      if (error.code === "23505") return { error: "stale_record", values };
+      if (error.code === "42501") return { error: "forbidden", values };
+      console.error("[accounting] settings insert failed:", error.code, error.message);
+      return { error: "save_failed", values };
+    }
+    id = (data as { id: string }).id;
+  } else {
+    const { data, error } = await supabase
+      .from("accounting_settings")
+      .update({ qbo_item_names: names })
+      .eq("organization_id", organizationId)
+      .eq("id", was.id)
+      .eq("updated_at", was.updated_at)
+      .select("id");
+    if (error) {
+      console.error("[accounting] settings update failed:", error.code, error.message);
+      return { error: "save_failed", values };
+    }
+    if ((data ?? []).length !== 1) return { error: "stale_record", values };
+    id = was.id;
+  }
+
+  const before: Record<string, string | null> = {};
+  const after: Record<string, string | null> = {};
+  for (const k of QBO_LINE_KINDS) {
+    const from = was?.qbo_item_names?.[k] ?? null;
+    const to = names[k] ?? null;
+    if (from !== to) [before[`qbo_item_${k}`], after[`qbo_item_${k}`]] = [from, to];
   }
   let failed: string | null = null;
   if (Object.keys(after).length > 0) {

@@ -10,6 +10,7 @@ import { Tabs } from "@/components/ui/tabs";
 import { daysOverdue, invoiceAgeDays, isOverdue } from "@/lib/accounting/dates";
 import { ACCOUNTING_TABS, paymentMethodLabel, type AccountingTab } from "@/lib/accounting/model";
 import { INVOICE_PAPERS, missingFromRow, PAPER_WORDS } from "@/lib/accounting/papers";
+import { qboExportState } from "@/lib/accounting/qbo";
 import { invoiceOffers } from "@/lib/accounting/rules";
 import { accountingExportHref, accountingHref, ACCOUNTING_PATH, MAX_ACCOUNTING_SEARCH, type AccountingState } from "@/lib/accounting/screen";
 import type { TabTotals } from "@/lib/accounting/totals";
@@ -19,9 +20,12 @@ import { formatDate } from "@/lib/format/datetime";
 import { formatCents } from "@/lib/format/money";
 import type { AccountingReadyRow, InvoiceListRow } from "@/types/database";
 import { CreateInvoiceAction, InvoiceActions } from "./invoice-forms";
+import { QboExport } from "./qbo-export";
 
 const PAGER_LINK = "inline-flex items-center gap-1 rounded-small px-1 text-text2 hover:text-text";
 const PAGER_OFF = "inline-flex items-center gap-1 px-1 opacity-50";
+const FILTER_LINK = "rounded-small px-2 py-0.5 text-text2 hover:text-text";
+const FILTER_ON = "bg-raised font-semibold text-text";
 const TH = "border-b border-line px-2 py-2 font-normal first:pl-[18px] last:pr-[18px]";
 const TD = "border-b border-line px-2 py-2 align-top first:pl-[18px] last:pr-[18px]";
 
@@ -48,6 +52,26 @@ const EMPTY: Record<AccountingTab, { title: string; body: string }> = {
   paid: { title: "No paid invoices", body: "Invoices marked paid are listed here." },
   void: { title: "No void invoices", body: "Voided invoices are kept here with their reason." },
 };
+
+/**
+ * The invoice's QuickBooks file mark (0022): "In QuickBooks file <date>" once
+ * it went into a file downloaded by an accounting editor, and "Changed after
+ * export" when it was voided or otherwise changed since (qboExportState).
+ */
+function QboMark({ row, tz }: { row: InvoiceListRow; tz: string }) {
+  const s = qboExportState(row);
+  if (s === "not_exported" || !row.qbo_exported_at) return null;
+  return (
+    <div className="pt-0.5 text-secondary font-normal text-muted">
+      In QuickBooks file {formatDate(row.qbo_exported_at, tz)}
+      {s === "changed" ? (
+        <div className="pt-0.5">
+          <Pill tone="warn">Changed after export</Pill>
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 /** The load's card (loads view), or the plain number. */
 function LoadNumber({ id, number, canOpen }: { id: string; number: string; canOpen: boolean }) {
@@ -171,7 +195,10 @@ function InvoiceTable({ tab, rows, can, today, tz }: { tab: Exclude<AccountingTa
           const overdue = isOverdue(r, today);
           return (
             <tr key={r.id} data-row="" data-row-id={r.id}>
-              <td className={`${TD} whitespace-nowrap font-semibold`}>{r.invoice_number}</td>
+              <td className={`${TD} whitespace-nowrap font-semibold`}>
+                {r.invoice_number}
+                <QboMark row={r} tz={tz} />
+              </td>
               <td className={TD}>
                 {r.customer_name}
                 {r.customer_ref ? <div className="text-secondary text-muted">Ref {r.customer_ref}</div> : null}
@@ -261,6 +288,16 @@ export function AccountingScreen(p: {
           </Link>
         }
       />
+    ) : state.tab === "billed" && state.qbo === "new" ? (
+      <EmptyState
+        title="Everything is exported"
+        body="Every open invoice is already in a QuickBooks file."
+        action={
+          <Link href={accountingHref(state, { qbo: null })} className={buttonClass("secondary")}>
+            Show all open invoices
+          </Link>
+        }
+      />
     ) : (
       <EmptyState {...EMPTY[state.tab]} />
     );
@@ -298,6 +335,7 @@ export function AccountingScreen(p: {
       <div className="flex flex-wrap items-center gap-3 border-b border-line px-[18px] py-2">
         <form action={ACCOUNTING_PATH} method="get" role="search" aria-label="Search invoices" className="flex items-center gap-2">
           {state.tab !== "ready" ? <input type="hidden" name="tab" value={state.tab} /> : null}
+          {state.tab === "billed" && state.qbo === "new" ? <input type="hidden" name="qbo" value="new" /> : null}
           <input
             type="search"
             name="q"
@@ -329,6 +367,21 @@ export function AccountingScreen(p: {
           </a>
         ) : null}
       </div>
+      {state.tab === "billed" || state.tab === "paid" ? (
+        <div className="flex flex-wrap items-start gap-x-6 gap-y-2 border-b border-line px-[18px] py-2">
+          {state.tab === "billed" ? (
+            <nav aria-label="QuickBooks filter" className="flex items-center gap-1 pt-1">
+              <Link href={accountingHref(state, { qbo: null })} aria-current={state.qbo !== "new" ? "page" : undefined} className={`${FILTER_LINK} ${state.qbo !== "new" ? FILTER_ON : ""}`}>
+                All open
+              </Link>
+              <Link href={accountingHref(state, { qbo: "new" })} aria-current={state.qbo === "new" ? "page" : undefined} className={`${FILTER_LINK} ${state.qbo === "new" ? FILTER_ON : ""}`}>
+                Not exported yet
+              </Link>
+            </nav>
+          ) : null}
+          {data.total > 0 ? <QboExport key={accountingHref(state, { page: 1 })} state={state} canEdit={can.edit} /> : null}
+        </div>
+      ) : null}
       {body}
       <div className="num flex items-center gap-5 border-t border-line px-[18px] py-2 text-muted">
         <nav aria-label="Pages" className="ml-auto flex items-center gap-3">

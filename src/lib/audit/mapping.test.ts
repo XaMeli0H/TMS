@@ -26,6 +26,11 @@ function mappingMigration(): string {
 }
 const MIGRATION = mappingMigration();
 
+/** The text of that migration (0022, the QuickBooks file, is the last one now). */
+function lastMappingMigration(): string {
+  return readFileSync(MIGRATION, "utf8");
+}
+
 /** The rows of audit_required_rights: [entity_type, action, module, level]. */
 function sqlMapping(text: string): [string, string, string, string][] {
   const start = text.search(/create\s+or\s+replace\s+function\s+public\.audit_required_rights\s*\(/i);
@@ -182,7 +187,7 @@ describe("the readers themselves (non-vacuity)", () => {
 });
 
 it("lists exactly the (entity type, action) pairs the app records in audit_required_rights", () => {
-  const mapping = sqlMapping(readFileSync(MIGRATION, "utf8"));
+  const mapping = sqlMapping(lastMappingMigration());
   expect(mapping.length).toBeGreaterThan(20);
   const known = new Set(mapping.map((r) => `${r[0]} ${r[1]}`));
   const { pairs, unresolved } = auditedPairs(walk("src").map((file) => ({ file, text: readFileSync(file, "utf8") })));
@@ -202,7 +207,7 @@ it("reads the latest definition, which keeps every pair of migration 0001 (a rep
 });
 
 it("uses only known levels and modules, and gives a load's billing status loads view plus accounting edit", () => {
-  const mapping = sqlMapping(readFileSync(MIGRATION, "utf8"));
+  const mapping = sqlMapping(lastMappingMigration());
   const billing = mapping.filter((r) => r[0] === "load" && r[1] === "billing_status").map((r) => `${r[2]}:${r[3]}`).sort();
   expect(billing).toEqual(["accounting:edit", "loads:view"]);
   for (const r of mapping) expect(["view", "edit"]).toContain(r[3]);
