@@ -395,6 +395,18 @@ test("accounting (view only) sees the screen and the invoices without any action
   await expect(tabs).toHaveText([/^Ready to bill\d+$/, /^Billed\d+$/, /^Paid\d+$/, /^Void\d+$/, "Expenses"]);
   await expect(rows(page).first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Create invoice" })).toHaveCount(0);
+  // QA MON-1: a page past the end shows the last page, never an error.
+  for (const url of ["/accounting?page=99", "/accounting?tab=billed&page=2", "/accounting?tab=void&page=999999", "/accounting/expenses?page=99"]) {
+    await page.goto(url);
+    await expect(page.getByRole("heading", { level: 1, name: "Accounting" })).toBeVisible();
+    await expect(page.getByText("Something went wrong")).toHaveCount(0);
+  }
+  // QA MON-5: "_" and "%" are searched literally; a search of nothing to search clears the box.
+  await page.goto("/accounting?tab=billed&q=%25%25%25");
+  await expect(page.getByText("No matches")).toBeVisible();
+  await page.goto("/accounting?tab=billed&q=***");
+  await expect(page.getByRole("searchbox", { name: "Search by invoice, load, customer or reference" })).toHaveValue("");
+  await expect(page.getByText(/^Search: /)).toHaveCount(0);
   // QA MON-9: at 1024 and 1280 px the amount and the actions stay on screen, on every tab.
   for (const tab of ["ready", "billed", "paid", "void"]) {
     await page.goto(`/accounting?tab=${tab}`);
