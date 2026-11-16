@@ -77,6 +77,21 @@ describe("TrucksSection", () => {
     expect(screen.getByText("1 of 1 trucks matched")).toBeTruthy();
   });
 
+  it("ACC-10: with no trucks, an empty state instead of a bare table header", async () => {
+    getMatchSummary.mockResolvedValue({ ...data, matched: [], trucks: [], vehicleNames: {} });
+    await show();
+    expect(screen.getByText("No trucks yet. Add trucks, or add them from the provider above.")).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText("0 of 0 trucks matched")).toBeNull();
+    cleanup();
+    // The provider's vehicles still list under the sentence.
+    getMatchSummary.mockResolvedValue({ ...data, matched: [], trucks: [], vehicleNames: {}, unknownVehicles: [{ externalId: "v-9", name: "Volvo 9" }] });
+    await show();
+    expect(screen.getByText("No trucks yet. Add trucks, or add them from the provider above.")).toBeTruthy();
+    expect(screen.getByRole("table")).toBeTruthy();
+    expect(screen.getByText("Not in your fleet")).toBeTruthy();
+  });
+
   it("asks the queries for the session's room", async () => {
     getMatchSummary.mockResolvedValue(data);
     await show();
