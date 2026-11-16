@@ -12,7 +12,14 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 
-const MIGRATION = "supabase/migrations/20261114120000_0001_platform_base.sql";
+const MIGRATIONS = "supabase/migrations";
+
+/** The text of the migration that defines audit_required_rights last (0001 first; a later one replaces the whole list, 0022 the QuickBooks file). */
+function lastMappingMigration(): string {
+  const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
+  const texts = files.map((f) => readFileSync(join(MIGRATIONS, f), "utf8")).filter((t) => /create\s+or\s+replace\s+function\s+public\.audit_required_rights\s*\(/i.test(t));
+  return texts.at(-1) ?? "";
+}
 
 /** The rows of audit_required_rights: [entity_type, action, module, level]. */
 function sqlMapping(text: string): [string, string, string, string][] {
@@ -170,20 +177,20 @@ describe("the readers themselves (non-vacuity)", () => {
 });
 
 it("lists exactly the (entity type, action) pairs the app records in audit_required_rights", () => {
-  const mapping = sqlMapping(readFileSync(MIGRATION, "utf8"));
+  const mapping = sqlMapping(lastMappingMigration());
   expect(mapping.length).toBeGreaterThan(20);
   const known = new Set(mapping.map((r) => `${r[0]} ${r[1]}`));
   const { pairs, unresolved } = auditedPairs(walk("src").map((file) => ({ file, text: readFileSync(file, "utf8") })));
   expect(unresolved, "pass entityType and action as literals, same-file constants, conditionals or wrapper parameters").toEqual([]);
   expect(pairs.size).toBeGreaterThan(20);
   const missing = [...pairs.entries()].filter(([p]) => !known.has(p)).map(([p, where]) => `${p} (${where.join(", ")})`);
-  expect(missing, "add the pair and its right to audit_required_rights in migration 0001").toEqual([]);
+  expect(missing, "add the pair and its right to audit_required_rights (its last definition in the migrations)").toEqual([]);
   const unused = [...known].filter((p) => !pairs.has(p));
   expect(unused, "the SQL lists pairs no call site records: drop them from audit_required_rights").toEqual([]);
 });
 
 it("uses only known levels and modules, and gives a load's billing status loads view plus accounting edit", () => {
-  const mapping = sqlMapping(readFileSync(MIGRATION, "utf8"));
+  const mapping = sqlMapping(lastMappingMigration());
   const billing = mapping.filter((r) => r[0] === "load" && r[1] === "billing_status").map((r) => `${r[2]}:${r[3]}`).sort();
   expect(billing).toEqual(["accounting:edit", "loads:view"]);
   for (const r of mapping) expect(["view", "edit"]).toContain(r[3]);

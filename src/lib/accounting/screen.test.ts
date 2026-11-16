@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { accountingExportHref, accountingHref, parseAccountingState } from "./screen";
+import { accountingExportHref, accountingHref, parseAccountingState, parseQboExportOptions, qboExportHref } from "./screen";
 
 describe("the Accounting screen's URL state", () => {
   it("reads the tab, the search and the page; anything else falls back", () => {
-    expect(parseAccountingState({})).toEqual({ tab: "ready", q: "", page: 1 });
-    expect(parseAccountingState({ tab: "billed", q: "  TQL ", page: "3" })).toEqual({ tab: "billed", q: "TQL", page: 3 });
-    expect(parseAccountingState({ tab: "nope", page: "0" })).toEqual({ tab: "ready", q: "", page: 1 });
-    expect(parseAccountingState({ tab: ["paid", "void"], page: "2x" })).toEqual({ tab: "paid", q: "", page: 1 });
+    expect(parseAccountingState({})).toEqual({ tab: "ready", q: "", page: 1, qbo: null });
+    expect(parseAccountingState({ tab: "billed", q: "  TQL ", page: "3" })).toEqual({ tab: "billed", q: "TQL", page: 3, qbo: null });
+    expect(parseAccountingState({ tab: "nope", page: "0" })).toEqual({ tab: "ready", q: "", page: 1, qbo: null });
+    expect(parseAccountingState({ tab: ["paid", "void"], page: "2x" })).toEqual({ tab: "paid", q: "", page: 1, qbo: null });
     expect(parseAccountingState({ q: "x".repeat(300) }).q).toHaveLength(100);
   });
 
@@ -23,5 +23,30 @@ describe("the Accounting screen's URL state", () => {
     expect(accountingExportHref({ tab: "paid", q: "a&b", page: 4 })).toBe("/accounting/export?tab=paid&q=a%26b");
     expect(accountingExportHref({ tab: "void", q: "", page: 1 })).toBe("/accounting/export?tab=void");
     expect(accountingExportHref({ tab: "ready", q: "", page: 1 })).toBeNull();
+  });
+
+  it("the Billed tab's Not exported yet filter: read on Billed only, kept in links, dropped on other tabs", () => {
+    expect(parseAccountingState({ tab: "billed", qbo: "new" })).toEqual({ tab: "billed", q: "", page: 1, qbo: "new" });
+    expect(parseAccountingState({ tab: "paid", qbo: "new" }).qbo).toBeNull();
+    expect(parseAccountingState({ tab: "billed", qbo: "all" }).qbo).toBeNull();
+    const s = { tab: "billed" as const, q: "", page: 3, qbo: "new" as const };
+    expect(accountingHref(s)).toBe("/accounting?tab=billed&qbo=new&page=3");
+    expect(accountingHref(s, { qbo: null })).toBe("/accounting?tab=billed");
+    expect(accountingHref(s, { tab: "paid" })).toBe("/accounting?tab=paid");
+    expect(accountingExportHref(s)).toBe("/accounting/export?tab=billed&qbo=new");
+  });
+
+  it("the QuickBooks file follows the tab, search and filter; Include already exported and the file number are its own", () => {
+    const billed = { tab: "billed" as const, q: "TQL", page: 2, qbo: null };
+    expect(qboExportHref(billed, { includeExported: false, part: 1 })).toBe("/accounting/qbo-export?tab=billed&q=TQL");
+    expect(qboExportHref(billed, { includeExported: true, part: 3 })).toBe("/accounting/qbo-export?tab=billed&q=TQL&include=exported&part=3");
+    // The filter already says "not exported": the choice does not apply.
+    expect(qboExportHref({ ...billed, qbo: "new" }, { includeExported: true, part: 1 })).toBe("/accounting/qbo-export?tab=billed&q=TQL&qbo=new");
+    expect(qboExportHref({ tab: "paid", q: "", page: 1 }, { includeExported: false, part: 1 })).toBe("/accounting/qbo-export?tab=paid");
+    expect(qboExportHref({ tab: "void", q: "", page: 1 }, { includeExported: true, part: 1 })).toBeNull();
+    expect(qboExportHref({ tab: "ready", q: "", page: 1 }, { includeExported: true, part: 1 })).toBeNull();
+    expect(parseQboExportOptions({ include: "exported", part: "2" })).toEqual({ includeExported: true, part: 2 });
+    expect(parseQboExportOptions({ part: "0" })).toEqual({ includeExported: false, part: 1 });
+    expect(parseQboExportOptions({ part: "x" })).toEqual({ includeExported: false, part: 1 });
   });
 });

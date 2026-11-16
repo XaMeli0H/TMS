@@ -15,7 +15,10 @@
 // - the override load (E1135871) is put back to Missing paperwork in a
 //   `finally`;
 // - the room's Remit to, changed to show an issued invoice keeps its own, is
-//   put back in a `finally`.
+//   put back in a `finally`;
+// - the QuickBooks file takes the seeded billed invoice of SNI-445812 with
+//   Include already exported, so a rerun (the invoice already marked) gets
+//   the same file.
 import { readFileSync } from "node:fs";
 import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 import { buildPdf } from "../scripts/seed-data/documents";
@@ -283,6 +286,51 @@ test("a void with a reason sends the load back to Ready to bill, and the reissue
   await expect(billing(page).getByRole("link", { name: next })).toBeVisible();
   await expect(billing(page)).toContainText(`${before} · Void`);
   await expect(historyItems(page).filter({ hasText: `Invoice ${before} voided: Wrong rate on the first invoice` })).toHaveCount(1);
+  health.expectClean();
+});
+
+test("Export for QuickBooks: the file of a billed invoice, its In QuickBooks file mark, and the Not exported yet filter", async ({ page }) => {
+  const health = watchPage(page);
+  const REF = "SNI-445812"; // billed in the seed: Schneider, linehaul $2,250.00 and fuel surcharge $300.00
+  await signIn(page, "billing");
+  const found = await accountingRows(page, "billed", REF);
+  await expect(found).toHaveCount(1);
+  const number = /INV-\d{4}-\d{5,}(?:-\d+)?/.exec(await found.locator("td").first().innerText())![0];
+  const loadNumber = (await found.locator("td").nth(2).innerText()).trim();
+
+  // Reruns: the invoice may be in a file already, so the export includes the exported ones.
+  await page.getByRole("checkbox", { name: "Include already exported" }).check();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export for QuickBooks" }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(/^quickbooks-invoices-billed-\d{4}-\d{2}-\d{2}\.csv$/);
+  const text = readFileSync(await file.path(), "utf8");
+  expect(text.startsWith("\uFEFF")).toBe(true);
+  expect(text).toContain("\r\n");
+  const csv = parseCsv(text);
+  expect(csv[0]).toEqual(["InvoiceNo", "Customer", "InvoiceDate", "DueDate", "Terms", "Memo", "Item(Product/Service)", "ItemDescription", "ItemQuantity", "ItemRate", "ItemAmount", "ServiceDate"]);
+  const mine = csv.slice(1).filter((r) => r[0] === number);
+  // One row per line, each repeating the invoice's columns.
+  expect(mine.map((r) => [r[1], r[5], r[6], r[8], r[9], r[10]])).toEqual([
+    ["Schneider", `Load ${loadNumber}; Ref ${REF}`, "Linehaul", "1", "2250.00", "2250.00"],
+    ["Schneider", `Load ${loadNumber}; Ref ${REF}`, "Fuel surcharge", "1", "300.00", "300.00"],
+  ]);
+  for (const r of mine) {
+    expect(r[2]).toMatch(/^\d{2}\/\d{2}\/\d{4}$/);
+    expect(r[3]).toMatch(/^\d{2}\/\d{2}\/\d{4}$/);
+    expect(r[4]).toMatch(/^(Net \d+|Due on receipt)$/);
+  }
+  await expect(page.getByRole("status").filter({ hasText: "File downloaded" })).toBeVisible();
+
+  // An accounting editor's download marks the invoice; the filter then leaves it out.
+  await expect(rows(page).first()).toContainText("In QuickBooks file");
+  await page.goto(`/accounting?tab=billed&qbo=new&q=${encodeURIComponent(REF)}`);
+  await expect(page.getByText(`Search: ${REF}`)).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "QuickBooks filter" }).getByRole("link", { name: "Not exported yet" })).toHaveAttribute("aria-current", "page");
+  await expect(rows(page)).toHaveCount(0);
+  await page.goto(`/accounting?tab=billed&q=${encodeURIComponent(REF)}`);
+  await expect(rows(page)).toHaveCount(1);
+  await expect(rows(page).first()).toContainText("In QuickBooks file");
   health.expectClean();
 });
 

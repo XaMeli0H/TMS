@@ -193,6 +193,9 @@ export const CASES = [
   { table: "invoices", module: "accounting", custom: invoiceFunctionsCase, sweep: true },
   { table: "invoice_lines", module: "accounting", custom: invoiceViewsCase, sweep: true },
   // ── end Phase 5 Task 1 ──
+  // ── QuickBooks file (0022): the export mark and the item names. No sweep flag: its invoices and the settings row are swept by the Phase 5 cases. ──
+  { table: "invoices", module: "accounting", custom: qboExportCase },
+  // ── end QuickBooks file ──
   // ── Phase 6 Task 1: the report functions (no table of their own; the loads they read are swept with loads) ──
   { table: "report_summary, report_breakdown, report_trend", module: "reports", custom: reportsCase },
   // ── end Phase 6 Task 1 ──
@@ -627,6 +630,8 @@ const AUDIT_FAMILIES = [
   // Truck expenses (Phase 11): src/lib/actions/expenses.ts.
   { entity: "unit_expense", action: "create", module: "accounting" },
   { entity: "unit_expense", action: "archive", module: "accounting" },
+  // QuickBooks file (0022): markInvoicesInQboFile.
+  { entity: "invoice", action: "qbo_exported", module: "accounting" },
 ];
 /** A refusal whose message is exactly the stable code `want`. */
 function auditRefused(res, want) {
@@ -6538,6 +6543,81 @@ async function invoiceViewsCase(ctx) {
   }
 }
 // ── end Phase 5 Task 1 ──
+
+// ── QuickBooks file (migration 0022) ────────────────────────────────────────
+// invoice_mark_qbo_exported marks invoices of a downloaded QuickBooks file:
+// accounting edit in the room (a view-only download marks nothing), never
+// another room's invoice or a void one; the mark is not a client column. The
+// item names are a room admin's, bounded by the column's check.
+async function qboExportCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const { denied, count, rows } = ctx.expect;
+  const owner = u.ownerA.db;
+  const mark = (db, org, ids) => db.rpc("invoice_mark_qbo_exported", { p_org: org, p_ids: ids });
+  const loadA = await accDelivered(ctx);
+  const invA = ltOk(await accCreate(ctx, owner, A, loadA), "invoice in A");
+  const loadB = await accDelivered(ctx, { org: B, db: u.ownerB.db });
+  const invB = ltOk(await accCreate(ctx, u.ownerB.db, B, loadB), "invoice in B");
+  try {
+    await check("qbo: a view-only member (accounting view) cannot mark; a member without accounting gets not_found; anon is refused", async () => {
+      ltRefused(await mark(u.viewerA.db, A, [invA]), "forbidden");
+      await setMemberAAccess(ctx, { accounting: "view" });
+      ltRefused(await mark(u.memberA.db, A, [invA]), "forbidden");
+      await setMemberAAccess(ctx, { loads: "edit" });
+      ltRefused(await mark(u.memberA.db, A, [invA]), "not_found");
+      if (!(await mark(ctx.anon, A, [invA])).error) throw new Error("anon marked");
+      if ((await accInvoice(ctx, invA)).qbo_exported_at !== null) throw new Error("a refused call marked the invoice");
+    });
+    await check("qbo: no ids or more than 100 is invalid_input", async () => {
+      ltRefused(await mark(owner, A, []), "invalid_input");
+      ltRefused(await mark(owner, A, Array.from({ length: 101 }, () => randomUUID())), "invalid_input");
+    });
+    await check("qbo: accounting edit marks its room's invoice; updated_at is the mark's instant; another room's id is skipped, not marked", async () => {
+      await setMemberAAccess(ctx, { accounting: "edit" });
+      const got = ltOk(await mark(u.memberA.db, A, [invA, invB]), "mark");
+      if (got.length !== 1 || got[0].invoice_id !== invA) throw new Error(JSON.stringify(got));
+      const a = await accInvoice(ctx, invA);
+      if (!a.qbo_exported_at || Date.parse(a.qbo_exported_at) !== Date.parse(a.updated_at)) throw new Error(JSON.stringify({ at: a.qbo_exported_at, updated: a.updated_at }));
+      if ((await accInvoice(ctx, invB)).qbo_exported_at !== null) throw new Error("room A marked B's invoice");
+      // Room B's owner, naming room B, cannot reach A's invoice either.
+      if (ltOk(await mark(u.ownerB.db, B, [invA])).length !== 0) throw new Error("room B's owner marked A's invoice");
+      // Naming room A without its rights is refused.
+      ltRefused(await mark(u.ownerB.db, A, [invA]), "not_found");
+      const listed = loadMust(await u.viewerA.db.from("invoice_list").select("qbo_exported_at").eq("organization_id", A).eq("id", invA), "invoice_list");
+      if (listed.length !== 1 || Date.parse(listed[0].qbo_exported_at) !== Date.parse(a.qbo_exported_at)) throw new Error(`invoice_list ${JSON.stringify(listed)}`);
+      rows(await u.ownerB.db.from("invoice_list").select("id").eq("organization_id", A).not("qbo_exported_at", "is", null), 0);
+    });
+    await check("qbo: the mark is not a client column (owner, admin); the room of an invoice cannot change (prevent_org_change)", async () => {
+      denied(await owner.from("invoices").update({ qbo_exported_at: null }).eq("id", invA));
+      denied(await u.adminA.db.from("invoices").update({ qbo_exported_at: null }).eq("id", invA));
+      denied(await svc.from("invoices").update({ organization_id: B }).eq("id", invA));
+    });
+    await check("qbo: a void invoice is never marked; a void after the export leaves voided_at after the mark", async () => {
+      const before = (await accInvoice(ctx, invA)).qbo_exported_at;
+      ltOk(await accVoid(ctx, owner, A, invA, "Wrong rate"), "void");
+      const v = await accInvoice(ctx, invA);
+      if (!(Date.parse(v.voided_at) > Date.parse(before)) || !(Date.parse(v.updated_at) > Date.parse(before))) throw new Error(JSON.stringify(v));
+      if (ltOk(await mark(owner, A, [invA])).length !== 0) throw new Error("a void invoice was marked");
+    });
+    await check("qbo item names: a room admin writes them; the viewer cannot; unknown kinds, blank or over 100 characters are refused (23514)", async () => {
+      const T = "accounting_settings";
+      const existing = loadMust(await svc.from(T).select("id").eq("organization_id", A).maybeSingle(), "settings of A");
+      const id = existing?.id ?? loadMust(await u.adminA.db.from(T).insert({ organization_id: A }).select("id").single(), "admin insert").id;
+      count(await u.viewerA.db.from(T).update({ qbo_item_names: { linehaul: "Forged" } }, { count: "exact" }).eq("id", id), 0);
+      count(await u.ownerB.db.from(T).update({ qbo_item_names: { linehaul: "Forged" } }, { count: "exact" }).eq("id", id), 0);
+      count(await u.adminA.db.from(T).update({ qbo_item_names: { linehaul: "Freight income", misc: "Accessorial" } }, { count: "exact" }).eq("id", id), 1);
+      denied(await u.adminA.db.from(T).update({ qbo_item_names: { tolls: "Tolls" } }).eq("id", id), ["23514"]);
+      denied(await u.adminA.db.from(T).update({ qbo_item_names: { linehaul: "   " } }).eq("id", id), ["23514"]);
+      denied(await u.adminA.db.from(T).update({ qbo_item_names: { linehaul: "x".repeat(101) } }).eq("id", id), ["23514"]);
+      denied(await u.adminA.db.from(T).update({ qbo_item_names: { linehaul: 5 } }).eq("id", id), ["23514"]);
+      denied(await u.adminA.db.from(T).update({ qbo_item_names: ["linehaul"] }).eq("id", id), ["23514"]);
+      loadMust(await svc.from(T).update({ qbo_item_names: {} }).eq("id", id).select("id").single(), "reset the names");
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+}
+// ── end QuickBooks file ──
 
 // ── Phase 6 Task 1: the report functions (migration 0011) ──
 // They read room A's delivered loads of a period as integers. The loads here

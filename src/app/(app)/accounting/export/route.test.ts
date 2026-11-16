@@ -40,6 +40,11 @@ describe("GET /accounting/export", () => {
     expect(text).toContain("INV-2611-00012,TQL,2611-00012,3145102,2026-11-10,2026-12-10,1250.00,Issued");
   });
 
+  it("the Billed tab's Not exported yet filter narrows the export too", async () => {
+    await GET(new Request("http://localhost/accounting/export?tab=billed&qbo=new"));
+    expect(exportRead).toHaveBeenCalledWith("org-1", "billed", { q: "", notExported: true });
+  });
+
   it("Ready to bill has no export", async () => {
     const res = await GET(new Request("http://localhost/accounting/export"));
     expect(res.status).toBe(404);

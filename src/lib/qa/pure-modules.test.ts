@@ -64,6 +64,10 @@ const EXTRA_PURE = [
   "src/lib/payroll/csv.ts",
   "src/lib/payroll/db-errors.ts",
   // ── end Payroll ──
+  // ── QuickBooks file (0022): the rows, the split, the item names and the export mark (the settings form and the Accounting screen import it) ──
+  "src/lib/accounting/qbo.ts",
+  "src/lib/accounting/screen.ts",
+  // ── end QuickBooks file ──
 ];
 /** Files of src/lib/loads that are server-only by design. */
 const LOADS_SERVER_ONLY = new Set(["queries.ts", "totals.ts"]);

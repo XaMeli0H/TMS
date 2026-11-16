@@ -5,6 +5,7 @@ import { readAll } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
 import type { AccountingReadyRow, AccountingSettings, InvoiceLine, InvoiceListRow, LoadInvoiceSummary } from "@/types/database";
 import type { InvoiceCsvRow } from "./csv";
+import type { QboInvoice, QboLine } from "./qbo";
 import { ACCOUNTING_PAGE_SIZE, ACCOUNTING_TABS, TAB_STATUS, type AccountingTab } from "./model";
 import { tabTotals, type TabTotals } from "./totals";
 
@@ -52,12 +53,13 @@ export async function getReadyToBill(organizationId: string, opts: { q?: string;
 }
 
 /** One page of an invoice tab (Billed: issued; Paid; Void), the newest invoice first. */
-export async function getInvoices(organizationId: string, tab: Exclude<AccountingTab, "ready">, opts: { q?: string; page?: number } = {}): Promise<AccountingPage<InvoiceListRow>> {
+export async function getInvoices(organizationId: string, tab: Exclude<AccountingTab, "ready">, opts: { q?: string; page?: number; notExported?: boolean } = {}): Promise<AccountingPage<InvoiceListRow>> {
   const supabase = await createClient();
   const [from, to] = pageRange(opts.page ?? 1);
   let query = supabase.from("invoice_list").select("*", { count: "exact" }).eq("organization_id", organizationId).eq("status", TAB_STATUS[tab]);
   const or = searchOr(opts.q ?? "", INVOICE_SEARCH);
   if (or) query = query.or(or);
+  if (opts.notExported) query = query.is("qbo_exported_at", null);
   const { data, error, count } = await query
     .order("issued_on", { ascending: false })
     .order("invoice_number", { ascending: false })
@@ -87,7 +89,7 @@ export async function getAccountingTabCounts(organizationId: string): Promise<Re
  * count and sum in cents, and for Billed how many and how much is overdue
  * `today` (todayIn of the room).
  */
-export async function getAccountingTotals(organizationId: string, tab: AccountingTab, today: string, opts: { q?: string } = {}): Promise<TabTotals> {
+export async function getAccountingTotals(organizationId: string, tab: AccountingTab, today: string, opts: { q?: string; notExported?: boolean } = {}): Promise<TabTotals> {
   const supabase = await createClient();
   if (tab === "ready") {
     const or = searchOr(opts.q ?? "", READY_SEARCH);
@@ -102,6 +104,7 @@ export async function getAccountingTotals(organizationId: string, tab: Accountin
   const rows = await readAll<Pick<InvoiceListRow, "total_cents" | "status" | "due_on">>((from, to) => {
     let q = supabase.from("invoice_list").select("id, total_cents, status, due_on").eq("organization_id", organizationId).eq("status", TAB_STATUS[tab]);
     if (or) q = q.or(or);
+    if (opts.notExported) q = q.is("qbo_exported_at", null);
     return q.order("id", { ascending: true }).range(from, to);
   }).catch((e: unknown) => fail("invoice totals read", { message: e instanceof Error ? e.message : String(e) }));
   return tabTotals(rows, today);
@@ -110,18 +113,63 @@ export async function getAccountingTotals(organizationId: string, tab: Accountin
 const CSV_COLUMNS = "id, invoice_number, customer_name, load_number, customer_ref, issued_on, due_on, total_cents, status, paid_on, paid_cents, payment_method, payment_reference";
 
 /** Every invoice of an invoice tab with its search, for the CSV export, in the tab's order. */
-export async function getInvoicesForExport(organizationId: string, tab: Exclude<AccountingTab, "ready">, opts: { q?: string } = {}): Promise<InvoiceCsvRow[]> {
+export async function getInvoicesForExport(organizationId: string, tab: Exclude<AccountingTab, "ready">, opts: { q?: string; notExported?: boolean } = {}): Promise<InvoiceCsvRow[]> {
   const supabase = await createClient();
   const or = searchOr(opts.q ?? "", INVOICE_SEARCH);
   return readAll<InvoiceCsvRow>((from, to) => {
     let q = supabase.from("invoice_list").select(CSV_COLUMNS).eq("organization_id", organizationId).eq("status", TAB_STATUS[tab]);
     if (or) q = q.or(or);
+    if (opts.notExported) q = q.is("qbo_exported_at", null);
     return q
       .order("issued_on", { ascending: false })
       .order("invoice_number", { ascending: false })
       .order("id", { ascending: true })
       .range(from, to) as unknown as PromiseLike<{ data: InvoiceCsvRow[] | null; error: { message: string } | null }>;
   }).catch((e: unknown) => fail("invoice export read", { message: e instanceof Error ? e.message : String(e) }));
+}
+
+const QBO_COLUMNS = "id, invoice_number, status, customer_name, customer_ref, load_number, issued_on, due_on, payment_terms_days, delivery_on";
+
+/**
+ * Every invoice of an invoice tab with its search (and, with `notExported`,
+ * only those never put into a QuickBooks file), for the QuickBooks file, in
+ * the tab's order, read page by page.
+ */
+export async function getQboExportInvoices(organizationId: string, tab: Exclude<AccountingTab, "ready">, opts: { q?: string; notExported?: boolean } = {}): Promise<QboInvoice[]> {
+  const supabase = await createClient();
+  const or = searchOr(opts.q ?? "", INVOICE_SEARCH);
+  return readAll<QboInvoice>((from, to) => {
+    let q = supabase.from("invoice_list").select(QBO_COLUMNS).eq("organization_id", organizationId).eq("status", TAB_STATUS[tab]);
+    if (or) q = q.or(or);
+    if (opts.notExported) q = q.is("qbo_exported_at", null);
+    return q
+      .order("issued_on", { ascending: false })
+      .order("invoice_number", { ascending: false })
+      .order("id", { ascending: true })
+      .range(from, to) as unknown as PromiseLike<{ data: QboInvoice[] | null; error: { message: string } | null }>;
+  }).catch((e: unknown) => fail("QuickBooks export read", { message: e instanceof Error ? e.message : String(e) }));
+}
+
+/** The lines of the room's invoices `invoiceIds`, by invoice, each in its order; read 100 invoices at a time, page by page. */
+export async function getQboExportLines(organizationId: string, invoiceIds: readonly string[]): Promise<Map<string, QboLine[]>> {
+  const supabase = await createClient();
+  const out = new Map<string, QboLine[]>();
+  for (let i = 0; i < invoiceIds.length; i += 100) {
+    const chunk = invoiceIds.slice(i, i + 100);
+    const lines = await readAll<QboLine>((from, to) =>
+      supabase
+        .from("invoice_lines")
+        .select("id, invoice_id, sequence, kind, description, amount_cents")
+        .eq("organization_id", organizationId)
+        .in("invoice_id", chunk)
+        .order("invoice_id", { ascending: true })
+        .order("sequence", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to) as unknown as PromiseLike<{ data: QboLine[] | null; error: { message: string } | null }>,
+    ).catch((e: unknown) => fail("QuickBooks lines read", { message: e instanceof Error ? e.message : String(e) }));
+    for (const l of lines) out.set(l.invoice_id, [...(out.get(l.invoice_id) ?? []), l]);
+  }
+  return out;
 }
 
 /** One invoice of the room with its lines in order (the printed form, the dialogs); null when it is not there. */

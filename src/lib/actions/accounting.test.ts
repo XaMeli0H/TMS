@@ -59,7 +59,7 @@ vi.mock("@/lib/supabase/server", () => ({
 }));
 
 import { ActionError } from "./action-error";
-import { createInvoice, markInvoicePaid, saveAccountingSettings, voidInvoice } from "./accounting";
+import { createInvoice, markInvoicePaid, markInvoicesInQboFile, saveAccountingSettings, saveQboItemNames, voidInvoice } from "./accounting";
 
 const form = (fields: Record<string, string>) => {
   const f = new FormData();
@@ -259,5 +259,96 @@ describe("saveAccountingSettings", () => {
   it("field errors before any read", async () => {
     expect(await saveAccountingSettings({}, settings({ default_payment_terms_days: "200" }))).toMatchObject({ fieldErrors: { default_payment_terms_days: "out_of_range" } });
     expect(calls).toEqual([]);
+  });
+});
+
+describe("markInvoicesInQboFile", () => {
+  const ids = (...list: string[]) => {
+    const f = form({});
+    for (const id of list) f.append("invoice_id", id);
+    return f;
+  };
+  const SECOND = "88888888-8888-4888-8888-888888888888";
+
+  it("asks for accounting edit first; a view-only download never reaches the function", async () => {
+    assertError = new ActionError("forbidden");
+    await expect(markInvoicesInQboFile({}, ids(INVOICE))).rejects.toMatchObject({ code: "forbidden" });
+    expect(guard).toHaveBeenCalledWith("accounting", "edit");
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("refuses a form of another room, no ids, a bad id or more than 100 before any call", async () => {
+    const other = ids(INVOICE);
+    other.set("room_id", OTHER_ROOM);
+    expect(await markInvoicesInQboFile({}, other)).toMatchObject({ error: "room_changed" });
+    expect(await markInvoicesInQboFile({}, ids())).toMatchObject({ error: "invalid_input" });
+    expect(await markInvoicesInQboFile({}, ids(INVOICE, "nope"))).toMatchObject({ error: "invalid_input" });
+    const many = Array.from({ length: 101 }, (_, i) => `66666666-6666-4666-8666-${String(i).padStart(12, "0")}`);
+    expect(await markInvoicesInQboFile({}, ids(...many))).toMatchObject({ error: "invalid_input" });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("marks in the session's room and audits each invoice marked", async () => {
+    rpcResult = { data: [{ invoice_id: INVOICE, number: "INV-2611-00012", exported_at: UPDATED }], error: null };
+    expect(await markInvoicesInQboFile({}, ids(INVOICE.toUpperCase(), INVOICE, SECOND))).toMatchObject({ marked: 1 });
+    expect(rpc).toHaveBeenCalledWith("invoice_mark_qbo_exported", { p_org: ROOM, p_ids: [INVOICE, SECOND] });
+    expect(audit).toHaveBeenCalledTimes(1);
+    expect(audit).toHaveBeenCalledWith({ organizationId: ROOM, entityType: "invoice", entityId: INVOICE, action: "qbo_exported", payload: { invoice_number: "INV-2611-00012", qbo_exported_at: UPDATED } });
+    expect(revalidatePath).toHaveBeenCalledWith("/accounting");
+  });
+
+  it("the function's refusal is the answer; an unknown failure says the file was not marked; a failed audit says so", async () => {
+    rpcResult = { data: null, error: { code: "42501", message: "forbidden" } };
+    expect(await markInvoicesInQboFile({}, ids(INVOICE))).toMatchObject({ error: "forbidden" });
+    rpcResult = { data: null, error: { code: "XX000", message: "boom" } };
+    expect(await markInvoicesInQboFile({}, ids(INVOICE))).toMatchObject({ error: "qbo_mark_failed" });
+    rpcResult = { data: [{ invoice_id: INVOICE, number: "INV-2611-00012", exported_at: UPDATED }], error: null };
+    auditError = new Error("audit down");
+    expect(await markInvoicesInQboFile({}, ids(INVOICE))).toMatchObject({ error: "audit_failed", marked: 1 });
+  });
+});
+
+describe("saveQboItemNames", () => {
+  const names = (fields: Record<string, string>) => form({ updated_at: UPDATED, ...fields });
+
+  it("asks for admin edit first, like the other accounting settings", async () => {
+    assertError = new ActionError("forbidden");
+    await expect(saveQboItemNames({}, names({}))).rejects.toMatchObject({ code: "forbidden" });
+    expect(guard).toHaveBeenCalledWith("admin", "edit");
+  });
+
+  it("field errors before any read", async () => {
+    expect(await saveQboItemNames({}, names({ qbo_item_linehaul: "x".repeat(101), qbo_item_lumper: "A\tB" }))).toMatchObject({
+      fieldErrors: { qbo_item_linehaul: "qbo_item_name_too_long", qbo_item_lumper: "qbo_item_name_invalid" },
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it("updates against the version the form saw and audits the names that changed", async () => {
+    tableResults.accounting_settings = [
+      { data: { id: SETTINGS, updated_at: UPDATED, qbo_item_names: { linehaul: "Freight" } }, error: null },
+      { data: [{ id: SETTINGS }], error: null },
+    ];
+    expect(await saveQboItemNames({}, names({ qbo_item_linehaul: " Freight ", qbo_item_fuel_surcharge: "FSC", qbo_item_detention: "" }))).toEqual({});
+    roomBound("accounting_settings");
+    const update = calls.find(([t, m]) => t === "accounting_settings" && m === "update");
+    expect(update?.[2][0]).toEqual({ qbo_item_names: { linehaul: "Freight", fuel_surcharge: "FSC" } });
+    expect(calls.some(([t, m, a]) => t === "accounting_settings" && m === "eq" && a[0] === "updated_at" && a[1] === UPDATED)).toBe(true);
+    expect(audit).toHaveBeenCalledWith({
+      organizationId: ROOM,
+      entityType: "accounting_settings",
+      entityId: SETTINGS,
+      action: "update",
+      payload: { before: { qbo_item_fuel_surcharge: null }, after: { qbo_item_fuel_surcharge: "FSC" } },
+    });
+  });
+
+  it("the first save inserts the room's row; a form opened before someone else's save is stale_record", async () => {
+    tableResults.accounting_settings = [{ data: null, error: null }, { data: { id: SETTINGS }, error: null }];
+    expect(await saveQboItemNames({}, form({ updated_at: "", qbo_item_misc: "Accessorial" }))).toEqual({});
+    const insert = calls.find(([t, m]) => t === "accounting_settings" && m === "insert");
+    expect(insert?.[2][0]).toEqual({ organization_id: ROOM, qbo_item_names: { misc: "Accessorial" } });
+    tableResults.accounting_settings = [{ data: { id: SETTINGS, updated_at: "2026-11-16T16:00:00.000001+00:00", qbo_item_names: {} }, error: null }];
+    expect(await saveQboItemNames({}, names({}))).toMatchObject({ error: "stale_record" });
   });
 });
