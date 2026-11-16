@@ -30,6 +30,14 @@ export const LINK_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 /** Who acts: derived from the session by the caller, never from a form. */
 export type InviteActor = { kind: ActorKind; userId: string };
 
+/**
+ * Who issues a re-link: a session's actor, or the system (`userId: null`) when
+ * the person asked for it themselves on /login/forgot and has a pending invite
+ * (src/lib/platform/password-reset.ts). The system uses the room admin's
+ * rules, the narrowest ones: only that room's own unfinished invite.
+ */
+export type RelinkActor = InviteActor | { kind: "room_admin"; userId: null };
+
 export type InviteRequest = {
   /** The acting room (session.organization.id, or the room Task 8 just created). */
   organizationId: string;
@@ -104,11 +112,15 @@ export function linkHash(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
-function newLink(): { token: string; hash: string; url: string } {
+/**
+ * A new link token, its hash and its URL. `type` "invite": an ordinary link
+ * (claims, 0001c); "reset": a self-service link waiting for Continue (0021).
+ */
+export function newLink(type: "invite" | "reset" = "invite"): { token: string; hash: string; url: string } {
   const site = process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/+$/, "");
   if (!site) fail("config", "NEXT_PUBLIC_SITE_URL is not set");
   const token = randomBytes(32).toString("base64url");
-  return { token, hash: linkHash(token), url: `${site}/auth/callback?${new URLSearchParams({ token_hash: token, type: "invite" }).toString()}` };
+  return { token, hash: linkHash(token), url: `${site}/auth/callback?${new URLSearchParams({ token_hash: token, type }).toString()}` };
 }
 
 async function readFacts(svc: Svc, by: { email?: string; userId?: string }): Promise<Facts> {
@@ -135,7 +147,7 @@ async function readFacts(svc: Svc, by: { email?: string; userId?: string }): Pro
  * D1: locks the account down and gives its claim to `room` with a new link.
  * Returns the link (shown once) and the room of the previous claim.
  */
-async function issue(svc: Svc, input: { userId: string; room: string; actor: InviteActor; purpose: "invite" | "relink" }): Promise<{ url: string; previous: string | null }> {
+async function issue(svc: Svc, input: { userId: string; room: string; actor: RelinkActor; purpose: "invite" | "relink" }): Promise<{ url: string; previous: string | null }> {
   const link = newLink();
   const { data, error } = await svc.rpc("invite_issue", {
     p_user_id: input.userId,
@@ -267,7 +279,7 @@ export async function invite(svc: Svc, req: InviteRequest): Promise<InviteOutcom
  * not_found, member_inactive, invite_not_pending, invite_platform_admin,
  * invite_account_mismatch, invite_failed.
  */
-export async function relink(svc: Svc, input: { organizationId: string; userId: string; actor: InviteActor }): Promise<RelinkOutcome> {
+export async function relink(svc: Svc, input: { organizationId: string; userId: string; actor: RelinkActor }): Promise<RelinkOutcome> {
   const room = input.organizationId;
   const member = await svc.from("organization_members").select("is_active").eq("organization_id", room).eq("user_id", input.userId).maybeSingle();
   if (member.error) fail("read member", member.error.message);

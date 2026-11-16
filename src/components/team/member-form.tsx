@@ -12,13 +12,14 @@ import { Spinner } from "@/components/ui/spinner";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { useFormAction } from "@/components/ui/use-form-action";
 import { errorCode } from "@/lib/actions/action-error";
-import { inviteMember, setMemberActive, updateMember, type InviteResult, type UpdateMemberResult } from "@/lib/actions/team";
+import { platformShowLink } from "@/lib/actions/platform-links";
+import { inviteMember, regenerateInviteLink, setMemberActive, updateMember, type InviteResult, type UpdateMemberResult } from "@/lib/actions/team";
 import { errorMessage } from "@/lib/errors/messages";
 import { numberedRefusal } from "@/lib/forms/refusal";
 import type { ModuleAccess, ModuleKey } from "@/lib/rights/modules";
 import { presetAccess, ROLE_PRESETS, type RolePreset } from "@/lib/team/role-presets";
 import type { LevelChoice } from "@/lib/team/rules";
-import { InviteLink, LINK_EMAIL_NOTE, LINK_NOTE } from "./invite-link";
+import { LINK_EMAIL_NOTE, LINK_NOTE, LinkOutcome } from "./invite-link";
 import { RightsMatrix, type MatrixRow } from "./rights-matrix";
 
 type Allowed = Record<ModuleKey, Record<LevelChoice, boolean>>;
@@ -71,11 +72,12 @@ export const SELF_RIGHTS_NOTE = errorMessage("self_rights");
 /**
  * Invite dialog body: email, name, title, the Owner box (only when
  * `ownerAllowed`: an owner or a platform admin; the server decides again),
- * rights. On success the form gives way to the one-time link (or a note when
- * the person already has an account). Inputs are controlled, so they survive
- * React's form reset after an error. `emailReady`: the server can email the
- * link (only the note before sending depends on it; after sending, the
- * action's result says what happened).
+ * rights. On success the form gives way to what became of the one-time link
+ * (LinkOutcome: emailed, sending failed with "Send again", or the link itself
+ * when email is not set up) and any note about an existing account. Inputs are
+ * controlled, so they survive React's form reset after an error. `emailReady`:
+ * the server can email the link (only the note before sending depends on it;
+ * after sending, the action's result says what happened).
  */
 export function InviteForm({
   rows,
@@ -92,6 +94,7 @@ export function InviteForm({
   ownerAllowed: boolean;
   emailReady?: boolean;
 }) {
+  const roomId = useRoomId();
   const [state, action] = useFormAction(submitInvite, undefined, numberedRefusal(errorMessage));
   const [email, setEmail] = useState("");
   const [fullName, setFullName] = useState("");
@@ -105,14 +108,20 @@ export function InviteForm({
     if (title.trim() === "" || ROLE_PRESETS.some((p) => p.label === title)) setTitle(preset.label);
   };
 
-  if (state?.inviteLink || state?.notice) {
+  if (state && !state.error && (state.memberId || state.inviteLink || state.notice)) {
+    const memberId = state.memberId;
     return (
       <div className="flex flex-col gap-3">
         <p className="m-0 text-text">
           <span className="font-semibold">{fullName}</span> was added to the team.
         </p>
         {state.notice ? <p className="m-0 text-text2">{state.notice}</p> : null}
-        {state.inviteLink ? <InviteLink link={state.inviteLink} email={state} /> : null}
+        <LinkOutcome
+          key={state.round}
+          result={state}
+          resend={memberId ? () => regenerateInviteLink(roomId, memberId) : undefined}
+          showLink={platform && memberId ? () => platformShowLink(roomId, memberId) : undefined}
+        />
         <div className="flex justify-end">
           <Link href={closeHref} className={buttonClass("secondary")}>
             Done

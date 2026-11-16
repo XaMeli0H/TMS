@@ -13,6 +13,13 @@
 export const LINK_DELTA_S = 20;
 /** A link works for 7 days from issue. */
 export const LINK_MAX_AGE_S = 7 * 24 * 60 * 60;
+/**
+ * A self-service "Forgot password" link (src/lib/platform/password-reset.ts)
+ * must be opened with Continue within 1 hour of the request. Continue then
+ * locks the account and turns it into an ordinary link of the rules above
+ * (migration 0021, password_reset_begin), timed from that moment.
+ */
+export const SELF_RESET_MAX_AGE_S = 60 * 60;
 
 const age = (from: Date, now: Date) => (now.getTime() - from.getTime()) / 1000;
 

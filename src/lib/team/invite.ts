@@ -15,6 +15,11 @@ export function normalizeEmail(raw: string): string {
   return raw.trim().toLowerCase();
 }
 
+/** A well-formed address (already normalised), within the length limit. */
+export function isValidEmail(email: string): boolean {
+  return email.length <= MAX_EMAIL && EMAIL_RE.test(email);
+}
+
 /** The email is checked first; codes are keys of src/lib/errors/messages.ts. */
 export function validateInvite(input: { email: string; fullName: string }): { ok: true } | { ok: false; field: "email" | "fullName"; code: string } {
   const email = normalizeEmail(input.email);

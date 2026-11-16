@@ -167,6 +167,21 @@ test.describe("accessibility and robustness smoke", () => {
     health.expectClean();
   });
 
+  test("Forgot password without email set up: the page says an administrator resets access, and offers nothing to send", async ({ page }) => {
+    const health = watchPage(page);
+    await page.goto("/login");
+    await page.getByRole("link", { name: "Forgot password?" }).click();
+    await expect(page).toHaveURL("/login/forgot");
+    await expect(page.getByRole("heading", { level: 1, name: "Forgot password" })).toBeVisible();
+    await expect(page.getByText("Access is reset by an administrator. Ask your company's administrator for a new sign-in link.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Send link" })).toHaveCount(0);
+    await expect(page.getByLabel("Email")).toHaveCount(0);
+    await expectAccessibleBasics(page);
+    await page.getByRole("link", { name: "Back to sign in" }).click();
+    await expect(page).toHaveURL("/login");
+    health.expectClean();
+  });
+
   test("a wrong password says so on the form, with nothing else going wrong", async ({ page }) => {
     const health = watchPage(page);
     await expectSignInRefused(page, uniqueEmail("nobody"), unique("wrong-password"));

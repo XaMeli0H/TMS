@@ -2,23 +2,29 @@
 
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { after } from "next/server";
 import { ActionError } from "@/lib/actions/action-error";
 import { COOKIE } from "@/lib/auth/cookies";
 import { homePath } from "@/lib/auth/home";
+import { FORGOT_SENT, FORGOT_UNAVAILABLE, type ForgotState } from "@/lib/auth/forgot";
 import { hasFreshLinkSession, requireSession } from "@/lib/auth/guards";
 import { changePasswordProblems, passwordProblem, SAME_PASSWORD, WRONG_CURRENT, type PasswordFields } from "@/lib/auth/password";
 import { safeNextPath } from "@/lib/auth/safe-next";
 import { getSessionContext } from "@/lib/auth/session";
 import { bindInviteSession, finishInviteLink, inviteEnroll, inviteEnrollCheck, LINK_TOKEN_RE, prepareInviteLink } from "@/lib/platform/invites";
 import { clearLoginFailures, clientIp, emailKey, releaseLoginAttempt, reserveLoginAttempt, type LoginKey } from "@/lib/platform/login-limit";
+import { beginSelfReset, handlePasswordResetRequest } from "@/lib/platform/password-reset";
+import { emailConfigured } from "@/lib/email/send";
+import { errorMessage } from "@/lib/errors/messages";
+import { isValidEmail, normalizeEmail } from "@/lib/team/invite";
 import { isAuthOutage } from "@/lib/supabase/auth-outage";
 import { createDetachedClient } from "@/lib/supabase/detached";
 import { createClient } from "@/lib/supabase/server";
-import { secondsUntilFinish } from "@/lib/team/link-timing";
+import { LINK_DELTA_S, secondsUntilFinish } from "@/lib/team/link-timing";
 import { parseThemeChoice } from "@/lib/theme/theme";
 
-// Sign-in, sign-out, the invite/recovery link and the first password. These
-// run without a guard (see ALLOW in src/lib/qa/action-guards.test.ts);
+// Sign-in, sign-out, "Forgot password", the invite/recovery link and the first
+// password. These run without a guard (see ALLOW in src/lib/qa/action-guards.test.ts);
 // changePassword, a personal setting, runs under requireSession. Form
 // state never carries a password back to the browser, and nothing here logs one.
 
@@ -103,6 +109,33 @@ export async function signIn(_prev: FormState, form: FormData): Promise<{ error?
   redirect(next);
 }
 
+/**
+ * "Forgot password" (/login/forgot). Public: there is no session to guard (see
+ * ALLOW in src/lib/qa/action-guards.test.ts). Every well-formed request gets
+ * the very same answer (FORGOT_SENT) before anything is looked up: the
+ * limiter, the account lookup, issuing and sending all run in after(), once
+ * the response has gone out, so neither the answer nor its timing tells
+ * whether the address has an account, is limited, or whether sending failed.
+ * Only the address's form is checked first (that says nothing about accounts).
+ * Email not set up: nothing is sent, and the page says to ask an administrator.
+ * Nothing on the account changes here (src/lib/platform/password-reset.ts).
+ */
+export async function requestPasswordReset(_prev: ForgotState, form: FormData): Promise<ForgotState> {
+  if (!emailConfigured()) return FORGOT_UNAVAILABLE;
+  const email = normalizeEmail(field(form, "email"));
+  if (!isValidEmail(email)) return { status: "invalid", error: errorMessage("invalid_email") };
+  const ip = clientIp(await headers());
+  after(async () => {
+    try {
+      // A code only: never the address, a link or a hash.
+      console.info("[auth] password reset request:", await handlePasswordResetRequest({ email, ip }));
+    } catch (e) {
+      console.error("[auth] password reset request failed:", e instanceof Error ? e.name : "unknown");
+    }
+  });
+  return FORGOT_SENT;
+}
+
 export async function signOut(): Promise<void> {
   await endLocalSession();
   (await cookies()).delete(COOKIE.activeOrg);
@@ -132,7 +165,24 @@ function sessionIdOf(accessToken: string): string | null {
  */
 export async function continueFromLink(form: FormData): Promise<void> {
   const token = field(form, "token_hash");
-  if (!LINK_TOKEN_RE.test(token) || field(form, "type") !== "invite") redirect("/login?error=link_invalid");
+  const type = field(form, "type");
+  if (!LINK_TOKEN_RE.test(token) || (type !== "invite" && type !== "reset")) redirect("/login?error=link_invalid");
+
+  if (type === "reset") {
+    // A self-service link (/login/forgot): Continue is the moment the account is
+    // locked down and the token becomes an ordinary link issued now, so step 1
+    // waits δ from here. A link already begun (the page was reloaded, or the
+    // countdown did not run) is an ordinary link: it falls through to step 1.
+    let begun: Awaited<ReturnType<typeof beginSelfReset>>;
+    try {
+      begun = await beginSelfReset(token);
+    } catch (e) {
+      console.error("[auth] self-service reset could not begin:", e instanceof Error ? e.name : "unknown");
+      redirect("/login?error=reset_failed");
+    }
+    if (begun === "ok") redirect(callbackHref(token, { step: "prepare", wait: String(LINK_DELTA_S) }));
+    if (begun === "expired") redirect("/login?error=reset_invalid");
+  }
 
   let result;
   try {
@@ -141,7 +191,7 @@ export async function continueFromLink(form: FormData): Promise<void> {
     redirect("/login?error=link_failed");
   }
   if (result.status === "too_young") redirect(callbackHref(token, { notice: "not_yet" }));
-  if (result.status !== "ok" || !result.preparedAt) redirect("/login?error=link_invalid");
+  if (result.status !== "ok" || !result.preparedAt) redirect(type === "reset" ? "/login?error=reset_invalid" : "/login?error=link_invalid");
   redirect(callbackHref(token, { step: "finish", wait: String(secondsUntilFinish(new Date(result.preparedAt), new Date())) }));
 }
 

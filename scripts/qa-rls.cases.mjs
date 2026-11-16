@@ -90,6 +90,11 @@ export const CASES = [
     custom: inviteClaimsCase,
   },
   {
+    table: "password_reset_requests",
+    module: null,
+    custom: passwordResetCase,
+  },
+  {
     table: "auth.sessions (revocation)",
     module: null,
     custom: revocationCase,
@@ -1028,6 +1033,152 @@ async function loginAttemptsCase(ctx) {
     const r = await svc.from(T).select("id").like("ip", `${run}%`);
     if (r.error || r.data.length !== 0) throw new Error(JSON.stringify(r.data ?? r.error));
   });
+}
+
+// Forgot password (migration 0021): service key only. Clients can neither touch
+// the table nor call its functions. The limiter counts 3 per address and 10
+// per IP in its own table (sign-in attempts are untouched), atomically under
+// bursts. password_reset_begin refuses unknown, expired, platform-admin and
+// address-changed links without touching the account, and for an eligible
+// account locks it down and turns the same hash into an ordinary claim link,
+// killing the account's other pending self-service links. Throwaway users only.
+async function passwordResetCase(ctx) {
+  const { svc, anon, A, u, check } = ctx;
+  const { denied, ok } = ctx.expect;
+  const T = "password_reset_requests";
+  const run = `qa-rls-reset-${Date.now()}`;
+  const sha = (v) => createHash("sha256").update(v, "utf8").digest("hex");
+  const since = () => new Date(Date.now() - 60 * 60_000).toISOString();
+  const reserve = (db, h, ip) => db.rpc("password_reset_reserve", { p_email_hash: h, p_ip: ip, p_since: since(), p_email_limit: 3, p_ip_limit: 10 }).single();
+  const begin = (db, h) => db.rpc("password_reset_begin", { p_link_hash: h, p_max_age_s: 3600 });
+  const cleanup = async () => {
+    const { error } = await svc.from(T).delete().like("ip", `${run}%`);
+    if (error) throw new Error(`clean ${T}: ${error.message}`);
+  };
+
+  try {
+    const kept = await reserve(svc, sha(`${run}-a`), `${run}-basic`);
+    ok(kept);
+    for (const [who, db] of [["member", u.memberA.db], ["platform admin", u.platform.db], ["anon", anon]]) {
+      await check(`${who} cannot read ${T}`, async () => denied(await db.from(T).select("id")));
+      await check(`${who} cannot insert into ${T}`, async () => denied(await db.from(T).insert({ email_hash: sha("x"), ip: `${run}-x` })));
+      await check(`${who} cannot update ${T}`, async () => denied(await db.from(T).update({ ip: "x" }).eq("id", kept.data.request_id)));
+      await check(`${who} cannot delete from ${T}`, async () => denied(await db.from(T).delete().eq("id", kept.data.request_id)));
+      await check(`${who} cannot call password_reset_reserve`, async () => denied(await reserve(db, sha("y"), `${run}-y`)));
+      await check(`${who} cannot call password_reset_begin`, async () => denied(await begin(db, sha("z"))));
+    }
+
+    await check("8 simultaneous requests for one address from different IPs: exactly 3 granted", async () => {
+      const h = sha(`${run}-email`);
+      const results = await Promise.all(Array.from({ length: 8 }, (_, i) => reserve(svc, h, `${run}-e${i}`)));
+      for (const r of results) ok(r);
+      const granted = results.filter((r) => r.data.request_id).length;
+      const refused = results.filter((r) => r.data.refused === "email").length;
+      if (granted !== 3 || refused !== 5) throw new Error(`granted ${granted}, refused ${refused}`);
+    });
+    await check("25 simultaneous requests from one IP, distinct addresses: exactly 10 granted", async () => {
+      const results = await Promise.all(Array.from({ length: 25 }, (_, i) => reserve(svc, sha(`${run}-ip-${i}`), `${run}-ip`)));
+      for (const r of results) ok(r);
+      const granted = results.filter((r) => r.data.request_id).length;
+      const refused = results.filter((r) => r.data.refused === "ip").length;
+      if (granted !== 10 || refused !== 15) throw new Error(`granted ${granted}, refused ${refused}`);
+    });
+    await check("requests leave the sign-in limiter alone", async () => {
+      const r = await svc.from("login_attempts").select("id").like("ip", `${run}%`);
+      if (r.error || r.data.length !== 0) throw new Error(JSON.stringify(r.data ?? r.error));
+    });
+    await check("begin: an unknown or malformed hash is 'invalid'", async () => {
+      const a = await begin(svc, sha(`${run}-unknown`));
+      ok(a);
+      if (a.data !== "invalid") throw new Error(JSON.stringify(a.data));
+      const b = await begin(svc, "not-a-hash");
+      ok(b);
+      if (b.data !== "invalid") throw new Error(JSON.stringify(b.data));
+    });
+  } finally {
+    await cleanup();
+  }
+
+  // Throwaway accounts: an eligible member of A, and a platform admin.
+  const made = [];
+  const account = async (tag) => {
+    const email = `${run}-${tag}@example.test`;
+    const { data, error } = await svc.auth.admin.createUser({ email, password: `${run}-pw-${randomUUID()}`, email_confirm: true });
+    if (error) throw new Error(error.message);
+    made.push(data.user.id);
+    ok(await svc.from("organization_members").insert({ organization_id: A, user_id: data.user.id, module_access: {} }));
+    return { id: data.user.id, email };
+  };
+  /** A request row carrying a pending self-service link, as the server stores it. */
+  const pending = async (who, ageS = 0) => {
+    const token = randomBytes(32).toString("base64url");
+    const issued = new Date(Date.now() - ageS * 1000).toISOString();
+    ok(await svc.from(T).insert({ email_hash: sha(who.email), ip: `${run}-link`, user_id: who.id, link_hash: sha(token), link_issued_at: issued }));
+    return sha(token);
+  };
+  try {
+    const person = await account("person");
+    await check("asking for a link changes nothing on the account", async () => {
+      const before = await svc.auth.admin.getUserById(person.id);
+      await pending(person);
+      const after = await svc.auth.admin.getUserById(person.id);
+      if (after.data.user.banned_until && new Date(after.data.user.banned_until) > new Date()) throw new Error("banned at request time");
+      if (before.data.user.updated_at !== after.data.user.updated_at) throw new Error("account changed at request time");
+    });
+    await check("begin: an expired link is 'expired' and leaves the account alone", async () => {
+      const h = await pending(person, 2 * 3600);
+      const r = await begin(svc, h);
+      ok(r);
+      if (r.data !== "expired") throw new Error(JSON.stringify(r.data));
+      const claim = await svc.from("invite_claims").select("id").eq("user_id", person.id);
+      if (claim.data.length !== 0) throw new Error("claim written for an expired link");
+    });
+    await check("begin: an address that changed since the request is 'invalid'", async () => {
+      const token = randomBytes(32).toString("base64url");
+      ok(await svc.from(T).insert({ email_hash: sha(`old-${person.email}`), ip: `${run}-link`, user_id: person.id, link_hash: sha(token), link_issued_at: new Date().toISOString() }));
+      const r = await begin(svc, sha(token));
+      ok(r);
+      if (r.data !== "invalid") throw new Error(JSON.stringify(r.data));
+    });
+    await check("begin: locks the account and turns the hash into an ordinary claim link; other pending links die", async () => {
+      const other = await pending(person);
+      const h = await pending(person);
+      const r = await begin(svc, h);
+      ok(r);
+      if (r.data !== "ok") throw new Error(JSON.stringify(r.data));
+      const claim = await svc.from("invite_claims").select("organization_id, link_hash, enrolled_at, created_by").eq("user_id", person.id).single();
+      ok(claim);
+      if (claim.data.link_hash !== h || claim.data.organization_id !== A || claim.data.enrolled_at !== null || claim.data.created_by !== null) throw new Error(JSON.stringify(claim.data));
+      const user = await svc.auth.admin.getUserById(person.id);
+      if (!user.data.user.banned_until || new Date(user.data.user.banned_until) <= new Date()) throw new Error("not banned after begin");
+      const again = await begin(svc, h);
+      if (again.data !== "invalid") throw new Error(`second begin: ${JSON.stringify(again.data)}`);
+      const otherNow = await begin(svc, other);
+      if (otherNow.data !== "invalid") throw new Error(`other link: ${JSON.stringify(otherNow.data)}`);
+      const left = await svc.from(T).select("id").eq("user_id", person.id).not("link_hash", "is", null);
+      if (left.data.length !== 0) throw new Error(`${left.data.length} pending links left`);
+    });
+    await check("begin: a pending claim (an admin's link outstanding) is 'invalid'", async () => {
+      const h = await pending(person);
+      const r = await begin(svc, h);
+      if (r.data !== "invalid") throw new Error(JSON.stringify(r.data));
+    });
+
+    const admin = await account("admin");
+    ok(await svc.from("platform_admins").insert({ user_id: admin.id }));
+    await check("begin: never a platform administrator's account", async () => {
+      const h = await pending(admin);
+      const r = await begin(svc, h);
+      ok(r);
+      if (r.data !== "invalid") throw new Error(JSON.stringify(r.data));
+      const user = await svc.auth.admin.getUserById(admin.id);
+      if (user.data.user.banned_until && new Date(user.data.user.banned_until) > new Date()) throw new Error("platform admin banned");
+    });
+  } finally {
+    await svc.from("platform_admins").delete().in("user_id", made);
+    for (const id of made) await svc.auth.admin.deleteUser(id);
+    await cleanup();
+  }
 }
 
 // D5: RLS honours revocation at once. An access token stays valid for up to an

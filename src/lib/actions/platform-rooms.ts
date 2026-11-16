@@ -15,7 +15,7 @@ import { cleanName, isUuid, roomVerdict } from "@/lib/shell/choices";
 import { writeActiveRoomCookie } from "@/lib/shell/cookie-options";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { normalizeEmail, validateInvite } from "@/lib/team/invite";
-import type { EmailOutcome } from "@/lib/team/email-note";
+import { linkForBrowser, type EmailOutcome } from "@/lib/team/email-note";
 import { inviteAuditPayload, takeoverNotice } from "@/lib/team/invite-notice";
 import type { Organization } from "@/types/database";
 
@@ -27,7 +27,8 @@ import type { Organization } from "@/types/database";
 // Audit rows go to the touched room through recordPlatformAuditEvent (an
 // archived room is outside the client insert policy), with the changed fields
 // as before/after; never a link, a token or an email. The owner's link is also
-// emailed to the owner's address; that never undoes or fails the invite.
+// emailed to the owner's address; that never undoes or fails the invite, and
+// when email is set up the link is not returned to the browser at all.
 
 export type RoomField = "name" | "timezone" | "ownerEmail" | "ownerName";
 
@@ -38,8 +39,10 @@ export type CreateRoomResult = {
   /** Set once the room exists; everything below is about what followed. */
   roomId?: string;
   roomName?: string;
-  /** The owner's one-time link, shown once; never stored, logged or audited. */
+  /** The owner's one-time link, shown once and only when email is not set up; never stored, logged or audited. */
   inviteLink?: string;
+  /** The owner's membership, once invited: "Send again" and "Show link" act on it (src/lib/actions/platform-links.ts). */
+  ownerMemberId?: string;
   /** For an existing account: what happened to it and where else it lives. */
   notice?: string;
   /** The room exists but its owner could not be invited: the reason. */
@@ -163,11 +166,14 @@ export async function createRoom(_p: unknown, form: FormData): Promise<CreateRoo
     result.ownerError = errorMessage(codeOf(e, "invite_failed"));
     return result;
   }
-  result.inviteLink = outcome.inviteLink;
+  result.ownerMemberId = outcome.memberId;
   const notice = takeoverNotice(outcome);
   if (notice) result.notice = notice;
   const mail = await emailLink({ kind: "invite", to: owner.email, inviterName: s.profile.full_name, roomName: created.name, link: outcome.inviteLink });
   Object.assign(result, mail);
+  // Emailed, or meant to be and failed: the link stays on the server.
+  const link = linkForBrowser(outcome.inviteLink, mail);
+  if (link) result.inviteLink = link;
   const inviteAudit = await auditSaved({
     organizationId: created.id,
     entityType: "member",

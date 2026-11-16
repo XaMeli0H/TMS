@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { CenteredCard } from "@/components/shell/centered-card";
 import { homePath } from "@/lib/auth/home";
@@ -11,6 +12,8 @@ export const metadata: Metadata = { title: "Sign in · TMS" };
 const NOTICES: Record<string, string> = {
   link_invalid: "This link is invalid or has expired. Ask your admin for a new one.",
   link_failed: "This link could not be used. Ask your admin for a new one.",
+  reset_invalid: "This link is invalid or has expired. Ask for a new one with Forgot password.",
+  reset_failed: "This link could not be used right now. Try again in a moment.",
 };
 const OUTAGE = "We could not check your session right now. You can still try to sign in.";
 
@@ -35,6 +38,12 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   return (
     <CenteredCard title="Sign in">
       <LoginForm next={next} notice={notice} />
+      {/* After the form, so the keyboard order stays email, password, Sign in. */}
+      <p className="m-0 text-center">
+        <Link href="/login/forgot" className="text-secondary text-muted underline underline-offset-2 hover:text-text">
+          Forgot password?
+        </Link>
+      </p>
     </CenteredCard>
   );
 }

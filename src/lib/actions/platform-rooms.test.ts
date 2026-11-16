@@ -168,7 +168,10 @@ describe("createRoom", () => {
     invite.mockResolvedValue(outcome);
     sendEmail.mockResolvedValue({ sent: true });
     const res = await createRoom(undefined, newRoom({ owner_email: "dana@example.com", owner_name: "Dana Kowal" }));
-    expect(res).toMatchObject({ inviteLink: outcome.inviteLink, emailSent: true, emailTo: "dana@example.com" });
+    expect(res).toMatchObject({ ownerMemberId: outcome.memberId, emailSent: true, emailTo: "dana@example.com" });
+    // Emailed: the link never reaches the browser.
+    expect(res.inviteLink).toBeUndefined();
+    expect(JSON.stringify(res)).not.toContain("token_hash");
     const msg = sendEmail.mock.calls[0][0] as { to: string; subject: string; text: string };
     expect(msg).toMatchObject({ to: "dana@example.com", subject: "Pat Platform invited you to South Haul in TMS" });
     expect(msg.text).toContain(outcome.inviteLink);
@@ -176,11 +179,13 @@ describe("createRoom", () => {
     expect(member.payload).toMatchObject({ email_sent: true });
   });
 
-  it("a failed email keeps the room, the owner and the link", async () => {
+  it("a failed email keeps the room and the owner; the link stays on the server", async () => {
     invite.mockResolvedValue(outcome);
     sendEmail.mockResolvedValue({ sent: false, reason: "refused" });
     const res = await createRoom(undefined, newRoom({ owner_email: "dana@example.com", owner_name: "Dana Kowal" }));
-    expect(res).toMatchObject({ inviteLink: outcome.inviteLink, emailSent: false, emailError: "We could not email the link. Copy it and pass it on." });
+    expect(res).toMatchObject({ ownerMemberId: outcome.memberId, emailSent: false, emailFailed: true, emailTo: "dana@example.com" });
+    expect(res.inviteLink).toBeUndefined();
+    expect(JSON.stringify(res)).not.toContain("token_hash");
     expect(res.ownerError).toBeUndefined();
   });
 
