@@ -29,7 +29,7 @@ These values are part of the design, not tuning. The reason for each is given so
 | Email provider | On | Password sign-in uses it. (With the provider off, password sign-in fails.) |
 | Confirm email | On | An address must be confirmed before password sign-in. |
 | Secure email change (double confirmation) | On | Without an email service, whoever holds a one-time link is signed in as that account; this stops a signed-in session from moving the account to another address without both mailboxes. |
-| Secure password change | On | Changing a password needs a recent sign-in. |
+| Secure password change | On | Changing a password needs a recent sign-in (24 hours). Without an email service no reauthentication code can be delivered, so Settings › Profile tells an older session to sign out and in again before changing the password. |
 | Minimum password length | 10 | The app's own rule; both must agree. |
 | Email OTP length | 10 (the maximum) | The server mints a one-time code and verifies it at once; nobody types it. The default of 6 digits could be guessed through the public Auth endpoint. |
 | Email OTP expiry | 20 seconds | Two Auth requests (mint, verify), each capped by Auth's 10-second request limit. The default of one hour would leave a guessable code alive for an hour. |
@@ -134,7 +134,7 @@ Read-only calls only. Do these against the real account before relying on the li
 So that nobody expects it in production:
 
 - **No email service.** Invite and reset links are shown once to the admin who made them and passed on by hand. Whoever holds a link is that account until the person sets a password.
-- **No self-service password reset.** A platform administrator issues a new link ("Reset access" on the team screen).
+- **No self-service password reset.** A forgotten password needs a new link from a platform administrator ("Reset access" on the team screen). A signed-in user can change their own password in Settings › Profile with the current one; a session older than 24 hours is asked to sign out and in again first (section 2, "Secure password change").
 - **No two-factor sign-in.** MFA enrolment stays off (section 2).
 - **Fuel card and toll imports and IFTA** are not built: truck expenses (fuel, tolls) are entered by hand. Load documents (with the driver upload link), accounting (invoices, payments and truck expenses), reports, safety, maintenance, the Planner board and payroll (weekly driver settlements) are.
 - **Planner** is read only in this version: drivers are assigned on the load card; no drag and drop, no team hierarchy, no driver time off.

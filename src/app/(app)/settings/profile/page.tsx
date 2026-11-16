@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { signOut } from "@/lib/actions/auth";
 import { requireSession } from "@/lib/auth/guards";
-import { ProfileForm, ThemePicker } from "./profile-controls";
+import { PasswordForm, ProfileForm, ThemePicker } from "./profile-controls";
 
 export const metadata: Metadata = { title: "Settings · TMS" };
 
@@ -23,6 +23,9 @@ export default async function ProfilePage() {
       <div className="flex max-w-[480px] flex-col">
         <Section title="Profile">
           <ProfileForm fullName={s.profile.full_name} email={s.email} />
+        </Section>
+        <Section title="Password">
+          <PasswordForm email={s.email} />
         </Section>
         <Section title="Theme">
           <ThemePicker value={s.profile.theme} />

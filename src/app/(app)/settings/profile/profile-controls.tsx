@@ -9,9 +9,11 @@ import { Spinner } from "@/components/ui/spinner";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { useFormAction } from "@/components/ui/use-form-action";
 import { errorCode } from "@/lib/actions/action-error";
+import { changePassword, type ChangePasswordState } from "@/lib/actions/auth";
 import { setTheme, updateProfile } from "@/lib/actions/shell";
 import { errorMessage } from "@/lib/errors/messages";
 import type { RefusalOptions } from "@/lib/forms/refusal";
+import { MIN_PASSWORD } from "@/lib/auth/password";
 import { parseThemeChoice, type ThemeChoice } from "@/lib/theme/theme";
 
 /** The action's answer, plus the posted name after a failed save (React resets the form after its action). */
@@ -43,6 +45,49 @@ export function ProfileForm({ fullName, email }: { fullName: string; email: stri
         {state?.saved ? (
           <span role="status" className="text-secondary text-ok">
             Saved
+          </span>
+        ) : null}
+      </div>
+    </form>
+  );
+}
+
+/** A refused guard (signed out meanwhile): the sentence on the form. No password is ever kept in state. */
+const PASSWORD_REFUSAL: RefusalOptions<ChangePasswordState> = {
+  refused: (code) => ({ error: errorMessage(code) }),
+};
+
+/**
+ * Current, new and repeated password. React clears the fields after every
+ * answer, so a typed password never outlives the request; the server checks
+ * the current one and answers with sentences only.
+ */
+export function PasswordForm({ email }: { email: string }) {
+  const [state, action] = useFormAction<ChangePasswordState>(changePassword, undefined, PASSWORD_REFUSAL);
+  const errors = state?.fieldErrors;
+  return (
+    <form action={action} className="flex flex-col gap-3">
+      {/* Lets a password manager file the new password under the right account. */}
+      <input type="hidden" name="username" autoComplete="username" value={email} readOnly />
+      {state?.error ? (
+        <p role="alert" className="m-0 rounded-control bg-pill-bg px-2.5 py-2 text-pill-fg">
+          {state.error}
+        </p>
+      ) : null}
+      <Field label="Current password" name="current_password" error={errors?.current}>
+        <Input name="current_password" type="password" autoComplete="current-password" required />
+      </Field>
+      <Field label="New password" name="password" error={errors?.password} hint={`At least ${MIN_PASSWORD} characters. Very long passwords are not accepted.`}>
+        <Input name="password" type="password" autoComplete="new-password" required minLength={MIN_PASSWORD} />
+      </Field>
+      <Field label="Confirm new password" name="confirm" error={errors?.confirm}>
+        <Input name="confirm" type="password" autoComplete="new-password" required minLength={MIN_PASSWORD} />
+      </Field>
+      <div className="flex items-center gap-3">
+        <SubmitButton>Change password</SubmitButton>
+        {state?.changed ? (
+          <span role="status" className="text-secondary text-ok">
+            Password changed.
           </span>
         ) : null}
       </div>

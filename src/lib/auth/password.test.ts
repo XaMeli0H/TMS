@@ -1,4 +1,26 @@
-import { passwordProblem } from "./password";
+import { changePasswordProblems, ENTER_CURRENT, MISMATCH, passwordProblem, SAME_PASSWORD } from "./password";
+
+describe("changePasswordProblems", () => {
+  const current = "old-password-1";
+  const next = "new-password-2";
+  it("passes a filled current password and a valid, matching, different new one", () => {
+    expect(changePasswordProblems(current, next, next)).toBeNull();
+  });
+  it("asks for the current password before anything reaches the server", () => {
+    expect(changePasswordProblems("", next, next)).toEqual({ current: ENTER_CURRENT });
+  });
+  it("puts a short or long new password on the new field, and a mismatch on the confirmation", () => {
+    expect(changePasswordProblems(current, "short", "short")).toEqual({ password: "Use at least 10 characters." });
+    expect(changePasswordProblems(current, "a".repeat(73), "a".repeat(73))).toEqual({ password: "This password is too long." });
+    expect(changePasswordProblems(current, next, `${next}x`)).toEqual({ confirm: MISMATCH });
+  });
+  it("refuses the current password as the new one", () => {
+    expect(changePasswordProblems(current, current, current)).toEqual({ password: SAME_PASSWORD });
+  });
+  it("reports every field at once", () => {
+    expect(changePasswordProblems("", "short", "short")).toEqual({ current: ENTER_CURRENT, password: "Use at least 10 characters." });
+  });
+});
 
 describe("passwordProblem", () => {
   it("accepts 10 to 72 bytes that match", () => {

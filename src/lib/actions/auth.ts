@@ -5,19 +5,21 @@ import { redirect } from "next/navigation";
 import { ActionError } from "@/lib/actions/action-error";
 import { COOKIE } from "@/lib/auth/cookies";
 import { homePath } from "@/lib/auth/home";
-import { hasFreshLinkSession } from "@/lib/auth/guards";
-import { passwordProblem } from "@/lib/auth/password";
+import { hasFreshLinkSession, requireSession } from "@/lib/auth/guards";
+import { changePasswordProblems, passwordProblem, SAME_PASSWORD, WRONG_CURRENT, type PasswordFields } from "@/lib/auth/password";
 import { safeNextPath } from "@/lib/auth/safe-next";
 import { getSessionContext } from "@/lib/auth/session";
 import { bindInviteSession, finishInviteLink, inviteEnroll, inviteEnrollCheck, LINK_TOKEN_RE, prepareInviteLink } from "@/lib/platform/invites";
 import { clearLoginFailures, clientIp, emailKey, releaseLoginAttempt, reserveLoginAttempt, type LoginKey } from "@/lib/platform/login-limit";
 import { isAuthOutage } from "@/lib/supabase/auth-outage";
+import { createDetachedClient } from "@/lib/supabase/detached";
 import { createClient } from "@/lib/supabase/server";
 import { secondsUntilFinish } from "@/lib/team/link-timing";
 import { parseThemeChoice } from "@/lib/theme/theme";
 
 // Sign-in, sign-out, the invite/recovery link and the first password. These
-// run without a guard (see ALLOW in src/lib/qa/action-guards.test.ts). Form
+// run without a guard (see ALLOW in src/lib/qa/action-guards.test.ts);
+// changePassword, a personal setting, runs under requireSession. Form
 // state never carries a password back to the browser, and nothing here logs one.
 
 type FormState = { error?: string } | undefined;
@@ -213,4 +215,99 @@ export async function setInitialPassword(_prev: FormState, form: FormData): Prom
   }
   const session = await getSessionContext();
   redirect(session ? homePath(session) : "/login");
+}
+
+/** The change-password form's answer. Never carries a password back. */
+export type ChangePasswordState = { error?: string; fieldErrors?: PasswordFields; changed?: boolean } | undefined;
+
+const REAUTH = "Sign out, sign in again, then change the password.";
+const CHANGE_FAILED = "We could not change your password. Try again.";
+const CHECK_DOWN = "We could not check your password right now. Try again in a moment.";
+
+/**
+ * Asks Auth whether `password` is the account's password, through a detached
+ * client (no cookies), so the caller's own session stays as it is. The session
+ * this check creates is signed out at once.
+ */
+async function checkPassword(email: string, password: string, userId: string): Promise<"ok" | "wrong" | "throttled" | "unavailable"> {
+  const probe = createDetachedClient();
+  const { data, error } = await probe.auth.signInWithPassword({ email, password });
+  if (data.session) {
+    const { error: outError } = await probe.auth.signOut({ scope: "local" });
+    if (outError) console.error("[auth] could not end the password-check session:", outError.status ?? "", outError.code ?? "");
+  }
+  if (error || !data.user) {
+    if (error?.status === 429) return "throttled";
+    if (isAuthOutage(error)) {
+      console.error("[auth] password check unavailable:", error?.status ?? "", error?.code ?? "");
+      return "unavailable";
+    }
+    return "wrong";
+  }
+  // The email came from this session, so this is the same account; anything else is not trusted.
+  if (data.user.id !== userId) {
+    console.error("[auth] password check answered for another account");
+    return "unavailable";
+  }
+  return "ok";
+}
+
+/**
+ * Settings › Profile: the signed-in user's own password, after the current one
+ * is checked on the server. A personal setting (AGENTS.md): requireSession, no
+ * audit row. Wrong current passwords count in the sign-in limiter under the
+ * same key as the sign-in form (the account's email and the visitor's IP), so
+ * this form guesses no faster than that one. Other sessions of the user end;
+ * this one stays.
+ */
+export async function changePassword(_prev: ChangePasswordState, form: FormData): Promise<ChangePasswordState> {
+  const s = await requireSession();
+  const current = field(form, "current_password");
+  const password = field(form, "password");
+  const problems = changePasswordProblems(current, password, field(form, "confirm"));
+  if (problems) return { fieldErrors: problems };
+  if (!s.email) return { error: CHANGE_FAILED };
+
+  // The same reservation as signIn: a wrong current password stays as a recorded failure.
+  const key: LoginKey = { emailHash: emailKey(s.email), ip: clientIp(await headers()) };
+  let attemptId: string;
+  try {
+    const reservation = await reserveLoginAttempt(key);
+    if (!reservation.ok) return { error: TOO_MANY };
+    attemptId = reservation.id;
+  } catch (e) {
+    // Fail closed, as signIn does.
+    console.error("[auth]", e instanceof Error ? e.message : e);
+    return { error: CHECK_DOWN };
+  }
+
+  let verdict: Awaited<ReturnType<typeof checkPassword>>;
+  try {
+    verdict = await checkPassword(s.email, current, s.userId);
+  } catch (e) {
+    await releaseLoginAttempt(attemptId);
+    throw e;
+  }
+  if (verdict === "wrong") return { fieldErrors: { current: WRONG_CURRENT } };
+  if (verdict !== "ok") {
+    // Not a credential check: the attempt is given back.
+    await releaseLoginAttempt(attemptId);
+    return { error: verdict === "throttled" ? TOO_MANY : CHECK_DOWN };
+  }
+  await clearLoginFailures(key);
+
+  const supabase = await createClient();
+  const { error } = await supabase.auth.updateUser({ password });
+  if (error) {
+    console.error("[auth] change password failed:", error.code ?? error.status);
+    // "Secure password change": a session older than 24 hours needs a reauthentication nonce, and there is no email to send one.
+    if (error.code === "reauthentication_needed" || error.code === "reauthentication_not_valid" || error.code === "reauth_nonce_missing") return { error: REAUTH };
+    if (error.code === "weak_password") return { fieldErrors: { password: "Choose a stronger password." } };
+    if (error.code === "same_password") return { fieldErrors: { password: SAME_PASSWORD } };
+    return { error: CHANGE_FAILED };
+  }
+  // Every other browser signed in as this user is signed out; this one stays.
+  const { error: othersError } = await supabase.auth.signOut({ scope: "others" });
+  if (othersError) console.error("[auth] could not end the other sessions:", othersError.status ?? "", othersError.code ?? "");
+  return { changed: true };
 }

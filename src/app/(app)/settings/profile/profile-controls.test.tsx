@@ -1,10 +1,12 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 
 vi.mock("@/lib/actions/shell", () => ({ updateProfile: vi.fn(), setTheme: vi.fn() }));
+vi.mock("@/lib/actions/auth", () => ({ changePassword: vi.fn() }));
 vi.mock("next/navigation", () => ({ unstable_rethrow: vi.fn() }));
 
+import { changePassword } from "@/lib/actions/auth";
 import { updateProfile } from "@/lib/actions/shell";
-import { ProfileForm } from "./profile-controls";
+import { PasswordForm, ProfileForm } from "./profile-controls";
 
 describe("ProfileForm", () => {
   it("shows the new name when the server re-renders it with new props", () => {
@@ -34,5 +36,67 @@ describe("ProfileForm", () => {
     await saveAs("Robert Carter");
     expect(screen.getByRole("alert")).toHaveTextContent("We could not save your name. Try again.");
     expect(screen.getByLabelText("Full name")).toHaveValue("Robert Carter");
+  });
+});
+
+describe("PasswordForm", () => {
+  async function submit(current: string, next: string, confirm: string) {
+    render(<PasswordForm email="b@example.com" />);
+    fireEvent.change(screen.getByLabelText("Current password"), { target: { value: current } });
+    fireEvent.change(screen.getByLabelText("New password"), { target: { value: next } });
+    fireEvent.change(screen.getByLabelText("Confirm new password"), { target: { value: confirm } });
+    await act(async () => {
+      fireEvent.submit(screen.getByRole("button", { name: "Change password" }).closest("form")!);
+    });
+  }
+
+  it("asks the browser for the right autocomplete on each field", () => {
+    render(<PasswordForm email="b@example.com" />);
+    expect(screen.getByLabelText("Current password")).toHaveAttribute("autocomplete", "current-password");
+    expect(screen.getByLabelText("New password")).toHaveAttribute("autocomplete", "new-password");
+    expect(screen.getByLabelText("Confirm new password")).toHaveAttribute("autocomplete", "new-password");
+  });
+
+  it("posts the three fields and shows a wrong current password under that field", async () => {
+    vi.mocked(changePassword).mockResolvedValueOnce({ fieldErrors: { current: "The current password is not right." } });
+    await submit("old-password-1", "new-password-2", "new-password-2");
+    const posted = vi.mocked(changePassword).mock.calls.at(-1)![1];
+    expect([posted.get("current_password"), posted.get("password"), posted.get("confirm")]).toEqual(["old-password-1", "new-password-2", "new-password-2"]);
+    expect(screen.getByLabelText("Current password")).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByLabelText("Current password")).toHaveAccessibleDescription("The current password is not right.");
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("shows a mismatch under the confirmation", async () => {
+    vi.mocked(changePassword).mockResolvedValueOnce({ fieldErrors: { confirm: "The passwords do not match." } });
+    await submit("old-password-1", "new-password-2", "new-password-3");
+    expect(screen.getByLabelText("Confirm new password")).toHaveAccessibleDescription("The passwords do not match.");
+  });
+
+  it("shows a too-short new password under the new field", async () => {
+    vi.mocked(changePassword).mockResolvedValueOnce({ fieldErrors: { password: "Use at least 10 characters." } });
+    await submit("old-password-1", "short", "short");
+    expect(screen.getByLabelText("New password")).toHaveAccessibleDescription(/Use at least 10 characters\./);
+  });
+
+  it("a form-level refusal (session too old) shows as an alert", async () => {
+    vi.mocked(changePassword).mockResolvedValueOnce({ error: "Sign out, sign in again, then change the password." });
+    await submit("old-password-1", "new-password-2", "new-password-2");
+    expect(screen.getByRole("alert")).toHaveTextContent("Sign out, sign in again, then change the password.");
+  });
+
+  it("a signed-out submit shows the sentence instead of the error page", async () => {
+    vi.mocked(changePassword).mockRejectedValueOnce(Object.assign(new Error("x"), { digest: "unauthenticated" }));
+    await submit("old-password-1", "new-password-2", "new-password-2");
+    expect(screen.getByRole("alert")).toHaveTextContent("Your session has ended. Sign in again.");
+  });
+
+  it("success says so and clears every field", async () => {
+    vi.mocked(changePassword).mockResolvedValueOnce({ changed: true });
+    await submit("old-password-1", "new-password-2", "new-password-2");
+    expect(screen.getByRole("status")).toHaveTextContent("Password changed.");
+    expect(screen.getByLabelText("Current password")).toHaveValue("");
+    expect(screen.getByLabelText("New password")).toHaveValue("");
+    expect(screen.getByLabelText("Confirm new password")).toHaveValue("");
   });
 });

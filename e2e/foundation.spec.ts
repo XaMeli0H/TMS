@@ -281,6 +281,58 @@ test.describe("team", () => {
   });
 });
 
+test.describe("password", () => {
+  test("a member changes their own password on the profile: wrong current refused, other browsers signed out, old password refused, new one works", async ({ page, browser }) => {
+    test.slow();
+    test.setTimeout(240_000);
+    // A fresh member, so no seeded account's password changes under another spec.
+    await signIn(page, "owner");
+    const email = uniqueEmail("pwchange");
+    const name = `Pw Change ${unique("pc").slice(-4)}`;
+    const link = await inviteWithViewOnLoads(page, email, name);
+    const person = await freshPage(browser);
+    const first = `${unique("pw")}-First`;
+    await walkInviteLink(person, link, first);
+    // A second browser of the same person, signed in before the change.
+    const other = await freshPage(browser);
+    await signInWith(other, email, first);
+
+    const health = watchPage(person);
+    await person.goto(PROFILE);
+    const form = person.locator("form").filter({ has: person.getByRole("button", { name: "Change password" }) });
+    const second = `${unique("pw")}-Second`;
+
+    // A wrong current password: said under that field, nothing changes.
+    await form.getByLabel("Current password").fill(`${unique("pw")}-Wrong`);
+    await form.getByLabel("New password").fill(second);
+    await form.getByLabel("Confirm new password").fill(second);
+    await form.getByRole("button", { name: "Change password" }).click();
+    await expect(alertWith(form, "The current password is not right.")).toBeVisible();
+
+    await form.getByLabel("Current password").fill(first);
+    await form.getByLabel("New password").fill(second);
+    await form.getByLabel("Confirm new password").fill(second);
+    await form.getByRole("button", { name: "Change password" }).click();
+    await expect(form.getByRole("status")).toHaveText("Password changed.");
+    await expect(form.getByLabel("Current password")).toHaveValue("");
+    // This browser stays signed in.
+    await person.reload();
+    await expect(person).toHaveURL(new RegExp(`${PROFILE}$`));
+    health.expectClean();
+
+    // The other browser was signed out.
+    await other.goto(PROFILE);
+    await other.waitForURL((u) => u.pathname === "/login");
+    await other.context().close();
+
+    await signOut(person);
+    await expectSignInRefused(person, email, first);
+    await signInWith(person, email, second);
+    await expect(person).toHaveURL(homeFor(memberStanding({ loads: "view" })));
+    await person.context().close();
+  });
+});
+
 type Page = import("@playwright/test").Page;
 
 /** The platform admin's "New room" dialog with an owner; returns the owner's one-time link. */
