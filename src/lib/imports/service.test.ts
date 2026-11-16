@@ -4,7 +4,7 @@ import { insertRecord, setArchived, updateRecord } from "@/lib/masterdata/mutate
 import type { ImportRun } from "@/types/database";
 import { ORG, trailer, V1 } from "./fixtures/records";
 import { planImport, type StoredRecord } from "./match";
-import { applyPlan, undoRun } from "./service";
+import { applyPlan, choosesAny, undoRun } from "./service";
 import { buildTable } from "./table";
 
 // The apply and the undo of Import against mocked writes (the forms' own
@@ -17,6 +17,7 @@ const events: string[] = [];
 const saved: SnapshotRow[][] = [];
 let stored: SnapshotRow[] = [];
 let states: { id: string; updated_at: string; archived_at: string | null }[] = [];
+let inUse = new Set<string>();
 
 vi.mock("@/lib/documents/imports", () => ({
   saveSnapshots: vi.fn(async (_org: string, rows: SnapshotRow[]) => {
@@ -24,6 +25,7 @@ vi.mock("@/lib/documents/imports", () => ({
     saved.push(rows.map((r) => ({ ...r })));
   }),
   readSnapshots: vi.fn(async () => stored),
+  readRecordsInUse: vi.fn(async (_org: string, _section: string, ids: string[]) => new Set(ids.filter((id) => inUse.has(id)))),
   downloadImportFile: vi.fn(),
 }));
 vi.mock("./records", () => ({ readRecordStates: vi.fn(async () => states), readSectionRecords: vi.fn() }));
@@ -43,6 +45,7 @@ beforeEach(() => {
   insert.mockReset();
   update.mockReset();
   archive.mockReset();
+  inUse = new Set();
 });
 
 function planOf(rows: unknown[][], records: StoredRecord[]) {
@@ -81,18 +84,19 @@ describe("applyPlan", () => {
     });
 
     const rows = await applyPlan(ctx, "trailers", RUN, plan, records, new Set([2, 3, 4, 5, 7]));
+    // FL-10: each row says what it was; only the unticked writable row is "not chosen".
     expect(rows.map((r) => [r.row, r.outcome, r.record])).toEqual([
       [2, "created", "T-900"],
       [3, "filled", "T-501"],
-      [4, "skipped", "T-502"],
-      [5, "skipped", "T-501x"],
-      [6, "skipped", "T-901"],
-      [7, "skipped", "T-502"],
+      [4, "conflict", "T-502"],
+      [5, "error", "T-501x"],
+      [6, "not_chosen", "T-901"],
+      [7, "conflict", "T-502"],
     ]);
     // Rows 4 and 7 repeat T-502: both are conflicts, so only rows 2 and 3 are written.
-    expect(rows[2].reason).toBe("Another row of the file has the same unit number.");
-    expect(rows[3].reason).toMatch(/^Type: /);
-    expect(rows[4].reason).toBe("Not chosen");
+    expect(rows[2].reason).toBe("Another row of this file has the same unit number (row 7).");
+    expect(rows[3].reason).toBe("Type: Use one of: Dry van, Reefer, Flatbed, Other.");
+    expect(rows[4].reason).toBeNull();
     expect(events).toEqual(["snapshots:2=pending,3=pending", "insert", "update:T-501", "snapshots:2=written,3=written"]);
 
     const [before, after] = saved;
@@ -108,6 +112,16 @@ describe("applyPlan", () => {
     // Every write is marked with the run, and the update writes only the filled field at the version read.
     expect(insert.mock.calls[0][3]?.audit).toEqual({ source: "import", import_run_id: RUN });
     expect(update.mock.calls[0].slice(2, 5)).toEqual([t501.id, V1, { plate_number: "AB 1234" }]);
+  });
+
+  it("FL-10: an Already there row is Already there, ticked or not; nothing chosen writes nothing", async () => {
+    const p = planOf([["T-501", "", "", "Wabash"], ["T-903", "", "", ""]], [t501, t502]);
+    expect(p.rows.map((r) => r.label)).toEqual(["same", "new"]);
+    const rows = await applyPlan(ctx, "trailers", RUN, p, records, new Set([2]));
+    expect(rows.map((r) => r.outcome)).toEqual(["same", "not_chosen"]);
+    expect(choosesAny(p, new Set())).toBe(false);
+    expect(choosesAny(p, new Set([2]))).toBe(false);
+    expect(choosesAny(p, new Set([3]))).toBe(true);
   });
 
   it("a write refused by the database or changed meanwhile fails alone", async () => {
@@ -162,7 +176,7 @@ describe("undoRun", () => {
     archive.mockResolvedValue({ ok: true, id: NEW_ID });
     update.mockResolvedValue({ ok: true, id: filled });
     const done = await undoRun(ctx, { ...run, result_rows: [...run.result_rows, { row: 4, outcome: "updated", record: "T-777", record_id: touched, reason: null }] });
-    expect(done).toEqual({ restored: 1, archived: 1, changed_since: ["T-777"], failed: [] });
+    expect(done).toEqual({ restored: 1, archived: 1, changed_since: ["T-777"], failed: [], in_use: [] });
     expect(archive.mock.calls[0].slice(2, 4)).toEqual([NEW_ID, true]);
     expect(archive.mock.calls[0][4]?.audit).toEqual({ source: "import_undo", import_run_id: RUN });
     expect(update.mock.calls[0].slice(2, 5)).toEqual([filled, AFTER, { plate_number: null }]);
@@ -173,10 +187,18 @@ describe("undoRun", () => {
     ]);
   });
 
-  it("a record on an active load is not archived and is named", async () => {
+  it("FL-11: a created record in use now (held by a driver, named by a load) is not archived and is named", async () => {
+    stored = [snap({ id: "s1" })];
+    states = [{ id: NEW_ID, updated_at: AFTER, archived_at: null }];
+    inUse = new Set([NEW_ID]);
+    expect(await undoRun(ctx, run)).toEqual({ restored: 0, archived: 0, changed_since: [], failed: [], in_use: ["T-900"] });
+    expect(archive).not.toHaveBeenCalled();
+  });
+
+  it("a record the database refuses to archive (on an active load) counts as in use", async () => {
     stored = [snap({ id: "s1" })];
     states = [{ id: NEW_ID, updated_at: AFTER, archived_at: null }];
     archive.mockResolvedValue({ ok: false, state: { error: "trailer_on_active_load" } });
-    expect(await undoRun(ctx, run)).toEqual({ restored: 0, archived: 0, changed_since: [], failed: ["T-900"] });
+    expect(await undoRun(ctx, run)).toEqual({ restored: 0, archived: 0, changed_since: [], failed: [], in_use: ["T-900"] });
   });
 });

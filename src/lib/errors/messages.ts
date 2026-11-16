@@ -299,6 +299,13 @@ const MESSAGES: Record<string, string> = {
   import_run_gone: "This upload is no longer open. Upload the file again.",
   import_already_applied: "This upload was already applied. See the import history.",
   import_undo_closed: "Undo is open for 30 days after an import.",
+  import_file_empty: "The file is empty.",
+  import_no_rows: "The file has no rows.",
+  import_nothing_chosen: "Choose at least one row.",
+  import_already_undone: "This upload was already undone.",
+  import_two_digit_year: "Use a 4-digit year, for example 01/15/2031.",
+  import_date_range: "Use a date from 1900 to 50 years from today.",
+  import_formula_no_value: "This cell holds a formula without a saved value. Type the value.",
   // ── end Imports ──
   // ── QuickBooks file (migration 0022, src/lib/accounting/qbo.ts) ──
   qbo_item_name_too_long: "Keep the name under 100 characters.",

@@ -21,7 +21,9 @@ describe("planImportUpload", () => {
     expect(planImportUpload({ name: "trucks.xls", size: 10 })).toEqual({ ok: false, code: "import_file_type" });
     expect(planImportUpload({ name: "scan.pdf", size: 10 })).toEqual({ ok: false, code: "import_file_type" });
     expect(planImportUpload({ name: "", size: 10 })).toEqual({ ok: false, code: "required" });
-    expect(planImportUpload({ name: "a.csv", size: "0" })).toEqual({ ok: false, code: "required" });
+    expect(planImportUpload({ name: "a.csv", size: "x" })).toEqual({ ok: false, code: "required" });
+    // FL-7: a 0-byte file is named as empty, not as a missing file.
+    expect(planImportUpload({ name: "a.csv", size: "0" })).toEqual({ ok: false, code: "import_file_empty" });
     expect(planImportUpload({ name: "a.csv", size: 5 * 1024 * 1024 + 1 })).toEqual({ ok: false, code: "import_file_too_large" });
     expect(planImportUpload({ name: "a.csv", size: 5 * 1024 * 1024 })).toMatchObject({ ok: true });
   });

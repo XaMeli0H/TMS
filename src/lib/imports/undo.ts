@@ -3,7 +3,9 @@
 // changed fields back from its snapshot. A record changed after the import
 // (its updated_at is no longer the one the import left) is not touched and is
 // named, and so is one archived since (a filled record) or already archived
-// (a created one).
+// (a created one). A created record that is in use now (a driver holds the
+// unit, a load or a stop names it: what the Archive button would refuse or
+// silently release) is not archived either and is named "in use now" (FL-11).
 
 /** The days an import can be undone (the design: 30). */
 export const UNDO_DAYS = 30;
@@ -31,6 +33,7 @@ export type UndoStep =
   | { snapshot: string; recordId: string; kind: "archive" }
   | { snapshot: string; recordId: string; kind: "restore"; values: Record<string, unknown>; expectedUpdatedAt: string }
   | { snapshot: string; recordId: string; kind: "changed_since" }
+  | { snapshot: string; recordId: string; kind: "in_use" }
   | { snapshot: string; recordId: string; kind: "nothing" };
 
 /**
@@ -58,8 +61,12 @@ export function undoOpen(appliedAt: string | null, now: Date): boolean {
   return Number.isFinite(t) && now.getTime() - t <= UNDO_DAYS * 86_400_000;
 }
 
-/** The step for each written snapshot not undone yet; `current` holds the records as they are now (missing: gone). */
-export function planUndo(snapshots: readonly UndoSnapshot[], current: ReadonlyMap<string, CurrentRecord>): UndoStep[] {
+/**
+ * The step for each written snapshot not undone yet; `current` holds the
+ * records as they are now (missing: gone); `inUse` the created records that
+ * something uses now.
+ */
+export function planUndo(snapshots: readonly UndoSnapshot[], current: ReadonlyMap<string, CurrentRecord>, inUse: ReadonlySet<string> = new Set()): UndoStep[] {
   const steps: UndoStep[] = [];
   for (const s of snapshots) {
     if (s.state !== "written" || s.record_id === null || s.undo_state !== null) continue;
@@ -70,7 +77,7 @@ export function planUndo(snapshots: readonly UndoSnapshot[], current: ReadonlyMa
       continue;
     }
     if (s.action === "created") {
-      steps.push(now.archived_at === null ? { ...base, kind: "archive" } : { ...base, kind: "nothing" });
+      steps.push(now.archived_at !== null ? { ...base, kind: "nothing" } : inUse.has(s.record_id) ? { ...base, kind: "in_use" } : { ...base, kind: "archive" });
       continue;
     }
     if (now.archived_at !== null || !s.before) {

@@ -21,10 +21,10 @@ import { todayIn } from "@/lib/format/datetime";
 import type { FormState } from "@/lib/masterdata/form";
 import type { CellEdits } from "@/lib/imports/match";
 import { importModule, importSectionsFor, isImportSection, SECTION_PATHS, type ImportSection } from "@/lib/imports/sections";
-import { applyPlan, loadRunTable, planTable, undoRun } from "@/lib/imports/service";
+import { applyPlan, choosesAny, loadRunTable, planTable, undoRun } from "@/lib/imports/service";
 import { undoOpen } from "@/lib/imports/undo";
 import { importObjectPath, planImportUpload } from "@/lib/imports/upload";
-import { countOutcomes, previewView, type PreviewView } from "@/lib/imports/view";
+import { countOutcomes, previewView, WRITTEN_OUTCOMES, type PreviewView } from "@/lib/imports/view";
 import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
 import type { ImportResultCounts, ImportResultRow, ImportRun, ImportUndoResult } from "@/types/database";
@@ -162,7 +162,12 @@ export async function previewImport(gate: string, form: FormData): Promise<Previ
 
 export type ApplyState = { error?: string; result?: { counts: ImportResultCounts; rows: ImportResultRow[]; section: ImportSection } };
 
-/** Step 3: `run_id`, `rows` (chosen row numbers, JSON) and `edits` (JSON). Writes the chosen rows. */
+/**
+ * Step 3: `run_id`, `rows` (chosen row numbers, JSON) and `edits` (JSON).
+ * Writes the chosen rows. A choice that writes nothing (no row ticked, or
+ * only rows that are already there) is refused before the run is claimed:
+ * "import_nothing_chosen", the run stays open and History shows nothing.
+ */
 export async function applyImport(section: string, form: FormData): Promise<ApplyState> {
   const s = await assertModule(importModule(section), "edit");
   if (roomChanged(s, form)) return { error: "room_changed" };
@@ -178,8 +183,10 @@ export async function applyImport(section: string, form: FormData): Promise<Appl
     if (!loaded.ok) return { error: loaded.code };
     if (loaded.table.section !== sec) return { error: "import_run_gone" };
     const { plan, records } = await planTable(ctx, loaded.table, todayIn(s.timezone), postedEdits(form));
+    const chosen = postedRows(form);
+    if (!choosesAny(plan, chosen)) return { error: "import_nothing_chosen" };
     if (!(await claimImportApply(organizationId, run.id, sec))) return { error: "import_already_applied" };
-    rows = await applyPlan(ctx, sec, run.id, plan, records, postedRows(form));
+    rows = await applyPlan(ctx, sec, run.id, plan, records, chosen);
   } catch (e) {
     console.error("[imports] apply failed:", e instanceof Error ? e.message : e);
     return { error: "save_failed" };
@@ -189,7 +196,7 @@ export async function applyImport(section: string, form: FormData): Promise<Appl
   revalidatePath(SECTION_PATHS[sec]);
   revalidatePath("/import/runs");
 
-  const written = rows.filter((r) => r.record_id && r.outcome !== "skipped" && r.outcome !== "failed");
+  const written = rows.filter((r) => r.record_id && WRITTEN_OUTCOMES.includes(r.outcome));
   try {
     await auditRun(organizationId, sec, run.id, "import.applied", {
       section: sec,
@@ -204,9 +211,19 @@ export async function applyImport(section: string, form: FormData): Promise<Appl
   return { result: { counts, rows, section: sec } };
 }
 
-export type UndoState = FormState & { done?: ImportUndoResult };
+export type UndoState = FormState & { done?: ImportUndoResult; alreadyUndone?: boolean };
 
-/** History's Undo: `run_id` and the room. Within 30 days of the apply, once. */
+/** The run was undone meanwhile: History's row is stale and refreshes. */
+function alreadyUndone(): UndoState {
+  revalidatePath("/import/runs");
+  return { error: "import_already_undone", alreadyUndone: true };
+}
+
+/**
+ * History's Undo: `run_id` and the room. Within 30 days of the apply, once.
+ * A run undone meanwhile (another tab, another person) is
+ * "import_already_undone", and the page refreshes to show it.
+ */
 export async function undoImport(section: string, _prev: UndoState, form: FormData): Promise<UndoState> {
   const s = await assertModule(importModule(section), "edit");
   if (roomChanged(s, form)) return { error: "room_changed" };
@@ -214,9 +231,15 @@ export async function undoImport(section: string, _prev: UndoState, form: FormDa
   const sec = importModule(section);
   const runId = text(form, "run_id").toLowerCase();
   const run = isUuid(runId) ? await getImportRun(organizationId, runId) : null;
-  if (!run || run.section !== sec || run.status !== "applied") return { error: "import_run_gone" };
+  if (!run || run.section !== sec) return { error: "import_run_gone" };
+  if (run.status === "undone") return alreadyUndone();
+  if (run.status !== "applied") return { error: "import_run_gone" };
   if (!undoOpen(run.applied_at, new Date())) return { error: "import_undo_closed" };
-  if (!(await claimImportUndo(organizationId, run.id, s.userId))) return { error: "import_run_gone" };
+  if (!(await claimImportUndo(organizationId, run.id, s.userId))) {
+    // Lost the claim: another undo took it first.
+    const now = await getImportRun(organizationId, run.id);
+    return now?.status === "undone" ? alreadyUndone() : { error: "import_run_gone" };
+  }
 
   const ctx = { supabase: await createClient(), organizationId };
   let done: ImportUndoResult;
@@ -224,8 +247,10 @@ export async function undoImport(section: string, _prev: UndoState, form: FormDa
     done = await undoRun(ctx, { ...run, section: sec });
   } catch (e) {
     console.error("[imports] undo failed:", e instanceof Error ? e.message : e);
-    done = { restored: 0, archived: 0, changed_since: [], failed: ["the rest of this upload"] };
+    done = { restored: 0, archived: 0, changed_since: [], failed: ["the rest of this upload"], in_use: [] };
   }
+  // Who undid it, as History names them ("Undone by Ana Ruiz · …"): the name at the time, as created_by_name.
+  done = { ...done, by_name: s.profile.full_name.slice(0, 200) };
   await finishImportUndo(organizationId, run.id, done);
   revalidatePath(SECTION_PATHS[sec]);
   revalidatePath("/import/runs");
@@ -235,6 +260,7 @@ export async function undoImport(section: string, _prev: UndoState, form: FormDa
       restored: done.restored,
       archived: done.archived,
       changed_since: done.changed_since.length,
+      in_use: done.in_use?.length ?? 0,
       failed: done.failed.length,
     });
   } catch {

@@ -78,16 +78,12 @@ describe("the file's layout", () => {
     expect(ws.getCell(3, notesCol.indexOf("Notes")).value).toBe("=SUM(A1) is text");
   });
 
-  it("an empty section still gives headers and prepared rows", async () => {
-    const { table, plan } = await (async () => {
-      const read = await readImportFile("xlsx", new Uint8Array(await buildSectionWorkbook("drivers", [])));
-      if (!read.ok) throw new Error(read.code);
-      const built = buildTable(read.grid);
-      if (!built.ok) throw new Error(built.code);
-      return { table: built.table, plan: planImport(built.table, [], TODAY) };
-    })();
-    expect(table.rows).toEqual([]);
-    expect(plan.rows).toEqual([]);
+  it("an empty section still gives headers and prepared rows; uploaded as it is, it has no rows", async () => {
+    const read = await readImportFile("xlsx", new Uint8Array(await buildSectionWorkbook("drivers", [])));
+    if (!read.ok) throw new Error(read.code);
+    expect(read.grid.rows[0]).toContain("Driver number");
+    expect(read.grid.rows.length).toBeGreaterThanOrEqual(2 + EMPTY_ROWS);
+    expect(buildTable(read.grid)).toEqual({ ok: false, code: "import_no_rows" });
   });
 });
 
@@ -99,6 +95,27 @@ describe("reading files", () => {
     expect(rawCellOf({ richText: [{ text: "Volvo " }, { text: "VNL" }] })).toBe("Volvo VNL");
     expect(rawCellOf({ text: "ray@example.com", hyperlink: "mailto:ray@example.com" })).toBe("ray@example.com");
     expect(rawCellOf(undefined)).toBeNull();
+  });
+
+  it("FL-5: a formula without a saved result stays a formula, and its row says so", async () => {
+    expect(rawCellOf({ formula: "B2*2" })).toEqual({ formula: "B2*2" });
+    expect(rawCellOf({ sharedFormula: "C2", result: undefined })).toEqual({ formula: "C2" });
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("Trucks");
+    ws.addRow(["Unit number", "Make"]);
+    ws.addRow(["1031", ""]);
+    ws.getCell("B2").value = { formula: "UPPER(\"volvo\")" } as ExcelJS.CellFormulaValue;
+    const read = await readImportFile("xlsx", new Uint8Array(await wb.xlsx.writeBuffer()));
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    const built = buildTable(read.grid, "trucks");
+    const plan = built.ok ? planImport(built.table, [], TODAY) : null;
+    expect(plan?.rows[0]).toMatchObject({ label: "error", errors: [{ field: "make", code: "import_formula_no_value" }] });
+  });
+
+  it("FL-7: a 0-byte file is empty", async () => {
+    expect(await readImportFile("csv", new Uint8Array())).toEqual({ ok: false, code: "import_file_empty" });
+    expect(await readImportFile("xlsx", new Uint8Array())).toEqual({ ok: false, code: "import_file_empty" });
   });
 
   it("reads a workbook someone made by hand: first sheet, no marker, formulas not evaluated", async () => {

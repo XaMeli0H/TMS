@@ -60,7 +60,11 @@ export async function buildSectionWorkbook(section: ImportSection, records: read
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-/** One exceljs cell value as a RawCell: formulas as their saved result, rich text and links as their text. */
+/**
+ * One exceljs cell value as a RawCell: formulas as their saved result (a
+ * formula the file saved no result for stays a formula, so the row says so
+ * instead of reading it as empty), rich text and links as their text.
+ */
 export function rawCellOf(v: unknown): RawCell {
   if (v === null || v === undefined) return null;
   if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") return v;
@@ -68,14 +72,17 @@ export function rawCellOf(v: unknown): RawCell {
   if (typeof v === "object") {
     const o = v as Record<string, unknown>;
     if ("error" in o && typeof o.error === "string") return { error: o.error };
-    if ("formula" in o || "sharedFormula" in o) return rawCellOf(o.result);
+    if ("formula" in o || "sharedFormula" in o) {
+      if (o.result === undefined || o.result === null) return { formula: String(o.formula ?? o.sharedFormula ?? "") };
+      return rawCellOf(o.result);
+    }
     if (Array.isArray(o.richText)) return (o.richText as { text?: unknown }[]).map((t) => String(t.text ?? "")).join("");
     if ("text" in o) return rawCellOf(o.text);
   }
   return null;
 }
 
-export type ReadResult = { ok: true; grid: FileGrid } | { ok: false; code: "import_file_unreadable" | "import_too_many_rows" | "import_empty" };
+export type ReadResult = { ok: true; grid: FileGrid } | { ok: false; code: "import_file_unreadable" | "import_too_many_rows" | "import_empty" | "import_file_empty" };
 
 /** The marker sheet's section, when it is a valid one of this version. */
 function markerOf(wb: ExcelJS.Workbook): ImportSection | null {
@@ -124,6 +131,7 @@ async function readXlsx(bytes: Uint8Array): Promise<ReadResult> {
 
 /** An uploaded file as rows of cells: `kind` is what its name said (xlsx or csv); the bytes decide whether it really is one. */
 export async function readImportFile(kind: "xlsx" | "csv", bytes: Uint8Array): Promise<ReadResult> {
+  if (bytes.length === 0) return { ok: false, code: "import_file_empty" };
   const zip = bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
   if (kind === "xlsx") return zip ? readXlsx(bytes) : { ok: false, code: "import_file_unreadable" };
   if (zip) return { ok: false, code: "import_file_unreadable" };

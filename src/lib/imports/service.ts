@@ -3,15 +3,15 @@ import { randomUUID } from "node:crypto";
 import { errorMessage } from "@/lib/errors/messages";
 import { insertRecord, setArchived, updateRecord, type MutationCtx, type WriteOptions } from "@/lib/masterdata/mutate";
 import type { FormState } from "@/lib/masterdata/form";
-import { downloadImportFile, readSnapshots, saveSnapshots, type SnapshotRow } from "@/lib/documents/imports";
-import type { ImportResultRow, ImportRun, ImportUndoResult } from "@/types/database";
+import { downloadImportFile, readRecordsInUse, readSnapshots, saveSnapshots, type SnapshotRow } from "@/lib/documents/imports";
+import type { ImportOutcome, ImportResultRow, ImportRun, ImportUndoResult } from "@/types/database";
 import { SECTION_DEFS } from "./fields";
 import { conflictText, planImport, type CellEdits, type Plan, type PlannedRow, type StoredRecord } from "./match";
 import { readRecordStates, readSectionRecords } from "./records";
 import type { ImportSection } from "./sections";
 import { buildTable, MAX_FILE_BYTES, type ImportTable } from "./table";
 import { planUndo, type UndoStep } from "./undo";
-import { labelText } from "./view";
+import { cellErrorMessage, labelText } from "./view";
 import { readImportFile } from "./workbook";
 
 // The work of Import (Phase 12) behind the actions' guards
@@ -54,25 +54,31 @@ const BATCH = 100;
 
 const WRITABLE = new Set(["new", "fill", "update"]);
 
+/** Whether a person's choice of rows writes anything: at least one chosen row is New, Will fill or Will update. */
+export function choosesAny(plan: Plan, chosen: ReadonlySet<number>): boolean {
+  return plan.rows.some((r) => chosen.has(r.rowNumber) && WRITABLE.has(r.label));
+}
+
 /**
  * Writes the chosen rows of `plan` (row numbers in `chosen`) and returns a
- * result for every row of the file. Rows not chosen, already there, in
- * conflict or with errors are skipped with their reason. A failed row never
- * stops the others. `runId` marks every audit row of a record ("source":
- * "import").
+ * result for every row of the file: a row in conflict, with errors or
+ * already there says so with its reason whether it was ticked or not; only a
+ * writable row the person left unticked is "not chosen" (FL-10). A failed row
+ * never stops the others. `runId` marks every audit row of a record
+ * ("source": "import").
  */
 export async function applyPlan(ctx: MutationCtx, section: ImportSection, runId: string, plan: Plan, records: ReadonlyMap<string, StoredRecord>, chosen: ReadonlySet<number>): Promise<ImportResultRow[]> {
   const def = SECTION_DEFS[section];
   const results = new Map<number, ImportResultRow>();
-  const skip = (r: PlannedRow, reason: string) => results.set(r.rowNumber, { row: r.rowNumber, outcome: "skipped", record: r.record, record_id: r.recordId, reason });
+  const skip = (r: PlannedRow, outcome: ImportOutcome, reason: string | null) => results.set(r.rowNumber, { row: r.rowNumber, outcome, record: r.record, record_id: r.recordId, reason });
 
   const toWrite: PlannedRow[] = [];
   for (const r of plan.rows) {
-    if (!chosen.has(r.rowNumber)) skip(r, "Not chosen");
-    else if (r.label === "conflict") skip(r, r.conflict ? conflictText(r.conflict) : "Conflict");
-    else if (r.label === "error") skip(r, r.errors.map((e) => `${def.fields.find((f) => f.key === e.field)?.label ?? e.field}: ${errorMessage(e.code)}`).join(" "));
-    else if (r.label === "same") skip(r, "Already there");
-    else if (!WRITABLE.has(r.label) || !r.values) skip(r, "Nothing to write");
+    if (r.label === "conflict") skip(r, "conflict", r.conflict ? conflictText(r.conflict) : null);
+    else if (r.label === "error") skip(r, "error", r.errors.map((e) => `${def.fields.find((f) => f.key === e.field)?.label ?? e.field}: ${cellErrorMessage(section, e.field, e.code)}`).join(" "));
+    else if (r.label === "same") skip(r, "same", r.kept.length > 0 ? `Kept: ${r.kept.map((k) => def.fields.find((f) => f.key === k)?.label ?? k).join(", ")}` : null);
+    else if (!chosen.has(r.rowNumber)) skip(r, "not_chosen", null);
+    else if (!WRITABLE.has(r.label) || !r.values) skip(r, "same", null);
     else if (r.label !== "new" && !(r.recordId && records.has(r.recordId))) {
       // No "before" to keep, so no write (undo could not put it back).
       results.set(r.rowNumber, { row: r.rowNumber, outcome: "failed", record: r.record, record_id: r.recordId, reason: errorMessage("save_failed") });
@@ -131,7 +137,7 @@ export async function applyPlan(ctx: MutationCtx, section: ImportSection, runId:
       } else if (result.ok) {
         // updateRecord found nothing to change (the record already had the values).
         snap.state = "failed";
-        results.set(r.rowNumber, { row: r.rowNumber, outcome: "skipped", record: r.record, record_id: r.recordId, reason: "Already there" });
+        results.set(r.rowNumber, { row: r.rowNumber, outcome: "same", record: r.record, record_id: r.recordId, reason: null });
       } else {
         const reason = result.state.error === "stale_record" ? "Someone changed this record meanwhile. Upload the file again." : failureText(section, result.state);
         results.set(r.rowNumber, { row: r.rowNumber, outcome: "failed", record: r.record, record_id: r.recordId, reason });
@@ -151,16 +157,19 @@ function snapshotOf(keys: readonly string[], row: StoredRecord | undefined): Rec
 /**
  * Undoes run `run`: archives the records it created and gives the filled and
  * updated ones their changed fields back, through the forms' write path;
- * records changed since are left as they are and named.
+ * records changed since, and created records in use now (FL-11), are left as
+ * they are and named.
  */
 export async function undoRun(ctx: MutationCtx, run: ImportRun & { section: ImportSection }): Promise<ImportUndoResult> {
   const def = SECTION_DEFS[run.section];
   const snaps = await readSnapshots(ctx.organizationId, run.id);
   const ids = [...new Set(snaps.filter((s) => s.record_id).map((s) => s.record_id!))];
+  const created = [...new Set(snaps.filter((s) => s.record_id && s.action === "created" && s.state === "written" && s.undo_state === null).map((s) => s.record_id!))];
   const states = await readRecordStates(ctx, run.section, ids);
-  const steps = planUndo(snaps, new Map(states.map((s) => [s.id, s])));
+  const inUse = created.length > 0 ? await readRecordsInUse(ctx.organizationId, run.section, created) : new Set<string>();
+  const steps = planUndo(snaps, new Map(states.map((s) => [s.id, s])), inUse);
   const names = new Map(run.result_rows.filter((r) => r.record_id).map((r) => [r.record_id!, r.record]));
-  const result: ImportUndoResult = { restored: 0, archived: 0, changed_since: [], failed: [] };
+  const result: ImportUndoResult = { restored: 0, archived: 0, changed_since: [], failed: [], in_use: [] };
   const byId = new Map(snaps.map((s) => [s.id, s]));
   const audit = { source: "import_undo", import_run_id: run.id };
   const now = new Date().toISOString();
@@ -171,21 +180,25 @@ export async function undoRun(ctx: MutationCtx, run: ImportRun & { section: Impo
     const name = names.get(step.recordId) ?? step.recordId;
     const done = await undoStep(ctx, def.table, step, audit);
     if (done === "changed_since") result.changed_since.push(name);
+    else if (done === "in_use") result.in_use!.push(name);
     else if (done === "failed") result.failed.push(name);
     else if (done === "archived") result.archived++;
     else if (done === "restored") result.restored++;
-    if (done !== "nothing") touched.push({ ...snap, undo_state: done, undone_at: now });
+    // A record left because it is in use keeps no undo state of its own (the run's result names it).
+    if (done !== "nothing" && done !== "in_use") touched.push({ ...snap, undo_state: done, undone_at: now });
   }
   await saveSnapshots(ctx.organizationId, touched);
   return result;
 }
 
-async function undoStep(ctx: MutationCtx, table: (typeof SECTION_DEFS)[ImportSection]["table"], step: UndoStep, audit: Record<string, unknown>): Promise<"archived" | "restored" | "changed_since" | "failed" | "nothing"> {
-  if (step.kind === "changed_since" || step.kind === "nothing") return step.kind;
+async function undoStep(ctx: MutationCtx, table: (typeof SECTION_DEFS)[ImportSection]["table"], step: UndoStep, audit: Record<string, unknown>): Promise<"archived" | "restored" | "changed_since" | "in_use" | "failed" | "nothing"> {
+  if (step.kind === "changed_since" || step.kind === "nothing" || step.kind === "in_use") return step.kind;
   try {
     if (step.kind === "archive") {
       const r = await setArchived(ctx, table, step.recordId, true, { audit });
-      return r.ok || r.state.error === "audit_failed" ? "archived" : "failed";
+      if (r.ok || r.state.error === "audit_failed") return "archived";
+      // The database's own refusal (a load took the unit after the check): in use, as the check would have said.
+      return r.state.error?.endsWith("_on_active_load") ? "in_use" : "failed";
     }
     const r = await updateRecord(ctx, table, step.recordId, step.expectedUpdatedAt, step.values, { audit });
     if (r.ok || r.state.error === "audit_failed") return "restored";

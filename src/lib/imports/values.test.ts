@@ -1,5 +1,5 @@
 import { OWNERSHIP_OPTIONS } from "@/lib/trucks/model";
-import { cellText, coerceCell, matchOption, numberText, parseNumber, serialToIso, stateCode, toBool, toCents, toIsoDate, toMiles, zipText } from "./values";
+import { cellText, coerceCell, importDateMax, matchOption, numberText, paymentTermsDays, parseNumber, serialToIso, stateCode, toBool, toCents, toIsoDate, toMiles, zipText } from "./values";
 
 describe("numbers, money and miles", () => {
   it("reads grouped and plain numbers, not sloppy ones", () => {
@@ -38,17 +38,39 @@ describe("numbers, money and miles", () => {
 });
 
 describe("dates", () => {
-  it("reads US, ISO, two-digit years, spreadsheet dates and serial numbers", () => {
+  it("reads US, ISO, spreadsheet dates and serial numbers of real number cells", () => {
     expect(toIsoDate("03/15/2027")).toBe("2027-03-15");
     expect(toIsoDate("3/5/2027")).toBe("2027-03-05");
     expect(toIsoDate("3-5-2027")).toBe("2027-03-05");
     expect(toIsoDate("2027-03-15")).toBe("2027-03-15");
     expect(toIsoDate("2027-03-15T00:00:00Z")).toBe("2027-03-15");
-    expect(toIsoDate("3/15/27")).toBe("2027-03-15");
-    expect(toIsoDate("3/15/45")).toBe("1945-03-15");
     expect(toIsoDate(new Date(Date.UTC(2027, 2, 15)))).toBe("2027-03-15");
     expect(toIsoDate(46461)).toBe("2027-03-15");
-    expect(toIsoDate("46461")).toBe("2027-03-15");
+  });
+
+  it("FL-1: a two-digit year is refused, never given a century", () => {
+    expect(toIsoDate("3/15/27")).toBeNull();
+    expect(toIsoDate("01/15/31")).toBeNull();
+    expect(coerceCell("01/15/31", "date")).toEqual({ error: "import_two_digit_year" });
+    expect(coerceCell("1/15/99 10:00 AM", "date")).toEqual({ error: "import_two_digit_year" });
+    expect(coerceCell("01/15/2031", "date")).toEqual({ value: "2031-01-15" });
+  });
+
+  it("FL-1: dates before 1900 or more than 50 years ahead are cell errors", () => {
+    const today = "2026-11-17";
+    expect(importDateMax(today)).toBe("2076-11-17");
+    expect(importDateMax("2028-02-29")).toBe("2078-02-28");
+    expect(coerceCell("12/31/1899", "date", undefined, today)).toEqual({ error: "import_date_range" });
+    expect(coerceCell("01/01/1900", "date", undefined, today)).toEqual({ value: "1900-01-01" });
+    expect(coerceCell("11/17/2076", "date", undefined, today)).toEqual({ value: "2076-11-17" });
+    expect(coerceCell("11/18/2076", "date", undefined, today)).toEqual({ error: "import_date_range" });
+    expect(coerceCell(new Date(Date.UTC(2131, 0, 15)), "date", undefined, today)).toEqual({ error: "import_date_range" });
+  });
+
+  it("digits alone in text are not a serial day: only a real number cell is", () => {
+    expect(toIsoDate("46461")).toBeNull();
+    expect(coerceCell("45678", "date")).toEqual({ error: "invalid_date" });
+    expect(coerceCell(45678, "date")).toEqual({ value: "2025-01-21" });
   });
 
   it("refuses days that do not exist and other text", () => {
@@ -116,6 +138,27 @@ describe("coerceCell", () => {
     expect(coerceCell("maybe", "bool")).toEqual({ error: "invalid" });
     expect(coerceCell({ error: "#N/A" }, "text")).toEqual({ error: "invalid" });
     expect(coerceCell(new Date(Date.UTC(2020, 0, 1)), "vin")).toEqual({ error: "invalid" });
+    expect(coerceCell({ formula: "A1*2" }, "text")).toEqual({ error: "import_formula_no_value" });
+  });
+
+  it("FL-14: payment terms as people write them", () => {
+    for (const [raw, days] of [
+      ["Net 30", "30"],
+      ["net30", "30"],
+      ["NET 15", "15"],
+      ["30 days", "30"],
+      ["Net 45 days", "45"],
+      ["30", "30"],
+      [30, "30"],
+      ["Due on receipt", "0"],
+      ["Due upon receipt", "0"],
+      ["COD", "0"],
+      ["c.o.d.", "0"],
+    ] as const) {
+      expect([raw, paymentTermsDays(raw)]).toEqual([raw, days]);
+      expect(coerceCell(raw, "terms")).toEqual({ value: days });
+    }
+    expect(coerceCell("thirty", "terms")).toEqual({ value: "thirty" });
   });
 
   it("prints any cell for messages and editing", () => {
@@ -123,5 +166,6 @@ describe("coerceCell", () => {
     expect(cellText(true)).toBe("Yes");
     expect(cellText({ error: "#REF!" })).toBe("#REF!");
     expect(cellText(null)).toBe("");
+    expect(cellText({ formula: "A1*2" })).toBe("=A1*2");
   });
 });

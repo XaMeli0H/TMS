@@ -9,12 +9,13 @@ import { US_STATES } from "@/lib/format/us";
 /**
  * One cell as the readers give it: text (CSV, text cells), a number, a
  * boolean, a date (exceljs gives a date-formatted cell as a Date at UTC
- * midnight), empty, or a spreadsheet error such as #N/A.
+ * midnight), empty, a spreadsheet error such as #N/A, or a formula whose
+ * result the file did not save (`formula`: its text, never evaluated).
  */
-export type RawCell = string | number | boolean | Date | null | { error: string };
+export type RawCell = string | number | boolean | Date | null | { error: string } | { formula: string };
 
 /** What the import of a field is: decides how a cell becomes the form's string. */
-export type ValueKind = "code" | "text" | "vin" | "int" | "decimal" | "miles" | "date" | "enum" | "state" | "phone" | "email" | "zip" | "bool" | "tags" | "docket";
+export type ValueKind = "code" | "text" | "vin" | "int" | "decimal" | "miles" | "date" | "enum" | "state" | "phone" | "email" | "zip" | "bool" | "tags" | "docket" | "terms";
 
 export type Coerced = { value: string } | { error: string };
 
@@ -39,6 +40,7 @@ export function cellText(c: RawCell): string {
   if (typeof c === "number") return numberText(c);
   if (typeof c === "boolean") return c ? "Yes" : "No";
   if (c instanceof Date) return Number.isNaN(c.getTime()) ? "" : `${pad(c.getUTCMonth() + 1)}/${pad(c.getUTCDate())}/${c.getUTCFullYear()}`;
+  if ("formula" in c) return `=${c.formula}`;
   return c.error;
 }
 
@@ -75,40 +77,75 @@ const EXCEL_EPOCH_MS = Date.UTC(1899, 11, 30);
 const DAY_MS = 86_400_000;
 
 function isoOf(y: number, m: number, d: number): string | null {
-  if (y < 1900 || y > 2200 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  if (y < 1000 || y > 9999 || m < 1 || m > 12 || d < 1 || d > 31) return null;
   const t = new Date(Date.UTC(y, m - 1, d));
   if (t.getUTCFullYear() !== y || t.getUTCMonth() !== m - 1 || t.getUTCDate() !== d) return null;
   return `${pad(y, 4)}-${pad(m)}-${pad(d)}`;
 }
 
-/** A spreadsheet serial day number (45000 is 2023-03-15) as an ISO date; null outside 1900–2200 or for a fraction-only time. */
+/** A spreadsheet serial day number (45000 is 2023-03-15) as an ISO date; null for a fraction-only time or past year 9999. */
 export function serialToIso(n: number): string | null {
-  if (!Number.isFinite(n) || n < 61) return null;
+  if (!Number.isFinite(n) || n < 61 || n > 2_958_465) return null;
   const t = new Date(EXCEL_EPOCH_MS + Math.floor(n) * DAY_MS);
   return isoOf(t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate());
 }
 
+/** A time after the date ("2027-03-15T00:00:00Z", "3/15/2027 10:30 PM") is ignored. */
+const stripTime = (s: string) => s.trim().replace(/[ T]\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?\s*([ap]m|z|[+-]\d{2}:?\d{2})?$/i, "");
+
+/** Text written with a two-digit year ("01/15/31"): refused, never given a century (FL-1). */
+export function hasTwoDigitYear(c: RawCell): boolean {
+  return typeof c === "string" && /^\d{1,2}[/.-]\d{1,2}[/.-]\d{2}$/.test(stripTime(c));
+}
+
 /**
- * A calendar date: a Date (read at UTC, as the spreadsheet stored it), a serial
- * number, or text as MM/DD/YYYY, M/D/YY (00–29 is 20xx, 30–99 is 19xx, as
- * Excel reads it), MM-DD-YYYY or YYYY-MM-DD (a time after the date is
- * ignored). Null for anything else, and for a day that does not exist.
+ * A calendar date: a Date (read at UTC, as the spreadsheet stored it), a
+ * number (only a real spreadsheet number or date cell: its serial day), or
+ * text as MM/DD/YYYY, MM-DD-YYYY or YYYY-MM-DD (a time after the date is
+ * ignored). Null for anything else: a two-digit year (01/15/31 could be 1931
+ * or 2031, and an expiry or a birth date must not be guessed), digits alone
+ * in text (a CSV has no date cells, so "45678" is not read as a serial day),
+ * and a day that does not exist.
  */
 export function toIsoDate(c: RawCell): string | null {
   if (c instanceof Date) return Number.isNaN(c.getTime()) ? null : isoOf(c.getUTCFullYear(), c.getUTCMonth() + 1, c.getUTCDate());
   if (typeof c === "number") return serialToIso(c);
   if (typeof c !== "string") return null;
-  const s = c.trim().replace(/[ T]\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?\s*([ap]m|z|[+-]\d{2}:?\d{2})?$/i, "");
+  const s = stripTime(c);
   let m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s);
   if (m) return isoOf(Number(m[1]), Number(m[2]), Number(m[3]));
-  m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2})$/.exec(s);
-  if (m) {
-    let y = Number(m[3]);
-    if (m[3].length === 2) y += y < 30 ? 2000 : 1900;
-    return isoOf(y, Number(m[1]), Number(m[2]));
-  }
-  if (/^\d+(\.\d+)?$/.test(s)) return serialToIso(Number(s));
+  m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(s);
+  if (m) return isoOf(Number(m[3]), Number(m[1]), Number(m[2]));
   return null;
+}
+
+/** The earliest date a file may hold, and how far ahead (the forms have no range of their own for these dates). */
+export const IMPORT_DATE_MIN = "1900-01-01";
+export const IMPORT_DATE_YEARS_AHEAD = 50;
+
+/** The latest date a file may hold: `today` (YYYY-MM-DD, the room's day) plus 50 years; February 29 becomes the 28th. */
+export function importDateMax(today: string): string {
+  const y = Number(today.slice(0, 4)) + IMPORT_DATE_YEARS_AHEAD;
+  const md = today.slice(5, 10) === "02-29" ? "02-28" : today.slice(5, 10);
+  return `${pad(y, 4)}-${md}`;
+}
+
+// ── Payment terms ──
+
+const ON_RECEIPT = /^(due\s*(up)?on\s*receipt|(up)?on\s*receipt|due\s*at\s*receipt|receipt|c\.?\s*o\.?\s*d\.?|cash\s*on\s*delivery)$/i;
+
+/**
+ * Payment terms as the form's whole number of days: "Net 30", "net30",
+ * "NET 15", "30 days", "Net 45 days", "30" → the days; "Due on receipt" and
+ * "COD" → "0" (the form allows 0). Anything else is returned trimmed for the
+ * form to refuse.
+ */
+export function paymentTermsDays(c: RawCell): string {
+  if (typeof c === "number") return numberText(c);
+  const s = cellText(c).trim();
+  if (ON_RECEIPT.test(s)) return "0";
+  const m = /^(?:net\s*-?\s*)?(\d{1,4})(?:\s*days?)?$/i.exec(s);
+  return m ? String(Number(m[1])) : s;
 }
 
 // ── Choices ──
@@ -161,18 +198,26 @@ export function zipText(c: RawCell): string {
 /**
  * The string the section's form parser reads for a cell of a field of `kind`
  * (`options` for an enum), or an error code from the forms' own list
- * (invalid, invalid_date, invalid_miles). An empty cell is "" (the field is
- * not in the row). Values the form itself checks (lengths, ranges, formats)
- * pass through as text, so the form gives its usual code.
+ * (invalid, invalid_date, invalid_miles) or the import's own
+ * (import_two_digit_year, import_date_range, import_formula_no_value). An
+ * empty cell is "" (the field is not in the row). Values the form itself
+ * checks (lengths, ranges, formats) pass through as text, so the form gives
+ * its usual code. `today` (the room's day) bounds dates: from 1900-01-01 to
+ * 50 years ahead.
  */
-export function coerceCell(c: RawCell, kind: ValueKind, options?: readonly Option[]): Coerced {
-  if (c !== null && typeof c === "object" && !(c instanceof Date)) return { error: "invalid" };
+export function coerceCell(c: RawCell, kind: ValueKind, options?: readonly Option[], today?: string): Coerced {
+  if (c !== null && typeof c === "object" && !(c instanceof Date)) return { error: "formula" in c ? "import_formula_no_value" : "invalid" };
   if (c === null || isBlank(c)) return { value: "" };
   switch (kind) {
     case "date": {
+      if (hasTwoDigitYear(c)) return { error: "import_two_digit_year" };
       const iso = toIsoDate(c);
-      return iso ? { value: iso } : { error: "invalid_date" };
+      if (!iso) return { error: "invalid_date" };
+      if (iso < IMPORT_DATE_MIN || (today !== undefined && iso > importDateMax(today))) return { error: "import_date_range" };
+      return { value: iso };
     }
+    case "terms":
+      return c instanceof Date || typeof c === "boolean" ? { error: "invalid" } : { value: paymentTermsDays(c) };
     case "bool": {
       const b = toBool(c);
       return b === null ? { error: "invalid" } : { value: b ? "true" : "" };

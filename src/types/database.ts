@@ -1262,16 +1262,26 @@ export type ReportTruckCostRow = { truck_id: string; unit_number: string | null;
 import type { ImportSection } from "@/lib/imports/sections";
 
 export type ImportRunStatus = "uploaded" | "previewed" | "applied" | "undone";
-export type ImportOutcome = "created" | "filled" | "updated" | "skipped" | "failed";
+/**
+ * What the apply did with a row. Written: created, filled, updated. Not
+ * written: same (already there), not_chosen (unticked), conflict, error,
+ * failed (the write was refused). "skipped" is what runs applied before
+ * 2026-11-17 stored for every row not written; it is read, never written now.
+ */
+export type ImportOutcome = "created" | "filled" | "updated" | "same" | "not_chosen" | "conflict" | "error" | "failed" | "skipped";
 
 /** One row of the file as the apply left it (import_runs.result_rows). */
 export type ImportResultRow = { row: number; outcome: ImportOutcome; record: string; record_id: string | null; reason: string | null };
 
-/** Counts of an applied run (import_runs.result_counts). */
+/** Counts of an applied run (import_runs.result_counts; older runs have only some keys). */
 export type ImportResultCounts = Record<ImportOutcome, number>;
 
-/** What an undo did (import_runs.undo_result). */
-export type ImportUndoResult = { restored: number; archived: number; changed_since: string[]; failed: string[] };
+/**
+ * What an undo did (import_runs.undo_result). `in_use`: created records left
+ * as they are because something uses them now; `by_name`: who undid it, as
+ * their name was then. Both are missing on runs undone before 2026-11-17.
+ */
+export type ImportUndoResult = { restored: number; archived: number; changed_since: string[]; failed: string[]; in_use?: string[]; by_name?: string };
 
 export type ImportRun = {
   id: string;

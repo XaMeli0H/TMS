@@ -22,7 +22,7 @@ const { store, service } = vi.hoisted(() => ({
   claimImportUndo: vi.fn(),
   finishImportUndo: vi.fn(),
   },
-  service: { loadRunTable: vi.fn(), planTable: vi.fn(), applyPlan: vi.fn(), undoRun: vi.fn() },
+  service: { loadRunTable: vi.fn(), planTable: vi.fn(), applyPlan: vi.fn(), undoRun: vi.fn(), choosesAny: vi.fn() },
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: (p: string) => revalidatePath(p) }));
@@ -64,6 +64,7 @@ beforeEach(() => {
   store.claimImportUndo.mockResolvedValue(true);
   service.loadRunTable.mockResolvedValue({ ok: true, table });
   service.planTable.mockResolvedValue({ plan, records: new Map() });
+  service.choosesAny.mockReturnValue(true);
 });
 
 describe("startImportUpload", () => {
@@ -135,11 +136,11 @@ describe("applyImport", () => {
     store.getImportRun.mockResolvedValue(run());
     service.applyPlan.mockResolvedValue([
       { row: 2, outcome: "created", record: "T-900", record_id: "44444444-4444-4444-8444-444444444444", reason: "New" },
-      { row: 3, outcome: "skipped", record: "T-901", record_id: null, reason: "Not chosen" },
+      { row: 3, outcome: "not_chosen", record: "T-901", record_id: null, reason: null },
     ]);
     const r = await applyImport("trailers", form({ run_id: RUN, rows: "[2, -1, 2.5]" }));
     expect(guarded).toEqual(["trailers:edit"]);
-    expect(r.result?.counts).toEqual({ created: 1, filled: 0, updated: 0, skipped: 1, failed: 0 });
+    expect(r.result?.counts).toEqual({ created: 1, filled: 0, updated: 0, same: 0, not_chosen: 1, conflict: 0, error: 0, failed: 0, skipped: 0 });
     expect([...service.applyPlan.mock.calls[0][5]]).toEqual([2]);
     expect(store.claimImportApply).toHaveBeenCalledWith(ROOM, RUN, "trailers");
     expect(store.finishImportApply).toHaveBeenCalledWith(ROOM, RUN, r.result!.counts, r.result!.rows);
@@ -147,6 +148,17 @@ describe("applyImport", () => {
       expect.objectContaining({ organizationId: ROOM, entityType: "trailer_import", entityId: RUN, action: "import.applied", payload: expect.objectContaining({ record_ids: ["44444444-4444-4444-8444-444444444444"] }) }),
     );
     expect(revalidatePath).toHaveBeenCalledWith("/trailers");
+  });
+
+  it("FL-6: a choice that writes nothing is refused before the run is claimed", async () => {
+    store.getImportRun.mockResolvedValue(run());
+    service.choosesAny.mockReturnValue(false);
+    expect(await applyImport("trailers", form({ run_id: RUN, rows: "[]" }))).toEqual({ error: "import_nothing_chosen" });
+    expect([...service.choosesAny.mock.calls[0][1]]).toEqual([]);
+    expect(store.claimImportApply).not.toHaveBeenCalled();
+    expect(service.applyPlan).not.toHaveBeenCalled();
+    expect(store.finishImportApply).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
   });
 
   it("refuses a run of another section, someone else's run, and a second apply", async () => {
@@ -165,9 +177,11 @@ describe("applyImport", () => {
 describe("undoImport", () => {
   it("anyone with the section's edit right undoes an applied run within 30 days, once", async () => {
     store.getImportRun.mockResolvedValue(run({ status: "applied", created_by: "u2" }));
-    service.undoRun.mockResolvedValue({ restored: 1, archived: 2, changed_since: [], failed: [] });
+    service.undoRun.mockResolvedValue({ restored: 1, archived: 2, changed_since: [], failed: [], in_use: [] });
     const r = await undoImport("trailers", {}, form({ run_id: RUN }));
-    expect(r.done).toEqual({ restored: 1, archived: 2, changed_since: [], failed: [] });
+    // FL-12: the result keeps who undid it.
+    expect(r.done).toEqual({ restored: 1, archived: 2, changed_since: [], failed: [], in_use: [], by_name: "Dana Whitfield" });
+    expect(store.finishImportUndo).toHaveBeenCalledWith(ROOM, RUN, r.done);
     expect(store.claimImportUndo).toHaveBeenCalledWith(ROOM, RUN, "u1");
     expect(audit).toHaveBeenCalledWith(expect.objectContaining({ entityType: "trailer_import", action: "import.undone" }));
   });
@@ -175,10 +189,22 @@ describe("undoImport", () => {
   it("not after 30 days, not twice, not another section's run", async () => {
     store.getImportRun.mockResolvedValue(run({ status: "applied", applied_at: "2020-01-01T00:00:00Z" }));
     expect(await undoImport("trailers", {}, form({ run_id: RUN }))).toEqual({ error: "import_undo_closed" });
-    store.getImportRun.mockResolvedValue(run({ status: "undone" }));
+    store.getImportRun.mockResolvedValue(run({ status: "previewed" }));
     expect(await undoImport("trailers", {}, form({ run_id: RUN }))).toEqual({ error: "import_run_gone" });
     store.getImportRun.mockResolvedValue(run({ status: "applied", section: "trucks" }));
     expect(await undoImport("trailers", {}, form({ run_id: RUN }))).toEqual({ error: "import_run_gone" });
     expect(service.undoRun).not.toHaveBeenCalled();
+  });
+
+  it("FL-9: a run undone meanwhile says so and refreshes History", async () => {
+    store.getImportRun.mockResolvedValue(run({ status: "undone" }));
+    expect(await undoImport("trailers", {}, form({ run_id: RUN }))).toEqual({ error: "import_already_undone", alreadyUndone: true });
+    expect(revalidatePath).toHaveBeenCalledWith("/import/runs");
+    // Lost the claim to another undo between the read and the claim.
+    store.getImportRun.mockResolvedValueOnce(run({ status: "applied" })).mockResolvedValueOnce(run({ status: "undone" }));
+    store.claimImportUndo.mockResolvedValue(false);
+    expect(await undoImport("trailers", {}, form({ run_id: RUN }))).toEqual({ error: "import_already_undone", alreadyUndone: true });
+    expect(service.undoRun).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
   });
 });

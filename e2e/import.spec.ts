@@ -85,7 +85,8 @@ test("trailers: download, preview with New, Will fill and Conflict, apply, undo"
   await expect(preview.locator('tr[data-row="3"]')).toContainText("Will fill 1 field");
   await expect(preview.locator('tr[data-row="3"]')).toContainText("Fills: Plate number");
   await expect(preview.locator('tr[data-row="4"]')).toHaveAttribute("data-label", "conflict");
-  await expect(preview.locator('tr[data-row="4"]')).toContainText("point to different records");
+  // The conflict names the section's own keys and the trailers they belong to.
+  await expect(preview.locator('tr[data-row="4"]')).toContainText(`Unit number ${y} belongs to ${y}; VIN ${vinX} belongs to ${x}.`);
   await expect(preview.getByRole("checkbox", { name: "Write row 4" })).toBeDisabled();
   await expect(preview.getByRole("checkbox", { name: "Write row 4" })).not.toBeChecked();
   await expect(preview.getByRole("checkbox", { name: "Write row 2" })).toBeChecked();
@@ -98,7 +99,11 @@ test("trailers: download, preview with New, Will fill and Conflict, apply, undo"
   await expect(rows(before).filter({ hasText: n })).toHaveCount(0);
   await before.close();
 
-  expect(await apply(page)).toBe("1 created · 1 filled · 1 skipped");
+  // The conflicting row is counted as a conflict, not as "skipped".
+  expect(await apply(page)).toBe("1 created · 1 filled · 1 conflict");
+  const result = page.getByRole("table", { name: "Result" });
+  await expect(result.locator('tr[data-row="4"]')).toHaveAttribute("data-outcome", "conflict");
+  await expect(result.locator('tr[data-row="4"]')).toContainText(`VIN ${vinX} belongs to ${x}`);
   await page.goto(`/trailers?tab=all&q=${n}`);
   await expect(rows(page).filter({ hasText: n })).toHaveCount(1);
   await expect(rows(page).filter({ hasText: n })).toContainText("Flatbed");
@@ -108,7 +113,7 @@ test("trailers: download, preview with New, Will fill and Conflict, apply, undo"
   // History: the upload with its result; Undo archives N and empties X's plate again.
   await page.goto("/import/runs");
   const run = page.locator("tr[data-run]").filter({ hasText: fileName });
-  await expect(run).toContainText("1 created · 1 filled · 1 skipped");
+  await expect(run).toContainText("1 created · 1 filled · 1 conflict");
   await expect(run).toContainText("Trailers");
   await run.getByRole("button", { name: "Undo" }).click();
   await run.getByRole("button", { name: "Undo upload" }).click();

@@ -98,6 +98,9 @@ describe("buildTable", () => {
   it("refuses an empty file and more than 5,000 rows", () => {
     expect(buildTable(grid([]))).toEqual({ ok: false, code: "import_empty" });
     expect(buildTable(grid([["", ""]]))).toEqual({ ok: false, code: "import_empty" });
+    // Headers and nothing under them: no rows, not an all-zero preview.
+    expect(buildTable(grid([["Unit", "Model"]]))).toEqual({ ok: false, code: "import_no_rows" });
+    expect(buildTable(grid([["Unit", "Model"], ["", ""], [" ", ""]]))).toEqual({ ok: false, code: "import_no_rows" });
     const many = [["Unit", "Model"], ...Array.from({ length: MAX_ROWS + 1 }, (_, i) => [`U${i}`, "X"])];
     expect(buildTable(grid(many))).toEqual({ ok: false, code: "import_too_many_rows" });
     expect(buildTable(grid(many.slice(0, MAX_ROWS + 1))).ok).toBe(true);

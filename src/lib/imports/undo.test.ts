@@ -46,6 +46,13 @@ describe("planUndo", () => {
     expect(planUndo([created], new Map([["r1", { id: "r1", updated_at: AFTER, archived_at: "2026-11-16T15:00:00Z" }]]))[0].kind).toBe("nothing");
   });
 
+  it("FL-11: leaves a created record that is in use now; a filled one in use is still put back", () => {
+    const created = snap({ action: "created", before: null, changed_fields: [] });
+    const now = new Map([["r1", { id: "r1", updated_at: AFTER, archived_at: null }]]);
+    expect(planUndo([created], now, new Set(["r1"]))).toEqual([{ snapshot: "s1", recordId: "r1", kind: "in_use" }]);
+    expect(planUndo([snap({})], now, new Set(["r1"]))[0].kind).toBe("restore");
+  });
+
   it("names a record changed since, gone, or archived after a fill, and touches nothing", () => {
     expect(planUndo([snap({})], new Map([["r1", { id: "r1", updated_at: LATER, archived_at: null }]]))[0].kind).toBe("changed_since");
     expect(planUndo([snap({})], new Map())[0].kind).toBe("changed_since");

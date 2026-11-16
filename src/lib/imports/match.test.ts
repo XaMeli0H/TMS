@@ -1,5 +1,5 @@
 import { customer, driver, place, trailer, truck } from "./fixtures/records";
-import { editKey, isPreselected, isSelectable, planImport, type Plan, type PlannedRow, type StoredRecord } from "./match";
+import { conflictText, editKey, isPreselected, isSelectable, planImport, type Plan, type PlannedRow, type StoredRecord } from "./match";
 import type { ImportSection } from "./sections";
 import { buildTable } from "./table";
 import type { RawCell } from "./values";
@@ -65,11 +65,14 @@ describe("trucks", () => {
       [...records, gone, twin1, twin2],
     );
     expect(labels(p)).toEqual(["conflict", "conflict", "conflict", "conflict", "conflict"]);
-    expect(row(p, 2).conflict).toEqual({ code: "keys_disagree", key: null });
+    expect(row(p, 2).conflict).toMatchObject({ code: "keys_disagree", key: null });
+    expect(conflictText(row(p, 2).conflict!)).toBe(`Unit number 1031 belongs to 1031; VIN ${VIN_B} belongs to 1032.`);
     expect(row(p, 3).conflict).toEqual({ code: "archived", key: "unit number" });
-    expect(row(p, 4).conflict).toEqual({ code: "several", key: "unit number" });
-    expect(row(p, 5).conflict).toEqual({ code: "duplicate_in_file", key: "unit number" });
-    expect(row(p, 6).conflict).toEqual({ code: "duplicate_in_file", key: "unit number" });
+    expect(row(p, 4).conflict).toMatchObject({ code: "several", key: "unit number" });
+    expect(conflictText(row(p, 4).conflict!)).toBe("More than one record has this unit number: T-200, T200.");
+    expect(row(p, 5).conflict).toEqual({ code: "duplicate_in_file", key: "unit number", rows: [6] });
+    expect(row(p, 6).conflict).toEqual({ code: "duplicate_in_file", key: "unit number", rows: [5] });
+    expect(conflictText(row(p, 6).conflict!)).toBe("Another row of this file has the same unit number (row 5).");
     expect(p.rows.every((r) => r.values === null && !isSelectable(r))).toBe(true);
   });
 
@@ -78,10 +81,30 @@ describe("trucks", () => {
     expect(p.rows.map((r) => r.conflict?.code)).toEqual(["same_record_in_file", "same_record_in_file"]);
   });
 
-  it("cell errors use the form's codes; an edit in place fixes them", () => {
+  it("FL-2: two rows with the Record ID of one truck are both conflicts", () => {
+    const p = plan("trucks", ["Record ID", "Unit", "Make"], [[t1031.id, "1031", "Mack"], [t1031.id.toUpperCase(), "", "Kenworth"]], records);
+    expect(p.rows.map((r) => [r.label, r.conflict?.code, r.conflict?.rows])).toEqual([
+      ["conflict", "same_record_in_file", [3]],
+      ["conflict", "same_record_in_file", [2]],
+    ]);
+  });
+
+  it("cell errors use the form's codes, every one of a row at once (FL-4); an edit in place fixes them", () => {
     const p = plan("trucks", ["Unit", "VIN", "Year", "Inspection expires"], [["1050", "NOT-A-VIN", "1900", "someday"]], records);
     expect(row(p, 2).label).toBe("error");
-    expect(row(p, 2).errors).toEqual([{ field: "annual_inspection_expires_on", code: "invalid_date", value: "someday" }]);
+    expect(row(p, 2).errors).toEqual([
+      { field: "vin", code: "invalid_vin", value: "NOT-A-VIN" },
+      { field: "year", code: "out_of_range", value: "1900" },
+      { field: "annual_inspection_expires_on", code: "invalid_date", value: "someday" },
+    ]);
+    // A cell that cannot be read is not asked again as a missing required field.
+    const d = plan("drivers", ["Driver #", "First name", "Last name", "CDL expires", "Hired", "Email"], [["D-1", "", "Park", "01/15/31", "soon", "nope"]], []);
+    expect(row(d, 2).errors.map((e) => [e.field, e.code])).toEqual([
+      ["first_name", "required"],
+      ["email", "invalid_email"],
+      ["cdl_expires_on", "import_two_digit_year"],
+      ["hired_on", "invalid_date"],
+    ]);
     // Once the dates read, the form's own checks speak.
     const p2 = plan("trucks", ["Unit", "VIN", "Year", "Inspection expires"], [["1050", "NOT-A-VIN", "1900", "03/01/2027"]], records);
     expect(row(p2, 2).errors.map((e) => [e.field, e.code])).toEqual([
@@ -105,7 +128,9 @@ describe("trucks", () => {
 
   it("a Record ID may rename the unit, unless another truck has that number", () => {
     expect(row(plan("trucks", ["Record ID", "Unit"], [[t1031.id, "1031A"]], records), 2)).toMatchObject({ label: "update", changed: ["unit_number"] });
-    expect(row(plan("trucks", ["Record ID", "Unit"], [[t1031.id, "1032"]], records), 2).conflict).toEqual({ code: "key_taken", key: "unit number" });
+    const taken = row(plan("trucks", ["Record ID", "Unit"], [[t1031.id, "1032"]], records), 2).conflict!;
+    expect(taken).toMatchObject({ code: "key_taken", key: "unit number" });
+    expect(conflictText(taken)).toBe("Another record already has this unit number: 1032.");
   });
 
   it("an unknown Record ID is dropped and the row matched by its keys; an archived one is a conflict", () => {
@@ -164,12 +189,32 @@ describe("drivers", () => {
 
   it("a name two drivers share is a conflict; the name is asked only when number and CDL found nobody", () => {
     const twin = driver({ driver_number: "D-200", first_name: "Ray", last_name: "Okafor" });
-    expect(row(plan("drivers", ["First name", "Last name"], [["Ray", "Okafor"]], [ray, twin]), 2).conflict).toEqual({ code: "several", key: "name" });
+    expect(row(plan("drivers", ["First name", "Last name"], [["Ray", "Okafor"]], [ray, twin]), 2).conflict).toMatchObject({ code: "several", key: "name" });
     // The design's order: number, then CDL and state, then the name. An unknown number with the one Ray Okafor is that driver; his number is kept.
     expect(row(plan("drivers", ["Driver #", "First name", "Last name"], [["D-300", "Ray", "Okafor"]], [ray]), 2)).toMatchObject({ label: "same", recordId: ray.id, kept: ["driver_number"] });
     // The number found a driver: the name is not asked, even if another driver has it.
     const sam = driver({ driver_number: "D-105", first_name: "Sam", last_name: "Ito" });
     expect(row(plan("drivers", ["Driver #", "First name", "Last name"], [["D-105", "Ray", "Okafor"]], [ray, sam]), 2)).toMatchObject({ label: "same", recordId: sam.id, kept: ["first_name", "last_name"] });
+  });
+
+  it("FL-2: a CDL or a name repeated on new rows is a conflict", () => {
+    const p = plan(
+      "drivers",
+      ["Driver #", "First name", "Last name", "CDL #", "CDL state"],
+      [
+        ["D-501", "Ana", "Ruiz", "A1", "IL"],
+        ["D-502", "Bo", "Lee", "a-1", "il"],
+        ["D-503", "Cy", "Park", "", ""],
+        ["D-504", "Park", "Cy", "", ""],
+      ],
+      records,
+    );
+    expect(p.rows.map((r) => [r.label, r.conflict?.key ?? null])).toEqual([
+      ["conflict", "CDL number and state"],
+      ["conflict", "CDL number and state"],
+      ["conflict", "name"],
+      ["conflict", "name"],
+    ]);
   });
 
   it("a number and a CDL of two different drivers is a conflict", () => {
@@ -212,6 +257,45 @@ describe("customers", () => {
     expect(row(p, 2).values).toMatchObject({ name: "Northline Shippers", mc_number: "555", payment_terms_days: 30, status: "active" });
   });
 
+  it("FL-13: a conflict names this section's keys and the customers involved", () => {
+    const acme = customer({ name: "Acme Freight", mc_number: "123456", dot_number: null });
+    const bolt = customer({ name: "Bolt Lines", mc_number: null, dot_number: "7654321" });
+    const c = row(plan("customers", ["Name", "MC", "DOT"], [["Mixed", "123456", "7654321"]], [acme, bolt]), 2).conflict!;
+    expect(conflictText(c)).toBe("MC number 123456 belongs to Acme Freight; DOT number 7654321 belongs to Bolt Lines.");
+    expect(conflictText(c)).not.toMatch(/unit/i);
+  });
+
+  it("FL-2: a name repeated on rows that would both be new is a conflict on both", () => {
+    const p = plan(
+      "customers",
+      ["Name", "MC"],
+      [
+        ["Northline Shippers", "MC-777"],
+        ["northline shippers", ""],
+        ["Prairie Freight Brokers", ""],
+        ["Prairie Freight Brokers", "MC-012345"],
+        ["Solo Co", ""],
+      ],
+      records,
+    );
+    expect(p.rows.map((r) => [r.label, r.conflict?.code ?? null])).toEqual([
+      ["conflict", "duplicate_in_file"],
+      ["conflict", "duplicate_in_file"],
+      // Both rows find the stored Prairie: one record named twice.
+      ["conflict", "same_record_in_file"],
+      ["conflict", "same_record_in_file"],
+      ["new", null],
+    ]);
+    expect(conflictText(row(p, 3).conflict!)).toBe("Another row of this file has the same name (row 2).");
+  });
+
+  it("two stored customers of one name, each named by its MC number, are no conflict", () => {
+    const a = customer({ name: "Twin Co", mc_number: "111" });
+    const b = customer({ name: "Twin Co", mc_number: "222" });
+    const p = plan("customers", ["Name", "MC", "City"], [["Twin Co", "111", "Gary"], ["Twin Co", "222", "Peoria"]], [a, b]);
+    expect(labels(p)).toEqual(["fill", "fill"]);
+  });
+
   it("an MC number the form refuses is a cell error", () => {
     expect(row(plan("customers", ["Name", "MC"], [["Bad Docket Co", "MC-12AB"]], records), 2).errors).toEqual([{ field: "mc_number", code: "invalid", value: "MC-12AB" }]);
   });
@@ -240,6 +324,28 @@ describe("places", () => {
     );
     expect(row(p, 2).values).toMatchObject({ timezone: "America/Phoenix", is_banned: true, geofence_radius_m: 500, overnight_parking: "unknown" });
     expect(row(p, 3).values).toMatchObject({ timezone: "America/Los_Angeles", is_banned: false });
+  });
+
+  it("FL-2: name and ZIP, or address and ZIP, repeated on new rows is a conflict", () => {
+    const p = plan(
+      "places",
+      ["Name", "Address", "City", "State", "ZIP"],
+      [
+        ["Dock A", "10 Port Rd", "Newark", "NJ", "07105"],
+        ["dock a", "11 Port Rd", "Newark", "NJ", "7105"],
+        ["Dock C", "20 Port Rd", "Newark", "NJ", "07105"],
+        ["Dock D", "20 Port Rd", "Newark", "NJ", "07105"],
+        ["Dock E", "30 Port Rd", "Newark", "NJ", "07105"],
+      ],
+      [dc],
+    );
+    expect(p.rows.map((r) => [r.label, r.conflict?.key ?? null])).toEqual([
+      ["conflict", "name and ZIP"],
+      ["conflict", "name and ZIP"],
+      ["conflict", "address and ZIP"],
+      ["conflict", "address and ZIP"],
+      ["new", null],
+    ]);
   });
 
   it("one coordinate without the other is the form's error", () => {

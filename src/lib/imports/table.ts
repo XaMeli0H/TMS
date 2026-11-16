@@ -100,12 +100,13 @@ export function detectSection(headers: readonly string[]): ImportSection | null 
 
 const headerTexts = (row: readonly RawCell[] | undefined) => (row ?? []).map((c) => (isBlank(c) ? "" : cellText(c)));
 
-export type TableResult = { ok: true; table: ImportTable } | { ok: false; code: "import_empty" | "import_section_unknown" | "import_too_many_rows"; headers?: string[] };
+export type TableResult = { ok: true; table: ImportTable } | { ok: false; code: "import_empty" | "import_no_rows" | "import_section_unknown" | "import_too_many_rows"; headers?: string[] };
 
 /**
  * The section's rows of `grid`. `choice` is the section the person picked; it
  * is used only when the file has no marker. Rows whose recognised cells are
- * all empty are skipped (the downloaded file's prepared empty rows).
+ * all empty are skipped (the downloaded file's prepared empty rows); a file
+ * with headers and no other row is "import_no_rows".
  */
 export function buildTable(grid: FileGrid, choice: ImportSection | null = null): TableResult {
   const headerRow = grid.rows[0];
@@ -156,5 +157,6 @@ export function buildTable(grid: FileGrid, choice: ImportSection | null = null):
     const recordId = isBlank(idCell) ? null : cellText(idCell).trim();
     rows.push({ rowNumber: r + 1, recordId, cells });
   }
+  if (rows.length === 0) return { ok: false, code: "import_no_rows" };
   return { ok: true, table: { section, by, columns, fields: fieldColumns.map(([f]) => f), ignored, rows } };
 }

@@ -134,6 +134,62 @@ export async function finishImportUndo(organizationId: string, runId: string, re
   if (error) log("finish undo", error);
 }
 
+// ── Records in use (undo, FL-11) ──
+
+/** The tables that use a record of each section and the column that names it. */
+const USES: Record<ImportSection, { table: "equipment_assignments" | "loads" | "load_stops"; column: string }[]> = {
+  trucks: [
+    { table: "equipment_assignments", column: "truck_id" },
+    { table: "loads", column: "truck_id" },
+  ],
+  trailers: [
+    { table: "equipment_assignments", column: "trailer_id" },
+    { table: "loads", column: "trailer_id" },
+  ],
+  drivers: [
+    { table: "equipment_assignments", column: "driver_id" },
+    { table: "loads", column: "driver_id" },
+  ],
+  customers: [{ table: "loads", column: "customer_id" }],
+  places: [{ table: "load_stops", column: "place_id" }],
+};
+
+/** One page of the rows of `table` in the room that name one of `ids` in `column` and are in use (open assignment, live load, any stop). */
+function usesPage(organizationId: string, table: "equipment_assignments" | "loads" | "load_stops", column: string, ids: string[], from: number) {
+  const admin = createAdminClient();
+  const select = `id, ${column}`;
+  if (table === "equipment_assignments")
+    return admin.from("equipment_assignments").select(select).eq("organization_id", organizationId).in(column, ids).is("ended_at", null).order("id").range(from, from + 999);
+  if (table === "loads") return admin.from("loads").select(select).eq("organization_id", organizationId).in(column, ids).is("archived_at", null).order("id").range(from, from + 999);
+  return admin.from("load_stops").select(select).eq("organization_id", organizationId).in(column, ids).order("id").range(from, from + 999);
+}
+
+/**
+ * Which of `ids` (records of `section` in the room) are in use now: an open
+ * equipment assignment names the driver, truck or trailer (archiving would
+ * end it without asking), or a live load (any status) or a load's stop names
+ * the record. Read with the service key, so a person
+ * who cannot see loads still gets the right answer. Throws on a failed read:
+ * an undo must not archive what it could not check.
+ */
+export async function readRecordsInUse(organizationId: string, section: ImportSection, ids: readonly string[]): Promise<Set<string>> {
+  const used = new Set<string>();
+  for (const use of USES[section]) {
+    for (let i = 0; i < ids.length; i += 100) {
+      const chunk = ids.slice(i, i + 100).filter((id) => !used.has(id));
+      if (chunk.length === 0) continue;
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await usesPage(organizationId, use.table, use.column, chunk, from);
+        if (error) throw new Error(`[imports] read ${use.table} uses failed: ${error.message}`);
+        const rows = (data ?? []) as unknown as Record<string, unknown>[];
+        for (const r of rows) if (typeof r[use.column] === "string") used.add(r[use.column] as string);
+        if (rows.length < 1000) break;
+      }
+    }
+  }
+  return used;
+}
+
 // ── Snapshots ──
 
 export type SnapshotRow = {

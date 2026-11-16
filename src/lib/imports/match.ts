@@ -15,9 +15,14 @@
 //    ("kept: <field>").
 //  - Conflicts: strong keys that point to different records, several
 //    candidates, only an archived record, a key or record repeated on another
-//    row of the file, an id's keys taken by another record.
+//    row of the file, an id's keys taken by another record. A repeated key is
+//    a conflict for every row that has it: a strong key (unit number, VIN,
+//    MC number…) on any rows; a fallback key (a customer's or a driver's
+//    name, a place's address and ZIP) on rows that would each make a new
+//    record, since the second would then find the first (FL-2).
 //  - Every row goes through the section's form parser (same checks and codes
-//    as the form); its errors are cell errors.
+//    as the form); its errors are cell errors, all of them at once: a cell
+//    that cannot be read does not hide the form's errors of the others (FL-4).
 import { formString, isEmptyValue, normKey, recordInput, sameValue, SECTION_DEFS, type Getter, type MatchKey, type SectionDef } from "./fields";
 import type { ImportSection } from "./sections";
 import type { ImportRow, ImportTable } from "./table";
@@ -46,6 +51,23 @@ export interface CellError {
 
 export type ConflictCode = "archived" | "several" | "keys_disagree" | "duplicate_in_file" | "same_record_in_file" | "key_taken" | "archived_id";
 
+/** One key of a row and the stored record it names ("MC number", "123456", "Acme Freight"). */
+export interface KeyClaim {
+  key: string;
+  value: string;
+  record: string;
+}
+
+export interface Conflict {
+  code: ConflictCode;
+  /** The key's label ("unit number", "name and ZIP"), when one key is the reason. */
+  key: string | null;
+  /** keys_disagree: each key and the record it names; key_taken and several: the records that have the key. */
+  claims?: KeyClaim[];
+  /** duplicate_in_file and same_record_in_file: the other rows of the file. */
+  rows?: number[];
+}
+
 export interface PlannedRow {
   rowNumber: number;
   label: RowLabel;
@@ -57,7 +79,7 @@ export interface PlannedRow {
   changed: string[];
   /** Fields whose stored value is kept although the file differs (fill only). */
   kept: string[];
-  conflict: { code: ConflictCode; key: string | null } | null;
+  conflict: Conflict | null;
   /** The row's Record ID was not a live record of this room and was ignored. */
   unknownId: boolean;
   errors: CellError[];
@@ -82,8 +104,16 @@ export const editKey = (rowNumber: number, field: string) => `${rowNumber}:${fie
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** The sentence of a conflict ("Matches an archived record."). */
-export function conflictText(c: { code: ConflictCode; key: string | null }): string {
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+const rowsText = (rows: number[] | undefined) => (rows && rows.length > 0 ? ` (row${rows.length === 1 ? "" : "s"} ${rows.slice(0, 5).join(", ")}${rows.length > 5 ? "…" : ""})` : "");
+const namesText = (claims: KeyClaim[] | undefined) => (claims && claims.length > 0 ? `: ${claims.slice(0, 3).map((c) => c.record).join(", ")}${claims.length > 3 ? "…" : ""}` : "");
+
+/**
+ * The sentence of a conflict, in the words of the section's own keys and the
+ * records involved ("MC number 123456 belongs to Acme Freight; DOT number
+ * 7654321 belongs to Bolt Lines.").
+ */
+export function conflictText(c: Conflict): string {
   const key = c.key ?? "key";
   switch (c.code) {
     case "archived":
@@ -91,15 +121,15 @@ export function conflictText(c: { code: ConflictCode; key: string | null }): str
     case "archived_id":
       return "Its record ID is an archived record. Restore it first, or clear the ID.";
     case "several":
-      return `More than one record has this ${key}.`;
+      return `More than one record has this ${key}${namesText(c.claims)}.`;
     case "keys_disagree":
-      return "Its unit, number or other keys point to different records.";
+      return c.claims && c.claims.length > 0 ? `${c.claims.map((x) => `${cap(x.key)} ${x.value} belongs to ${x.record}`).join("; ")}.` : "Its keys point to different records.";
     case "duplicate_in_file":
-      return `Another row of the file has the same ${key}.`;
+      return `Another row of this file has the same ${key}${rowsText(c.rows)}.`;
     case "same_record_in_file":
-      return "Another row of the file matches the same record.";
+      return `Another row of this file matches the same record${rowsText(c.rows)}.`;
     case "key_taken":
-      return `Another record already has this ${key}.`;
+      return `Another record already has this ${key}${namesText(c.claims)}.`;
   }
 }
 
@@ -120,7 +150,7 @@ function indexRecords(def: SectionDef, records: readonly StoredRecord[]): KeyInd
 }
 
 /** A row's cells as the form's strings (empty cells left out) and its cell errors; `edits` replace cells first. */
-function readCells(def: SectionDef, table: ImportTable, row: ImportRow, edits: CellEdits): { input: Record<string, string>; errors: CellError[]; text: Record<string, string> } {
+function readCells(def: SectionDef, table: ImportTable, row: ImportRow, edits: CellEdits, today: string): { input: Record<string, string>; errors: CellError[]; text: Record<string, string> } {
   const input: Record<string, string> = {};
   const errors: CellError[] = [];
   const text: Record<string, string> = {};
@@ -129,7 +159,7 @@ function readCells(def: SectionDef, table: ImportTable, row: ImportRow, edits: C
     if (edited === undefined && !table.fields.includes(f.key)) continue;
     const raw: RawCell = edited !== undefined ? edited : (row.cells[f.key] ?? null);
     text[f.key] = cellText(raw);
-    const c = coerceCell(raw, f.kind, f.options);
+    const c = coerceCell(raw, f.kind, f.options, today);
     if ("error" in c) errors.push({ field: f.key, code: c.error, value: text[f.key] });
     else if (c.value !== "") input[f.key] = c.value;
   }
@@ -173,10 +203,20 @@ function rowKeys(def: SectionDef, input: Record<string, string>): Map<string, st
   return out;
 }
 
-type Resolution = { target: StoredRecord } | { conflict: { code: ConflictCode; key: string | null } } | { none: true };
+type Resolution = { target: StoredRecord } | { conflict: Conflict } | { none: true };
+
+/** How a stored record is named on the screen. */
+const nameOf = (def: SectionDef, r: StoredRecord) => def.describe((f) => formString(r[f])) || "a record without a name";
+
+/** A key as the row writes it ("123456", "K1234567 IL"). */
+const keyValue = (k: MatchKey, input: Record<string, string>) =>
+  k.fields
+    .map((f) => input[f] ?? "")
+    .filter(Boolean)
+    .join(" ");
 
 /** The record a row's keys find (no Record ID). */
-function resolveByKeys(def: SectionDef, keys: Map<string, string>, index: KeyIndex): Resolution {
+function resolveByKeys(def: SectionDef, keys: Map<string, string>, index: KeyIndex, input: Record<string, string>): Resolution {
   const hits: { key: MatchKey; live: StoredRecord[]; archived: StoredRecord[] }[] = [];
   const consult = (k: MatchKey) => {
     const v = keys.get(k.name);
@@ -188,9 +228,12 @@ function resolveByKeys(def: SectionDef, keys: Map<string, string>, index: KeyInd
   if (!hits.some((h) => h.live.length > 0 || h.archived.length > 0)) for (const k of def.keys) if (!k.strong) consult(k);
 
   const several = hits.find((h) => h.live.length > 1);
-  if (several) return { conflict: { code: "several", key: several.key.label } };
+  if (several) return { conflict: { code: "several", key: several.key.label, claims: several.live.map((r) => ({ key: several.key.label, value: keyValue(several.key, input), record: nameOf(def, r) })) } };
   const ids = new Set(hits.flatMap((h) => h.live.map((r) => r.id)));
-  if (ids.size > 1) return { conflict: { code: "keys_disagree", key: null } };
+  if (ids.size > 1) {
+    const claims = hits.filter((h) => h.live.length === 1).map((h) => ({ key: h.key.label, value: keyValue(h.key, input), record: nameOf(def, h.live[0]) }));
+    return { conflict: { code: "keys_disagree", key: null, claims } };
+  }
   if (ids.size === 1) return { target: hits.find((h) => h.live.length === 1)!.live[0] };
   const archived = hits.find((h) => h.archived.length > 0);
   if (archived) return { conflict: { code: "archived", key: archived.key.label } };
@@ -209,17 +252,12 @@ export function planImport(table: ImportTable, records: readonly StoredRecord[],
 
   // First pass: cells, keys and the record each row names.
   const read = table.rows.map((row) => {
-    const cells = readCells(def, table, row, edits);
+    const cells = readCells(def, table, row, edits, today);
     const keys = rowKeys(def, cells.input);
     const id = row.recordId?.trim().toLowerCase() ?? null;
     const byRecordId = id !== null && UUID_RE.test(id) ? (byId.get(id) ?? null) : null;
     return { row, ...cells, keys, byRecordId, unknownId: id !== null && byRecordId === null };
   });
-
-  // Strong keys repeated on two rows of the file.
-  const seen = new Map<string, number>();
-  for (const r of read) for (const k of def.keys) if (k.strong && r.keys.has(k.name)) seen.set(`${k.name}=${r.keys.get(k.name)}`, (seen.get(`${k.name}=${r.keys.get(k.name)}`) ?? 0) + 1);
-  const repeated = (r: (typeof read)[number]) => def.keys.find((k) => k.strong && r.keys.has(k.name) && (seen.get(`${k.name}=${r.keys.get(k.name)}`) ?? 0) > 1) ?? null;
 
   const resolved = read.map((r): Resolution => {
     if (r.byRecordId) {
@@ -229,16 +267,44 @@ export function planImport(table: ImportTable, records: readonly StoredRecord[],
         const v = r.keys.get(k.name);
         if (!k.strong || v === undefined) continue;
         const other = (index.get(k.name)?.get(v) ?? []).find((x) => x.archived_at === null && x.id !== r.byRecordId!.id);
-        if (other) return { conflict: { code: "key_taken", key: k.label } };
+        if (other) return { conflict: { code: "key_taken", key: k.label, claims: [{ key: k.label, value: keyValue(k, r.input), record: nameOf(def, other) }] } };
       }
       return { target: r.byRecordId };
     }
-    return resolveByKeys(def, r.keys, index);
+    return resolveByKeys(def, r.keys, index, r.input);
   });
 
+  // Keys repeated on two rows of the file (FL-2): a strong key on any rows, a
+  // fallback key on rows that would each make a new record.
+  const counts = (i: number, k: MatchKey) => k.strong || "none" in resolved[i];
+  const seen = new Map<string, number[]>();
+  read.forEach((r, i) => {
+    for (const k of def.keys) {
+      const v = r.keys.get(k.name);
+      if (v === undefined || !counts(i, k)) continue;
+      const tag = `${k.name}=${v}`;
+      seen.set(tag, [...(seen.get(tag) ?? []), r.row.rowNumber]);
+    }
+  });
+  const repeated = (r: (typeof read)[number], i: number): { key: MatchKey; rows: number[] } | null => {
+    for (const k of def.keys) {
+      const v = r.keys.get(k.name);
+      if (v === undefined || !counts(i, k)) continue;
+      const rows = (seen.get(`${k.name}=${v}`) ?? []).filter((n) => n !== r.row.rowNumber);
+      if (rows.length > 0) return { key: k, rows };
+    }
+    return null;
+  };
+
   // A stored record named by two rows.
-  const targetRows = new Map<string, number>();
-  for (const x of resolved) if ("target" in x) targetRows.set(x.target.id, (targetRows.get(x.target.id) ?? 0) + 1);
+  const targetRows = new Map<string, number[]>();
+  resolved.forEach((x, i) => {
+    if ("target" in x) targetRows.set(x.target.id, [...(targetRows.get(x.target.id) ?? []), read[i].row.rowNumber]);
+  });
+
+  /** Fields in the order of the file's columns (the section's fields), then the form's. */
+  const order = [...def.fields.map((f) => f.key), ...def.formKeys];
+  const byField = (a: CellError, b: CellError) => order.indexOf(a.field) - order.indexOf(b.field);
 
   const rows: PlannedRow[] = read.map((r, i) => {
     const res = resolved[i];
@@ -259,22 +325,28 @@ export function planImport(table: ImportTable, records: readonly StoredRecord[],
       expectedUpdatedAt: target?.updated_at ?? null,
     };
 
-    if (r.errors.length > 0) return { ...out, errors: r.errors };
-    const dup = repeated(r);
-    if (dup) return { ...out, label: "conflict", conflict: { code: "duplicate_in_file", key: dup.label } };
+    if (r.errors.length > 0) {
+      // Every error of the row at once (FL-4): the cells that could not be read, and the form's checks of the others.
+      const p = def.parse(target ? { ...base, ...r.input } : { ...def.defaults, ...r.input }, today);
+      const more = p.ok ? [] : parseErrors(p.fieldErrors, r.text, target ? base : def.defaults).filter((e) => !r.errors.some((x) => x.field === e.field));
+      return { ...out, errors: [...r.errors, ...more].sort(byField) };
+    }
+    const dup = repeated(r, i);
+    if (dup) return { ...out, label: "conflict", conflict: { code: "duplicate_in_file", key: dup.key.label, rows: dup.rows } };
     if ("conflict" in res) return { ...out, label: "conflict", conflict: res.conflict, recordId: null, expectedUpdatedAt: null };
-    if (target && (targetRows.get(target.id) ?? 0) > 1) return { ...out, label: "conflict", conflict: { code: "same_record_in_file", key: null } };
+    const others = target ? (targetRows.get(target.id) ?? []).filter((n) => n !== r.row.rowNumber) : [];
+    if (others.length > 0) return { ...out, label: "conflict", conflict: { code: "same_record_in_file", key: null, rows: others } };
 
     if (!target) {
       const p = def.parse({ ...def.defaults, ...r.input }, today);
-      if (!p.ok) return { ...out, errors: parseErrors(p.fieldErrors, r.text, def.defaults) };
+      if (!p.ok) return { ...out, errors: parseErrors(p.fieldErrors, r.text, def.defaults).sort(byField) };
       return { ...out, label: "new", changed: Object.keys(r.input), values: p.value };
     }
 
     const same = sameKeySpelling(def, r.input, base);
     const input = Object.fromEntries(Object.entries(r.input).filter(([f]) => !same.includes(f)));
     const all = def.parse({ ...base, ...input }, today);
-    if (!all.ok) return { ...out, errors: parseErrors(all.fieldErrors, r.text, base) };
+    if (!all.ok) return { ...out, errors: parseErrors(all.fieldErrors, r.text, base).sort(byField) };
     const differs = Object.keys(input).filter((f) => !sameValue(all.value[f], target[f]));
 
     if (r.byRecordId) {
@@ -291,11 +363,11 @@ export function planImport(table: ImportTable, records: readonly StoredRecord[],
     return { ...out, label: "fill", changed: fills, kept, values: pick(p.value, fills) };
   });
 
-  const counts: Record<RowLabel, number> = { new: 0, same: 0, fill: 0, update: 0, conflict: 0, error: 0 };
-  for (const r of rows) counts[r.label]++;
+  const labelCounts: Record<RowLabel, number> = { new: 0, same: 0, fill: 0, update: 0, conflict: 0, error: 0 };
+  for (const r of rows) labelCounts[r.label]++;
   const named = new Set(rows.filter((r) => r.recordId !== null && r.label !== "conflict").map((r) => r.recordId));
   const untouched = records.filter((r) => r.archived_at === null && !named.has(r.id)).length;
-  return { section: table.section, rows, counts, untouched };
+  return { section: table.section, rows, counts: labelCounts, untouched };
 }
 
 /** Rows a person may choose: everything but Conflict and Error. Chosen at first: New, Will fill, Will update. */

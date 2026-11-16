@@ -244,7 +244,7 @@ const CUSTOMERS: SectionDef = {
     { key: "city", label: CUSTOMER_FIELDS.city.label, kind: "text", synonyms: ["Town"], width: 14 },
     { key: "state", label: CUSTOMER_FIELDS.state.label, kind: "state", synonyms: ["St", "Province"], width: 8 },
     { key: "zip", label: CUSTOMER_FIELDS.zip.label, kind: "zip", synonyms: ["ZIP code", "Zipcode", "Postal code", "Postcode"], width: 10 },
-    { key: "payment_terms_days", label: "Payment terms (days)", kind: "int", synonyms: ["Payment terms", "Terms", "Net days", "Net terms", "Days to pay"], width: 12 },
+    { key: "payment_terms_days", label: "Payment terms (days)", kind: "terms", synonyms: ["Payment terms", "Terms", "Net days", "Net terms", "Days to pay"], width: 12 },
     CORE.notes,
   ],
   requiredColumns: ["name"],
@@ -364,6 +364,7 @@ export function exportCell(field: ImportField, v: unknown): ExportCell {
     case "int":
     case "decimal":
     case "miles":
+    case "terms":
       return typeof v === "number" ? v : Number.isFinite(Number(v)) ? Number(v) : String(v);
     default:
       return String(v);
@@ -372,5 +373,5 @@ export function exportCell(field: ImportField, v: unknown): ExportCell {
 
 /** Cells that hold text in the downloaded file (numbers there would lose leading zeros or turn into 1.2E+16). */
 export function isTextColumn(field: ImportField): boolean {
-  return !["int", "decimal", "miles", "date"].includes(field.kind);
+  return !["int", "decimal", "miles", "date", "terms"].includes(field.kind);
 }

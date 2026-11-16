@@ -1,5 +1,6 @@
 // What the Import screen shows of a plan and of an apply (Phase 12). Pure:
 // the server builds these from a plan; the client renders them.
+import { CUSTOMER_FORM_SCHEMA } from "@/lib/customers/form";
 import { errorMessage } from "@/lib/errors/messages";
 import type { ImportOutcome, ImportResultCounts, ImportResultRow } from "@/types/database";
 import { SECTION_DEFS } from "./fields";
@@ -19,8 +20,32 @@ export interface RowView {
   changed: string[];
   kept: string[];
   conflict: string | null;
-  unknownId: boolean;
+  /** The note of a Record ID that is not a record of this company (UNKNOWN_ID_NOTE), or null. */
+  unknownId: string | null;
   errors: string[];
+}
+
+/** A row whose Record ID was malformed or another company's (FL-13). */
+export const UNKNOWN_ID_NOTE = "The record ID in this row is not one of this company's records, so the row was matched by its other columns.";
+
+/**
+ * The sentence of a cell error: a choice says which values it takes ("Use
+ * one of: Owned, Financed."; a time zone gives an example), a flag says Yes
+ * or No, payment terms give examples; every other code is the forms' own
+ * sentence (errorMessage).
+ */
+export function cellErrorMessage(section: ImportSection, key: string, code: string): string {
+  const f = SECTION_DEFS[section].fields.find((x) => x.key === key);
+  if (f && code === "invalid") {
+    if (f.kind === "enum" && f.key === "timezone") return "Use a US time zone, for example Central.";
+    if (f.kind === "enum" && f.options && f.options.length > 0) return `Use one of: ${f.options.map((o) => o.label).join(", ")}.`;
+    if (f.kind === "bool") return "Use Yes or No.";
+  }
+  if (f?.kind === "terms" && (code === "invalid" || code === "out_of_range")) {
+    const { min, max } = CUSTOMER_FORM_SCHEMA.payment_terms_days;
+    return `Use a number of days from ${min} to ${max}, for example Net 30, or Due on receipt.`;
+  }
+  return errorMessage(code);
 }
 
 export interface CellErrorView {
@@ -71,10 +96,10 @@ export function previewView(plan: Plan, table: ImportTable, run: { id: string; f
     changed: r.changed.map(label),
     kept: r.kept.map(label),
     conflict: r.conflict ? conflictText(r.conflict) : null,
-    unknownId: r.unknownId,
-    errors: r.errors.map((e) => `${label(e.field)}: ${errorMessage(e.code)}`),
+    unknownId: r.unknownId ? UNKNOWN_ID_NOTE : null,
+    errors: r.errors.map((e) => `${label(e.field)}: ${cellErrorMessage(s, e.field, e.code)}`),
   }));
-  const all = plan.rows.flatMap((r) => r.errors.map((e) => ({ row: r.rowNumber, field: e.field, label: label(e.field), value: e.value, message: errorMessage(e.code) })));
+  const all = plan.rows.flatMap((r) => r.errors.map((e) => ({ row: r.rowNumber, field: e.field, label: label(e.field), value: e.value, message: cellErrorMessage(s, e.field, e.code) })));
   return {
     runId: run.id,
     fileName: run.file_name,
@@ -89,24 +114,53 @@ export function previewView(plan: Plan, table: ImportTable, run: { id: string; f
   };
 }
 
+/** The result's label of each outcome, in the order the summary lists them. */
 export const OUTCOME_TEXT: Record<ImportOutcome, string> = {
   created: "Created",
   filled: "Filled",
   updated: "Updated",
-  skipped: "Skipped",
+  same: "Already there",
+  not_chosen: "Not chosen",
+  conflict: "Conflict",
+  error: "Error",
   failed: "Failed",
+  skipped: "Skipped",
 };
 
-export const emptyCounts = (): ImportResultCounts => ({ created: 0, filled: 0, updated: 0, skipped: 0, failed: 0 });
+/** The outcomes that wrote a record. */
+export const WRITTEN_OUTCOMES: readonly ImportOutcome[] = ["created", "filled", "updated"];
+
+export const emptyCounts = (): ImportResultCounts => ({ created: 0, filled: 0, updated: 0, same: 0, not_chosen: 0, conflict: 0, error: 0, failed: 0, skipped: 0 });
 
 export function countOutcomes(rows: readonly ImportResultRow[]): ImportResultCounts {
   const c = emptyCounts();
-  for (const r of rows) c[r.outcome]++;
+  for (const r of rows) if (Object.hasOwn(c, r.outcome)) c[r.outcome]++;
   return c;
 }
 
-/** "3 created · 2 filled · 1 skipped" (zeros left out); "Nothing written" when all are zero. */
-export function countsText(c: Partial<ImportResultCounts>): string {
-  const parts = (Object.keys(OUTCOME_TEXT) as ImportOutcome[]).filter((k) => (c[k] ?? 0) > 0).map((k) => `${c[k]} ${OUTCOME_TEXT[k].toLowerCase()}`);
+/** How a count reads in the summary: "2 created", "1 already there", "3 conflicts". */
+function countWords(k: ImportOutcome, n: number): string {
+  const plural = n === 1 ? "" : "s";
+  if (k === "conflict" || k === "error") return `${n} ${k}${plural}`;
+  return `${n} ${OUTCOME_TEXT[k].toLowerCase()}`;
+}
+
+/**
+ * "3 created · 2 filled · 1 already there · 1 not chosen · 1 conflict"
+ * (zeros left out); "Nothing written" when all are zero. A count stored by an
+ * older run ("skipped") reads as it did.
+ */
+export function countsText(c: Partial<Record<string, unknown>>): string {
+  const parts = (Object.keys(OUTCOME_TEXT) as ImportOutcome[])
+    .map((k) => [k, Object.hasOwn(c, k) ? Number(c[k]) : 0] as const)
+    .filter(([, n]) => Number.isInteger(n) && n > 0)
+    .map(([k, n]) => countWords(k, n));
   return parts.length > 0 ? parts.join(" · ") : "Nothing written";
+}
+
+/** The tone of an outcome's label. */
+export function outcomeTone(o: ImportOutcome): "ok" | "bad" | "neutral" | "warn" {
+  if (o === "failed" || o === "error" || o === "conflict") return "bad";
+  if (o === "created" || o === "filled" || o === "updated") return "ok";
+  return "neutral";
 }

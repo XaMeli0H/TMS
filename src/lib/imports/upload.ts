@@ -16,7 +16,7 @@ export const IMPORT_ACCEPT = ".xlsx,.csv,text/csv,application/vnd.openxmlformats
 
 export type UploadPlan =
   | { ok: true; name: string; kind: ImportFileKind; contentType: string; objectName: string; size: number }
-  | { ok: false; code: "required" | "import_file_type" | "import_file_too_large" };
+  | { ok: false; code: "required" | "import_file_type" | "import_file_too_large" | "import_file_empty" };
 
 /**
  * The upload of a file named `name` of `size` bytes: an .xlsx or .csv up to
@@ -31,7 +31,8 @@ export function planImportUpload(input: { name: unknown; size: unknown }): Uploa
   if (!m) return { ok: false, code: "import_file_type" };
   const kind = m[1].toLowerCase() as ImportFileKind;
   const size = typeof input.size === "string" ? Number(input.size) : typeof input.size === "number" ? input.size : NaN;
-  if (!Number.isInteger(size) || size < 1) return { ok: false, code: "required" };
+  if (!Number.isInteger(size) || size < 0) return { ok: false, code: "required" };
+  if (size === 0) return { ok: false, code: "import_file_empty" };
   if (size > MAX_FILE_BYTES) return { ok: false, code: "import_file_too_large" };
   const stem = name
     .slice(0, -(kind.length + 1))
