@@ -41,6 +41,20 @@ afterAll(() => {
 });
 
 describe("RiskList", () => {
+  it("OPS-4: the load number is its own part that never shrinks; the miles truncate with a title", () => {
+    const long = { L1: "/live?id=L1" };
+    const g: LiveModel["groups"] = [{ key: "late", label: "Late", items: [item("L1", "Late", "bad", { milesText: "At delivery · 1,412 mi to Rancho Cucamonga, CA" })] }];
+    const { container } = render(<RiskList groups={g} hrefFor={long} selectedId={null} dataAt={null} tz="America/Chicago" />);
+    const num = container.querySelector("[data-live-number]") as HTMLElement;
+    expect(num).toHaveTextContent(/^2611-L1$/);
+    expect(num).toHaveClass("shrink-0");
+    expect(num).not.toHaveClass("truncate");
+    const miles = container.querySelector("[data-live-miles]") as HTMLElement;
+    expect(miles).toHaveClass("truncate");
+    expect(miles).toHaveAttribute("title", "At delivery · 1,412 mi to Rancho Cucamonga, CA");
+    expect(container.querySelector("[data-live-sub]")).toHaveTextContent("2611-L1 · Driver · 1041");
+  });
+
   it("links each item to ?id and marks the selected one", () => {
     render(<RiskList groups={groups} hrefFor={hrefFor} selectedId="L2" dataAt={null} tz="America/Chicago" />);
     const links = screen.getAllByRole("link");

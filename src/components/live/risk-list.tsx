@@ -80,10 +80,30 @@ export function RiskList({
                         >
                           <span className="truncate font-semibold">{it.lane}</span>
                           <span className={cx("num text-right font-[650]", BUFFER[it.buffer.tone])}>{it.buffer.text}</span>
-                          <span className="truncate text-secondary text-muted">{it.sub}</span>
-                          <span className="num truncate text-right text-secondary text-muted" title={it.milesText || undefined}>
-                            {it.buffer.uncertain ? "assumed hours · " : ""}
-                            {it.milesText}
+                          {/* The load number never shrinks (OPS-4): the driver and truck, then the miles, give way with an ellipsis. */}
+                          <span data-live-sub className="col-span-2 flex min-w-0 items-baseline gap-2.5 text-secondary text-muted">
+                            <span className="flex min-w-0 flex-1">
+                              {it.sub.startsWith(it.loadNumber) ? (
+                                <>
+                                  <span data-live-number className="num shrink-0 whitespace-nowrap">
+                                    {it.loadNumber}
+                                  </span>
+                                  <span className="truncate whitespace-pre" title={it.sub}>
+                                    {it.sub.slice(it.loadNumber.length)}
+                                  </span>
+                                </>
+                              ) : (
+                                <span className="truncate" title={it.sub}>
+                                  {it.sub}
+                                </span>
+                              )}
+                            </span>
+                            {it.milesText || it.buffer.uncertain ? (
+                              <span data-live-miles className="num min-w-0 max-w-[60%] truncate text-right" title={`${it.buffer.uncertain ? "assumed hours · " : ""}${it.milesText}`}>
+                                {it.buffer.uncertain ? "assumed hours · " : ""}
+                                {it.milesText}
+                              </span>
+                            ) : null}
                           </span>
                           <span aria-hidden="true" className="col-span-2 mt-[5px] h-[3px] overflow-hidden rounded-[2px] bg-line">
                             <span className={cx("block h-full", BAR[it.buffer.tone])} style={{ width: `${Math.round(it.progress * 100)}%` }} />
