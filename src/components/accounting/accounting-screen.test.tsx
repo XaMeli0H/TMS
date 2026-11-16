@@ -80,10 +80,10 @@ function show(data: AccountingData, opts: { q?: string; edit?: boolean; loads?: 
 const page = { total: 1, page: 1, pageSize: 50 };
 
 describe("AccountingScreen", () => {
-  it("has the four tabs with their counts, Ready to bill first", () => {
+  it("has the four tabs with their counts, Ready to bill first, and Expenses last", () => {
     show({ tab: "ready", rows: [ready()], ...page });
     const tabs = within(screen.getByRole("navigation", { name: "Views" })).getAllByRole("link");
-    expect(tabs.map((t) => t.textContent)).toEqual(["Ready to bill2", "Billed3", "Paid4", "Void1"]);
+    expect(tabs.map((t) => t.textContent)).toEqual(["Ready to bill2", "Billed3", "Paid4", "Void1", "Expenses"]);
     expect(tabs[1]).toHaveAttribute("href", "/accounting?tab=billed");
     expect(tabs[0]).toHaveAttribute("aria-current", "page");
   });

@@ -2,6 +2,8 @@ import "server-only";
 import { createClient } from "@/lib/supabase/server";
 import type {
   StatsEnteredRow,
+  StatsExpenseMonthRow,
+  StatsExpenseRow,
   StatsMaintenanceRow,
   StatsMovedBy,
   StatsMovedRow,
@@ -13,7 +15,7 @@ import type {
 import type { DateRange } from "./period";
 
 // Reads of the Stats tab (Phase 6b), as the signed-in user: the stats
-// functions of migrations 0011 §4 and 0013 §10 check reports:view in the room
+// functions of migrations 0011 §4, 0013 §10 and 0016 check reports:view in the room
 // themselves. Every call names the active room (p_org). Each answers at most
 // one row per day, week, month or hour of a bounded range (by dispatcher or
 // sales rep at most per person), already in order, so one read is the whole
@@ -72,4 +74,16 @@ export async function getStatsOwnership(organizationId: string, r: DateRange): P
 export async function getStatsTrucksByHour(organizationId: string, day: string): Promise<StatsTrucksHourRow[]> {
   const supabase = await createClient();
   return rowsOf("stats_trucks_by_hour", await supabase.rpc("stats_trucks_by_hour", { p_org: organizationId, p_day: day }));
+}
+
+/** Live truck expenses of `r` by week (from Sunday) and kind (migration 0016). */
+export async function getStatsExpenses(organizationId: string, r: DateRange): Promise<StatsExpenseRow[]> {
+  const supabase = await createClient();
+  return rowsOf("stats_expenses", await supabase.rpc("stats_expenses", { p_org: organizationId, p_from: r.from, p_to: r.to }));
+}
+
+/** Live truck expenses of `r` by month and kind (migration 0016). */
+export async function getStatsExpensesMonthly(organizationId: string, r: DateRange): Promise<StatsExpenseMonthRow[]> {
+  const supabase = await createClient();
+  return rowsOf("stats_expenses_monthly", await supabase.rpc("stats_expenses_monthly", { p_org: organizationId, p_from: r.from, p_to: r.to }));
 }

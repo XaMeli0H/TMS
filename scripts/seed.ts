@@ -4,6 +4,7 @@
 // the results of the steps before it. See supabase/seed/README.md.
 import { openLocalSeed } from "./seed-steps/context";
 import { seedDocumentsStep } from "./seed-steps/documents";
+import { seedExpensesStep } from "./seed-steps/expenses"; // Truck expenses (Phase 11)
 import { seedFoundation } from "./seed-steps/foundation";
 import { seedInvoicesStep } from "./seed-steps/invoices";
 import { seedLoadsStep } from "./seed-steps/loads";
@@ -26,6 +27,8 @@ async function main() {
   await seedMaintenanceStep(seed, foundation);
   // Payroll (Phase 10): pay terms, one-off amounts and settlements in every state, after the loads.
   await seedPayrollStep(seed, foundation);
+  // Truck expenses (Phase 11): eight weeks of fuel, tolls and the rest for the demo trucks; expenses only.
+  await seedExpensesStep(seed, foundation);
   console.log(seed.summary());
 }
 

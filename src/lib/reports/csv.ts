@@ -9,6 +9,7 @@ import type { BreakdownLine, BreakdownKey } from "./screen";
 import { breakdownOf } from "./screen";
 
 const tenths = (n: number | null) => (n === null ? "" : `${Math.trunc(n / 10)}.${Math.abs(n % 10)}`);
+const money = (n: number | undefined) => (n === undefined ? "" : centsToDecimal(n));
 const col = (key: string, header: string, csv: (r: BreakdownLine) => string): ColumnDef<BreakdownLine> => ({ key, header, cell: csv, csv });
 
 export function breakdownCsvColumns(by: BreakdownKey): ColumnDef<BreakdownLine>[] {
@@ -22,6 +23,15 @@ export function breakdownCsvColumns(by: BreakdownKey): ColumnDef<BreakdownLine>[
     col("on_time", "On-time loads", (r) => String(r.onTime)),
     col("on_time_known", "Loads with arrival and window", (r) => String(r.onTimeKnown)),
     col("on_time_share", "On-time %", (r) => tenths(r.onTimeTenths)),
+    // Truck expenses (Phase 11): the Trucks tab's costs and net.
+    ...(by === "trucks"
+      ? [
+          col("fuel", "Fuel", (r) => money(r.costs?.fuelCents)),
+          col("tolls", "Tolls", (r) => money(r.costs?.tollCents)),
+          col("maintenance", "Maintenance", (r) => money(r.costs?.maintenanceCents)),
+          col("net", "Net", (r) => money(r.costs?.netCents)),
+        ]
+      : []),
   ];
 }
 

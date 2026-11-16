@@ -53,6 +53,9 @@ export const OWNER_RIGHTS_VIEWS = {
   driver_settlement_list: { reason: "a payroll viewer sees each settlement's driver number, name and type without the drivers right; gated on module_org_ids('payroll')", qaCase: "payrollViewsCase" },
   driver_pay_item_list: { reason: "a payroll viewer sees a one-off amount's load number without the loads right; gated on module_org_ids('payroll')", qaCase: "payrollViewsCase" },
   // ── end Payroll ──
+  // ── Truck expenses (Phase 11) ──
+  unit_expense_list: { reason: "an accounting viewer sees each expense's truck number, driver name and load number without the trucks, drivers or loads right; gated on module_org_ids('accounting')", qaCase: "expensesCase" },
+  // ── end Truck expenses ──
 };
 
 export const CASES = [
@@ -222,6 +225,11 @@ export const CASES = [
   { table: "driver_pay_items", module: null, custom: payrollItemsCase, sweep: true },
   { table: "driver_settlement_lines", module: null, custom: payrollViewsCase, sweep: true },
   // ── end Payroll ──
+  // ── Truck expenses (Phase 11): last, so sweep() empties expenses before the trucks, drivers and loads they name.
+  // `module: null`: the cases set member A's rights themselves (accounting view or edit, reports view).
+  { table: "unit_expenses", module: null, custom: expensesCase, sweep: true },
+  { table: "stats_expenses, stats_expenses_monthly, report_truck_costs", module: null, custom: expenseReportsCase },
+  // ── end Truck expenses ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -616,6 +624,9 @@ const AUDIT_FAMILIES = [
   { entity: "driver_pay_item", action: "create", module: "payroll" },
   { entity: "driver_settlement", action: "create", module: "payroll" },
   { entity: "driver_settlement", action: "void", module: "payroll" },
+  // Truck expenses (Phase 11): src/lib/actions/expenses.ts.
+  { entity: "unit_expense", action: "create", module: "accounting" },
+  { entity: "unit_expense", action: "archive", module: "accounting" },
 ];
 /** A refusal whose message is exactly the stable code `want`. */
 function auditRefused(res, want) {
@@ -7803,3 +7814,160 @@ async function payrollViewsCase(ctx) {
   }
 }
 // ── end Payroll ──
+
+// ── Truck expenses (Phase 11): unit_expenses and its sums (migration 0016) ──
+// The rights (read with accounting view, write with accounting edit, a
+// viewer and another room refused), the truck, driver and load of the same
+// room only (composite foreign keys), no move to another room, an archived
+// expense closed, a day after the room's today refused, an import's line
+// once per source, the view and the form's reads for an accounting user
+// without the trucks, drivers or loads right, and the report sums behind
+// reports view. Rooms are in America/Chicago.
+
+let exSeq = 0;
+const exLoad = async (ctx, org) => {
+  const fx = await ltFixtures(ctx, org);
+  return loadMust(await ctx.svc.from("loads").insert({ organization_id: org, customer_id: fx.customer, customer_ref: `QA-EX${++exSeq}` }).select("id, load_number").single(), "expense load");
+};
+
+async function expensesCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none } = ctx.expect;
+  const T = "unit_expenses";
+  const fx = await ltFixtures(ctx);
+  const fxB = await ltFixtures(ctx, B);
+  const row = { organization_id: A, kind: "fuel", occurred_on: "2026-03-05", truck_id: fx.trucks[0], driver_id: fx.drivers[0], amount_cents: 41235, gallons: 118.25, state: "IL", vendor: "QA Fuel Stop" };
+  let id = null;
+  try {
+    await check("accounting edit adds an expense in its room; accounting view, no right and another room cannot; the checks hold", async () => {
+      await setMemberAAccess(ctx, { accounting: "view" });
+      denied(await u.memberA.db.from(T).insert(row));
+      await setMemberAAccess(ctx, { loads: "edit", trucks: "edit" });
+      denied(await u.memberA.db.from(T).insert(row));
+      await setMemberAAccess(ctx, { accounting: "edit" });
+      id = ltOk(await u.memberA.db.from(T).insert(row).select("id").single(), "insert expense").id;
+      denied(await u.memberA.db.from(T).insert({ ...row, organization_id: B }));
+      denied(await u.ownerB.db.from(T).insert(row));
+      denied(await u.memberA.db.from(T).insert({ ...row, gallons: null }), ["23514"]);
+      denied(await u.memberA.db.from(T).insert({ ...row, kind: "toll" }), ["23514"]);
+      denied(await u.memberA.db.from(T).insert({ ...row, amount_cents: 0 }), ["23514"]);
+      // The import's columns are not the screen's.
+      denied(await u.memberA.db.from(T).insert({ ...row, source: "rts", external_ref: "QA-X" }));
+    });
+    await check("a truck, driver or load of another room is refused", async () => {
+      const loadB = await exLoad(ctx, B);
+      denied(await u.memberA.db.from(T).insert({ ...row, truck_id: fxB.trucks[0] }), ["23503"]);
+      denied(await u.memberA.db.from(T).insert({ ...row, driver_id: fxB.drivers[0] }), ["23503"]);
+      denied(await u.memberA.db.from(T).insert({ ...row, load_id: loadB.id }), ["23503"]);
+      denied(await u.memberA.db.from(T).update({ truck_id: fxB.trucks[0] }).eq("id", id), ["23503"]);
+    });
+    await check("a day after today in the room's zone is refused (date_in_future)", async () => {
+      const res = await u.memberA.db.from(T).insert({ ...row, occurred_on: "2099-01-01" });
+      denied(res, ["P0001"]);
+      if (res.error.message !== "date_in_future") throw new Error(res.error.message);
+    });
+    await check("expenses are read with accounting view in their room only; the view names the truck, driver and load without their rights", async () => {
+      await setMemberAAccess(ctx, { accounting: "view" });
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A).eq("id", id), 1);
+      const v = loadMust(await u.memberA.db.from("unit_expense_list").select("truck_unit_number, driver_name, amount_cents").eq("organization_id", A).eq("id", id), "list");
+      if (v.length !== 1 || !v[0].truck_unit_number.startsWith("QA-LBT") || !v[0].driver_name.startsWith("Lee Brand") || v[0].amount_cents !== 41235) throw new Error(JSON.stringify(v));
+      rows(await u.memberA.db.from("trucks").select("id").eq("organization_id", A), 0);
+      rows(await u.ownerB.db.from(T).select("id").eq("organization_id", A), 0);
+      rows(await u.ownerB.db.from("unit_expense_list").select("id").eq("organization_id", A), 0);
+      rows(await svc.from("unit_expense_list").select("id").eq("organization_id", A), 0);
+      none(await anon.from(T).select("id"));
+      none(await anon.from("unit_expense_list").select("id"));
+      await setMemberAAccess(ctx, { loads: "edit", trucks: "edit", drivers: "edit" });
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 0);
+      rows(await u.memberA.db.from("unit_expense_list").select("id").eq("organization_id", A), 0);
+      denied(await u.ownerA.db.from(T).delete().eq("id", id));
+    });
+    await check("the form's options and load lookup: accounting view in the room; another room or no right is forbidden", async () => {
+      const loadA = await exLoad(ctx, A);
+      await setMemberAAccess(ctx, { accounting: "view" });
+      const opts = ltOk(await u.memberA.db.rpc("expense_options", { p_org: A }), "options");
+      if (!opts.some((o) => o.kind === "truck" && o.id === fx.trucks[0]) || !opts.some((o) => o.kind === "driver" && o.id === fx.drivers[0]) || opts.some((o) => o.id === fxB.trucks[0])) throw new Error(JSON.stringify(opts.slice(0, 5)));
+      const found = ltOk(await u.memberA.db.rpc("expense_load_lookup", { p_org: A, p_load_number: loadA.load_number }), "lookup");
+      if (found !== loadA.id) throw new Error(`lookup: ${found}`);
+      denied(await u.memberA.db.rpc("expense_options", { p_org: B }));
+      denied(await u.ownerB.db.rpc("expense_load_lookup", { p_org: A, p_load_number: loadA.load_number }));
+      await setMemberAAccess(ctx, { loads: "edit" });
+      denied(await u.memberA.db.rpc("expense_options", { p_org: A }));
+    });
+    await check("accounting view cannot change an expense; edit can; no move to room B; an archived expense is closed", async () => {
+      await setMemberAAccess(ctx, { accounting: "view" });
+      rows(await u.memberA.db.from(T).update({ notes: "qa view" }).eq("id", id).select("id"), 0);
+      await setMemberAAccess(ctx, { accounting: "edit" });
+      rows(await u.memberA.db.from(T).update({ notes: "qa edit" }).eq("id", id).select("id"), 1);
+      denied(await u.memberA.db.from(T).update({ organization_id: B }).eq("id", id));
+      denied(await u.memberA.db.from(T).update({ source: "rts" }).eq("id", id));
+      rows(await u.ownerB.db.from(T).update({ notes: "qa B" }).eq("id", id).select("id"), 0);
+      rows(await u.memberA.db.from(T).update({ archived_at: new Date().toISOString() }).eq("id", id).select("id"), 1);
+      const res = await u.memberA.db.from(T).update({ notes: "after archive" }).eq("id", id).select("id");
+      denied(res, ["P0001"]);
+      if (res.error.message !== "expense_archived") throw new Error(res.error.message);
+      // The service key cannot move it either (prevent_org_change).
+      if (!(await svc.from(T).update({ organization_id: B }).eq("id", id)).error) throw new Error("moved to room B");
+    });
+    await check("an imported line is taken once per room and source", async () => {
+      const imp = { organization_id: A, kind: "toll", occurred_on: "2026-03-05", truck_id: fx.trucks[0], amount_cents: 650, source: "ipass", external_ref: `QA-IPASS-${++exSeq}` };
+      ltOk(await svc.from(T).insert(imp).select("id"), "first import");
+      denied(await svc.from(T).insert(imp), ["23505"]);
+      ltOk(await svc.from(T).insert({ ...imp, source: "rts", kind: "other" }).select("id"), "same reference, other source");
+      ltOk(await svc.from(T).insert({ ...imp, organization_id: B, truck_id: fxB.trucks[0] }).select("id"), "same reference, other room");
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+}
+
+async function expenseReportsCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const { denied } = ctx.expect;
+  const fx = await ltFixtures(ctx);
+  const fxB = await ltFixtures(ctx, B);
+  const truck = fx.trucks[2];
+  const ex = async (org, row) => loadMust(await svc.from("unit_expenses").insert({ organization_id: org, ...row }).select("id"), "expense");
+  // Past days (a day after today is refused). Week of Sunday 2020-03-08: fuel 400.00 for 100 gallons; week of 2020-03-15: a toll of 15.00. An archived fuel and room B's are not counted.
+  await ex(A, { kind: "fuel", occurred_on: "2020-03-09", truck_id: truck, amount_cents: 40000, gallons: 100 });
+  await ex(A, { kind: "toll", occurred_on: "2020-03-16", truck_id: truck, amount_cents: 1500 });
+  await ex(A, { kind: "fuel", occurred_on: "2020-03-10", truck_id: truck, amount_cents: 99900, gallons: 300, archived_at: new Date().toISOString() });
+  await ex(B, { kind: "fuel", occurred_on: "2020-03-09", truck_id: fxB.trucks[0], amount_cents: 77700, gallons: 200 });
+  loadMust(
+    await svc.from("repair_orders").insert({ organization_id: A, unit_type: "truck", truck_id: truck, problem: "QA expense report repair", reported_on: "2020-03-02", scheduled_on: "2020-03-02", status: "completed", completed_on: "2020-03-11", parts_cents: 20000, labor_cents: 5000 }).select("id"),
+    "repair order",
+  );
+  try {
+    await check("stats_expenses and stats_expenses_monthly: live expenses of the room by week (from Sunday) or month and kind, gallons in thousandths", async () => {
+      const owner = u.ownerA.db;
+      const weekly = ltOk(await stCall(owner, "stats_expenses", stRange(A, "2020-03-08", "2020-03-21")), "weekly");
+      stSame(stPick(weekly, ["week_start", "kind", "entries", "amount_cents", "gallons_milli"]), [
+        { week_start: "2020-03-08", kind: "fuel", entries: 1, amount_cents: 40000, gallons_milli: 100000 },
+        { week_start: "2020-03-15", kind: "toll", entries: 1, amount_cents: 1500, gallons_milli: 0 },
+      ], "weekly");
+      const monthly = ltOk(await stCall(owner, "stats_expenses_monthly", stRange(A, "2020-03-01", "2020-03-31")), "monthly");
+      stSame(stPick(monthly, ["month_start", "kind", "entries", "amount_cents", "gallons_milli"]), [
+        { month_start: "2020-03-01", kind: "fuel", entries: 1, amount_cents: 40000, gallons_milli: 100000 },
+        { month_start: "2020-03-01", kind: "toll", entries: 1, amount_cents: 1500, gallons_milli: 0 },
+      ], "monthly");
+    });
+    await check("report_truck_costs: the truck's fuel, tolls and completed repairs of the period", async () => {
+      const got = ltOk(await stCall(u.ownerA.db, "report_truck_costs", stRange(A, "2020-03-01", "2020-03-31")), "truck costs").filter((r) => r.truck_id === truck);
+      stSame(stPick(got, ["fuel_cents", "toll_cents", "maintenance_cents"]), [{ fuel_cents: 40000, toll_cents: 1500, maintenance_cents: 25000 }], "truck costs");
+    });
+    await check("the sums need reports view in the room: accounting alone, another room or no right is forbidden", async () => {
+      await setMemberAAccess(ctx, { accounting: "edit" });
+      for (const fn of ["stats_expenses", "stats_expenses_monthly", "report_truck_costs"]) denied(await stCall(u.memberA.db, fn, stRange(A, "2020-03-01", "2020-03-31")));
+      await setMemberAAccess(ctx, { reports: "view" });
+      ltOk(await stCall(u.memberA.db, "report_truck_costs", stRange(A, "2020-03-01", "2020-03-31")), "reports viewer");
+      rows0(ltOk(await stCall(u.memberA.db, "stats_expenses", stRange(A, "2020-03-08", "2020-03-21")), "reports viewer weekly"), 2);
+      for (const fn of ["stats_expenses", "stats_expenses_monthly", "report_truck_costs"]) denied(await stCall(u.ownerB.db, fn, stRange(A, "2020-03-01", "2020-03-31")));
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+}
+function rows0(list, n) {
+  if (list.length !== n) throw new Error(`expected ${n} rows, got ${list.length}`);
+}
+// ── end Truck expenses ──

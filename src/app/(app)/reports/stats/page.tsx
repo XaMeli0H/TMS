@@ -6,9 +6,11 @@ import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import { todayIn } from "@/lib/format/datetime";
 import { ownershipMonths, parseStatsState, resolveDay, resolveWeeks, weekPair } from "@/lib/reports/stats";
-import { enteredStats, maintenanceStats, movedStats, ownershipStats, salesStats, trucksByHour, weeklyStats } from "@/lib/reports/stats-charts";
+import { enteredStats, expenseMonthlyStats, expenseWeeklyStats, maintenanceStats, movedStats, ownershipStats, salesStats, trucksByHour, weeklyStats } from "@/lib/reports/stats-charts";
 import {
   getStatsEntered,
+  getStatsExpenses,
+  getStatsExpensesMonthly,
   getStatsMaintenance,
   getStatsMoved,
   getStatsOwnership,
@@ -22,7 +24,8 @@ export const metadata: Metadata = { title: "Stats · Reports · TMS" };
 /**
  * Reports › Stats (Phase 6b): the active room's charts — this week against
  * last week (Sunday to Saturday), the weekly trends over the range in the URL
- * (`weeks`, or `from`–`to`), the fleet by month and trucks by hour of `day`.
+ * (`weeks`, or `from`–`to`) with the fuel and tolls of the same weeks, fuel
+ * by month, the fleet by month and trucks by hour of `day`.
  * Guarded at reports view; the days are the room's (todayIn of its zone).
  */
 export default async function StatsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
@@ -35,7 +38,7 @@ export default async function StatsPage({ searchParams }: { searchParams: Promis
   const range = resolveWeeks(state, today);
   const day = resolveDay(state, today);
   const months = ownershipMonths(today);
-  const [entered, delivered, pickedUp, weekly, sales, maintenance, ownership, hours] = await Promise.all([
+  const [entered, delivered, pickedUp, weekly, sales, maintenance, ownership, hours, expenses, expensesMonthly] = await Promise.all([
     getStatsEntered(organizationId, twoWeeks),
     getStatsMoved(organizationId, twoWeeks, "delivered"),
     getStatsMoved(organizationId, twoWeeks, "picked_up"),
@@ -44,6 +47,8 @@ export default async function StatsPage({ searchParams }: { searchParams: Promis
     getStatsMaintenance(organizationId, range),
     getStatsOwnership(organizationId, months),
     getStatsTrucksByHour(organizationId, day),
+    getStatsExpenses(organizationId, range),
+    getStatsExpensesMonthly(organizationId, months),
   ]);
   return (
     <>
@@ -60,6 +65,8 @@ export default async function StatsPage({ searchParams }: { searchParams: Promis
         weekly={weeklyStats(weekly, range.weeks)}
         sales={salesStats(sales, range.weeks)}
         maintenance={maintenanceStats(maintenance, range.weeks)}
+        expenses={expenseWeeklyStats(expenses, weekly, range.weeks)}
+        fuelByMonth={expenseMonthlyStats(expensesMonthly, months.months)}
         ownership={ownershipStats(ownership, months.months)}
         day={day}
         hours={trucksByHour(hours, session.timezone)}

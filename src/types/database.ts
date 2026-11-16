@@ -1194,3 +1194,48 @@ export type PayrollUnsettledRow = {
 /** A row of payroll_load_options(p_org, p_driver_id): a load the one-off form may name. */
 export type PayrollLoadOption = { id: string; load_number: string; status: LoadStatus; route: string };
 // ── end Payroll ──
+// ── Truck expenses (Phase 11, migration 0016) ──
+export type UnitExpenseKind = "fuel" | "def" | "toll" | "scale" | "parking" | "other";
+export type UnitExpenseSource = "manual" | "rts" | "ipass";
+
+/** A row of unit_expenses: one cost of a truck. amount_cents above zero; gallons for fuel (required) and DEF (optional). */
+export type UnitExpense = {
+  id: string;
+  organization_id: string;
+  kind: UnitExpenseKind;
+  /** A day of the room's zone, not after today there. */
+  occurred_on: string;
+  truck_id: string;
+  driver_id: string | null;
+  load_id: string | null;
+  amount_cents: number;
+  gallons: number | null;
+  state: string | null;
+  vendor: string | null;
+  odometer_mi: number | null;
+  notes: string | null;
+  source: UnitExpenseSource;
+  external_ref: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** A row of the view unit_expense_list (accounting:view): an expense with its truck number, driver and load number. */
+export type UnitExpenseListRow = UnitExpense & {
+  truck_unit_number: string;
+  driver_number: string | null;
+  driver_name: string | null;
+  load_number: string | null;
+};
+
+/** A row of expense_options(p_org): a truck or driver the expense form may name. */
+export type ExpenseOption = { kind: "truck" | "driver"; id: string; label: string; archived: boolean };
+
+/** A row of stats_expenses: live expenses of a week (from Sunday) and kind; gallons in thousandths. */
+export type StatsExpenseRow = { week_start: string; kind: UnitExpenseKind; entries: number; amount_cents: number; gallons_milli: number };
+/** A row of stats_expenses_monthly: the same by month (its first day). */
+export type StatsExpenseMonthRow = { month_start: string; kind: UnitExpenseKind; entries: number; amount_cents: number; gallons_milli: number };
+/** A row of report_truck_costs: a truck's fuel, tolls and completed repairs of a period. */
+export type ReportTruckCostRow = { truck_id: string; unit_number: string | null; fuel_cents: number; toll_cents: number; maintenance_cents: number };
+// ── end Truck expenses ──

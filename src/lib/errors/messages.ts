@@ -277,6 +277,15 @@ const MESSAGES: Record<string, string> = {
   invalid_percent: "Enter a percent from 0 to 100, with up to two decimals.",
   // note_required, note_too_long, invalid_choice, invalid_money, out_of_range, stale_record, not_found: defined above.
   // ── end Payroll ──
+  // ── Truck expenses (Phase 11): the expense form (migration 0016, src/lib/expenses/) ──
+  date_in_future: "The date can't be after today.",
+  invalid_gallons: "Enter gallons as a number such as 125.5.",
+  gallons_required: "Enter the gallons of a fuel purchase.",
+  gallons_not_allowed: "Only fuel and DEF have gallons.",
+  expense_load_not_found: "No load of this company has that number.",
+  expense_archived: "This expense was archived.",
+  // invalid_choice, invalid_date, invalid_money, invalid_state, invalid_miles, out_of_range, too_long, stale_record, not_found: defined above.
+  // ── end Truck expenses ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

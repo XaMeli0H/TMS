@@ -10,6 +10,7 @@ import { bucketFor, PERIOD_PRESETS, rangeLabel, type Period, type TrendPoint } f
 import {
   BREAKDOWNS,
   breakdownOf,
+  costTotals,
   DEFAULT_BREAKDOWN,
   DEFAULT_SORT,
   deliveredHref,
@@ -21,6 +22,7 @@ import {
   type BreakdownLine,
   type ReportsState,
   type SortKey,
+  type TruckCosts,
 } from "@/lib/reports/screen";
 import type { ReportSummaryRow } from "@/types/database";
 import { TrendChart } from "./trend-chart";
@@ -61,8 +63,23 @@ function SortHeader({ state, k, label, right }: { state: ReportsState; k: SortKe
   );
 }
 
+/** A truck's fuel, tolls, repairs and net (the Trucks tab); a net below zero in the bad tone. */
+function CostCells({ c }: { c: TruckCosts | null }) {
+  const money = (n: number | undefined) => (n === undefined ? "—" : formatCents(n, { cents: "if_any" }));
+  return (
+    <>
+      <td className={cx(TD, "text-right")}>{money(c?.fuelCents)}</td>
+      <td className={cx(TD, "text-right")}>{money(c?.tollCents)}</td>
+      <td className={cx(TD, "text-right")}>{money(c?.maintenanceCents)}</td>
+      <td className={cx(TD, "text-right", c !== null && c.netCents < 0 && "text-bad")}>{money(c?.netCents)}</td>
+    </>
+  );
+}
+
 function BreakdownTable({ state, lines, period, summary, canLoads }: { state: ReportsState; lines: BreakdownLine[]; period: Period; summary: ReportSummaryRow; canLoads: boolean }) {
   const def = breakdownOf(state.by);
+  // Truck expenses (Phase 11): the Trucks tab adds each truck's costs and net.
+  const costs = state.by === "trucks" ? costTotals(lines) : null;
   return (
     <table aria-label={def.label} className="num w-full border-collapse text-left">
       <thead>
@@ -73,6 +90,14 @@ function BreakdownTable({ state, lines, period, summary, canLoads }: { state: Re
           <SortHeader state={state} k="share" label="Share" right />
           <SortHeader state={state} k="miles" label="Loaded mi" right />
           <SortHeader state={state} k="rate" label="Per mile" right />
+          {costs ? (
+            <>
+              <SortHeader state={state} k="fuel" label="Fuel" right />
+              <SortHeader state={state} k="tolls" label="Tolls" right />
+              <SortHeader state={state} k="maintenance" label="Maintenance" right />
+              <SortHeader state={state} k="net" label="Net" right />
+            </>
+          ) : null}
           <SortHeader state={state} k="on_time" label="On time" right />
         </tr>
       </thead>
@@ -95,6 +120,7 @@ function BreakdownTable({ state, lines, period, summary, canLoads }: { state: Re
               <td className={cx(TD, "text-right")}>{formatShare(l.shareTenths)}</td>
               <td className={cx(TD, "text-right")}>{formatTenths(l.loadedTenths)}</td>
               <td className={cx(TD, "text-right")}>{formatPerMile(l.perMileCents)}</td>
+              {costs ? <CostCells c={l.costs} /> : null}
               <td className={cx(TD, "text-right")} title={`${l.onTime} of ${l.onTimeKnown} loads with an arrival and a window`}>
                 {formatShare(l.onTimeTenths)}
               </td>
@@ -111,7 +137,9 @@ function BreakdownTable({ state, lines, period, summary, canLoads }: { state: Re
           <td className={cx(TD, "text-right")}>{formatCents(summary.revenue_cents, { cents: "if_any" })}</td>
           <td className={cx(TD, "text-right")}>{summary.loads > 0 ? "100.0%" : "—"}</td>
           <td className={cx(TD, "text-right")}>{formatTenths(summary.loaded_tenths)}</td>
-          <td className={cx(TD, "text-right")} colSpan={2} />
+          <td className={TD} />
+          {costs ? <CostCells c={costs} /> : null}
+          <td className={TD} />
         </tr>
       </tfoot>
     </table>
@@ -212,13 +240,13 @@ export function ReportsScreen(p: {
         </h2>
         <div className="flex items-end">
           <Tabs label="Breakdown" className="flex-1 px-[18px]" active={state.by} items={BREAKDOWNS.map((b) => ({ key: b.key, label: b.label, href: reportsHref(state, { by: b.key }) }))} />
-          {summary.loads > 0 ? (
+          {lines.length > 0 ? (
             <a href={reportsExportHref(state, period)} download className="border-b border-line px-[18px] py-2 text-muted hover:text-text">
               Export
             </a>
           ) : null}
         </div>
-        {summary.loads === 0 ? (
+        {lines.length === 0 ? (
           <EmptyState title="No delivered loads" body="Loads delivered in this period are counted here." />
         ) : (
           <BreakdownTable state={state} lines={lines} period={period} summary={summary} canLoads={canLoads} />

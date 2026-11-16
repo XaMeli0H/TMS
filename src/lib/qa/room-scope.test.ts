@@ -118,6 +118,10 @@ const ROOM_TABLES = new Set<string>([
   "driver_settlement_list",
   "driver_pay_item_list",
   // ── end Payroll ──
+  // ── Truck expenses (Phase 11) ──
+  "unit_expenses",
+  "unit_expense_list",
+  // ── end Truck expenses ──
 ]);
 
 /** Database functions that act in one room: their room argument (p_org or p_organization_id) must be passed. Each module adds its own. */
@@ -225,6 +229,13 @@ const ROOM_FUNCTIONS = new Set<string>([
   "payroll_unsettled",
   "payroll_load_options",
   // ── end Payroll ──
+  // ── Truck expenses (Phase 11) ──
+  "expense_options",
+  "expense_load_lookup",
+  "stats_expenses",
+  "stats_expenses_monthly",
+  "report_truck_costs",
+  // ── end Truck expenses ──
 ]);
 /** The parameter names a room function takes its room by. */
 const ROOM_PARAMS = new Set(["p_org", "p_organization_id"]);

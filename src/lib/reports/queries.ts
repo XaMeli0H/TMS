@@ -1,7 +1,7 @@
 import "server-only";
 import { readAll } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
-import type { ReportBreakdownRow, ReportBy, ReportSummaryRow, ReportTrendRow } from "@/types/database";
+import type { ReportBreakdownRow, ReportBy, ReportSummaryRow, ReportTrendRow, ReportTruckCostRow } from "@/types/database";
 import type { Bucket, DateRange } from "./period";
 
 // Reads of the Reports screen (Phase 6), as the signed-in user: the report
@@ -44,4 +44,12 @@ export async function getReportTrend(organizationId: string, period: DateRange, 
   const { data, error } = await supabase.rpc("report_trend", { p_org: organizationId, p_from: period.from, p_to: period.to, p_bucket: bucket });
   if (error) fail("report trend", error);
   return (data ?? []) as ReportTrendRow[];
+}
+
+/** Each truck's fuel, tolls and completed repairs of `period` in room `organizationId` (migration 0016), read page by page in truck order. */
+export async function getReportTruckCosts(organizationId: string, period: DateRange): Promise<ReportTruckCostRow[]> {
+  const supabase = await createClient();
+  return readAll<ReportTruckCostRow>((from, to) =>
+    supabase.rpc("report_truck_costs", { p_org: organizationId, p_from: period.from, p_to: period.to }).order("truck_id", { ascending: true }).range(from, to),
+  ).catch((e: unknown) => fail("report truck costs", { message: e instanceof Error ? e.message : String(e) }));
 }

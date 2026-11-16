@@ -13,6 +13,8 @@ import { OWNERSHIP_OPTIONS } from "@/lib/trucks/model";
 import type {
   AssetType,
   StatsEnteredRow,
+  StatsExpenseMonthRow,
+  StatsExpenseRow,
   StatsMaintenanceRow,
   StatsMovedRow,
   StatsOwnershipRow,
@@ -20,12 +22,12 @@ import type {
   StatsTrucksHourRow,
   StatsWeeklyRow,
 } from "@/types/database";
-import { formatTenths, perMileCents, relativeChange, type Change } from "./metrics";
+import { divRound, formatTenths, perMileCents, relativeChange, type Change } from "./metrics";
 import type { DateRange } from "./period";
 import { daysOf, WEEKDAY_LABELS } from "./stats";
 
-/** What a chart's numbers are: counts, cents, tenths of a mile, or cents per mile. */
-export type ValueUnit = "count" | "cents" | "tenths" | "per_mile";
+/** What a chart's numbers are: counts, cents, tenths of a mile, cents per mile, thousandths of a gallon, or cents per gallon. */
+export type ValueUnit = "count" | "cents" | "tenths" | "per_mile" | "gallons" | "per_gallon";
 
 /** A series' colour: one of the six series tokens (--series-1 … --series-6) or the muted "Other" (--series-other). */
 export type SeriesTone = 1 | 2 | 3 | 4 | 5 | 6 | "other";
@@ -76,26 +78,33 @@ export function formatValue(unit: ValueUnit, v: number | null): string {
     case "tenths":
       return formatTenths(v);
     case "per_mile":
+    case "per_gallon":
       return formatCents(v);
+    case "gallons":
+      return GALLONS.format(v / 1000);
   }
 }
+
+const GALLONS = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 
 /** A value on the axis: whole dollars, whole miles. */
 export function formatAxis(unit: ValueUnit, v: number): string {
   if (unit === "cents") return formatCents(v, { cents: false });
+  if (unit === "gallons") return COUNT.format(Math.round(v / 1000));
   return formatValue(unit, v);
 }
 
 /** A value in the CSV: a plain number a spreadsheet reads (dollars with cents, miles with their tenth). */
 export function csvValue(unit: ValueUnit, v: number | null): string {
   if (v === null) return "";
-  if (unit === "cents" || unit === "per_mile") return centsToDecimal(v);
+  if (unit === "cents" || unit === "per_mile" || unit === "per_gallon") return centsToDecimal(v);
   if (unit === "tenths") return `${Math.trunc(v / 10)}.${Math.abs(v % 10)}`;
+  if (unit === "gallons") return `${Math.trunc(v / 1000)}.${String(Math.abs(v % 1000)).padStart(3, "0")}`;
   return String(v);
 }
 
 /** The smallest step of each unit: a load, a dollar, a mile, a cent. */
-const MIN_STEP: Record<ValueUnit, number> = { count: 1, cents: 100, tenths: 10, per_mile: 1 };
+const MIN_STEP: Record<ValueUnit, number> = { count: 1, cents: 100, tenths: 10, per_mile: 1, gallons: 1000, per_gallon: 1 };
 
 /**
  * The value axis for values up to `max`: a "nice" step (1, 2 or 5 × a power
@@ -356,11 +365,104 @@ export function maintenanceStats(rows: readonly StatsMaintenanceRow[], weeks: re
   return { chart: { kind: "lines", unit: "cents", categories: weekCategories(weeks), series: [UNIT_SERIES.truck, UNIT_SERIES.trailer], values }, totalCents };
 }
 
+// ── Truck expenses (Phase 11) ───────────────────────────────────────────────
+
+export type ExpenseWeeklyStats = {
+  /** Fuel bought by week of its day. */
+  fuel: BarChart;
+  /** Tolls by week. */
+  tolls: BarChart;
+  /** (Revenue of the delivered loads with loaded miles − the week's fuel) per loaded mile. */
+  fuelPerMile: LineChart;
+  fuelCents: number;
+  tollCents: number;
+};
+
+/**
+ * The weekly expense charts: fuel and tolls of each week (stats_expenses),
+ * and the fuel-adjusted revenue per loaded mile, which takes the week's
+ * delivered loads (stats_weekly: their revenue and loaded miles) less the
+ * week's fuel. A week without loaded miles has no value.
+ */
+export function expenseWeeklyStats(rows: readonly StatsExpenseRow[], weekly: readonly StatsWeeklyRow[], weeks: readonly string[]): ExpenseWeeklyStats {
+  const categories = weekCategories(weeks);
+  const at = new Map(weeks.map((w, i) => [w, i]));
+  const n = weeks.length;
+  const fuel = emptyBars(n, 1, 1);
+  const tolls = emptyBars(n, 1, 1);
+  const revenue = Array<number>(n).fill(0);
+  const loaded = Array<number>(n).fill(0);
+  let fuelCents = 0;
+  let tollCents = 0;
+  for (const r of rows) {
+    const i = at.get(r.week_start);
+    if (i === undefined) continue;
+    if (r.kind === "fuel") {
+      fuel[i][0][0] += r.amount_cents;
+      fuelCents += r.amount_cents;
+    } else if (r.kind === "toll") {
+      tolls[i][0][0] += r.amount_cents;
+      tollCents += r.amount_cents;
+    }
+  }
+  for (const r of weekly) {
+    const i = at.get(r.week_start);
+    if (i === undefined) continue;
+    revenue[i] += r.miles_revenue_cents;
+    loaded[i] += r.loaded_tenths;
+  }
+  return {
+    fuel: { kind: "bars", unit: "cents", categories, groups: ONE_GROUP, series: [{ key: "fuel", label: "Fuel", tone: 1 }], values: fuel },
+    tolls: { kind: "bars", unit: "cents", categories, groups: ONE_GROUP, series: [{ key: "tolls", label: "Tolls", tone: 2 }], values: tolls },
+    fuelPerMile: {
+      kind: "lines",
+      unit: "per_mile",
+      categories,
+      series: [{ key: "fuel_adjusted", label: "After fuel", tone: 1 }],
+      values: [revenue.map((c, i) => perMileCents(c - fuel[i][0][0], loaded[i]))],
+    },
+    fuelCents,
+    tollCents,
+  };
+}
+
+export type ExpenseMonthlyStats = { fuelCost: BarChart; gallons: BarChart; pricePerGallon: LineChart };
+
+/** "Nov" under the chart, "Nov 2026" in the table, for months given by their first day. */
+export function monthCategories(months: readonly string[]): Category[] {
+  return months.map((m) => ({ key: m, label: MONTH.format(new Date(`${m}T12:00:00Z`)), title: MONTH_YEAR.format(new Date(`${m}T12:00:00Z`)) }));
+}
+
+/** Fuel by month (stats_expenses_monthly): its cost, its gallons and the average price per gallon (none in a month without gallons). */
+export function expenseMonthlyStats(rows: readonly StatsExpenseMonthRow[], months: readonly string[]): ExpenseMonthlyStats {
+  const categories = monthCategories(months);
+  const at = new Map(months.map((m, i) => [m, i]));
+  const cost = emptyBars(months.length, 1, 1);
+  const gallons = emptyBars(months.length, 1, 1);
+  for (const r of rows) {
+    const i = at.get(r.month_start);
+    if (i === undefined || r.kind !== "fuel") continue;
+    cost[i][0][0] += r.amount_cents;
+    gallons[i][0][0] += r.gallons_milli;
+  }
+  return {
+    fuelCost: { kind: "bars", unit: "cents", categories, groups: ONE_GROUP, series: [{ key: "fuel", label: "Fuel", tone: 1 }], values: cost },
+    gallons: { kind: "bars", unit: "gallons", categories, groups: ONE_GROUP, series: [{ key: "gallons", label: "Gallons", tone: 3 }], values: gallons },
+    pricePerGallon: {
+      kind: "lines",
+      unit: "per_gallon",
+      categories,
+      series: [{ key: "per_gallon", label: "Per gallon", tone: 1 }],
+      values: [cost.map((c, i) => (gallons[i][0][0] > 0 ? divRound(c[0][0] * 1000, gallons[i][0][0]) : null))],
+    },
+  };
+}
+
 // ── Fleet ───────────────────────────────────────────────────────────────────
 
 /** Units alive at each month's end by ownership (the kinds the room has), one chart per unit type. */
 export function ownershipStats(rows: readonly StatsOwnershipRow[], months: readonly string[]): Record<AssetType, BarChart> {
-  const categories = months.map((m) => ({ key: m, label: MONTH.format(new Date(`${m}T12:00:00Z`)), title: MONTH_YEAR.format(new Date(`${m}T12:00:00Z`)) }));
+  const categories = monthCategories(months);
   const at = new Map(months.map((m, i) => [m, i]));
   const chart = (type: AssetType): BarChart => {
     const own = rows.filter((r) => r.unit_type === type);
@@ -418,6 +520,9 @@ export const WEEKLY_CHARTS = [
   { key: "linehaul", title: "Weekly linehaul" },
   { key: "sales", title: "Sales distribution" },
   { key: "maintenance", title: "Weekly maintenance cost" },
+  { key: "fuel", title: "Weekly fuel cost" },
+  { key: "tolls", title: "Weekly tolls" },
+  { key: "fuel_per_mile", title: "Weekly fuel-adjusted $ per loaded mile" },
 ] as const;
 export type WeeklyChartKey = (typeof WEEKLY_CHARTS)[number]["key"];
 

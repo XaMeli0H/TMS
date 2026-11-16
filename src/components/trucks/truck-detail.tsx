@@ -21,6 +21,7 @@ import { OWNERSHIP_OPTIONS, TRUCK_FIELDS, TRUCK_STATUSES, TRUCKS_TABLE } from "@
 import type { Truck } from "@/types/database";
 import { TruckForm } from "./truck-form";
 import { SafetyPapers } from "@/components/safety/compliance-section"; // Safety (Phase 7)
+import { TruckExpenses } from "@/components/accounting/truck-expenses"; // Truck expenses (Phase 11)
 
 /** One truck of the active room (RLS permitting), or null: a truck of another room is not found. */
 async function loadTruck(id: string, organizationId: string): Promise<Truck | null> {
@@ -108,6 +109,8 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
         canEdit={hasModuleAccess(s, "maintenance", "edit")}
         archived={archived}
       />
+      {/* Truck expenses (Phase 11): the last 90 days by kind, for accounting viewers. */}
+      <TruckExpenses organizationId={c.organizationId} truckId={t.id} today={c.today} canView={hasModuleAccess(s, "accounting", "view")} />
       {t.notes ? (
         <DetailSection title="Notes">
           <p className="m-0 whitespace-pre-wrap break-words text-text2">{t.notes}</p>

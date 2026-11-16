@@ -7,7 +7,7 @@ import { formatCents } from "@/lib/format/money";
 import type { Change } from "@/lib/reports/metrics";
 import { rangeLabel, type DateRange } from "@/lib/reports/period";
 import { DEFAULT_WEEKS, enteredHref, MAX_WEEKS, STATS_PATH, statsExportHref, statsHref, WEEK_PRESETS, type StatsState, type WeekRange } from "@/lib/reports/stats";
-import type { BarChart, EnteredStats, LineChart, MovedStats, WeeklyStats } from "@/lib/reports/stats-charts";
+import type { BarChart, EnteredStats, ExpenseMonthlyStats, ExpenseWeeklyStats, LineChart, MovedStats, WeeklyStats } from "@/lib/reports/stats-charts";
 import { StatsChart } from "./stats-chart";
 
 const COUNT = new Intl.NumberFormat("en-US");
@@ -65,7 +65,7 @@ function KeepWeeks({ state }: { state: StatsState }) {
 /**
  * The Stats tab (Phase 6b): this week against last week (Sunday to
  * Saturday), the weekly trends over a chosen range of whole weeks (CSV per
- * chart), and the fleet (ownership by month, trucks by hour of a day). Every
+ * chart; fuel and tolls among them), fuel by month, and the fleet (ownership by month, trucks by hour of a day). Every
  * number is the room's (src/lib/reports/stats-charts.ts lays them out).
  */
 export function StatsScreen(p: {
@@ -79,6 +79,8 @@ export function StatsScreen(p: {
   weekly: WeeklyStats;
   sales: BarChart;
   maintenance: { chart: LineChart; totalCents: number };
+  expenses: ExpenseWeeklyStats;
+  fuelByMonth: ExpenseMonthlyStats;
   ownership: { truck: BarChart; trailer: BarChart };
   day: string;
   hours: BarChart;
@@ -162,6 +164,39 @@ export function StatsScreen(p: {
               exportHref={exp("maintenance")}
               footer={<>Total for the range {formatCents(p.maintenance.totalCents, { cents: "if_any" })}</>}
             />
+            <StatsChart
+              id="chart-fuel"
+              title="Weekly fuel cost"
+              chart={p.expenses.fuel}
+              firstColumn="Week"
+              exportHref={exp("fuel")}
+              footer={<>Total for the range {formatCents(p.expenses.fuelCents, { cents: "if_any" })}</>}
+            />
+            <StatsChart
+              id="chart-tolls"
+              title="Weekly tolls"
+              chart={p.expenses.tolls}
+              firstColumn="Week"
+              exportHref={exp("tolls")}
+              footer={<>Total for the range {formatCents(p.expenses.tollCents, { cents: "if_any" })}</>}
+            />
+            <StatsChart
+              id="chart-fuel-per-mile"
+              title="Weekly fuel-adjusted $ per loaded mile"
+              chart={p.expenses.fuelPerMile}
+              firstColumn="Week"
+              exportHref={exp("fuel_per_mile")}
+              footer={<>Revenue less the week&apos;s fuel, per loaded mile</>}
+            />
+          </div>
+        </section>
+
+        <section aria-labelledby="stats-monthly" className="flex flex-col gap-3">
+          <GroupHeading id="stats-monthly" title="By month" sub="Fuel bought in each of the last 12 months" />
+          <div className={GRID}>
+            <StatsChart id="chart-fuel-month" title="Fuel cost by month" chart={p.fuelByMonth.fuelCost} firstColumn="Month" />
+            <StatsChart id="chart-gallons-month" title="Gallons by month" chart={p.fuelByMonth.gallons} firstColumn="Month" />
+            <StatsChart id="chart-price-month" title="Average price per gallon by month" chart={p.fuelByMonth.pricePerGallon} firstColumn="Month" />
           </div>
         </section>
 

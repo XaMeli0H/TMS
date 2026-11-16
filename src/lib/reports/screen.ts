@@ -3,7 +3,7 @@
 // written back into links; the breakdown's rows as the table shows them. Pure.
 import { isIsoDate } from "@/lib/grid/url-state";
 import { inactiveMemberLabel } from "@/lib/loads/model";
-import type { ReportBreakdownRow, ReportBy } from "@/types/database";
+import type { ReportBreakdownRow, ReportBy, ReportTruckCostRow } from "@/types/database";
 import { perMileCents, shareTenths } from "./metrics";
 import { customPeriod, DEFAULT_PERIOD, isPeriodPreset, presetPeriod, type DateRange, type Period, type PeriodKey } from "./period";
 
@@ -23,7 +23,9 @@ export function breakdownOf(key: BreakdownKey) {
   return BREAKDOWNS.find((b) => b.key === key)!;
 }
 
-export const SORT_KEYS = ["name", "loads", "revenue", "share", "miles", "rate", "on_time"] as const;
+export const SORT_KEYS = ["name", "loads", "revenue", "share", "miles", "rate", "on_time", "fuel", "tolls", "maintenance", "net"] as const;
+/** The sort keys of the truck costs: only the Trucks tab has their columns. */
+export const COST_SORT_KEYS: readonly SortKey[] = ["fuel", "tolls", "maintenance", "net"];
 export type SortKey = (typeof SORT_KEYS)[number];
 export type Sort = { key: SortKey; dir: "asc" | "desc" };
 export const DEFAULT_SORT: Sort = { key: "revenue", dir: "desc" };
@@ -55,7 +57,8 @@ export function parseReportsState(sp: Params): ReportsState {
   const sortRaw = first(sp.sort) ?? "";
   const dir = sortRaw.startsWith("-") ? "desc" : "asc";
   const key = sortRaw.replace(/^-/, "");
-  const sort: Sort = (SORT_KEYS as readonly string[]).includes(key) ? { key: key as SortKey, dir } : DEFAULT_SORT;
+  const known = (SORT_KEYS as readonly string[]).includes(key) && (by === "trucks" || !COST_SORT_KEYS.includes(key as SortKey));
+  const sort: Sort = known ? { key: key as SortKey, dir } : DEFAULT_SORT;
   return { period: custom ? "custom" : isPeriodPreset(p) ? p : DEFAULT_PERIOD, range: custom ? { from, to } : null, by, sort };
 }
 
@@ -111,7 +114,11 @@ export type BreakdownLine = {
   onTimeKnown: number;
   /** Tenths of a percent; null without loads with both times. */
   onTimeTenths: number | null;
+  /** The truck's costs of the period (the Trucks tab only; null elsewhere). Net is the revenue less the three. */
+  costs: TruckCosts | null;
 };
+
+export type TruckCosts = { fuelCents: number; tollCents: number; maintenanceCents: number; netCents: number };
 
 /** The rows of breakdown `by` with their ratios; `totalRevenueCents` is the period's revenue (the share's base). */
 export function breakdownLines(rows: readonly ReportBreakdownRow[], by: BreakdownKey, totalRevenueCents: number): BreakdownLine[] {
@@ -128,7 +135,58 @@ export function breakdownLines(rows: readonly ReportBreakdownRow[], by: Breakdow
     onTime: r.on_time,
     onTimeKnown: r.on_time_known,
     onTimeTenths: shareTenths(r.on_time, r.on_time_known),
+    costs: null,
   }));
+}
+
+/**
+ * The Trucks tab's lines with each truck's costs of the period
+ * (report_truck_costs): fuel, tolls, completed repairs, and net = revenue
+ * less the three. A truck with costs and no delivered load gets its own line
+ * (no loads, no revenue, a net below zero); the line without a truck has no
+ * costs.
+ */
+export function withTruckCosts(lines: readonly BreakdownLine[], costs: readonly ReportTruckCostRow[], totalRevenueCents: number): BreakdownLine[] {
+  const byTruck = new Map(costs.map((c) => [c.truck_id, c]));
+  const net = (revenue: number, c: ReportTruckCostRow | undefined): TruckCosts => {
+    const fuel = c?.fuel_cents ?? 0;
+    const toll = c?.toll_cents ?? 0;
+    const maint = c?.maintenance_cents ?? 0;
+    return { fuelCents: fuel, tollCents: toll, maintenanceCents: maint, netCents: revenue - fuel - toll - maint };
+  };
+  const out = lines.map((l) => ({ ...l, costs: net(l.revenueCents, l.key === null ? undefined : byTruck.get(l.key)) }));
+  const seen = new Set(lines.map((l) => l.key));
+  for (const c of costs) {
+    if (seen.has(c.truck_id)) continue;
+    out.push({
+      key: c.truck_id,
+      name: c.unit_number ?? "Unnamed truck",
+      inactive: false,
+      loads: 0,
+      revenueCents: 0,
+      shareTenths: shareTenths(0, totalRevenueCents),
+      loadedTenths: 0,
+      perMileCents: null,
+      onTime: 0,
+      onTimeKnown: 0,
+      onTimeTenths: null,
+      costs: net(0, c),
+    });
+  }
+  return out;
+}
+
+/** The costs of all lines together (the Trucks tab's Total row). */
+export function costTotals(lines: readonly BreakdownLine[]): TruckCosts {
+  const t: TruckCosts = { fuelCents: 0, tollCents: 0, maintenanceCents: 0, netCents: 0 };
+  for (const l of lines) {
+    if (!l.costs) continue;
+    t.fuelCents += l.costs.fuelCents;
+    t.tollCents += l.costs.tollCents;
+    t.maintenanceCents += l.costs.maintenanceCents;
+    t.netCents += l.costs.netCents;
+  }
+  return t;
 }
 
 const SORT_VALUE: Record<Exclude<SortKey, "name">, (l: BreakdownLine) => number | null> = {
@@ -138,6 +196,10 @@ const SORT_VALUE: Record<Exclude<SortKey, "name">, (l: BreakdownLine) => number 
   miles: (l) => l.loadedTenths,
   rate: (l) => l.perMileCents,
   on_time: (l) => l.onTimeTenths,
+  fuel: (l) => l.costs?.fuelCents ?? null,
+  tolls: (l) => l.costs?.tollCents ?? null,
+  maintenance: (l) => l.costs?.maintenanceCents ?? null,
+  net: (l) => l.costs?.netCents ?? null,
 };
 
 /** The lines in `sort` order; empty values (no rate, no on-time share) last either way; ties by name, then key. */

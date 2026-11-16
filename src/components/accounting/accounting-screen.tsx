@@ -13,6 +13,7 @@ import { INVOICE_PAPERS, missingFromRow, PAPER_WORDS } from "@/lib/accounting/pa
 import { invoiceOffers } from "@/lib/accounting/rules";
 import { accountingExportHref, accountingHref, ACCOUNTING_PATH, MAX_ACCOUNTING_SEARCH, type AccountingState } from "@/lib/accounting/screen";
 import type { TabTotals } from "@/lib/accounting/totals";
+import { EXPENSES_PATH } from "@/lib/expenses/model";
 import { POD_STATE_LABELS } from "@/lib/documents/pod";
 import { formatDate } from "@/lib/format/datetime";
 import { formatCents } from "@/lib/format/money";
@@ -285,7 +286,15 @@ export function AccountingScreen(p: {
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <Tabs label="Views" active={state.tab} items={ACCOUNTING_TABS.map((t) => ({ key: t.key, label: t.label, count: counts[t.key], href: accountingHref(state, { tab: t.key, q: "" }) }))} />
+      <Tabs
+        label="Views"
+        active={state.tab}
+        items={[
+          ...ACCOUNTING_TABS.map((t) => ({ key: t.key, label: t.label, count: counts[t.key], href: accountingHref(state, { tab: t.key, q: "" }) })),
+          // Truck expenses (Phase 11): their own page, the last tab.
+          { key: "expenses", label: "Expenses", href: EXPENSES_PATH },
+        ]}
+      />
       <div className="flex flex-wrap items-center gap-3 border-b border-line px-[18px] py-2">
         <form action={ACCOUNTING_PATH} method="get" role="search" aria-label="Search invoices" className="flex items-center gap-2">
           {state.tab !== "ready" ? <input type="hidden" name="tab" value={state.tab} /> : null}
