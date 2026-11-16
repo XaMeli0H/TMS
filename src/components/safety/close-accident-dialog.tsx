@@ -15,8 +15,8 @@ import type { FormState } from "@/lib/masterdata/form";
 const EMPTY: FormState = {};
 
 /**
- * Close an open accident (`?close=1` on its card), with an optional closing
- * note. Posts the accident, the version the card showed and the room; on
+ * Close an open accident (`?close=1` on its card), with its closing note
+ * (required: the server answers "Add a closing note." under the field). Posts the accident, the version the card showed and the room; on
  * success the card shows it closed.
  */
 export function CloseAccidentDialog({ id, updatedAt, title, closeHref, returnTo }: { id: string; updatedAt: string; title: string; closeHref: string; returnTo: string }) {
@@ -36,7 +36,7 @@ export function CloseAccidentDialog({ id, updatedAt, title, closeHref, returnTo 
         ) : null}
         <div key={JSON.stringify(state.values ?? null)}>
           <Field label="Closing note" name="closing_note" error={fieldError} hint="How it was settled: claim, repairs, outcome.">
-            <Textarea name="closing_note" defaultValue={state.values?.closing_note ?? ""} maxLength={2000} />
+            <Textarea name="closing_note" defaultValue={state.values?.closing_note ?? ""} maxLength={2000} required />
           </Field>
         </div>
         <div className="flex justify-end gap-2 border-t border-line pt-3">

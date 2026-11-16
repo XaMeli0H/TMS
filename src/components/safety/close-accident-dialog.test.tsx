@@ -51,4 +51,14 @@ describe("CloseAccidentDialog", () => {
     expect(await screen.findByText("You don't have access to this.")).toBeTruthy();
     expect(screen.getByLabelText("Closing note")).toHaveValue("x");
   });
+
+  it("a blank note is refused under the field (ACC-4)", async () => {
+    vi.mocked(closeAccident).mockResolvedValueOnce({ fieldErrors: { closing_note: "closing_note_required" }, values: { closing_note: "" } });
+    dialog();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Close accident" }));
+    });
+    expect(await screen.findByText("Add a closing note.")).toBeTruthy();
+    expect(screen.getByLabelText("Closing note")).toBeRequired();
+  });
 });

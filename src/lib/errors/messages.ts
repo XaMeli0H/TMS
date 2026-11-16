@@ -234,6 +234,8 @@ const MESSAGES: Record<string, string> = {
   // ── Safety (Phase 7): compliance items and accidents ──
   paper_on_file: "This paper is already on file for them. Edit that one instead.",
   load_number_unknown: "No load with this number in your company.",
+  // ACC-4: an accident closes with a note (parseClosingNote; migration 0025 accidents_require_closing_note).
+  closing_note_required: "Add a closing note.",
   // ── end Safety ──
   // ── Maintenance (Phase 8): repair orders (migration 0013, src/lib/maintenance/) ──
   repair_no_next_step: "There is no next step for this repair order. Reload to see it.",

@@ -63,8 +63,9 @@ describe("parseAccidentForm", () => {
 });
 
 describe("parseClosingNote", () => {
-  it("optional, trimmed, at most 2,000 characters", () => {
-    expect(parseClosingNote({ closing_note: "  " })).toEqual({ ok: true, note: null });
+  it("required (ACC-4), trimmed, at most 2,000 characters", () => {
+    expect(parseClosingNote({ closing_note: "  " })).toEqual({ ok: false, fieldErrors: { closing_note: "closing_note_required" } });
+    expect(parseClosingNote({})).toEqual({ ok: false, fieldErrors: { closing_note: "closing_note_required" } });
     expect(parseClosingNote({ closing_note: " Claim paid " })).toEqual({ ok: true, note: "Claim paid" });
     expect(parseClosingNote({ closing_note: "x".repeat(2001) })).toEqual({ ok: false, fieldErrors: { closing_note: "too_long" } });
   });

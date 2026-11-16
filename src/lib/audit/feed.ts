@@ -301,6 +301,11 @@ function rowLines(e: { action: unknown; payload: unknown }, fields: FieldLabels,
       return [`Stepped back from ${statusName(p.from)} to ${statusName(p.to)}`, ...noteLine(p)];
     case "cancel":
       return [`Cancelled (was ${statusName(p.from)})`, ...noteLine(p)];
+    // An accident's close and reopen (src/lib/actions/safety.ts): past tense, like every other line (ACC-4).
+    case "close":
+      return ["Closed", ...noteLine(p)];
+    case "reopen":
+      return ["Reopened"];
     case "billing_status":
       return [`Changed billing status from ${billingName(p.from)} to ${billingName(p.to)}`, ...noteLine(p)];
     case "assign":

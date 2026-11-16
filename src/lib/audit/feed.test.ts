@@ -2,7 +2,7 @@ import { TRUCK_FIELDS } from "@/lib/trucks/model";
 import { changeLines, feedLines, LOAD_AUDIT_FIELDS, type RefNames, refKeys } from "./feed";
 
 const RAW = /\b[a-z]+_[a-z_]+\b/; // a column name such as dispatcher_member_id
-const BARE = /^(Advance|Assign|Step back|Billing status|Cancel|Test|Sync|Update)$/;
+const BARE = /^(Advance|Assign|Step back|Billing status|Cancel|Test|Sync|Update|Close|Reopen)$/;
 
 describe("changeLines", () => {
   it("names enum changes with their labels and lists other fields", () => {
@@ -100,7 +100,7 @@ describe("feedLines", () => {
 
   it("never prints a bare verb or a raw name for any action the app records", () => {
     const actions = ["create", "update", "archive", "restore", "advance", "step_back", "cancel", "billing_status", "assign", "equipment_assigned", "equipment_released",
-      "member.invited", "member.updated", "member.activated", "member.deactivated", "member.link_issued", "member.link_shown", "organization.updated", "test", "sync"];
+      "member.invited", "member.updated", "member.activated", "member.deactivated", "member.link_issued", "member.link_shown", "organization.updated", "test", "sync", "close", "reopen"];
     for (const action of actions) {
       for (const l of feedLines({ action, payload: {} }, LOAD_AUDIT_FIELDS)) {
         expect(l, action).not.toMatch(BARE);
@@ -118,6 +118,12 @@ describe("feedLines", () => {
         for (const l of lines) expect(typeof l).toBe("string");
       }
     }
+  });
+
+  it("an accident's close and reopen are past tense, with the closing note (ACC-4)", () => {
+    expect(feedLines({ action: "close", payload: { note: "Claim paid." } })).toEqual(["Closed", "Note: Claim paid."]);
+    expect(feedLines({ action: "close", payload: {} })).toEqual(["Closed"]);
+    expect(feedLines({ action: "reopen", payload: {} })).toEqual(["Reopened"]);
   });
 
   it("humanises an unknown action", () => {

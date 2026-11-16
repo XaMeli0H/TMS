@@ -215,7 +215,7 @@ export async function saveAccident(_prev: FormState, form: FormData): Promise<Fo
 }
 
 /**
- * Close an open accident (`id`, its raw `updated_at`, an optional
+ * Close an open accident (`id`, its raw `updated_at`, the required
  * `closing_note`): status closed, closed now. Someone else's change in
  * between is `stale_record`; an accident already closed is `not_found`
  * (the card reloads). On success, back to `returnTo` (the card).
@@ -241,12 +241,14 @@ export async function closeAccident(_prev: FormState, form: FormData): Promise<F
     .eq("updated_at", updatedAt)
     .select("id");
   if (error) {
+    // The database's own rule (migration 0025): a close without a note is refused by name.
+    if (error.message.includes("closing_note_required")) return { fieldErrors: { closing_note: "closing_note_required" }, values };
     console.error("[safety] close accident failed:", error.code, error.message);
     return { error: error.code === "42501" ? "forbidden" : "save_failed", values };
   }
   if ((data ?? []).length !== 1) return { error: "stale_record", values };
   try {
-    await recordAuditEvent({ organizationId, entityType: ENTITY_ACCIDENT, entityId: id, action: "close", payload: note.note ? { note: note.note } : {} });
+    await recordAuditEvent({ organizationId, entityType: ENTITY_ACCIDENT, entityId: id, action: "close", payload: { note: note.note } });
   } catch {
     revalidateAccidents();
     return { error: "audit_failed", values };

@@ -174,9 +174,15 @@ export function parseAccidentForm(input: Input, tz: string, now: Date = new Date
   };
 }
 
-/** The closing note (optional, at most 2,000 characters). */
-export function parseClosingNote(input: Input): { ok: true; note: string | null } | { ok: false; fieldErrors: Record<string, string> } {
+/**
+ * The closing note: required (the design closes an accident "with a note";
+ * blank is `closing_note_required`), trimmed, at most 2,000 characters. The
+ * database refuses a close without one as well (migration 0025,
+ * accidents_require_closing_note).
+ */
+export function parseClosingNote(input: Input): { ok: true; note: string } | { ok: false; fieldErrors: Record<string, string> } {
   const note = raw(input, "closing_note").trim();
+  if (note === "") return { ok: false, fieldErrors: { closing_note: "closing_note_required" } };
   if (note.length > 2000) return { ok: false, fieldErrors: { closing_note: "too_long" } };
-  return { ok: true, note: note === "" ? null : note };
+  return { ok: true, note };
 }
