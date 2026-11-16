@@ -10,7 +10,7 @@ let currentRow: { data: unknown; error: { code: string; message: string } | null
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
-vi.mock("@/lib/auth/guards", () => ({ assertModule: async () => ({ userId: "u1", organization: { id: "11111111-1111-4111-8111-111111111111" } }) }));
+vi.mock("@/lib/auth/guards", () => ({ assertModule: async () => ({ userId: "u1", organization: { id: "11111111-1111-4111-8111-111111111111" }, timezone: "America/Chicago" }) }));
 vi.mock("@/lib/drivers/filters", () => ({ listTeamOptions: () => teamOptions() }));
 vi.mock("@/lib/masterdata/member-options", () => ({ listMemberOptions: () => memberOptions() }));
 vi.mock("@/lib/masterdata/mutate", () => ({ insertRecord: (...a: unknown[]) => insertRecord(...a), updateRecord: (...a: unknown[]) => updateRecord(...a), setArchived: vi.fn(), archiveError: vi.fn() }));

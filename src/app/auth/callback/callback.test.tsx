@@ -4,7 +4,7 @@
 import { render, screen } from "@testing-library/react";
 
 vi.mock("@/lib/actions/auth", () => ({ continueFromLink: vi.fn(), finishFromLink: vi.fn() }));
-const inviteLinkTimes = vi.fn(async (_token: string): Promise<{ issuedAt: string; preparedAt: string | null } | null> => null);
+const inviteLinkTimes = vi.fn<(token: string) => Promise<{ issuedAt: string; preparedAt: string | null } | null>>(async () => null);
 vi.mock("@/lib/platform/invites", () => ({ inviteLinkTimes: (token: string) => inviteLinkTimes(token) }));
 vi.mock("next/navigation", () => ({
   redirect: (to: string) => {
