@@ -1,11 +1,12 @@
 "use client";
 
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { errorMessage } from "@/lib/errors/messages";
 import { formatCents } from "@/lib/format/money";
 import { addCharge, canAddCharge, chargeAmounts, removeCharge, setCharge, type LoadFormModel } from "@/lib/loads/form-model";
 import { CHARGE_KINDS, MAX_CHARGES } from "@/lib/loads/model";
@@ -17,7 +18,9 @@ type Update = (fn: (m: LoadFormModel) => LoadFormModel) => void;
 /**
  * The charges of a load: Kind, Amount ($, as typed), Description, and what the
  * server will read from the amount (a dash when it does not parse), with a
- * running total of the rows that parse. A row with neither amount nor
+ * running total of the rows the server takes (its parser and range). An amount
+ * the server would refuse is marked under the field once the user has left it
+ * (and while typing from then on), and is not in the total. A row with neither amount nor
  * description is dropped by the server; a description without an amount is
  * refused there ("Required." on the amount).
  */
@@ -52,7 +55,15 @@ export function ChargesEditor({
       const i = m.charges.findIndex((c) => c.key === key);
       return i === -1 ? m : fn(m, i);
     });
-  const { rows, totalCents } = chargeAmounts(model);
+  const { rows, errors, totalCents } = chargeAmounts(model);
+  // Amounts the user has left once (blur): their own error shows from then on (OPS-3).
+  const [left, setLeft] = useState<ReadonlySet<string>>(() => new Set());
+  const amountError = (key: string, i: number) => {
+    const server = rowError(key, "amount");
+    if (server) return server;
+    const code = errors[i];
+    return code && left.has(key) ? errorMessage(code) : undefined;
+  };
   const canAdd = canAddCharge(model);
 
   return (
@@ -82,7 +93,7 @@ export function ChargesEditor({
                 </Field>
               </div>
               <div className="w-32 shrink-0">
-                <Field label="Amount ($)" name={`${n}.amount`} error={rowError(c.key, "amount")}>
+                <Field label="Amount ($)" name={`${n}.amount`} error={amountError(c.key, i)}>
                   <Input
                     name={`${n}.amount`}
                     value={c.amount}
@@ -91,6 +102,7 @@ export function ChargesEditor({
                     placeholder="0.00"
                     className="text-right num"
                     onChange={(e) => byKey(c.key, (m, j) => setCharge(m, j, { amount: e.target.value }))}
+                    onBlur={() => setLeft((s) => (s.has(c.key) ? s : new Set(s).add(c.key)))}
                   />
                 </Field>
               </div>

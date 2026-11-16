@@ -137,8 +137,20 @@ describe("rows keep their values when moved or removed, and untouched miles foll
       ["linehaul", "6,500.00", ""],
       ["detention", "250", "4 h"],
     ]);
-    expect(chargeAmounts(m)).toEqual({ rows: [650000, 25000], totalCents: 675000 });
-    expect(chargeAmounts(setCharge(m, 1, { amount: "2x" }))).toEqual({ rows: [650000, null], totalCents: 650000 });
+    expect(chargeAmounts(m)).toEqual({ rows: [650000, 25000], errors: [null, null], totalCents: 675000 });
+    expect(chargeAmounts(setCharge(m, 1, { amount: "2x" }))).toEqual({ rows: [650000, null], errors: [null, "invalid_money"], totalCents: 650000 });
+  });
+
+  it("the live total uses the server's parser and range: what the server refuses is left out and named (OPS-3)", () => {
+    let m = filled(); // 6,500.00 and 412.50
+    m = setCharge(m, 1, { amount: "1 000" });
+    expect(chargeAmounts(m)).toEqual({ rows: [650000, null], errors: [null, "invalid_money"], totalCents: 650000 });
+    m = setCharge(m, 1, { amount: "10,000,000.01" });
+    expect(chargeAmounts(m)).toEqual({ rows: [650000, null], errors: [null, "out_of_range"], totalCents: 650000 });
+    m = setCharge(m, 1, { amount: "10,000,000.00" });
+    expect(chargeAmounts(m)).toEqual({ rows: [650000, 1_000_000_000], errors: [null, null], totalCents: 1_000_650_000 });
+    m = setCharge(m, 1, { amount: "  " });
+    expect(chargeAmounts(m).errors).toEqual([null, null]);
   });
 
   it("stops at MAX_STOPS and MAX_CHARGES", () => {

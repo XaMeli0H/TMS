@@ -18,6 +18,7 @@ import { CHARGE_KINDS, inactiveMemberLabel, MAX_CHARGES, MAX_STOPS } from "./mod
 import { chargesTotalCents } from "./money";
 import { activeFirst, driverOption, unitOption } from "./pickers";
 import { lockedStopCount } from "./status-machine";
+import { MAX_CHARGE_CENTS } from "./validate";
 import type { LoadDetail, LoadFormOptions, PlaceOption } from "./types";
 
 /** "type": the current stop, its type is fixed; "place": reached, type and place fixed (lockedStopCount). */
@@ -239,16 +240,30 @@ export function setCharge(m: LoadFormModel, index: number, patch: Partial<Pick<C
 }
 
 /**
- * Each row's amount in cents as the server reads it (parseDollarsToCents; null
- * when it does not parse or is empty), and the total of the rows that parse
- * (null when that sum is not exact).
+ * Each row's amount in cents as the server reads it (parseDollarsToCents and
+ * the server's range, at most MAX_CHARGE_CENTS; null when it does not parse,
+ * is out of range or is empty), why a typed amount is refused (`errors`, the
+ * server's codes: "invalid_money", "out_of_range"; null for a good or empty
+ * one), and the total of the good rows only (null when that sum is not
+ * exact). QA ops, OPS-3: the total counted what the server refuses.
  */
-export function chargeAmounts(m: LoadFormModel): { rows: (number | null)[]; totalCents: number | null } {
-  const rows = m.charges.map((c) => (c.amount.trim() === "" ? null : parseDollarsToCents(c.amount)));
+export function chargeAmounts(m: LoadFormModel): { rows: (number | null)[]; errors: (string | null)[]; totalCents: number | null } {
+  const errors: (string | null)[] = [];
+  const rows = m.charges.map((c) => {
+    if (c.amount.trim() === "") {
+      errors.push(null);
+      return null;
+    }
+    const cents = parseDollarsToCents(c.amount);
+    if (cents === null) errors.push("invalid_money");
+    else if (cents > MAX_CHARGE_CENTS) errors.push("out_of_range");
+    else errors.push(null);
+    return cents === null || cents > MAX_CHARGE_CENTS ? null : cents;
+  });
   try {
-    return { rows, totalCents: chargesTotalCents(rows.filter((x): x is number => x !== null).map((amount_cents) => ({ amount_cents }))) };
+    return { rows, errors, totalCents: chargesTotalCents(rows.filter((x): x is number => x !== null).map((amount_cents) => ({ amount_cents }))) };
   } catch {
-    return { rows, totalCents: null };
+    return { rows, errors, totalCents: null };
   }
 }
 
