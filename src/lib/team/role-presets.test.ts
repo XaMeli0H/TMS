@@ -6,6 +6,7 @@ import { presetAccess, ROLE_PRESETS } from "./role-presets";
 const all = (level: Record<LevelChoice, boolean>) => Object.fromEntries(MODULE_KEYS.map((k) => [k, level])) as Record<ModuleKey, Record<LevelChoice, boolean>>;
 const FULL = all({ none: true, view: true, edit: true });
 const preset = (key: string) => ROLE_PRESETS.find((p) => p.key === key)!;
+const rows = (keys: readonly ModuleKey[], off: readonly ModuleKey[] = []) => keys.map((key) => ({ key, off: off.includes(key) }));
 
 describe("role presets", () => {
   it("names only real modules and never gives Settings", () => {
@@ -16,19 +17,25 @@ describe("role presets", () => {
   });
 
   it("a fleet manager edits the fleet and repairs and only reads loads", () => {
-    expect(presetAccess(preset("fleet_manager"), MODULE_KEYS, FULL)).toEqual({
+    expect(presetAccess(preset("fleet_manager"), rows(MODULE_KEYS), FULL)).toEqual({
       loads: "view", dispatch: "view", places: "view", drivers: "edit", trucks: "edit", trailers: "edit", maintenance: "edit", safety: "view", reports: "view",
     });
   });
 
   it("drops rows the room does not show", () => {
-    expect(presetAccess(preset("accounting"), ["loads", "accounting"], FULL)).toEqual({ loads: "view", accounting: "edit" });
+    expect(presetAccess(preset("accounting"), rows(["loads", "accounting"]), FULL)).toEqual({ loads: "view", accounting: "edit" });
+  });
+
+  it("never sets a level for a module switched off for the room (its row shows \"Off for this company\")", () => {
+    expect(presetAccess(preset("safety"), rows(MODULE_KEYS, ["safety", "maintenance"]), FULL)).toEqual({
+      loads: "view", dispatch: "view", drivers: "edit", trucks: "edit", trailers: "edit",
+    });
   });
 
   it("falls to the level the inviting person may give", () => {
     const viewOnly = all({ none: true, view: true, edit: false });
-    expect(presetAccess(preset("dispatcher"), ["loads", "drivers"], viewOnly)).toEqual({ loads: "view", drivers: "view" });
+    expect(presetAccess(preset("dispatcher"), rows(["loads", "drivers"]), viewOnly)).toEqual({ loads: "view", drivers: "view" });
     const nothing = all({ none: true, view: false, edit: false });
-    expect(presetAccess(preset("dispatcher"), ["loads"], nothing)).toEqual({});
+    expect(presetAccess(preset("dispatcher"), rows(["loads"]), nothing)).toEqual({});
   });
 });

@@ -7,10 +7,11 @@ import { assertModule } from "@/lib/auth/guards";
 import { assertRoom, roomChanged } from "@/lib/auth/room";
 import { safeNextPath } from "@/lib/auth/safe-next";
 import { recordAuditEvent } from "@/lib/audit/log";
+import { todayIn } from "@/lib/format/datetime";
 import { formValues, savedRecordHref, type FormState } from "@/lib/masterdata/form";
 import { archiveError, insertRecord, setArchived, updateRecord } from "@/lib/masterdata/mutate";
 import { checkOffered } from "@/lib/masterdata/references";
-import { parseAccidentForm, parseClosingNote, parseComplianceForm } from "@/lib/safety/form";
+import { parseAccidentForm, parseClosingNote, parseComplianceForm, parseOwnerValue } from "@/lib/safety/form";
 import { ACCIDENT_LIST } from "@/lib/safety/list";
 import { ACCIDENTS_TABLE, COMPLIANCE_ITEMS_TABLE, itemKindsFor } from "@/lib/safety/model";
 import { findLoadByNumber, getAccident, getComplianceItem, listCrewOptions } from "@/lib/safety/queries";
@@ -73,9 +74,12 @@ export async function saveComplianceItem(_prev: FormState, form: FormData): Prom
   const s = await assertModule("safety", "edit");
   if (roomChanged(s, form)) return { error: "room_changed" };
   const values = formValues(form);
-  const parsed = parseComplianceForm(form);
-  if (!parsed.ok) return { fieldErrors: parsed.fieldErrors, values };
-  const v = parsed.value;
+  const parsed = parseComplianceForm(form, todayIn(s.timezone));
+  // Every field error in one pass (ACC-5): the owner and kind checks below run
+  // on what the form read even when another field (the date, say) is refused.
+  const fieldErrors: Record<string, string> = parsed.ok ? {} : { ...parsed.fieldErrors };
+  const postedOwner = parsed.ok ? { type: parsed.value.owner_type, id: parsed.value.owner_id } : fieldErrors.owner ? null : parseOwnerValue(String(form.get("owner") ?? "").trim());
+  const postedKind = parsed.ok ? parsed.value.kind : fieldErrors.kind ? null : String(form.get("kind") ?? "").trim();
 
   const rawId = form.get("id");
   const id = rawId === null || rawId === "" ? null : rawId;
@@ -91,33 +95,35 @@ export async function saveComplianceItem(_prev: FormState, form: FormData): Prom
       current = await guardedRead("item read", () => getComplianceItem(organizationId, id));
       if (!current || current.archived_at !== null) return { error: "not_found", values };
       // The owner is fixed: an edit keeps the item's own; its kind must still be one of that owner type's.
-      if (!(itemKindsFor(current.owner_type) as readonly string[]).includes(v.kind)) return { fieldErrors: { kind: "invalid_choice" }, values };
-    } else {
+      if (postedKind !== null && !(itemKindsFor(current.owner_type) as readonly string[]).includes(postedKind)) fieldErrors.kind = "invalid_choice";
+    } else if (postedOwner) {
       const crew = await guardedRead("crew options", () => listCrewOptions(organizationId));
-      const offered = { driver: crew.drivers, truck: crew.trucks, trailer: crew.trailers }[v.owner_type].map((o) => o.value);
-      if (!offered.includes(v.owner_id)) return { fieldErrors: { owner: "invalid_choice" }, values };
+      const offered = { driver: crew.drivers, truck: crew.trucks, trailer: crew.trailers }[postedOwner.type].map((o) => o.value);
+      if (!offered.includes(postedOwner.id)) fieldErrors.owner = "invalid_choice";
     }
     // One live item per owner and kind (`other` excepted): say so next to the kind before the database refuses.
-    if (v.kind !== "other") {
-      const ownerType = current?.owner_type ?? v.owner_type;
-      const ownerId = current ? (current.driver_id ?? current.truck_id ?? current.trailer_id)! : v.owner_id;
+    const ownerType = current?.owner_type ?? (fieldErrors.owner ? null : postedOwner?.type);
+    const ownerId = current ? (current.driver_id ?? current.truck_id ?? current.trailer_id)! : fieldErrors.owner ? null : postedOwner?.id;
+    if (postedKind !== null && !fieldErrors.kind && postedKind !== "other" && ownerType && ownerId) {
       const { data, error } = await supabase
         .from("compliance_items")
         .select("id")
         .eq("organization_id", organizationId)
         .eq("owner_type", ownerType)
         .eq(OWNER_COLUMN[ownerType], ownerId)
-        .eq("kind", v.kind)
+        .eq("kind", postedKind)
         .is("archived_at", null)
         .neq("id", id ?? "00000000-0000-0000-0000-000000000000")
         .limit(1);
       if (error) throw new ReadFailed(`duplicate check: ${error.message}`);
-      if ((data ?? []).length > 0) return { fieldErrors: { kind: "paper_on_file" }, values };
+      if ((data ?? []).length > 0) fieldErrors.kind = "paper_on_file";
     }
   } catch (e) {
     if (!(e instanceof ReadFailed)) throw e;
     return { error: "save_failed", values };
   }
+  if (!parsed.ok || Object.keys(fieldErrors).length > 0) return { fieldErrors, values };
+  const v = parsed.value;
 
   const fields = { kind: v.kind, title: v.title, expires_on: v.expires_on, note: v.note };
   const result =
@@ -162,8 +168,18 @@ export async function saveAccident(_prev: FormState, form: FormData): Promise<Fo
   if (roomChanged(s, form)) return { error: "room_changed" };
   const values = formValues(form);
   const parsed = parseAccidentForm(form, s.timezone);
-  if (!parsed.ok) return { fieldErrors: parsed.fieldErrors, values };
-  const v = parsed.value;
+  // Every field error in one pass (ACC-5): the crew and load checks below run
+  // on the references the form read even when another field is refused.
+  const parseErrors: Record<string, string> = parsed.ok ? {} : parsed.fieldErrors;
+  const posted = (key: "driver_id" | "truck_id" | "trailer_id" | "load_number"): string | null => {
+    if (parsed.ok) return parsed.value[key];
+    if (parseErrors[key]) return null;
+    const t = String(form.get(key) ?? "").trim();
+    if (t === "") return null;
+    return key === "load_number" ? t.toUpperCase() : t.toLowerCase();
+  };
+  const refs = { driver_id: posted("driver_id"), truck_id: posted("truck_id"), trailer_id: posted("trailer_id") };
+  const loadNumber = posted("load_number");
 
   const rawId = form.get("id");
   const id = rawId === null || rawId === "" ? null : rawId;
@@ -180,15 +196,17 @@ export async function saveAccident(_prev: FormState, form: FormData): Promise<Fo
     ]);
     if (id !== null && (!current || current.archived_at !== null)) return { error: "not_found", values };
     storedOccurredAt = current?.occurred_at ?? null;
-    const errors = checkOffered(
-      v,
+    const errors: Record<string, string> = { ...parseErrors };
+    const offered = checkOffered(
+      refs,
       { driver_id: crew.drivers.map((o) => o.value), truck_id: crew.trucks.map((o) => o.value), trailer_id: crew.trailers.map((o) => o.value) },
       current ? { driver_id: current.driver_id, truck_id: current.truck_id, trailer_id: current.trailer_id } : null,
     );
-    if (v.load_number !== null) {
-      if (current && current.load_number === v.load_number) loadId = current.load_id;
+    Object.assign(errors, offered);
+    if (loadNumber !== null) {
+      if (current && current.load_number === loadNumber) loadId = current.load_id;
       else {
-        const load = await guardedRead("load lookup", () => findLoadByNumber(organizationId, v.load_number!));
+        const load = await guardedRead("load lookup", () => findLoadByNumber(organizationId, loadNumber));
         if (!load) errors.load_number = "load_number_unknown";
         else loadId = load.id;
       }
@@ -198,8 +216,9 @@ export async function saveAccident(_prev: FormState, form: FormData): Promise<Fo
     if (!(e instanceof ReadFailed)) throw e;
     return { error: "save_failed", values };
   }
+  if (!parsed.ok) return { fieldErrors: parseErrors, values };
 
-  const { load_number: _typed, ...row } = v;
+  const { load_number: _typed, ...row } = parsed.value;
   void _typed;
   // The same instant as stored keeps the stored text, so an unchanged time is not a change.
   const occurredAt = storedOccurredAt !== null && Date.parse(storedOccurredAt) === Date.parse(row.occurred_at) ? storedOccurredAt : row.occurred_at;
@@ -215,7 +234,7 @@ export async function saveAccident(_prev: FormState, form: FormData): Promise<Fo
 }
 
 /**
- * Close an open accident (`id`, its raw `updated_at`, an optional
+ * Close an open accident (`id`, its raw `updated_at`, the required
  * `closing_note`): status closed, closed now. Someone else's change in
  * between is `stale_record`; an accident already closed is `not_found`
  * (the card reloads). On success, back to `returnTo` (the card).
@@ -241,12 +260,14 @@ export async function closeAccident(_prev: FormState, form: FormData): Promise<F
     .eq("updated_at", updatedAt)
     .select("id");
   if (error) {
+    // The database's own rule (migration 0025): a close without a note is refused by name.
+    if (error.message.includes("closing_note_required")) return { fieldErrors: { closing_note: "closing_note_required" }, values };
     console.error("[safety] close accident failed:", error.code, error.message);
     return { error: error.code === "42501" ? "forbidden" : "save_failed", values };
   }
   if ((data ?? []).length !== 1) return { error: "stale_record", values };
   try {
-    await recordAuditEvent({ organizationId, entityType: ENTITY_ACCIDENT, entityId: id, action: "close", payload: note.note ? { note: note.note } : {} });
+    await recordAuditEvent({ organizationId, entityType: ENTITY_ACCIDENT, entityId: id, action: "close", payload: { note: note.note } });
   } catch {
     revalidateAccidents();
     return { error: "audit_failed", values };

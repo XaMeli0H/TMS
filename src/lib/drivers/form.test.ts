@@ -24,6 +24,22 @@ describe("parseDriverForm", () => {
     expect(parseDriverForm({ ...base, status: "terminated", hired_on: "2026-05-01", terminated_on: "2026-05-01" })).toMatchObject({ ok: true });
   });
 
+  it("holds the papers' expiry and the hire day to a plausible range with the room's today (ACC-6)", () => {
+    const today = "2026-11-17";
+    expect(parseDriverForm({ ...base, cdl_expires_on: "1900-01-01", medical_card_expires_on: "2099-01-01", hired_on: "2027-01-01", first_name: " " }, today)).toEqual({
+      ok: false,
+      fieldErrors: {
+        first_name: "required",
+        cdl_expires_on: "date_out_of_range:1990-01-01:2056-11-17",
+        medical_card_expires_on: "date_out_of_range:1990-01-01:2056-11-17",
+        hired_on: "date_out_of_range:1950-01-01:2026-11-17",
+      },
+    });
+    expect(parseDriverForm({ ...base, cdl_expires_on: "2028-03-01", hired_on: "1998-06-01" }, today)).toMatchObject({ ok: true });
+    // Without today (the import, until it adopts the rule) the range is not applied.
+    expect(parseDriverForm({ ...base, cdl_expires_on: "1900-01-01" })).toMatchObject({ ok: true });
+  });
+
   it("reports every field: a blank first name and bad states", () => {
     expect(parseDriverForm({ ...base, first_name: " ", cdl_state: "ILL", home_state: "XX" })).toMatchObject({
       ok: false,

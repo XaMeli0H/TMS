@@ -37,7 +37,7 @@ describe("demo master data", () => {
     for (const t of data.trailers) check(`trailer ${t.unit_number}`, parseTrailerForm(formFields(t, today), today));
     for (const t of data.teams) check(`team ${t.name}`, parseTeamForm({ name: t.name, manager_member_id: t.managerEmail ? SOME_ID : "" }));
     for (const x of data.drivers) {
-      check(`driver ${x.fields.driver_number}`, parseDriverForm({ ...formFields(x.fields, today), team_id: x.team ? SOME_ID : "", fleet_manager_member_id: x.fleetManagerEmail ? SOME_ID : "" }));
+      check(`driver ${x.fields.driver_number}`, parseDriverForm({ ...formFields(x.fields, today), team_id: x.team ? SOME_ID : "", fleet_manager_member_id: x.fleetManagerEmail ? SOME_ID : "" }, today));
     }
     for (const c of data.customers) check(`customer ${c.name}`, parseCustomerForm(formFields(c, today)));
     for (const p of data.places) check(`place ${p.name}`, parsePlaceForm(formFields(p, today)));

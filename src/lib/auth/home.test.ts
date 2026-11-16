@@ -1,7 +1,7 @@
 import type { Organization, OrganizationMember, Profile } from "@/types/database";
 import type { ModuleAccess, ModuleKey } from "@/lib/rights/modules";
 import { MODULES, type ModuleDef } from "@/lib/rights/modules";
-import { homePath } from "./home";
+import { homePath, noRoomRedirect } from "./home";
 import type { SessionContext } from "./session";
 
 function org(id: string, enabled: ModuleKey[] = ["loads", "trucks"]): Organization {
@@ -107,5 +107,16 @@ describe("homePath for a platform admin entering a room (carried fix f)", () => 
   it("with no built module switched on, the fallback", () => {
     expect(homePath(admin([]), built(["loads", "dispatch"]))).toBe("/settings/profile");
     expect(homePath(admin(["trucks"]), built(["loads", "dispatch"]))).toBe("/settings/profile");
+  });
+});
+
+describe("noRoomRedirect (ACC-9)", () => {
+  it("sends a person without a room to /no-room from any page, so the URL matches the card", () => {
+    expect(noRoomRedirect("/settings/profile")).toBe("/no-room");
+    expect(noRoomRedirect("/loads")).toBe("/no-room");
+  });
+  it("stays on /no-room, and shows the card in place when the path is unknown (no loop)", () => {
+    expect(noRoomRedirect("/no-room")).toBeNull();
+    expect(noRoomRedirect("")).toBeNull();
   });
 });

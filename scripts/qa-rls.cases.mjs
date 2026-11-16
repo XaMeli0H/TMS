@@ -7134,7 +7134,12 @@ async function safetyRulesCase(ctx) {
       ok(await u.memberA.db.from("compliance_items").insert(item({ kind: "annual_review" })));
       const acc = loadMust(await u.memberA.db.from("accidents").insert({ organization_id: A, occurred_at: "2026-01-02T10:00:00Z", description: "QA close" }).select("id").single(), "accident");
       denied(await u.memberA.db.from("accidents").update({ status: "closed" }).eq("id", acc.id), ["23514"]);
+      // Migration 0025 (ACC-4): a close needs a closing note that is not blank.
+      denied(await u.memberA.db.from("accidents").update({ status: "closed", closed_at: new Date().toISOString() }).eq("id", acc.id), ["23514"]);
+      denied(await u.memberA.db.from("accidents").update({ status: "closed", closed_at: new Date().toISOString(), closing_note: "  " }).eq("id", acc.id), ["23514"]);
       count(await u.memberA.db.from("accidents").update({ status: "closed", closed_at: new Date().toISOString(), closing_note: "qa" }, { count: "exact" }).eq("id", acc.id), 1);
+      // A closed accident's note cannot be blanked either.
+      denied(await u.memberA.db.from("accidents").update({ closing_note: null }).eq("id", acc.id), ["23514"]);
     });
   } finally {
     await setMemberAAccess(ctx, {});

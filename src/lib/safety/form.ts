@@ -2,7 +2,8 @@
 // accident, an accident's closing. Every field gets a normalised value or one
 // error code (errorMessage() turns codes into text). Pure.
 import { parseDollarsToCents } from "@/lib/format/money";
-import { zonedTimeToUtc } from "@/lib/format/datetime";
+import { plausibleDateError } from "@/lib/format/date-range";
+import { todayIn, zonedTimeToUtc } from "@/lib/format/datetime";
 import { parseForm, type FieldSpec } from "@/lib/masterdata/form";
 import { isUuid } from "@/lib/shell/choices";
 import type { ComplianceItemKind, ComplianceOwnerType } from "@/types/database";
@@ -49,11 +50,16 @@ export type ComplianceValue = {
 /**
  * Parses the compliance item form: `owner` (see ownerValue), `kind` (one of
  * the owner type's kinds: `invalid_choice` otherwise), `title` (required for
- * `other`, dropped for every other kind), `expires_on`, `note`.
+ * `other`, dropped for every other kind), `expires_on` (a plausible expiry
+ * for the room's `today`: src/lib/format/date-range.ts), `note`.
  */
-export function parseComplianceForm(input: Input): { ok: true; value: ComplianceValue } | { ok: false; fieldErrors: Record<string, string> } {
+export function parseComplianceForm(input: Input, today: string): { ok: true; value: ComplianceValue } | { ok: false; fieldErrors: Record<string, string> } {
   const r = parseForm(input, COMPLIANCE_FORM_SCHEMA);
   const errors: Record<string, string> = r.ok ? {} : { ...r.fieldErrors };
+  if (r.ok) {
+    const range = plausibleDateError(r.value.expires_on as string, "expiry", today);
+    if (range) errors.expires_on = range;
+  }
   const ownerRaw = raw(input, "owner").trim();
   const owner = ownerRaw === "" ? null : parseOwnerValue(ownerRaw);
   if (!owner) errors.owner = ownerRaw === "" ? "required" : "invalid_choice";
@@ -124,7 +130,8 @@ export type AccidentValue = {
 /**
  * Parses the accident form. `occurred_at` is a `datetime-local` value read in
  * the room's zone `tz` (a time the clocks skip is `nonexistent_time`) and may
- * not be later than `now`; `damage_estimate` is dollars (`invalid_money`).
+ * not be later than `now` nor before 1950 (a plausible "happened" day:
+ * src/lib/format/date-range.ts); `damage_estimate` is dollars (`invalid_money`).
  * Empty injuries and fatalities are 0.
  */
 export function parseAccidentForm(input: Input, tz: string, now: Date = new Date()): { ok: true; value: AccidentValue } | { ok: false; fieldErrors: Record<string, string> } {
@@ -138,6 +145,10 @@ export function parseAccidentForm(input: Input, tz: string, now: Date = new Date
     occurredAt = zonedTimeToUtc(at, tz);
     if (occurredAt === null) errors.occurred_at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(at) ? "nonexistent_time" : "invalid_date";
     else if (Date.parse(occurredAt) > now.getTime()) errors.occurred_at = "time_in_future";
+    else {
+      const range = plausibleDateError(at.slice(0, 10), "happened", todayIn(tz, now));
+      if (range) errors.occurred_at = range;
+    }
   }
 
   const damage = raw(input, "damage_estimate").trim();
@@ -174,9 +185,15 @@ export function parseAccidentForm(input: Input, tz: string, now: Date = new Date
   };
 }
 
-/** The closing note (optional, at most 2,000 characters). */
-export function parseClosingNote(input: Input): { ok: true; note: string | null } | { ok: false; fieldErrors: Record<string, string> } {
+/**
+ * The closing note: required (the design closes an accident "with a note";
+ * blank is `closing_note_required`), trimmed, at most 2,000 characters. The
+ * database refuses a close without one as well (migration 0025,
+ * accidents_require_closing_note).
+ */
+export function parseClosingNote(input: Input): { ok: true; note: string } | { ok: false; fieldErrors: Record<string, string> } {
   const note = raw(input, "closing_note").trim();
+  if (note === "") return { ok: false, fieldErrors: { closing_note: "closing_note_required" } };
   if (note.length > 2000) return { ok: false, fieldErrors: { closing_note: "too_long" } };
-  return { ok: true, note: note === "" ? null : note };
+  return { ok: true, note };
 }

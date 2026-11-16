@@ -461,10 +461,15 @@ test.describe("platform admin", () => {
     await expect(page.locator("tr[data-row]").filter({ hasText: room })).toHaveCount(0);
     await expect(await roomRow(page, room, "archived")).toContainText("Archived");
 
-    // Its only member keeps the account but has no room: the no-room page, whatever the URL.
+    // Its only member keeps the account but has no room: sent to /no-room from any URL (ACC-9: the URL matches the page).
     await owner.reload();
+    await expect(owner).toHaveURL(/\/no-room$/);
     await expect(owner.getByRole("heading", { level: 1, name: "No company available" })).toBeVisible();
     await owner.goto("/settings/team");
+    await expect(owner).toHaveURL(/\/no-room$/);
+    await expect(owner.getByRole("heading", { level: 1, name: "No company available" })).toBeVisible();
+    await owner.goto("/settings/profile");
+    await expect(owner).toHaveURL(/\/no-room$/);
     await expect(owner.getByRole("heading", { level: 1, name: "No company available" })).toBeVisible();
     await owner.context().close();
   });

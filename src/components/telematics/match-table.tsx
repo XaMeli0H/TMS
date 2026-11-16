@@ -28,6 +28,9 @@ export function matchErrorText(code: string, enabled: boolean, canEdit: boolean)
   return errorMessage(`telematics_${code}`);
 }
 
+/** The Trucks section's empty state: the room has no trucks yet. */
+export const NO_TRUCKS = "No trucks yet. Add trucks, or add them from the provider above.";
+
 /**
  * How the provider's vehicles match the room's trucks: one row per truck
  * (matched or not, with the vehicle's ambiguity when one points at it), then
@@ -42,12 +45,19 @@ export function MatchTable({ data, tz, canEdit }: { data: MatchData; tz: string;
   const setForm = canEdit && !simulator;
   const vehicleName = (id: string) => data.vehicleNames[id] || id;
 
+  // No trucks yet (ACC-10): a sentence instead of a bare header; the provider's vehicles still list if there are any.
+  if (data.trucks.length === 0 && data.ambiguous.length + data.unknownVehicles.length === 0) return <p className="m-0 text-text2">{NO_TRUCKS}</p>;
+
   return (
     <div className="flex flex-col gap-2">
-      <p className="m-0 text-text">
-        {data.matched.length} of {data.trucks.length} trucks matched
-      </p>
-      {simulator ? <p className="m-0 text-secondary text-muted">The simulator links each truck to its own vehicle.</p> : null}
+      {data.trucks.length === 0 ? (
+        <p className="m-0 text-text2">{NO_TRUCKS}</p>
+      ) : (
+        <p className="m-0 text-text">
+          {data.matched.length} of {data.trucks.length} trucks matched
+        </p>
+      )}
+      {simulator && data.trucks.length > 0 ? <p className="m-0 text-secondary text-muted">The simulator links each truck to its own vehicle.</p> : null}
       <div className="overflow-x-auto">
         <table className="w-full border-collapse text-text">
           <thead>

@@ -51,6 +51,10 @@ describe("parseRepairFields", () => {
     expect(parseRepairFields({ ...good, scheduled_on: "2026-11-13" }, ctx)).toEqual({ ok: false, fieldErrors: { scheduled_on: "scheduled_date_before_report" } });
     expect(parseRepairFields({ ...good, scheduled_on: "2026-11-14" }, ctx)).toMatchObject({ ok: true, value: { scheduled_on: "2026-11-14" } });
   });
+  it("refuses a slip of the year: a reported day before 1950, a planned day outside 1990 … today + 30 years (ACC-6)", () => {
+    expect(parseRepairFields({ ...good, reported_on: "1900-01-01" }, ctx)).toEqual({ ok: false, fieldErrors: { reported_on: "date_out_of_range:1950-01-01:2026-11-15" } });
+    expect(parseRepairFields({ ...good, scheduled_on: "2099-01-01" }, ctx)).toEqual({ ok: false, fieldErrors: { scheduled_on: "date_out_of_range:1990-01-01:2056-11-15" } });
+  });
   it("fix wave 1115, item 5: an odometer that is not a number says how to type miles", () => {
     expect(parseRepairFields({ ...good, odometer_mi: "abc1.2.3" }, ctx)).toEqual({ ok: false, fieldErrors: { odometer_mi: "invalid_miles" } });
   });
@@ -62,9 +66,19 @@ describe("parseRepairFields", () => {
 });
 
 describe("parseCompletion", () => {
+  const done = { today: TODAY, reportedOn: "2026-11-10" };
   it("needs a day and both costs; zero is a cost", () => {
-    expect(parseCompletion({ completed_on: TODAY, parts: "0", labor: "$45.10" })).toEqual({ ok: true, value: { completed_on: TODAY, parts_cents: 0, labor_cents: 4510 } });
-    expect(parseCompletion({})).toEqual({ ok: false, fieldErrors: { completed_on: "completed_date_required", parts: "cost_required", labor: "cost_required" } });
-    expect(parseCompletion({ completed_on: "11/15/2026", parts: "abc", labor: "1" })).toEqual({ ok: false, fieldErrors: { completed_on: "invalid_date", parts: "invalid_money" } });
+    expect(parseCompletion({ completed_on: TODAY, parts: "0", labor: "$45.10" }, done)).toEqual({ ok: true, value: { completed_on: TODAY, parts_cents: 0, labor_cents: 4510 } });
+    expect(parseCompletion({}, done)).toEqual({ ok: false, fieldErrors: { completed_on: "completed_date_required", parts: "cost_required", labor: "cost_required" } });
+    expect(parseCompletion({ completed_on: "11/15/2026", parts: "abc", labor: "1" }, done)).toEqual({ ok: false, fieldErrors: { completed_on: "invalid_date", parts: "invalid_money" } });
+  });
+  it("judges the day with the costs in one pass: after today, before the report, a slip of the year (ACC-5, ACC-6)", () => {
+    expect(parseCompletion({ completed_on: "2026-11-16", parts: "", labor: "1" }, done)).toEqual({ ok: false, fieldErrors: { completed_on: "completed_date_in_future", parts: "cost_required" } });
+    expect(parseCompletion({ completed_on: "2026-11-09", parts: "1", labor: "" }, done)).toEqual({ ok: false, fieldErrors: { completed_on: "completed_date_before_report", labor: "cost_required" } });
+    expect(parseCompletion({ completed_on: "1900-01-01", parts: "1", labor: "1" }, { today: TODAY, reportedOn: "1899-01-01" })).toEqual({
+      ok: false,
+      fieldErrors: { completed_on: "date_out_of_range:1950-01-01:2026-11-15" },
+    });
+    expect(parseCompletion({ completed_on: "2026-11-10", parts: "1", labor: "1" }, done).ok).toBe(true);
   });
 });

@@ -1,4 +1,5 @@
 // English sentence for each ActionError code. Later modules add their own codes here.
+import { dateRangeMessage } from "@/lib/format/date-range";
 
 const GENERIC = "Something went wrong. Try again.";
 
@@ -26,6 +27,8 @@ const MESSAGES: Record<string, string> = {
   save_failed: "We could not save that. Try again.",
   // Team and company settings (Task 7).
   owner_only: "Only an owner can change an owner or make someone an owner.",
+  // ACC-11: a non-owner's Owner flag (posted by hand); the member form says the same under the box.
+  owner_flag_only: "Only an owner can change who is an owner.",
   cannot_deactivate_self: "You can't deactivate yourself.",
   member_inactive: "This member is deactivated. Activate them first.",
   already_member: "This person is already on the team. Find them in the list.",
@@ -234,6 +237,8 @@ const MESSAGES: Record<string, string> = {
   // ── Safety (Phase 7): compliance items and accidents ──
   paper_on_file: "This paper is already on file for them. Edit that one instead.",
   load_number_unknown: "No load with this number in your company.",
+  // ACC-4: an accident closes with a note (parseClosingNote; migration 0025 accidents_require_closing_note).
+  closing_note_required: "Add a closing note.",
   // ── end Safety ──
   // ── Maintenance (Phase 8): repair orders (migration 0013, src/lib/maintenance/) ──
   repair_no_next_step: "There is no next step for this repair order. Reload to see it.",
@@ -314,7 +319,8 @@ const MESSAGES: Record<string, string> = {
   // ── end QuickBooks file ──
 };
 
-/** Sentence for `code`; an unknown code gets the generic sentence. */
+/** Sentence for `code`; an unknown code gets the generic sentence. A date outside its plausible range (date_out_of_range:<from>:<to>, ACC-6) names its bounds. */
 export function errorMessage(code: string): string {
-  return Object.hasOwn(MESSAGES, code) ? MESSAGES[code] : GENERIC;
+  if (Object.hasOwn(MESSAGES, code)) return MESSAGES[code];
+  return dateRangeMessage(code) ?? GENERIC;
 }

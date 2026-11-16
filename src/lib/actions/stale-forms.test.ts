@@ -53,7 +53,7 @@ const V1 = "2026-11-14T12:00:00.123456+00:00";
 const V2 = "2026-11-14T12:05:00.654321+00:00";
 
 const owner = { id: OWNER_ID, organization_id: ROOM, user_id: "u1", is_owner: true, is_active: true, title: null, module_access: {}, created_at: V1, updated_at: V1 };
-const room = { id: ROOM, name: "Demo Freight", timezone: "America/Chicago", enabled_modules: [], settings: {}, archived_at: null, created_at: V1, updated_at: V1 };
+const room = { id: ROOM, name: "Demo Freight", timezone: "America/Chicago", enabled_modules: ["loads", "trucks"], settings: {}, archived_at: null, created_at: V1, updated_at: V1 };
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/audit/log", () => ({ recordAuditEvent: vi.fn(async () => undefined) }));

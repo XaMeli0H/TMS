@@ -4,6 +4,7 @@
 // cents; days are "YYYY-MM-DD" in the room's zone (`today` is todayIn of the
 // room). Pure: the form component and the seed import it.
 import { isCalendarDate } from "@/lib/accounting/dates";
+import { plausibleDateError } from "@/lib/format/date-range";
 import { parseDollarsToCents } from "@/lib/format/money";
 import { isUuid } from "@/lib/shell/choices";
 import type { AssetType, RepairKind, RepairStatus, RepairUrgency } from "@/types/database";
@@ -68,7 +69,8 @@ const raw = (input: Input, key: string): string => {
  * completed keeps both costs) and `today`. Field codes: required, too_long,
  * invalid, invalid_date, reported_date_invalid (after today),
  * scheduled_date_required, scheduled_date_before_report, invalid_money, cost_required, out_of_range,
- * odometer_truck_only.
+ * odometer_truck_only, and a day outside its plausible range (reported: from
+ * 1950; planned: 1990 to today + 30 years; src/lib/format/date-range.ts).
  */
 export function parseRepairFields(
   input: Input,
@@ -109,10 +111,21 @@ export function parseRepairFields(
   if (!isRepairUrgency(urgencyRaw)) errors.urgency = urgencyRaw === "" ? "required" : "invalid";
   const reportedBy = text("reported_by", MAX_REPORTED_BY);
   const reportedOn = day("reported_on", true);
-  if (reportedOn !== null && !errors.reported_on && reportedOn > ctx.today) errors.reported_on = "reported_date_invalid";
+  if (reportedOn !== null && !errors.reported_on) {
+    // After today keeps its own sentence; the plausible range adds the lower bound (ACC-6).
+    if (reportedOn > ctx.today) errors.reported_on = "reported_date_invalid";
+    else {
+      const range = plausibleDateError(reportedOn, "happened", ctx.today);
+      if (range) errors.reported_on = range;
+    }
+  }
   const vendor = text("vendor", MAX_VENDOR);
   const scheduledOn = day("scheduled_on");
   if (scheduledOn === null && !errors.scheduled_on && ctx.status !== "reported" && ctx.status !== "cancelled") errors.scheduled_on = "scheduled_date_required";
+  if (scheduledOn !== null && !errors.scheduled_on) {
+    const range = plausibleDateError(scheduledOn, "planned", ctx.today);
+    if (range) errors.scheduled_on = range;
+  }
   // The planned day is not before the report (plannedDayError: the database's rule too).
   if (scheduledOn !== null && reportedOn !== null && !errors.scheduled_on && !errors.reported_on) {
     const code = plannedDayError({ reported_on: reportedOn, scheduled_on: scheduledOn });
@@ -158,12 +171,29 @@ export function parseRepairFields(
   };
 }
 
-/** The completion form: its day and the two costs in dollars. Codes: required (day), invalid_date, invalid_money, cost_required, out_of_range. */
-export function parseCompletion(input: Input): { ok: true; value: { completed_on: string; parts_cents: number; labor_cents: number } } | { ok: false; fieldErrors: Record<string, string> } {
+/**
+ * The completion form: its day and the two costs in dollars, every field
+ * judged in one pass (ACC-5: the day's rules no longer wait for the costs).
+ * The day: completed_date_required, invalid_date, completed_date_in_future
+ * (after `today`), a day before 1950 (src/lib/format/date-range.ts),
+ * completed_date_before_report (before `reportedOn`): the same rules and
+ * codes as repair_order_advance and status-machine.ts advance, which stay the
+ * backstop. Each cost: cost_required, invalid_money, out_of_range.
+ */
+export function parseCompletion(
+  input: Input,
+  ctx: { today: string; reportedOn: string },
+): { ok: true; value: { completed_on: string; parts_cents: number; labor_cents: number } } | { ok: false; fieldErrors: Record<string, string> } {
   const errors: Record<string, string> = {};
   const day = raw(input, "completed_on");
   if (day === "") errors.completed_on = "completed_date_required";
   else if (!isCalendarDate(day)) errors.completed_on = "invalid_date";
+  else if (day > ctx.today) errors.completed_on = "completed_date_in_future";
+  else {
+    const range = plausibleDateError(day, "happened", ctx.today);
+    if (range) errors.completed_on = range;
+    else if (day < ctx.reportedOn) errors.completed_on = "completed_date_before_report";
+  }
   const cost = (key: string): number => {
     const v = raw(input, key);
     if (v === "") {

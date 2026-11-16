@@ -14,7 +14,7 @@ export type MemberRights = Pick<OrganizationMember, "id" | "is_owner" | "is_acti
 /** Change requested for a member: the full new state of the three rights columns. */
 export type MemberChange = { is_owner: boolean; is_active: boolean; module_access: ModuleAccess };
 
-export type ChangeRefusal = "last_owner" | "grant_ceiling" | "self_demote" | "self_rights" | "cannot_deactivate_self" | "owner_only";
+export type ChangeRefusal = "last_owner" | "grant_ceiling" | "self_demote" | "self_rights" | "cannot_deactivate_self" | "owner_only" | "owner_flag_only";
 
 /**
  * A platform admin in a room he does not belong to (session.member is null):
@@ -35,10 +35,12 @@ function rank(v: unknown): number {
  *   self_demote            nobody gives up their own ownership;
  *   self_rights            nobody changes their own module rights, up or down (fix round 1,
  *                          ruling 4: the form locks them; a posted change is refused here);
- *   grant_ceiling          a non-owner makes someone owner, or anyone raises a module above
- *                          their own level (re-activation re-grants the member's rights);
+ *   owner_flag_only        a non-owner makes someone owner (ACC-11: "Only an owner can change
+ *                          who is an owner.", as the form says under the box);
  *   owner_only             a non-owner changes anything on an owner's row (the database
- *                          refuses this as well: guard_member_owner).
+ *                          refuses this as well: guard_member_owner);
+ *   grant_ceiling          anyone raises a module above their own level (re-activation
+ *                          re-grants the member's rights).
  */
 export function canChangeMember(actor: MemberRights, target: MemberRights, next: MemberChange, owners: number): { ok: true } | { ok: false; code: ChangeRefusal } {
   const self = actor.id === target.id;
@@ -54,7 +56,7 @@ export function canChangeMember(actor: MemberRights, target: MemberRights, next:
   }
 
   if (!actor.is_owner) {
-    if (!target.is_owner && next.is_owner) return { ok: false, code: "grant_ceiling" };
+    if (!target.is_owner && next.is_owner) return { ok: false, code: "owner_flag_only" };
     if (target.is_owner) return { ok: false, code: "owner_only" };
   }
 
@@ -86,12 +88,12 @@ export function canGrantOwner(actor: MemberRights): boolean {
 /**
  * May `actor` invite a person with these rights? The invite writes the
  * membership with the service role, so no database trigger checks a posted
- * owner flag: a non-owner's flag is refused here (grant_ceiling, as when a
+ * owner flag: a non-owner's flag is refused here (owner_flag_only, as when a
  * non-owner ticks Owner on an existing member), and the modules keep the
- * ceiling of every grant.
+ * ceiling of every grant (grant_ceiling).
  */
-export function canInvite(actor: MemberRights, invite: { is_owner: boolean; module_access: ModuleAccess }): { ok: true } | { ok: false; code: "grant_ceiling" } {
-  if (invite.is_owner && !canGrantOwner(actor)) return { ok: false, code: "grant_ceiling" };
+export function canInvite(actor: MemberRights, invite: { is_owner: boolean; module_access: ModuleAccess }): { ok: true } | { ok: false; code: "owner_flag_only" | "grant_ceiling" } {
+  if (invite.is_owner && !canGrantOwner(actor)) return { ok: false, code: "owner_flag_only" };
   if (!checkGrant(actor, invite.module_access).ok) return { ok: false, code: "grant_ceiling" };
   return { ok: true };
 }
@@ -132,6 +134,25 @@ export function allowedLevels(actor: MemberRights, target: MemberRights | null):
     const own = self ? rank(target.module_access[m.key]) : null;
     const ok = (r: number) => (own === null ? r <= ceiling : r === own);
     out[m.key] = { none: ok(0), view: ok(1), edit: ok(2) };
+  }
+  return out;
+}
+
+/**
+ * The rights to store for a member of a room whose switched-on modules are
+ * `enabled`: a module that is off for the room keeps what the member holds
+ * (`stored`; {} for an invite), whatever was posted. The matrix shows such a
+ * row disabled ("Off for this company") and a preset never fills it, so a
+ * posted level for it is a hand-made one; it is dropped, not refused, and a
+ * level the member already holds survives the room switching the module off
+ * and on again. `admin` is never off.
+ */
+export function keepOffModules(posted: ModuleAccess, stored: ModuleAccess, enabled: readonly string[]): ModuleAccess {
+  const out: ModuleAccess = {};
+  for (const m of MODULES) {
+    const off = m.key !== "admin" && !enabled.includes(m.key);
+    const level = off ? stored[m.key] : posted[m.key];
+    if (level === "view" || level === "edit") out[m.key] = level;
   }
   return out;
 }

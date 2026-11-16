@@ -8,12 +8,11 @@ import { Select } from "@/components/ui/select";
 import { Segmented } from "@/components/ui/segmented";
 import { Spinner } from "@/components/ui/spinner";
 import { SubmitButton } from "@/components/ui/submit-button";
-import { useFormAction } from "@/components/ui/use-form-action";
+import { useFormAction, type FormActionOptions } from "@/components/ui/use-form-action";
 import { errorCode } from "@/lib/actions/action-error";
 import { changePassword, type ChangePasswordState } from "@/lib/actions/auth";
 import { setTheme, setTimezone, updateProfile } from "@/lib/actions/shell";
 import { errorMessage } from "@/lib/errors/messages";
-import type { RefusalOptions } from "@/lib/forms/refusal";
 import { MIN_PASSWORD } from "@/lib/auth/password";
 import type { TimezoneOption } from "@/lib/shell/timezone";
 import { parseThemeChoice, type ThemeChoice } from "@/lib/theme/theme";
@@ -23,17 +22,21 @@ type ProfileState = { error?: string; saved?: boolean; posted?: string } | undef
 
 const posted = (form: FormData) => String(form.get("full_name") ?? "");
 
-/** A refused guard (signed out meanwhile) or a refused name: the sentence under the field, the typed name kept (B1). */
-const PROFILE_REFUSAL: RefusalOptions<ProfileState> = {
+/**
+ * A refused guard (signed out meanwhile) or a refused name: the sentence under the field, the typed name kept (B1).
+ * An edit after an answer drops its message and "Saved" (ACC-7); the posted name stays, as it keys the input.
+ */
+const PROFILE_REFUSAL: FormActionOptions<ProfileState> = {
   refused: (code, form) => ({ error: errorMessage(code), posted: posted(form) }),
   keep: (next, form) => (next?.error ? { ...next, posted: posted(form) } : next),
+  clearOnEdit: (s) => (s ? { posted: s.posted } : s),
 };
 
 export function ProfileForm({ fullName, email }: { fullName: string; email: string }) {
-  const [state, action] = useFormAction<ProfileState>(updateProfile, undefined, PROFILE_REFUSAL);
+  const [state, action, , onEdit] = useFormAction<ProfileState>(updateProfile, undefined, PROFILE_REFUSAL);
   const value = state?.posted ?? fullName;
   return (
-    <form action={action} className="flex flex-col gap-3">
+    <form action={action} onChange={onEdit} className="flex flex-col gap-3">
       <Field label="Full name" name="full_name" error={state?.error}>
         {/* Keyed by the name shown: after the action revalidates, the new value replaces the old default; after a failed save the typed one stays. */}
         <Input key={value} name="full_name" defaultValue={value} autoComplete="name" maxLength={120} required />
@@ -54,9 +57,14 @@ export function ProfileForm({ fullName, email }: { fullName: string; email: stri
   );
 }
 
-/** A refused guard (signed out meanwhile): the sentence on the form. No password is ever kept in state. */
-const PASSWORD_REFUSAL: RefusalOptions<ChangePasswordState> = {
+/**
+ * A refused guard (signed out meanwhile): the sentence on the form. No password is ever kept in state.
+ * Typing in any field after an answer drops the answer (ACC-7): a next try the browser blocks
+ * (minlength) must not leave "The passwords do not match." under the form.
+ */
+const PASSWORD_REFUSAL: FormActionOptions<ChangePasswordState> = {
   refused: (code) => ({ error: errorMessage(code) }),
+  clearOnEdit: () => undefined,
 };
 
 /**
@@ -65,10 +73,10 @@ const PASSWORD_REFUSAL: RefusalOptions<ChangePasswordState> = {
  * the current one and answers with sentences only.
  */
 export function PasswordForm({ email }: { email: string }) {
-  const [state, action] = useFormAction<ChangePasswordState>(changePassword, undefined, PASSWORD_REFUSAL);
+  const [state, action, , onEdit] = useFormAction<ChangePasswordState>(changePassword, undefined, PASSWORD_REFUSAL);
   const errors = state?.fieldErrors;
   return (
-    <form action={action} className="flex flex-col gap-3">
+    <form action={action} onChange={onEdit} className="flex flex-col gap-3">
       {/* Lets a password manager file the new password under the right account. */}
       <input type="hidden" name="username" autoComplete="username" value={email} readOnly />
       {state?.error ? (

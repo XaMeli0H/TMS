@@ -1,8 +1,8 @@
 // inviteMember and the owner flag (B2, exploratory fix wave): the invite form can make an owner.
 // The flag is read from the form but decided on the server: an owner or a platform admin may set it,
-// anyone else posting it by hand is refused with grant_ceiling before anything is written.
+// anyone else posting it by hand is refused with owner_flag_only ("Only an owner can change who is an
+// owner.", ACC-11) before anything is written. A module switched off for the room gets no level.
 // The audit payload records the flag that was really written.
-import { errorMessage } from "@/lib/errors/messages";
 
 const ROOM = "00000000-0000-4000-8000-0000000000aa";
 const V1 = "2026-11-14T12:00:00.123456+00:00";
@@ -19,7 +19,7 @@ vi.mock("@/lib/auth/guards", () => ({ assertModule: async () => session }));
 
 import { inviteMember } from "./team";
 
-const org = { id: ROOM, name: "Demo Freight", timezone: "America/Chicago", enabled_modules: [], settings: {}, archived_at: null, created_at: V1, updated_at: V1 };
+const org = { id: ROOM, name: "Demo Freight", timezone: "America/Chicago", enabled_modules: ["loads"], settings: {}, archived_at: null, created_at: V1, updated_at: V1 };
 const row = (extra: Record<string, unknown>) => ({ id: "m-actor", organization_id: ROOM, user_id: "u1", is_owner: false, is_active: true, title: null, module_access: {}, created_at: V1, updated_at: V1, ...extra });
 const profile = { full_name: "Ann Admin" };
 const as = (kind: "owner" | "admin" | "platform") =>
@@ -27,13 +27,13 @@ const as = (kind: "owner" | "admin" | "platform") =>
     ? { userId: "u1", profile, isPlatformAdmin: true, member: null, organization: org, timezone: "America/Chicago", memberships: [] }
     : { userId: "u1", profile, isPlatformAdmin: false, member: row(kind === "owner" ? { is_owner: true } : { module_access: { admin: "edit" } }), organization: org, timezone: "America/Chicago", memberships: [] };
 
-function form(isOwner: string | null): FormData {
+function form(isOwner: string | null, access: Record<string, string> = { loads: "view" }): FormData {
   const f = new FormData();
   f.set("room_id", ROOM);
   f.set("email", "dana.price@example.com");
   f.set("full_name", "Dana Price");
   f.set("title", "");
-  f.set("module_access", JSON.stringify({ loads: "view" }));
+  f.set("module_access", JSON.stringify(access));
   if (isOwner !== null) f.set("is_owner", isOwner);
   return f;
 }
@@ -67,8 +67,14 @@ describe("inviteMember: the owner flag", () => {
 
   it("a hand-posted flag from an admin who is not an owner is refused before anything is written", async () => {
     session = as("admin");
-    await expect(inviteMember(undefined, form("true"))).resolves.toEqual({ error: errorMessage("grant_ceiling") });
+    await expect(inviteMember(undefined, form("true"))).resolves.toEqual({ error: "Only an owner can change who is an owner." });
     expect(inviteToRoom).not.toHaveBeenCalled();
     expect(recordAuditEvent).not.toHaveBeenCalled();
+  });
+
+  it("a level posted for a module switched off for the room is dropped", async () => {
+    session = as("owner");
+    await inviteMember(undefined, form("false", { loads: "view", safety: "edit", maintenance: "view" }));
+    expect(inviteToRoom).toHaveBeenCalledWith(expect.objectContaining({ moduleAccess: { loads: "view" } }));
   });
 });

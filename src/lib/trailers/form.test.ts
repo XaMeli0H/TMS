@@ -9,6 +9,13 @@ describe("parseTrailerForm", () => {
     });
   });
 
+  it("holds the inspection and registration expiry to a plausible range (ACC-6)", () => {
+    expect(parseTrailerForm({ unit_number: "27734", status: "active", equipment_type: "dry_van", ownership: "owned", registration_expires_on: "1900-01-01" }, "2026-11-14")).toEqual({
+      ok: false,
+      fieldErrors: { registration_expires_on: "date_out_of_range:1990-01-01:2056-11-14" },
+    });
+  });
+
   it("refuses an unknown status", () => {
     expect(parseTrailerForm({ unit_number: "27734", status: "on_hold", equipment_type: "dry_van", ownership: "owned" }, "2026-11-14")).toMatchObject({
       ok: false,

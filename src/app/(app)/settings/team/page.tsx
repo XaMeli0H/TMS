@@ -77,7 +77,7 @@ function viewerRights(s: OrgSessionContext): MemberRights {
 }
 
 function matrixRows(enabled: readonly string[]): MatrixRow[] {
-  return MODULES.map((m) => ({ key: m.key, label: rightsLabel(m.key), hint: rightsHint(m, enabled) }));
+  return MODULES.map((m) => ({ key: m.key, label: rightsLabel(m.key), hint: rightsHint(m, enabled), off: m.key !== "admin" && !enabled.includes(m.key) }));
 }
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {

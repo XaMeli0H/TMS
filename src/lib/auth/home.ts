@@ -13,3 +13,14 @@ export function homePath(s: SessionContext, modules: readonly ModuleDef[] = MODU
   const first = modules.find((m) => m.built && m.href !== null && enabled.includes(m.key) && hasModuleAccess(s, m.key, "view"));
   return first?.href ?? "/settings/profile";
 }
+
+/**
+ * Where the (app) layout sends a signed-in person who has no room and is not
+ * a platform admin, from `pathname` (ACC-9): /no-room, so the URL matches the
+ * page, as the guards' no-room refusals do; null on /no-room itself, or when
+ * the path is unknown (no x-tms-pathname: the card is shown in place rather
+ * than risking a redirect loop).
+ */
+export function noRoomRedirect(pathname: string): string | null {
+  return pathname !== "" && pathname !== "/no-room" ? "/no-room" : null;
+}

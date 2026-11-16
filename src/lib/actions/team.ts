@@ -19,7 +19,7 @@ import { normalizeEmail, validateInvite } from "@/lib/team/invite";
 import { emailOutcome, linkForBrowser, type EmailOutcome } from "@/lib/team/email-note";
 import { inviteAuditPayload, takeoverNotice } from "@/lib/team/invite-notice";
 import type { ActorKind } from "@/lib/team/invite-policy";
-import { canChangeMember, canInvite, canIssueLink, cleanTitle, PLATFORM_ACTOR, type MemberRights } from "@/lib/team/rules";
+import { canChangeMember, canInvite, canIssueLink, cleanTitle, keepOffModules, PLATFORM_ACTOR, type MemberRights } from "@/lib/team/rules";
 import type { OrganizationMember } from "@/types/database";
 
 // Team settings of the active room (spec 5.3): invite, change rights, title and
@@ -167,11 +167,14 @@ export async function inviteMember(_p: unknown, form: FormData): Promise<InviteR
   if (!valid.ok) return { error: errorMessage(valid.code), field: valid.field };
   const title = cleanTitle(field(form, "title"));
   if (!title.ok) return { error: errorMessage(title.code), field: "title" };
-  const access = parseAccess(form);
-  if (!access) return { error: errorMessage("invalid_input") };
+  const posted = parseAccess(form);
+  if (!posted) return { error: errorMessage("invalid_input") };
+  // A module switched off for the room gets no level (its row is disabled and presets skip it).
+  const access = keepOffModules(posted, {}, s.organization.enabled_modules);
   // The Owner box (B2): offered to owners and platform admins only; a flag posted by anyone else is refused, not dropped.
   const isOwner = field(form, "is_owner") === "true";
-  if (!canInvite(actorOf(s), { is_owner: isOwner, module_access: access }).ok) return { error: errorMessage("grant_ceiling") };
+  const allowed = canInvite(actorOf(s), { is_owner: isOwner, module_access: access });
+  if (!allowed.ok) return { error: errorMessage(allowed.code) };
 
   const actor = { kind: actorKind(s), userId: s.userId };
   // Read only for a platform admin; a room admin who posts it by hand changes nothing.
@@ -225,7 +228,8 @@ export async function updateMember(_p: unknown, form: FormData): Promise<UpdateM
     if (target.updated_at !== version) return { error: errorMessage("record_changed") };
     // Absent or malformed: keep the current flag (a disabled control posts nothing).
     const isOwner = ownerRaw === "true" ? true : ownerRaw === "false" ? false : target.is_owner;
-    const next = { is_owner: isOwner, is_active: target.is_active, module_access: access };
+    // A module switched off for the room keeps what the member holds (its row is disabled).
+    const next = { is_owner: isOwner, is_active: target.is_active, module_access: keepOffModules(access, sanitizeModuleAccess(target.module_access), s.organization.enabled_modules) };
     const verdict = canChangeMember(actorOf(s), target, next, await activeOwners(supabase, s.organization.id));
     if (!verdict.ok) return { error: errorMessage(verdict.code) };
 

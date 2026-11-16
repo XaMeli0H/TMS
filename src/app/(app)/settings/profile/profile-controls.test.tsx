@@ -38,6 +38,14 @@ describe("ProfileForm", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("We could not save your name. Try again.");
     expect(screen.getByLabelText("Full name")).toHaveValue("Robert Carter");
   });
+
+  it("ACC-7: editing the name after a refusal drops the message and keeps the typed name", async () => {
+    vi.mocked(updateProfile).mockResolvedValueOnce({ error: "We could not save your name. Try again." });
+    await saveAs("Robert Carter");
+    fireEvent.change(screen.getByLabelText("Full name"), { target: { value: "Robert Carter Jr" } });
+    expect(screen.queryByText("We could not save your name. Try again.")).toBeNull();
+    expect(screen.getByLabelText("Full name")).toHaveValue("Robert Carter Jr");
+  });
 });
 
 describe("PasswordForm", () => {
@@ -72,6 +80,21 @@ describe("PasswordForm", () => {
     vi.mocked(changePassword).mockResolvedValueOnce({ fieldErrors: { confirm: "The passwords do not match." } });
     await submit("old-password-1", "new-password-2", "new-password-3");
     expect(screen.getByLabelText("Confirm new password")).toHaveAccessibleDescription("The passwords do not match.");
+  });
+
+  it("ACC-7: typing in any field drops the server's answer, so a try the browser blocks leaves no stale message", async () => {
+    vi.mocked(changePassword).mockResolvedValueOnce({ fieldErrors: { confirm: "The passwords do not match." } });
+    await submit("old-password-1", "new-password-2", "new-password-3");
+    expect(screen.getByText("The passwords do not match.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("New password"), { target: { value: "short" } });
+    expect(screen.queryByText("The passwords do not match.")).toBeNull();
+    expect(screen.getByLabelText("Confirm new password")).not.toHaveAttribute("aria-invalid");
+    // The next answer shows again.
+    vi.mocked(changePassword).mockResolvedValueOnce({ error: "Sign out, sign in again, then change the password." });
+    await act(async () => {
+      fireEvent.submit(screen.getByRole("button", { name: "Change password" }).closest("form")!);
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("Sign out, sign in again, then change the password.");
   });
 
   it("shows a too-short new password under the new field", async () => {
