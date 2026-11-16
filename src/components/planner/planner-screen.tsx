@@ -42,6 +42,8 @@ export interface PlannerAssign {
     cancelHref: string;
     /** Each driver row's "Assign here" (the load card's assign dialog with that driver), by driver id. */
     hereHrefFor: Record<string, string>;
+    /** Why a driver cannot be assigned because of his own truck or trailer (unitBlocks), by driver id: shown instead of "Assign here". */
+    unitBlockedFor?: Record<string, string>;
     /** Escape cancels (off while a dialog is open: Escape is the dialog's). */
     escape: boolean;
   } | null;
@@ -170,14 +172,15 @@ function Board({ board, week, hrefFor, selectedId, placing }: { board: PlannerBo
 function DriverRow({ row, todayIndex, hrefFor, selectedId, placing }: { row: PlannerRow; todayIndex: number | null; hrefFor: Record<string, string>; selectedId: string | null; placing: Placing }): ReactNode {
   const here = placing ? placing.hereHrefFor[row.driverId] : undefined;
   const busy = !!placing && placing.state.busyDriverIds.includes(row.driverId);
+  const blocked = row.assignBlocked ?? placing?.unitBlockedFor?.[row.driverId] ?? null;
   return (
     <li data-planner-row={row.driverNumber} className="grid border-b border-line2" style={NAME_COL}>
       <div className="flex min-w-0 flex-col justify-center gap-0.5 border-r border-line2 px-3 py-2">
         <span className="truncate font-semibold">{row.name}</span>
-        {placing && row.assignBlocked ? (
-          // Company rules: the server would refuse this driver; say why instead of offering Assign here.
-          <span data-planner-assign-blocked className="text-secondary text-bad">
-            {row.assignBlocked}
+        {placing && blocked ? (
+          // Company rules: the server would refuse this driver or his own unit; say why instead of offering Assign here.
+          <span data-planner-assign-blocked className="text-secondary text-bad [overflow-wrap:anywhere]">
+            {blocked}
           </span>
         ) : placing && here ? (
           <Link

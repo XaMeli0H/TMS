@@ -209,6 +209,15 @@ describe("PlannerScreen", () => {
     expect(document.querySelectorAll("[data-planner-assign-here]")).toHaveLength(1);
   });
 
+  it("a driver whose own truck or trailer is blocked: the reason instead of Assign here (OPS-1)", () => {
+    const p = placing();
+    show(null, { ...p, current: p.current && { ...p.current, unitBlockedFor: { "2": "Can't assign: truck 1031 inspection expired" } } }, busyBoard);
+    expect(screen.getByRole("link", { name: "Assign 2611-00005 to Angela Ruiz" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /to Curtis Pell/ })).toBeNull();
+    expect(screen.getByText("Can't assign: truck 1031 inspection expired")).toHaveClass("text-bad");
+    expect(document.querySelectorAll("[data-planner-assign-here]")).toHaveLength(1);
+  });
+
   it("Escape cancels the placing, unless a dialog has it", () => {
     replace.mockClear();
     const r = show(null, placing(), busyBoard);

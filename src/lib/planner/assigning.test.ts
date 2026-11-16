@@ -1,5 +1,6 @@
+import { describe, expect, it } from "vitest";
 import type { PlannerDriverRow, PlannerLoadRow } from "@/types/database";
-import { busyDrivers, readAssigning, spansOverlap } from "./assigning";
+import { busyDrivers, readAssigning, spansOverlap, unitBlocks } from "./assigning";
 import { buildBoard } from "./board";
 import { plannerWeek } from "./week";
 
@@ -93,5 +94,24 @@ describe("readAssigning", () => {
 
   it("drops it for a member who may only view loads", () => {
     expect(readAssigning({ value: "9", canEdit: false, board, loads: LOADS })).toEqual({ assigning: null, drop: true });
+  });
+});
+
+describe("unitBlocks (QA ops, OPS-1)", () => {
+  it("says why for each driver whose own truck or trailer the server would refuse", () => {
+    const drivers = [
+      { id: "d1", name: "A", driver_number: "D-1", truck_id: "t1", trailer_id: null },
+      { id: "d2", name: "B", driver_number: "D-2", truck_id: "t2", trailer_id: "r1" },
+      { id: "d3", name: "C", driver_number: "D-3", truck_id: "t2", trailer_id: null },
+    ];
+    const trucks = [
+      { id: "t1", unit_number: "1031", holder_name: "A", last_drop: null, expired: ["inspection" as const] },
+      { id: "t2", unit_number: "1032", holder_name: "B", last_drop: null },
+    ];
+    const trailers = [{ id: "r1", unit_number: "53-07", holder_name: "B", expired: ["registration" as const] }];
+    expect(unitBlocks({ drivers, trucks, trailers })).toEqual({
+      d1: "Can't assign: truck 1031 inspection expired",
+      d2: "Can't assign: trailer 53-07 registration expired",
+    });
   });
 });

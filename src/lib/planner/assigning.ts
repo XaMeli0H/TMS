@@ -3,6 +3,8 @@
 // `week`. The write itself is the load card's assign dialog and its
 // assignLoad action; this only says which load is being placed and which
 // drivers already have a load over its trip. Pure.
+import { ownUnitBlocked } from "@/lib/loads/assign-rules";
+import type { LoadFormOptions } from "@/lib/loads/types";
 import type { PlannerLoadRow } from "@/types/database";
 import { BOARD_STATUSES, type PlannerBoard } from "./board";
 import { tripSpan, type Span } from "./span";
@@ -57,4 +59,20 @@ export function readAssigning(i: { value: string | undefined; canEdit: boolean; 
     assigning: { loadId: u.loadId, loadNumber: u.loadNumber, route: u.route, pickup: u.pickup, busyDriverIds: busyDrivers(i.loads, u.loadId, tripSpan(row)) },
     drop: false,
   };
+}
+
+/**
+ * Why each driver cannot be assigned because of his own truck or trailer
+ * ("Can't assign: truck 1031 inspection expired"), by driver id; drivers
+ * whose units are fine are left out. From load_form_options, the same list
+ * the assign dialog's pickers use (QA ops, OPS-1: the planner_driver_list
+ * view has no unit papers).
+ */
+export function unitBlocks(options: Pick<LoadFormOptions, "drivers" | "trucks" | "trailers">): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const d of options.drivers) {
+    const why = ownUnitBlocked(d, options);
+    if (why !== null) out[d.id] = why;
+  }
+  return out;
 }

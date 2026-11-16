@@ -13,10 +13,10 @@ import { hasModuleAccess } from "@/lib/auth/module-access";
 import { cardLiveInfo } from "@/lib/dispatch/live-queries";
 import { todayIn } from "@/lib/format/datetime";
 import { accountingSwitchedOff, billingSwitchedOff } from "@/lib/loads/card";
-import { getLoadDetail } from "@/lib/loads/queries";
+import { getLoadDetail, getLoadFormOptions } from "@/lib/loads/queries";
 import { currentStopIndex } from "@/lib/loads/status-machine";
 import { ASSIGN_DRIVER_PARAM, LOAD_DIALOG_PARAMS } from "@/lib/loads/urls";
-import { ASSIGNING_PARAM, readAssigning } from "@/lib/planner/assigning";
+import { ASSIGNING_PARAM, readAssigning, unitBlocks } from "@/lib/planner/assigning";
 import { buildBoard } from "@/lib/planner/board";
 import { getPlannerData } from "@/lib/planner/queries";
 import { plannerWeek } from "@/lib/planner/week";
@@ -72,6 +72,16 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
   const weekHref = (monday: string | null) => withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: null, [ASSIGNING_PARAM]: null, week: monday === week.current ? null : monday });
   const weekHrefs = { prev: weekHref(week.prev), current: weekHref(null), next: weekHref(week.next) };
 
+  // The drivers whose own truck or trailer the server would refuse (the pickers' list and rule); a failed read only loses the notes.
+  let unitBlockedFor: Record<string, string> = {};
+  if (assigning) {
+    try {
+      unitBlockedFor = unitBlocks(await getLoadFormOptions(organizationId, assigning.loadId));
+    } catch (e) {
+      console.error("[planner] unit papers read failed:", e instanceof Error ? e.message : e);
+    }
+  }
+
   const openId = first(sp.id) ?? null;
   // The assign dialog of the load being placed is open: Escape is the dialog's.
   const dialogOpen = LOAD_DIALOG_PARAMS.some((k) => sp[k] !== undefined);
@@ -85,9 +95,10 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
               // A driver the server would refuse (assignBlocked) gets no link: the row says why instead.
               hereHrefFor: Object.fromEntries(
                 board.rows
-                  .filter((r) => r.assignBlocked === null)
+                  .filter((r) => r.assignBlocked === null && unitBlockedFor[r.driverId] === undefined)
                   .map((r) => [r.driverId, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: assigning.loadId, assign: "1", [ASSIGN_DRIVER_PARAM]: r.driverId })]),
               ),
+              unitBlockedFor,
               escape: !dialogOpen,
             }
           : null,
