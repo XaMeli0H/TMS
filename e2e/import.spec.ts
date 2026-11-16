@@ -34,7 +34,7 @@ function uniqueVin(): string {
 async function uploadCsv(page: Page, name: string, csv: string): Promise<void> {
   await page.goto("/import");
   await expect(page.getByRole("heading", { level: 1, name: "Import" })).toBeVisible();
-  await page.getByLabel("File").setInputFiles({ name, mimeType: "text/csv", buffer: Buffer.from(csv, "utf8") });
+  await page.locator("#import-file").setInputFiles({ name, mimeType: "text/csv", buffer: Buffer.from(csv, "utf8") });
   await page.getByRole("button", { name: "Upload and check" }).click();
   await expect(page.getByRole("form", { name: "Preview" })).toBeVisible({ timeout: 60_000 });
 }
