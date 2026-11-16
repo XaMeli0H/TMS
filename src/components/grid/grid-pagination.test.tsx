@@ -18,4 +18,17 @@ describe("GridPagination", () => {
     expect(container).not.toHaveTextContent(/0–0|of 0\b/);
     expect(screen.getByRole("navigation", { name: "Pages" })).toBeInTheDocument();
   });
+
+  it("stays on one line: the range and page links never shrink, the extras give way (OPS-9)", () => {
+    const { container } = render(
+      <GridPagination pathname="/loads" schema={schema} state={state} total={15} rowCount={15}>
+        <span>15 loads · $28,184.56 linehaul</span>
+      </GridPagination>,
+    );
+    const footer = container.querySelector("[data-grid-footer]") as HTMLElement;
+    expect(footer).toHaveClass("whitespace-nowrap");
+    expect(screen.getByText("1–15 of 15")).toHaveClass("shrink-0");
+    expect(screen.getByRole("navigation", { name: "Pages" })).toHaveClass("shrink-0");
+    expect(screen.getByText("15 loads · $28,184.56 linehaul").parentElement).toHaveClass("min-w-0", "truncate");
+  });
 });
