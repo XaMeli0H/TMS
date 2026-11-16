@@ -41,3 +41,25 @@ export function finishVerdict(issuedAt: Date, preparedAt: Date | null, now: Date
 export function secondsUntilFinish(preparedAt: Date, now: Date): number {
   return Math.max(0, Math.ceil(LINK_DELTA_S - age(preparedAt, now)));
 }
+
+/** Whole seconds until step 1 may run: δ after the link was issued. */
+export function secondsUntilPrepare(issuedAt: Date, now: Date): number {
+  return Math.max(0, Math.ceil(LINK_DELTA_S - age(issuedAt, now)));
+}
+
+/**
+ * The countdown of the "Preparing your account" page for `step` (ACC-8): the
+ * real time left from the link's times in the database (`times`, read without
+ * changing anything) when they are known, else `fallback` (the URL's `wait`).
+ * A reload therefore continues the countdown instead of starting it again.
+ * The steps' own checks (prepareVerdict, finishVerdict, in the database) are
+ * unchanged: an early press is still refused and comes back here.
+ */
+export function pageWaitSeconds(step: "prepare" | "finish", times: { issuedAt: string; preparedAt: string | null } | null, now: Date, fallback: number): number {
+  if (!times) return fallback;
+  const at = step === "finish" ? times.preparedAt : times.issuedAt;
+  if (at === null) return fallback;
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return fallback;
+  return Math.min(LINK_DELTA_S, step === "finish" ? secondsUntilFinish(d, now) : secondsUntilPrepare(d, now));
+}

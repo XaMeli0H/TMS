@@ -4,6 +4,8 @@
 import { render, screen } from "@testing-library/react";
 
 vi.mock("@/lib/actions/auth", () => ({ continueFromLink: vi.fn(), finishFromLink: vi.fn() }));
+const inviteLinkTimes = vi.fn(async (_token: string): Promise<{ issuedAt: string; preparedAt: string | null } | null> => null);
+vi.mock("@/lib/platform/invites", () => ({ inviteLinkTimes: (token: string) => inviteLinkTimes(token) }));
 vi.mock("next/navigation", () => ({
   redirect: (to: string) => {
     throw Object.assign(new Error("NEXT_REDIRECT"), { to });
@@ -47,6 +49,24 @@ describe("CallbackPage with a self-service link", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Continuing in 8 s.");
     expect(hidden("type")).toBe("invite");
     expect(hidden("token_hash")).toBe(TOKEN);
+  });
+
+  it("ACC-8: a reload counts down the real time left, from the database, not the URL's wait again", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-17T12:00:30Z") });
+    try {
+      inviteLinkTimes.mockResolvedValueOnce({ issuedAt: "2026-11-17T11:59:00Z", preparedAt: "2026-11-17T12:00:18Z" });
+      await page({ token_hash: TOKEN, type: "invite", step: "finish", wait: "20" });
+      expect(inviteLinkTimes).toHaveBeenLastCalledWith(TOKEN);
+      expect(screen.getByRole("status")).toHaveTextContent("Continuing in 8 s.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ACC-8: without the database's times the URL's wait stands", async () => {
+    inviteLinkTimes.mockRejectedValueOnce(new Error("down"));
+    await page({ token_hash: TOKEN, type: "invite", step: "finish", wait: "12" });
+    expect(screen.getByRole("status")).toHaveTextContent("Continuing in 12 s.");
   });
 
   it("another type is refused", async () => {

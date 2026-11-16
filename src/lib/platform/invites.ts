@@ -7,6 +7,7 @@ import {
   enrollCheck,
   finishLink,
   invite,
+  linkTimes,
   prepareLink,
   relink,
   type FinishResult,
@@ -62,6 +63,11 @@ export async function deactivateMember(input: { organizationId: string; memberId
 /** Continue, step 1. */
 export async function prepareInviteLink(token: string): Promise<PrepareResult> {
   return prepareLink(createAdminClient(), token);
+}
+
+/** When the link was issued and prepared, read without changing anything (the callback page's countdown); null when unknown. */
+export async function inviteLinkTimes(token: string): Promise<{ issuedAt: string; preparedAt: string | null } | null> {
+  return linkTimes(createAdminClient(), token);
 }
 
 /** Continue, step 2: opens the account and returns an Auth token to verify at once on the visitor's client. */

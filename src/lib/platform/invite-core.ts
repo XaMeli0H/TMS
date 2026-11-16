@@ -304,6 +304,23 @@ export async function prepareLink(svc: Svc, token: string): Promise<PrepareResul
   return { status: r?.status ?? "invalid", preparedAt: r?.prepared_at ?? null };
 }
 
+/**
+ * When the link of `token` was issued and prepared (null for an unknown
+ * token, a spent one or a failed read). A plain read: nothing on the account
+ * or the claim changes, so the callback page may ask it on every GET to show
+ * the real time left (ACC-8).
+ */
+export async function linkTimes(svc: Svc, token: string): Promise<{ issuedAt: string; preparedAt: string | null } | null> {
+  if (!LINK_TOKEN_RE.test(token)) return null;
+  const { data, error } = await svc.from("invite_claims").select("link_issued_at, prepared_at").eq("link_hash", linkHash(token)).maybeSingle();
+  if (error) {
+    console.error("[invites] link times:", error.message);
+    return null;
+  }
+  const r = data as { link_issued_at: string | null; prepared_at: string | null } | null;
+  return r?.link_issued_at ? { issuedAt: r.link_issued_at, preparedAt: r.prepared_at } : null;
+}
+
 export type FinishResult =
   | { status: "ok"; userId: string; authTokenHash: string }
   | { status: "invalid" | "expired" | "not_prepared" | "too_young" | "failed" };

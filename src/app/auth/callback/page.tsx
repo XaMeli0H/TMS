@@ -3,7 +3,8 @@ import { redirect } from "next/navigation";
 import { CenteredCard } from "@/components/shell/centered-card";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { continueFromLink, finishFromLink } from "@/lib/actions/auth";
-import { LINK_DELTA_S } from "@/lib/team/link-timing";
+import { inviteLinkTimes } from "@/lib/platform/invites";
+import { LINK_DELTA_S, pageWaitSeconds } from "@/lib/team/link-timing";
 import { FinishCountdown } from "./finish-countdown";
 
 export const metadata: Metadata = {
@@ -45,10 +46,25 @@ export default async function CallbackPage({ searchParams }: { searchParams: Pro
     </>
   );
   const raw = Number(typeof sp.wait === "string" ? sp.wait : "");
-  const wait = Number.isInteger(raw) && raw >= 0 && raw <= LINK_DELTA_S ? raw : LINK_DELTA_S;
+  const urlWait = Number.isInteger(raw) && raw >= 0 && raw <= LINK_DELTA_S ? raw : LINK_DELTA_S;
+  /**
+   * The countdown of a step page: the real time left from the link's times in
+   * the database (a plain read), so a reload continues it (ACC-8); the URL's
+   * wait when they cannot be read.
+   */
+  const stepWait = async (step: "prepare" | "finish"): Promise<number> => {
+    let times: Awaited<ReturnType<typeof inviteLinkTimes>> = null;
+    try {
+      times = await inviteLinkTimes(token);
+    } catch {
+      times = null;
+    }
+    return pageWaitSeconds(step, times, new Date(), urlWait);
+  };
 
   // A reset link that Continue has just begun: an ordinary link now, step 1 after δ.
   if (type === "invite" && sp.step === "prepare") {
+    const wait = await stepWait("prepare");
     return (
       <CenteredCard title="Preparing your account">
         <form action={continueFromLink} className="flex flex-col gap-3 [&>button]:w-full">
@@ -60,6 +76,7 @@ export default async function CallbackPage({ searchParams }: { searchParams: Pro
   }
 
   if (type === "invite" && sp.step === "finish") {
+    const wait = await stepWait("finish");
     return (
       <CenteredCard title="Preparing your account">
         <form action={finishFromLink} className="flex flex-col gap-3 [&>button]:w-full">
