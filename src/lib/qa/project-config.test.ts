@@ -35,12 +35,16 @@ it("docs/deployment.md is linked from AGENTS.md and covers every env variable an
   for (const v of vars) expect(doc, v).toContain(`\`${v}\``);
   for (const s of ["sign up", "Anonymous", "OTP length", "OTP expiry", "request time limit", "log_statement", "pg_graphql", "CRON_SECRET", "bootstrap", "Samsara token"]) expect(doc, s).toContain(s);
 });
-// The repository schedules the sync for Vercel only (vercel.json); the document must say exactly that.
-it("docs/deployment.md and vercel.json agree on the sync schedule, and the document says how to tell it runs", () => {
+// Vercel's per-minute cron needs a paid plan (a Hobby deploy with one is refused), so the schedule lives in the database script.
+it("vercel.json carries no cron, the database script schedules the sync, and the document says how to tell it runs", () => {
   const doc = readFileSync("docs/deployment.md", "utf8");
-  const vercel = JSON.parse(readFileSync("vercel.json", "utf8")) as { crons?: { path: string; schedule: string }[] };
-  expect(vercel.crons).toEqual([{ path: "/api/telematics/sync", schedule: "* * * * *" }]);
-  expect(doc).toContain("The repository schedules the sync for Vercel only");
+  const vercel = JSON.parse(readFileSync("vercel.json", "utf8")) as { crons?: unknown };
+  expect(vercel.crons).toBeUndefined();
+  const sql = readFileSync("supabase/cloud/schedule-sync.sql", "utf8");
+  expect(sql).toContain("'* * * * *'");
+  expect(sql).toContain("/api/telematics/sync");
+  expect(sql).not.toMatch(/Bearer [A-Za-z0-9]{16,}/);
+  expect(doc).toContain("supabase/cloud/schedule-sync.sql");
   expect(doc).toContain("On any other host nothing calls the route");
   expect(doc).toContain("Last sync");
   expect(doc).not.toContain("the repository ships none");

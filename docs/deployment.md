@@ -14,7 +14,7 @@ The local stack is configured by `supabase/config.toml` and `.env.local`. **Neit
 3. Apply the Auth settings of section 2 **before** anyone signs in.
 4. Set the environment variables of section 3 on the app's host.
 5. Create the first platform administrator (section 6), sign in and create the first room under Platform › Rooms.
-6. Check the sync schedule (section 4) once a room uses a telematics provider: on Vercel it comes from `vercel.json`; on any other host create it yourself.
+6. Check the sync schedule (section 4) once a room uses a telematics provider: run `supabase/cloud/schedule-sync.sql` against the project.
 
 ## 2. Supabase Auth settings
 
@@ -81,10 +81,11 @@ The live map (`/live`) is drawn with Apple Maps (MapKit JS) when `APPLE_MAPS_TEA
 
 The live map's positions and driver hours come from a sweep of every room with an enabled connection: `GET` or `POST /api/telematics/sync` with the header `Authorization: Bearer <CRON_SECRET>`. Both methods run the same guarded handler; the response is `no-store` and names room ids, counts and codes only.
 
-**The repository schedules the sync for Vercel only.** `vercel.json` at the repository root asks Vercel to call the route once a minute and runs the functions in `iad1` (US East), next to a Supabase project in the US East region. On any other host nothing calls the route until the deployer creates a schedule, and the live map never updates.
+**The repository schedules nothing by itself.** `vercel.json` only places the functions in `iad1` (US East), next to a Supabase project in the US East region. On any other host nothing calls the route either: until the deployer creates a schedule, the live map never updates.
 
 - The sweep is meant to run **once a minute**. Each room is claimed for at most one run per 55 seconds by the database, so a faster schedule only adds refused claims; a slower one makes the map staler.
-- **On Vercel:** the cron entry of `vercel.json` is picked up on deploy. Vercel calls the path with `GET` and, when the project has a `CRON_SECRET` environment variable, adds `Authorization: Bearer <CRON_SECRET>` itself. A per-minute schedule needs a Vercel plan that allows it (Pro); on one that does not, the deploy is refused: remove the entry and use an external scheduler instead.
+- **From the database (the way that needs no paid plan):** `supabase/cloud/schedule-sync.sql` turns on `pg_cron` and `pg_net`, stores the app's address and `CRON_SECRET` in Vault and schedules one call a minute. Run it once per environment as `postgres`, and again whenever the address or the secret changes. The secret is read from Vault at run time; the job's text and log do not hold it.
+- **Vercel's own cron** is not used: a per-minute schedule needs the Pro plan, and on Hobby a deploy with such an entry is refused. On Pro it may replace the database job: add `"crons": [{ "path": "/api/telematics/sync", "schedule": "* * * * *" }]` to `vercel.json` and unschedule the job.
 - **Anywhere else:** any scheduler that can call `https://<app address>/api/telematics/sync` once a minute with `GET` or `POST` and the header `Authorization: Bearer <CRON_SECRET>`.
 - **How to tell it works:** in Settings › Telematics, the connection's status line reads "Last sync" with a time that moves on every minute. "Not synced yet" means nothing has called the route since the connection was saved; "No sync for …" means the calls stopped; "Last sync failed: …" means the route ran and the provider answered with an error.
 - Check after setup: without the header the route answers 401; with `CRON_SECRET` unset it answers 503.
@@ -135,7 +136,7 @@ So that nobody expects it in production:
 - **No email service.** Invite and reset links are shown once to the admin who made them and passed on by hand. Whoever holds a link is that account until the person sets a password.
 - **No self-service password reset.** A platform administrator issues a new link ("Reset access" on the team screen).
 - **No two-factor sign-in.** MFA enrolment stays off (section 2).
-- **Fuel cards, tolls and IFTA** are not built. Load documents (with the driver upload link), accounting (invoices and payments), reports, safety, maintenance, the Planner board and payroll (weekly driver settlements) are.
+- **Fuel card and toll imports and IFTA** are not built: truck expenses (fuel, tolls) are entered by hand. Load documents (with the driver upload link), accounting (invoices, payments and truck expenses), reports, safety, maintenance, the Planner board and payroll (weekly driver settlements) are.
 - **Planner** is read only in this version: drivers are assigned on the load card; no drag and drop, no team hierarchy, no driver time off.
 - **Telematics:** Samsara and the built-in simulator only. Against a real Samsara account, the vehicle list and positions have been seen to work (2026-11-15); driver hours have not (section 8, item 5).
 - **No SMS.** A driver upload link is copied and sent by hand.
