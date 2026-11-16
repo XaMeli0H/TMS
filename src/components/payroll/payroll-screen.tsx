@@ -17,7 +17,9 @@ import { payDayOf, usDate, weekEndOf, weekLabel, weekNumberOf, weekStrip } from 
 import type { PayrollUnsettledRow, SettlementListRow, SettlementStatus } from "@/types/database";
 import { BuildSettlements } from "./build-settlements";
 
-// Headers may wrap ("Fuel surcharge", "Settlement date") so sixteen columns fit a 1440 screen; cells never do.
+// Headers may wrap ("Fuel surcharge", "Settlement date") so seventeen columns fit a 1440 screen; cells never do.
+// The settlement, the driver and the state come first, so they stay on screen at 1280 px while the
+// money columns scroll inside the table's box (QA MON-4, MON-9).
 const TH = "border-b border-line px-1.5 py-2 align-bottom font-normal first:pl-[18px] last:pr-[18px]";
 const TD = "border-b border-line px-1.5 py-2 align-top whitespace-nowrap first:pl-[18px] last:pr-[18px]";
 const PAGER_LINK = "inline-flex items-center gap-1 rounded-small px-1 text-text2 hover:text-text";
@@ -31,12 +33,19 @@ export function SettlementStatusPill({ status }: { status: SettlementStatus }) {
   return <Pill tone={tone}>{settlementStatusLabel(status)}</Pill>;
 }
 
-/** The totals line of a tab ("3 settlements · Driver pay $4,200.00 · Settlement $3,950.00"); void ones are not summed. */
+/**
+ * The totals line of a tab: "8 settlements · Driver pay $4,200.00 · Settlement
+ * $3,950.00 · 1 void". The count and the sums are of the same settlements (not
+ * void); void ones are counted apart and never summed (QA MON-4).
+ */
 export function payrollTotalsText(rows: readonly SettlementListRow[]): string {
   const live = rows.filter((r) => r.status !== "void");
+  const voided = rows.length - live.length;
   const gross = live.reduce((a, r) => a + r.gross_cents, 0);
   const net = live.reduce((a, r) => a + r.net_cents, 0);
-  return `${plural(rows.length, "settlement", "settlements")} · Driver pay ${formatCents(gross)} · Settlement ${formatCents(net)}`;
+  const parts = [plural(live.length, "settlement", "settlements"), `Driver pay ${formatCents(gross)}`, `Settlement ${formatCents(net)}`];
+  if (voided > 0) parts.push(`${voided} void`);
+  return parts.join(" · ");
 }
 
 const EMPTY: Record<PayrollTab, { title: string; body: string }> = {
@@ -78,8 +87,10 @@ export function PayrollScreen(p: {
         <table className="num w-full border-collapse text-left">
           <thead className="sticky top-0 bg-panel">
             <tr className="text-label uppercase tracking-[.06em] text-muted">
-              <th scope="col" className={TH}>Number</th>
+              <th scope="col" className={TH}>Settlement #</th>
+              <th scope="col" className={TH}>Driver #</th>
               <th scope="col" className={TH}>Driver</th>
+              <th scope="col" className={TH}>Status</th>
               <th scope="col" className={TH}>Type</th>
               <th scope="col" className={`${TH} text-right`}>$/mi</th>
               <th scope="col" className={`${TH} text-right`}>Miles</th>
@@ -93,7 +104,6 @@ export function PayrollScreen(p: {
               <th scope="col" className={`${TH} text-right`}>Settlement</th>
               <th scope="col" className={TH}>Settlement date</th>
               <th scope="col" className={TH}>Sent</th>
-              <th scope="col" className={TH}>Status</th>
             </tr>
           </thead>
           <tbody>
@@ -101,11 +111,15 @@ export function PayrollScreen(p: {
               const f = mileFigures(r);
               return (
                 <tr key={r.id} data-row="" data-row-id={r.id} aria-selected={r.id === selectedId || undefined} className={cx(r.id === selectedId && "bg-hover", r.status === "void" && "text-muted")}>
+                  <td className={TD}>{r.settlement_number}</td>
                   <td className={TD}>{r.driver_number}</td>
                   <td className={`${TD} font-semibold`}>
                     <Link href={payrollHref(state, {}, { id: r.id })} scroll={false} className="text-text underline-offset-2 hover:underline">
                       {r.driver_name}
                     </Link>
+                  </td>
+                  <td className={TD}>
+                    <SettlementStatusPill status={r.status} />
                   </td>
                   <td className={`${TD} text-text2`}>{driverTypeText(r.driver_type)}</td>
                   <td className={`${TD} text-right`}>{f.centsPerMile === null ? "—" : formatCents(f.centsPerMile)}</td>
@@ -120,9 +134,6 @@ export function PayrollScreen(p: {
                   <td className={`${TD} text-right font-semibold`}>{signedCents(r.net_cents)}</td>
                   <td className={TD}>{usDate(r.pay_on)}</td>
                   <td className={TD}>{r.sent_at ? "Sent" : <span className="text-muted">—</span>}</td>
-                  <td className={TD}>
-                    <SettlementStatusPill status={r.status} />
-                  </td>
                 </tr>
               );
             })}
@@ -134,36 +145,47 @@ export function PayrollScreen(p: {
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <nav aria-label="Weeks" className="flex items-stretch gap-2 overflow-x-auto border-b border-line px-[18px] py-2">
+      {/* Older and Newer sit outside the cards' scroll box: a narrow screen scrolls the cards, never them (QA MON-4). */}
+      <nav aria-label="Weeks" className="flex min-w-0 items-stretch gap-2 border-b border-line px-[18px] py-2">
         {older ? (
-          <Link href={older} className={PAGER_LINK} aria-label="Older weeks">
+          <Link href={older} className={`${PAGER_LINK} shrink-0`} aria-label="Older weeks">
             <Icon name="chevron-left" />
+            <span aria-hidden="true">Older</span>
           </Link>
-        ) : null}
-        {weekStrip(state.weeks, WEEK_CARDS).map((w) => {
-          const on = w === state.week;
-          return (
-            <Link
-              key={w}
-              href={payrollHref(state, { week: w })}
-              aria-current={on ? "page" : undefined}
-              aria-label={weekLabel(w)}
-              className={cx("num flex min-w-[168px] flex-col rounded-control border px-3 py-1.5", on ? "border-text bg-hover" : "border-line hover:bg-hover")}
-            >
-              <span className="font-semibold">Week #{weekNumberOf(w)}</span>
-              <span className="text-text2">
-                {usDate(w)} – {usDate(weekEndOf(w))}
-              </span>
-              <span className="text-muted">Due {usDate(payDayOf(w))}</span>
-            </Link>
-          );
-        })}
+        ) : (
+          <span aria-hidden="true" className={`${PAGER_OFF} shrink-0`}>
+            <Icon name="chevron-left" />
+            Older
+          </span>
+        )}
+        <div className="flex min-w-0 flex-1 items-stretch gap-2 overflow-x-auto">
+          {weekStrip(state.weeks, WEEK_CARDS).map((w) => {
+            const on = w === state.week;
+            return (
+              <Link
+                key={w}
+                href={payrollHref(state, { week: w })}
+                aria-current={on ? "page" : undefined}
+                aria-label={weekLabel(w)}
+                className={cx("num flex min-w-[168px] shrink-0 flex-col rounded-control border px-3 py-1.5", on ? "border-text bg-hover" : "border-line hover:bg-hover")}
+              >
+                <span className="font-semibold">Week #{weekNumberOf(w)}</span>
+                <span className="text-text2">
+                  {usDate(w)} – {usDate(weekEndOf(w))}
+                </span>
+                <span className="text-muted">Due {usDate(payDayOf(w))}</span>
+              </Link>
+            );
+          })}
+        </div>
         {newer ? (
-          <Link href={newer} className={PAGER_LINK} aria-label="Newer weeks">
+          <Link href={newer} className={`${PAGER_LINK} shrink-0`} aria-label="Newer weeks">
+            <span aria-hidden="true">Newer</span>
             <Icon name="chevron-right" />
           </Link>
         ) : (
-          <span aria-hidden="true" className={PAGER_OFF}>
+          <span aria-hidden="true" className={`${PAGER_OFF} shrink-0`}>
+            Newer
             <Icon name="chevron-right" />
           </span>
         )}

@@ -155,9 +155,14 @@ test("the week's cards, tabs, export and combined print", async ({ page }) => {
   const tabs = page.getByRole("navigation", { name: "Views" }).getByRole("link");
   await expect(tabs).toHaveText([/^Draft\d+$/, /^Approved\d+$/, /^Paid\d+$/, /^All\d+$/]);
   await expect(page.getByRole("columnheader")).toHaveText([
-    "Number", "Driver", "Type", "$/mi", "Miles", "% loaded", "% empty", "Linehaul", "Detention", "Fuel surcharge", "Driver pay", "Adjustments", "Settlement", "Settlement date", "Sent", "Status",
+    "Settlement #", "Driver #", "Driver", "Status", "Type", "$/mi", "Miles", "% loaded", "% empty", "Linehaul", "Detention", "Fuel surcharge", "Driver pay", "Adjustments", "Settlement", "Settlement date", "Sent",
   ]);
   expect(await rows(page).count()).toBeGreaterThan(0);
+  // QA MON-4: at 1280 px the state and the week strip's controls stay on screen.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(page.getByRole("columnheader", { name: "Status" })).toBeInViewport();
+  await expect(weeks.getByRole("link", { name: "Older weeks" })).toBeInViewport();
+  await expect(page.getByText(/^\d+ settlements? · Driver pay \$[\d,.]+ · Settlement −?\$[\d,.]+( · \d+ void)?$/)).toBeVisible();
 
   const href = await page.getByRole("link", { name: "Export" }).getAttribute("href");
   expect(href).toContain(`/payroll/export?week=${week}`);
