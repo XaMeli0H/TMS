@@ -15,15 +15,18 @@
 create extension if not exists pg_cron;
 create extension if not exists pg_net;
 
-do $$
-begin
-  if :'app_url' !~ '^https://[^/]+$' then
-    raise exception 'app_url must be https://host without a trailing slash';
-  end if;
-  if length(:'cron_secret') < 32 then
-    raise exception 'cron_secret must be at least 32 characters';
-  end if;
-end $$;
+-- psql does not substitute variables inside a dollar-quoted block, so the checks are plain selects.
+select :'app_url' ~ '^https://[^/]+$' as url_ok, length(:'cron_secret') >= 32 as secret_ok \gset
+\if :url_ok
+\else
+  \echo 'app_url must be https://host without a trailing slash'
+  \quit
+\endif
+\if :secret_ok
+\else
+  \echo 'cron_secret must be at least 32 characters'
+  \quit
+\endif
 
 delete from vault.secrets where name in ('tms_cron_secret', 'tms_app_url');
 select vault.create_secret(:'cron_secret', 'tms_cron_secret', 'Bearer key of /api/telematics/sync') is not null as secret_stored;
