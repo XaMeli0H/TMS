@@ -49,7 +49,9 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
       key={t.id}
       title={
         <>
-          <span className="truncate">Truck {t.unit_number}</span>
+          <span className="truncate" title={`Truck ${t.unit_number}`}>
+            Truck {t.unit_number}
+          </span>
           {archived ? <Pill tone="neutral">Archived</Pill> : null}
         </>
       }

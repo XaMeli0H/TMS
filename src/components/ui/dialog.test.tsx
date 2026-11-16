@@ -363,6 +363,45 @@ describe("focus returns to the opener (R-8)", () => {
   });
 });
 
+describe("focus when the opener is gone (FL-15)", () => {
+  it("the Archive link replaced by Restore: focus lands on the record's heading", () => {
+    const tree = (archived: boolean, open: boolean) => (
+      <main>
+        <h1>Trucks</h1>
+        <aside>
+          <h2>Truck 1031</h2>
+          <footer>{archived ? <button type="button">Restore</button> : <a href="/trucks?id=1&archive=1">Archive</a>}</footer>
+        </aside>
+        <Dialog open={open} title="Archive truck 1031" closeHref="/trucks?id=1">
+          x
+        </Dialog>
+      </main>
+    );
+    const { rerender } = render(tree(false, false));
+    screen.getByRole("link", { name: "Archive" }).focus();
+    rerender(tree(false, true));
+    rerender(tree(true, false));
+    expect(screen.getByRole("heading", { name: "Truck 1031" })).toHaveFocus();
+  });
+
+  it("with no heading around the opener, focus lands on the page's heading", () => {
+    const tree = (gone: boolean, open: boolean) => (
+      <main>
+        <h1>Import</h1>
+        <div>{gone ? null : <button type="button">Open</button>}</div>
+        <Dialog open={open} title="T" closeHref="/import">
+          x
+        </Dialog>
+      </main>
+    );
+    const { rerender } = render(tree(false, false));
+    screen.getByRole("button", { name: "Open" }).focus();
+    rerender(tree(false, true));
+    rerender(tree(true, false));
+    expect(screen.getByRole("heading", { level: 1, name: "Import" })).toHaveFocus();
+  });
+});
+
 describe("onClose instead of closeHref (the What's new notice)", () => {
   it("every way of closing calls onClose and nothing navigates; the close control is a button", async () => {
     const onClose = vi.fn();

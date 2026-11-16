@@ -23,12 +23,15 @@ async function load(organizationId: string, by: Parameters<typeof listAssignment
   return { open: shown.filter((r) => r.ended_at === null), closed: shown.filter((r) => r.ended_at !== null), more: rows.length > HISTORY };
 }
 
-function Line({ label, value, since, actions }: { label: string; value: ReactNode; since: string | null; actions: ReactNode }) {
+/** One current assignment; `full` is the value's whole text, the tooltip when it is cut (FL-17). */
+function Line({ label, value, full, since, actions }: { label: string; value: ReactNode; full?: string | null; since: string | null; actions: ReactNode }) {
   return (
     <li className="flex items-center gap-2">
       <span className="w-14 flex-none text-text2">{label}</span>
       <span className="min-w-0 flex-1">
-        <span className="font-semibold">{value}</span>
+        <span className="font-semibold" title={full ?? undefined}>
+          {value}
+        </span>
         {since ? <span className="ml-1.5 whitespace-nowrap text-secondary text-muted">since {since}</span> : null}
       </span>
       {actions ? <span className="flex flex-none items-center gap-1.5">{actions}</span> : null}
@@ -69,6 +72,7 @@ export async function DriverEquipmentSections({
                 key={type}
                 label={assetTypeLabel(type)}
                 value={row ? (row.unit_number ?? dash) : dash}
+                full={row?.unit_number}
                 since={row ? formatDate(row.started_at, tz) : null}
                 actions={
                   <>
@@ -95,6 +99,7 @@ export async function DriverEquipmentSections({
               {assetTypeLabel(r.asset_type)} {r.unit_number ?? dash}
             </>
           ),
+          full: r.unit_number ? `${assetTypeLabel(r.asset_type)} ${r.unit_number}` : null,
           period: periodLabel(r, tz),
           note: r.note,
         }))}
@@ -133,6 +138,7 @@ export async function UnitDriverSections({
           <Line
             label="Now"
             value={row ? name(row) : dash}
+            full={row?.driver_name}
             since={row ? formatDate(row.started_at, tz) : null}
             actions={row && canRelease ? <ReleaseButton assignmentId={row.id} label={`Release ${type} from ${row.driver_name}`} /> : null}
           />

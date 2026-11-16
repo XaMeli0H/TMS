@@ -50,7 +50,9 @@ export async function renderTrailerDetail(id: string, c: DetailCtx): Promise<Rea
       key={t.id}
       title={
         <>
-          <span className="truncate">Trailer {t.unit_number}</span>
+          <span className="truncate" title={`Trailer ${t.unit_number}`}>
+            Trailer {t.unit_number}
+          </span>
           {archived ? <Pill tone="neutral">Archived</Pill> : null}
         </>
       }

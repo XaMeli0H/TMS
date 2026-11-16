@@ -2,6 +2,7 @@ import { ExpiryValue } from "@/components/masterdata/expiry-value";
 import { StatusLabel, statusText } from "@/components/masterdata/status-label";
 import { formatMiles } from "@/lib/format/distance";
 import type { ColumnDef } from "@/lib/grid/types";
+import { UNIT_COLUMN_WIDTH } from "@/lib/grid/unit-column";
 import type { ListContext } from "@/lib/masterdata/list";
 import { OWNERSHIP_OPTIONS, TRUCK_STATUSES } from "@/lib/trucks/model";
 import type { Truck } from "@/types/database";
@@ -12,7 +13,20 @@ const plateText = (t: Truck) => [t.plate_number, t.plate_state].filter(Boolean).
 /** Columns of /trucks and its export; column keys that are sortable match TRUCK_LIST.sort. */
 export function truckColumns({ today }: ListContext): ColumnDef<Truck>[] {
   return [
-    { key: "unit", header: "Unit", width: 96, sortable: true, hideable: false, cell: (t) => <span className="font-semibold">{t.unit_number}</span>, csv: (t) => t.unit_number },
+    // Room for a 12-character unit number before it is cut; the full number is the cell's tooltip (FL-17).
+    {
+      key: "unit",
+      header: "Unit",
+      width: UNIT_COLUMN_WIDTH,
+      sortable: true,
+      hideable: false,
+      cell: (t) => (
+        <span className="font-semibold" title={t.unit_number}>
+          {t.unit_number}
+        </span>
+      ),
+      csv: (t) => t.unit_number,
+    },
     { key: "status", header: "Status", width: 150, sortable: true, cell: (t) => <StatusLabel value={t.status} options={TRUCK_STATUSES} />, csv: (t) => statusText(t.status, TRUCK_STATUSES) },
     { key: "year", header: "Year", width: 64, sortable: true, cell: (t) => t.year ?? "", csv: (t) => (t.year === null ? "" : String(t.year)) },
     { key: "make", header: "Make", width: 120, sortable: true, cell: (t) => t.make ?? "", csv: (t) => t.make ?? "" },

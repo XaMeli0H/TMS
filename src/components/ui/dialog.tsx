@@ -6,6 +6,7 @@ import { createContext, useContext, useEffect, useId, useRef, useState, type Com
 import { safeNextPath } from "@/lib/auth/safe-next";
 import { buttonClass } from "./button";
 import { cx } from "./cx";
+import { ancestorsOf, focusFallback, focusIsLost } from "./focus-return";
 import { Icon } from "./icon";
 
 /** The opt-in question before a changed form is thrown away (fix wave E-1). */
@@ -62,7 +63,9 @@ export function DialogCloseLink({ onClick, ...props }: ComponentProps<typeof Lin
  * The server HTML is an open, non-modal dialog with its content and close link, so it reads and
  * closes as plain HTML before hydration or without JavaScript. On hydration it becomes a modal.
  * Focus moves into the dialog (the first field with `focusFirstField`, else the browser's choice)
- * and returns to the element that had it when the dialog closes. A field inside must not take the
+ * and returns to the element that had it when the dialog closes; when that element is gone (the
+ * dialog's change replaced it: Archive became Restore), to the nearest heading around where it was,
+ * else the page's heading (focusFallback, FL-15). A field inside must not take the
  * focus itself (`autoFocus` runs before this dialog notes the opener, which is then lost: R-8);
  * use `focusFirstField`.
  *
@@ -115,6 +118,7 @@ export function Dialog({
     const el = ref.current;
     if (!open || !el) return;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const around = ancestorsOf(previous).slice(1);
     if (el.open) {
       ignoreClose.current += 1;
       el.close();
@@ -124,6 +128,7 @@ export function Dialog({
     return () => {
       if (el.open) el.close();
       if (previous?.isConnected) previous.focus();
+      else if (focusIsLost()) focusFallback(around);
     };
     // focusFirstField is read when the dialog opens only.
     // eslint-disable-next-line react-hooks/exhaustive-deps

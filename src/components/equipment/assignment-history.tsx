@@ -5,6 +5,8 @@ export interface HistoryItem {
   id: string;
   /** "Truck 1041" on a driver's panel, the driver's name on a unit's panel. */
   title: ReactNode;
+  /** The title's whole text, the tooltip when it is cut ("Truck 1041ABCDEFGHIJ"). */
+  full?: string | null;
   /** periodLabel(): "Mar 3, 2026 – Nov 2, 2026". */
   period: string;
   note: string | null;
@@ -21,7 +23,9 @@ export function AssignmentHistory({ title, items, more }: { title: string; items
           {items.map((i) => (
             <li key={i.id} className="flex flex-col">
               <span className="flex items-baseline justify-between gap-3">
-                <span className="min-w-0 truncate">{i.title}</span>
+                <span className="min-w-0 truncate" title={i.full ?? undefined}>
+                  {i.title}
+                </span>
                 <span className="num whitespace-nowrap text-text2">{i.period}</span>
               </span>
               {i.note ? <span className="break-words text-secondary text-muted">{i.note}</span> : null}
