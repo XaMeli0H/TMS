@@ -9,6 +9,7 @@ import { Pill } from "@/components/ui/pill";
 import { Tabs } from "@/components/ui/tabs";
 import { daysOverdue, invoiceAgeDays, isOverdue } from "@/lib/accounting/dates";
 import { ACCOUNTING_TABS, paymentMethodLabel, type AccountingTab } from "@/lib/accounting/model";
+import { INVOICE_PAPERS, missingFromRow, PAPER_WORDS } from "@/lib/accounting/papers";
 import { invoiceOffers } from "@/lib/accounting/rules";
 import { accountingExportHref, accountingHref, ACCOUNTING_PATH, MAX_ACCOUNTING_SEARCH, type AccountingState } from "@/lib/accounting/screen";
 import type { TabTotals } from "@/lib/accounting/totals";
@@ -70,6 +71,30 @@ function Actions({ children }: { children: ReactNode }) {
   return <div className="flex min-w-[220px] flex-wrap items-center justify-end gap-1.5">{children}</div>;
 }
 
+/**
+ * The papers an invoice needs, one line each (company rules): "Rate
+ * confirmation ✓", "BOL ✓", the POD as before ("POD ✓", "POD pending"); a
+ * missing one as "No BOL" in the warning tone. Create invoice refuses a load
+ * with a line missing.
+ */
+function Papers({ row }: { row: AccountingReadyRow }) {
+  const missing = missingFromRow(row.documents_missing);
+  return (
+    <ul aria-label={`Documents of ${row.load_number}`} className="m-0 list-none p-0">
+      {INVOICE_PAPERS.map((p) => {
+        const has = !missing.includes(p);
+        const words = PAPER_WORDS[p];
+        const text = !has ? `No ${words}` : p === "pod" ? POD_STATE_LABELS[row.pod_state] : `${words.charAt(0).toUpperCase()}${words.slice(1)} ✓`;
+        return (
+          <li key={p} className={has && (p !== "pod" || row.pod_state === "accepted") ? "text-text2" : "text-warn"}>
+            {text}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 function ReadyTable({ rows, can, today, tz }: { rows: AccountingReadyRow[]; can: { edit: boolean; loads: boolean }; today: string; tz: string }) {
   return (
     <table className="num w-full border-collapse text-left">
@@ -80,7 +105,7 @@ function ReadyTable({ rows, can, today, tz }: { rows: AccountingReadyRow[]; can:
           <th scope="col" className={TH}>Reference</th>
           <th scope="col" className={TH}>Route</th>
           <th scope="col" className={TH}>Delivered</th>
-          <th scope="col" className={TH}>POD</th>
+          <th scope="col" className={TH}>Documents</th>
           <th scope="col" className={`${TH} text-right`}>Amount</th>
           <th scope="col" className={TH}>
             <span className="sr-only">Actions</span>
@@ -100,7 +125,9 @@ function ReadyTable({ rows, can, today, tz }: { rows: AccountingReadyRow[]; can:
               {place(r.first_pickup_city, r.first_pickup_state)} to {place(r.last_delivery_city, r.last_delivery_state)}
             </td>
             <td className={`${TD} whitespace-nowrap`}>{r.delivered_at ? formatDate(r.delivered_at, tz) : "—"}</td>
-            <td className={`${TD} whitespace-nowrap ${r.pod_state === "accepted" ? "text-text2" : "text-warn"}`}>{POD_STATE_LABELS[r.pod_state]}</td>
+            <td className={`${TD} whitespace-nowrap`}>
+              <Papers row={r} />
+            </td>
             <td className={`${TD} text-right`}>{formatCents(r.total_cents)}</td>
             <td className={TD}>
               <Actions>{can.edit ? <CreateInvoiceAction key={`${r.id}:${r.updated_at}`} load={r} today={today} /> : null}</Actions>

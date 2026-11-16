@@ -261,10 +261,11 @@ export function chargeAmounts(m: LoadFormModel): { rows: (number | null)[]; tota
  */
 export function crewChoices(o: LoadFormOptions, detail: LoadDetail | null): { drivers: ComboOption[]; trucks: ComboOption[]; trailers: ComboOption[] } {
   const l = detail?.load;
-  // A driver or unit that is not active is marked and comes after the active ones (pickers.ts).
-  const drivers = activeFirst(o.drivers).map(driverOption);
-  const trucks = activeFirst(o.trucks).map(unitOption);
-  const trailers = activeFirst(o.trailers).map(unitOption);
+  // A driver or unit that is not active is marked and comes after the active ones (pickers.ts); one the
+  // server would refuse is not choosable, except the load's own (an unchanged crew is never judged).
+  const drivers = activeFirst(o.drivers).map((d) => driverOption(d, l?.driver_id));
+  const trucks = activeFirst(o.trucks).map((t) => unitOption(t, l?.truck_id));
+  const trailers = activeFirst(o.trailers).map((t) => unitOption(t, l?.trailer_id));
   if (l?.driver_id && !drivers.some((d) => d.value === l.driver_id)) {
     const why = l.driver_status === "terminated" ? "terminated" : "archived";
     drivers.push({ value: l.driver_id, label: `${l.driver_name ?? "Driver"} · ${why}`, detail: l.driver_number ?? undefined, tone: "bad" });

@@ -135,6 +135,8 @@ describe.each(MOMENTS)("the planner's week planned on $today at $now", ({ today,
         driver_status: d.fields.status as PlannerDriverRow["driver_status"],
         truck_id: null,
         truck_unit: null,
+        driver_cdl_expires_on: null,
+        driver_medical_card_expires_on: null,
       }));
     const board = buildBoard({ drivers, loads, boundaries: next.boundaries, tz: TZ, now });
     const row = (n: string) => board.rows.find((r) => r.driverNumber === n)!;

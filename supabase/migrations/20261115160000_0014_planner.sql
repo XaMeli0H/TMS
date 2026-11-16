@@ -7,7 +7,8 @@
 --
 --   planner_driver_list: the room's drivers who are neither terminated nor
 --     archived, with the truck of their open truck assignment (at most one:
---     equipment_assignments_driver_open_key). Gated on dispatch:view.
+--     equipment_assignments_driver_open_key) and the dates of their CDL and
+--     medical card. Gated on dispatch:view.
 --   planner_load_list: the room's loads that are not archived and not
 --     cancelled, with the customer, the first pickup and the last delivery
 --     (by sequence, as load_list picks them) and the trip span. Gated on
@@ -44,7 +45,11 @@ select
   d.first_name || ' ' || d.last_name as driver_name,
   d.status as driver_status,
   a.truck_id,
-  t.unit_number as truck_unit
+  t.unit_number as truck_unit,
+  -- Company rules (2026-11-16): the papers sync_load_assignment (0008) checks,
+  -- so the board does not offer "Assign here" on a driver who would be refused.
+  d.cdl_expires_on as driver_cdl_expires_on,
+  d.medical_card_expires_on as driver_medical_card_expires_on
 from public.drivers d
 left join public.equipment_assignments a
   on a.organization_id = d.organization_id and a.driver_id = d.id

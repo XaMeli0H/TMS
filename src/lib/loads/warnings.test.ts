@@ -104,8 +104,24 @@ describe("loadWarnings", () => {
   it("a paper is good through its date; one that ends before the last delivery day is a softer line", () => {
     expect(texts(crewed({ driver_cdl_expires_on: TODAY }))).toEqual(["Victor Okafor: CDL expires Nov 15, 2026, before delivery"]);
     expect(loadWarnings(crewed({ truck_inspection_expires_on: "2026-11-19" }), TODAY, TZ)).toEqual([{ tone: "warn", text: "Truck 1034: annual inspection expires Nov 19, 2026, before delivery" }]);
-    // The delivery window ends Nov 20 in Portland: a paper good through Nov 20 is fine.
-    expect(texts(crewed({ driver_medical_card_expires_on: "2026-11-20", trailer_inspection_expires_on: "2027-03-01" }))).toEqual([]);
+    // The delivery window ends Nov 20 in Portland: a paper good through Nov 20 is not "before delivery" (and one far ahead says nothing).
+    expect(texts(crewed({ driver_medical_card_expires_on: "2027-01-20", trailer_inspection_expires_on: "2027-03-01" }))).toEqual([]);
+  });
+
+  it("company rules: a CDL, medical card, inspection or registration ending within 30 days warns, once per paper", () => {
+    // Good through the last delivery day (Nov 20), but within 30 days of today.
+    expect(loadWarnings(crewed({ driver_medical_card_expires_on: "2026-11-20" }), TODAY, TZ)).toEqual([{ tone: "warn", text: "Victor Okafor: medical card expires Nov 20, 2026" }]);
+    expect(texts(crewed({ driver_cdl_expires_on: "2026-12-15", truck_registration_expires_on: "2026-12-01", trailer_inspection_expires_on: "2026-11-30" }))).toEqual([
+      "Victor Okafor: CDL expires Dec 15, 2026",
+      "Truck 1034: registration expires Dec 1, 2026",
+      "Trailer 27724: annual inspection expires Nov 30, 2026",
+    ]);
+    // Day 31 says nothing.
+    expect(texts(crewed({ driver_cdl_expires_on: "2026-12-16" }))).toEqual([]);
+    // Ending before delivery and within 30 days: only the "before delivery" line.
+    expect(texts(crewed({ driver_cdl_expires_on: "2026-11-18" }))).toEqual(["Victor Okafor: CDL expires Nov 18, 2026, before delivery"]);
+    // A Safety paper keeps its own rule: no line until it ends before delivery.
+    expect(texts(crewed({ driver_compliance: [{ kind: "mvr", title: null, expires_on: "2026-11-25" }] }))).toEqual([]);
   });
 
   it("the last delivery day is the window's end in the delivery place's zone", () => {

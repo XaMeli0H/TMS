@@ -172,6 +172,12 @@ test.describe("the dispatcher (dispatch and loads)", () => {
     // Again, and D-107 (free next week) takes it: the crew dialog of the load card, the driver chosen.
     await start.click();
     await expect(banner).toBeVisible();
+    // Company rules (2026-11-16): a driver the server would refuse is not offered, the row says why
+    // (suspended D-111; D-116, active with an expired CDL).
+    await expect(row(page, "D-111").getByText("Assign here")).toHaveCount(0);
+    await expect(row(page, "D-111").locator("[data-planner-assign-blocked]")).toHaveText("Can't assign: not active");
+    await expect(row(page, "D-116").getByText("Assign here")).toHaveCount(0);
+    await expect(row(page, "D-116").locator("[data-planner-assign-blocked]")).toHaveText("Can't assign: CDL expired");
     const name = driverName("D-107");
     const here = row(page, "D-107").getByRole("link", { name: new RegExp(`^Assign .+ to ${escape(name)}$`) });
     await expect(here).toHaveText("Assign here");

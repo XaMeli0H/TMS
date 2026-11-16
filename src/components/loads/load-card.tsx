@@ -14,6 +14,7 @@ import { LOAD_DIALOG_PARAMS, loadHref } from "@/lib/loads/urls";
 import { withParams } from "@/lib/shell/params";
 import type { LoadListRow, LoadStopView } from "@/types/database";
 import { chargesTotalCents } from "@/lib/loads/money";
+import { papersMissing } from "@/lib/accounting/papers";
 import { LoadBilling } from "./load-billing";
 import { LoadCharges } from "./load-charges";
 import { LoadCrew } from "./load-crew";
@@ -159,6 +160,7 @@ export function LoadCard(p: {
         can={{ bill: can.bill, accountingView: (can.accountingView ?? false) && !can.accountingOff, accountingOff: can.accountingOff }}
         today={todayIn(tz)}
         statusHref={href({ status: "1" })}
+        papersMissing={papersMissing(detail.documents ?? [])}
       />
       <LoadDocuments load={l} documents={detail.documents ?? []} uploadLink={detail.uploadLink ?? null} can={{ edit: can.edit, review: can.bill }} tz={tz} returnTo={returnTo} zoneLabels={zoneLabels} />
       <LoadHistory events={detail.events} stops={detail.stops} tz={tz} zoneLabels={zoneLabels} />

@@ -251,6 +251,17 @@ const MESSAGES: Record<string, string> = {
   unit_required: "Choose a truck or trailer.",
   // no_previous_step, note_required, stale_record, not_found, invalid_money, out_of_range: defined above.
   // ── end Maintenance ──
+  // ── Company rules (2026-11-16): what may be put on a load, and the papers of an invoice ──
+  driver_not_active: "This driver is not active.",
+  driver_cdl_expired: "This driver's CDL has expired.",
+  driver_medical_card_expired: "This driver's medical card has expired.",
+  unit_inspection_expired: "This unit's annual inspection has expired.",
+  unit_registration_expired: "This unit's registration has expired.",
+  place_banned: "This place is banned.",
+  rate_confirmation_missing: "Add the rate confirmation before invoicing.",
+  bol_missing: "Add the BOL before invoicing.",
+  pod_missing: "Add the POD before invoicing.",
+  // ── end company rules ──
 };
 
 /** Sentence for `code`; an unknown code gets the generic sentence. */

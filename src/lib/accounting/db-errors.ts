@@ -21,6 +21,10 @@ export const ACCOUNTING_ERROR_CODES = [
   "reason_required",
   "reason_too_long",
   "invalid_transition",
+  // Company rules (2026-11-16): the first paper invoice_create still needs (invoice_papers_missing).
+  "rate_confirmation_missing",
+  "bol_missing",
+  "pod_missing",
 ] as const;
 
 export type AccountingErrorCode = (typeof ACCOUNTING_ERROR_CODES)[number];

@@ -31,13 +31,21 @@ export type LoadErrorCode =
   | "invalid_input"
   // Phase 5: ready_to_bill without an accepted POD (no override); a manual move into or out of billed or paid.
   | "pod_required"
-  | "invoice_required";
+  | "invoice_required"
+  // Company rules (2026-11-16): a driver, unit or place newly put on a load (assign-rules.ts), DETAIL the field.
+  | "driver_not_active"
+  | "driver_cdl_expired"
+  | "driver_medical_card_expired"
+  | "unit_inspection_expired"
+  | "unit_registration_expired"
+  | "place_banned";
 
 const RAISED: ReadonlySet<string> = new Set<LoadErrorCode>([
   "stale_record", "not_found", "forbidden", "load_cancelled", "stop_locked", "stops_invalid", "charges_locked", "crew_required",
   "driver_inactive", "asset_archived", "note_required", "no_next_step", "no_previous_step", "billing_started", "not_cancellable",
   "not_delivered", "invalid_transition", "invalid_money", "time_in_future", "time_before_previous", "time_too_old", "invalid_choice", "invalid_input",
   "pod_required", "invoice_required",
+  "driver_not_active", "driver_cdl_expired", "driver_medical_card_expired", "unit_inspection_expired", "unit_registration_expired", "place_banned",
 ]);
 
 export function loadErrorCode(err: { code?: string; message: string }): LoadErrorCode | null {

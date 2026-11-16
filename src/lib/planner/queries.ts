@@ -13,7 +13,7 @@ import { WEEK_DAYS } from "./week";
 // stops; only the service key writes such a load). A failed read throws (the
 // page's error boundary shows it).
 
-const DRIVER_COLUMNS = "driver_id, organization_id, driver_number, driver_name, driver_status, truck_id, truck_unit";
+const DRIVER_COLUMNS = "driver_id, organization_id, driver_number, driver_name, driver_status, truck_id, truck_unit, driver_cdl_expires_on, driver_medical_card_expires_on";
 const LOAD_COLUMNS =
   "id, organization_id, load_number, customer_ref, status, driver_id, customer_name, first_pickup_city, first_pickup_state, first_pickup_at, first_pickup_end, first_pickup_tz, last_delivery_city, last_delivery_state, last_delivery_at, last_delivery_end, trip_start, trip_end";
 

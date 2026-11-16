@@ -2,7 +2,8 @@
 // bars, the loads without a driver on the side, and the header's counts.
 // Built from the two planner views (migration 0014); the clock and the zones
 // are parameters. Pure.
-import { formatWindow } from "@/lib/format/datetime";
+import { formatWindow, todayIn } from "@/lib/format/datetime";
+import { driverRefusal, expiredDriverPapers } from "@/lib/loads/assign-rules";
 import { LOAD_STATUSES } from "@/lib/loads/model";
 import type { LoadStatus, PlannerDriverRow, PlannerLoadRow } from "@/types/database";
 import { barFace, type BarFace } from "./bar-face";
@@ -56,6 +57,12 @@ export interface PlannerRow {
   undated: PlannerChip[];
   /** Nothing on the week: no bar and no undated load. */
   free: boolean;
+  /**
+   * Why this driver cannot be put on a load today ("Can't assign: CDL
+   * expired"), by the database's rule (assign-rules.ts), or null. The board
+   * offers no "Assign here" on such a row.
+   */
+  assignBlocked: string | null;
 }
 
 export interface UnassignedLoad {
@@ -110,7 +117,8 @@ function spanText(span: Span, tz: string, now: Date): string {
  * A driver's bar: a load of that driver in BOARD_STATUSES whose span is on
  * the week, clipped to it, packed on lanes (packLanes). A driver's load
  * without dates: a chip. A load of a driver not listed (terminated or
- * archived since) is not shown. Unassigned: booked loads without a driver
+ * archived since) is not shown. A row's assignBlocked is the company rule
+ * (assign-rules.ts) on today in `tz`. Unassigned: booked loads without a driver
  * whose span is on the week or that have no dates, by first pickup (undated
  * last), then number.
  */
@@ -156,11 +164,16 @@ export function buildBoard(i: { drivers: readonly PlannerDriverRow[]; loads: rea
     bars.set(load.driver_id, list);
   }
 
+  const today = todayIn(tz, now);
   const rows = [...i.drivers]
     .sort((a, b) => a.driver_name.localeCompare(b.driver_name, "en") || a.driver_number.localeCompare(b.driver_number, "en", { numeric: true }))
     .map((d): PlannerRow => {
       const packed = packLanes(bars.get(d.driver_id) ?? [], (b) => b.loadNumber);
       const undated = chips.get(d.driver_id) ?? [];
+      const refusal = driverRefusal({
+        status: d.driver_status,
+        expired: expiredDriverPapers({ cdl_expires_on: d.driver_cdl_expires_on, medical_card_expires_on: d.driver_medical_card_expires_on }, today),
+      });
       return {
         driverId: d.driver_id,
         driverNumber: d.driver_number,
@@ -170,6 +183,7 @@ export function buildBoard(i: { drivers: readonly PlannerDriverRow[]; loads: rea
         lanes: Math.max(1, packed.lanes),
         undated,
         free: packed.items.length === 0 && undated.length === 0,
+        assignBlocked: refusal ? `Can't assign: ${refusal.reason}` : null,
       };
     });
 

@@ -17,6 +17,8 @@ const driver = (id: string, name: string, over: Partial<PlannerDriverRow> = {}):
   driver_status: "active",
   truck_id: `t-${id}`,
   truck_unit: `10${id}`,
+  driver_cdl_expires_on: null,
+  driver_medical_card_expires_on: null,
   ...over,
 });
 
@@ -65,6 +67,27 @@ describe("buildBoard", () => {
       ["Rosa Jimenez", "102", true, 1],
     ]);
     expect(b.counts).toEqual({ drivers: 3, free: 2, unassigned: 0 });
+  });
+
+  it("company rules: a driver the server would refuse today says why; an expiry today or later, or none, does not", () => {
+    // Today is Nov 18 in Chicago.
+    const b = board(
+      [
+        driver("1", "A Pre", { driver_status: "pre_hire" }),
+        driver("2", "B Cdl", { driver_cdl_expires_on: "2026-11-17" }),
+        driver("3", "C Med", { driver_medical_card_expires_on: "2026-11-01" }),
+        driver("4", "D Ok", { driver_cdl_expires_on: "2026-11-18", driver_medical_card_expires_on: null }),
+        driver("5", "E Sus", { driver_status: "suspended", driver_cdl_expires_on: "2026-01-01" }),
+      ],
+      [],
+    );
+    expect(b.rows.map((r) => [r.name, r.assignBlocked])).toEqual([
+      ["A Pre", "Can't assign: not active"],
+      ["B Cdl", "Can't assign: CDL expired"],
+      ["C Med", "Can't assign: medical card expired"],
+      ["D Ok", null],
+      ["E Sus", "Can't assign: not active"],
+    ]);
   });
 
   it("draws a bar with its number, route, dates, tone and accessible name", () => {

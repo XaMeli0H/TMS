@@ -231,6 +231,9 @@ const DEMO_DRIVERS: SeedDriver[] = [
   // CDL expired: suspended until renewed.
   driver(111, "Hector", "Salinas", "suspended", "Team South", { hired: -830, cdl: -9, home: ["Cicero", "IL"], notes: "CDL renewal pending." }),
   driver(112, "Wayne", "Tibbs", "terminated", null, { hired: -900, terminated: -40, home: ["Evanston", "IL"] }),
+  // Company rules (2026-11-16): active, but the CDL ran out three days ago, so no load may be given to him
+  // (the load form lists him as not choosable). No team, no units, never on a load. D-113–D-115 are the live demo's.
+  driver(116, "Nolan", "Prewitt", "active", null, { hired: -260, cdl: -3, home: ["Tinley Park", "IL"], notes: "CDL renewal at the DMV is booked." }),
 ];
 
 const DEMO_ASSIGNMENTS: SeedAssignment[] = [

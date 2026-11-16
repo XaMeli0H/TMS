@@ -23,7 +23,7 @@ const inv = (sequence: number, status: LoadInvoiceSummary["status"], over: Parti
   ...over,
 });
 
-function show(p: { status?: LoadStatus; billing: BillingStatus; invoices?: LoadInvoiceSummary[]; bill?: boolean; view?: boolean }) {
+function show(p: { status?: LoadStatus; billing: BillingStatus; invoices?: LoadInvoiceSummary[]; bill?: boolean; view?: boolean; missing?: ("rate_confirmation" | "bol" | "pod")[] }) {
   return render(
     <RoomScope roomId={ROOM}>
       <LoadBilling
@@ -32,6 +32,7 @@ function show(p: { status?: LoadStatus; billing: BillingStatus; invoices?: LoadI
         can={{ bill: p.bill ?? true, accountingView: p.view ?? p.bill ?? true }}
         today="2026-11-15"
         statusHref={`/loads?id=${LOAD}&status=1`}
+        papersMissing={p.missing}
       />
     </RoomScope>,
   );
@@ -53,6 +54,15 @@ describe("the card's Billing section", () => {
     show({ billing: "missing_paperwork", bill: false });
     expect(within(section()).getByText("No invoice yet.")).toBeInTheDocument();
     expect(within(section()).queryByRole("link")).toBeNull();
+  });
+
+  it("company rules: the papers an invoice still needs are said beside Create invoice", () => {
+    const r = show({ billing: "ready_to_bill", missing: ["bol", "pod"] });
+    expect(within(section()).getByText("Add the BOL and POD before invoicing.")).toHaveClass("text-warn");
+    expect(within(section()).getByRole("button", { name: "Create invoice" })).toBeInTheDocument();
+    r.unmount();
+    show({ billing: "ready_to_bill", missing: [] });
+    expect(within(section()).queryByText(/before invoicing/)).toBeNull();
   });
 
   it("ready to bill: Create invoice for accounting editors", () => {

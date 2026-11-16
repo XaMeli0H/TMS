@@ -4,6 +4,7 @@ import { Pill } from "@/components/ui/pill";
 import { daysOverdue } from "@/lib/accounting/dates";
 import { loadBilling } from "@/lib/accounting/load-billing";
 import { invoiceStatusLabel } from "@/lib/accounting/model";
+import { papersMissingText, type InvoicePaper } from "@/lib/accounting/papers";
 import { formatDate } from "@/lib/format/datetime";
 import type { BillingStatus, LoadInvoiceSummary, LoadStatus } from "@/types/database";
 
@@ -20,7 +21,9 @@ export const overdueText = (days: number) => `Overdue ${days} ${days === 1 ? "da
  * editors the same actions as the Accounting screen: Create invoice on a load
  * in Ready to bill, Mark paid and Void on an issued invoice. A delivered load
  * not ready to bill yet points accounting to the status dialog (`statusHref`).
- * Nothing before delivery. `today` is todayIn of the room.
+ * Nothing before delivery. `today` is todayIn of the room. `papersMissing`
+ * (company rules): the papers invoice_create still needs, said beside Create
+ * invoice ("Add the BOL before invoicing.").
  */
 export function LoadBilling(p: {
   load: { id: string; load_number: string; updated_at: string; status: LoadStatus; billing_status: BillingStatus; total_cents: number };
@@ -28,6 +31,7 @@ export function LoadBilling(p: {
   can: { bill: boolean; accountingView: boolean; accountingOff?: boolean };
   today: string;
   statusHref: string;
+  papersMissing?: readonly InvoicePaper[];
 }) {
   const { load, can, today } = p;
   const view = loadBilling(load, p.invoices, can, today);
@@ -73,6 +77,7 @@ export function LoadBilling(p: {
           Move to Ready to bill
         </Link>
       ) : null}
+      {view.offers.create && papersMissingText(p.papersMissing ?? []) ? <p className="m-0 text-warn">{papersMissingText(p.papersMissing ?? [])}</p> : null}
       {view.offers.create ? (
         <div className="flex flex-wrap items-center gap-1.5">
           <CreateInvoiceAction key={load.updated_at} load={load} today={today} />

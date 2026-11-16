@@ -228,6 +228,40 @@ describe("Combobox, fixed list", () => {
     type("dock");
     expect(screen.getByText("Chicago, IL · banned")).toHaveClass("text-bad");
   });
+
+  it("a blocked option is listed with its reason, aria-disabled, and neither a click nor Enter chooses it", () => {
+    const onChange = vi.fn();
+    const opts: ComboOption[] = [
+      { value: "a", label: "Hector Salinas · suspended", blocked: "Can't assign: not active" },
+      { value: "b", label: "Rosa Jimenez" },
+    ];
+    const { container } = render(<Combobox name="driver_id" label="Driver" value={null} options={opts} onChange={onChange} />);
+    type("s");
+    const [off, on] = screen.getAllByRole("option");
+    expect(off).toHaveAttribute("aria-disabled", "true");
+    expect(on).not.toHaveAttribute("aria-disabled");
+    expect(within(off).getByText("Can't assign: not active")).toHaveClass("text-bad");
+    fireEvent.click(off);
+    expect(hidden(container, "driver_id").value).toBe("");
+    key("ArrowDown");
+    key("Enter");
+    expect(hidden(container, "driver_id").value).toBe("");
+    // The list stays open on it; the next option is chosen as usual.
+    expect(screen.getByRole("listbox")).toBeVisible();
+    key("ArrowDown");
+    key("Enter");
+    expect(hidden(container, "driver_id").value).toBe("b");
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("a blocked option that is already the value stays choosable (the load's own crew)", () => {
+    const own: ComboOption = { value: "a", label: "Hector Salinas · suspended", blocked: "Can't assign: not active" };
+    const { container } = render(<Combobox name="driver_id" label="Driver" value={own} options={[own]} />);
+    key("ArrowDown");
+    expect(screen.getByRole("option")).not.toHaveAttribute("aria-disabled");
+    key("Enter");
+    expect(hidden(container, "driver_id").value).toBe("a");
+  });
 });
 
 describe("Combobox, keyboard and composition inside a form", () => {

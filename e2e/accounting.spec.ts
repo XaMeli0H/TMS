@@ -1,5 +1,5 @@
-// Accounting end to end (Phase 5, task 5): a delivered load from its POD to a
-// paid invoice; a void and a reissue; a move to Ready to bill refused for a
+// Accounting end to end (Phase 5, task 5): a delivered load from its papers
+// (rate confirmation, BOL, POD: company rules, 2026-11-16) to a paid invoice; a void and a reissue; a move to Ready to bill refused for a
 // missing POD and let through with the override note; the CSV export; what a
 // view-only member, a member without Accounting and another room see.
 // Against the production build and the seeded stack: the seed
@@ -27,6 +27,7 @@ const EASTERN = "America/New_York";
 const REISSUE_LOAD = "UF-2207731"; // billed in the seed
 const OVERRIDE_LOAD = "E1135871"; // missing paperwork, no documents
 const POD_REQUIRED = "Accept a POD before billing this load.";
+const RATE_CON_MISSING = "Add the rate confirmation before invoicing.";
 
 const rows = (page: Page) => page.locator("tr[data-row]");
 const card = (page: Page) => page.getByRole("complementary");
@@ -117,19 +118,21 @@ async function moveBilling(page: Page, label: string): Promise<Locator> {
   return dialog;
 }
 
-test("billing takes a delivered load from its POD to a printed, paid invoice", async ({ page, browser }) => {
+test("billing takes a delivered load from its papers to a printed, paid invoice", async ({ page, browser }) => {
   test.setTimeout(240_000);
   const ref = unique("e2e-inv").toUpperCase();
   const podName = `${unique("pod")}.pdf`;
 
-  // The dispatcher delivers a load and uploads its POD.
+  // The dispatcher delivers a load and uploads the three papers an invoice needs (company rules).
   const dispatch = await signedInPage(browser, "dispatch");
   const number = await deliveredLoad(dispatch, ref);
   const form = card(dispatch).getByRole("form", { name: "Upload a document" });
-  await form.getByLabel("Kind").selectOption({ label: "POD" });
-  await form.getByLabel("File").setInputFiles({ name: podName, mimeType: "application/pdf", buffer: Buffer.from(buildPdf(`Signed POD ${number}`)) });
-  await form.getByRole("button", { name: "Upload" }).click();
-  await expect(form.getByText(`Uploaded ${podName}`)).toBeVisible();
+  for (const [kind, name] of [["Rate confirmation", `${unique("rate-con")}.pdf`], ["BOL", `${unique("bol")}.pdf`], ["POD", podName]] as const) {
+    await form.getByLabel("Kind").selectOption({ label: kind });
+    await form.getByLabel("File").setInputFiles({ name, mimeType: "application/pdf", buffer: Buffer.from(buildPdf(`${kind} ${number}`)) });
+    await form.getByRole("button", { name: "Upload" }).click();
+    await expect(form.getByText(`Uploaded ${name}`)).toBeVisible();
+  }
   // The dispatcher sees the load's billing but cannot act on it.
   await expect(billing(dispatch)).toContainText("No invoice yet.");
   await expect(billing(dispatch).getByRole("button")).toHaveCount(0);
@@ -149,11 +152,11 @@ test("billing takes a delivered load from its POD to a printed, paid invoice", a
   await expect(dialog).toHaveCount(0);
   await expect(cardHeading(page)).toContainText("Ready to bill");
 
-  // The Accounting screen lists it in Ready to bill with its POD.
+  // The Accounting screen lists it in Ready to bill with its papers.
   let found = await accountingRows(page, "ready", ref);
   await expect(found).toHaveCount(1);
   await expect(found).toContainText(number);
-  await expect(found).toContainText("POD ✓");
+  await expect(found.getByRole("list", { name: `Documents of ${number}` }).getByRole("listitem")).toHaveText(["Rate confirmation ✓", "BOL ✓", "POD ✓"]);
   await expect(found).toContainText("$2,150.00");
 
   // Create invoice from the card (today's date by default): the load is billed.
@@ -283,7 +286,7 @@ test("a void with a reason sends the load back to Ready to bill, and the reissue
   health.expectClean();
 });
 
-test("Ready to bill without an accepted POD is refused, and goes through with the override and a note", async ({ page }) => {
+test("Ready to bill without an accepted POD is refused, and goes through with the override and a note; the invoice still needs the papers", async ({ page }) => {
   const health = watchPage(page);
   await signIn(page, "billing");
   await openLoad(page, OVERRIDE_LOAD);
@@ -303,6 +306,15 @@ test("Ready to bill without an accepted POD is refused, and goes through with th
     await expect(cardHeading(page)).toContainText("Ready to bill");
     await expect(historyItems(page).first()).toContainText("Receiver confirmed delivery by email");
     await expect(billing(page).getByRole("button", { name: "Create invoice" })).toBeVisible();
+    // Company rules: no invoice without the rate confirmation, BOL and POD, whatever the override said.
+    await expect(billing(page).getByText("Add the rate confirmation, BOL and POD before invoicing.")).toBeVisible();
+    const accounting = await accountingRows(page, "ready", OVERRIDE_LOAD);
+    await expect(accounting.getByRole("list", { name: /^Documents of / }).getByRole("listitem")).toHaveText(["No rate confirmation", "No BOL", "No POD"]);
+    await page.goto(url);
+    await billing(page).getByRole("button", { name: "Create invoice" }).click();
+    await billing(page).getByRole("form", { name: /^Create invoice for / }).getByRole("button", { name: "Create invoice" }).click();
+    await expect(alertWith(billing(page), RATE_CON_MISSING)).toBeVisible();
+    await expect(cardHeading(page)).toContainText("Ready to bill");
   } finally {
     await page.goto(url);
     if ((await cardHeading(page).innerText()).includes("Ready to bill")) {

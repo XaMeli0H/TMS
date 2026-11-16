@@ -30,6 +30,7 @@ const ready = (over: Partial<AccountingReadyRow> = {}): AccountingReadyRow => ({
   first_pickup_state: "OH",
   last_delivery_city: "Portland",
   last_delivery_state: "OR",
+  documents_missing: ["pod"],
   ...over,
 });
 
@@ -99,6 +100,16 @@ describe("AccountingScreen", () => {
     expect(within(row).getByRole("link", { name: "2611-00012" })).toHaveAttribute("href", "/loads?tab=all&id=11111111-1111-4111-8111-111111111111");
     expect(within(row).getByRole("button", { name: "Create invoice" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Export" })).toBeNull();
+  });
+
+  it("company rules: each load's rate confirmation, BOL and POD, a missing one in the warning tone", () => {
+    show({ tab: "ready", rows: [ready({ documents_missing: ["rate_confirmation", "bol", "pod"] }), ready({ id: "33333333-3333-4333-8333-333333333333", load_number: "2611-00013", pod_state: "accepted", documents_missing: [] })], ...page });
+    const missing = screen.getByRole("list", { name: "Documents of 2611-00012" });
+    expect(within(missing).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["No rate confirmation", "No BOL", "No POD"]);
+    for (const li of within(missing).getAllByRole("listitem")) expect(li).toHaveClass("text-warn");
+    const full = screen.getByRole("list", { name: "Documents of 2611-00013" });
+    expect(within(full).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Rate confirmation ✓", "BOL ✓", "POD ✓"]);
+    for (const li of within(full).getAllByRole("listitem")) expect(li).toHaveClass("text-text2");
   });
 
   it("a view-only member sees the rows without actions; without loads view the number is plain", () => {

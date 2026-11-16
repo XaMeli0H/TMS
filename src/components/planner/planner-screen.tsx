@@ -174,7 +174,12 @@ function DriverRow({ row, todayIndex, hrefFor, selectedId, placing }: { row: Pla
     <li data-planner-row={row.driverNumber} className="grid border-b border-line2" style={NAME_COL}>
       <div className="flex min-w-0 flex-col justify-center gap-0.5 border-r border-line2 px-3 py-2">
         <span className="truncate font-semibold">{row.name}</span>
-        {placing && here ? (
+        {placing && row.assignBlocked ? (
+          // Company rules: the server would refuse this driver; say why instead of offering Assign here.
+          <span data-planner-assign-blocked className="text-secondary text-bad">
+            {row.assignBlocked}
+          </span>
+        ) : placing && here ? (
           <Link
             data-planner-assign-here
             href={here}

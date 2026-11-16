@@ -168,6 +168,8 @@ export const CASES = [
   // No sweep flag: the rows live in tables earlier cases already sweep (loads before units).
   { table: "loads", module: "loads", custom: crewWarningsCase },
   { table: "loads", module: "loads", custom: loadStopSearchCase },
+  // Company rules (2026-11-16): what may be newly put on a load. No sweep flag, as above.
+  { table: "loads", module: "loads", custom: companyRulesCase },
   { table: "trucks", module: "trucks", custom: unitVinCase },
   // ── end Fix wave D ──
   // ── Phase 4 Task 1: load documents and the driver upload link (last: sweep() walks the cases in reverse, so documents go before links, links before loads) ──
@@ -1897,7 +1899,8 @@ async function loadFixtures(ctx) {
       name: `QA Front Range DC ${tag}`, address_line1: "4800 Dahlia St", city: "Denver", state: "CO", zip: "80216",
       timezone: "America/Denver", lat: 39.7817, lng: -104.9305,
     });
-    const driver = await one("drivers", { driver_number: `QA-LD${tag}`, first_name: "Mara", last_name: `Ellison ${tag}` });
+    // Active (company rules, 2026-11-16: a pre-hire driver, the column's default, is never put on a load by a client).
+    const driver = await one("drivers", { driver_number: `QA-LD${tag}`, first_name: "Mara", last_name: `Ellison ${tag}`, status: "active" });
     const truck = await one("trucks", { unit_number: `QA-LT${tag}` });
     const trailer = await one("trailers", { unit_number: `QA-LR${tag}` });
     const load = await one("loads", { customer_id: customer });
@@ -2248,7 +2251,7 @@ async function loadViewsCase(ctx) {
       ok(r);
       const d = r.data;
       const want = {
-        customer_name: "QA Lakeshore Grain A", driver_name: "Mara Ellison A", driver_number: "QA-LDA", driver_status: "pre_hire", driver_archived_at: null,
+        customer_name: "QA Lakeshore Grain A", driver_name: "Mara Ellison A", driver_number: "QA-LDA", driver_status: "active", driver_archived_at: null,
         truck_unit: "QA-LTA", truck_archived_at: null, trailer_unit: "QA-LRA", trailer_archived_at: null, dispatcher_name: "QA Owner A",
         first_pickup_place_name: "QA Prairie Mill A", first_pickup_city: "Joliet", first_pickup_state: "IL", first_pickup_tz: "America/Chicago",
         last_delivery_place_name: "QA Front Range DC A", last_delivery_city: "Denver", last_delivery_state: "CO", last_delivery_tz: "America/Denver",
@@ -3147,6 +3150,9 @@ const LOAD_STABLE = new Set([
   // Phase 5: the billing rule and the invoice functions (migration 0010).
   "pod_required", "invoice_required", "not_ready_to_bill", "invoice_exists", "no_charges", "issue_date_invalid", "invoice_not_issued",
   "paid_date_invalid", "amount_mismatch", "reason_required", "reason_too_long",
+  // Company rules (2026-11-16): what may be put on a load (0008 rule e), the papers of an invoice (0010).
+  "driver_not_active", "driver_cdl_expired", "driver_medical_card_expired", "unit_inspection_expired", "unit_registration_expired", "place_banned",
+  "rate_confirmation_missing", "bol_missing", "pod_missing",
 ]);
 /** The stable code of a failed call: the message of a raised code, crew_required for its check constraint; null on success. */
 function ltCode(res) {
@@ -3246,8 +3252,29 @@ async function ltBilling(ctx, id, to, note = null, db = ctx.u.viewerA.db, podOve
 async function ltReady(ctx, id, db = ctx.u.viewerA.db) {
   return ltBilling(ctx, id, "ready_to_bill", "No POD in the qa run", db, true);
 }
-/** Phase 5: billed is reached only by issuing the invoice (invoice_create); returns the call's result (data: the invoice id). */
+/**
+ * Company rules (2026-11-16): the papers an invoice needs (rate confirmation,
+ * BOL, POD), written with the service key as document rows (no stored file:
+ * invoice_papers_missing reads the rows only), accepted unless `review` says.
+ */
+async function qaPapers(ctx, org, loadId, kinds = ["rate_confirmation", "bol", "pod"], review = "accepted", extra = {}) {
+  for (const kind of kinds) {
+    loadMust(
+      await ctx.svc
+        .from("load_documents")
+        .insert({
+          organization_id: org, load_id: loadId, kind, file_path: `${org}/${loadId}/${randomUUID()}.pdf`, original_name: `${kind}.pdf`, size_bytes: 10, mime: "application/pdf",
+          review_status: review, review_note: review === "rejected" ? "QA rejected" : null, reviewed_at: review === "pending" ? null : new Date().toISOString(), ...extra,
+        })
+        .select("id")
+        .single(),
+      `${kind} paper`,
+    );
+  }
+}
+/** Phase 5: billed is reached only by issuing the invoice (invoice_create), with the three papers on file (qaPapers); returns the call's result (data: the invoice id). */
 async function ltInvoice(ctx, id, db = ctx.u.viewerA.db, org = ctx.A) {
+  await qaPapers(ctx, org, id);
   const { updated_at } = await ltRow(ctx, id);
   return db.rpc("invoice_create", { p_org: org, p_load_id: id, p_expected_updated_at: updated_at });
 }
@@ -3989,6 +4016,7 @@ async function loadConcurrencyCase(ctx) {
     const id = await ltNew(ctx, { charges: [{ id: null, kind: "linehaul", amount_cents: 100000, description: null }] });
     await ltWalk(ctx, id, 6);
     if (billing !== "not_ready") loadMust(await svc.from("loads").update({ billing_status: billing }).eq("id", id).select("id").single(), "set billing");
+    if (billing === "ready_to_bill") await qaPapers(ctx, A, id);
     return id;
   };
   await race("billing versus step back on a delivered load (same expected value): exactly one wins", () => delivered(), [
@@ -4121,17 +4149,19 @@ async function loadReferencesAtSaveCase(ctx) {
     refusedOn(await db.from("loads").update({ customer_id: archivedCustomer }).eq("id", id), "invalid_choice", "customer_id");
     refusedOn(await db.from("loads").update({ customer_id: otherCustomer }).eq("id", id), "invalid_choice", "customer_id");
   });
-  await check("save_load: an archived, unknown or other room's place on a new stop is invalid_choice on that stop's place_id; a banned place is fine", async () => {
+  await check("save_load: an archived, unknown or other room's place on a new stop is invalid_choice on that stop's place_id; a banned one is place_banned there (company rules)", async () => {
     for (const p of [archivedPlace, otherPlace, crypto.randomUUID()]) {
       refusedOn(await ltSave(db, A, null, null, { customer_id: fx.customer, load_type: "spot" }, stops(p)), "invalid_choice", "stops.1.place_id");
     }
-    ltOk(await ltSave(db, A, null, null, { customer_id: fx.customer, load_type: "spot" }, stops(bannedPlace)), "banned place");
+    refusedOn(await ltSave(db, A, null, null, { customer_id: fx.customer, load_type: "spot" }, stops(bannedPlace)), "place_banned", "stops.1.place_id");
   });
-  await check("a direct stop insert or place change to an archived place is invalid_choice on place_id", async () => {
+  await check("a direct stop insert or place change to an archived place is invalid_choice, to a banned one place_banned, on place_id", async () => {
     const id = await ltNew(ctx, { crew: false });
     const [, d] = await ltStops(ctx, id);
     refusedOn(await db.from("load_stops").insert({ organization_id: A, load_id: id, sequence: 3, stop_type: "delivery", place_id: archivedPlace, appointment_start: ltAt(5) }), "invalid_choice", "place_id");
     refusedOn(await db.from("load_stops").update({ place_id: archivedPlace }).eq("id", d.id), "invalid_choice", "place_id");
+    refusedOn(await db.from("load_stops").insert({ organization_id: A, load_id: id, sequence: 3, stop_type: "delivery", place_id: bannedPlace, appointment_start: ltAt(5) }), "place_banned", "place_id");
+    refusedOn(await db.from("load_stops").update({ place_id: bannedPlace }).eq("id", d.id), "place_banned", "place_id");
   });
   await check("a customer and a place archived since do not block an unrelated edit", async () => {
     const c = await one(A, "customers", { name: "QA Fading Co" });
@@ -4143,6 +4173,82 @@ async function loadReferencesAtSaveCase(ctx) {
     const kept = (await ltStops(ctx, id)).map((x) => ({ id: x.id, stop_type: x.stop_type, place_id: x.place_id, appointment_start: x.appointment_start, appointment_end: null, reference: null, notes: null }));
     ltOk(await ltSave(db, A, id, l.updated_at, { customer_id: c, load_type: "spot", notes: "Still fine" }, kept), "unrelated edit");
     ltOk(await db.from("loads").update({ notes: "Direct" }).eq("id", id).select("id"), "direct unrelated edit");
+  });
+}
+
+// Company rules (2026-11-16, migration 0008 rule e): a driver who is not
+// active, an expired CDL or medical card, an expired annual inspection or
+// registration of the truck or trailer, or a banned place is refused when a
+// client newly puts it on a load (save_load, assign_load, a direct write),
+// the owner included, with the column in DETAIL; a missing date never blocks;
+// an unchanged crew or stop is not judged (the same crew assigned again, a
+// step, an unrelated edit); the service key is not judged.
+async function companyRulesCase(ctx) {
+  const { svc, A, check } = ctx;
+  const fx = await ltFixtures(ctx);
+  const db = ctx.u.ownerA.db;
+  const one = async (T, row) => loadMust(await svc.from(T).insert({ organization_id: A, ...row }).select("id").single(), T).id;
+  const n = ++ltSeq;
+  const past = "2020-01-01";
+  const driver = (tag, extra = {}) => one("drivers", { driver_number: `QA-CR${n}${tag}`, first_name: "Cora", last_name: `Rule ${n}${tag}`, status: "active", ...extra });
+  const notActive = [await driver("S", { status: "suspended" }), await driver("P", { status: "pre_hire" }), await driver("L", { status: "lead" })];
+  const cdl = await driver("C", { cdl_expires_on: past, medical_card_expires_on: "2099-01-01" });
+  const medical = await driver("M", { cdl_expires_on: "2099-01-01", medical_card_expires_on: past });
+  const undated = await driver("U", { cdl_expires_on: null, medical_card_expires_on: null });
+  const unit = (T, tag, extra) => one(T, { unit_number: `QA-CR${n}${tag}`, ...extra });
+  const inspTruck = await unit("trucks", "TI", { annual_inspection_expires_on: past });
+  const regTruck = await unit("trucks", "TR", { registration_expires_on: past });
+  const inspTrailer = await unit("trailers", "RI", { annual_inspection_expires_on: past });
+  const regTrailer = await unit("trailers", "RR", { registration_expires_on: past });
+  const refusedOn = (res, code, field) => {
+    ltRefused(res, code);
+    if (res.error.details !== field) throw new Error(`field ${res.error.details}, want ${field}`);
+  };
+  const base = { customer_id: fx.customer, load_type: "spot" };
+  const stops = () => [ltStop("pickup", fx.pickups[0], 1), ltStop("delivery", fx.deliveries[0], 9)];
+
+  await check("a pre-hire, lead or suspended driver is driver_not_active on driver_id: save_load, assign_load and a direct write, the owner included", async () => {
+    const id = await ltNew(ctx, { crew: false });
+    for (const d of notActive) {
+      refusedOn(await ltSave(db, A, null, null, { ...base, driver_id: d }, stops()), "driver_not_active", "driver_id");
+      refusedOn(await ltAssign(ctx, id, d, fx.trucks[0], null), "driver_not_active", "driver_id");
+      refusedOn(await db.from("loads").update({ driver_id: d }).eq("id", id), "driver_not_active", "driver_id");
+    }
+    if ((await ltRow(ctx, id)).driver_id !== null) throw new Error("a refused driver was set");
+  });
+  await check("an expired CDL is driver_cdl_expired and an expired medical card driver_medical_card_expired on driver_id; a driver without dates is fine", async () => {
+    refusedOn(await ltSave(db, A, null, null, { ...base, driver_id: cdl }, stops()), "driver_cdl_expired", "driver_id");
+    const id = await ltNew(ctx, { crew: false });
+    refusedOn(await ltAssign(ctx, id, cdl, fx.trucks[0], null), "driver_cdl_expired", "driver_id");
+    refusedOn(await ltAssign(ctx, id, medical, fx.trucks[0], null), "driver_medical_card_expired", "driver_id");
+    refusedOn(await db.from("loads").update({ driver_id: medical }).eq("id", id), "driver_medical_card_expired", "driver_id");
+    ltOk(await ltAssign(ctx, id, undated, fx.trucks[0], null), "a driver without dates");
+  });
+  await check("an expired annual inspection or registration is unit_inspection_expired / unit_registration_expired on truck_id or trailer_id", async () => {
+    refusedOn(await ltSave(db, A, null, null, { ...base, truck_id: inspTruck }, stops()), "unit_inspection_expired", "truck_id");
+    refusedOn(await ltSave(db, A, null, null, { ...base, trailer_id: regTrailer }, stops()), "unit_registration_expired", "trailer_id");
+    const id = await ltNew(ctx, { crew: false });
+    refusedOn(await ltAssign(ctx, id, fx.drivers[0], regTruck, null), "unit_registration_expired", "truck_id");
+    refusedOn(await ltAssign(ctx, id, fx.drivers[0], fx.trucks[0], inspTrailer), "unit_inspection_expired", "trailer_id");
+    refusedOn(await db.from("loads").update({ truck_id: inspTruck }).eq("id", id), "unit_inspection_expired", "truck_id");
+    refusedOn(await db.from("loads").update({ trailer_id: regTrailer }).eq("id", id), "unit_registration_expired", "trailer_id");
+  });
+  await check("a crew and a place that went bad after they were put on the load are not judged: the same crew again, a step, an unrelated edit", async () => {
+    const d = await driver("K", { cdl_expires_on: "2099-01-01" });
+    const t = await unit("trucks", "TK", { registration_expires_on: "2099-01-01" });
+    const p = await one("places", { name: `QA Rule Dock ${n}`, address_line1: "5 Gate Rd", city: "Gary", state: "IN", timezone: "America/Chicago" });
+    const id = await ltNew(ctx, { extra: { driver_id: d, truck_id: t }, stops: [ltStop("pickup", p, 1), ltStop("delivery", fx.deliveries[0], 9)] });
+    loadMust(await svc.from("drivers").update({ cdl_expires_on: past, status: "suspended" }).eq("id", d).select("id").single(), "driver went bad");
+    loadMust(await svc.from("trucks").update({ registration_expires_on: past }).eq("id", t).select("id").single(), "truck went bad");
+    loadMust(await svc.from("places").update({ is_banned: true }).eq("id", p).select("id").single(), "place banned");
+    ltOk(await ltAssign(ctx, id, d, t, null), "the same crew again");
+    ltOk(await ltAdvance(ctx, id), "a step");
+    const l = await ltRow(ctx, id);
+    const kept = (await ltStops(ctx, id)).map((x) => ({ id: x.id, stop_type: x.stop_type, place_id: x.place_id, appointment_start: x.appointment_start, appointment_end: null, reference: null, notes: null }));
+    ltOk(await ltSave(db, A, id, l.updated_at, { ...base, driver_id: d, truck_id: t, notes: "Still fine" }, kept), "an unrelated edit");
+  });
+  await check("the service key is not judged (seeds build any state)", async () => {
+    loadMust(await svc.from("loads").insert({ organization_id: A, customer_id: fx.customer, driver_id: notActive[0], truck_id: inspTruck, trailer_id: regTrailer }).select("id").single(), "service insert");
   });
 }
 
@@ -5301,15 +5407,27 @@ async function loadStepTimeChainCase(ctx) {
 let fxdSeq = 0;
 const FXD_TOKEN = `ZQD${Date.now() % 1_000_000}`;
 
-/** Room A's own crew for these cases (fresh, so earlier cases' loads do not count): an expired-CDL driver, an expired-inspection truck, a trailer. */
+/**
+ * Room A's own crew for these cases (fresh, so earlier cases' loads do not
+ * count): a driver, a truck and a trailer with good papers (company rules,
+ * 2026-11-16: an expired paper may not be put on a load); fxdExpire then lets
+ * the driver's CDL, the truck's inspection and the trailer's registration run
+ * out, as they would after the crew was assigned.
+ */
 async function fxdCrew(ctx) {
   const one = async (T, row) => loadMust(await ctx.svc.from(T).insert({ organization_id: ctx.A, ...row }).select("id").single(), T).id;
   const n = ++fxdSeq;
   return {
-    driver: await one("drivers", { driver_number: `QA-DW${n}`, first_name: "Vic", last_name: `Warden ${n}`, status: "active", cdl_expires_on: "2020-01-01", medical_card_expires_on: "2099-01-01" }),
-    truck: await one("trucks", { unit_number: `QA-DWT${n}`, annual_inspection_expires_on: "2020-02-01", registration_expires_on: "2099-01-01" }),
-    trailer: await one("trailers", { unit_number: `QA-DWR${n}`, registration_expires_on: "2020-03-01" }),
+    driver: await one("drivers", { driver_number: `QA-DW${n}`, first_name: "Vic", last_name: `Warden ${n}`, status: "active", cdl_expires_on: "2099-01-01", medical_card_expires_on: "2099-01-01" }),
+    truck: await one("trucks", { unit_number: `QA-DWT${n}`, annual_inspection_expires_on: "2099-02-01", registration_expires_on: "2099-01-01" }),
+    trailer: await one("trailers", { unit_number: `QA-DWR${n}`, registration_expires_on: "2099-03-01" }),
   };
+}
+/** The papers of fxdCrew run out (service key): CDL 2020-01-01, inspection 2020-02-01, the trailer's registration 2020-03-01. */
+async function fxdExpire(ctx, crew) {
+  loadMust(await ctx.svc.from("drivers").update({ cdl_expires_on: "2020-01-01" }).eq("id", crew.driver).select("id").single(), "expire CDL");
+  loadMust(await ctx.svc.from("trucks").update({ annual_inspection_expires_on: "2020-02-01" }).eq("id", crew.truck).select("id").single(), "expire inspection");
+  loadMust(await ctx.svc.from("trailers").update({ registration_expires_on: "2020-03-01" }).eq("id", crew.trailer).select("id").single(), "expire registration");
 }
 
 async function crewWarningsCase(ctx) {
@@ -5322,6 +5440,7 @@ async function crewWarningsCase(ctx) {
   const rolling = await ltNew(ctx, { extra });
   ltOk(await ltAdvance(ctx, rolling), "advance");
   const shown = await ltNew(ctx, { extra });
+  await fxdExpire(ctx, crew);
   const num = async (id) => (await ltRow(ctx, id)).load_number;
   const want = [
     { id: rolling, load_number: await num(rolling), status: "en_route_to_shipper" },
@@ -6044,9 +6163,10 @@ const accToday = (tz = "America/Chicago", plusDays = 0) =>
 /**
  * A delivered load of room `org` saved and walked by `db` (its room's owner),
  * with `charges`; moved to ready_to_bill through the POD override unless
- * `ready` is false. Returns its id.
+ * `ready` is false, and then given the three papers an invoice needs
+ * (qaPapers; company rules) unless `papers` is false. Returns its id.
  */
-async function accDelivered(ctx, { org = ctx.A, db = ctx.u.ownerA.db, ready = true, charges = [{ id: null, kind: "linehaul", amount_cents: 250000, description: "Flat rate" }, { id: null, kind: "fuel_surcharge", amount_cents: 30050, description: null }] } = {}) {
+async function accDelivered(ctx, { org = ctx.A, db = ctx.u.ownerA.db, ready = true, papers = true, charges = [{ id: null, kind: "linehaul", amount_cents: 250000, description: "Flat rate" }, { id: null, kind: "fuel_surcharge", amount_cents: 30050, description: null }] } = {}) {
   const fx = await ltFixtures(ctx, org);
   const load = { customer_id: fx.customer, load_type: "spot", driver_id: fx.drivers[0], truck_id: fx.trucks[0] };
   const id = ltOk(await ltSave(db, org, null, null, load, [ltStop("pickup", fx.pickups[0], 1), ltStop("delivery", fx.deliveries[0], 9)], charges), "save_load");
@@ -6054,6 +6174,7 @@ async function accDelivered(ctx, { org = ctx.A, db = ctx.u.ownerA.db, ready = tr
   if (ready) {
     const { updated_at } = await ltRow(ctx, id);
     ltOk(await db.rpc("set_load_billing_status", { p_org: org, p_load_id: id, p_expected_updated_at: updated_at, p_to: "ready_to_bill", p_note: "No POD in the qa run", p_pod_override: true }), "ready_to_bill");
+    if (papers) await qaPapers(ctx, org, id);
   }
   return id;
 }
@@ -6286,6 +6407,27 @@ async function invoiceFunctionsCase(ctx) {
     const codes = rs.map(ltCode).sort();
     if (JSON.stringify(codes) !== JSON.stringify([null, "stale_record"].sort())) throw new Error(`got ${JSON.stringify(rs.map((x) => x.error ?? x.data))}`);
     rows(await svc.from("invoices").select("id").eq("load_id", id), 1);
+  });
+
+  await check("company rules: invoice_create needs a live rate confirmation, BOL and POD (accepted or pending), the first missing named; no override", async () => {
+    const id = await accDelivered(ctx, { papers: false });
+    ltRefused(await accCreate(ctx, owner, A, id), "rate_confirmation_missing");
+    await qaPapers(ctx, A, id, ["rate_confirmation"], "pending");
+    ltRefused(await accCreate(ctx, owner, A, id), "bol_missing");
+    // A rejected BOL does not count; a pending one does.
+    await qaPapers(ctx, A, id, ["bol"], "rejected");
+    ltRefused(await accCreate(ctx, owner, A, id), "bol_missing");
+    await qaPapers(ctx, A, id, ["bol"], "pending");
+    // An archived POD does not count.
+    await qaPapers(ctx, A, id, ["pod"], "accepted", { archived_at: new Date().toISOString() });
+    ltRefused(await accCreate(ctx, owner, A, id), "pod_missing");
+    const ready = loadMust(await owner.from("accounting_ready_list").select("documents_missing").eq("organization_id", A).eq("id", id).single(), "ready list");
+    if (JSON.stringify(ready.documents_missing) !== JSON.stringify(["pod"])) throw new Error(`documents_missing ${JSON.stringify(ready.documents_missing)}`);
+    rows(await svc.from("invoices").select("id").eq("load_id", id), 0);
+    if ((await ltRow(ctx, id)).billing_status !== "ready_to_bill") throw new Error("a refused load moved");
+    await qaPapers(ctx, A, id, ["pod"]);
+    ltOk(await accCreate(ctx, owner, A, id), "create with the three papers");
+    if ((await ltRow(ctx, id)).billing_status !== "billed") throw new Error("not billed");
   });
 
   await check("the POD requirement: ready_to_bill with an accepted POD needs no override; a pending one is pod_required", async () => {

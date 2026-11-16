@@ -164,6 +164,7 @@ const ROOM_FUNCTIONS = new Set<string>([
   "lock_load_for_invoice",
   "room_today",
   "invoice_load_of",
+  "invoice_papers_missing", // Company rules (2026-11-16)
   "invoice_create",
   "invoice_mark_paid",
   "invoice_void",

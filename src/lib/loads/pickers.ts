@@ -9,6 +9,7 @@ import { TRUCK_STATUSES } from "@/lib/trucks/model";
 import type { LoadRef } from "@/types/database";
 import { LOAD_STATUSES } from "./model";
 import { paperInSentence } from "@/lib/safety/model"; // Safety (Phase 7)
+import { driverRefusal, placeRefusal, unitRefusal, type Refusal } from "./assign-rules";
 import type { LoadFormOptions, PlaceOption } from "./types";
 
 /** At most this many options in a picker list (the search functions return 20 too). */
@@ -37,9 +38,12 @@ export function filterOptions(options: readonly ComboOption[], q: string): Combo
 // ── Statuses (fix wave W2, item 2) ──
 // A driver, unit or customer that is not active carries its status in plain
 // words after the label ("Marcus Hill · suspended", "1041 · out of service"),
-// in the label itself so the field still shows it after the choice. Nothing is
-// blocked here: the server's rules decide. The words are the master-data
-// models' own labels in lower case. `status` is read defensively: the options
+// in the label itself so the field still shows it after the choice. What the
+// server refuses to put on a load (company rules, assign-rules.ts: a driver who
+// is not active, an expired CDL, medical card, inspection or registration, a
+// banned place) is listed as not choosable with its reason (`blocked`); the
+// server's rules still decide. The words are the master-data models' own
+// labels in lower case. `status` is read defensively: the options
 // function gains it in stream W1a, and an option without it counts as active.
 
 const STATUS_LABELS = {
@@ -137,23 +141,45 @@ export function customerOption(c: { id: string; name: string; mc_number: string 
   return c.mc_number ? { value: c.id, label, detail: `MC ${c.mc_number}` } : { value: c.id, label };
 }
 
-/** "Chicago, IL 60607"; a banned place adds " · banned" in the bad tone. `data` is the whole place (time zone, coordinates). */
-export function placeOption(p: PlaceOption): ComboOption {
-  const line = `${p.city}, ${p.state}${p.zip ? ` ${p.zip}` : ""}`;
-  return p.is_banned ? { value: p.id, label: p.name, detail: `${line} · banned`, tone: "bad", data: p } : { value: p.id, label: p.name, detail: line, data: p };
+/** The `blocked` text of an option the server would refuse ("Can't assign: CDL expired"), unless it is `keep` (the load's own). */
+function blockedText(id: string, r: Refusal | null, verb: string, keep: string | null | undefined): { blocked?: string } {
+  return r === null || id === keep ? {} : { blocked: `Can't ${verb}: ${r.reason}` };
 }
 
-/** A driver: name (with a non-active status, expired papers and the other load the driver is on), driver number as detail. */
-export function driverOption(d: Omit<LoadFormOptions["drivers"][number], "status"> & { status?: string }): ComboOption {
+/**
+ * "Chicago, IL 60607"; a banned place adds " · banned" in the bad tone and is
+ * not choosable for a new or moved stop ("Can't use: banned"). `data` is the
+ * whole place (time zone, coordinates).
+ */
+export function placeOption(p: PlaceOption): ComboOption {
+  const line = `${p.city}, ${p.state}${p.zip ? ` ${p.zip}` : ""}`;
+  return p.is_banned
+    ? { value: p.id, label: p.name, detail: `${line} · banned`, tone: "bad", ...blockedText(p.id, placeRefusal(p), "use", null), data: p }
+    : { value: p.id, label: p.name, detail: line, data: p };
+}
+
+/**
+ * A driver: name (with a non-active status, expired papers and the other load
+ * the driver is on), driver number as detail; not choosable when the server
+ * would refuse him (driverRefusal), except `keep`, the load's own driver
+ * (an unchanged crew is never judged).
+ */
+export function driverOption(d: Omit<LoadFormOptions["drivers"][number], "status"> & { status?: string }, keep?: string | null): ComboOption {
   return {
     value: d.id,
     label: marked(d.name, statusNote("driver", statusOf(d)), expiredNote(field(d, "expired")), complianceExpiredNote(field(d, "compliance_expired")) /* Safety */, busyNote(field(d, "busy"))),
     detail: d.driver_number,
+    ...blockedText(d.id, driverRefusal({ status: statusOf(d), expired: field(d, "expired") }), "assign", keep),
   };
 }
 
-/** A truck or trailer: unit number (with a non-active status, expired papers and the other load it is on), the driver who holds it as detail. Truck and trailer statuses share their labels. */
-export function unitOption(u: { id: string; unit_number: string; holder_name: string | null; status?: string; expired?: string[]; busy?: LoadRef[]; in_repair?: boolean }): ComboOption {
+/**
+ * A truck or trailer: unit number (with a non-active status, expired papers
+ * and the other load it is on), the driver who holds it as detail. Truck and
+ * trailer statuses share their labels. Not choosable when an annual
+ * inspection or registration has expired (unitRefusal), except `keep`.
+ */
+export function unitOption(u: { id: string; unit_number: string; holder_name: string | null; status?: string; expired?: string[]; busy?: LoadRef[]; in_repair?: boolean }, keep?: string | null): ComboOption {
   const s = statusOf(u);
   const base = marked(
     u.unit_number,
@@ -164,7 +190,8 @@ export function unitOption(u: { id: string; unit_number: string; holder_name: st
   );
   // Maintenance (Phase 8): an open repair (load_form_options' in_repair) is marked last: "1036 · in repair".
   const label = u.in_repair === true ? marked(base, "in repair") : base;
-  return u.holder_name ? { value: u.id, label, detail: u.holder_name } : { value: u.id, label };
+  const blocked = blockedText(u.id, unitRefusal(u), "assign", keep);
+  return u.holder_name ? { value: u.id, label, detail: u.holder_name, ...blocked } : { value: u.id, label, ...blocked };
 }
 
 // ── Empty room (fix wave W2, item 4) ──

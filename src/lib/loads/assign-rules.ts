@@ -1,0 +1,105 @@
+// What may be newly put on a load (company rules, 2026-11-16): the database's
+// rule of sync_load_assignment and check_load_stop_place (migration 0008,
+// rule e), for the screens, so a picker or the Planner does not offer what the
+// server will refuse. The server still decides; this only says why not.
+//
+//   * a driver: not terminated or archived (driver_inactive), status active
+//     (driver_not_active: pre-hire, lead, suspended), CDL and medical card not
+//     expired (driver_cdl_expired, driver_medical_card_expired), in that order;
+//   * a truck or trailer: annual inspection and registration not expired
+//     (unit_inspection_expired, unit_registration_expired);
+//   * a stop's place: not banned (place_banned).
+//
+// Expired: a date before today in the room's zone; a missing date is not
+// expired. load_form_options sends each option's expired papers already
+// (`expired`, by the same rule), so the options are judged from that; a row
+// with dates (the Planner) goes through expiredDriverPapers first. A unit's
+// status, an open repair and the Safety papers stay warnings. Pure.
+import type { DriverPaper, UnitPaper } from "./types";
+
+export type AssignRefusal =
+  | "driver_inactive"
+  | "driver_not_active"
+  | "driver_cdl_expired"
+  | "driver_medical_card_expired"
+  | "unit_inspection_expired"
+  | "unit_registration_expired"
+  | "place_banned";
+
+/** Every refusal code, for the error plumbing (db-errors.ts). */
+export const ASSIGN_REFUSALS: readonly AssignRefusal[] = [
+  "driver_inactive",
+  "driver_not_active",
+  "driver_cdl_expired",
+  "driver_medical_card_expired",
+  "unit_inspection_expired",
+  "unit_registration_expired",
+  "place_banned",
+];
+
+export interface Refusal {
+  code: AssignRefusal;
+  /** The one short reason, lower case ("not active", "CDL expired", "banned"). */
+  reason: string;
+}
+
+const REASONS: Record<AssignRefusal, string> = {
+  driver_inactive: "terminated",
+  driver_not_active: "not active",
+  driver_cdl_expired: "CDL expired",
+  driver_medical_card_expired: "medical card expired",
+  unit_inspection_expired: "annual inspection expired",
+  unit_registration_expired: "registration expired",
+  place_banned: "banned",
+};
+
+const refusal = (code: AssignRefusal): Refusal => ({ code, reason: REASONS[code] });
+
+/** True when `date` ("YYYY-MM-DD") is before `today`; a missing date never is. */
+export function isExpired(date: string | null | undefined, today: string): boolean {
+  return typeof date === "string" && date !== "" && date < today;
+}
+
+/** The driver's papers expired on `today` ("cdl", "medical_card"), in that order: load_form_options' `expired`. */
+export function expiredDriverPapers(d: { cdl_expires_on?: string | null; medical_card_expires_on?: string | null }, today: string): DriverPaper[] {
+  const out: DriverPaper[] = [];
+  if (isExpired(d.cdl_expires_on, today)) out.push("cdl");
+  if (isExpired(d.medical_card_expires_on, today)) out.push("medical_card");
+  return out;
+}
+
+/** The unit's papers expired on `today` ("inspection", "registration"), in that order. */
+export function expiredUnitPapers(u: { annual_inspection_expires_on?: string | null; registration_expires_on?: string | null }, today: string): UnitPaper[] {
+  const out: UnitPaper[] = [];
+  if (isExpired(u.annual_inspection_expires_on, today)) out.push("inspection");
+  if (isExpired(u.registration_expires_on, today)) out.push("registration");
+  return out;
+}
+
+const has = (expired: unknown, paper: string) => Array.isArray(expired) && expired.includes(paper);
+
+/**
+ * Why this driver cannot be put on a load, or null when he can. `status`
+ * absent reads as active (fixtures, as the pickers read it); `archived` true
+ * for an archived driver; `expired` as load_form_options sends it.
+ */
+export function driverRefusal(d: { status?: unknown; archived?: boolean; expired?: unknown }): Refusal | null {
+  const status = typeof d.status === "string" && d.status !== "" ? d.status : "active";
+  if (status === "terminated" || d.archived === true) return refusal("driver_inactive");
+  if (status !== "active") return refusal("driver_not_active");
+  if (has(d.expired, "cdl")) return refusal("driver_cdl_expired");
+  if (has(d.expired, "medical_card")) return refusal("driver_medical_card_expired");
+  return null;
+}
+
+/** Why this truck or trailer cannot be put on a load, or null when it can (an archived unit is not offered at all). */
+export function unitRefusal(u: { expired?: unknown }): Refusal | null {
+  if (has(u.expired, "inspection")) return refusal("unit_inspection_expired");
+  if (has(u.expired, "registration")) return refusal("unit_registration_expired");
+  return null;
+}
+
+/** Why this place cannot be a new or moved stop, or null when it can (an archived place is not offered at all). */
+export function placeRefusal(p: { is_banned?: boolean | null }): Refusal | null {
+  return p.is_banned === true ? refusal("place_banned") : null;
+}

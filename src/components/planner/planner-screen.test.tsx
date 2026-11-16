@@ -30,6 +30,8 @@ const driver = (id: string, name: string, truck: string | null): PlannerDriverRo
   driver_status: "active",
   truck_id: truck,
   truck_unit: truck,
+  driver_cdl_expires_on: null,
+  driver_medical_card_expires_on: null,
 });
 const load = (id: string, o: Partial<PlannerLoadRow>): PlannerLoadRow => ({
   id,
@@ -196,6 +198,15 @@ describe("PlannerScreen", () => {
     expect(busy).toHaveAttribute("href", "/planner?id=5&assign=1&assign_driver=2");
     expect(busy).toHaveTextContent("Assign hereBusy");
     expect(document.querySelectorAll("[data-planner-assign-here]")).toHaveLength(2);
+  });
+
+  it("company rules: a driver the server would refuse gets no Assign here, the reason instead", () => {
+    const suspended = buildBoard({ drivers: [DRIVERS[0], { ...DRIVERS[1], driver_status: "suspended" }], loads: BUSY_LOADS, boundaries: WEEK.boundaries, tz: TZ, now: NOW });
+    show(null, placing(), suspended);
+    expect(screen.getByRole("link", { name: "Assign 2611-00005 to Angela Ruiz" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /to Curtis Pell/ })).toBeNull();
+    expect(screen.getByText("Can't assign: not active")).toHaveClass("text-bad");
+    expect(document.querySelectorAll("[data-planner-assign-here]")).toHaveLength(1);
   });
 
   it("Escape cancels the placing, unless a dialog has it", () => {

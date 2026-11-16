@@ -68,7 +68,8 @@ describe("option helpers", () => {
   });
 
   it("placeOption: city line as detail, banned flagged in the bad tone, the whole place as data", () => {
-    expect(placeOption({ ...dock, city: "Chicago", state: "IL", zip: "60607", is_banned: true })).toMatchObject({ detail: "Chicago, IL 60607 · banned", tone: "bad" });
+    expect(placeOption({ ...dock, city: "Chicago", state: "IL", zip: "60607", is_banned: true })).toMatchObject({ detail: "Chicago, IL 60607 · banned", tone: "bad", blocked: "Can't use: banned" });
+    expect(placeOption(dock).blocked).toBeUndefined();
     const ok = placeOption(dock);
     expect(ok).toMatchObject({ value: "p1", label: "Midwest Cold Storage", detail: "Joliet, IL 60431", data: dock });
     expect(ok.tone).toBeUndefined();
@@ -111,7 +112,8 @@ describe("statuses in the pickers", () => {
   });
 
   it("a driver who is not active carries the status after the name, in the label the field keeps", () => {
-    expect(driverOption(d("suspended"))).toEqual({ value: "d", label: "Marcus Hill · suspended", detail: "D-101" });
+    // Company rules: a driver who is not active is listed but not choosable, with the reason.
+    expect(driverOption(d("suspended"))).toEqual({ value: "d", label: "Marcus Hill · suspended", detail: "D-101", blocked: "Can't assign: not active" });
     expect(driverOption(d("active"))).toEqual({ value: "d", label: "Marcus Hill", detail: "D-101" });
     // Absent (the options function before stream W1a's change) means active.
     expect(driverOption(d())).toEqual({ value: "d", label: "Marcus Hill", detail: "D-101" });
@@ -209,8 +211,22 @@ describe("expired papers and other loads in the crew pickers", () => {
       value: "t",
       label: "1034 · inspection expired · on 2611-00016 · loaded",
       detail: "Victor Okafor",
+      blocked: "Can't assign: annual inspection expired",
     });
     expect(unitOption({ id: "r", unit_number: "27724", holder_name: null, status: "out_of_service", expired: ["registration"] }).label).toBe("27724 · out of service · registration expired");
+  });
+
+  it("company rules: what the server refuses is not choosable, except the load's own driver or unit", () => {
+    expect(driverOption({ ...base, status: "active", expired: ["cdl"] }).blocked).toBe("Can't assign: CDL expired");
+    expect(driverOption({ ...base, status: "active", expired: ["medical_card"] }).blocked).toBe("Can't assign: medical card expired");
+    expect(driverOption({ ...base, status: "lead" }).blocked).toBe("Can't assign: not active");
+    expect(driverOption({ ...base, status: "active", expired: ["cdl"] }, "d").blocked).toBeUndefined();
+    expect(driverOption({ ...base, status: "active", expired: ["cdl"] }, "other").blocked).toBe("Can't assign: CDL expired");
+    expect(unitOption({ id: "t", unit_number: "1034", holder_name: null, expired: ["registration"] }).blocked).toBe("Can't assign: registration expired");
+    expect(unitOption({ id: "t", unit_number: "1034", holder_name: null, expired: ["registration"] }, "t").blocked).toBeUndefined();
+    // A unit's status or an open repair is a mark, not a block.
+    expect(unitOption({ id: "t", unit_number: "1034", holder_name: null, status: "out_of_service", in_repair: true }).blocked).toBeUndefined();
+    expect(driverOption({ ...base, status: "active", busy: [on16] }).blocked).toBeUndefined();
   });
 
   it("nothing is added without papers or other loads, or for malformed values", () => {

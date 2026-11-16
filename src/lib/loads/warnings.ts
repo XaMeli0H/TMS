@@ -1,10 +1,17 @@
 // What a dispatcher should know about a load before it rolls (fix wave D,
 // D-1 and D-2): a driver who is not active or whose CDL or medical card has
-// expired, a truck or trailer that is not in service or whose papers have
-// expired, a banned place on the route, a driver or unit that is also on
-// another load. Nothing here blocks anything: the card shows the lines.
-// Pure: the facts are the card's own (load_list, load_stop_list).
+// expired or expires soon, a truck or trailer that is not in service or whose
+// papers have expired or expire soon, a banned place on the route, a driver or
+// unit that is also on another load. These lines block nothing themselves.
+// Since the company rules (2026-11-16) the database refuses to PUT a driver
+// who is not active, an expired CDL, medical card, annual inspection or
+// registration, or a banned place on a load (assign-rules.ts,
+// sync_load_assignment, check_load_stop_place); a load that got them earlier,
+// or whose paper expired or place was banned afterwards, keeps these lines
+// and still advances. Pure: the facts are the card's own (load_list,
+// load_stop_list).
 import { formatDate, todayIn } from "@/lib/format/datetime";
+import { daysUntil, EXPIRY_WARN_DAYS } from "@/lib/masterdata/expiry";
 import type { CrewCompliance, LoadListRow, LoadRef, LoadStatus } from "@/types/database";
 import { paperInSentence } from "@/lib/safety/model"; // Safety (Phase 7)
 import { ACTIVE_STATUSES } from "./model";
@@ -39,12 +46,16 @@ export function lastDeliveryDay(d: LoadDetail, roomTz: string): string | null {
 /**
  * A dated paper: expired before `today` ("CDL expired Oct 1, 2025"), or valid
  * today but ending before the last delivery day ("CDL expires Nov 20, 2026,
- * before delivery"); null otherwise. A paper is good through its date.
+ * before delivery"), or, with `soon` (CDL, medical card, annual inspection,
+ * registration: company rules), ending within EXPIRY_WARN_DAYS days of today
+ * ("CDL expires Dec 1, 2026"); null otherwise. One line per paper: the first
+ * that applies. A paper is good through its date.
  */
-function paper(who: string, what: string, date: string | null | undefined, today: string, deliveryDay: string | null, expiredTone: LoadWarning["tone"]): LoadWarning | null {
+function paper(who: string, what: string, date: string | null | undefined, today: string, deliveryDay: string | null, expiredTone: LoadWarning["tone"], soon = false): LoadWarning | null {
   if (!date) return null;
   if (date < today) return { tone: expiredTone, text: `${who}: ${what} expired ${formatDate(date)}` };
   if (deliveryDay !== null && date < deliveryDay) return { tone: "warn", text: `${who}: ${what} expires ${formatDate(date)}, before delivery` };
+  if (soon && daysUntil(date, today) <= EXPIRY_WARN_DAYS) return { tone: "warn", text: `${who}: ${what} expires ${formatDate(date)}` };
   return null;
 }
 
@@ -87,8 +98,8 @@ function crewWarnings(l: LoadListRow, today: string, deliveryDay: string | null,
     const name = l.driver_name ?? "Driver";
     const note = statusNote("driver", l.driver_status);
     out.push(note ? { tone: "warn", text: `${name}: status ${note}` } : null);
-    out.push(paper(name, "CDL", l.driver_cdl_expires_on, today, deliveryDay, "bad"));
-    out.push(paper(name, "medical card", l.driver_medical_card_expires_on, today, deliveryDay, "bad"));
+    out.push(paper(name, "CDL", l.driver_cdl_expires_on, today, deliveryDay, "bad", true));
+    out.push(paper(name, "medical card", l.driver_medical_card_expires_on, today, deliveryDay, "bad", true));
     out.push(...safetyPapers(name, l.driver_compliance, today, deliveryDay, "bad")); // Safety (Phase 7)
     also.push(busy(name, l.driver_other_loads, chained));
   }
@@ -96,8 +107,8 @@ function crewWarnings(l: LoadListRow, today: string, deliveryDay: string | null,
     const name = `Truck ${l.truck_unit ?? ""}`.trim();
     const note = statusNote("truck", l.truck_status);
     out.push(note ? { tone: "warn", text: `${name}: status ${note}` } : null);
-    out.push(paper(name, "annual inspection", l.truck_inspection_expires_on, today, deliveryDay, "warn"));
-    out.push(paper(name, "registration", l.truck_registration_expires_on, today, deliveryDay, "warn"));
+    out.push(paper(name, "annual inspection", l.truck_inspection_expires_on, today, deliveryDay, "warn", true));
+    out.push(paper(name, "registration", l.truck_registration_expires_on, today, deliveryDay, "warn", true));
     out.push(...safetyPapers(name, l.truck_compliance, today, deliveryDay, "warn")); // Safety (Phase 7)
     also.push(busy(name, l.truck_other_loads, chained));
   }
@@ -105,8 +116,8 @@ function crewWarnings(l: LoadListRow, today: string, deliveryDay: string | null,
     const name = `Trailer ${l.trailer_unit ?? ""}`.trim();
     const note = statusNote("trailer", l.trailer_status);
     out.push(note ? { tone: "warn", text: `${name}: status ${note}` } : null);
-    out.push(paper(name, "annual inspection", l.trailer_inspection_expires_on, today, deliveryDay, "warn"));
-    out.push(paper(name, "registration", l.trailer_registration_expires_on, today, deliveryDay, "warn"));
+    out.push(paper(name, "annual inspection", l.trailer_inspection_expires_on, today, deliveryDay, "warn", true));
+    out.push(paper(name, "registration", l.trailer_registration_expires_on, today, deliveryDay, "warn", true));
     out.push(...safetyPapers(name, l.trailer_compliance, today, deliveryDay, "warn")); // Safety (Phase 7)
     also.push(busy(name, l.trailer_other_loads, chained));
   }

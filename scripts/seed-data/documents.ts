@@ -97,4 +97,13 @@ export const DEMO_DOCUMENTS: readonly { ref: string; documents: readonly SeedDoc
   },
   // On the road, with a driver link in the driver's hands.
   { ref: "SNI-448033", documents: [], activeLink: true },
+  // Billed, the void-and-reissue load of e2e/accounting.spec.ts: the three papers an invoice needs (company rules), accepted.
+  {
+    ref: "UF-2207731",
+    documents: [
+      { kind: "rate_confirmation", name: "UF-2207731 rate confirmation.pdf", file: "pdf", by: "dispatch@demo.tms.local", review: "accepted" },
+      { kind: "bol", name: "UF-2207731 signed BOL.pdf", file: "pdf", by: "dispatch@demo.tms.local", review: "accepted" },
+      { kind: "pod", name: "UF-2207731 signed POD.pdf", file: "pdf", by: "dispatch@demo.tms.local", review: "accepted" },
+    ],
+  },
 ];

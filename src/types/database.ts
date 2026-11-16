@@ -773,6 +773,8 @@ export type AccountingReadyRow = {
   first_pickup_state: string | null;
   last_delivery_city: string | null;
   last_delivery_state: string | null;
+  /** Company rules (2026-11-16): the papers invoice_create still needs (invoice_papers_missing), in its order. */
+  documents_missing: ("rate_confirmation" | "bol" | "pod")[];
 };
 
 /** A row of the view load_invoice_summary (loads:view): what the load card shows of a load's invoices. */
@@ -1005,6 +1007,9 @@ export type PlannerDriverRow = {
   /** The truck of the driver's open truck assignment. */
   truck_id: string | null;
   truck_unit: string | null;
+  /** Company rules (2026-11-16): the papers a new assignment checks ("YYYY-MM-DD"). */
+  driver_cdl_expires_on: string | null;
+  driver_medical_card_expires_on: string | null;
 };
 
 /**

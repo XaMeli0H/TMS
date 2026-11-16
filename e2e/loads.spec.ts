@@ -597,12 +597,12 @@ test("a time is never shown without its date: the list's pickups, a card's stops
   await expect(historyItems(page).first()).toContainText(new RegExp(` · ${DAY_TIME}(?: [A-Z]{2,4})? · `));
 });
 
-test("the load form's driver picker marks a driver who is not active and lists him after the active ones; the field keeps the mark", async ({ page }) => {
+test("the load form's driver picker marks a driver who is not active, lists him after the active ones, and does not let him be chosen", async ({ page }) => {
   await signIn(page, "dispatch");
   await page.goto("/loads?new=1");
   const dialog = page.getByRole("dialog", { name: "New load" });
   await expect(dialog).toBeVisible();
-  // "D-11" finds the live drivers D-113–D-115 (active), pre-hire D-110 and suspended D-111 (terminated D-112 is not offered).
+  // "D-11" finds the live drivers D-113–D-115 and D-116 (active), pre-hire D-110 and suspended D-111 (terminated D-112 is not offered).
   const box = dialog.getByRole("combobox", { name: "Driver" });
   await box.fill("D-11");
   // The picker's own list (the page's selects have options too).
@@ -620,10 +620,70 @@ test("the load form's driver picker marks a driver who is not active and lists h
     expect(i, `${d.fields.driver_number} among the first, unmarked`).toBeLessThan(active.length);
     expect(texts[i]).not.toMatch(/ · (suspended|pre-hire|inactive|terminated)/);
   }
-  // Nothing is blocked: the suspended driver can be chosen, and the field says what he is (fix wave D: and that his CDL has expired, seed cdl: -9).
-  await options.nth(suspended).click();
-  await expect(box).toHaveValue("Hector Salinas · suspended · CDL expired");
+  // Company rules (2026-11-16): a driver who is not active is listed with the reason and cannot be chosen,
+  // neither by a click nor by the keyboard (the server refuses him too: driver_not_active).
+  for (const i of [suspended, preHire]) {
+    await expect(options.nth(i)).toHaveAttribute("aria-disabled", "true");
+    await expect(options.nth(i)).toContainText("Can't assign: not active");
+  }
+  await expect(options.nth(suspended)).toContainText("Hector Salinas · suspended · CDL expired");
+  await options.nth(suspended).click({ force: true });
+  await expect(box).toHaveValue("D-11");
+  await expect(options.nth(suspended)).toBeVisible();
   // Nothing saved: the dialog closes without a write.
+  await page.goto("/loads");
+  await expect(dialog).toHaveCount(0);
+});
+
+/** The option list of the picker `box` (the page's selects have options too). */
+async function pickerOptions(page: Page, box: Locator): Promise<Locator> {
+  return page.locator(`[id="${await box.getAttribute("aria-controls")}"]`).getByRole("option");
+}
+
+test("company rules: a driver whose CDL has expired is listed with the reason and cannot be chosen", async ({ page }) => {
+  await signIn(page, "dispatch");
+  await page.goto("/loads?new=1");
+  const dialog = page.getByRole("dialog", { name: "New load" });
+  await expect(dialog).toBeVisible();
+  // D-116 Nolan Prewitt: active, CDL expired three days ago (seed cdl: -3).
+  const box = dialog.getByRole("combobox", { name: "Driver" });
+  await box.fill("Prewitt");
+  const option = await pickerOptions(page, box);
+  await expect(option).toHaveCount(1);
+  await expect(option).toContainText("Nolan Prewitt · CDL expired");
+  await expect(option).toContainText("Can't assign: CDL expired");
+  await expect(option).toHaveAttribute("aria-disabled", "true");
+  // Enter on it chooses nothing; the list stays open on it.
+  await box.press("ArrowDown");
+  await box.press("Enter");
+  await expect(option).toBeVisible();
+  await expect(box).toHaveValue("Prewitt");
+  await option.click({ force: true });
+  await expect(box).toHaveValue("Prewitt");
+  await page.goto("/loads");
+  await expect(dialog).toHaveCount(0);
+});
+
+test("company rules: a banned place is listed with the reason and cannot be chosen as a stop", async ({ page }) => {
+  await signIn(page, "dispatch");
+  await page.goto("/loads?new=1");
+  const dialog = page.getByRole("dialog", { name: "New load" });
+  await expect(dialog).toBeVisible();
+  const pickup = dialog.getByRole("group", { name: /^Stop 1 of 2/ });
+  const box = pickup.getByRole("combobox", { name: "Place" });
+  // The seed's banned place (Laredo, TX).
+  await box.fill("Border Gateway");
+  const option = await pickerOptions(page, box);
+  await expect(option).toHaveCount(1);
+  await expect(option).toContainText("Border Gateway Warehouse");
+  await expect(option).toContainText("Laredo, TX 78045 · banned");
+  await expect(option).toContainText("Can't use: banned");
+  await expect(option).toHaveAttribute("aria-disabled", "true");
+  await option.click({ force: true });
+  await expect(box).toHaveValue("Border Gateway");
+  await box.press("ArrowDown");
+  await box.press("Enter");
+  await expect(box).toHaveValue("Border Gateway");
   await page.goto("/loads");
   await expect(dialog).toHaveCount(0);
 });

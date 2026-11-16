@@ -6,6 +6,10 @@
 // (upload_link_issue, document_review) run as the demo dispatcher and the demo
 // billing clerk, signed in with the demo password. The driver link's token is
 // made here, hashed, and dropped: nothing prints it, and no one holds it.
+// A load the loads step already wrote billed or paid (the reissue load, whose
+// papers an invoice needs: company rules) has its review written with the
+// service key, as the billing clerk, as it was before billing:
+// document_review refuses a billed load (billing_started).
 //
 // Idempotent: a load that already has a live document or a live link of the
 // seed's is left as it is. Never overwrites, never removes.
@@ -62,6 +66,8 @@ export async function seedDocumentsStep(ctx: SeedContext, foundation: Foundation
     const linked = must(await admin.from("load_upload_links").select("id").eq("organization_id", org).eq("load_id", load.id).limit(1), `links of ${entry.ref}`) as { id: string }[];
     if (have.length > 0 || linked.length > 0) continue;
 
+    const billing = (must(await admin.from("loads").select("billing_status").eq("organization_id", org).eq("id", load.id).single(), `billing of ${entry.ref}`) as { billing_status: string }).billing_status;
+    const billed = billing === "billed" || billing === "paid";
     const needsLink = entry.activeLink || entry.documents.some((d) => d.by === "driver_link");
     let tokenHash: string | null = null;
     if (needsLink) {
@@ -84,6 +90,24 @@ export async function seedDocumentsStep(ctx: SeedContext, foundation: Foundation
           : must(await admin.rpc("document_add", { p_org: org, p_actor: actorId(d.by), p_load_id: load.id, ...doc }), `document ${d.name}`);
       filed++;
       if (d.review === "pending") continue;
+      if (billed) {
+        must(
+          await admin
+            .from("load_documents")
+            .update({
+              review_status: d.review === "accepted" ? "accepted" : "rejected",
+              review_note: d.review === "accepted" ? null : d.review.rejected,
+              reviewed_by: actorId(BILLING),
+              reviewed_at: new Date().toISOString(),
+            })
+            .eq("organization_id", org)
+            .eq("id", id as string)
+            .select("id")
+            .single(),
+          `review ${d.name}`,
+        );
+        continue;
+      }
       clerk ??= await signedIn(BILLING);
       const row = must(await admin.from("load_documents").select("updated_at").eq("organization_id", org).eq("id", id as string).single(), `read ${d.name}`) as { updated_at: string };
       must(

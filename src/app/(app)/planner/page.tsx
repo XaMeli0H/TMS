@@ -82,8 +82,11 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
           ? {
               state: assigning,
               cancelHref: withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, [ASSIGNING_PARAM]: null }),
+              // A driver the server would refuse (assignBlocked) gets no link: the row says why instead.
               hereHrefFor: Object.fromEntries(
-                board.rows.map((r) => [r.driverId, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: assigning.loadId, assign: "1", [ASSIGN_DRIVER_PARAM]: r.driverId })]),
+                board.rows
+                  .filter((r) => r.assignBlocked === null)
+                  .map((r) => [r.driverId, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: assigning.loadId, assign: "1", [ASSIGN_DRIVER_PARAM]: r.driverId })]),
               ),
               escape: !dialogOpen,
             }

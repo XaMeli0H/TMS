@@ -23,7 +23,7 @@ const SOME_ID = "00000000-0000-4000-8000-000000000001";
 
 describe("demo master data", () => {
   it("has the planned number of rows", () => {
-    expect([d.trucks.length, d.trailers.length, d.teams.length, d.drivers.length, d.customers.length, d.places.length]).toEqual([14, 16, 2, 12, 12, 25]);
+    expect([d.trucks.length, d.trailers.length, d.teams.length, d.drivers.length, d.customers.length, d.places.length]).toEqual([14, 16, 2, 13, 12, 25]);
     expect(OTHER_ROOM_MASTER_DATA.trucks.map((t) => t.unit_number)).toEqual(["1041", "1042"]);
     expect(OTHER_ROOM_MASTER_DATA.drivers).toHaveLength(1);
   });
@@ -146,9 +146,9 @@ describe("demo master data", () => {
     expect(expiryTone(formFields(d.trucks.find((t) => t.unit_number === "1031")!, today).annual_inspection_expires_on, today)).toBe("bad");
   });
 
-  it("has one expired CDL and one medical card that expires within 30 days", () => {
+  it("has two expired CDLs (suspended D-111; active D-116, company rules) and one medical card that expires within 30 days", () => {
     const tone = (k: "cdl_expires_on" | "medical_card_expires_on") => d.drivers.map((x) => expiryTone(formFields(x.fields, today)[k] || null, today));
-    expect(tone("cdl_expires_on").filter((x) => x === "bad")).toHaveLength(1);
+    expect(tone("cdl_expires_on").filter((x) => x === "bad")).toHaveLength(2);
     expect(tone("cdl_expires_on").filter((x) => x === "warn")).toHaveLength(0);
     expect(tone("medical_card_expires_on").filter((x) => x === "warn")).toHaveLength(1);
     expect(tone("medical_card_expires_on").filter((x) => x === "bad")).toHaveLength(0);
@@ -158,7 +158,7 @@ describe("demo master data", () => {
     const count = (xs: readonly { status?: string }[]) => xs.reduce<Record<string, number>>((acc, x) => ({ ...acc, [x.status!]: (acc[x.status!] ?? 0) + 1 }), {});
     expect(count(d.trucks)).toEqual({ active: 10, needs_repair: 1, out_of_service: 1, on_hold: 1, for_sale: 1 });
     expect(count(d.trailers)).toEqual({ active: 13, needs_repair: 1, inactive: 1, for_sale: 1 });
-    expect(count(d.drivers.map((x) => x.fields))).toEqual({ active: 9, pre_hire: 1, suspended: 1, terminated: 1 });
+    expect(count(d.drivers.map((x) => x.fields))).toEqual({ active: 10, pre_hire: 1, suspended: 1, terminated: 1 });
     expect(count(d.customers)).toEqual({ active: 9, prospect: 1, inactive: 1, do_not_use: 1 });
   });
 

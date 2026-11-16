@@ -996,12 +996,21 @@ end $$;
 --   (e) references set or changed must be live: a customer of the room,
 --       neither archived nor do-not-use, and an active member as dispatcher or
 --       sales rep (check_load_references: invalid_choice); a place of the room,
---       not archived, for a new or moved stop (check_load_stop_place:
---       invalid_choice; a banned place is allowed); a driver not terminated or
---       archived (driver_inactive), a truck or trailer not archived
---       (asset_archived) (sync_load_assignment); the column name is the
---       error's DETAIL (save_load turns a stop's into stops.<i>.place_id). An
---       unchanged reference is not judged.
+--       not archived (invalid_choice) and not banned (place_banned), for a new
+--       or moved stop (check_load_stop_place); a driver not terminated or
+--       archived (driver_inactive), whose status is active (driver_not_active)
+--       and whose CDL and medical card have not expired (driver_cdl_expired,
+--       driver_medical_card_expired); a truck or trailer not archived
+--       (asset_archived) whose annual inspection and registration have not
+--       expired (unit_inspection_expired, unit_registration_expired)
+--       (sync_load_assignment); the column name is the error's DETAIL
+--       (save_load turns a stop's into stops.<i>.place_id). An unchanged
+--       reference is not judged: a crew put on before its paper expired, or a
+--       stop saved before its place was banned, keeps the card's warning lines
+--       and still advances.
+--   Company rules (2026-11-16): expired means a date before today in the
+--   room's zone (room_today); a missing date never blocks; no override, for
+--   the owner neither. The pure rule is src/lib/loads/assign-rules.ts.
 --   A direct write of a stop or charge also bumps the load's updated_at
 --   (touch_load_on_child_change), so a form opened before it is stale.
 --
@@ -1045,7 +1054,25 @@ alter table public.load_charges
 
 -- ── 9.1 Crew and member references ─────────────────────────────────────────
 
--- Before insert or update of driver_id, truck_id, trailer_id on loads.
+-- Today in room p_org's time zone (the crew's papers here; invoices, payments
+-- and repair orders in 0010 and 0013). Not callable by clients.
+create or replace function public.room_today(p_org uuid)
+returns date
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select (pg_catalog.now() at time zone o.timezone)::date from public.organizations o where o.id = p_org;
+$$;
+
+-- Before insert or update of driver_id, truck_id, trailer_id on loads. For
+-- client writes, a driver, truck or trailer newly put on the load (rule e) is
+-- refused, in this order: driver_inactive (terminated or archived),
+-- driver_not_active (pre-hire, lead, suspended), driver_cdl_expired,
+-- driver_medical_card_expired; per unit asset_archived,
+-- unit_inspection_expired, unit_registration_expired. A date before
+-- room_today is expired; a null date is not.
 create or replace function public.sync_load_assignment()
 returns trigger
 language plpgsql
@@ -1055,28 +1082,59 @@ as $$
 declare
   v_status text;
   v_archived timestamptz;
+  v_first date;
+  v_second date;
+  v_today date;
 begin
   if pg_catalog.current_setting('role', true) = 'authenticated' then
+    v_today := public.room_today(new.organization_id);
     -- Lock order 2: driver, truck, trailer. An unknown id is left to the composite foreign key (23503).
     if new.driver_id is not null and (tg_op = 'INSERT' or new.driver_id is distinct from old.driver_id) then
-      select d.status, d.archived_at into v_status, v_archived
+      select d.status, d.archived_at, d.cdl_expires_on, d.medical_card_expires_on into v_status, v_archived, v_first, v_second
         from public.drivers d where d.organization_id = new.organization_id and d.id = new.driver_id for share;
-      if found and (v_status = 'terminated' or v_archived is not null) then
-        raise exception 'driver_inactive' using detail = 'driver_id';
+      if found then
+        if v_status = 'terminated' or v_archived is not null then
+          raise exception 'driver_inactive' using detail = 'driver_id';
+        end if;
+        if v_status <> 'active' then
+          raise exception 'driver_not_active' using detail = 'driver_id';
+        end if;
+        if v_first < v_today then
+          raise exception 'driver_cdl_expired' using detail = 'driver_id';
+        end if;
+        if v_second < v_today then
+          raise exception 'driver_medical_card_expired' using detail = 'driver_id';
+        end if;
       end if;
     end if;
     if new.truck_id is not null and (tg_op = 'INSERT' or new.truck_id is distinct from old.truck_id) then
-      select t.archived_at into v_archived
+      select t.archived_at, t.annual_inspection_expires_on, t.registration_expires_on into v_archived, v_first, v_second
         from public.trucks t where t.organization_id = new.organization_id and t.id = new.truck_id for share;
-      if found and v_archived is not null then
-        raise exception 'asset_archived' using detail = 'truck_id';
+      if found then
+        if v_archived is not null then
+          raise exception 'asset_archived' using detail = 'truck_id';
+        end if;
+        if v_first < v_today then
+          raise exception 'unit_inspection_expired' using detail = 'truck_id';
+        end if;
+        if v_second < v_today then
+          raise exception 'unit_registration_expired' using detail = 'truck_id';
+        end if;
       end if;
     end if;
     if new.trailer_id is not null and (tg_op = 'INSERT' or new.trailer_id is distinct from old.trailer_id) then
-      select t.archived_at into v_archived
+      select t.archived_at, t.annual_inspection_expires_on, t.registration_expires_on into v_archived, v_first, v_second
         from public.trailers t where t.organization_id = new.organization_id and t.id = new.trailer_id for share;
-      if found and v_archived is not null then
-        raise exception 'asset_archived' using detail = 'trailer_id';
+      if found then
+        if v_archived is not null then
+          raise exception 'asset_archived' using detail = 'trailer_id';
+        end if;
+        if v_first < v_today then
+          raise exception 'unit_inspection_expired' using detail = 'trailer_id';
+        end if;
+        if v_second < v_today then
+          raise exception 'unit_registration_expired' using detail = 'trailer_id';
+        end if;
       end if;
     end if;
   end if;
@@ -1127,21 +1185,31 @@ end;
 $$;
 
 -- Before insert or update of place_id on load_stops: a new or moved stop is at
--- a place of the room that is not archived (banned is allowed: the screens mark it).
+-- a place of the room that is not archived (invalid_choice) and not banned
+-- (place_banned; company rules, 2026-11-16). A stop saved before its place
+-- was banned keeps it: the card's warning line says so.
 create or replace function public.check_load_stop_place()
 returns trigger
 language plpgsql
 security definer
 set search_path = ''
 as $$
+declare
+  v_banned boolean;
 begin
   if pg_catalog.current_setting('role', true) is distinct from 'authenticated' then
     return new;
   end if;
-  if (tg_op = 'INSERT' or new.place_id is distinct from old.place_id)
-     and not exists (select 1 from public.places p
-                      where p.organization_id = new.organization_id and p.id = new.place_id and p.archived_at is null) then
-    raise exception 'invalid_choice' using detail = 'place_id';
+  if tg_op = 'INSERT' or new.place_id is distinct from old.place_id then
+    select p.is_banned into v_banned
+      from public.places p
+     where p.organization_id = new.organization_id and p.id = new.place_id and p.archived_at is null;
+    if not found then
+      raise exception 'invalid_choice' using detail = 'place_id';
+    end if;
+    if v_banned then
+      raise exception 'place_banned' using detail = 'place_id';
+    end if;
   end if;
   return new;
 end;
@@ -1508,6 +1576,7 @@ begin
 end;
 $$;
 
+revoke all on function public.room_today(uuid) from public, anon, authenticated;
 revoke all on function public.sync_load_assignment() from public, anon, authenticated;
 revoke all on function public.check_load_references() from public, anon, authenticated;
 revoke all on function public.check_load_stop_place() from public, anon, authenticated;
@@ -2373,8 +2442,8 @@ begin
     exception when raise_exception then
       -- check_load_stop_place names the column; the form needs the row.
       get stacked diagnostics v_msg = message_text, v_detail = pg_exception_detail;
-      if v_msg = 'invalid_choice' and v_detail = 'place_id' then
-        raise exception 'invalid_choice' using detail = 'stops.' || (v_k - 1) || '.place_id';
+      if v_msg in ('invalid_choice', 'place_banned') and v_detail = 'place_id' then
+        raise exception '%', v_msg using detail = 'stops.' || (v_k - 1) || '.place_id';
       end if;
       raise;
     end;
@@ -2417,10 +2486,13 @@ $$;
 -- than p_exclude_load_id (the load being edited: the form and saveLoad pass
 -- it, so neither estimates empty miles from the load's own delivery);
 -- active members by name. Every driver, truck and trailer carries its status
--- (the pickers mark and sort what is not active; nothing is blocked here).
+-- (the pickers mark and sort what is not active; a driver who is not active
+-- is shown as not choosable, src/lib/loads/assign-rules.ts; nothing is
+-- refused here: sync_load_assignment decides).
 -- Fix wave D: each also carries `expired`, its papers past their date today
 -- in the room's zone (a driver's 'cdl', 'medical_card'; a unit's
--- 'inspection', 'registration'), and `busy`, the other loads of the room
+-- 'inspection', 'registration'; the dates sync_load_assignment refuses, so
+-- the pickers show such an option as not choosable), and `busy`, the other loads of the room
 -- (not archived, assigned or under way, never p_exclude_load_id) that name
 -- it: [{id, load_number, status}], under-way loads first, then by number.
 create or replace function public.load_form_options(p_org uuid, p_exclude_load_id uuid default null)
@@ -2436,7 +2508,7 @@ begin
   if p_org is null or not (p_org in (select public.module_org_ids('loads'))) then
     raise exception 'forbidden' using errcode = '42501';
   end if;
-  select (pg_catalog.now() at time zone o.timezone)::date into v_today from public.organizations o where o.id = p_org;
+  v_today := public.room_today(p_org);
   return pg_catalog.jsonb_build_object(
     'drivers', coalesce((
       select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
@@ -2580,7 +2652,8 @@ $$;
 
 -- Places of room p_org for the stop picker (loads:edit, else forbidden): the
 -- name or city contains p_q, or the ZIP starts with it; not archived; banned
--- places are included (the form shows the flag); 20 by name.
+-- places are included (the form shows them as not choosable: a new or moved
+-- stop is refused there, place_banned); 20 by name.
 create or replace function public.search_load_places(p_org uuid, p_q text)
 returns table (id uuid, name text, city text, state text, zip text, timezone text, lat double precision, lng double precision, is_banned boolean)
 language plpgsql
@@ -2733,7 +2806,8 @@ begin
     'public.sync_load_assignment()', 'public.check_load_references()', 'public.check_load_stop_place()', 'public.guard_load_row()', 'public.guard_load_stops()',
     'public.guard_load_charges()', 'public.assign_load_charge_sequence()', 'public.touch_load_on_child_change()', 'public.check_load_state()', 'public.log_load_status_change()',
     'public.lock_load_for_change(uuid, uuid, timestamptz, boolean)', 'public.load_crew_problem(uuid, uuid, uuid, uuid)',
-    'public.set_status_intent(uuid, timestamptz, text, uuid)', 'public.load_like_literal(text)', 'public.refuse_archive_on_active_load()'] loop
+    'public.set_status_intent(uuid, timestamptz, text, uuid)', 'public.load_like_literal(text)', 'public.refuse_archive_on_active_load()',
+    'public.room_today(uuid)'] loop
     if has_function_privilege('anon', f, 'execute') or has_function_privilege('authenticated', f, 'execute') then
       raise exception '0008 behaviour: a client may execute %', f;
     end if;
@@ -2746,7 +2820,7 @@ begin
                          'assign_load_charge_sequence', 'touch_load_on_child_change', 'check_load_state', 'log_load_status_change', 'lock_load_for_change',
                          'load_crew_problem', 'set_status_intent', 'load_like_literal', 'save_load', 'assign_load', 'advance_load',
                          'step_back_load', 'cancel_load', 'set_load_billing_status', 'load_form_options', 'search_load_customers',
-                         'search_load_places', 'load_places_by_id', 'load_filter_customers', 'refuse_archive_on_active_load')
+                         'search_load_places', 'load_places_by_id', 'load_filter_customers', 'refuse_archive_on_active_load', 'room_today')
        and not ('search_path=""' = any (coalesce(p.proconfig, array[]::text[])))
   ) then
     raise exception '0008 behaviour: a function does not pin search_path to empty';
@@ -2759,7 +2833,7 @@ begin
                            'log_load_status_change', 'lock_load_for_change', 'load_crew_problem', 'set_status_intent', 'assign_load',
                            'advance_load', 'step_back_load', 'cancel_load', 'set_load_billing_status', 'load_form_options',
                            'search_load_customers', 'search_load_places', 'load_places_by_id', 'load_filter_customers',
-                           'refuse_archive_on_active_load') and not p.prosecdef))
+                           'refuse_archive_on_active_load', 'room_today') and not p.prosecdef))
   ) then
     raise exception '0008 behaviour: security definer flags are not as designed';
   end if;

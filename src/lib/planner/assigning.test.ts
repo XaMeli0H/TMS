@@ -10,7 +10,7 @@ const H = 3_600_000;
 const t = (day: number, hour: number) => Date.parse("2026-11-16T06:00:00Z") + (day * 24 + hour) * H;
 const at = (day: number, hour: number) => new Date(t(day, hour)).toISOString();
 
-const driver = (id: string, name: string): PlannerDriverRow => ({ driver_id: id, organization_id: "org", driver_number: `D-${id}`, driver_name: name, driver_status: "active", truck_id: null, truck_unit: null });
+const driver = (id: string, name: string): PlannerDriverRow => ({ driver_id: id, organization_id: "org", driver_number: `D-${id}`, driver_name: name, driver_status: "active", truck_id: null, truck_unit: null, driver_cdl_expires_on: null, driver_medical_card_expires_on: null });
 const load = (id: string, o: Partial<PlannerLoadRow>): PlannerLoadRow => ({
   id,
   organization_id: "org",
