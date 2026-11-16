@@ -6423,6 +6423,11 @@ async function invoiceFunctionsCase(ctx) {
     ltRefused(await accCreate(ctx, owner, A, id), "pod_missing");
     const ready = loadMust(await owner.from("accounting_ready_list").select("documents_missing").eq("organization_id", A).eq("id", id).single(), "ready list");
     if (JSON.stringify(ready.documents_missing) !== JSON.stringify(["pod"])) throw new Error(`documents_missing ${JSON.stringify(ready.documents_missing)}`);
+    // The view's helper gates itself: an accounting viewer of A gets the kinds; another room's owner and a member without accounting get null.
+    if (JSON.stringify(ltOk(await owner.rpc("invoice_papers_missing", { p_org: A, p_load: id }))) !== JSON.stringify(["pod"])) throw new Error("owner A's direct call");
+    if (ltOk(await u.ownerB.db.rpc("invoice_papers_missing", { p_org: A, p_load: id })) !== null) throw new Error("room B's owner learned A's papers");
+    if (ltOk(await u.memberA.db.rpc("invoice_papers_missing", { p_org: A, p_load: id })) !== null) throw new Error("a member without accounting learned the papers");
+    if (!(await owner.rpc("invoice_papers_missing_row", { p_org: A, p_load: id })).error) throw new Error("a client called invoice_papers_missing_row");
     rows(await svc.from("invoices").select("id").eq("load_id", id), 0);
     if ((await ltRow(ctx, id)).billing_status !== "ready_to_bill") throw new Error("a refused load moved");
     await qaPapers(ctx, A, id, ["pod"]);
@@ -7054,7 +7059,8 @@ async function plannerViewsCase(ctx) {
   const { denied, ok, rows, none } = ctx.expect;
   const DV = "planner_driver_list";
   const LV = "planner_load_list";
-  const DRIVER_COLUMNS = ["driver_id", "organization_id", "driver_number", "driver_name", "driver_status", "truck_id", "truck_unit"];
+  // Company rules (2026-11-16): the CDL and medical card dates, so the board offers no "Assign here" on a driver the server would refuse.
+  const DRIVER_COLUMNS = ["driver_id", "organization_id", "driver_number", "driver_name", "driver_status", "truck_id", "truck_unit", "driver_cdl_expires_on", "driver_medical_card_expires_on"];
   const LOAD_COLUMNS = [
     "id", "organization_id", "load_number", "customer_ref", "status", "driver_id", "customer_name",
     "first_pickup_city", "first_pickup_state", "first_pickup_at", "first_pickup_end", "first_pickup_tz",

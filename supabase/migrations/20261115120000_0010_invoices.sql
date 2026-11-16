@@ -255,8 +255,9 @@ $$;
 -- rule of pod_state (load_list, src/lib/documents/pod.ts): accepted or
 -- pending; a rejected or archived file does not count. Returns the kinds
 -- missing, in this order: rate_confirmation, bol, pod (empty when none is).
--- src/lib/accounting/papers.ts states the same rule. Not callable by clients.
-create or replace function public.invoice_papers_missing(p_org uuid, p_load uuid)
+-- src/lib/accounting/papers.ts states the same rule. invoice_create calls it.
+-- Not callable by clients.
+create or replace function public.invoice_papers_missing_row(p_org uuid, p_load uuid)
 returns text[]
 language sql
 stable
@@ -269,6 +270,27 @@ as $$
      select 1 from public.load_documents d
       where d.organization_id = p_org and d.load_id = p_load and d.kind = k.kind
         and d.archived_at is null and d.review_status in ('accepted', 'pending'));
+$$;
+
+-- The same, as accounting_ready_list shows it (documents_missing). The view
+-- calls it as its reader (a function in a view runs with the caller's
+-- execute right, like unit_open_repair in load_list), so clients keep execute
+-- and the gate is here: an accounting viewer of p_org learns which papers a
+-- load of p_org lacks (kinds only, never a file); anyone else, and a load of
+-- another room, gets null.
+create or replace function public.invoice_papers_missing(p_org uuid, p_load uuid)
+returns text[]
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case
+           when p_org is not null and p_load is not null
+                and p_org in (select public.module_org_ids('accounting'))
+                and exists (select 1 from public.loads l where l.organization_id = p_org and l.id = p_load)
+             then public.invoice_papers_missing_row(p_org, p_load)
+         end;
 $$;
 
 -- Issues the invoice of a delivered load in ready_to_bill and moves the load
@@ -332,7 +354,7 @@ begin
   if v_count = 0 or v_total <= 0 then
     raise exception 'no_charges';
   end if;
-  v_missing := public.invoice_papers_missing(p_org, v.id);
+  v_missing := public.invoice_papers_missing_row(p_org, v.id);
   if pg_catalog.cardinality(v_missing) > 0 then
     raise exception '%', v_missing[1] || '_missing';
   end if;
@@ -505,6 +527,7 @@ end;
 $$;
 
 revoke all on function public.lock_load_for_invoice(uuid, uuid, timestamptz) from public, anon, authenticated;
+revoke all on function public.invoice_papers_missing_row(uuid, uuid) from public, anon, authenticated;
 revoke all on function public.invoice_papers_missing(uuid, uuid) from public, anon, authenticated;
 revoke all on function public.invoice_load_of(uuid, uuid) from public, anon, authenticated;
 revoke all on function public.invoice_create(uuid, uuid, timestamptz, date) from public, anon, authenticated;
@@ -513,6 +536,8 @@ revoke all on function public.invoice_void(uuid, uuid, timestamptz, text) from p
 grant execute on function public.invoice_create(uuid, uuid, timestamptz, date) to authenticated;
 grant execute on function public.invoice_mark_paid(uuid, uuid, timestamptz, date, bigint, text, text) to authenticated;
 grant execute on function public.invoice_void(uuid, uuid, timestamptz, text) to authenticated;
+-- accounting_ready_list calls it as its reader; it gates itself (see above).
+grant execute on function public.invoice_papers_missing(uuid, uuid) to authenticated;
 
 -- ── 6. Views ───────────────────────────────────────────────────────────────
 -- Owner rights on purpose, each its own room gate (as the load views of
@@ -699,16 +724,21 @@ begin
     end if;
   end loop;
   foreach t in array array['public.lock_load_for_invoice(uuid, uuid, timestamptz)', 'public.room_today(uuid)', 'public.invoice_load_of(uuid, uuid)',
-                           'public.invoice_papers_missing(uuid, uuid)'] loop
+                           'public.invoice_papers_missing_row(uuid, uuid)'] loop
     if has_function_privilege('anon', t, 'execute') or has_function_privilege('authenticated', t, 'execute') then
       raise exception '0010: a client may execute %', t;
     end if;
   end loop;
+  -- The view's helper: authenticated may call it (it gates itself), anon never.
+  if has_function_privilege('anon', 'public.invoice_papers_missing(uuid, uuid)', 'execute')
+     or not has_function_privilege('authenticated', 'public.invoice_papers_missing(uuid, uuid)', 'execute') then
+    raise exception '0010: wrong execute grants on invoice_papers_missing';
+  end if;
   if exists (
     select 1 from pg_proc p
      where p.pronamespace = 'public'::regnamespace
        and p.proname in ('lock_load_for_invoice', 'room_today', 'invoice_load_of', 'invoice_create', 'invoice_mark_paid', 'invoice_void',
-                         'invoice_papers_missing')
+                         'invoice_papers_missing', 'invoice_papers_missing_row')
        and not (p.prosecdef and 'search_path=""' = any (coalesce(p.proconfig, array[]::text[])))
   ) then
     raise exception '0010: an invoice function is not security definer with search_path = ''''';
@@ -780,16 +810,20 @@ begin
 
   -- The papers an invoice needs (company rules): all three missing at first; a
   -- rejected or archived file does not count, a pending or accepted one does.
-  if public.invoice_papers_missing(v_org, v_load) <> array['rate_confirmation', 'bol', 'pod'] then
-    raise exception '0010: invoice_papers_missing does not name all three papers of a load without files';
+  if public.invoice_papers_missing_row(v_org, v_load) <> array['rate_confirmation', 'bol', 'pod'] then
+    raise exception '0010: invoice_papers_missing_row does not name all three papers of a load without files';
+  end if;
+  -- The gated helper answers nobody without accounting view (the migration has no user).
+  if public.invoice_papers_missing(v_org, v_load) is not null then
+    raise exception '0010: invoice_papers_missing answered a caller without accounting view';
   end if;
   insert into public.load_documents (organization_id, load_id, kind, file_path, original_name, size_bytes, mime, review_status, review_note, reviewed_at)
   values (v_org, v_load, 'bol', v_org::text || '/' || v_load::text || '/' || gen_random_uuid()::text || '.pdf', 'bol.pdf', 10, 'application/pdf', 'rejected', 'Self-test', now()),
          (v_org, v_load, 'pod', v_org::text || '/' || v_load::text || '/' || gen_random_uuid()::text || '.pdf', 'pod.pdf', 10, 'application/pdf', 'accepted', null, now()),
          (v_org, v_load, 'rate_confirmation', v_org::text || '/' || v_load::text || '/' || gen_random_uuid()::text || '.pdf', 'rc.pdf', 10, 'application/pdf', 'pending', null, null);
   update public.load_documents set archived_at = now() where organization_id = v_org and kind = 'pod';
-  if public.invoice_papers_missing(v_org, v_load) <> array['bol', 'pod'] then
-    raise exception '0010: invoice_papers_missing counts a rejected or archived paper, or misses a pending one';
+  if public.invoice_papers_missing_row(v_org, v_load) <> array['bol', 'pod'] then
+    raise exception '0010: invoice_papers_missing_row counts a rejected or archived paper, or misses a pending one';
   end if;
 
   delete from public.load_documents where organization_id = v_org;
