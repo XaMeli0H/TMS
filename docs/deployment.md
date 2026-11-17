@@ -19,6 +19,18 @@ The local stack is configured by `supabase/config.toml` and `.env.local`. **Neit
 5. Create the first platform administrator (section 6), sign in and create the first room under Platform › Rooms.
 6. Check the sync schedule (section 4) once a room uses a telematics provider: run `supabase/cloud/schedule-sync.sql` against the project.
 
+## 1a. Releasing to production
+
+Production is live and holds the company's data. Releases follow these rules:
+
+- **Schema changes are new migration files only.** A migration that has been applied anywhere is never edited; a fix is the next numbered file. The file name's timestamp prefix decides the order in which every database applies it.
+- **Migrations first, then the app**, unless a migration's own notes in section 1 say otherwise (0030 is the exception so far: the app first). Apply them as `postgres` against the project's database and run the pre-deploy check its note gives.
+- **The app is deployed with the Vercel CLI from a clean copy of the commit**, not through Vercel's Git integration (the project is not connected to the repository). Make the copy with `git archive <commit> | tar -x -C <empty folder>`, so no untracked file, build output or local env file goes up, and run `vercel deploy --prod` from that folder with the project linked. Production environment variables live in the Vercel project (section 3), never in the copy.
+- **`.vercelignore`, if one is added, ignores `.env*` and nothing else.** The copy has no env files anyway; any wider pattern risks leaving out a file the build or the running app reads, and the failure shows only in production.
+- **`www` redirects to the apex domain.** Both names are on the Vercel project; `www` answers with a permanent redirect to the apex, which is the only address in `NEXT_PUBLIC_SITE_URL`, in the Supabase site and redirect URLs (section 2) and in the Turnstile widget's hostnames (section 3c).
+- **The telematics sync is a `pg_cron` job in the database** (`supabase/cloud/schedule-sync.sql`, section 4), not a Vercel cron: `vercel.json` has no `crons` entry, and a per-minute one is refused on the Hobby plan.
+- **Backups:** the GitHub Actions workflow `.github/workflows/backup.yml` dumps the database every night (08:17 UTC), encrypts the dump with a passphrase before it leaves the runner, and keeps it as a workflow artifact for 30 days. Its connection string and passphrase are repository secrets (`CLOUD_DB_URL`, `BACKUP_PASSPHRASE`). The restore commands are in the workflow's header. Files in Storage (load documents) are not in the dump, only their rows.
+
 ## 2. Supabase Auth settings
 
 Set in the Supabase dashboard (Authentication › Sign In / Providers, Email, Rate limits, Attack protection, Multi-factor). `supabase config push` can also apply them, but only from a config file written for that project: **do not push `supabase/config.toml` as it is**, its site URL and redirect URLs are `http://localhost:3200`.
@@ -118,7 +130,7 @@ The live map's positions and driver hours come from a sweep of every room with a
 - **Statement logging (`log_statement`) at `ddl` or `none`.** The token is stored with `set_room_secret(...)`; with `all` or `mod` the token would be written to the database log as a parameter.
 - **`pg_graphql` off** (Database › Extensions). It is off locally and on by default in the cloud. It would be a second API over the same grants, which nothing here tests.
 - **Objects created from the dashboard.** The baseline migration takes away the default grants of the `postgres` role in `public` from `anon` and `authenticated`. Objects created by another role (for example `supabase_admin` through the dashboard's table editor) keep that role's defaults, which grant to `anon` and `authenticated`. Create tables, views and functions only through migrations, never through the dashboard.
-- Point-in-time recovery or daily backups: the app never deletes rows (records are archived), but the database is the only copy of the data.
+- Point-in-time recovery or daily backups: the app never deletes rows (records are archived), but the database is the only copy of the data. Production has the nightly encrypted dump of section 1a (the free plan keeps no backups of its own).
 
 ## 6. The first platform administrator
 
