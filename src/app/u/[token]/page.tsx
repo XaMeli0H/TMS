@@ -17,7 +17,8 @@ export const viewport: Viewport = { width: "device-width", initialScale: 1 };
 /** One column for a phone: no app shell, no session, large type. */
 function Frame({ children }: { children: ReactNode }) {
   return (
-    <main className="min-h-dvh bg-panel px-4 py-6">
+    // A phone: clear of the notch and the home indicator (the root layout's viewport-fit=cover).
+    <main className="min-h-dvh bg-panel px-4 py-6 max-md:pt-[max(24px,env(safe-area-inset-top))] max-md:pr-[max(16px,env(safe-area-inset-right))] max-md:pb-[max(24px,env(safe-area-inset-bottom))] max-md:pl-[max(16px,env(safe-area-inset-left))]">
       <div className="mx-auto flex w-full max-w-[440px] flex-col gap-5">{children}</div>
     </main>
   );

@@ -116,6 +116,25 @@ the table in `overflow-x-auto` and give it a card layout of its own. Never let i
   need `max-md:flex-wrap` / `max-md:grid-cols-1` like the load form's stops and charges.
 - The combobox list opens under (or over) the field within the part of the screen the keyboard leaves.
 
+### Files and the camera
+
+`PhoneFilePicker` (`src/components/ui/phone-file-picker.tsx`) gives a form's file input two phone buttons:
+**Take photo** (`accept="image/*" capture="environment"`: the camera opens directly) and **Choose file**
+(the phone's own picker: library, files), and lists what is chosen with Remove. It writes into the form's own
+`<input type="file">` (pass it as `target`), so the form's code and its desktop input stay as they are; hide
+that input on a phone with `max-md:hidden` and keep its label (the picker sits under it). `multiple` gathers
+every photo taken; `large` is the driver page's size. Used by the load card's upload and the driver upload
+page (`/u/<token>`); the receipt photo of Expenses can use it the same way.
+
+## Maps and sheets of a screen's own
+
+The live map (`live-sheet.tsx`) is the pattern for a screen whose list sits over a map: the list is a bottom
+sheet with three heights (peek: the handle and the heading; half; full, leaving the map's top controls in
+reach), dragged by its handle only (a button: a tap moves to the next height), so the map keeps every touch
+gesture. Heights are CSS variables on the frame (`--sheet-h`, `--peek`); a drag sets them inline and the
+release settles on the nearest height (`sheet-snap.ts`), with the transition off under reduced motion. The
+map's own area ends at the peek line, so a map's legal marks and controls at its bottom stay visible.
+
 ## The installed app
 
 - `src/app/manifest.ts`: name and short name "TMS", `id` and `start_url` "/" (the app sends each person to
@@ -166,6 +185,23 @@ the table in `overflow-x-auto` and give it a card layout of its own. Never let i
   `src/components/grid/grid-filters-sheet.test.tsx`, `src/components/shell/tab-bar.test.tsx`,
   `src/app/manifest.test.ts`.
 
+## Adapted in phase 2
+
+- **Live map** (`/live`): the map fills the screen, the list is the bottom sheet above. The KPIs stay the top
+  bar's scrolling strip. Choosing a load in the list shows it on the map first (`?view=map`: route, trip
+  strip with Open load and ×), the map centring on its truck; Open load is the full-screen card, whose Back
+  returns to the map. Choosing a truck drops the sheet to peek and centres the map (as on a desktop). The layer
+  bar and the Apple map's Map / Satellite are touch-sized segments on one line.
+- **Planner** (`/planner`): a phone opens on one day (`?day=`), the week's days as chips: each driver with that
+  day's loads (number, route, times) or Free. `?view=week` is the full matrix, scrolling sideways inside its
+  box with a sticky, narrower driver column; `?view=unassigned` the loads without a driver. Assign on an
+  unassigned load lists the day's drivers (the load's pickup day) with Assign here or the board's own refusal.
+- **Loads, the rest**: Update status (step buttons span the sheet, Close sticks at its bottom; the too-fast
+  question is a sheet with its own footer), Assign crew and Cancel load (already sheets), touch-sized crew and
+  billing links, the card's upload with Take photo / Choose file, the queue's card rows, and the driver upload
+  page (`/u/<token>`: big kind buttons, Take photo / Choose files with the list of what will be sent, safe
+  areas).
+
 ## Remaining screens
 
 Not adapted in phase 1. Each works on a phone at least as before (the shell, the sheets and the inputs apply
@@ -173,8 +209,6 @@ to them), but needs its own pass. Effort is a rough guess for one person.
 
 | Screen | What it needs | Effort |
 | --- | --- | --- |
-| Live map (`/live`) | Map full screen with a bottom sheet for the selected truck/load instead of the side list; layer bar as chips; KPIs strip already wraps. | 2–3 days |
-| Planner (`/planner`) | The week board does not fit a phone: a day view (one truck per row, swipe days) or a read-only agenda list; drag and drop replaced by "Move to…" actions. | 3–4 days |
 | Accounting (`/accounting`, invoices, payments) | Its own tables (not `DataGrid`) are clipped on a phone: move to `DataGrid` or give them card rows; invoice actions into the record view; totals line wraps. | 2 days |
 | Expenses | Same as Accounting; the receipt photo upload wants camera and gallery buttons. | 1–2 days |
 | Payroll (settlements, pay items, pay terms) | Settlement tables to cards; the settlement detail as a record view; pay-terms form already one column. | 2 days |
@@ -183,7 +217,7 @@ to them), but needs its own pass. Effort is a rough guess for one person.
 | Safety (accidents, papers) | Accidents is a `MasterListPage` (gets the cards with defaults): choose its phone roles; papers list and close-accident dialog to check. | 1 day |
 | Maintenance | Hand-built toolbar and table: move to `DataGrid` filters or add the Filters sheet; repair actions. | 1–2 days |
 | Settings → Company, Accounting, Telematics | Forms are mostly one column already; Telematics' token and vehicle mapping table need a check. | 0.5–1 day |
-| Unconfirmed uploads (`/loads/documents`) | Queue table to cards; the document preview opens a file viewer that needs a way back in the installed app. | 1 day |
+| Unconfirmed uploads (`/loads/documents`) | Done in phase 2 (card rows). Left: View opens the file in a new tab, which in the installed app needs a way back (a real phone check). | 0.5 day |
 | Platform → Rooms | `RoomForm` sheets work; the rooms table and room card to check. | 0.5 day |
 | Drivers → Teams | `MasterListPage`: choose phone roles. | 0.5 day |
 | Print pages | Not for phones (US Letter); leave. | — |

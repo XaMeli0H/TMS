@@ -133,7 +133,7 @@ export function DriverUploadForm({ token }: { token: string }) {
                 <label
                   key={k}
                   className={cx(
-                    "flex min-h-14 cursor-pointer items-center justify-center rounded-control border px-3 text-center text-[17px] font-[600]",
+                    "flex min-h-14 cursor-pointer items-center justify-center rounded-control border px-3 text-center text-[17px] font-[600] max-md:has-[:focus-visible]:outline-2 max-md:has-[:focus-visible]:outline-offset-2 max-md:has-[:focus-visible]:outline-selbar",
                     kind === k ? "border-btn-bg bg-btn-bg text-btn-fg" : "border-line bg-raised text-text",
                   )}
                 >
