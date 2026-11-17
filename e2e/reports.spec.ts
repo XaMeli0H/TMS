@@ -170,6 +170,38 @@ test("the breakdown's export is the table, in the table's order", async ({ page 
   expect(Math.abs(shares - 1000)).toBeLessThanOrEqual(csv.length); // tenths of a percent, each rounded
 });
 
+test("Trucks: Net is revenue less fuel, tolls, other expenses and repairs, in the table and its export (owner decision 2026-11-17)", async ({ page }) => {
+  await signIn(page, "owner");
+  await openReports(page, "?period=last_90&by=trucks");
+  const table = page.getByRole("table", { name: "Trucks" });
+  const heads = (await table.getByRole("columnheader").allInnerTexts()).map((t) => t.replace(/[↑↓]/g, "").trim().toUpperCase());
+  expect(heads).toEqual(expect.arrayContaining(["FUEL", "TOLLS", "OTHER EXPENSES", "MAINTENANCE", "NET"]));
+  await expect(table.getByRole("columnheader", { name: /^Net/ })).toHaveAttribute("title", "Revenue less fuel, tolls, other expenses and repairs.");
+  const download = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Export" }).click();
+  const csv = parseCsv(readFileSync(await (await download).path(), "utf8")).filter((r) => r.length > 1);
+  const col = (name: string) => csv[0].indexOf(name);
+  expect(csv[0].slice(-5)).toEqual(["Fuel", "Tolls", "Other expenses", "Maintenance", "Net"]);
+  const cents = (v: string) => Math.round(Number(v || "0") * 100);
+  for (const r of csv.slice(1)) {
+    const want = cents(r[col("Revenue")]) - cents(r[col("Fuel")]) - cents(r[col("Tolls")]) - cents(r[col("Other expenses")]) - cents(r[col("Maintenance")]);
+    expect(cents(r[col("Net")]), r[0]).toBe(want);
+  }
+});
+
+test("Empty miles is over every delivered load and says how many have them (owner decision 2026-11-17)", async ({ page }) => {
+  await signIn(page, "owner");
+  await openReports(page, "?period=last_90");
+  const region = page.getByRole("region", { name: "Empty miles", exact: true });
+  const value = (await region.locator("[data-kpi-value]").innerText()).trim();
+  if (value === "—") await expect(region).toContainText("No empty miles recorded");
+  else {
+    expect(value).toMatch(/^\d+\.\d%$/);
+    const note = region.getByText(/^\d[\d,]* of [\d,]+ loads? (has|have) empty miles$/);
+    if ((await note.count()) === 0) await expect(region).not.toContainText(" with empty miles");
+  }
+});
+
 test("billing (no Reports right) has no Reports menu item, and the page and its export send her home", async ({ page, browser }) => {
   // The accounting clerk has the right (seed): the item is there for her.
   const clerk = await (await browser.newContext()).newPage();

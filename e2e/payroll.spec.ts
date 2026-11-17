@@ -54,12 +54,16 @@ test("an amount from the driver's card goes on last week's settlement, which is 
   const terms = page.getByRole("dialog", { name: `Pay terms · ${DRIVER}` });
   await terms.getByLabel("Loaded mile rate ($)").fill("0.6x");
   await terms.getByRole("button", { name: "Save" }).click();
-  await expect(terms.getByText("Enter a rate per mile, for example 0.64.")).toBeVisible();
-  await terms.getByLabel("Loaded mile rate ($)").fill("0.61");
+  await expect(terms.getByText("Enter a rate with up to three decimals, for example 0.625.")).toBeVisible();
+  // Owner decision 2026-11-17: a rate may have a fraction of a cent, never more than three decimals.
+  await terms.getByLabel("Loaded mile rate ($)").fill("0.6125");
+  await terms.getByRole("button", { name: "Save" }).click();
+  await expect(terms.getByText("Enter a rate with up to three decimals, for example 0.625.")).toBeVisible();
+  await terms.getByLabel("Loaded mile rate ($)").fill("0.615");
   await terms.getByRole("button", { name: "Save" }).click();
   await expect(terms).toHaveCount(0);
   card = panel(page, new RegExp(`^${DRIVER}`));
-  await expect(card).toContainText("$0.61/mi loaded");
+  await expect(card).toContainText("$0.615/mi loaded");
   await card.getByRole("link", { name: "Add amount" }).click();
   const add = page.getByRole("dialog", { name: `Add amount · ${DRIVER}` });
   await add.getByLabel("Kind").selectOption("bonus");
