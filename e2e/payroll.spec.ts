@@ -57,8 +57,12 @@ test("an amount from the driver's card goes on last week's settlement, which is 
   await expect(terms.getByText("Enter a rate with up to three decimals, for example 0.625.")).toBeVisible();
   // Owner decision 2026-11-17: a rate may have a fraction of a cent, never more than three decimals.
   await terms.getByLabel("Loaded mile rate ($)").fill("0.6125");
+  // The same sentence is already on screen from the first refusal: wait for this save's own answer before typing again.
+  const refused = page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/drivers");
   await terms.getByRole("button", { name: "Save" }).click();
+  await refused;
   await expect(terms.getByText("Enter a rate with up to three decimals, for example 0.625.")).toBeVisible();
+  await expect(terms.getByLabel("Loaded mile rate ($)")).toHaveValue("0.6125");
   await terms.getByLabel("Loaded mile rate ($)").fill("0.615");
   await terms.getByRole("button", { name: "Save" }).click();
   await expect(terms).toHaveCount(0);
