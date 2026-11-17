@@ -42,6 +42,15 @@ export function etaExtension(estimates: ReadonlyMap<string, StopEstimate>): Load
         width: 98,
         align: "right",
         hideable: true,
+        // Phone card: the buffer alone, in its tone, at the end of the third line ("Queued after 2611-00016" when queued).
+        phone: "tertiary",
+        phoneCell: (l: LoadListGridRow) => {
+          const e = estimates.get(l.id);
+          if (!e) return null;
+          if (e.state === "queued") return <span className="text-muted">{queuedText(e)}</span>;
+          const b = bufferLabel(e);
+          return <span className={`num ${TONE[b.tone]}`}>{b.text}</span>;
+        },
         cell: (l: LoadListGridRow) => {
           const e = estimates.get(l.id);
           if (!e) return dash;

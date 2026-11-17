@@ -10,7 +10,7 @@ import { LoadFooter } from "@/components/loads/load-footer";
 import { LoadNotFound } from "@/components/loads/load-not-found";
 import { LoadsEmpty } from "@/components/loads/loads-empty";
 import { loadColumns } from "@/components/loads/load-columns";
-import { TopBar } from "@/components/shell/top-bar";
+import { NewRecordLink, TopBar } from "@/components/shell/top-bar";
 import { buttonClass } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { requireModule } from "@/lib/auth/guards";
@@ -113,7 +113,7 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
 
   return (
     <>
-      <TopBar title="Loads" action={newLoad ?? undefined} />
+      <TopBar title="Loads" action={canEdit ? <NewRecordLink href={withParams(PATHNAME, sp, { new: "1", edit: null })} label="New load" /> : undefined} />
       <div className="flex min-h-0 flex-1">
         <DataGrid
           tableKey="loads"

@@ -4,6 +4,7 @@ import { buttonClass } from "@/components/ui/button";
 import { cx } from "@/components/ui/cx";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Tabs } from "@/components/ui/tabs";
+import { phoneRoles } from "@/lib/grid/phone";
 import { isHidden, orderColumns } from "@/lib/grid/prefs";
 import { lastPage } from "@/lib/grid/query";
 import { emptyFilters, gridHref, hasActiveFilters } from "@/lib/grid/url-state";
@@ -23,6 +24,11 @@ const choice = <Row,>(c: ColumnDef<Row>, visible: boolean): ColumnChoice => ({ k
  * the small client islands add keyboard shortcuts, filter inputs and the columns menu.
  * Cell content must not contain links of its own: the first cell's content is the row's link.
  * `searchParams` is the raw query the caller parsed `state` from; the grid reads only `state`.
+ *
+ * On a phone (docs/mobile.md) the same table is drawn as card rows by CSS (globals.css, data-cards):
+ * each column has a phone role (ColumnDef.phone, defaults in phoneRoles) and may give a shorter
+ * phoneCell; the filters, sort, columns and export move into the Filters sheet, and the footer is
+ * Previous / Next. No second copy of the rows is rendered.
  */
 export function DataGrid<Row extends { id: string }>(p: {
   tableKey: string;
@@ -46,6 +52,9 @@ export function DataGrid<Row extends { id: string }>(p: {
   const visible = ordered.filter((c) => !isHidden(c, prefs));
   const last = lastPage(total);
   const filtered = hasActiveFilters(state);
+  const roles = phoneRoles(visible);
+  const hasSecondary = visible.some((c) => roles[c.key] === "secondary");
+  const hasTertiary = visible.some((c) => roles[c.key] === "tertiary");
 
   let body: ReactNode;
   if (total === 0) {
@@ -77,7 +86,7 @@ export function DataGrid<Row extends { id: string }>(p: {
   } else {
     body = (
       <GridKeyboard className="min-h-0 flex-1 overflow-auto">
-        <table className="num w-full table-fixed border-collapse">
+        <table data-cards="" className="num w-full table-fixed border-collapse">
           <colgroup>
             {visible.map((c) => (
               <col key={c.key} style={c.width ? { width: c.width } : undefined} />
@@ -90,11 +99,25 @@ export function DataGrid<Row extends { id: string }>(p: {
               const href = gridHref(pathname, schema, state, { id: row.id });
               return (
                 <tr key={row.id} data-row="" data-row-id={row.id} aria-selected={selected} tabIndex={-1} className="cursor-pointer focus-visible:[outline-offset:-2px]">
-                  {visible.map((c, i) => {
+                  {visible.flatMap((c, i) => {
                     const content = c.cell(row);
-                    return (
+                    // A shorter phone version beside the desktop one; each is display:none on the other side (no box on a desktop).
+                    // A phoneCell with nothing to say for this row leaves the card without the column.
+                    const phone = c.phoneCell ? c.phoneCell(row) : undefined;
+                    const role = c.phoneCell && (phone === null || phone === "" || phone === false) ? "hidden" : roles[c.key];
+                    const shown = c.phoneCell ? (
+                      <>
+                        <span className="contents max-md:hidden">{content}</span>
+                        <span className="hidden max-md:inline">{phone}</span>
+                      </>
+                    ) : (
+                      content
+                    );
+                    return [
                       <td
                         key={c.key}
+                        data-phone={role}
+                        data-align={c.align === "right" ? "right" : undefined}
                         // Plain text is cut to one line: the full text is the cell's tooltip (fix wave 1115, item 6).
                         title={typeof content === "string" && content !== "" ? content : undefined}
                         className={cx(
@@ -106,13 +129,17 @@ export function DataGrid<Row extends { id: string }>(p: {
                       >
                         {i === 0 ? (
                           <Link href={href} scroll={false} className="block overflow-hidden text-ellipsis">
-                            {content}
+                            {shown}
                           </Link>
                         ) : (
-                          content
+                          shown
                         )}
-                      </td>
-                    );
+                      </td>,
+                      // The card's line breaks before the secondary and the tertiary line: phone only, no cell on a desktop.
+                      // After the first cell, so the row's first and last cells (their :first-child / :last-child padding) stay the same.
+                      ...(i === 0 && (hasSecondary || hasTertiary) ? [<td key="phone-break-2" data-phone-break="" aria-hidden="true" className="hidden" />] : []),
+                      ...(i === 0 && hasSecondary && hasTertiary ? [<td key="phone-break-3" data-phone-break="3" aria-hidden="true" className="hidden" />] : []),
+                    ];
                   })}
                 </tr>
               );
@@ -140,7 +167,7 @@ export function DataGrid<Row extends { id: string }>(p: {
   );
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div data-grid-root="" className="flex min-h-0 min-w-0 flex-1 flex-col">
       {p.tabs && p.tabs.length > 0 ? (
         <Tabs
           label="Views"
@@ -148,7 +175,13 @@ export function DataGrid<Row extends { id: string }>(p: {
           items={p.tabs.map((t) => ({ key: t.key, label: t.label, count: t.count, href: gridHref(pathname, schema, state, { tab: t.key }) }))}
         />
       ) : null}
-      <GridFilters pathname={pathname} schema={schema} state={state} filters={p.filters ?? []}>
+      <GridFilters
+        pathname={pathname}
+        schema={schema}
+        state={state}
+        filters={p.filters ?? []}
+        sortOptions={ordered.filter((c) => c.sortable && schema.sortable.includes(c.key)).map((c) => ({ key: c.key, header: c.header }))}
+      >
         {tools}
       </GridFilters>
       {body}

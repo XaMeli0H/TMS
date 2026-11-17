@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Fragment, type ReactNode } from "react";
 import { DataGrid } from "@/components/grid/data-grid";
 import { MissingRecordPanel } from "@/components/shell/detail-panel";
-import { TopBar } from "@/components/shell/top-bar";
+import { NewRecordLink, TopBar } from "@/components/shell/top-bar";
 import { buttonClass } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { requireModule } from "@/lib/auth/guards";
@@ -116,10 +116,10 @@ export async function MasterListPage<Row extends { id: string }>(p: {
       <TopBar
         title={p.title}
         action={
-          p.extraAction || createLink ? (
+          p.extraAction || canEdit ? (
             <div className="flex items-center gap-2">
               {p.extraAction}
-              {createLink}
+              {canEdit ? <NewRecordLink href={newHref} label={p.newLabel} /> : null}
             </div>
           ) : undefined
         }

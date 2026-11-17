@@ -10,6 +10,7 @@ import { Icon } from "@/components/ui/icon";
 import { dateRangeText, emptyFilters, gridHref, hasActiveFilters } from "@/lib/grid/url-state";
 import type { FilterDef, GridSchema, GridState } from "@/lib/grid/types";
 import { FILTER_CHIP, FILTER_GHOST } from "./filter-chip";
+import { GridFiltersSheet, type SortOption } from "./grid-filters-sheet";
 
 const CHIP = FILTER_CHIP;
 const GHOST = FILTER_GHOST;
@@ -37,7 +38,7 @@ function chipText(f: FilterDef, filters: GridState["filters"]): string {
 function DateFilter({ def, range }: { def: FilterDef; range: Range | undefined }) {
   const apply = (e: { currentTarget: HTMLInputElement }) => e.currentTarget.form?.requestSubmit();
   return (
-    <span className="inline-flex items-center gap-1 text-muted">
+    <span className="inline-flex items-center gap-1 text-muted max-md:hidden">
       <span>{def.label}</span>
       <input key={`f${range?.from}`} type="date" name={`f.${def.key}.from`} aria-label={`${def.label} from`} defaultValue={range?.from ?? ""} onChange={apply} className={SMALL_FIELD} />
       <span aria-hidden="true">–</span>
@@ -51,8 +52,25 @@ function DateFilter({ def, range }: { def: FilterDef; range: Range | undefined }
  * the active filters and the tools (Columns, Export) passed as children.
  * Enum options are links, so the menu works without JavaScript; the text inputs
  * sit in a plain GET form that JavaScript upgrades to a history-friendly replace.
+ *
+ * On a phone (docs/mobile.md) the row is the search box and the Filters button; the filters, the
+ * sort (`sortOptions`: the sortable columns shown) and the tools move into the Filters sheet.
  */
-export function GridFilters({ pathname, schema, state, filters, children }: { pathname: string; schema: GridSchema; state: GridState; filters: FilterDef[]; children?: ReactNode }) {
+export function GridFilters({
+  pathname,
+  schema,
+  state,
+  filters,
+  sortOptions = [],
+  children,
+}: {
+  pathname: string;
+  schema: GridSchema;
+  state: GridState;
+  filters: FilterDef[];
+  sortOptions?: SortOption[];
+  children?: ReactNode;
+}) {
   const router = useRouter();
   const replace = (patch: Partial<GridState>) => router.replace(gridHref(pathname, schema, state, patch), { scroll: false });
   const d = schema.defaultSort;
@@ -84,15 +102,15 @@ export function GridFilters({ pathname, schema, state, filters, children }: { pa
   };
 
   return (
-    <div className="flex flex-wrap items-center gap-2 px-[18px] py-2.5">
-      <form action={pathname} method="get" role="search" onSubmit={onSubmit} className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2 px-[18px] py-2.5 max-md:flex-nowrap max-md:px-4">
+      <form action={pathname} method="get" role="search" onSubmit={onSubmit} className="flex flex-wrap items-center gap-2 max-md:min-w-0 max-md:flex-1">
         {state.tab && state.tab !== schema.defaultTab ? <input type="hidden" name="tab" value={state.tab} /> : null}
         {state.sort && !isDefaultSort ? <input type="hidden" name="sort" value={`${state.sort.dir === "desc" ? "-" : ""}${state.sort.key}`} /> : null}
         {Object.entries(state.filters.enums).map(([key, values]) => (
           <input key={key} type="hidden" name={`f.${key}`} value={values.join(",")} />
         ))}
-        <span className="relative">
-          <Icon name="search" className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-muted" />
+        <span className="relative max-md:min-w-0 max-md:flex-1">
+          <Icon name="search" className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-muted max-md:left-3" />
           <input
             key={`q${state.q}`}
             type="search"
@@ -102,8 +120,9 @@ export function GridFilters({ pathname, schema, state, filters, children }: { pa
             placeholder={schema.searchPlaceholder ?? "Search"}
             defaultValue={state.q}
             maxLength={100}
+            enterKeyHint="search"
             onBlur={submitOnBlur}
-            className={cx(SMALL_FIELD, schema.searchPlaceholder ? "w-52! pl-8" : "w-48! pl-8")}
+            className={cx(SMALL_FIELD, schema.searchPlaceholder ? "w-52! pl-8" : "w-48! pl-8", "max-md:w-full! max-md:pl-9")}
           />
         </span>
         {filters
@@ -118,7 +137,7 @@ export function GridFilters({ pathname, schema, state, filters, children }: { pa
               defaultValue={state.filters.texts[f.key] ?? ""}
               maxLength={100}
               onBlur={submitOnBlur}
-              className={cx(SMALL_FIELD, "w-36!")}
+              className={cx(SMALL_FIELD, "w-36!", "max-md:hidden")}
             />
           ))}
         {filters
@@ -130,12 +149,16 @@ export function GridFilters({ pathname, schema, state, filters, children }: { pa
           Apply
         </button>
       </form>
+      <GridFiltersSheet pathname={pathname} schema={schema} state={state} filters={filters} sortOptions={sortOptions} onSubmit={onSubmit}>
+        {children}
+      </GridFiltersSheet>
 
       {filters.map((f) => {
         if (f.type === "enum") {
           const chosen = state.filters.enums[f.key] ?? [];
           return (
-            <Menu key={f.key} label={`${f.label} filter`} placement="down" trigger={<span className={cx(chosen.length ? CHIP : GHOST)}>{f.label}<Icon name="chevron-down" className="size-3" /></span>}>
+            <div key={f.key} className="contents max-md:hidden">
+            <Menu label={`${f.label} filter`} placement="down" trigger={<span className={cx(chosen.length ? CHIP : GHOST)}>{f.label}<Icon name="chevron-down" className="size-3" /></span>}>
               {f.options.map((o) => {
                 const on = chosen.includes(o.value);
                 const values = on ? chosen.filter((v) => v !== o.value) : [...chosen, o.value];
@@ -157,13 +180,14 @@ export function GridFilters({ pathname, schema, state, filters, children }: { pa
                 );
               })}
             </Menu>
+            </div>
           );
         }
         return null;
       })}
 
       {active.map((f) => (
-        <span key={f.key} className={CHIP}>
+        <span key={f.key} className={cx(CHIP, "max-md:hidden")}>
           <span>
             {f.label}: <b className="font-semibold">{chipText(f, state.filters)}</b>
           </span>
@@ -173,7 +197,7 @@ export function GridFilters({ pathname, schema, state, filters, children }: { pa
         </span>
       ))}
       {state.q ? (
-        <span className={CHIP}>
+        <span className={cx(CHIP, "max-md:hidden")}>
           <span>
             Search: <b className="font-semibold">{state.q}</b>
           </span>
@@ -183,12 +207,12 @@ export function GridFilters({ pathname, schema, state, filters, children }: { pa
         </span>
       ) : null}
       {hasActiveFilters(state) ? (
-        <Link href={gridHref(pathname, schema, state, { filters: emptyFilters(), q: "" })} scroll={false} className="rounded-small px-1 text-muted underline hover:text-text">
+        <Link href={gridHref(pathname, schema, state, { filters: emptyFilters(), q: "" })} scroll={false} className="rounded-small px-1 text-muted underline hover:text-text max-md:hidden">
           Clear all
         </Link>
       ) : null}
 
-      <div className="ml-auto flex items-center gap-3.5 text-muted">{children}</div>
+      <div className="ml-auto flex items-center gap-3.5 text-muted max-md:hidden">{children}</div>
     </div>
   );
 }
