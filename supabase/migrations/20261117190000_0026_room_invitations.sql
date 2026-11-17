@@ -1,0 +1,590 @@
+-- 0026. Room invitations: an account that already exists joins another room
+-- only when it accepts, and nothing about it changes on the way (owner's
+-- decision of 2026-11-17; docs/deployment.md, sections 2, 3b and 9).
+--
+-- Before this migration a room admin who typed the address of an account in
+-- ANOTHER room got a refusal that said so, which let any room admin probe
+-- which addresses belong to other companies; the only way in was the platform
+-- admin's takeover (0001c, invite_issue: password reset, sessions ended,
+-- account locked). Now the inviting admin sees one outcome for every address
+-- that is not already on the team, and the server decides behind it:
+--
+--   * no account at the address: today's flow (0001c), unchanged;
+--   * an existing account: a row HERE, in room_invitations, and an email with
+--     a one-time acceptance link. The row grants nothing: it is not a
+--     membership, so no RLS helper, view or lookup that reads
+--     organization_members (member_org_ids, module_org_ids, edit_org_ids,
+--     invite_account_state, team_auth_directory, the session loader, …) ever
+--     sees it. Following the link needs a session of THAT account; Join
+--     (room_invitation_accept) writes the membership, with the rights granted
+--     at invite time, and an audit row in the room; Decline marks the row
+--     declined. Neither touches the account's password, sessions, profile or
+--     other memberships.
+--
+-- Why a table of its own and not a pending flag on organization_members: the
+-- membership table is read by every RLS helper and by the session; a pending
+-- flag there would have to be excluded in each of them, now and in every
+-- later migration. A separate table with no client access cannot leak by
+-- omission. The team screen merges both sources into one list (the invitation
+-- row's id becomes the membership's id on Join, so the row keeps its id and
+-- place), and the team actions accept either id.
+--
+-- What the room's admins may learn: nothing that differs from a new account's
+-- invite. The row shows as Invited with the name the inviter typed (never the
+-- account's own profile name) and no last sign-in; a decline is not shown (a
+-- new invitee cannot decline, so a "Declined" row would reveal that the
+-- account existed): the row stays Invited, as an unused link does. An
+-- un-accepted owner invitation counts as a live owner for the last-owner rule
+-- (guard_last_owner is replaced below), as an un-enrolled owner member does.
+--
+-- When nothing is sent (the server still answers the inviter exactly as if it
+-- had been): the account is a platform administrator's; it is banned (other
+-- than by its own unfinished first invite, which it can still finish); the
+-- address is no longer the account's Auth email; the account already has
+-- p_open_cap open invitations (across all rooms); this invitation was issued
+-- p_daily_cap times in the last day; no account can be bound to the address.
+--
+-- Links: 32 random bytes, only the sha256 stored, valid for the invite
+-- lifetime (src/lib/team/link-timing.ts, LINK_MAX_AGE_S, passed in), used once
+-- (Join or Decline spends it; the hash stays so a second use is answered
+-- "already used", and a new link replaces it). Never returned by any function
+-- here. Lock order everywhere: the per-account advisory lock, the auth.users
+-- row, then the invitation, then the membership. Everything is for the
+-- service key only; anon and authenticated get nothing on the table or the
+-- functions.
+
+begin;
+
+do $$ begin
+  if to_regclass('public.invite_claims') is null or to_regprocedure('public.guard_last_owner()') is null then
+    raise exception '0026: 0001 and 0001c must be applied first';
+  end if;
+  if (select c.relrowsecurity from pg_class c where c.oid = 'auth.users'::regclass)
+     and not (select r.rolbypassrls from pg_roles r where r.rolname = current_user) then
+    raise exception '0026: RLS on auth.users would hide users from %', current_user;
+  end if;
+end $$;
+
+-- ── room_invitations ──────────────────────────────────────────────────────
+
+-- no client access: pending invitations of existing accounts and their link
+-- hashes; service role only (src/lib/platform/invitation-core.ts).
+create table public.room_invitations (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations (id) on delete cascade,
+  -- The address the inviter typed, normalised.
+  email text not null check (email = lower(btrim(email)) and length(email) between 3 and 254),
+  -- The account at that address; null while none can be bound (nothing is sent then).
+  user_id uuid references auth.users (id) on delete cascade,
+  -- What the room shows until Join: the name the inviter typed.
+  full_name text not null check (length(btrim(full_name)) between 1 and 120),
+  title text check (title is null or length(title) between 1 and 80),
+  is_owner boolean not null default false,
+  is_active boolean not null default true,
+  module_access jsonb not null default '{}'::jsonb,
+  -- The inviter's name at invite time, for the acceptance page.
+  inviter_name text not null default '' check (length(inviter_name) <= 120),
+  created_by uuid references auth.users (id) on delete set null,
+  -- sha256 (hex) of the current link token; spent once status leaves 'pending'.
+  link_hash text unique check (link_hash ~ '^[0-9a-f]{64}$'),
+  link_issued_at timestamptz,
+  -- Links issued in the current one-day window (p_daily_cap).
+  send_count integer not null default 0 check (send_count >= 0),
+  send_window_start timestamptz,
+  status text not null default 'pending' check (status in ('pending', 'accepted', 'declined')),
+  decided_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (organization_id, email),
+  constraint room_invitations_module_access_shape check (
+    jsonb_typeof(module_access) = 'object'
+    and not jsonb_path_exists(module_access, 'strict $.* ? (@.type() != "string" || (@ != "view" && @ != "edit"))')
+  ),
+  constraint room_invitations_link check (link_hash is null or (user_id is not null and link_issued_at is not null)),
+  constraint room_invitations_decided check ((status = 'pending') = (decided_at is null))
+);
+
+-- One invitation per account and room.
+create unique index room_invitations_org_user_idx on public.room_invitations (organization_id, user_id) where user_id is not null;
+create index room_invitations_user_idx on public.room_invitations (user_id) where user_id is not null;
+
+-- The row's version moves only with what the room's admins set (as a
+-- membership's does): a new link, a decline or a Join leaves it alone, so the
+-- version a form carries never reveals a change the room did not make.
+create trigger room_invitations_set_updated_at
+  before update of full_name, title, is_owner, is_active, module_access on public.room_invitations
+  for each row execute function public.set_updated_at();
+create trigger room_invitations_prevent_org_change
+  before update on public.room_invitations
+  for each row execute function public.prevent_org_change();
+
+alter table public.room_invitations enable row level security;
+
+-- Deny-all for signed-in users: there is no permissive policy and no table
+-- privilege; the policy states the decision for a table with organization_id.
+create policy "room_invitations no client access" on public.room_invitations
+  as restrictive for all to authenticated
+  using (false) with check (false);
+
+revoke all on table public.room_invitations from public, anon, authenticated;
+grant select, insert, update, delete on table public.room_invitations to service_role;
+
+-- ── the last-owner rule counts un-accepted owner invitations ───────────────
+
+-- Live owners of p_org: active owner members, plus active owner invitations
+-- not yet accepted whose account is not a member of the room (an un-accepted
+-- owner invitation stands where an un-enrolled owner member would). The
+-- exceptions leave out the row being changed.
+create or replace function public.room_live_owner_count(p_org uuid, p_except_member uuid, p_except_invitation uuid)
+returns integer
+language sql stable security definer set search_path = '' as $$
+  select (select count(*) from public.organization_members m
+           where m.organization_id = p_org and m.is_owner and m.is_active and m.id is distinct from p_except_member)::integer
+       + (select count(*) from public.room_invitations i
+           where i.organization_id = p_org and i.is_owner and i.is_active and i.status <> 'accepted'
+             and i.id is distinct from p_except_invitation
+             and not exists (select 1 from public.organization_members x where x.organization_id = p_org and x.user_id = i.user_id))::integer;
+$$;
+
+-- 0001's rule, with the invitations counted (the rest is unchanged: the room
+-- row is locked FOR NO KEY UPDATE first, a delete cascading from the room passes).
+create or replace function public.guard_last_owner()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  if not (old.is_owner and old.is_active) then
+    return coalesce(new, old);
+  end if;
+  if tg_op = 'UPDATE' and new.is_owner and new.is_active then
+    return new;
+  end if;
+  perform 1 from public.organizations o where o.id = old.organization_id for no key update;
+  if not found then
+    return coalesce(new, old);
+  end if;
+  if public.room_live_owner_count(old.organization_id, old.id, null) = 0 then
+    raise exception 'last_owner' using errcode = '23514';
+  end if;
+  return coalesce(new, old);
+end;
+$$;
+
+-- ── internal: may this account receive an invitation link now? ─────────────
+-- 'deliver', or why not ('no_account', 'platform_admin', 'banned', 'address',
+-- 'member', 'open_cap'). The caller holds the account's advisory lock and its
+-- row lock. src/lib/team/invitation-policy.ts (invitationDelivery) states the
+-- same rule for the tests.
+create or replace function public.room_invitation_delivery(p_user_id uuid, p_email text, p_org uuid, p_except uuid, p_max_age_s integer, p_open_cap integer)
+returns text
+language plpgsql volatile security definer set search_path = '' as $$
+declare
+  u auth.users%rowtype;
+  v_open integer;
+begin
+  select * into u from auth.users x where x.id = p_user_id;
+  if not found or u.deleted_at is not null or u.is_sso_user then
+    return 'no_account';
+  end if;
+  if exists (select 1 from public.platform_admins pa where pa.user_id = u.id) then
+    return 'platform_admin';
+  end if;
+  -- Banned, unless by its own unfinished first invite (it can finish that and then accept).
+  if u.banned_until is not null and u.banned_until > now()
+     and not exists (select 1 from public.invite_claims c where c.user_id = u.id and c.enrolled_at is null) then
+    return 'banned';
+  end if;
+  if lower(u.email) is distinct from p_email then
+    return 'address';
+  end if;
+  if exists (select 1 from public.organization_members m where m.organization_id = p_org and m.user_id = u.id) then
+    return 'member';
+  end if;
+  select count(*) into v_open from public.room_invitations i
+   where i.user_id = u.id and i.status = 'pending' and i.is_active and i.link_hash is not null
+     and i.id is distinct from p_except
+     and clock_timestamp() - i.link_issued_at <= make_interval(secs => p_max_age_s);
+  if v_open >= p_open_cap then
+    return 'open_cap';
+  end if;
+  return 'deliver';
+end;
+$$;
+
+-- ── create ────────────────────────────────────────────────────────────────
+-- Records an invitation of p_email into p_org for account p_user_id (null when
+-- none could be bound). The server decided the address is not a new account
+-- and checked the inviter's rights and grant ceiling. Raises already_member
+-- (the room has a membership of the account or of an account with this
+-- address, or an invitation for this address or account), forbidden (the
+-- room is archived), invalid_input. Returns the invitation's id.
+create or replace function public.room_invitation_create(
+  p_org uuid, p_email text, p_user_id uuid, p_by uuid, p_full_name text, p_title text,
+  p_is_owner boolean, p_module_access jsonb, p_inviter_name text
+)
+returns uuid
+language plpgsql volatile security definer set search_path = '' as $$
+declare
+  v_email text := lower(btrim(coalesce(p_email, '')));
+  v_id uuid;
+begin
+  if p_org is null or length(v_email) not between 3 and 254 or p_full_name is null or p_is_owner is null or p_module_access is null then
+    raise exception 'invalid_input' using errcode = '22023';
+  end if;
+  if not exists (select 1 from public.organizations o where o.id = p_org and o.archived_at is null) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  -- The inviter: a platform admin, or an active owner or admin:edit member of the room (the server's guard, again).
+  if not exists (select 1 from public.platform_admins pa where pa.user_id = p_by)
+     and not exists (select 1 from public.organization_members m where m.organization_id = p_org and m.user_id = p_by and m.is_active
+                       and (m.is_owner or (m.module_access ->> 'admin') = 'edit')) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  if p_user_id is not null then
+    perform pg_advisory_xact_lock(hashtextextended('room-invitation:' || p_user_id::text, 0));
+    perform 1 from auth.users u where u.id = p_user_id for share;
+    if exists (select 1 from public.organization_members m where m.organization_id = p_org and m.user_id = p_user_id) then
+      raise exception 'already_member' using errcode = '23505';
+    end if;
+  end if;
+  if exists (select 1 from public.organization_members m join auth.users u on u.id = m.user_id
+              where m.organization_id = p_org and lower(u.email) = v_email) then
+    raise exception 'already_member' using errcode = '23505';
+  end if;
+  begin
+    insert into public.room_invitations (organization_id, email, user_id, full_name, title, is_owner, module_access, inviter_name, created_by)
+    values (p_org, v_email, p_user_id, btrim(p_full_name), p_title, p_is_owner, p_module_access, left(coalesce(p_inviter_name, ''), 120), p_by)
+    returning id into v_id;
+  exception when unique_violation then
+    raise exception 'already_member' using errcode = '23505';
+  end;
+  return v_id;
+end;
+$$;
+
+-- ── link ──────────────────────────────────────────────────────────────────
+-- A new link for invitation p_id of p_org: 'issued' (the hash is stored and
+-- the server emails the link), 'suppressed' (nothing stored or sent; the
+-- invitation and any earlier link stay as they were; the server answers as
+-- for 'issued'), 'inactive' (the row is deactivated: member_inactive, as for
+-- a member), 'not_found'. Binds an unbound invitation to the account that now
+-- holds its address. Re-opens a declined invitation (the room asked again;
+-- the room never learned of the decline).
+create or replace function public.room_invitation_link(p_org uuid, p_id uuid, p_link_hash text, p_max_age_s integer, p_open_cap integer, p_daily_cap integer)
+returns text
+language plpgsql volatile security definer set search_path = '' as $$
+declare
+  i public.room_invitations%rowtype;
+  v_email text;
+  v_user uuid;
+  v_verdict text;
+  v_fresh boolean;
+begin
+  if p_org is null or p_id is null or p_link_hash is null or p_link_hash !~ '^[0-9a-f]{64}$'
+     or coalesce(p_max_age_s, 0) <= 0 or coalesce(p_open_cap, 0) < 1 or coalesce(p_daily_cap, 0) < 1 then
+    raise exception 'invalid_input' using errcode = '22023';
+  end if;
+  select x.user_id, x.email into v_user, v_email from public.room_invitations x where x.id = p_id and x.organization_id = p_org;
+  if v_email is null then
+    return 'not_found';
+  end if;
+  if v_user is null then
+    select u.id into v_user from auth.users u
+     where lower(u.email) = v_email and not u.is_sso_user and u.deleted_at is null
+     order by u.created_at, u.id limit 1;
+  end if;
+  if v_user is not null then
+    perform pg_advisory_xact_lock(hashtextextended('room-invitation:' || v_user::text, 0));
+    perform 1 from auth.users u where u.id = v_user for share;
+  end if;
+  select * into i from public.room_invitations x where x.id = p_id and x.organization_id = p_org for update;
+  if not found then
+    return 'not_found';
+  end if;
+  if not i.is_active then
+    return 'inactive';
+  end if;
+  if v_user is null or (i.user_id is not null and i.user_id <> v_user) then
+    return 'suppressed';
+  end if;
+  if i.user_id is null and exists (select 1 from public.room_invitations x where x.organization_id = p_org and x.user_id = v_user) then
+    return 'suppressed';
+  end if;
+  v_verdict := public.room_invitation_delivery(v_user, i.email, p_org, i.id, p_max_age_s, p_open_cap);
+  if v_verdict <> 'deliver' then
+    return 'suppressed';
+  end if;
+  v_fresh := i.send_window_start is null or clock_timestamp() - i.send_window_start > interval '1 day';
+  if not v_fresh and i.send_count >= p_daily_cap then
+    return 'suppressed';
+  end if;
+  update public.room_invitations x
+     set user_id = v_user,
+         link_hash = p_link_hash,
+         link_issued_at = clock_timestamp(),
+         status = 'pending',
+         decided_at = null,
+         send_count = case when v_fresh then 1 else x.send_count + 1 end,
+         send_window_start = case when v_fresh then clock_timestamp() else x.send_window_start end
+   where x.id = i.id;
+  return 'issued';
+end;
+$$;
+
+-- ── what the link's page may show ─────────────────────────────────────────
+-- A plain read: the invitation behind a link hash, for the acceptance page.
+-- state: 'open', 'used' (accepted or declined), 'void' (deactivated, or the
+-- room archived), 'expired'. No row: not an invitation link.
+create or replace function public.room_invitation_by_link(p_link_hash text, p_max_age_s integer)
+returns table (invitation_id uuid, user_id uuid, room_name text, inviter_name text, state text)
+language sql volatile security definer set search_path = '' as $$
+  select i.id, i.user_id, o.name, i.inviter_name,
+         case
+           when i.status <> 'pending' then 'used'
+           when not i.is_active or o.archived_at is not null then 'void'
+           when clock_timestamp() - i.link_issued_at > make_interval(secs => p_max_age_s) then 'expired'
+           else 'open'
+         end
+    from public.room_invitations i
+    join public.organizations o on o.id = i.organization_id
+   where p_link_hash ~ '^[0-9a-f]{64}$' and i.link_hash = p_link_hash;
+$$;
+
+-- ── Join and Decline ──────────────────────────────────────────────────────
+-- The person behind a session (p_user_id, from the server's verified session)
+-- answers the invitation of a link. Lock order: the account's advisory lock,
+-- its auth.users row (share: nothing on it changes), the invitation, the
+-- membership.
+
+-- Join: 'joined' (with the room and the membership id), 'wrong_account',
+-- 'invalid' (unknown, used, deactivated, room archived, address changed,
+-- platform admin), 'expired', 'not_ready' (the account has not finished its
+-- own first invite: it sets its password first). Writes the membership with
+-- the rights granted at invite time (an existing membership of the room is
+-- kept as it is) and the audit row member.joined in the room.
+create or replace function public.room_invitation_accept(p_link_hash text, p_user_id uuid, p_max_age_s integer)
+returns table (status text, organization_id uuid, member_id uuid)
+language plpgsql volatile security definer set search_path = '' as $$
+declare
+  i public.room_invitations%rowtype;
+  u auth.users%rowtype;
+  v_user uuid;
+  v_member uuid;
+  v_created boolean := false;
+begin
+  if p_link_hash is null or p_link_hash !~ '^[0-9a-f]{64}$' or p_user_id is null or coalesce(p_max_age_s, 0) <= 0 then
+    return query select 'invalid'::text, null::uuid, null::uuid; return;
+  end if;
+  select x.user_id into v_user from public.room_invitations x where x.link_hash = p_link_hash;
+  if v_user is null then
+    return query select 'invalid'::text, null::uuid, null::uuid; return;
+  end if;
+  if v_user <> p_user_id then
+    return query select 'wrong_account'::text, null::uuid, null::uuid; return;
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended('room-invitation:' || v_user::text, 0));
+  select * into u from auth.users x where x.id = v_user for share;
+  select * into i from public.room_invitations x where x.link_hash = p_link_hash and x.user_id = v_user for update;
+  if not found or u.id is null or u.deleted_at is not null or i.status <> 'pending' or not i.is_active then
+    return query select 'invalid'::text, null::uuid, null::uuid; return;
+  end if;
+  if clock_timestamp() - i.link_issued_at > make_interval(secs => p_max_age_s) then
+    return query select 'expired'::text, null::uuid, null::uuid; return;
+  end if;
+  if not exists (select 1 from public.organizations o where o.id = i.organization_id and o.archived_at is null)
+     or lower(u.email) is distinct from i.email
+     or exists (select 1 from public.platform_admins pa where pa.user_id = u.id)
+     or (u.banned_until is not null and u.banned_until > now()) then
+    return query select 'invalid'::text, null::uuid, null::uuid; return;
+  end if;
+  if exists (select 1 from public.invite_claims c where c.user_id = u.id and c.enrolled_at is null) then
+    return query select 'not_ready'::text, null::uuid, null::uuid; return;
+  end if;
+
+  select m.id into v_member from public.organization_members m
+   where m.organization_id = i.organization_id and m.user_id = v_user for update;
+  if v_member is null then
+    -- The invitation's id and creation time: the row keeps its id and its place on the team screen.
+    insert into public.organization_members (id, organization_id, user_id, is_owner, is_active, title, module_access, created_at)
+    values (i.id, i.organization_id, v_user, i.is_owner, true, i.title, i.module_access, i.created_at)
+    returning id into v_member;
+    v_created := true;
+  end if;
+  update public.room_invitations x set status = 'accepted', decided_at = clock_timestamp() where x.id = i.id;
+  insert into public.audit_log (organization_id, entity_type, entity_id, action, actor_id, payload)
+  values (i.organization_id, 'member', v_member, 'member.joined', v_user,
+          jsonb_build_object('membership', case when v_created then 'created' else 'kept' end));
+  return query select 'joined'::text, i.organization_id, v_member;
+end;
+$$;
+
+-- Decline: 'declined', 'wrong_account', 'invalid', 'expired'. Only the
+-- invitation's state changes; nothing is written where the room can read it.
+create or replace function public.room_invitation_decline(p_link_hash text, p_user_id uuid, p_max_age_s integer)
+returns text
+language plpgsql volatile security definer set search_path = '' as $$
+declare
+  i public.room_invitations%rowtype;
+  v_user uuid;
+begin
+  if p_link_hash is null or p_link_hash !~ '^[0-9a-f]{64}$' or p_user_id is null or coalesce(p_max_age_s, 0) <= 0 then
+    return 'invalid';
+  end if;
+  select x.user_id into v_user from public.room_invitations x where x.link_hash = p_link_hash;
+  if v_user is null then
+    return 'invalid';
+  end if;
+  if v_user <> p_user_id then
+    return 'wrong_account';
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended('room-invitation:' || v_user::text, 0));
+  perform 1 from auth.users x where x.id = v_user for share;
+  select * into i from public.room_invitations x where x.link_hash = p_link_hash and x.user_id = v_user for update;
+  if not found or i.status <> 'pending' or not i.is_active then
+    return 'invalid';
+  end if;
+  if clock_timestamp() - i.link_issued_at > make_interval(secs => p_max_age_s) then
+    return 'expired';
+  end if;
+  update public.room_invitations x set status = 'declined', decided_at = clock_timestamp() where x.id = i.id;
+  return 'declined';
+end;
+$$;
+
+-- ── the room's admins change an invitation like a member ───────────────────
+-- Title, rights, owner flag and active state of invitation p_id of p_org (the
+-- full new state; the server computed it under its own rules: grant ceiling,
+-- owner flag, self). Re-checked here, as member_deactivate does for members:
+-- the room is live; p_by is a platform admin or an active owner or admin:edit
+-- member; an owner's row (before or after) is changed only by an owner or a
+-- platform admin; the version is p_expected_updated_at; the room keeps a live
+-- owner. Deactivation voids the link. Raises invalid_input, forbidden,
+-- not_found, stale_record, owner_only, last_owner. Returns whether a link
+-- was voided and the row's new version.
+create or replace function public.room_invitation_update(
+  p_org uuid, p_id uuid, p_expected_updated_at timestamptz, p_by uuid,
+  p_is_owner boolean, p_is_active boolean, p_title text, p_module_access jsonb
+)
+returns table (link_voided boolean, updated_at timestamptz)
+language plpgsql volatile security definer set search_path = '' as $$
+declare
+  a public.organization_members%rowtype;
+  i public.room_invitations%rowtype;
+  v_platform boolean;
+  v_user uuid;
+  v_voided boolean := false;
+  v_version timestamptz;
+begin
+  if p_org is null or p_id is null or p_expected_updated_at is null or p_by is null
+     or p_is_owner is null or p_is_active is null or p_module_access is null then
+    raise exception 'invalid_input' using errcode = '22023';
+  end if;
+  if not exists (select 1 from public.organizations o where o.id = p_org and o.archived_at is null) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  v_platform := exists (select 1 from public.platform_admins pa where pa.user_id = p_by);
+  select * into a from public.organization_members x where x.organization_id = p_org and x.user_id = p_by and x.is_active;
+  if not v_platform and not coalesce(a.id is not null and (a.is_owner or (a.module_access ->> 'admin') = 'edit'), false) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+
+  select x.user_id into v_user from public.room_invitations x where x.id = p_id and x.organization_id = p_org;
+  if v_user is not null then
+    perform pg_advisory_xact_lock(hashtextextended('room-invitation:' || v_user::text, 0));
+    perform 1 from auth.users u where u.id = v_user for share;
+  end if;
+  -- The room row first (as guard_last_owner does), so two owner removals queue.
+  perform 1 from public.organizations o where o.id = p_org for no key update;
+  select * into i from public.room_invitations x where x.id = p_id and x.organization_id = p_org and x.status <> 'accepted' for update;
+  if not found then
+    raise exception 'not_found' using errcode = 'P0002';
+  end if;
+  if i.updated_at <> p_expected_updated_at then
+    raise exception 'stale_record' using errcode = 'P0001';
+  end if;
+  if (i.is_owner or p_is_owner) and not v_platform and not coalesce(a.is_owner, false) then
+    raise exception 'owner_only' using errcode = '42501';
+  end if;
+  if i.is_owner and i.is_active and not (p_is_owner and p_is_active)
+     and public.room_live_owner_count(p_org, null, i.id) = 0 then
+    raise exception 'last_owner' using errcode = '23514';
+  end if;
+
+  if i.is_active and not p_is_active then
+    v_voided := i.link_hash is not null and i.status = 'pending';
+  end if;
+  update public.room_invitations x
+     set is_owner = p_is_owner,
+         is_active = p_is_active,
+         title = p_title,
+         module_access = p_module_access,
+         link_hash = case when v_voided then null else x.link_hash end,
+         link_issued_at = case when v_voided then null else x.link_issued_at end
+   where x.id = i.id
+  returning x.updated_at into v_version;
+  return query select v_voided, v_version;
+end;
+$$;
+
+revoke all on function public.guard_last_owner() from public, anon, authenticated;
+revoke all on function public.room_live_owner_count(uuid, uuid, uuid) from public, anon, authenticated;
+revoke all on function public.room_invitation_delivery(uuid, text, uuid, uuid, integer, integer) from public, anon, authenticated, service_role;
+revoke all on function public.room_invitation_create(uuid, text, uuid, uuid, text, text, boolean, jsonb, text) from public, anon, authenticated;
+revoke all on function public.room_invitation_link(uuid, uuid, text, integer, integer, integer) from public, anon, authenticated;
+revoke all on function public.room_invitation_by_link(text, integer) from public, anon, authenticated;
+revoke all on function public.room_invitation_accept(text, uuid, integer) from public, anon, authenticated;
+revoke all on function public.room_invitation_decline(text, uuid, integer) from public, anon, authenticated;
+revoke all on function public.room_invitation_update(uuid, uuid, timestamptz, uuid, boolean, boolean, text, jsonb) from public, anon, authenticated;
+grant execute on function public.room_live_owner_count(uuid, uuid, uuid) to service_role;
+grant execute on function public.room_invitation_create(uuid, text, uuid, uuid, text, text, boolean, jsonb, text) to service_role;
+grant execute on function public.room_invitation_link(uuid, uuid, text, integer, integer, integer) to service_role;
+grant execute on function public.room_invitation_by_link(text, integer) to service_role;
+grant execute on function public.room_invitation_accept(text, uuid, integer) to service_role;
+grant execute on function public.room_invitation_decline(text, uuid, integer) to service_role;
+grant execute on function public.room_invitation_update(uuid, uuid, timestamptz, uuid, boolean, boolean, text, jsonb) to service_role;
+
+-- ── Self-test ─────────────────────────────────────────────────────────────
+-- Every function here: security definer, search_path = '', no client may
+-- execute it; the server may run the ones it calls; clients have nothing on
+-- the table; guard_last_owner is still the definer it was.
+do $$
+declare
+  f text;
+  r text;
+begin
+  foreach f in array array[
+    'public.room_live_owner_count(uuid, uuid, uuid)', 'public.guard_last_owner()',
+    'public.room_invitation_delivery(uuid, text, uuid, uuid, integer, integer)',
+    'public.room_invitation_create(uuid, text, uuid, uuid, text, text, boolean, jsonb, text)',
+    'public.room_invitation_link(uuid, uuid, text, integer, integer, integer)',
+    'public.room_invitation_by_link(text, integer)', 'public.room_invitation_accept(text, uuid, integer)',
+    'public.room_invitation_decline(text, uuid, integer)',
+    'public.room_invitation_update(uuid, uuid, timestamptz, uuid, boolean, boolean, text, jsonb)'] loop
+    if not exists (select 1 from pg_proc p where p.oid = f::regprocedure and p.prosecdef and p.proconfig @> array['search_path=""']) then
+      raise exception '0026: % must be security definer with search_path = ''''', f;
+    end if;
+    if has_function_privilege('anon', f, 'execute') or has_function_privilege('authenticated', f, 'execute') then
+      raise exception '0026: a client may execute %', f;
+    end if;
+  end loop;
+  foreach f in array array[
+    'public.room_live_owner_count(uuid, uuid, uuid)', 'public.room_invitation_create(uuid, text, uuid, uuid, text, text, boolean, jsonb, text)',
+    'public.room_invitation_link(uuid, uuid, text, integer, integer, integer)', 'public.room_invitation_by_link(text, integer)',
+    'public.room_invitation_accept(text, uuid, integer)', 'public.room_invitation_decline(text, uuid, integer)',
+    'public.room_invitation_update(uuid, uuid, timestamptz, uuid, boolean, boolean, text, jsonb)'] loop
+    if not has_function_privilege('service_role', f, 'execute') then
+      raise exception '0026: the server cannot execute %', f;
+    end if;
+  end loop;
+  if has_function_privilege('service_role', 'public.room_invitation_delivery(uuid, text, uuid, uuid, integer, integer)', 'execute') then
+    raise exception '0026: room_invitation_delivery is internal';
+  end if;
+  foreach r in array array['anon', 'authenticated'] loop
+    if has_table_privilege(r, 'public.room_invitations', 'select,insert,update,delete,truncate,references,trigger') then
+      raise exception '0026: % has a privilege on room_invitations', r;
+    end if;
+  end loop;
+  if not (select c.relrowsecurity from pg_class c where c.oid = 'public.room_invitations'::regclass) then
+    raise exception '0026: RLS is off on room_invitations';
+  end if;
+end $$;
+
+commit;
