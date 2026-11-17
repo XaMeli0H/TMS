@@ -18,7 +18,8 @@ export function eventTitle(e: LoadEventView): string {
  * trip, both stop times; otherwise `tz`, the reader's display zone: their
  * own zone, else the room's), with who recorded it as the view
  * names them; "recorded …" when it was entered more than 5 minutes later;
- * then the note. With `zoneLabels` (the card shows more than one zone) every
+ * "(time confirmed)" after a too-fast step whose time was confirmed (decision
+ * 12); then the note. With `zoneLabels` (the card shows more than one zone) every
  * time carries its zone's short name.
  */
 export function LoadHistory({ events, stops, tz, zoneLabels = false }: { events: LoadEventView[]; stops: LoadStopView[]; tz: string; zoneLabels?: boolean }) {
@@ -36,6 +37,7 @@ export function LoadHistory({ events, stops, tz, zoneLabels = false }: { events:
               <span className="num text-muted">
                 {` · ${meta}`}
                 {isRecordedLate(e.occurred_at, e.recorded_at) ? ` · recorded ${formatDayTime(e.recorded_at, z, undefined, opts)}` : null}
+                {e.time_confirmed === true ? " (time confirmed)" : null}
               </span>
               {e.note ? <span className="block whitespace-pre-wrap break-words text-secondary text-text2">{e.note}</span> : null}
             </li>

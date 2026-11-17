@@ -336,6 +336,8 @@ export type LoadStatusEvent = {
   source: LoadEventSource;
   note: string | null;
   created_at: string;
+  /** Decision 12 (0027): true when the step was too fast for its leg and its time was confirmed; null otherwise. Optional: fixtures written before it. */
+  time_confirmed?: boolean | null;
 };
 
 /** Written only by document_add, upload_link_add_document, document_review and document_archive (0008 section 10). */

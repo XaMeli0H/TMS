@@ -7,6 +7,7 @@
 // arrived_at, "depart" its departed_at; after a departure the next stop decides
 // (pickup → en route to shipper, delivery → en route to receiver, none →
 // delivered). Telematics never moves a status or stamps a stop (spec 10а.3).
+import { greatCircleMiles, isLatLng } from "@/lib/dispatch/distance";
 import type { BillingStatus, LoadStatus, StopType } from "@/types/database";
 
 export interface MachineStop {
@@ -279,6 +280,58 @@ export function advance(
     load: { ...l, status: step.to, delivered_at: step.to === "delivered" ? stored : l.delivered_at, entered_at: TRIP_STATUSES.includes(step.to) ? stored : null, stops },
     step,
   };
+}
+
+// ── Decision 12 (2026-11-17): a step faster than a truck can drive is asked, not refused ──
+
+/** A leg shorter than this many straight-line miles is never asked about. */
+export const TOO_FAST_MIN_MILES = 50;
+/** The speed no leg is driven faster than, door to door. */
+export const TOO_FAST_MPH = 75;
+
+/** A stop's place as the rule reads it (null coordinates: unknown). */
+export interface LegPlace {
+  lat: number | null;
+  lng: number | null;
+  name: string;
+}
+
+/**
+ * Whether `step`, taken by advance and stored at `storedAt`, is "too fast" —
+ * the rule advance_load applies in step 4b (migration 0027): an arrival at a
+ * stop after the departure from the previous stop, both places with
+ * coordinates (`places`, aligned with `l.stops`), at least TOO_FAST_MIN_MILES
+ * apart in a straight line (greatCircleMiles), sooner than miles / TOO_FAST_MPH
+ * hours after that departure. Then the whole minutes, the rounded miles and the
+ * previous place's name (the database's DETAIL "<minutes>;<miles>;<name>");
+ * null otherwise. The first stop, steps at one stop (loaded, departed) and
+ * places without coordinates are never asked. `l` is the load before the step.
+ */
+export function tooFastStep(l: MachineLoad, step: Step, storedAt: string, places: readonly (LegPlace | null)[]): { minutes: number; miles: number; previous: string } | null {
+  if (step.stamp !== "arrived_at" || step.stopId === null) return null;
+  const i = l.stops.findIndex((s) => s.id === step.stopId);
+  if (i < 1) return null;
+  const departed = l.stops[i - 1].departed_at;
+  const a = places[i - 1];
+  const b = places[i];
+  if (departed === null || !a || !b || !isLatLng(a) || !isLatLng(b)) return null;
+  const miles = greatCircleMiles(a, b);
+  const minutes = (ms(storedAt) - ms(departed)) / 60_000;
+  if (!(miles >= TOO_FAST_MIN_MILES && minutes < (miles / TOO_FAST_MPH) * 60)) return null;
+  return { minutes: Math.floor(Math.max(0, minutes)), miles: Math.round(miles), previous: a.name };
+}
+
+/** "<minutes>;<miles>;<name>" (the database's DETAIL of step_too_fast) read back; null for anything else. */
+export function parseTooFast(detail: unknown): { minutes: number; miles: number; previous: string } | null {
+  if (typeof detail !== "string") return null;
+  const m = /^(\d{1,9});(\d{1,9});([\s\S]*)$/.exec(detail);
+  return m ? { minutes: Number(m[1]), miles: Number(m[2]), previous: m[3] } : null;
+}
+
+/** "This is 12 min after the departure from Prairie Foods DC for a 380-mile leg. Use the real time?" */
+export function tooFastQuestion(t: { minutes: number; miles: number; previous: string }): string {
+  const after = t.previous.trim() === "" ? "the previous stop" : `the departure from ${t.previous.trim()}`;
+  return `This is ${t.minutes.toLocaleString("en-US")} min after ${after} for a ${t.miles.toLocaleString("en-US")}-mile leg. Use the real time?`;
 }
 
 type Back = { ok: true; load: MachineLoad; to: LoadStatus; stopId: string | null } | { ok: false; code: "no_previous_step" | "billing_started" | "driver_inactive" | "asset_archived" };

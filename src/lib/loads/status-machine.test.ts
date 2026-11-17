@@ -1,6 +1,11 @@
 import type { LoadStatus } from "@/types/database";
 import { LOAD_STATUSES } from "./model";
+import { greatCircleMiles } from "@/lib/dispatch/distance";
 import {
+  parseTooFast,
+  TOO_FAST_MPH,
+  tooFastQuestion,
+  tooFastStep,
   advance,
   isIsoInstant,
   MAX_PAST_MS,
@@ -696,5 +701,47 @@ describe("step times against the trip's own chain (A1-1)", () => {
       }
     }
     expect(accepted).toBeGreaterThan(2_000);
+  });
+});
+
+describe("decision 12: tooFastStep (advance_load step 4b, migration 0027)", () => {
+  const PEORIA = { lat: 40.69, lng: -89.59, name: "QA Elevator" };
+  const OMAHA = { lat: 41.26, lng: -95.93, name: "QA Mill" };
+  const PEKIN = { lat: 40.57, lng: -89.64, name: "QA Near Dock" };
+  const DEP = "2026-11-16T12:00:00.000Z";
+  const enRoute: MachineLoad = {
+    status: "en_route_to_receiver",
+    billing_status: "not_ready",
+    driver_id: "d",
+    truck_id: "t",
+    delivered_at: null,
+    stops: [
+      { id: "s1", stop_type: "pickup", arrived_at: "2026-11-16T10:00:00.000Z", departed_at: DEP },
+      { id: "s2", stop_type: "delivery", arrived_at: null, departed_at: null },
+    ],
+  };
+  const arrive = nextStep(enRoute)!;
+  const at = (min: number) => new Date(Date.parse(DEP) + min * 60_000).toISOString();
+
+  it("an arrival sooner than miles / 75 mph after the previous departure is too fast; the details are the database's", () => {
+    const miles = greatCircleMiles(PEORIA, OMAHA);
+    const limit = (miles / TOO_FAST_MPH) * 60;
+    expect(tooFastStep(enRoute, arrive, at(12), [PEORIA, OMAHA])).toEqual({ minutes: 12, miles: Math.round(miles), previous: "QA Elevator" });
+    expect(tooFastStep(enRoute, arrive, at(Math.floor(limit) - 1), [PEORIA, OMAHA])).not.toBeNull();
+    expect(tooFastStep(enRoute, arrive, at(Math.ceil(limit) + 1), [PEORIA, OMAHA])).toBeNull();
+  });
+  it("never asked: a leg under 50 miles, a place without coordinates, a step at one stop, the first stop", () => {
+    expect(tooFastStep(enRoute, arrive, at(1), [PEORIA, PEKIN])).toBeNull();
+    expect(tooFastStep(enRoute, arrive, at(1), [PEORIA, { lat: null, lng: null, name: "x" }])).toBeNull();
+    expect(tooFastStep(enRoute, arrive, at(1), [PEORIA, null])).toBeNull();
+    const atShipper: MachineLoad = { ...enRoute, status: "at_shipper", stops: [{ ...enRoute.stops[0], departed_at: null }, enRoute.stops[1]] };
+    expect(tooFastStep(atShipper, nextStep(atShipper)!, at(1), [PEORIA, OMAHA])).toBeNull();
+    const toShipper: MachineLoad = { ...enRoute, status: "en_route_to_shipper", stops: [{ ...enRoute.stops[0], arrived_at: null, departed_at: null }, enRoute.stops[1]] };
+    expect(tooFastStep(toShipper, nextStep(toShipper)!, at(1), [PEORIA, OMAHA])).toBeNull();
+  });
+  it("the question and the DETAIL round trip", () => {
+    expect(parseTooFast("12;380;QA Elevator; dock 2")).toEqual({ minutes: 12, miles: 380, previous: "QA Elevator; dock 2" });
+    expect(parseTooFast("x")).toBeNull();
+    expect(tooFastQuestion({ minutes: 12, miles: 1380, previous: "Prairie Foods DC" })).toBe("This is 12 min after the departure from Prairie Foods DC for a 1,380-mile leg. Use the real time?");
   });
 });
