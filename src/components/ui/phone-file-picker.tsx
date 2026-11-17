@@ -3,9 +3,10 @@
 // A phone's way to fill a file input (docs/mobile.md): "Take photo" (the camera, `capture`) and
 // "Choose file" (the phone's own picker: library or files) as two full-size buttons, and the chosen
 // files listed with Remove. The form keeps reading its own <input type="file"> (`target`): the
-// picker puts its files there, so the form's code is the same on every width. Phone only
-// (md:hidden); the caller hides its own input on a phone (`max-md:hidden`) and keeps it as it was
-// on a desktop. Several files gather in the target when it is `multiple` (each photo adds one);
+// picker puts its files there, so the form's code is the same on every width. Rendered on a phone
+// only (useIsPhone, after hydration: its buttons do nothing before it anyway), so a desktop page has
+// no second file input and no "Choose file" label at all; the caller hides its own input on a phone
+// (`max-md:hidden`) and keeps it as it was on a desktop. Several files gather in the target when it is `multiple` (each photo adds one);
 // otherwise the last one chosen replaces the one before. Where the browser cannot build a file
 // list (no DataTransfer), the chosen list replaces the target's and Remove is not offered.
 
@@ -13,6 +14,7 @@ import { useEffect, useId, useState, type ChangeEvent, type RefObject } from "re
 import { buttonClass } from "./button";
 import { cx } from "./cx";
 import { Icon } from "./icon";
+import { useIsPhone } from "./phone-sheet";
 
 /** "1.2 MB", "340 KB": a chosen file's size. */
 export function fileSizeText(bytes: number): string {
@@ -73,6 +75,7 @@ export function PhoneFilePicker({
   /** Default "Choose file" ("Choose files" for a multiple input). */
   fileLabel?: string;
 }) {
+  const phone = useIsPhone();
   const [chosen, setChosen] = useState<File[]>([]);
   // The list is drawn only in the browser (nothing is chosen on the server), so this never differs at hydration.
   const removable = chosen.length > 0 && canBuildLists();
@@ -113,6 +116,7 @@ export function PhoneFilePicker({
     input.dispatchEvent(new Event("change", { bubbles: true }));
   };
 
+  if (!phone) return null;
   const size = large ? "min-h-14 text-[17px]" : "";
   const label = cx(buttonClass("secondary", "md", "relative flex-1 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-selbar"), size, disabled && "pointer-events-none opacity-60");
   return (

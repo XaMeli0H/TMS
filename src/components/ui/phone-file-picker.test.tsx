@@ -2,6 +2,17 @@ import "@testing-library/jest-dom/vitest";
 import { act, render, screen } from "@testing-library/react";
 import { useRef } from "react";
 import { fileSizeText, mergeFiles, PhoneFilePicker } from "./phone-file-picker";
+import { PHONE_QUERY } from "./phone-sheet";
+
+const realMatch = window.matchMedia;
+/** A screen of `phone` width as far as matchMedia goes. */
+function screenIs(phone: boolean) {
+  window.matchMedia = ((q: string) => ({ matches: q === PHONE_QUERY ? phone : false, media: q, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
+}
+beforeEach(() => screenIs(true));
+afterEach(() => {
+  window.matchMedia = realMatch;
+});
 
 function Harness({ multiple = false }: { multiple?: boolean }) {
   const ref = useRef<HTMLInputElement>(null);
@@ -43,6 +54,14 @@ describe("PhoneFilePicker", () => {
     expect(photo.closest(".md\\:hidden")).not.toBeNull();
     // The form's own input keeps its label.
     expect(screen.getByLabelText("File")).toHaveAttribute("id", "f");
+  });
+
+  it("is not there at all on a desktop: one file input, one File label", () => {
+    screenIs(false);
+    render(<Harness />);
+    expect(screen.queryByLabelText("Take photo")).toBeNull();
+    expect(screen.queryByLabelText(/file/i)).toHaveAttribute("id", "f");
+    expect(document.querySelectorAll('input[type="file"]')).toHaveLength(1);
   });
 
   it("lists what the form's input holds, by name and size", () => {
