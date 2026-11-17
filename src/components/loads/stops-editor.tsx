@@ -184,10 +184,10 @@ function StopRowFields(p: {
       {row.locked !== "none" ? <input type="hidden" name={`${n}.stop_type`} value={row.stop_type} /> : null}
       {row.locked === "place" && place ? <input type="hidden" name={`${n}.place_id`} value={place.id} /> : null}
 
-      <div className="flex items-start gap-2">
+      <div className="flex items-start gap-2 max-md:flex-wrap">
         <span className="mt-[26px] w-5 shrink-0 text-right text-muted num">{i + 1}</span>
         {row.locked === "none" ? (
-          <div className="w-32 shrink-0">
+          <div className="w-32 shrink-0 max-md:w-auto max-md:min-w-0 max-md:flex-1">
             <Field label="Type" name={`${n}.stop_type`} error={typeError}>
               <Select name={`${n}.stop_type`} defaultValue={row.stop_type} onChange={(e) => p.onType(e.target.value as StopType)}>
                 <option value="pickup">Pickup</option>
@@ -196,11 +196,11 @@ function StopRowFields(p: {
             </Field>
           </div>
         ) : (
-          <FixedText label="Type" className="w-32 shrink-0" error={typeError} name={`${n}.stop_type`}>
+          <FixedText label="Type" className="w-32 shrink-0 max-md:w-auto max-md:flex-1" error={typeError} name={`${n}.stop_type`}>
             {TYPE_LABEL[row.stop_type]}
           </FixedText>
         )}
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 max-md:order-last max-md:basis-full">
           {row.locked === "place" ? (
             <FixedText label="Place" name={`${n}.place_id`} error={placeError}>
               <span className="font-medium">{place?.name ?? "Unknown place"}</span>
@@ -232,7 +232,7 @@ function StopRowFields(p: {
           )}
         </div>
         {/* A fixed row cannot move or go: its buttons are not offered (the space stays, so rows line up). */}
-        <div className={cx("mt-[22px] flex w-[84px] shrink-0 items-center justify-end gap-1", row.locked !== "none" && "invisible")} aria-hidden={row.locked !== "none" || undefined}>
+        <div className={cx("mt-[22px] flex w-[84px] shrink-0 items-center justify-end gap-1 max-md:w-auto max-md:mt-[21px]", row.locked !== "none" && "invisible")} aria-hidden={row.locked !== "none" || undefined}>
           {row.locked === "none" ? (
             <>
               <IconButton label={`Move ${ordinal} up`} icon="up" data-move="up" disabled={!p.canUp} onClick={() => p.onMove(-1)} />
@@ -243,7 +243,7 @@ function StopRowFields(p: {
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-x-3 gap-y-2 pl-7 pr-[92px]">
+      <div className="grid grid-cols-2 gap-x-3 gap-y-2 pl-7 pr-[92px] max-md:grid-cols-1 max-md:px-0">
         <Field label={zone ? `Window start (${zone})` : "Window start (choose a place first)"} name={`${n}.start_local`} error={p.error("start_local")}>
           <Input type="datetime-local" name={`${n}.start_local`} value={row.start_local} onChange={(e) => p.onText("start_local", e.target.value)} />
         </Field>

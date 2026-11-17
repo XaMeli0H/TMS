@@ -79,9 +79,9 @@ export function ChargesEditor({
           const n = `charges.${i}`;
           const cents = rows[i];
           return (
-            <li key={c.key} data-charge-key={c.key} className="flex items-start gap-2">
+            <li key={c.key} data-charge-key={c.key} className="flex items-start gap-2 max-md:flex-wrap max-md:border-b max-md:border-line2 max-md:pb-3">
               {c.id ? <input type="hidden" name={`${n}.id`} value={c.id} /> : null}
-              <div className="w-36 shrink-0">
+              <div className="w-36 shrink-0 max-md:w-auto max-md:min-w-0 max-md:flex-1">
                 <Field label="Kind" name={`${n}.kind`} error={rowError(c.key, "kind")}>
                   <Select name={`${n}.kind`} defaultValue={c.kind} onChange={(e) => byKey(c.key, (m, j) => setCharge(m, j, { kind: e.target.value as ChargeKind }))}>
                     {CHARGE_KINDS.map((k) => (
@@ -92,7 +92,7 @@ export function ChargesEditor({
                   </Select>
                 </Field>
               </div>
-              <div className="w-32 shrink-0">
+              <div className="w-32 shrink-0 max-md:w-28">
                 <Field label="Amount ($)" name={`${n}.amount`} error={amountError(c.key, i)}>
                   <Input
                     name={`${n}.amount`}
@@ -106,7 +106,7 @@ export function ChargesEditor({
                   />
                 </Field>
               </div>
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1 max-md:order-last max-md:basis-full">
                 <Field label="Description" name={`${n}.description`} error={rowError(c.key, "description")}>
                   <Input
                     name={`${n}.description`}
@@ -117,14 +117,14 @@ export function ChargesEditor({
                   />
                 </Field>
               </div>
-              <p className="m-0 mt-[26px] w-24 shrink-0 text-right text-muted num">
+              <p className="m-0 mt-[26px] w-24 shrink-0 text-right text-muted num max-md:hidden">
                 <span className="sr-only">Reads as </span>
                 {cents === null ? "—" : formatCents(cents)}
               </p>
               <IconButton
                 label={`Remove charge ${i + 1}`}
                 icon="x"
-                className="mt-[22px] shrink-0"
+                className="mt-[22px] shrink-0 max-md:mt-[21px]"
                 onClick={() =>
                   byKey(c.key, (m, j) => {
                     const next = removeCharge(m, j);
