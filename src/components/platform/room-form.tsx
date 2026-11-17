@@ -141,8 +141,8 @@ export function CreateRoomForm({ closeHref, roomsPath }: { closeHref: string; ro
           <Input name="owner_name" autoComplete="off" maxLength={120} value={ownerName} onChange={(e) => setOwnerName(e.target.value)} />
         </Field>
         <div className="flex flex-col gap-1">
-          <Checkbox key={round} name="add_existing" label="Add existing account" checked={addExisting} onChange={(e) => setAddExisting(e.target.checked)} />
-          <p className="m-0 text-secondary text-muted">For a person who already has an account: their password and sessions are reset, and the account stays locked until they set a new password with the link.</p>
+          <Checkbox key={round} name="add_existing" label="Add existing account and reset its password" checked={addExisting} onChange={(e) => setAddExisting(e.target.checked)} />
+          <p className="m-0 text-secondary text-muted">Only to take an account over: its password and sessions are reset, and it stays locked until a new password is set with the link. Without this box, a person who already has an account is sent an invitation to join and keeps their password.</p>
         </div>
       </div>
       <div className="flex justify-end gap-2">

@@ -1,6 +1,6 @@
 import { emptyFilters } from "@/lib/grid/url-state";
 import type { GridState } from "@/lib/grid/types";
-import { memberSignInAt, memberStatus, viewTeam, type TeamMember } from "./view";
+import { invitationRow, memberSignInAt, memberStatus, viewTeam, type TeamMember } from "./view";
 
 const row = (id: string, extra: Partial<TeamMember>): TeamMember => ({
   id,
@@ -69,5 +69,28 @@ describe("memberSignInAt (R-10)", () => {
     const invited = row("1", { status: "invited", lastSignInAt: "2026-11-14T15:00:00Z" });
     const active = row("2", { status: "active", lastSignInAt: "2026-11-01T15:00:00Z" });
     expect(viewTeam([invited, active], state({ sort: { key: "last_sign_in", dir: "desc" } })).map((m) => m.id)).toEqual(["2", "1"]);
+  });
+});
+
+describe("invitationRow: a room invitation looks like a new account's invite (migration 0026)", () => {
+  const ROOM = "room-a";
+  const inv = { id: "i1", organization_id: ROOM, user_id: "u-existing", email: "lee@example.com", full_name: "Lee Typed", title: "Dispatcher", is_owner: false, is_active: true, module_access: { loads: "view" as const }, created_at: "2026-11-17T10:00:00+00:00", updated_at: "2026-11-17T10:00:00+00:00" };
+
+  it("Invited, the typed name, no last sign-in, the invitation's id", () => {
+    const row = invitationRow(inv, ROOM);
+    expect(row).toMatchObject({ id: "i1", name: "Lee Typed", email: "lee@example.com", status: "invited", lastSignInAt: null, isActive: true });
+    expect(memberSignInAt(row)).toBeNull();
+  });
+
+  it("deactivated reads Deactivated and still shows no sign-in", () => {
+    const row = invitationRow({ ...inv, is_active: false }, ROOM);
+    expect(row.status).toBe("deactivated");
+    expect(memberSignInAt(row)).toBeNull();
+  });
+
+  it("bound to no account yet: still Invited, with a placeholder id that is no user's", () => {
+    const row = invitationRow({ ...inv, user_id: null }, ROOM);
+    expect(row.status).toBe("invited");
+    expect(row.userId).toBe("i1");
   });
 });

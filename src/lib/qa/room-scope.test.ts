@@ -126,6 +126,9 @@ const ROOM_TABLES = new Set<string>([
   "import_runs",
   "import_row_snapshots",
   // ── end Imports ──
+  // ── Room invitations (0026) ──
+  "room_invitations",
+  // ── end Room invitations ──
 ]);
 
 /** Database functions that act in one room: their room argument (p_org or p_organization_id) must be passed. Each module adds its own. */
@@ -133,6 +136,12 @@ const ROOM_FUNCTIONS = new Set<string>([
   // ── Phase 0 ──
   "team_auth_directory",
   "invite_issue",
+  // ── Room invitations (0026; room_invitation_by_link, _accept and _decline take a link hash, not a room) ──
+  "room_live_owner_count",
+  "room_invitation_delivery",
+  "room_invitation_create",
+  "room_invitation_link",
+  "room_invitation_update",
   // ── Final review, fix wave W1a: the audit function, the Changes feed, the actor name, deactivation ──
   "record_audit_event",
   "audit_entity_feed",

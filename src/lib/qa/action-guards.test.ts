@@ -71,6 +71,8 @@ const NON_ROOM_FILES: Record<string, string> = {
   "src/lib/actions/table-prefs.ts": "the user's own column layout; requireSession, a personal preference kept per room",
   "src/lib/actions/platform-rooms.ts": "the platform's own actions behind requirePlatform; each names the room it acts on",
   "src/lib/actions/platform-links.ts": "the platform's one-time links (Send again, Show link) behind requirePlatform; each names the room and member it acts on",
+  "src/lib/actions/invitations.ts":
+    "the person's own answer to a room invitation (migration 0026) under requireSession: the person is not in that room yet; the room comes from the link's invitation and the database acts only for the session's own account",
 };
 
 /** Exports that change nothing in a room (or nothing at all), each with why it is not audited. */
@@ -93,6 +95,10 @@ const ALLOW_UNAUDITED: Record<string, string> = {
   "src/lib/actions/load-pickers.ts:searchLoadCustomers": "read-only search",
   "src/lib/actions/load-pickers.ts:searchLoadPlaces": "read-only search",
   "src/lib/actions/places.ts:findPlaceCoordinates": "writes nothing: returns coordinates to the form",
+  "src/lib/actions/invitations.ts:joinRoomInvitation":
+    "audited in the database: room_invitation_accept writes member.joined into the room in the same transaction as the membership (the person has no right in the room that record_audit_event could check yet)",
+  "src/lib/actions/invitations.ts:declineRoomInvitation":
+    "by design nothing goes where the room can read it: its admins must not tell a decline from a link nobody used (a new account cannot decline); only the invitation's own state changes",
   "src/lib/actions/platform-rooms.ts:enterRoom": "the platform administrator's active room, a personal setting (unaudited by ruling, Phase 0)",
   "src/lib/actions/documents.ts:startDocumentUpload": "writes no row: signs a one-time upload URL; the document exists, and is audited, only when confirmDocumentUpload files it",
   "src/lib/actions/imports.ts:startImportUpload": "changes no record: opens the upload's journal row (import_runs) and signs a one-time upload URL; an import is audited when applied (import.applied)",

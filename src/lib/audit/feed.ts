@@ -262,6 +262,8 @@ const ACTION_LINES = new Map<string, string>([
   ["archive", "Archived"],
   ["restore", "Restored"],
   ["member.invited", "Invited to the company"],
+  // A room invitation accepted by an account that already existed (migration 0026, room_invitation_accept).
+  ["member.joined", "Joined the company"],
   ["member.activated", "Activated"],
   ["member.deactivated", "Deactivated"],
   ["member.link_issued", "Issued a new sign-in link"],

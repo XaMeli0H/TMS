@@ -122,7 +122,7 @@ const form = (entries: Record<string, string | string[]>) => {
 };
 const newRoom = (extra: Record<string, string | string[]> = {}) => form({ name: "South Haul", timezone: "America/Denver", enabled_modules: ["loads", "admin", "trucks"], ...extra });
 const SAVED_NOT_RECORDED = "The change was saved but could not be recorded in the history. The server log has the details.";
-const outcome = { kind: "created", memberId: "m1", userId: "u9", inviteLink: "http://localhost:3200/auth/callback?token_hash=x&type=invite", voided: false, firstInvitedBy: null, otherRooms: [], existingMember: false };
+const outcome = { kind: "created", memberId: "m1", userId: "u9", inviteLink: "http://localhost:3200/auth/callback?token_hash=x&type=invite", voided: false, firstInvitedBy: null, otherRooms: [], existingMember: false, delivered: true };
 
 describe("createRoom", () => {
   it("refuses everyone but a platform admin before reading the form", async () => {
@@ -159,11 +159,31 @@ describe("createRoom", () => {
       isOwner: true,
       actor: { kind: "platform", userId: "p1" },
       addExisting: true,
+      inviterName: expect.any(String),
     });
     expect(res).toMatchObject({ inviteLink: outcome.inviteLink, roomName: "South Haul" });
     const member = audit.mock.calls.map((c) => c[0]).find((e) => e.action === "member.invited")!;
     expect(JSON.stringify(member)).not.toContain("token_hash");
     expect(JSON.stringify(member)).not.toContain("dana@example.com");
+  });
+
+  it("an existing account without the box: an invitation (join email), the same result, and a note for the platform admin", async () => {
+    invite.mockResolvedValue({ ...outcome, kind: "invited", userId: "" });
+    sendEmail.mockResolvedValue({ sent: true });
+    const res = await createRoom(undefined, newRoom({ owner_email: "dana@example.com", owner_name: "Dana Kowal" }));
+    expect(res).toMatchObject({ ownerMemberId: "m1", emailSent: true, emailTo: "dana@example.com" });
+    expect(res.notice).toMatch(/invitation/);
+    expect((sendEmail.mock.calls[0][0] as { subject: string }).subject).toBe("You were invited to join South Haul in TMS");
+    const member = audit.mock.calls.map((c) => c[0]).find((e) => e.action === "member.invited")!;
+    expect(member.payload).toMatchObject({ outcome: "created", membership: "created" });
+  });
+
+  it("an invitation the database did not send: nothing goes out, the result reads as sent", async () => {
+    invite.mockResolvedValue({ ...outcome, kind: "invited", userId: "", delivered: false });
+    const res = await createRoom(undefined, newRoom({ owner_email: "dana@example.com", owner_name: "Dana Kowal" }));
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(res).toMatchObject({ ownerMemberId: "m1", emailSent: true, emailTo: "dana@example.com" });
+    expect(res.inviteLink).toBeUndefined();
   });
 
   it("emails the owner's link; the audit records only that it was sent", async () => {
@@ -178,7 +198,7 @@ describe("createRoom", () => {
     expect(msg).toMatchObject({ to: "dana@example.com", subject: "Pat Platform invited you to South Haul in TMS" });
     expect(msg.text).toContain(outcome.inviteLink);
     const member = audit.mock.calls.map((c) => c[0]).find((e) => e.action === "member.invited")!;
-    expect(member.payload).toMatchObject({ email_sent: true });
+    expect(member.payload).not.toHaveProperty("email_sent");
   });
 
   it("a failed email keeps the room and the owner; the link stays on the server", async () => {
@@ -201,7 +221,7 @@ describe("createRoom", () => {
     const res = await createRoom(undefined, newRoom({ owner_email: "dana@example.com", owner_name: "Dana Kowal" }));
     expect(res.roomId).toBeTruthy();
     expect(res.error).toBeUndefined();
-    expect(res.ownerError).toBe("An account with this email already exists. Tick Add existing account to add it to this company.");
+    expect(res.ownerError).toBe("An account with this email already exists. Tick Add existing account and reset its password to take it over.");
     expect(tables.organizations).toHaveLength(2);
   });
 

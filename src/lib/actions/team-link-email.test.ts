@@ -1,7 +1,8 @@
 // The one-time link also goes out by email (inviteMember, regenerateInviteLink).
 // Sending never undoes or fails the invite. When email is set up the link is
 // never returned to the browser (emailed or failed alike); only without email
-// is it returned, as before. The audit records email_sent only, never the
+// is it returned, as before. The audit records nothing about the email (only
+// the platform's delivery record does), never the
 // address or the link.
 
 const ROOM = "00000000-0000-4000-8000-0000000000aa";
@@ -20,6 +21,7 @@ const target = { id: MEMBER, organization_id: ROOM, user_id: "u-target", is_owne
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/audit/log", () => ({ recordAuditEvent: (e: unknown) => recordAuditEvent(e) }));
+vi.mock("@/lib/platform/room-invitations", () => ({ roomInvitation: async () => null, roomLiveOwners: async () => 2, changeRoomInvitation: vi.fn(), reissueRoomInvitation: vi.fn(), recordLinkDelivery: async () => undefined, warnIfEmailUnsetWithManyRooms: async () => undefined }));
 vi.mock("@/lib/platform/invites", () => ({
   deactivateMember: vi.fn(),
   inviteToRoom: (...a: unknown[]) => inviteToRoom(...a),
@@ -61,7 +63,7 @@ function form(): FormData {
 const auditPayload = () => (recordAuditEvent.mock.calls.at(-1)?.[0] as { payload: Record<string, unknown> }).payload;
 
 beforeEach(() => {
-  inviteToRoom.mockReset().mockResolvedValue({ kind: "created", memberId: "m-new", userId: "u-new", inviteLink: LINK, voided: false, firstInvitedBy: null, otherRooms: [], existingMember: false });
+  inviteToRoom.mockReset().mockResolvedValue({ kind: "created", memberId: "m-new", userId: "u-new", inviteLink: LINK, voided: false, firstInvitedBy: null, otherRooms: [], existingMember: false, delivered: true });
   issueLinkForMember.mockReset().mockResolvedValue({ kind: "reset", inviteLink: LINK });
   teamDirectory.mockReset().mockResolvedValue(new Map([["u-target", { email: "sam.ortiz@example.com", fullName: "Sam Ortiz" }]]));
   sendEmail.mockReset().mockResolvedValue({ sent: true });
@@ -79,14 +81,14 @@ describe("inviteMember: the link by email", () => {
     expect(msg.to).toBe("dana.price@example.com");
     expect(msg.subject).toBe("Ann Admin invited you to Demo Freight in TMS");
     expect(msg.text).toContain(`Set your password: ${LINK}`);
-    expect(auditPayload()).toMatchObject({ email_sent: true });
+    expect(auditPayload()).not.toHaveProperty("email_sent");
   });
 
   it("email not set up: the link as before, no reason line", async () => {
     sendEmail.mockResolvedValue({ sent: false, reason: "not_configured" });
     const res = await inviteMember(undefined, form());
     expect(res).toEqual({ inviteLink: LINK, memberId: "m-new", emailSent: false });
-    expect(auditPayload()).toMatchObject({ email_sent: false });
+    expect(auditPayload()).not.toHaveProperty("email_sent");
   });
 
   it.each(["refused", "unavailable"] as const)("sending %s: the invite stands, the link stays on the server", async (reason) => {
@@ -94,7 +96,7 @@ describe("inviteMember: the link by email", () => {
     const res = await inviteMember(undefined, form());
     expect(res).toEqual({ memberId: "m-new", emailSent: false, emailFailed: true, emailTo: "dana.price@example.com" });
     expect(JSON.stringify(res)).not.toContain("token_hash");
-    expect(auditPayload()).toMatchObject({ email_sent: false });
+    expect(auditPayload()).not.toHaveProperty("email_sent");
   });
 
   it("a sender that throws anyway does not fail the invite, and no link comes back", async () => {
@@ -128,7 +130,7 @@ describe("regenerateInviteLink: the link by email", () => {
     expect(msg.to).toBe("sam.ortiz@example.com");
     expect(msg.subject).toBe("Ann Admin reset your access to Demo Freight in TMS");
     expect(msg.text).toContain(`Set a new password: ${LINK}`);
-    expect(auditPayload()).toEqual({ outcome: "reset", user_id: "u-target", credentials_voided: true, email_sent: true });
+    expect(auditPayload()).toEqual({ outcome: "reset", credentials_voided: true });
   });
 
   it("a new link for this room's own unfinished invite: the invite email again", async () => {
@@ -143,7 +145,7 @@ describe("regenerateInviteLink: the link by email", () => {
     expect(res).toEqual({ inviteLink: LINK, emailSent: false });
     expect(teamDirectory).not.toHaveBeenCalled();
     expect(sendEmail).not.toHaveBeenCalled();
-    expect(auditPayload()).toMatchObject({ email_sent: false });
+    expect(auditPayload()).not.toHaveProperty("email_sent");
   });
 
   it("the address cannot be read: the link stands, sending counts as failed", async () => {
@@ -157,6 +159,6 @@ describe("regenerateInviteLink: the link by email", () => {
     sendEmail.mockResolvedValue({ sent: false, reason: "unavailable" });
     const res = await regenerateInviteLink(ROOM, MEMBER);
     expect(res).toEqual({ emailSent: false, emailFailed: true, emailTo: "sam.ortiz@example.com" });
-    expect(auditPayload()).toMatchObject({ email_sent: false });
+    expect(auditPayload()).not.toHaveProperty("email_sent");
   });
 });

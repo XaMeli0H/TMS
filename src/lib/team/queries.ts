@@ -1,15 +1,19 @@
 import "server-only";
+import { roomInvitations, roomLinkDeliveries } from "@/lib/platform/room-invitations";
 import { teamDirectory } from "@/lib/platform/team-directory";
 import { readAll } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
 import type { OrganizationMember } from "@/types/database";
 import { isInvitePending } from "./invite-policy";
-import { memberStatus, type TeamMember } from "./view";
+import { invitationRow, memberStatus, type TeamMember } from "./view";
 
 /**
- * Every member of the active room, active or not, for the team screen. The
+ * Every member of the active room, active or not, and every room invitation
+ * not yet accepted, as one list for the team screen (oldest first). Member
  * rows come through RLS (the caller's own room); emails, names and sign-in
- * times are added from Auth for exactly those users. Call after the page guard.
+ * times are added from Auth for exactly those users. Invitations are read
+ * with the service key for this room only; one whose account is already a
+ * member is left out. Call after the page guard.
  */
 export async function loadTeam(organizationId: string, viewerIsPlatformAdmin = false): Promise<TeamMember[]> {
   const supabase = await createClient();
@@ -27,11 +31,13 @@ export async function loadTeam(organizationId: string, viewerIsPlatformAdmin = f
     members.map((m) => m.user_id),
     viewerIsPlatformAdmin,
   );
-  return members.map((m) => {
+  const invitations = await roomInvitations(organizationId);
+  const memberUsers = new Set(members.map((m) => m.user_id));
+  const rows: { at: string; id: string; row: TeamMember }[] = members.map((m) => {
     const d = directory.get(m.user_id);
     // Not found in the directory (cannot happen for a member): no claim, so no link is ever offered.
     const account = d?.account ?? { authUser: true, claim: null, enrolled: true, emailMismatch: false, halfFinished: false, isPlatformAdmin: false, rooms: [organizationId] };
-    return {
+    const row: TeamMember = {
       id: m.id,
       userId: m.user_id,
       name: d?.fullName ?? "",
@@ -45,5 +51,16 @@ export async function loadTeam(organizationId: string, viewerIsPlatformAdmin = f
       updatedAt: m.updated_at,
       account,
     };
+    return { at: m.created_at, id: m.id, row };
+  });
+  for (const i of invitations) if (!i.user_id || !memberUsers.has(i.user_id)) rows.push({ at: i.created_at, id: i.id, row: invitationRow(i, organizationId) });
+  const sorted = rows.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((x) => x.row);
+  if (!viewerIsPlatformAdmin) return sorted;
+  // The real fate of each link's email: a platform admin's screen only.
+  const deliveries = await roomLinkDeliveries(organizationId);
+  const invitationIds = new Set(invitations.map((i) => i.id));
+  return sorted.map((m) => {
+    const d = invitationIds.has(m.id) ? deliveries.invitations.get(m.id) : deliveries.claims.get(m.userId);
+    return d ? { ...m, delivery: d } : m;
   });
 }

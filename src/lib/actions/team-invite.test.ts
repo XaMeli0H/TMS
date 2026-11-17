@@ -13,6 +13,7 @@ let session: Record<string, unknown>;
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/audit/log", () => ({ recordAuditEvent: (e: unknown) => recordAuditEvent(e) }));
+vi.mock("@/lib/platform/room-invitations", () => ({ roomInvitation: async () => null, roomLiveOwners: async () => 2, changeRoomInvitation: vi.fn(), reissueRoomInvitation: vi.fn(), recordLinkDelivery: async () => undefined, warnIfEmailUnsetWithManyRooms: async () => undefined }));
 vi.mock("@/lib/platform/invites", () => ({ deactivateMember: vi.fn(), inviteToRoom: (...a: unknown[]) => inviteToRoom(...a), issueLinkForMember: vi.fn() }));
 vi.mock("@/lib/supabase/server", () => ({ createClient: async () => ({}) }));
 vi.mock("@/lib/auth/guards", () => ({ assertModule: async () => session }));
@@ -39,7 +40,7 @@ function form(isOwner: string | null, access: Record<string, string> = { loads: 
 }
 
 beforeEach(() => {
-  inviteToRoom.mockReset().mockResolvedValue({ kind: "new", memberId: "m-new", userId: "u-new", inviteLink: "https://tms.example/l/abc", voided: false, firstInvitedBy: null, otherRooms: [], existingMember: false });
+  inviteToRoom.mockReset().mockResolvedValue({ kind: "new", memberId: "m-new", userId: "u-new", inviteLink: "https://tms.example/l/abc", voided: false, firstInvitedBy: null, otherRooms: [], existingMember: false, delivered: true });
   recordAuditEvent.mockClear();
 });
 

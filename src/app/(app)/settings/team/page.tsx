@@ -21,6 +21,7 @@ import type { ColumnDef } from "@/lib/grid/types";
 import { MODULES, rightsHint } from "@/lib/rights/modules";
 import { withParams } from "@/lib/shell/params";
 import { loadTeam } from "@/lib/team/queries";
+import { DELIVERY_LABEL } from "@/lib/team/invitation-policy";
 import { relinkDecision, type ActorKind } from "@/lib/team/invite-policy";
 import { allowedLevels, canGrantOwner, canIssueLink, memberActions, PLATFORM_ACTOR, rightsLabel, rightsSummary, type MemberRights } from "@/lib/team/rules";
 import { memberSignInAt, STATUS_LABEL, TEAM_FILTERS, TEAM_SCHEMA, viewTeam, type MemberStatus, type TeamMember } from "@/lib/team/view";
@@ -157,6 +158,14 @@ function MemberPanel({
           <span className="num text-text2">{lastSignIn(memberSignInAt(m), tz)}</span>
         </Section>
       )}
+      {/* The real fate of the last link's email: platform admins only (relinkVoids marks one). */}
+      {relinkVoids && m.delivery ? (
+        <Section title="Last email">
+          <span className="num text-text2">
+            {DELIVERY_LABEL[m.delivery.state]}, {formatDayTime(m.delivery.at, tz)}
+          </span>
+        </Section>
+      ) : null}
       {canEdit && relink ? (
         <Section title={m.status === "invited" ? "Invite" : "Access"}>
           <NewLinkButton

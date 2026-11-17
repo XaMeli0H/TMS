@@ -9,7 +9,18 @@ import type { OrgSessionContext } from "@/lib/auth/session";
 import { emailLink } from "@/lib/email/link-email";
 import { emailConfigured } from "@/lib/email/send";
 import { errorMessage } from "@/lib/errors/messages";
-import { deactivateMember, inviteToRoom, issueLinkForMember } from "@/lib/platform/invites";
+import { deactivateMember, inviteToRoom, issueLinkForMember, type InviteOutcome } from "@/lib/platform/invites";
+import {
+  changeRoomInvitation,
+  recordLinkDelivery,
+  reissueRoomInvitation,
+  roomInvitation,
+  roomLiveOwners,
+  warnIfEmailUnsetWithManyRooms,
+  type DeliveryTarget,
+  type InvitationRow,
+} from "@/lib/platform/room-invitations";
+import { afterResponse } from "@/lib/server/after-response";
 import { teamDirectory } from "@/lib/platform/team-directory";
 import { sanitizeModuleAccess } from "@/lib/rights/access";
 import type { ModuleAccess } from "@/lib/rights/modules";
@@ -17,7 +28,8 @@ import { cleanName, isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
 import { normalizeEmail, validateInvite } from "@/lib/team/invite";
 import { emailOutcome, linkForBrowser, type EmailOutcome } from "@/lib/team/email-note";
-import { inviteAuditPayload, takeoverNotice } from "@/lib/team/invite-notice";
+import { atLeast, changeFloorMs, deliveryState, inviteSuccess, responseFloorMs, silentEmailOutcome } from "@/lib/team/invitation-policy";
+import { invitationNotice, inviteAuditPayload, linkAuditPayload, takeoverNotice } from "@/lib/team/invite-notice";
 import type { ActorKind } from "@/lib/team/invite-policy";
 import { canChangeMember, canInvite, canIssueLink, cleanTitle, keepOffModules, PLATFORM_ACTOR, type MemberRights } from "@/lib/team/rules";
 import type { OrganizationMember } from "@/types/database";
@@ -31,7 +43,13 @@ import type { OrganizationMember } from "@/types/database";
 // stay the backstop and their refusals come back as readable codes.
 // Who may be invited and who may get a link is decided by the invite flow
 // (src/lib/platform/invite-core.ts, rulings R1–R5): a room admin creates new
-// accounts only; the actor kind comes from the session, never from the form.
+// accounts, and an address that already has an account gets a room invitation
+// (migration 0026) that changes nothing on it until the person accepts. The
+// actor kind comes from the session, never from the form.
+// What a room admin sees must not tell those two apart (owner's decision,
+// 2026-11-17): the same result, audit payload and timing (atLeast), and on the
+// team screen the invitation is a row like any invited member; every action
+// below takes either kind of row by its id (loadTarget) and treats it alike.
 // Audit payloads hold the outcome and the changed rights columns only: never a
 // link, token or password. A link that was issued is also emailed to the person
 // (src/lib/email/link-email.ts); sending never undoes or fails the invite, and
@@ -65,6 +83,37 @@ function field(form: FormData, name: string): string {
   return typeof v === "string" ? v : "";
 }
 
+/**
+ * Emails one link and stores what really happened for platform admins
+ * (recordLinkDelivery). A room admin is told, when email is set up, that it
+ * went out, whatever happened, and the send itself runs after the response
+ * (afterResponse): neither a failure nor a send the server held back
+ * (`delivered` false) may separate one kind of address from another. A
+ * platform admin waits for the send and is told the truth. Email not set up:
+ * nothing is sent and the caller shows the link.
+ */
+async function deliverLink(
+  s: OrgSessionContext,
+  input: { to: string; delivered: boolean; target: DeliveryTarget | null; send: () => Promise<EmailOutcome> },
+): Promise<EmailOutcome> {
+  const ready = emailConfigured();
+  if (!ready) return { emailSent: false };
+  const work = async (): Promise<EmailOutcome> => {
+    const actual = input.delivered ? await input.send() : silentEmailOutcome(input.to, true);
+    if (input.target) await recordLinkDelivery({ organizationId: s.organization.id, target: input.target, state: deliveryState(input.delivered, actual, ready) });
+    return actual;
+  };
+  if (s.isPlatformAdmin) return work();
+  await afterResponse(async () => {
+    try {
+      await work();
+    } catch (e) {
+      console.error("[team] link email failed:", e instanceof Error ? e.name : "unknown");
+    }
+  });
+  return silentEmailOutcome(input.to, true);
+}
+
 /** Platform admin or room admin: from the session only. */
 function actorKind(s: OrgSessionContext): ActorKind {
   return s.isPlatformAdmin ? "platform" : "room_admin";
@@ -86,29 +135,50 @@ function parseAccess(form: FormData): ModuleAccess | null {
   }
 }
 
-/** A member of the caller's active room by id, through RLS. */
-async function loadMember(supabase: Supabase, organizationId: string, id: string): Promise<OrganizationMember> {
+/** A member of the caller's active room by id, through RLS; null when the id is not a member. */
+async function findMember(supabase: Supabase, organizationId: string, id: string): Promise<OrganizationMember | null> {
   const { data, error } = await supabase.from("organization_members").select("*").eq("id", id).eq("organization_id", organizationId).maybeSingle();
   if (error) {
     console.error("[team] member lookup failed:", error.message);
     throw new ActionError("save_failed");
   }
-  if (!data) throw new ActionError("not_found");
-  return data as OrganizationMember;
+  return (data as OrganizationMember | null) ?? null;
 }
 
-async function activeOwners(supabase: Supabase, organizationId: string): Promise<number> {
-  const { count, error } = await supabase
-    .from("organization_members")
-    .select("id", { count: "exact", head: true })
-    .eq("organization_id", organizationId)
-    .eq("is_owner", true)
-    .eq("is_active", true);
-  if (error || count === null) {
-    console.error("[team] owner count failed:", error?.message);
+/** A team row: a membership, or a room invitation that has not been accepted (shaped like a membership). */
+type Target = { source: "member" | "invitation"; row: OrganizationMember; email: string };
+
+function invitationAsMember(i: InvitationRow): OrganizationMember {
+  return {
+    id: i.id,
+    organization_id: i.organization_id,
+    user_id: i.user_id ?? i.id,
+    is_owner: i.is_owner,
+    is_active: i.is_active,
+    title: i.title,
+    module_access: i.module_access,
+    created_at: i.created_at,
+    updated_at: i.updated_at,
+  } as OrganizationMember;
+}
+
+/** A row of the caller's active room by id: a member first, else an un-accepted invitation of the room. */
+async function loadTarget(supabase: Supabase, organizationId: string, id: string): Promise<Target> {
+  const member = await findMember(supabase, organizationId, id);
+  if (member) return { source: "member", row: member, email: "" };
+  let invitation: InvitationRow | null;
+  try {
+    invitation = await roomInvitation(organizationId, id);
+  } catch {
     throw new ActionError("save_failed");
   }
-  return count;
+  if (!invitation) throw new ActionError("not_found");
+  return { source: "invitation", row: invitationAsMember(invitation), email: invitation.email };
+}
+
+/** Live owners of the room: active owner members and owner invitations not yet accepted, as the database's last-owner rule counts them. */
+async function activeOwners(organizationId: string): Promise<number> {
+  return roomLiveOwners(organizationId);
 }
 
 /** A database refusal as an ActionError code: the guard triggers raise last_owner and owner_only by name. */
@@ -180,28 +250,49 @@ export async function inviteMember(_p: unknown, form: FormData): Promise<InviteR
   // Read only for a platform admin; a room admin who posts it by hand changes nothing.
   const addExisting = actor.kind === "platform" && field(form, "add_existing") === "on";
 
-  let outcome;
-  try {
-    outcome = await inviteToRoom({ organizationId: s.organization.id, email, fullName, title: title.value, moduleAccess: access, isOwner, actor, addExisting });
-  } catch (e) {
-    if (e instanceof ActionError) return { error: errorMessage(e.code), field: e.code === "already_member" ? "email" : undefined };
-    throw e;
-  }
+  await warnIfEmailUnsetWithManyRooms(emailConfigured());
+  // From here the answer takes no less than the floor, whatever is behind the address.
+  return atLeast(responseFloorMs(), async (): Promise<InviteResult> => {
+    let outcome: InviteOutcome;
+    try {
+      outcome = await inviteToRoom({
+        organizationId: s.organization.id,
+        email,
+        fullName,
+        title: title.value,
+        moduleAccess: access,
+        isOwner,
+        actor,
+        addExisting,
+        inviterName: s.profile.full_name,
+      });
+    } catch (e) {
+      if (e instanceof ActionError) return { error: errorMessage(e.code), field: e.code === "already_member" ? "email" : undefined };
+      throw e;
+    }
 
-  revalidatePath(TEAM_PATH);
-  // The account was found or made by this address, so the link goes to it.
-  const mail = await emailLink({ kind: "invite", to: email, inviterName: s.profile.full_name, roomName: s.organization.name, link: outcome.inviteLink });
-  await recordAuditEvent({
-    organizationId: s.organization.id,
-    entityType: "member",
-    entityId: outcome.memberId,
-    action: "member.invited",
-    // Other rooms are named only in the notice to the platform admin: their ids are not written where this room's admins read.
-    payload: inviteAuditPayload(outcome, { is_owner: isOwner, is_active: true, title: title.value, module_access: access }, mail.emailSent),
+    revalidatePath(TEAM_PATH);
+    // The account was found or made by this address, so the link goes to it. An invitation the database
+    // decided not to send is answered as if it had been: nothing goes out.
+    const o = outcome;
+    const mail = await deliverLink(s, {
+      to: email,
+      delivered: o.delivered,
+      target: o.kind === "invited" ? { kind: "invitation", id: o.memberId } : { kind: "claim", userId: o.userId },
+      send: () => emailLink({ kind: o.kind === "invited" ? "join" : "invite", to: email, inviterName: s.profile.full_name, roomName: s.organization.name, link: o.inviteLink }),
+    });
+    await recordAuditEvent({
+      organizationId: s.organization.id,
+      entityType: "member",
+      entityId: outcome.memberId,
+      action: "member.invited",
+      // Other rooms are named only in the notice to the platform admin: their ids are not written where this room's admins read.
+      payload: inviteAuditPayload(outcome, { is_owner: isOwner, is_active: true, title: title.value, module_access: access }),
+    });
+    // A note for a platform admin only (a takeover, or an invitation instead of one); a room admin gets none.
+    const notice = takeoverNotice(outcome) ?? (actor.kind === "platform" && outcome.kind === "invited" ? invitationNotice(outcome.delivered) : undefined);
+    return inviteSuccess({ memberId: outcome.memberId, link: linkForBrowser(outcome.inviteLink, mail), mail, notice });
   });
-  const notice = takeoverNotice(outcome);
-  const link = linkForBrowser(outcome.inviteLink, mail);
-  return { ...(link ? { inviteLink: link } : {}), memberId: outcome.memberId, ...(notice ? { notice } : {}), ...mail };
 }
 
 /**
@@ -223,26 +314,46 @@ export async function updateMember(_p: unknown, form: FormData): Promise<UpdateM
   if (!version) return { error: errorMessage("invalid_input") };
 
   const supabase = await createClient();
-  try {
-    const target = await loadMember(supabase, s.organization.id, id);
-    if (target.updated_at !== version) return { error: errorMessage("record_changed") };
-    // Absent or malformed: keep the current flag (a disabled control posts nothing).
-    const isOwner = ownerRaw === "true" ? true : ownerRaw === "false" ? false : target.is_owner;
-    // A module switched off for the room keeps what the member holds (its row is disabled).
-    const next = { is_owner: isOwner, is_active: target.is_active, module_access: keepOffModules(access, sanitizeModuleAccess(target.module_access), s.organization.enabled_modules) };
-    const verdict = canChangeMember(actorOf(s), target, next, await activeOwners(supabase, s.organization.id));
-    if (!verdict.ok) return { error: errorMessage(verdict.code) };
+  return atLeast(changeFloorMs(), async (): Promise<UpdateMemberResult> => {
+    try {
+      const t = await loadTarget(supabase, s.organization.id, id);
+      const target = t.row;
+      if (target.updated_at !== version) return { error: errorMessage("record_changed") };
+      // Absent or malformed: keep the current flag (a disabled control posts nothing).
+      const isOwner = ownerRaw === "true" ? true : ownerRaw === "false" ? false : target.is_owner;
+      // A module switched off for the room keeps what the member holds (its row is disabled).
+      const next = { is_owner: isOwner, is_active: target.is_active, module_access: keepOffModules(access, sanitizeModuleAccess(target.module_access), s.organization.enabled_modules) };
+      const verdict = canChangeMember(actorOf(s), target, next, await activeOwners(s.organization.id));
+      if (!verdict.ok) return { error: errorMessage(verdict.code) };
 
-    const change = diff(target, { ...next, title: title.value });
-    if (!change) return { saved: true };
-    await writeMember(supabase, target, change.after, version, "record_changed");
-    revalidatePath(TEAM_PATH);
-    await recordAuditEvent({ organizationId: s.organization.id, entityType: "member", entityId: target.id, action: "member.updated", payload: change });
+      const change = diff(target, { ...next, title: title.value });
+      if (!change) return { saved: true };
+      if (t.source === "member") await writeMember(supabase, target, change.after, version, "record_changed");
+      else await writeInvitation(s, target, { ...next, title: title.value }, version, "record_changed");
+      revalidatePath(TEAM_PATH);
+      await recordAuditEvent({ organizationId: s.organization.id, entityType: "member", entityId: target.id, action: "member.updated", payload: change });
+    } catch (e) {
+      if (e instanceof ActionError) return { error: errorMessage(e.code) };
+      throw e;
+    }
+    return { saved: true };
+  });
+}
+
+/** An invitation's full new state, only if it still carries `version`; the database's refusals come back as codes. */
+async function writeInvitation(
+  s: OrgSessionContext,
+  target: OrganizationMember,
+  next: { is_owner: boolean; is_active: boolean; title: string | null; module_access: ModuleAccess },
+  version: string,
+  staleCode = "stale_record",
+): Promise<{ linkVoided: boolean }> {
+  try {
+    return await changeRoomInvitation({ organizationId: s.organization.id, id: target.id, expectedUpdatedAt: version, actorId: s.userId, next });
   } catch (e) {
-    if (e instanceof ActionError) return { error: errorMessage(e.code) };
+    if (e instanceof ActionError && e.code === "stale_record") throw new ActionError(staleCode);
     throw e;
   }
-  return { saved: true };
 }
 
 /**
@@ -258,23 +369,27 @@ export async function setMemberActive(roomId: string, memberId: string, active: 
   assertRoom(s, roomId);
   if (!isUuid(memberId) || typeof active !== "boolean") throw new ActionError("invalid_input");
   const supabase = await createClient();
-  const target = await loadMember(supabase, s.organization.id, memberId);
-  if (target.is_active === active) return;
+  await atLeast(changeFloorMs(), async () => {
+    const t = await loadTarget(supabase, s.organization.id, memberId);
+    const target = t.row;
+    if (target.is_active === active) return;
 
-  const next = { is_owner: target.is_owner, is_active: active, module_access: target.module_access };
-  const verdict = canChangeMember(actorOf(s), target, next, await activeOwners(supabase, s.organization.id));
-  if (!verdict.ok) throw new ActionError(verdict.code);
+    const next = { is_owner: target.is_owner, is_active: active, module_access: target.module_access };
+    const verdict = canChangeMember(actorOf(s), target, next, await activeOwners(s.organization.id));
+    if (!verdict.ok) throw new ActionError(verdict.code);
 
-  let linkVoided = false;
-  if (active) await writeMember(supabase, target, { is_active: active }, target.updated_at);
-  else ({ linkVoided } = await deactivateMember({ organizationId: s.organization.id, memberId: target.id, expectedUpdatedAt: target.updated_at, actorId: s.userId }));
-  revalidatePath(TEAM_PATH);
-  await recordAuditEvent({
-    organizationId: s.organization.id,
-    entityType: "member",
-    entityId: target.id,
-    action: active ? "member.activated" : "member.deactivated",
-    payload: { before: { is_active: target.is_active }, after: { is_active: active }, ...(linkVoided ? { invite_link_voided: true } : {}) },
+    let linkVoided = false;
+    if (t.source === "invitation") ({ linkVoided } = await writeInvitation(s, target, { ...next, title: target.title, module_access: sanitizeModuleAccess(target.module_access) }, target.updated_at));
+    else if (active) await writeMember(supabase, target, { is_active: active }, target.updated_at);
+    else ({ linkVoided } = await deactivateMember({ organizationId: s.organization.id, memberId: target.id, expectedUpdatedAt: target.updated_at, actorId: s.userId }));
+    revalidatePath(TEAM_PATH);
+    await recordAuditEvent({
+      organizationId: s.organization.id,
+      entityType: "member",
+      entityId: target.id,
+      action: active ? "member.activated" : "member.deactivated",
+      payload: { before: { is_active: target.is_active }, after: { is_active: active }, ...(linkVoided ? { invite_link_voided: true } : {}) },
+    });
   });
 }
 
@@ -289,22 +404,44 @@ export async function regenerateInviteLink(roomId: string, memberId: string): Pr
   assertRoom(s, roomId);
   if (!isUuid(memberId)) throw new ActionError("invalid_input");
   const supabase = await createClient();
-  const target = await loadMember(supabase, s.organization.id, memberId);
-  const verdict = canIssueLink(actorOf(s), target);
-  if (!verdict.ok) throw new ActionError(verdict.code);
+  return atLeast(responseFloorMs(), async (): Promise<NewLinkResult> => {
+    const t = await loadTarget(supabase, s.organization.id, memberId);
+    const target = t.row;
+    const verdict = canIssueLink(actorOf(s), target);
+    if (!verdict.ok) throw new ActionError(verdict.code);
 
-  const result = await issueLinkForMember({ organizationId: s.organization.id, userId: target.user_id, actor: { kind: actorKind(s), userId: s.userId } });
-  revalidatePath(TEAM_PATH);
-  const mail = await emailNewLink(s, target.user_id, result);
-  await recordAuditEvent({
-    organizationId: s.organization.id,
-    entityType: "member",
-    entityId: target.id,
-    action: "member.link_issued",
-    payload: { outcome: result.kind, user_id: target.user_id, credentials_voided: true, email_sent: mail.emailSent },
+    let kind: "relinked" | "reset";
+    let mail: EmailOutcome;
+    let url: string;
+    if (t.source === "invitation") {
+      // A room invitation's new link: the earlier one stops working, the account is untouched.
+      const issued = await reissueRoomInvitation({ organizationId: s.organization.id, id: target.id });
+      kind = "relinked";
+      url = issued.url;
+      revalidatePath(TEAM_PATH);
+      mail = await deliverLink(s, {
+        to: t.email,
+        delivered: issued.delivered,
+        target: { kind: "invitation", id: target.id },
+        send: () => emailLink({ kind: "join", to: t.email, inviterName: s.profile.full_name, roomName: s.organization.name, link: issued.url }),
+      });
+    } else {
+      const result = await issueLinkForMember({ organizationId: s.organization.id, userId: target.user_id, actor: { kind: actorKind(s), userId: s.userId } });
+      kind = result.kind;
+      url = result.inviteLink;
+      revalidatePath(TEAM_PATH);
+      mail = await emailNewLink(s, target.user_id, result);
+    }
+    await recordAuditEvent({
+      organizationId: s.organization.id,
+      entityType: "member",
+      entityId: target.id,
+      action: "member.link_issued",
+      payload: linkAuditPayload(kind),
+    });
+    const link = linkForBrowser(url, mail);
+    return { ...(link ? { inviteLink: link } : {}), ...mail };
   });
-  const link = linkForBrowser(result.inviteLink, mail);
-  return { ...(link ? { inviteLink: link } : {}), ...mail };
 }
 
 /**
@@ -321,7 +458,15 @@ async function emailNewLink(s: OrgSessionContext, userId: string, result: { kind
   } catch (e) {
     console.error("[team] member address lookup failed:", e instanceof Error ? e.message : "unknown");
   }
-  // Email is set up, so the link must not fall back to the browser: a failed send.
-  if (!to) return emailOutcome({ sent: false, reason: "unavailable" }, "");
-  return emailLink({ kind: result.kind === "reset" ? "reset" : "invite", to, inviterName: s.profile.full_name, roomName: s.organization.name, link: result.inviteLink });
+  // Email is set up, so the link must not fall back to the browser: a failed send (told to a platform admin only).
+  const address = to;
+  return deliverLink(s, {
+    to: address ?? "",
+    delivered: true,
+    target: { kind: "claim", userId },
+    send: async () =>
+      address
+        ? emailLink({ kind: result.kind === "reset" ? "reset" : "invite", to: address, inviterName: s.profile.full_name, roomName: s.organization.name, link: result.inviteLink })
+        : emailOutcome({ sent: false, reason: "unavailable" }, ""),
+  });
 }

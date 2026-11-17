@@ -43,9 +43,9 @@ const MESSAGES: Record<string, string> = {
   company_name_too_long: "Keep the company name under 120 characters.",
   invalid_timezone: "Choose a time zone from the list.",
   // Task 7, fix round 1.
-  invite_unavailable: "This email can't be invited from this room. Ask the platform administrator to add this person.",
+  invite_unavailable: "We could not invite this person. Try again.",
   invite_platform_admin: "This is a platform administrator's account. Platform administrators enter every company without being added.",
-  invite_existing_account: "An account with this email already exists. Tick Add existing account to add it to this company.",
+  invite_existing_account: "An account with this email already exists. Tick Add existing account and reset its password to take it over.",
   invite_account_mismatch: "This account's email no longer matches the invited address. It can't be added or re-linked from here.",
   invite_retry: "Something changed while this was being saved. Try again.",
   invite_pending_elsewhere: "Another company's invite for this email is not finished yet. Try again later.",
