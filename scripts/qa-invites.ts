@@ -86,6 +86,21 @@ const svc: SupabaseClient = createClient(URL_, SERVICE, opts);
 const email = (tag: string) => `${PREFIX}-${RUN}-${tag}@example.test`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * This script's room admins invite far more than INVITE_DAILY_CAP_PER_ADMIN people in one run (0029,
+ * room_invitation_create: invite_daily_cap): before each check, the run's earlier rows are moved two days
+ * back, all alike (their order stays), so only the cap's own check meets the cap. Nothing here reads a
+ * pending row's creation time otherwise.
+ */
+async function outOfTodaysCap(): Promise<void> {
+  const rows = await svc.from("room_invitations").select("id, created_at").like("email", `${PREFIX}-${RUN}-%`).gt("created_at", new Date(Date.now() - 86400_000).toISOString());
+  if (rows.error) throw new Error(`age rows: ${rows.error.message}`);
+  for (const r of (rows.data ?? []) as { id: string; created_at: string }[]) {
+    const moved = await svc.from("room_invitations").update({ created_at: new Date(Date.parse(r.created_at) - 2 * 86400_000).toISOString() }).eq("id", r.id);
+    if (moved.error) throw new Error(`age row: ${moved.error.message}`);
+  }
+}
+
 let passed = 0;
 const failures: string[] = [];
 /** QA_INVITES_ONLY=<text>: run only the checks whose label contains it (for a focused rerun; `npm run qa:rls` runs all). */
@@ -93,6 +108,7 @@ const ONLY = process.env.QA_INVITES_ONLY ?? "";
 async function check(label: string, fn: () => Promise<void>) {
   if (ONLY && !label.includes(ONLY)) return;
   try {
+    await outOfTodaysCap();
     await fn();
     passed++;
     console.log(`PASS invites: ${label}`);
@@ -1555,17 +1571,76 @@ async function main() {
     await refused(updateInvitation(svc, { organizationId: A, id: row.id, expectedUpdatedAt: row.updated_at, actorId: memberOfA, next: { ...next, is_active: true } }), "stale_record");
     await refused(updateInvitation(svc, { organizationId: A, id: row.id, expectedUpdatedAt: (await invitationOf(A, email("deact-inv"))).updated_at, actorId: adminOfB, next: { ...next, is_active: true } }), "forbidden");
   });
-  await check("invitation: an un-accepted owner invitation counts as a live owner, as an un-enrolled owner member does", async () => {
-    const C = (must(await svc.from("organizations").insert({ name: `${PREFIX} ${RUN} C` }).select("id").single(), "room C") as { id: string }).id;
-    const owner = await established("c-owner");
-    must(await svc.from("organization_members").insert({ organization_id: C, user_id: owner, is_owner: true, module_access: {} }), "owner of C");
-    await established("c-invitee");
-    const out = await inviteNoted({ ...req(C, email("c-invitee"), platformActor), isOwner: true });
-    assert(out.kind === "invited", `got ${out.kind}`);
-    const m = must(await svc.from("organization_members").select("id, updated_at").eq("organization_id", C).eq("user_id", owner).single(), "owner row") as { id: string; updated_at: string };
-    await deactivate(svc, { organizationId: C, memberId: m.id, expectedUpdatedAt: m.updated_at, actorId: platform });
-    const row = await invitationOf(C, email("c-invitee"));
-    await refused(updateInvitation(svc, { organizationId: C, id: row.id, expectedUpdatedAt: row.updated_at, actorId: platform, next: { is_owner: true, is_active: false, title: null, module_access: {} } }), "last_owner");
+  await check("0029 (B): the last real owner is kept while only a pending owner invitation stands — the same answers for a new address and an existing account", async () => {
+    const answers: Record<string, string> = {};
+    for (const kind of ["new", "existing"] as const) {
+      const C = (must(await svc.from("organizations").insert({ name: `${PREFIX} ${RUN} C-${kind}` }).select("id").single(), "room C") as { id: string }).id;
+      const owner = await established(`c-owner-${kind}`);
+      must(await svc.from("organization_members").insert({ organization_id: C, user_id: owner, is_owner: true, module_access: {} }), "owner of C");
+      if (kind === "existing") await established(`c-invitee-${kind}`);
+      const out = await inviteNoted({ ...req(C, email(`c-invitee-${kind}`), platformActor), isOwner: true });
+      assert(out.kind === (kind === "new" ? "created" : "invited"), `got ${out.kind}`);
+      const live = must(await svc.rpc("room_live_owner_count", { p_org: C, p_except_member: null, p_except_invitation: null }), "count") as number;
+      assert(live === 2, `live owners ${live}`);
+      const m = must(await svc.from("organization_members").select("id, updated_at").eq("organization_id", C).eq("user_id", owner).single(), "owner row") as { id: string; updated_at: string };
+      const out1 = await codeOf(deactivate(svc, { organizationId: C, memberId: m.id, expectedUpdatedAt: m.updated_at, actorId: platform }));
+      const demote = await svc.from("organization_members").update({ is_owner: false }).eq("id", m.id).select("id");
+      const remove = await svc.from("organization_members").delete().eq("id", m.id).select("id");
+      const still = must(await svc.from("organization_members").select("is_owner, is_active").eq("id", m.id).single(), "owner after") as { is_owner: boolean; is_active: boolean };
+      answers[kind] = JSON.stringify({ deactivate: out1, demote: demote.error?.message ?? "ok", remove: remove.error?.message ?? "ok", still });
+    }
+    assert(answers.new === answers.existing, `the kinds differ: ${JSON.stringify(answers)}`);
+    assert(answers.new === JSON.stringify({ deactivate: "last_owner", demote: "last_owner", remove: "last_owner", still: { is_owner: true, is_active: true } }), answers.new);
+  });
+  await check("0029 (B): a room whose only owner is still invited keeps that invitation (last_owner on its own deactivation), for either kind", async () => {
+    for (const kind of ["new", "existing"] as const) {
+      const C = (must(await svc.from("organizations").insert({ name: `${PREFIX} ${RUN} C0-${kind}` }).select("id").single(), "room C0") as { id: string }).id;
+      if (kind === "existing") await established(`c0-invitee-${kind}`);
+      await inviteNoted({ ...req(C, email(`c0-invitee-${kind}`), platformActor), isOwner: true });
+      const row = await invitationOf(C, email(`c0-invitee-${kind}`));
+      await refused(updateInvitation(svc, { organizationId: C, id: row.id, expectedUpdatedAt: row.updated_at, actorId: platform, next: { is_owner: true, is_active: false, title: null, module_access: {} } }), "last_owner");
+    }
+  });
+  await check("0029 (C3a): a room admin gets 3 link requests a day per row, the invite counted, the same for a new address and an existing account; a platform admin is not refused", async () => {
+    const answers: Record<string, string> = {};
+    for (const kind of ["new", "existing"] as const) {
+      const F = (must(await svc.from("organizations").insert({ name: `${PREFIX} ${RUN} F-${kind}` }).select("id").single(), "room F") as { id: string }).id;
+      const admin = await established(`f-admin-${kind}`);
+      must(await svc.from("organization_members").insert({ organization_id: F, user_id: admin, is_owner: true, module_access: {} }), "admin of F");
+      if (kind === "existing") await established(`f-invitee-${kind}`);
+      const out = await inviteNoted(req(F, email(`f-invitee-${kind}`), { kind: "room_admin", userId: admin }));
+      assert(out.kind === (kind === "new" ? "created" : "invited"), `got ${out.kind}`);
+      const row = await invitationOf(F, email(`f-invitee-${kind}`));
+      const seq: string[] = [];
+      for (let i = 0; i < 3; i++) seq.push(await codeOf(touchInvitation(svc, { organizationId: F, id: row.id, by: admin })));
+      seq.push(await codeOf(touchInvitation(svc, { organizationId: F, id: row.id, by: platform })));
+      // A day later the room may ask again.
+      must(await svc.from("room_invitations").update({ link_request_window_start: new Date(Date.now() - 25 * 3600_000).toISOString() }).eq("id", row.id), "age the window");
+      seq.push(await codeOf(touchInvitation(svc, { organizationId: F, id: row.id, by: admin })));
+      answers[kind] = seq.join(",");
+    }
+    assert(answers.new === answers.existing, `the kinds differ: ${JSON.stringify(answers)}`);
+    assert(answers.new === "ok,ok,link_daily_cap,ok,ok", answers.new);
+  });
+  await check("0029 (C3b): an inviter who is not a platform admin creates 50 invitations a day, then invite_daily_cap; older ones and platform admins do not count", async () => {
+    const G = (must(await svc.from("organizations").insert({ name: `${PREFIX} ${RUN} G` }).select("id").single(), "room G") as { id: string }).id;
+    const admin = await established("g-admin");
+    must(await svc.from("organization_members").insert({ organization_id: G, user_id: admin, is_owner: true, module_access: {} }), "admin of G");
+    const rows = Array.from({ length: 50 }, (_, i) => ({ organization_id: G, email: email(`g-bulk-${i}`), full_name: "QA Bulk", created_by: admin }));
+    must(await svc.from("room_invitations").insert(rows), "50 rows");
+    await refused(startInvite(svc, req(G, email("g-51"), { kind: "room_admin", userId: admin })), "invite_daily_cap");
+    assert((await codeOf(startInvite(svc, req(G, email("g-platform"), platformActor)))) === "ok", "a platform admin was refused");
+    must(await svc.from("room_invitations").update({ created_at: new Date(Date.now() - 25 * 3600_000).toISOString() }).eq("organization_id", G).eq("created_by", admin).like("email", "%g-bulk-0%"), "age one");
+    assert((await codeOf(startInvite(svc, req(G, email("g-51"), { kind: "room_admin", userId: admin })))) === "ok", "an older invitation still counted");
+  });
+  await check("0029 (C4): room_invitation_link answers not_found for an accepted row", async () => {
+    const id = await established("c4-joiner");
+    const out = await inviteNoted(req(A, email("c4-joiner"), roomAdminA));
+    assert(out.kind === "invited" && out.delivered, `got ${out.kind}`);
+    assert((await acceptInvitation(svc, tokenOf(out.inviteLink), id)).status === "joined", "join");
+    const row = must(await svc.from("room_invitations").select("id, status").eq("organization_id", A).eq("email", email("c4-joiner").toLowerCase()).single(), "row") as { id: string; status: string };
+    assert(row.status === "accepted", row.status);
+    await refused(issueInvitationLink(svc, { organizationId: A, id: row.id }), "not_found");
   });
 
   await check("tokens appear only in their own link: never in an outcome, and only their hash is stored", async () => {

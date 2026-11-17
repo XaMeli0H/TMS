@@ -110,6 +110,11 @@ export const CASES = [
     custom: inviteIndistinguishableCase,
   },
   {
+    table: "platform_audit_log",
+    module: null,
+    custom: platformAuditLogCase,
+  },
+  {
     table: "auth.sessions (revocation)",
     module: null,
     custom: revocationCase,
@@ -511,6 +516,35 @@ async function memberRightsChecks(ctx) {
 // owner, platform admin) and anon can neither read nor write the table nor run
 // the invite functions; each refusal is a permission error (42501). The invite
 // flow itself is exercised by scripts/qa-invites.ts.
+// 0029 (review C2): the platform's own record of a room (a takeover's detail). Service key only:
+// no signed-in user, a platform admin included, reads or writes it, and the room's admins never see it.
+async function platformAuditLogCase(ctx) {
+  const { svc, anon, A, u, check } = ctx;
+  const { denied, ok } = ctx.expect;
+  const T = "platform_audit_log";
+  const seeded = await svc.from(T).insert({ organization_id: A, entity_type: "member", entity_id: u.ownerA.id, action: "member.takeover", payload: { outcome: "takeover", credentials_voided: true } }).select("id").single();
+  ok(seeded);
+  for (const [who, db] of [["member", u.memberA.db], ["owner", u.ownerA.db], ["admin", u.adminA.db], ["platform admin", u.platform.db], ["anon", anon]]) {
+    await check(`${who} cannot read, insert, update or delete platform_audit_log`, async () => {
+      denied(await db.from(T).select("id"));
+      denied(await db.from(T).insert({ organization_id: A, entity_type: "member", action: "x" }));
+      denied(await db.from(T).update({ action: "y" }).eq("id", seeded.data.id));
+      denied(await db.from(T).delete().eq("id", seeded.data.id));
+    });
+  }
+  await check("the row is not in the room's audit_log, and is untouched after the refused calls", async () => {
+    const r = await svc.from(T).select("action, organization_id").eq("id", seeded.data.id).single();
+    ok(r);
+    if (r.data.action !== "member.takeover" || r.data.organization_id !== A) throw new Error(JSON.stringify(r.data));
+    const room = await u.ownerA.db.from("audit_log").select("id").eq("organization_id", A).eq("action", "member.takeover");
+    ok(room);
+    if (room.data.length !== 0) throw new Error("a takeover row reached the room's audit_log");
+  });
+  await check("not even the service key moves a platform_audit_log row to another room (no update grant)", async () => {
+    denied(await svc.from(T).update({ organization_id: ctx.B }).eq("id", seeded.data.id));
+  });
+}
+
 async function inviteClaimsCase(ctx) {
   const { svc, anon, A, u, check } = ctx;
   const { denied, ok } = ctx.expect;
@@ -1506,6 +1540,13 @@ async function roomInvitationsCase(ctx) {
       placeholders.push(nb.data);
       invitations.push(...placeholders);
       if ((await count()) !== 4) throw new Error(`fresh: ${await count()} live owners, expected 4 (a decline or a held-back send must not show)`);
+      // 0029: a pending owner row never keeps the last real owner removable, whatever the count says.
+      {
+        const m0 = await svc.from("organization_members").select("id").eq("organization_id", R).eq("user_id", owner.id).single();
+        ok(m0);
+        denied(await svc.from("organization_members").update({ is_active: false }).eq("id", m0.data.id), ["23514"]);
+        denied(await svc.from("organization_members").update({ is_owner: false }).eq("id", m0.data.id), ["23514"]);
+      }
       ok(await svc.from(T).update({ link_requested_at: new Date(Date.now() - 8 * 86400_000).toISOString() }).in("id", placeholders));
       if ((await count()) !== 1) throw new Error(`after a link's lifetime: ${await count()} live owners, expected 1`);
       const m = await svc.from("organization_members").select("id, updated_at").eq("organization_id", R).eq("user_id", owner.id).single();
@@ -4990,7 +5031,7 @@ async function companyRulesCase(ctx) {
     refusedOn(await db.from("loads").update({ truck_id: inspTruck }).eq("id", id), "unit_inspection_expired", "truck_id");
     refusedOn(await db.from("loads").update({ trailer_id: regTrailer }).eq("id", id), "unit_registration_expired", "trailer_id");
   });
-  await check("decision 11 (0027): a truck out of service or for sale, a trailer inactive or for sale is refused on its column; on hold, needs repair, an inactive truck are fine", async () => {
+  await check("decision 11 (0027): a truck out of service or for sale, a trailer inactive or for sale is refused on its column; on hold and needs repair are fine", async () => {
     const t = (tag, status) => unit("trucks", tag, { status });
     const r = (tag, status) => unit("trailers", tag, { status });
     refusedOn(await ltSave(db, A, null, null, { ...base, truck_id: await t("SO", "out_of_service") }, stops()), "unit_out_of_service", "truck_id");
@@ -4999,8 +5040,12 @@ async function companyRulesCase(ctx) {
     refusedOn(await ltAssign(ctx, id, fx.drivers[0], fx.trucks[0], await r("RX", "inactive")), "unit_inactive", "trailer_id");
     refusedOn(await db.from("loads").update({ trailer_id: await r("RF", "for_sale") }).eq("id", id), "unit_for_sale", "trailer_id");
     ltOk(await ltAssign(ctx, id, fx.drivers[0], await t("SH", "on_hold"), await r("RN", "needs_repair")), "on hold and needs repair are warnings");
-    const other = await ltNew(ctx, { crew: false });
-    ltOk(await ltAssign(ctx, other, fx.drivers[0], await t("SN", "inactive"), null), "an inactive truck is not refused");
+  });
+  await check("0029: an inactive truck and a trailer out of service are refused on their column too (unit_inactive / unit_out_of_service)", async () => {
+    const id = await ltNew(ctx, { crew: false });
+    refusedOn(await ltAssign(ctx, id, fx.drivers[0], await unit("trucks", "SN", { status: "inactive" }), null), "unit_inactive", "truck_id");
+    refusedOn(await ltSave(db, A, null, null, { ...base, trailer_id: await unit("trailers", "RO", { status: "out_of_service" }) }, stops()), "unit_out_of_service", "trailer_id");
+    refusedOn(await db.from("loads").update({ trailer_id: await unit("trailers", "RP", { status: "out_of_service" }) }).eq("id", id), "unit_out_of_service", "trailer_id");
   });
   await check("decision 11: a unit that went out of service on its load is kept: the same crew again and a step", async () => {
     const t = await unit("trucks", "SK", { status: "active" });
@@ -5008,6 +5053,23 @@ async function companyRulesCase(ctx) {
     loadMust(await svc.from("trucks").update({ status: "out_of_service" }).eq("id", t).select("id").single(), "truck off the road");
     ltOk(await ltAssign(ctx, id, fx.drivers[0], t, null), "the same crew again");
     ltOk(await ltAdvance(ctx, id), "a step");
+  });
+  await check("0029: an inactive truck and a trailer out of service on their load are kept: readable, the same crew again, steps to the end", async () => {
+    const t = await unit("trucks", "SL", { status: "active" });
+    const r = await unit("trailers", "RL", { status: "active" });
+    const id = await ltNew(ctx, { extra: { driver_id: fx.drivers[0], truck_id: t, trailer_id: r } });
+    loadMust(await svc.from("trucks").update({ status: "inactive" }).eq("id", t).select("id").single(), "truck inactive");
+    loadMust(await svc.from("trailers").update({ status: "out_of_service" }).eq("id", r).select("id").single(), "trailer out of service");
+    ltOk(await ltAssign(ctx, id, fx.drivers[0], t, r), "the same crew again");
+    for (let i = 0; i < 12; i++) {
+      const row = await ltRow(ctx, id);
+      if (row.status === "delivered") break;
+      ltOk(await ltAdvance(ctx, id), `step ${i + 1} from ${row.status}`);
+    }
+    const end = await ltRow(ctx, id);
+    if (end.status !== "delivered" || end.truck_id !== t || end.trailer_id !== r) throw new Error(JSON.stringify({ status: end.status, truck: end.truck_id, trailer: end.trailer_id }));
+    const seen = ltOk(await ctx.u.viewerA.db.from("load_list").select("id, truck_status, trailer_status").eq("organization_id", A).eq("id", id));
+    if (seen[0]?.truck_status !== "inactive" || seen[0]?.trailer_status !== "out_of_service") throw new Error(JSON.stringify(seen));
   });
   await check("a crew and a place that went bad after they were put on the load are not judged: the same crew again, a step, an unrelated edit", async () => {
     const d = await driver("K", { cdl_expires_on: "2099-01-01" });
