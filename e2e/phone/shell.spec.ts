@@ -74,6 +74,8 @@ test("phone: a load opens full screen, Back returns to the list, New load is a s
   const sheet = page.getByRole("dialog", { name: "New load" });
   await expect(sheet).toBeVisible();
   await expect(sheet).toHaveAttribute("data-sheet", "full");
+  // Measured once the sheet's slide-in has settled.
+  await expect.poll(async () => (await sheet.boundingBox())?.y).toBe(0);
   const sheetBox = await sheet.boundingBox();
   expect(sheetBox!.height).toBeGreaterThan(vp.height - 2);
   const save = sheet.getByRole("button", { name: "Save" });
