@@ -53,3 +53,57 @@ describe("the search box (fix wave 1115, item 9)", () => {
     expect(box).toHaveAttribute("title", "Search by driver, unit, load, city or description, then press Enter");
   });
 });
+
+// Phone (docs/mobile.md): the same table carries each cell's phone role; the card's line breaks are
+// extra cells after the first one, so the first and last cells stay the row's first and last children.
+describe("DataGrid card rows", () => {
+  type Row = { id: string; name: string; city: string; note: string };
+  const schema: GridSchema = { sortable: [], filters: [] };
+  const grid = (columns: Parameters<typeof DataGrid<Row>>[0]["columns"]) =>
+    render(
+      <DataGrid<Row>
+        tableKey="t"
+        pathname="/x"
+        searchParams={{}}
+        schema={schema}
+        state={parseGridState({}, schema)}
+        columns={columns}
+        rows={[{ id: "a", name: "Truck 1", city: "Chicago", note: "" }]}
+        total={1}
+        prefs={null}
+        empty={null}
+      />,
+    );
+
+  it("marks each cell with its role and keeps the first and last cells in place", () => {
+    grid([
+      { key: "name", header: "Name", cell: (r) => r.name },
+      { key: "status", header: "Status", cell: () => "Active" },
+      { key: "city", header: "City", align: "right", phone: "tertiary", cell: (r) => r.city },
+      { key: "note", header: "Note", phone: "secondary", cell: (r) => r.note },
+    ]);
+    const table = screen.getByRole("table");
+    expect(table).toHaveAttribute("data-cards");
+    const cells = [...table.querySelectorAll("tbody tr > td")];
+    expect(cells.map((c) => c.getAttribute("data-phone") ?? `break-${c.getAttribute("data-phone-break")}`)).toEqual(["primary", "break-", "break-3", "primary", "tertiary", "secondary"]);
+    expect(cells[0]).toHaveTextContent("Truck 1");
+    expect(cells.at(-1)).toHaveAttribute("data-phone", "secondary");
+    expect(cells[4]).toHaveAttribute("data-align", "right");
+    // The breaks are no cells on a desktop.
+    expect(cells[1]).toHaveClass("hidden");
+    expect(cells[1]).toHaveAttribute("aria-hidden", "true");
+  });
+
+  it("shows a phoneCell beside the desktop cell, and leaves the column off the card when it has nothing", () => {
+    grid([
+      { key: "name", header: "Name", cell: (r) => r.name },
+      { key: "city", header: "City", phone: "secondary", phoneCell: (r) => `in ${r.city}`, cell: (r) => r.city },
+      { key: "note", header: "Note", phone: "secondary", phoneCell: (r) => r.note || null, cell: (r) => r.note },
+    ]);
+    const cells = [...screen.getByRole("table").querySelectorAll("tbody tr > td")];
+    const city = cells.find((c) => c.textContent?.includes("Chicago"))!;
+    expect(city.querySelector(".max-md\\:hidden")).toHaveTextContent("Chicago");
+    expect(city.querySelector(".max-md\\:inline")).toHaveTextContent("in Chicago");
+    expect(cells.at(-1)).toHaveAttribute("data-phone", "hidden");
+  });
+});
