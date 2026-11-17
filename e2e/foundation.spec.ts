@@ -657,6 +657,7 @@ test.describe("an address that already has an account", () => {
     await expect(person.getByRole("button", { name: /Join/ })).toHaveCount(0);
 
     // Their password and their own room still work.
+    await person.goto("/");
     await signOut(person);
     await signInWith(person, email, password);
     await expect(person.locator('summary[aria-label^="Account: "]')).toHaveAttribute("aria-label", `Account: ${ownName} · ${room}`);

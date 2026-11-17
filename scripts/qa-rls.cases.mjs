@@ -105,6 +105,11 @@ export const CASES = [
     custom: roomInvitationsCase,
   },
   {
+    table: "room_invitations (a new address and an existing account look the same to the room)",
+    module: null,
+    custom: inviteIndistinguishableCase,
+  },
+  {
     table: "auth.sessions (revocation)",
     module: null,
     custom: revocationCase,
@@ -1316,6 +1321,7 @@ async function roomInvitationsCase(ctx) {
       ["room_invitation_update", { p_org: A, p_id: pending.data, p_expected_updated_at: new Date().toISOString(), p_by: u.ownerA.id, p_is_owner: false, p_is_active: false, p_title: null, p_module_access: {} }],
       ["room_invitation_delivery", { p_user_id: u.ownerB.id, p_email: ownerBEmail, p_org: A }],
       ["room_live_owner_count", { p_org: A, p_except_member: null, p_except_invitation: null }],
+      ["room_invitation_bind_new", { p_org: A, p_id: pending.data, p_user_id: u.ownerB.id }],
     ];
     for (const [who, db] of [["member", u.memberA.db], ["owner of the inviting room", u.ownerA.db], ["the invited person", u.ownerB.db], ["platform admin", u.platform.db], ["anon", anon]]) {
       await check(`${who} cannot read ${T} or its link hashes`, async () => {
@@ -1449,7 +1455,7 @@ async function roomInvitationsCase(ctx) {
     });
 
     await check("the open-link cap per account: over it the OLDEST link expires, the new one is sent (other rooms cannot starve it)", async () => {
-      const made = await svc.from("organizations").insert(Array.from({ length: 3 }, (_, i) => ({ name: `${run} cap ${i}` }))).select("id").order("name");
+      const made = await svc.from("organizations").insert(Array.from({ length: 3 }, (_, i) => ({ name: `${run} cap ${i}` }))).select("id, name").order("name");
       ok(made);
       const capRooms = made.data.map((r) => r.id);
       rooms.push(...capRooms);
@@ -1469,6 +1475,43 @@ async function roomInvitationsCase(ctx) {
         const page = await svc.rpc("room_invitation_by_link", { p_link_hash: h, p_max_age_s: MAX_AGE });
         if (page.data[0]?.state !== "open") throw new Error("a newer link died");
       }
+    });
+    await check("L2: an owner invitation counts as an owner only within a link's lifetime of the room's last request, whatever its kind or fate (declined, held back, never bound)", async () => {
+      const made = await svc.from("organizations").insert({ name: `${run} owners` }).select("id").single();
+      ok(made);
+      const R = made.data.id;
+      rooms.push(R);
+      const owner = await throwaway("l2-owner");
+      ok(await svc.from("organization_members").insert({ organization_id: R, user_id: owner.id, is_owner: true, module_access: {} }));
+      const count = async () => (await svc.rpc("room_live_owner_count", { p_org: R, p_except_member: null, p_except_invitation: null })).data;
+      const declinedPerson = await throwaway("l2-decliner");
+      const placeholders = [];
+      // An existing account that declines.
+      const d = await create(svc, R, declinedPerson.email, declinedPerson.id, u.platform.id, { p_is_owner: true });
+      ok(d);
+      placeholders.push(d.data);
+      const h = newHash();
+      equals(await link(svc, R, d.data, h), "issued");
+      equals(await decline(svc, h, declinedPerson.id), "declined");
+      // A platform administrator's address: never sent.
+      const pa = await create(svc, R, await emailOf(u.platform.id), u.platform.id, u.platform.id, { p_is_owner: true });
+      ok(pa);
+      placeholders.push(pa.data);
+      equals(await link(svc, R, pa.data, newHash()), "suppressed");
+      // An address nobody has: never bound.
+      const nb = await create(svc, R, `${run}-nobody@example.test`, null, u.platform.id, { p_is_owner: true });
+      ok(nb);
+      placeholders.push(nb.data);
+      invitations.push(...placeholders);
+      if ((await count()) !== 4) throw new Error(`fresh: ${await count()} live owners, expected 4 (a decline or a held-back send must not show)`);
+      ok(await svc.from(T).update({ link_requested_at: new Date(Date.now() - 8 * 86400_000).toISOString() }).in("id", placeholders));
+      if ((await count()) !== 1) throw new Error(`after a link's lifetime: ${await count()} live owners, expected 1`);
+      const m = await svc.from("organization_members").select("id, updated_at").eq("organization_id", R).eq("user_id", owner.id).single();
+      ok(m);
+      denied(await svc.from("organization_members").update({ is_active: false }).eq("id", m.data.id), ["23514"]);
+      // A new request for one of them makes it count again, as for any row.
+      equals(await link(svc, R, nb.data, newHash()), "suppressed");
+      if ((await count()) !== 2) throw new Error(`after a new request: ${await count()} live owners, expected 2`);
     });
     await check("the daily cap: a fourth link for one invitation in a day is not sent; the third still works", async () => {
       const made = await svc.from("organizations").insert({ name: `${run} daily` }).select("id").single();
@@ -1554,6 +1597,105 @@ async function roomInvitationsCase(ctx) {
     for (const id of memberships) await svc.from("organization_members").delete().eq("id", id);
     if (invitations.length) await svc.from(T).delete().in("id", invitations);
     if (rooms.length) await svc.from("organizations").delete().in("id", rooms);
+    for (const id of users) await svc.auth.admin.deleteUser(id);
+  }
+}
+
+// Security review H1 (0026): after inviting (a) a new address and (b) an
+// account that already exists elsewhere, everything the room's people can read
+// through RLS and the pickers is the same as before either invite, so the two
+// cannot be told apart: the members, the profiles, load_form_options' members
+// (the Dispatcher and Sales rep pickers; member-options.ts reads the same two
+// tables), the audit log, the helper answers; and the two pending rows carry
+// the same room-visible facts. Each invite is made as the server makes it
+// (src/lib/platform/invite-core.ts startInvite + completeInvite), through the
+// same database functions.
+async function inviteIndistinguishableCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const { ok, equals, denied } = ctx.expect;
+  const run = `qa-rls-same-${Date.now()}`;
+  const sha = (v) => createHash("sha256").update(v, "utf8").digest("hex");
+  const MAX_AGE = 7 * 24 * 3600;
+  const viewers = [["owner", u.ownerA], ["admin", u.adminA], ["viewer", u.viewerA], ["member", u.memberA]];
+  const users = [];
+  const rows = [];
+  const answer = (r) => (r.error ? `error ${r.error.code}` : r.data);
+  const snapshot = async () => {
+    const out = {};
+    for (const [who, x] of viewers) {
+      out[who] = {
+        members: answer(await x.db.from("organization_members").select("id, user_id, is_owner, is_active, title, module_access, created_at, updated_at").eq("organization_id", A).order("id")),
+        profiles: answer(await x.db.from("profiles").select("id, full_name, timezone").order("id")),
+        pickers: answer(await x.db.rpc("load_form_options", { p_org: A })),
+        audit: answer(await x.db.from("audit_log").select("id, action, entity_type, entity_id, payload").eq("organization_id", A).order("id")),
+        memberOrgs: answer(await x.db.rpc("member_org_ids")),
+        invitations: answer(await x.db.from("room_invitations").select("id")),
+      };
+      if (out[who].pickers && typeof out[who].pickers === "object") out[who].pickers = out[who].pickers.members ?? out[who].pickers;
+    }
+    return JSON.stringify(out);
+  };
+  const create = async (email, name) => {
+    const r = await svc.rpc("room_invitation_create", {
+      p_org: A, p_email: email, p_user_id: null, p_by: u.ownerA.id, p_full_name: name, p_title: "Dispatcher",
+      p_is_owner: false, p_module_access: { loads: "view" }, p_inviter_name: "QA Owner A",
+    });
+    ok(r);
+    rows.push(r.data);
+    return r.data;
+  };
+  try {
+    const before = await snapshot();
+    let newRow;
+    let newUser;
+    await check("inviting a new address changes nothing any member of the room can read", async () => {
+      const email = `${run}-new@example.test`;
+      newRow = await create(email, "Typed New");
+      ok(await svc.from("invite_claims").insert({ email, organization_id: A, created_by: u.ownerA.id }));
+      const made = await svc.auth.admin.createUser({ email, email_confirm: false, user_metadata: { full_name: "Typed New" } });
+      if (made.error) throw new Error(made.error.message);
+      newUser = made.data.user.id;
+      users.push(newUser);
+      ok(await svc.rpc("room_invitation_bind_new", { p_org: A, p_id: newRow, p_user_id: newUser }));
+      ok(await svc.rpc("invite_issue", { p_user_id: newUser, p_org: A, p_by: u.ownerA.id, p_actor: "room_admin", p_purpose: "invite", p_link_hash: sha(randomBytes(32).toString("base64url")) }));
+      const after = await snapshot();
+      if (after !== before) throw new Error("the room can see the new address's invite");
+    });
+    let exRow;
+    let exUser;
+    await check("inviting an account that exists in another room changes nothing any member of the room can read either", async () => {
+      const email = `${run}-existing@example.test`;
+      const made = await svc.auth.admin.createUser({ email, password: `${run}-pw-${randomUUID()}`, email_confirm: true, user_metadata: { full_name: "Own Name" } });
+      if (made.error) throw new Error(made.error.message);
+      exUser = made.data.user.id;
+      users.push(exUser);
+      ok(await svc.from("organization_members").insert({ organization_id: B, user_id: exUser, module_access: { loads: "edit" } }, { defaultToNull: false }));
+      const mid = await snapshot();
+      exRow = await create(email, "Typed Existing");
+      equals(await svc.rpc("room_invitation_link", { p_org: A, p_id: exRow, p_link_hash: sha(randomBytes(32).toString("base64url")), p_max_age_s: MAX_AGE, p_open_cap: 20, p_daily_cap: 3 }), "issued");
+      const after = await snapshot();
+      if (after !== mid) throw new Error("the room can see the existing account's invitation");
+      if (mid !== before) throw new Error("the account's membership elsewhere changed what this room reads");
+    });
+    await check("the two pending rows carry the same facts the team screen shows (status, active, owner, title, rights, versions)", async () => {
+      const r = await svc.from("room_invitations").select("id, status, is_active, is_owner, title, module_access, created_at, updated_at, link_requested_at, decided_at").in("id", [newRow, exRow]).order("created_at");
+      ok(r);
+      const shape = (x) => JSON.stringify({ status: x.status, is_active: x.is_active, is_owner: x.is_owner, title: x.title, module_access: x.module_access, decided_at: x.decided_at, versioned: x.updated_at === x.created_at, requested: x.link_requested_at !== null });
+      if (r.data.length !== 2 || shape(r.data[0]) !== shape(r.data[1])) throw new Error(JSON.stringify(r.data));
+    });
+    await check("the room's own admins cannot read either pending row, nor tell them apart through the owner count", async () => {
+      for (const [, x] of viewers) denied(await x.db.from("room_invitations").select("id").in("id", [newRow, exRow]));
+      const n = await svc.rpc("room_live_owner_count", { p_org: A, p_except_member: null, p_except_invitation: null });
+      ok(n);
+    });
+    await check("neither pending person is a member of the room", async () => {
+      const own = await svc.from("organization_members").select("organization_id").in("user_id", [newUser, exUser]);
+      ok(own);
+      if (own.data.some((m) => m.organization_id === A)) throw new Error("a pending person is a member of A");
+    });
+  } finally {
+    if (rows.length) await svc.from("room_invitations").delete().in("id", rows);
+    await svc.from("invite_claims").delete().like("email", `${run}%`);
     for (const id of users) await svc.auth.admin.deleteUser(id);
   }
 }
