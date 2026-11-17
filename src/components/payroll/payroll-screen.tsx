@@ -16,14 +16,21 @@ import { signedCents } from "@/lib/payroll/sheet";
 import { payDayOf, usDate, weekEndOf, weekLabel, weekNumberOf, weekStrip } from "@/lib/payroll/week";
 import type { PayrollUnsettledRow, SettlementListRow, SettlementStatus } from "@/types/database";
 import { BuildSettlements } from "./build-settlements";
+import { WeekStripScroller } from "./week-strip-scroller";
 
 // Headers may wrap ("Fuel surcharge", "Settlement date") so seventeen columns fit a 1440 screen; cells never do.
 // The settlement, the driver and the state come first, so they stay on screen at 1280 px while the
 // money columns scroll inside the table's box (QA MON-4, MON-9).
 const TH = "border-b border-line px-1.5 py-2 align-bottom font-normal first:pl-[18px] last:pr-[18px]";
 const TD = "border-b border-line px-1.5 py-2 align-top whitespace-nowrap first:pl-[18px] last:pr-[18px]";
-const PAGER_LINK = "inline-flex items-center gap-1 rounded-small px-1 text-text2 hover:text-text";
-const PAGER_OFF = "inline-flex items-center gap-1 px-1 opacity-50";
+const PAGER_LINK = "inline-flex items-center gap-1 rounded-small px-1 text-text2 hover:text-text max-md:min-w-11 max-md:justify-center max-md:px-0";
+const PAGER_OFF = "inline-flex items-center gap-1 px-1 opacity-50 max-md:min-w-11 max-md:justify-center max-md:px-0";
+/** Older / Newer: the chevron alone on a phone (the link keeps its name). */
+const PAGER_WORD = "max-md:hidden";
+/** A link of the header line (Export, Print week): a 44px target on a phone. */
+const BAR_LINK = "rounded-small px-1 text-muted hover:text-text max-md:inline-flex max-md:min-h-11 max-md:items-center max-md:px-2";
+/** A word that names a bare value on the phone's card ("1,633 mi"). */
+const PhoneWord = ({ children }: { children: string }) => <span className="text-muted md:hidden">{children} </span>;
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -83,8 +90,9 @@ export function PayrollScreen(p: {
     body = <EmptyState {...EMPTY[state.tab]} />;
   } else {
     body = (
-      <div className="min-h-0 min-w-0 flex-1 overflow-auto">
-        <table className="num w-full border-collapse text-left">
+      <div className="min-h-0 min-w-0 flex-1 overflow-auto max-md:flex-none max-md:overflow-visible">
+        {/* A phone's card (docs/mobile.md): number, driver, state and the settlement; type, miles and rate; driver pay and adjustments. A tap on the card opens it. */}
+        <table data-cards="" className="num w-full border-collapse text-left">
           <thead className="sticky top-0 bg-panel">
             <tr className="text-label uppercase tracking-[.06em] text-muted">
               <th scope="col" className={TH}>Settlement #</th>
@@ -110,30 +118,69 @@ export function PayrollScreen(p: {
             {shown.map((r) => {
               const f = mileFigures(r);
               return (
-                <tr key={r.id} data-row="" data-row-id={r.id} aria-selected={r.id === selectedId || undefined} className={cx(r.id === selectedId && "bg-hover", r.status === "void" && "text-muted")}>
-                  <td className={TD}>{r.settlement_number}</td>
-                  <td className={TD}>{r.driver_number}</td>
-                  <td className={`${TD} font-semibold`}>
-                    <Link href={payrollHref(state, {}, { id: r.id })} scroll={false} className="text-text underline-offset-2 hover:underline">
+                <tr key={r.id} data-row="" data-row-id={r.id} aria-selected={r.id === selectedId || undefined} className={cx(r.id === selectedId && "bg-hover", r.status === "void" && "text-muted", "max-md:relative")}>
+                  <td data-phone="primary" className={TD}>
+                    {r.settlement_number}
+                  </td>
+                  <td data-phone-break="" aria-hidden="true" className="hidden" />
+                  <td data-phone-break="3" aria-hidden="true" className="hidden" />
+                  <td data-phone="hidden" className={TD}>
+                    {r.driver_number}
+                  </td>
+                  {/* On a phone the name gives way (ends in "…") so the number, the state and the amount keep one line. */}
+                  <td data-phone="primary" title={r.driver_name} className={`${TD} font-semibold max-md:flex-[1_1_0%]!`}>
+                    <Link
+                      href={payrollHref(state, {}, { id: r.id })}
+                      scroll={false}
+                      className="text-text underline-offset-2 hover:underline max-md:after:absolute max-md:after:inset-0 max-md:after:content-['']"
+                    >
                       {r.driver_name}
                     </Link>
                   </td>
-                  <td className={TD}>
+                  <td data-phone="primary" className={TD}>
                     <SettlementStatusPill status={r.status} />
                   </td>
-                  <td className={`${TD} text-text2`}>{driverTypeText(r.driver_type)}</td>
-                  <td className={`${TD} text-right`}>{f.centsPerMile === null ? "—" : formatCents(f.centsPerMile)}</td>
-                  <td className={`${TD} text-right`}>{formatMiles(r.loaded_mi + r.empty_mi)}</td>
-                  <td className={`${TD} text-right`}>{f.loadedPct === null ? "—" : `${f.loadedPct.toFixed(1)}%`}</td>
-                  <td className={`${TD} text-right`}>{f.emptyPct === null ? "—" : `${f.emptyPct.toFixed(1)}%`}</td>
-                  <td className={`${TD} text-right`}>{formatCents(r.linehaul_cents)}</td>
-                  <td className={`${TD} text-right`}>{formatCents(r.detention_cents)}</td>
-                  <td className={`${TD} text-right`}>{formatCents(r.fuel_surcharge_cents)}</td>
-                  <td className={`${TD} text-right`}>{formatCents(r.gross_cents)}</td>
-                  <td className={`${TD} text-right`}>{signedCents(r.adjustments_cents)}</td>
-                  <td className={`${TD} text-right font-semibold`}>{signedCents(r.net_cents)}</td>
-                  <td className={TD}>{usDate(r.pay_on)}</td>
-                  <td className={TD}>{r.sent_at ? "Sent" : <span className="text-muted">—</span>}</td>
+                  <td data-phone="secondary" className={`${TD} text-text2`}>
+                    {driverTypeText(r.driver_type)}
+                  </td>
+                  <td data-phone={f.centsPerMile === null ? "hidden" : "secondary"} className={`${TD} text-right`}>
+                    {f.centsPerMile === null ? (
+                      "—"
+                    ) : (
+                      <span>
+                        {formatCents(f.centsPerMile)}
+                        <span className="md:hidden">/mi</span>
+                      </span>
+                    )}
+                  </td>
+                  <td data-phone="secondary" className={`${TD} text-right`}>
+                    <span>
+                      {formatMiles(r.loaded_mi + r.empty_mi)}
+                      <span className="md:hidden"> mi</span>
+                    </span>
+                  </td>
+                  <td data-phone="hidden" className={`${TD} text-right`}>{f.loadedPct === null ? "—" : `${f.loadedPct.toFixed(1)}%`}</td>
+                  <td data-phone="hidden" className={`${TD} text-right`}>{f.emptyPct === null ? "—" : `${f.emptyPct.toFixed(1)}%`}</td>
+                  <td data-phone="hidden" className={`${TD} text-right`}>{formatCents(r.linehaul_cents)}</td>
+                  <td data-phone="hidden" className={`${TD} text-right`}>{formatCents(r.detention_cents)}</td>
+                  <td data-phone="hidden" className={`${TD} text-right`}>{formatCents(r.fuel_surcharge_cents)}</td>
+                  <td data-phone="tertiary" className={`${TD} text-right`}>
+                    <PhoneWord>Driver pay</PhoneWord>
+                    {formatCents(r.gross_cents)}
+                  </td>
+                  <td data-phone="tertiary" className={`${TD} text-right`}>
+                    <PhoneWord>Adjustments</PhoneWord>
+                    {signedCents(r.adjustments_cents)}
+                  </td>
+                  <td data-phone="primary" data-align="right" className={`${TD} text-right font-semibold`}>
+                    {signedCents(r.net_cents)}
+                  </td>
+                  <td data-phone="hidden" className={TD}>
+                    {usDate(r.pay_on)}
+                  </td>
+                  <td data-phone="hidden" className={TD}>
+                    {r.sent_at ? "Sent" : <span className="text-muted">—</span>}
+                  </td>
                 </tr>
               );
             })}
@@ -143,22 +190,25 @@ export function PayrollScreen(p: {
     );
   }
 
+  // On a phone the whole screen scrolls as one (the strip and the bars would leave the list a sliver).
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col max-md:overflow-y-auto max-md:overscroll-contain max-md:[&>*]:shrink-0">
       {/* Older and Newer sit outside the cards' scroll box: a narrow screen scrolls the cards, never them (QA MON-4). */}
-      <nav aria-label="Weeks" className="flex min-w-0 items-stretch gap-2 border-b border-line px-[18px] py-2">
+      <nav aria-label="Weeks" className="flex min-w-0 items-stretch gap-2 border-b border-line px-[18px] py-2 max-md:gap-0 max-md:px-0">
         {older ? (
           <Link href={older} className={`${PAGER_LINK} shrink-0`} aria-label="Older weeks">
             <Icon name="chevron-left" />
-            <span aria-hidden="true">Older</span>
+            <span aria-hidden="true" className={PAGER_WORD}>
+              Older
+            </span>
           </Link>
         ) : (
           <span aria-hidden="true" className={`${PAGER_OFF} shrink-0`}>
             <Icon name="chevron-left" />
-            Older
+            <span className={PAGER_WORD}>Older</span>
           </span>
         )}
-        <div className="flex min-w-0 flex-1 items-stretch gap-2 overflow-x-auto">
+        <WeekStripScroller week={state.week} className="flex min-w-0 flex-1 items-stretch gap-2 overflow-x-auto max-md:snap-x max-md:snap-mandatory max-md:overscroll-x-contain max-md:[scrollbar-width:none]">
           {weekStrip(state.weeks, WEEK_CARDS).map((w) => {
             const on = w === state.week;
             return (
@@ -167,7 +217,7 @@ export function PayrollScreen(p: {
                 href={payrollHref(state, { week: w })}
                 aria-current={on ? "page" : undefined}
                 aria-label={weekLabel(w)}
-                className={cx("num flex min-w-[168px] shrink-0 flex-col rounded-control border px-3 py-1.5", on ? "border-text bg-hover" : "border-line hover:bg-hover")}
+                className={cx("num flex min-w-[168px] shrink-0 flex-col rounded-control border px-3 py-1.5 max-md:min-w-[156px] max-md:snap-center", on ? "border-text bg-hover" : "border-line hover:bg-hover")}
               >
                 <span className="font-semibold">Week #{weekNumberOf(w)}</span>
                 <span className="text-text2">
@@ -177,30 +227,32 @@ export function PayrollScreen(p: {
               </Link>
             );
           })}
-        </div>
+        </WeekStripScroller>
         {newer ? (
           <Link href={newer} className={`${PAGER_LINK} shrink-0`} aria-label="Newer weeks">
-            <span aria-hidden="true">Newer</span>
+            <span aria-hidden="true" className={PAGER_WORD}>
+              Newer
+            </span>
             <Icon name="chevron-right" />
           </Link>
         ) : (
           <span aria-hidden="true" className={`${PAGER_OFF} shrink-0`}>
-            Newer
+            <span className={PAGER_WORD}>Newer</span>
             <Icon name="chevron-right" />
           </span>
         )}
       </nav>
       <Tabs label="Views" active={state.tab} items={PAYROLL_TABS.map((t) => ({ key: t.key, label: t.label, count: counts[t.key], href: payrollHref(state, { tab: t.key }) }))} />
-      <div className="flex flex-wrap items-center gap-2 border-b border-line px-[18px] py-2">
-        <h2 className="m-0 text-text2 font-normal">{weekLabel(state.week)}</h2>
-        <span className="num ml-auto text-text2">{payrollTotalsText(shown)}</span>
+      <div className="flex flex-wrap items-center gap-2 border-b border-line px-[18px] py-2 max-md:px-4">
+        <h2 className="m-0 text-text2 font-normal max-md:basis-full">{weekLabel(state.week)}</h2>
+        <span className="num ml-auto text-text2 max-md:ml-0 max-md:basis-full">{payrollTotalsText(shown)}</span>
         {shown.length > 0 ? (
-          <a href={payrollExportHref(state)} download className="rounded-small px-1 text-muted hover:text-text">
+          <a href={payrollExportHref(state)} download className={BAR_LINK}>
             Export
           </a>
         ) : null}
         {live.length > 0 ? (
-          <Link href={payrollPrintWeekHref(state.week)} className="rounded-small px-1 text-muted hover:text-text">
+          <Link href={payrollPrintWeekHref(state.week)} className={BAR_LINK}>
             Print week
           </Link>
         ) : null}

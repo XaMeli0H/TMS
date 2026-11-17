@@ -1,6 +1,20 @@
 import type { ReactNode } from "react";
 import { cx } from "@/components/ui/cx";
-import { barTotal, formatAxis, formatValue, isEmpty, niceRange, niceScale, type BarChart, type Chart, type LineChart, type SeriesTone } from "@/lib/reports/stats-charts";
+import {
+  barTotal,
+  formatAxis,
+  formatAxisCompact,
+  formatValue,
+  isEmpty,
+  labelStep,
+  niceRange,
+  niceScale,
+  valueLabelFits,
+  type BarChart,
+  type Chart,
+  type LineChart,
+  type SeriesTone,
+} from "@/lib/reports/stats-charts";
 
 // The Stats tab's charts (Phase 6b): plain SVG as trend-chart.tsx draws it, in
 // the theme's series tokens (globals.css, "Stats charts"). The drawing is
@@ -10,11 +24,29 @@ import { barTotal, formatAxis, formatValue, isEmpty, niceRange, niceScale, type 
 // pattern (a label at the line's end sat on the neighbouring line, so the
 // legend names them); last week's bars are the same series in lighter tints (QA MON-10).
 
-const W = 640;
-const H = 220;
-const PAD = { top: 16, right: 12, bottom: 22, left: 64 };
-const INNER_W = W - PAD.left - PAD.right;
-const INNER_H = H - PAD.top - PAD.bottom;
+/**
+ * A drawing's geometry. Each chart is drawn twice from the same data: the desktop drawing (640 wide,
+ * exactly as before) shown from 768px up, and the phone's (340 wide, so its 11px text stays about
+ * 11px on a 393px screen) shown below 768px (docs/mobile.md). The phone's drawing writes shorter
+ * axis values, thins the x labels so none overlaps, keeps every bar at least about 4px wide (52
+ * weeks fit without scrolling) and draws a bar's value only when it fits its slot. Pure CSS picks
+ * the drawing, so nothing jumps after hydration.
+ */
+type Geo = {
+  phone: boolean;
+  W: number;
+  H: number;
+  PAD: { top: number; right: number; bottom: number; left: number };
+  INNER_W: number;
+  INNER_H: number;
+  /** The svg's classes: which screens show it. */
+  className: string;
+};
+function geo(phone: boolean, W: number, H: number, PAD: Geo["PAD"], className: string): Geo {
+  return { phone, W, H, PAD, INNER_W: W - PAD.left - PAD.right, INNER_H: H - PAD.top - PAD.bottom, className };
+}
+const DESKTOP = geo(false, 640, 220, { top: 16, right: 12, bottom: 22, left: 64 }, "max-md:hidden");
+const PHONE = geo(true, 340, 210, { top: 14, right: 6, bottom: 22, left: 42 }, "md:hidden");
 
 const FILL: Record<string, string> = {
   1: "fill-series-1",
@@ -67,7 +99,8 @@ const DASH = [undefined, "7 4", "2 3", "9 3 2 3"];
 
 const tone = (t: SeriesTone) => String(t);
 
-function Axis({ ticks, top, unit, bottom = 0 }: { ticks: number[]; top: number; unit: Chart["unit"]; bottom?: number }) {
+function Axis({ g, ticks, top, unit, bottom = 0 }: { g: Geo; ticks: number[]; top: number; unit: Chart["unit"]; bottom?: number }) {
+  const { PAD, INNER_H, W } = g;
   const y = (v: number) => PAD.top + INNER_H - ((v - bottom) / (top - bottom)) * INNER_H;
   return (
     <>
@@ -75,7 +108,7 @@ function Axis({ ticks, top, unit, bottom = 0 }: { ticks: number[]; top: number; 
         <g key={t}>
           <line x1={PAD.left} x2={W - PAD.right} y1={y(t)} y2={y(t)} className="stroke-line" strokeWidth={1} />
           <text x={PAD.left - 6} y={y(t)} dy="0.32em" textAnchor="end" className="fill-muted text-[11px]">
-            {formatAxis(unit, t)}
+            {g.phone ? formatAxisCompact(unit, t) : formatAxis(unit, t)}
           </text>
         </g>
       ))}
@@ -83,9 +116,12 @@ function Axis({ ticks, top, unit, bottom = 0 }: { ticks: number[]; top: number; 
   );
 }
 
-function XLabels({ chart }: { chart: Chart }) {
+function XLabels({ g, chart }: { g: Geo; chart: Chart }) {
+  const { PAD, INNER_W, H } = g;
   const slot = INNER_W / Math.max(1, chart.categories.length);
-  const every = Math.max(1, Math.ceil(chart.categories.length / 13));
+  const every = g.phone
+    ? labelStep(chart.categories.length, Math.max(1, ...chart.categories.map((c) => c.label.length)), INNER_W)
+    : Math.max(1, Math.ceil(chart.categories.length / 13));
   return (
     <>
       {chart.categories.map((c, i) =>
@@ -99,18 +135,25 @@ function XLabels({ chart }: { chart: Chart }) {
   );
 }
 
-function Bars({ chart }: { chart: BarChart }) {
+function Bars({ g: geom, chart }: { g: Geo; chart: BarChart }) {
+  const { PAD, INNER_W, INNER_H, W, H } = geom;
   let max = 0;
   chart.categories.forEach((_, i) => chart.groups.forEach((_, g) => (max = Math.max(max, barTotal(chart, i, g)))));
   const { top, ticks } = niceScale(max, chart.unit);
   const slot = INNER_W / Math.max(1, chart.categories.length);
-  const groupW = (slot * 0.78) / chart.groups.length;
-  const barW = Math.max(2, Math.min(34, groupW - 2));
+  // The phone's bars take more of a narrow slot and keep a gap of at least half a pixel, so 52 weeks stay readable bars.
+  const groupW = (slot * (geom.phone ? 0.86 : 0.78)) / chart.groups.length;
+  const barW = geom.phone ? Math.max(2, Math.min(34, groupW - Math.min(2, Math.max(0.6, groupW * 0.15)))) : Math.max(2, Math.min(34, groupW - 2));
   const y = (v: number) => PAD.top + INNER_H - (v / top) * INNER_H;
-  const showTotals = chart.categories.length * chart.groups.length <= 28;
+  const showTotals = geom.phone
+    ? valueLabelFits(
+        chart.categories.flatMap((_, i) => chart.groups.map((_, gi) => formatAxis(chart.unit, barTotal(chart, i, gi)))),
+        slot / chart.groups.length,
+      )
+    : chart.categories.length * chart.groups.length <= 28;
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="block h-auto w-full" aria-hidden="true" focusable="false">
-      <Axis ticks={ticks} top={top} unit={chart.unit} />
+    <svg viewBox={`0 0 ${W} ${H}`} data-drawing={geom.phone ? "phone" : "desktop"} className={cx("block h-auto w-full", geom.className)} aria-hidden="true" focusable="false">
+      <Axis g={geom} ticks={ticks} top={top} unit={chart.unit} />
       {chart.categories.map((c, i) => {
         const left = PAD.left + slot * i + (slot - groupW * chart.groups.length) / 2;
         return (
@@ -144,12 +187,13 @@ function Bars({ chart }: { chart: BarChart }) {
           </g>
         );
       })}
-      <XLabels chart={chart} />
+      <XLabels g={geom} chart={chart} />
     </svg>
   );
 }
 
-function Lines({ chart }: { chart: LineChart }) {
+function Lines({ g, chart }: { g: Geo; chart: LineChart }) {
+  const { PAD, INNER_W, INNER_H, W, H } = g;
   const all = chart.values.flat().map((v) => v ?? 0);
   // A line may go below zero (fuel-adjusted revenue), so the scale covers the whole span.
   const { bottom, top, ticks } = niceRange(Math.min(0, ...all), Math.max(0, ...all), chart.unit);
@@ -157,8 +201,8 @@ function Lines({ chart }: { chart: LineChart }) {
   const x = (i: number) => PAD.left + slot * i + slot / 2;
   const y = (v: number) => PAD.top + INNER_H - ((v - bottom) / (top - bottom)) * INNER_H;
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="block h-auto w-full overflow-visible" aria-hidden="true" focusable="false">
-      <Axis ticks={ticks} top={top} bottom={bottom} unit={chart.unit} />
+    <svg viewBox={`0 0 ${W} ${H}`} data-drawing={g.phone ? "phone" : "desktop"} className={cx("block h-auto w-full overflow-visible", g.className)} aria-hidden="true" focusable="false">
+      <Axis g={g} ticks={ticks} top={top} bottom={bottom} unit={chart.unit} />
       {chart.series.map((s, si) => {
         const vals = chart.values[si];
         // Runs of defined values: a week without miles breaks the line.
@@ -183,7 +227,7 @@ function Lines({ chart }: { chart: LineChart }) {
             ))}
             {vals.map((v, i) =>
               v === null ? null : (
-                <circle key={i} cx={x(i)} cy={y(v)} r={3} className={cx(FILL[tone(s.tone)], "stroke-bg")} strokeWidth={1}>
+                <circle key={i} cx={x(i)} cy={y(v)} r={g.phone && slot < 10 ? 1.75 : 3} className={cx(FILL[tone(s.tone)], "stroke-bg")} strokeWidth={1}>
                   <title>{`${chart.categories[i].title} · ${s.label}: ${formatValue(chart.unit, v)}`}</title>
                 </circle>
               ),
@@ -191,7 +235,7 @@ function Lines({ chart }: { chart: LineChart }) {
           </g>
         );
       })}
-      <XLabels chart={chart} />
+      <XLabels g={g} chart={chart} />
     </svg>
   );
 }
@@ -233,30 +277,33 @@ function DataTable({ chart, caption, firstColumn }: { chart: Chart; caption: str
   } else {
     chart.series.forEach((s, si) => cols.push({ key: s.key, header: s.label, value: (i) => chart.values[si][i] }));
   }
+  // The box is sr-only, not the table: a table ignores overflow, so an sr-only table still widened <main> on a phone.
   return (
-    <table className="sr-only">
-      <caption>{caption}</caption>
-      <thead>
-        <tr>
-          <th scope="col">{firstColumn}</th>
-          {cols.map((c) => (
-            <th key={c.key} scope="col">
-              {c.header}
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {chart.categories.map((cat, i) => (
-          <tr key={cat.key}>
-            <th scope="row">{cat.title}</th>
+    <div className="sr-only">
+      <table>
+        <caption>{caption}</caption>
+        <thead>
+          <tr>
+            <th scope="col">{firstColumn}</th>
             {cols.map((c) => (
-              <td key={c.key}>{formatValue(chart.unit, c.value(i))}</td>
+              <th key={c.key} scope="col">
+                {c.header}
+              </th>
             ))}
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {chart.categories.map((cat, i) => (
+            <tr key={cat.key}>
+              <th scope="row">{cat.title}</th>
+              {cols.map((c) => (
+                <td key={c.key}>{formatValue(chart.unit, c.value(i))}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -275,7 +322,7 @@ export function StatsChart(p: { id: string; title: string; chart: Chart; firstCo
           {title}
         </h3>
         {p.exportHref && !empty ? (
-          <a href={p.exportHref} download className="text-muted hover:text-text" aria-label={`Export ${title}`}>
+          <a href={p.exportHref} download className="text-muted hover:text-text max-md:-my-3 max-md:-mr-2 max-md:inline-flex max-md:min-h-11 max-md:items-center max-md:px-2" aria-label={`Export ${title}`}>
             Export
           </a>
         ) : null}
@@ -285,7 +332,8 @@ export function StatsChart(p: { id: string; title: string; chart: Chart; firstCo
       ) : (
         <>
           <Legend chart={chart} />
-          {chart.kind === "bars" ? <Bars chart={chart} /> : <Lines chart={chart} />}
+          {chart.kind === "bars" ? <Bars g={DESKTOP} chart={chart} /> : <Lines g={DESKTOP} chart={chart} />}
+          {chart.kind === "bars" ? <Bars g={PHONE} chart={chart} /> : <Lines g={PHONE} chart={chart} />}
           <DataTable chart={chart} caption={title} firstColumn={p.firstColumn} />
         </>
       )}

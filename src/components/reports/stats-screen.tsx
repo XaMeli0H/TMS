@@ -13,6 +13,9 @@ import { StatsChart } from "./stats-chart";
 const COUNT = new Intl.NumberFormat("en-US");
 const TONE = { good: "text-ok", bad: "text-bad", flat: "text-muted" } as const;
 const GRID = "grid grid-cols-[repeat(auto-fill,minmax(min(100%,520px),1fr))] gap-3";
+// Phone (docs/mobile.md): the range presets are a row of chips that scrolls sideways, the date fields stack in a grid.
+const PHONE_LABEL = "max-md:min-w-0 max-md:flex-col max-md:items-stretch max-md:gap-1";
+const PHONE_DATE = "max-md:w-full max-md:min-w-0";
 
 function CountTile({ id, label, value, change, href }: { id: string; label: string; value: number; change?: Change; href: string | null }) {
   return (
@@ -30,7 +33,7 @@ function CountTile({ id, label, value, change, href }: { id: string; label: stri
         </p>
       ) : null}
       {href ? (
-        <Link href={href} className="text-secondary text-muted underline-offset-2 hover:text-text hover:underline">
+        <Link href={href} className="text-secondary text-muted underline-offset-2 hover:text-text hover:underline max-md:-mb-2 max-md:inline-flex max-md:min-h-11 max-md:items-center">
           Open these loads
         </Link>
       ) : null}
@@ -97,10 +100,10 @@ export function StatsScreen(p: {
   const exp = (chart: string) => statsExportHref(chart, range);
   return (
     <div className="min-h-0 min-w-0 flex-1 overflow-auto">
-      <div className="flex flex-col gap-6 px-[18px] py-4">
+      <div className="flex flex-col gap-6 px-[18px] py-4 max-md:px-4">
         <section aria-labelledby="stats-week" className="flex flex-col gap-3">
           <GroupHeading id="stats-week" title="This week against last week" sub={`${rangeLabel(pair.thisWeek)}, compared with ${rangeLabel(pair.lastWeek)}`} />
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-3">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-3 max-md:grid-cols-2 max-md:gap-2">
             <CountTile id="tile-this-week" label="Loads this week" value={entered.thisWeekLoads} change={entered.change} href={p.canLoads ? enteredHref(pair.thisWeek) : null} />
             <CountTile id="tile-last-week" label="Loads last week" value={entered.lastWeekLoads} href={p.canLoads ? enteredHref(pair.lastWeek) : null} />
           </div>
@@ -117,7 +120,7 @@ export function StatsScreen(p: {
         <section aria-labelledby="stats-weekly" className="flex flex-col gap-3">
           <GroupHeading id="stats-weekly" title="By week" sub={`${rangeLabel(range)}, delivered loads by week of delivery`} />
           <div className="flex flex-wrap items-center gap-3">
-            <nav aria-label="Weeks" className="inline-flex overflow-hidden rounded-control border border-line bg-raised">
+            <nav aria-label="Weeks" className="inline-flex overflow-hidden rounded-control border border-line bg-raised max-md:flex max-md:max-w-full max-md:overflow-x-auto max-md:overscroll-x-contain max-md:[scrollbar-width:none]">
               {WEEK_PRESETS.map((n) => {
                 const on = state.weeks === n;
                 return (
@@ -125,22 +128,22 @@ export function StatsScreen(p: {
                     key={n}
                     href={statsHref(state, { weeks: n })}
                     aria-current={on ? "page" : undefined}
-                    className={cx("block px-2.5 py-[5px] font-medium text-text2 hover:bg-hover", on && "bg-hover font-semibold text-text")}
+                    className={cx("block px-2.5 py-[5px] font-medium text-text2 hover:bg-hover max-md:flex max-md:min-h-11 max-md:shrink-0 max-md:items-center max-md:whitespace-nowrap max-md:px-3", on && "bg-hover font-semibold text-text")}
                   >
                     {n} weeks
                   </Link>
                 );
               })}
             </nav>
-            <form action={STATS_PATH} method="get" aria-label="Custom weeks" className="flex flex-wrap items-center gap-2">
+            <form action={STATS_PATH} method="get" aria-label="Custom weeks" className="flex flex-wrap items-center gap-2 max-md:grid max-md:w-full max-md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] max-md:items-end">
               {state.day !== null ? <input type="hidden" name="day" value={state.day} /> : null}
-              <label className="flex items-center gap-1.5 text-text2">
+              <label className={cx("flex items-center gap-1.5 text-text2", PHONE_LABEL)}>
                 From
-                <input type="date" name="from" required defaultValue={range.from} className={cx(FIELD_CLASS, "w-auto py-1")} />
+                <input type="date" name="from" required defaultValue={range.from} className={cx(FIELD_CLASS, "w-auto py-1", PHONE_DATE)} />
               </label>
-              <label className="flex items-center gap-1.5 text-text2">
+              <label className={cx("flex items-center gap-1.5 text-text2", PHONE_LABEL)}>
                 To
-                <input type="date" name="to" required defaultValue={range.to} className={cx(FIELD_CLASS, "w-auto py-1")} />
+                <input type="date" name="to" required defaultValue={range.to} className={cx(FIELD_CLASS, "w-auto py-1", PHONE_DATE)} />
               </label>
               <button type="submit" className={buttonClass(state.weeks === "custom" ? "primary" : "secondary", "sm")}>
                 Apply
@@ -208,11 +211,11 @@ export function StatsScreen(p: {
             <StatsChart id="chart-truck-ownership" title="Truck ownership" chart={p.ownership.truck} firstColumn="Month" exportHref={statsExportHref("truck_ownership")} />
             <StatsChart id="chart-trailer-ownership" title="Trailer ownership" chart={p.ownership.trailer} firstColumn="Month" exportHref={statsExportHref("trailer_ownership")} />
             <div className="flex min-w-0 flex-col gap-2">
-              <form action={STATS_PATH} method="get" aria-label="Day" className="flex flex-wrap items-center gap-2">
+              <form action={STATS_PATH} method="get" aria-label="Day" className="flex flex-wrap items-center gap-2 max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:items-end">
                 <KeepWeeks state={state} />
-                <label className="flex items-center gap-1.5 text-text2">
+                <label className={cx("flex items-center gap-1.5 text-text2", PHONE_LABEL)}>
                   Day
-                  <input type="date" name="day" required max={p.today} defaultValue={p.day} className={cx(FIELD_CLASS, "w-auto py-1")} />
+                  <input type="date" name="day" required max={p.today} defaultValue={p.day} className={cx(FIELD_CLASS, "w-auto py-1", PHONE_DATE)} />
                 </label>
                 <button type="submit" className={buttonClass("secondary", "sm")}>
                   Show

@@ -98,8 +98,73 @@ Around the table:
 - Tabs scroll sideways and bring the current one into view.
 - A tap anywhere on a card opens the record (the row's link is still the first cell's).
 
-A list that is not a `DataGrid` (its own `<table>`) gets none of this. Either move it to `DataGrid` or wrap
-the table in `overflow-x-auto` and give it a card layout of its own. Never let it widen `<main>`.
+A list that is not a `DataGrid` (its own `<table>`) gets none of this by itself. Either move it to `DataGrid`
+or give the same table the same card rows (Accounting, Expenses and Payroll do: `accounting-screen.tsx`,
+`expenses-screen.tsx`, `payroll-screen.tsx`):
+
+- `data-cards` on the `<table>`, `data-phone` on every `<td>`; after the first cell the two break cells
+  `<td data-phone-break aria-hidden className="hidden" />` and `<td data-phone-break="3" … />` (not displayed
+  from 768px up; `aria-hidden`, so `getByRole("cell")` counts stay as they were).
+- Two roles only these tables use: `"line"`, a full-width line that wraps (an invoice's three papers), and
+  `"actions"`, the row's buttons on their own full-width line (a form opened there takes the width).
+- A cell can exist for the phone only (`className="hidden"`: the card CSS shows it below 768px), for a value the
+  desktop keeps elsewhere (the QuickBooks mark). A bare value gets its word on the card only:
+  `<span className="md:hidden">Due </span>`.
+- A value and its unit that must stay together in a secondary cell go in one `<span>` (the cell is a flex row with
+  a gap: "211 gal", not "211  gal").
+- An empty value leaves the card with `data-phone={value ? "secondary" : "hidden"}` (a "—" would show).
+- A tap on the whole card: give the record's link `max-md:after:absolute max-md:after:inset-0 max-md:after:content-['']`
+  and the `<tr>` `max-md:relative` (Payroll).
+- A flexible primary cell that must give way (a driver's name between the number and the amount):
+  `max-md:flex-[1_1_0%]!` (the card CSS is un-layered, so only an important utility beats its `flex`).
+- A screen with bars above its list (search, totals, filters) scrolls as one on a phone instead of giving the list
+  a sliver: the screen's root `max-md:overflow-y-auto max-md:[&>*]:shrink-0` (without `shrink-0` the tab row
+  collapses to nothing), the list's box `max-md:flex-none max-md:overflow-visible`, the pager
+  `max-md:sticky max-md:bottom-0 max-md:bg-bg`.
+
+A table that is a matrix of figures (Reports' breakdown) can be cards with a label–value grid instead, all in
+Tailwind classes on the table (`reports-screen.tsx`): the label is the cell's `data-label` shown by
+`max-md:before:content-[attr(data-label)]`, the Total row is the first card (`tfoot` `max-md:order-first`), and the
+sort moves into a "Sort by" sheet (`sort-sheet.tsx`).
+
+### Filters of a list that is not a DataGrid
+
+`FiltersSheet` (`src/components/ui/filters-sheet.tsx`): the phone's "Filters" button (with the count in use) and a
+bottom sheet holding the caller's GET form; hide the desktop filter bar's form with `max-md:hidden` and render the
+same fields stacked in the sheet, its footer `DIALOG_FOOTER_PHONE` with Clear filters and Show results (Expenses).
+
+### A small form opened in place
+
+`SheetOnPhone` (`src/components/ui/phone-sheet.tsx`): wrap a form that a button opens in place (Mark paid under an
+invoice, Add amount on a settlement). On a desktop it renders the children where they are, exactly as before; on a
+phone they open in a `Dialog` sheet titled `title`. Give the form's button row `DIALOG_FOOTER_PHONE`. It decides at
+the tap (`useIsPhone()`, false on the server and at hydration), so nothing on the page moves; use `useIsPhone` only
+for behaviour that starts after a tap.
+
+### Actions that stick in a record view
+
+The settlement card (`settlement-card.tsx`) puts its controls in a wrapper that is sticky at the bottom of the
+record view on a phone and hides the footer after it (`max-md:[&~*]:hidden`); the footer's link (Print sheet) comes
+along inside the bar with `md:hidden`. Desktop: the wrapper is a plain block, the footer as before.
+
+## Charts
+
+Charts stay hand-written SVG. A `viewBox` scaled from 640px to a 330px card shrinks 11px text to 5px, so each chart
+is drawn twice from the same data: the desktop drawing (unchanged, `max-md:hidden`) and a phone drawing about 340
+wide (`md:hidden`), where the text stays about its size. The phone drawing writes short axis values
+(`formatAxisCompact`: "$25K"), thins the x labels so none overlaps (`labelStep`), keeps bars at least about 4px
+(52 weeks fit; no sideways scrolling inside the card) and draws a bar's value only when it fits its slot
+(`valueLabelFits`); `data-drawing="desktop" | "phone"` names each. One table under the chart carries every number.
+(`stats-chart.tsx`, `trend-chart.tsx`, helpers in `src/lib/reports/stats-charts.ts`.)
+
+An `sr-only` `<table>` still widens `<main>` on a phone (a table ignores `overflow: hidden`): put `sr-only` on a
+`<div>` around it.
+
+## Print pages
+
+The printable invoice and the settlement sheets read on a phone's screen and print as before. Their phone classes
+are `max-md:not-print:…`: a printed US Letter page is 7.5in (720px) wide, under 768px, so a plain `max-md:` class
+would change the paper too.
 
 ## Forms and inputs
 
@@ -181,7 +246,9 @@ map's own area ends at the peek line, so a map's legal marks and controls at its
 
 - `npx playwright test --project phone` runs `e2e/phone/` on an iPhone 15 Pro; `--project desktop` runs the
   rest as before; plain `npx playwright test` runs both.
+- `e2e/phone/money.spec.ts`: Accounting, Expenses, Payroll and Reports on a phone (phase 2).
 - Unit tests next to the code: `src/lib/shell/phone-tabs.test.ts`, `src/lib/grid/phone.test.ts`,
+  `src/components/ui/phone-sheet.test.tsx`, `src/components/ui/filters-sheet.test.tsx`,
   `src/components/grid/grid-filters-sheet.test.tsx`, `src/components/shell/tab-bar.test.tsx`,
   `src/app/manifest.test.ts`.
 
@@ -213,6 +280,8 @@ to them), but needs its own pass. Effort is a rough guess for one person.
 | Expenses | Same as Accounting; the receipt photo upload wants camera and gallery buttons. | 1–2 days |
 | Payroll (settlements, pay items, pay terms) | Settlement tables to cards; the settlement detail as a record view; pay-terms form already one column. | 2 days |
 | Reports / Stats | Charts need a narrow layout (one chart per row, legends under the chart, tables scroll inside their own box). | 2 days |
+| Live map (`/live`) | Map full screen with a bottom sheet for the selected truck/load instead of the side list; layer bar as chips; KPIs strip already wraps. | 2–3 days |
+| Planner (`/planner`) | The week board does not fit a phone: a day view (one truck per row, swipe days) or a read-only agenda list; drag and drop replaced by "Move to…" actions. | 3–4 days |
 | Import wizard | Upload works; the mapping step's wide table needs a one-field-per-row layout. | 1–2 days |
 | Safety (accidents, papers) | Accidents is a `MasterListPage` (gets the cards with defaults): choose its phone roles; papers list and close-accident dialog to check. | 1 day |
 | Maintenance | Hand-built toolbar and table: move to `DataGrid` filters or add the Filters sheet; repair actions. | 1–2 days |
@@ -220,5 +289,4 @@ to them), but needs its own pass. Effort is a rough guess for one person.
 | Unconfirmed uploads (`/loads/documents`) | Done in phase 2 (card rows). Left: View opens the file in a new tab, which in the installed app needs a way back (a real phone check). | 0.5 day |
 | Platform → Rooms | `RoomForm` sheets work; the rooms table and room card to check. | 0.5 day |
 | Drivers → Teams | `MasterListPage`: choose phone roles. | 0.5 day |
-| Print pages | Not for phones (US Letter); leave. | — |
 | 768–1023px (tablet) | The desktop layout there is cramped (the loads filter bar runs under an open record panel at 768). Changing it breaks "desktop unchanged", so it needs its own decision. | 1 day |

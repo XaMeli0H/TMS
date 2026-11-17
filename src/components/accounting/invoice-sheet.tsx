@@ -11,6 +11,8 @@ import { PrintButton } from "./print-button";
 
 const kindLabel = (k: string) => CHARGE_KINDS.find((c) => c.value === k)?.label ?? k;
 const LABEL = "m-0 mb-1 text-label uppercase tracking-[.07em] text-muted";
+/** On a phone's screen only (docs/mobile.md): `max-md:not-print:`, since a printed US Letter page is narrower than 768px too and paper must not change. */
+const PHONE_ARTICLE = "max-md:not-print:gap-5 max-md:not-print:px-4 max-md:not-print:py-5 max-md:not-print:text-[14px]";
 
 /** A block with a small heading, named by it (a region). */
 function Block({ id, title, children, className }: { id: string; title: string; children: ReactNode; className?: string }) {
@@ -63,21 +65,21 @@ export function InvoiceSheet(p: { invoice: InvoiceListRow; lines: InvoiceLine[];
   ];
   return (
     <main data-theme="light" className="min-h-screen bg-bg text-text print:min-h-0">
-      <div className="flex items-center justify-between gap-3 border-b border-line px-[18px] py-2.5 print:hidden">
+      <div className="flex items-center justify-between gap-3 border-b border-line px-[18px] py-2.5 print:hidden max-md:flex-wrap max-md:px-4">
         <Link href={p.backHref} className={buttonClass("ghost")}>
           Back to accounting
         </Link>
         {inv.carrier_details && inv.remit_to ? null : (
-          <span className="text-secondary text-muted">Issued without company details or Remit to. Add them in Settings, Accounting, for new invoices.</span>
+          <span className="text-secondary text-muted max-md:order-last max-md:basis-full">Issued without company details or Remit to. Add them in Settings, Accounting, for new invoices.</span>
         )}
         <PrintButton />
       </div>
-      <article className="mx-auto flex max-w-[8.5in] flex-col gap-6 px-[0.6in] py-[0.5in] text-[12px] leading-[1.45] print:max-w-none print:p-0">
-        <header className="flex items-start justify-between gap-6">
+      <article className={`mx-auto flex max-w-[8.5in] flex-col gap-6 px-[0.6in] py-[0.5in] text-[12px] leading-[1.45] print:max-w-none print:p-0 ${PHONE_ARTICLE}`}>
+        <header className="flex items-start justify-between gap-6 max-md:not-print:flex-col-reverse max-md:not-print:gap-4">
           <Block id="invoice-from" title="From" className="min-w-0">
             {inv.carrier_details ? <Lines text={inv.carrier_details} className="font-semibold" /> : <p className="m-0 font-semibold">{inv.carrier_name}</p>}
           </Block>
-          <div className="flex flex-col items-end gap-2 text-right">
+          <div className="flex flex-col items-end gap-2 text-right max-md:not-print:items-start max-md:not-print:text-left">
             <h1 className="m-0 text-[22px] font-[650] tracking-[-.01em]">
               Invoice <span className="num whitespace-nowrap">{inv.invoice_number}</span>
             </h1>
@@ -98,7 +100,7 @@ export function InvoiceSheet(p: { invoice: InvoiceListRow; lines: InvoiceLine[];
           </div>
         </header>
 
-        <div className="grid grid-cols-3 gap-6">
+        <div className="grid grid-cols-3 gap-6 max-md:not-print:grid-cols-1 max-md:not-print:gap-4">
           <Block id="invoice-bill-to" title="Bill to" className="min-w-0 break-words">
             <p className="m-0 font-semibold">{inv.customer_name}</p>
             {inv.customer_address_line1 ? <p className="m-0">{inv.customer_address_line1}</p> : null}

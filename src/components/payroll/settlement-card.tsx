@@ -143,9 +143,16 @@ export function SettlementCard({
         />
       </DetailSection>
       {canEdit && s.status !== "void" ? (
-        <DetailSection title="Next">
-          <SettlementActions key={`${s.id}:${s.updated_at}`} s={s} today={today} loads={loads} />
-        </DetailSection>
+        // On a phone (docs/mobile.md) the controls are a bar stuck to the bottom of the record view, with
+        // Print sheet beside them in place of the footer (hidden there); their forms open as sheets.
+        <div
+          data-settlement-actions=""
+          className="max-md:sticky max-md:-bottom-4 max-md:z-10 max-md:-mx-4 max-md:-mb-4 max-md:mt-auto max-md:border-t max-md:border-line max-md:bg-bg max-md:px-4 max-md:pt-2.5 max-md:pb-[max(10px,env(safe-area-inset-bottom))] max-md:[&_h3]:sr-only max-md:[&~*]:hidden"
+        >
+          <DetailSection title="Next">
+            <SettlementActions key={`${s.id}:${s.updated_at}`} s={s} today={today} loads={loads} printHref={settlementSheetHref(s.id)} />
+          </DetailSection>
+        </div>
       ) : null}
     </DetailPanel>
   );
