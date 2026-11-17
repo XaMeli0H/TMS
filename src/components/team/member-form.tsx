@@ -157,9 +157,10 @@ export function InviteForm({
       ) : null}
       {isOwner ? null : (
         <div role="group" aria-label="Start from a role" className="flex flex-wrap items-center gap-1.5">
-          <span className="text-secondary text-muted">Start from</span>
+          <span className="text-secondary text-muted max-md:basis-full">Start from</span>
+          {/* Phone: the presets are chips (round, 44px tall). */}
           {ROLE_PRESETS.map((p) => (
-            <Button key={p.key} type="button" variant="secondary" size="sm" onClick={() => fillFrom(p)}>
+            <Button key={p.key} type="button" variant="secondary" size="sm" onClick={() => fillFrom(p)} className="max-md:rounded-pill">
               {p.label}
             </Button>
           ))}

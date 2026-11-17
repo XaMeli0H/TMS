@@ -33,6 +33,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
  * `shared`: name keys two listed rooms share (an owner may rename into another room's name, decision 9):
  * those rows add the time zone and creation day under the name.
  */
+/** Phone card (docs/mobile.md): the name and status, then "Central · 5 members · 11 of 11 modules". */
 function columns(tz: string, displayTz: string, shared: Set<string>): ColumnDef<RoomRow>[] {
   return [
     {
@@ -49,9 +50,9 @@ function columns(tz: string, displayTz: string, shared: Set<string>): ColumnDef<
       ),
       csv: (r) => r.name,
     },
-    { key: "timezone", header: "Time zone", width: 130, sortable: true, cell: (r) => timezoneLabel(r.timezone), csv: (r) => r.timezone },
-    { key: "members", header: "Members", width: 100, align: "right", sortable: true, cell: (r) => String(r.memberCount), csv: (r) => String(r.memberCount) },
-    { key: "modules", header: "Modules", width: 110, align: "right", sortable: true, cell: (r) => `${r.moduleCount} of ${SWITCHABLE_MODULES.length}`, csv: (r) => String(r.moduleCount) },
+    { key: "timezone", header: "Time zone", width: 130, sortable: true, phone: "secondary", cell: (r) => timezoneLabel(r.timezone), csv: (r) => r.timezone },
+    { key: "members", header: "Members", width: 100, align: "right", sortable: true, phone: "secondary", phoneCell: (r) => `${r.memberCount} ${r.memberCount === 1 ? "member" : "members"}`, cell: (r) => String(r.memberCount), csv: (r) => String(r.memberCount) },
+    { key: "modules", header: "Modules", width: 110, align: "right", sortable: true, phone: "secondary", phoneCell: (r) => `${r.moduleCount} of ${SWITCHABLE_MODULES.length} modules`, cell: (r) => `${r.moduleCount} of ${SWITCHABLE_MODULES.length}`, csv: (r) => String(r.moduleCount) },
     { key: "created", header: "Created", width: 130, sortable: true, cell: (r) => day(r.createdAt, displayTz), csv: (r) => formatCsvDateTime(r.createdAt, tz) },
     {
       key: "status",

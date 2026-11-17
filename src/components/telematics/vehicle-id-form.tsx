@@ -32,7 +32,7 @@ export function VehicleIdForm({ truckId, unit, externalId, updatedAt }: { truckI
       <RoomIdField />
       <input type="hidden" name="id" value={truckId} />
       <input type="hidden" name="updated_at" value={updatedAt} />
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-1.5 max-md:w-full">
         <label htmlFor={inputId} className="sr-only">
           Vehicle id of truck {unit}
         </label>
@@ -43,7 +43,7 @@ export function VehicleIdForm({ truckId, unit, externalId, updatedAt }: { truckI
           onChange={(e) => setValue(e.target.value)}
           maxLength={64}
           placeholder="Samsara vehicle id"
-          className="w-[180px] py-1"
+          className="w-[180px] py-1 max-md:w-auto max-md:min-w-0 max-md:flex-1"
           aria-invalid={message ? true : undefined}
           aria-describedby={message ? `${inputId}-error` : undefined}
         />

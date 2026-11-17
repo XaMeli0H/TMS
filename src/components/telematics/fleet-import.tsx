@@ -12,6 +12,9 @@ import { skipReasonText, type FleetImportPlan } from "@/lib/telematics/fleet-imp
 
 const TH = "border-b border-line px-2 py-1.5 text-left text-label font-normal uppercase tracking-[.07em] text-muted";
 const TD = "border-b border-line2 px-2 py-1.5 align-top";
+// Phone (docs/mobile.md): the tables' rows as cards.
+const CARD_ROW = "max-md:flex max-md:flex-wrap max-md:items-center max-md:gap-x-2 max-md:gap-y-1 max-md:border-b max-md:border-line2 max-md:py-2.5";
+const CARD_CELL = "max-md:block max-md:min-w-0 max-md:border-0 max-md:p-0";
 
 const trucks = (n: number) => `${n} ${n === 1 ? "truck" : "trucks"}`;
 
@@ -91,25 +94,27 @@ export function FleetImport({ plan }: { plan: FleetImportPlan }) {
             {trucks(n)} can be added from the provider&apos;s list, linked to their vehicles.
           </p>
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-text">
-              <thead>
+            {/* Phone (docs/mobile.md): a card per vehicle: its name and the unit number it gets, then the VIN. */}
+            <table className="w-full border-collapse text-text max-md:block">
+              <thead className="max-md:hidden">
                 <tr>
                   <th className={TH}>Provider name</th>
                   <th className={TH}>VIN</th>
                   <th className={TH}>Unit number</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody className="max-md:block">
                 {plan.create.map((p) => (
-                  <tr key={p.externalId}>
-                    <td className={TD}>{p.name}</td>
-                    <td className={TD}>
+                  <tr key={p.externalId} className={CARD_ROW}>
+                    <td className={`${TD} ${CARD_CELL} max-md:font-semibold`}>{p.name}</td>
+                    {/* The words before the values are drawn by CSS on a phone only (the cells' text stays the value). */}
+                    <td className={`${TD} ${CARD_CELL} max-md:order-last max-md:basis-full max-md:text-secondary max-md:text-text2 max-md:before:text-muted max-md:before:content-['VIN_']`}>
                       {p.vin ?? <span className="text-muted">None</span>}
                       {p.sharedVinWith ? (
                         <span className="block text-secondary text-muted">VIN shared with {p.sharedVinWith}, added without VIN</span>
                       ) : null}
                     </td>
-                    <td className={TD}>{p.unit}</td>
+                    <td className={`${TD} ${CARD_CELL} max-md:before:text-muted max-md:before:content-['as_unit_']`}>{p.unit}</td>
                   </tr>
                 ))}
               </tbody>
@@ -134,18 +139,18 @@ export function FleetImport({ plan }: { plan: FleetImportPlan }) {
         <div className="flex flex-col gap-1">
           <p className="m-0 text-text2">{plan.skipped.length} cannot be added:</p>
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-text">
-              <thead>
+            <table className="w-full border-collapse text-text max-md:block">
+              <thead className="max-md:hidden">
                 <tr>
                   <th className={TH}>Provider name</th>
                   <th className={TH}>Reason</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody className="max-md:block">
                 {plan.skipped.map((v) => (
-                  <tr key={v.externalId}>
-                    <td className={TD}>{v.name || v.externalId}</td>
-                    <td className={TD}>{skipReasonText(v)}</td>
+                  <tr key={v.externalId} className={CARD_ROW}>
+                    <td className={`${TD} ${CARD_CELL} max-md:font-semibold`}>{v.name || v.externalId}</td>
+                    <td className={`${TD} ${CARD_CELL} max-md:basis-full max-md:text-secondary max-md:text-text2`}>{skipReasonText(v)}</td>
                   </tr>
                 ))}
               </tbody>

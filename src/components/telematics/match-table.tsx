@@ -10,6 +10,13 @@ const VIA: Record<MatchVia, string> = { external_id: "Samsara id", unit_number: 
 
 const TH = "border-b border-line px-2 py-1.5 text-left text-label font-normal uppercase tracking-[.07em] text-muted";
 const TD = "border-b border-line2 px-2 py-1.5 align-top";
+// Phone (docs/mobile.md): one card per row: the unit and how it matched, then the vehicle and its last
+// position, then the "Set vehicle id" form across the card. Desktop keeps the table.
+const ROW = "max-md:flex max-md:flex-wrap max-md:items-center max-md:gap-x-2 max-md:gap-y-1 max-md:border-b max-md:border-line2 max-md:py-2.5";
+const CELL = "max-md:block max-md:min-w-0 max-md:border-0 max-md:p-0 max-md:empty:hidden";
+const UNIT = `${TD} ${CELL} max-md:font-semibold`;
+const SUB = `${TD} ${CELL} max-md:text-secondary max-md:text-text2`;
+const FORM = `${TD} ${CELL} max-md:basis-full max-md:pt-1`;
 
 /**
  * The Trucks section's text when the live vehicle list could not be read.
@@ -59,8 +66,8 @@ export function MatchTable({ data, tz, canEdit }: { data: MatchData; tz: string;
       )}
       {simulator && data.trucks.length > 0 ? <p className="m-0 text-secondary text-muted">The simulator links each truck to its own vehicle.</p> : null}
       <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-text">
-          <thead>
+        <table className="w-full border-collapse text-text max-md:block">
+          <thead className="max-md:hidden">
             <tr>
               <th className={TH}>Unit</th>
               <th className={TH}>Matched by</th>
@@ -69,19 +76,32 @@ export function MatchTable({ data, tz, canEdit }: { data: MatchData; tz: string;
               {setForm ? <th className={TH}>Vehicle id</th> : null}
             </tr>
           </thead>
-          <tbody>
+          <tbody className="max-md:block">
             {trucks.map((t) => {
               const m = byTruck.get(t.id);
               const at = data.positionsAt[t.id];
               const note = ambiguousFor.get(t.id);
               return (
-                <tr key={t.id}>
-                  <td className={TD}>{t.unit_number}</td>
-                  <td className={TD}>{m ? (simulator ? "Simulator" : VIA[m.via]) : <Pill tone={note ? "warn" : "neutral"}>{note ?? "No vehicle"}</Pill>}</td>
-                  <td className={TD}>{m ? vehicleName(m.externalId) : <span className="text-muted">None</span>}</td>
-                  <td className={`${TD} num`}>{at ? formatDayTime(at, tz) : <span className="text-muted">—</span>}</td>
+                <tr key={t.id} className={ROW}>
+                  <td className={UNIT}>
+                    <span className="md:hidden">Truck </span>
+                    {t.unit_number}
+                  </td>
+                  <td className={`${TD} ${CELL}`}>{m ? (simulator ? "Simulator" : VIA[m.via]) : <Pill tone={note ? "warn" : "neutral"}>{note ?? "No vehicle"}</Pill>}</td>
+                  <td className={`${SUB} max-md:basis-full`}>
+                    {m ? (
+                      <>
+                        <span className="text-muted md:hidden">Vehicle </span>
+                        {vehicleName(m.externalId)}
+                        {at ? <span className="num md:hidden"> · {formatDayTime(at, tz)}</span> : null}
+                      </>
+                    ) : (
+                      <span className="text-muted">None</span>
+                    )}
+                  </td>
+                  <td className={`${TD} num ${CELL} max-md:hidden`}>{at ? formatDayTime(at, tz) : <span className="text-muted">—</span>}</td>
                   {setForm ? (
-                    <td className={TD}>
+                    <td className={FORM}>
                       <VehicleIdForm truckId={t.id} unit={t.unit_number} externalId={t.external_vehicle_id} updatedAt={t.updated_at} />
                     </td>
                   ) : null}
@@ -89,33 +109,33 @@ export function MatchTable({ data, tz, canEdit }: { data: MatchData; tz: string;
               );
             })}
             {data.ambiguous.map((a) => (
-              <tr key={`a-${a.externalId}`}>
-                <td className={TD}>
+              <tr key={`a-${a.externalId}`} className={ROW}>
+                <td className={`${TD} ${CELL} max-md:hidden`}>
                   <span className="text-muted">None</span>
                 </td>
-                <td className={TD}>
+                <td className={`${TD} ${CELL} max-md:order-2`}>
                   <Pill tone="warn">{ambiguityLabel(a)}</Pill>
                 </td>
-                <td className={TD}>
-                  {a.name || a.externalId} <span className="text-secondary text-muted">({a.externalId})</span>
+                <td className={`${TD} ${CELL} max-md:order-1 max-md:font-semibold`}>
+                  {a.name || a.externalId} <span className="text-secondary text-muted max-md:font-normal">({a.externalId})</span>
                 </td>
-                <td className={TD} />
-                {setForm ? <td className={TD} /> : null}
+                <td className={`${TD} ${CELL}`} />
+                {setForm ? <td className={`${TD} ${CELL}`} /> : null}
               </tr>
             ))}
             {data.unknownVehicles.map((v) => (
-              <tr key={`u-${v.externalId}`}>
-                <td className={TD}>
+              <tr key={`u-${v.externalId}`} className={ROW}>
+                <td className={`${TD} ${CELL} max-md:hidden`}>
                   <span className="text-muted">None</span>
                 </td>
-                <td className={TD}>
+                <td className={`${TD} ${CELL} max-md:order-2`}>
                   <Pill tone="neutral">Not in your fleet</Pill>
                 </td>
-                <td className={TD}>
-                  {v.name || v.externalId} <span className="text-secondary text-muted">({v.externalId})</span>
+                <td className={`${TD} ${CELL} max-md:order-1 max-md:font-semibold`}>
+                  {v.name || v.externalId} <span className="text-secondary text-muted max-md:font-normal">({v.externalId})</span>
                 </td>
-                <td className={TD} />
-                {setForm ? <td className={TD} /> : null}
+                <td className={`${TD} ${CELL}`} />
+                {setForm ? <td className={`${TD} ${CELL}`} /> : null}
               </tr>
             ))}
           </tbody>

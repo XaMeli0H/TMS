@@ -20,8 +20,22 @@ const TONE = { bad: "text-bad", warn: "text-warn" } as const;
  * title (isPlatformView); the session is the request's cached one. At the
  * right edge, the zone control (TimezoneMenu): the zone event times are shown
  * in, switched in two clicks.
+ *
+ * `phoneRow` (opt-in, phone only): a full-width row under the bar, for what does not fit beside the
+ * title on a phone (a page's section switch, which the page then hides from `action` with
+ * `max-md:hidden`). Nothing of it is drawn from 768px up.
  */
-export async function TopBar({ title, kpis, action }: { title: string; kpis?: { label: string; value: string; tone?: "bad" | "warn" }[]; action?: ReactNode }) {
+export async function TopBar({
+  title,
+  kpis,
+  action,
+  phoneRow,
+}: {
+  title: string;
+  kpis?: { label: string; value: string; tone?: "bad" | "warn" }[];
+  action?: ReactNode;
+  phoneRow?: ReactNode;
+}) {
   const session = await getSessionContext();
   // Phone (docs/mobile.md): the title truncates, the KPIs move to a strip of their own under it, the
   // action and the zone stay at the right; clear of the notch. On a desktop the wrappers are
@@ -55,6 +69,7 @@ export async function TopBar({ title, kpis, action }: { title: string; kpis?: { 
           {session ? <TimezoneMenu model={timezoneMenuModel(session.profile.timezone, session.timezone)} /> : null}
         </div>
       ) : null}
+      {phoneRow ? <div className="hidden max-md:order-last max-md:flex max-md:w-full max-md:pb-2">{phoneRow}</div> : null}
     </header>
   );
 }

@@ -8,6 +8,7 @@ import { RoomIdField } from "@/components/shell/room-scope";
 import { Button } from "@/components/ui/button";
 import { cx } from "@/components/ui/cx";
 import { Field } from "@/components/ui/field";
+import { Icon } from "@/components/ui/icon";
 import { focusElement, focusIsLost } from "@/components/ui/focus-return";
 import { Input } from "@/components/ui/input";
 import { Pill, type PillTone } from "@/components/ui/pill";
@@ -41,6 +42,15 @@ const LABEL_ORDER: RowLabel[] = ["new", "fill", "update", "same", "conflict", "e
 
 /** The heading of each step, which takes focus when the step replaces another. */
 const STEP_HEADING: Record<Step["kind"], string> = { upload: "import-upload", choose: "import-choose", preview: "import-preview", done: "import-done" };
+
+/**
+ * Phone (docs/mobile.md): the wizard's own tables become card rows below 768px, by classes only (the
+ * same visual as the grid's cards: a primary line, then the details). Desktop keeps the table.
+ */
+const CARD_TABLE = "max-md:block";
+const CARD_HEAD = "max-md:hidden";
+const CARD_ROW = "max-md:flex max-md:flex-wrap max-md:items-center max-md:gap-x-2 max-md:gap-y-1 max-md:border-b max-md:border-line2 max-md:py-2.5";
+const CARD_CELL = "max-md:block max-md:min-w-0 max-md:border-0 max-md:p-0";
 
 /** Rows a write can come from. */
 const WRITES = (l: RowLabel) => l === "new" || l === "fill" || l === "update";
@@ -150,11 +160,18 @@ export function ImportWizard({ sections }: { sections: { key: ImportSection; lab
             <p className="m-0 max-w-[720px] text-text2">
               Each file holds the records you have now, with room for more. Fill in empty cells or add rows, keep the hidden columns, and upload it back. Nothing is written until you check the preview and apply.
             </p>
-            <ul className="m-0 flex list-none flex-wrap gap-2 p-0">
+            {/* Phone: one full-width row per section, with the download mark at its end. */}
+            <ul className="m-0 flex list-none flex-wrap gap-2 p-0 max-md:flex-col max-md:gap-0 max-md:overflow-hidden max-md:rounded-control max-md:border max-md:border-line">
               {sections.map((s) => (
-                <li key={s.key}>
-                  <a href={`/import/${s.key}/download`} download aria-label={`Download your data: ${s.label}`} className="inline-flex items-center gap-1.5 rounded-control border border-line bg-raised px-2.5 py-1.5 text-text hover:bg-hover">
+                <li key={s.key} className="max-md:border-b max-md:border-line2 max-md:last:border-b-0">
+                  <a
+                    href={`/import/${s.key}/download`}
+                    download
+                    aria-label={`Download your data: ${s.label}`}
+                    className="inline-flex items-center gap-1.5 rounded-control border border-line bg-raised px-2.5 py-1.5 text-text hover:bg-hover max-md:flex max-md:min-h-11 max-md:w-full max-md:justify-between max-md:rounded-none max-md:border-0 max-md:px-3 max-md:active:bg-hover"
+                  >
                     {s.label}
+                    <Icon name="download" className="text-muted md:hidden" />
                   </a>
                 </li>
               ))}
@@ -173,7 +190,8 @@ export function ImportWizard({ sections }: { sections: { key: ImportSection; lab
                   id="import-file"
                   type="file"
                   accept={IMPORT_ACCEPT}
-                  className="min-w-0 text-secondary text-text2 file:mr-2 file:rounded-small file:border file:border-line file:bg-raised file:px-2 file:py-1 file:text-text"
+                  // Phone: a large, obvious target (people pick from Files or Drive), its button full height.
+                  className="min-w-0 text-secondary text-text2 file:mr-2 file:rounded-small file:border file:border-line file:bg-raised file:px-2 file:py-1 file:text-text max-md:w-full max-md:rounded-control max-md:border max-md:border-dashed max-md:border-line max-md:bg-raised max-md:p-3 max-md:text-[15px] max-md:file:mr-3 max-md:file:min-h-11 max-md:file:rounded-control max-md:file:border-btn-bg max-md:file:bg-btn-bg max-md:file:px-4 max-md:file:font-semibold max-md:file:text-btn-fg"
                 />
               </Field>
               {progress !== null ? (
@@ -185,7 +203,7 @@ export function ImportWizard({ sections }: { sections: { key: ImportSection; lab
                 </div>
               ) : null}
               <FormAlert state={{ error: state.error }} fields={[]} />
-              <div>
+              <div className="max-md:[&>*]:w-full">
                 <SubmitButton>Upload and check</SubmitButton>
               </div>
             </form>
@@ -273,7 +291,25 @@ function Preview({ view, formAction, pending, error }: { view: PreviewView; form
         {view.ignored.length > 0 ? <p className="m-0 text-secondary text-muted [overflow-wrap:anywhere]">Not loaded: {view.ignored.join(", ")}</p> : null}
       </div>
 
-      <ul aria-label="Counts" className="m-0 flex list-none flex-wrap items-center gap-x-4 gap-y-1.5 p-0" data-import-counts>
+      {/* Phone: the counts are chips that filter the rows (the desktop's "Show" select); the chosen one again shows all rows. */}
+      <div role="group" aria-label="Show rows by result" className="flex flex-wrap gap-2 md:hidden" data-import-chips>
+        {LABEL_ORDER.filter((l) => view.counts[l] > 0).map((l) => (
+          <button
+            key={l}
+            type="button"
+            aria-pressed={filter === l}
+            onClick={() => setFilter(filter === l ? "all" : l)}
+            className={cx("inline-flex min-h-11 items-center gap-2 rounded-pill border px-3", filter === l ? "border-btn-bg bg-hover font-semibold text-text" : "border-line bg-raised text-text2")}
+          >
+            <Pill tone={TONE[l]}>{LABEL_TEXT[l]}</Pill>
+            <span className="num font-semibold text-text">{view.counts[l]}</span>
+          </button>
+        ))}
+        <p className="m-0 basis-full text-secondary text-text2">
+          <span className="num font-semibold text-text">{view.untouched}</span> in TMS and not in the file stay as they are
+        </p>
+      </div>
+      <ul aria-label="Counts" className="m-0 flex list-none flex-wrap items-center gap-x-4 gap-y-1.5 p-0 max-md:hidden" data-import-counts>
         {LABEL_ORDER.map((l) => (
           <li key={l} data-count={l} className="flex items-center gap-1.5">
             <Pill tone={TONE[l]}>{LABEL_TEXT[l]}</Pill>
@@ -305,14 +341,14 @@ function Preview({ view, formAction, pending, error }: { view: PreviewView; form
         </section>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2" data-import-row-tools>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 max-md:gap-x-1" data-import-row-tools>
         <Button type="button" size="sm" variant="ghost" onClick={() => setShown(true)}>
           Select all
         </Button>
         <Button type="button" size="sm" variant="ghost" onClick={() => setShown(false)}>
           Select none
         </Button>
-        <label className="ml-auto flex items-center gap-2 text-text2">
+        <label className="ml-auto flex items-center gap-2 text-text2 max-md:hidden">
           Show
           <Select aria-label="Show rows" value={filter} onChange={(e) => setFilter(e.target.value as RowLabel | "all")} className="w-auto">
             <option value="all">All rows ({view.rows.length})</option>
@@ -326,15 +362,15 @@ function Preview({ view, formAction, pending, error }: { view: PreviewView; form
       </div>
 
       <div className="min-w-0 overflow-x-auto">
-        <table aria-label="Rows" className="w-full table-fixed border-collapse text-left">
-          <colgroup>
+        <table aria-label="Rows" className={cx("w-full table-fixed border-collapse text-left", CARD_TABLE)}>
+          <colgroup className={CARD_HEAD}>
             <col className="w-8" />
             <col className="w-16" />
             <col className="w-[30%]" />
             <col className="w-44" />
             <col />
           </colgroup>
-          <thead>
+          <thead className={CARD_HEAD}>
             <tr>
               <th scope="col" className="border-b border-line py-2 pr-2 font-normal text-muted">
                 <span className="sr-only">Write</span>
@@ -353,7 +389,7 @@ function Preview({ view, formAction, pending, error }: { view: PreviewView; form
               </th>
             </tr>
           </thead>
-          <tbody>
+          <tbody className={CARD_TABLE}>
             {view.rows.map((r) => {
               const details = [
                 r.changed.length > 0 && (r.label === "fill" || r.label === "update") ? `${r.label === "fill" ? "Fills" : "Updates"}: ${r.changed.join(", ")}` : null,
@@ -365,8 +401,11 @@ function Preview({ view, formAction, pending, error }: { view: PreviewView; form
               ].filter((x): x is string => !!x);
               // A row the filter leaves out stays in the form (hidden), so its tick still counts.
               return (
-                <tr key={r.row} data-row={r.row} data-label={r.label} hidden={filter !== "all" && r.label !== filter}>
-                  <td className="border-b border-line py-2 pr-2 align-top">
+                // Phone card: the tick, "Row 12", the record and its result, then the details under them.
+                <tr key={r.row} data-row={r.row} data-label={r.label} hidden={filter !== "all" && r.label !== filter} className={CARD_ROW}>
+                  <td className={cx("border-b border-line py-2 pr-2 align-top", CARD_CELL, "max-md:-my-2 max-md:-ml-3")}>
+                    {/* The label is the phone's 44px target around the box; it has no box of its own on a desktop. */}
+                    <label className="contents max-md:flex max-md:size-11 max-md:items-center max-md:justify-center">
                     <input
                       type="checkbox"
                       name="row"
@@ -375,17 +414,21 @@ function Preview({ view, formAction, pending, error }: { view: PreviewView; form
                       onChange={(e) => toggle(r.row, e.target.checked)}
                       disabled={!isSelectable(r)}
                       aria-label={`Write row ${r.row}`}
-                      className="size-3.5 cursor-pointer accent-[var(--btn-bg)] disabled:cursor-not-allowed"
+                      className="size-3.5 cursor-pointer accent-[var(--btn-bg)] disabled:cursor-not-allowed max-md:size-5"
                     />
+                    </label>
                   </td>
-                  <td className="num border-b border-line px-2 py-2 align-top text-text2">{r.row}</td>
-                  <td className="truncate border-b border-line px-2 py-2 align-top font-semibold" title={r.record}>
+                  <td className={cx("num border-b border-line px-2 py-2 align-top text-text2", CARD_CELL, "max-md:text-secondary")}>
+                    <span className="md:hidden">Row </span>
+                    {r.row}
+                  </td>
+                  <td className={cx("truncate border-b border-line px-2 py-2 align-top font-semibold", CARD_CELL, "max-md:flex-1")} title={r.record}>
                     {r.record}
                   </td>
-                  <td className="border-b border-line px-2 py-2 align-top whitespace-nowrap">
+                  <td className={cx("border-b border-line px-2 py-2 align-top whitespace-nowrap", CARD_CELL)}>
                     <Pill tone={TONE[r.label]}>{r.text}</Pill>
                   </td>
-                  <td className={cx("border-b border-line px-2 py-2 align-top [overflow-wrap:anywhere]", r.label === "conflict" || r.label === "error" ? "text-bad" : "text-text2")}>
+                  <td className={cx("border-b border-line px-2 py-2 align-top [overflow-wrap:anywhere]", r.label === "conflict" || r.label === "error" ? "text-bad" : "text-text2", CARD_CELL, "max-md:basis-full max-md:pl-10 max-md:text-secondary")}>
                     {details.length > 0 ? details.map((d) => <div key={d}>{d}</div>) : <span className="text-muted">—</span>}
                   </td>
                 </tr>
@@ -397,12 +440,13 @@ function Preview({ view, formAction, pending, error }: { view: PreviewView; form
       </div>
 
       <FormAlert state={{ error }} fields={[]} />
-      <div className="flex flex-wrap items-center gap-2">
+      {/* Phone: the bar sticks to the bottom of the page's scroll, so Apply and Cancel are in reach from any row. */}
+      <div className="flex flex-wrap items-center gap-2 max-md:sticky max-md:bottom-0 max-md:z-10 max-md:-mx-[18px] max-md:-mb-4 max-md:border-t max-md:border-line max-md:bg-bg max-md:px-[18px] max-md:py-2 max-md:[&>button]:flex-1">
         <Button type="submit" variant="primary" name="intent" value="apply" disabled={pending || chosenWrites === 0} aria-busy={pending || undefined} aria-describedby="import-apply-hint">
           Apply chosen rows
         </Button>
         <ResetButton label="Cancel" />
-        <span id="import-apply-hint" className="text-text2">
+        <span id="import-apply-hint" className="text-text2 max-md:order-first max-md:basis-full max-md:text-secondary">
           {writable === 0 ? "Nothing to write." : chosenWrites === 0 ? "Choose at least one row." : `${chosenWrites} row${chosenWrites === 1 ? "" : "s"} to write.`}
         </span>
       </div>
@@ -424,7 +468,7 @@ function Done({ result, fileName, error, formAction }: { result: NonNullable<App
         </p>
         <FormAlert state={{ error }} fields={[]} />
       </div>
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2 max-md:gap-x-4 max-md:[&>a]:inline-flex max-md:[&>a]:min-h-11 max-md:[&>a]:items-center">
         <Link href={SECTION_PATHS[result.section]} className="underline">
           Open {SECTION_LABELS[result.section].toLowerCase()}
         </Link>
@@ -433,14 +477,14 @@ function Done({ result, fileName, error, formAction }: { result: NonNullable<App
         </Link>
       </div>
       <div className="min-w-0 overflow-x-auto">
-        <table aria-label="Result" className="w-full table-fixed border-collapse text-left">
-          <colgroup>
+        <table aria-label="Result" className={cx("w-full table-fixed border-collapse text-left", CARD_TABLE)}>
+          <colgroup className={CARD_HEAD}>
             <col className="w-16" />
             <col className="w-[30%]" />
             <col className="w-36" />
             <col />
           </colgroup>
-          <thead>
+          <thead className={CARD_HEAD}>
             <tr>
               {["Row", "Record", "Result", "Details"].map((h) => (
                 <th key={h} scope="col" className="border-b border-line px-2 py-2 font-normal text-muted first:pl-0">
@@ -449,17 +493,22 @@ function Done({ result, fileName, error, formAction }: { result: NonNullable<App
               ))}
             </tr>
           </thead>
-          <tbody>
+          <tbody className={CARD_TABLE}>
             {result.rows.map((r) => (
-              <tr key={r.row} data-row={r.row} data-outcome={r.outcome}>
-                <td className="num border-b border-line py-2 pr-2 align-top text-text2">{r.row}</td>
-                <td className="truncate border-b border-line px-2 py-2 align-top font-semibold" title={r.record}>
+              <tr key={r.row} data-row={r.row} data-outcome={r.outcome} className={CARD_ROW}>
+                <td className={cx("num border-b border-line py-2 pr-2 align-top text-text2", CARD_CELL, "max-md:text-secondary")}>
+                  <span className="md:hidden">Row </span>
+                  {r.row}
+                </td>
+                <td className={cx("truncate border-b border-line px-2 py-2 align-top font-semibold", CARD_CELL, "max-md:flex-1")} title={r.record}>
                   {r.record}
                 </td>
-                <td className="border-b border-line px-2 py-2 align-top whitespace-nowrap">
+                <td className={cx("border-b border-line px-2 py-2 align-top whitespace-nowrap", CARD_CELL)}>
                   <Pill tone={outcomeTone(r.outcome)}>{OUTCOME_TEXT[r.outcome] ?? r.outcome}</Pill>
                 </td>
-                <td className={cx("border-b border-line px-2 py-2 align-top [overflow-wrap:anywhere]", outcomeTone(r.outcome) === "bad" ? "text-bad" : "text-text2")}>{r.reason ?? ""}</td>
+                <td className={cx("border-b border-line px-2 py-2 align-top [overflow-wrap:anywhere]", outcomeTone(r.outcome) === "bad" ? "text-bad" : "text-text2", CARD_CELL, "max-md:basis-full max-md:text-secondary max-md:empty:hidden")}>
+                  {r.reason ?? ""}
+                </td>
               </tr>
             ))}
           </tbody>

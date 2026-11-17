@@ -3,7 +3,7 @@ import { MaintenanceScreen } from "@/components/maintenance/maintenance-screen";
 import { RepairCard } from "@/components/maintenance/repair-card";
 import { RepairForm } from "@/components/maintenance/repair-form";
 import { MissingRecordPanel } from "@/components/shell/detail-panel";
-import { TopBar } from "@/components/shell/top-bar";
+import { NewRecordLink, TopBar } from "@/components/shell/top-bar";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import { todayIn } from "@/lib/format/datetime";
@@ -45,7 +45,17 @@ export default async function MaintenancePage({ searchParams }: { searchParams: 
 
   return (
     <>
-      <TopBar title="Maintenance" />
+      {/* Phone: Report a problem moves from the list's bar to the top bar ("+ Report"); from 768px up the bar keeps it. */}
+      <TopBar
+        title="Maintenance"
+        action={
+          canEdit ? (
+            <span className="md:hidden">
+              <NewRecordLink href={maintenanceHref(state, {}, { new: true })} label="Report a problem" short="Report" />
+            </span>
+          ) : undefined
+        }
+      />
       <div className="flex min-h-0 flex-1">
         <MaintenanceScreen state={{ ...state, page: data.page }} counts={counts} totals={totals} data={data} units={units} canEdit={canEdit} today={today} selectedId={panel.id} />
         {panel.id ? (

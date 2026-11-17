@@ -30,7 +30,8 @@ export function Segmented({
           />
           <span
             className={cx(
-              "block px-2.5 py-[5px] font-medium text-text2 hover:bg-hover",
+              // Phone (docs/mobile.md): each part is a 44px touch target.
+              "block px-2.5 py-[5px] font-medium text-text2 hover:bg-hover max-md:flex max-md:min-h-11 max-md:items-center max-md:px-3.5",
               "peer-checked:bg-hover peer-checked:font-semibold peer-checked:text-text",
               "peer-focus-visible:outline-2 peer-focus-visible:-outline-offset-2 peer-focus-visible:outline-selbar",
             )}
