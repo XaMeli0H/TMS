@@ -5,6 +5,8 @@ import {
   acceptInvitation,
   declineInvitation,
   getInvitation,
+  linkGrantHolds,
+  touchInvitation,
   invitationByLink,
   issueInvitationLink,
   listInvitations,
@@ -75,10 +77,10 @@ export async function declineWithInvitation(token: string, userId: string): Prom
 }
 
 /** Stores what really became of a link's email (platform admins only). Never throws. */
-export async function recordLinkDelivery(input: { organizationId: string; target: DeliveryTarget; state: import("@/lib/team/invitation-policy").DeliveryState | null }): Promise<void> {
+export async function recordLinkDelivery(input: { organizationId: string; target: DeliveryTarget; state: import("@/lib/team/invitation-policy").DeliveryState | null; error?: string }): Promise<void> {
   if (!input.state) return;
   try {
-    await recordDelivery(createAdminClient(), { organizationId: input.organizationId, target: input.target, state: input.state });
+    await recordDelivery(createAdminClient(), { organizationId: input.organizationId, target: input.target, state: input.state, error: input.error });
   } catch (e) {
     console.error("[invitations] delivery record failed:", e instanceof Error ? e.name : "unknown");
   }
@@ -109,4 +111,14 @@ export async function warnIfEmailUnsetWithManyRooms(emailReady: boolean): Promis
   } catch {
     // A warning only.
   }
+}
+
+/** The room asks for a link for a pending row: stamped before anything else, the same for every row. */
+export async function touchRoomInvitation(input: { organizationId: string; id: string; by: string }): Promise<void> {
+  return touchInvitation(createAdminClient(), input);
+}
+
+/** Continue's check before a new account's link opens anything: false when its pending row's grant no longer holds. */
+export async function inviteLinkGrantHolds(token: string): Promise<boolean> {
+  return linkGrantHolds(createAdminClient(), token);
 }

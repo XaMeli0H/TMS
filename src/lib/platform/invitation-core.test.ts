@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { INVITATION_DAILY_CAP, INVITATION_OPEN_CAP } from "@/lib/team/invitation-policy";
 import { LINK_MAX_AGE_S } from "@/lib/team/link-timing";
-import { acceptInvitation, createInvitation, declineInvitation, invitationByLink, issueInvitationLink, liveOwnerCount, updateInvitation } from "./invitation-core";
+import { acceptInvitation, createInvitation, declineInvitation, invitationByLink, issueInvitationLink, linkGrantHolds, listInvitations, liveOwnerCount, updateInvitation } from "./invitation-core";
 
 const ROOM = "00000000-0000-4000-8000-0000000000aa";
 const ID = "00000000-0000-4000-8000-0000000000cc";
@@ -105,5 +105,39 @@ describe("the person's side", () => {
     expect(await declineInvitation(client({ data: "declined" }).svc, TOKEN, "u1")).toBe("declined");
     expect(await declineInvitation(client({ data: "wrong_account" }).svc, TOKEN, "u1")).toBe("wrong_account");
     expect(await declineInvitation(client({ data: "?" }).svc, TOKEN, "u1")).toBe("invalid");
+  });
+});
+
+describe("M3: the app tolerates a database without 0026 (deployed before the migration)", () => {
+  const missingFn = { code: "PGRST202", message: "Could not find the function public.room_invitation_by_link" };
+  it("a link is not an invitation's: legacy links go on as ordinary ones", async () => {
+    const svc = { rpc: async () => ({ data: null, error: missingFn }) } as unknown as SupabaseClient;
+    expect(await invitationByLink(svc, TOKEN)).toBeNull();
+  });
+
+  it("Continue's grant check holds", async () => {
+    const svc = { rpc: async () => ({ data: null, error: missingFn }) } as unknown as SupabaseClient;
+    expect(await linkGrantHolds(svc, TOKEN)).toBe(true);
+  });
+
+  it("the team screen lists no pending rows, and the owner count falls back to the owner members", async () => {
+    const chain = (result: unknown) => {
+      const b: Record<string, unknown> = {};
+      for (const k of ["select", "eq", "neq", "order", "range", "not"]) b[k] = () => b;
+      b.range = async () => result;
+      b.then = (ok: (v: unknown) => unknown) => Promise.resolve(result).then(ok);
+      return b;
+    };
+    const svc = {
+      from: (t: string) => (t === "room_invitations" ? chain({ data: null, error: { code: "PGRST205", message: "Could not find the table" } }) : chain({ count: 2, error: null })),
+      rpc: async () => ({ data: null, error: missingFn }),
+    } as unknown as SupabaseClient;
+    expect(await listInvitations(svc, ROOM)).toEqual([]);
+    expect(await liveOwnerCount(svc, ROOM)).toBe(2);
+  });
+
+  it("any other database error still fails", async () => {
+    const svc = { rpc: async () => ({ data: null, error: { code: "57014", message: "canceling statement" } }) } as unknown as SupabaseClient;
+    await expect(invitationByLink(svc, TOKEN)).rejects.toMatchObject({ code: "invite_failed" });
   });
 });

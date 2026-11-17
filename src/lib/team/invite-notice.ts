@@ -63,3 +63,14 @@ export function inviteAuditPayload(
 export function linkAuditPayload(kind: "relinked" | "reset"): Record<string, unknown> {
   return { outcome: kind, credentials_voided: true };
 }
+
+/**
+ * The audit payload of Deactivate or Activate on a team row. `linkVoided`:
+ * for a member invited before 0026, whether member_deactivate voided a link
+ * (as it always was); for a pending row, true for every deactivation of an
+ * active row (room_invitation_update), so the room cannot read hidden state
+ * (a decline, a send held back) from it (review round 3, H1).
+ */
+export function memberActiveAuditPayload(before: boolean, after: boolean, linkVoided: boolean): Record<string, unknown> {
+  return { before: { is_active: before }, after: { is_active: after }, ...(linkVoided ? { invite_link_voided: true } : {}) };
+}

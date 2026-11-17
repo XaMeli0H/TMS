@@ -27,7 +27,7 @@ describe("security response headers", () => {
       expect(h["x-frame-options"], path).toBe("DENY");
       expect(h["content-security-policy"], path).toBe("frame-ancestors 'none'");
       expect(h["x-content-type-options"], path).toBe("nosniff");
-      expect(h["referrer-policy"], path).toBe("strict-origin-when-cross-origin");
+      expect(h["referrer-policy"], path).toBe(path === "/login" ? "no-referrer" : "strict-origin-when-cross-origin");
     }
   });
 
@@ -41,6 +41,15 @@ describe("security response headers", () => {
     expect((await headersFor("/loads"))["strict-transport-security"]).toBeUndefined();
     vi.stubEnv("NODE_ENV", "production");
     expect((await headersFor("/loads"))["strict-transport-security"]).toBe("max-age=63072000; includeSubDomains");
+  });
+
+  it("the sign-in page and its sub-pages (a room invitation's link may ride in `next`): no referrer, noindex", async () => {
+    for (const path of ["/login", "/login/forgot"]) {
+      const h = await headersFor(path);
+      expect(h["referrer-policy"], path).toBe("no-referrer");
+      expect(h["x-robots-tag"], path).toBe("noindex, nofollow");
+      expect(h["x-frame-options"], path).toBe("DENY");
+    }
   });
 
   it("the invite callback page keeps no-referrer and noindex", async () => {

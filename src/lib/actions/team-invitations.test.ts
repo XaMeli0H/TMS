@@ -38,13 +38,13 @@ vi.mock("@/lib/platform/invites", () => ({
   issueLinkForMember: (...a: unknown[]) => issueLinkForMember(...a),
   startRoomInvite: (...a: unknown[]) => startRoomInvite(...a),
   completeRoomInvite: (...a: unknown[]) => completeRoomInvite(...a),
-  relinkPendingNewAccount: vi.fn(),
+  issueLinkForRow: (...a: unknown[]) => reissueRoomInvitation(...a),
 }));
 vi.mock("@/lib/platform/room-invitations", () => ({
   roomInvitation: (...a: unknown[]) => roomInvitation(...a),
   roomLiveOwners: async () => 2,
   changeRoomInvitation: (...a: unknown[]) => changeRoomInvitation(...a),
-  reissueRoomInvitation: (...a: unknown[]) => reissueRoomInvitation(...a),
+  touchRoomInvitation: async () => undefined,
   recordLinkDelivery: (e: unknown) => recordLinkDelivery(e),
   warnIfEmailUnsetWithManyRooms: async () => undefined,
 }));
@@ -111,7 +111,7 @@ beforeEach(() => {
   deactivateMember.mockReset().mockResolvedValue({ linkVoided: true });
   roomInvitation.mockReset().mockImplementation(async (_room: string, id: string) => (id === INVITATION ? { ...invitationRow } : null));
   changeRoomInvitation.mockReset().mockResolvedValue({ linkVoided: true });
-  reissueRoomInvitation.mockReset().mockResolvedValue({ url: LINK, delivered: true });
+  reissueRoomInvitation.mockReset().mockResolvedValue({ url: LINK, delivered: true, emailKind: "join" });
   teamDirectory.mockReset().mockResolvedValue(new Map([["u-new", { email: "lee@example.com", fullName: "Lee Typed" }]]));
   sendEmail.mockReset().mockResolvedValue({ sent: true });
   emailConfigured.mockReset().mockReturnValue(true);
@@ -231,7 +231,7 @@ describe("New invite link on either kind of row", () => {
     const member = await regenerateInviteLink(ROOM, MEMBER);
     const memberAudit = lastAudit().payload;
     const invited = await regenerateInviteLink(ROOM, INVITATION);
-    expect(reissueRoomInvitation).toHaveBeenCalledWith({ organizationId: ROOM, id: INVITATION });
+    expect(reissueRoomInvitation).toHaveBeenCalledWith(expect.objectContaining({ row: expect.objectContaining({ id: INVITATION }) }));
     expect(invited).toEqual(member);
     expect(lastAudit().payload).toEqual(memberAudit);
     expect(lastAudit().payload).toEqual({ outcome: "relinked", credentials_voided: true });
@@ -239,7 +239,7 @@ describe("New invite link on either kind of row", () => {
   });
 
   it("not delivered: nothing sent, the same answer", async () => {
-    reissueRoomInvitation.mockResolvedValue({ url: LINK, delivered: false });
+    reissueRoomInvitation.mockResolvedValue({ url: LINK, delivered: false, emailKind: "join" });
     const member = await regenerateInviteLink(ROOM, MEMBER);
     sendEmail.mockClear();
     expect(await regenerateInviteLink(ROOM, INVITATION)).toEqual(member);

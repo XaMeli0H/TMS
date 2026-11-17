@@ -6,8 +6,8 @@ import { requirePlatform } from "@/lib/auth/guards";
 import { emailLink } from "@/lib/email/link-email";
 import { emailConfigured } from "@/lib/email/send";
 import { recordPlatformAuditEvent } from "@/lib/platform/audit";
-import { completeRoomInvite, issueLinkForMember, relinkPendingNewAccount } from "@/lib/platform/invites";
-import { recordLinkDelivery, reissueRoomInvitation, roomInvitation, type InvitationRow } from "@/lib/platform/room-invitations";
+import { issueLinkForMember, issueLinkForRow } from "@/lib/platform/invites";
+import { recordLinkDelivery, roomInvitation, touchRoomInvitation, type InvitationRow } from "@/lib/platform/room-invitations";
 import { teamDirectory } from "@/lib/platform/team-directory";
 import { isUuid } from "@/lib/shell/choices";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -60,21 +60,10 @@ async function target(roomId: string, memberId: string): Promise<Target> {
 /** A new link for the target: the invite flow's for a member, a new invitation link for an invitation. */
 async function issueFor(t: Target, roomId: string, memberId: string, actorId: string, inviterName: string): Promise<{ kind: "relinked" | "reset"; url: string; delivered: boolean; emailKind: "join" | "invite" }> {
   if (t.kind === "invitation") {
-    const actor = { kind: "platform" as const, userId: actorId };
-    // By what is behind the pending row: an existing account's invitation link, a new account's set-password link, or the invite completed now.
-    if (t.row.kind === "existing") {
-      const issued = await reissueRoomInvitation({ organizationId: roomId, id: memberId });
-      return { kind: "relinked", url: issued.url, delivered: issued.delivered, emailKind: "join" };
-    }
-    if (t.row.kind === "new" && t.row.user_id) {
-      const r = await relinkPendingNewAccount({ organizationId: roomId, userId: t.row.user_id, actor });
-      return { kind: "relinked", url: r.inviteLink, delivered: true, emailKind: "invite" };
-    }
-    const o = await completeRoomInvite(
-      { organizationId: roomId, email: t.row.email, fullName: t.row.full_name, title: t.row.title, moduleAccess: t.row.module_access, isOwner: t.row.is_owner, actor, addExisting: false, inviterName },
-      memberId,
-    );
-    return { kind: "relinked", url: o.inviteLink, delivered: o.delivered, emailKind: o.kind === "invited" ? "join" : "invite" };
+    // Stamped first, the same for every row; then the link by what is behind the row (any half-finished row resumes).
+    await touchRoomInvitation({ organizationId: roomId, id: memberId, by: actorId });
+    const issued = await issueLinkForRow({ row: t.row, actor: { kind: "platform", userId: actorId }, inviterName });
+    return { kind: "relinked", ...issued };
   }
   const result = await issueLinkForMember({ organizationId: roomId, userId: t.userId, actor: { kind: "platform", userId: actorId } });
   return { kind: result.kind, url: result.inviteLink, delivered: true, emailKind: "invite" };

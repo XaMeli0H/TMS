@@ -48,6 +48,7 @@ export async function loadTeam(organizationId: string, viewerIsPlatformAdmin = f
       moduleAccess: m.module_access,
       status: memberStatus(m.is_active, isInvitePending(account, organizationId)),
       lastSignInAt: d?.lastSignInAt ?? null,
+      memberSince: m.created_at,
       updatedAt: m.updated_at,
       account,
     };

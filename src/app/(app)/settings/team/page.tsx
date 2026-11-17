@@ -24,7 +24,7 @@ import { loadTeam } from "@/lib/team/queries";
 import { DELIVERY_LABEL } from "@/lib/team/invitation-policy";
 import { relinkDecision, type ActorKind } from "@/lib/team/invite-policy";
 import { allowedLevels, canGrantOwner, canIssueLink, memberActions, PLATFORM_ACTOR, rightsLabel, rightsSummary, type MemberRights } from "@/lib/team/rules";
-import { memberSignInAt, STATUS_LABEL, TEAM_FILTERS, TEAM_SCHEMA, viewTeam, type MemberStatus, type TeamMember } from "@/lib/team/view";
+import { memberSignInAt, signInBeforeJoining, STATUS_LABEL, TEAM_FILTERS, TEAM_SCHEMA, viewTeam, type MemberStatus, type TeamMember } from "@/lib/team/view";
 
 export const metadata: Metadata = { title: "Team · Settings · TMS" };
 
@@ -62,7 +62,7 @@ function columns(tz: string, displayTz: string): ColumnDef<TeamMember>[] {
       width: 160,
       sortable: true,
       // No value until the invite is finished (R-10).
-      cell: (m) => (m.status === "invited" ? "—" : lastSignIn(memberSignInAt(m), displayTz)),
+      cell: (m) => (m.status === "invited" || signInBeforeJoining(m) ? "—" : lastSignIn(memberSignInAt(m), displayTz)),
       csv: (m) => {
         const at = memberSignInAt(m);
         return at ? formatCsvDateTime(at, tz) : "";
@@ -155,14 +155,15 @@ function MemberPanel({
       {/* Not until the invite is finished (R-10). */}
       {m.status === "invited" ? null : (
         <Section title="Last sign-in">
-          <span className="num text-text2">{lastSignIn(memberSignInAt(m), tz)}</span>
+          <span className="num text-text2">{signInBeforeJoining(m) ? "—" : lastSignIn(memberSignInAt(m), tz)}</span>
         </Section>
       )}
       {/* The real fate of the last link's email: platform admins only (relinkVoids marks one). */}
       {relinkVoids && m.delivery ? (
         <Section title="Last email">
           <span className="num text-text2">
-            {DELIVERY_LABEL[m.delivery.state]}, {formatDayTime(m.delivery.at, tz)}
+            {DELIVERY_LABEL[m.delivery.state]}
+            {m.delivery.error ? ` (${m.delivery.error})` : ""}, {formatDayTime(m.delivery.at, tz)}
           </span>
         </Section>
       ) : null}

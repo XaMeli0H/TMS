@@ -114,7 +114,8 @@ export const getSessionContext = cache(async (): Promise<SessionContext | null> 
   if (isBanned((user as { banned_until?: string | null }).banned_until)) return null;
 
   const [profileRes, membersRes, platformRes, cookieStore] = await Promise.all([
-    supabase.from("profiles").select("*").eq("id", user.id).maybeSingle(),
+    // Named columns, not *: a later migration may close created_at and updated_at to other readers (docs/deployment.md, 9).
+    supabase.from("profiles").select("id, full_name, theme, timezone, release_seen").eq("id", user.id).maybeSingle(),
     supabase
       .from("organization_members")
       .select("*, organization:organizations(*)")

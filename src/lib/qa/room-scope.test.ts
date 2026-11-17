@@ -143,6 +143,7 @@ const ROOM_FUNCTIONS = new Set<string>([
   "room_invitation_link",
   "room_invitation_update",
   "room_invitation_bind_new",
+  "room_invitation_touch",
   // ── Final review, fix wave W1a: the audit function, the Changes feed, the actor name, deactivation ──
   "record_audit_event",
   "audit_entity_feed",

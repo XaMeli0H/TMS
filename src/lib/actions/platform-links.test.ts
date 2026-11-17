@@ -19,18 +19,17 @@ const member = { data: { user_id: "u-target" } as unknown, error: null };
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/auth/guards", () => ({ requirePlatform: () => requirePlatform() }));
 vi.mock("@/lib/platform/audit", () => ({ recordPlatformAuditEvent: (e: unknown) => audit(e) }));
-const relinkPendingNewAccount = vi.fn();
+const issueLinkForRow = vi.fn();
 vi.mock("@/lib/platform/invites", () => ({
   issueLinkForMember: (...a: unknown[]) => issueLinkForMember(...a),
-  relinkPendingNewAccount: (...a: unknown[]) => relinkPendingNewAccount(...a),
-  completeRoomInvite: vi.fn(),
+  issueLinkForRow: (...a: unknown[]) => issueLinkForRow(...a),
 }));
 const roomInvitation = vi.fn(async (): Promise<unknown> => null);
-const reissueRoomInvitation = vi.fn();
+const touchRoomInvitation = vi.fn(async (a: unknown) => void a);
 const recordLinkDelivery = vi.fn(async (e: unknown) => void e);
 vi.mock("@/lib/platform/room-invitations", () => ({
   roomInvitation: () => roomInvitation(),
-  reissueRoomInvitation: (...a: unknown[]) => reissueRoomInvitation(...a),
+  touchRoomInvitation: (a: unknown) => touchRoomInvitation(a),
   recordLinkDelivery: (e: unknown) => recordLinkDelivery(e),
 }));
 vi.mock("@/lib/platform/team-directory", () => ({ teamDirectory: (...a: unknown[]) => teamDirectory(...a) }));
@@ -55,7 +54,8 @@ beforeEach(() => {
   audit.mockClear();
   member.data = { user_id: "u-target" };
   roomInvitation.mockReset().mockResolvedValue(null);
-  reissueRoomInvitation.mockReset().mockResolvedValue({ url: LINK, delivered: true });
+  issueLinkForRow.mockReset().mockResolvedValue({ url: LINK, delivered: true, emailKind: "join" });
+  touchRoomInvitation.mockClear();
 });
 
 const lastAudit = () => audit.mock.calls.at(-1)?.[0] as { organizationId: string; action: string; payload: Record<string, unknown> };
@@ -129,7 +129,8 @@ describe("a room invitation's row (migration 0026)", () => {
 
   it("Send again: a new invitation link, the join email to the invitation's address, audited like any new link", async () => {
     const res = await platformResendLink(ROOM, MEMBER);
-    expect(reissueRoomInvitation).toHaveBeenCalledWith({ organizationId: ROOM, id: MEMBER });
+    expect(touchRoomInvitation).toHaveBeenCalledWith({ organizationId: ROOM, id: MEMBER, by: "p1" });
+    expect(issueLinkForRow).toHaveBeenCalledWith(expect.objectContaining({ actor: { kind: "platform", userId: "p1" } }));
     expect(issueLinkForMember).not.toHaveBeenCalled();
     expect(res).toEqual({ emailSent: true, emailTo: "lee@example.com" });
     expect((sendEmail.mock.calls[0][0] as { subject: string }).subject).toBe("You were invited to join South Haul in TMS");
@@ -137,7 +138,7 @@ describe("a room invitation's row (migration 0026)", () => {
   });
 
   it("not delivered: nothing sent, the same answer", async () => {
-    reissueRoomInvitation.mockResolvedValue({ url: LINK, delivered: false });
+    issueLinkForRow.mockResolvedValue({ url: LINK, delivered: false, emailKind: "join" });
     expect(await platformResendLink(ROOM, MEMBER)).toEqual({ emailSent: true, emailTo: "lee@example.com" });
     expect(sendEmail).not.toHaveBeenCalled();
   });
@@ -152,13 +153,13 @@ describe("a new account's pending row (H1)", () => {
   beforeEach(() => {
     member.data = null;
     roomInvitation.mockResolvedValue({ id: MEMBER, email: "new@example.com", kind: "new", user_id: "u-new" });
-    relinkPendingNewAccount.mockReset().mockResolvedValue({ kind: "relinked", inviteLink: LINK });
+    issueLinkForRow.mockResolvedValue({ url: LINK, delivered: true, emailKind: "invite" });
   });
 
-  it("Send again: a new set-password link through the invite flow (relink), the invite email", async () => {
+  it("Send again: the row's link by what is behind it (a new account's set-password link), touched first, the invite email", async () => {
     const res = await platformResendLink(ROOM, MEMBER);
-    expect(relinkPendingNewAccount).toHaveBeenCalledWith({ organizationId: ROOM, userId: "u-new", actor: { kind: "platform", userId: "p1" } });
-    expect(reissueRoomInvitation).not.toHaveBeenCalled();
+    expect(issueLinkForRow).toHaveBeenCalledWith(expect.objectContaining({ row: expect.objectContaining({ kind: "new" }) }));
+    expect(touchRoomInvitation).toHaveBeenCalled();
     expect(res).toEqual({ emailSent: true, emailTo: "new@example.com" });
     expect((sendEmail.mock.calls[0][0] as { subject: string }).subject).toBe("Pat Platform invited you to South Haul in TMS");
   });

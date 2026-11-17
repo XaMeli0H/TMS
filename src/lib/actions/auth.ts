@@ -15,7 +15,7 @@ import { getSessionContext } from "@/lib/auth/session";
 import { bindInviteSession, finishInviteLink, inviteEnroll, inviteEnrollCheck, LINK_TOKEN_RE, prepareInviteLink } from "@/lib/platform/invites";
 import { clearLoginFailures, clientIp, emailKey, releaseLoginAttempt, reserveLoginAttempt, type LoginKey } from "@/lib/platform/login-limit";
 import { beginSelfReset, handlePasswordResetRequest } from "@/lib/platform/password-reset";
-import { invitationForLink } from "@/lib/platform/room-invitations";
+import { invitationForLink, inviteLinkGrantHolds } from "@/lib/platform/room-invitations";
 import { emailConfigured } from "@/lib/email/send";
 import { errorMessage } from "@/lib/errors/messages";
 import { isValidEmail, normalizeEmail } from "@/lib/team/invite";
@@ -185,6 +185,15 @@ export async function continueFromLink(form: FormData): Promise<void> {
       redirect("/login?error=link_failed");
     }
     if (isInvitation) redirect(`/auth/callback?${new URLSearchParams({ token_hash: token, type: "invite", step: "invitation" }).toString()}`);
+    // A new account's link whose grant no longer holds (whoever gave it lost the right): refused before
+    // anything is opened or the password is asked for. The account stays as it was; a new link is needed.
+    let holds = true;
+    try {
+      holds = await inviteLinkGrantHolds(token);
+    } catch {
+      redirect("/login?error=link_failed");
+    }
+    if (!holds) redirect("/login?error=invitation_revoked");
   }
 
   if (type === "reset") {

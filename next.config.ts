@@ -37,6 +37,15 @@ const nextConfig: NextConfig = {
           { key: "X-Robots-Tag", value: "noindex, nofollow" },
         ],
       },
+      // The sign-in page may carry a room invitation's link in `next` (it returns there after signing in):
+      // never send it on, never index it, here or on the pages linked from it (review round 3, L2).
+      ...["/login", "/login/:path*"].map((source) => ({
+        source,
+        headers: [
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "X-Robots-Tag", value: "noindex, nofollow" },
+        ],
+      })),
       // The driver upload link (Phase 4, task 5): its page and routes carry the token in the path.
       // Never sent on as a referrer, never indexed, never cached (the routes and the page say no-store themselves too).
       ...["/u/:token", "/api/u/:token/:step"].map((source) => ({

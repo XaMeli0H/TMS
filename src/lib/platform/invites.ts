@@ -3,6 +3,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import {
   bindSession,
   completeInvite,
+  issueRowLink,
   relinkPendingNew,
   startInvite,
   deactivate,
@@ -113,4 +114,9 @@ export async function completeRoomInvite(req: InviteRequest, rowId: string): Pro
 /** A fresh set-password link for a new account's pending row (invite_issue, purpose relink). */
 export async function relinkPendingNewAccount(input: { organizationId: string; userId: string; actor: InviteActor }): Promise<RelinkOutcome> {
   return relinkPendingNew(createAdminClient(), input);
+}
+
+/** A new link for a pending row, by what is behind it (issueRowLink); call touchRoomInvitation first. */
+export async function issueLinkForRow(input: { row: import("./invitation-core").InvitationRow; actor: InviteActor; inviterName: string }): Promise<{ url: string; delivered: boolean; emailKind: "join" | "invite" }> {
+  return issueRowLink(createAdminClient(), input);
 }

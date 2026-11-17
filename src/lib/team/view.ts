@@ -21,11 +21,13 @@ export type TeamMember = {
   moduleAccess: ModuleAccess;
   status: MemberStatus;
   lastSignInAt: string | null;
+  /** When the person joined this room: the membership's creation (for a pending row, the row's). */
+  memberSince: string;
   updatedAt: string;
   /** Invite facts for "New invite link" (relinkDecision), from the directory. */
   account: AccountState;
   /** What became of the last link's email: loaded for a platform admin only (a room admin is always told it went out). */
-  delivery?: { state: DeliveryState; at: string };
+  delivery?: { state: DeliveryState; at: string; error?: string | null };
 };
 
 export const STATUS_LABEL: Record<MemberStatus, string> = { active: "Active", invited: "Invited", deactivated: "Deactivated" };
@@ -50,8 +52,20 @@ export function memberStatus(isActive: boolean, invitePending: boolean): MemberS
  * The sign-in the team screen shows: none while the member has not finished
  * the invite (opening the link signs the account in once, R-10), else Auth's.
  */
-export function memberSignInAt(m: Pick<TeamMember, "status" | "lastSignInAt">): string | null {
-  return m.status === "invited" ? null : m.lastSignInAt;
+export function memberSignInAt(m: Pick<TeamMember, "status" | "lastSignInAt" | "memberSince">): string | null {
+  if (m.status === "invited" || signInBeforeJoining(m)) return null;
+  return m.lastSignInAt;
+}
+
+/**
+ * A sign-in older than the membership was made before the person joined this
+ * room (an account that existed elsewhere, or the Continue of a new one): it
+ * is not this room's business and would tell the room the account is older
+ * than its invite (review round 3, L1). The screen shows "—" until the first
+ * sign-in after joining.
+ */
+export function signInBeforeJoining(m: Pick<TeamMember, "lastSignInAt" | "memberSince">): boolean {
+  return m.lastSignInAt !== null && Date.parse(m.lastSignInAt) < Date.parse(m.memberSince);
 }
 
 const ORDER: Record<MemberStatus, number> = { active: 0, invited: 1, deactivated: 2 };
@@ -105,6 +119,7 @@ export function invitationRow(i: InvitationRow, organizationId: string): TeamMem
     moduleAccess: i.module_access,
     status: memberStatus(i.is_active, isInvitePending(account, organizationId)),
     lastSignInAt: null,
+    memberSince: i.created_at,
     updatedAt: i.updated_at,
     account,
   };

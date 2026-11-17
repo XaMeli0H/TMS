@@ -1,6 +1,6 @@
 import { emptyFilters } from "@/lib/grid/url-state";
 import type { GridState } from "@/lib/grid/types";
-import { invitationRow, memberSignInAt, memberStatus, viewTeam, type TeamMember } from "./view";
+import { invitationRow, memberSignInAt, memberStatus, signInBeforeJoining, viewTeam, type TeamMember } from "./view";
 
 const row = (id: string, extra: Partial<TeamMember>): TeamMember => ({
   id,
@@ -13,6 +13,7 @@ const row = (id: string, extra: Partial<TeamMember>): TeamMember => ({
   moduleAccess: {},
   status: "active",
   lastSignInAt: null,
+  memberSince: "2020-01-01T00:00:00Z",
   updatedAt: "2026-11-14T12:00:00Z",
   account: { authUser: true, claim: null, enrolled: true, emailMismatch: false, halfFinished: false, isPlatformAdmin: false, rooms: ["r"] },
   ...extra,
@@ -106,5 +107,15 @@ describe("H1: a new account's pending row and an existing account's look the sam
     expect(a).toEqual(b);
     expect(c).toEqual(b);
     expect(a.status).toBe("invited");
+  });
+});
+
+describe("L1: no sign-in older than the membership", () => {
+  it("a sign-in before joining reads as none; the first one after joining shows", () => {
+    const m = row("j", { memberSince: "2026-11-17T12:00:00Z", lastSignInAt: "2026-11-10T08:00:00Z" });
+    expect(signInBeforeJoining(m)).toBe(true);
+    expect(memberSignInAt(m)).toBeNull();
+    const later = row("j", { memberSince: "2026-11-17T12:00:00Z", lastSignInAt: "2026-11-18T08:00:00Z" });
+    expect(memberSignInAt(later)).toBe("2026-11-18T08:00:00Z");
   });
 });

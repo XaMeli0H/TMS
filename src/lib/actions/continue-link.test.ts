@@ -23,7 +23,8 @@ vi.mock("@/lib/platform/invites", () => ({
   LINK_TOKEN_RE: /^[A-Za-z0-9_-]{43}$/,
   prepareInviteLink: (t: string) => prepareInviteLink(t),
 }));
-vi.mock("@/lib/platform/room-invitations", () => ({ invitationForLink: (t: string) => invitationForLink(t) }));
+const grantHolds = vi.fn(async (t: string) => (void t, true));
+vi.mock("@/lib/platform/room-invitations", () => ({ invitationForLink: (t: string) => invitationForLink(t), inviteLinkGrantHolds: (t: string) => grantHolds(t) }));
 vi.mock("@/lib/platform/password-reset", () => ({ beginSelfReset: vi.fn(), handlePasswordResetRequest: vi.fn() }));
 vi.mock("@/lib/platform/login-limit", () => ({}));
 vi.mock("@/lib/supabase/detached", () => ({ createDetachedClient: vi.fn() }));
@@ -49,6 +50,7 @@ const redirectOf = async () => {
 beforeEach(() => {
   prepareInviteLink.mockReset();
   invitationForLink.mockReset().mockResolvedValue(null);
+  grantHolds.mockReset().mockResolvedValue(true);
 });
 
 describe("continueFromLink routes by what is behind the token", () => {
@@ -67,6 +69,12 @@ describe("continueFromLink routes by what is behind the token", () => {
     prepareInviteLink.mockResolvedValue({ status: "ok", preparedAt: new Date().toISOString() });
     expect(await redirectOf()).toMatch(/[?&]step=finish/);
     expect(prepareInviteLink).toHaveBeenCalledWith(TOKEN);
+  });
+
+  it("a new account's link whose grant no longer holds: refused before anything opens, nothing prepared", async () => {
+    grantHolds.mockResolvedValue(false);
+    expect(await redirectOf()).toBe("/login?error=invitation_revoked");
+    expect(prepareInviteLink).not.toHaveBeenCalled();
   });
 
   it("a link that opens nothing (held back, spent, mistyped): the neutral invalid-link answer", async () => {

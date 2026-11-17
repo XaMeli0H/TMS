@@ -12,6 +12,7 @@ export const metadata: Metadata = { title: "Sign in · TMS" };
 const NOTICES: Record<string, string> = {
   link_invalid: "This link is invalid or has expired. Ask your admin for a new one.",
   link_failed: "This link could not be used. Ask your admin for a new one.",
+  invitation_revoked: "This invitation is no longer valid. Ask for a new one.",
   reset_invalid: "This link is invalid or has expired. Ask for a new one with Forgot password.",
   reset_failed: "This link could not be used right now. Try again in a moment.",
 };

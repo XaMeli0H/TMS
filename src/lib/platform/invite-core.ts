@@ -20,7 +20,7 @@ import type { ModuleAccess } from "@/lib/rights/modules";
 import { normalizeEmail } from "@/lib/team/invite";
 import { inviteDecision, relinkDecision, type AccountState, type ActorKind } from "@/lib/team/invite-policy";
 import { LINK_DELTA_S, LINK_MAX_AGE_S } from "@/lib/team/link-timing";
-import { bindNewInvitation, createInvitation, issueInvitationLink } from "./invitation-core";
+import { bindNewInvitation, createInvitation, issueInvitationLink, type InvitationRow } from "./invitation-core";
 import { LINK_TOKEN_RE, linkHash, newLink } from "./link-token";
 
 type Svc = SupabaseClient;
@@ -369,6 +369,38 @@ async function completeOnce(svc: Svc, req: InviteRequest, rowId: string, again: 
       return { ...base, kind: "invited", userId: link.delivered ? bound : "", inviteLink: link.url, delivered: link.delivered };
     }
   }
+}
+
+/**
+ * A new link for a pending row (the team's "New invite link", the platform's
+ * Send again and Show link), by what is behind it: an existing account's
+ * invitation link (room_invitation_link); anything else, the invite completed
+ * again (completeInvite), which resumes whatever was left: a row never bound,
+ * a row bound whose link was never issued (the process died between the two),
+ * a new account's next set-password link, and an account that set its
+ * password while its row was skipped (it then gets an invitation link). So
+ * every half-finished row can be recovered from the team screen (review
+ * round 3, M2). The caller touched the row first (touchInvitation).
+ */
+export async function issueRowLink(svc: Svc, input: { row: InvitationRow; actor: InviteActor; inviterName: string }): Promise<{ url: string; delivered: boolean; emailKind: "join" | "invite" }> {
+  const row = input.row;
+  if (row.kind === "existing") {
+    const issued = await issueInvitationLink(svc, { organizationId: row.organization_id, id: row.id });
+    return { ...issued, emailKind: "join" };
+  }
+  const req: InviteRequest = {
+    organizationId: row.organization_id,
+    email: row.email,
+    fullName: row.full_name,
+    title: row.title,
+    moduleAccess: row.module_access,
+    isOwner: row.is_owner,
+    actor: input.actor,
+    addExisting: false,
+    inviterName: input.inviterName,
+  };
+  const o = await completeInvite(svc, req, row.id);
+  return { url: o.inviteLink, delivered: o.delivered, emailKind: o.kind === "invited" ? "join" : "invite" };
 }
 
 /**
