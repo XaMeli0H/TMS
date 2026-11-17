@@ -17,7 +17,7 @@ export function ArchiveItemButton({ id, updatedAt, label }: { id: string; update
       <input type="hidden" name="id" value={id} />
       <input type="hidden" name="updated_at" value={updatedAt} />
       <RoomIdField />
-      <button type="submit" aria-label={`Remove ${label}`} className="rounded-small px-1 text-secondary text-muted hover:text-text">
+      <button type="submit" aria-label={`Remove ${label}`} className="rounded-small px-1 text-secondary text-muted hover:text-text max-md:min-h-11 max-md:px-2">
         Remove
       </button>
       <FormAlert state={state} fields={[]} />

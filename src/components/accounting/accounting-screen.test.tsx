@@ -242,3 +242,28 @@ describe("AccountingScreen", () => {
     expect(totalsText("void", t)).toBe("2 invoices · $5,125.50");
   });
 });
+
+describe("accounting on a phone (docs/mobile.md)", () => {
+  it("Ready to bill rows are cards: the load and its amount, the customer and the day, the route, the papers on their own line, Create invoice on the last", () => {
+    show({ tab: "ready", rows: [ready()], ...page });
+    const tr = screen.getAllByRole("row")[1];
+    expect(tr.closest("table")).toHaveAttribute("data-cards");
+    const role = (phone: string) => [...tr.querySelectorAll(`td[data-phone="${phone}"]`)].map((td) => td.textContent);
+    expect(role("primary")).toEqual(["2611-00012" + "1 void invoice", "$4,125.00"]);
+    expect(role("secondary")[1]).toBe("Delivered Nov 13, 2026");
+    expect(role("tertiary")).toEqual(["Columbus, OH to Portland, OR"]);
+    expect(role("line")[0]).toContain("No POD");
+    expect(within(tr.querySelector('td[data-phone="actions"]') as HTMLElement).getByRole("button", { name: "Create invoice" })).toBeTruthy();
+  });
+
+  it("invoice rows: number and amount first, the due day named, the load and the QuickBooks mark on the third line", () => {
+    show({ tab: "billed", rows: [invoice({ qbo_exported_at: "2026-11-14T16:00:00Z", qbo_export_hash: null } as Partial<InvoiceListRow>)], ...page });
+    const tr = screen.getAllByRole("row")[1];
+    const role = (phone: string) => [...tr.querySelectorAll(`td[data-phone="${phone}"]`)].map((td) => td.textContent);
+    expect(role("primary")[0]).toContain("INV-2611-00012");
+    expect(role("primary").at(-1)).toBe("$2,000.00");
+    expect(role("secondary")[1]).toMatch(/^Due Oct 31, 2026/);
+    expect(role("tertiary")[0]).toBe("Load 2611-00012");
+    expect(within(tr.querySelector('td[data-phone="actions"]') as HTMLElement).getByRole("link", { name: "Open INV-2611-00012" })).toBeTruthy();
+  });
+});

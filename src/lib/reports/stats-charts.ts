@@ -95,6 +95,38 @@ export function formatAxis(unit: ValueUnit, v: number): string {
   return formatValue(unit, v);
 }
 
+// ── The phone's narrow drawing (docs/mobile.md) ─────────────────────────────
+
+const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+
+/**
+ * A value on a phone's axis, short enough for a 40px gutter: "$25K", "$1.2M", "12K" miles; small
+ * values as formatAxis writes them ("$500", "7"). The table under the chart keeps every exact number.
+ */
+export function formatAxisCompact(unit: ValueUnit, v: number): string {
+  const whole = unit === "cents" ? v / 100 : unit === "tenths" ? v / 10 : unit === "gallons" ? v / 1000 : null;
+  if (whole === null || Math.abs(whole) < 1000) return formatAxis(unit, v);
+  const text = COMPACT.format(whole);
+  return unit === "cents" ? (whole < 0 ? `−$${text.slice(1)}` : `$${text}`) : text;
+}
+
+/**
+ * Every how many categories an x-axis label is written so that none overlaps the next: labels of
+ * `maxChars` characters (about `charW` px each, plus a gap) over `width` px for `count` categories.
+ * 1 when they all fit. The desktop keeps its own rule (at most 13 labels).
+ */
+export function labelStep(count: number, maxChars: number, width: number, charW = 6.4): number {
+  if (count <= 1) return 1;
+  const room = Math.max(1, Math.floor(width / (maxChars * charW + 10)));
+  return Math.max(1, Math.ceil(count / room));
+}
+
+/** A value label above a bar is drawn only when it fits the bar's slot (`slot` px, 10px text); otherwise the table carries it. */
+export function valueLabelFits(texts: readonly string[], slot: number, charW = 5.8): boolean {
+  const longest = texts.reduce((a, t) => Math.max(a, t.length), 0);
+  return longest * charW + 2 <= slot;
+}
+
 /** A value in the CSV: a plain number a spreadsheet reads (dollars with cents, miles with their tenth). */
 export function csvValue(unit: ValueUnit, v: number | null): string {
   if (v === null) return "";

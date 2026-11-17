@@ -23,9 +23,9 @@ import type { AccountingReadyRow, InvoiceListRow } from "@/types/database";
 import { CreateInvoiceAction, InvoiceActions } from "./invoice-forms";
 import { QboExport } from "./qbo-export";
 
-const PAGER_LINK = "inline-flex items-center gap-1 rounded-small px-1 text-text2 hover:text-text";
-const PAGER_OFF = "inline-flex items-center gap-1 px-1 opacity-50";
-const FILTER_LINK = "rounded-small px-2 py-0.5 text-text2 hover:text-text";
+const PAGER_LINK = "inline-flex items-center gap-1 rounded-small px-1 text-text2 hover:text-text max-md:min-h-11";
+const PAGER_OFF = "inline-flex items-center gap-1 px-1 opacity-50 max-md:min-h-11";
+const FILTER_LINK = "rounded-small px-2 py-0.5 text-text2 hover:text-text max-md:inline-flex max-md:min-h-11 max-md:items-center";
 const FILTER_ON = "bg-raised font-semibold text-text";
 const TH = "border-b border-line px-2 py-2 font-normal first:pl-[18px] last:pr-[18px]";
 const TD = "border-b border-line px-2 py-2 align-top first:pl-[18px] last:pr-[18px]";
@@ -38,6 +38,22 @@ const TD = "border-b border-line px-2 py-2 align-top first:pl-[18px] last:pr-[18
 const WIDE = "hidden xl:table-cell";
 const WIDEST = "hidden 2xl:table-cell";
 const STICKY = "sticky right-0 z-[1] border-l bg-panel";
+/**
+ * On a phone (docs/mobile.md) both tables are card rows (globals.css, `table[data-cards]`): the record's
+ * number and amount on the first line, then the customer and the dates, then the rest; the papers
+ * ("line") and the row's buttons ("actions") on lines of their own. The breaks after the first cell
+ * start the second and third lines, as in DataGrid; they are not displayed from 768px up.
+ */
+function PhoneBreaks() {
+  return (
+    <>
+      <td data-phone-break="" aria-hidden="true" className="hidden" />
+      <td data-phone-break="3" aria-hidden="true" className="hidden" />
+    </>
+  );
+}
+/** A word that names a bare value on the card ("Due", "Paid"); the desktop column's header says it there. */
+const PhoneWord = ({ children }: { children: string }) => <span className="text-muted md:hidden">{children} </span>;
 
 export type AccountingData =
   | { tab: "ready"; rows: AccountingReadyRow[]; total: number; page: number; pageSize: number }
@@ -72,7 +88,7 @@ function QboMark({ row, tz }: { row: InvoiceListRow; tz: string }) {
   const s = qboExportState(row);
   if (s === "not_exported" || !row.qbo_exported_at) return null;
   return (
-    <div className="pt-0.5 text-secondary font-normal text-muted">
+    <div className="pt-0.5 text-secondary font-normal text-muted max-md:hidden">
       In QuickBooks file {formatDate(row.qbo_exported_at, tz)}
       {s === "changed" ? (
         <div className="pt-0.5">
@@ -80,6 +96,18 @@ function QboMark({ row, tz }: { row: InvoiceListRow; tz: string }) {
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** The QuickBooks mark as a card line on a phone ("In QuickBooks file Nov 14, 2026 · Changed after export"); empty when not exported. */
+function QboPhoneMark({ row, tz }: { row: InvoiceListRow; tz: string }) {
+  const s = qboExportState(row);
+  if (s === "not_exported" || !row.qbo_exported_at) return null;
+  return (
+    <>
+      <span>In QuickBooks file {formatDate(row.qbo_exported_at, tz)}</span>
+      {s === "changed" ? <Pill tone="warn">Changed after export</Pill> : null}
+    </>
   );
 }
 
@@ -103,7 +131,7 @@ function OpenInvoice({ id, number }: { id: string; number: string }) {
 }
 
 function Actions({ children }: { children: ReactNode }) {
-  return <div className="flex min-w-[200px] flex-wrap items-center justify-end gap-1.5">{children}</div>;
+  return <div className="flex min-w-[200px] flex-wrap items-center justify-end gap-1.5 max-md:min-w-0 max-md:justify-start max-md:gap-2">{children}</div>;
 }
 
 /**
@@ -115,7 +143,7 @@ function Actions({ children }: { children: ReactNode }) {
 function Papers({ row }: { row: AccountingReadyRow }) {
   const missing = missingFromRow(row.documents_missing);
   return (
-    <ul aria-label={`Documents of ${row.load_number}`} className="m-0 list-none p-0">
+    <ul aria-label={`Documents of ${row.load_number}`} className="m-0 list-none p-0 max-md:flex max-md:flex-wrap max-md:gap-x-3 max-md:gap-y-0.5">
       {INVOICE_PAPERS.map((p) => {
         const has = !missing.includes(p);
         const words = PAPER_WORDS[p];
@@ -132,7 +160,7 @@ function Papers({ row }: { row: AccountingReadyRow }) {
 
 function ReadyTable({ rows, can, today, tz }: { rows: AccountingReadyRow[]; can: { edit: boolean; loads: boolean }; today: string; tz: string }) {
   return (
-    <table className="num w-full border-collapse text-left">
+    <table data-cards="" className="num w-full border-collapse text-left">
       <thead className="sticky top-0 bg-panel">
         <tr className="text-label uppercase tracking-[.06em] text-muted">
           <th scope="col" className={TH}>Load</th>
@@ -149,23 +177,35 @@ function ReadyTable({ rows, can, today, tz }: { rows: AccountingReadyRow[]; can:
       <tbody>
         {rows.map((r) => (
           <tr key={r.id} data-row="" data-row-id={r.id}>
-            <td className={`${TD} whitespace-nowrap font-semibold`}>
+            <td data-phone="primary" className={`${TD} whitespace-nowrap font-semibold`}>
               <LoadNumber id={r.id} number={r.load_number} canOpen={can.loads} />
-              {r.voided_count > 0 ? <div className="text-secondary font-normal text-muted">{plural(r.voided_count, "void invoice", "void invoices")}</div> : null}
+              {r.voided_count > 0 ? <div className="text-secondary font-normal text-muted max-md:ml-2 max-md:inline">{plural(r.voided_count, "void invoice", "void invoices")}</div> : null}
             </td>
-            <td className={TD}>
+            <PhoneBreaks />
+            <td data-phone="secondary" className={TD}>
               {r.customer_name}
               {r.customer_ref ? <div className="text-secondary text-muted">Ref {r.customer_ref}</div> : null}
             </td>
-            <td className={`${TD} ${WIDEST} text-text2`}>
+            <td data-phone="tertiary" className={`${TD} ${WIDEST} text-text2`}>
               {place(r.first_pickup_city, r.first_pickup_state)} to {place(r.last_delivery_city, r.last_delivery_state)}
             </td>
-            <td className={`${TD} ${WIDE} whitespace-nowrap`}>{r.delivered_at ? formatDate(r.delivered_at, tz) : "—"}</td>
-            <td className={`${TD} whitespace-nowrap`}>
+            <td data-phone="secondary" className={`${TD} ${WIDE} whitespace-nowrap`}>
+              {r.delivered_at ? (
+                <>
+                  <PhoneWord>Delivered</PhoneWord>
+                  {formatDate(r.delivered_at, tz)}
+                </>
+              ) : (
+                "—"
+              )}
+            </td>
+            <td data-phone="line" className={`${TD} whitespace-nowrap`}>
               <Papers row={r} />
             </td>
-            <td className={`${TD} whitespace-nowrap text-right`}>{formatCents(r.total_cents)}</td>
-            <td className={`${TD} ${STICKY}`}>
+            <td data-phone="primary" data-align="right" className={`${TD} whitespace-nowrap text-right`}>
+              {formatCents(r.total_cents)}
+            </td>
+            <td data-phone="actions" className={`${TD} ${STICKY}`}>
               <Actions>{can.edit ? <CreateInvoiceAction key={`${r.id}:${r.updated_at}`} load={r} today={today} missing={missingFromRow(r.documents_missing)} /> : null}</Actions>
             </td>
           </tr>
@@ -187,7 +227,7 @@ function InvoiceTable({ tab, rows, can, today, tz }: { tab: Exclude<AccountingTa
     { label: "Amount", right: true },
   ];
   return (
-    <table className="num w-full border-collapse text-left">
+    <table data-cards="" className="num w-full border-collapse text-left">
       <thead className="sticky top-0 bg-panel">
         <tr className="text-label uppercase tracking-[.06em] text-muted">
           {heads.map((h) => (
@@ -206,35 +246,44 @@ function InvoiceTable({ tab, rows, can, today, tz }: { tab: Exclude<AccountingTa
           const overdue = isOverdue(r, today);
           return (
             <tr key={r.id} data-row="" data-row-id={r.id}>
-              <td className={`${TD} whitespace-nowrap font-semibold`}>
+              <td data-phone="primary" className={`${TD} whitespace-nowrap font-semibold`}>
                 {r.invoice_number}
                 <QboMark row={r} tz={tz} />
               </td>
-              <td className={TD}>
+              <PhoneBreaks />
+              <td data-phone="secondary" className={TD}>
                 {r.customer_name}
                 {r.customer_ref ? <div className="text-secondary text-muted">Ref {r.customer_ref}</div> : null}
               </td>
-              <td className={`${TD} ${WIDEST} whitespace-nowrap`}>
+              <td data-phone="tertiary" className={`${TD} ${WIDEST} whitespace-nowrap`}>
+                <PhoneWord>Load</PhoneWord>
                 <LoadNumber id={r.load_id} number={r.load_number} canOpen={can.loads} />
               </td>
-              <td className={`${TD} ${WIDE} whitespace-nowrap`}>{formatDate(r.issued_on)}</td>
+              <td data-phone="tertiary" className={`${TD} ${WIDE} whitespace-nowrap`}>
+                <PhoneWord>Issued</PhoneWord>
+                {formatDate(r.issued_on)}
+              </td>
               {tab === "billed" ? (
                 <>
-                  <td className={`${TD} whitespace-nowrap`}>
+                  <td data-phone="secondary" className={`${TD} whitespace-nowrap`}>
+                    <PhoneWord>Due</PhoneWord>
                     {formatDate(r.due_on)}
                     {overdue ? (
-                      <div className="pt-0.5">
+                      <div className="pt-0.5 max-md:pt-0">
                         <Pill tone="bad">{overdueText(daysOverdue(r, today))}</Pill>
                       </div>
                     ) : null}
                   </td>
-                  <td className={`${TD} ${WIDEST} text-right`}>{invoiceAgeDays(r.issued_on, today)}</td>
+                  <td data-phone="hidden" className={`${TD} ${WIDEST} text-right`}>{invoiceAgeDays(r.issued_on, today)}</td>
                 </>
               ) : null}
               {tab === "paid" ? (
                 <>
-                  <td className={`${TD} whitespace-nowrap`}>{r.paid_on ? formatDate(r.paid_on) : "—"}</td>
-                  <td className={`${TD} ${WIDE}`}>
+                  <td data-phone="secondary" className={`${TD} whitespace-nowrap`}>
+                    <PhoneWord>Paid</PhoneWord>
+                    {r.paid_on ? formatDate(r.paid_on) : "—"}
+                  </td>
+                  <td data-phone="tertiary" className={`${TD} ${WIDE}`}>
                     {r.payment_method ? paymentMethodLabel(r.payment_method) : "—"}
                     {r.payment_reference ? <div className="text-secondary text-muted">{r.payment_reference}</div> : null}
                   </td>
@@ -242,12 +291,20 @@ function InvoiceTable({ tab, rows, can, today, tz }: { tab: Exclude<AccountingTa
               ) : null}
               {tab === "void" ? (
                 <>
-                  <td className={`${TD} whitespace-nowrap`}>{r.voided_at ? formatDate(r.voided_at, tz) : "—"}</td>
-                  <td className={`${TD} ${WIDE} max-w-[280px] break-words text-text2`}>{r.void_reason ?? "—"}</td>
+                  <td data-phone="secondary" className={`${TD} whitespace-nowrap`}>
+                    <PhoneWord>Voided</PhoneWord>
+                    {r.voided_at ? formatDate(r.voided_at, tz) : "—"}
+                  </td>
+                  <td data-phone="tertiary" className={`${TD} ${WIDE} max-w-[280px] break-words text-text2`}>{r.void_reason ?? "—"}</td>
                 </>
               ) : null}
-              <td className={`${TD} whitespace-nowrap text-right`}>{formatCents(r.total_cents)}</td>
-              <td className={`${TD} ${STICKY}`}>
+              <td data-phone="primary" data-align="right" className={`${TD} whitespace-nowrap text-right`}>
+                {formatCents(r.total_cents)}
+              </td>
+              <td data-phone="tertiary" className="hidden">
+                <QboPhoneMark row={r} tz={tz} />
+              </td>
+              <td data-phone="actions" className={`${TD} ${STICKY}`}>
                 <Actions>
                   <OpenInvoice id={r.id} number={r.invoice_number} />
                   {offers.markPaid || offers.void ? (
@@ -326,14 +383,15 @@ export function AccountingScreen(p: {
     );
   } else {
     body = (
-      <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+      <div className="min-h-0 min-w-0 flex-1 overflow-auto max-md:flex-none max-md:overflow-visible">
         {data.tab === "ready" ? <ReadyTable rows={data.rows} can={can} today={today} tz={tz} /> : <InvoiceTable tab={data.tab} rows={data.rows} can={can} today={today} tz={tz} />}
       </div>
     );
   }
 
+  // On a phone the whole screen scrolls as one (the bars above the list would leave it a sliver); the pager sticks to the bottom.
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col max-md:overflow-y-auto max-md:overscroll-contain max-md:[&>*]:shrink-0">
       <Tabs
         label="Views"
         active={state.tab}
@@ -344,7 +402,7 @@ export function AccountingScreen(p: {
         ]}
       />
       <div className="flex flex-wrap items-center gap-3 border-b border-line px-[18px] py-2">
-        <form action={ACCOUNTING_PATH} method="get" role="search" aria-label="Search invoices" className="flex items-center gap-2">
+        <form action={ACCOUNTING_PATH} method="get" role="search" aria-label="Search invoices" className="flex items-center gap-2 max-md:w-full">
           {state.tab !== "ready" ? <input type="hidden" name="tab" value={state.tab} /> : null}
           {state.tab === "billed" && state.qbo === "new" ? <input type="hidden" name="qbo" value="new" /> : null}
           <input
@@ -356,7 +414,7 @@ export function AccountingScreen(p: {
             placeholder="Search invoices"
             defaultValue={state.q}
             maxLength={MAX_ACCOUNTING_SEARCH}
-            className={`${FIELD_CLASS} w-[280px] py-1`}
+            className={`${FIELD_CLASS} w-[280px] py-1 max-md:w-auto max-md:min-w-0 max-md:flex-1`}
           />
           <button type="submit" className={buttonClass("secondary", "sm")}>
             Search
@@ -370,11 +428,11 @@ export function AccountingScreen(p: {
             </Link>
           </span>
         ) : null}
-        <span className="num ml-auto text-text2">
+        <span className="num ml-auto text-text2 max-md:ml-0 max-md:min-w-0 max-md:flex-1">
           {totalsText(state.tab, totals)}
         </span>
         {exportHref && data.total > 0 ? (
-          <a href={exportHref} download className="rounded-small px-1 text-muted hover:text-text">
+          <a href={exportHref} download className="rounded-small px-1 text-muted hover:text-text max-md:inline-flex max-md:min-h-11 max-md:items-center max-md:px-2">
             Export
           </a>
         ) : null}
@@ -382,7 +440,7 @@ export function AccountingScreen(p: {
       {state.tab === "billed" || state.tab === "paid" ? (
         <div className="flex flex-wrap items-start gap-x-6 gap-y-2 border-b border-line px-[18px] py-2">
           {state.tab === "billed" ? (
-            <nav aria-label="QuickBooks filter" className="flex items-center gap-1 pt-1">
+            <nav aria-label="QuickBooks filter" className="flex items-center gap-1 pt-1 max-md:pt-0">
               <Link href={accountingHref(state, { qbo: null })} aria-current={state.qbo !== "new" ? "page" : undefined} className={`${FILTER_LINK} ${state.qbo !== "new" ? FILTER_ON : ""}`}>
                 All open
               </Link>
@@ -395,9 +453,9 @@ export function AccountingScreen(p: {
         </div>
       ) : null}
       {body}
-      <div className="num flex items-center gap-5 border-t border-line px-[18px] py-2 text-muted">
-        <nav aria-label="Pages" className="ml-auto flex items-center gap-3">
-          <span>
+      <div className="num flex items-center gap-5 border-t border-line px-[18px] py-2 text-muted max-md:sticky max-md:bottom-0 max-md:mt-auto max-md:bg-bg max-md:px-4 max-md:py-0">
+        <nav aria-label="Pages" className="ml-auto flex items-center gap-3 max-md:ml-0 max-md:w-full">
+          <span className="max-md:mr-auto">
             Page {Math.min(state.page, pageCount)} of {pageCount}
           </span>
           {state.page > 1 ? (

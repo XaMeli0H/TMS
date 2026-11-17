@@ -2,6 +2,9 @@ import type { StatsEnteredRow, StatsMovedRow, StatsWeeklyRow } from "@/types/dat
 import { weekPair } from "./stats";
 import {
   barTotal,
+  formatAxisCompact,
+  labelStep,
+  valueLabelFits,
   chartCsv,
   chartFirstHeader,
   csvValue,
@@ -268,5 +271,33 @@ describe("the Stats screen's Export links (QA MON-8)", () => {
     expect(keys.length).toBeGreaterThanOrEqual(15);
     for (const k of keys) expect(isStatsChart(k), k).toBe(true);
     for (const k of ["fuel_month", "gallons_month", "price_month", "truck_ownership", "trailer_ownership", "trucks_by_hour"]) expect(keys).toContain(k);
+  });
+});
+
+describe("the phone's axis and labels", () => {
+  it("formatAxisCompact: short dollars, miles and gallons; small values as formatAxis", () => {
+    expect(formatAxisCompact("cents", 2_500_000)).toBe("$25K");
+    expect(formatAxisCompact("cents", 120_000_000)).toBe("$1.2M");
+    expect(formatAxisCompact("cents", 50_000)).toBe("$500");
+    expect(formatAxisCompact("tenths", 300_000)).toBe("30K");
+    expect(formatAxisCompact("count", 15)).toBe("15");
+    expect(formatAxisCompact("per_mile", 300)).toBe("$3.00");
+  });
+
+  it("labelStep: every label when they fit, fewer for 12, 26 and 52 weeks on a 290px axis", () => {
+    expect(labelStep(7, 3, 290)).toBe(1);
+    const s12 = labelStep(12, 6, 290);
+    const s52 = labelStep(52, 6, 290);
+    expect(s12).toBeGreaterThan(1);
+    expect(s52).toBeGreaterThan(s12);
+    // Never more labels than the width holds.
+    for (const n of [12, 26, 52]) expect(Math.ceil(n / labelStep(n, 6, 290)) * (6 * 6.4 + 10)).toBeLessThanOrEqual(290 + 6 * 6.4 + 10);
+    expect(labelStep(1, 6, 10)).toBe(1);
+  });
+
+  it("valueLabelFits: only when the longest label fits the slot", () => {
+    expect(valueLabelFits(["13", "4"], 20)).toBe(true);
+    expect(valueLabelFits(["$12,000"], 20)).toBe(false);
+    expect(valueLabelFits([], 5)).toBe(true);
   });
 });

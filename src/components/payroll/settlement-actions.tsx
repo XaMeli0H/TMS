@@ -3,7 +3,10 @@
 import { useState } from "react";
 import { fieldError, FormAlert } from "@/components/loads/form-state";
 import { RoomIdField } from "@/components/shell/room-scope";
-import { Button } from "@/components/ui/button";
+import Link from "next/link";
+import { Button, buttonClass } from "@/components/ui/button";
+import { DIALOG_FOOTER_PHONE } from "@/components/ui/dialog";
+import { SheetOnPhone } from "@/components/ui/phone-sheet";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
@@ -57,7 +60,7 @@ function Ids({ s }: { s: SettlementForActions }) {
  * form open at a time. Render it keyed by the settlement's version, so a
  * refreshed one starts closed and without an old answer.
  */
-export function SettlementActions({ s, today, loads }: { s: SettlementForActions; today: string; loads: PayrollLoadOption[] }) {
+export function SettlementActions({ s, today, loads, printHref }: { s: SettlementForActions; today: string; loads: PayrollLoadOption[]; printHref?: string }) {
   const [open, setOpen] = useState<"item" | "paid" | "void" | null>(null);
   const [recalc, recalcAction] = useFormAction(recalculateSettlement, EMPTY, FORM_STATE_REFUSAL);
   const [approved, approveAction] = useFormAction(approveSettlement, EMPTY, FORM_STATE_REFUSAL);
@@ -109,101 +112,113 @@ export function SettlementActions({ s, today, loads }: { s: SettlementForActions
             Void
           </Button>
         ) : null}
+        {/* The card's footer (Print sheet) gives way to these controls on a phone: the link comes along. */}
+        {printHref ? (
+          <Link href={printHref} className={`${buttonClass("secondary", "sm")} md:hidden`}>
+            Print sheet
+          </Link>
+        ) : null}
       </div>
       <FormAlert state={approved} fields={[]} />
       <FormAlert state={recalc} fields={[]} />
       <FormAlert state={sent} fields={[]} />
       {open === "item" && draft ? (
-        <form action={itemAction} noValidate className="flex flex-col gap-2" aria-label={`Add amount to ${s.settlement_number}`}>
-          <Ids s={s} />
-          <div key={fieldsKey(item)} className="flex flex-col gap-2">
-            <Field label="Kind" name={id("kind")} error={fieldError(item, "kind")}>
-              <Select id={id("kind")} name="kind" required defaultValue={item.values?.kind ?? ""}>
-                <option value="">Choose a kind</option>
-                {PAY_ITEM_KINDS.map((k) => (
-                  <option key={k.value} value={k.value}>
-                    {k.label}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="Date" name={id("item-on")} error={fieldError(item, "item_on")}>
-              <Input id={id("item-on")} type="date" name="item_on" required defaultValue={item.values?.item_on ?? (today < s.pay_on ? today : s.pay_on)} />
-            </Field>
-            <Field label="Amount ($)" name={id("amount")} error={fieldError(item, "amount")}>
-              <Input id={id("amount")} name="amount" inputMode="decimal" required defaultValue={item.values?.amount ?? ""} />
-            </Field>
-            <Field label="Load" name={id("load")} error={fieldError(item, "load_id")} hint="Optional.">
-              <Select id={id("load")} name="load_id" defaultValue={item.values?.load_id ?? ""}>
-                <option value="">No load</option>
-                {loads.map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {`${l.load_number} · ${l.route}${l.status === "cancelled" ? " · Cancelled" : ""}`}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="Note" name={id("note")} error={fieldError(item, "note")} hint="Optional.">
-              <Input id={id("note")} name="note" maxLength={MAX_ITEM_NOTE} defaultValue={item.values?.note ?? ""} />
-            </Field>
-          </div>
-          <FormAlert state={item} fields={["kind", "item_on", "amount", "load_id", "note"]} />
-          <div className="flex gap-1.5">
-            <SubmitButton size="sm">Add</SubmitButton>
-            <Button size="sm" variant="ghost" onClick={() => setOpen(null)}>
-              Close
-            </Button>
-          </div>
-        </form>
+        <SheetOnPhone title={`Add amount to ${s.settlement_number}`} onClose={() => setOpen(null)} sheet="full">
+          <form action={itemAction} noValidate className="flex flex-col gap-2" aria-label={`Add amount to ${s.settlement_number}`}>
+            <Ids s={s} />
+            <div key={fieldsKey(item)} className="flex flex-col gap-2">
+              <Field label="Kind" name={id("kind")} error={fieldError(item, "kind")}>
+                <Select id={id("kind")} name="kind" required defaultValue={item.values?.kind ?? ""}>
+                  <option value="">Choose a kind</option>
+                  {PAY_ITEM_KINDS.map((k) => (
+                    <option key={k.value} value={k.value}>
+                      {k.label}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="Date" name={id("item-on")} error={fieldError(item, "item_on")}>
+                <Input id={id("item-on")} type="date" name="item_on" required defaultValue={item.values?.item_on ?? (today < s.pay_on ? today : s.pay_on)} />
+              </Field>
+              <Field label="Amount ($)" name={id("amount")} error={fieldError(item, "amount")}>
+                <Input id={id("amount")} name="amount" inputMode="decimal" required defaultValue={item.values?.amount ?? ""} />
+              </Field>
+              <Field label="Load" name={id("load")} error={fieldError(item, "load_id")} hint="Optional.">
+                <Select id={id("load")} name="load_id" defaultValue={item.values?.load_id ?? ""}>
+                  <option value="">No load</option>
+                  {loads.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {`${l.load_number} · ${l.route}${l.status === "cancelled" ? " · Cancelled" : ""}`}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="Note" name={id("note")} error={fieldError(item, "note")} hint="Optional.">
+                <Input id={id("note")} name="note" maxLength={MAX_ITEM_NOTE} defaultValue={item.values?.note ?? ""} />
+              </Field>
+            </div>
+            <FormAlert state={item} fields={["kind", "item_on", "amount", "load_id", "note"]} />
+            <div className={`flex gap-1.5 ${DIALOG_FOOTER_PHONE}`}>
+              <SubmitButton size="sm">Add</SubmitButton>
+              <Button size="sm" variant="ghost" onClick={() => setOpen(null)}>
+                Close
+              </Button>
+            </div>
+          </form>
+        </SheetOnPhone>
       ) : null}
       {open === "paid" && s.status === "approved" ? (
-        <form action={paidAction} noValidate className="flex flex-col gap-2" aria-label={`Mark paid ${s.settlement_number}`}>
-          <Ids s={s} />
-          <div key={fieldsKey(paid)} className="flex flex-col gap-2">
-            <Field label="Paid on" name={id("paid-on")} error={fieldError(paid, "paid_on")}>
-              <Input id={id("paid-on")} type="date" name="paid_on" required max={today} defaultValue={paid.values?.paid_on ?? today} />
-            </Field>
-            <Field label="Method" name={id("method")} error={fieldError(paid, "payment_method")}>
-              <Select id={id("method")} name="payment_method" required defaultValue={paid.values?.payment_method ?? "ach"}>
-                {DRIVER_PAYMENT_METHODS.map((m) => (
-                  <option key={m.value} value={m.value}>
-                    {m.label}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="Payment number" name={id("reference")} error={fieldError(paid, "payment_reference")} hint="Optional: check or transfer number.">
-              <Input id={id("reference")} name="payment_reference" maxLength={MAX_PAYMENT_REFERENCE} defaultValue={paid.values?.payment_reference ?? ""} />
-            </Field>
-          </div>
-          <FormAlert state={paid} fields={["paid_on", "payment_method", "payment_reference"]} />
-          <div className="flex gap-1.5">
-            <SubmitButton size="sm">Save payment</SubmitButton>
-            <Button size="sm" variant="ghost" onClick={() => setOpen(null)}>
-              Close
-            </Button>
-          </div>
-        </form>
+        <SheetOnPhone title={`Mark paid ${s.settlement_number}`} onClose={() => setOpen(null)}>
+          <form action={paidAction} noValidate className="flex flex-col gap-2" aria-label={`Mark paid ${s.settlement_number}`}>
+            <Ids s={s} />
+            <div key={fieldsKey(paid)} className="flex flex-col gap-2">
+              <Field label="Paid on" name={id("paid-on")} error={fieldError(paid, "paid_on")}>
+                <Input id={id("paid-on")} type="date" name="paid_on" required max={today} defaultValue={paid.values?.paid_on ?? today} />
+              </Field>
+              <Field label="Method" name={id("method")} error={fieldError(paid, "payment_method")}>
+                <Select id={id("method")} name="payment_method" required defaultValue={paid.values?.payment_method ?? "ach"}>
+                  {DRIVER_PAYMENT_METHODS.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="Payment number" name={id("reference")} error={fieldError(paid, "payment_reference")} hint="Optional: check or transfer number.">
+                <Input id={id("reference")} name="payment_reference" maxLength={MAX_PAYMENT_REFERENCE} defaultValue={paid.values?.payment_reference ?? ""} />
+              </Field>
+            </div>
+            <FormAlert state={paid} fields={["paid_on", "payment_method", "payment_reference"]} />
+            <div className={`flex gap-1.5 ${DIALOG_FOOTER_PHONE}`}>
+              <SubmitButton size="sm">Save payment</SubmitButton>
+              <Button size="sm" variant="ghost" onClick={() => setOpen(null)}>
+                Close
+              </Button>
+            </div>
+          </form>
+        </SheetOnPhone>
       ) : null}
       {open === "void" && canVoid(s.status) ? (
-        <form action={voidAction} noValidate className="flex flex-col gap-2" aria-label={`Void ${s.settlement_number}`}>
-          <Ids s={s} />
-          <p className="m-0 text-text2">Its loads and amounts can go on a new settlement.</p>
-          <div key={fieldsKey(voided)}>
-            <Field label="Note" name={id("void-note")} error={fieldError(voided, "note")} hint="Why it is void. Required.">
-              <Textarea id={id("void-note")} name="note" rows={2} required maxLength={MAX_VOID_NOTE} defaultValue={voided.values?.note ?? ""} />
-            </Field>
-          </div>
-          <FormAlert state={voided} fields={["note"]} />
-          <div className="flex gap-1.5">
-            <SubmitButton size="sm" variant="danger">
-              Void settlement
-            </SubmitButton>
-            <Button size="sm" variant="ghost" onClick={() => setOpen(null)}>
-              Close
-            </Button>
-          </div>
-        </form>
+        <SheetOnPhone title={`Void ${s.settlement_number}`} onClose={() => setOpen(null)}>
+          <form action={voidAction} noValidate className="flex flex-col gap-2" aria-label={`Void ${s.settlement_number}`}>
+            <Ids s={s} />
+            <p className="m-0 text-text2">Its loads and amounts can go on a new settlement.</p>
+            <div key={fieldsKey(voided)}>
+              <Field label="Note" name={id("void-note")} error={fieldError(voided, "note")} hint="Why it is void. Required.">
+                <Textarea id={id("void-note")} name="note" rows={2} required maxLength={MAX_VOID_NOTE} defaultValue={voided.values?.note ?? ""} />
+              </Field>
+            </div>
+            <FormAlert state={voided} fields={["note"]} />
+            <div className={`flex gap-1.5 ${DIALOG_FOOTER_PHONE}`}>
+              <SubmitButton size="sm" variant="danger">
+                Void settlement
+              </SubmitButton>
+              <Button size="sm" variant="ghost" onClick={() => setOpen(null)}>
+                Close
+              </Button>
+            </div>
+          </form>
+        </SheetOnPhone>
       ) : null}
     </div>
   );
@@ -216,7 +231,7 @@ export function RemoveItemButton({ s, itemId, label }: { s: SettlementForActions
     <form action={action} className="inline">
       <Ids s={s} />
       <input type="hidden" name="item_id" value={itemId} />
-      <button type="submit" aria-label={`Remove ${label}`} className="rounded-small px-1 text-secondary text-muted hover:text-text">
+      <button type="submit" aria-label={`Remove ${label}`} className="rounded-small px-1 text-secondary text-muted hover:text-text max-md:min-h-11 max-md:px-2">
         Remove
       </button>
       <FormAlert state={state} fields={[]} />
