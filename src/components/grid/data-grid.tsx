@@ -86,7 +86,8 @@ export function DataGrid<Row extends { id: string }>(p: {
   } else {
     body = (
       <GridKeyboard className="min-h-0 flex-1 overflow-auto">
-        <table data-cards="" className="num w-full table-fixed border-collapse">
+        {/* The card's line breaks are the row's ::before / ::after (globals.css): none, one or both by the roles in use. */}
+        <table data-cards="" data-card-breaks={hasSecondary && hasTertiary ? undefined : hasSecondary || hasTertiary ? "1" : "0"} className="num w-full table-fixed border-collapse">
           <colgroup>
             {visible.map((c) => (
               <col key={c.key} style={c.width ? { width: c.width } : undefined} />
@@ -99,7 +100,7 @@ export function DataGrid<Row extends { id: string }>(p: {
               const href = gridHref(pathname, schema, state, { id: row.id });
               return (
                 <tr key={row.id} data-row="" data-row-id={row.id} aria-selected={selected} tabIndex={-1} className="cursor-pointer focus-visible:[outline-offset:-2px]">
-                  {visible.flatMap((c, i) => {
+                  {visible.map((c, i) => {
                     const content = c.cell(row);
                     // A shorter phone version beside the desktop one; each is display:none on the other side (no box on a desktop).
                     // A phoneCell with nothing to say for this row leaves the card without the column.
@@ -113,7 +114,7 @@ export function DataGrid<Row extends { id: string }>(p: {
                     ) : (
                       content
                     );
-                    return [
+                    return (
                       <td
                         key={c.key}
                         data-phone={role}
@@ -134,12 +135,8 @@ export function DataGrid<Row extends { id: string }>(p: {
                         ) : (
                           shown
                         )}
-                      </td>,
-                      // The card's line breaks before the secondary and the tertiary line: phone only, no cell on a desktop.
-                      // After the first cell, so the row's first and last cells (their :first-child / :last-child padding) stay the same.
-                      ...(i === 0 && (hasSecondary || hasTertiary) ? [<td key="phone-break-2" data-phone-break="" aria-hidden="true" className="hidden" />] : []),
-                      ...(i === 0 && hasSecondary && hasTertiary ? [<td key="phone-break-3" data-phone-break="3" aria-hidden="true" className="hidden" />] : []),
-                    ];
+                      </td>
+                    );
                   })}
                 </tr>
               );

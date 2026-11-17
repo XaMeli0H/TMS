@@ -140,9 +140,6 @@ export function MaintenanceScreen(p: {
                       {r.ro_number}
                     </Link>
                   </td>
-                  {/* The card's line breaks (phone only; no box on a desktop), as DataGrid draws them. */}
-                  <td data-phone-break="" aria-hidden="true" className="hidden" />
-                  <td data-phone-break="3" aria-hidden="true" className="hidden" />
                   <td data-phone="primary" className={`${TD} whitespace-nowrap`}>{unitLabel(r.unit_type, r.unit_number)}</td>
                   <td data-phone="secondary" className={TD} title={r.problem}>
                     <div className="max-w-[320px] truncate max-md:max-w-none">{r.problem}</div>

@@ -54,8 +54,8 @@ describe("the search box (fix wave 1115, item 9)", () => {
   });
 });
 
-// Phone (docs/mobile.md): the same table carries each cell's phone role; the card's line breaks are
-// extra cells after the first one, so the first and last cells stay the row's first and last children.
+// Phone (docs/mobile.md): the same table carries each cell's phone role; the card's line breaks are the
+// row's ::before and ::after (globals.css), so a desktop row has exactly its columns' cells.
 describe("DataGrid card rows", () => {
   type Row = { id: string; name: string; city: string; note: string };
   const schema: GridSchema = { sortable: [], filters: [] };
@@ -75,7 +75,7 @@ describe("DataGrid card rows", () => {
       />,
     );
 
-  it("marks each cell with its role and keeps the first and last cells in place", () => {
+  it("marks each cell with its role and adds no cell of its own (the desktop row is the same)", () => {
     grid([
       { key: "name", header: "Name", cell: (r) => r.name },
       { key: "status", header: "Status", cell: () => "Active" },
@@ -84,14 +84,26 @@ describe("DataGrid card rows", () => {
     ]);
     const table = screen.getByRole("table");
     expect(table).toHaveAttribute("data-cards");
-    const cells = [...table.querySelectorAll("tbody tr > td")];
-    expect(cells.map((c) => c.getAttribute("data-phone") ?? `break-${c.getAttribute("data-phone-break")}`)).toEqual(["primary", "break-", "break-3", "primary", "tertiary", "secondary"]);
+    // Both a secondary and a tertiary line: both breaks (the row's ::before and ::after), no attribute.
+    expect(table).not.toHaveAttribute("data-card-breaks");
+    const cells = [...table.querySelectorAll("tbody tr > *")];
+    expect(cells.map((c) => c.getAttribute("data-phone"))).toEqual(["primary", "primary", "tertiary", "secondary"]);
     expect(cells[0]).toHaveTextContent("Truck 1");
-    expect(cells.at(-1)).toHaveAttribute("data-phone", "secondary");
-    expect(cells[4]).toHaveAttribute("data-align", "right");
-    // The breaks are no cells on a desktop.
-    expect(cells[1]).toHaveClass("hidden");
-    expect(cells[1]).toHaveAttribute("aria-hidden", "true");
+    expect(cells[2]).toHaveAttribute("data-align", "right");
+  });
+
+  it("says how many line breaks a card needs when a line is not used", () => {
+    const { unmount } = grid([
+      { key: "name", header: "Name", cell: (r) => r.name },
+      { key: "city", header: "City", phone: "tertiary", cell: (r) => r.city },
+    ]);
+    expect(screen.getByRole("table")).toHaveAttribute("data-card-breaks", "1");
+    unmount();
+    grid([
+      { key: "name", header: "Name", cell: (r) => r.name },
+      { key: "status", header: "Status", phone: "primary", cell: () => "Active" },
+    ]);
+    expect(screen.getByRole("table")).toHaveAttribute("data-card-breaks", "0");
   });
 
   it("shows a phoneCell beside the desktop cell, and leaves the column off the card when it has nothing", () => {

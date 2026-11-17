@@ -122,8 +122,6 @@ export function PayrollScreen(p: {
                   <td data-phone="primary" className={TD}>
                     {r.settlement_number}
                   </td>
-                  <td data-phone-break="" aria-hidden="true" className="hidden" />
-                  <td data-phone-break="3" aria-hidden="true" className="hidden" />
                   <td data-phone="hidden" className={TD}>
                     {r.driver_number}
                   </td>

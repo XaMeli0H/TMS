@@ -250,7 +250,9 @@ describe("accounting on a phone (docs/mobile.md)", () => {
     expect(tr.closest("table")).toHaveAttribute("data-cards");
     const role = (phone: string) => [...tr.querySelectorAll(`td[data-phone="${phone}"]`)].map((td) => td.textContent);
     expect(role("primary")).toEqual(["2611-00012" + "1 void invoice", "$4,125.00"]);
-    expect(role("secondary")[1]).toBe("Delivered Nov 13, 2026");
+    // The phone's word is drawn by CSS (data-phone-before): the cell's text is the desktop's.
+    expect(role("secondary")[1]).toBe("Nov 13, 2026");
+    expect(tr.querySelector('[data-phone-before="Delivered"]')).toHaveTextContent("Nov 13, 2026");
     expect(role("tertiary")).toEqual(["Columbus, OH to Portland, OR"]);
     expect(role("line")[0]).toContain("No POD");
     expect(within(tr.querySelector('td[data-phone="actions"]') as HTMLElement).getByRole("button", { name: "Create invoice" })).toBeTruthy();
@@ -263,7 +265,13 @@ describe("accounting on a phone (docs/mobile.md)", () => {
     expect(role("primary")[0]).toContain("INV-2611-00012");
     expect(role("primary").at(-1)).toBe("$2,000.00");
     expect(role("secondary")[1]).toMatch(/^Due Oct 31, 2026/);
-    expect(role("tertiary")[0]).toBe("Load 2611-00012");
+    expect(role("tertiary")[0]).toBe("2611-00012");
+    expect(tr.querySelector('[data-phone-before="Load"]')).toHaveTextContent("2611-00012");
+    // The QuickBooks mark follows the issue day on the card; the desktop's Issued cell keeps its text.
+    const issued = tr.querySelector('[data-phone-before="Issued"]') as HTMLElement;
+    expect(issued).toHaveAttribute("data-phone-after", "In QuickBooks file Nov 14, 2026");
+    expect(issued).not.toHaveAttribute("data-phone-tone");
+    expect(issued.closest("td")?.textContent).not.toContain("QuickBooks");
     expect(within(tr.querySelector('td[data-phone="actions"]') as HTMLElement).getByRole("link", { name: "Open INV-2611-00012" })).toBeTruthy();
   });
 });

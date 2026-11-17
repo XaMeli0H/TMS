@@ -161,8 +161,6 @@ export function ExpensesScreen(p: {
                   <td data-phone="primary" className={cx(TD, "whitespace-nowrap")}>
                     {formatDate(r.occurred_on)}
                   </td>
-                  <td data-phone-break="" aria-hidden="true" className="hidden" />
-                  <td data-phone-break="3" aria-hidden="true" className="hidden" />
                   <td data-phone="primary" className={cx(TD, "whitespace-nowrap font-semibold")}>
                     <PhoneWord>Truck</PhoneWord>
                     {r.truck_unit_number}

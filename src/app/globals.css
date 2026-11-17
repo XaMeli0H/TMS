@@ -151,17 +151,30 @@
   table[data-cards] td[data-phone="primary"] { order: 0; flex: 0 1 auto; }
   table[data-cards] td[data-phone="primary"]:first-child { font-size: 14px; }
   table[data-cards] td[data-phone="primary"][data-align="right"] { margin-left: auto; text-align: right; }
-  table[data-cards] td[data-phone-break] { order: 1; flex-basis: 100%; height: 0; }
-  table[data-cards] td[data-phone-break="3"] { order: 3; }
+  /* The card's line breaks, before the secondary (order 1) and the tertiary line (order 3): the row's own
+     pseudo-elements, so a desktop row has no extra cell (its cells, their order and :first/:last-child stay
+     as they were). A DataGrid without a secondary or tertiary column says so in data-card-breaks. */
+  table[data-cards] tr[data-row]::before,
+  table[data-cards] tr[data-row]::after { content: ""; order: 1; flex-basis: 100%; height: 0; }
+  table[data-cards] tr[data-row]::after { order: 3; }
+  table[data-cards][data-card-breaks="1"] tr[data-row]::after,
+  table[data-cards][data-card-breaks="0"] tr[data-row]::before,
+  table[data-cards][data-card-breaks="0"] tr[data-row]::after { content: none; }
   table[data-cards] td[data-phone="secondary"],
   table[data-cards] td[data-phone="tertiary"] { display: flex; align-items: baseline; gap: 8px; order: 2; color: var(--text2); font-size: 13px; }
   table[data-cards] td[data-phone="tertiary"] { order: 4; color: var(--muted); font-size: 12px; }
   /* A two-line table cell shows its first line on the card. */
   table[data-cards] td:is([data-phone="secondary"], [data-phone="tertiary"]) > div + div { display: none; }
   table[data-cards] td:is([data-phone="secondary"], [data-phone="tertiary"]) > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  table[data-cards] td:empty:not([data-phone-break]) { display: none; }
+  table[data-cards] td:empty { display: none; }
   table[data-cards] td[data-phone="secondary"]:not(:empty) ~ td[data-phone="secondary"]::before,
   table[data-cards] td[data-phone="tertiary"]:not(:empty) ~ td[data-phone="tertiary"]::before { content: "·"; color: var(--muted); flex: none; }
+  /* A phone-only word around a value, drawn here so the desktop cell's text stays the same (a hidden
+     desktop cell's innerText is its whole text): data-phone-before="Load" → "Load 2611-00003";
+     data-phone-after="In QuickBooks file …" → "… · In QuickBooks file …" (data-phone-tone="warn" colours it). */
+  table[data-cards] [data-phone-before]::before { content: attr(data-phone-before) "\00a0"; color: var(--muted); }
+  table[data-cards] [data-phone-after]::after { content: "\00a0·\00a0" attr(data-phone-after); color: var(--muted); }
+  table[data-cards] [data-phone-after][data-phone-tone="warn"]::after { color: var(--warn); }
   /* Opt-in roles for hand-built tables that reuse the card rows (Accounting, Expenses, Payroll):
      "line", a full-width line that wraps (an invoice's papers); "actions", the row's buttons on their
      own full-width line (a form opened there takes the whole width). The DataGrid never sets them. */

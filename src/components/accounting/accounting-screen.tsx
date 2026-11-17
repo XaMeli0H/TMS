@@ -41,18 +41,14 @@ const STICKY = "sticky right-0 z-[1] border-l bg-panel";
 /**
  * On a phone (docs/mobile.md) both tables are card rows (globals.css, `table[data-cards]`): the record's
  * number and amount on the first line, then the customer and the dates, then the rest; the papers
- * ("line") and the row's buttons ("actions") on lines of their own. The breaks after the first cell
- * start the second and third lines, as in DataGrid; they are not displayed from 768px up.
+ * ("line") and the row's buttons ("actions") on lines of their own. The rows' cells are the desktop
+ * columns, no more: the card's line breaks are the row's ::before / ::after.
  */
-function PhoneBreaks() {
-  return (
-    <>
-      <td data-phone-break="" aria-hidden="true" className="hidden" />
-      <td data-phone-break="3" aria-hidden="true" className="hidden" />
-    </>
-  );
-}
-/** A word that names a bare value on the card ("Due", "Paid"); the desktop column's header says it there. */
+/**
+ * A word that names a bare value on the card ("Due", "Paid"); the desktop column's header says it there.
+ * Only in a column a desktop always shows: in a WIDE or WIDEST column (hidden on a narrower desktop, where
+ * a hidden cell's innerText is its whole text) the word is `data-phone-before` instead, drawn by CSS.
+ */
 const PhoneWord = ({ children }: { children: string }) => <span className="text-muted md:hidden">{children} </span>;
 
 export type AccountingData =
@@ -99,16 +95,17 @@ function QboMark({ row, tz }: { row: InvoiceListRow; tz: string }) {
   );
 }
 
-/** The QuickBooks mark as a card line on a phone ("In QuickBooks file Nov 14, 2026 · Changed after export"); empty when not exported. */
-function QboPhoneMark({ row, tz }: { row: InvoiceListRow; tz: string }) {
+/**
+ * The QuickBooks mark on a phone's card, after the issue day on the third line ("Issued Oct 1, 2026 ·
+ * In QuickBooks file Nov 14, 2026 · Changed after export", the last in the warning tone): attributes the
+ * phone's CSS draws (globals.css, data-phone-after), so the desktop's Issued cell keeps its text (the
+ * first cell's QboMark says it there).
+ */
+function qboPhoneMark(row: InvoiceListRow, tz: string): { "data-phone-after"?: string; "data-phone-tone"?: "warn" } {
   const s = qboExportState(row);
-  if (s === "not_exported" || !row.qbo_exported_at) return null;
-  return (
-    <>
-      <span>In QuickBooks file {formatDate(row.qbo_exported_at, tz)}</span>
-      {s === "changed" ? <Pill tone="warn">Changed after export</Pill> : null}
-    </>
-  );
+  if (s === "not_exported" || !row.qbo_exported_at) return {};
+  const mark = `In QuickBooks file ${formatDate(row.qbo_exported_at, tz)}`;
+  return s === "changed" ? { "data-phone-after": `${mark} · Changed after export`, "data-phone-tone": "warn" } : { "data-phone-after": mark };
 }
 
 /** The load's card (loads view), or the plain number. */
@@ -181,7 +178,6 @@ function ReadyTable({ rows, can, today, tz }: { rows: AccountingReadyRow[]; can:
               <LoadNumber id={r.id} number={r.load_number} canOpen={can.loads} />
               {r.voided_count > 0 ? <div className="text-secondary font-normal text-muted max-md:ml-2 max-md:inline">{plural(r.voided_count, "void invoice", "void invoices")}</div> : null}
             </td>
-            <PhoneBreaks />
             <td data-phone="secondary" className={TD}>
               {r.customer_name}
               {r.customer_ref ? <div className="text-secondary text-muted">Ref {r.customer_ref}</div> : null}
@@ -190,14 +186,7 @@ function ReadyTable({ rows, can, today, tz }: { rows: AccountingReadyRow[]; can:
               {place(r.first_pickup_city, r.first_pickup_state)} to {place(r.last_delivery_city, r.last_delivery_state)}
             </td>
             <td data-phone="secondary" className={`${TD} ${WIDE} whitespace-nowrap`}>
-              {r.delivered_at ? (
-                <>
-                  <PhoneWord>Delivered</PhoneWord>
-                  {formatDate(r.delivered_at, tz)}
-                </>
-              ) : (
-                "—"
-              )}
+              {r.delivered_at ? <span data-phone-before="Delivered">{formatDate(r.delivered_at, tz)}</span> : "—"}
             </td>
             <td data-phone="line" className={`${TD} whitespace-nowrap`}>
               <Papers row={r} />
@@ -250,18 +239,19 @@ function InvoiceTable({ tab, rows, can, today, tz }: { tab: Exclude<AccountingTa
                 {r.invoice_number}
                 <QboMark row={r} tz={tz} />
               </td>
-              <PhoneBreaks />
-              <td data-phone="secondary" className={TD}>
+                <td data-phone="secondary" className={TD}>
                 {r.customer_name}
                 {r.customer_ref ? <div className="text-secondary text-muted">Ref {r.customer_ref}</div> : null}
               </td>
               <td data-phone="tertiary" className={`${TD} ${WIDEST} whitespace-nowrap`}>
-                <PhoneWord>Load</PhoneWord>
-                <LoadNumber id={r.load_id} number={r.load_number} canOpen={can.loads} />
+                <span data-phone-before="Load">
+                  <LoadNumber id={r.load_id} number={r.load_number} canOpen={can.loads} />
+                </span>
               </td>
               <td data-phone="tertiary" className={`${TD} ${WIDE} whitespace-nowrap`}>
-                <PhoneWord>Issued</PhoneWord>
-                {formatDate(r.issued_on)}
+                <span data-phone-before="Issued" {...qboPhoneMark(r, tz)}>
+                  {formatDate(r.issued_on)}
+                </span>
               </td>
               {tab === "billed" ? (
                 <>
@@ -300,9 +290,6 @@ function InvoiceTable({ tab, rows, can, today, tz }: { tab: Exclude<AccountingTa
               ) : null}
               <td data-phone="primary" data-align="right" className={`${TD} whitespace-nowrap text-right`}>
                 {formatCents(r.total_cents)}
-              </td>
-              <td data-phone="tertiary" className="hidden">
-                <QboPhoneMark row={r} tz={tz} />
               </td>
               <td data-phone="actions" className={`${TD} ${STICKY}`}>
                 <Actions>
