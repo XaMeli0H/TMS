@@ -85,6 +85,9 @@ export default defineConfig({
       E2E_RUN_NONCE: process.env.E2E_RUN_NONCE!,
       E2E_ARMED_DIR: ARMED_DIR,
       NEXT_TELEMETRY_DISABLED: "1",
+      // Email is not set up here and the seed has two rooms: the room admins' invite tests read the link
+      // on screen, which only this explicit override allows (src/lib/team/invitation-policy.ts linksNeedEmail).
+      INVITE_LINKS_WITHOUT_EMAIL: "allow",
     },
     reuseExistingServer: false,
     // A cold production build on a loaded machine.
