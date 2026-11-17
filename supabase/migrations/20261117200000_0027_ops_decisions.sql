@@ -10,8 +10,11 @@
 --     column in DETAIL; an unchanged unit is not judged; the service role is
 --     not judged (as every rule of 0008 rule e). Pure side:
 --     src/lib/loads/assign-rules.ts unitRefusal. load_form_options' trucks and
---     trailers gain repair_problem (the open repair's problem, for loads:edit
---     and maintenance viewers; null for anyone else and without a repair).
+--     trailers gain repair_problem, the open repair's problem, only where
+--     0013's unit_open_repair already tells the caller (a maintenance viewer:
+--     any unit; a loads member: a unit a live load of the room carries); the
+--     key is left out otherwise, so a loads member still learns only
+--     in_repair's yes or no about any other unit.
 --   * Decision 12 — advance_load gains p_confirmed (default false). An arrival
 --     whose leg from the previous stop's departure is at least 50
 --     straight-line miles and shorter in minutes than miles / 75 mph is
@@ -470,7 +473,7 @@ end;
 $$;
 
 
--- Copy of 0008's load_form_options (with 0013's in_repair): units gain repair_problem, members loads_access.
+-- Copy of 0008's load_form_options (with 0013's in_repair): units gain repair_problem (only where unit_open_repair tells the caller), members loads_access.
 create or replace function public.load_form_options(p_org uuid, p_exclude_load_id uuid default null)
 returns jsonb
 language plpgsql
@@ -480,14 +483,11 @@ set search_path = ''
 as $$
 declare
   v_today date;
-  v_problems boolean;
 begin
   if p_org is null or not (p_org in (select public.module_org_ids('loads'))) then
     raise exception 'forbidden' using errcode = '42501';
   end if;
   v_today := public.room_today(p_org);
-  -- Decision 11: the open repair's problem text, for the people who pick crews (loads:edit) and maintenance viewers.
-  v_problems := p_org in (select public.edit_org_ids('loads')) or p_org in (select public.module_org_ids('maintenance'));
   return pg_catalog.jsonb_build_object(
     'drivers', coalesce((
       select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
@@ -519,7 +519,6 @@ begin
                'id', t.id, 'unit_number', t.unit_number, 'status', t.status,
                -- Maintenance (Phase 8): an open repair (unit_in_repair, 0013); the picker marks it.
                'in_repair', public.unit_in_repair(p_org, 'truck', t.id),
-               'repair_problem', case when v_problems then public.unit_open_repair_row(p_org, 'truck', t.id) ->> 'problem' end,
                'expired', pg_catalog.to_jsonb(pg_catalog.array_remove(array[
                             case when t.annual_inspection_expires_on < v_today then 'inspection' end,
                             case when t.registration_expires_on < v_today then 'registration' end], null)),
@@ -550,6 +549,8 @@ begin
                                 and l.id is distinct from p_exclude_load_id
                               order by ls.appointment_start desc, l.created_at desc
                               limit 1))
+             -- Decision 11: the problem only where unit_open_repair (0013) tells this caller; no key otherwise.
+             || pg_catalog.jsonb_strip_nulls(pg_catalog.jsonb_build_object('repair_problem', public.unit_open_repair(p_org, 'truck', t.id) ->> 'problem'))
              order by t.unit_number, t.id)
         from public.trucks t
        where t.organization_id = p_org and t.archived_at is null), '[]'::jsonb),
@@ -558,7 +559,6 @@ begin
                'id', r.id, 'unit_number', r.unit_number, 'status', r.status,
                -- Maintenance (Phase 8): an open repair (unit_in_repair, 0013); the picker marks it.
                'in_repair', public.unit_in_repair(p_org, 'trailer', r.id),
-               'repair_problem', case when v_problems then public.unit_open_repair_row(p_org, 'trailer', r.id) ->> 'problem' end,
                'expired', pg_catalog.to_jsonb(pg_catalog.array_remove(array[
                             case when r.annual_inspection_expires_on < v_today then 'inspection' end,
                             case when r.registration_expires_on < v_today then 'registration' end], null)),
@@ -577,6 +577,7 @@ begin
                                  from public.equipment_assignments ea
                                  join public.drivers hd on hd.organization_id = ea.organization_id and hd.id = ea.driver_id
                                 where ea.organization_id = r.organization_id and ea.trailer_id = r.id and ea.ended_at is null))
+             || pg_catalog.jsonb_strip_nulls(pg_catalog.jsonb_build_object('repair_problem', public.unit_open_repair(p_org, 'trailer', r.id) ->> 'problem'))
              order by r.unit_number, r.id)
         from public.trailers r
        where r.organization_id = p_org and r.archived_at is null), '[]'::jsonb),
