@@ -20,6 +20,27 @@ export interface Release {
 /** Newest first. Edit on each release; src/lib/releases/notes.test.ts checks the list. */
 export const RELEASES: readonly Release[] = [
   {
+    id: "2026-11-18.2",
+    date: "2026-11-18",
+    title: "Checks on assignments, clearer money figures and fixes",
+    items: [
+      "A truck out of service or for sale, or a trailer that is inactive or for sale, can no longer be assigned to a load.",
+      "A truck on hold or in repair shows a warning when you assign it.",
+      "A status step that comes sooner than the trip allows asks you to confirm the time.",
+      "Dispatcher and sales rep lists on a load show only people who work with loads.",
+      "Dispatchers can see the unconfirmed uploads list.",
+      "Net by truck now subtracts every truck expense, with a new column for other expenses.",
+      "Empty miles are counted over all delivered loads.",
+      "Driver pay per mile accepts fractions of a cent, for example 0.625.",
+      "Create invoice names the missing papers before you press it.",
+      "An escrow refund can no longer be more than the escrow balance.",
+      "Payroll shows the settlement number and status first.",
+      "Import catches the same record entered twice in one file and asks for four-digit years.",
+      "A record's history says when a change came from an import.",
+      "A closed accident needs a closing note.",
+    ],
+  },
+  {
     id: "2026-11-18.1",
     date: "2026-11-18",
     title: "Invoices for QuickBooks and smaller fixes",
