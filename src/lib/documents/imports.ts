@@ -1,6 +1,6 @@
 import "server-only";
 import { isImportPathFor } from "@/lib/imports/upload";
-import type { ImportSection } from "@/lib/imports/sections";
+import type { ImportSection, MasterSection } from "@/lib/imports/sections";
 import { FILE_DAYS } from "@/lib/imports/undo";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { ImportResultCounts, ImportResultRow, ImportRun, ImportUndoResult } from "@/types/database";
@@ -137,7 +137,7 @@ export async function finishImportUndo(organizationId: string, runId: string, re
 // ── Records in use (undo, FL-11) ──
 
 /** The tables that use a record of each section and the column that names it. */
-const USES: Record<ImportSection, { table: "equipment_assignments" | "loads" | "load_stops"; column: string }[]> = {
+const USES: Record<MasterSection, { table: "equipment_assignments" | "loads" | "load_stops"; column: string }[]> = {
   trucks: [
     { table: "equipment_assignments", column: "truck_id" },
     { table: "loads", column: "truck_id" },
@@ -172,7 +172,7 @@ function usesPage(organizationId: string, table: "equipment_assignments" | "load
  * who cannot see loads still gets the right answer. Throws on a failed read:
  * an undo must not archive what it could not check.
  */
-export async function readRecordsInUse(organizationId: string, section: ImportSection, ids: readonly string[]): Promise<Set<string>> {
+export async function readRecordsInUse(organizationId: string, section: MasterSection, ids: readonly string[]): Promise<Set<string>> {
   const used = new Set<string>();
   for (const use of USES[section]) {
     for (let i = 0; i < ids.length; i += 100) {
