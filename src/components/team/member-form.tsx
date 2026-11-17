@@ -74,7 +74,9 @@ export const SELF_RIGHTS_NOTE = errorMessage("self_rights");
  * `ownerAllowed`: an owner or a platform admin; the server decides again),
  * rights. On success the form gives way to what became of the one-time link
  * (LinkOutcome: emailed, sending failed with "Send again", or the link itself
- * when email is not set up) and any note about an existing account. Inputs are
+ * when email is not set up) and, for a platform admin only, a note about an
+ * existing account. A room admin sees the same lines for every address, new
+ * or not (migration 0026): "<Name> was invited." and the link's outcome. Inputs are
  * controlled, so they survive React's form reset after an error. `emailReady`:
  * the server can email the link (only the note before sending depends on it;
  * after sending, the action's result says what happened).
@@ -113,7 +115,7 @@ export function InviteForm({
     return (
       <div className="flex flex-col gap-3">
         <p className="m-0 text-text">
-          <span className="font-semibold">{fullName}</span> was added to the team.
+          <span className="font-semibold">{fullName}</span> was invited.
         </p>
         {state.notice ? <p className="m-0 text-text2">{state.notice}</p> : null}
         <LinkOutcome
@@ -167,8 +169,8 @@ export function InviteForm({
       {isOwner ? <p className="m-0 text-text2">{OWNER_ACCESS_NOTE}</p> : <RightsMatrix key={state?.round ?? 0} rows={rows} value={access} onChange={setAccess} allowed={allowed} />}
       {platform ? (
         <div className="flex flex-col gap-1">
-          <Checkbox key={state?.round ?? 0} name="add_existing" label="Add existing account" checked={addExisting} onChange={(e) => setAddExisting(e.target.checked)} />
-          <p className="m-0 text-secondary text-muted">Platform administrators only. Adds a person who already has an account: their password, sessions and links are reset, and the account stays locked until they set a new password with this link.</p>
+          <Checkbox key={state?.round ?? 0} name="add_existing" label="Add existing account and reset its password" checked={addExisting} onChange={(e) => setAddExisting(e.target.checked)} />
+          <p className="m-0 text-secondary text-muted">Platform administrators only, to take an account over: its password, sessions and links are reset, and it stays locked until a new password is set with this link. Without this box, a person who already has an account is sent an invitation to join and keeps their password.</p>
         </div>
       ) : null}
       <div className="flex justify-end gap-2">

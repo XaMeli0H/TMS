@@ -1,9 +1,15 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { CenteredCard } from "@/components/shell/centered-card";
 import { SubmitButton } from "@/components/ui/submit-button";
-import { continueFromLink, finishFromLink } from "@/lib/actions/auth";
+import { continueFromLink, finishFromLink, signOut } from "@/lib/actions/auth";
+import { declineRoomInvitation, joinRoomInvitation } from "@/lib/actions/invitations";
+import { getSessionContext } from "@/lib/auth/session";
 import { inviteLinkTimes } from "@/lib/platform/invites";
+import { invitationForLink, type InvitationByLink } from "@/lib/platform/room-invitations";
+import { FALLBACK_INVITER } from "@/lib/email/link-messages";
+import { JOIN_TEXT } from "@/lib/team/invitation-policy";
 import { LINK_DELTA_S, pageWaitSeconds } from "@/lib/team/link-timing";
 import { FinishCountdown } from "./finish-countdown";
 
@@ -29,6 +35,13 @@ const LINK_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
  * the server's wait has passed, or asks for a second press without JavaScript.
  * The token appears only in the URL and the forms' hidden field; next.config.ts
  * sends Referrer-Policy: no-referrer and X-Robots-Tag: noindex for this path.
+ *
+ * A room invitation's link (migration 0026: an account that already exists,
+ * invited to another room) has the same shape. Its page needs a session of
+ * the invited account: signed out, the sign-in page returns here; signed in
+ * as someone else, a neutral refusal that names nobody; signed in as the
+ * account, the room's and the inviter's names with "Join <Room>" and
+ * "Decline" (POSTs). A GET changes nothing here either.
  */
 /** How long the page waits before pressing Continue again after an early press (the link's gap is LINK_DELTA_S). */
 const NOT_YET_RETRY_S = 8;
@@ -38,6 +51,16 @@ export default async function CallbackPage({ searchParams }: { searchParams: Pro
   const token = typeof sp.token_hash === "string" ? sp.token_hash : "";
   const type = sp.type === "reset" ? "reset" : sp.type === "invite" ? "invite" : null;
   if (!type || !LINK_TOKEN_RE.test(token)) redirect("/login?error=link_invalid");
+
+  if (type === "invite" && sp.step === undefined && sp.notice === undefined) {
+    let invitation: InvitationByLink | null = null;
+    try {
+      invitation = await invitationForLink(token);
+    } catch {
+      redirect("/login?error=link_failed");
+    }
+    if (invitation) return invitationPage(token, invitation, typeof sp.answer === "string" ? sp.answer : "");
+  }
 
   const hidden = (
     <>
@@ -110,6 +133,60 @@ export default async function CallbackPage({ searchParams }: { searchParams: Pro
         {hidden}
         <SubmitButton>Continue</SubmitButton>
       </form>
+    </CenteredCard>
+  );
+}
+
+/** The acceptance page of a room invitation (see CallbackPage). */
+async function invitationPage(token: string, invitation: InvitationByLink, answer: string) {
+  const session = await getSessionContext();
+  const back = `/auth/callback?${new URLSearchParams({ token_hash: token, type: "invite" }).toString()}`;
+  if (!session) redirect(`/login?${new URLSearchParams({ next: back }).toString()}`);
+  const room = invitation.roomName;
+  const card = (title: string, line: string, home = true) => (
+    <CenteredCard title={title}>
+      <p className="m-0 text-text2">{line}</p>
+      {home ? (
+        <Link href="/" className="text-secondary text-muted underline underline-offset-2 hover:text-text">
+          Go to TMS
+        </Link>
+      ) : null}
+    </CenteredCard>
+  );
+  if (invitation.userId !== session.userId) {
+    return (
+      <CenteredCard title="Invitation">
+        <p className="m-0 text-text2">{JOIN_TEXT.wrongAccount}</p>
+        <form action={signOut} className="flex flex-col [&>button]:w-full">
+          <SubmitButton variant="secondary">Sign out</SubmitButton>
+        </form>
+      </CenteredCard>
+    );
+  }
+  if (answer === "declined" && invitation.state === "used") return card("Invitation declined", JOIN_TEXT.declined);
+  if (invitation.state === "expired") return card("Invitation", JOIN_TEXT.expired);
+  if (invitation.state !== "open") return card("Invitation", JOIN_TEXT.used);
+
+  const hidden = <input type="hidden" name="token_hash" value={token} />;
+  return (
+    <CenteredCard title={JOIN_TEXT.title(room)}>
+      <p className="m-0 text-text2">{JOIN_TEXT.lead(invitation.inviterName.trim() || FALLBACK_INVITER, room)}</p>
+      <p className="m-0 text-secondary text-muted">{JOIN_TEXT.keeps}</p>
+      {answer === "not_ready" ? (
+        <p role="alert" className="m-0 rounded-control bg-pill-bg px-2.5 py-2 text-pill-fg">
+          {JOIN_TEXT.notReady}
+        </p>
+      ) : null}
+      <div className="flex flex-col gap-2 [&_button]:w-full">
+        <form action={joinRoomInvitation}>
+          {hidden}
+          <SubmitButton>{JOIN_TEXT.join(room)}</SubmitButton>
+        </form>
+        <form action={declineRoomInvitation}>
+          {hidden}
+          <SubmitButton variant="secondary">{JOIN_TEXT.decline}</SubmitButton>
+        </form>
+      </div>
     </CenteredCard>
   );
 }
