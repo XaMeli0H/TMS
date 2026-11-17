@@ -292,7 +292,9 @@ test("phone: a settlement opens full screen, an amount goes on the draft in a sh
     const sheet = page.getByRole("dialog", { name: /^Void ST-/ });
     await sheet.getByLabel("Note").fill("QAM-money rerun");
     await sheet.getByRole("button", { name: "Void settlement" }).click();
-    await expect(page.locator("aside[data-detail-view] h2")).toContainText("Void");
+    // The sheet (its own h2) closes; then the settlement's heading says Void.
+    await expect(sheet).toHaveCount(0);
+    await expect(page.locator("aside[data-detail-view]").getByRole("heading", { level: 2 })).toContainText("Void");
     await page.goto(`/payroll?week=${week}&tab=all`);
   }
   await page.getByRole("button", { name: "Build settlements" }).click();
