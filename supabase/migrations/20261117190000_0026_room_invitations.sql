@@ -91,6 +91,11 @@ create table public.room_invitations (
   -- Links issued in the current one-day window (p_daily_cap).
   send_count integer not null default 0 check (send_count >= 0),
   send_window_start timestamptz,
+  -- What became of the last email (platform admins only; a room admin is always told it went out).
+  delivery_state text check (delivery_state in ('delivered', 'failed', 'suppressed')),
+  delivery_at timestamptz,
+  -- Who last set the rights (Edit); null: the inviter. Join re-checks this person's right to grant them.
+  updated_by uuid references auth.users (id) on delete set null,
   status text not null default 'pending' check (status in ('pending', 'accepted', 'declined')),
   decided_at timestamptz,
   created_at timestamptz not null default now(),
@@ -128,6 +133,12 @@ create policy "room_invitations no client access" on public.room_invitations
 
 revoke all on table public.room_invitations from public, anon, authenticated;
 grant select, insert, update, delete on table public.room_invitations to service_role;
+
+-- The same delivery record for a new account's invite link (platform admins
+-- only). invite_claims (0001c) is service-only already; only columns are added.
+alter table public.invite_claims
+  add column delivery_state text check (delivery_state in ('delivered', 'failed', 'suppressed')),
+  add column delivery_at timestamptz;
 
 -- ── the last-owner rule counts un-accepted owner invitations ───────────────
 
@@ -170,15 +181,14 @@ $$;
 
 -- ── internal: may this account receive an invitation link now? ─────────────
 -- 'deliver', or why not ('no_account', 'platform_admin', 'banned', 'address',
--- 'member', 'open_cap'). The caller holds the account's advisory lock and its
--- row lock. src/lib/team/invitation-policy.ts (invitationDelivery) states the
+-- 'member'). The caller holds the account's advisory lock and its row lock;
+-- the caps are applied by room_invitation_link. src/lib/team/invitation-policy.ts (invitationDelivery) states the
 -- same rule for the tests.
-create or replace function public.room_invitation_delivery(p_user_id uuid, p_email text, p_org uuid, p_except uuid, p_max_age_s integer, p_open_cap integer)
+create or replace function public.room_invitation_delivery(p_user_id uuid, p_email text, p_org uuid)
 returns text
 language plpgsql volatile security definer set search_path = '' as $$
 declare
   u auth.users%rowtype;
-  v_open integer;
 begin
   select * into u from auth.users x where x.id = p_user_id;
   if not found or u.deleted_at is not null or u.is_sso_user then
@@ -198,13 +208,6 @@ begin
   if exists (select 1 from public.organization_members m where m.organization_id = p_org and m.user_id = u.id) then
     return 'member';
   end if;
-  select count(*) into v_open from public.room_invitations i
-   where i.user_id = u.id and i.status = 'pending' and i.is_active and i.link_hash is not null
-     and i.id is distinct from p_except
-     and clock_timestamp() - i.link_issued_at <= make_interval(secs => p_max_age_s);
-  if v_open >= p_open_cap then
-    return 'open_cap';
-  end if;
   return 'deliver';
 end;
 $$;
@@ -212,10 +215,16 @@ $$;
 -- ── create ────────────────────────────────────────────────────────────────
 -- Records an invitation of p_email into p_org for account p_user_id (null when
 -- none could be bound). The server decided the address is not a new account
--- and checked the inviter's rights and grant ceiling. Raises already_member
--- (the room has a membership of the account or of an account with this
--- address, or an invitation for this address or account), forbidden (the
--- room is archived), invalid_input. Returns the invitation's id.
+-- and checked the inviter's rights and grant ceiling; checked again here: the
+-- inviter is a platform admin or an active owner or admin:edit member (who
+-- has every module, so no grant exceeds theirs), and only an owner or a
+-- platform admin gives the owner flag (owner_only). already_member is decided
+-- on the address AS TYPED and this room's own rows only: a member of the room
+-- whose Auth email is that address, or this room's invitation of that
+-- address. An account the room already invited under another address (its
+-- email changed) is not named: the new row is recorded unbound and nothing is
+-- sent to it. Raises already_member, owner_only, forbidden (not an inviter,
+-- or the room is archived), invalid_input. Returns the invitation's id.
 create or replace function public.room_invitation_create(
   p_org uuid, p_email text, p_user_id uuid, p_by uuid, p_full_name text, p_title text,
   p_is_owner boolean, p_module_access jsonb, p_inviter_name text
@@ -238,15 +247,25 @@ begin
                        and (m.is_owner or (m.module_access ->> 'admin') = 'edit')) then
     raise exception 'forbidden' using errcode = '42501';
   end if;
+  if p_is_owner
+     and not exists (select 1 from public.platform_admins pa where pa.user_id = p_by)
+     and not exists (select 1 from public.organization_members m where m.organization_id = p_org and m.user_id = p_by and m.is_active and m.is_owner) then
+    raise exception 'owner_only' using errcode = '42501';
+  end if;
   if p_user_id is not null then
     perform pg_advisory_xact_lock(hashtextextended('room-invitation:' || p_user_id::text, 0));
     perform 1 from auth.users u where u.id = p_user_id for share;
-    if exists (select 1 from public.organization_members m where m.organization_id = p_org and m.user_id = p_user_id) then
-      raise exception 'already_member' using errcode = '23505';
+    -- Bound only to the account whose address this is, and not twice in one room.
+    if not exists (select 1 from auth.users u where u.id = p_user_id and lower(u.email) = v_email)
+       or exists (select 1 from public.room_invitations x where x.organization_id = p_org and x.user_id = p_user_id) then
+      p_user_id := null;
     end if;
   end if;
   if exists (select 1 from public.organization_members m join auth.users u on u.id = m.user_id
               where m.organization_id = p_org and lower(u.email) = v_email) then
+    raise exception 'already_member' using errcode = '23505';
+  end if;
+  if exists (select 1 from public.room_invitations x where x.organization_id = p_org and x.email = v_email) then
     raise exception 'already_member' using errcode = '23505';
   end if;
   begin
@@ -254,6 +273,7 @@ begin
     values (p_org, v_email, p_user_id, btrim(p_full_name), p_title, p_is_owner, p_module_access, left(coalesce(p_inviter_name, ''), 120), p_by)
     returning id into v_id;
   exception when unique_violation then
+    -- Only a concurrent invite of the same address can get here (the account was unbound above).
     raise exception 'already_member' using errcode = '23505';
   end;
   return v_id;
@@ -266,8 +286,12 @@ $$;
 -- invitation and any earlier link stay as they were; the server answers as
 -- for 'issued'), 'inactive' (the row is deactivated: member_inactive, as for
 -- a member), 'not_found'. Binds an unbound invitation to the account that now
--- holds its address. Re-opens a declined invitation (the room asked again;
--- the room never learned of the decline).
+-- holds its address. A declined invitation stays quiet for 30 days (the room
+-- never learned of the decline, and its "New invite link" sends nothing);
+-- after that a new link re-opens it. Caps: p_daily_cap links per invitation
+-- per day (over it: nothing sent); p_open_cap open links per account across
+-- all rooms, the oldest open one expiring to make room (so other rooms cannot
+-- starve this one; one room holds at most one invitation per address anyway).
 create or replace function public.room_invitation_link(p_org uuid, p_id uuid, p_link_hash text, p_max_age_s integer, p_open_cap integer, p_daily_cap integer)
 returns text
 language plpgsql volatile security definer set search_path = '' as $$
@@ -308,7 +332,10 @@ begin
   if i.user_id is null and exists (select 1 from public.room_invitations x where x.organization_id = p_org and x.user_id = v_user) then
     return 'suppressed';
   end if;
-  v_verdict := public.room_invitation_delivery(v_user, i.email, p_org, i.id, p_max_age_s, p_open_cap);
+  if i.status = 'declined' and clock_timestamp() - i.decided_at < interval '30 days' then
+    return 'suppressed';
+  end if;
+  v_verdict := public.room_invitation_delivery(v_user, i.email, p_org);
   if v_verdict <> 'deliver' then
     return 'suppressed';
   end if;
@@ -316,6 +343,15 @@ begin
   if not v_fresh and i.send_count >= p_daily_cap then
     return 'suppressed';
   end if;
+  -- The account's other open links, oldest first: expire the oldest until this one fits under the cap.
+  update public.room_invitations x
+     set link_hash = null, link_issued_at = null
+   where x.id in (
+     select o.id from public.room_invitations o
+      where o.user_id = v_user and o.id <> i.id and o.status = 'pending' and o.is_active and o.link_hash is not null
+        and clock_timestamp() - o.link_issued_at <= make_interval(secs => p_max_age_s)
+      order by o.link_issued_at desc, o.id desc
+      offset p_open_cap - 1);
   update public.room_invitations x
      set user_id = v_user,
          link_hash = p_link_hash,
@@ -357,9 +393,13 @@ $$;
 -- Join: 'joined' (with the room and the membership id), 'wrong_account',
 -- 'invalid' (unknown, used, deactivated, room archived, address changed,
 -- platform admin), 'expired', 'not_ready' (the account has not finished its
--- own first invite: it sets its password first). Writes the membership with
--- the rights granted at invite time (an existing membership of the room is
--- kept as it is) and the audit row member.joined in the room.
+-- own first invite: it sets its password first), 'revoked' (whoever last set
+-- the rights, the inviter or the admin who edited the row after, may no
+-- longer grant them: not an active owner or admin:edit member of the room
+-- nor a platform admin; for an owner invitation, not an owner or a platform
+-- admin). Writes the membership with the rights granted at invite time,
+-- less any module the room has switched off since (an existing membership of
+-- the room is kept as it is), and the audit row member.joined in the room.
 create or replace function public.room_invitation_accept(p_link_hash text, p_user_id uuid, p_max_age_s integer)
 returns table (status text, organization_id uuid, member_id uuid)
 language plpgsql volatile security definer set search_path = '' as $$
@@ -369,6 +409,10 @@ declare
   v_user uuid;
   v_member uuid;
   v_created boolean := false;
+  v_granter uuid;
+  v_access jsonb;
+  g public.organization_members%rowtype;
+  v_granter_platform boolean;
 begin
   if p_link_hash is null or p_link_hash !~ '^[0-9a-f]{64}$' or p_user_id is null or coalesce(p_max_age_s, 0) <= 0 then
     return query select 'invalid'::text, null::uuid, null::uuid; return;
@@ -398,13 +442,29 @@ begin
   if exists (select 1 from public.invite_claims c where c.user_id = u.id and c.enrolled_at is null) then
     return query select 'not_ready'::text, null::uuid, null::uuid; return;
   end if;
+  -- The grant still stands: whoever last set these rights may still give them.
+  v_granter := coalesce(i.updated_by, i.created_by);
+  v_granter_platform := v_granter is not null and exists (select 1 from public.platform_admins pa where pa.user_id = v_granter);
+  select * into g from public.organization_members x where x.organization_id = i.organization_id and x.user_id = v_granter and x.is_active;
+  if not v_granter_platform
+     and not coalesce(g.id is not null and (g.is_owner or (g.module_access ->> 'admin') = 'edit'), false) then
+    return query select 'revoked'::text, null::uuid, null::uuid; return;
+  end if;
+  if i.is_owner and not v_granter_platform and not coalesce(g.is_owner, false) then
+    return query select 'revoked'::text, null::uuid, null::uuid; return;
+  end if;
+  -- Modules the room has switched off since are dropped ('admin' is never off).
+  select coalesce(jsonb_object_agg(e.key, e.value), '{}'::jsonb) into v_access
+    from jsonb_each(i.module_access) e
+    join public.organizations o on o.id = i.organization_id
+   where e.key = 'admin' or e.key = any (o.enabled_modules);
 
   select m.id into v_member from public.organization_members m
    where m.organization_id = i.organization_id and m.user_id = v_user for update;
   if v_member is null then
     -- The invitation's id and creation time: the row keeps its id and its place on the team screen.
     insert into public.organization_members (id, organization_id, user_id, is_owner, is_active, title, module_access, created_at)
-    values (i.id, i.organization_id, v_user, i.is_owner, true, i.title, i.module_access, i.created_at)
+    values (i.id, i.organization_id, v_user, i.is_owner, true, i.title, v_access, i.created_at)
     returning id into v_member;
     v_created := true;
   end if;
@@ -516,6 +576,7 @@ begin
          is_active = p_is_active,
          title = p_title,
          module_access = p_module_access,
+         updated_by = p_by,
          link_hash = case when v_voided then null else x.link_hash end,
          link_issued_at = case when v_voided then null else x.link_issued_at end
    where x.id = i.id
@@ -526,7 +587,7 @@ $$;
 
 revoke all on function public.guard_last_owner() from public, anon, authenticated;
 revoke all on function public.room_live_owner_count(uuid, uuid, uuid) from public, anon, authenticated;
-revoke all on function public.room_invitation_delivery(uuid, text, uuid, uuid, integer, integer) from public, anon, authenticated, service_role;
+revoke all on function public.room_invitation_delivery(uuid, text, uuid) from public, anon, authenticated, service_role;
 revoke all on function public.room_invitation_create(uuid, text, uuid, uuid, text, text, boolean, jsonb, text) from public, anon, authenticated;
 revoke all on function public.room_invitation_link(uuid, uuid, text, integer, integer, integer) from public, anon, authenticated;
 revoke all on function public.room_invitation_by_link(text, integer) from public, anon, authenticated;
@@ -552,7 +613,7 @@ declare
 begin
   foreach f in array array[
     'public.room_live_owner_count(uuid, uuid, uuid)', 'public.guard_last_owner()',
-    'public.room_invitation_delivery(uuid, text, uuid, uuid, integer, integer)',
+    'public.room_invitation_delivery(uuid, text, uuid)',
     'public.room_invitation_create(uuid, text, uuid, uuid, text, text, boolean, jsonb, text)',
     'public.room_invitation_link(uuid, uuid, text, integer, integer, integer)',
     'public.room_invitation_by_link(text, integer)', 'public.room_invitation_accept(text, uuid, integer)',
@@ -574,7 +635,7 @@ begin
       raise exception '0026: the server cannot execute %', f;
     end if;
   end loop;
-  if has_function_privilege('service_role', 'public.room_invitation_delivery(uuid, text, uuid, uuid, integer, integer)', 'execute') then
+  if has_function_privilege('service_role', 'public.room_invitation_delivery(uuid, text, uuid)', 'execute') then
     raise exception '0026: room_invitation_delivery is internal';
   end if;
   foreach r in array array['anon', 'authenticated'] loop
