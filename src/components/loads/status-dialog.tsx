@@ -20,6 +20,7 @@ import { FUTURE_TOLERANCE_MS, MAX_PAST_MS } from "@/lib/loads/status-machine";
 import type { FormState } from "@/lib/masterdata/form";
 import type { BillingStatus } from "@/types/database";
 import { fieldError, FormAlert, LoadFormIds, useLoadAction } from "./form-state";
+import { asksTooFast, TooFastDialog } from "./too-fast-dialog";
 
 /** Plain data from the server (LoadDialogs): what the dialog offers on this load. */
 export interface StatusDialogProps {
@@ -163,7 +164,14 @@ function NextStepForm({ p }: { p: StatusDialogProps & { next: NonNullable<Status
     return formAction(form);
   };
   const reasonId = "step-blocked";
+  // Decision 12: a step too fast for its leg is asked in its own small dialog over this one.
+  const asking = asksTooFast(state);
+  const [cancelled, setCancelled] = useState<FormState | null>(null);
   return (
+    <>
+      {asking && cancelled !== state ? (
+        <TooFastDialog key={JSON.stringify(state.values ?? null)} state={state} formAction={formAction} loadId={p.loadId} version={version} returnTo={p.returnTo} onCancel={() => setCancelled(state)} />
+      ) : null}
     <form action={submit} noValidate className="flex flex-col gap-3">
       <LoadFormIds loadId={p.loadId} version={version} returnTo={p.returnTo} />
       <FormAlert state={state} fields={["at_local"]} />
@@ -171,7 +179,7 @@ function NextStepForm({ p }: { p: StatusDialogProps & { next: NonNullable<Status
         <StepTime
           next={p.next}
           posted={answeredStep === stepKey ? state.values : undefined}
-          error={stepTimeMessage(state.fieldErrors?.at_local, state.values?.at_limit, p.next.zone) ?? fieldError(state, "at_local")}
+          error={asking ? undefined : (stepTimeMessage(state.fieldErrors?.at_local, state.values?.at_limit, p.next.zone) ?? fieldError(state, "at_local"))}
         />
       </div>
       {p.next.blocked ? (
@@ -189,6 +197,7 @@ function NextStepForm({ p }: { p: StatusDialogProps & { next: NonNullable<Status
         )}
       </div>
     </form>
+    </>
   );
 }
 

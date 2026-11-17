@@ -116,10 +116,20 @@ describe("advanceLoad", () => {
   it("F4: at_local is read in the current stop's zone from the server, in the session's room", async () => {
     tableResults.load_list = [current("America/Denver")];
     await expect(advanceLoad({}, form({ at_local: "2026-11-16T08:00" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
-    expect(rpc).toHaveBeenCalledWith("advance_load", { p_org: ROOM, p_load_id: LOAD, p_expected_updated_at: UPDATED, p_at: "2026-11-16T15:00:00.000Z" });
+    expect(rpc).toHaveBeenCalledWith("advance_load", { p_org: ROOM, p_load_id: LOAD, p_expected_updated_at: UPDATED, p_at: "2026-11-16T15:00:00.000Z", p_confirmed: false });
     const roomFilters = eqCalls.filter(([c]) => c === "organization_id");
     expect(roomFilters.length).toBeGreaterThan(0);
     expect(roomFilters.every(([, v]) => v === ROOM)).toBe(true);
+  });
+
+  it("decision 12: step_too_fast asks (minutes, miles, place and the stop's zone in values); confirm_time=1 passes p_confirmed", async () => {
+    tableResults.load_list = [current("America/Denver")];
+    rpcResult = { data: null, error: { code: "P0001", message: "step_too_fast", details: "12;380;Prairie Foods DC" } };
+    expect(await advanceLoad({}, form())).toMatchObject({ fieldErrors: { at_local: "step_too_fast" }, values: { too_fast: "12;380;Prairie Foods DC", at_zone: "America/Denver" } });
+    tableResults.load_list = [current("America/Denver")];
+    rpcResult = { data: "at_receiver", error: null };
+    await expect(advanceLoad({}, form({ at_local: "2026-11-16T08:00", confirm_time: "1" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(rpc).toHaveBeenLastCalledWith("advance_load", expect.objectContaining({ p_confirmed: true, p_at: "2026-11-16T15:00:00.000Z" }));
   });
 
   it("F4: a posted at_tz equal to the stop's zone is accepted; a different one is invalid_input", async () => {

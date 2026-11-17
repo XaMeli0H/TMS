@@ -72,8 +72,8 @@ describe("navFor", () => {
 
   it("does not show a module the room has not enabled, even to a platform admin or an owner", () => {
     expect(keys(navFor(session({ isPlatformAdmin: true }), CATALOGUE))).not.toContain("customers");
-    // An owner may edit drivers and trucks, so Import follows Settings (Phase 12).
-    expect(keys(navFor(session({ member: member({}, { is_owner: true }) }), CATALOGUE))).toEqual(["loads", "drivers", "trucks", "settings", "import"]);
+    // An owner may edit drivers and trucks, so Import follows Settings (Phase 12); loads edit gives Unconfirmed uploads (decision 14).
+    expect(keys(navFor(session({ member: member({}, { is_owner: true }) }), CATALOGUE))).toEqual(["loads", "documents", "drivers", "trucks", "settings", "import"]);
   });
 
   it("puts Import after Settings for edit on at least one importable section, and only then (Phase 12)", () => {
@@ -187,9 +187,14 @@ describe("Unconfirmed uploads (Phase 4, task 6)", () => {
     ]);
   });
 
-  it("is not there without accounting view, with Accounting switched off, or without Loads", () => {
-    expect(keys(navFor(withRoom(["loads", "accounting"], { loads: "edit" }), CATALOGUE))).not.toContain("documents");
-    expect(keys(navFor(withRoom(["loads"], { loads: "edit", accounting: "edit" }), CATALOGUE))).not.toContain("documents");
+  it("decision 14: dispatchers (loads edit) have it too, also with Accounting switched off", () => {
+    expect(keys(navFor(withRoom(["loads", "accounting"], { loads: "edit" }), CATALOGUE))).toContain("documents");
+    expect(keys(navFor(withRoom(["loads"], { loads: "edit", accounting: "edit" }), CATALOGUE))).toContain("documents");
+  });
+
+  it("is not there for loads view without accounting view, with Accounting switched off for a viewer, or without Loads", () => {
+    expect(keys(navFor(withRoom(["loads", "accounting"], { loads: "view" }), CATALOGUE))).not.toContain("documents");
+    expect(keys(navFor(withRoom(["loads"], { loads: "view", accounting: "edit" }), CATALOGUE))).not.toContain("documents");
     expect(keys(navFor(withRoom(["loads", "accounting"], { accounting: "edit" }), CATALOGUE))).not.toContain("documents");
   });
 

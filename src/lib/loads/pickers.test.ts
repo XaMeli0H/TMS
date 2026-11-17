@@ -121,8 +121,11 @@ describe("statuses in the pickers", () => {
   });
 
   it("a unit that is not active carries its status; the holder stays the detail", () => {
-    expect(unitOption({ id: "1", unit_number: "1041", holder_name: "Marcus Hill", status: "out_of_service" })).toEqual({ value: "1", label: "1041 · out of service", detail: "Marcus Hill" });
-    expect(unitOption({ id: "2", unit_number: "27734", holder_name: null, status: "needs_repair" })).toEqual({ value: "2", label: "27734 · needs repair" });
+    // Decision 11: a blocking status is the reason (said once); needs repair and on hold warn; inactive is a mark on a truck.
+    expect(unitOption({ id: "1", unit_number: "1041", holder_name: "Marcus Hill", status: "out_of_service" })).toEqual({ value: "1", label: "1041", detail: "Marcus Hill", blocked: "Can't assign: out of service" });
+    expect(unitOption({ id: "2", unit_number: "27734", holder_name: null, status: "needs_repair" }, null, "trailer")).toEqual({ value: "2", label: "27734", tone: "warn", warning: "Needs repair" });
+    expect(unitOption({ id: "3", unit_number: "1043", holder_name: null, status: "on_hold" }, null, "truck")).toEqual({ value: "3", label: "1043", tone: "warn", warning: "On hold" });
+    expect(unitOption({ id: "4", unit_number: "1045", holder_name: null, status: "inactive" }, null, "truck")).toEqual({ value: "4", label: "1045 · inactive" });
   });
 
   it("a potential or inactive customer is marked the same way", () => {
@@ -147,7 +150,7 @@ describe("statuses in the pickers", () => {
       { id: "1", unit_number: "1041", holder_name: null, status: "out_of_service" },
       { id: "2", unit_number: "1042", holder_name: null, status: "active" },
     ]).map((u) => unitOption(u));
-    expect(filterOptions(opts, "104").map((o) => o.label)).toEqual(["1042", "1041 · out of service"]);
+    expect(filterOptions(opts, "104").map((o) => o.label)).toEqual(["1042", "1041"]);
     expect(filterOptions(opts, "1041").map((o) => o.value)).toEqual(["1"]);
     expect(filterOptions([driverOption(d("suspended"))], "marcus").map((o) => o.value)).toEqual(["d"]);
   });
@@ -215,7 +218,8 @@ describe("expired papers and other loads in the crew pickers", () => {
       detail: "Victor Okafor",
       blocked: "Can't assign: annual inspection expired",
     });
-    expect(unitOption({ id: "r", unit_number: "27724", holder_name: null, status: "out_of_service", expired: ["registration"] })).toEqual({ value: "r", label: "27724 · out of service", blocked: "Can't assign: registration expired" });
+    // Decision 11: the status blocks first; the expired paper is not the reason and stays.
+    expect(unitOption({ id: "r", unit_number: "27724", holder_name: null, status: "out_of_service", expired: ["registration"] })).toEqual({ value: "r", label: "27724 · registration expired", blocked: "Can't assign: out of service" });
     // Both expired: the inspection is the reason; the registration stays in the label.
     expect(unitOption({ id: "b", unit_number: "1035", holder_name: null, expired: ["inspection", "registration"] })).toEqual({ value: "b", label: "1035 · registration expired", blocked: "Can't assign: annual inspection expired" });
     // The load's own unit is not blocked: its label keeps every paper (the card's warning).
@@ -248,8 +252,15 @@ describe("expired papers and other loads in the crew pickers", () => {
     expect(driverOption({ ...base, status: "active", expired: ["cdl"] }, "other").blocked).toBe("Can't assign: CDL expired");
     expect(unitOption({ id: "t", unit_number: "1034", holder_name: null, expired: ["registration"] }).blocked).toBe("Can't assign: registration expired");
     expect(unitOption({ id: "t", unit_number: "1034", holder_name: null, expired: ["registration"] }, "t").blocked).toBeUndefined();
-    // A unit's status or an open repair is a mark, not a block.
-    expect(unitOption({ id: "t", unit_number: "1034", holder_name: null, status: "out_of_service", in_repair: true }).blocked).toBeUndefined();
+    // Decision 11: out of service or for sale (truck), inactive or for sale (trailer) block; on hold, needs repair and an open repair do not.
+    expect(unitOption({ id: "t", unit_number: "1034", holder_name: null, status: "out_of_service", in_repair: true }).blocked).toBe("Can't assign: out of service");
+    expect(unitOption({ id: "t", unit_number: "1034", holder_name: null, status: "for_sale" }, null, "truck").blocked).toBe("Can't assign: for sale");
+    expect(unitOption({ id: "r", unit_number: "27731", holder_name: null, status: "inactive" }, null, "trailer").blocked).toBe("Can't assign: inactive");
+    expect(unitOption({ id: "r", unit_number: "27731", holder_name: null, status: "for_sale" }, null, "trailer").blocked).toBe("Can't assign: for sale");
+    expect(unitOption({ id: "t", unit_number: "1045", holder_name: null, status: "inactive" }, null, "truck").blocked).toBeUndefined();
+    expect(unitOption({ id: "t", unit_number: "1043", holder_name: null, status: "on_hold", in_repair: true }, null, "truck").blocked).toBeUndefined();
+    // The load's own unit is never judged.
+    expect(unitOption({ id: "t", unit_number: "1034", holder_name: null, status: "out_of_service" }, "t", "truck").blocked).toBeUndefined();
     expect(driverOption({ ...base, status: "active", busy: [on16] }).blocked).toBeUndefined();
   });
 
@@ -293,14 +304,17 @@ describe("Safety papers in the pickers", () => {
 // ── Maintenance (Phase 8): load_form_options' in_repair ──
 describe("unitOption: an open repair", () => {
   it("is marked last, after the status, papers and other load", () => {
-    expect(unitOption({ id: "1", unit_number: "1036", holder_name: "Kevin Brandt", in_repair: true }).label).toBe("1036 · in repair");
+    // Decision 11: an open repair is the option's warning (with its problem when sent), not a label mark.
+    expect(unitOption({ id: "1", unit_number: "1036", holder_name: "Kevin Brandt", in_repair: true })).toMatchObject({ label: "1036", tone: "warn", warning: "In repair" });
+    expect(unitOption({ id: "1", unit_number: "1036", holder_name: "Kevin Brandt", in_repair: true, repair_problem: "Air leak at the left brake chamber" }).warning).toBe("In repair: Air leak at the left brake chamber");
     // The load's own unit (not blocked): every mark in its order.
-    expect(unitOption({ id: "1", unit_number: "1041", holder_name: null, status: "needs_repair", expired: ["inspection"], in_repair: true }, "1").label).toBe("1041 · inspection expired · in repair");
+    expect(unitOption({ id: "1", unit_number: "1041", holder_name: null, status: "needs_repair", expired: ["inspection"], in_repair: true }, "1")).toMatchObject({ label: "1041 · inspection expired", warning: "In repair" });
     // Blocked for the inspection: said once, in the reason.
     expect(unitOption({ id: "1", unit_number: "1041", holder_name: null, status: "needs_repair", expired: ["inspection"], in_repair: true }).label).toBe("1041 · in repair");
     // QA ops: "needs repair" and an open repair are one fact, said once ("in repair"); another status stays.
-    expect(unitOption({ id: "1", unit_number: "1041", holder_name: null, status: "needs_repair" }).label).toBe("1041 · needs repair");
-    expect(unitOption({ id: "1", unit_number: "1041", holder_name: null, status: "out_of_service", in_repair: true }).label).toBe("1041 · out of service · in repair");
+    expect(unitOption({ id: "1", unit_number: "1041", holder_name: null, status: "needs_repair" })).toMatchObject({ label: "1041", warning: "Needs repair" });
+    // Blocked: no warning; the repair stays a mark after the rest.
+    expect(unitOption({ id: "1", unit_number: "1041", holder_name: null, status: "out_of_service", in_repair: true })).toMatchObject({ label: "1041 · in repair", blocked: "Can't assign: out of service" });
     expect(unitOption({ id: "1", unit_number: "1036", holder_name: null, in_repair: false }).label).toBe("1036");
   });
 });

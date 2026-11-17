@@ -6,15 +6,19 @@
 //   * a driver: not terminated or archived (driver_inactive), status active
 //     (driver_not_active: pre-hire, lead, suspended), CDL and medical card not
 //     expired (driver_cdl_expired, driver_medical_card_expired), in that order;
-//   * a truck or trailer: annual inspection and registration not expired
-//     (unit_inspection_expired, unit_registration_expired);
+//   * a truck or trailer: not in a status that takes it off the road
+//     (decision 11, 2026-11-17: a truck out of service or for sale,
+//     unit_out_of_service / unit_for_sale; a trailer inactive or for sale,
+//     unit_inactive / unit_for_sale), then annual inspection and registration
+//     not expired (unit_inspection_expired, unit_registration_expired);
 //   * a stop's place: not banned (place_banned).
 //
 // Expired: a date before today in the room's zone; a missing date is not
 // expired. load_form_options sends each option's expired papers already
 // (`expired`, by the same rule), so the options are judged from that; a row
-// with dates (the Planner) goes through expiredDriverPapers first. A unit's
-// status, an open repair and the Safety papers stay warnings. Pure.
+// with dates (the Planner) goes through expiredDriverPapers first. A truck on
+// hold, a unit that needs repair or has an open repair (unitWarning) and the
+// Safety papers stay warnings. Pure.
 import type { DriverPaper, UnitPaper } from "./types";
 
 export type AssignRefusal =
@@ -24,6 +28,9 @@ export type AssignRefusal =
   | "driver_medical_card_expired"
   | "unit_inspection_expired"
   | "unit_registration_expired"
+  | "unit_out_of_service"
+  | "unit_for_sale"
+  | "unit_inactive"
   | "place_banned";
 
 /** Every refusal code, for the error plumbing (db-errors.ts). */
@@ -34,6 +41,9 @@ export const ASSIGN_REFUSALS: readonly AssignRefusal[] = [
   "driver_medical_card_expired",
   "unit_inspection_expired",
   "unit_registration_expired",
+  "unit_out_of_service",
+  "unit_for_sale",
+  "unit_inactive",
   "place_banned",
 ];
 
@@ -50,6 +60,9 @@ const REASONS: Record<AssignRefusal, string> = {
   driver_medical_card_expired: "medical card expired",
   unit_inspection_expired: "annual inspection expired",
   unit_registration_expired: "registration expired",
+  unit_out_of_service: "out of service",
+  unit_for_sale: "for sale",
+  unit_inactive: "inactive",
   place_banned: "banned",
 };
 
@@ -92,8 +105,20 @@ export function driverRefusal(d: { status?: unknown; archived?: boolean; expired
   return null;
 }
 
-/** Why this truck or trailer cannot be put on a load, or null when it can (an archived unit is not offered at all). */
-export function unitRefusal(u: { expired?: unknown }): Refusal | null {
+/** The statuses that keep a unit off a new load, by kind (decision 11; the models' keys). */
+export const BLOCKING_UNIT_STATUSES: Record<"truck" | "trailer", Partial<Record<string, AssignRefusal>>> = {
+  truck: { out_of_service: "unit_out_of_service", for_sale: "unit_for_sale" },
+  trailer: { inactive: "unit_inactive", for_sale: "unit_for_sale" },
+};
+
+/**
+ * Why this truck or trailer cannot be put on a load, or null when it can (an
+ * archived unit is not offered at all): its status (BLOCKING_UNIT_STATUSES of
+ * `kind`; absent or unknown never blocks), then its papers.
+ */
+export function unitRefusal(u: { expired?: unknown; status?: unknown }, kind: "truck" | "trailer" = "truck"): Refusal | null {
+  const byStatus = typeof u.status === "string" ? BLOCKING_UNIT_STATUSES[kind][u.status] : undefined;
+  if (byStatus) return refusal(byStatus);
   if (has(u.expired, "inspection")) return refusal("unit_inspection_expired");
   if (has(u.expired, "registration")) return refusal("unit_registration_expired");
   return null;
@@ -115,7 +140,7 @@ const UNIT_SHORT: Partial<Record<AssignRefusal, string>> = {
   unit_registration_expired: "registration expired",
 };
 
-type PaperUnit = { id: string; unit_number: string; expired?: unknown };
+type PaperUnit = { id: string; unit_number: string; expired?: unknown; status?: unknown };
 
 /**
  * "Can't assign: truck 1031 inspection expired": the first of the driver's
@@ -125,8 +150,31 @@ type PaperUnit = { id: string; unit_number: string; expired?: unknown };
 export function ownUnitBlocked(d: { truck_id: string | null; trailer_id: string | null }, units: { trucks: readonly PaperUnit[]; trailers: readonly PaperUnit[] }): string | null {
   const check = (kind: "truck" | "trailer", id: string | null, list: readonly PaperUnit[]) => {
     const u = id ? list.find((x) => x.id === id) : undefined;
-    const r = u ? unitRefusal(u) : null;
+    const r = u ? unitRefusal(u, kind) : null;
     return u && r ? `Can't assign: ${kind} ${u.unit_number} ${UNIT_SHORT[r.code] ?? r.reason}` : null;
   };
   return check("truck", d.truck_id, units.trucks) ?? check("trailer", d.trailer_id, units.trailers);
+}
+
+// ── Decision 11: what a unit's pickers and dialogs warn about (assignment allowed) ──
+
+/** The longest repair problem a warning quotes; longer ones end in "…". */
+const PROBLEM_MAX = 60;
+
+/**
+ * "On hold", "In repair: Air leak at the left brake chamber", "Needs repair",
+ * joined with " · " when several apply: what the picker option, the field's
+ * warning line and the dialog say about a unit that may be assigned but should
+ * be looked at. A truck on hold; an open repair (with its problem when the
+ * caller may read it); a needs-repair status without an open repair. Null for
+ * none. Trailers have no "on hold".
+ */
+export function unitWarning(u: { status?: unknown; in_repair?: boolean; repair_problem?: unknown }, kind: "truck" | "trailer" = "truck"): string | null {
+  const out: string[] = [];
+  if (kind === "truck" && u.status === "on_hold") out.push("On hold");
+  if (u.in_repair === true) {
+    const p = typeof u.repair_problem === "string" ? u.repair_problem.trim() : "";
+    out.push(p === "" ? "In repair" : `In repair: ${p.length > PROBLEM_MAX ? `${p.slice(0, PROBLEM_MAX - 1).trimEnd()}…` : p}`);
+  } else if (u.status === "needs_repair") out.push("Needs repair");
+  return out.length ? out.join(" · ") : null;
 }

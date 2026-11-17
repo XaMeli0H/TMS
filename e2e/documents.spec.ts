@@ -181,6 +181,14 @@ test.describe("load documents", () => {
     await expect(driver.getByRole("list", { name: "Files" })).toContainText(photo);
     driverWatch.expectClean();
 
+    // Decision 14 (2026-11-17): the dispatcher reads the queue from the menu, without Accept, Reject or Remove.
+    await dispatch.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Unconfirmed uploads" }).click();
+    await expect(dispatch.getByRole("heading", { level: 1, name: "Unconfirmed uploads" })).toBeVisible();
+    const seen = dispatch.getByRole("row").filter({ hasText: photo });
+    await expect(seen).toHaveCount(1);
+    await expect(seen.getByRole("link", { name: "View" })).toBeVisible();
+    for (const label of ["Accept", "Reject", "Remove"]) await expect(seen.getByRole("button", { name: label })).toHaveCount(0);
+
     // The office sees it pending in the queue, from the driver link, and rejects it with a reason.
     const clerk = await signedInPage(browser, "billing");
     await clerk.goto("/loads/documents");

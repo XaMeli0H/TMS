@@ -75,4 +75,17 @@ describe("AssignDialog (OPS-1)", () => {
     expect((document.querySelector('input[name="trailer_id"]') as HTMLInputElement).value).toBe("");
     expect(screen.getByText("Trailer 53-07 can't be assigned: registration expired. Choose another trailer.")).toBeInTheDocument();
   });
+
+  it("decision 11: a chosen unit on hold or in repair gets a warning line under its field; the assignment stays possible", () => {
+    const onHold: ComboOption = { value: "t3", label: "1043", tone: "warn", warning: "On hold" };
+    const inRepair: ComboOption = { value: "r3", label: "27733", tone: "warn", warning: "In repair: Door seal torn" };
+    render(
+      <RoomScope roomId={ROOM_ID}>
+        <AssignDialog {...PROPS} trucks={[...PROPS.trucks, onHold]} trailers={[...PROPS.trailers, inRepair]} drivers={[{ option: { value: "d3", label: "Lena Park" }, truck_id: "t3", trailer_id: "r3" }]} preselectedDriverId="d3" />
+      </RoomScope>,
+    );
+    expect(screen.getByText("Truck 1043: On hold")).toHaveClass("text-warn");
+    expect(screen.getByText("Trailer 27733: In repair: Door seal torn")).toBeInTheDocument();
+    expect((document.querySelector('input[name="truck_id"]') as HTMLInputElement).value).toBe("t3");
+  });
 });

@@ -27,7 +27,7 @@ import { HISTORY_LOADS } from "../scripts/seed-data/history";
 import { OTHER_ROOM_LOADS } from "../scripts/seed-data/loads";
 import { DEMO_ACCOUNTING_SETTINGS } from "../scripts/seed-steps/invoices";
 import { todayIn } from "../src/lib/format/datetime";
-import { alertWith, expectRefused, HOMES, parseCsv, signIn, unique, watchPage, type Who } from "./helpers";
+import { alertWith, expectRefused, HOMES, parseCsv, pressStep, signIn, unique, watchPage, type Who } from "./helpers";
 
 const EASTERN = "America/New_York";
 const REISSUE_LOAD = "UF-2207731"; // billed in the seed
@@ -105,10 +105,9 @@ async function deliveredLoad(page: Page, ref: string): Promise<string> {
   await expect(dialog).toHaveCount(0);
   await expect(cardHeading(page)).toContainText("Assigned");
   const number = /\d{4}-\d{5,}/.exec(await cardHeading(page).innerText())![0];
+  // Groveport to Portland in seconds: the arrival asks to confirm the time (decision 12); pressStep confirms now.
   for (const step of ["Start trip", "Arrived at shipper", "Loaded", "Departed shipper", "Arrived at receiver", "Mark delivered"]) {
-    const before = await historyItems(page).count();
-    await card(page).getByRole("button", { name: step, exact: true }).click();
-    await expect(historyItems(page)).toHaveCount(before + 1);
+    await pressStep(page, card(page).getByRole("button", { name: step, exact: true }), historyItems(page));
   }
   await expect(cardHeading(page)).toContainText("Delivered");
   return number;

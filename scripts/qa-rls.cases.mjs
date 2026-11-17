@@ -190,6 +190,7 @@ export const CASES = [
   { table: "loads", module: "loads", custom: loadStopSearchCase },
   // Company rules (2026-11-16): what may be newly put on a load. No sweep flag, as above.
   { table: "loads", module: "loads", custom: companyRulesCase },
+  { table: "loads", module: "loads", custom: tooFastCase },
   { table: "trucks", module: "trucks", custom: unitVinCase },
   // ── end Fix wave D ──
   // ── Phase 4 Task 1: load documents and the driver upload link (last: sweep() walks the cases in reverse, so documents go before links, links before loads) ──
@@ -3410,6 +3411,8 @@ const LOAD_STABLE = new Set([
   // Company rules (2026-11-16): what may be put on a load (0008 rule e), the papers of an invoice (0010).
   "driver_not_active", "driver_cdl_expired", "driver_medical_card_expired", "unit_inspection_expired", "unit_registration_expired", "place_banned",
   "rate_confirmation_missing", "bol_missing", "pod_missing",
+  // Decisions 2026-11-17 (migration 0027): unit statuses (11), a too-fast arrival not confirmed (12).
+  "unit_out_of_service", "unit_for_sale", "unit_inactive", "step_too_fast",
 ]);
 /** The stable code of a failed call: the message of a raised code, crew_required for its check constraint; null on success. */
 function ltCode(res) {
@@ -3485,10 +3488,14 @@ async function ltNew(ctx, { stops, crew = true, db = ctx.u.ownerA.db, extra = {}
   const load = { customer_id: fx.customer, load_type: "spot", ...(crew ? { driver_id: fx.drivers[0], truck_id: fx.trucks[0] } : {}), ...extra };
   return ltOk(await ltSave(db, ctx.A, null, null, load, stops ?? [ltStop("pickup", fx.pickups[0], 1), ltStop("delivery", fx.deliveries[0], 9)], charges), "save_load create");
 }
-/** advance_load with the load's current updated_at. */
-async function ltAdvance(ctx, id, at = null, db = ctx.u.ownerA.db, org = ctx.A) {
+/**
+ * advance_load with the load's current updated_at. Confirmed by default (decision 12, 0027): the
+ * fixtures' pickups and deliveries are hundreds of miles apart, and the cases walk loads in
+ * seconds; tooFastCase checks the question itself.
+ */
+async function ltAdvance(ctx, id, at = null, db = ctx.u.ownerA.db, org = ctx.A, confirmed = true) {
   const { updated_at } = await ltRow(ctx, id);
-  return db.rpc("advance_load", { p_org: org, p_load_id: id, p_expected_updated_at: updated_at, p_at: at });
+  return db.rpc("advance_load", { p_org: org, p_load_id: id, p_expected_updated_at: updated_at, p_at: at, p_confirmed: confirmed });
 }
 async function ltWalk(ctx, id, n) {
   for (let i = 0; i < n; i++) ltOk(await ltAdvance(ctx, id), `advance ${i + 1}`);
@@ -4490,6 +4497,25 @@ async function companyRulesCase(ctx) {
     refusedOn(await db.from("loads").update({ truck_id: inspTruck }).eq("id", id), "unit_inspection_expired", "truck_id");
     refusedOn(await db.from("loads").update({ trailer_id: regTrailer }).eq("id", id), "unit_registration_expired", "trailer_id");
   });
+  await check("decision 11 (0027): a truck out of service or for sale, a trailer inactive or for sale is refused on its column; on hold, needs repair, an inactive truck are fine", async () => {
+    const t = (tag, status) => unit("trucks", tag, { status });
+    const r = (tag, status) => unit("trailers", tag, { status });
+    refusedOn(await ltSave(db, A, null, null, { ...base, truck_id: await t("SO", "out_of_service") }, stops()), "unit_out_of_service", "truck_id");
+    const id = await ltNew(ctx, { crew: false });
+    refusedOn(await ltAssign(ctx, id, fx.drivers[0], await t("SF", "for_sale"), null), "unit_for_sale", "truck_id");
+    refusedOn(await ltAssign(ctx, id, fx.drivers[0], fx.trucks[0], await r("RI", "inactive")), "unit_inactive", "trailer_id");
+    refusedOn(await db.from("loads").update({ trailer_id: await r("RF", "for_sale") }).eq("id", id), "unit_for_sale", "trailer_id");
+    ltOk(await ltAssign(ctx, id, fx.drivers[0], await t("SH", "on_hold"), await r("RN", "needs_repair")), "on hold and needs repair are warnings");
+    const other = await ltNew(ctx, { crew: false });
+    ltOk(await ltAssign(ctx, other, fx.drivers[0], await t("SN", "inactive"), null), "an inactive truck is not refused");
+  });
+  await check("decision 11: a unit that went out of service on its load is kept: the same crew again and a step", async () => {
+    const t = await unit("trucks", "SK", { status: "active" });
+    const id = await ltNew(ctx, { extra: { driver_id: fx.drivers[0], truck_id: t } });
+    loadMust(await svc.from("trucks").update({ status: "out_of_service" }).eq("id", t).select("id").single(), "truck off the road");
+    ltOk(await ltAssign(ctx, id, fx.drivers[0], t, null), "the same crew again");
+    ltOk(await ltAdvance(ctx, id), "a step");
+  });
   await check("a crew and a place that went bad after they were put on the load are not judged: the same crew again, a step, an unrelated edit", async () => {
     const d = await driver("K", { cdl_expires_on: "2099-01-01" });
     const t = await unit("trucks", "TK", { registration_expires_on: "2099-01-01" });
@@ -4506,6 +4532,76 @@ async function companyRulesCase(ctx) {
   });
   await check("the service key is not judged (seeds build any state)", async () => {
     loadMust(await svc.from("loads").insert({ organization_id: A, customer_id: fx.customer, driver_id: notActive[0], truck_id: inspTruck, trailer_id: regTrailer }).select("id").single(), "service insert");
+  });
+  await check("decision 13 (0027): a dispatcher or sales rep newly named must have the loads right (invalid_choice on the column); one who lost it is kept; load_form_options says loads_access", async () => {
+    const memberOf = async (user) => loadMust(await svc.from("organization_members").select("id, module_access").eq("organization_id", A).eq("user_id", user.id).single(), "member");
+    const noLoads = await memberOf(ctx.u.memberA);
+    const viewer = await memberOf(ctx.u.viewerA);
+    if (Object.keys(noLoads.module_access ?? {}).length !== 0) loadMust(await svc.from("organization_members").update({ module_access: {} }).eq("id", noLoads.id).select("id").single(), "member A without modules");
+    refusedOn(await ltSave(db, A, null, null, { ...base, dispatcher_member_id: noLoads.id }, stops()), "invalid_choice", "dispatcher_member_id");
+    refusedOn(await ltSave(db, A, null, null, { ...base, sales_rep_member_id: noLoads.id }, stops()), "invalid_choice", "sales_rep_member_id");
+    const id = await ltNew(ctx, { crew: false, extra: { dispatcher_member_id: viewer.id, sales_rep_member_id: viewer.id } });
+    refusedOn(await db.from("loads").update({ sales_rep_member_id: noLoads.id }).eq("id", id), "invalid_choice", "sales_rep_member_id");
+    const opts = ltOk(await db.rpc("load_form_options", { p_org: A }), "options");
+    const flag = (mid) => opts.members.find((m) => m.id === mid)?.loads_access;
+    if (flag(noLoads.id) !== false || flag(viewer.id) !== true) throw new Error(JSON.stringify(opts.members));
+    // The viewer loses the loads right: the load keeps naming him, an unrelated edit goes through.
+    const before = viewer.module_access;
+    loadMust(await svc.from("organization_members").update({ module_access: {} }).eq("id", viewer.id).select("id").single(), "viewer loses loads");
+    try {
+      ltOk(await db.from("loads").update({ notes: "Kept" }).eq("id", id).select("id"), "unrelated edit");
+      refusedOn(await ltSave(db, A, null, null, { ...base, dispatcher_member_id: viewer.id }, stops()), "invalid_choice", "dispatcher_member_id");
+    } finally {
+      loadMust(await svc.from("organization_members").update({ module_access: before }).eq("id", viewer.id).select("id").single(), "viewer restored");
+    }
+  });
+}
+
+// Decision 12 (2026-11-17, migration 0027): an arrival sooner after the
+// previous stop's departure than its straight-line miles allow at 75 mph (a
+// leg of at least 50 miles, both places with coordinates) is step_too_fast
+// unless confirmed; the confirmed step is marked in its event and in
+// load_event_list. The first stop, a short leg and places without
+// coordinates are never asked.
+async function tooFastCase(ctx) {
+  const { svc, A, check } = ctx;
+  const fx = await ltFixtures(ctx);
+  const db = ctx.u.ownerA.db;
+  const walkToDeparture = async (stops) => {
+    const id = await ltNew(ctx, stops ? { stops } : {});
+    for (let i = 0; i < 4; i++) ltOk(await ltAdvance(ctx, id, null, db, A, false), `step ${i + 1} (never asked)`);
+    return id;
+  };
+  await check("decision 12: arriving at the delivery seconds after leaving the pickup (Peoria to Omaha) is step_too_fast with minutes;miles;place in DETAIL", async () => {
+    const id = await walkToDeparture();
+    const r = await ltAdvance(ctx, id, null, db, A, false);
+    ltRefused(r, "step_too_fast");
+    if (!/^0;\d{3};QA Elevator \d+$/.test(r.error.details ?? "")) throw new Error(`detail ${r.error.details}`);
+    if ((await ltRow(ctx, id)).status !== "en_route_to_receiver") throw new Error("the refused step moved the load");
+  });
+  await check("decision 12: confirmed, it is stored and its event says time_confirmed (also in load_event_list); other events do not", async () => {
+    const id = await walkToDeparture();
+    ltOk(await ltAdvance(ctx, id, null, db, A, true), "confirmed");
+    const events = await ltEvents(ctx, id);
+    const arrival = events.find((e) => e.to_status === "at_receiver");
+    if (!arrival || arrival.time_confirmed !== true) throw new Error(JSON.stringify(arrival));
+    if (events.some((e) => e.to_status !== "at_receiver" && e.time_confirmed !== null)) throw new Error("another event is marked");
+    const view = ltOk(await db.from("load_event_list").select("to_status, time_confirmed").eq("organization_id", A).eq("load_id", id));
+    if (!view.some((e) => e.to_status === "at_receiver" && e.time_confirmed === true)) throw new Error(JSON.stringify(view));
+  });
+  await check("decision 12: a leg under 50 miles and places without coordinates are never asked", async () => {
+    const near = loadMust(await svc.from("places").insert({ organization_id: A, name: "QA Near Dock", address_line1: "2 Grain Rd", city: "Pekin", state: "IL", timezone: "America/Chicago", lat: 40.57, lng: -89.64 }).select("id").single(), "near").id;
+    const id = await walkToDeparture([ltStop("pickup", fx.pickups[0], 1), ltStop("delivery", near, 9)]);
+    ltOk(await ltAdvance(ctx, id, null, db, A, false), "a short leg");
+    const blank = loadMust(await svc.from("places").insert({ organization_id: A, name: "QA Blank Dock", address_line1: "3 Grain Rd", city: "Omaha", state: "NE", timezone: "America/Chicago" }).select("id").single(), "blank").id;
+    const id2 = await walkToDeparture([ltStop("pickup", fx.pickups[0], 1), ltStop("delivery", blank, 9)]);
+    ltOk(await ltAdvance(ctx, id2, null, db, A, false), "no coordinates");
+  });
+  await check("decision 12: an arrival entered hours after the departure (enough for the leg) is not asked", async () => {
+    const id = await ltNew(ctx);
+    const t = Date.now() - 10 * 60 * MIN;
+    for (let i = 0; i < 4; i++) ltOk(await ltAdvance(ctx, id, new Date(t + i * MIN).toISOString(), db, A, false), `step ${i + 1}`);
+    ltOk(await ltAdvance(ctx, id, null, db, A, false), "ten hours later");
   });
 }
 
@@ -6110,6 +6206,12 @@ async function documentFunctionsCase(ctx) {
     await check("a loads editor without accounting cannot review: forbidden; neither can the viewer", async () => {
       docRefused(await docReview(ctx, u.memberA.db, docId, "accepted"), "forbidden");
       docRefused(await docReview(ctx, u.viewerA.db, docId, "accepted"), "forbidden");
+    });
+    await check("decision 14: a dispatcher (loads edit, no accounting) reads the room's pending queue as the page reads it; owner B reads none of it; it cannot review (above) or write the row", async () => {
+      const q = loadMust(await u.memberA.db.from("load_document_list").select("id, review_status").eq("organization_id", A).eq("review_status", "pending").is("archived_at", null).is("load_archived_at", null), "queue");
+      if (!q.some((r) => r.id === docId)) throw new Error("the dispatcher does not see the pending document");
+      rows(await u.ownerB.db.from("load_document_list").select("id").eq("organization_id", A), 0);
+      denied(await u.memberA.db.from("load_documents").update({ review_status: "accepted" }).eq("id", docId));
     });
     await check("owner B cannot review A's document (not_found as room A or B)", async () => {
       docRefused(await docReview(ctx, u.ownerB.db, docId, "accepted"), "not_found");

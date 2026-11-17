@@ -157,6 +157,8 @@ const ROOM_FUNCTIONS = new Set<string>([
   "search_load_places",
   "load_places_by_id",
   "load_filter_customers",
+  // ── 0027: the loads right of a load's dispatcher or sales rep (decision 13) ──
+  "member_has_loads_access",
   // ── Phase 3 Task 1 ──
   "set_room_secret",
   "get_room_secret",

@@ -18,7 +18,7 @@ import { parseLoadForm, rowIndexes } from "@/lib/loads/form";
 import { estimateEmptyMiles, estimateLoadedMiles } from "@/lib/loads/miles";
 import { BILLING_STATUSES, defaultEquipment, MAX_STOPS } from "@/lib/loads/model";
 import { getLoadFormOptions, getPlacesById } from "@/lib/loads/queries";
-import { isIsoInstant, validateStopEdit } from "@/lib/loads/status-machine";
+import { isIsoInstant, parseTooFast, validateStopEdit } from "@/lib/loads/status-machine";
 import type { LoadFormOptions, PlaceOption } from "@/lib/loads/types";
 import { afterActionHref } from "@/lib/loads/urls";
 import type { LoadInput } from "@/lib/loads/validate";
@@ -407,9 +407,16 @@ export async function advanceLoad(_prev: FormState, form: FormData): Promise<For
     at = utc;
   }
 
-  const { data, error } = await supabase.rpc("advance_load", { p_org: organizationId, p_load_id: t.id, p_expected_updated_at: t.updatedAt, p_at: at });
+  // Decision 12: the person confirmed the time of a step the database found too fast.
+  const confirmed = form.get("confirm_time") === "1";
+  const { data, error } = await supabase.rpc("advance_load", { p_org: organizationId, p_load_id: t.id, p_expected_updated_at: t.updatedAt, p_at: at, p_confirmed: confirmed });
   if (error) {
     const code = loadErrorCode(error);
+    if (code === "step_too_fast") {
+      // Asked, not refused: the dialog says the minutes and miles (DETAIL) and offers now in the stop's zone.
+      const tooFast = parseTooFast(error.details);
+      return { fieldErrors: { at_local: code }, values: { ...values, too_fast: tooFast ? `${tooFast.minutes};${tooFast.miles};${tooFast.previous}` : "", at_zone: cur.current_stop_tz ?? s.timezone } };
+    }
     if (code !== null && TIME_CODES.has(code)) {
       // time_before_previous names its limit (the reference, DETAIL): the dialog says it in the field's zone (A1-1).
       const limit = code === "time_before_previous" && isIsoInstant(error.details) ? error.details : null;

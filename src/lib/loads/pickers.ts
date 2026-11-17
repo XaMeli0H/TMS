@@ -9,7 +9,7 @@ import { TRUCK_STATUSES } from "@/lib/trucks/model";
 import type { LoadRef } from "@/types/database";
 import { LOAD_STATUSES } from "./model";
 import { paperInSentence } from "@/lib/safety/model"; // Safety (Phase 7)
-import { driverRefusal, placeRefusal, unitRefusal, type AssignRefusal, type Refusal } from "./assign-rules";
+import { BLOCKING_UNIT_STATUSES, driverRefusal, placeRefusal, unitRefusal, unitWarning, type AssignRefusal, type Refusal } from "./assign-rules";
 import type { LoadFormOptions, PlaceOption } from "./types";
 
 /** At most this many options in a picker list (the search functions return 20 too). */
@@ -198,27 +198,41 @@ export function driverOption(d: Omit<LoadFormOptions["drivers"][number], "status
 
 /**
  * A truck or trailer: unit number (with a non-active status, expired papers
- * and the other load it is on), the driver who holds it as detail. Truck and
- * trailer statuses share their labels. Not choosable when an annual
- * inspection or registration has expired (unitRefusal), except `keep`.
+ * and the other load it is on), the driver who holds it as detail. Not
+ * choosable when the server would refuse it (unitRefusal of `kind`: a status
+ * that keeps it off the road, decision 11, or an expired annual inspection or
+ * registration), except `keep`; the reason is said once, under it. A unit that
+ * may be chosen but is on hold, in repair or needs repair carries `warning`
+ * (unitWarning) in the warn tone, and those facts leave the label (said once).
+ * `kind` defaults to what the status says (truck and trailer statuses share
+ * their labels).
  */
-export function unitOption(u: { id: string; unit_number: string; holder_name: string | null; status?: string; expired?: string[]; busy?: LoadRef[]; in_repair?: boolean }, keep?: string | null): ComboOption {
+export function unitOption(
+  u: { id: string; unit_number: string; holder_name: string | null; status?: string; expired?: string[]; busy?: LoadRef[]; in_repair?: boolean; repair_problem?: string | null },
+  keep?: string | null,
+  kind?: "truck" | "trailer",
+): ComboOption {
   const s = statusOf(u);
-  const r = blocking(u.id, unitRefusal(u), keep);
-  // "Needs repair" beside an open repair is the same fact: "in repair" alone says it (QA ops).
-  const repairSaid = u.in_repair === true && s === "needs_repair";
+  const k = kind ?? (s !== null && TRUCK_STATUSES.some((o) => o.value === s) ? "truck" : "trailer");
+  const r = blocking(u.id, unitRefusal(u, k), keep);
+  const warning = r === null ? unitWarning(u, k) : null;
+  // A status the reason or the warning already says is not repeated in the label.
+  const statusSaid = (r !== null && Object.values(BLOCKING_UNIT_STATUSES[k]).includes(r.code)) || (warning !== null && (s === "on_hold" || s === "needs_repair"))
+    // "Needs repair" beside an open repair is the same fact: "in repair" alone says it (QA ops).
+    || (u.in_repair === true && s === "needs_repair");
   const base = marked(
     u.unit_number,
-    repairSaid ? null : statusNote(s !== null && TRUCK_STATUSES.some((o) => o.value === s) ? "truck" : "trailer", s),
+    statusSaid ? null : statusNote(k, s),
     // The refused paper is said once, in the reason under the unit.
     expiredNote(u.expired, refusedPaper(r)),
     complianceExpiredNote(field(u, "compliance_expired")) /* Safety */,
     busyNote(u.busy),
   );
-  // Maintenance (Phase 8): an open repair (load_form_options' in_repair) is marked last: "1036 · in repair".
-  const label = u.in_repair === true ? marked(base, "in repair") : base;
+  // Maintenance (Phase 8): an open repair is said by the warning; a blocked unit keeps the mark last: "1036 · in repair".
+  const label = u.in_repair === true && warning === null ? marked(base, "in repair") : base;
   const blocked = blockedText(r, "assign");
-  return u.holder_name ? { value: u.id, label, detail: u.holder_name, ...blocked } : { value: u.id, label, ...blocked };
+  const warned = warning === null ? {} : { tone: "warn" as const, warning };
+  return u.holder_name ? { value: u.id, label, detail: u.holder_name, ...blocked, ...warned } : { value: u.id, label, ...blocked, ...warned };
 }
 
 // ── Empty room (fix wave W2, item 4) ──

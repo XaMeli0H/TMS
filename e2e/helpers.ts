@@ -426,3 +426,20 @@ export async function enterRoomAsPlatformAdmin(page: Page, name: string): Promis
   await expect(page.getByText("Platform admin view")).toBeVisible();
   await expect(page.locator('summary[aria-label^="Account: "]')).toHaveAttribute("aria-label", `Account: ${USERS.platform.name} · ${name}`);
 }
+
+/**
+ * Presses a one-click status step and waits for its history line (decision 12,
+ * 2026-11-17): a step the database finds too fast for its leg asks "Confirm the
+ * time" first; this saves it with the time the question offers (now). Returns
+ * whether it was asked.
+ */
+export async function pressStep(page: Page, button: Locator, history: Locator): Promise<boolean> {
+  const before = await history.count();
+  await button.click();
+  const ask = page.getByRole("dialog", { name: "Confirm the time" });
+  await expect(history.nth(before).or(ask)).toBeVisible();
+  const asked = await ask.isVisible();
+  if (asked) await ask.getByRole("button", { name: "Save with this time" }).click();
+  await expect(history).toHaveCount(before + 1);
+  return asked;
+}

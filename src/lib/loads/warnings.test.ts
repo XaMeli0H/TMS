@@ -246,13 +246,16 @@ describe("loadWarnings: open repairs", () => {
   it("one line per unit with an open repair, after the units' own lines and before the busy lines", () => {
     const on16 = { id: "L-16", load_number: "2611-00016", status: "loaded" as const };
     const w = loadWarnings(crewed({ truck_status: "needs_repair", truck_open_repair: repair("Air leak at the left brake chamber"), trailer_open_repair: repair("Door seal torn", "reported"), truck_other_loads: [on16] }), TODAY, TZ);
+    // Decision 11: "needs repair" beside the open repair is one fact: the repair's line alone.
     expect(w.map((x) => x.text)).toEqual([
-      "Truck 1034: status needs repair",
       "Truck 1034 has an open repair: Air leak at the left brake chamber",
       "Trailer 27724 has an open repair: Door seal torn",
       "Truck 1034 is also on 2611-00016 (loaded)",
     ]);
-    expect(w[1].tone).toBe("warn");
+    expect(w[0].tone).toBe("warn");
+    // Without an open repair the status still says it; a truck on hold too.
+    expect(texts(crewed({ truck_status: "needs_repair" }))).toEqual(["Truck 1034: status needs repair"]);
+    expect(texts(crewed({ truck_status: "on_hold" }))).toEqual(["Truck 1034: status on hold"]);
   });
 
   it("quotes a long problem up to 80 characters; nothing without the unit or the repair", () => {

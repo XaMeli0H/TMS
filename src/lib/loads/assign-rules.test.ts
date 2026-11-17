@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { driverRefusal, expiredDriverPapers, expiredUnitPapers, isExpired, ownUnitBlocked, placeRefusal, unitRefusal } from "./assign-rules";
+import { driverRefusal, expiredDriverPapers, expiredUnitPapers, isExpired, ownUnitBlocked, placeRefusal, unitRefusal, unitWarning } from "./assign-rules";
 
 const TODAY = "2026-11-16";
 
@@ -79,5 +79,31 @@ describe("ownUnitBlocked (the driver's own truck or trailer)", () => {
     expect(ownUnitBlocked({ truck_id: "t2", trailer_id: "r2" }, { trucks, trailers })).toBeNull();
     expect(ownUnitBlocked({ truck_id: null, trailer_id: null }, { trucks, trailers })).toBeNull();
     expect(ownUnitBlocked({ truck_id: "x", trailer_id: "y" }, { trucks, trailers })).toBeNull();
+  });
+});
+
+describe("decision 11: unit statuses", () => {
+  it("a truck out of service or for sale, a trailer inactive or for sale, is refused before its papers", () => {
+    expect(unitRefusal({ status: "out_of_service", expired: ["inspection"] }, "truck")?.code).toBe("unit_out_of_service");
+    expect(unitRefusal({ status: "for_sale" }, "truck")).toEqual({ code: "unit_for_sale", reason: "for sale" });
+    expect(unitRefusal({ status: "inactive" }, "trailer")).toEqual({ code: "unit_inactive", reason: "inactive" });
+    expect(unitRefusal({ status: "for_sale" }, "trailer")?.code).toBe("unit_for_sale");
+  });
+  it("other statuses, an unknown or missing one never block", () => {
+    for (const status of ["active", "on_hold", "needs_repair", "inactive", "nonsense", null, undefined]) expect(unitRefusal({ status }, "truck"), String(status)).toBeNull();
+    for (const status of ["active", "needs_repair", "out_of_service", undefined]) expect(unitRefusal({ status }, "trailer"), String(status)).toBeNull();
+  });
+  it("the Planner names the unit and its status", () => {
+    expect(ownUnitBlocked({ truck_id: "t", trailer_id: "r" }, { trucks: [{ id: "t", unit_number: "1042", status: "out_of_service" }], trailers: [] })).toBe("Can't assign: truck 1042 out of service");
+    expect(ownUnitBlocked({ truck_id: null, trailer_id: "r" }, { trucks: [], trailers: [{ id: "r", unit_number: "27731", status: "inactive" }] })).toBe("Can't assign: trailer 27731 inactive");
+  });
+  it("warns about a truck on hold, an open repair (with its problem) or a needs-repair status", () => {
+    expect(unitWarning({ status: "on_hold" }, "truck")).toBe("On hold");
+    expect(unitWarning({ status: "on_hold" }, "trailer")).toBeNull();
+    expect(unitWarning({ status: "needs_repair" })).toBe("Needs repair");
+    expect(unitWarning({ status: "needs_repair", in_repair: true, repair_problem: "Air leak" })).toBe("In repair: Air leak");
+    expect(unitWarning({ status: "on_hold", in_repair: true }, "truck")).toBe("On hold · In repair");
+    expect(unitWarning({ in_repair: true, repair_problem: "x".repeat(80) })).toMatch(/^In repair: x{59}…$/);
+    expect(unitWarning({ status: "active" })).toBeNull();
   });
 });

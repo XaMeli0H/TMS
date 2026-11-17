@@ -12,6 +12,8 @@ import { FIELD_CLASS } from "./input";
  * One choice. `data` must be serialisable: options cross the server→client boundary.
  * `blocked`: the option is listed but cannot be chosen, and this is why ("Can't
  * assign: CDL expired"); it stays the value when it already is one.
+ * `warning`: the option may be chosen, but this is worth knowing ("On hold",
+ * "In repair: …"); shown under it in the warn tone (decision 11).
  */
 export interface ComboOption {
   value: string;
@@ -19,6 +21,7 @@ export interface ComboOption {
   detail?: string;
   tone?: "bad" | "warn";
   blocked?: string;
+  warning?: string;
   data?: unknown;
 }
 
@@ -580,7 +583,7 @@ function ComboControl(
                 {o.detail ? (
                   <span className={cx("block truncate text-secondary", o.tone === "bad" ? "text-bad" : o.tone === "warn" ? "text-warn" : "text-muted")}>{o.detail}</span>
                 ) : null}
-                {off ? <span className="block truncate text-secondary text-bad">{o.blocked}</span> : null}
+                {off ? <span className="block truncate text-secondary text-bad">{o.blocked}</span> : o.warning ? <span className="block truncate text-secondary text-warn">{o.warning}</span> : null}
               </span>
               {o.value === selected?.value ? <Icon name="check" className="shrink-0 text-muted" /> : null}
             </li>

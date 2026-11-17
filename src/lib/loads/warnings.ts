@@ -105,7 +105,8 @@ function crewWarnings(l: LoadListRow, today: string, deliveryDay: string | null,
   }
   if (l.truck_id !== null) {
     const name = `Truck ${l.truck_unit ?? ""}`.trim();
-    const note = statusNote("truck", l.truck_status);
+    // Decision 11: "needs repair" beside the open repair's own line is one fact, said once (that line).
+    const note = l.truck_status === "needs_repair" && l.truck_open_repair ? null : statusNote("truck", l.truck_status);
     out.push(note ? { tone: "warn", text: `${name}: status ${note}` } : null);
     out.push(paper(name, "annual inspection", l.truck_inspection_expires_on, today, deliveryDay, "warn", true));
     out.push(paper(name, "registration", l.truck_registration_expires_on, today, deliveryDay, "warn", true));
@@ -114,7 +115,7 @@ function crewWarnings(l: LoadListRow, today: string, deliveryDay: string | null,
   }
   if (l.trailer_id !== null) {
     const name = `Trailer ${l.trailer_unit ?? ""}`.trim();
-    const note = statusNote("trailer", l.trailer_status);
+    const note = l.trailer_status === "needs_repair" && l.trailer_open_repair ? null : statusNote("trailer", l.trailer_status);
     out.push(note ? { tone: "warn", text: `${name}: status ${note}` } : null);
     out.push(paper(name, "annual inspection", l.trailer_inspection_expires_on, today, deliveryDay, "warn", true));
     out.push(paper(name, "registration", l.trailer_registration_expires_on, today, deliveryDay, "warn", true));

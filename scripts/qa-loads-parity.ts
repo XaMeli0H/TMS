@@ -13,6 +13,11 @@
 // (papers.ts papersMissing in createInvoiceProblem against
 // invoice_papers_missing_row inside invoice_create), with a scenario that
 // lacks each paper in turn.
+// Decisions 2026-11-17 (migration 0027): an arrival too fast for its leg
+// (tooFastStep against advance_load step 4b, refused without p_confirmed and
+// marked in its event with it), and the unit statuses that keep a truck or
+// trailer off a new load (unitRefusal against sync_load_assignment, through
+// assign_load, for every status of each kind).
 //
 // Runs against the LOCAL stack only (part of `npm run qa:rls`), in a throwaway
 // room it deletes afterwards. Prints one line per difference and a summary.
@@ -26,9 +31,12 @@ import { buildInvoiceSnapshot, type SnapshotInput } from "../src/lib/accounting/
 import { podState } from "../src/lib/documents/pod";
 import { todayIn } from "../src/lib/format/datetime";
 import { canChangeBilling } from "../src/lib/loads/billing";
+import { unitRefusal } from "../src/lib/loads/assign-rules";
 import {
-  advance, canCancel, crewProblem, type CrewState, type MachineLoad, type StatusEvent, statusEntry, stepBack, stepReference, TRIP_STATUSES, validateStopEdit,
+  advance, canCancel, crewProblem, type CrewState, type LegPlace, type MachineLoad, type StatusEvent, statusEntry, stepBack, stepReference, tooFastStep, TRIP_STATUSES, validateStopEdit,
 } from "../src/lib/loads/status-machine";
+import { TRAILER_STATUSES } from "../src/lib/trailers/model";
+import { TRUCK_STATUSES } from "../src/lib/trucks/model";
 import type { BillingStatus, ChargeKind, LoadStatus, PodState, StopType } from "../src/types/database";
 
 process.loadEnvFile(".env.local");
@@ -150,8 +158,15 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
     return { driver_status: d?.status ?? null, driver_archived_at: d?.archived_at ?? null, truck_archived_at: t?.archived_at ?? null, trailer_archived_at: r?.archived_at ?? null };
   };
   const crewOf = async (id: string) => crewProblem(await crewStateOf(id));
+  /** The places of the load's stops in order, as tooFastStep reads them (decision 12). */
+  const placesOf = async (id: string): Promise<LegPlace[]> => {
+    const rows = must(await svc.from("load_stops").select("sequence, places(lat, lng, name)").eq("load_id", id).order("sequence"), "read places") as unknown as
+      { sequence: number; places: { lat: number | string | null; lng: number | string | null; name: string } }[];
+    const num = (v: number | string | null) => (v === null ? null : Number(v));
+    return rows.map((r) => ({ lat: num(r.places.lat), lng: num(r.places.lng), name: r.places.name }));
+  };
   /** The TypeScript outcome of advancing `before` at `at`: advance's code or state, then the crew's problem; a malformed time is invalid_input (SQL) / RangeError (TS). */
-  const tsAdvance = async (id: string, before: MachineLoad, at: string, now: string) => {
+  const tsAdvance = async (id: string, before: MachineLoad, at: string, now: string, confirmed = false) => {
     let r: ReturnType<typeof advance>;
     try {
       r = advance(before, at, now);
@@ -162,16 +177,19 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
     if (!r.ok) return { code: r.code as string | null, state: before, stamp: null, stopId: null };
     const crew = await crewOf(id);
     if (crew) return { code: crew as string | null, state: before, stamp: null, stopId: null };
+    // Decision 12: after the crew, an arrival too fast for its leg, unless confirmed (step 4b).
+    const stored = r.step.stamp === null ? null : (r.load.stops.find((x) => x.id === r.step.stopId)?.[r.step.stamp] ?? null);
+    if (!confirmed && stored !== null && tooFastStep(before, r.step, stored, await placesOf(id)) !== null) return { code: "step_too_fast" as string | null, state: before, stamp: null, stopId: null };
     return { code: null, state: r.load, stamp: r.step.stamp as string | null, stopId: r.step.stopId };
   };
-  const stepForward = async (label: string, id: string, at: string | null) => {
+  const stepForward = async (label: string, id: string, at: string | null, confirmed = false) => {
     const before = await read(id);
     const jsBefore = Date.now();
     const now = new Date(jsBefore).toISOString();
     const m = machine(before);
-    let want = await tsAdvance(id, m, at ?? now, now);
+    let want = await tsAdvance(id, m, at ?? now, now, confirmed);
     const limit = stepReference(m);
-    const res = (await db.rpc("advance_load", { p_org: org, p_load_id: id, p_expected_updated_at: before.load.updated_at, p_at: at })) as Res;
+    const res = (await db.rpc("advance_load", { p_org: org, p_load_id: id, p_expected_updated_at: before.load.updated_at, p_at: at, p_confirmed: confirmed })) as Res;
     const jsAfter = Date.now();
     const after = await read(id);
     // A step at "now", or at a time ahead of the clock (stored as now), takes the
@@ -186,7 +204,7 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
         comparisons++;
         const t = Date.parse(dbAt);
         if (at !== null && (t < jsBefore - 2_000 || t > jsAfter + 2_000)) differences.push(`${label}: a time ahead was stored as ${dbAt}, not the clock of the call`);
-        want = await tsAdvance(id, m, at ?? new Date(t).toISOString(), new Date(t).toISOString());
+        want = await tsAdvance(id, m, at ?? new Date(t).toISOString(), new Date(t).toISOString(), confirmed);
       }
     }
     compare(label, { code: want.code, state: want.state, limit }, res, after);
@@ -305,6 +323,60 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
   reaches("after the fact: step back to en route", await stepBackward("after the fact: step back to en route", late), true);
   reaches("after the fact: step back to assigned", await stepBackward("after the fact: step back to assigned", late), true);
   reaches("after the fact: start again twelve days back (assigned is no floor)", await stepForward("after the fact: start again twelve days back (assigned is no floor)", late, iso(T - 12 * 24 * 60 * MIN)), true);
+
+  // 2f (decision 12, migration 0027). An arrival too fast for its leg: Chicago to Dallas (about 800
+  // straight-line miles, 640 minutes at 75 mph), a short leg (Chicago to Joliet, under 50 miles), and
+  // the same leg confirmed; the confirmed step's event says time_confirmed.
+  scenarios++;
+  {
+    const coords = async (name: string, lat: number, lng: number) =>
+      (must(await svc.from("places").insert({ organization_id: org, name, address_line1: "1 Dock Rd", city: "Gary", state: "IN", timezone: "America/Chicago", lat, lng }).select("id").single(), "place") as { id: string }).id;
+    const chi = await coords("Parity Chicago", 41.8781, -87.6298);
+    const dal = await coords("Parity Dallas", 32.7767, -96.797);
+    const jol = await coords("Parity Joliet", 41.525, -88.0817);
+    const T0 = floorMinute(Date.now() - 20 * 60 * MIN);
+    const toDeparture = async (label: string, stops: { type: StopType; place: string }[]) => {
+      const id = await newLoad(stops);
+      for (let i = 0; i < 4; i++) reaches(`${label}: step ${i + 1}`, await stepForward(`${label}: step ${i + 1}`, id, iso(T0 + i * MIN)), true);
+      return id;
+    };
+    const far = await toDeparture("too fast", [{ type: "pickup", place: chi }, { type: "delivery", place: dal }]);
+    reaches("too fast: arrived an hour after the departure (asked)", await stepForward("too fast: arrived an hour after the departure (asked)", far, iso(T0 + 63 * MIN)), false);
+    reaches("too fast: arrived 600 minutes after (asked)", await stepForward("too fast: arrived 600 minutes after (asked)", far, iso(T0 + 603 * MIN)), false);
+    reaches("too fast: the same, confirmed", await stepForward("too fast: the same, confirmed", far, iso(T0 + 603 * MIN), true), true);
+    {
+      comparisons++;
+      const e = must(await svc.from("load_status_events").select("to_status, time_confirmed").eq("load_id", far), "events") as { to_status: string; time_confirmed: boolean | null }[];
+      if (!e.some((x) => x.to_status === "at_receiver" && x.time_confirmed === true) || e.some((x) => x.to_status !== "at_receiver" && x.time_confirmed !== null)) differences.push(`too fast: events ${JSON.stringify(e)}`);
+    }
+    const slow = await toDeparture("long enough", [{ type: "pickup", place: chi }, { type: "delivery", place: dal }]);
+    reaches("long enough: arrived 700 minutes after (not asked)", await stepForward("long enough: arrived 700 minutes after (not asked)", slow, iso(T0 + 703 * MIN)), true);
+    const near = await toDeparture("short leg", [{ type: "pickup", place: chi }, { type: "delivery", place: jol }]);
+    reaches("short leg: arrived a minute after (never asked)", await stepForward("short leg: arrived a minute after (never asked)", near, iso(T0 + 4 * MIN)), true);
+    const blank = await toDeparture("no coordinates", [{ type: "pickup", place: chi }, { type: "delivery", place: fx.d[0] }]);
+    reaches("no coordinates: arrived a minute after (never asked)", await stepForward("no coordinates: arrived a minute after (never asked)", blank, iso(T0 + 4 * MIN)), true);
+  }
+
+  // 2g (decision 11, migration 0027). Every status of a truck and of a trailer, newly put on a load
+  // through assign_load: the database's refusal against unitRefusal of its kind.
+  scenarios++;
+  for (const kind of ["truck", "trailer"] as const) {
+    for (const { value: status } of kind === "truck" ? TRUCK_STATUSES : TRAILER_STATUSES) {
+      const T = kind === "truck" ? "trucks" : "trailers";
+      const unit = (must(await svc.from(T).insert({ organization_id: org, unit_number: `PAR-S-${randomBytes(3).toString("hex").toUpperCase()}`, status }).select("id").single(), T) as { id: string }).id;
+      const id = await newLoad(PD, false);
+      const l = await read(id);
+      const res = (await db.rpc("assign_load", {
+        p_org: org, p_load_id: id, p_expected_updated_at: l.load.updated_at, p_driver_id: fx.driver,
+        p_truck_id: kind === "truck" ? unit : fx.truck, p_trailer_id: kind === "trailer" ? unit : null,
+      })) as Res;
+      comparisons++;
+      const want = unitRefusal({ status }, kind)?.code ?? null;
+      const got = res.error ? res.error.message : null;
+      if (got !== want) differences.push(`${kind} ${status}: TypeScript says ${want ?? "ok"}, SQL says ${got ?? "ok"}`);
+      if (got !== null && res.error?.details !== `${kind}_id`) differences.push(`${kind} ${status}: DETAIL ${res.error?.details}, want ${kind}_id`);
+    }
+  }
 
   // 2c (fix round 1, F5). The crew's problem after the machine's checks.
   const crewLoad = async (trailer: boolean) => {

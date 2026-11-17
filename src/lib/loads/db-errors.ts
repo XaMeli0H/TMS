@@ -38,7 +38,13 @@ export type LoadErrorCode =
   | "driver_medical_card_expired"
   | "unit_inspection_expired"
   | "unit_registration_expired"
-  | "place_banned";
+  | "place_banned"
+  // Decision 11 (0027): a truck out of service or for sale, a trailer inactive or for sale.
+  | "unit_out_of_service"
+  | "unit_for_sale"
+  | "unit_inactive"
+  // Decision 12 (0027): an arrival faster than the leg allows, not confirmed.
+  | "step_too_fast";
 
 const RAISED: ReadonlySet<string> = new Set<LoadErrorCode>([
   "stale_record", "not_found", "forbidden", "load_cancelled", "stop_locked", "stops_invalid", "charges_locked", "crew_required",
@@ -46,6 +52,7 @@ const RAISED: ReadonlySet<string> = new Set<LoadErrorCode>([
   "not_delivered", "invalid_transition", "invalid_money", "time_in_future", "time_before_previous", "time_too_old", "invalid_choice", "invalid_input",
   "pod_required", "invoice_required",
   "driver_not_active", "driver_cdl_expired", "driver_medical_card_expired", "unit_inspection_expired", "unit_registration_expired", "place_banned",
+  "unit_out_of_service", "unit_for_sale", "unit_inactive", "step_too_fast",
 ]);
 
 export function loadErrorCode(err: { code?: string; message: string }): LoadErrorCode | null {
