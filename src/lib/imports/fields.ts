@@ -33,6 +33,8 @@ export interface ImportField {
   synonyms: readonly string[];
   /** Column width in the downloaded file, in characters. */
   width?: number;
+  /** A number field's example in its error sentence ("Enter a whole number, for example 53."); else the message's own. */
+  example?: string;
 }
 
 /** A field's value as the form reads it ("" when empty). */
@@ -181,7 +183,7 @@ const TRAILERS: SectionDef = {
     { key: "make", label: TRAILER_FIELDS.make.label, kind: "text", synonyms: ["Manufacturer"], width: 14 },
     { key: "year", label: TRAILER_FIELDS.year.label, kind: "int", synonyms: ["Model year", "Yr"], width: 8 },
     ...plateFields,
-    { key: "length_ft", label: "Length (ft)", kind: "int", synonyms: ["Length", "Length ft", "Size", "Feet"], width: 11 },
+    { key: "length_ft", label: "Length (ft)", kind: "int", synonyms: ["Length", "Length ft", "Size", "Feet"], width: 11, example: "48" },
     ...unitDates,
     CORE.notes,
   ],
@@ -276,10 +278,10 @@ const PLACES: SectionDef = {
     { key: "city", label: PLACE_FIELDS.city.label, kind: "text", synonyms: ["Town"], width: 14 },
     { key: "state", label: PLACE_FIELDS.state.label, kind: "state", synonyms: ["St", "Province"], width: 8 },
     { key: "zip", label: PLACE_FIELDS.zip.label, kind: "zip", synonyms: ["ZIP code", "Zipcode", "Postal code", "Postcode"], width: 10 },
-    { key: "lat", label: PLACE_FIELDS.lat.label, kind: "decimal", synonyms: ["Lat"], width: 11 },
-    { key: "lng", label: PLACE_FIELDS.lng.label, kind: "decimal", synonyms: ["Lng", "Lon", "Long"], width: 11 },
+    { key: "lat", label: PLACE_FIELDS.lat.label, kind: "decimal", synonyms: ["Lat"], width: 11, example: "41.8781" },
+    { key: "lng", label: PLACE_FIELDS.lng.label, kind: "decimal", synonyms: ["Lng", "Lon", "Long"], width: 11, example: "-87.6298" },
     { key: "timezone", label: PLACE_FIELDS.timezone.label, kind: "enum", options: US_TIMEZONES, synonyms: ["Timezone", "TZ"], width: 11 },
-    { key: "geofence_radius_m", label: "Geofence radius (m)", kind: "int", synonyms: ["Geofence radius", "Geofence", "Radius", "Geofence meters"], width: 12 },
+    { key: "geofence_radius_m", label: "Geofence radius (m)", kind: "int", synonyms: ["Geofence radius", "Geofence", "Radius", "Geofence meters"], width: 12, example: "300" },
     { key: "is_banned", label: PLACE_FIELDS.is_banned.label, kind: "bool", synonyms: ["Is banned", "Blocked", "Do not use"], width: 9 },
     { key: "overnight_parking", label: PLACE_FIELDS.overnight_parking.label, kind: "enum", options: OVERNIGHT_PARKING, synonyms: ["Parking", "Overnight"], width: 12 },
     { key: "tags", label: PLACE_FIELDS.tags.label, kind: "tags", synonyms: ["Tag list", "Labels"], width: 18 },

@@ -29,6 +29,11 @@ describe("cellErrorMessage", () => {
     expect(cellErrorMessage("customers", "payment_terms_days", "invalid")).toBe("Use a number of days from 0 to 180, for example Net 30, or Due on receipt.");
     expect(cellErrorMessage("trucks", "vin", "invalid_vin")).not.toMatch(/Check this value/);
     expect(cellErrorMessage("drivers", "cdl_expires_on", "import_two_digit_year")).toBe("Use a 4-digit year, for example 01/15/2031.");
+    // A number field that got no number: a sentence with an example, never the general "Check this value.".
+    expect(cellErrorMessage("trucks", "year", "import_not_whole_number")).toBe("Enter a whole number, for example 2021.");
+    expect(cellErrorMessage("trailers", "length_ft", "import_not_whole_number")).toBe("Enter a whole number, for example 48.");
+    expect(cellErrorMessage("places", "lat", "import_not_number")).toBe("Enter a number, for example 41.8781.");
+    expect(cellErrorMessage("places", "geofence_radius_m", "import_not_whole_number")).toBe("Enter a whole number, for example 300.");
   });
 
   it("the note of a new row kept apart from another of the same name", () => {
