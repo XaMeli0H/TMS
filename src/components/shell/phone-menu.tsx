@@ -13,7 +13,7 @@ import { RoomSwitcher, type RoomChoice } from "./room-switcher";
 import { ThemeToggle } from "./theme-toggle";
 
 const CARD = "flex flex-col overflow-hidden rounded-panel border border-line bg-raised";
-const LIST = `${CARD} divide-y divide-line2`;
+const LIST = `${CARD} divide-y divide-line`;
 const ROW = "flex min-h-12 w-full items-center gap-3 border-0 bg-transparent px-4 text-left text-[15px] text-text active:bg-hover hover:bg-hover";
 const LABEL = "px-1 pb-1.5 text-label uppercase tracking-[.06em] text-muted";
 
