@@ -80,10 +80,11 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  // Not run for Next internals (/_next/*) and the top-level public files.
+  // Not run for Next internals (/_next/*), the top-level public files and the app icons
+  // (public/icons/: the manifest's icons are fetched without the session cookie).
   // Everything else, including any file-looking path such as /loads/x.png or
   // /reports/export.txt, goes through the session check.
   matcher: [
-    "/((?!_next/|favicon\\.ico$|robots\\.txt$|sitemap\\.xml$|manifest\\.webmanifest$|icon\\.png$|icon\\.svg$|apple-icon\\.png$).*)",
+    "/((?!_next/|icons/|favicon\\.ico$|robots\\.txt$|sitemap\\.xml$|manifest\\.webmanifest$|icon\\.png$|icon\\.svg$|apple-icon\\.png$).*)",
   ],
 };

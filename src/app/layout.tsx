@@ -1,6 +1,7 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { cookies } from "next/headers";
 import { unstable_rethrow } from "next/navigation";
+import { PwaRuntime, THEME_COLOR_SCRIPT } from "@/components/pwa/pwa-runtime";
 import { COOKIE } from "@/lib/auth/cookies";
 import { getSessionContext } from "@/lib/auth/session";
 import { htmlThemeAttr, parseThemeChoice } from "@/lib/theme/theme";
@@ -8,6 +9,28 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "TMS",
+  // The installed app (docs/mobile.md): the manifest is src/app/manifest.ts; the icons are drawn in public/icons/icon.svg.
+  applicationName: "TMS",
+  appleWebApp: { capable: true, title: "TMS", statusBarStyle: "default" },
+  icons: {
+    icon: [
+      { url: "/icons/icon.svg?v=1", type: "image/svg+xml" },
+      { url: "/icons/favicon-32.png?v=1", sizes: "32x32", type: "image/png" },
+    ],
+    apple: [{ url: "/icons/apple-touch-icon.png?v=1", sizes: "180x180", type: "image/png" }],
+  },
+  formatDetection: { telephone: false, email: false, address: false },
+};
+
+/**
+ * Phones (docs/mobile.md): the page may draw under the notch and the home indicator (viewport-fit=cover),
+ * and the shell keeps its controls inside the safe area. Zoom stays allowed. theme-color is set from the
+ * shown theme's --bg by THEME_COLOR_SCRIPT and PwaRuntime, so no colour is written here.
+ */
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
 };
 
 /**
@@ -29,7 +52,12 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   }
   return (
     <html lang="en" data-theme={htmlThemeAttr(parseThemeChoice(profileTheme ?? cookieTheme))}>
-      <body>{children}</body>
+      <body>
+        {/* Before the first paint: the status bar takes the page colour of the theme being shown. */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_COLOR_SCRIPT }} />
+        <PwaRuntime />
+        {children}
+      </body>
     </html>
   );
 }
