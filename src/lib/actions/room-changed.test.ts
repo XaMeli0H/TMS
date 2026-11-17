@@ -43,6 +43,8 @@ vi.mock("@/lib/auth/guards", () => ({
   }),
 }));
 vi.mock("@/lib/audit/log", () => ({ recordAuditEvent: (e: unknown) => audit(e) }));
+// One live room: email not set up does not refuse the room admin here (0029, linksNeedEmail).
+vi.mock("@/lib/platform/room-invitations", async (importOriginal) => ({ ...(await importOriginal<object>()), liveRoomCount: async () => 1 }));
 vi.mock("@/lib/platform/invites", () => ({ inviteToRoom: (...a: unknown[]) => inviteToRoom(...a), issueLinkForMember: (...a: unknown[]) => issueLinkForMember(...a) }));
 vi.mock("@/lib/masterdata/mutate", () => ({
   insertRecord: (...a: unknown[]) => insertRecord(...(a as [])),

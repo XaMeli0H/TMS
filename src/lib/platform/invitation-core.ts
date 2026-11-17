@@ -44,19 +44,29 @@ const PAGE = 1000;
 /**
  * The database does not have 0026 yet (the app was deployed first, or the
  * migration failed): PostgREST's "function / table not found" and Postgres'
- * "undefined" codes. The paths real people use then carry on as before 0026
- * (review round 3, M3): no invitation behind a link, no pending rows on the
- * team screen. Logged once per process, as a code.
+ * "undefined" codes, and only when the error names one of 0026's own objects
+ * (its table, its functions, the delivery columns it added to invite_claims).
+ * Any other error, an unrelated undefined column included, is an error (0029,
+ * review C5): a check that reads 0026 must never pass on a broken query. The
+ * paths real people use then carry on as before 0026 (review round 3, M3): no
+ * invitation behind a link, no pending rows on the team screen. Logged once
+ * per process, as a code.
  */
-export function missingSchema(error: { code?: string } | null | undefined): boolean {
+export function missingSchema(error: { code?: string; message?: string; details?: string | null; hint?: string | null } | null | undefined): boolean {
   const code = error?.code ?? "";
-  if (!["PGRST202", "PGRST205", "42P01", "42883", "42703"].includes(code)) return false;
+  const text = [error?.message, error?.details, error?.hint].filter((x): x is string => typeof x === "string").join(" ");
+  const named = code === "42703" ? SCHEMA_0026_COLUMNS.test(text) : ["PGRST202", "PGRST205", "42P01", "42883"].includes(code) && SCHEMA_0026_OBJECTS.test(text);
+  if (!named) return false;
   if (!warnedMissing) {
     warnedMissing = true;
     console.warn("[invitations] schema_0026_missing");
   }
   return true;
 }
+/** 0026's table and functions, as PostgREST and Postgres name them in a not-found error. */
+const SCHEMA_0026_OBJECTS = /\b(room_invitations|room_invitation_(?:create|link|by_link|accept|decline|update|touch|bind_new)|room_live_owner_count|invite_link_grant_holds)\b/;
+/** The columns 0026 added to an older table (invite_claims): an undefined-column error is 0026's only for these. */
+const SCHEMA_0026_COLUMNS = /\bdelivery_(?:state|at)\b/;
 let warnedMissing = false;
 
 function fail(where: string, detail: unknown): never {
@@ -65,7 +75,7 @@ function fail(where: string, detail: unknown): never {
 }
 
 /** The codes the 0026 functions raise by name. */
-const SQL_CODES = ["already_member", "forbidden", "not_found", "stale_record", "owner_only", "last_owner", "invalid_input"];
+const SQL_CODES = ["already_member", "forbidden", "not_found", "stale_record", "owner_only", "last_owner", "invalid_input", "invite_daily_cap", "link_daily_cap"];
 
 function sqlCode(message: string): string | undefined {
   return SQL_CODES.find((c) => message.includes(c));
@@ -84,7 +94,7 @@ export type NewInvitation = {
   inviterName: string;
 };
 
-/** Records the invitation (room_invitation_create). Throws ActionError: already_member, forbidden, invalid_input, invite_failed. */
+/** Records the invitation (room_invitation_create). Throws ActionError: already_member, forbidden, invalid_input, owner_only, invite_daily_cap (0029), invite_failed. */
 export async function createInvitation(svc: Svc, n: NewInvitation): Promise<string> {
   const { data, error } = await svc.rpc("room_invitation_create", {
     p_org: n.organizationId,
@@ -99,7 +109,7 @@ export async function createInvitation(svc: Svc, n: NewInvitation): Promise<stri
   });
   if (error) {
     const code = sqlCode(error.message);
-    if (code === "already_member" || code === "forbidden" || code === "invalid_input" || code === "owner_only") throw new ActionError(code);
+    if (code === "already_member" || code === "forbidden" || code === "invalid_input" || code === "owner_only" || code === "invite_daily_cap") throw new ActionError(code);
     fail("create", error.message);
   }
   if (typeof data !== "string") fail("create", "no id");
@@ -186,6 +196,20 @@ export async function liveOwnerCount(svc: Svc, organizationId: string): Promise<
     throw new ActionError("save_failed");
   }
   return data;
+}
+
+/**
+ * The room's real owners: active owner members, no pending invitation of any
+ * kind (0029, guard_last_owner). A member's change is judged by this count; a
+ * pending owner row's own change by liveOwnerCount.
+ */
+export async function realOwnerCount(svc: Svc, organizationId: string): Promise<number> {
+  const r = await svc.from("organization_members").select("id", { count: "exact", head: true }).eq("organization_id", organizationId).eq("is_owner", true).eq("is_active", true);
+  if (r.error || r.count === null) {
+    console.error("[invitations] real owner count failed:", r.error?.message ?? "no count");
+    throw new ActionError("save_failed");
+  }
+  return r.count;
 }
 
 /**
@@ -316,12 +340,15 @@ export async function roomDeliveries(svc: Svc, organizationId: string): Promise<
  * Every link request of a pending row starts here, before anything else is
  * known: the room asked now (the last-owner rule counts an owner row for 7
  * days from this), and `by` now stands behind its grant (room_invitation_touch).
- * Throws ActionError: not_found (no active pending row), invite_failed.
+ * A room admin gets three requests a day per row, the invite counted (0029):
+ * counted from the room's own requests only, so the same for every kind of row.
+ * Throws ActionError: not_found (no active pending row), link_daily_cap, invite_failed.
  */
 export async function touchInvitation(svc: Svc, input: { organizationId: string; id: string; by: string }): Promise<void> {
   const { error } = await svc.rpc("room_invitation_touch", { p_org: input.organizationId, p_id: input.id, p_by: input.by });
   if (!error) return;
-  if (sqlCode(error.message) === "not_found") throw new ActionError("not_found");
+  const code = sqlCode(error.message);
+  if (code === "not_found" || code === "link_daily_cap") throw new ActionError(code);
   fail("touch", error.message);
 }
 

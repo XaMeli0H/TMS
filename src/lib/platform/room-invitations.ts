@@ -1,4 +1,5 @@
 import "server-only";
+import { ActionError } from "@/lib/actions/action-error";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { ModuleAccess } from "@/lib/rights/modules";
 import {
@@ -11,6 +12,7 @@ import {
   issueInvitationLink,
   listInvitations,
   liveOwnerCount,
+  realOwnerCount,
   updateInvitation,
   recordDelivery,
   roomDeliveries,
@@ -43,6 +45,11 @@ export async function roomInvitations(organizationId: string): Promise<Invitatio
 /** Live owners of the room, owner invitations not yet accepted included (the last-owner rule). */
 export async function roomLiveOwners(organizationId: string): Promise<number> {
   return liveOwnerCount(createAdminClient(), organizationId);
+}
+
+/** Real owners of the room: active owner members only (0029; the last-owner rule for a member's change). */
+export async function roomRealOwners(organizationId: string): Promise<number> {
+  return realOwnerCount(createAdminClient(), organizationId);
 }
 
 /** The full new state of an invitation, written only if it still has `expectedUpdatedAt`. */
@@ -99,6 +106,21 @@ let warnedEmailUnset = false;
  * is for one company at most: once per process, a code-only warning when a
  * second live room exists. Never throws.
  */
+/**
+ * Live (not archived) rooms on the platform: whether a room admin may be shown
+ * a link while email is not set up (linksNeedEmail, 0029 review C1). Throws
+ * ActionError("invite_failed") when it cannot be read: the refusal must not
+ * fail open.
+ */
+export async function liveRoomCount(): Promise<number> {
+  const { count, error } = await createAdminClient().from("organizations").select("id", { count: "exact", head: true }).is("archived_at", null);
+  if (error || count === null) {
+    console.error("[invites] live room count failed:", error?.message ?? "no count");
+    throw new ActionError("invite_failed");
+  }
+  return count;
+}
+
 export async function warnIfEmailUnsetWithManyRooms(emailReady: boolean): Promise<void> {
   if (emailReady || warnedEmailUnset) return;
   try {

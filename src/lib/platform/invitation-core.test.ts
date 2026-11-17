@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { INVITATION_DAILY_CAP, INVITATION_OPEN_CAP } from "@/lib/team/invitation-policy";
 import { LINK_MAX_AGE_S } from "@/lib/team/link-timing";
-import { acceptInvitation, createInvitation, declineInvitation, invitationByLink, issueInvitationLink, linkGrantHolds, listInvitations, liveOwnerCount, updateInvitation } from "./invitation-core";
+import { acceptInvitation, createInvitation, declineInvitation, invitationByLink, issueInvitationLink, linkGrantHolds, listInvitations, liveOwnerCount, missingSchema, updateInvitation } from "./invitation-core";
 
 const ROOM = "00000000-0000-4000-8000-0000000000aa";
 const ID = "00000000-0000-4000-8000-0000000000cc";
@@ -129,7 +129,7 @@ describe("M3: the app tolerates a database without 0026 (deployed before the mig
       return b;
     };
     const svc = {
-      from: (t: string) => (t === "room_invitations" ? chain({ data: null, error: { code: "PGRST205", message: "Could not find the table" } }) : chain({ count: 2, error: null })),
+      from: (t: string) => (t === "room_invitations" ? chain({ data: null, error: { code: "PGRST205", message: "Could not find the table 'public.room_invitations' in the schema cache" } }) : chain({ count: 2, error: null })),
       rpc: async () => ({ data: null, error: missingFn }),
     } as unknown as SupabaseClient;
     expect(await listInvitations(svc, ROOM)).toEqual([]);
@@ -139,5 +139,25 @@ describe("M3: the app tolerates a database without 0026 (deployed before the mig
   it("any other database error still fails", async () => {
     const svc = { rpc: async () => ({ data: null, error: { code: "57014", message: "canceling statement" } }) } as unknown as SupabaseClient;
     await expect(invitationByLink(svc, TOKEN)).rejects.toMatchObject({ code: "invite_failed" });
+  });
+
+  it("0029 (C5): only 0026's own objects count as missing; an unrelated undefined column or function is an error", () => {
+    expect(missingSchema({ code: "42703", message: "column invite_claims.delivery_state does not exist" })).toBe(true);
+    expect(missingSchema({ code: "42P01", message: 'relation "public.room_invitations" does not exist' })).toBe(true);
+    expect(missingSchema({ code: "42883", message: "function public.invite_link_grant_holds(text) does not exist" })).toBe(true);
+    expect(missingSchema({ code: "PGRST202", message: "Could not find the function public.room_invitation_touch(p_by, p_id, p_org) in the schema cache" })).toBe(true);
+    expect(missingSchema({ code: "42703", message: "column organization_members.nickname does not exist" })).toBe(false);
+    expect(missingSchema({ code: "42703", message: "column room_invitations.nickname does not exist" })).toBe(false);
+    expect(missingSchema({ code: "42883", message: "function public.something_else(uuid) does not exist" })).toBe(false);
+    expect(missingSchema({ code: "PGRST205", message: "Could not find the table 'public.other_table' in the schema cache" })).toBe(false);
+    expect(missingSchema({ code: "PGRST202" })).toBe(false);
+    expect(missingSchema(null)).toBe(false);
+  });
+
+  it("0029 (C5): the grant check does not fail open on an unrelated error", async () => {
+    for (const error of [{ code: "42703", message: "column c.nickname does not exist" }, { code: "42883", message: "function pg_catalog.foo() does not exist" }, { code: "57014", message: "canceling statement" }]) {
+      const svc = { rpc: async () => ({ data: null, error }) } as unknown as SupabaseClient;
+      await expect(linkGrantHolds(svc, TOKEN)).rejects.toMatchObject({ code: "invite_failed" });
+    }
   });
 });

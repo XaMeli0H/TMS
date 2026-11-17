@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { ActionError } from "@/lib/actions/action-error";
 import { recordAuditEvent } from "@/lib/audit/log";
+import { recordPlatformOnlyAuditEvent } from "@/lib/platform/audit";
 import { assertModule } from "@/lib/auth/guards";
 import { assertRoom, roomChanged } from "@/lib/auth/room";
 import type { OrgSessionContext } from "@/lib/auth/session";
@@ -20,9 +21,11 @@ import {
 } from "@/lib/platform/invites";
 import {
   changeRoomInvitation,
+  liveRoomCount,
   recordLinkDelivery,
   roomInvitation,
   roomLiveOwners,
+  roomRealOwners,
   touchRoomInvitation,
   warnIfEmailUnsetWithManyRooms,
   type DeliveryTarget,
@@ -36,8 +39,8 @@ import { cleanName, isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
 import { normalizeEmail, validateInvite } from "@/lib/team/invite";
 import { emailOutcome, linkForBrowser, type EmailOutcome } from "@/lib/team/email-note";
-import { atLeast, changeFloorMs, deliveryState, inviteSuccess, responseFloorMs, silentEmailOutcome } from "@/lib/team/invitation-policy";
-import { invitationNotice, inviteAuditPayload, linkAuditPayload, memberActiveAuditPayload, takeoverNotice } from "@/lib/team/invite-notice";
+import { atLeast, changeFloorMs, deliveryState, inviteSuccess, linksNeedEmail, linksWithoutEmailAllowed, responseFloorMs, silentEmailOutcome } from "@/lib/team/invitation-policy";
+import { invitationNotice, inviteAuditPayload, linkAuditPayload, memberActiveAuditPayload, takeoverAuditPayload, takeoverNotice } from "@/lib/team/invite-notice";
 import type { ActorKind } from "@/lib/team/invite-policy";
 import { canChangeMember, canInvite, canIssueLink, cleanTitle, keepOffModules, PLATFORM_ACTOR, type MemberRights } from "@/lib/team/rules";
 import type { OrganizationMember } from "@/types/database";
@@ -184,9 +187,26 @@ async function loadTarget(supabase: Supabase, organizationId: string, id: string
   return { source: "invitation", row: invitationAsMember(invitation), email: invitation.email, invitation };
 }
 
-/** Live owners of the room: active owner members and owner invitations not yet accepted, as the database's last-owner rule counts them. */
-async function activeOwners(organizationId: string): Promise<number> {
-  return roomLiveOwners(organizationId);
+/**
+ * The owners the last-owner rule counts for a change of this row (0029): for a
+ * member, the real owners (active owner members: guard_last_owner); for a
+ * pending row itself, those and the owner invitations not yet accepted
+ * (room_invitation_update), so a room whose only owner is still invited keeps
+ * that invitation. Neither count depends on what kind of account a pending
+ * row is for.
+ */
+async function activeOwners(organizationId: string, t: Target): Promise<number> {
+  return t.source === "member" ? roomRealOwners(organizationId) : roomLiveOwners(organizationId);
+}
+
+/**
+ * A room admin is shown links only while email is set up or this is the only
+ * live room (0029, review C1): otherwise invites and new links go by email, or
+ * through a platform admin. Throws ActionError("email_not_set_up").
+ */
+async function assertLinksAllowed(s: OrgSessionContext): Promise<void> {
+  if (s.isPlatformAdmin || emailConfigured() || linksWithoutEmailAllowed()) return;
+  if (linksNeedEmail({ platform: false, emailReady: false, allowWithoutEmail: false, liveRooms: await liveRoomCount() })) throw new ActionError("email_not_set_up");
 }
 
 /** A database refusal as an ActionError code: the guard triggers raise last_owner and owner_only by name. */
@@ -253,6 +273,12 @@ export async function inviteMember(_p: unknown, form: FormData): Promise<InviteR
   const isOwner = field(form, "is_owner") === "true";
   const allowed = canInvite(actorOf(s), { is_owner: isOwner, module_access: access });
   if (!allowed.ok) return { error: errorMessage(allowed.code) };
+  try {
+    await assertLinksAllowed(s);
+  } catch (e) {
+    if (e instanceof ActionError) return { error: errorMessage(e.code) };
+    throw e;
+  }
 
   const actor = { kind: actorKind(s), userId: s.userId };
   // Read only for a platform admin; a room admin who posts it by hand changes nothing.
@@ -316,6 +342,9 @@ export async function inviteMember(_p: unknown, form: FormData): Promise<InviteR
       // Other rooms are named only in the notice to the platform admin: their ids are not written where this room's admins read.
       payload: inviteAuditPayload(outcome, after),
     });
+    // A takeover reads as a creation in the room; its detail goes to the platform's own record (0029, review C2).
+    const takeover = takeoverAuditPayload(outcome);
+    if (takeover) await recordPlatformOnlyAuditEvent({ organizationId: s.organization.id, entityType: "member", entityId: outcome.memberId, action: "member.takeover", payload: takeover });
     // A note for a platform admin only (a takeover, or an invitation instead of one); a room admin gets none.
     const notice = takeoverNotice(outcome) ?? (actor.kind === "platform" && outcome.kind === "invited" ? invitationNotice(outcome.delivered) : undefined);
     return inviteSuccess({ memberId: outcome.memberId, link: linkForBrowser(outcome.inviteLink, mail), mail, notice });
@@ -358,7 +387,7 @@ export async function updateMember(_p: unknown, form: FormData): Promise<UpdateM
       const isOwner = ownerRaw === "true" ? true : ownerRaw === "false" ? false : target.is_owner;
       // A module switched off for the room keeps what the member holds (its row is disabled).
       const next = { is_owner: isOwner, is_active: target.is_active, module_access: keepOffModules(access, sanitizeModuleAccess(target.module_access), s.organization.enabled_modules) };
-      const verdict = canChangeMember(actorOf(s), target, next, await activeOwners(s.organization.id));
+      const verdict = canChangeMember(actorOf(s), target, next, await activeOwners(s.organization.id, t));
       if (!verdict.ok) return { error: errorMessage(verdict.code) };
 
       const change = diff(target, { ...next, title: title.value });
@@ -410,7 +439,7 @@ export async function setMemberActive(roomId: string, memberId: string, active: 
     if (target.is_active === active) return;
 
     const next = { is_owner: target.is_owner, is_active: active, module_access: target.module_access };
-    const verdict = canChangeMember(actorOf(s), target, next, await activeOwners(s.organization.id));
+    const verdict = canChangeMember(actorOf(s), target, next, await activeOwners(s.organization.id, t));
     if (!verdict.ok) throw new ActionError(verdict.code);
 
     let linkVoided = false;
@@ -438,6 +467,7 @@ export async function regenerateInviteLink(roomId: string, memberId: string): Pr
   const s = await assertModule("admin", "edit");
   assertRoom(s, roomId);
   if (!isUuid(memberId)) throw new ActionError("invalid_input");
+  await assertLinksAllowed(s);
   const supabase = await createClient();
   return atLeast(responseFloorMs(), async (): Promise<NewLinkResult> => {
     const t = await loadTarget(supabase, s.organization.id, memberId);

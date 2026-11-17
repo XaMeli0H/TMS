@@ -26,12 +26,15 @@ const emailConfigured = vi.fn(() => true);
 const recordAuditEvent = vi.fn(async (e: unknown) => void e);
 const recordLinkDelivery = vi.fn(async (e: unknown) => void e);
 let platform = false;
+let liveRooms = 1;
+const recordPlatformOnlyAuditEvent = vi.fn(async (e: unknown) => void e);
 
 const memberRow = { id: MEMBER, organization_id: ROOM, user_id: "u-new", is_owner: false, is_active: true, title: "Dispatcher", module_access: { loads: "view" }, created_at: V1, updated_at: V1 };
 const invitationRow = { id: INVITATION, organization_id: ROOM, user_id: "u-existing", kind: "existing", email: "lee@example.com", full_name: "Lee Typed", title: "Dispatcher", is_owner: false, is_active: true, module_access: { loads: "view" }, created_at: V1, updated_at: V1 };
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/audit/log", () => ({ recordAuditEvent: (e: unknown) => recordAuditEvent(e) }));
+vi.mock("@/lib/platform/audit", () => ({ recordPlatformOnlyAuditEvent: (e: unknown) => recordPlatformOnlyAuditEvent(e) }));
 vi.mock("@/lib/platform/invites", () => ({
   deactivateMember: (...a: unknown[]) => deactivateMember(...a),
   inviteToRoom: (...a: unknown[]) => inviteToRoom(...a),
@@ -43,6 +46,8 @@ vi.mock("@/lib/platform/invites", () => ({
 vi.mock("@/lib/platform/room-invitations", () => ({
   roomInvitation: (...a: unknown[]) => roomInvitation(...a),
   roomLiveOwners: async () => 2,
+  roomRealOwners: async () => 2,
+  liveRoomCount: async () => liveRooms,
   changeRoomInvitation: (...a: unknown[]) => changeRoomInvitation(...a),
   touchRoomInvitation: async () => undefined,
   recordLinkDelivery: (e: unknown) => recordLinkDelivery(e),
@@ -104,6 +109,9 @@ const lastAudit = () => recordAuditEvent.mock.calls.at(-1)?.[0] as { action: str
 
 beforeEach(() => {
   platform = false;
+  liveRooms = 1;
+  recordPlatformOnlyAuditEvent.mockClear();
+  delete process.env.INVITE_LINKS_WITHOUT_EMAIL;
   inviteToRoom.mockReset();
   startRoomInvite.mockReset().mockResolvedValue("m-row");
   completeRoomInvite.mockReset();
@@ -168,6 +176,51 @@ describe("inviteMember: a new account and an existing one look the same to the r
     expect(invited.res).toEqual(created.res);
     expect(silent.res).toEqual(created.res);
     expect(silent.audit).toEqual(created.audit);
+  });
+
+  it("0029 (C1): email not set up and more than one live room: a room admin is refused before anything is written; a platform admin is not", async () => {
+    emailConfigured.mockReturnValue(false);
+    liveRooms = 2;
+    const refused = await inviteMember(undefined, inviteForm());
+    expect(refused).toEqual({ error: errorMessage("email_not_set_up") });
+    expect(errorMessage("email_not_set_up")).toMatch(/^Email is not set up\. Ask the platform administrator/);
+    expect(inviteToRoom).not.toHaveBeenCalled();
+    expect(startRoomInvite).not.toHaveBeenCalled();
+    expect(recordAuditEvent).not.toHaveBeenCalled();
+    await expect(regenerateInviteLink(ROOM, INVITATION)).rejects.toMatchObject({ code: "email_not_set_up" });
+    await expect(regenerateInviteLink(ROOM, MEMBER)).rejects.toMatchObject({ code: "email_not_set_up" });
+    expect(reissueRoomInvitation).not.toHaveBeenCalled();
+    expect(issueLinkForMember).not.toHaveBeenCalled();
+    platform = true;
+    inviteToRoom.mockResolvedValue(outcome("created"));
+    expect((await inviteMember(undefined, inviteForm())).inviteLink).toBe(LINK);
+    expect((await regenerateInviteLink(ROOM, INVITATION)).inviteLink).toBe(LINK);
+  });
+
+  it("0029 (C1): one live room, email set up, or the operator's explicit override: a room admin is not refused", async () => {
+    emailConfigured.mockReturnValue(false);
+    inviteToRoom.mockResolvedValue(outcome("created"));
+    expect((await inviteMember(undefined, inviteForm())).inviteLink).toBe(LINK);
+    liveRooms = 3;
+    process.env.INVITE_LINKS_WITHOUT_EMAIL = "allow";
+    expect((await inviteMember(undefined, inviteForm())).inviteLink).toBe(LINK);
+    delete process.env.INVITE_LINKS_WITHOUT_EMAIL;
+    emailConfigured.mockReturnValue(true);
+    expect((await inviteMember(undefined, inviteForm())).error).toBeUndefined();
+  });
+
+  it("0029 (C2): a platform admin's takeover is a plain creation in the room's audit; the detail goes to the platform's own record", async () => {
+    platform = true;
+    emailConfigured.mockReturnValue(false);
+    inviteToRoom.mockResolvedValue({ ...outcome("created"), kind: "takeover", voided: true, otherRooms: [{ id: "r2", name: "South" }] });
+    await inviteMember(undefined, inviteForm());
+    const takeover = lastAudit();
+    inviteToRoom.mockResolvedValue(outcome("created"));
+    await inviteMember(undefined, inviteForm());
+    expect(takeover.payload).toEqual(lastAudit().payload);
+    expect(takeover.payload.outcome).toBe("created");
+    expect(recordPlatformOnlyAuditEvent).toHaveBeenCalledTimes(1);
+    expect(recordPlatformOnlyAuditEvent.mock.calls[0][0]).toMatchObject({ organizationId: ROOM, action: "member.takeover", payload: { outcome: "takeover", credentials_voided: true, other_rooms: ["r2"] } });
   });
 
   it("the email service failing changes nothing a room admin sees; the truth is stored for platform admins", async () => {
