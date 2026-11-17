@@ -1,4 +1,5 @@
 // Sidebar menu of a session (spec 5.3, 5.7). Pure, safe to import from client components.
+import { canSeeDocumentQueue } from "@/lib/documents/queue-access";
 import type { IconName } from "@/components/ui/icon";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import type { SessionContext } from "@/lib/auth/session";
@@ -28,7 +29,7 @@ const MODULE_GROUPS: { key: ModuleDef["group"]; label: string }[] = [
   { key: "backOffice", label: "Back office" },
 ];
 
-/** Phase 4, task 6: the Unconfirmed uploads queue, right under Loads, for whoever sees Loads and Accounting. */
+/** Phase 4, task 6: the Unconfirmed uploads queue, right under Loads, for whoever may open it (canSeeDocumentQueue: Loads and Accounting, or loads edit since decision 14). */
 const DOCUMENTS_ITEM: NavItem = { key: "documents", label: "Unconfirmed uploads", href: "/loads/documents", icon: "doc" };
 
 /** Phase 9: the Planner board, right under Live map, for the same people (it belongs to the dispatch module; its page asks the same right). */
@@ -40,7 +41,7 @@ const IMPORT_ITEM: NavItem = { key: "import", label: "Import", href: "/import", 
 /**
  * Only modules that are built, enabled in the active room and accessible to
  * the session; no placeholder items (spec 5.3). Under Loads, "Unconfirmed
- * uploads" for a session with accounting view too (its page asks the same);
+ * uploads" for a session with accounting view or loads edit too (canSeeDocumentQueue; its page asks the same);
  * under Live map, "Planner" (Phase 9: the same dispatch module and right).
  * A "Platform" group for platform admins; "Settings" always, last, with
  * "Import" under it for whoever may import a section (importSectionsFor). `modules`
@@ -59,7 +60,7 @@ export function navFor(s: SessionContext, modules: readonly ModuleDef[] = MODULE
       .flatMap((m): NavItem[] => {
         const item: NavItem = { key: m.key, label: m.label, href: m.href, icon: m.icon as IconName };
         if (m.key === "dispatch") return [item, PLANNER_ITEM];
-        return m.key === "loads" && hasModuleAccess(s, "accounting", "view") ? [item, DOCUMENTS_ITEM] : [item];
+        return m.key === "loads" && canSeeDocumentQueue(s) ? [item, DOCUMENTS_ITEM] : [item];
       });
     if (items.length > 0) groups.push({ key: g.key, label: g.label, items });
   }
