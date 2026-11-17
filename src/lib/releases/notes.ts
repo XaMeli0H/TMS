@@ -20,6 +20,17 @@ export interface Release {
 /** Newest first. Edit on each release; src/lib/releases/notes.test.ts checks the list. */
 export const RELEASES: readonly Release[] = [
   {
+    id: "2026-11-18.4",
+    date: "2026-11-18",
+    title: "Safer assignments and invitations",
+    items: [
+      "An inactive truck or a trailer out of service can no longer be assigned to a load.",
+      "A company always keeps at least one owner who has joined: the last one cannot be removed while another is only invited.",
+      "A new invite link can be requested three times a day for one person.",
+      "Invitation emails name the company you are invited to more clearly.",
+    ],
+  },
+  {
     id: "2026-11-18.3",
     date: "2026-11-18",
     title: "TMS on your phone",
