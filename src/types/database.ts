@@ -290,6 +290,13 @@ export type Load = {
   archived_at: string | null;
   created_at: string;
   updated_at: string;
+  /**
+   * Load history (0031): when the load was imported from the previous system (null for a load made in TMS),
+   * and its number there. An imported load is closed history: read-only, out of every work queue.
+   * Optional: fixtures written before 0031.
+   */
+  imported_at?: string | null;
+  legacy_load_number?: string | null;
 };
 
 export type LoadStop = {

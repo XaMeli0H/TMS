@@ -1,0 +1,6 @@
+Old load number,Customer,Customer reference,Pickup city,Pickup state,Pickup date,Delivery city,Delivery state,Delivery date,Linehaul,Fuel surcharge,Other charges,Loaded miles,Empty miles,Driver,Truck,Trailer,Status
+H-1001,TQL,3142728,Joliet,IL,03/02/2026 08:00,Denver,CO,03/04/2026 2:30 PM,2450.00,310.00,,1003.5,42,D-101,1031,27721,Delivered
+H-1002,Coyote Logistics,,Gary,IN,03/05/2026,Dallas,TX,03/07/2026,"1,980.00",250.00,75.00,925,18,Marcus Delaney,1031,,
+H-1003,Schneider,,Aurora,IL,2026-03-09,Green Bay,WI,2026-03-09,640.00,,,215.4,,D-112,1040,,Delivered
+H-1004,TQL,,Rockford,IL,03/12/2026,Omaha,NE,02/30/2026,1500.00,,,470,,D-102,1032,,Delivered
+H-1005,C.H. Robinson,,Kenosha,WI,03/16/2026,Detroit,MI,03/17/2026,,,,,,,,,Cancelled

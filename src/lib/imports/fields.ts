@@ -21,7 +21,7 @@ import { EQUIPMENT_TYPES, TRAILER_FIELDS, TRAILERS_TABLE } from "@/lib/trailers/
 import { parseTrailerForm, trailerFormSchema } from "@/lib/trailers/form";
 import { OWNERSHIP_OPTIONS, TRUCK_FIELDS, TRUCKS_TABLE } from "@/lib/trucks/model";
 import { parseTruckForm, truckFormSchema } from "@/lib/trucks/form";
-import type { ImportSection } from "./sections";
+import type { MasterSection } from "./sections";
 import type { Option, ValueKind } from "./values";
 
 export interface ImportField {
@@ -62,7 +62,7 @@ export interface MatchKey {
 }
 
 export interface SectionDef {
-  section: ImportSection;
+  section: MasterSection;
   table: EntityTable;
   /** The sheet's name in the downloaded file. */
   sheet: string;
@@ -318,7 +318,7 @@ const PLACES: SectionDef = {
   describe: (get) => [get("name"), [get("city"), get("state")].filter(Boolean).join(", ")].filter(Boolean).join(" · "),
 };
 
-export const SECTION_DEFS: Record<ImportSection, SectionDef> = { trucks: TRUCKS, trailers: TRAILERS, drivers: DRIVERS, customers: CUSTOMERS, places: PLACES };
+export const SECTION_DEFS: Record<MasterSection, SectionDef> = { trucks: TRUCKS, trailers: TRAILERS, drivers: DRIVERS, customers: CUSTOMERS, places: PLACES };
 
 /** The hidden column of the downloaded file that names the record a row came from. */
 export const RECORD_ID_KEY = "record_id";

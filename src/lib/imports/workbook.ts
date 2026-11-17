@@ -1,7 +1,8 @@
 import "server-only";
 import ExcelJS from "exceljs";
 import { decodeCsv, parseCsv } from "./csv";
-import { exportCell, isTextColumn, RECORD_ID_KEY, RECORD_ID_LABEL, SECTION_DEFS, type ExportCell } from "./fields";
+import { COLUMN_DEFS } from "./columns";
+import { exportCell, isTextColumn, RECORD_ID_KEY, RECORD_ID_LABEL, type ExportCell } from "./fields";
 import { isImportSection, type ImportSection } from "./sections";
 import { MARKER_SHEET, MARKER_TAG, MARKER_VERSION, MAX_ROWS, type FileGrid } from "./table";
 import type { RawCell } from "./values";
@@ -25,7 +26,7 @@ const XLSX_DATE = "mm/dd/yyyy";
  * format, dates, lists of choices); and the hidden marker sheet.
  */
 export async function buildSectionWorkbook(section: ImportSection, records: readonly Record<string, unknown>[]): Promise<Buffer> {
-  const def = SECTION_DEFS[section];
+  const def = COLUMN_DEFS[section];
   const wb = new ExcelJS.Workbook();
   wb.creator = "TMS";
   const ws = wb.addWorksheet(def.sheet, { views: [{ state: "frozen", xSplit: 1, ySplit: 2 }] });

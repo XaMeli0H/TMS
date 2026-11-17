@@ -9,7 +9,8 @@ export const LOAD_TABS: Record<LoadTabKey, TabRule> = {
   active: { label: "Active", archived: false, in: { status: [...ACTIVE_STATUSES] } },
   booked: { label: "Booked", archived: false, eq: { status: "booked" } },
   delivered: { label: "Delivered", archived: false, eq: { status: "delivered" } },
-  needs_billing: { label: "Needs billing", archived: false, eq: { status: "delivered" }, in: { billing_status: ["not_ready", "missing_paperwork", "ready_to_bill"] } },
+  // Imported history (0031) is never billed in TMS: it stays out of this queue.
+  needs_billing: { label: "Needs billing", archived: false, eq: { status: "delivered" }, in: { billing_status: ["not_ready", "missing_paperwork", "ready_to_bill"] }, isNull: ["imported_at"] },
   all: { label: "All", archived: false },
   cancelled: { label: "Cancelled", archived: false, eq: { status: "cancelled" } },
 };

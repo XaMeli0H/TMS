@@ -74,7 +74,8 @@ export const LOAD_LIST: ListSpec = {
   tabs: LOAD_TABS,
   defaultTab: "active",
   // stop_search is every stop's place name and city (fix wave D, D-3): one text per load, so paging and the count stay one row per load.
-  search: ["load_number", "customer_ref", "customer_name", "driver_name", "truck_unit", "trailer_unit", "stop_search"],
+  // legacy_load_number: an imported load is found by its number in the previous system too (0031; a plain column).
+  search: ["load_number", "customer_ref", "customer_name", "driver_name", "truck_unit", "trailer_unit", "stop_search", "legacy_load_number"],
   searchPlaceholder: "Search loads",
   searchHint: "Search by load, customer, city, driver or unit, then press Enter",
   sort: {

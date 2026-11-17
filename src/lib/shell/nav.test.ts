@@ -83,7 +83,9 @@ describe("navFor", () => {
       ["import", "Import", "/import", "upload"],
     ]);
     // View-only rights, or edit on modules that are not imported, give no Import.
-    expect(keys(navFor(session({ member: member({ trucks: "view", drivers: "view", loads: "edit", dispatch: "edit" }) }), CATALOGUE))).not.toContain("import");
+    expect(keys(navFor(session({ member: member({ trucks: "view", drivers: "view", loads: "view", dispatch: "edit" }) }), CATALOGUE))).not.toContain("import");
+    // Loads edit imports the load history (2026-11-18).
+    expect(keys(navFor(session({ member: member({ loads: "edit" }) }), CATALOGUE))).toContain("import");
     // Edit on a section the room has switched off does not count.
     expect(keys(navFor(session({ member: member({ customers: "edit" }) }), CATALOGUE))).not.toContain("import");
     expect(keys(navFor(session({ organization: org(["customers"]), member: member({ customers: "edit" }) }), CATALOGUE))).toContain("import");

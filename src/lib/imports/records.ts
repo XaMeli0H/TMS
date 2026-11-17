@@ -2,7 +2,7 @@ import "server-only";
 import type { MutationCtx } from "@/lib/masterdata/mutate";
 import { SECTION_DEFS } from "./fields";
 import type { StoredRecord } from "./match";
-import type { ImportSection } from "./sections";
+import type { MasterSection } from "./sections";
 
 // The reads of Import (Phase 12) through the user's client (RLS applies),
 // always bound to the session's room and read in pages with an explicit
@@ -20,7 +20,7 @@ export const MAX_RECORDS = 50_000;
  * with the form's columns, ordered by the section's first column, then id.
  * Throws on a failed read (the action answers save_failed) or past MAX_RECORDS.
  */
-export async function readSectionRecords(c: MutationCtx, section: ImportSection, opts: { liveOnly?: boolean } = {}): Promise<StoredRecord[]> {
+export async function readSectionRecords(c: MutationCtx, section: MasterSection, opts: { liveOnly?: boolean } = {}): Promise<StoredRecord[]> {
   const def = SECTION_DEFS[section];
   const columns = ["id", "archived_at", "updated_at", ...def.formKeys].join(", ");
   const first = def.fields[0].key;
@@ -38,7 +38,7 @@ export async function readSectionRecords(c: MutationCtx, section: ImportSection,
 }
 
 /** id, updated_at and archived_at of the records `ids` of `section` in the room (missing ones are left out). */
-export async function readRecordStates(c: MutationCtx, section: ImportSection, ids: readonly string[]): Promise<{ id: string; updated_at: string; archived_at: string | null }[]> {
+export async function readRecordStates(c: MutationCtx, section: MasterSection, ids: readonly string[]): Promise<{ id: string; updated_at: string; archived_at: string | null }[]> {
   const def = SECTION_DEFS[section];
   const out: { id: string; updated_at: string; archived_at: string | null }[] = [];
   for (let i = 0; i < ids.length; i += 200) {

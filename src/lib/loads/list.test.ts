@@ -73,7 +73,7 @@ describe("LOAD_LIST: the plan of the loads screen and its export", () => {
 
   it("search looks in load number, customer reference, customer, driver, truck, trailer and every stop's place and city", () => {
     expect(planList(LOAD_LIST, parseGridState({ q: "1041" }, schema)).or).toBe(
-      'load_number.ilike."%1041%",customer_ref.ilike."%1041%",customer_name.ilike."%1041%",driver_name.ilike."%1041%",truck_unit.ilike."%1041%",trailer_unit.ilike."%1041%",stop_search.ilike."%1041%"',
+      'load_number.ilike."%1041%",customer_ref.ilike."%1041%",customer_name.ilike."%1041%",driver_name.ilike."%1041%",truck_unit.ilike."%1041%",trailer_unit.ilike."%1041%",stop_search.ilike."%1041%",legacy_load_number.ilike."%1041%"',
     );
   });
 

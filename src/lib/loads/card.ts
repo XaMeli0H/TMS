@@ -136,9 +136,21 @@ export function stepTimeMessage(code: string | undefined, limit: string | null |
   return errorMessage(code);
 }
 
-/** Everything the card offers to a member with `can`. Without `edit` and `bill` nothing is offered. */
+/** An imported load is closed history (migration 0031): the card offers no step, edit, crew or billing. */
+export const isImported = (l: { imported_at?: string | null }): boolean => typeof l.imported_at === "string" && l.imported_at !== "";
+
+/** The card's line on an imported load: where it came from, and that it is history only. */
+export function importedNote(l: { legacy_load_number?: string | null }): string {
+  const was = l.legacy_load_number ? ` as ${l.legacy_load_number}` : "";
+  return `Imported from your previous system${was}. History only: it counts in reports, and is not billed, paid or dispatched in TMS.`;
+}
+
+const NO_OFFERS: CardOffers = { next: null, assignCrew: false, nextBlocked: null, routeBroken: false, back: null, backRefusal: null, billing: [], status: false, cancel: false, edit: false, assign: false };
+
+/** Everything the card offers to a member with `can`. Without `edit` and `bill` nothing is offered; on imported history nothing either. */
 export function cardOffers(d: LoadDetail, can: CardRights): CardOffers {
   const l = d.load;
+  if (isImported(l)) return NO_OFFERS;
   const m = machineLoad(d);
   const candidate = can.edit ? nextStep(m) : null;
   const assignCrew = candidate?.action === "assign" && (l.driver_id === null || l.truck_id === null);

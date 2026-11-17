@@ -8,7 +8,8 @@
 // visible labels, the technical keys and each field's synonyms. A section is
 // recognised from headers only with at least two known columns and every
 // column the section needs; a tie, or nothing, leaves the choice to the person.
-import { headerKey, RECORD_ID_KEY, RECORD_ID_LABEL, SECTION_DEFS, type SectionDef } from "./fields";
+import { COLUMN_DEFS, type ColumnDef } from "./columns";
+import { headerKey, RECORD_ID_KEY, RECORD_ID_LABEL } from "./fields";
 import { IMPORT_SECTIONS, isImportSection, type ImportSection } from "./sections";
 import { cellText, isBlank, type RawCell } from "./values";
 
@@ -50,7 +51,7 @@ export interface ImportTable {
 }
 
 /** Which field (or the record id) a header names in a section, or null. */
-export function fieldOfHeader(def: SectionDef, header: string): string | null {
+export function fieldOfHeader(def: Pick<ColumnDef, "fields">, header: string): string | null {
   const raw = header.trim();
   if (raw === "") return null;
   if (raw === RECORD_ID_KEY) return RECORD_ID_KEY;
@@ -63,7 +64,7 @@ export function fieldOfHeader(def: SectionDef, header: string): string | null {
 }
 
 /** Each column's field (a field or the record id taken once, by its first column); null for anything else. */
-export function mapColumns(def: SectionDef, headers: readonly string[]): (string | null)[] {
+export function mapColumns(def: Pick<ColumnDef, "fields">, headers: readonly string[]): (string | null)[] {
   const seen = new Set<string>();
   return headers.map((h) => {
     const f = fieldOfHeader(def, h);
@@ -74,7 +75,7 @@ export function mapColumns(def: SectionDef, headers: readonly string[]): (string
 }
 
 /** True when the row under the headers is the downloaded file's row of technical keys (two or more cells that are field keys). */
-function isKeyRow(def: SectionDef, row: readonly RawCell[] | undefined): boolean {
+function isKeyRow(def: Pick<ColumnDef, "fields">, row: readonly RawCell[] | undefined): boolean {
   if (!row) return false;
   const keys = new Set([RECORD_ID_KEY, ...def.fields.map((f) => f.key)]);
   return row.filter((c) => typeof c === "string" && keys.has(c.trim())).length >= 2;
@@ -83,7 +84,7 @@ function isKeyRow(def: SectionDef, row: readonly RawCell[] | undefined): boolean
 /** Scores of a header row against each section: recognised data columns, and whether every needed column is there. */
 export function sectionScores(headers: readonly string[]): { section: ImportSection; matched: number; complete: boolean }[] {
   return IMPORT_SECTIONS.map((section) => {
-    const def = SECTION_DEFS[section];
+    const def = COLUMN_DEFS[section];
     const fields = mapColumns(def, headers).filter((f): f is string => f !== null && f !== RECORD_ID_KEY);
     return { section, matched: fields.length, complete: def.requiredColumns.every((c) => fields.includes(c)) };
   });
@@ -127,7 +128,7 @@ export function buildTable(grid: FileGrid, choice: ImportSection | null = null):
   }
   if (!section) return { ok: false, code: "import_section_unknown", headers: headers.filter(Boolean) };
 
-  const def = SECTION_DEFS[section];
+  const def = COLUMN_DEFS[section];
   const keyRow = isKeyRow(def, grid.rows[1]);
   const columns = mapColumns(def, keyRow ? headerTexts(grid.rows[1]) : headers);
   // A downloaded file read by its key row: a column the key row leaves empty may still have a known label.
