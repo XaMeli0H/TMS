@@ -60,7 +60,7 @@ export async function getSettlementLines(organizationId: string, id: string): Pr
   const lines = await readAll<SettlementLine>((from, to) =>
     supabase
       .from("driver_settlement_lines")
-      .select("id, organization_id, settlement_id, sequence, kind, load_id, pay_item_id, load_number, route, delivered_on, description, quantity, rate_cents, pay_percent, base_cents, amount_cents, is_live")
+      .select("id, organization_id, settlement_id, sequence, kind, load_id, pay_item_id, load_number, route, delivered_on, description, quantity, rate_mills, pay_percent, base_cents, amount_cents, is_live")
       .eq("organization_id", organizationId)
       .eq("settlement_id", id)
       .order("sequence", { ascending: true })

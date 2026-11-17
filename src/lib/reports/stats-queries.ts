@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import type {
   StatsEnteredRow,
   StatsExpenseMonthRow,
+  StatsDeliveringFuelRow,
   StatsExpenseRow,
   StatsMaintenanceRow,
   StatsMovedBy,
@@ -80,6 +81,12 @@ export async function getStatsTrucksByHour(organizationId: string, day: string):
 export async function getStatsExpenses(organizationId: string, r: DateRange): Promise<StatsExpenseRow[]> {
   const supabase = await createClient();
   return rowsOf("stats_expenses", await supabase.rpc("stats_expenses", { p_org: organizationId, p_from: r.from, p_to: r.to }));
+}
+
+/** Each week's fuel of `r` bought by the trucks that delivered a load that week (migration 0028). */
+export async function getStatsDeliveringFuel(organizationId: string, r: DateRange): Promise<StatsDeliveringFuelRow[]> {
+  const supabase = await createClient();
+  return rowsOf("stats_delivering_fuel", await supabase.rpc("stats_delivering_fuel", { p_org: organizationId, p_from: r.from, p_to: r.to }));
 }
 
 /** Live truck expenses of `r` by month and kind (migration 0016). */

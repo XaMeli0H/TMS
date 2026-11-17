@@ -53,13 +53,25 @@ export type Indicators = {
   onTime: number | null;
 };
 
+/**
+ * The empty-mile share of a period (owner decision 2026-11-17): every
+ * delivered load's empty miles over every delivered load's loaded plus empty
+ * miles, a missing value counting as 0; null when no load has its empty
+ * miles recorded (empty_known = 0) or there are no miles at all.
+ * report_summary (migration 0028) sums the same way.
+ */
+export function emptyShareTenths(s: Pick<ReportSummaryRow, "empty_tenths" | "loaded_tenths" | "empty_known">): number | null {
+  if (s.empty_known === 0) return null;
+  return shareTenths(s.empty_tenths, s.loaded_tenths + s.empty_tenths);
+}
+
 export function indicators(s: ReportSummaryRow): Indicators {
   return {
     revenue: s.revenue_cents,
     linehaul: s.linehaul_cents,
     loads: s.loads,
     loadedTenths: s.loaded_tenths,
-    emptyShare: shareTenths(s.empty_tenths, s.empty_base_loaded_tenths + s.empty_tenths),
+    emptyShare: emptyShareTenths(s),
     perMile: perMileCents(s.miles_revenue_cents, s.loaded_tenths),
     average: divRound(s.revenue_cents, s.loads),
     onTime: shareTenths(s.on_time, s.on_time_known),
@@ -119,7 +131,13 @@ export function tiles(cur: ReportSummaryRow, prev: ReportSummaryRow): Tile[] {
       label: "Empty miles",
       value: formatShare(a.emptyShare),
       change: pointChange(a.emptyShare, b.emptyShare, false),
-      ...(cur.empty_known < cur.loads ? { note: `${plural(cur.empty_known, "load", "loads")} of ${COUNT.format(cur.loads)} with empty miles` } : {}),
+      ...(cur.loads === 0
+        ? {}
+        : cur.empty_known === 0
+          ? { note: "No empty miles recorded" }
+          : cur.empty_known < cur.loads
+            ? { note: `${COUNT.format(cur.empty_known)} of ${plural(cur.loads, "load", "loads")} ${cur.empty_known === 1 ? "has" : "have"} empty miles` }
+            : {}),
     },
     {
       key: "perMile",

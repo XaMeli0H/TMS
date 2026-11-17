@@ -107,9 +107,9 @@ async function itemInputs(fx: Fx, driver: string, settlement: string | null): Pr
 
 const balanceOf = async (db: SupabaseClient, fx: Fx, driver: string) => Number(must(await db.rpc("driver_escrow_balance", { p_org: fx.org, p_driver_id: driver }), "balance"));
 
-const LINE = "kind, load_id, pay_item_id, quantity, rate_cents, pay_percent, base_cents, amount_cents";
-const lineShape = (l: { kind: string; load_id: string | null; pay_item_id: string | null; quantity: number | null; rate_cents: number | null; pay_percent: number | null; base_cents: number | null; amount_cents: number }) =>
-  JSON.stringify([l.kind, l.load_id, l.pay_item_id, l.quantity === null ? null : Number(l.quantity), l.rate_cents, l.pay_percent === null ? null : Number(l.pay_percent), l.base_cents, l.amount_cents]);
+const LINE = "kind, load_id, pay_item_id, quantity, rate_mills, pay_percent, base_cents, amount_cents";
+const lineShape = (l: { kind: string; load_id: string | null; pay_item_id: string | null; quantity: number | null; rate_mills: number | null; pay_percent: number | null; base_cents: number | null; amount_cents: number }) =>
+  JSON.stringify([l.kind, l.load_id, l.pay_item_id, l.quantity === null ? null : Number(l.quantity), l.rate_mills, l.pay_percent === null ? null : Number(l.pay_percent), l.base_cents, l.amount_cents]);
 
 /** Compares a settlement the database built or rebuilt with what buildSettlement says from the same inputs (read before the call). */
 async function compareSettlement(label: string, settlementId: string | null, want: ReturnType<typeof buildSettlement> | null) {
@@ -157,8 +157,8 @@ function compareState(label: string, want: { ok: true; settlement: MachineSettle
   if (machineShape(expected) !== machineShape(after)) differences.push(`${label}: state differs\n  ts  ${machineShape(expected)}\n  sql ${machineShape(after)}`);
 }
 
-const PER_MILE: PayTermsInput = { pay_method: "per_mile", loaded_rate_cents: 62, empty_rate_cents: 30, pay_percent: null, percent_includes_fuel: false, detention_share_pct: 50, escrow_weekly_cents: 0, escrow_target_cents: null };
-const PERCENT: PayTermsInput = { pay_method: "percent", loaded_rate_cents: null, empty_rate_cents: null, pay_percent: 27.5, percent_includes_fuel: false, detention_share_pct: 0, escrow_weekly_cents: 0, escrow_target_cents: null };
+const PER_MILE: PayTermsInput = { pay_method: "per_mile", loaded_rate_mills: 620, empty_rate_mills: 300, pay_percent: null, percent_includes_fuel: false, detention_share_pct: 50, escrow_weekly_cents: 0, escrow_target_cents: null };
+const PERCENT: PayTermsInput = { pay_method: "percent", loaded_rate_mills: null, empty_rate_mills: null, pay_percent: 27.5, percent_includes_fuel: false, detention_share_pct: 0, escrow_weekly_cents: 0, escrow_target_cents: null };
 
 async function main(db: SupabaseClient, fx: Fx) {
   const today = todayIn(TZ);
@@ -172,12 +172,17 @@ async function main(db: SupabaseClient, fx: Fx) {
   // 1. The rule of a line, rounded half up: per mile, percent with and without fuel, empty miles, detention, missing miles.
   const lineScenarios: [string, PayTermsInput, LoadSpec[]][] = [
     ["per mile, empty and detention", PER_MILE, [{ at: "", loaded: 412.3, empty: 48, linehaul: 260_000, fsc: 34_500, detention: 22_500 }]],
-    ["per mile, half cents", { ...PER_MILE, loaded_rate_cents: 3, empty_rate_cents: 1, detention_share_pct: 33.33 }, [{ at: "", loaded: 12.5, empty: 0.5, linehaul: 1, detention: 333 }, { at: "", loaded: 0.1, empty: 0.4, detention: 101 }]],
-    ["per mile, no miles, empty miles unpaid, no detention share", { ...PER_MILE, empty_rate_cents: null, detention_share_pct: 0 }, [{ at: "", loaded: null, empty: 30, linehaul: 100_000, detention: 5_000 }]],
+    ["per mile, half cents", { ...PER_MILE, loaded_rate_mills: 30, empty_rate_mills: 10, detention_share_pct: 33.33 }, [{ at: "", loaded: 12.5, empty: 0.5, linehaul: 1, detention: 333 }, { at: "", loaded: 0.1, empty: 0.4, detention: 101 }]],
+    ["per mile, no miles, empty miles unpaid, no detention share", { ...PER_MILE, empty_rate_mills: null, detention_share_pct: 0 }, [{ at: "", loaded: null, empty: 30, linehaul: 100_000, detention: 5_000 }]],
     ["percent of linehaul", PERCENT, [{ at: "", loaded: 300, empty: 20, linehaul: 260_000, fsc: 34_500, detention: 22_500 }]],
     ["percent with fuel, half cent up", { ...PERCENT, percent_includes_fuel: true }, [{ at: "", loaded: 300, empty: 0, linehaul: 260_000, fsc: 34_500 }]],
-    ["percent of odd bases", { ...PERCENT, pay_percent: 0.5, empty_rate_cents: 7, detention_share_pct: 12.25 }, [{ at: "", loaded: 1, empty: 0.7, linehaul: 101, detention: 99 }, { at: "", loaded: 1, empty: 0, linehaul: 99 }, { at: "", loaded: 2, empty: 0, linehaul: 0 }]],
+    ["percent of odd bases", { ...PERCENT, pay_percent: 0.5, empty_rate_mills: 70, detention_share_pct: 12.25 }, [{ at: "", loaded: 1, empty: 0.7, linehaul: 101, detention: 99 }, { at: "", loaded: 1, empty: 0, linehaul: 99 }, { at: "", loaded: 2, empty: 0, linehaul: 0 }]],
     ["percent of nothing", { ...PERCENT, pay_percent: 100 }, [{ at: "", loaded: 5, empty: 0 }]],
+    // Owner decision 2026-11-17: rates with a fraction of a cent (mills), rounded to the cent half up as the percent rule.
+    ["per mile at $0.625", { ...PER_MILE, loaded_rate_mills: 625, empty_rate_mills: 325 }, [{ at: "", loaded: 412.3, empty: 48.1, linehaul: 260_000 }]],
+    ["per mile at $0.645", { ...PER_MILE, loaded_rate_mills: 645, empty_rate_mills: 5 }, [{ at: "", loaded: 1_234.5, empty: 0.9, linehaul: 100_000 }]],
+    ["per mile at $0.005, half-cent ties", { ...PER_MILE, loaded_rate_mills: 5, empty_rate_mills: 5 }, [{ at: "", loaded: 1, empty: 3, linehaul: 1 }, { at: "", loaded: 0.9, empty: 0.1, linehaul: 1 }, { at: "", loaded: 11, empty: 0.3 }]],
+    ["per mile, a large mileage", { ...PER_MILE, loaded_rate_mills: 9_999, empty_rate_mills: 10_000 }, [{ at: "", loaded: 99_999.9, empty: 12_345.6, linehaul: 1 }]],
   ];
   for (const [label, terms, loads] of lineScenarios) {
     const week = nextWeek();
@@ -236,7 +241,7 @@ async function main(db: SupabaseClient, fx: Fx) {
       const s0 = await read(id);
       must(await db.rpc("settlement_add_item", { p_org: fx.org, p_id: id, p_expected_updated_at: s0.updated_at, p_kind: "bonus", p_item_on: addDays(payDayOf(week), 20), p_amount_cents: 1_111 }), "add item");
       must(await svc.from("driver_pay_items").insert({ organization_id: fx.org, driver_id: driver, kind: "advance", item_on: week, amount_cents: 999 }).select("id"), "waiting item");
-      const terms: PayTermsInput = { ...PERCENT, pay_percent: 31.17, percent_includes_fuel: true, detention_share_pct: 66.67, empty_rate_cents: 11, escrow_weekly_cents: 3_000, escrow_target_cents: null };
+      const terms: PayTermsInput = { ...PERCENT, pay_percent: 31.17, percent_includes_fuel: true, detention_share_pct: 66.67, empty_rate_mills: 110, escrow_weekly_cents: 3_000, escrow_target_cents: null };
       await setTerms(fx, driver, terms);
       scenarios++;
       const want = buildSettlement({

@@ -188,7 +188,7 @@ export function StatsScreen(p: {
               chart={p.expenses.fuelPerMile}
               firstColumn="Week"
               exportHref={exp("fuel_per_mile")}
-              footer={<>Revenue less the week&apos;s fuel, per loaded mile</>}
+              footer={<>Revenue less that week&apos;s fuel of the trucks that delivered, per loaded mile.</>}
             />
           </div>
         </section>

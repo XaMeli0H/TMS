@@ -12,6 +12,7 @@ import { CHARGE_KINDS, inactiveMemberLabel, LOAD_TYPES } from "@/lib/loads/model
 import { OWNERSHIP_OPTIONS } from "@/lib/trucks/model";
 import type {
   AssetType,
+  StatsDeliveringFuelRow,
   StatsEnteredRow,
   StatsExpenseMonthRow,
   StatsExpenseRow,
@@ -387,7 +388,7 @@ export type ExpenseWeeklyStats = {
   fuel: BarChart;
   /** Tolls by week. */
   tolls: BarChart;
-  /** (Revenue of the delivered loads with loaded miles − the week's fuel) per loaded mile. */
+  /** (Revenue of the delivered loads with loaded miles − that week's fuel of the trucks that delivered) per loaded mile. */
   fuelPerMile: LineChart;
   fuelCents: number;
   tollCents: number;
@@ -396,10 +397,18 @@ export type ExpenseWeeklyStats = {
 /**
  * The weekly expense charts: fuel and tolls of each week (stats_expenses),
  * and the fuel-adjusted revenue per loaded mile, which takes the week's
- * delivered loads (stats_weekly: their revenue and loaded miles) less the
- * week's fuel. A week without loaded miles has no value.
+ * delivered loads (stats_weekly: their revenue and loaded miles) less that
+ * week's fuel of the trucks that delivered a load in it
+ * (stats_delivering_fuel, owner decision 2026-11-17): a truck that sat idle
+ * does not weigh on the loads that moved. A week without loaded miles has no
+ * value. The Weekly fuel cost chart keeps every truck's fuel.
  */
-export function expenseWeeklyStats(rows: readonly StatsExpenseRow[], weekly: readonly StatsWeeklyRow[], weeks: readonly string[]): ExpenseWeeklyStats {
+export function expenseWeeklyStats(
+  rows: readonly StatsExpenseRow[],
+  weekly: readonly StatsWeeklyRow[],
+  weeks: readonly string[],
+  deliveringFuel: readonly StatsDeliveringFuelRow[],
+): ExpenseWeeklyStats {
   const categories = weekCategories(weeks);
   const at = new Map(weeks.map((w, i) => [w, i]));
   const n = weeks.length;
@@ -407,6 +416,11 @@ export function expenseWeeklyStats(rows: readonly StatsExpenseRow[], weekly: rea
   const tolls = emptyBars(n, 1, 1);
   const revenue = Array<number>(n).fill(0);
   const loaded = Array<number>(n).fill(0);
+  const movedFuel = Array<number>(n).fill(0);
+  for (const r of deliveringFuel) {
+    const i = at.get(r.week_start);
+    if (i !== undefined) movedFuel[i] += r.fuel_cents;
+  }
   let fuelCents = 0;
   let tollCents = 0;
   for (const r of rows) {
@@ -434,7 +448,7 @@ export function expenseWeeklyStats(rows: readonly StatsExpenseRow[], weekly: rea
       unit: "per_mile",
       categories,
       series: [{ key: "fuel_adjusted", label: "After fuel", tone: 1 }],
-      values: [revenue.map((c, i) => perMileCents(c - fuel[i][0][0], loaded[i]))],
+      values: [revenue.map((c, i) => perMileCents(c - movedFuel[i], loaded[i]))],
     },
     fuelCents,
     tollCents,

@@ -81,8 +81,8 @@ export const TAB_STATUSES: Record<PayrollTab, readonly SettlementStatus[]> = {
   all: ["draft", "approved", "paid", "void"],
 };
 
-/** driver_pay_terms: cents per mile at most $10.00. */
-export const MAX_RATE_CENTS = 1000;
+/** driver_pay_terms: a rate per mile in mills (thousandths of a dollar, migration 0028), at most $10.000. */
+export const MAX_RATE_MILLS = 10_000;
 /** A weekly escrow contribution at most $1,000,000.00; a target at most $10,000,000.00. */
 export const MAX_ESCROW_WEEKLY_CENTS = 100_000_000;
 export const MAX_ESCROW_TARGET_CENTS = 1_000_000_000;

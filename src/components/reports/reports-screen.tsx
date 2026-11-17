@@ -11,6 +11,7 @@ import {
   BREAKDOWNS,
   breakdownOf,
   costTotals,
+  NET_HINT,
   DEFAULT_BREAKDOWN,
   DEFAULT_SORT,
   deliveredHref,
@@ -51,11 +52,11 @@ function KpiTile({ tile }: { tile: Tile }) {
   );
 }
 
-function SortHeader({ state, k, label, right }: { state: ReportsState; k: SortKey; label: string; right?: boolean }) {
+function SortHeader({ state, k, label, right, hint }: { state: ReportsState; k: SortKey; label: string; right?: boolean; hint?: string }) {
   const on = state.sort.key === k;
   return (
-    <th scope="col" aria-sort={on ? (state.sort.dir === "asc" ? "ascending" : "descending") : undefined} className={cx(TH, right && "text-right")}>
-      <Link href={sortHref(state, k)} className={cx("hover:text-text", on && "font-semibold text-text")}>
+    <th scope="col" aria-sort={on ? (state.sort.dir === "asc" ? "ascending" : "descending") : undefined} className={cx(TH, right && "text-right")} title={hint}>
+      <Link href={sortHref(state, k)} aria-description={hint} className={cx("hover:text-text", on && "font-semibold text-text")}>
         {label}
         {on ? <span aria-hidden="true">{state.sort.dir === "asc" ? " ↑" : " ↓"}</span> : null}
       </Link>
@@ -70,6 +71,7 @@ function CostCells({ c }: { c: TruckCosts | null }) {
     <>
       <td className={cx(TD, "text-right")}>{money(c?.fuelCents)}</td>
       <td className={cx(TD, "text-right")}>{money(c?.tollCents)}</td>
+      <td className={cx(TD, "text-right")}>{money(c?.otherCents)}</td>
       <td className={cx(TD, "text-right")}>{money(c?.maintenanceCents)}</td>
       <td className={cx(TD, "text-right", c !== null && c.netCents < 0 && "text-bad")}>{money(c?.netCents)}</td>
     </>
@@ -94,8 +96,9 @@ function BreakdownTable({ state, lines, period, summary, canLoads }: { state: Re
             <>
               <SortHeader state={state} k="fuel" label="Fuel" right />
               <SortHeader state={state} k="tolls" label="Tolls" right />
+              <SortHeader state={state} k="other" label="Other expenses" right hint="DEF, scale, parking and other truck expenses." />
               <SortHeader state={state} k="maintenance" label="Maintenance" right />
-              <SortHeader state={state} k="net" label="Net" right />
+              <SortHeader state={state} k="net" label="Net" right hint={NET_HINT} />
             </>
           ) : null}
           <SortHeader state={state} k="on_time" label="On time" right />

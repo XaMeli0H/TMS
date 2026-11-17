@@ -42,7 +42,8 @@ export const DEMO_TERMS: readonly SeedTerms[] = [
   { driver: "D-103", method: "percent", percent: "27.5", includesFuel: true, detention: "100" },
   { driver: "D-104", method: "per_mile", loadedRate: "0.60", emptyRate: "0.25", detention: "100" },
   { driver: "D-105", method: "percent", percent: "25" },
-  { driver: "D-106", method: "per_mile", loadedRate: "0.64", emptyRate: "0.32", detention: "50" },
+  // A rate with a fraction of a cent (owner decision 2026-11-17: up to three decimals of a dollar).
+  { driver: "D-106", method: "per_mile", loadedRate: "0.645", emptyRate: "0.32", detention: "50" },
   { driver: "D-107", method: "per_mile", loadedRate: "0.61", emptyRate: "0.30" },
   { driver: "D-108", method: "percent", percent: "72", includesFuel: true, detention: "100", escrowWeekly: "100", escrowTarget: "2,500" },
   { driver: "D-109", method: "percent", percent: "70", includesFuel: true, detention: "100", escrowWeekly: "100", escrowTarget: "2,500" },

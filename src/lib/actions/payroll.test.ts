@@ -136,7 +136,7 @@ describe("pay terms", () => {
     tableResults.driver_pay_terms = [{ data: { id: TERMS, driver_id: DRIVER, updated_at: UPDATED }, error: null }];
     await expect(savePayTerms({}, form({ ...perMile, organization_id: OTHER_ROOM, returnTo: `/drivers?id=${DRIVER}&pay=terms` }))).rejects.toThrow("NEXT_REDIRECT");
     const insert = calls.find(([t, m]) => t === "driver_pay_terms" && m === "insert")![2][0] as Record<string, unknown>;
-    expect(insert).toMatchObject({ organization_id: ROOM, driver_id: DRIVER, pay_method: "per_mile", loaded_rate_cents: 62, empty_rate_cents: null, detention_share_pct: 50 });
+    expect(insert).toMatchObject({ organization_id: ROOM, driver_id: DRIVER, pay_method: "per_mile", loaded_rate_mills: 620, empty_rate_mills: null, detention_share_pct: 50 });
     expect(audit).toHaveBeenCalledWith(expect.objectContaining({ organizationId: ROOM, entityType: "driver_pay_terms", entityId: TERMS, action: "create" }));
     expect(redirect).toHaveBeenCalledWith(`/drivers?id=${DRIVER}&pay=terms`);
   });
@@ -154,13 +154,13 @@ describe("pay terms", () => {
 
   it("edits against the version the form saw and records only what changed", async () => {
     tableResults.driver_pay_terms = [
-      { data: { id: TERMS, driver_id: DRIVER, updated_at: UPDATED, pay_method: "per_mile", loaded_rate_cents: 60, empty_rate_cents: null, pay_percent: null, percent_includes_fuel: false, detention_share_pct: 50, escrow_weekly_cents: 0, escrow_target_cents: null }, error: null },
+      { data: { id: TERMS, driver_id: DRIVER, updated_at: UPDATED, pay_method: "per_mile", loaded_rate_mills: 600, empty_rate_mills: null, pay_percent: null, percent_includes_fuel: false, detention_share_pct: 50, escrow_weekly_cents: 0, escrow_target_cents: null }, error: null },
       { data: [{ id: TERMS, updated_at: "2026-11-18T16:00:00Z" }], error: null },
     ];
     await expect(savePayTerms({}, form({ ...perMile, id: TERMS, updated_at: UPDATED }))).rejects.toThrow("NEXT_REDIRECT");
     roomBound("driver_pay_terms");
     expect(calls).toContainEqual(["driver_pay_terms", "eq", ["updated_at", UPDATED]]);
-    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ action: "update", payload: { driver_id: DRIVER, before: { loaded_rate_cents: 60 }, after: { loaded_rate_cents: 62 } } }));
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ action: "update", payload: { driver_id: DRIVER, before: { loaded_rate_mills: 600 }, after: { loaded_rate_mills: 620 } } }));
   });
 
   it("a stale version is refused", async () => {

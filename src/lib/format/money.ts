@@ -46,3 +46,34 @@ export function parseDollarsToCents(input: string): number | null {
   const cents = Number((whole ?? "0").replaceAll(",", "")) * 100 + Number((frac ?? "").padEnd(2, "0"));
   return Number.isSafeInteger(cents) ? cents : null;
 }
+
+/** A rate per mile: dollars with an optional `$`, a whole part and up to three decimals ("0.625", "$.64", "1"). */
+const RATE = /^\$?(\d{1,6})?(?:\.(\d{0,3}))?$/;
+
+/**
+ * A rate per mile typed in dollars → mills (thousandths of a dollar; owner
+ * decision 2026-11-17): "0.625" → 625, "0.62" → 620, "1" → 1000. Null for
+ * anything that is not a non-negative amount with at most three decimals.
+ * String arithmetic only.
+ */
+export function parseRateToMills(input: string): number | null {
+  const m = RATE.exec(input.trim());
+  if (!m) return null;
+  const [, whole, frac] = m;
+  if (whole === undefined && !frac) return null;
+  return Number(whole ?? "0") * 1000 + Number((frac ?? "").padEnd(3, "0"));
+}
+
+/** Mills as the rate is typed: two decimals at least, three when it has them ("0.62", "0.625", "1.00"). */
+export function millsToRateText(mills: number): string {
+  const whole = Math.floor(mills / 1000);
+  const frac = String(mills % 1000).padStart(3, "0");
+  return `${whole}.${frac.endsWith("0") ? frac.slice(0, 2) : frac}`;
+}
+
+/** A rate per mile as every screen shows it: "$0.62", "$0.625", "$1.00". */
+export function formatRateMills(mills: number): string {
+  const [w, f] = millsToRateText(Math.abs(mills)).split(".");
+  const shown = `$${Number(w).toLocaleString("en-US")}.${f}`;
+  return mills < 0 ? `−${shown}` : shown;
+}

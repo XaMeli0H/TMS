@@ -28,6 +28,7 @@ export function breakdownCsvColumns(by: BreakdownKey): ColumnDef<BreakdownLine>[
       ? [
           col("fuel", "Fuel", (r) => money(r.costs?.fuelCents)),
           col("tolls", "Tolls", (r) => money(r.costs?.tollCents)),
+          col("other", "Other expenses", (r) => money(r.costs?.otherCents)),
           col("maintenance", "Maintenance", (r) => money(r.costs?.maintenanceCents)),
           col("net", "Net", (r) => money(r.costs?.netCents)),
         ]

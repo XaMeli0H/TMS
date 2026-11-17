@@ -822,7 +822,11 @@ export type ReportSummaryRow = {
   /** Loads with loaded miles above zero, and their revenue (the rate per mile's numerator). */
   miles_loads: number;
   miles_revenue_cents: number;
-  /** Empty and loaded miles × 10 of the loads that have both, and how many such loads. */
+  /**
+   * Empty miles × 10 of every delivered load (a missing value as 0), the loaded
+   * miles × 10 of every load (equal to loaded_tenths since 0028), and how many
+   * loads have their empty miles recorded (owner decision 2026-11-17).
+   */
   empty_tenths: number;
   empty_base_loaded_tenths: number;
   empty_known: number;
@@ -1106,9 +1110,9 @@ export type DriverPayTerms = {
   organization_id: string;
   driver_id: string;
   pay_method: PayMethod;
-  loaded_rate_cents: number | null;
+  loaded_rate_mills: number | null;
   /** Null: empty miles are not paid. */
-  empty_rate_cents: number | null;
+  empty_rate_mills: number | null;
   pay_percent: number | null;
   percent_includes_fuel: boolean;
   detention_share_pct: number;
@@ -1191,7 +1195,7 @@ export type SettlementLine = {
   delivered_on: string | null;
   description: string | null;
   quantity: number | null;
-  rate_cents: number | null;
+  rate_mills: number | null;
   pay_percent: number | null;
   base_cents: number | null;
   amount_cents: number;
@@ -1254,8 +1258,13 @@ export type ExpenseOption = { kind: "truck" | "driver"; id: string; label: strin
 export type StatsExpenseRow = { week_start: string; kind: UnitExpenseKind; entries: number; amount_cents: number; gallons_milli: number };
 /** A row of stats_expenses_monthly: the same by month (its first day). */
 export type StatsExpenseMonthRow = { month_start: string; kind: UnitExpenseKind; entries: number; amount_cents: number; gallons_milli: number };
-/** A row of report_truck_costs: a truck's fuel, tolls and completed repairs of a period. */
-export type ReportTruckCostRow = { truck_id: string; unit_number: string | null; fuel_cents: number; toll_cents: number; maintenance_cents: number };
+/**
+ * A row of stats_delivering_fuel (0028): a week's (from Sunday) fuel bought by
+ * the trucks that delivered at least one load that week (owner decision 2026-11-17).
+ */
+export type StatsDeliveringFuelRow = { week_start: string; fuel_cents: number };
+/** A row of report_truck_costs: a truck's fuel, tolls, other expenses (DEF, scale, parking, other; 0028) and completed repairs of a period. */
+export type ReportTruckCostRow = { truck_id: string; unit_number: string | null; fuel_cents: number; toll_cents: number; other_cents: number; maintenance_cents: number };
 // ── end Truck expenses ──
 
 // ── Imports (Phase 12, migration 0018) ──

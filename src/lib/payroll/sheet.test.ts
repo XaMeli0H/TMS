@@ -15,7 +15,7 @@ const line = (x: Partial<SettlementLine>): SettlementLine => ({
   delivered_on: null,
   description: null,
   quantity: null,
-  rate_cents: null,
+  rate_mills: null,
   pay_percent: null,
   base_cents: null,
   amount_cents: 0,
@@ -30,10 +30,11 @@ describe("the settlement sheet", () => {
   });
 
   it("states each formula in words", () => {
-    expect(lineFormula(line({ kind: "load_pay", quantity: 412.3, rate_cents: 62 }))).toBe("412.3 mi × $0.62/mi");
-    expect(lineFormula(line({ kind: "load_pay", quantity: null, rate_cents: 62 }))).toBe("No miles × $0.62/mi");
+    expect(lineFormula(line({ kind: "load_pay", quantity: 412.3, rate_mills: 620 }))).toBe("412.3 mi × $0.62/mi");
+    expect(lineFormula(line({ kind: "load_pay", quantity: 412.3, rate_mills: 625 }))).toBe("412.3 mi × $0.625/mi"); // the rate as stored
+    expect(lineFormula(line({ kind: "load_pay", quantity: null, rate_mills: 620 }))).toBe("No miles × $0.62/mi");
     expect(lineFormula(line({ kind: "load_pay", pay_percent: 27.5, base_cents: 260_000 }))).toBe("27.5% of $2,600.00");
-    expect(lineFormula(line({ kind: "empty_miles", quantity: 48, rate_cents: 30 }))).toBe("48 mi × $0.30/mi");
+    expect(lineFormula(line({ kind: "empty_miles", quantity: 48, rate_mills: 300 }))).toBe("48 mi × $0.30/mi");
     expect(lineFormula(line({ kind: "detention", pay_percent: 50, base_cents: 22_500 }))).toBe("50% of $225.00 detention");
     expect(lineFormula(line({ kind: "escrow", base_cents: 120_000 }))).toBe("Balance before $1,200.00");
     expect(lineFormula(line({ kind: "advance", description: "Fuel advance" }))).toBe("Fuel advance");
@@ -71,7 +72,7 @@ describe("lineDetail (QA MON-3: a one-off amount shows its day)", () => {
 
   it("a negative amount and balance use the minus sign, as everywhere (QA MON-2)", () => {
     expect(signedCents(-5000)).toBe("−$50.00");
-    expect(lineFormula({ kind: "escrow", quantity: null, rate_cents: null, pay_percent: null, base_cents: -5000, description: null })).toBe("Balance before −$50.00");
+    expect(lineFormula({ kind: "escrow", quantity: null, rate_mills: null, pay_percent: null, base_cents: -5000, description: null })).toBe("Balance before −$50.00");
   });
 });
 
