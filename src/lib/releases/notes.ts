@@ -20,6 +20,19 @@ export interface Release {
 /** Newest first. Edit on each release; src/lib/releases/notes.test.ts checks the list. */
 export const RELEASES: readonly Release[] = [
   {
+    id: "2026-11-19.1",
+    date: "2026-11-19",
+    title: "Past loads from your old system",
+    items: [
+      "You can bring in your past loads from a spreadsheet: open import and choose loads history.",
+      "Fill one row per load: the old load number, customer, pickup and delivery city, state and date, rate, miles, driver and truck.",
+      "Bring in customers, drivers, trucks and trailers first, so each load finds them.",
+      "Past loads count in reports and charts by their real dates, and show in the delivered list with an imported mark.",
+      "Past loads never show up for billing, driver pay or the planner, and cannot be changed.",
+      "If something went wrong, undo the upload from import history within 30 days.",
+    ],
+  },
+  {
     id: "2026-11-18.3",
     date: "2026-11-18",
     title: "TMS on your phone",
