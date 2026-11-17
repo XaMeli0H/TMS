@@ -34,7 +34,18 @@ function shownNow(): "light" | "dark" {
  * save puts the old attribute back. The profile page's three-way choice reads the
  * same saved value after a refresh.
  */
-export function ThemeToggle({ theme, onError }: { theme?: ThemeChoice; onError: (message: string | null) => void }) {
+export function ThemeToggle({
+  theme,
+  onError,
+  variant = "icon",
+  className,
+}: {
+  theme?: ThemeChoice;
+  onError: (message: string | null) => void;
+  /** "row": a full-width row with a label (the phone Menu); "icon": the sidebar's button. */
+  variant?: "icon" | "row";
+  className?: string;
+}) {
   const shown = useSyncExternalStore(subscribe, shownNow, () => (theme === "dark" ? "dark" : "light"));
   const [, start] = useTransition();
   const dark = shown === "dark";
@@ -57,6 +68,16 @@ export function ThemeToggle({ theme, onError }: { theme?: ThemeChoice; onError: 
       }
     });
   };
+
+  if (variant === "row") {
+    // The phone Menu's row (docs/mobile.md): the same switch, spelled out.
+    return (
+      <button type="button" onClick={press} className={className ?? ""}>
+        <Icon name={dark ? "sun" : "moon"} />
+        <span className="min-w-0 flex-1 text-left">{dark ? "Light theme" : "Dark theme"}</span>
+      </button>
+    );
+  }
 
   return (
     <button

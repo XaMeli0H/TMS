@@ -110,6 +110,59 @@
   dialog::backdrop { background: var(--bg); opacity: .6; }
 }
 
+/* ── Phone (docs/mobile.md) ──────────────────────────────────────────────
+   "Phone" is narrower than 48rem (768px, Tailwind's md); everything here is inside that range,
+   so the desktop layout is untouched. Un-layered on purpose: these rules beat the grid's utility
+   classes (Tailwind's utilities live in a cascade layer). */
+@utility pt-safe { padding-top: env(safe-area-inset-top); }
+@utility pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+@utility pl-safe { padding-left: env(safe-area-inset-left); }
+@utility pr-safe { padding-right: env(safe-area-inset-right); }
+@keyframes sheet-up { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes sheet-full { from { transform: translateY(16px); opacity: .6; } to { transform: none; opacity: 1; } }
+@media (width < 48rem) {
+  /* No rubber band in the installed app; scroll containers keep their own scrolling. */
+  html, body { overscroll-behavior: none; }
+  /* A dialog (sheet) is open: the page behind it does not scroll. */
+  html:has(dialog[open]:modal) { overflow: hidden; }
+  /* No double-tap zoom delay on controls. */
+  a, button, summary, input, select, textarea, label { touch-action: manipulation; }
+
+  /* A record open as a full-screen view (DetailPanel): the page's top bar and list step aside; the list keeps its scroll. */
+  main:has([data-detail-view]) { overflow: hidden; }
+  main:has([data-detail-view]) [data-topbar] { display: none; }
+  main:has([data-detail-view]) [data-grid-root] { visibility: hidden; }
+
+  /* The grid's card rows (DataGrid, data-cards): one row per record, the columns by their phone role. */
+  table[data-cards], table[data-cards] > tbody { display: block; width: 100%; }
+  table[data-cards] > colgroup, table[data-cards] > thead { display: none; }
+  table[data-cards] tr[data-row] {
+    display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; row-gap: 3px;
+    min-height: 56px; padding: 10px 16px; border-bottom: 1px solid var(--line2);
+    -webkit-tap-highlight-color: transparent;
+  }
+  table[data-cards] tr[data-row]:active { background: var(--hover); }
+  table[data-cards] tr[data-row][aria-selected="true"] { background: var(--sel); box-shadow: inset 2px 0 0 var(--selbar); }
+  table[data-cards] td {
+    display: block; min-width: 0; max-width: 100%; padding: 0; border: 0; background: transparent; box-shadow: none;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left;
+  }
+  table[data-cards] td[data-phone="hidden"] { display: none; }
+  table[data-cards] td[data-phone="primary"] { order: 0; flex: 0 1 auto; }
+  table[data-cards] td[data-phone="primary"]:first-child { font-size: 14px; }
+  table[data-cards] td[data-phone="primary"][data-align="right"] { margin-left: auto; text-align: right; }
+  table[data-cards] td[data-phone-break] { order: 1; flex-basis: 100%; height: 0; }
+  table[data-cards] td[data-phone-break="3"] { order: 3; }
+  table[data-cards] td[data-phone="secondary"],
+  table[data-cards] td[data-phone="tertiary"] { display: flex; align-items: baseline; gap: 8px; order: 2; color: var(--text2); font-size: 13px; }
+  table[data-cards] td[data-phone="tertiary"] { order: 4; color: var(--muted); font-size: 12px; }
+  /* A two-line table cell shows its first line on the card. */
+  table[data-cards] td:is([data-phone="secondary"], [data-phone="tertiary"]) > div + div { display: none; }
+  table[data-cards] td:is([data-phone="secondary"], [data-phone="tertiary"]) > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  table[data-cards] td[data-phone="secondary"] ~ td[data-phone="secondary"]::before,
+  table[data-cards] td[data-phone="tertiary"] ~ td[data-phone="tertiary"]::before { content: "·"; color: var(--muted); flex: none; }
+}
+
 /* The live map's attribution control (maplibre-gl ships a white box): the
    theme's surfaces, in both themes. One class more than the package's rules. */
 .maplibregl-map .maplibregl-ctrl-attrib,
