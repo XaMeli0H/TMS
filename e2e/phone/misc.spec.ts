@@ -268,7 +268,7 @@ test("phone: a member is invited with a preset, the rights as segmented rows", a
 
   await expectInReach(page, sheet.getByRole("button", { name: "Invite" }));
   await sheet.getByRole("button", { name: "Invite" }).click();
-  await expect(sheet).toContainText("QAM-misc Member was added to the team.", { timeout: 30_000 });
+  await expect(sheet).toContainText("QAM-misc Member was invited.", { timeout: 30_000 });
 });
 
 test("phone: the platform admin creates a room and switches a module off", async ({ page }) => {
