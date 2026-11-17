@@ -17,7 +17,6 @@ const HOOK = "src/components/ui/use-form-action.ts";
 /** Files that may call useActionState directly, with the reason. */
 const ALLOW: Record<string, string> = {
   [HOOK]: "the hook itself",
-  "src/app/(auth)/login/login-form.tsx": "signIn runs before there is a session and has no guard that can refuse; its errors are returned, not thrown",
   "src/app/auth/set-password/set-password-form.tsx": "setInitialPassword has no module guard (it runs on the link's session); its own wrapper already turns every thrown code into the form's message",
   "src/components/telematics/test-result.tsx": "no typed input to keep (one button), and its own wrapper already turns every thrown code into the result's message; the file belongs to the telematics stream",
 };

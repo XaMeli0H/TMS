@@ -9,6 +9,8 @@ const MESSAGES: Record<string, string> = {
   unauthenticated: "Your session has ended. Sign in again.",
   session_unavailable: "We could not check your session right now. Try again in a moment.",
   forbidden: "You don't have access to this.",
+  // The Turnstile check on the sign-in and "Forgot password" forms said no, or never finished (src/lib/captcha).
+  captcha_failed: "The security check did not pass. Complete it and try again.",
   auto_import_needs_trucks_edit: "Turning this on needs the right to edit trucks.",
   // True for a person never invited, deactivated, or whose company was archived (fix round 1, ruling 2; as the no-room page).
   no_room: "You have no active company. Ask your company's admin for access.",

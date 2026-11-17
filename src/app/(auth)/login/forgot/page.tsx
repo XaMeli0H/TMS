@@ -3,6 +3,7 @@ import Link from "next/link";
 import { connection } from "next/server";
 import { CenteredCard } from "@/components/shell/centered-card";
 import { FORGOT_ADMIN_TEXT } from "@/lib/auth/forgot";
+import { captchaSiteKey } from "@/lib/captcha/check";
 import { emailConfigured } from "@/lib/email/send";
 import { ForgotForm } from "./forgot-form";
 
@@ -19,7 +20,7 @@ export default async function ForgotPasswordPage() {
   const ready = emailConfigured();
   return (
     <CenteredCard title="Forgot password">
-      {ready ? <ForgotForm /> : <p className="m-0 text-text2">{FORGOT_ADMIN_TEXT}</p>}
+      {ready ? <ForgotForm captchaSiteKey={captchaSiteKey()} /> : <p className="m-0 text-text2">{FORGOT_ADMIN_TEXT}</p>}
       <p className="m-0 text-center">
         <Link href="/login" className="text-secondary text-muted underline underline-offset-2 hover:text-text">
           Back to sign in
