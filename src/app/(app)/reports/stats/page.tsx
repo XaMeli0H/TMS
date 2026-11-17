@@ -8,6 +8,7 @@ import { todayIn, zoneShortLabel } from "@/lib/format/datetime";
 import { ownershipMonths, parseStatsState, resolveDay, resolveWeeks, weekPair } from "@/lib/reports/stats";
 import { enteredStats, expenseMonthlyStats, expenseWeeklyStats, maintenanceStats, movedStats, ownershipStats, salesStats, trucksByHour, weeklyStats } from "@/lib/reports/stats-charts";
 import {
+  getStatsDeliveringFuel,
   getStatsEntered,
   getStatsExpenses,
   getStatsExpensesMonthly,
@@ -38,7 +39,7 @@ export default async function StatsPage({ searchParams }: { searchParams: Promis
   const range = resolveWeeks(state, today);
   const day = resolveDay(state, today);
   const months = ownershipMonths(today);
-  const [entered, delivered, pickedUp, weekly, sales, maintenance, ownership, hours, expenses, expensesMonthly] = await Promise.all([
+  const [entered, delivered, pickedUp, weekly, sales, maintenance, ownership, hours, expenses, expensesMonthly, deliveringFuel] = await Promise.all([
     getStatsEntered(organizationId, twoWeeks),
     getStatsMoved(organizationId, twoWeeks, "delivered"),
     getStatsMoved(organizationId, twoWeeks, "picked_up"),
@@ -49,6 +50,7 @@ export default async function StatsPage({ searchParams }: { searchParams: Promis
     getStatsTrucksByHour(organizationId, day),
     getStatsExpenses(organizationId, range),
     getStatsExpensesMonthly(organizationId, months),
+    getStatsDeliveringFuel(organizationId, range),
   ]);
   return (
     <>
@@ -65,7 +67,7 @@ export default async function StatsPage({ searchParams }: { searchParams: Promis
         weekly={weeklyStats(weekly, range.weeks)}
         sales={salesStats(sales, range.weeks)}
         maintenance={maintenanceStats(maintenance, range.weeks)}
-        expenses={expenseWeeklyStats(expenses, weekly, range.weeks)}
+        expenses={expenseWeeklyStats(expenses, weekly, range.weeks, deliveringFuel)}
         fuelByMonth={expenseMonthlyStats(expensesMonthly, months.months)}
         ownership={ownershipStats(ownership, months.months)}
         day={day}

@@ -243,7 +243,7 @@ async function seedRoom(ctx: SeedContext, admin: SupabaseClient, room: RoomKey, 
       ctx.created(`settlement ${row.settlement_number} (${p.driver}, week of ${p.week}, ${status}) in ${name}`);
     };
     if (p.voidFirst) {
-      const old: PayTermsInput = t.pay_method === "percent" ? { ...t, pay_percent: VOID_PERCENT } : { ...t, loaded_rate_cents: (t.loaded_rate_cents ?? 0) - 5 };
+      const old: PayTermsInput = t.pay_method === "percent" ? { ...t, pay_percent: VOID_PERCENT } : { ...t, loaded_rate_mills: (t.loaded_rate_mills ?? 0) - 50 };
       await write("void", old, []);
     }
     await write(p.status, t, items);

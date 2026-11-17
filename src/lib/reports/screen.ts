@@ -23,9 +23,9 @@ export function breakdownOf(key: BreakdownKey) {
   return BREAKDOWNS.find((b) => b.key === key)!;
 }
 
-export const SORT_KEYS = ["name", "loads", "revenue", "share", "miles", "rate", "on_time", "fuel", "tolls", "maintenance", "net"] as const;
+export const SORT_KEYS = ["name", "loads", "revenue", "share", "miles", "rate", "on_time", "fuel", "tolls", "other", "maintenance", "net"] as const;
 /** The sort keys of the truck costs: only the Trucks tab has their columns. */
-export const COST_SORT_KEYS: readonly SortKey[] = ["fuel", "tolls", "maintenance", "net"];
+export const COST_SORT_KEYS: readonly SortKey[] = ["fuel", "tolls", "other", "maintenance", "net"];
 export type SortKey = (typeof SORT_KEYS)[number];
 export type Sort = { key: SortKey; dir: "asc" | "desc" };
 export const DEFAULT_SORT: Sort = { key: "revenue", dir: "desc" };
@@ -118,7 +118,11 @@ export type BreakdownLine = {
   costs: TruckCosts | null;
 };
 
-export type TruckCosts = { fuelCents: number; tollCents: number; maintenanceCents: number; netCents: number };
+/** A truck's costs: fuel, tolls, other expenses (DEF, scale, parking, other), repairs, and net = revenue less all four (owner decision 2026-11-17). */
+export type TruckCosts = { fuelCents: number; tollCents: number; otherCents: number; maintenanceCents: number; netCents: number };
+
+/** The hint of the Net column. */
+export const NET_HINT = "Revenue less fuel, tolls, other expenses and repairs.";
 
 /** The rows of breakdown `by` with their ratios; `totalRevenueCents` is the period's revenue (the share's base). */
 export function breakdownLines(rows: readonly ReportBreakdownRow[], by: BreakdownKey, totalRevenueCents: number): BreakdownLine[] {
@@ -141,8 +145,9 @@ export function breakdownLines(rows: readonly ReportBreakdownRow[], by: Breakdow
 
 /**
  * The Trucks tab's lines with each truck's costs of the period
- * (report_truck_costs): fuel, tolls, completed repairs, and net = revenue
- * less the three. A truck with costs and no delivered load gets its own line
+ * (report_truck_costs): fuel, tolls, other expenses (DEF, scale, parking,
+ * other), completed repairs, and net = revenue less the four (every truck
+ * expense and the repairs: owner decision 2026-11-17). A truck with costs and no delivered load gets its own line
  * (no loads, no revenue, a net below zero); the line without a truck has no
  * costs.
  */
@@ -151,8 +156,9 @@ export function withTruckCosts(lines: readonly BreakdownLine[], costs: readonly 
   const net = (revenue: number, c: ReportTruckCostRow | undefined): TruckCosts => {
     const fuel = c?.fuel_cents ?? 0;
     const toll = c?.toll_cents ?? 0;
+    const other = c?.other_cents ?? 0;
     const maint = c?.maintenance_cents ?? 0;
-    return { fuelCents: fuel, tollCents: toll, maintenanceCents: maint, netCents: revenue - fuel - toll - maint };
+    return { fuelCents: fuel, tollCents: toll, otherCents: other, maintenanceCents: maint, netCents: revenue - fuel - toll - other - maint };
   };
   const out = lines.map((l) => ({ ...l, costs: net(l.revenueCents, l.key === null ? undefined : byTruck.get(l.key)) }));
   const seen = new Set(lines.map((l) => l.key));
@@ -178,11 +184,12 @@ export function withTruckCosts(lines: readonly BreakdownLine[], costs: readonly 
 
 /** The costs of all lines together (the Trucks tab's Total row). */
 export function costTotals(lines: readonly BreakdownLine[]): TruckCosts {
-  const t: TruckCosts = { fuelCents: 0, tollCents: 0, maintenanceCents: 0, netCents: 0 };
+  const t: TruckCosts = { fuelCents: 0, tollCents: 0, otherCents: 0, maintenanceCents: 0, netCents: 0 };
   for (const l of lines) {
     if (!l.costs) continue;
     t.fuelCents += l.costs.fuelCents;
     t.tollCents += l.costs.tollCents;
+    t.otherCents += l.costs.otherCents;
     t.maintenanceCents += l.costs.maintenanceCents;
     t.netCents += l.costs.netCents;
   }
@@ -198,6 +205,7 @@ const SORT_VALUE: Record<Exclude<SortKey, "name">, (l: BreakdownLine) => number 
   on_time: (l) => l.onTimeTenths,
   fuel: (l) => l.costs?.fuelCents ?? null,
   tolls: (l) => l.costs?.tollCents ?? null,
+  other: (l) => l.costs?.otherCents ?? null,
   maintenance: (l) => l.costs?.maintenanceCents ?? null,
   net: (l) => l.costs?.netCents ?? null,
 };

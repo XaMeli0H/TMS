@@ -1,11 +1,12 @@
 // The payroll forms (Phase 10): pay terms, a one-off amount, a payment.
 // Server-side parsing: every field gets its value or one error code
 // (src/lib/errors/messages.ts). Money is typed in dollars and kept in integer
-// cents; rates per mile are typed in dollars too ("0.62" is 62 cents);
+// cents; rates per mile are typed in dollars too, up to three decimals, and
+// kept in mills ("0.625" is 625; migration 0028);
 // percents with up to two decimals. Pure: the forms and the seed import it.
 import { isCalendarDate } from "@/lib/accounting/dates";
 import { withValues } from "@/lib/errors/messages";
-import { parseDollarsToCents } from "@/lib/format/money";
+import { parseDollarsToCents, parseRateToMills } from "@/lib/format/money";
 import type { DriverPaymentMethod, PayItemKind, PayMethod } from "@/types/database";
 import {
   isDriverPaymentMethod,
@@ -16,14 +17,14 @@ import {
   MAX_ITEM_CENTS,
   MAX_ITEM_NOTE,
   MAX_PAYMENT_REFERENCE,
-  MAX_RATE_CENTS,
+  MAX_RATE_MILLS,
 } from "./model";
 
 /** The fields of driver_pay_terms a person writes. */
 export interface PayTermsFields {
   pay_method: PayMethod;
-  loaded_rate_cents: number | null;
-  empty_rate_cents: number | null;
+  loaded_rate_mills: number | null;
+  empty_rate_mills: number | null;
   pay_percent: number | null;
   percent_includes_fuel: boolean;
   detention_share_pct: number;
@@ -64,14 +65,15 @@ export function parsePercent(v: string): number | null {
  */
 export function parsePayTerms(input: Input): { ok: true; value: PayTermsFields } | { ok: false; fieldErrors: Record<string, string> } {
   const errors: Record<string, string> = {};
-  const money = (key: string, max: number, required: boolean, invalid = "invalid_money"): number | null => {
+  const money = (key: string, max: number, required: boolean, rate = false): number | null => {
     const v = raw(input, key);
     if (v === "") {
       if (required) errors[key] = "required";
       return null;
     }
-    const cents = parseDollarsToCents(v);
-    if (cents === null) errors[key] = invalid;
+    // A rate per mile is in mills, up to three decimals of a dollar (owner decision 2026-11-17); other money in cents.
+    const cents = rate ? parseRateToMills(v) : parseDollarsToCents(v);
+    if (cents === null) errors[key] = rate ? "invalid_rate" : "invalid_money";
     else if (cents > max) errors[key] = "out_of_range";
     return cents;
   };
@@ -89,10 +91,10 @@ export function parsePayTerms(input: Input): { ok: true; value: PayTermsFields }
   const method = raw(input, "pay_method");
   if (!isPayMethod(method)) errors.pay_method = method === "" ? "required" : "invalid_choice";
   const perMile = method === "per_mile";
-  const loaded = perMile ? money("loaded_rate", MAX_RATE_CENTS, true, "invalid_rate") : null;
+  const loaded = perMile ? money("loaded_rate", MAX_RATE_MILLS, true, true) : null;
   if (loaded === 0) errors.loaded_rate = "loaded_rate_zero";
   const pct = method === "percent" ? percent("pay_percent", true, true) : null;
-  const empty = money("empty_rate", MAX_RATE_CENTS, false, "invalid_rate");
+  const empty = money("empty_rate", MAX_RATE_MILLS, false, true);
   const detention = percent("detention_share_pct", false, false);
   const weekly = money("escrow_weekly", MAX_ESCROW_WEEKLY_CENTS, false);
   const target = money("escrow_target", MAX_ESCROW_TARGET_CENTS, false);
@@ -107,8 +109,8 @@ export function parsePayTerms(input: Input): { ok: true; value: PayTermsFields }
     ok: true,
     value: {
       pay_method: method as PayMethod,
-      loaded_rate_cents: loaded,
-      empty_rate_cents: empty,
+      loaded_rate_mills: loaded,
+      empty_rate_mills: empty,
       pay_percent: pct,
       percent_includes_fuel: fuel,
       detention_share_pct: detention ?? 0,

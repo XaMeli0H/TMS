@@ -2,15 +2,15 @@ import { buildSettlement, escrowBalance, escrowContribution, escrowRefundRoom, i
 
 const perMile: PayTermsInput = {
   pay_method: "per_mile",
-  loaded_rate_cents: 62,
-  empty_rate_cents: 30,
+  loaded_rate_mills: 620,
+  empty_rate_mills: 300,
   pay_percent: null,
   percent_includes_fuel: false,
   detention_share_pct: 50,
   escrow_weekly_cents: 0,
   escrow_target_cents: null,
 };
-const percent: PayTermsInput = { ...perMile, pay_method: "percent", loaded_rate_cents: null, pay_percent: 27.5, empty_rate_cents: null, detention_share_pct: 0 };
+const percent: PayTermsInput = { ...perMile, pay_method: "percent", loaded_rate_mills: null, pay_percent: 27.5, empty_rate_mills: null, detention_share_pct: 0 };
 
 const load = (x: Partial<LoadInput> = {}): LoadInput => ({
   id: "00000000-0000-4000-8000-000000000001",
@@ -34,16 +34,34 @@ const item = (x: Partial<ItemInput> = {}): ItemInput => ({
 });
 
 describe("one line, rounded to the cent half up", () => {
+  it("fractional rates per mile in mills (owner decision 2026-11-17): round_half_up(tenths × mills / 100)", () => {
+    expect(milesPay(100, 625)).toBe(6_250); // 100 mi × $0.625
+    expect(milesPay(412.3, 625)).toBe(25_769); // 25,768.75 → up
+    expect(milesPay(412.3, 645)).toBe(26_593); // 26,593.35
+    expect(milesPay(1, 5)).toBe(1); // half a cent: up
+    expect(milesPay(0.9, 5)).toBe(0); // 0.45 of a cent
+    expect(milesPay(0.1, 5)).toBe(0); // 0.05 of a cent
+    expect(milesPay(3, 5)).toBe(2); // 1.5 cents: up
+    expect(milesPay(999_999_999.9, 10_000)).toBe(999_999_999_900); // a large mileage stays exact (below 2^53)
+  });
+
+  it("a whole-cent rate stored ×10 gives exactly the cents of the old rule, for every mileage tenth up to 10,000 mi", () => {
+    const old = (miles: number, cents: number) => Math.floor((Math.round(miles * 10) * cents + 5) / 10);
+    for (const cents of [1, 3, 30, 62, 64, 99, 1000]) {
+      for (let t = 0; t <= 100_000; t += 7) expect(milesPay(t / 10, cents * 10)).toBe(old(t / 10, cents));
+    }
+  });
+
   it("miles × cents per mile: tenths of a mile, no float error", () => {
-    expect(milesPay(412.3, 62)).toBe(25_563); // 25,562.6
-    expect(milesPay(0.5, 1)).toBe(1); // 0.5 rounds up
-    expect(milesPay(0.4, 1)).toBe(0);
-    expect(milesPay(1.5, 1)).toBe(2);
-    expect(milesPay(0.1, 3)).toBe(0); // 0.3
-    expect(milesPay(0.2, 3)).toBe(1); // 0.6
-    expect(milesPay(null, 62)).toBe(0);
-    expect(milesPay(0, 62)).toBe(0);
-    expect(milesPay(9_999.9, 1000)).toBe(9_999_900);
+    expect(milesPay(412.3, 620)).toBe(25_563); // 25,562.6
+    expect(milesPay(0.5, 10)).toBe(1); // 0.5 rounds up
+    expect(milesPay(0.4, 10)).toBe(0);
+    expect(milesPay(1.5, 10)).toBe(2);
+    expect(milesPay(0.1, 30)).toBe(0); // 0.3
+    expect(milesPay(0.2, 30)).toBe(1); // 0.6
+    expect(milesPay(null, 620)).toBe(0);
+    expect(milesPay(0, 620)).toBe(0);
+    expect(milesPay(9_999.9, 10_000)).toBe(9_999_900);
   });
 
   it("a percent of a base: hundredths of a percent, half up", () => {
@@ -69,23 +87,23 @@ describe("one line, rounded to the cent half up", () => {
 
 describe("a load's lines", () => {
   it("per mile: loaded miles × rate, empty miles × empty rate, the detention share", () => {
-    expect(loadLines(perMile, load()).map((l) => [l.kind, l.quantity, l.rate_cents, l.pay_percent, l.base_cents, l.amount_cents])).toEqual([
-      ["load_pay", 412.3, 62, null, null, 25_563],
-      ["empty_miles", 48, 30, null, null, 1_440],
+    expect(loadLines(perMile, load()).map((l) => [l.kind, l.quantity, l.rate_mills, l.pay_percent, l.base_cents, l.amount_cents])).toEqual([
+      ["load_pay", 412.3, 620, null, null, 25_563],
+      ["empty_miles", 48, 300, null, null, 1_440],
       ["detention", null, null, 50, 22_500, 11_250],
     ]);
   });
 
   it("percent: the linehaul only, or with the fuel surcharge when the flag says so", () => {
     expect(loadLines(percent, load())).toEqual([
-      { kind: "load_pay", load_id: load().id, pay_item_id: null, quantity: 412.3, rate_cents: null, pay_percent: 27.5, base_cents: 260_000, amount_cents: 71_500 },
+      { kind: "load_pay", load_id: load().id, pay_item_id: null, quantity: 412.3, rate_mills: null, pay_percent: 27.5, base_cents: 260_000, amount_cents: 71_500 },
     ]);
     const withFuel = loadLines({ ...percent, percent_includes_fuel: true }, load());
     expect(withFuel[0]).toMatchObject({ base_cents: 294_500, amount_cents: 80_988 }); // 80,987.5
   });
 
   it("no empty line when empty miles are unpaid or the load has none; no detention line without a share or a charge", () => {
-    expect(loadLines({ ...perMile, empty_rate_cents: null }, load()).map((l) => l.kind)).toEqual(["load_pay", "detention"]);
+    expect(loadLines({ ...perMile, empty_rate_mills: null }, load()).map((l) => l.kind)).toEqual(["load_pay", "detention"]);
     expect(loadLines(perMile, load({ empty_mi: 0 })).map((l) => l.kind)).toEqual(["load_pay", "detention"]);
     expect(loadLines(perMile, load({ empty_mi: null })).map((l) => l.kind)).toEqual(["load_pay", "detention"]);
     expect(loadLines({ ...perMile, detention_share_pct: 0 }, load()).map((l) => l.kind)).toEqual(["load_pay", "empty_miles"]);
@@ -94,7 +112,7 @@ describe("a load's lines", () => {
 
   it("a load without loaded miles still gets its line, at zero, so the missing miles show", () => {
     expect(loadLines(perMile, load({ loaded_mi: null, empty_mi: null, detention_cents: 0 }))).toEqual([
-      { kind: "load_pay", load_id: load().id, pay_item_id: null, quantity: null, rate_cents: 62, pay_percent: null, base_cents: null, amount_cents: 0 },
+      { kind: "load_pay", load_id: load().id, pay_item_id: null, quantity: null, rate_mills: 620, pay_percent: null, base_cents: null, amount_cents: 0 },
     ]);
   });
 });

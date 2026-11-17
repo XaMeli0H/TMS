@@ -8,10 +8,13 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { savePayTerms } from "@/lib/actions/payroll";
 import { centsToDecimal } from "@/lib/accounting/csv";
+import { millsToRateText } from "@/lib/format/money";
 import { PAY_METHODS } from "@/lib/payroll/model";
 import type { DriverPayTerms, PayMethod } from "@/types/database";
 
 const money = (c: number | null | undefined) => (c === null || c === undefined ? "" : centsToDecimal(c));
+/** A rate per mile in mills as it is typed: "0.62", "0.625". */
+const rate = (m: number | null | undefined) => (m === null || m === undefined ? "" : millsToRateText(m));
 const pct = (p: number | null | undefined) => (p === null || p === undefined ? "" : String(Number(p)));
 
 /**
@@ -25,8 +28,8 @@ export function PayTermsForm({ driver, terms, closeHref }: { driver: { id: strin
   const defaults = terms
     ? {
         pay_method: terms.pay_method,
-        loaded_rate: money(terms.loaded_rate_cents),
-        empty_rate: money(terms.empty_rate_cents),
+        loaded_rate: rate(terms.loaded_rate_mills),
+        empty_rate: rate(terms.empty_rate_mills),
         pay_percent: pct(terms.pay_percent),
         detention_share_pct: pct(terms.detention_share_pct),
         escrow_weekly: terms.escrow_weekly_cents > 0 ? money(terms.escrow_weekly_cents) : "",
@@ -65,7 +68,7 @@ export function PayTermsForm({ driver, terms, closeHref }: { driver: { id: strin
                 <Input name="pay_percent" inputMode="decimal" required defaultValue={f.value("pay_percent")} />
               </Field>
             ) : (
-              <Field label="Loaded mile rate ($)" name="loaded_rate" error={f.error("loaded_rate")} hint="Per loaded mile, such as 0.62.">
+              <Field label="Loaded mile rate ($)" name="loaded_rate" error={f.error("loaded_rate")} hint="Per loaded mile, up to three decimals, such as 0.625.">
                 <Input name="loaded_rate" inputMode="decimal" required defaultValue={f.value("loaded_rate")} />
               </Field>
             )}

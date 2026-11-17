@@ -17,6 +17,7 @@ import {
   type Chart,
 } from "@/lib/reports/stats-charts";
 import {
+  getStatsDeliveringFuel,
   getStatsExpenses,
   getStatsExpensesMonthly,
   getStatsMaintenance,
@@ -50,8 +51,13 @@ export async function GET(request: Request) {
     if (chart === "sales") c = salesStats(await getStatsSales(organizationId, range), range.weeks);
     else if (chart === "maintenance") c = maintenanceStats(await getStatsMaintenance(organizationId, range), range.weeks).chart;
     else if (chart === "fuel" || chart === "tolls" || chart === "fuel_per_mile") {
-      const [exp, weekly] = await Promise.all([getStatsExpenses(organizationId, range), chart === "fuel_per_mile" ? getStatsWeekly(organizationId, range) : Promise.resolve([])]);
-      const e = expenseWeeklyStats(exp, weekly, range.weeks);
+      const perMile = chart === "fuel_per_mile";
+      const [exp, weekly, moved] = await Promise.all([
+        getStatsExpenses(organizationId, range),
+        perMile ? getStatsWeekly(organizationId, range) : Promise.resolve([]),
+        perMile ? getStatsDeliveringFuel(organizationId, range) : Promise.resolve([]),
+      ]);
+      const e = expenseWeeklyStats(exp, weekly, range.weeks, moved);
       c = chart === "fuel" ? e.fuel : chart === "tolls" ? e.tolls : e.fuelPerMile;
     } else {
       const w = weeklyStats(await getStatsWeekly(organizationId, range), range.weeks);

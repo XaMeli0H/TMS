@@ -326,7 +326,8 @@ const MESSAGES: Record<string, string> = {
   // ── end QuickBooks file ──
   // ── Money fixes (QA MON-2, MON-3, MON-6, MON-7; migration 0024) ──
   amount_not_positive: "Enter an amount greater than zero.",
-  invalid_rate: "Enter a rate per mile, for example 0.64.",
+  // Owner decision 2026-11-17: rates per mile may have three decimals of a dollar.
+  invalid_rate: "Enter a rate with up to three decimals, for example 0.625.",
   terms_days_invalid: "Enter a whole number of days, for example 30.",
   terms_days_out_of_range: "Enter a number of days from 0 to 180.",
   loaded_rate_zero: "Enter a loaded rate above zero.",

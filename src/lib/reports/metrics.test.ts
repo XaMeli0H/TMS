@@ -1,5 +1,5 @@
 import type { ReportSummaryRow } from "@/types/database";
-import { cancelledLine, divRound, formatShare, indicators, perMileCents, pointChange, relativeChange, shareTenths, tiles } from "./metrics";
+import { cancelledLine, divRound, emptyShareTenths, formatShare, indicators, perMileCents, pointChange, relativeChange, shareTenths, tiles } from "./metrics";
 
 const summary = (over: Partial<ReportSummaryRow> = {}): ReportSummaryRow => ({
   loads: 12,
@@ -46,11 +46,12 @@ describe("integer ratios", () => {
       linehaul: 1_895_000,
       loads: 12,
       loadedTenths: 65_810,
-      emptyShare: 170, // 11,935 / (58,230 + 11,935) = 17.0%
+      emptyShare: 154, // 11,935 / (65,810 + 11,935) = 15.4%: over every load's miles (owner decision 2026-11-17)
       perMile: 329,
       average: 180_583, // $21,670.00 / 12 = $1,805.833… → $1,805.83
       onTime: 917,
     });
+    expect(indicators(summary({ empty_known: 0, empty_tenths: 0 })).emptyShare).toBeNull();
     expect(indicators(summary({ loads: 0, revenue_cents: 0, loaded_tenths: 0, miles_revenue_cents: 0, empty_tenths: 0, empty_base_loaded_tenths: 0, on_time: 0, on_time_known: 0 }))).toMatchObject({
       emptyShare: null,
       perMile: null,
@@ -84,7 +85,7 @@ describe("tiles", () => {
       ["Linehaul", "$18,950", "0.0%"],
       ["Loads", "12", "+20.0%"],
       ["Loaded miles", "6,581", "0.0%"],
-      ["Empty miles", "17.0%", "0.0 pts"],
+      ["Empty miles", "15.4%", "0.0 pts"],
       ["Revenue per loaded mile", "$3.29", "0.0%"],
       ["Average per load", "$1,805.83", "−9.7%"],
       ["On-time delivery", "91.7%", "0.0 pts"],
@@ -95,7 +96,7 @@ describe("tiles", () => {
   it("says which loads a share leaves out", () => {
     const t = tiles(summary({ empty_known: 3, miles_loads: 11, on_time_known: 10 }), summary());
     expect(Object.fromEntries(t.filter((x) => x.note).map((x) => [x.key, x.note]))).toEqual({
-      emptyShare: "3 loads of 12 with empty miles",
+      emptyShare: "3 of 12 loads have empty miles",
       perMile: "1 load without miles left out",
       onTime: "2 loads without times left out",
     });
@@ -104,5 +105,44 @@ describe("tiles", () => {
   it("the cancelled-with-charges line", () => {
     expect(cancelledLine(summary())).toBeNull();
     expect(cancelledLine(summary({ cancelled_loads: 3, cancelled_cents: 489_000 }))).toBe("3 · $4,890");
+  });
+});
+
+describe("the empty-mile share over every delivered load (owner decision 2026-11-17)", () => {
+  // Per-load rows as report_loads gives them (tenths; null = not recorded), summed as report_summary (0028) sums them.
+  type L = { loaded: number | null; empty: number | null };
+  const summaryOf = (rows: L[]) =>
+    summary({
+      loads: rows.length,
+      loaded_tenths: rows.reduce((a, r) => a + (r.loaded ?? 0), 0),
+      empty_tenths: rows.reduce((a, r) => a + (r.empty ?? 0), 0),
+      empty_base_loaded_tenths: rows.reduce((a, r) => a + (r.loaded ?? 0), 0),
+      empty_known: rows.filter((r) => r.empty !== null).length,
+    });
+
+  it("divides all empty miles by all loaded plus empty miles, a missing value as 0", () => {
+    const rows: L[] = [
+      { loaded: 5000, empty: 500 },
+      { loaded: 4000, empty: null },
+      { loaded: null, empty: 300 },
+      { loaded: 800, empty: 0 },
+    ];
+    const s = summaryOf(rows);
+    // (500 + 300 + 0) / (5,000 + 4,000 + 800 + 800) = 800 / 10,600 = 7.5%; the old rule (loads with both) said 500 / 6,300 = 7.9%.
+    expect(indicators(s).emptyShare).toBe(75);
+    const tile = tiles(s, s).find((t) => t.key === "emptyShare")!;
+    expect([tile.value, tile.note]).toEqual(["7.5%", "3 of 4 loads have empty miles"]);
+  });
+
+  it("no load with empty miles: a dash, and says so; the comparison has no change", () => {
+    const s = summaryOf([{ loaded: 5000, empty: null }, { loaded: 4000, empty: null }]);
+    const tile = tiles(s, summaryOf([{ loaded: 100, empty: 10 }])).find((t) => t.key === "emptyShare")!;
+    expect([tile.value, tile.note, tile.change]).toEqual(["—", "No empty miles recorded", null]);
+  });
+
+  it("every load with empty miles: no note", () => {
+    const s = summaryOf([{ loaded: 1000, empty: 100 }]);
+    expect(tiles(s, s).find((t) => t.key === "emptyShare")!.note).toBeUndefined();
+    expect(emptyShareTenths(s)).toBe(91);
   });
 });

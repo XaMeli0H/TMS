@@ -1,4 +1,4 @@
-import { formatCents, parseDollarsToCents } from "./money";
+import { formatCents, formatRateMills, millsToRateText, parseDollarsToCents, parseRateToMills } from "./money";
 
 describe("formatCents", () => {
   it("contract values", () => {
@@ -91,5 +91,17 @@ describe("parseDollarsToCents", () => {
 
   it("rejects amounts beyond safe integer cents", () => {
     expect(parseDollarsToCents("999999999999999999")).toBeNull();
+  });
+});
+
+describe("rates per mile in mills (owner decision 2026-11-17)", () => {
+  it("reads up to three decimals of a dollar", () => {
+    expect(["0.625", "0.62", "$0.64", ".5", "1", "0.005", "10.000", "0"].map(parseRateToMills)).toEqual([625, 620, 640, 500, 1000, 5, 10000, 0]);
+    for (const bad of ["", "$", ".", "0.6255", "abc", "1e1", "-0.5", "0,62", "1,000.00"]) expect(parseRateToMills(bad)).toBeNull();
+  });
+  it("shows as many decimals as needed, two at least", () => {
+    expect([620, 625, 5, 1000, 645, 10000, 0].map(formatRateMills)).toEqual(["$0.62", "$0.625", "$0.005", "$1.00", "$0.645", "$10.00", "$0.00"]);
+    expect([620, 625, 1000].map(millsToRateText)).toEqual(["0.62", "0.625", "1.00"]);
+    for (const m of [0, 5, 10, 620, 625, 999, 10000]) expect(parseRateToMills(millsToRateText(m))).toBe(m);
   });
 });

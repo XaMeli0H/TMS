@@ -243,6 +243,8 @@ const ROOM_FUNCTIONS = new Set<string>([
   "stats_expenses",
   "stats_expenses_monthly",
   "report_truck_costs",
+  // 0028 (owner decision 2026-11-17): the fuel of the trucks that delivered.
+  "stats_delivering_fuel",
   // ── end Truck expenses ──
   // ── QuickBooks file (0022) ──
   "invoice_mark_qbo_exported",

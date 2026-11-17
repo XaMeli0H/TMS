@@ -1,6 +1,7 @@
 // What a driver earns in a week (Phase 10): the lines of a settlement and its
 // totals. Every amount is integer cents, rounded to the cent half up on its
-// own line; miles have one decimal; percents two. Integer arithmetic only, so
+// own line; miles have one decimal; percents two; rates per mile are mills
+// (thousandths of a dollar, migration 0028). Integer arithmetic only, so
 // no float rounding. settlement_fill in migration 0015 applies the same rule
 // in the same order; scripts/qa-payroll-parity.ts compares them. Pure.
 import type { PayItemKind, PayMethod, SettlementLineKind } from "@/types/database";
@@ -9,8 +10,8 @@ import { isDeductionKind, isLoadLineKind } from "./model";
 /** The terms the rule reads (a row of driver_pay_terms). */
 export interface PayTermsInput {
   pay_method: PayMethod;
-  loaded_rate_cents: number | null;
-  empty_rate_cents: number | null;
+  loaded_rate_mills: number | null;
+  empty_rate_mills: number | null;
   pay_percent: number | null;
   percent_includes_fuel: boolean;
   detention_share_pct: number;
@@ -46,7 +47,7 @@ export interface BuiltLine {
   load_id: string | null;
   pay_item_id: string | null;
   quantity: number | null;
-  rate_cents: number | null;
+  rate_mills: number | null;
   pay_percent: number | null;
   base_cents: number | null;
   amount_cents: number;
@@ -74,10 +75,17 @@ const tenths = (mi: number) => Math.round(mi * 10);
 /** Hundredths of a two-decimal percent. */
 const hundredths = (pct: number) => Math.round(pct * 100);
 
-/** Miles × cents per mile, to the cent half up. */
-export function milesPay(miles: number | null, rateCents: number): number {
+/**
+ * Miles × a rate per mile in mills (thousandths of a dollar, so $0.625 is
+ * 625; owner decision 2026-11-17), to the cent half up: tenths of a mile ×
+ * mills is hundredths of a cent, so the pay is round_half_up(tenths × mills /
+ * 100). settlement_fill (migration 0028) computes round(miles × mills / 10)
+ * on exact numerics, the same value rounded the same way. A rate of whole
+ * cents (mills = 10 × cents) gives exactly the cents the rule gave before.
+ */
+export function milesPay(miles: number | null, rateMills: number): number {
   const t = tenths(miles ?? 0);
-  return Math.floor((t * rateCents + 5) / 10);
+  return Math.floor((t * rateMills + 50) / 100);
 }
 
 /** `pct` percent of `baseCents`, to the cent half up (base and percent not negative). */
@@ -103,18 +111,18 @@ export function escrowContribution(terms: Pick<PayTermsInput, "escrow_weekly_cen
 
 /** The lines of one load: load pay, empty miles (when the terms pay them and there are some), detention (when the share and the charges are above zero). */
 export function loadLines(terms: PayTermsInput, load: LoadInput): BuiltLine[] {
-  const base = { load_id: load.id, pay_item_id: null, quantity: null, rate_cents: null, pay_percent: null, base_cents: null };
+  const base = { load_id: load.id, pay_item_id: null, quantity: null, rate_mills: null, pay_percent: null, base_cents: null };
   const out: BuiltLine[] = [];
   if (terms.pay_method === "per_mile") {
-    const rate = terms.loaded_rate_cents ?? 0;
-    out.push({ ...base, kind: "load_pay", quantity: load.loaded_mi, rate_cents: rate, amount_cents: milesPay(load.loaded_mi, rate) });
+    const rate = terms.loaded_rate_mills ?? 0;
+    out.push({ ...base, kind: "load_pay", quantity: load.loaded_mi, rate_mills: rate, amount_cents: milesPay(load.loaded_mi, rate) });
   } else {
     const pct = terms.pay_percent ?? 0;
     const b = load.linehaul_cents + (terms.percent_includes_fuel ? load.fuel_surcharge_cents : 0);
     out.push({ ...base, kind: "load_pay", quantity: load.loaded_mi, pay_percent: pct, base_cents: b, amount_cents: percentOf(b, pct) });
   }
-  if (terms.empty_rate_cents !== null && (load.empty_mi ?? 0) > 0) {
-    out.push({ ...base, kind: "empty_miles", quantity: load.empty_mi, rate_cents: terms.empty_rate_cents, amount_cents: milesPay(load.empty_mi, terms.empty_rate_cents) });
+  if (terms.empty_rate_mills !== null && (load.empty_mi ?? 0) > 0) {
+    out.push({ ...base, kind: "empty_miles", quantity: load.empty_mi, rate_mills: terms.empty_rate_mills, amount_cents: milesPay(load.empty_mi, terms.empty_rate_mills) });
   }
   if (terms.detention_share_pct > 0 && load.detention_cents > 0) {
     out.push({
@@ -181,13 +189,13 @@ export function buildSettlement(input: {
   figures.empty_mi = emptyTenths / 10;
   const escrow = escrowContribution(input.terms, input.escrowBalance);
   if (escrow > 0) {
-    lines.push({ kind: "escrow", load_id: null, pay_item_id: null, quantity: null, rate_cents: null, pay_percent: null, base_cents: input.escrowBalance, amount_cents: -escrow });
+    lines.push({ kind: "escrow", load_id: null, pay_item_id: null, quantity: null, rate_mills: null, pay_percent: null, base_cents: input.escrowBalance, amount_cents: -escrow });
   }
   const items = input.items
     .filter((i) => i.attached || i.item_on <= input.payOn)
     .sort((a, b) => byText(a.item_on, b.item_on) || byInstant(a.created_at, b.created_at) || byText(a.id, b.id));
   for (const i of items) {
-    lines.push({ kind: i.kind, load_id: null, pay_item_id: i.id, quantity: null, rate_cents: null, pay_percent: null, base_cents: null, amount_cents: itemAmount(i.kind, i.amount_cents) });
+    lines.push({ kind: i.kind, load_id: null, pay_item_id: i.id, quantity: null, rate_mills: null, pay_percent: null, base_cents: null, amount_cents: itemAmount(i.kind, i.amount_cents) });
   }
   return { lines, totals: settlementTotals(lines), figures };
 }

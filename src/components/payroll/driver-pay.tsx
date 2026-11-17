@@ -4,7 +4,7 @@ import { DetailSection, KeyValues } from "@/components/masterdata/detail-blocks"
 import { buttonClass } from "@/components/ui/button";
 import { getSessionContext, hasModuleAccess } from "@/lib/auth/session";
 import { formatDate } from "@/lib/format/datetime";
-import { formatCents } from "@/lib/format/money";
+import { formatCents, formatRateMills } from "@/lib/format/money";
 import { isDeductionKind, payItemKindLabel, payMethodLabel, settlementStatusLabel } from "@/lib/payroll/model";
 import { getDriverPay, getPayrollLoadOptions } from "@/lib/payroll/queries";
 import { PAYROLL_PATH } from "@/lib/payroll/screen";
@@ -33,9 +33,9 @@ async function payRights(): Promise<{ view: boolean; edit: boolean }> {
 /** "$0.62/mi loaded · $0.30/mi empty", "27.5% of linehaul and fuel surcharge". */
 export function termsSummary(t: DriverPayTerms): string {
   const parts: string[] = [];
-  if (t.pay_method === "per_mile") parts.push(`${formatCents(t.loaded_rate_cents ?? 0)}/mi loaded`);
+  if (t.pay_method === "per_mile") parts.push(`${formatRateMills(t.loaded_rate_mills ?? 0)}/mi loaded`);
   else parts.push(`${Number(t.pay_percent ?? 0)}% of linehaul${t.percent_includes_fuel ? " and fuel surcharge" : ""}`);
-  parts.push(t.empty_rate_cents === null ? "empty miles unpaid" : `${formatCents(t.empty_rate_cents)}/mi empty`);
+  parts.push(t.empty_rate_mills === null ? "empty miles unpaid" : `${formatRateMills(t.empty_rate_mills)}/mi empty`);
   return parts.join(" · ");
 }
 

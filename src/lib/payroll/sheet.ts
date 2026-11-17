@@ -1,7 +1,7 @@
 // How a settlement reads on its card and its printed sheet (Phase 10): the
 // lines in three groups and each line's formula in words. Pure.
 import { formatDate } from "@/lib/format/datetime";
-import { formatCents } from "@/lib/format/money";
+import { formatCents, formatRateMills } from "@/lib/format/money";
 import type { SettlementLine, SettlementLineKind } from "@/types/database";
 import { isLoadLineKind, lineKindLabel } from "./model";
 
@@ -34,8 +34,8 @@ export function groupLines<L extends { kind: SettlementLineKind }>(lines: readon
 const MILES = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 /** "1,412.3": the miles as entered, one decimal kept. */
 const miles = (n: number) => MILES.format(n);
-/** "$0.62" for 62 cents (a rate per mile). */
-const rate = (cents: number) => formatCents(cents);
+/** "$0.62" for 620 mills, "$0.625" for 625 (a rate per mile, as stored). */
+const rate = (mills: number) => formatRateMills(mills);
 /** "27.5%". */
 const pct = (p: number) => `${Number(p.toFixed(2))}%`;
 
@@ -44,13 +44,13 @@ const pct = (p: number) => `${Number(p.toFixed(2))}%`;
  * $2,600.00", "50% of $225.00 detention", "Balance before $1,200.00"; the
  * item's note for a one-off line; "" when there is nothing to say.
  */
-export function lineFormula(l: Pick<SettlementLine, "kind" | "quantity" | "rate_cents" | "pay_percent" | "base_cents" | "description">): string {
+export function lineFormula(l: Pick<SettlementLine, "kind" | "quantity" | "rate_mills" | "pay_percent" | "base_cents" | "description">): string {
   switch (l.kind) {
     case "load_pay":
-      if (l.rate_cents !== null) return `${l.quantity === null ? "No miles" : `${miles(l.quantity)} mi`} × ${rate(l.rate_cents)}/mi`;
+      if (l.rate_mills !== null) return `${l.quantity === null ? "No miles" : `${miles(l.quantity)} mi`} × ${rate(l.rate_mills)}/mi`;
       return `${pct(l.pay_percent ?? 0)} of ${formatCents(l.base_cents ?? 0)}`;
     case "empty_miles":
-      return `${miles(l.quantity ?? 0)} mi × ${rate(l.rate_cents ?? 0)}/mi`;
+      return `${miles(l.quantity ?? 0)} mi × ${rate(l.rate_mills ?? 0)}/mi`;
     case "detention":
       return `${pct(l.pay_percent ?? 0)} of ${formatCents(l.base_cents ?? 0)} detention`;
     case "escrow":

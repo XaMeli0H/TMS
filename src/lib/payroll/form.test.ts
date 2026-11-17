@@ -6,7 +6,7 @@ describe("pay terms form", () => {
   it("per mile: the loaded rate in dollars per mile, the rest optional", () => {
     expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "0.62", empty_rate: "", detention_share_pct: "", escrow_weekly: "", escrow_target: "" })).toEqual({
       ok: true,
-      value: { pay_method: "per_mile", loaded_rate_cents: 62, empty_rate_cents: null, pay_percent: null, percent_includes_fuel: false, detention_share_pct: 0, escrow_weekly_cents: 0, escrow_target_cents: null },
+      value: { pay_method: "per_mile", loaded_rate_mills: 620, empty_rate_mills: null, pay_percent: null, percent_includes_fuel: false, detention_share_pct: 0, escrow_weekly_cents: 0, escrow_target_cents: null },
     });
   });
 
@@ -14,7 +14,7 @@ describe("pay terms form", () => {
     const r = parsePayTerms({ pay_method: "percent", pay_percent: "27.5", percent_includes_fuel: "on", loaded_rate: "0.70", empty_rate: "0.30", detention_share_pct: "50", escrow_weekly: "50", escrow_target: "2,500" });
     expect(r).toEqual({
       ok: true,
-      value: { pay_method: "percent", loaded_rate_cents: null, empty_rate_cents: 30, pay_percent: 27.5, percent_includes_fuel: true, detention_share_pct: 50, escrow_weekly_cents: 5_000, escrow_target_cents: 250_000 },
+      value: { pay_method: "percent", loaded_rate_mills: null, empty_rate_mills: 300, pay_percent: 27.5, percent_includes_fuel: true, detention_share_pct: 50, escrow_weekly_cents: 5_000, escrow_target_cents: 250_000 },
     });
   });
 
@@ -22,7 +22,7 @@ describe("pay terms form", () => {
     expect(parsePayTerms({ pay_method: "" })).toMatchObject({ fieldErrors: { pay_method: "required" } });
     expect(parsePayTerms({ pay_method: "hourly" })).toMatchObject({ fieldErrors: { pay_method: "invalid_choice" } });
     expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "" })).toMatchObject({ fieldErrors: { loaded_rate: "required" } });
-    expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "0.625" })).toMatchObject({ fieldErrors: { loaded_rate: "invalid_rate" } });
+    expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "0.6255" })).toMatchObject({ fieldErrors: { loaded_rate: "invalid_rate" } });
     expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "10.01" })).toMatchObject({ fieldErrors: { loaded_rate: "out_of_range" } });
     expect(parsePayTerms({ pay_method: "percent", pay_percent: "0" })).toMatchObject({ fieldErrors: { pay_percent: "out_of_range" } });
     expect(parsePayTerms({ pay_method: "percent", pay_percent: "100.5" })).toMatchObject({ fieldErrors: { pay_percent: "invalid_percent" } });
@@ -30,18 +30,22 @@ describe("pay terms form", () => {
     expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "0.5", escrow_target: "0" })).toMatchObject({ fieldErrors: { escrow_target: "out_of_range" } });
   });
 
-  it("a bad rate per mile says so with a rate example; fractions of a cent stay refused (QA MON-6)", () => {
-    for (const bad of ["abc", "0.625", "1e1"]) {
+  it("a rate per mile: up to three decimals of a dollar, kept in mills (owner decision 2026-11-17); more is refused with an example", () => {
+    expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "0.625", empty_rate: "0.005" })).toMatchObject({ ok: true, value: { loaded_rate_mills: 625, empty_rate_mills: 5 } });
+    expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "$0.64", empty_rate: "0.3" })).toMatchObject({ ok: true, value: { loaded_rate_mills: 640, empty_rate_mills: 300 } });
+    expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "10.000" })).toMatchObject({ ok: true, value: { loaded_rate_mills: 10_000 } });
+    expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "10.001" })).toMatchObject({ fieldErrors: { loaded_rate: "out_of_range" } });
+    for (const bad of ["abc", "0.6255", "1e1"]) {
       expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: bad })).toMatchObject({ fieldErrors: { loaded_rate: "invalid_rate" } });
       expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "0.6", empty_rate: bad })).toMatchObject({ fieldErrors: { empty_rate: "invalid_rate" } });
     }
-    expect(errorMessage("invalid_rate")).toBe("Enter a rate per mile, for example 0.64.");
+    expect(errorMessage("invalid_rate")).toBe("Enter a rate with up to three decimals, for example 0.625.");
   });
 
   it("per mile needs a loaded rate above zero; the empty rate may be zero (QA MON-7)", () => {
     expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "0.00" })).toMatchObject({ fieldErrors: { loaded_rate: "loaded_rate_zero" } });
     expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "0" })).toMatchObject({ fieldErrors: { loaded_rate: "loaded_rate_zero" } });
-    expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "0.01", empty_rate: "0" })).toMatchObject({ ok: true, value: { loaded_rate_cents: 1, empty_rate_cents: 0 } });
+    expect(parsePayTerms({ pay_method: "per_mile", loaded_rate: "0.01", empty_rate: "0" })).toMatchObject({ ok: true, value: { loaded_rate_mills: 10, empty_rate_mills: 0 } });
     expect(errorMessage("loaded_rate_zero")).toBe("Enter a loaded rate above zero.");
   });
 
