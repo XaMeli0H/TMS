@@ -42,6 +42,12 @@ action and the zone control stay at the right, and it keeps clear of the notch.
   named "New load" for screen readers and tests. Another wide action: hide its long label with
   `max-md:hidden`, show a short one with `md:hidden`, keep the full name in `aria-label` (see `SettingsAction`).
 - Two actions plus the zone control is the most a 360px bar holds.
+- A section switch that does not fit beside the title (Safety's Expirations / Accidents): pass it to
+  `TopBar`'s `phoneRow` (`MasterListPage` forwards `phoneRow` too): a full-width row under the bar on a
+  phone, nothing from 768px up; hide the bar's own copy with `max-md:hidden` (`safety-sections.tsx`).
+- An action that lives in the list's own bar on a desktop (Maintenance's Report a problem) can move to
+  the top bar on a phone: `<span className="md:hidden"><NewRecordLink … short="Report" /></span>` and
+  `max-md:hidden` on the bar's copy.
 
 ## Records, dialogs and sheets
 
@@ -101,6 +107,35 @@ Around the table:
 A list that is not a `DataGrid` (its own `<table>`) gets none of this. Either move it to `DataGrid` or wrap
 the table in `overflow-x-auto` and give it a card layout of its own. Never let it widen `<main>`.
 
+### Hand-built tables
+
+- A record list with its own `<table>` can borrow the grid's card CSS: `data-cards` on the table,
+  `data-row` on each `<tr>`, `data-phone="primary|secondary|tertiary|hidden"` on each `<td>`, and the two
+  break cells after the first one (`<td data-phone-break="" aria-hidden="true" className="hidden" />`,
+  then `data-phone-break="3"`). Tap anywhere on the card: the first cell's link covers the row
+  (`max-md:relative` on the `<tr>`, `max-md:after:absolute max-md:after:inset-0 max-md:after:content-['']`
+  on the link). Example: `maintenance-screen.tsx`; its filters go into a sheet of their own
+  (`maintenance-filters-sheet.tsx`, the same look as the grid's).
+- Other tables (a preview, a result, a history, a match list) get cards by classes only: the table, the
+  `<tbody>` and the cells `max-md:block`, the `<thead>` and `<colgroup>` `max-md:hidden`, each `<tr>`
+  `max-md:flex max-md:flex-wrap` with a bottom line, cells reset with `max-md:border-0 max-md:p-0`, a
+  cell on a line of its own `max-md:basis-full`, the order changed with `max-md:order-*`. A word the
+  desktop's header gave ("Row", "VIN") goes in front of the value as `<span className="md:hidden">` or,
+  where tests read the cell's text, as `max-md:before:content-['VIN_']`. Examples: `import-wizard.tsx`,
+  `import-history.tsx`, `match-table.tsx`, `fleet-import.tsx`.
+- A form inside a card row (Set vehicle id) takes the card's full width (`max-md:basis-full`).
+- A matrix of radios (the rights matrix) stays one `<table>`: each module a row, its three radios
+  wrapped in `<label className="contents max-md:relative max-md:flex max-md:min-h-11 …">` with the
+  choice's word in a `md:hidden` span, the radio `max-md:sr-only`, the chosen part styled with
+  `max-md:has-checked:…`. The label needs `max-md:relative`: an `sr-only` radio is positioned absolutely,
+  and focusing it would otherwise scroll the sheet to wherever its containing block is.
+- A note that answers a control (the full-access warning) shows next to that control on a phone, not
+  at the foot of a long list.
+- A confirmation that opens in the row on a desktop (Import › History's Undo) opens as a bottom sheet
+  on a phone: the choice is made at the tap with `matchMedia("(width < 48rem)")`, so nothing moves on load.
+- A sticky bar of a page's own form (Import's Apply / Cancel): `max-md:sticky max-md:bottom-0` with the
+  page's background and a top line, the negative margins of the scroll box's padding.
+
 ## Forms and inputs
 
 - `Input`, `Select`, `Textarea`, `Combobox`: 44px tall and 16px text on a phone (iOS zooms into anything
@@ -115,6 +150,9 @@ the table in `overflow-x-auto` and give it a card layout of its own. Never let i
 - Entity forms are one column on a phone (`EntityForm`); rows of fields side by side (`flex`, `grid-cols-3`)
   need `max-md:flex-wrap` / `max-md:grid-cols-1` like the load form's stops and charges.
 - The combobox list opens under (or over) the field within the part of the screen the keyboard leaves.
+- A file picker (Import) is a large dashed box on a phone with the browser's own button filled
+  (`max-md:file:*` classes): people pick from Files or Drive, so the control must be obvious.
+- `Segmented` (the theme choice) has 44px parts on a phone.
 
 ## The installed app
 
@@ -145,6 +183,19 @@ the table in `overflow-x-auto` and give it a card layout of its own. Never let i
 - Don't add hover-only affordances; a tap must do what a hover shows.
 - Don't truncate the identifying value of a record (its number, its name); truncate the details.
 
+## Tablet (768–1023px)
+
+The desktop layout from 768px, with a few rules in `globals.css` that apply only between 768 and 1023px
+(`@media (48rem <= width < 64rem)`); 1024px and up is untouched:
+
+- The record panel (`aside[data-detail-view]`) lies over the right of the list instead of squeezing it,
+  so the list, its filter bar and its columns keep their width.
+- The live map keeps its card beside the map (its layer bar is on the map); the list column gives way
+  (`minmax(0, 300px)`), and at the narrow end the map yields while a card is open.
+- A table with a pinned (sticky) actions column keeps a minimum width of 820px and scrolls inside its
+  own box, so no column is hidden under the pinned one (Accounting).
+- The top bar wraps (the live map's five KPIs no longer push the zone control off the edge).
+
 ## Checklist for each screen
 
 1. 393, 412 and 360 wide: no sideways scrolling, measured — `main.scrollWidth <= main.clientWidth` and the
@@ -165,10 +216,14 @@ the table in `overflow-x-auto` and give it a card layout of its own. Never let i
 - Unit tests next to the code: `src/lib/shell/phone-tabs.test.ts`, `src/lib/grid/phone.test.ts`,
   `src/components/grid/grid-filters-sheet.test.tsx`, `src/components/shell/tab-bar.test.tsx`,
   `src/app/manifest.test.ts`.
+- `e2e/phone/misc.spec.ts`: Safety, Maintenance, Import, Settings (team rights), Teams, Platform › Rooms and
+  every page of the menu for four roles; unit tests `rights-matrix.test.tsx`,
+  `maintenance-filters-sheet.test.tsx`, the phone case in `undo-button.test.tsx` and `expiration-columns.test.tsx`.
 
 ## Remaining screens
 
-Not adapted in phase 1. Each works on a phone at least as before (the shell, the sheets and the inputs apply
+Not adapted yet (phase 2 adapted Safety, Maintenance, Import, Settings, Platform › Rooms, Drivers › Teams and
+the 768–1023px range; see the sections above). Each works on a phone at least as before (the shell, the sheets and the inputs apply
 to them), but needs its own pass. Effort is a rough guess for one person.
 
 | Screen | What it needs | Effort |
@@ -179,12 +234,5 @@ to them), but needs its own pass. Effort is a rough guess for one person.
 | Expenses | Same as Accounting; the receipt photo upload wants camera and gallery buttons. | 1–2 days |
 | Payroll (settlements, pay items, pay terms) | Settlement tables to cards; the settlement detail as a record view; pay-terms form already one column. | 2 days |
 | Reports / Stats | Charts need a narrow layout (one chart per row, legends under the chart, tables scroll inside their own box). | 2 days |
-| Import wizard | Upload works; the mapping step's wide table needs a one-field-per-row layout. | 1–2 days |
-| Safety (accidents, papers) | Accidents is a `MasterListPage` (gets the cards with defaults): choose its phone roles; papers list and close-accident dialog to check. | 1 day |
-| Maintenance | Hand-built toolbar and table: move to `DataGrid` filters or add the Filters sheet; repair actions. | 1–2 days |
-| Settings → Company, Accounting, Telematics | Forms are mostly one column already; Telematics' token and vehicle mapping table need a check. | 0.5–1 day |
 | Unconfirmed uploads (`/loads/documents`) | Queue table to cards; the document preview opens a file viewer that needs a way back in the installed app. | 1 day |
-| Platform → Rooms | `RoomForm` sheets work; the rooms table and room card to check. | 0.5 day |
-| Drivers → Teams | `MasterListPage`: choose phone roles. | 0.5 day |
 | Print pages | Not for phones (US Letter); leave. | — |
-| 768–1023px (tablet) | The desktop layout there is cramped (the loads filter bar runs under an open record panel at 768). Changing it breaks "desktop unchanged", so it needs its own decision. | 1 day |

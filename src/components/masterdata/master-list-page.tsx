@@ -67,6 +67,8 @@ export async function MasterListPage<Row extends { id: string }>(p: {
   renderDetail: (id: string, c: DetailCtx) => Promise<ReactNode>;
   renderForm: (mode: { kind: "new" } | { kind: "edit"; id: string }, c: FormCtx) => Promise<ReactNode>;
   extraAction?: ReactNode;
+  /** Opt-in, phone only: TopBar's `phoneRow` (a section switch under the bar). */
+  phoneRow?: ReactNode;
 }): Promise<ReactNode> {
   const session = await requireModule(p.module, "view");
   const canEdit = hasModuleAccess(session, p.module, "edit");
@@ -123,6 +125,7 @@ export async function MasterListPage<Row extends { id: string }>(p: {
             </div>
           ) : undefined
         }
+        phoneRow={p.phoneRow}
       />
       <div className="flex min-h-0 flex-1">
         <DataGrid

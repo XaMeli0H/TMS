@@ -164,6 +164,26 @@
   table[data-cards] td[data-phone="tertiary"]:not(:empty) ~ td[data-phone="tertiary"]::before { content: "·"; color: var(--muted); flex: none; }
 }
 
+/* ── Tablet (768–1023px, docs/mobile.md) ─────────────────────────────────
+   The desktop layout with the sidebar leaves too little room for a list and an open record side by
+   side. In this range only: the record panel (DetailPanel) lies over the right of the list instead of
+   squeezing it, so the list, its filter bar and its columns keep their width; the live map's list
+   gives the card its room; the accounting table keeps its columns and scrolls inside its own box
+   under the pinned actions. From 1024px up nothing here applies. */
+@media (48rem <= width < 64rem) {
+  :has(> aside[data-detail-view]):not(:has(> [class*="grid-cols-[300px"])) { position: relative; }
+  :has(> aside[data-detail-view]):not(:has(> [class*="grid-cols-[300px"])) > aside[data-detail-view] {
+    position: absolute; top: 0; right: 0; bottom: 0; z-index: 20;
+    background: var(--bg); box-shadow: var(--shadow-pop);
+  }
+  /* The live map keeps its card beside the map (its layer bar sits on the map): the list column gives
+     way instead of running under the card; at the narrow end the map yields while a card is open. */
+  [class*="grid-cols-[300px"] { grid-template-columns: minmax(0, 300px) minmax(0, 1fr); }
+  table:has(> tbody > tr > td.sticky) { min-width: 820px; }
+  /* A top bar with many KPIs (the live map) wraps instead of pushing its zone control off the edge. */
+  header[data-topbar] { flex-wrap: wrap; height: auto; min-height: 52px; row-gap: 4px; padding-block: 6px; }
+}
+
 /* The live map's attribution control (maplibre-gl ships a white box): the
    theme's surfaces, in both themes. One class more than the package's rules. */
 .maplibregl-map .maplibregl-ctrl-attrib,

@@ -97,6 +97,7 @@ export default async function SafetyPage({ searchParams }: { searchParams: Promi
             {add}
           </div>
         }
+        phoneRow={<SafetySections active="expirations" phone />}
       />
       <div className="flex min-h-0 flex-1">
         <DataGrid
