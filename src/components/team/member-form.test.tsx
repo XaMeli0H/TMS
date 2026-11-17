@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MODULES, type ModuleKey } from "@/lib/rights/modules";
-import type { LevelChoice } from "@/lib/team/rules";
+import { rightsLabel, type LevelChoice } from "@/lib/team/rules";
 
 vi.mock("@/lib/actions/team", () => ({ inviteMember: vi.fn(), updateMember: vi.fn(), setMemberActive: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn() }), unstable_rethrow: vi.fn() }));
@@ -160,5 +160,25 @@ describe("InviteForm role presets", () => {
       expect(screen.getByRole("radio", { name: `Maintenance: ${c}` })).toBeDisabled();
     }
     expect(screen.getByRole("radio", { name: "Drivers: View" })).toBeEnabled();
+  });
+});
+
+describe("the Settings and team row (decision 10)", () => {
+  it("is named for what it gives; Edit on it warns of full access and marks the other rows", () => {
+    const named = MODULES.map((m) => ({ key: m.key, label: rightsLabel(m.key) }));
+    render(
+      <RoomScope roomId="r1">
+        <InviteForm rows={named} allowed={allowed} closeHref="/settings/team" platform={false} ownerAllowed />
+      </RoomScope>,
+    );
+    const warning = "This person will have full access to every module of this company, whatever the other rows say.";
+    expect(screen.queryByText(warning)).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "Settings and team: Edit" }));
+    expect(screen.getByRole("status")).toHaveTextContent(warning);
+    expect(screen.getAllByText("Edit (full access)")).toHaveLength(MODULES.length - 1);
+    expect(screen.getByRole("radio", { name: "Loads: None" })).toHaveAccessibleDescription(warning);
+    fireEvent.click(screen.getByRole("radio", { name: "Settings and team: View" }));
+    expect(screen.queryByText(warning)).toBeNull();
+    expect(screen.queryByText("Edit (full access)")).toBeNull();
   });
 });

@@ -10,16 +10,17 @@ import { Sidebar } from "./sidebar";
 const MAX_ROOMS = 200;
 
 async function roomChoices(s: SessionContext): Promise<RoomChoice[]> {
-  const own = s.memberships.map(({ organization: o }) => ({ id: o.id, name: o.name }));
+  // Time zone and creation day tell same-named rooms apart in the menu (decision 9).
+  const own = s.memberships.map(({ organization: o }) => ({ id: o.id, name: o.name, timezone: o.timezone, createdAt: o.created_at }));
   if (!s.isPlatformAdmin) return own;
   const supabase = await createClient();
-  const { data, error } = await supabase.from("organizations").select("id, name").is("archived_at", null).order("name").order("id").limit(MAX_ROOMS);
+  const { data, error } = await supabase.from("organizations").select("id, name, timezone, created_at").is("archived_at", null).order("name").order("id").limit(MAX_ROOMS);
   if (error) {
     // The switcher is a convenience: without the list the admin keeps his own rooms.
     console.error("[shell] room list failed:", error.message);
     return own;
   }
-  return data;
+  return (data as { id: string; name: string; timezone: string; created_at: string }[]).map((o) => ({ id: o.id, name: o.name, timezone: o.timezone, createdAt: o.created_at }));
 }
 
 /**

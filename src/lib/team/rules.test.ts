@@ -130,7 +130,9 @@ describe("cleanTitle", () => {
 describe("rightsSummary", () => {
   it("owner, full access, a list, or nothing", () => {
     expect(rightsSummary({ is_owner: true, module_access: {} })).toBe("Owner, full access");
-    expect(rightsSummary({ is_owner: false, module_access: { admin: "edit" } })).toBe("Admin, full access");
+    expect(rightsSummary({ is_owner: false, module_access: { admin: "edit" } })).toBe("Settings and team, full access");
+    // Decision 10: the admin row is named for what it gives.
+    expect(rightsSummary({ is_owner: false, module_access: { admin: "view", loads: "edit" } })).toBe("Loads: edit, Settings and team: view");
     expect(rightsSummary({ is_owner: false, module_access: { trucks: "view", loads: "edit" } })).toBe("Loads: edit, Trucks: view");
     expect(rightsSummary({ is_owner: false, module_access: {} })).toBe("No access");
   });

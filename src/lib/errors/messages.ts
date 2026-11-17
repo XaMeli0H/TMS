@@ -53,6 +53,9 @@ const MESSAGES: Record<string, string> = {
   // Platform rooms (Task 8).
   room_name_required: "Enter the room name.",
   room_name_too_long: "Keep the room name under 120 characters.",
+  // Decision 9: the platform admin's create and rename; restore says what to do first.
+  room_name_taken: "A company with this name already exists.",
+  room_name_taken_restore: "A company with this name already exists. Rename this one before restoring it.",
   room_archived: "This room is archived. Restore it to enter it.",
   // The platform admin's version of audit_failed: there is no admin above them to tell.
   platform_audit_failed: "The change was saved but could not be recorded in the history. The server log has the details.",

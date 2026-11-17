@@ -1,5 +1,5 @@
 import { DEFAULT_ENABLED_MODULES } from "@/lib/rights/modules";
-import { parseRoomForm, validateRoomInput } from "./rooms";
+import { parseRoomForm, roomNameKey, roomNameTaken, roomTwinLine, sharedRoomNames, validateRoomInput } from "./rooms";
 
 describe("validateRoomInput", () => {
   it("contract values (Task 8 brief)", () => {
@@ -56,5 +56,25 @@ describe("parseRoomForm", () => {
 
   it("missing fields read as empty, never as undefined", () => {
     expect(parseRoomForm(form([]))).toEqual({ name: "", timezone: "", enabledModules: [] });
+  });
+});
+
+describe("room names (decision 9)", () => {
+  const live = [
+    { id: "a", name: "North Freight" },
+    { id: "b", name: "South  Haul" },
+  ];
+  it("compares trimmed, with inner spaces collapsed, case ignored", () => {
+    expect(roomNameKey("  South \t Haul ")).toBe("south haul");
+    expect(roomNameTaken(" south haul", live)).toBe(true);
+    expect(roomNameTaken("South Haulage", live)).toBe(false);
+  });
+  it("the room itself does not count (a rename of its own case, a restore)", () => {
+    expect(roomNameTaken("NORTH FREIGHT", live, "a")).toBe(false);
+    expect(roomNameTaken("NORTH FREIGHT", live, "b")).toBe(true);
+  });
+  it("same-named rooms get a second line: time zone and the creation day in the room's zone", () => {
+    expect([...sharedRoomNames([{ name: "Acme" }, { name: "acme " }, { name: "Other" }])]).toEqual(["acme"]);
+    expect(roomTwinLine({ timezone: "America/Chicago", createdAt: "2026-03-05T03:00:00Z" })).toBe("Central · created Mar 4, 2026");
   });
 });
