@@ -202,11 +202,32 @@ async function inviteWithViewOnLoads(page: import("@playwright/test").Page, emai
   await dialog.getByLabel("Full name").fill(name);
   await dialog.getByRole("radio", { name: "Loads: View" }).check();
   await dialog.getByRole("button", { name: "Invite" }).click();
-  await expect(dialog.getByText(`${name} was added to the team.`)).toBeVisible();
+  await expect(dialog.getByText(`${name} was invited.`)).toBeVisible();
   const link = await readOneTimeLink(page);
   await dialog.getByRole("link", { name: "Done" }).click();
   await expect(dialog).toHaveCount(0);
   return link;
+}
+
+/**
+ * The same invite as inviteWithViewOnLoads, and what the dialog said after it,
+ * with the typed name and the link left out: the room admin's whole view of
+ * the answer, to compare one address with another.
+ */
+async function inviteAndRead(page: import("@playwright/test").Page, email: string, name: string): Promise<{ link: string; said: string }> {
+  await page.goto("/settings/team");
+  await page.getByRole("link", { name: "Invite member" }).click();
+  const dialog = page.getByRole("dialog", { name: "Invite member" });
+  await dialog.getByLabel("Email").fill(email);
+  await dialog.getByLabel("Full name").fill(name);
+  await dialog.getByRole("radio", { name: "Loads: View" }).check();
+  await dialog.getByRole("button", { name: "Invite" }).click();
+  await expect(dialog.getByText(`${name} was invited.`)).toBeVisible();
+  const link = await readOneTimeLink(page);
+  const said = (await dialog.innerText()).replaceAll(name, "<name>").replaceAll(link, "<link>");
+  await dialog.getByRole("link", { name: "Done" }).click();
+  await expect(dialog).toHaveCount(0);
+  return { link, said };
 }
 
 test.describe("team", () => {
@@ -515,9 +536,9 @@ test.describe("platform admin", () => {
     const dialog = page.getByRole("dialog", { name: "Invite member" });
     await dialog.getByLabel("Email").fill(email);
     await dialog.getByLabel("Full name").fill(name);
-    await dialog.getByRole("checkbox", { name: "Add existing account" }).check();
+    await dialog.getByRole("checkbox", { name: "Add existing account and reset its password" }).check();
     await dialog.getByRole("button", { name: "Invite" }).click();
-    await expect(dialog.getByText(`${name} was added to the team.`)).toBeVisible();
+    await expect(dialog.getByText(`${name} was invited.`)).toBeVisible();
     const link = await readOneTimeLink(page);
     await dialog.getByRole("link", { name: "Done" }).click();
 
@@ -561,6 +582,117 @@ test.describe("platform admin", () => {
     await expectSignInRefused(person, email, first);
     await signInWith(person, email, second);
     await expect(person).toHaveURL(twoRoomHome);
+    await person.context().close();
+  });
+});
+
+// Room invitations (migration 0026). The person with an account in another
+// company is made fresh by each run, exactly as the Other Carrier owner was
+// made (a room created by the platform admin, its owner's link walked): the
+// seeded Other Carrier owner must stay in one room for "rooms are isolated",
+// and a second run would find them already invited.
+test.describe("an address that already has an account", () => {
+  test("the inviter sees what a new address gets; the person joins with their own password, keeps their room, sees both; the link works once; another invitation is declined", async ({ page, browser }) => {
+    test.slow();
+    test.setTimeout(300_000);
+    // An established account in another company.
+    await signIn(page, "platform");
+    const room = `QA Join ${unique("r")}`;
+    const email = uniqueEmail("existing");
+    const ownName = `Morgan Own ${unique("m").slice(-4)}`;
+    const roomLink = await createRoomWithOwner(page, room, email, ownName);
+    const person = await freshPage(browser);
+    const password = `${unique("pw")}-Own`;
+    await walkInviteLink(person, roomLink, password);
+    await signOut(person);
+
+    // Demo Carrier's owner invites a brand-new address and that existing one: the same answer, the same rows.
+    const owner = await freshPage(browser);
+    await signIn(owner, "owner");
+    const fresh = await inviteAndRead(owner, uniqueEmail("brand.new"), `Brand New ${unique("b").slice(-4)}`);
+    const typed = `Typed Name ${unique("t").slice(-4)}`;
+    const existing = await inviteAndRead(owner, email, typed);
+    expect(existing.said).toBe(fresh.said);
+    const row = await teamRow(owner, email);
+    await expect(row).toContainText(typed);
+    await expect(row).not.toContainText(ownName);
+    await expect(row).toContainText("Invited");
+    await expect(row).toContainText("—");
+    await row.getByRole("link").click();
+    const panel = owner.getByRole("complementary", { name: new RegExp(typed) });
+    await expect(panel.getByRole("button", { name: "New invite link" })).toBeVisible();
+    await expect(panel.getByText("Last sign-in")).toHaveCount(0);
+
+    // The person signs in with their own, unchanged password and opens the link.
+    await signInWith(person, email, password);
+    await expect(person.locator('summary[aria-label^="Account: "]')).toHaveAttribute("aria-label", `Account: ${ownName} · ${room}`);
+    await person.goto(existing.link);
+    await expect(person.getByRole("heading", { level: 1, name: "Join Demo Carrier" })).toBeVisible();
+    await expect(person.getByText(`${USERS.owner.name} invited you to join Demo Carrier in TMS.`)).toBeVisible();
+    await expect(person.getByRole("button", { name: "Decline" })).toBeVisible();
+    await person.getByRole("button", { name: "Join Demo Carrier" }).click();
+    await person.waitForURL((u) => u.pathname !== "/auth/callback");
+    // The room they were in stays active; the switcher lists both rooms at once.
+    await expect(person.locator('summary[aria-label^="Account: "]')).toHaveAttribute("aria-label", `Account: ${ownName} · ${room}`);
+    await person.locator('summary[aria-label^="Room: "]').click();
+    const rooms = person.getByRole("group", { name: /^Room: / }).getByRole("button");
+    await expect(rooms).toHaveCount(2);
+    expect((await rooms.allInnerTexts()).map((t) => t.trim()).sort()).toEqual(["Demo Carrier", room].sort());
+    await person.keyboard.press("Escape");
+
+    // A second use of the link is refused.
+    await person.goto(existing.link);
+    await expect(person.getByText("This invitation link has already been used or is no longer valid. Ask the company's administrator for a new one.")).toBeVisible();
+    await expect(person.getByRole("button", { name: /Join/ })).toHaveCount(0);
+
+    // Their password and their own room still work.
+    await signOut(person);
+    await signInWith(person, email, password);
+    await expect(person.locator('summary[aria-label^="Account: "]')).toHaveAttribute("aria-label", `Account: ${ownName} · ${room}`);
+
+    // Demo Carrier now sees a member, by the person's own name.
+    const joined = await teamRow(owner, email);
+    await expect(joined).toContainText("Active");
+    await expect(joined).toContainText(ownName);
+
+    // The platform admin invites the same person into Other Carrier without the reset box: an invitation too.
+    await enterRoom(page, "Other Carrier");
+    await page.goto("/settings/team");
+    await page.getByRole("link", { name: "Invite member" }).click();
+    const dialog = page.getByRole("dialog", { name: "Invite member" });
+    await dialog.getByLabel("Email").fill(email);
+    await dialog.getByLabel("Full name").fill(typed);
+    await dialog.getByRole("button", { name: "Invite" }).click();
+    await expect(dialog.getByText(`${typed} was invited.`)).toBeVisible();
+    await expect(dialog.getByText(/already has an account\. They were sent an invitation/)).toBeVisible();
+    const declineLink = await readOneTimeLink(page);
+    await dialog.getByRole("link", { name: "Done" }).click();
+
+    // Someone else signed in: a refusal that names nobody.
+    await owner.goto(declineLink);
+    await expect(owner.getByText("This invitation is for a different account. Sign out and sign in with the invited address.")).toBeVisible();
+    await expect(owner.getByText("Other Carrier")).toHaveCount(0);
+    await expect(owner.getByText(email)).toHaveCount(0);
+
+    // Signed out: the sign-in page, then back to the invitation; Decline changes nothing for the person.
+    const visitor = await freshPage(browser);
+    await visitor.goto(declineLink);
+    await visitor.waitForURL((u) => u.pathname === "/login");
+    await visitor.getByLabel("Email").fill(email);
+    await visitor.getByLabel("Password").fill(password);
+    await visitor.getByRole("button", { name: "Sign in" }).click();
+    await expect(visitor.getByRole("heading", { level: 1, name: "Join Other Carrier" })).toBeVisible();
+    await visitor.getByRole("button", { name: "Decline" }).click();
+    await expect(visitor.getByRole("heading", { level: 1, name: "Invitation declined" })).toBeVisible();
+    await visitor.goto("/");
+    await visitor.locator('summary[aria-label^="Room: "]').click();
+    await expect(visitor.getByRole("group", { name: /^Room: / }).getByRole("button")).toHaveCount(2);
+    // Other Carrier's team still shows an unused invite, as for anyone who never answered.
+    const declined = await teamRow(page, email);
+    await expect(declined).toContainText("Invited");
+
+    await visitor.context().close();
+    await owner.context().close();
     await person.context().close();
   });
 });

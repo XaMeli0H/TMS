@@ -100,6 +100,11 @@ export const CASES = [
     custom: passwordResetCase,
   },
   {
+    table: "room_invitations",
+    module: null,
+    custom: roomInvitationsCase,
+  },
+  {
     table: "auth.sessions (revocation)",
     module: null,
     custom: revocationCase,
@@ -1253,6 +1258,220 @@ async function passwordResetCase(ctx) {
     await svc.from("platform_admins").delete().in("user_id", made);
     for (const id of made) await svc.auth.admin.deleteUser(id);
     await cleanup();
+  }
+}
+
+// Room invitations (migration 0026): an existing account invited into another
+// room. Service key only for the table and every function; a pending
+// invitation grants the person nothing in the room and gives the room nothing
+// of the person; Join only for the invited account, once, within the link's
+// lifetime; Decline leaves nothing in the room's audit; the open-invitation
+// and daily caps send nothing over them; a platform admin's address gets
+// nothing. The server's flow is exercised by scripts/qa-invites.ts.
+async function roomInvitationsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, rows, includes, equals } = ctx.expect;
+  const T = "room_invitations";
+  const run = `qa-rls-inv-${Date.now()}`;
+  const sha = (v) => createHash("sha256").update(v, "utf8").digest("hex");
+  const newHash = () => sha(randomBytes(32).toString("base64url"));
+  const MAX_AGE = 7 * 24 * 3600;
+  const emailOf = async (id) => (await svc.auth.admin.getUserById(id)).data.user.email.toLowerCase();
+  const create = (db, org, email, userId, by, extra = {}) =>
+    db.rpc("room_invitation_create", {
+      p_org: org, p_email: email, p_user_id: userId, p_by: by, p_full_name: "Typed Name", p_title: null,
+      p_is_owner: false, p_module_access: { loads: "view" }, p_inviter_name: "QA Inviter", ...extra,
+    });
+  const link = (db, org, id, hash, caps = {}) =>
+    db.rpc("room_invitation_link", { p_org: org, p_id: id, p_link_hash: hash, p_max_age_s: MAX_AGE, p_open_cap: caps.open ?? 5, p_daily_cap: caps.daily ?? 3 });
+  const accept = (db, hash, userId) => db.rpc("room_invitation_accept", { p_link_hash: hash, p_user_id: userId, p_max_age_s: MAX_AGE });
+  const decline = (db, hash, userId) => db.rpc("room_invitation_decline", { p_link_hash: hash, p_user_id: userId, p_max_age_s: MAX_AGE });
+  const statusOf = (res) => (Array.isArray(res.data) ? res.data[0]?.status : res.data);
+  const rooms = [];
+  const invitations = [];
+  const memberships = [];
+
+  try {
+    const ownerBEmail = await emailOf(u.ownerB.id);
+    const pending = await create(svc, A, ownerBEmail, u.ownerB.id, u.ownerA.id);
+    ok(pending);
+    invitations.push(pending.data);
+    const hash = newHash();
+
+    const fns = [
+      ["room_invitation_create", { p_org: A, p_email: `x-${ownerBEmail}`, p_user_id: null, p_by: u.ownerA.id, p_full_name: "X", p_title: null, p_is_owner: false, p_module_access: {}, p_inviter_name: "" }],
+      ["room_invitation_link", { p_org: A, p_id: pending.data, p_link_hash: hash, p_max_age_s: MAX_AGE, p_open_cap: 5, p_daily_cap: 3 }],
+      ["room_invitation_by_link", { p_link_hash: hash, p_max_age_s: MAX_AGE }],
+      ["room_invitation_accept", { p_link_hash: hash, p_user_id: u.ownerB.id, p_max_age_s: MAX_AGE }],
+      ["room_invitation_decline", { p_link_hash: hash, p_user_id: u.ownerB.id, p_max_age_s: MAX_AGE }],
+      ["room_invitation_update", { p_org: A, p_id: pending.data, p_expected_updated_at: new Date().toISOString(), p_by: u.ownerA.id, p_is_owner: false, p_is_active: false, p_title: null, p_module_access: {} }],
+      ["room_invitation_delivery", { p_user_id: u.ownerB.id, p_email: ownerBEmail, p_org: A, p_except: null, p_max_age_s: MAX_AGE, p_open_cap: 5 }],
+      ["room_live_owner_count", { p_org: A, p_except_member: null, p_except_invitation: null }],
+    ];
+    for (const [who, db] of [["member", u.memberA.db], ["owner of the inviting room", u.ownerA.db], ["the invited person", u.ownerB.db], ["platform admin", u.platform.db], ["anon", anon]]) {
+      await check(`${who} cannot read ${T} or its link hashes`, async () => {
+        denied(await db.from(T).select("id"));
+        denied(await db.from(T).select("link_hash"));
+      });
+      await check(`${who} cannot insert, update or delete ${T}`, async () => {
+        denied(await db.from(T).insert({ organization_id: A, email: `y-${ownerBEmail}`, full_name: "Y" }));
+        denied(await db.from(T).update({ status: "accepted" }).eq("id", pending.data));
+        denied(await db.from(T).delete().eq("id", pending.data));
+      });
+      await check(`${who} cannot execute the invitation functions`, async () => {
+        for (const [fn, args] of fns) denied(await db.rpc(fn, args));
+      });
+    }
+
+    await check("the internal delivery rule is not even the server's", async () => denied(await svc.rpc("room_invitation_delivery", fns[6][1])));
+
+    await check("a pending invitation gives the person nothing of the room", async () => {
+      ok(await link(svc, A, pending.data, hash));
+      includes(await u.ownerB.db.rpc("member_org_ids"), A, false);
+      includes(await u.ownerB.db.rpc("module_org_ids", { p_module: "loads" }), A, false);
+      includes(await u.ownerB.db.rpc("edit_org_ids", { p_module: "loads" }), A, false);
+      includes(await u.ownerB.db.rpc("admin_org_ids"), A, false);
+      rows(await u.ownerB.db.from("organizations").select("id").eq("id", A), 0);
+      rows(await u.ownerB.db.from("organization_members").select("id").eq("organization_id", A), 0);
+      rows(await u.ownerB.db.from("audit_log").select("id").eq("organization_id", A), 0);
+      equals(await u.ownerB.db.rpc("shares_org_with", { p_user: u.ownerA.id }), false);
+    });
+    await check("a pending invitation gives the room nothing of the person", async () => {
+      rows(await u.ownerA.db.from("profiles").select("id").eq("id", u.ownerB.id), 0);
+      rows(await u.ownerA.db.from("organization_members").select("id").eq("user_id", u.ownerB.id), 0);
+      equals(await u.ownerA.db.rpc("shares_org_with", { p_user: u.ownerB.id }), false);
+      const directory = await svc.rpc("team_auth_directory", { p_org: A, p_user_ids: [u.ownerB.id] });
+      rows(directory, 0);
+    });
+    await check("the link's page read: the room's name and the inviter's, state open, nothing changed", async () => {
+      const r = await svc.rpc("room_invitation_by_link", { p_link_hash: hash, p_max_age_s: MAX_AGE });
+      ok(r);
+      if (r.data.length !== 1 || r.data[0].state !== "open" || r.data[0].user_id !== u.ownerB.id || r.data[0].inviter_name !== "QA Inviter") throw new Error(JSON.stringify(r.data));
+    });
+    await check("another account cannot accept or decline it", async () => {
+      const a = await accept(svc, hash, u.ownerA.id);
+      ok(a);
+      if (statusOf(a) !== "wrong_account") throw new Error(JSON.stringify(a.data));
+      const d = await decline(svc, hash, u.adminA.id);
+      ok(d);
+      if (statusOf(d) !== "wrong_account") throw new Error(JSON.stringify(d.data));
+      rows(await svc.from("organization_members").select("id").eq("organization_id", A).eq("user_id", u.ownerB.id), 0);
+    });
+    await check("Join: the membership with the invitation's id and rights, an audit row, the account untouched; a second use is refused", async () => {
+      const before = (await svc.auth.admin.getUserById(u.ownerB.id)).data.user;
+      const r = await accept(svc, hash, u.ownerB.id);
+      ok(r);
+      if (statusOf(r) !== "joined" || r.data[0].member_id !== pending.data) throw new Error(JSON.stringify(r.data));
+      memberships.push(pending.data);
+      const m = await svc.from("organization_members").select("id, is_active, is_owner, module_access").eq("organization_id", A).eq("user_id", u.ownerB.id).single();
+      ok(m);
+      if (m.data.id !== pending.data || !m.data.is_active || m.data.is_owner || m.data.module_access.loads !== "view") throw new Error(JSON.stringify(m.data));
+      const audit = await svc.from("audit_log").select("action, actor_id").eq("organization_id", A).eq("entity_id", pending.data);
+      ok(audit);
+      if (!audit.data.some((a) => a.action === "member.joined" && a.actor_id === u.ownerB.id)) throw new Error(JSON.stringify(audit.data));
+      const after = (await svc.auth.admin.getUserById(u.ownerB.id)).data.user;
+      if (after.encrypted_password !== before.encrypted_password || after.updated_at !== before.updated_at || after.banned_until !== before.banned_until) throw new Error("the account changed");
+      if (!(await u.ownerB.db.auth.getUser()).data.user) throw new Error("the person's session ended");
+      includes(await u.ownerB.db.rpc("member_org_ids"), A);
+      includes(await u.ownerB.db.rpc("member_org_ids"), B);
+      const again = await accept(svc, hash, u.ownerB.id);
+      if (statusOf(again) !== "invalid") throw new Error(`second use: ${JSON.stringify(again.data)}`);
+      const late = await decline(svc, hash, u.ownerB.id);
+      if (statusOf(late) !== "invalid") throw new Error(`decline after join: ${JSON.stringify(late.data)}`);
+    });
+    // The person leaves A again before the next checks (the case's own row).
+    ok(await svc.from("organization_members").delete().eq("organization_id", A).eq("user_id", u.ownerB.id));
+
+    const memberAEmail = await emailOf(u.memberA.id);
+    await check("an expired link is 'expired' for Join and Decline, and the page says so", async () => {
+      const inv = await create(svc, B, memberAEmail, u.memberA.id, u.ownerB.id);
+      ok(inv);
+      invitations.push(inv.data);
+      const h = newHash();
+      equals(await link(svc, B, inv.data, h), "issued");
+      ok(await svc.from(T).update({ link_issued_at: new Date(Date.now() - (MAX_AGE + 60) * 1000).toISOString() }).eq("id", inv.data));
+      if (statusOf(await accept(svc, h, u.memberA.id)) !== "expired") throw new Error("accepted an expired link");
+      if (statusOf(await decline(svc, h, u.memberA.id)) !== "expired") throw new Error("declined an expired link");
+      const page = await svc.rpc("room_invitation_by_link", { p_link_hash: h, p_max_age_s: MAX_AGE });
+      if (page.data[0]?.state !== "expired") throw new Error(JSON.stringify(page.data));
+      rows(await svc.from("organization_members").select("id").eq("organization_id", B).eq("user_id", u.memberA.id), 0);
+    });
+
+    const adminAEmail = await emailOf(u.adminA.id);
+    await check("Decline: the invitation is spent, nothing in the room's audit, the account and its room untouched", async () => {
+      const inv = await create(svc, B, adminAEmail, u.adminA.id, u.ownerB.id);
+      ok(inv);
+      invitations.push(inv.data);
+      const h = newHash();
+      equals(await link(svc, B, inv.data, h), "issued");
+      equals(await decline(svc, h, u.adminA.id), "declined");
+      if (statusOf(await accept(svc, h, u.adminA.id)) !== "invalid") throw new Error("joined after declining");
+      rows(await svc.from("audit_log").select("id").eq("organization_id", B).eq("entity_id", inv.data), 0);
+      includes(await u.adminA.db.rpc("member_org_ids"), A);
+      includes(await u.adminA.db.rpc("member_org_ids"), B, false);
+      const page = await svc.rpc("room_invitation_by_link", { p_link_hash: h, p_max_age_s: MAX_AGE });
+      if (page.data[0]?.state !== "used") throw new Error(JSON.stringify(page.data));
+    });
+
+    await check("a deactivated invitation cannot be joined, and gets no new link", async () => {
+      const inv = await create(svc, B, `deact-${run}@example.test`, null, u.ownerB.id);
+      ok(inv);
+      invitations.push(inv.data);
+      const row = await svc.from(T).select("updated_at").eq("id", inv.data).single();
+      ok(await svc.rpc("room_invitation_update", { p_org: B, p_id: inv.data, p_expected_updated_at: row.data.updated_at, p_by: u.ownerB.id, p_is_owner: false, p_is_active: false, p_title: null, p_module_access: {} }));
+      equals(await link(svc, B, inv.data, newHash()), "inactive");
+    });
+
+    await check("the same address twice in one room, or a member's address: already_member", async () => {
+      denied(await create(svc, B, adminAEmail, u.adminA.id, u.ownerB.id), ["23505"]);
+      denied(await create(svc, A, adminAEmail, u.adminA.id, u.ownerA.id), ["23505"]);
+    });
+    await check("another room's admin cannot invite into this room", async () => {
+      denied(await create(svc, A, `other-${run}@example.test`, null, u.ownerB.id));
+    });
+
+    await check("a platform administrator's address is recorded and never sent", async () => {
+      const inv = await create(svc, A, await emailOf(u.platform.id), u.platform.id, u.ownerA.id);
+      ok(inv);
+      invitations.push(inv.data);
+      equals(await link(svc, A, inv.data, newHash()), "suppressed");
+      const r = await svc.from(T).select("link_hash").eq("id", inv.data).single();
+      if (r.data.link_hash !== null) throw new Error("a link was stored");
+    });
+
+    await check("the open-invitation cap: 5 links go out across rooms, the 6th room's is recorded and not sent", async () => {
+      const made = await svc.from("organizations").insert(Array.from({ length: 6 }, (_, i) => ({ name: `${run} cap ${i}` }))).select("id").order("name");
+      ok(made);
+      rooms.push(...made.data.map((r) => r.id));
+      const answers = [];
+      for (const room of rooms) {
+        const inv = await create(svc, room, memberAEmail, u.memberA.id, u.platform.id);
+        ok(inv);
+        invitations.push(inv.data);
+        const r = await link(svc, room, inv.data, newHash());
+        ok(r);
+        answers.push(r.data);
+      }
+      if (JSON.stringify(answers) !== JSON.stringify(["issued", "issued", "issued", "issued", "issued", "suppressed"])) throw new Error(JSON.stringify(answers));
+    });
+    await check("the daily cap: a fourth link for one invitation in a day is not sent; the third still works", async () => {
+      const room = rooms[0];
+      const inv = invitations[invitations.length - 6];
+      const answers = [];
+      const hashes = [];
+      for (let i = 0; i < 3; i++) {
+        const h = newHash();
+        hashes.push(h);
+        answers.push((await link(svc, room, inv, h)).data);
+      }
+      if (JSON.stringify(answers) !== JSON.stringify(["issued", "issued", "suppressed"])) throw new Error(JSON.stringify(answers));
+      const page = await svc.rpc("room_invitation_by_link", { p_link_hash: hashes[1], p_max_age_s: MAX_AGE });
+      if (page.data[0]?.state !== "open") throw new Error("the last issued link died");
+    });
+  } finally {
+    for (const id of memberships) await svc.from("organization_members").delete().eq("id", id);
+    if (invitations.length) await svc.from(T).delete().in("id", invitations);
+    if (rooms.length) await svc.from("organizations").delete().in("id", rooms);
   }
 }
 

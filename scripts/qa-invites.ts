@@ -17,6 +17,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { isFreshLinkSession } from "@/lib/auth/link-session";
+import { acceptInvitation, declineInvitation, invitationByLink, issueInvitationLink, updateInvitation } from "@/lib/platform/invitation-core";
 import { bindSession, deactivate, enroll, enrollCheck, finishLink, invite, prepareLink, relink, type InviteRequest } from "@/lib/platform/invite-core";
 import { LINK_DELTA_S } from "@/lib/team/link-timing";
 import { publishedPort, resolveStack, stackMismatch } from "./lib/local-stack";
@@ -122,6 +123,10 @@ async function claimOf(userId: string): Promise<ClaimRow | null> {
 }
 async function claimsByEmail(e: string): Promise<ClaimRow[]> {
   return must(await svc.from("invite_claims").select("email, organization_id, user_id, link_hash, enrolled_at, enroll_session_id").eq("email", e), "claims") as ClaimRow[];
+}
+type InvitationDbRow = { id: string; user_id: string | null; status: string; link_hash: string | null; full_name: string; is_active: boolean; updated_at: string };
+async function invitationOf(room: string, e: string): Promise<InvitationDbRow> {
+  return must(await svc.from("room_invitations").select("id, user_id, status, link_hash, full_name, is_active, updated_at").eq("organization_id", room).eq("email", e.toLowerCase()).single(), "invitation") as InvitationDbRow;
 }
 async function claimState(room: string, userId: string): Promise<string> {
   const rows = must(await svc.rpc("team_auth_directory", { p_org: room, p_user_ids: [userId] }), "directory") as { claim_state: string }[];
@@ -297,28 +302,39 @@ async function main() {
     return out;
   };
 
-  // (a), (b): a room never attaches an existing account
-  await check("(a) room B invites the email of room A's member: invite_unavailable, nothing created", async () => {
-    await refused(inviteNoted(req(B, email("member-a"), roomAdminB)), "invite_unavailable");
-    await refused(inviteNoted(req(B, email("member-a"), roomAdminB, true)), "invite_unavailable");
+  // (a), (b): a room never takes an existing account over; it invites it (migration 0026), and nothing on the account changes
+  await check("(a) room B invites the email of room A's member: a room invitation, nothing on the account; again: already_member", async () => {
+    const before = await signedInClient(email("member-a"), PASSWORD);
+    const out = await inviteNoted(req(B, email("member-a"), roomAdminB));
+    assert(out.kind === "invited" && out.delivered && out.userId === memberOfA && !out.voided, `got ${JSON.stringify({ ...out, inviteLink: undefined })}`);
+    await refused(inviteNoted(req(B, email("member-a"), roomAdminB, true)), "already_member");
     assert(JSON.stringify(await roomsOf(memberOfA)) === JSON.stringify([A]), "memberships changed");
     assert((await claimsByEmail(email("member-a"))).length === 0, "a claim was created");
-    assert(!(await bannedNow(memberOfA)), "the account was locked");
+    assert(!(await bannedNow(memberOfA)) && (await alive(before.client)), "the account was locked or its session ended");
+    assert(!(await signIn(email("member-a"), PASSWORD)).error, "the password changed");
+    const row = await invitationOf(B, email("member-a"));
+    assert(row.user_id === memberOfA && row.status === "pending" && row.link_hash === sha(tokenOf(out.inviteLink)) && row.full_name === "QA Person", `invitation ${JSON.stringify(row)}`);
   });
-  await check("(b) a platform admin's email and an established account in no room: the same refusal, nothing touched", async () => {
-    await refused(inviteNoted(req(B, email("platform"), roomAdminB)), "invite_unavailable");
-    await refused(inviteNoted(req(B, email("loner").toUpperCase(), roomAdminB, true)), "invite_unavailable");
+  await check("(b) a platform admin's email and an established account in no room: the same outcome; the platform admin's is never sent; nothing touched", async () => {
+    const pa = await inviteNoted(req(B, email("platform"), roomAdminB));
+    const lone = await inviteNoted(req(B, email("loner").toUpperCase(), roomAdminB, true));
+    assert(pa.kind === "invited" && lone.kind === "invited", "not invitations");
+    assert(!pa.delivered && lone.delivered, `delivered: platform ${pa.delivered}, loner ${lone.delivered}`);
+    assert((await invitationOf(B, email("platform"))).link_hash === null, "a link was stored for the platform admin");
+    assert((await invitationByLink(svc, tokenOf(pa.inviteLink))) === null, "the look-alike link opens something");
     assert((await roomsOf(platform)).length === 0 && (await roomsOf(loner)).length === 0, "added to a room");
     assert(!(await signIn(email("loner"), PASSWORD)).error, "the established account was voided");
   });
 
   // (c), (d): claims arbitrate between rooms
-  await check("(c) A's new invite locks the account until Continue; B is refused; A's link works", async () => {
+  await check("(c) A's new invite locks the account until Continue; B's invite is an invitation that changes nothing; A's link works", async () => {
     const e = email("pending-a");
     const res = await inviteNoted(req(A, e, roomAdminA));
     assert(res.kind === "created", `got ${res.kind}`);
     assert(await bannedNow(res.userId), "the new account is not locked before Continue");
-    await refused(inviteNoted(req(B, e, roomAdminB)), "invite_unavailable");
+    const other = await inviteNoted(req(B, e, roomAdminB));
+    assert(other.kind === "invited" && other.delivered && other.userId === res.userId, `B got ${other.kind}`);
+    assert((await prepareLink(svc, tokenOf(res.inviteLink))).status === "too_young", "B's invitation touched A's link");
     assert(JSON.stringify(await roomsOf(res.userId)) === JSON.stringify([A]), "memberships");
     const s = await continueWithLink(res.inviteLink);
     assert(!(await bannedNow(res.userId)), "still banned after Continue");
@@ -326,16 +342,16 @@ async function main() {
     const claims = JSON.parse(Buffer.from(s.accessToken.split(".")[1], "base64url").toString());
     assert(isFreshLinkSession(claims, Math.floor(Date.now() / 1000)), "Continue's session would not reach set-password");
   });
-  await check("(d) the same new email invited by A and B at once, 6 rounds: one claim, one membership, one working link", async () => {
+  await check("(d) the same new email invited by A and B at once, 6 rounds: both succeed; one claim, one membership, one working set-password link, one invitation", async () => {
     for (let round = 0; round < 6; round++) {
       const e = email(`race-${round}`);
       const results = await Promise.allSettled([inviteNoted(req(A, e, roomAdminA)), inviteNoted(req(B, e, roomAdminB))]);
-      const won = results.filter((r) => r.status === "fulfilled");
-      const lost = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
-      assert(won.length === 1 && lost.length === 1, `round ${round}: ${won.length} won`);
-      assert((lost[0].reason as { code?: string }).code === "invite_unavailable", `round ${round}: loser got ${(lost[0].reason as { code?: string }).code}`);
-      const winner = (won[0] as PromiseFulfilledResult<Awaited<ReturnType<typeof invite>>>).value;
-      const winnerRoom = results[0].status === "fulfilled" ? A : B;
+      const outs = results.map((r) => (r.status === "fulfilled" ? r.value : null));
+      assert(outs.every((o) => o !== null), `round ${round}: refused ${JSON.stringify(results.map((r) => (r.status === "rejected" ? (r.reason as { code?: string }).code : "ok")))}`);
+      const kinds = outs.map((o) => o!.kind).sort();
+      assert(JSON.stringify(kinds) === JSON.stringify(["created", "invited"]), `round ${round}: ${kinds.join(", ")}`);
+      const winner = outs.find((o) => o!.kind === "created")!;
+      const winnerRoom = outs[0]!.kind === "created" ? A : B;
       const claims = await claimsByEmail(e);
       assert(claims.length === 1 && claims[0].organization_id === winnerRoom && claims[0].user_id === winner.userId, `round ${round}: claims`);
       assert(JSON.stringify(await roomsOf(winner.userId)) === JSON.stringify([winnerRoom]), `round ${round}: memberships`);
@@ -344,12 +360,12 @@ async function main() {
   });
 
   // resumes
-  await check("a half-finished create (claim, then an unbound unconfirmed user) resumes for its own room; another room is refused", async () => {
+  await check("a half-finished create (claim, then an unbound unconfirmed user) resumes for its own room; another room gets an invitation", async () => {
     const e = email("half-done");
     must(await svc.from("invite_claims").insert({ email: e, organization_id: A, created_by: memberOfA }), "claim");
     const made = await svc.auth.admin.createUser({ email: e, email_confirm: false });
     assert(!made.error, "create user");
-    await refused(inviteNoted(req(B, e, roomAdminB)), "invite_unavailable");
+    assert((await inviteNoted(req(B, e, roomAdminB))).kind === "invited", "B was not given an invitation");
     const res = await inviteNoted(req(A, e, roomAdminA));
     assert(res.kind === "resumed" && res.userId === made.data.user!.id, `got ${res.kind}`);
     await continueWithLink(res.inviteLink);
@@ -363,7 +379,7 @@ async function main() {
     }],
     ["confirmed", async (id: string) => void (await svc.auth.admin.updateUserById(id, { email_confirm: true }))],
   ] as const) {
-    await check(`the half-finished shape is established (refused) when the user was ${label}`, async () => {
+    await check(`the half-finished shape is established (an invitation, nothing touched) when the user was ${label}`, async () => {
       const tag = label === "already signed in once" ? "half-signed" : `half-${label.split(" ")[0]}`;
       const e = email(tag);
       const before = label === "created before the claim";
@@ -373,14 +389,15 @@ async function main() {
       must(await svc.from("invite_claims").insert({ email: e, organization_id: A, created_by: memberOfA }), "claim");
       if (!before) id = (await svc.auth.admin.createUser({ email: e, email_confirm: false })).data.user!.id;
       await mutate(id);
-      await refused(inviteNoted(req(A, e, roomAdminA)), "invite_unavailable");
+      assert((await inviteNoted(req(A, e, roomAdminA))).kind === "invited", "not an invitation");
       assert((await roomsOf(id)).length === 0 && !(await bannedNow(id)), "the account was touched");
     });
   }
   await check("a create that died before the Auth user is finished by the same room", async () => {
     const e = email("no-user-yet");
     must(await svc.from("invite_claims").insert({ email: e, organization_id: A, created_by: memberOfA }), "claim");
-    await refused(inviteNoted(req(B, e, roomAdminB)), "invite_unavailable");
+    const early = await inviteNoted(req(B, e, roomAdminB));
+    assert(early.kind === "invited" && !early.delivered && early.userId === "", "B's invitation should be recorded unbound and unsent");
     assert((await userIdOf(e)) === null, "B created the account");
     const res = await inviteNoted(req(A, e, roomAdminA));
     assert(res.kind === "resumed", `got ${res.kind}`);
@@ -675,8 +692,10 @@ async function main() {
   });
 
   // Platform add and reset
-  await check("platform: box off → invite_existing_account; platform admin's own account → invite_platform_admin; claim without user → invite_pending_elsewhere", async () => {
-    await refused(inviteNoted(req(A, email("loner"), platformActor)), "invite_existing_account");
+  await check("platform: box off → an invitation, nothing reset; platform admin's own account → invite_platform_admin; claim without user → invite_pending_elsewhere", async () => {
+    const plain = await inviteNoted(req(A, email("loner"), platformActor));
+    assert(plain.kind === "invited" && plain.delivered && !plain.voided, `got ${plain.kind}`);
+    assert(!(await bannedNow(loner)) && (await claimOf(loner)) === null && !(await signIn(email("loner"), PASSWORD)).error, "the box-off invite touched the account");
     await refused(inviteNoted(req(A, email("platform"), platformActor, true)), "invite_platform_admin");
     const e = email("claim-only-b");
     must(await svc.from("invite_claims").insert({ email: e, organization_id: B, created_by: adminOfB }), "claim");
@@ -765,8 +784,9 @@ async function main() {
     assert(!(await svc.auth.admin.updateUserById(res.userId, { email: moved, email_confirm: true })).error, "rename");
     assert((await claimState(A, res.userId)) === "mismatch", "directory");
     await refused(relinkNoted({ organizationId: A, userId: res.userId, actor: roomAdminA }), "invite_not_pending");
-    await refused(inviteNoted(req(B, e, roomAdminB)), "invite_unavailable");
-    assert(await alive(s.client), "a room admin's refusal ended the account's session");
+    const stale = await inviteNoted(req(B, e, roomAdminB));
+    assert(stale.kind === "invited" && !stale.delivered && stale.userId === "", "the old address was bound to the renamed account or sent to");
+    assert(await alive(s.client), "a room admin's invite ended the account's session");
     const out = await relinkNoted({ organizationId: A, userId: res.userId, actor: platformActor });
     assert(out.kind === "reset", `got ${out.kind}`);
     assert((await claimOf(res.userId))?.email === moved, "claim not re-synced");
@@ -1136,13 +1156,102 @@ async function main() {
     assert(deactivated === 100, `${deactivated} deactivations`);
   });
 
+  // ── Room invitations (migration 0026): an existing account joins only by accepting, with its own session ──
+  const passwordHash = (id: string) => sql(`select encrypted_password from auth.users where id = ${q(id)}`);
+  await check("invitation: an established account of B joins A with its own session; password, sessions, profile and B untouched; a second Join refused", async () => {
+    const id = await established("joiner");
+    must(await svc.from("organization_members").insert({ organization_id: B, user_id: id, module_access: { loads: "edit" } }), "member of B");
+    must(await svc.from("profiles").update({ full_name: "Own Name" }).eq("id", id), "profile");
+    const s = await signedInClient(email("joiner"), PASSWORD);
+    const hashBefore = passwordHash(id);
+    const out = await inviteNoted({ ...req(A, email("joiner"), roomAdminA), fullName: "Typed Name", moduleAccess: { reports: "view" } });
+    assert(out.kind === "invited" && out.delivered && !out.voided, `got ${out.kind}`);
+    const token = tokenOf(out.inviteLink);
+    assert(JSON.stringify(await roomsOf(id)) === JSON.stringify([B]), "a membership before Join");
+    assert((await tokenPower(s.accessToken, A)).read === 0, "the pending invitation reads room A");
+    const page = await invitationByLink(svc, token);
+    assert(page?.state === "open" && page.userId === id && page.roomName === `${PREFIX} ${RUN} A`, `page ${JSON.stringify(page)}`);
+    assert((await acceptInvitation(svc, token, memberOfA)).status === "wrong_account", "another account joined");
+    const joined = await acceptInvitation(svc, token, id);
+    assert(joined.status === "joined" && joined.memberId === out.memberId && joined.organizationId === A, `join ${JSON.stringify(joined)}`);
+    assert(JSON.stringify(await roomsOf(id)) === JSON.stringify([A, B].sort()), "rooms after Join");
+    const m = must(await svc.from("organization_members").select("id, is_owner, is_active, title, module_access").eq("organization_id", A).eq("user_id", id).single(), "m") as { id: string; is_owner: boolean; is_active: boolean; title: string | null; module_access: unknown };
+    assert(m.id === out.memberId && !m.is_owner && m.is_active && JSON.stringify(m.module_access) === JSON.stringify({ reports: "view" }), `membership ${JSON.stringify(m)}`);
+    assert(passwordHash(id) === hashBefore && (await alive(s.client)) && !(await signIn(email("joiner"), PASSWORD)).error, "the password or the session changed");
+    assert((await claimOf(id)) === null && !(await bannedNow(id)), "a claim or a ban appeared");
+    const profile = must(await svc.from("profiles").select("full_name").eq("id", id).single(), "profile") as { full_name: string };
+    assert(profile.full_name === "Own Name", "the typed name overwrote the profile");
+    assert((await tokenPower(s.accessToken, A)).read >= 1, "Join gave no access");
+    assert((await acceptInvitation(svc, token, id)).status === "invalid", "a second Join");
+    assert((await declineInvitation(svc, token, id)) === "invalid", "a Decline after Join");
+    const audit = must(await svc.from("audit_log").select("action, actor_id").eq("organization_id", A).eq("entity_id", out.memberId), "audit") as { action: string; actor_id: string }[];
+    assert(audit.some((a) => a.action === "member.joined" && a.actor_id === id), "no member.joined row");
+  });
+  await check("invitation: Decline leaves room A nothing and the row's version alone; a new link re-opens it and the old one dies", async () => {
+    const id = await established("decliner");
+    const out = await inviteNoted(req(A, email("decliner"), roomAdminA));
+    const token = tokenOf(out.inviteLink);
+    const v1 = (await invitationOf(A, email("decliner"))).updated_at;
+    assert((await declineInvitation(svc, token, memberOfA)) === "wrong_account", "another account declined");
+    assert((await declineInvitation(svc, token, id)) === "declined", "decline");
+    assert((await acceptInvitation(svc, token, id)).status === "invalid", "joined after declining");
+    const row = await invitationOf(A, email("decliner"));
+    assert(row.status === "declined" && row.updated_at === v1, "the version moved with the decline");
+    const audit = must(await svc.from("audit_log").select("id").eq("organization_id", A).eq("entity_id", out.memberId), "audit") as unknown[];
+    assert(audit.length === 0, "the decline left an audit row in the room");
+    assert((await roomsOf(id)).length === 0, "a membership appeared");
+    const again = await issueInvitationLink(svc, { organizationId: A, id: out.memberId });
+    assert(again.delivered, "the new link was not sent");
+    assert((await invitationOf(A, email("decliner"))).status === "pending", "not re-opened");
+    assert((await invitationByLink(svc, token)) === null, "the old link still opens");
+    assert((await invitationOf(A, email("decliner"))).updated_at === v1, "the version moved with the new link");
+  });
+  await check("invitation: an account still on its first invite in B is sent A's invitation and joins only after setting its password", async () => {
+    const e = email("first-then-join");
+    const first = await inviteNoted(req(B, e, roomAdminB));
+    const inv = await inviteNoted(req(A, e, roomAdminA));
+    assert(first.kind === "created" && inv.kind === "invited" && inv.delivered, `got ${first.kind}, ${inv.kind}`);
+    const s = await continueWithLink(first.inviteLink);
+    assert((await acceptInvitation(svc, tokenOf(inv.inviteLink), first.userId)).status === "not_ready", "joined before enrolling");
+    assert((await setPasswordOnPage(s, PASSWORD)) === "enrolled", "enrol");
+    assert((await acceptInvitation(svc, tokenOf(inv.inviteLink), first.userId)).status === "joined", "join after enrolling");
+    assert(JSON.stringify(await roomsOf(first.userId)) === JSON.stringify([A, B].sort()), "rooms");
+  });
+  await check("invitation: deactivated by the room, its link dies and no new one is issued; an old version is stale", async () => {
+    const id = await established("deact-inv");
+    const out = await inviteNoted(req(A, email("deact-inv"), roomAdminA));
+    const row = await invitationOf(A, email("deact-inv"));
+    const next = { is_owner: false, is_active: false, title: null, module_access: { loads: "view" as const } };
+    const r = await updateInvitation(svc, { organizationId: A, id: row.id, expectedUpdatedAt: row.updated_at, actorId: memberOfA, next });
+    assert(r.linkVoided, "no link voided");
+    assert((await acceptInvitation(svc, tokenOf(out.inviteLink), id)).status === "invalid", "joined a deactivated invitation");
+    await refused(issueInvitationLink(svc, { organizationId: A, id: row.id }), "member_inactive");
+    await refused(updateInvitation(svc, { organizationId: A, id: row.id, expectedUpdatedAt: row.updated_at, actorId: memberOfA, next: { ...next, is_active: true } }), "stale_record");
+    await refused(updateInvitation(svc, { organizationId: A, id: row.id, expectedUpdatedAt: (await invitationOf(A, email("deact-inv"))).updated_at, actorId: adminOfB, next: { ...next, is_active: true } }), "forbidden");
+  });
+  await check("invitation: an un-accepted owner invitation counts as a live owner, as an un-enrolled owner member does", async () => {
+    const C = (must(await svc.from("organizations").insert({ name: `${PREFIX} ${RUN} C` }).select("id").single(), "room C") as { id: string }).id;
+    const owner = await established("c-owner");
+    must(await svc.from("organization_members").insert({ organization_id: C, user_id: owner, is_owner: true, module_access: {} }), "owner of C");
+    await established("c-invitee");
+    const out = await inviteNoted({ ...req(C, email("c-invitee"), platformActor), isOwner: true });
+    assert(out.kind === "invited", `got ${out.kind}`);
+    const m = must(await svc.from("organization_members").select("id, updated_at").eq("organization_id", C).eq("user_id", owner).single(), "owner row") as { id: string; updated_at: string };
+    await deactivate(svc, { organizationId: C, memberId: m.id, expectedUpdatedAt: m.updated_at, actorId: platform });
+    const row = await invitationOf(C, email("c-invitee"));
+    await refused(updateInvitation(svc, { organizationId: C, id: row.id, expectedUpdatedAt: row.updated_at, actorId: platform, next: { is_owner: true, is_active: false, title: null, module_access: {} } }), "last_owner");
+  });
+
   await check("tokens appear only in their own link: never in an outcome, and only their hash is stored", async () => {
     assert(emitted.length > 20, `too little to check: ${emitted.length}`);
     for (const { outcome, token } of emitted) {
       for (const other of emitted) assert(!outcome.includes(other.token), "a token appeared in an outcome");
       assert(!outcome.includes(sha(token)), "a link hash appeared in an outcome");
     }
-    const stored = must(await svc.from("invite_claims").select("link_hash"), "hashes") as { link_hash: string | null }[];
+    const stored = [
+      ...(must(await svc.from("invite_claims").select("link_hash"), "hashes") as { link_hash: string | null }[]),
+      ...(must(await svc.from("room_invitations").select("link_hash"), "invitation hashes") as { link_hash: string | null }[]),
+    ];
     for (const { token } of emitted) assert(!stored.some((r) => r.link_hash === token), "a token is stored in clear");
   });
 }
