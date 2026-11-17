@@ -22,6 +22,7 @@ const teamDirectory = vi.fn();
 const sendEmail = vi.fn();
 const emailConfigured = vi.fn(() => true);
 const recordAuditEvent = vi.fn(async (e: unknown) => void e);
+const recordLinkDelivery = vi.fn(async (e: unknown) => void e);
 let platform = false;
 
 const memberRow = { id: MEMBER, organization_id: ROOM, user_id: "u-new", is_owner: false, is_active: true, title: "Dispatcher", module_access: { loads: "view" }, created_at: V1, updated_at: V1 };
@@ -39,6 +40,8 @@ vi.mock("@/lib/platform/room-invitations", () => ({
   roomLiveOwners: async () => 2,
   changeRoomInvitation: (...a: unknown[]) => changeRoomInvitation(...a),
   reissueRoomInvitation: (...a: unknown[]) => reissueRoomInvitation(...a),
+  recordLinkDelivery: (e: unknown) => recordLinkDelivery(e),
+  warnIfEmailUnsetWithManyRooms: async () => undefined,
 }));
 vi.mock("@/lib/platform/team-directory", () => ({ teamDirectory: (...a: unknown[]) => teamDirectory(...a) }));
 vi.mock("@/lib/email/send", () => ({ sendEmail: (...a: unknown[]) => sendEmail(...a), emailConfigured: () => emailConfigured() }));
@@ -106,6 +109,7 @@ beforeEach(() => {
   sendEmail.mockReset().mockResolvedValue({ sent: true });
   emailConfigured.mockReset().mockReturnValue(true);
   recordAuditEvent.mockClear();
+  recordLinkDelivery.mockClear();
 });
 
 /** One invite with this outcome: what the browser got, the audit payload, and what was emailed. */
@@ -145,6 +149,41 @@ describe("inviteMember: a new account and an existing one look the same to the r
     expect(silent.audit).toEqual(created.audit);
   });
 
+  it("the email service failing changes nothing a room admin sees; the truth is stored for platform admins", async () => {
+    const ok = await invite(outcome("created"));
+    sendEmail.mockResolvedValue({ sent: false, reason: "unavailable" });
+    recordLinkDelivery.mockClear();
+    const failed = await invite(outcome("created"));
+    const failedInvitation = await invite(outcome("invited"));
+    expect(failed.res).toEqual(ok.res);
+    expect(failedInvitation.res).toEqual(ok.res);
+    expect(failed.audit).toEqual(ok.audit);
+    expect(recordLinkDelivery.mock.calls.map((c) => c[0])).toEqual([
+      { organizationId: ROOM, target: { kind: "claim", userId: "u-new" }, state: "failed" },
+      { organizationId: ROOM, target: { kind: "invitation", id: "m-row" }, state: "failed" },
+    ]);
+  });
+
+  it("an invitation held back is stored as not sent", async () => {
+    recordLinkDelivery.mockClear();
+    await invite(outcome("invited", false));
+    expect(recordLinkDelivery).toHaveBeenCalledWith({ organizationId: ROOM, target: { kind: "invitation", id: "m-row" }, state: "suppressed" });
+  });
+
+  it("a platform admin is told a failed send as it is", async () => {
+    platform = true;
+    sendEmail.mockResolvedValue({ sent: false, reason: "unavailable" });
+    const res = (await invite(outcome("created"))).res;
+    expect(res).toMatchObject({ emailSent: false, emailFailed: true, emailTo: "lee@example.com" });
+  });
+
+  it("a room admin's New invite link: a failed send reads as sent", async () => {
+    const ok = await regenerateInviteLink(ROOM, INVITATION);
+    sendEmail.mockResolvedValue({ sent: false, reason: "refused" });
+    expect(await regenerateInviteLink(ROOM, INVITATION)).toEqual(ok);
+    expect(await regenerateInviteLink(ROOM, MEMBER)).toEqual(ok);
+  });
+
   it("no notice for a room admin; a platform admin is told it was an invitation", async () => {
     expect((await invite(outcome("invited"))).res).not.toHaveProperty("notice");
     platform = true;
@@ -173,7 +212,7 @@ describe("New invite link on either kind of row", () => {
     expect(reissueRoomInvitation).toHaveBeenCalledWith({ organizationId: ROOM, id: INVITATION });
     expect(invited).toEqual(member);
     expect(lastAudit().payload).toEqual(memberAudit);
-    expect(lastAudit().payload).toEqual({ outcome: "relinked", credentials_voided: true, email_sent: true });
+    expect(lastAudit().payload).toEqual({ outcome: "relinked", credentials_voided: true });
     expect((sendEmail.mock.calls.at(-1)?.[0] as { to: string; subject: string })).toMatchObject({ to: "lee@example.com", subject: "You were invited to join Demo Freight in TMS" });
   });
 

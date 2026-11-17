@@ -9,6 +9,7 @@ import { emailLink } from "@/lib/email/link-email";
 import { errorMessage } from "@/lib/errors/messages";
 import { recordPlatformAuditEvent } from "@/lib/platform/audit";
 import { inviteToRoom } from "@/lib/platform/invites";
+import { recordLinkDelivery, warnIfEmailUnsetWithManyRooms } from "@/lib/platform/room-invitations";
 import { parseRoomForm, roomNameKey, roomNameTaken, SWITCHABLE_MODULES, validateRoomInput, type ValidRoom } from "@/lib/platform/rooms";
 import type { ModuleKey } from "@/lib/rights/modules";
 import { cleanName, isUuid, roomVerdict } from "@/lib/shell/choices";
@@ -17,7 +18,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { normalizeEmail, validateInvite } from "@/lib/team/invite";
 import { linkForBrowser, type EmailOutcome } from "@/lib/team/email-note";
 import { emailConfigured } from "@/lib/email/send";
-import { silentEmailOutcome } from "@/lib/team/invitation-policy";
+import { deliveryState, silentEmailOutcome } from "@/lib/team/invitation-policy";
 import { invitationNotice, inviteAuditPayload, takeoverNotice } from "@/lib/team/invite-notice";
 import type { Organization } from "@/types/database";
 
@@ -204,6 +205,12 @@ export async function createRoom(_p: unknown, form: FormData): Promise<CreateRoo
     ? await emailLink({ kind: outcome.kind === "invited" ? "join" : "invite", to: owner.email, inviterName: s.profile.full_name, roomName: created.name, link: outcome.inviteLink })
     : silentEmailOutcome(owner.email, emailConfigured());
   Object.assign(result, mail);
+  await recordLinkDelivery({
+    organizationId: created.id,
+    target: outcome.kind === "invited" ? { kind: "invitation", id: outcome.memberId } : { kind: "claim", userId: outcome.userId },
+    state: deliveryState(outcome.delivered, mail, emailConfigured()),
+  });
+  await warnIfEmailUnsetWithManyRooms(emailConfigured());
   // Emailed, or meant to be and failed: the link stays on the server.
   const link = linkForBrowser(outcome.inviteLink, mail);
   if (link) result.inviteLink = link;
@@ -212,7 +219,7 @@ export async function createRoom(_p: unknown, form: FormData): Promise<CreateRoo
     entityType: "member",
     entityId: outcome.memberId,
     action: "member.invited",
-    payload: inviteAuditPayload(outcome, { is_owner: true, is_active: true, title: null, module_access: {} }, mail.emailSent),
+    payload: inviteAuditPayload(outcome, { is_owner: true, is_active: true, title: null, module_access: {} }),
   });
   if (inviteAudit) result.auditError = inviteAudit;
   return result;

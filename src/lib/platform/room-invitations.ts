@@ -10,6 +10,10 @@ import {
   listInvitations,
   liveOwnerCount,
   updateInvitation,
+  recordDelivery,
+  roomDeliveries,
+  type Delivery,
+  type DeliveryTarget,
   type InvitationByLink,
   type InvitationRow,
   type JoinResult,
@@ -22,7 +26,7 @@ import {
 // person's actions (src/lib/actions/invitations.ts) with the verified
 // session's user id. Nothing here takes a room or a user from a form.
 
-export type { InvitationByLink, InvitationRow, JoinResult } from "./invitation-core";
+export type { Delivery, DeliveryTarget, InvitationByLink, InvitationRow, JoinResult } from "./invitation-core";
 
 /** One un-accepted invitation of the room, by id; null when the id is not one. */
 export async function roomInvitation(organizationId: string, id: string): Promise<InvitationRow | null> {
@@ -68,4 +72,41 @@ export async function joinWithInvitation(token: string, userId: string): Promise
 /** Decline, as the session's own user. */
 export async function declineWithInvitation(token: string, userId: string): Promise<"declined" | "wrong_account" | "invalid" | "expired"> {
   return declineInvitation(createAdminClient(), token, userId);
+}
+
+/** Stores what really became of a link's email (platform admins only). Never throws. */
+export async function recordLinkDelivery(input: { organizationId: string; target: DeliveryTarget; state: import("@/lib/team/invitation-policy").DeliveryState | null }): Promise<void> {
+  if (!input.state) return;
+  try {
+    await recordDelivery(createAdminClient(), { organizationId: input.organizationId, target: input.target, state: input.state });
+  } catch (e) {
+    console.error("[invitations] delivery record failed:", e instanceof Error ? e.name : "unknown");
+  }
+}
+
+/** The room's stored delivery outcomes, for a platform admin's team screen only. */
+export async function roomLinkDeliveries(organizationId: string): Promise<{ invitations: Map<string, Delivery>; claims: Map<string, Delivery> }> {
+  return roomDeliveries(createAdminClient(), organizationId);
+}
+
+let warnedEmailUnset = false;
+
+/**
+ * Email-unset mode hands every link to the inviter, so it cannot hide from a
+ * room admin whether an address had an account (docs/deployment.md, 3b). It
+ * is for one company at most: once per process, a code-only warning when a
+ * second live room exists. Never throws.
+ */
+export async function warnIfEmailUnsetWithManyRooms(emailReady: boolean): Promise<void> {
+  if (emailReady || warnedEmailUnset) return;
+  try {
+    const { count, error } = await createAdminClient().from("organizations").select("id", { count: "exact", head: true }).is("archived_at", null);
+    if (error || count === null) return;
+    if (count > 1) {
+      warnedEmailUnset = true;
+      console.warn("[invites] email_unset_multi_room");
+    }
+  } catch {
+    // A warning only.
+  }
 }

@@ -45,7 +45,7 @@ const redirectOf = async (p: Promise<unknown>) => {
   }
   throw new Error("no redirect");
 };
-const page = `/auth/callback?token_hash=${TOKEN}&type=invite`;
+const page = `/auth/callback?token_hash=${TOKEN}&type=invite&step=invitation`;
 
 beforeEach(() => {
   calls.length = 0;

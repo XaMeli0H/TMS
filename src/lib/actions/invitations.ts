@@ -26,7 +26,7 @@ function tokenOf(form: FormData): string {
 
 /** The acceptance page again, for the same link: it shows what became of the invitation. */
 function pageOf(token: string): string {
-  return `/auth/callback?${new URLSearchParams({ token_hash: token, type: "invite" }).toString()}`;
+  return `/auth/callback?${new URLSearchParams({ token_hash: token, type: "invite", step: "invitation" }).toString()}`;
 }
 
 /**
@@ -38,7 +38,7 @@ export async function joinRoomInvitation(form: FormData): Promise<void> {
   const token = tokenOf(form);
   if (!token) redirect("/login?error=link_invalid");
   const result = await joinWithInvitation(token, s.userId);
-  if (result.status === "not_ready") redirect(`${pageOf(token)}&answer=not_ready`);
+  if (result.status === "not_ready" || result.status === "revoked") redirect(`${pageOf(token)}&answer=${result.status}`);
   if (result.status !== "joined") redirect(pageOf(token));
   // Pin the room this browser was in, so the new (or an older) membership never becomes active by itself.
   if (s.organization) await writeActiveRoomCookie(s.organization.id);

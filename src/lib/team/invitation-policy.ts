@@ -14,8 +14,16 @@
 // told exactly the same, and nothing goes out.
 import type { EmailOutcome } from "./email-note";
 
-/** Open invitations one account may have at a time, across all rooms; over it, nothing more is sent until one expires or is answered. */
-export const INVITATION_OPEN_CAP = 5;
+/**
+ * Open invitation links one account may have at a time, across all rooms. A
+ * new one makes the oldest expire (room_invitation_link), so other rooms can
+ * never starve a legitimate invitation; one room holds at most one invitation
+ * per address.
+ */
+export const INVITATION_OPEN_CAP = 20;
+
+/** After a decline, the room's "New invite link" sends nothing to that person for this long (the room is told the same as always). */
+export const DECLINE_QUIET_DAYS = 30;
 
 /** Links one invitation may be issued per day ("New invite link" pressed again and again); over it, nothing is sent. */
 export const INVITATION_DAILY_CAP = 3;
@@ -56,7 +64,7 @@ export async function atLeast<T>(floorMs: number, work: () => Promise<T>, deps: 
 }
 
 /** Why an invitation is not sent; logged as a code, never shown. */
-export type DeliverySkip = "no_account" | "platform_admin" | "banned" | "address" | "member" | "open_cap" | "daily_cap";
+export type DeliverySkip = "no_account" | "platform_admin" | "banned" | "address" | "member" | "declined_recently" | "daily_cap";
 
 /** What room_invitation_link reads about the account, under its locks. */
 export type DeliveryFacts = {
@@ -71,8 +79,8 @@ export type DeliveryFacts = {
   addressMatches: boolean;
   /** Already a member of the inviting room. */
   memberOfRoom: boolean;
-  /** Open invitations of the account in other rows (pending, active, link not expired). */
-  openElsewhere: number;
+  /** This room's invitation was declined fewer than DECLINE_QUIET_DAYS ago. */
+  declinedRecently: boolean;
   /** Links this invitation had in the current one-day window. */
   sentToday: number;
 };
@@ -80,11 +88,11 @@ export type DeliveryFacts = {
 /** The database's delivery rule, in the same order (migration 0026, room_invitation_delivery and room_invitation_link). */
 export function invitationDelivery(f: DeliveryFacts): { deliver: true } | { deliver: false; reason: DeliverySkip } {
   if (!f.account) return { deliver: false, reason: "no_account" };
+  if (f.declinedRecently) return { deliver: false, reason: "declined_recently" };
   if (f.isPlatformAdmin) return { deliver: false, reason: "platform_admin" };
   if (f.banned && !f.pendingFirstInvite) return { deliver: false, reason: "banned" };
   if (!f.addressMatches) return { deliver: false, reason: "address" };
   if (f.memberOfRoom) return { deliver: false, reason: "member" };
-  if (f.openElsewhere >= INVITATION_OPEN_CAP) return { deliver: false, reason: "open_cap" };
   if (f.sentToday >= INVITATION_DAILY_CAP) return { deliver: false, reason: "daily_cap" };
   return { deliver: true };
 }
@@ -110,10 +118,44 @@ export function inviteSuccess(input: { memberId: string; link: string | undefine
   return { ...(input.link ? { inviteLink: input.link } : {}), memberId: input.memberId, ...(input.notice ? { notice: input.notice } : {}), ...input.mail };
 }
 
-/** The acceptance page's buttons and lines (src/app/auth/callback/page.tsx). */
+/**
+ * What a room admin is told about the email of a link: when email is set up,
+ * always that it went out (a failure, or a send the server held back, would
+ * otherwise separate one kind of address from another; the truth is stored
+ * for platform admins: deliveryState); when it is not, nothing, and the link
+ * is shown. A platform admin is told what really happened.
+ */
+export function inviterMailView(actual: EmailOutcome, to: string, emailReady: boolean, platform: boolean): EmailOutcome {
+  return platform ? actual : silentEmailOutcome(to, emailReady);
+}
+
+export type DeliveryState = "delivered" | "failed" | "suppressed";
+
+/** What is stored for platform admins about one link's email; null when email is not set up (nothing was tried). */
+export function deliveryState(delivered: boolean, actual: EmailOutcome, emailReady: boolean): DeliveryState | null {
+  if (!emailReady) return null;
+  if (!delivered) return "suppressed";
+  return actual.emailSent ? "delivered" : "failed";
+}
+
+export const DELIVERY_LABEL: Record<DeliveryState, string> = { delivered: "Sent", failed: "Sending failed", suppressed: "Not sent" };
+
+/**
+ * The one page every type=invite link shows before Continue: a new account's
+ * link, a room invitation's, and one that opens nothing look the same until
+ * the holder presses Continue (src/app/auth/callback/page.tsx).
+ */
+export const LINK_PAGE = { title: "Continue to TMS", body: "Press Continue to go on. This link works once." } as const;
+
+/**
+ * The acceptance page's buttons and lines (src/app/auth/callback/page.tsx).
+ * The room is the subject; the inviter's name, which anyone may type into a
+ * profile, comes second, after "Invited by", so it cannot pose as the sender.
+ */
 export const JOIN_TEXT = {
   title: (room: string) => `Join ${room}`,
-  lead: (inviter: string, room: string) => `${inviter} invited you to join ${room} in TMS.`,
+  lead: (room: string) => `You were invited to join ${room} in TMS.`,
+  invitedBy: (inviter: string) => `Invited by ${inviter}`,
   keeps: "Joining adds this company to your account. Your password and your other companies stay as they are.",
   join: (room: string) => `Join ${room}`,
   decline: "Decline",
@@ -121,6 +163,7 @@ export const JOIN_TEXT = {
   used: "This invitation link has already been used or is no longer valid. Ask the company's administrator for a new one.",
   expired: "This invitation link has expired. Ask the company's administrator for a new one.",
   notReady: "Set your password first, then open this link again.",
+  revoked: "This invitation is no longer valid. Ask for a new one.",
   declined: "You declined the invitation. Nothing about your account changed.",
 } as const;
 

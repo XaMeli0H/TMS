@@ -15,6 +15,7 @@ import { getSessionContext } from "@/lib/auth/session";
 import { bindInviteSession, finishInviteLink, inviteEnroll, inviteEnrollCheck, LINK_TOKEN_RE, prepareInviteLink } from "@/lib/platform/invites";
 import { clearLoginFailures, clientIp, emailKey, releaseLoginAttempt, reserveLoginAttempt, type LoginKey } from "@/lib/platform/login-limit";
 import { beginSelfReset, handlePasswordResetRequest } from "@/lib/platform/password-reset";
+import { invitationForLink } from "@/lib/platform/room-invitations";
 import { emailConfigured } from "@/lib/email/send";
 import { errorMessage } from "@/lib/errors/messages";
 import { isValidEmail, normalizeEmail } from "@/lib/team/invite";
@@ -24,7 +25,8 @@ import { createClient } from "@/lib/supabase/server";
 import { LINK_DELTA_S, secondsUntilFinish } from "@/lib/team/link-timing";
 import { parseThemeChoice } from "@/lib/theme/theme";
 
-// Sign-in, sign-out, "Forgot password", the invite/recovery link and the first
+// Sign-in, sign-out, "Forgot password", the invite/recovery link (and the
+// routing of a room invitation's link to its own page) and the first
 // password. These run without a guard (see ALLOW in src/lib/qa/action-guards.test.ts);
 // changePassword, a personal setting, runs under requireSession. Form
 // state never carries a password back to the browser, and nothing here logs one.
@@ -172,6 +174,18 @@ export async function continueFromLink(form: FormData): Promise<void> {
   const token = field(form, "token_hash");
   const type = field(form, "type");
   if (!LINK_TOKEN_RE.test(token) || (type !== "invite" && type !== "reset")) redirect("/login?error=link_invalid");
+
+  // A room invitation's link (migration 0026): its own page, which asks for the invited account's session.
+  // Decided only here, after Continue, so the GET of every type=invite link looks the same.
+  if (type === "invite") {
+    let isInvitation = false;
+    try {
+      isInvitation = (await invitationForLink(token)) !== null;
+    } catch {
+      redirect("/login?error=link_failed");
+    }
+    if (isInvitation) redirect(`/auth/callback?${new URLSearchParams({ token_hash: token, type: "invite", step: "invitation" }).toString()}`);
+  }
 
   if (type === "reset") {
     // A self-service link (/login/forgot): Continue is the moment the account is

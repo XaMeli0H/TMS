@@ -41,9 +41,9 @@ describe("CallbackPage with a self-service link", () => {
     expect(hidden("type")).toBe("invite");
   });
 
-  it("an admin's link reads as before", async () => {
+  it("an admin's link: the one neutral page every type=invite link shows before Continue", async () => {
     await page({ token_hash: TOKEN, type: "invite" });
-    expect(screen.getByRole("heading", { level: 1, name: "Set your password" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Continue to TMS" })).toBeInTheDocument();
     expect(hidden("type")).toBe("invite");
   });
 
@@ -97,14 +97,14 @@ describe("CallbackPage with a room invitation's link (migration 0026)", () => {
 
   it("signed out: the sign-in page, returning to this very page", async () => {
     invitationForLink.mockResolvedValue(open);
-    const to = await redirectOf({ token_hash: TOKEN, type: "invite" });
-    expect(to).toBe(`/login?${new URLSearchParams({ next: `/auth/callback?token_hash=${TOKEN}&type=invite` }).toString()}`);
+    const to = await redirectOf({ token_hash: TOKEN, type: "invite", step: "invitation" });
+    expect(to).toBe(`/login?${new URLSearchParams({ next: `/auth/callback?token_hash=${TOKEN}&type=invite&step=invitation` }).toString()}`);
   });
 
   it("signed in as another account: a neutral refusal that names nobody, and Sign out", async () => {
     invitationForLink.mockResolvedValue(open);
     session = { userId: "u-someone-else" };
-    await page({ token_hash: TOKEN, type: "invite" });
+    await page({ token_hash: TOKEN, type: "invite", step: "invitation" });
     expect(screen.getByText("This invitation is for a different account. Sign out and sign in with the invited address.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
     expect(screen.queryByText(/North Freight/)).not.toBeInTheDocument();
@@ -114,9 +114,10 @@ describe("CallbackPage with a room invitation's link (migration 0026)", () => {
   it("signed in as the invited account: the room, the inviter, Join <Room> and Decline, each posting the token", async () => {
     invitationForLink.mockResolvedValue(open);
     session = { userId: "u-invited" };
-    await page({ token_hash: TOKEN, type: "invite" });
+    await page({ token_hash: TOKEN, type: "invite", step: "invitation" });
     expect(screen.getByRole("heading", { level: 1, name: "Join North Freight" })).toBeInTheDocument();
-    expect(screen.getByText("Ann Admin invited you to join North Freight in TMS.")).toBeInTheDocument();
+    expect(screen.getByText("You were invited to join North Freight in TMS.")).toBeInTheDocument();
+    expect(screen.getByText("Invited by Ann Admin")).toBeInTheDocument();
     expect(screen.getByText(/Your password and your other companies stay as they are/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Join North Freight" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Decline" })).toBeInTheDocument();
@@ -127,8 +128,8 @@ describe("CallbackPage with a room invitation's link (migration 0026)", () => {
   it("an inviter without a name reads as an administrator", async () => {
     invitationForLink.mockResolvedValue({ ...open, inviterName: " " });
     session = { userId: "u-invited" };
-    await page({ token_hash: TOKEN, type: "invite" });
-    expect(screen.getByText("A TMS administrator invited you to join North Freight in TMS.")).toBeInTheDocument();
+    await page({ token_hash: TOKEN, type: "invite", step: "invitation" });
+    expect(screen.getByText("Invited by A TMS administrator")).toBeInTheDocument();
   });
 
   it.each([
@@ -138,7 +139,7 @@ describe("CallbackPage with a room invitation's link (migration 0026)", () => {
   ] as const)("a %s link: no buttons, a plain line", async (state, line) => {
     invitationForLink.mockResolvedValue({ ...open, state });
     session = { userId: "u-invited" };
-    await page({ token_hash: TOKEN, type: "invite" });
+    await page({ token_hash: TOKEN, type: "invite", step: "invitation" });
     expect(screen.getByText(line)).toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
@@ -146,20 +147,41 @@ describe("CallbackPage with a room invitation's link (migration 0026)", () => {
   it("after Decline: says so", async () => {
     invitationForLink.mockResolvedValue({ ...open, state: "used" });
     session = { userId: "u-invited" };
-    await page({ token_hash: TOKEN, type: "invite", answer: "declined" });
+    await page({ token_hash: TOKEN, type: "invite", step: "invitation", answer: "declined" });
     expect(screen.getByRole("heading", { level: 1, name: "Invitation declined" })).toBeInTheDocument();
   });
 
   it("an account still finishing its own first invite is told to set its password first", async () => {
     invitationForLink.mockResolvedValue(open);
     session = { userId: "u-invited" };
-    await page({ token_hash: TOKEN, type: "invite", answer: "not_ready" });
+    await page({ token_hash: TOKEN, type: "invite", step: "invitation", answer: "not_ready" });
     expect(screen.getByRole("alert")).toHaveTextContent("Set your password first, then open this link again.");
   });
 
-  it("a link that is not an invitation's is the ordinary set-password page", async () => {
+  it("the invitation step for a token that is no invitation's: the neutral invalid-link answer", async () => {
     session = { userId: "u-anyone" };
-    await page({ token_hash: TOKEN, type: "invite" });
-    expect(screen.getByRole("heading", { level: 1, name: "Set your password" })).toBeInTheDocument();
+    expect(await redirectOf({ token_hash: TOKEN, type: "invite", step: "invitation" })).toBe("/login?error=link_invalid");
+  });
+
+  it("an invitation the inviter may no longer grant: no longer valid, no buttons", async () => {
+    invitationForLink.mockResolvedValue(open);
+    session = { userId: "u-invited" };
+    await page({ token_hash: TOKEN, type: "invite", step: "invitation", answer: "revoked" });
+    expect(screen.getByText("This invitation is no longer valid. Ask for a new one.")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("before Continue, the GET is the same page for an invitation's link, a new account's and a dead one, signed in or not, and reads nothing", async () => {
+    const html: string[] = [];
+    for (const [inv, who] of [[open, null], [open, { userId: "u-invited" }], [open, { userId: "u-other" }], [null, null], [null, { userId: "u-x" }]] as const) {
+      invitationForLink.mockResolvedValue(inv);
+      session = who;
+      const { container, unmount } = await page({ token_hash: TOKEN, type: "invite" });
+      html.push(container.innerHTML);
+      unmount();
+    }
+    expect(new Set(html).size).toBe(1);
+    expect(html[0]).toContain("Continue to TMS");
+    expect(invitationForLink).not.toHaveBeenCalled();
   });
 });

@@ -10,7 +10,17 @@ import { emailLink } from "@/lib/email/link-email";
 import { emailConfigured } from "@/lib/email/send";
 import { errorMessage } from "@/lib/errors/messages";
 import { deactivateMember, inviteToRoom, issueLinkForMember, type InviteOutcome } from "@/lib/platform/invites";
-import { changeRoomInvitation, reissueRoomInvitation, roomInvitation, roomLiveOwners, type InvitationRow } from "@/lib/platform/room-invitations";
+import {
+  changeRoomInvitation,
+  recordLinkDelivery,
+  reissueRoomInvitation,
+  roomInvitation,
+  roomLiveOwners,
+  warnIfEmailUnsetWithManyRooms,
+  type DeliveryTarget,
+  type InvitationRow,
+} from "@/lib/platform/room-invitations";
+import { afterResponse } from "@/lib/server/after-response";
 import { teamDirectory } from "@/lib/platform/team-directory";
 import { sanitizeModuleAccess } from "@/lib/rights/access";
 import type { ModuleAccess } from "@/lib/rights/modules";
@@ -18,7 +28,7 @@ import { cleanName, isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
 import { normalizeEmail, validateInvite } from "@/lib/team/invite";
 import { emailOutcome, linkForBrowser, type EmailOutcome } from "@/lib/team/email-note";
-import { atLeast, changeFloorMs, inviteSuccess, responseFloorMs, silentEmailOutcome } from "@/lib/team/invitation-policy";
+import { atLeast, changeFloorMs, deliveryState, inviteSuccess, responseFloorMs, silentEmailOutcome } from "@/lib/team/invitation-policy";
 import { invitationNotice, inviteAuditPayload, linkAuditPayload, takeoverNotice } from "@/lib/team/invite-notice";
 import type { ActorKind } from "@/lib/team/invite-policy";
 import { canChangeMember, canInvite, canIssueLink, cleanTitle, keepOffModules, PLATFORM_ACTOR, type MemberRights } from "@/lib/team/rules";
@@ -71,6 +81,37 @@ type Supabase = Awaited<ReturnType<typeof createClient>>;
 function field(form: FormData, name: string): string {
   const v = form.get(name);
   return typeof v === "string" ? v : "";
+}
+
+/**
+ * Emails one link and stores what really happened for platform admins
+ * (recordLinkDelivery). A room admin is told, when email is set up, that it
+ * went out, whatever happened, and the send itself runs after the response
+ * (afterResponse): neither a failure nor a send the server held back
+ * (`delivered` false) may separate one kind of address from another. A
+ * platform admin waits for the send and is told the truth. Email not set up:
+ * nothing is sent and the caller shows the link.
+ */
+async function deliverLink(
+  s: OrgSessionContext,
+  input: { to: string; delivered: boolean; target: DeliveryTarget | null; send: () => Promise<EmailOutcome> },
+): Promise<EmailOutcome> {
+  const ready = emailConfigured();
+  if (!ready) return { emailSent: false };
+  const work = async (): Promise<EmailOutcome> => {
+    const actual = input.delivered ? await input.send() : silentEmailOutcome(input.to, true);
+    if (input.target) await recordLinkDelivery({ organizationId: s.organization.id, target: input.target, state: deliveryState(input.delivered, actual, ready) });
+    return actual;
+  };
+  if (s.isPlatformAdmin) return work();
+  await afterResponse(async () => {
+    try {
+      await work();
+    } catch (e) {
+      console.error("[team] link email failed:", e instanceof Error ? e.name : "unknown");
+    }
+  });
+  return silentEmailOutcome(input.to, true);
 }
 
 /** Platform admin or room admin: from the session only. */
@@ -209,6 +250,7 @@ export async function inviteMember(_p: unknown, form: FormData): Promise<InviteR
   // Read only for a platform admin; a room admin who posts it by hand changes nothing.
   const addExisting = actor.kind === "platform" && field(form, "add_existing") === "on";
 
+  await warnIfEmailUnsetWithManyRooms(emailConfigured());
   // From here the answer takes no less than the floor, whatever is behind the address.
   return atLeast(responseFloorMs(), async (): Promise<InviteResult> => {
     let outcome: InviteOutcome;
@@ -231,17 +273,21 @@ export async function inviteMember(_p: unknown, form: FormData): Promise<InviteR
 
     revalidatePath(TEAM_PATH);
     // The account was found or made by this address, so the link goes to it. An invitation the database
-    // decided not to send is answered as if it had been (silentEmailOutcome): nothing goes out.
-    const mail = outcome.delivered
-      ? await emailLink({ kind: outcome.kind === "invited" ? "join" : "invite", to: email, inviterName: s.profile.full_name, roomName: s.organization.name, link: outcome.inviteLink })
-      : silentEmailOutcome(email, emailConfigured());
+    // decided not to send is answered as if it had been: nothing goes out.
+    const o = outcome;
+    const mail = await deliverLink(s, {
+      to: email,
+      delivered: o.delivered,
+      target: o.kind === "invited" ? { kind: "invitation", id: o.memberId } : { kind: "claim", userId: o.userId },
+      send: () => emailLink({ kind: o.kind === "invited" ? "join" : "invite", to: email, inviterName: s.profile.full_name, roomName: s.organization.name, link: o.inviteLink }),
+    });
     await recordAuditEvent({
       organizationId: s.organization.id,
       entityType: "member",
       entityId: outcome.memberId,
       action: "member.invited",
       // Other rooms are named only in the notice to the platform admin: their ids are not written where this room's admins read.
-      payload: inviteAuditPayload(outcome, { is_owner: isOwner, is_active: true, title: title.value, module_access: access }, mail.emailSent),
+      payload: inviteAuditPayload(outcome, { is_owner: isOwner, is_active: true, title: title.value, module_access: access }),
     });
     // A note for a platform admin only (a takeover, or an invitation instead of one); a room admin gets none.
     const notice = takeoverNotice(outcome) ?? (actor.kind === "platform" && outcome.kind === "invited" ? invitationNotice(outcome.delivered) : undefined);
@@ -373,9 +419,12 @@ export async function regenerateInviteLink(roomId: string, memberId: string): Pr
       kind = "relinked";
       url = issued.url;
       revalidatePath(TEAM_PATH);
-      mail = issued.delivered
-        ? await emailLink({ kind: "join", to: t.email, inviterName: s.profile.full_name, roomName: s.organization.name, link: issued.url })
-        : silentEmailOutcome(t.email, emailConfigured());
+      mail = await deliverLink(s, {
+        to: t.email,
+        delivered: issued.delivered,
+        target: { kind: "invitation", id: target.id },
+        send: () => emailLink({ kind: "join", to: t.email, inviterName: s.profile.full_name, roomName: s.organization.name, link: issued.url }),
+      });
     } else {
       const result = await issueLinkForMember({ organizationId: s.organization.id, userId: target.user_id, actor: { kind: actorKind(s), userId: s.userId } });
       kind = result.kind;
@@ -388,7 +437,7 @@ export async function regenerateInviteLink(roomId: string, memberId: string): Pr
       entityType: "member",
       entityId: target.id,
       action: "member.link_issued",
-      payload: linkAuditPayload(kind, mail.emailSent),
+      payload: linkAuditPayload(kind),
     });
     const link = linkForBrowser(url, mail);
     return { ...(link ? { inviteLink: link } : {}), ...mail };
@@ -409,7 +458,15 @@ async function emailNewLink(s: OrgSessionContext, userId: string, result: { kind
   } catch (e) {
     console.error("[team] member address lookup failed:", e instanceof Error ? e.message : "unknown");
   }
-  // Email is set up, so the link must not fall back to the browser: a failed send.
-  if (!to) return emailOutcome({ sent: false, reason: "unavailable" }, "");
-  return emailLink({ kind: result.kind === "reset" ? "reset" : "invite", to, inviterName: s.profile.full_name, roomName: s.organization.name, link: result.inviteLink });
+  // Email is set up, so the link must not fall back to the browser: a failed send (told to a platform admin only).
+  const address = to;
+  return deliverLink(s, {
+    to: address ?? "",
+    delivered: true,
+    target: { kind: "claim", userId },
+    send: async () =>
+      address
+        ? emailLink({ kind: result.kind === "reset" ? "reset" : "invite", to: address, inviterName: s.profile.full_name, roomName: s.organization.name, link: result.inviteLink })
+        : emailOutcome({ sent: false, reason: "unavailable" }, ""),
+  });
 }

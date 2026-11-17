@@ -7,12 +7,12 @@ import { emailLink } from "@/lib/email/link-email";
 import { emailConfigured } from "@/lib/email/send";
 import { recordPlatformAuditEvent } from "@/lib/platform/audit";
 import { issueLinkForMember } from "@/lib/platform/invites";
-import { reissueRoomInvitation, roomInvitation } from "@/lib/platform/room-invitations";
+import { recordLinkDelivery, reissueRoomInvitation, roomInvitation } from "@/lib/platform/room-invitations";
 import { teamDirectory } from "@/lib/platform/team-directory";
 import { isUuid } from "@/lib/shell/choices";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { emailOutcome, linkForBrowser, type EmailOutcome } from "@/lib/team/email-note";
-import { silentEmailOutcome } from "@/lib/team/invitation-policy";
+import { deliveryState, silentEmailOutcome } from "@/lib/team/invitation-policy";
 import { linkAuditPayload } from "@/lib/team/invite-notice";
 
 // A platform administrator's one-time links for a member of any room, by room
@@ -98,7 +98,13 @@ export async function platformResendLink(roomId: string, memberId: string): Prom
     entityType: "member",
     entityId: memberId,
     action: "member.link_issued",
-    payload: linkAuditPayload(result.kind, mail.emailSent),
+    payload: linkAuditPayload(result.kind),
+  });
+  // The truth about the email, for platform admins (the room's audit carries nothing about it).
+  await recordLinkDelivery({
+    organizationId: roomId,
+    target: t.kind === "invitation" ? { kind: "invitation", id: memberId } : { kind: "claim", userId: t.userId },
+    state: deliveryState(result.delivered, mail, emailConfigured()),
   });
   const link = linkForBrowser(result.url, mail);
   return { ...(link ? { inviteLink: link } : {}), ...mail };
@@ -120,7 +126,7 @@ export async function platformShowLink(roomId: string, memberId: string): Promis
     entityType: "member",
     entityId: memberId,
     action: "member.link_shown",
-    payload: linkAuditPayload(result.kind, false),
+    payload: linkAuditPayload(result.kind),
   });
   return { inviteLink: result.url };
 }

@@ -9,7 +9,7 @@ import { getSessionContext } from "@/lib/auth/session";
 import { inviteLinkTimes } from "@/lib/platform/invites";
 import { invitationForLink, type InvitationByLink } from "@/lib/platform/room-invitations";
 import { FALLBACK_INVITER } from "@/lib/email/link-messages";
-import { JOIN_TEXT } from "@/lib/team/invitation-policy";
+import { JOIN_TEXT, LINK_PAGE } from "@/lib/team/invitation-policy";
 import { LINK_DELTA_S, pageWaitSeconds } from "@/lib/team/link-timing";
 import { FinishCountdown } from "./finish-countdown";
 
@@ -37,11 +37,16 @@ const LINK_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
  * sends Referrer-Policy: no-referrer and X-Robots-Tag: noindex for this path.
  *
  * A room invitation's link (migration 0026: an account that already exists,
- * invited to another room) has the same shape. Its page needs a session of
- * the invited account: signed out, the sign-in page returns here; signed in
- * as someone else, a neutral refusal that names nobody; signed in as the
- * account, the room's and the inviter's names with "Join <Room>" and
- * "Decline" (POSTs). A GET changes nothing here either.
+ * invited to another room) has the same shape, and the GET of every
+ * type=invite link is the same neutral page, whatever is behind the token: a
+ * new account's link, an invitation's, or one that opens nothing (a link the
+ * server held back, a spent or a mistyped one). Only Continue (a POST,
+ * continueFromLink) tells them apart: a new account counts down to its
+ * password; an invitation goes to step=invitation, which needs a session of
+ * the invited account (signed out: the sign-in page returns there; signed in
+ * as someone else: a refusal that names nobody; as the account: the room,
+ * "Invited by" the inviter, "Join <Room>" and "Decline", POSTs); anything
+ * else gets "This link is invalid or has expired." on the sign-in page.
  */
 /** How long the page waits before pressing Continue again after an early press (the link's gap is LINK_DELTA_S). */
 const NOT_YET_RETRY_S = 8;
@@ -52,14 +57,15 @@ export default async function CallbackPage({ searchParams }: { searchParams: Pro
   const type = sp.type === "reset" ? "reset" : sp.type === "invite" ? "invite" : null;
   if (!type || !LINK_TOKEN_RE.test(token)) redirect("/login?error=link_invalid");
 
-  if (type === "invite" && sp.step === undefined && sp.notice === undefined) {
+  if (type === "invite" && sp.step === "invitation") {
     let invitation: InvitationByLink | null = null;
     try {
       invitation = await invitationForLink(token);
     } catch {
       redirect("/login?error=link_failed");
     }
-    if (invitation) return invitationPage(token, invitation, typeof sp.answer === "string" ? sp.answer : "");
+    if (!invitation) redirect("/login?error=link_invalid");
+    return invitationPage(token, invitation, typeof sp.answer === "string" ? sp.answer : "");
   }
 
   const hidden = (
@@ -125,9 +131,9 @@ export default async function CallbackPage({ searchParams }: { searchParams: Pro
   }
 
   return (
-    <CenteredCard title={type === "reset" ? "Set a new password" : "Set your password"}>
+    <CenteredCard title={type === "reset" ? "Set a new password" : LINK_PAGE.title}>
       <p className="m-0 text-text2">
-        {type === "reset" ? "Continue to set a new password for TMS. Your current password stops working when you continue." : "Continue to set your password for TMS."}
+        {type === "reset" ? "Continue to set a new password for TMS. Your current password stops working when you continue." : LINK_PAGE.body}
       </p>
       <form action={continueFromLink} className="flex flex-col [&>button]:w-full">
         {hidden}
@@ -140,7 +146,7 @@ export default async function CallbackPage({ searchParams }: { searchParams: Pro
 /** The acceptance page of a room invitation (see CallbackPage). */
 async function invitationPage(token: string, invitation: InvitationByLink, answer: string) {
   const session = await getSessionContext();
-  const back = `/auth/callback?${new URLSearchParams({ token_hash: token, type: "invite" }).toString()}`;
+  const back = `/auth/callback?${new URLSearchParams({ token_hash: token, type: "invite", step: "invitation" }).toString()}`;
   if (!session) redirect(`/login?${new URLSearchParams({ next: back }).toString()}`);
   const room = invitation.roomName;
   const card = (title: string, line: string, home = true) => (
@@ -164,13 +170,15 @@ async function invitationPage(token: string, invitation: InvitationByLink, answe
     );
   }
   if (answer === "declined" && invitation.state === "used") return card("Invitation declined", JOIN_TEXT.declined);
+  if (answer === "revoked") return card("Invitation", JOIN_TEXT.revoked);
   if (invitation.state === "expired") return card("Invitation", JOIN_TEXT.expired);
   if (invitation.state !== "open") return card("Invitation", JOIN_TEXT.used);
 
   const hidden = <input type="hidden" name="token_hash" value={token} />;
   return (
     <CenteredCard title={JOIN_TEXT.title(room)}>
-      <p className="m-0 text-text2">{JOIN_TEXT.lead(invitation.inviterName.trim() || FALLBACK_INVITER, room)}</p>
+      <p className="m-0 text-text2">{JOIN_TEXT.lead(room)}</p>
+      <p className="m-0 text-secondary text-muted">{JOIN_TEXT.invitedBy(invitation.inviterName.trim() || FALLBACK_INVITER)}</p>
       <p className="m-0 text-secondary text-muted">{JOIN_TEXT.keeps}</p>
       {answer === "not_ready" ? (
         <p role="alert" className="m-0 rounded-control bg-pill-bg px-2.5 py-2 text-pill-fg">

@@ -15,7 +15,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ActionError } from "@/lib/actions/action-error";
 import type { ModuleAccess } from "@/lib/rights/modules";
-import { INVITATION_DAILY_CAP, INVITATION_OPEN_CAP } from "@/lib/team/invitation-policy";
+import { INVITATION_DAILY_CAP, INVITATION_OPEN_CAP, type DeliveryState } from "@/lib/team/invitation-policy";
 import { LINK_MAX_AGE_S } from "@/lib/team/link-timing";
 import { LINK_TOKEN_RE, linkHash, newLink } from "./link-token";
 
@@ -79,7 +79,7 @@ export async function createInvitation(svc: Svc, n: NewInvitation): Promise<stri
   });
   if (error) {
     const code = sqlCode(error.message);
-    if (code === "already_member" || code === "forbidden" || code === "invalid_input") throw new ActionError(code);
+    if (code === "already_member" || code === "forbidden" || code === "invalid_input" || code === "owner_only") throw new ActionError(code);
     fail("create", error.message);
   }
   if (typeof data !== "string") fail("create", "no id");
@@ -193,7 +193,7 @@ export async function invitationByLink(svc: Svc, token: string): Promise<Invitat
   return r ? { invitationId: r.invitation_id, userId: r.user_id, roomName: r.room_name, inviterName: r.inviter_name, state: r.state } : null;
 }
 
-export type JoinResult = { status: "joined"; organizationId: string; memberId: string } | { status: "wrong_account" | "invalid" | "expired" | "not_ready" };
+export type JoinResult = { status: "joined"; organizationId: string; memberId: string } | { status: "wrong_account" | "invalid" | "expired" | "not_ready" | "revoked" };
 
 /** Join, for the account of a verified session (`userId`): writes the membership and its audit row in the room. */
 export async function acceptInvitation(svc: Svc, token: string, userId: string): Promise<JoinResult> {
@@ -203,7 +203,7 @@ export async function acceptInvitation(svc: Svc, token: string, userId: string):
   const r = ((data ?? []) as { status: string; organization_id: string | null; member_id: string | null }[])[0];
   if (r?.status === "joined" && r.organization_id && r.member_id) return { status: "joined", organizationId: r.organization_id, memberId: r.member_id };
   const s = r?.status;
-  return { status: s === "wrong_account" || s === "expired" || s === "not_ready" ? s : "invalid" };
+  return { status: s === "wrong_account" || s === "expired" || s === "not_ready" || s === "revoked" ? s : "invalid" };
 }
 
 /** Decline, for the account of a verified session. Writes nothing the room can read. */
@@ -212,4 +212,56 @@ export async function declineInvitation(svc: Svc, token: string, userId: string)
   const { data, error } = await svc.rpc("room_invitation_decline", { p_link_hash: linkHash(token), p_user_id: userId, p_max_age_s: LINK_MAX_AGE_S });
   if (error) fail("decline", error.message);
   return data === "declined" || data === "wrong_account" || data === "expired" ? data : "invalid";
+}
+
+// ── what became of the email (platform admins only) ────────────────────────
+
+export type DeliveryTarget = { kind: "invitation"; id: string } | { kind: "claim"; userId: string };
+
+/**
+ * Stores what really became of a link's email, for platform admins: on the
+ * invitation, or on a new account's claim. A room admin is always told the
+ * email went out (inviterMailView). Never throws: a failed write is logged.
+ */
+export async function recordDelivery(svc: Svc, input: { organizationId: string; target: DeliveryTarget; state: DeliveryState }): Promise<void> {
+  const patch = { delivery_state: input.state, delivery_at: new Date().toISOString() };
+  const { error } =
+    input.target.kind === "invitation"
+      ? await svc.from("room_invitations").update(patch).eq("organization_id", input.organizationId).eq("id", input.target.id)
+      : await svc.from("invite_claims").update(patch).eq("organization_id", input.organizationId).eq("user_id", input.target.userId);
+  if (error) console.error("[invitations] delivery record failed:", error.message);
+}
+
+export type Delivery = { state: DeliveryState; at: string };
+
+/** The stored delivery outcomes of a room's pending invitations (by id) and new accounts' claims (by user id). */
+export async function roomDeliveries(svc: Svc, organizationId: string): Promise<{ invitations: Map<string, Delivery>; claims: Map<string, Delivery> }> {
+  const out = { invitations: new Map<string, Delivery>(), claims: new Map<string, Delivery>() };
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await svc
+      .from("room_invitations")
+      .select("id, delivery_state, delivery_at")
+      .eq("organization_id", organizationId)
+      .not("delivery_state", "is", null)
+      .order("id", { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error) fail("deliveries", error.message);
+    const rows = (data ?? []) as { id: string; delivery_state: DeliveryState; delivery_at: string }[];
+    for (const r of rows) out.invitations.set(r.id, { state: r.delivery_state, at: r.delivery_at });
+    if (rows.length < PAGE) break;
+  }
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await svc
+      .from("invite_claims")
+      .select("user_id, delivery_state, delivery_at")
+      .eq("organization_id", organizationId)
+      .not("delivery_state", "is", null)
+      .order("id", { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error) fail("deliveries", error.message);
+    const rows = (data ?? []) as { user_id: string | null; delivery_state: DeliveryState; delivery_at: string }[];
+    for (const r of rows) if (r.user_id) out.claims.set(r.user_id, { state: r.delivery_state, at: r.delivery_at });
+    if (rows.length < PAGE) break;
+  }
+  return out;
 }

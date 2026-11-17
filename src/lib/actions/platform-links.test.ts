@@ -22,7 +22,12 @@ vi.mock("@/lib/platform/audit", () => ({ recordPlatformAuditEvent: (e: unknown) 
 vi.mock("@/lib/platform/invites", () => ({ issueLinkForMember: (...a: unknown[]) => issueLinkForMember(...a) }));
 const roomInvitation = vi.fn(async (): Promise<unknown> => null);
 const reissueRoomInvitation = vi.fn();
-vi.mock("@/lib/platform/room-invitations", () => ({ roomInvitation: () => roomInvitation(), reissueRoomInvitation: (...a: unknown[]) => reissueRoomInvitation(...a) }));
+const recordLinkDelivery = vi.fn(async (e: unknown) => void e);
+vi.mock("@/lib/platform/room-invitations", () => ({
+  roomInvitation: () => roomInvitation(),
+  reissueRoomInvitation: (...a: unknown[]) => reissueRoomInvitation(...a),
+  recordLinkDelivery: (e: unknown) => recordLinkDelivery(e),
+}));
 vi.mock("@/lib/platform/team-directory", () => ({ teamDirectory: (...a: unknown[]) => teamDirectory(...a) }));
 vi.mock("@/lib/email/send", () => ({ sendEmail: (...a: unknown[]) => sendEmail(...a), emailConfigured: () => emailConfigured() }));
 vi.mock("@/lib/supabase/admin", () => ({
@@ -57,7 +62,7 @@ describe("platformResendLink", () => {
     expect(res).toEqual({ emailSent: true, emailTo: "dana@example.com" });
     const msg = sendEmail.mock.calls[0][0] as { to: string; subject: string };
     expect(msg).toMatchObject({ to: "dana@example.com", subject: "Pat Platform invited you to South Haul in TMS" });
-    expect(lastAudit()).toMatchObject({ organizationId: ROOM, action: "member.link_issued", payload: { email_sent: true } });
+    expect(lastAudit()).toMatchObject({ organizationId: ROOM, action: "member.link_issued", payload: { outcome: expect.any(String) } });
     expect(JSON.stringify(audit.mock.calls)).not.toContain("token_hash");
     expect(JSON.stringify(audit.mock.calls)).not.toContain("dana@example.com");
   });
@@ -98,7 +103,7 @@ describe("platformShowLink", () => {
       entityType: "member",
       entityId: MEMBER,
       action: "member.link_shown",
-      payload: { outcome: "relinked", credentials_voided: true, email_sent: false },
+      payload: { outcome: "relinked", credentials_voided: true },
     });
     expect(JSON.stringify(audit.mock.calls)).not.toContain("token_hash");
   });
@@ -123,7 +128,7 @@ describe("a room invitation's row (migration 0026)", () => {
     expect(issueLinkForMember).not.toHaveBeenCalled();
     expect(res).toEqual({ emailSent: true, emailTo: "lee@example.com" });
     expect((sendEmail.mock.calls[0][0] as { subject: string }).subject).toBe("You were invited to join South Haul in TMS");
-    expect(lastAudit().payload).toEqual({ outcome: "relinked", credentials_voided: true, email_sent: true });
+    expect(lastAudit().payload).toEqual({ outcome: "relinked", credentials_voided: true });
   });
 
   it("not delivered: nothing sent, the same answer", async () => {

@@ -35,8 +35,9 @@ export function invitationNotice(delivered: boolean): string {
  * The audit payload of an invite: the outcome and, only when the invite wrote a
  * membership, the columns it wrote (`after`). An existing membership that was
  * kept as it was is recorded as `membership: "kept"`, with no `after`.
- * `email_sent`: whether the link went out by email, as the inviter was told
- * (true or false only).
+ * Nothing about the email: whether it went out is stored for platform admins
+ * only (the delivery record), since a failure, or a send the server held
+ * back, would separate one kind of address from another.
  *
  * The room's admins can read this row, so it must not tell an existing account
  * from a new one (migration 0026): a room invitation is recorded as "created"
@@ -49,17 +50,15 @@ export function invitationNotice(delivered: boolean): string {
 export function inviteAuditPayload(
   o: Pick<InviteOutcome, "kind" | "voided" | "existingMember">,
   after: Record<string, unknown>,
-  emailSent: boolean,
 ): Record<string, unknown> {
   return {
     outcome: o.kind === "invited" ? "created" : o.kind,
     credentials_voided: o.voided,
     ...(o.existingMember ? { membership: "kept" } : { membership: "created", after }),
-    email_sent: emailSent,
   };
 }
 
-/** The audit payload of a re-issued link (member.link_issued, member.link_shown): the previous link stops working in every case. */
-export function linkAuditPayload(kind: "relinked" | "reset", emailSent: boolean): Record<string, unknown> {
-  return { outcome: kind, credentials_voided: true, email_sent: emailSent };
+/** The audit payload of a re-issued link (member.link_issued, member.link_shown): the previous link stops working in every case; nothing about the email. */
+export function linkAuditPayload(kind: "relinked" | "reset"): Record<string, unknown> {
+  return { outcome: kind, credentials_voided: true };
 }

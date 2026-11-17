@@ -89,10 +89,11 @@ describe("escapeHtml", () => {
 });
 
 describe("buildLinkEmail: a room invitation of an existing account (migration 0026)", () => {
-  it("names the room in the subject, the inviter in the lead; sign in to accept; nothing changes; the invite lifetime", () => {
+  it("names the room first and the inviter only after 'Invited by'; sign in to accept; nothing changes; the invite lifetime", () => {
     const m = buildLinkEmail({ kind: "join", inviterName: "Ann Admin", roomName: "North Freight", link: LINK });
     expect(m.subject).toBe("You were invited to join North Freight in TMS");
-    expect(m.text.split("\n")[0]).toBe("Ann Admin invited you to join North Freight in TMS.");
+    expect(m.text.split("\n")[0]).toBe("You were invited to join North Freight in TMS.");
+    expect(m.text.split("\n")[1]).toBe("Invited by Ann Admin.");
     expect(m.text).toContain(JOIN_SIGN_IN_LINE);
     expect(JOIN_SIGN_IN_LINE).toMatch(/password and your other companies stay as they are/);
     expect(m.text).toContain(`Review the invitation: ${LINK}`);
@@ -109,6 +110,10 @@ describe("buildLinkEmail: a room invitation of an existing account (migration 00
     expect(m.subject).not.toMatch(/[\r\n]/);
     expect(m.html).not.toContain("<b>Eve</b>");
     const n = buildLinkEmail({ kind: "join", inviterName: "", roomName: "North Freight", link: LINK });
-    expect(n.text.split("\n")[0]).toBe(`${FALLBACK_INVITER} invited you to join North Freight in TMS.`);
+    expect(n.text.split("\n")[1]).toBe(`Invited by ${FALLBACK_INVITER}.`);
+    // A name that poses as the sender still reads as the inviter's, after "Invited by".
+    const pose = buildLinkEmail({ kind: "join", inviterName: "North Freight security team", roomName: "North Freight", link: LINK });
+    expect(pose.text.split("\n")[0]).toBe("You were invited to join North Freight in TMS.");
+    expect(pose.text.split("\n")[1]).toBe("Invited by North Freight security team.");
   });
 });

@@ -4,6 +4,7 @@ import { filterSchemas } from "@/lib/grid/url-state";
 import type { FilterDef, GridSchema, GridState } from "@/lib/grid/types";
 import type { ModuleAccess } from "@/lib/rights/modules";
 import type { InvitationRow } from "@/lib/platform/invitation-core";
+import type { DeliveryState } from "./invitation-policy";
 import { accountForInvitation, isInvitePending, type AccountState } from "./invite-policy";
 
 export type MemberStatus = "active" | "invited" | "deactivated";
@@ -23,6 +24,8 @@ export type TeamMember = {
   updatedAt: string;
   /** Invite facts for "New invite link" (relinkDecision), from the directory. */
   account: AccountState;
+  /** What became of the last link's email: loaded for a platform admin only (a room admin is always told it went out). */
+  delivery?: { state: DeliveryState; at: string };
 };
 
 export const STATUS_LABEL: Record<MemberStatus, string> = { active: "Active", invited: "Invited", deactivated: "Deactivated" };

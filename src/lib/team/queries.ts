@@ -1,5 +1,5 @@
 import "server-only";
-import { roomInvitations } from "@/lib/platform/room-invitations";
+import { roomInvitations, roomLinkDeliveries } from "@/lib/platform/room-invitations";
 import { teamDirectory } from "@/lib/platform/team-directory";
 import { readAll } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
@@ -54,5 +54,13 @@ export async function loadTeam(organizationId: string, viewerIsPlatformAdmin = f
     return { at: m.created_at, id: m.id, row };
   });
   for (const i of invitations) if (!i.user_id || !memberUsers.has(i.user_id)) rows.push({ at: i.created_at, id: i.id, row: invitationRow(i, organizationId) });
-  return rows.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((x) => x.row);
+  const sorted = rows.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((x) => x.row);
+  if (!viewerIsPlatformAdmin) return sorted;
+  // The real fate of each link's email: a platform admin's screen only.
+  const deliveries = await roomLinkDeliveries(organizationId);
+  const invitationIds = new Set(invitations.map((i) => i.id));
+  return sorted.map((m) => {
+    const d = invitationIds.has(m.id) ? deliveries.invitations.get(m.id) : deliveries.claims.get(m.userId);
+    return d ? { ...m, delivery: d } : m;
+  });
 }

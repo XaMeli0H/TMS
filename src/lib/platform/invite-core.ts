@@ -249,7 +249,10 @@ async function inviteOnce(svc: Svc, req: InviteRequest, again: boolean): Promise
   const room = req.organizationId;
   const actor = req.actor;
   const facts = await readFacts(svc, { email });
-  const decision = inviteDecision({ account: facts.account, room, actor: actor.kind, addExisting: actor.kind === "platform" && req.addExisting });
+  // "Already on this team" is decided on the address as typed (review I1): an account found only through a
+  // claim whose email Auth no longer has is a member here under another address, and must not be named by it.
+  const account = facts.authEmail === email ? facts.account : { ...facts.account, rooms: facts.account.rooms.filter((r) => r !== room) };
+  const decision = inviteDecision({ account, room, actor: actor.kind, addExisting: actor.kind === "platform" && req.addExisting });
 
   const finish = async (userId: string, kind: InviteKind, previous: string | null, url: string): Promise<InviteOutcome> => {
     const m = await membership(svc, req, userId);

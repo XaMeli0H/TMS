@@ -175,7 +175,7 @@ describe("createRoom", () => {
     expect(res.notice).toMatch(/invitation/);
     expect((sendEmail.mock.calls[0][0] as { subject: string }).subject).toBe("You were invited to join South Haul in TMS");
     const member = audit.mock.calls.map((c) => c[0]).find((e) => e.action === "member.invited")!;
-    expect(member.payload).toMatchObject({ outcome: "created", membership: "created", email_sent: true });
+    expect(member.payload).toMatchObject({ outcome: "created", membership: "created" });
   });
 
   it("an invitation the database did not send: nothing goes out, the result reads as sent", async () => {
@@ -198,7 +198,7 @@ describe("createRoom", () => {
     expect(msg).toMatchObject({ to: "dana@example.com", subject: "Pat Platform invited you to South Haul in TMS" });
     expect(msg.text).toContain(outcome.inviteLink);
     const member = audit.mock.calls.map((c) => c[0]).find((e) => e.action === "member.invited")!;
-    expect(member.payload).toMatchObject({ email_sent: true });
+    expect(member.payload).not.toHaveProperty("email_sent");
   });
 
   it("a failed email keeps the room and the owner; the link stays on the server", async () => {

@@ -48,7 +48,8 @@ function leadOf(input: LinkEmailInput): string {
   if (input.kind === "self_reset") return SELF_RESET_LEAD;
   const inviter = oneLine(input.inviterName) || FALLBACK_INVITER;
   const room = oneLine(input.roomName) || "your company";
-  if (input.kind === "join") return `${inviter} invited you to join ${room} in TMS`;
+  // A room invitation names the room first; the inviter, whose name anyone may type into a profile, only after "Invited by".
+  if (input.kind === "join") return `You were invited to join ${oneLine(input.roomName) || "a company"} in TMS`;
   return input.kind === "invite" ? `${inviter} invited you to ${room} in TMS` : `${inviter} reset your access to ${room} in TMS`;
 }
 
@@ -66,7 +67,7 @@ export function buildLinkEmail(input: LinkEmailInput): BuiltEmail {
   const lifetime = input.kind === "self_reset" ? SELF_RESET_LIFETIME_LINE : LINK_LIFETIME_LINE;
   const ignore = input.kind === "self_reset" ? SELF_RESET_IGNORE_LINE : input.kind === "join" ? JOIN_IGNORE_LINE : IGNORE_LINE;
   const subject = subjectOf(input, lead);
-  const extra = input.kind === "join" ? [JOIN_SIGN_IN_LINE] : [];
+  const extra = input.kind === "join" ? [`Invited by ${oneLine(input.inviterName) || FALLBACK_INVITER}.`, JOIN_SIGN_IN_LINE] : [];
 
   const text = [`${lead}.`, ...extra, "", `${action}: ${link}`, "", lifetime, ignore, ""].join("\n");
 
