@@ -244,7 +244,7 @@ export const CASES = [
   // ── Truck expenses (Phase 11): last, so sweep() empties expenses before the trucks, drivers and loads they name.
   // `module: null`: the cases set member A's rights themselves (accounting view or edit, reports view).
   { table: "unit_expenses", module: null, custom: expensesCase, sweep: true },
-  { table: "stats_expenses, stats_expenses_monthly, report_truck_costs", module: null, custom: expenseReportsCase },
+  { table: "stats_expenses, stats_expenses_monthly, report_truck_costs, stats_delivering_fuel", module: null, custom: expenseReportsCase },
   // ── end Truck expenses ──
   // ── Imports (Phase 12): the journal, the snapshots and the bucket "imports". Runs before snapshots, so sweep()
   // (reverse order) empties snapshots first. `module: null`: the cases set member A's rights themselves.
@@ -6976,9 +6976,11 @@ async function reportsCase(ctx) {
 
   const fx = await ltFixtures(ctx);
   const oneDay = { loads: 1, revenue_cents: 280050, linehaul_cents: 250000, loaded_tenths: 2500, miles_loads: 1, miles_revenue_cents: 280050,
-    empty_tenths: 0, empty_base_loaded_tenths: 0, empty_known: 0, on_time: 0, on_time_known: 1, cancelled_loads: 1, cancelled_cents: 15000 };
+    empty_tenths: 0, empty_base_loaded_tenths: 2500, empty_known: 0, on_time: 0, on_time_known: 1, cancelled_loads: 1, cancelled_cents: 15000 };
   const twoDays = { loads: 2, revenue_cents: 560100, linehaul_cents: 500000, loaded_tenths: 7505, miles_loads: 2, miles_revenue_cents: 560100,
-    empty_tenths: 400, empty_base_loaded_tenths: 5005, empty_known: 1, on_time: 1, on_time_known: 2, cancelled_loads: 1, cancelled_cents: 15000 };
+    empty_tenths: 400, empty_base_loaded_tenths: 7505, empty_known: 1, on_time: 1, on_time_known: 2, cancelled_loads: 1, cancelled_cents: 15000 };
+  // 0028 (owner decision 2026-11-17): the empty share is over every delivered load, a missing value as 0:
+  // empty 400 over 7,505 + 400 loaded and empty tenths (5.1%), with 1 of 2 loads having empty miles.
   try {
     await check("report_summary: the day's delivered loads in the room's zone, exact cents and tenths; archived and room B's loads left out; cancelled with charges apart", async () => {
       repSame(await repSummary(owner, A, "2031-01-15", "2031-01-15"), oneDay, "Jan 15");
@@ -7918,7 +7920,7 @@ const pyCall = async (ctx, db, fn, id, extra = {}, org = ctx.A) => {
 };
 const pyBuild = (db, org, week) => db.rpc("settlement_build", { p_org: org, p_week_start: week });
 const pyTerms = (org, driver, extra = {}) => ({
-  organization_id: org, driver_id: driver, pay_method: "per_mile", loaded_rate_cents: 62, empty_rate_cents: 30, detention_share_pct: 50, escrow_weekly_cents: 5000, escrow_target_cents: 7000, ...extra,
+  organization_id: org, driver_id: driver, pay_method: "per_mile", loaded_rate_mills: 620, empty_rate_mills: 300, detention_share_pct: 50, escrow_weekly_cents: 5000, escrow_target_cents: 7000, ...extra,
 });
 const pyShape = (lines) => lines.map((l) => `${l.kind}:${l.amount_cents}`).join(" ");
 
@@ -7963,23 +7965,26 @@ async function payrollTermsCase(ctx) {
     });
     await check("the method check: per mile needs its rate and no percent; percent its percent and no rate", async () => {
       const d2 = await pyDriver(ctx);
-      denied(await u.memberA.db.from(T).insert(pyTerms(A, d2, { loaded_rate_cents: null })), ["23514"]);
+      denied(await u.memberA.db.from(T).insert(pyTerms(A, d2, { loaded_rate_mills: null })), ["23514"]);
       denied(await u.memberA.db.from(T).insert(pyTerms(A, d2, { pay_method: "percent", pay_percent: 25 })), ["23514"]);
-      denied(await u.memberA.db.from(T).insert(pyTerms(A, d2, { pay_method: "percent", loaded_rate_cents: null, pay_percent: 0 })), ["23514"]);
+      denied(await u.memberA.db.from(T).insert(pyTerms(A, d2, { pay_method: "percent", loaded_rate_mills: null, pay_percent: 0 })), ["23514"]);
       denied(await u.memberA.db.from(T).insert(pyTerms(A, d2, { detention_share_pct: 101 })), ["23514"]);
+      // 0028: rates are mills (thousandths of a dollar), at most $10.000 a mile.
+      denied(await u.memberA.db.from(T).insert(pyTerms(A, d2, { loaded_rate_mills: 10001 })), ["23514"]);
+      denied(await u.memberA.db.from(T).insert(pyTerms(A, d2, { empty_rate_mills: -1 })), ["23514"]);
     });
     await check("0024 (QA MON-7): per mile pays a loaded rate above zero; an escrow target needs a weekly amount up to it", async () => {
       const d3 = await pyDriver(ctx);
-      denied(await u.memberA.db.from(T).insert(pyTerms(A, d3, { loaded_rate_cents: 0 })), ["23514"]);
+      denied(await u.memberA.db.from(T).insert(pyTerms(A, d3, { loaded_rate_mills: 0 })), ["23514"]);
       denied(await u.memberA.db.from(T).insert(pyTerms(A, d3, { escrow_weekly_cents: 0, escrow_target_cents: 7000 })), ["23514"]);
       denied(await u.memberA.db.from(T).insert(pyTerms(A, d3, { escrow_weekly_cents: 7001, escrow_target_cents: 7000 })), ["23514"]);
       // An empty-mile rate of zero, and a weekly amount equal to the target, are fine.
-      ltOk(await u.memberA.db.from(T).insert(pyTerms(A, d3, { empty_rate_cents: 0, escrow_weekly_cents: 7000, escrow_target_cents: 7000 })).select("id").single(), "terms at the edges");
+      ltOk(await u.memberA.db.from(T).insert(pyTerms(A, d3, { empty_rate_mills: 0, escrow_weekly_cents: 7000, escrow_target_cents: 7000 })).select("id").single(), "terms at the edges");
       denied(await u.memberA.db.from(T).update({ escrow_weekly_cents: 0 }).eq("driver_id", d3), ["23514"]);
     });
     await check("terms are read with payroll view in their room only; no move to another driver or room", async () => {
       rows(await u.memberA.db.from(T).select("id").eq("organization_id", A).eq("driver_id", d), 1);
-      count(await u.memberA.db.from(T).update({ loaded_rate_cents: 65 }, { count: "exact" }).eq("driver_id", d), 1);
+      count(await u.memberA.db.from(T).update({ loaded_rate_mills: 650 }, { count: "exact" }).eq("driver_id", d), 1);
       denied(await u.memberA.db.from(T).update({ driver_id: dB }).eq("driver_id", d));
       denied(await u.memberA.db.from(T).update({ organization_id: B }).eq("driver_id", d));
       rows(await u.ownerB.db.from(T).select("id").eq("organization_id", A), 0);
@@ -7988,7 +7993,7 @@ async function payrollTermsCase(ctx) {
       rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 0);
       none(await anon.from(T).select("id"));
       denied(await u.ownerA.db.from(T).delete().eq("driver_id", d));
-      if ((await svc.from(T).select("loaded_rate_cents").eq("driver_id", d).single()).data?.loaded_rate_cents !== 65) throw new Error("terms changed by a refused write");
+      if ((await svc.from(T).select("loaded_rate_mills").eq("driver_id", d).single()).data?.loaded_rate_mills !== 650) throw new Error("terms changed by a refused write");
     });
   } finally {
     await setMemberAAccess(ctx, {});
@@ -8042,7 +8047,7 @@ async function payrollSettlementsCase(ctx) {
       const lines = await pyLines(ctx, s1);
       const want = "load_pay:25563 empty_miles:1440 detention:11250 load_pay:6206 escrow:-5000 advance:-20000";
       if (pyShape(lines) !== want) throw new Error(pyShape(lines));
-      if (lines[0].load_id !== L1 || lines[3].load_id !== L2 || lines[0].route !== "Peoria, IL → Omaha, NE" || lines[0].quantity !== 412.3 || lines[0].rate_cents !== 62) throw new Error(JSON.stringify(lines[0]));
+      if (lines[0].load_id !== L1 || lines[3].load_id !== L2 || lines[0].route !== "Peoria, IL → Omaha, NE" || lines[0].quantity !== 412.3 || lines[0].rate_mills !== 620) throw new Error(JSON.stringify(lines[0]));
       if (lines[5].pay_item_id !== advance || lines[5].description !== "Fuel advance") throw new Error(JSON.stringify(lines[5]));
       const totals = [s.loads_count, s.loaded_mi, s.empty_mi, s.linehaul_cents, s.fuel_surcharge_cents, s.detention_cents, s.gross_cents, s.adjustments_cents, s.earnings_cents, s.deductions_cents, s.net_cents];
       if (JSON.stringify(totals) !== JSON.stringify([2, 512.4, 48, 350000, 34500, 22500, 44459, -25000, 44459, 25000, 19459])) throw new Error(JSON.stringify(totals));
@@ -8091,7 +8096,7 @@ async function payrollSettlementsCase(ctx) {
       ltRefused(await u.ownerA.db.from("driver_pay_items").update({ note: "x" }).eq("id", item).select("id"), "item_archived");
     });
     await check("recalculate takes the current terms and keeps the items", async () => {
-      ltOk(await svc.from("driver_pay_terms").update({ loaded_rate_cents: 70 }).eq("driver_id", d).select("id"), "new rate");
+      ltOk(await svc.from("driver_pay_terms").update({ loaded_rate_mills: 700 }).eq("driver_id", d).select("id"), "new rate");
       ltOk(await pyCall(ctx, u.ownerA.db, "settlement_recalculate", s1), "recalculate");
       const lines = await pyLines(ctx, s1);
       if (pyShape(lines) !== "load_pay:28861 empty_miles:1440 detention:11250 load_pay:7007 escrow:-5000 advance:-20000") throw new Error(pyShape(lines));
@@ -8197,7 +8202,7 @@ async function payrollViewsCase(ctx) {
   const W = "2026-04-07";
   const d = await pyDriver(ctx);
   const t = await pyTruck(ctx);
-  ltOk(await svc.from("driver_pay_terms").insert(pyTerms(A, d, { pay_method: "percent", loaded_rate_cents: null, pay_percent: 27.5, percent_includes_fuel: true, escrow_weekly_cents: 0, escrow_target_cents: null })).select("id"), "terms");
+  ltOk(await svc.from("driver_pay_terms").insert(pyTerms(A, d, { pay_method: "percent", loaded_rate_mills: null, pay_percent: 27.5, percent_includes_fuel: true, escrow_weekly_cents: 0, escrow_target_cents: null })).select("id"), "terms");
   const L = await pyLoad(ctx, { driver: d, truck: t, at: "2026-04-08T18:00:00Z", loaded: 300, empty: 20, charges: [["linehaul", 260000], ["fuel_surcharge", 34500]] });
   ltOk(await svc.from("driver_pay_items").insert({ organization_id: A, driver_id: d, kind: "reimbursement", item_on: "2026-04-08", amount_cents: 8500, load_id: L }).select("id"), "lumper");
   try {
@@ -8356,6 +8361,10 @@ async function expenseReportsCase(ctx) {
   await ex(A, { kind: "toll", occurred_on: "2020-03-16", truck_id: truck, amount_cents: 1500 });
   await ex(A, { kind: "fuel", occurred_on: "2020-03-10", truck_id: truck, amount_cents: 99900, gallons: 300, archived_at: new Date().toISOString() });
   await ex(B, { kind: "fuel", occurred_on: "2020-03-09", truck_id: fxB.trucks[0], amount_cents: 77700, gallons: 200 });
+  // 0028: the truck's DEF and scale (other expenses), and another truck's fuel the same week, which delivered nothing.
+  await ex(A, { kind: "def", occurred_on: "2020-03-11", truck_id: truck, amount_cents: 300 });
+  await ex(A, { kind: "scale", occurred_on: "2020-03-12", truck_id: truck, amount_cents: 1200 });
+  await ex(A, { kind: "fuel", occurred_on: "2020-03-09", truck_id: fx.trucks[1], amount_cents: 5000, gallons: 10 });
   loadMust(
     await svc.from("repair_orders").insert({ organization_id: A, unit_type: "truck", truck_id: truck, problem: "QA expense report repair", reported_on: "2020-03-02", scheduled_on: "2020-03-02", status: "completed", completed_on: "2020-03-11", parts_cents: 20000, labor_cents: 5000 }).select("id"),
     "repair order",
@@ -8365,26 +8374,42 @@ async function expenseReportsCase(ctx) {
       const owner = u.ownerA.db;
       const weekly = ltOk(await stCall(owner, "stats_expenses", stRange(A, "2020-03-08", "2020-03-21")), "weekly");
       stSame(stPick(weekly, ["week_start", "kind", "entries", "amount_cents", "gallons_milli"]), [
-        { week_start: "2020-03-08", kind: "fuel", entries: 1, amount_cents: 40000, gallons_milli: 100000 },
+        { week_start: "2020-03-08", kind: "def", entries: 1, amount_cents: 300, gallons_milli: 0 },
+        { week_start: "2020-03-08", kind: "fuel", entries: 2, amount_cents: 45000, gallons_milli: 110000 },
+        { week_start: "2020-03-08", kind: "scale", entries: 1, amount_cents: 1200, gallons_milli: 0 },
         { week_start: "2020-03-15", kind: "toll", entries: 1, amount_cents: 1500, gallons_milli: 0 },
       ], "weekly");
       const monthly = ltOk(await stCall(owner, "stats_expenses_monthly", stRange(A, "2020-03-01", "2020-03-31")), "monthly");
       stSame(stPick(monthly, ["month_start", "kind", "entries", "amount_cents", "gallons_milli"]), [
-        { month_start: "2020-03-01", kind: "fuel", entries: 1, amount_cents: 40000, gallons_milli: 100000 },
+        { month_start: "2020-03-01", kind: "def", entries: 1, amount_cents: 300, gallons_milli: 0 },
+        { month_start: "2020-03-01", kind: "fuel", entries: 2, amount_cents: 45000, gallons_milli: 110000 },
+        { month_start: "2020-03-01", kind: "scale", entries: 1, amount_cents: 1200, gallons_milli: 0 },
         { month_start: "2020-03-01", kind: "toll", entries: 1, amount_cents: 1500, gallons_milli: 0 },
       ], "monthly");
     });
-    await check("report_truck_costs: the truck's fuel, tolls and completed repairs of the period", async () => {
+    await check("report_truck_costs (0028): the truck's fuel, tolls, other expenses (DEF, scale, parking, other) and completed repairs of the period", async () => {
       const got = ltOk(await stCall(u.ownerA.db, "report_truck_costs", stRange(A, "2020-03-01", "2020-03-31")), "truck costs").filter((r) => r.truck_id === truck);
-      stSame(stPick(got, ["fuel_cents", "toll_cents", "maintenance_cents"]), [{ fuel_cents: 40000, toll_cents: 1500, maintenance_cents: 25000 }], "truck costs");
+      stSame(stPick(got, ["fuel_cents", "toll_cents", "other_cents", "maintenance_cents"]), [{ fuel_cents: 40000, toll_cents: 1500, other_cents: 1500, maintenance_cents: 25000 }], "truck costs");
+    });
+    await check("stats_delivering_fuel (0028): a week's fuel of the trucks that delivered a load that week only", async () => {
+      const owner = u.ownerA.db;
+      // No load delivered yet in March 2020: no fuel counts.
+      stSame(ltOk(await stCall(owner, "stats_delivering_fuel", stRange(A, "2020-03-08", "2020-03-21")), "before"), [], "no deliveries");
+      const load = await accDelivered(ctx, { ready: false });
+      loadMust(await svc.from("loads").update({ truck_id: truck, delivered_at: "2020-03-10T18:00:00Z" }).eq("id", load).select("id").single(), "date the load");
+      const got = ltOk(await stCall(owner, "stats_delivering_fuel", stRange(A, "2020-03-08", "2020-03-21")), "after");
+      // The truck that delivered: its 400.00 of fuel; the other truck's 50.00 and room B's are left out; the week after has no delivery.
+      stSame(stPick(got, ["week_start", "fuel_cents"]), [{ week_start: "2020-03-08", fuel_cents: 40000 }], "delivering fuel");
+      denied(await stCall(u.ownerB.db, "stats_delivering_fuel", stRange(A, "2020-03-08", "2020-03-21")));
     });
     await check("the sums need reports view in the room: accounting alone, another room or no right is forbidden", async () => {
       await setMemberAAccess(ctx, { accounting: "edit" });
-      for (const fn of ["stats_expenses", "stats_expenses_monthly", "report_truck_costs"]) denied(await stCall(u.memberA.db, fn, stRange(A, "2020-03-01", "2020-03-31")));
+      for (const fn of ["stats_expenses", "stats_expenses_monthly", "report_truck_costs", "stats_delivering_fuel"]) denied(await stCall(u.memberA.db, fn, stRange(A, "2020-03-01", "2020-03-31")));
       await setMemberAAccess(ctx, { reports: "view" });
       ltOk(await stCall(u.memberA.db, "report_truck_costs", stRange(A, "2020-03-01", "2020-03-31")), "reports viewer");
-      rows0(ltOk(await stCall(u.memberA.db, "stats_expenses", stRange(A, "2020-03-08", "2020-03-21")), "reports viewer weekly"), 2);
-      for (const fn of ["stats_expenses", "stats_expenses_monthly", "report_truck_costs"]) denied(await stCall(u.ownerB.db, fn, stRange(A, "2020-03-01", "2020-03-31")));
+      rows0(ltOk(await stCall(u.memberA.db, "stats_expenses", stRange(A, "2020-03-08", "2020-03-21")), "reports viewer weekly"), 4);
+      ltOk(await stCall(u.memberA.db, "stats_delivering_fuel", stRange(A, "2020-03-08", "2020-03-21")), "reports viewer delivering fuel");
+      for (const fn of ["stats_expenses", "stats_expenses_monthly", "report_truck_costs", "stats_delivering_fuel"]) denied(await stCall(u.ownerB.db, fn, stRange(A, "2020-03-01", "2020-03-31")));
     });
   } finally {
     await setMemberAAccess(ctx, {});
