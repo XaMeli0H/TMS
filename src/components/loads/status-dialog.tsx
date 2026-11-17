@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
 import { buttonClass } from "@/components/ui/button";
-import { Dialog } from "@/components/ui/dialog";
+import { Dialog, DIALOG_FOOTER_PHONE } from "@/components/ui/dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -187,7 +187,7 @@ function NextStepForm({ p }: { p: StatusDialogProps & { next: NonNullable<Status
           {errorMessage(p.next.blocked)} Reassign before the next step.
         </p>
       ) : null}
-      <div className="flex justify-end">
+      <div className="flex justify-end max-md:[&>*]:flex-1">
         {p.next.blocked ? (
           <button type="submit" disabled aria-describedby={reasonId} className={buttonClass("primary")}>
             {p.next.label}
@@ -210,7 +210,7 @@ function StepBackForm({ p, label }: { p: StatusDialogProps; label: string }) {
       <Field label="Note" name="back-note" error={fieldError(state, "note")} hint="Say why the step is undone.">
         <Textarea key={JSON.stringify(state.values ?? null)} id="back-note" name="note" rows={2} maxLength={2000} required defaultValue={state.values?.note ?? ""} />
       </Field>
-      <div className="flex justify-end">
+      <div className="flex justify-end max-md:[&>*]:flex-1">
         <SubmitButton variant="secondary">{`Step back to ${label}`}</SubmitButton>
       </div>
     </form>
@@ -224,7 +224,7 @@ function BillingForm({ p, billing }: { p: StatusDialogProps; billing: NonNullabl
       <LoadFormIds loadId={p.loadId} version={version} returnTo={p.returnTo} />
       <FormAlert state={state} fields={["to", "note"]} />
       <BillingFields key={JSON.stringify(state.values ?? null)} billing={billing} state={state} />
-      <div className="flex justify-end">
+      <div className="flex justify-end max-md:[&>*]:flex-1">
         <SubmitButton variant="secondary">Change billing</SubmitButton>
       </div>
     </form>
@@ -283,7 +283,7 @@ export function StatusDialog(p: StatusDialogProps) {
   const sections = [
     p.next ? <NextStepForm key="next" p={{ ...p, next: p.next }} /> : null,
     p.assignCrewHref ? (
-      <div key="assign-crew" className="flex flex-col items-start gap-2">
+      <div key="assign-crew" className="flex flex-col items-start gap-2 max-md:items-stretch">
         <p className="m-0 text-text2">{errorMessage("crew_required")}</p>
         <Link href={p.assignCrewHref} scroll={false} className={buttonClass("primary")}>
           Assign crew
@@ -308,7 +308,8 @@ export function StatusDialog(p: StatusDialogProps) {
       <div className="flex flex-col gap-4 [&>*+*]:border-t [&>*+*]:border-line [&>*+*]:pt-4">
         {sections.length ? sections : <p className="m-0 text-text2">Nothing to change on this load.</p>}
       </div>
-      <div className="mt-4 flex justify-end border-t border-line pt-3">
+      {/* A phone: Close sticks to the bottom of the sheet (each section keeps its own button by its fields). */}
+      <div className={`mt-4 flex justify-end border-t border-line pt-3 ${DIALOG_FOOTER_PHONE}`}>
         <Link href={p.closeHref} scroll={false} className={buttonClass("ghost")}>
           Close
         </Link>

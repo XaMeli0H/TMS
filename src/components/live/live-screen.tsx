@@ -49,11 +49,11 @@ export function LiveScreen(p: {
   const mapTypeHref = { standard: withParams("/live", p.searchParams, { map: null }), satellite: withParams("/live", p.searchParams, { map: "satellite" }) };
   const list =
     p.layer === "free" ? (
-      <TruckList trucks={p.model.freeTrucks} hrefFor={p.truckHrefFor} selectedId={p.selectedTruckId} />
+      <TruckList key="trucks" trucks={p.model.freeTrucks} hrefFor={p.truckHrefFor} selectedId={p.selectedTruckId} />
     ) : p.layer === "all" ? (
-      <TruckList title="All trucks" empty="No trucks yet." trucks={p.model.allTrucks} hrefFor={p.truckHrefFor} selectedId={p.selectedTruckId} />
+      <TruckList key="trucks" title="All trucks" empty="No trucks yet." trucks={p.model.allTrucks} hrefFor={p.truckHrefFor} selectedId={p.selectedTruckId} />
     ) : (
-      <RiskList groups={p.model.groups} hrefFor={p.hrefFor} selectedId={p.selectedId} dataAt={p.model.dataAt} tz={p.tz} />
+      <RiskList key="risk" groups={p.model.groups} hrefFor={p.hrefFor} selectedId={p.selectedId} dataAt={p.model.dataAt} tz={p.tz} />
     );
   // A phone's view of a load on the map (`?view=map`, live-sheet.tsx): its number, Open load and Close over the trip strip.
   const focus = p.mapFocus ? <MapFocusHead {...p.mapFocus} /> : null;
@@ -63,8 +63,9 @@ export function LiveScreen(p: {
         initialSnap={p.mapFocus || p.selectedTruckId ? "peek" : "half"}
         list={list}
         map={
-          <div className="@container relative min-h-0 overflow-hidden bg-map-bg max-md:absolute max-md:inset-x-0 max-md:top-0 max-md:bottom-[var(--peek)]">
-            <div className="absolute inset-0">
+          <div key="map" className="@container relative min-h-0 overflow-hidden bg-map-bg max-md:absolute max-md:inset-x-0 max-md:top-0 max-md:bottom-[var(--peek)]">
+            {/* Keys: these server-made siblings are rendered by a client component (LiveSheetFrame). */}
+            <div key="map" className="absolute inset-0">
               <LiveMapSwitch
                 appleMaps={p.appleMaps ?? false}
                 markers={p.model.markers}
@@ -78,11 +79,11 @@ export function LiveScreen(p: {
                 mapTypeHref={mapTypeHref}
               />
             </div>
-            <LayerToggle layer={p.layer} searchParams={p.searchParams} defaultLayer={p.defaultLayer} />
+            <LayerToggle key="layers" layer={p.layer} searchParams={p.searchParams} defaultLayer={p.defaultLayer} />
             {p.trip ? (
-              <TripStrip estimate={p.trip.estimate} stopTz={p.trip.stopTz} stopName={p.trip.stopName} etaTz={p.trip.etaTz} zoneLabels={p.trip.zoneLabels} head={focus} />
+              <TripStrip key="trip" estimate={p.trip.estimate} stopTz={p.trip.stopTz} stopName={p.trip.stopName} etaTz={p.trip.etaTz} zoneLabels={p.trip.zoneLabels} head={focus} />
             ) : focus ? (
-              <section aria-label="Selected load" className={cx(TRIP_STRIP_BOX, "md:hidden")}>
+              <section key="trip" aria-label="Selected load" className={cx(TRIP_STRIP_BOX, "md:hidden")}>
                 {focus}
               </section>
             ) : null}

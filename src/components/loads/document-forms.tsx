@@ -3,6 +3,7 @@
 import { useRef, useState, type KeyboardEvent } from "react";
 import { RoomIdField } from "@/components/shell/room-scope";
 import { Button } from "@/components/ui/button";
+import { PhoneFilePicker } from "@/components/ui/phone-file-picker";
 import { Field } from "@/components/ui/field";
 import { Select } from "@/components/ui/select";
 import { SubmitButton } from "@/components/ui/submit-button";
@@ -90,8 +91,16 @@ export function DocumentUpload({ loadId, returnTo }: { loadId: string; returnTo:
         </Select>
       </Field>
       <Field label="File" name="document-file" error={fieldError(state, "file")} hint="PDF, JPEG, PNG, HEIC or TIFF, up to 25 MB">
-        <input ref={fileInput} id="document-file" type="file" accept={ACCEPT_ATTRIBUTE} className="min-w-0 text-secondary text-text2 file:mr-2 file:rounded-small file:border file:border-line file:bg-raised file:px-2 file:py-1 file:text-text" />
+        <input
+          ref={fileInput}
+          id="document-file"
+          type="file"
+          accept={ACCEPT_ATTRIBUTE}
+          className="min-w-0 text-secondary text-text2 file:mr-2 file:rounded-small file:border file:border-line file:bg-raised file:px-2 file:py-1 file:text-text max-md:hidden"
+        />
       </Field>
+      {/* A phone: Take photo (the camera) and Choose file, which fill the input above (docs/mobile.md). */}
+      <PhoneFilePicker target={fileInput} accept={ACCEPT_ATTRIBUTE} disabled={pending} />
       {progress !== null ? (
         <div className="flex items-center gap-2">
           <div role="progressbar" aria-label="Upload progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress} className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-pill bg-line">
@@ -106,7 +115,7 @@ export function DocumentUpload({ loadId, returnTo }: { loadId: string; returnTo:
           Uploaded {uploaded}
         </p>
       ) : null}
-      <div>
+      <div className="max-md:flex max-md:flex-col">
         <SubmitButton variant="secondary" size="sm">
           Upload
         </SubmitButton>
@@ -187,7 +196,7 @@ export function DocumentActions({ doc, offers, returnTo }: { doc: { id: string; 
               <Textarea id={noteId} name="note" rows={2} maxLength={500} defaultValue={rejected.values?.note ?? ""} />
             </Field>
             <FormAlert state={rejected} fields={["note"]} />
-            <div className="flex gap-1.5">
+            <div className="flex gap-1.5 max-md:[&>*]:flex-1">
               <SubmitButton variant="danger" size="sm">
                 Reject
               </SubmitButton>
@@ -202,7 +211,7 @@ export function DocumentActions({ doc, offers, returnTo }: { doc: { id: string; 
             {ids}
             <p className="m-0 text-text2">Remove this file from the load?</p>
             <FormAlert state={removed} fields={[]} />
-            <div className="flex gap-1.5">
+            <div className="flex gap-1.5 max-md:[&>*]:flex-1">
               <SubmitButton variant="danger" size="sm">
                 Remove
               </SubmitButton>
