@@ -626,9 +626,19 @@ test.describe("an address that already has an account", () => {
     // The person signs in with their own, unchanged password and opens the link.
     await signInWith(person, email, password);
     await expect(person.locator('summary[aria-label^="Account: "]')).toHaveAttribute("aria-label", `Account: ${ownName} · ${room}`);
+    // Before Continue the link's page is the one every invite link shows, in a private window too.
+    const privateWindow = await freshPage(browser);
+    await privateWindow.goto(fresh.link);
+    const freshPageText = await privateWindow.locator("main").innerText();
+    await privateWindow.goto(existing.link);
+    expect(await privateWindow.locator("main").innerText()).toBe(freshPageText);
+    await privateWindow.context().close();
     await person.goto(existing.link);
+    await expect(person.getByRole("heading", { level: 1, name: "Continue to TMS" })).toBeVisible();
+    await person.getByRole("button", { name: "Continue" }).click();
     await expect(person.getByRole("heading", { level: 1, name: "Join Demo Carrier" })).toBeVisible();
-    await expect(person.getByText(`${USERS.owner.name} invited you to join Demo Carrier in TMS.`)).toBeVisible();
+    await expect(person.getByText("You were invited to join Demo Carrier in TMS.")).toBeVisible();
+    await expect(person.getByText(`Invited by ${USERS.owner.name}`)).toBeVisible();
     await expect(person.getByRole("button", { name: "Decline" })).toBeVisible();
     await person.getByRole("button", { name: "Join Demo Carrier" }).click();
     await person.waitForURL((u) => u.pathname !== "/auth/callback");
@@ -642,6 +652,7 @@ test.describe("an address that already has an account", () => {
 
     // A second use of the link is refused.
     await person.goto(existing.link);
+    await person.getByRole("button", { name: "Continue" }).click();
     await expect(person.getByText("This invitation link has already been used or is no longer valid. Ask the company's administrator for a new one.")).toBeVisible();
     await expect(person.getByRole("button", { name: /Join/ })).toHaveCount(0);
 
@@ -670,6 +681,7 @@ test.describe("an address that already has an account", () => {
 
     // Someone else signed in: a refusal that names nobody.
     await owner.goto(declineLink);
+    await owner.getByRole("button", { name: "Continue" }).click();
     await expect(owner.getByText("This invitation is for a different account. Sign out and sign in with the invited address.")).toBeVisible();
     await expect(owner.getByText("Other Carrier")).toHaveCount(0);
     await expect(owner.getByText(email)).toHaveCount(0);
@@ -677,6 +689,7 @@ test.describe("an address that already has an account", () => {
     // Signed out: the sign-in page, then back to the invitation; Decline changes nothing for the person.
     const visitor = await freshPage(browser);
     await visitor.goto(declineLink);
+    await visitor.getByRole("button", { name: "Continue" }).click();
     await visitor.waitForURL((u) => u.pathname === "/login");
     await visitor.getByLabel("Email").fill(email);
     await visitor.getByLabel("Password").fill(password);

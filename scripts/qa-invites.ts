@@ -1187,7 +1187,7 @@ async function main() {
     const audit = must(await svc.from("audit_log").select("action, actor_id").eq("organization_id", A).eq("entity_id", out.memberId), "audit") as { action: string; actor_id: string }[];
     assert(audit.some((a) => a.action === "member.joined" && a.actor_id === id), "no member.joined row");
   });
-  await check("invitation: Decline leaves room A nothing and the row's version alone; a new link re-opens it and the old one dies", async () => {
+  await check("invitation: Decline leaves room A nothing and the row's version alone; quiet for 30 days; then a new link re-opens it and the old one dies", async () => {
     const id = await established("decliner");
     const out = await inviteNoted(req(A, email("decliner"), roomAdminA));
     const token = tokenOf(out.inviteLink);
@@ -1200,6 +1200,10 @@ async function main() {
     const audit = must(await svc.from("audit_log").select("id").eq("organization_id", A).eq("entity_id", out.memberId), "audit") as unknown[];
     assert(audit.length === 0, "the decline left an audit row in the room");
     assert((await roomsOf(id)).length === 0, "a membership appeared");
+    // For 30 days the room's new links send nothing (it is told the same as always); then one re-opens it.
+    const quiet = await issueInvitationLink(svc, { organizationId: A, id: out.memberId });
+    assert(!quiet.delivered && (await invitationOf(A, email("decliner"))).status === "declined", "a link went out within the quiet period");
+    must(await svc.from("room_invitations").update({ decided_at: new Date(Date.now() - 31 * 86400_000).toISOString() }).eq("id", out.memberId), "age the decline");
     const again = await issueInvitationLink(svc, { organizationId: A, id: out.memberId });
     assert(again.delivered, "the new link was not sent");
     assert((await invitationOf(A, email("decliner"))).status === "pending", "not re-opened");

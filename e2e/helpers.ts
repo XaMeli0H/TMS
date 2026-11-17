@@ -16,6 +16,7 @@ import { homePath } from "../src/lib/auth/home";
 import type { SessionContext } from "../src/lib/auth/session";
 import { DEFAULT_ENABLED_MODULES, type ModuleAccess, type ModuleKey } from "../src/lib/rights/modules";
 import { navFor } from "../src/lib/shell/nav";
+import { LINK_PAGE } from "../src/lib/team/invitation-policy";
 import { LINK_DELTA_S } from "../src/lib/team/link-timing";
 
 export type Who = "owner" | "dispatch" | "accounting" | "billing" | "nomodules" | "platform" | "otherOwner";
@@ -330,10 +331,11 @@ const STEP_WAIT_MS = (LINK_DELTA_S + 25) * 1000;
  * for the test itself.
  */
 export async function walkInviteLink(page: Page, link: string, password: string, opts: { notYetIssuedAt?: number; keepReleaseNotes?: boolean } = {}): Promise<void> {
+  // Before Continue every invite link shows the same neutral page (review M1: it must not tell a new account from an invitation).
   await page.goto(link);
-  await expect(page.getByRole("heading", { level: 1, name: "Set your password" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: LINK_PAGE.title })).toBeVisible();
   await page.reload();
-  await expect(page.getByRole("heading", { level: 1, name: "Set your password" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: LINK_PAGE.title })).toBeVisible();
 
   // An early press: the page says the link is almost ready, waits and presses Continue itself.
   const notYet = page.getByText("Your link is almost ready.", { exact: true });
