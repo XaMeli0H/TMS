@@ -153,7 +153,8 @@ begin
     if new.occurred_on > v_today then
       raise exception 'date_in_future';
     end if;
-    if new.occurred_on < (v_today - interval '5 years')::date then
+    -- Client writes only (as the payroll rules above): the service key's fixtures and imports of older history are trusted.
+    if pg_catalog.current_setting('role', true) = 'authenticated' and new.occurred_on < (v_today - interval '5 years')::date then
       raise exception 'expense_date_too_old';
     end if;
   end if;

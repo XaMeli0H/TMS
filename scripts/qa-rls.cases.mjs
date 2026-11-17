@@ -8183,6 +8183,8 @@ async function payrollItemsCase(ctx) {
       // An amount kept as it is may still be edited (the day is checked only when it changes).
       const fresh = ltOk(await u.memberA.db.from(T).insert({ ...item, item_on: today, note: "Edge" }).select("id").single(), "dated today").id;
       ltOk(await u.memberA.db.from(T).update({ note: "Edge, edited" }).eq("id", fresh).select("id"), "note edit");
+      // The next check counts this driver's amounts: take this one away again (only the service role may delete).
+      ltOk(await ctx.svc.from(T).delete().eq("id", fresh).select("id"), "cleanup");
     });
     await check("amounts are read with payroll view in their room only", async () => {
       rows(await u.memberA.db.from(T).select("id").eq("organization_id", A).eq("driver_id", d), 1);
