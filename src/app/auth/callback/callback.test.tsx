@@ -116,7 +116,7 @@ describe("CallbackPage with a room invitation's link (migration 0026)", () => {
     session = { userId: "u-invited" };
     await page({ token_hash: TOKEN, type: "invite", step: "invitation" });
     expect(screen.getByRole("heading", { level: 1, name: "Join North Freight" })).toBeInTheDocument();
-    expect(screen.getByText("You were invited to join North Freight in TMS.")).toBeInTheDocument();
+    expect(screen.getByText("You were invited to join North Freight on TMS.")).toBeInTheDocument();
     expect(screen.getByText("Invited by Ann Admin")).toBeInTheDocument();
     expect(screen.getByText(/Your password and your other companies stay as they are/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Join North Freight" })).toBeInTheDocument();

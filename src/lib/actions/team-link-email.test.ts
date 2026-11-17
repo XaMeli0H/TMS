@@ -79,7 +79,7 @@ describe("inviteMember: the link by email", () => {
     expect(sendEmail).toHaveBeenCalledTimes(1);
     const msg = sendEmail.mock.calls[0][0] as { to: string; subject: string; text: string };
     expect(msg.to).toBe("dana.price@example.com");
-    expect(msg.subject).toBe("Ann Admin invited you to Demo Freight in TMS");
+    expect(msg.subject).toBe("Ann Admin invited you to join Demo Freight on TMS");
     expect(msg.text).toContain(`Set your password: ${LINK}`);
     expect(auditPayload()).not.toHaveProperty("email_sent");
   });
@@ -128,7 +128,7 @@ describe("regenerateInviteLink: the link by email", () => {
     expect(teamDirectory).toHaveBeenCalledWith(ROOM, ["u-target"]);
     const msg = sendEmail.mock.calls[0][0] as { to: string; subject: string; text: string };
     expect(msg.to).toBe("sam.ortiz@example.com");
-    expect(msg.subject).toBe("Ann Admin reset your access to Demo Freight in TMS");
+    expect(msg.subject).toBe("Ann Admin reset your access to Demo Freight on TMS");
     expect(msg.text).toContain(`Set a new password: ${LINK}`);
     expect(auditPayload()).toEqual({ outcome: "reset", credentials_voided: true });
   });
@@ -136,7 +136,7 @@ describe("regenerateInviteLink: the link by email", () => {
   it("a new link for this room's own unfinished invite: the invite email again", async () => {
     issueLinkForMember.mockResolvedValue({ kind: "relinked", inviteLink: LINK });
     await regenerateInviteLink(ROOM, MEMBER);
-    expect((sendEmail.mock.calls[0][0] as { subject: string }).subject).toBe("Ann Admin invited you to Demo Freight in TMS");
+    expect((sendEmail.mock.calls[0][0] as { subject: string }).subject).toBe("Ann Admin invited you to join Demo Freight on TMS");
   });
 
   it("email not set up: no address lookup, no send", async () => {
