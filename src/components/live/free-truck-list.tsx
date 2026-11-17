@@ -66,9 +66,10 @@ export function TruckList({
   };
 
   return (
-    <div ref={root} onKeyDown={onKeyDown} className="flex min-h-0 flex-col overflow-hidden border-r border-line">
-      <div className="grid gap-2 px-3.5 pt-3 pb-2">
-        <h2 className="m-0 text-[13.5px] font-[650] text-text">{`${title} (${trucks.length})`}</h2>
+    <div ref={root} onKeyDown={onKeyDown} className="flex min-h-0 flex-col overflow-hidden border-r border-line max-md:flex-1 max-md:border-r-0">
+      {/* On a phone the heading sits under the sheet's handle (live-sheet.tsx); the search starts below it. */}
+      <div className="grid gap-2 px-3.5 pt-3 pb-2 max-md:gap-3 max-md:px-4 max-md:pt-[22px]">
+        <h2 className="m-0 text-[13.5px] font-[650] text-text max-md:text-[15px]">{`${title} (${trucks.length})`}</h2>
         {trucks.length > 0 ? (
           <>
             <label htmlFor={searchId} className="sr-only">
@@ -81,19 +82,19 @@ export function TruckList({
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search plate, unit or driver"
               autoComplete="off"
-              className={`${FIELD_CLASS} py-1`}
+              className={`${FIELD_CLASS} py-1 max-md:py-2`}
             />
           </>
         ) : null}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto pb-2">
+      <div className="min-h-0 flex-1 overflow-y-auto pb-2 max-md:overscroll-contain">
         {trucks.length === 0 ? <p className="m-0 px-3.5 py-6 text-text2">{empty}</p> : groups.length === 0 ? <p className="m-0 px-3.5 py-6 text-text2">No trucks match</p> : null}
         {groups.map((g) => {
           // No signal starts collapsed, unless a search is on, the chosen truck is in it or it is the only group with trucks (QA ops: the list looked empty).
           const open = g.state !== "offline" || searching || groups.length === 1 || g.trucks.some((t) => t.truckId === selectedId);
           return (
             <details key={g.state} open={open || undefined} data-group={g.state} className="group">
-              <summary className="flex cursor-pointer list-none items-center gap-1.5 px-3.5 pt-2 pb-1 text-label font-normal tracking-[.07em] text-muted uppercase select-none hover:text-text2 [&::-webkit-details-marker]:hidden">
+              <summary className="flex cursor-pointer list-none items-center gap-1.5 px-3.5 pt-2 pb-1 text-label font-normal tracking-[.07em] text-muted uppercase select-none hover:text-text2 max-md:min-h-11 max-md:px-4 max-md:py-0 [&::-webkit-details-marker]:hidden">
                 <StatusDot tone={g.dot} />
                 <span>{`${g.label} · ${g.trucks.length}`}</span>
                 <span aria-hidden="true" className="ml-auto inline-block transition-transform group-open:rotate-90">
@@ -113,7 +114,7 @@ export function TruckList({
                         scroll={false}
                         aria-current={on ? "true" : undefined}
                         title={t.location ?? undefined}
-                        className={cx("grid border-l-2 px-3.5 py-1 text-text no-underline hover:bg-hover", on ? "border-selbar bg-sel" : "border-transparent")}
+                        className={cx("grid border-l-2 px-3.5 py-1 text-text no-underline hover:bg-hover max-md:px-4 max-md:py-2 max-md:active:bg-hover", on ? "border-selbar bg-sel" : "border-transparent")}
                       >
                         <span className="truncate">
                           <span className="num font-semibold">{name.primary}</span>

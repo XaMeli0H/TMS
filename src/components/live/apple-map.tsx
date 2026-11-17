@@ -20,6 +20,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { markersOn, type LiveLayer, type MapMarker, type RouteLines } from "@/lib/dispatch/live-model";
+import { LIVE_FOCUS_EVENT, type LiveFocusDetail } from "./events";
 import { MAPKIT_TYPE, type MapType } from "./map-choice";
 import { MapTypeToggle } from "./map-type-toggle";
 import { clusterElement, isClusterable, isMarkerSelected, markerAttributes, markerClass, markerHref, markerText, SELECTED_Z } from "./marker";
@@ -226,6 +227,24 @@ export function AppleMap(p: Props): ReactNode {
     centredOn.current = id;
     c.map.setCenterAnimated(new c.mk.Coordinate(m.lat, m.lng), false);
   }, [p.selectedTruckId, p.markers, ready]);
+
+  // A phone's list chose a load (LIVE_FOCUS_EVENT, live-sheet.tsx): the map centres on its truck, as the MapLibre map does.
+  useEffect(() => {
+    const onFocus = (e: Event) => {
+      const c = current.current;
+      const id = (e as CustomEvent<LiveFocusDetail>).detail?.loadId;
+      const m = id ? latest.current.markers.find((x) => x.loadId === id) : undefined;
+      if (!c || !m) return;
+      const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+      try {
+        c.map.setCenterAnimated(new c.mk.Coordinate(m.lat, m.lng), !still);
+      } catch {
+        // A move MapKit refuses leaves the view as it is.
+      }
+    };
+    window.addEventListener(LIVE_FOCUS_EVENT, onFocus);
+    return () => window.removeEventListener(LIVE_FOCUS_EVENT, onFocus);
+  }, []);
 
   // The selected load's route, drawn again on a new route or theme (the colours are the theme's tokens).
   const [themeTick, setThemeTick] = useState(0);

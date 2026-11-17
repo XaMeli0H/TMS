@@ -25,7 +25,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 import { markersOn, type LiveLayer, type MapMarker, type RouteLines } from "@/lib/dispatch/live-model";
 import { clusterPoints, type ScreenPoint } from "@/lib/dispatch/cluster";
 import { answerMissingImage, MAP_STYLES, type MapTheme } from "@/lib/dispatch/map-style";
-import { LIVE_REFRESH_EVENT } from "./events";
+import { LIVE_FOCUS_EVENT, LIVE_REFRESH_EVENT, type LiveFocusDetail } from "./events";
 import { MapFallback } from "./map-fallback";
 import { currentTheme, onThemeChange, themeToken } from "./map-theme";
 import { clusterElement, isClusterable, isMarkerSelected, markerAttributes, markerClass, markerHref, markerText } from "./marker";
@@ -379,6 +379,20 @@ export function LiveMap(p: Props): ReactNode {
     centredOn.current = id;
     c.map.jumpTo({ center: [m.lng, m.lat] });
   }, [p.selectedTruckId, p.markers, ready, fallback]);
+
+  // A phone's list chose a load (LIVE_FOCUS_EVENT, live-sheet.tsx): the map centres on its truck, zoom kept.
+  useEffect(() => {
+    const onFocus = (e: Event) => {
+      const c = current.current;
+      const id = (e as CustomEvent<LiveFocusDetail>).detail?.loadId;
+      const m = id ? latest.current.markers.find((x) => x.loadId === id) : undefined;
+      if (!c || !m || typeof c.map.easeTo !== "function") return;
+      const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+      c.map.easeTo({ center: [m.lng, m.lat], duration: still ? 0 : 300 });
+    };
+    window.addEventListener(LIVE_FOCUS_EVENT, onFocus);
+    return () => window.removeEventListener(LIVE_FOCUS_EVENT, onFocus);
+  }, []);
 
   // The selected load's route: new data in the same sources.
   useEffect(() => {

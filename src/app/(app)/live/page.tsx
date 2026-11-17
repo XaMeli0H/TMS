@@ -33,6 +33,11 @@ const CLOSE_DIALOGS = Object.fromEntries(LOAD_DIALOG_PARAMS.map((k) => [k, null]
  * Guarded by dispatch:view; the trip data lives in the loads views, so
  * without loads:view the screen says so instead of showing half of it.
  * Every read is bound to the active room; the page re-reads every minute.
+ *
+ * On a phone (docs/mobile.md) the list is a bottom sheet over the map
+ * (live-sheet.tsx), and a load chosen in it is first shown on the map
+ * (`?view=map`: route, trip strip and Open load; no card is rendered), the
+ * card opening full screen from there. A desktop never makes that URL.
  */
 export default async function LivePage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const s = await requireModule("dispatch");
@@ -55,12 +60,16 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
   const items = data.groups.flatMap((g) => g.items);
   const defaultLayer = defaultLiveLayer(items.length);
   const layer = liveLayerOf(first(sp.layer), defaultLayer);
-  const hrefFor = Object.fromEntries(items.map((it) => [it.loadId, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: it.loadId })]));
+  // `view` (a phone's "on the map", below) is dropped by the list's links: a desktop never carries it.
+  const hrefFor = Object.fromEntries(items.map((it) => [it.loadId, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: it.loadId, view: null })]));
   const selected = openId ? (items.find((it) => it.loadId === openId) ?? null) : null;
+  // A phone shows a load chosen in the list on the map first (`?view=map`, live-sheet.tsx): its route
+  // and trip strip with Open load, the card closed. Only an active load of the list can be shown so.
+  const onMap = first(sp.view) === "map" && selected !== null;
   // The truck list of the Free trucks (or All trucks) layer: choosing a truck (`?truck=`) centres the map on it.
   const truckLayer = layer === "all" ? "all" : "free";
   const truckList = truckLayer === "all" ? data.allTrucks : data.freeTrucks;
-  const truckHrefFor = Object.fromEntries(truckList.map((t) => [t.truckId, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: null, layer: truckLayer, truck: t.truckId })]));
+  const truckHrefFor = Object.fromEntries(truckList.map((t) => [t.truckId, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: null, view: null, layer: truckLayer, truck: t.truckId })]));
   const truckId = layer !== "loads" ? (first(sp.truck) ?? null) : null;
   const selectedTruckId = truckId !== null && truckList.some((t) => t.truckId === truckId) ? truckId : null;
 
@@ -72,7 +81,7 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
   let cardEstimate = null;
   // The card's zone decision: the trip strip names zones exactly when the card does (R-3).
   let cardZones = false;
-  if (openId) {
+  if (openId && !onMap) {
     const detail = await getLoadDetail(organizationId, openId);
     if (detail) {
       const info = await getLoadLiveInfo(organizationId, detail.load, detail.stops, now);
@@ -129,6 +138,11 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
         tz={s.displayTimezone}
         searchParams={sp}
         card={card}
+        mapFocus={
+          onMap && selected
+            ? { loadNumber: selected.loadNumber, lane: selected.lane, openHref: withParams(PATHNAME, sp, { view: null }), closeHref: withParams(PATHNAME, sp, { id: null, view: null }) }
+            : null
+        }
         appleMaps={appleMapsConfigured()}
       />
       <LoadDialogs session={s} pathname={PATHNAME} searchParams={sp} />

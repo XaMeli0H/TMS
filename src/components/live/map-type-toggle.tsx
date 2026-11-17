@@ -15,7 +15,7 @@ export function MapTypeToggle({ mapType, hrefFor }: { mapType: MapType; hrefFor:
     { key: "satellite", label: "Satellite" },
   ] as const;
   return (
-    <nav aria-label="Map type" data-testid="map-type" className="absolute top-[46px] left-3.5 z-10 flex overflow-hidden rounded-small border border-line bg-raised shadow-pop">
+    <nav aria-label="Map type" data-testid="map-type" className="absolute top-[46px] left-3.5 z-10 flex overflow-hidden rounded-small border border-line bg-raised shadow-pop max-md:top-[64px] max-md:left-3">
       {items.map((i) => (
         <Link
           key={i.key}
@@ -23,7 +23,7 @@ export function MapTypeToggle({ mapType, hrefFor }: { mapType: MapType; hrefFor:
           scroll={false}
           replace
           aria-current={mapType === i.key ? "true" : undefined}
-          className={cx("px-[9px] py-1 text-[12px] no-underline", mapType === i.key ? "bg-sel font-semibold text-text" : "text-muted hover:text-text")}
+          className={cx("px-[9px] py-1 text-[12px] no-underline max-md:flex max-md:min-h-11 max-md:items-center max-md:px-3 max-md:text-[14px]", mapType === i.key ? "bg-sel font-semibold text-text" : "text-muted hover:text-text")}
         >
           {i.label}
         </Link>

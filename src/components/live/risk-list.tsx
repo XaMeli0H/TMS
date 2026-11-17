@@ -36,6 +36,7 @@ export function RiskList({
 }): ReactNode {
   const root = useRef<HTMLDivElement>(null);
   const empty = groups.every((g) => g.items.length === 0);
+  const count = groups.reduce((n, g) => n + g.items.length, 0);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
@@ -48,12 +49,16 @@ export function RiskList({
   };
 
   return (
-    <div ref={root} onKeyDown={onKeyDown} className="flex min-h-0 flex-col overflow-hidden border-r border-line">
-      <div className="flex items-center px-3.5 pt-3 pb-1.5 text-[12px] text-muted">
-        <h2 className="m-0 mr-auto text-[13.5px] font-[650] text-text">Active loads</h2>
+    <div ref={root} onKeyDown={onKeyDown} className="flex min-h-0 flex-col overflow-hidden border-r border-line max-md:flex-1 max-md:border-r-0">
+      {/* On a phone the heading sits under the sheet's handle (live-sheet.tsx) and names the count: it is what peek shows. */}
+      <div className="flex items-center px-3.5 pt-3 pb-1.5 text-[12px] text-muted max-md:px-4 max-md:pt-[22px] max-md:pb-2 max-md:text-[13px]">
+        <h2 className="m-0 mr-auto text-[13.5px] font-[650] text-text max-md:text-[15px]">
+          Active loads
+          <span className="num font-normal text-muted md:hidden">{` · ${count}`}</span>
+        </h2>
         Sorted by risk
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto pb-2">
+      <div className="min-h-0 flex-1 overflow-y-auto pb-2 max-md:overscroll-contain">
         {empty ? <p className="m-0 px-3.5 py-6 text-text2">No active loads</p> : null}
         {empty
           ? null
@@ -74,7 +79,7 @@ export function RiskList({
                           scroll={false}
                           aria-current={on ? "true" : undefined}
                           className={cx(
-                            "grid grid-cols-[minmax(0,1fr)_auto] gap-x-2.5 gap-y-0.5 border-l-2 px-3.5 py-2 text-text no-underline hover:bg-hover",
+                            "grid grid-cols-[minmax(0,1fr)_auto] gap-x-2.5 gap-y-0.5 border-l-2 px-3.5 py-2 text-text no-underline hover:bg-hover max-md:py-2.5 max-md:active:bg-hover",
                             on ? "border-selbar bg-sel" : "border-transparent",
                           )}
                         >

@@ -116,7 +116,7 @@ export function MapFallback(p: {
           </button>
         );
       })}
-      <p className="absolute top-12 left-3.5 m-0 text-secondary text-muted">
+      <p className="absolute top-12 left-3.5 m-0 text-secondary text-muted max-md:top-[64px] max-md:right-3 max-md:left-3">
         <span>{TEXT[p.reason]}</span>
         {RETRY[p.reason] ? (
           <>
