@@ -89,9 +89,14 @@ describe("decision 11: unit statuses", () => {
     expect(unitRefusal({ status: "inactive" }, "trailer")).toEqual({ code: "unit_inactive", reason: "inactive" });
     expect(unitRefusal({ status: "for_sale" }, "trailer")?.code).toBe("unit_for_sale");
   });
+  it("0029: an inactive truck and a trailer out of service are refused too", () => {
+    expect(unitRefusal({ status: "inactive", expired: ["registration"] }, "truck")).toEqual({ code: "unit_inactive", reason: "inactive" });
+    expect(unitRefusal({ status: "out_of_service" }, "trailer")).toEqual({ code: "unit_out_of_service", reason: "out of service" });
+    expect(ownUnitBlocked({ truck_id: "t", trailer_id: null }, { trucks: [{ id: "t", unit_number: "1045", status: "inactive" }], trailers: [] })).toBe("Can't assign: truck 1045 inactive");
+  });
   it("other statuses, an unknown or missing one never block", () => {
-    for (const status of ["active", "on_hold", "needs_repair", "inactive", "nonsense", null, undefined]) expect(unitRefusal({ status }, "truck"), String(status)).toBeNull();
-    for (const status of ["active", "needs_repair", "out_of_service", undefined]) expect(unitRefusal({ status }, "trailer"), String(status)).toBeNull();
+    for (const status of ["active", "on_hold", "needs_repair", "nonsense", null, undefined]) expect(unitRefusal({ status }, "truck"), String(status)).toBeNull();
+    for (const status of ["active", "needs_repair", "on_hold", undefined]) expect(unitRefusal({ status }, "trailer"), String(status)).toBeNull();
   });
   it("the Planner names the unit and its status", () => {
     expect(ownUnitBlocked({ truck_id: "t", trailer_id: "r" }, { trucks: [{ id: "t", unit_number: "1042", status: "out_of_service" }], trailers: [] })).toBe("Can't assign: truck 1042 out of service");

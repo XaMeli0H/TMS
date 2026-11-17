@@ -7,8 +7,8 @@
 //     (driver_not_active: pre-hire, lead, suspended), CDL and medical card not
 //     expired (driver_cdl_expired, driver_medical_card_expired), in that order;
 //   * a truck or trailer: not in a status that takes it off the road
-//     (decision 11, 2026-11-17: a truck out of service or for sale,
-//     unit_out_of_service / unit_for_sale; a trailer inactive or for sale,
+//     (decision 11, 2026-11-17, widened 2026-11-17 by migration 0029: a truck
+//     or trailer out of service, inactive or for sale, unit_out_of_service /
 //     unit_inactive / unit_for_sale), then annual inspection and registration
 //     not expired (unit_inspection_expired, unit_registration_expired);
 //   * a stop's place: not banned (place_banned).
@@ -105,10 +105,10 @@ export function driverRefusal(d: { status?: unknown; archived?: boolean; expired
   return null;
 }
 
-/** The statuses that keep a unit off a new load, by kind (decision 11; the models' keys). */
+/** The statuses that keep a unit off a new load, by kind (decision 11, widened by 0029; the models' keys). */
 export const BLOCKING_UNIT_STATUSES: Record<"truck" | "trailer", Partial<Record<string, AssignRefusal>>> = {
-  truck: { out_of_service: "unit_out_of_service", for_sale: "unit_for_sale" },
-  trailer: { inactive: "unit_inactive", for_sale: "unit_for_sale" },
+  truck: { out_of_service: "unit_out_of_service", inactive: "unit_inactive", for_sale: "unit_for_sale" },
+  trailer: { out_of_service: "unit_out_of_service", inactive: "unit_inactive", for_sale: "unit_for_sale" },
 };
 
 /**
