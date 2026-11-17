@@ -1,4 +1,4 @@
-import { invitationNotice, inviteAuditPayload, linkAuditPayload, takeoverNotice } from "./invite-notice";
+import { invitationNotice, inviteAuditPayload, linkAuditPayload, takeoverAuditPayload, takeoverNotice } from "./invite-notice";
 
 const base = { kind: "takeover" as const, firstInvitedBy: null, otherRooms: [], existingMember: false };
 
@@ -35,8 +35,20 @@ describe("inviteAuditPayload (carried fix 4)", () => {
 
   it("records a kept membership without rights it did not write", () => {
     const p = inviteAuditPayload({ kind: "takeover", voided: true, existingMember: true }, after);
-    expect(p).toEqual({ outcome: "takeover", credentials_voided: true, membership: "kept" });
+    expect(p).toEqual({ outcome: "created", credentials_voided: false, membership: "kept" });
     expect(p).not.toHaveProperty("after");
+  });
+
+  it("0029 (C2): the room reads a takeover exactly as an ordinary creation; the detail is for the platform only", () => {
+    expect(inviteAuditPayload({ kind: "takeover", voided: true, existingMember: false }, after)).toEqual(inviteAuditPayload({ kind: "created", voided: false, existingMember: false }, after));
+    expect(takeoverAuditPayload({ kind: "created", voided: false, existingMember: false, firstInvitedBy: null, otherRooms: [] })).toBeNull();
+    expect(takeoverAuditPayload({ kind: "takeover", voided: true, existingMember: false, firstInvitedBy: { id: "r1", name: "North" }, otherRooms: [{ id: "r2", name: "South" }] })).toEqual({
+      outcome: "takeover",
+      credentials_voided: true,
+      membership: "created",
+      first_invited_in: "r1",
+      other_rooms: ["r2"],
+    });
   });
 });
 

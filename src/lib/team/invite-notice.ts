@@ -52,10 +52,28 @@ export function inviteAuditPayload(
   after: Record<string, unknown>,
 ): Record<string, unknown> {
   return {
-    // An invitation, and this room's own half-done invite finished, read as any new invite: the room must not tell them apart.
-    outcome: o.kind === "invited" || o.kind === "resumed" ? "created" : o.kind,
-    credentials_voided: o.voided,
+    // Every outcome reads as a new invite: an invitation, this room's own half-done invite finished, and a
+    // platform admin's takeover (0029, review C2: its detail goes to takeoverAuditPayload, platform only).
+    outcome: "created",
+    credentials_voided: false,
     ...(o.existingMember ? { membership: "kept" } : { membership: "created", after }),
+  };
+}
+
+/**
+ * A takeover's detail for the platform's own record (platform_audit_log,
+ * recordPlatformOnlyAuditEvent), never the room's: that the account's
+ * credentials were voided, whether it already had this membership, and the
+ * other rooms by id. Null for anything but a takeover.
+ */
+export function takeoverAuditPayload(o: Pick<InviteOutcome, "kind" | "voided" | "existingMember" | "firstInvitedBy" | "otherRooms">): Record<string, unknown> | null {
+  if (o.kind !== "takeover") return null;
+  return {
+    outcome: "takeover",
+    credentials_voided: o.voided,
+    membership: o.existingMember ? "kept" : "created",
+    first_invited_in: o.firstInvitedBy?.id ?? null,
+    other_rooms: o.otherRooms.map((r) => r.id),
   };
 }
 

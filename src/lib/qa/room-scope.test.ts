@@ -692,6 +692,8 @@ const ROOM_EXEMPT: Record<string, string> = {
     "personal column prefs, always selected by user_id and room; table-prefs.ts binds the room with .match({ …, organization_id }), which the chain rule does not read",
   invite_claims:
     "service key only (no grants to signed-in users); read by claim id, email or link hash inside the invite flow in src/lib/platform/ and the 0001c functions, never listed per room",
+  platform_audit_log:
+    "service key only (0029: no grants to signed-in users); only ever inserted (src/lib/platform/audit.ts recordPlatformOnlyAuditEvent), never read by the app",
 };
 
 const MIGRATIONS = "supabase/migrations";

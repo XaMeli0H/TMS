@@ -29,6 +29,34 @@ export const DECLINE_QUIET_DAYS = 30;
 export const INVITATION_DAILY_CAP = 3;
 
 /**
+ * Link requests one pending row gets from a room admin per day, the invite
+ * itself counted (0029, room_invitation_touch): the next is refused with
+ * link_daily_cap. Counted from the room's own requests only, the same for a
+ * new address and an existing account. A platform admin is never refused.
+ */
+export const ROOM_LINK_DAILY_CAP = 3;
+
+/** Invitations one inviter who is not a platform admin may create per day, any room (0029, room_invitation_create: invite_daily_cap). */
+export const INVITE_DAILY_CAP_PER_ADMIN = 50;
+
+/**
+ * Whether a room admin must be refused a link because email is not set up
+ * (0029, review C1): the link would then be shown in their browser, and with
+ * more than one live room on the platform it must go by email (or through a
+ * platform admin) instead. A platform admin is never refused. `allowWithoutEmail`:
+ * the operator's explicit INVITE_LINKS_WITHOUT_EMAIL=allow (a local or test
+ * server only; docs/deployment.md).
+ */
+export function linksNeedEmail(f: { platform: boolean; emailReady: boolean; liveRooms: number; allowWithoutEmail: boolean }): boolean {
+  return !f.platform && !f.emailReady && !f.allowWithoutEmail && f.liveRooms > 1;
+}
+
+/** The operator's override of linksNeedEmail: exactly "allow". */
+export function linksWithoutEmailAllowed(env: Record<string, string | undefined> = process.env): boolean {
+  return env.INVITE_LINKS_WITHOUT_EMAIL?.trim() === "allow";
+}
+
+/**
  * The invite form's answer never comes sooner than this after the press, for
  * every kind of address: a new account (an Auth user is created, the account
  * locked) and an existing one (one row written) take different times, and the

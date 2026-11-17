@@ -7,7 +7,7 @@ import { requirePlatform } from "@/lib/auth/guards";
 import { homePath } from "@/lib/auth/home";
 import { emailLink } from "@/lib/email/link-email";
 import { errorMessage } from "@/lib/errors/messages";
-import { recordPlatformAuditEvent } from "@/lib/platform/audit";
+import { recordPlatformAuditEvent, recordPlatformOnlyAuditEvent } from "@/lib/platform/audit";
 import { inviteToRoom } from "@/lib/platform/invites";
 import { recordLinkDelivery, warnIfEmailUnsetWithManyRooms } from "@/lib/platform/room-invitations";
 import { parseRoomForm, roomNameKey, roomNameTaken, SWITCHABLE_MODULES, validateRoomInput, type ValidRoom } from "@/lib/platform/rooms";
@@ -19,7 +19,7 @@ import { normalizeEmail, validateInvite } from "@/lib/team/invite";
 import { linkForBrowser, type EmailOutcome } from "@/lib/team/email-note";
 import { emailConfigured } from "@/lib/email/send";
 import { deliveryState, silentEmailOutcome } from "@/lib/team/invitation-policy";
-import { invitationNotice, inviteAuditPayload, takeoverNotice } from "@/lib/team/invite-notice";
+import { invitationNotice, inviteAuditPayload, takeoverAuditPayload, takeoverNotice } from "@/lib/team/invite-notice";
 import type { Organization } from "@/types/database";
 
 // The platform admin's rooms (spec 5.3): create a room (and invite its owner),
@@ -222,6 +222,16 @@ export async function createRoom(_p: unknown, form: FormData): Promise<CreateRoo
     payload: inviteAuditPayload(outcome, { is_owner: true, is_active: true, title: null, module_access: {} }),
   });
   if (inviteAudit) result.auditError = inviteAudit;
+  // A takeover reads as a creation in the room; its detail goes to the platform's own record (0029, review C2).
+  const takeover = takeoverAuditPayload(outcome);
+  if (takeover && !result.auditError) {
+    try {
+      await recordPlatformOnlyAuditEvent({ organizationId: created.id, entityType: "member", entityId: outcome.memberId, action: "member.takeover", payload: takeover });
+    } catch (e) {
+      console.error("[rooms] platform-only audit failed:", e instanceof ActionError ? e.code : "unknown");
+      result.auditError = errorMessage("platform_audit_failed");
+    }
+  }
   return result;
 }
 

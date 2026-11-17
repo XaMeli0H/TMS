@@ -2,6 +2,10 @@ import { linkForBrowser } from "./email-note";
 import { inviteAuditPayload } from "./invite-notice";
 import { inviteDecision, type AccountState, type ActorKind } from "./invite-policy";
 import {
+  INVITE_DAILY_CAP_PER_ADMIN,
+  linksNeedEmail,
+  linksWithoutEmailAllowed,
+  ROOM_LINK_DAILY_CAP,
   atLeast,
   changeFloorMs,
   INVITATION_DAILY_CAP,
@@ -165,5 +169,24 @@ describe("atLeast: the answer never comes sooner than the floor", () => {
     expect(responseFloorMs("development")).toBe(INVITE_RESPONSE_FLOOR_MS);
     expect(changeFloorMs("test")).toBe(0);
     expect(changeFloorMs("production")).toBeGreaterThan(0);
+  });
+});
+
+describe("0029: links without email (review C1)", () => {
+  const base = { platform: false, emailReady: false, liveRooms: 2, allowWithoutEmail: false };
+  it("refuses a room admin only with email unset and more than one live room", () => {
+    expect(linksNeedEmail(base)).toBe(true);
+    expect(linksNeedEmail({ ...base, liveRooms: 1 })).toBe(false);
+    expect(linksNeedEmail({ ...base, emailReady: true })).toBe(false);
+    expect(linksNeedEmail({ ...base, platform: true })).toBe(false);
+    expect(linksNeedEmail({ ...base, allowWithoutEmail: true })).toBe(false);
+  });
+  it("the override is exactly INVITE_LINKS_WITHOUT_EMAIL=allow", () => {
+    expect(linksWithoutEmailAllowed({ INVITE_LINKS_WITHOUT_EMAIL: "allow" })).toBe(true);
+    for (const v of [undefined, "", "1", "true", "ALLOW", "yes"]) expect(linksWithoutEmailAllowed({ INVITE_LINKS_WITHOUT_EMAIL: v })).toBe(false);
+  });
+  it("the caps", () => {
+    expect(ROOM_LINK_DAILY_CAP).toBe(3);
+    expect(INVITE_DAILY_CAP_PER_ADMIN).toBe(50);
   });
 });

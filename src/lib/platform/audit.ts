@@ -34,3 +34,32 @@ export async function recordPlatformAuditEvent(e: {
     throw new ActionError("audit_failed");
   }
 }
+
+/**
+ * What only platform admins may read about a room (migration 0029,
+ * platform_audit_log): a takeover's detail (credentials voided, other rooms).
+ * The room's own audit_log, which its admins read, gets the ordinary row
+ * (inviteAuditPayload) instead. The actor comes from requirePlatform()'s
+ * session. Failure is not swallowed: ActionError("audit_failed").
+ */
+export async function recordPlatformOnlyAuditEvent(e: {
+  organizationId: string;
+  entityType: string;
+  entityId: string;
+  action: string;
+  payload?: Record<string, unknown>;
+}): Promise<void> {
+  const s = await requirePlatform();
+  const { error } = await createAdminClient().from("platform_audit_log").insert({
+    organization_id: e.organizationId,
+    entity_type: e.entityType,
+    entity_id: e.entityId,
+    action: e.action,
+    actor_id: s.userId,
+    payload: e.payload ?? {},
+  });
+  if (error) {
+    console.error("[audit] platform-only insert failed", { entityType: e.entityType, entityId: e.entityId, action: e.action, error: error.message });
+    throw new ActionError("audit_failed");
+  }
+}
