@@ -207,7 +207,7 @@ export async function createRoom(_p: unknown, form: FormData): Promise<CreateRoo
   Object.assign(result, mail);
   await recordLinkDelivery({
     organizationId: created.id,
-    target: outcome.kind === "invited" ? { kind: "invitation", id: outcome.memberId } : { kind: "claim", userId: outcome.userId },
+    target: outcome.kind === "takeover" ? { kind: "claim", userId: outcome.userId } : { kind: "invitation", id: outcome.memberId },
     state: deliveryState(outcome.delivered, mail, emailConfigured()),
   });
   await warnIfEmailUnsetWithManyRooms(emailConfigured());

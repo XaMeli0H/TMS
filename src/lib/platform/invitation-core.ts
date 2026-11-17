@@ -26,6 +26,8 @@ export type InvitationRow = {
   id: string;
   organization_id: string;
   user_id: string | null;
+  /** "new": an account the invite created (its link is the claim's, 0001c); "existing": one that already existed; null until bound. */
+  kind: "new" | "existing" | null;
   email: string;
   full_name: string;
   title: string | null;
@@ -36,7 +38,7 @@ export type InvitationRow = {
   updated_at: string;
 };
 
-const ROW_COLUMNS = "id, organization_id, user_id, email, full_name, title, is_owner, is_active, module_access, created_at, updated_at";
+const ROW_COLUMNS = "id, organization_id, user_id, kind, email, full_name, title, is_owner, is_active, module_access, created_at, updated_at";
 const PAGE = 1000;
 
 function fail(where: string, detail: unknown): never {
@@ -84,6 +86,18 @@ export async function createInvitation(svc: Svc, n: NewInvitation): Promise<stri
   }
   if (typeof data !== "string") fail("create", "no id");
   return data;
+}
+
+/**
+ * Binds pending row `id` to the account the invite flow created or resumed for
+ * its address (room_invitation_bind_new): kind "new". Throws ActionError:
+ * not_found, invite_failed.
+ */
+export async function bindNewInvitation(svc: Svc, input: { organizationId: string; id: string; userId: string }): Promise<void> {
+  const { error } = await svc.rpc("room_invitation_bind_new", { p_org: input.organizationId, p_id: input.id, p_user_id: input.userId });
+  if (!error) return;
+  if (sqlCode(error.message) === "not_found") throw new ActionError("not_found");
+  fail("bind", error.message);
 }
 
 /**

@@ -2,6 +2,9 @@ import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
   bindSession,
+  completeInvite,
+  relinkPendingNew,
+  startInvite,
   deactivate,
   enroll,
   enrollCheck,
@@ -91,4 +94,23 @@ export async function inviteEnrollCheck(userId: string, sessionId: string): Prom
 /** setInitialPassword, after saving on the bound session: enrol, end every other session and token. */
 export async function inviteEnroll(userId: string, sessionId: string): Promise<"free" | "enrolled" | "wrong_session"> {
   return enroll(createAdminClient(), userId, sessionId);
+}
+
+/**
+ * The pending row of a room admin's invite, written before anything is looked
+ * up about the address (the inviter's answer goes out right after it).
+ * Throws ActionError: already_member, owner_only, forbidden, invalid_input.
+ */
+export async function startRoomInvite(req: InviteRequest): Promise<string> {
+  return startInvite(createAdminClient(), req);
+}
+
+/** Binds the pending row and issues its link (after the inviter's answer, for a room admin with email set up). */
+export async function completeRoomInvite(req: InviteRequest, rowId: string): Promise<InviteOutcome> {
+  return completeInvite(createAdminClient(), req, rowId);
+}
+
+/** A fresh set-password link for a new account's pending row (invite_issue, purpose relink). */
+export async function relinkPendingNewAccount(input: { organizationId: string; userId: string; actor: InviteActor }): Promise<RelinkOutcome> {
+  return relinkPendingNew(createAdminClient(), input);
 }

@@ -5,7 +5,7 @@
 // fresh facts, and a platform admin's box still takes over. The full flow on
 // a real database: scripts/qa-invites.ts.
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { invite, type InviteRequest } from "./invite-core";
+import { completeInvite, invite, startInvite, type InviteRequest } from "./invite-core";
 
 const A = "00000000-0000-4000-8000-0000000000aa";
 const B = "00000000-0000-4000-8000-0000000000bb";
@@ -15,15 +15,15 @@ type State = { user_id: string | null; auth_email: string | null; claim_id: stri
 const NONE: State = { user_id: null, auth_email: null, claim_id: null, claim_organization_id: null, claim_user_id: null, enrolled: false, email_mismatch: false, half_finished: false, is_platform_admin: false, rooms: [] };
 const EXISTING: State = { ...NONE, user_id: "u-existing", auth_email: "lee@example.com", enrolled: true, rooms: [B] };
 
-function fake(states: State[], extra: { claimInsert?: { code: string } } = {}) {
+function fake(states: State[], extra: { claimInsert?: { code: string }; createError?: string } = {}) {
   const log: string[] = [];
   const svc = {
     rpc: async (fn: string, args: Record<string, unknown>) => {
       log.push(`rpc ${fn}`);
-      if (fn === "invite_account_state") return { data: [states.shift() ?? states.at(-1)], error: null };
+      if (fn === "invite_account_state") return { data: [states.length > 1 ? states.shift() : states[0]], error: null };
       if (fn === "room_invitation_create") {
         log.push(`create user=${String(args.p_user_id)} name=${String(args.p_full_name)} inviter=${String(args.p_inviter_name)}`);
-        return { data: INV, error: null };
+        return extra.createError ? { data: null, error: { message: extra.createError } } : { data: INV, error: null };
       }
       if (fn === "room_invitation_link") return { data: "issued", error: null };
       return { data: null, error: { message: `unexpected ${fn}` } };
@@ -60,12 +60,20 @@ beforeAll(() => {
 });
 
 describe("invite: an existing account", () => {
-  it("a room admin's invite records an invitation and issues its link; no claim, no lock-down, no Auth call", async () => {
+  it("a room admin's invite: the pending row first, unbound and before any lookup; then the invitation link; no claim, no lock-down, no Auth call", async () => {
     const { svc, log } = fake([EXISTING]);
     const out = await invite(svc, req());
     expect(out).toMatchObject({ kind: "invited", memberId: INV, userId: "u-existing", delivered: true, voided: false, existingMember: false });
     expect(out.inviteLink).toMatch(/\/auth\/callback\?token_hash=[A-Za-z0-9_-]{43}&type=invite$/);
-    expect(log).toEqual(["rpc invite_account_state", "rpc room_invitation_create", "create user=u-existing name=Lee Typed inviter=Ann Admin", "rpc room_invitation_link"]);
+    expect(log).toEqual(["rpc room_invitation_create", "create user=null name=Lee Typed inviter=Ann Admin", "rpc invite_account_state", "rpc room_invitation_link"]);
+  });
+
+  it("startInvite writes the same row for every address: nothing is looked up", async () => {
+    for (const st of [NONE, EXISTING]) {
+      const { svc, log } = fake([st]);
+      expect(await startInvite(svc, req())).toBe(INV);
+      expect(log).toEqual(["rpc room_invitation_create", "create user=null name=Lee Typed inviter=Ann Admin"]);
+    }
   });
 
   it("the room admin's hand-posted box changes nothing", async () => {
@@ -75,9 +83,8 @@ describe("invite: an existing account", () => {
   });
 
   it("an account found only through a claim whose email Auth no longer has is not bound to this address", async () => {
-    const { svc, log } = fake([{ ...EXISTING, auth_email: "someone.else@example.com", email_mismatch: true }]);
-    await invite(svc, req());
-    expect(log).toContain("create user=null name=Lee Typed inviter=Ann Admin");
+    const { svc } = fake([{ ...EXISTING, auth_email: "someone.else@example.com", email_mismatch: true }]);
+    expect((await invite(svc, req())).userId).toBe("");
   });
 
   it("a race lost to another request's claim is decided again: the address is an account now, so an invitation", async () => {
@@ -108,9 +115,16 @@ describe("invite: an existing account", () => {
     expect((await invite(fake([pa]).svc, req())).kind).toBe("invited");
   });
 
-  it("already on this team: already_member, nothing written", async () => {
-    const { svc, log } = fake([{ ...EXISTING, rooms: [A, B] }]);
+  it("already on this team: the row's own write refuses (already_member), nothing looked up", async () => {
+    const { svc, log } = fake([{ ...EXISTING, rooms: [A, B] }], { createError: "already_member" });
     await expect(invite(svc, req())).rejects.toMatchObject({ code: "already_member" });
+    expect(log).toEqual(["rpc room_invitation_create", "create user=null name=Lee Typed inviter=Ann Admin"]);
+  });
+
+  it("an account that joined the room between the answer and the completion: nothing sent, the row stays unbound", async () => {
+    const { svc, log } = fake([{ ...EXISTING, rooms: [A, B] }]);
+    const out = await completeInvite(svc, req(), INV);
+    expect(out).toMatchObject({ kind: "invited", memberId: INV, userId: "", delivered: false });
     expect(log).toEqual(["rpc invite_account_state"]);
   });
 });

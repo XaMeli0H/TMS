@@ -6,8 +6,8 @@ import { requirePlatform } from "@/lib/auth/guards";
 import { emailLink } from "@/lib/email/link-email";
 import { emailConfigured } from "@/lib/email/send";
 import { recordPlatformAuditEvent } from "@/lib/platform/audit";
-import { issueLinkForMember } from "@/lib/platform/invites";
-import { recordLinkDelivery, reissueRoomInvitation, roomInvitation } from "@/lib/platform/room-invitations";
+import { completeRoomInvite, issueLinkForMember, relinkPendingNewAccount } from "@/lib/platform/invites";
+import { recordLinkDelivery, reissueRoomInvitation, roomInvitation, type InvitationRow } from "@/lib/platform/room-invitations";
 import { teamDirectory } from "@/lib/platform/team-directory";
 import { isUuid } from "@/lib/shell/choices";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -35,7 +35,7 @@ export type PlatformLinkResult = { inviteLink?: string } & EmailOutcome;
 
 const PATHS = ["/settings/team", "/platform/rooms"];
 
-type Target = { kind: "member"; userId: string; roomName: string } | { kind: "invitation"; email: string; roomName: string };
+type Target = { kind: "member"; userId: string; roomName: string } | { kind: "invitation"; email: string; roomName: string; row: InvitationRow };
 
 /** The member's account (or the room invitation's address) and the room's name, through the service client (the platform admin may not be in the room). */
 async function target(roomId: string, memberId: string): Promise<Target> {
@@ -54,17 +54,30 @@ async function target(roomId: string, memberId: string): Promise<Target> {
   if (member.data) return { kind: "member", userId: (member.data as { user_id: string }).user_id, roomName };
   const invitation = await roomInvitation(roomId, memberId);
   if (!invitation) throw new ActionError("not_found");
-  return { kind: "invitation", email: invitation.email, roomName };
+  return { kind: "invitation", email: invitation.email, roomName, row: invitation };
 }
 
 /** A new link for the target: the invite flow's for a member, a new invitation link for an invitation. */
-async function issueFor(t: Target, roomId: string, memberId: string, actorId: string): Promise<{ kind: "relinked" | "reset"; url: string; delivered: boolean }> {
+async function issueFor(t: Target, roomId: string, memberId: string, actorId: string, inviterName: string): Promise<{ kind: "relinked" | "reset"; url: string; delivered: boolean; emailKind: "join" | "invite" }> {
   if (t.kind === "invitation") {
-    const issued = await reissueRoomInvitation({ organizationId: roomId, id: memberId });
-    return { kind: "relinked", url: issued.url, delivered: issued.delivered };
+    const actor = { kind: "platform" as const, userId: actorId };
+    // By what is behind the pending row: an existing account's invitation link, a new account's set-password link, or the invite completed now.
+    if (t.row.kind === "existing") {
+      const issued = await reissueRoomInvitation({ organizationId: roomId, id: memberId });
+      return { kind: "relinked", url: issued.url, delivered: issued.delivered, emailKind: "join" };
+    }
+    if (t.row.kind === "new" && t.row.user_id) {
+      const r = await relinkPendingNewAccount({ organizationId: roomId, userId: t.row.user_id, actor });
+      return { kind: "relinked", url: r.inviteLink, delivered: true, emailKind: "invite" };
+    }
+    const o = await completeRoomInvite(
+      { organizationId: roomId, email: t.row.email, fullName: t.row.full_name, title: t.row.title, moduleAccess: t.row.module_access, isOwner: t.row.is_owner, actor, addExisting: false, inviterName },
+      memberId,
+    );
+    return { kind: "relinked", url: o.inviteLink, delivered: o.delivered, emailKind: o.kind === "invited" ? "join" : "invite" };
   }
   const result = await issueLinkForMember({ organizationId: roomId, userId: t.userId, actor: { kind: "platform", userId: actorId } });
-  return { kind: result.kind, url: result.inviteLink, delivered: true };
+  return { kind: result.kind, url: result.inviteLink, delivered: true, emailKind: "invite" };
 }
 
 /**
@@ -74,13 +87,13 @@ async function issueFor(t: Target, roomId: string, memberId: string, actorId: st
 export async function platformResendLink(roomId: string, memberId: string): Promise<PlatformLinkResult> {
   const s = await requirePlatform();
   const t = await target(roomId, memberId);
-  const result = await issueFor(t, roomId, memberId, s.userId);
+  const result = await issueFor(t, roomId, memberId, s.userId, s.profile.full_name);
   for (const p of PATHS) revalidatePath(p);
 
   let mail: EmailOutcome = { emailSent: false };
   if (t.kind === "invitation") {
     mail = result.delivered
-      ? await emailLink({ kind: "join", to: t.email, inviterName: s.profile.full_name, roomName: t.roomName, link: result.url })
+      ? await emailLink({ kind: result.emailKind, to: t.email, inviterName: s.profile.full_name, roomName: t.roomName, link: result.url })
       : silentEmailOutcome(t.email, emailConfigured());
   } else if (emailConfigured()) {
     let to: string | undefined;
@@ -119,7 +132,7 @@ export async function platformResendLink(roomId: string, memberId: string): Prom
 export async function platformShowLink(roomId: string, memberId: string): Promise<{ inviteLink: string }> {
   const s = await requirePlatform();
   const t = await target(roomId, memberId);
-  const result = await issueFor(t, roomId, memberId, s.userId);
+  const result = await issueFor(t, roomId, memberId, s.userId, s.profile.full_name);
   for (const p of PATHS) revalidatePath(p);
   await recordPlatformAuditEvent({
     organizationId: roomId,

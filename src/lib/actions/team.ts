@@ -9,7 +9,16 @@ import type { OrgSessionContext } from "@/lib/auth/session";
 import { emailLink } from "@/lib/email/link-email";
 import { emailConfigured } from "@/lib/email/send";
 import { errorMessage } from "@/lib/errors/messages";
-import { deactivateMember, inviteToRoom, issueLinkForMember, type InviteOutcome } from "@/lib/platform/invites";
+import {
+  completeRoomInvite,
+  deactivateMember,
+  inviteToRoom,
+  issueLinkForMember,
+  relinkPendingNewAccount,
+  startRoomInvite,
+  type InviteOutcome,
+  type InviteRequest,
+} from "@/lib/platform/invites";
 import {
   changeRoomInvitation,
   recordLinkDelivery,
@@ -146,7 +155,7 @@ async function findMember(supabase: Supabase, organizationId: string, id: string
 }
 
 /** A team row: a membership, or a room invitation that has not been accepted (shaped like a membership). */
-type Target = { source: "member" | "invitation"; row: OrganizationMember; email: string };
+type Target = { source: "member"; row: OrganizationMember; email: string } | { source: "invitation"; row: OrganizationMember; email: string; invitation: InvitationRow };
 
 function invitationAsMember(i: InvitationRow): OrganizationMember {
   return {
@@ -173,7 +182,7 @@ async function loadTarget(supabase: Supabase, organizationId: string, id: string
     throw new ActionError("save_failed");
   }
   if (!invitation) throw new ActionError("not_found");
-  return { source: "invitation", row: invitationAsMember(invitation), email: invitation.email };
+  return { source: "invitation", row: invitationAsMember(invitation), email: invitation.email, invitation };
 }
 
 /** Live owners of the room: active owner members and owner invitations not yet accepted, as the database's last-owner rule counts them. */
@@ -251,21 +260,40 @@ export async function inviteMember(_p: unknown, form: FormData): Promise<InviteR
   const addExisting = actor.kind === "platform" && field(form, "add_existing") === "on";
 
   await warnIfEmailUnsetWithManyRooms(emailConfigured());
-  // From here the answer takes no less than the floor, whatever is behind the address.
+  const req = { organizationId: s.organization.id, email, fullName, title: title.value, moduleAccess: access, isOwner, actor, addExisting, inviterName: s.profile.full_name };
+  const after = { is_owner: isOwner, is_active: true, title: title.value, module_access: access };
+
+  // A room admin with email set up: only the pending row is written before the answer, the same write for
+  // every address; who is behind it, the account, the link and the email come after the answer (review L1).
+  if (actor.kind === "room_admin" && emailConfigured()) {
+    return atLeast(responseFloorMs(), async (): Promise<InviteResult> => {
+      let rowId: string;
+      try {
+        rowId = await startRoomInvite(req);
+      } catch (e) {
+        if (e instanceof ActionError) return { error: errorMessage(e.code), field: e.code === "already_member" ? "email" : undefined };
+        throw e;
+      }
+      revalidatePath(TEAM_PATH);
+      await recordAuditEvent({ organizationId: s.organization.id, entityType: "member", entityId: rowId, action: "member.invited", payload: inviteAuditPayload({ kind: "created", voided: false, existingMember: false }, after) });
+      await afterResponse(async () => {
+        try {
+          const o = await completeRoomInvite(req, rowId);
+          await sendAndRecord(s, o, email);
+        } catch (e) {
+          console.error("[team] invite after the answer failed:", e instanceof ActionError ? e.code : e instanceof Error ? e.name : "unknown");
+          await recordLinkDelivery({ organizationId: s.organization.id, target: { kind: "invitation", id: rowId }, state: "failed" });
+        }
+      });
+      return inviteSuccess({ memberId: rowId, link: undefined, mail: silentEmailOutcome(email, true) });
+    });
+  }
+
+  // A platform admin (who is told refusals and the truth), or email not set up (the link must be shown): all at once.
   return atLeast(responseFloorMs(), async (): Promise<InviteResult> => {
     let outcome: InviteOutcome;
     try {
-      outcome = await inviteToRoom({
-        organizationId: s.organization.id,
-        email,
-        fullName,
-        title: title.value,
-        moduleAccess: access,
-        isOwner,
-        actor,
-        addExisting,
-        inviterName: s.profile.full_name,
-      });
+      outcome = await inviteToRoom(req);
     } catch (e) {
       if (e instanceof ActionError) return { error: errorMessage(e.code), field: e.code === "already_member" ? "email" : undefined };
       throw e;
@@ -278,7 +306,7 @@ export async function inviteMember(_p: unknown, form: FormData): Promise<InviteR
     const mail = await deliverLink(s, {
       to: email,
       delivered: o.delivered,
-      target: o.kind === "invited" ? { kind: "invitation", id: o.memberId } : { kind: "claim", userId: o.userId },
+      target: o.kind === "takeover" ? { kind: "claim", userId: o.userId } : { kind: "invitation", id: o.memberId },
       send: () => emailLink({ kind: o.kind === "invited" ? "join" : "invite", to: email, inviterName: s.profile.full_name, roomName: s.organization.name, link: o.inviteLink }),
     });
     await recordAuditEvent({
@@ -287,12 +315,20 @@ export async function inviteMember(_p: unknown, form: FormData): Promise<InviteR
       entityId: outcome.memberId,
       action: "member.invited",
       // Other rooms are named only in the notice to the platform admin: their ids are not written where this room's admins read.
-      payload: inviteAuditPayload(outcome, { is_owner: isOwner, is_active: true, title: title.value, module_access: access }),
+      payload: inviteAuditPayload(outcome, after),
     });
     // A note for a platform admin only (a takeover, or an invitation instead of one); a room admin gets none.
     const notice = takeoverNotice(outcome) ?? (actor.kind === "platform" && outcome.kind === "invited" ? invitationNotice(outcome.delivered) : undefined);
     return inviteSuccess({ memberId: outcome.memberId, link: linkForBrowser(outcome.inviteLink, mail), mail, notice });
   });
+}
+
+/** After the answer: emails a completed invite's link (or nothing, when it was held back) and stores what happened for platform admins. */
+async function sendAndRecord(s: OrgSessionContext, o: InviteOutcome, to: string): Promise<void> {
+  const actual = o.delivered
+    ? await emailLink({ kind: o.kind === "invited" ? "join" : "invite", to, inviterName: s.profile.full_name, roomName: s.organization.name, link: o.inviteLink })
+    : silentEmailOutcome(to, true);
+  await recordLinkDelivery({ organizationId: s.organization.id, target: { kind: "invitation", id: o.memberId }, state: deliveryState(o.delivered, actual, true) });
 }
 
 /**
@@ -414,16 +450,34 @@ export async function regenerateInviteLink(roomId: string, memberId: string): Pr
     let mail: EmailOutcome;
     let url: string;
     if (t.source === "invitation") {
-      // A room invitation's new link: the earlier one stops working, the account is untouched.
-      const issued = await reissueRoomInvitation({ organizationId: s.organization.id, id: target.id });
+      const row = t.invitation;
       kind = "relinked";
+      if (actorKind(s) === "room_admin" && emailConfigured()) {
+        // As the invite itself: the answer first, whatever is behind the row; the link and the email after it.
+        revalidatePath(TEAM_PATH);
+        await recordAuditEvent({ organizationId: s.organization.id, entityType: "member", entityId: target.id, action: "member.link_issued", payload: linkAuditPayload(kind) });
+        await afterResponse(async () => {
+          try {
+            const issued = await issueForRow(s, row);
+            const actual = issued.delivered
+              ? await emailLink({ kind: issued.emailKind, to: row.email, inviterName: s.profile.full_name, roomName: s.organization.name, link: issued.url })
+              : silentEmailOutcome(row.email, true);
+            await recordLinkDelivery({ organizationId: s.organization.id, target: { kind: "invitation", id: row.id }, state: deliveryState(issued.delivered, actual, true) });
+          } catch (e) {
+            console.error("[team] new link after the answer failed:", e instanceof ActionError ? e.code : e instanceof Error ? e.name : "unknown");
+            await recordLinkDelivery({ organizationId: s.organization.id, target: { kind: "invitation", id: row.id }, state: "failed" });
+          }
+        });
+        return silentEmailOutcome(row.email, true);
+      }
+      const issued = await issueForRow(s, row);
       url = issued.url;
       revalidatePath(TEAM_PATH);
       mail = await deliverLink(s, {
         to: t.email,
         delivered: issued.delivered,
         target: { kind: "invitation", id: target.id },
-        send: () => emailLink({ kind: "join", to: t.email, inviterName: s.profile.full_name, roomName: s.organization.name, link: issued.url }),
+        send: () => emailLink({ kind: issued.emailKind, to: t.email, inviterName: s.profile.full_name, roomName: s.organization.name, link: issued.url }),
       });
     } else {
       const result = await issueLinkForMember({ organizationId: s.organization.id, userId: target.user_id, actor: { kind: actorKind(s), userId: s.userId } });
@@ -442,6 +496,38 @@ export async function regenerateInviteLink(roomId: string, memberId: string): Pr
     const link = linkForBrowser(url, mail);
     return { ...(link ? { inviteLink: link } : {}), ...mail };
   });
+}
+
+/**
+ * A new link for a pending row, by what is behind it: an existing account's
+ * invitation link (room_invitation_link); a new account's set-password link
+ * (invite_issue, relink; the account is locked again, as for any unfinished
+ * invite); a row not bound yet (its invite did not finish): the invite is
+ * completed now.
+ */
+async function issueForRow(s: OrgSessionContext, row: InvitationRow): Promise<{ url: string; delivered: boolean; emailKind: "join" | "invite" }> {
+  const actor = { kind: actorKind(s), userId: s.userId };
+  if (row.kind === "existing") {
+    const issued = await reissueRoomInvitation({ organizationId: s.organization.id, id: row.id });
+    return { ...issued, emailKind: "join" };
+  }
+  if (row.kind === "new" && row.user_id) {
+    const r = await relinkPendingNewAccount({ organizationId: s.organization.id, userId: row.user_id, actor });
+    return { url: r.inviteLink, delivered: true, emailKind: "invite" };
+  }
+  const req: InviteRequest = {
+    organizationId: s.organization.id,
+    email: row.email,
+    fullName: row.full_name,
+    title: row.title,
+    moduleAccess: row.module_access,
+    isOwner: row.is_owner,
+    actor,
+    addExisting: false,
+    inviterName: s.profile.full_name,
+  };
+  const o = await completeRoomInvite(req, row.id);
+  return { url: o.inviteLink, delivered: o.delivered, emailKind: o.kind === "invited" ? "join" : "invite" };
 }
 
 /**

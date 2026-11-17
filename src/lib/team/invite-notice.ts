@@ -52,7 +52,8 @@ export function inviteAuditPayload(
   after: Record<string, unknown>,
 ): Record<string, unknown> {
   return {
-    outcome: o.kind === "invited" ? "created" : o.kind,
+    // An invitation, and this room's own half-done invite finished, read as any new invite: the room must not tell them apart.
+    outcome: o.kind === "invited" || o.kind === "resumed" ? "created" : o.kind,
     credentials_voided: o.voided,
     ...(o.existingMember ? { membership: "kept" } : { membership: "created", after }),
   };

@@ -74,7 +74,7 @@ describe("memberSignInAt (R-10)", () => {
 
 describe("invitationRow: a room invitation looks like a new account's invite (migration 0026)", () => {
   const ROOM = "room-a";
-  const inv = { id: "i1", organization_id: ROOM, user_id: "u-existing", email: "lee@example.com", full_name: "Lee Typed", title: "Dispatcher", is_owner: false, is_active: true, module_access: { loads: "view" as const }, created_at: "2026-11-17T10:00:00+00:00", updated_at: "2026-11-17T10:00:00+00:00" };
+  const inv = { id: "i1", organization_id: ROOM, user_id: "u-existing", kind: "existing" as const, email: "lee@example.com", full_name: "Lee Typed", title: "Dispatcher", is_owner: false, is_active: true, module_access: { loads: "view" as const }, created_at: "2026-11-17T10:00:00+00:00", updated_at: "2026-11-17T10:00:00+00:00" };
 
   it("Invited, the typed name, no last sign-in, the invitation's id", () => {
     const row = invitationRow(inv, ROOM);
@@ -92,5 +92,19 @@ describe("invitationRow: a room invitation looks like a new account's invite (mi
     const row = invitationRow({ ...inv, user_id: null }, ROOM);
     expect(row.status).toBe("invited");
     expect(row.userId).toBe("i1");
+  });
+});
+
+describe("H1: a new account's pending row and an existing account's look the same on the team screen", () => {
+  const ROOM = "room-a";
+  const base = { organization_id: ROOM, email: "x@example.com", full_name: "Typed", title: null, is_owner: false, is_active: true, module_access: { loads: "view" as const }, created_at: "2026-11-17T10:00:00+00:00", updated_at: "2026-11-17T10:00:00+00:00" };
+  it("every field but the hidden account id is the same, whatever the kind, bound or not", () => {
+    const strip = (m: ReturnType<typeof invitationRow>) => ({ ...m, userId: "-", account: { ...m.account, claim: m.account.claim && { ...m.account.claim, userId: "-" } } });
+    const a = strip(invitationRow({ ...base, id: "i1", user_id: "u-new", kind: "new" }, ROOM));
+    const b = strip(invitationRow({ ...base, id: "i1", user_id: "u-old", kind: "existing" }, ROOM));
+    const c = strip(invitationRow({ ...base, id: "i1", user_id: null, kind: null }, ROOM));
+    expect(a).toEqual(b);
+    expect(c).toEqual(b);
+    expect(a.status).toBe("invited");
   });
 });

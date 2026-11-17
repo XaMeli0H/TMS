@@ -13,6 +13,8 @@ const V1 = "2026-11-14T12:00:00.123456+00:00";
 const LINK = "https://tms.example/auth/callback?token_hash=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&type=invite";
 
 const inviteToRoom = vi.fn();
+const startRoomInvite = vi.fn();
+const completeRoomInvite = vi.fn();
 const issueLinkForMember = vi.fn();
 const deactivateMember = vi.fn();
 const roomInvitation = vi.fn();
@@ -26,7 +28,7 @@ const recordLinkDelivery = vi.fn(async (e: unknown) => void e);
 let platform = false;
 
 const memberRow = { id: MEMBER, organization_id: ROOM, user_id: "u-new", is_owner: false, is_active: true, title: "Dispatcher", module_access: { loads: "view" }, created_at: V1, updated_at: V1 };
-const invitationRow = { id: INVITATION, organization_id: ROOM, user_id: "u-existing", email: "lee@example.com", full_name: "Lee Typed", title: "Dispatcher", is_owner: false, is_active: true, module_access: { loads: "view" }, created_at: V1, updated_at: V1 };
+const invitationRow = { id: INVITATION, organization_id: ROOM, user_id: "u-existing", kind: "existing", email: "lee@example.com", full_name: "Lee Typed", title: "Dispatcher", is_owner: false, is_active: true, module_access: { loads: "view" }, created_at: V1, updated_at: V1 };
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/audit/log", () => ({ recordAuditEvent: (e: unknown) => recordAuditEvent(e) }));
@@ -34,6 +36,9 @@ vi.mock("@/lib/platform/invites", () => ({
   deactivateMember: (...a: unknown[]) => deactivateMember(...a),
   inviteToRoom: (...a: unknown[]) => inviteToRoom(...a),
   issueLinkForMember: (...a: unknown[]) => issueLinkForMember(...a),
+  startRoomInvite: (...a: unknown[]) => startRoomInvite(...a),
+  completeRoomInvite: (...a: unknown[]) => completeRoomInvite(...a),
+  relinkPendingNewAccount: vi.fn(),
 }));
 vi.mock("@/lib/platform/room-invitations", () => ({
   roomInvitation: (...a: unknown[]) => roomInvitation(...a),
@@ -100,6 +105,8 @@ const lastAudit = () => recordAuditEvent.mock.calls.at(-1)?.[0] as { action: str
 beforeEach(() => {
   platform = false;
   inviteToRoom.mockReset();
+  startRoomInvite.mockReset().mockResolvedValue("m-row");
+  completeRoomInvite.mockReset();
   issueLinkForMember.mockReset().mockResolvedValue({ kind: "relinked", inviteLink: LINK });
   deactivateMember.mockReset().mockResolvedValue({ linkVoided: true });
   roomInvitation.mockReset().mockImplementation(async (_room: string, id: string) => (id === INVITATION ? { ...invitationRow } : null));
@@ -114,7 +121,9 @@ beforeEach(() => {
 
 /** One invite with this outcome: what the browser got, the audit payload, and what was emailed. */
 async function invite(o: ReturnType<typeof outcome>) {
-  inviteToRoom.mockResolvedValueOnce(o);
+  // A room admin with email set up goes through startRoomInvite and completeRoomInvite (after the answer); anyone else through inviteToRoom.
+  if (platform || !emailConfigured()) inviteToRoom.mockResolvedValueOnce(o);
+  else completeRoomInvite.mockResolvedValueOnce(o);
   sendEmail.mockClear();
   const res = await inviteMember(undefined, inviteForm());
   return { res, audit: lastAudit().payload, sent: sendEmail.mock.calls.map((c) => (c[0] as { subject: string }).subject) };
@@ -135,6 +144,18 @@ describe("inviteMember: a new account and an existing one look the same to the r
     expect(created.sent).toEqual(["Ann Admin invited you to Demo Freight in TMS"]);
     expect(invited.sent).toEqual(["You were invited to join Demo Freight in TMS"]);
     expect(silent.sent).toEqual([]);
+  });
+
+  it("H1/L1: a room admin's answer, audit row and pending-row write come before anything is known about the address, and are the same for every address", async () => {
+    const seen: string[] = [];
+    for (const o of [outcome("created"), outcome("invited"), outcome("invited", false)]) {
+      startRoomInvite.mockClear();
+      const r = await invite(o);
+      const args = startRoomInvite.mock.calls[0][0] as Record<string, unknown>;
+      seen.push(JSON.stringify({ res: r.res, audit: r.audit, args }));
+    }
+    expect(new Set(seen).size).toBe(1);
+    expect(inviteToRoom).not.toHaveBeenCalled();
   });
 
   it("email not set up: the link is shown for every kind, the same shape", async () => {
@@ -159,7 +180,7 @@ describe("inviteMember: a new account and an existing one look the same to the r
     expect(failedInvitation.res).toEqual(ok.res);
     expect(failed.audit).toEqual(ok.audit);
     expect(recordLinkDelivery.mock.calls.map((c) => c[0])).toEqual([
-      { organizationId: ROOM, target: { kind: "claim", userId: "u-new" }, state: "failed" },
+      { organizationId: ROOM, target: { kind: "invitation", id: "m-row" }, state: "failed" },
       { organizationId: ROOM, target: { kind: "invitation", id: "m-row" }, state: "failed" },
     ]);
   });
@@ -193,11 +214,12 @@ describe("inviteMember: a new account and an existing one look the same to the r
 
   it("the inviter's name goes to the invite flow for the acceptance page", async () => {
     await invite(outcome("invited"));
-    expect(inviteToRoom).toHaveBeenCalledWith(expect.objectContaining({ inviterName: "Ann Admin", fullName: "Lee Typed", email: "lee@example.com" }));
+    expect(startRoomInvite).toHaveBeenCalledWith(expect.objectContaining({ inviterName: "Ann Admin", fullName: "Lee Typed", email: "lee@example.com" }));
   });
 
   it("an address already on the team is the only refusal, on the email field", async () => {
     inviteToRoom.mockRejectedValueOnce(new ActionError("already_member"));
+    startRoomInvite.mockRejectedValueOnce(new ActionError("already_member"));
     const res = await inviteMember(undefined, inviteForm());
     expect(res.field).toBe("email");
     expect(res.error).toBeTruthy();

@@ -19,7 +19,12 @@ const member = { data: { user_id: "u-target" } as unknown, error: null };
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/auth/guards", () => ({ requirePlatform: () => requirePlatform() }));
 vi.mock("@/lib/platform/audit", () => ({ recordPlatformAuditEvent: (e: unknown) => audit(e) }));
-vi.mock("@/lib/platform/invites", () => ({ issueLinkForMember: (...a: unknown[]) => issueLinkForMember(...a) }));
+const relinkPendingNewAccount = vi.fn();
+vi.mock("@/lib/platform/invites", () => ({
+  issueLinkForMember: (...a: unknown[]) => issueLinkForMember(...a),
+  relinkPendingNewAccount: (...a: unknown[]) => relinkPendingNewAccount(...a),
+  completeRoomInvite: vi.fn(),
+}));
 const roomInvitation = vi.fn(async (): Promise<unknown> => null);
 const reissueRoomInvitation = vi.fn();
 const recordLinkDelivery = vi.fn(async (e: unknown) => void e);
@@ -119,7 +124,7 @@ describe("platformShowLink", () => {
 describe("a room invitation's row (migration 0026)", () => {
   beforeEach(() => {
     member.data = null;
-    roomInvitation.mockResolvedValue({ id: MEMBER, email: "lee@example.com" });
+    roomInvitation.mockResolvedValue({ id: MEMBER, email: "lee@example.com", kind: "existing", user_id: "u-lee" });
   });
 
   it("Send again: a new invitation link, the join email to the invitation's address, audited like any new link", async () => {
@@ -140,5 +145,21 @@ describe("a room invitation's row (migration 0026)", () => {
   it("Show link: the invitation's new link", async () => {
     expect(await platformShowLink(ROOM, MEMBER)).toEqual({ inviteLink: LINK });
     expect(lastAudit().action).toBe("member.link_shown");
+  });
+});
+
+describe("a new account's pending row (H1)", () => {
+  beforeEach(() => {
+    member.data = null;
+    roomInvitation.mockResolvedValue({ id: MEMBER, email: "new@example.com", kind: "new", user_id: "u-new" });
+    relinkPendingNewAccount.mockReset().mockResolvedValue({ kind: "relinked", inviteLink: LINK });
+  });
+
+  it("Send again: a new set-password link through the invite flow (relink), the invite email", async () => {
+    const res = await platformResendLink(ROOM, MEMBER);
+    expect(relinkPendingNewAccount).toHaveBeenCalledWith({ organizationId: ROOM, userId: "u-new", actor: { kind: "platform", userId: "p1" } });
+    expect(reissueRoomInvitation).not.toHaveBeenCalled();
+    expect(res).toEqual({ emailSent: true, emailTo: "new@example.com" });
+    expect((sendEmail.mock.calls[0][0] as { subject: string }).subject).toBe("Pat Platform invited you to South Haul in TMS");
   });
 });

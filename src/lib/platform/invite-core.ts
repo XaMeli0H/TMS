@@ -20,7 +20,7 @@ import type { ModuleAccess } from "@/lib/rights/modules";
 import { normalizeEmail } from "@/lib/team/invite";
 import { inviteDecision, relinkDecision, type AccountState, type ActorKind } from "@/lib/team/invite-policy";
 import { LINK_DELTA_S, LINK_MAX_AGE_S } from "@/lib/team/link-timing";
-import { createInvitation, issueInvitationLink } from "./invitation-core";
+import { bindNewInvitation, createInvitation, issueInvitationLink } from "./invitation-core";
 import { LINK_TOKEN_RE, linkHash, newLink } from "./link-token";
 
 type Svc = SupabaseClient;
@@ -220,47 +220,111 @@ async function roomRefs(svc: Svc, ids: string[]): Promise<RoomRef[]> {
 }
 
 /**
- * Adds a person to `req.organizationId` as ruled (inviteDecision): a new email
- * gets a claim, an account and a link; a half-done invite of the same room is
- * finished; an address with an existing account gets a room invitation that
- * changes nothing on the account (migration 0026); a platform admin who ticks
- * "Add existing account" takes an existing account over (locked down, new
- * link; again even for an existing membership, which is kept as it is, and
- * only while it is active). A lost race is decided once more from fresh facts.
- * Throws ActionError: already_member, member_inactive, invite_platform_admin,
- * invite_pending_elsewhere, invite_account_mismatch, invite_retry, invite_failed.
+ * Adds a person to `req.organizationId` at once (a platform admin, and a room
+ * admin when email is not set up): a platform admin's refusals and the
+ * takeover ("Add existing account", which writes the membership at once, as
+ * before) are decided first; every other invite is startInvite (the pending
+ * row) and then completeInvite (bind it and issue its link). Throws
+ * ActionError: already_member, member_inactive, owner_only,
+ * invite_platform_admin, invite_pending_elsewhere, invite_account_mismatch,
+ * invite_retry, invite_failed.
  */
 export async function invite(svc: Svc, req: InviteRequest): Promise<InviteOutcome> {
+  if (req.actor.kind === "platform") {
+    const early = await decide(svc, req, req.addExisting);
+    if (early.decision.kind === "refuse") throw new ActionError(early.decision.code);
+    if (early.decision.kind === "already_member") throw new ActionError("already_member");
+    if (early.decision.kind === "takeover") return takeover(svc, req, early.facts);
+  }
+  const rowId = await startInvite(svc, req);
+  return completeInvite(svc, req, rowId);
+}
+
+/**
+ * The pending row of an invite (room_invitation_create), written before
+ * anything is looked up about the address: the same write for a new address
+ * and an existing account, so the inviter's answer can go out right after it.
+ * Nothing in the room grants anything to anyone until the person enrols
+ * (invite_enroll) or joins (room_invitation_accept). The only refusals speak
+ * about this room's own team: already_member (an address on the team, or
+ * already invited here), owner_only, forbidden, invalid_input.
+ */
+export async function startInvite(svc: Svc, req: InviteRequest): Promise<string> {
+  return createInvitation(svc, {
+    organizationId: req.organizationId,
+    email: normalizeEmail(req.email),
+    userId: null,
+    by: req.actor.userId,
+    fullName: req.fullName,
+    title: req.title,
+    isOwner: req.isOwner,
+    moduleAccess: req.moduleAccess,
+    inviterName: req.inviterName ?? "",
+  });
+}
+
+/**
+ * Binds pending row `rowId` and issues its link, as ruled (inviteDecision,
+ * without the takeover box): a new email gets a claim, an account and a
+ * set-password link (kind "new": its membership is written when the password
+ * is set); a half-done invite of the same room is finished; an existing
+ * account gets an invitation link (kind "existing"). An address the decision
+ * would refuse, or that joined the room meanwhile, leaves the row unbound and
+ * gets a look-alike link that opens nothing (delivered false). A lost race is
+ * decided once more from fresh facts. Runs after the inviter's answer for a
+ * room admin with email set up (src/lib/actions/team.ts).
+ */
+export async function completeInvite(svc: Svc, req: InviteRequest, rowId: string): Promise<InviteOutcome> {
   try {
-    return await inviteOnce(svc, req, false);
+    return await completeOnce(svc, req, rowId, false);
   } catch (e) {
     if (!(e instanceof LostRace)) throw e;
   }
   try {
-    return await inviteOnce(svc, req, true);
+    return await completeOnce(svc, req, rowId, true);
   } catch (e) {
     if (e instanceof LostRace) throw new ActionError("invite_retry");
     throw e;
   }
 }
 
-async function inviteOnce(svc: Svc, req: InviteRequest, again: boolean): Promise<InviteOutcome> {
+async function decide(svc: Svc, req: InviteRequest, addExisting: boolean) {
   const email = normalizeEmail(req.email);
   const room = req.organizationId;
-  const actor = req.actor;
   const facts = await readFacts(svc, { email });
   // "Already on this team" is decided on the address as typed (review I1): an account found only through a
   // claim whose email Auth no longer has is a member here under another address, and must not be named by it.
   const account = facts.authEmail === email ? facts.account : { ...facts.account, rooms: facts.account.rooms.filter((r) => r !== room) };
-  const decision = inviteDecision({ account, room, actor: actor.kind, addExisting: actor.kind === "platform" && req.addExisting });
+  const decision = inviteDecision({ account, room, actor: req.actor.kind, addExisting: req.actor.kind === "platform" && addExisting });
+  return { email, facts, decision };
+}
 
-  const finish = async (userId: string, kind: InviteKind, previous: string | null, url: string): Promise<InviteOutcome> => {
-    const m = await membership(svc, req, userId);
-    const base = { kind, memberId: m.id, userId, inviteLink: url, delivered: true, existingMember: m.existing };
-    if (kind !== "takeover") return { ...base, voided: false, firstInvitedBy: null, otherRooms: [] };
-    const [first] = previous && previous !== room ? await roomRefs(svc, [previous]) : [];
-    return { ...base, voided: true, firstInvitedBy: first ?? null, otherRooms: await roomRefs(svc, facts.account.rooms.filter((r) => r !== room)) };
+/** A platform admin's "Add existing account": the account is locked down and gets a new link; its membership is written at once, as before. */
+async function takeover(svc: Svc, req: InviteRequest, facts: Facts): Promise<InviteOutcome> {
+  const room = req.organizationId;
+  const userId = facts.userId!;
+  if (facts.account.rooms.includes(room)) await assertActiveIfMember(svc, room, userId);
+  const { url, previous } = await issue(svc, { userId, room, actor: req.actor, purpose: "invite" });
+  const m = await membership(svc, req, userId);
+  const [first] = previous && previous !== room ? await roomRefs(svc, [previous]) : [];
+  return {
+    kind: "takeover",
+    memberId: m.id,
+    userId,
+    inviteLink: url,
+    delivered: true,
+    existingMember: m.existing,
+    voided: true,
+    firstInvitedBy: first ?? null,
+    otherRooms: await roomRefs(svc, facts.account.rooms.filter((r) => r !== room)),
   };
+}
+
+async function completeOnce(svc: Svc, req: InviteRequest, rowId: string, again: boolean): Promise<InviteOutcome> {
+  const room = req.organizationId;
+  const actor = req.actor;
+  const { email, facts, decision } = await decide(svc, req, false);
+  const base = { memberId: rowId, voided: false, firstInvitedBy: null, otherRooms: [], existingMember: false };
 
   /** This room's own invite refused under the issue's locks (its account changed meanwhile): decide again from fresh facts. */
   const issueOrRetry = async (input: Parameters<typeof issue>[1]) => {
@@ -274,51 +338,46 @@ async function inviteOnce(svc: Svc, req: InviteRequest, again: boolean): Promise
       throw e;
     }
   };
+  const bindAndIssue = async (userId: string, kind: "created" | "resumed"): Promise<InviteOutcome> => {
+    await bindNewInvitation(svc, { organizationId: room, id: rowId, userId });
+    const { url } = await issueOrRetry({ userId, room, actor, purpose: "invite" });
+    return { ...base, kind, userId, inviteLink: url, delivered: true };
+  };
 
   switch (decision.kind) {
     case "refuse":
-      throw new ActionError(decision.code);
     case "already_member":
-      throw new ActionError("already_member");
+    case "takeover":
+      // Nothing goes to this address; the row stays unbound (the inviter was told the same as always).
+      return { ...base, kind: "invited", userId: "", inviteLink: newLink("invite").url, delivered: false };
     case "create": {
       const ins = await svc.from("invite_claims").insert({ email, organization_id: room, created_by: actor.userId }).select("id").single();
       // Someone claimed this email first: it is an existing account (or another room's invite) now.
       if (ins.error?.code === "23505") lostRace();
       if (ins.error || !ins.data) fail("insert claim", ins.error?.message ?? "no row");
       const userId = await createUser(svc, req, email, (ins.data as { id: string }).id, true);
-      const { url, previous } = await issueOrRetry({ userId, room, actor, purpose: "invite" });
-      return finish(userId, "created", previous, url);
+      return bindAndIssue(userId, "created");
     }
     case "resume": {
       const userId = decision.step === "create_user" ? await createUser(svc, req, email, facts.claimId!, false) : facts.userId!;
-      const { url, previous } = await issueOrRetry({ userId, room, actor, purpose: "invite" });
-      return finish(userId, "resumed", previous, url);
-    }
-    case "takeover": {
-      const userId = facts.userId!;
-      if (facts.account.rooms.includes(room)) await assertActiveIfMember(svc, room, userId);
-      const { url, previous } = await issue(svc, { userId, room, actor, purpose: "invite" });
-      return finish(userId, "takeover", previous, url);
+      return bindAndIssue(userId, "resumed");
     }
     case "invitation": {
-      // Bound to the account found at this very address (an account found only through a claim whose
-      // email Auth no longer has is not this address's): the database binds or refuses again under its locks.
-      const bound = facts.userId && facts.authEmail === email ? facts.userId : null;
-      const id = await createInvitation(svc, {
-        organizationId: room,
-        email,
-        userId: bound,
-        by: actor.userId,
-        fullName: req.fullName,
-        title: req.title,
-        isOwner: req.isOwner,
-        moduleAccess: req.moduleAccess,
-        inviterName: req.inviterName ?? "",
-      });
-      const link = await issueInvitationLink(svc, { organizationId: room, id });
-      return { kind: "invited", memberId: id, userId: bound ?? "", inviteLink: link.url, delivered: link.delivered, voided: false, firstInvitedBy: null, otherRooms: [], existingMember: false };
+      // room_invitation_link binds the account at this very address under its locks, or sends nothing.
+      const link = await issueInvitationLink(svc, { organizationId: room, id: rowId });
+      const bound = facts.userId && facts.authEmail === email ? facts.userId : "";
+      return { ...base, kind: "invited", userId: link.delivered ? bound : "", inviteLink: link.url, delivered: link.delivered };
     }
   }
+}
+
+/**
+ * A fresh set-password link for pending row `rowId` of kind "new" (a new
+ * account not enrolled yet): invite_issue with purpose "relink", which finds
+ * the row under its locks and refuses a deactivated one (member_inactive).
+ */
+export async function relinkPendingNew(svc: Svc, input: { organizationId: string; userId: string; actor: RelinkActor }): Promise<RelinkOutcome> {
+  return relink(svc, input);
 }
 
 /**
@@ -333,9 +392,21 @@ export async function relink(svc: Svc, input: { organizationId: string; userId: 
   const room = input.organizationId;
   const member = await svc.from("organization_members").select("is_active").eq("organization_id", room).eq("user_id", input.userId).maybeSingle();
   if (member.error) fail("read member", member.error.message);
-  if (!member.data) throw new ActionError("not_found");
+  let active: boolean;
+  let pending = false;
+  if (member.data) active = (member.data as { is_active: boolean }).is_active;
+  else {
+    // 0026: a new account invited after the migration has no membership until it enrols, but its pending row.
+    const row = await svc.from("room_invitations").select("is_active").eq("organization_id", room).eq("user_id", input.userId).eq("kind", "new").eq("status", "pending").maybeSingle();
+    if (row.error) fail("read pending row", row.error.message);
+    if (!row.data) throw new ActionError("not_found");
+    active = (row.data as { is_active: boolean }).is_active;
+    pending = true;
+  }
   const facts = await readFacts(svc, { userId: input.userId });
-  const verdict = relinkDecision({ account: facts.account, room, actor: input.actor.kind, memberActive: (member.data as { is_active: boolean }).is_active });
+  // The pending row stands in the room where the membership will be: the decision reads it as one.
+  const account = pending ? { ...facts.account, rooms: [...facts.account.rooms, room] } : facts.account;
+  const verdict = relinkDecision({ account, room, actor: input.actor.kind, memberActive: active });
   if (!verdict.ok) throw new ActionError(verdict.code);
   const { url } = await issue(svc, { userId: input.userId, room, actor: input.actor, purpose: "relink" });
   return { kind: verdict.kind, inviteLink: url };
