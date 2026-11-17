@@ -25,8 +25,8 @@ export const RELEASES: readonly Release[] = [
     title: "TMS on your phone",
     items: [
       "Every screen now works on a phone: lists read as cards, forms and records open full screen.",
-      "A bar at the bottom of the phone screen opens your main sections, and Menu has the rest.",
-      "You can add TMS to the home screen of your phone: open Menu and choose Install app.",
+      "A bar at the bottom of the phone screen opens your main sections, and the menu has the rest.",
+      "You can add TMS to the home screen of your phone: open the menu and choose Install app.",
       "The live map fills the phone screen, with the list of loads and trucks in a sheet you can pull up.",
       "On a phone the planner opens on one day, with the whole week one tap away.",
       "Drivers and the office can take a photo of a document straight from the upload button.",
