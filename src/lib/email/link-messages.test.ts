@@ -6,8 +6,8 @@ const LINK = "https://tms.example/auth/callback?token_hash=AAAAAAAAAAAAAAAAAAAAA
 describe("buildLinkEmail", () => {
   it("invite: subject, the action, the link, its lifetime and the ignore line", () => {
     const m = buildLinkEmail({ kind: "invite", inviterName: "Ann Admin", roomName: "Demo Freight", link: LINK });
-    expect(m.subject).toBe("Ann Admin invited you to Demo Freight in TMS");
-    expect(m.text).toContain("Ann Admin invited you to Demo Freight in TMS.");
+    expect(m.subject).toBe("Ann Admin invited you to join Demo Freight on TMS");
+    expect(m.text).toContain("Ann Admin invited you to join Demo Freight on TMS.");
     expect(m.text).toContain(`Set your password: ${LINK}`);
     expect(m.text).toContain(LINK_LIFETIME_LINE);
     expect(m.text).toContain(IGNORE_LINE);
@@ -23,7 +23,7 @@ describe("buildLinkEmail", () => {
 
   it("reset: same shape, a new password", () => {
     const m = buildLinkEmail({ kind: "reset", inviterName: "Ann Admin", roomName: "Demo Freight", link: LINK });
-    expect(m.subject).toBe("Ann Admin reset your access to Demo Freight in TMS");
+    expect(m.subject).toBe("Ann Admin reset your access to Demo Freight on TMS");
     expect(m.text).toContain(`Set a new password: ${LINK}`);
     expect(m.html).toContain(">Set a new password</a>");
     expect(m.text).toContain(LINK_LIFETIME_LINE);
@@ -62,7 +62,7 @@ describe("buildLinkEmail", () => {
 
   it("one-line subject; a blank inviter name falls back", () => {
     const m = buildLinkEmail({ kind: "invite", inviterName: "  ", roomName: "Demo\r\nBcc: x@y.z", link: LINK });
-    expect(m.subject).toBe(`${FALLBACK_INVITER} invited you to Demo Bcc: x@y.z in TMS`);
+    expect(m.subject).toBe(`${FALLBACK_INVITER} invited you to join Demo Bcc: x@y.z on TMS`);
     expect(m.subject).not.toMatch(/[\r\n]/);
   });
 
@@ -91,8 +91,8 @@ describe("escapeHtml", () => {
 describe("buildLinkEmail: a room invitation of an existing account (migration 0026)", () => {
   it("names the room first and the inviter only after 'Invited by'; sign in to accept; nothing changes; the invite lifetime", () => {
     const m = buildLinkEmail({ kind: "join", inviterName: "Ann Admin", roomName: "North Freight", link: LINK });
-    expect(m.subject).toBe("You were invited to join North Freight in TMS");
-    expect(m.text.split("\n")[0]).toBe("You were invited to join North Freight in TMS.");
+    expect(m.subject).toBe("You were invited to join North Freight on TMS");
+    expect(m.text.split("\n")[0]).toBe("You were invited to join North Freight on TMS.");
     expect(m.text.split("\n")[1]).toBe("Invited by Ann Admin.");
     expect(m.text).toContain(JOIN_SIGN_IN_LINE);
     expect(JOIN_SIGN_IN_LINE).toMatch(/password and your other companies stay as they are/);
@@ -106,14 +106,26 @@ describe("buildLinkEmail: a room invitation of an existing account (migration 00
 
   it("escapes and flattens the names, falls back when they are empty, and never says more than the link", () => {
     const m = buildLinkEmail({ kind: "join", inviterName: "<b>Eve</b>\r\nBcc: x", roomName: "", link: LINK });
-    expect(m.subject).toBe("You were invited to join a company in TMS");
+    expect(m.subject).toBe("You were invited to join a company on TMS");
     expect(m.subject).not.toMatch(/[\r\n]/);
     expect(m.html).not.toContain("<b>Eve</b>");
     const n = buildLinkEmail({ kind: "join", inviterName: "", roomName: "North Freight", link: LINK });
     expect(n.text.split("\n")[1]).toBe(`Invited by ${FALLBACK_INVITER}.`);
     // A name that poses as the sender still reads as the inviter's, after "Invited by".
     const pose = buildLinkEmail({ kind: "join", inviterName: "North Freight security team", roomName: "North Freight", link: LINK });
-    expect(pose.text.split("\n")[0]).toBe("You were invited to join North Freight in TMS.");
+    expect(pose.text.split("\n")[0]).toBe("You were invited to join North Freight on TMS.");
     expect(pose.text.split("\n")[1]).toBe("Invited by North Freight security team.");
+  });
+
+  it("a room named like the product is not repeated: no \"TMS on TMS\"", () => {
+    for (const roomName of ["TMS", "tms", " T.M.S. "]) {
+      expect(buildLinkEmail({ kind: "invite", inviterName: "Ann Admin", roomName, link: LINK }).subject).toBe("Ann Admin invited you to join TMS");
+      expect(buildLinkEmail({ kind: "reset", inviterName: "Ann Admin", roomName, link: LINK }).subject).toBe("Ann Admin reset your access to TMS");
+      const join = buildLinkEmail({ kind: "join", inviterName: "Ann Admin", roomName, link: LINK });
+      expect(join.subject).toBe("You were invited to join TMS");
+      expect(join.text.split("\n")[0]).toBe("You were invited to join TMS.");
+    }
+    // A name that only contains the product's name keeps both.
+    expect(buildLinkEmail({ kind: "invite", inviterName: "Ann Admin", roomName: "TMS Freight", link: LINK }).subject).toBe("Ann Admin invited you to join TMS Freight on TMS");
   });
 });

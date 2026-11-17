@@ -637,7 +637,7 @@ test.describe("an address that already has an account", () => {
     await expect(person.getByRole("heading", { level: 1, name: "Continue to TMS" })).toBeVisible();
     await person.getByRole("button", { name: "Continue" }).click();
     await expect(person.getByRole("heading", { level: 1, name: "Join Demo Carrier" })).toBeVisible();
-    await expect(person.getByText("You were invited to join Demo Carrier in TMS.")).toBeVisible();
+    await expect(person.getByText("You were invited to join Demo Carrier on TMS.")).toBeVisible();
     await expect(person.getByText(`Invited by ${USERS.owner.name}`)).toBeVisible();
     await expect(person.getByRole("button", { name: "Decline" })).toBeVisible();
     await person.getByRole("button", { name: "Join Demo Carrier" }).click();

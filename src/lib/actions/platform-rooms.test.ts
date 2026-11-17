@@ -173,7 +173,7 @@ describe("createRoom", () => {
     const res = await createRoom(undefined, newRoom({ owner_email: "dana@example.com", owner_name: "Dana Kowal" }));
     expect(res).toMatchObject({ ownerMemberId: "m1", emailSent: true, emailTo: "dana@example.com" });
     expect(res.notice).toMatch(/invitation/);
-    expect((sendEmail.mock.calls[0][0] as { subject: string }).subject).toBe("You were invited to join South Haul in TMS");
+    expect((sendEmail.mock.calls[0][0] as { subject: string }).subject).toBe("You were invited to join South Haul on TMS");
     const member = audit.mock.calls.map((c) => c[0]).find((e) => e.action === "member.invited")!;
     expect(member.payload).toMatchObject({ outcome: "created", membership: "created" });
   });
@@ -195,7 +195,7 @@ describe("createRoom", () => {
     expect(res.inviteLink).toBeUndefined();
     expect(JSON.stringify(res)).not.toContain("token_hash");
     const msg = sendEmail.mock.calls[0][0] as { to: string; subject: string; text: string };
-    expect(msg).toMatchObject({ to: "dana@example.com", subject: "Pat Platform invited you to South Haul in TMS" });
+    expect(msg).toMatchObject({ to: "dana@example.com", subject: "Pat Platform invited you to join South Haul on TMS" });
     expect(msg.text).toContain(outcome.inviteLink);
     const member = audit.mock.calls.map((c) => c[0]).find((e) => e.action === "member.invited")!;
     expect(member.payload).not.toHaveProperty("email_sent");

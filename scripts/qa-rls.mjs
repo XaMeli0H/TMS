@@ -322,6 +322,38 @@ async function platformChecks(ctx) {
   await check("platform admin reads any member's profile", async () =>
     rows(await u.platform.db.from("profiles").select("id").in("id", [u.ownerA.id, u.ownerB.id]), 2));
   await check("anon reads nothing", async () => none(await a.from("profiles").select("id")));
+  // 0030: created_at and updated_at would tell a roommate that an invited person's account is older than
+  // their membership. No client reads them from the table; the person and a platform admin use profile_timestamps.
+  const stamps = async (id) => must(await s.from("profiles").select("created_at, updated_at").eq("id", id).single(), "read timestamps");
+  await check("member cannot read a roommate's created_at or updated_at", async () => {
+    denied(await u.memberA.db.from("profiles").select("created_at").eq("id", u.ownerA.id));
+    denied(await u.memberA.db.from("profiles").select("updated_at").eq("id", u.ownerA.id));
+    denied(await u.memberA.db.from("profiles").select("*").eq("id", u.ownerA.id));
+    denied(await u.memberA.db.from("profiles").select("id").order("created_at").eq("id", u.ownerA.id));
+  });
+  await check("member cannot filter on a roommate's created_at", async () =>
+    denied(await u.memberA.db.from("profiles").select("id").lt("created_at", "2100-01-01T00:00:00Z").eq("id", u.ownerA.id)));
+  await check("member still reads a roommate's name", async () => {
+    const p = must(await u.memberA.db.from("profiles").select("id, full_name").eq("id", u.ownerA.id).single(), "read roommate");
+    if (p.full_name !== "QA Owner A") throw new Error(JSON.stringify(p));
+  });
+  await check("profile_timestamps: no row for a roommate", async () =>
+    rows(await u.memberA.db.rpc("profile_timestamps", { p_user: u.ownerA.id }), 0));
+  await check("profile_timestamps: no row for another room's owner", async () =>
+    rows(await u.ownerB.db.rpc("profile_timestamps", { p_user: u.memberA.id }), 0));
+  await check("profile_timestamps: the person reads their own", async () => {
+    const res = await u.memberA.db.rpc("profile_timestamps", { p_user: u.memberA.id });
+    rows(res, 1);
+    const want = await stamps(u.memberA.id);
+    if (Date.parse(res.data[0].created_at) !== Date.parse(want.created_at) || Date.parse(res.data[0].updated_at) !== Date.parse(want.updated_at))
+      throw new Error(`${JSON.stringify(res.data[0])} vs ${JSON.stringify(want)}`);
+  });
+  await check("profile_timestamps: a platform admin reads anyone's", async () => {
+    const res = await u.platform.db.rpc("profile_timestamps", { p_user: u.ownerA.id });
+    rows(res, 1);
+    if (Date.parse(res.data[0].created_at) !== Date.parse((await stamps(u.ownerA.id)).created_at)) throw new Error(JSON.stringify(res.data[0]));
+  });
+  await check("profile_timestamps: anon is refused", async () => denied(await a.rpc("profile_timestamps", { p_user: u.memberA.id })));
 
   check = checker("platform_admins");
   await check("platform admin reads own row", async () => rows(await u.platform.db.from("platform_admins").select("user_id"), 1));

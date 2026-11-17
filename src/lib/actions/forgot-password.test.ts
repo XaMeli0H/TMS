@@ -45,7 +45,8 @@ vi.mock("@/lib/supabase/detached", () => ({ createDetachedClient: vi.fn() }));
 vi.mock("@/lib/auth/session", () => ({ getSessionContext: vi.fn() }));
 vi.mock("@/lib/auth/guards", () => ({ hasFreshLinkSession: vi.fn(), requireSession: vi.fn() }));
 
-import { continueFromLink, requestPasswordReset } from "./auth";
+import { reserveLoginAttempt } from "@/lib/platform/login-limit";
+import { continueFromLink, requestPasswordReset, signIn } from "./auth";
 
 const EMAIL = "dana.price@example.com";
 const TOKEN = "A".repeat(43);
@@ -127,6 +128,35 @@ describe("requestPasswordReset", () => {
     expect(res).toBe(FORGOT_UNAVAILABLE);
     expect(scheduled).toHaveLength(0);
     expect(handle).not.toHaveBeenCalled();
+  });
+});
+
+describe("the security check (Turnstile) comes first", () => {
+  beforeEach(() => {
+    vi.stubEnv("NEXT_PUBLIC_TURNSTILE_SITE_KEY", "site-key");
+    vi.stubEnv("TURNSTILE_SECRET_KEY", "secret-key");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ success: false, "error-codes": ["invalid-input-response"] }), { status: 200 })));
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it("Forgot password: refused before anything is scheduled", async () => {
+    await expect(requestPasswordReset(undefined, form({ email: EMAIL, "cf-turnstile-response": "tok" }))).rejects.toMatchObject({ code: "captcha_failed" });
+    expect(scheduled).toHaveLength(0);
+  });
+
+  it("sign-in: refused before the limiter or Auth is asked", async () => {
+    await expect(signIn(undefined, form({ email: EMAIL, password: "x".repeat(12) }))).rejects.toMatchObject({ code: "captcha_failed" });
+    expect(reserveLoginAttempt).not.toHaveBeenCalled();
+  });
+
+  it("Cloudflare unreachable: the request goes on as without the check", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("fetch failed"))));
+    expect(await requestPasswordReset(undefined, form({ email: EMAIL, "cf-turnstile-response": "tok" }))).toBe(FORGOT_SENT);
+    expect(scheduled).toHaveLength(1);
+    expect(logs.join("\n")).toContain("captcha_unreachable");
   });
 });
 

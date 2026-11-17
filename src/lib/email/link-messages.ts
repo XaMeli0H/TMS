@@ -6,6 +6,7 @@
 // interpolated value is escaped in the HTML part; the link goes in as the
 // invite flow made it (only HTML-escaped inside the attribute and the text).
 import { LINK_MAX_AGE_S, SELF_RESET_MAX_AGE_S } from "@/lib/team/link-timing";
+import { roomOnProduct } from "@/lib/team/room-phrase";
 
 export type LinkEmailKind = "invite" | "reset" | "join" | "self_reset";
 
@@ -47,16 +48,22 @@ function oneLine(s: string): string {
 function leadOf(input: LinkEmailInput): string {
   if (input.kind === "self_reset") return SELF_RESET_LEAD;
   const inviter = oneLine(input.inviterName) || FALLBACK_INVITER;
-  const room = oneLine(input.roomName) || "your company";
+  // "<Room> on TMS", or "TMS" alone for a room named like the product (no "TMS on TMS").
+  const room = roomOnProduct(oneLine(input.roomName) || "your company");
   // A room invitation names the room first; the inviter, whose name anyone may type into a profile, only after "Invited by".
-  if (input.kind === "join") return `You were invited to join ${oneLine(input.roomName) || "a company"} in TMS`;
-  return input.kind === "invite" ? `${inviter} invited you to ${room} in TMS` : `${inviter} reset your access to ${room} in TMS`;
+  if (input.kind === "join") return joinLead(input.roomName);
+  return input.kind === "invite" ? `${inviter} invited you to join ${room}` : `${inviter} reset your access to ${room}`;
+}
+
+/** A room invitation's lead and subject: the room, never the inviter. */
+function joinLead(roomName: string): string {
+  return `You were invited to join ${roomOnProduct(oneLine(roomName) || "a company")}`;
 }
 
 /** The subject: the lead, except for a room invitation (which names the room, not the inviter) and a self-service reset. */
 function subjectOf(input: LinkEmailInput, lead: string): string {
   if (input.kind === "self_reset") return "Set a new password for TMS";
-  if (input.kind === "join") return `You were invited to join ${oneLine(input.roomName) || "a company"} in TMS`;
+  if (input.kind === "join") return joinLead(input.roomName);
   return lead;
 }
 

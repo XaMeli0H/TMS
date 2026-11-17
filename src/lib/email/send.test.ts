@@ -8,7 +8,7 @@ const KEY = "re_test_SECRET_key_123";
 const LINK = "https://tms.example/auth/callback?token_hash=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&type=invite";
 const TO = "dana.price@example.com";
 const env = { RESEND_API_KEY: KEY, EMAIL_FROM: "TMS <noreply@tms.example>" };
-const msg: EmailMessage = { to: TO, subject: "Ann invited you to Demo Freight in TMS", text: `Set your password: ${LINK}`, html: `<a href="${LINK}">Set your password</a>` };
+const msg: EmailMessage = { to: TO, subject: "Ann invited you to join Demo Freight on TMS", text: `Set your password: ${LINK}`, html: `<a href="${LINK}">Set your password</a>` };
 
 let logs: string[] = [];
 beforeEach(() => {

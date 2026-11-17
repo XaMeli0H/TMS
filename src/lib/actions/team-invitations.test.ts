@@ -149,8 +149,8 @@ describe("inviteMember: a new account and an existing one look the same to the r
     expect(silent.audit).toEqual(created.audit);
     expect(created.audit).not.toHaveProperty("user_id");
     // Behind the same answer: a set-password email, a join email, and nothing.
-    expect(created.sent).toEqual(["Ann Admin invited you to Demo Freight in TMS"]);
-    expect(invited.sent).toEqual(["You were invited to join Demo Freight in TMS"]);
+    expect(created.sent).toEqual(["Ann Admin invited you to join Demo Freight on TMS"]);
+    expect(invited.sent).toEqual(["You were invited to join Demo Freight on TMS"]);
     expect(silent.sent).toEqual([]);
   });
 
@@ -288,7 +288,7 @@ describe("New invite link on either kind of row", () => {
     expect(invited).toEqual(member);
     expect(lastAudit().payload).toEqual(memberAudit);
     expect(lastAudit().payload).toEqual({ outcome: "relinked", credentials_voided: true });
-    expect((sendEmail.mock.calls.at(-1)?.[0] as { to: string; subject: string })).toMatchObject({ to: "lee@example.com", subject: "You were invited to join Demo Freight in TMS" });
+    expect((sendEmail.mock.calls.at(-1)?.[0] as { to: string; subject: string })).toMatchObject({ to: "lee@example.com", subject: "You were invited to join Demo Freight on TMS" });
   });
 
   it("not delivered: nothing sent, the same answer", async () => {

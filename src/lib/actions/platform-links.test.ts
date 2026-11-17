@@ -66,7 +66,7 @@ describe("platformResendLink", () => {
     expect(issueLinkForMember).toHaveBeenCalledWith({ organizationId: ROOM, userId: "u-target", actor: { kind: "platform", userId: "p1" } });
     expect(res).toEqual({ emailSent: true, emailTo: "dana@example.com" });
     const msg = sendEmail.mock.calls[0][0] as { to: string; subject: string };
-    expect(msg).toMatchObject({ to: "dana@example.com", subject: "Pat Platform invited you to South Haul in TMS" });
+    expect(msg).toMatchObject({ to: "dana@example.com", subject: "Pat Platform invited you to join South Haul on TMS" });
     expect(lastAudit()).toMatchObject({ organizationId: ROOM, action: "member.link_issued", payload: { outcome: expect.any(String) } });
     expect(JSON.stringify(audit.mock.calls)).not.toContain("token_hash");
     expect(JSON.stringify(audit.mock.calls)).not.toContain("dana@example.com");
@@ -133,7 +133,7 @@ describe("a room invitation's row (migration 0026)", () => {
     expect(issueLinkForRow).toHaveBeenCalledWith(expect.objectContaining({ actor: { kind: "platform", userId: "p1" } }));
     expect(issueLinkForMember).not.toHaveBeenCalled();
     expect(res).toEqual({ emailSent: true, emailTo: "lee@example.com" });
-    expect((sendEmail.mock.calls[0][0] as { subject: string }).subject).toBe("You were invited to join South Haul in TMS");
+    expect((sendEmail.mock.calls[0][0] as { subject: string }).subject).toBe("You were invited to join South Haul on TMS");
     expect(lastAudit().payload).toEqual({ outcome: "relinked", credentials_voided: true });
   });
 
@@ -161,6 +161,6 @@ describe("a new account's pending row (H1)", () => {
     expect(issueLinkForRow).toHaveBeenCalledWith(expect.objectContaining({ row: expect.objectContaining({ kind: "new" }) }));
     expect(touchRoomInvitation).toHaveBeenCalled();
     expect(res).toEqual({ emailSent: true, emailTo: "new@example.com" });
-    expect((sendEmail.mock.calls[0][0] as { subject: string }).subject).toBe("Pat Platform invited you to South Haul in TMS");
+    expect((sendEmail.mock.calls[0][0] as { subject: string }).subject).toBe("Pat Platform invited you to join South Haul on TMS");
   });
 });

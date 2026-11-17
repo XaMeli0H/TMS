@@ -13,6 +13,7 @@
 // not the account's own any more, too many open invitations), the inviter is
 // told exactly the same, and nothing goes out.
 import type { EmailOutcome } from "./email-note";
+import { roomOnProduct } from "./room-phrase";
 
 /**
  * Open invitation links one account may have at a time, across all rooms. A
@@ -182,7 +183,7 @@ export const LINK_PAGE = { title: "Continue to TMS", body: "Press Continue to go
  */
 export const JOIN_TEXT = {
   title: (room: string) => `Join ${room}`,
-  lead: (room: string) => `You were invited to join ${room} in TMS.`,
+  lead: (room: string) => `You were invited to join ${roomOnProduct(room)}.`,
   invitedBy: (inviter: string) => `Invited by ${inviter}`,
   keeps: "Joining adds this company to your account. Your password and your other companies stay as they are.",
   join: (room: string) => `Join ${room}`,

@@ -1,6 +1,6 @@
 import { ActionError } from "@/lib/actions/action-error";
 import type { FormState } from "@/lib/masterdata/form";
-import { FORM_STATE_REFUSAL, GUARD_REFUSALS, isGuardRefusal, numberedRefusal, withGuardRefusal } from "./refusal";
+import { FORM_STATE_REFUSAL, GUARD_REFUSALS, isGuardRefusal, numberedRefusal, withGuardRefusal, withThrownCodes } from "./refusal";
 
 function form(entries: Record<string, string>): FormData {
   const f = new FormData();
@@ -104,5 +104,34 @@ describe("numberedRefusal (forms with controlled inputs and numbered results)", 
     };
     await expect(withGuardRefusal(thrower, numberedRefusal<S>())(undefined, form({}))).resolves.toEqual({ error: "forbidden", round: 1 });
     await expect(withGuardRefusal(thrower, numberedRefusal<S>((c) => `sentence for ${c}`))({ round: 4 }, form({}))).resolves.toEqual({ error: "sentence for forbidden", round: 5 });
+  });
+});
+
+describe("withThrownCodes", () => {
+  type S = { error?: string } | undefined;
+  const toState = (code: string): S => ({ error: `sentence for ${code}` });
+
+  it("turns a listed code into the form's state, in development and in production", async () => {
+    const dev = async (): Promise<S> => {
+      throw new ActionError("captcha_failed");
+    };
+    const prod = async (): Promise<S> => {
+      throw production("captcha_failed");
+    };
+    await expect(withThrownCodes(dev, ["captcha_failed"], toState)(undefined, form({}))).resolves.toEqual({ error: "sentence for captcha_failed" });
+    await expect(withThrownCodes(prod, ["captcha_failed"], toState)(undefined, form({}))).resolves.toEqual({ error: "sentence for captcha_failed" });
+  });
+
+  it("passes answers through and rethrows anything else (a guard refusal, Next's redirect)", async () => {
+    await expect(withThrownCodes(async (): Promise<S> => ({ error: "x" }), ["captcha_failed"], toState)(undefined, form({}))).resolves.toEqual({ error: "x" });
+    const guard = async (): Promise<S> => {
+      throw new ActionError("forbidden");
+    };
+    await expect(withThrownCodes(guard, ["captcha_failed"], toState)(undefined, form({}))).rejects.toThrow("forbidden");
+    const redirect = Object.assign(new Error("NEXT_REDIRECT"), { digest: "NEXT_REDIRECT;replace;/;307;" });
+    const redirects = async (): Promise<S> => {
+      throw redirect;
+    };
+    await expect(withThrownCodes(redirects, ["captcha_failed"], toState)(undefined, form({}))).rejects.toBe(redirect);
   });
 });

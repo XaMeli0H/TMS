@@ -65,3 +65,23 @@ export const FORM_STATE_REFUSAL: RefusalOptions<FormState> = {
 export function numberedRefusal<S extends { error?: string; round: number } | undefined>(text: (code: GuardRefusal) => string = (code) => code): RefusalOptions<S> {
   return { refused: (code, _form, prev) => ({ error: text(code), round: (prev?.round ?? 0) + 1 }) as S };
 }
+
+/**
+ * `action`, with a thrown error whose code is one of `codes` turned into
+ * `toState(code, ...)`; any other throw (a guard refusal for useFormAction to
+ * handle, Next's redirect) goes on unchanged. For a public form whose action
+ * refuses with its own code before any session exists (captcha_failed on
+ * sign-in and "Forgot password"): the form shows the sentence and keeps what
+ * was typed.
+ */
+export function withThrownCodes<S, P = FormData>(action: (prev: S, payload: P) => Promise<S>, codes: readonly string[], toState: (code: string, payload: P, prev: S) => S) {
+  return async (prev: S, payload: P): Promise<S> => {
+    try {
+      return await action(prev, payload);
+    } catch (e) {
+      const code = errorCode(e);
+      if (codes.includes(code)) return toState(code, payload, prev);
+      throw e;
+    }
+  };
+}

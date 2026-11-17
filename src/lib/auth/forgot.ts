@@ -13,7 +13,8 @@ export const FORGOT_SENT_TEXT = "If an account with that address exists, we sent
 /** Shown instead of the form when email is not set up (local development, the e2e suite): nothing can be sent. */
 export const FORGOT_ADMIN_TEXT = "Access is reset by an administrator. Ask your company's administrator for a new sign-in link.";
 
-export type ForgotState = { status: "sent" } | { status: "unavailable" } | { status: "invalid"; error: string } | undefined;
+/** `invalid`: the address (shown under the field); `refused`: the request itself (the security check, a refusal), shown above it. */
+export type ForgotState = { status: "sent" } | { status: "unavailable" } | { status: "invalid"; error: string } | { status: "refused"; error: string } | undefined;
 
 /** The same object for every branch: the browser can tell nothing from it. */
 export const FORGOT_SENT: ForgotState = Object.freeze({ status: "sent" as const });

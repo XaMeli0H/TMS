@@ -4,6 +4,7 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { after } from "next/server";
 import { ActionError } from "@/lib/actions/action-error";
+import { assertCaptcha } from "@/lib/captcha/check";
 import { COOKIE } from "@/lib/auth/cookies";
 import { homePath } from "@/lib/auth/home";
 import { FORGOT_SENT, FORGOT_UNAVAILABLE, type ForgotState } from "@/lib/auth/forgot";
@@ -65,6 +66,8 @@ async function endLocalSession(): Promise<void> {
 }
 
 export async function signIn(_prev: FormState, form: FormData): Promise<{ error?: string }> {
+  // Turnstile first, before the limiter or Auth sees anything (off unless both keys are set; src/lib/captcha).
+  await assertCaptcha(form, await headers());
   const email = field(form, "email").trim();
   const password = field(form, "password");
   const next = safeNextPath(field(form, "next"), "/");
@@ -129,6 +132,8 @@ export async function signIn(_prev: FormState, form: FormData): Promise<{ error?
  */
 export async function requestPasswordReset(_prev: ForgotState, form: FormData): Promise<ForgotState> {
   if (!emailConfigured()) return FORGOT_UNAVAILABLE;
+  // Turnstile before the address is even read (off unless both keys are set; src/lib/captcha).
+  await assertCaptcha(form, await headers());
   const email = normalizeEmail(field(form, "email"));
   if (!isValidEmail(email)) return { status: "invalid", error: errorMessage("invalid_email") };
   const ip = clientIp(await headers());
