@@ -1322,6 +1322,8 @@ async function roomInvitationsCase(ctx) {
       ["room_invitation_delivery", { p_user_id: u.ownerB.id, p_email: ownerBEmail, p_org: A }],
       ["room_live_owner_count", { p_org: A, p_except_member: null, p_except_invitation: null }],
       ["room_invitation_bind_new", { p_org: A, p_id: pending.data, p_user_id: u.ownerB.id }],
+      ["room_invitation_touch", { p_org: A, p_id: pending.data, p_by: u.ownerA.id }],
+      ["invite_link_grant_holds", { p_link_hash: hash }],
     ];
     for (const [who, db] of [["member", u.memberA.db], ["owner of the inviting room", u.ownerA.db], ["the invited person", u.ownerB.db], ["platform admin", u.platform.db], ["anon", anon]]) {
       await check(`${who} cannot read ${T} or its link hashes`, async () => {
@@ -1509,7 +1511,8 @@ async function roomInvitationsCase(ctx) {
       const m = await svc.from("organization_members").select("id, updated_at").eq("organization_id", R).eq("user_id", owner.id).single();
       ok(m);
       denied(await svc.from("organization_members").update({ is_active: false }).eq("id", m.data.id), ["23514"]);
-      // A new request for one of them makes it count again, as for any row.
+      // A new request for one of them makes it count again, as for any row (the server touches the row first, whatever comes after).
+      ok(await svc.rpc("room_invitation_touch", { p_org: R, p_id: nb.data, p_by: u.platform.id }));
       equals(await link(svc, R, nb.data, newHash()), "suppressed");
       if ((await count()) !== 2) throw new Error(`after a new request: ${await count()} live owners, expected 2`);
     });
@@ -1683,10 +1686,50 @@ async function inviteIndistinguishableCase(ctx) {
       const shape = (x) => JSON.stringify({ status: x.status, is_active: x.is_active, is_owner: x.is_owner, title: x.title, module_access: x.module_access, decided_at: x.decided_at, versioned: x.updated_at === x.created_at, requested: x.link_requested_at !== null });
       if (r.data.length !== 2 || shape(r.data[0]) !== shape(r.data[1])) throw new Error(JSON.stringify(r.data));
     });
+    await check("deactivating either row answers the same (link_voided) and still shows the room nothing", async () => {
+      const before2 = await snapshot();
+      const answers = [];
+      for (const id of [newRow, exRow]) {
+        const v = await svc.from("room_invitations").select("updated_at").eq("id", id).single();
+        ok(v);
+        const r = await svc.rpc("room_invitation_update", { p_org: A, p_id: id, p_expected_updated_at: v.data.updated_at, p_by: u.ownerA.id, p_is_owner: false, p_is_active: false, p_title: "Dispatcher", p_module_access: { loads: "view" } });
+        ok(r);
+        answers.push(r.data[0].link_voided);
+      }
+      if (JSON.stringify(answers) !== JSON.stringify([true, true])) throw new Error(`link_voided ${JSON.stringify(answers)}`);
+      if ((await snapshot()) !== before2) throw new Error("a deactivation showed the room something");
+    });
     await check("the room's own admins cannot read either pending row, nor tell them apart through the owner count", async () => {
       for (const [, x] of viewers) denied(await x.db.from("room_invitations").select("id").in("id", [newRow, exRow]));
-      const n = await svc.rpc("room_live_owner_count", { p_org: A, p_except_member: null, p_except_invitation: null });
-      ok(n);
+      const count = async () => {
+        const r = await svc.rpc("room_live_owner_count", { p_org: A, p_except_member: null, p_except_invitation: null });
+        ok(r);
+        return r.data;
+      };
+      // Neither non-owner row counted; then an owner row of each kind counts exactly one, the same.
+      const base = await count();
+      const members = await svc.from("organization_members").select("id", { count: "exact", head: true }).eq("organization_id", A).eq("is_owner", true).eq("is_active", true);
+      if (base !== members.count) throw new Error(`non-owner rows changed the owner count: ${base} vs ${members.count} owner members`);
+      const ownerNew = `${run}-owner-new@example.test`;
+      const r1 = await svc.rpc("room_invitation_create", { p_org: A, p_email: ownerNew, p_user_id: null, p_by: u.ownerA.id, p_full_name: "Owner New", p_title: null, p_is_owner: true, p_module_access: {}, p_inviter_name: "" });
+      ok(r1);
+      rows.push(r1.data);
+      ok(await svc.from("invite_claims").insert({ email: ownerNew, organization_id: A, created_by: u.ownerA.id }));
+      const made = await svc.auth.admin.createUser({ email: ownerNew, email_confirm: false });
+      if (made.error) throw new Error(made.error.message);
+      users.push(made.data.user.id);
+      ok(await svc.rpc("room_invitation_bind_new", { p_org: A, p_id: r1.data, p_user_id: made.data.user.id }));
+      ok(await svc.rpc("invite_issue", { p_user_id: made.data.user.id, p_org: A, p_by: u.ownerA.id, p_actor: "room_admin", p_purpose: "invite", p_link_hash: sha(randomBytes(32).toString("base64url")) }));
+      const afterNew = await count();
+      const exOwner = await svc.auth.admin.createUser({ email: `${run}-owner-ex@example.test`, password: `${run}-pw-${randomUUID()}`, email_confirm: true });
+      if (exOwner.error) throw new Error(exOwner.error.message);
+      users.push(exOwner.data.user.id);
+      const r2 = await svc.rpc("room_invitation_create", { p_org: A, p_email: `${run}-owner-ex@example.test`, p_user_id: null, p_by: u.ownerA.id, p_full_name: "Owner Existing", p_title: null, p_is_owner: true, p_module_access: {}, p_inviter_name: "" });
+      ok(r2);
+      rows.push(r2.data);
+      equals(await svc.rpc("room_invitation_link", { p_org: A, p_id: r2.data, p_link_hash: sha(randomBytes(32).toString("base64url")), p_max_age_s: MAX_AGE, p_open_cap: 20, p_daily_cap: 3 }), "issued");
+      const afterExisting = await count();
+      if (afterNew !== base + 1 || afterExisting !== afterNew + 1) throw new Error(`owner counts ${base} → ${afterNew} (new) → ${afterExisting} (existing): not one each`);
     });
     await check("neither pending person is a member of the room", async () => {
       const own = await svc.from("organization_members").select("organization_id").in("user_id", [newUser, exUser]);

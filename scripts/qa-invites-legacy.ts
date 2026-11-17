@@ -167,6 +167,7 @@ async function verify() {
   assert(hasRoomInvitations(), "0026 is not applied: run `node scripts/supabase.mjs migration up --local` first");
   const st = JSON.parse(readFileSync(STATE, "utf8")) as State;
   const room = st.room;
+  const lateIds: string[] = [];
 
   await check("0026 left the old rows alone: memberships, claims, links; no pending rows were made for them", async () => {
     for (const p of [st.walker, st.relinked, st.deactivated, st.pendingOwner]) {
@@ -237,9 +238,28 @@ async function verify() {
     assert(rows.length >= 3, `reads ${rows.length} members`);
   });
 
+  await check("the old app against the new schema (the minute between the migration and the deploy): an invite made the old way after 0026 walks to the end", async () => {
+    const late = await oldInvite(room, st.admin, `qa-legacy-${st.run}-late@example.test`, false);
+    lateIds.push(late.userId);
+    const rows = must(await svc.from("room_invitations").select("id").eq("organization_id", room), "rows") as unknown[];
+    assert(rows.length === 0, "the old flow made a pending row");
+    const r = await walk(late.token, `${st.password}-late`);
+    assert(r.result === "enrolled", `walk ${r.result}`);
+    const m = await memberOf(room, late.userId);
+    assert(m.length === 1 && m[0].id === late.memberId && m[0].is_active, "membership changed");
+    // The old app's relink and deactivation of such a member, through the replaced invite_issue and member_deactivate.
+    const late2 = await oldInvite(room, st.admin, `qa-legacy-${st.run}-late2@example.test`, false);
+    lateIds.push(late2.userId);
+    const out = await relink(svc, { organizationId: room, userId: late2.userId, actor: { kind: "room_admin", userId: st.admin } });
+    assert((await prepareLink(svc, late2.token)).status === "invalid", "the old link survived the relink");
+    const m0 = must(await svc.from("organization_members").select("updated_at").eq("id", late2.memberId).single(), "m") as { updated_at: string };
+    assert((await deactivate(svc, { organizationId: room, memberId: late2.memberId, expectedUpdatedAt: m0.updated_at, actorId: st.admin })).linkVoided, "no link voided");
+    assert((await prepareLink(svc, new URL(out.inviteLink).searchParams.get("token_hash")!)).status === "invalid", "the relinked link survived the deactivation");
+  });
+
   // Clean up the throwaway room and accounts.
   must(await svc.from("organizations").delete().eq("id", room), "delete room");
-  for (const id of [st.admin, st.owner, st.walker.userId, st.relinked.userId, st.deactivated.userId, st.pendingOwner.userId, st.enrolled.userId]) await svc.auth.admin.deleteUser(id);
+  for (const id of [st.admin, st.owner, st.walker.userId, st.relinked.userId, st.deactivated.userId, st.pendingOwner.userId, st.enrolled.userId, ...lateIds]) await svc.auth.admin.deleteUser(id);
   writeFileSync(STATE, "{}");
 }
 

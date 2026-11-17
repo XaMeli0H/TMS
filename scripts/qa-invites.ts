@@ -17,8 +17,19 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { isFreshLinkSession } from "@/lib/auth/link-session";
-import { acceptInvitation, declineInvitation, invitationByLink, issueInvitationLink, updateInvitation } from "@/lib/platform/invitation-core";
-import { bindSession, deactivate, enroll, enrollCheck, finishLink, invite, prepareLink, relink, type InviteRequest } from "@/lib/platform/invite-core";
+import {
+  acceptInvitation,
+  bindNewInvitation,
+  declineInvitation,
+  getInvitation,
+  invitationByLink,
+  issueInvitationLink,
+  linkGrantHolds,
+  touchInvitation,
+  updateInvitation,
+} from "@/lib/platform/invitation-core";
+import { bindSession, deactivate, enroll, enrollCheck, finishLink, invite, issueRowLink, prepareLink, relink, startInvite, type InviteRequest } from "@/lib/platform/invite-core";
+import { memberActiveAuditPayload } from "@/lib/team/invite-notice";
 import { LINK_DELTA_S } from "@/lib/team/link-timing";
 import { publishedPort, resolveStack, stackMismatch } from "./lib/local-stack";
 
@@ -1045,7 +1056,7 @@ async function main() {
       assert(after?.link_hash !== null && after?.link_hash === before?.link_hash, "the target's link was voided");
       await continueWithLink(res.inviteLink);
     });
-    await check(`[${shape}] deactivation reports a voided link only when a link or a bound session existed (not after a bare finish)`, async () => {
+    await check(`[${shape}] deactivation after a bare finish: legacy reports no voided link (as before 0026); a pending row reports one, as for every deactivation`, async () => {
       const res = await invitedAs(shape, `deact-m1-${shape}`);
       const token = tokenOf(res.inviteLink);
       await age(token, "link_issued_at", LINK_DELTA_S + 1);
@@ -1054,7 +1065,9 @@ async function main() {
       const f = must(await svc.rpc("invite_finish", { p_link_hash: sha(token), p_min_age_s: LINK_DELTA_S, p_max_age_s: 7 * 24 * 3600 }), "finish") as { status: string }[];
       assert(f[0]?.status === "ok", `finish ${f[0]?.status}`);
       const out = await deactivateRow(shape, res.userId, memberOfA);
-      assert(!out.linkVoided, "reported a voided link although none was outstanding or bound");
+      // A member invited before 0026 keeps its exact old record (no link was outstanding: none reported).
+      // A pending row reports one for every deactivation, so the room's audit cannot read hidden state (round 3, H1).
+      assert(out.linkVoided === (shape === "pending"), `linkVoided ${out.linkVoided} for ${shape}`);
       assert(await bannedNow(res.userId), "not locked");
     });
     await check(`[${shape}] deactivation takes the user row before the ${shape === "legacy" ? "membership" : "pending row"} (the invite lock order): it waits on a held user row with the row still free`, async () => {
@@ -1204,7 +1217,7 @@ async function main() {
       console.log(`  race outcomes (${shape}): ${JSON.stringify(outcomes)}`);
     });
     // The other end of the window: the password set on the bound session against the deactivation.
-    await check(`[${shape}] race, 20 rounds: deactivation against set-password on the bound session — enrolled before it (then a member, deactivated or not), or refused; never enrolled after it`, async () => {
+    await check(`[${shape}] race, 20 rounds: deactivation against set-password on the bound session — refused before (never a member), or enrolled and then deactivated; never an active member`, async () => {
       const outcomes: Record<string, number> = { enrolled: 0, refused: 0 };
       for (let round = 0; round < 20; round++) {
         const res = await invitedAs(shape, `deact-enrol-race-${shape}-${round}`);
@@ -1228,8 +1241,11 @@ async function main() {
         if (enrolled === "enrolled") {
           outcomes.enrolled++;
           assert(c?.enrolled_at !== null, "reported enrolled, claim is not");
-          // Enrolled first: a member now. A pending row's deactivation that came after found it accepted (not_found) or was earlier.
-          if (shape === "pending") assert(deact === "done" || deact === "not_found" || deact === "stale_record", `deactivation answered ${deact}`);
+          // Enrolled first, so the deactivation came after (it would have locked the account out before): it must
+          // have been applied to the membership, under the same locks (review round 3, M1). Never not_found.
+          assert(deact === "done", `deactivation answered ${deact}`);
+          const m = await memberRow(A, res.userId);
+          assert(!m.is_active, "the deactivation was lost: the person is an active member");
         } else {
           outcomes.refused++;
           assert(c?.enrolled_at === null, "enrolled although refused");
@@ -1241,6 +1257,190 @@ async function main() {
       console.log(`  enrol race outcomes (${shape}): ${JSON.stringify(outcomes)}`);
     });
   }
+
+  // ── Review round 3 ────────────────────────────────────────────────────────
+  /** The pending row of `e` in `room`, by address (any kind, any state). */
+  const rowByEmail = async (room: string, e: string) =>
+    must(await svc.from("room_invitations").select("id, updated_at, is_active, is_owner, title, module_access, status, kind, user_id").eq("organization_id", room).eq("email", e.toLowerCase()).single(), "row") as PendingRow & { user_id: string | null };
+  const codeOf = async (p: Promise<unknown>) => {
+    try {
+      await p;
+      return "ok";
+    } catch (e) {
+      return (e as { code?: string }).code ?? "thrown";
+    }
+  };
+
+  // M1: an edit or a deactivation that waited while the person finished is applied to the membership with the same id.
+  await check("M1: an edit and a deactivation made on the pending row's version after the person finished are applied to the membership, never not_found", async () => {
+    const res = await inviteNoted(req(A, email("m1-late"), roomAdminA));
+    const row = (await pendingRowOf(A, res.userId))!;
+    assert((await setPasswordOnPage(await continueWithLink(res.inviteLink), PASSWORD)) === "enrolled", "enrol");
+    const edited = await updateInvitation(svc, { organizationId: A, id: row.id, expectedUpdatedAt: row.updated_at, actorId: memberOfA, next: { is_owner: false, is_active: true, title: "Edited late", module_access: { loads: "edit" } } });
+    assert(!edited.linkVoided, "an edit reported a voided link");
+    let m = must(await svc.from("organization_members").select("id, title, module_access, is_active, updated_at").eq("organization_id", A).eq("user_id", res.userId).single(), "m") as { id: string; title: string; module_access: Record<string, string>; is_active: boolean; updated_at: string };
+    assert(m.id === row.id && m.title === "Edited late" && m.module_access.loads === "edit", `edit lost: ${JSON.stringify(m)}`);
+    const off = await updateInvitation(svc, { organizationId: A, id: row.id, expectedUpdatedAt: row.updated_at, actorId: memberOfA, next: { is_owner: false, is_active: false, title: "Edited late", module_access: { loads: "edit" } } });
+    assert(off.linkVoided, "the late deactivation is not reported like any other");
+    m = must(await svc.from("organization_members").select("id, title, module_access, is_active, updated_at").eq("organization_id", A).eq("user_id", res.userId).single(), "m") as typeof m;
+    assert(!m.is_active, "the late deactivation was lost");
+    // The same for an existing account that pressed Join.
+    const id = await established("m1-joiner");
+    const inv = await inviteNoted(req(A, email("m1-joiner"), roomAdminA));
+    const r2 = await rowByEmail(A, email("m1-joiner"));
+    assert((await acceptInvitation(svc, tokenOf(inv.inviteLink), id)).status === "joined", "join");
+    await updateInvitation(svc, { organizationId: A, id: r2.id, expectedUpdatedAt: r2.updated_at, actorId: memberOfA, next: { is_owner: false, is_active: false, title: null, module_access: { loads: "view" } } });
+    assert(!(await memberRow(A, id)).is_active, "the late deactivation of a joined account was lost");
+  });
+
+  // M2: a row whose link was never issued (the process died between binding and issuing) is recovered by New invite link.
+  await check("M2: a new account's row bound but never issued (a failure between bind and issue): New invite link resumes it and the link walks to the end", async () => {
+    const e = email("m2-stuck");
+    const r = req(A, e, roomAdminA);
+    const rowId = await startInvite(svc, r);
+    const claim = must(await svc.from("invite_claims").insert({ email: e, organization_id: A, created_by: memberOfA }).select("id").single(), "claim") as { id: string };
+    void claim;
+    const made = await svc.auth.admin.createUser({ email: e, email_confirm: false, user_metadata: { full_name: "QA Person" } });
+    assert(!made.error && made.data.user, "user");
+    await bindNewInvitation(svc, { organizationId: A, id: rowId, userId: made.data.user!.id });
+    // ... and invite_issue never ran: the claim is unbound, nothing was sent.
+    await touchInvitation(svc, { organizationId: A, id: rowId, by: memberOfA });
+    const row = (await getInvitation(svc, A, rowId))!;
+    const issued = await issueRowLink(svc, { row, actor: roomAdminA, inviterName: "QA Admin" });
+    assert(issued.delivered && issued.emailKind === "invite", `relink: ${JSON.stringify({ ...issued, url: undefined })}`);
+    emitted.push({ outcome: "m2", token: tokenOf(issued.url) });
+    assert((await setPasswordOnPage(await continueWithLink(issued.url), PASSWORD)) === "enrolled", "the resumed link does not enrol");
+    assert((await memberRow(A, made.data.user!.id)).id === rowId, "no membership with the row's id");
+  });
+  await check("M2: a row skipped at enrolment (its room archived then) is recovered by New invite link: an invitation the account can join", async () => {
+    const E = (must(await svc.from("organizations").insert({ name: `${PREFIX} ${RUN} E` }).select("id").single(), "room E") as { id: string }).id;
+    const adminE = await established("m2-admin-e");
+    must(await svc.from("organization_members").insert({ organization_id: E, user_id: adminE, is_owner: true, module_access: {} }), "owner of E");
+    const e = email("m2-skipped");
+    const res = await inviteNoted(req(E, e, { kind: "room_admin", userId: adminE }));
+    must(await svc.from("organizations").update({ archived_at: new Date().toISOString() }).eq("id", E), "archive E");
+    assert((await setPasswordOnPage(await continueWithLink(res.inviteLink), PASSWORD)) === "enrolled", "enrol");
+    assert((await roomsOf(res.userId)).length === 0, "a membership in an archived room");
+    must(await svc.from("organizations").update({ archived_at: null }).eq("id", E), "restore E");
+    const row = (await getInvitation(svc, E, res.memberId))!;
+    assert(row.kind === "new", "the skipped row is not pending");
+    await touchInvitation(svc, { organizationId: E, id: row.id, by: adminE });
+    const issued = await issueRowLink(svc, { row, actor: { kind: "room_admin", userId: adminE }, inviterName: "QA Admin" });
+    assert(issued.delivered && issued.emailKind === "join", `relink: ${JSON.stringify({ ...issued, url: undefined })}`);
+    emitted.push({ outcome: "m2-skipped", token: tokenOf(issued.url) });
+    const joined = await acceptInvitation(svc, tokenOf(issued.url), res.userId);
+    assert(joined.status === "joined" && joined.memberId === row.id, `join: ${joined.status}`);
+  });
+
+  // The grant rule at Continue (round 3, informational): a link from someone who has lost the right opens nothing.
+  await check("a new account's link from an admin who lost the right is refused at Continue; enrolment would not apply it either", async () => {
+    const adminX = await established("grant-x");
+    must(await svc.from("organization_members").insert({ organization_id: A, user_id: adminX, module_access: { admin: "edit" } }), "admin X");
+    const res = await inviteNoted(req(A, email("grant-target"), { kind: "room_admin", userId: adminX }));
+    assert(await linkGrantHolds(svc, tokenOf(res.inviteLink)), "refused while the grant holds");
+    must(await svc.from("organization_members").update({ module_access: {} }).eq("organization_id", A).eq("user_id", adminX), "demote X");
+    assert(!(await linkGrantHolds(svc, tokenOf(res.inviteLink))), "Continue would open a link whose grant is gone");
+    assert((await setPasswordOnPage(await continueWithLink(res.inviteLink), PASSWORD)) === "enrolled", "enrol");
+    assert((await roomsOf(res.userId)).length === 0, "enrolment applied a grant that no longer holds");
+    // A current admin's New invite link stands behind it again.
+    await touchInvitation(svc, { organizationId: A, id: res.memberId, by: memberOfA });
+    const row = (await getInvitation(svc, A, res.memberId))!;
+    const issued = await issueRowLink(svc, { row, actor: roomAdminA, inviterName: "QA Admin" });
+    emitted.push({ outcome: "grant", token: tokenOf(issued.url) });
+    assert((await acceptInvitation(svc, tokenOf(issued.url), res.userId)).status === "joined", "the re-granted invitation cannot be joined");
+  });
+
+  // H1 (round 3): every team action on a pending row answers the same, whatever is hidden behind it.
+  await check("H1: edit, New invite link, deactivate, activate and re-invite answer and audit the same for every hidden state of a pending row", async () => {
+    const states: Record<string, () => Promise<string>> = {
+      "new, not answered": async () => {
+        const e = email("h1-new");
+        await inviteNoted(req(A, e, roomAdminA));
+        return e;
+      },
+      "existing, not answered": async () => {
+        await established("h1-existing");
+        await inviteNoted(req(A, email("h1-existing"), roomAdminA));
+        return email("h1-existing");
+      },
+      "existing, declined": async () => {
+        const id = await established("h1-declined");
+        const out = await inviteNoted(req(A, email("h1-declined"), roomAdminA));
+        assert((await declineInvitation(svc, tokenOf(out.inviteLink), id)) === "declined", "decline");
+        return email("h1-declined");
+      },
+      "held back: a platform administrator's address": async () => {
+        await inviteNoted(req(A, email("platform"), roomAdminA));
+        return email("platform");
+      },
+      "held back: a banned account": async () => {
+        const id = await established("h1-banned");
+        assert(!(await svc.auth.admin.updateUserById(id, { ban_duration: "876000h" })).error, "ban");
+        await inviteNoted(req(A, email("h1-banned"), roomAdminA));
+        return email("h1-banned");
+      },
+      "held back: the address moved": async () => {
+        const id = await established("h1-moved");
+        await inviteNoted(req(A, email("h1-moved"), roomAdminA));
+        assert(!(await svc.auth.admin.updateUserById(id, { email: email("h1-moved-away"), email_confirm: true })).error, "move");
+        return email("h1-moved");
+      },
+      "expired by the open cap": async () => {
+        await established("h1-capped");
+        await inviteNoted(req(A, email("h1-capped"), roomAdminA));
+        must(await svc.from("room_invitations").update({ link_hash: null, link_issued_at: null }).eq("organization_id", A).eq("email", email("h1-capped")), "expire");
+        return email("h1-capped");
+      },
+      "stuck unbound (nothing after the answer ran)": async () => {
+        const e = email("h1-unbound");
+        await startInvite(svc, req(A, e, roomAdminA));
+        return e;
+      },
+    };
+    const seen: Record<string, string> = {};
+    for (const [label, make] of Object.entries(states)) {
+      const e = await make();
+      const out: Record<string, unknown> = {};
+      let row = await rowByEmail(A, e);
+      const v0 = row.updated_at;
+      const next = (active: boolean, title: string | null) => ({ is_owner: false, is_active: active, title, module_access: { loads: "view" as const } });
+      // Edit (the title), as updateMember writes a pending row.
+      const edit = await updateInvitation(svc, { organizationId: A, id: row.id, expectedUpdatedAt: row.updated_at, actorId: memberOfA, next: next(true, "Edited") });
+      out.edit = edit.linkVoided;
+      row = await rowByEmail(A, e);
+      out.editMovedVersion = row.updated_at !== v0;
+      const v1 = row.updated_at;
+      // New invite link, as regenerateInviteLink does it: touch, then the row's link by what is behind it.
+      out.relink = await codeOf(
+        (async () => {
+          await touchInvitation(svc, { organizationId: A, id: row.id, by: memberOfA });
+          const fresh = (await getInvitation(svc, A, row.id))!;
+          const issued = await issueRowLink(svc, { row: fresh, actor: roomAdminA, inviterName: "QA Admin" });
+          emitted.push({ outcome: `h1-${label}`, token: tokenOf(issued.url) });
+        })(),
+      );
+      row = await rowByEmail(A, e);
+      out.relinkKeptVersion = row.updated_at === v1;
+      // Deactivate: the audit payload setMemberActive writes.
+      const off = await updateInvitation(svc, { organizationId: A, id: row.id, expectedUpdatedAt: row.updated_at, actorId: memberOfA, next: next(false, "Edited") });
+      out.deactivate = memberActiveAuditPayload(true, false, off.linkVoided);
+      row = await rowByEmail(A, e);
+      // New invite link on the deactivated row: refused before anything (as canIssueLink refuses it on the screen).
+      out.relinkInactive = await codeOf(touchInvitation(svc, { organizationId: A, id: row.id, by: memberOfA }));
+      // Activate.
+      const on = await updateInvitation(svc, { organizationId: A, id: row.id, expectedUpdatedAt: row.updated_at, actorId: memberOfA, next: next(true, "Edited") });
+      out.activate = memberActiveAuditPayload(false, true, on.linkVoided);
+      // A stale version and a re-invite of the same address.
+      out.stale = await codeOf(updateInvitation(svc, { organizationId: A, id: row.id, expectedUpdatedAt: v0, actorId: memberOfA, next: next(false, "Edited") }));
+      out.reinvite = await codeOf(startInvite(svc, req(A, e, roomAdminA)));
+      row = await rowByEmail(A, e);
+      out.visible = { status: row.status === "accepted" ? "accepted" : "pending", is_active: row.is_active, title: row.title };
+      seen[label] = JSON.stringify(out);
+    }
+    const distinct = new Set(Object.values(seen));
+    assert(distinct.size === 1, `the room can tell them apart:\n${Object.entries(seen).map(([k, v]) => `  ${k}: ${v}`).join("\n")}`);
+    console.log(`  every state: ${[...distinct][0]}`);
+  });
 
   // I2: deactivating a live owner while that owner writes audit rows: no deadlock on either side.
   await check("race, 100 rounds: an owner deactivated by another owner while writing audit rows from 12 connections — no deadlock", async () => {
