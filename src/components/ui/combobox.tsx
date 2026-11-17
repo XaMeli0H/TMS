@@ -406,8 +406,13 @@ function ComboControl(
       if (!wrap) return;
       const r = wrap.getBoundingClientRect();
       const vh = window.innerHeight;
-      const below = vh - r.bottom - GAP_PX - EDGE_PX;
-      const above = r.top - GAP_PX - EDGE_PX;
+      // The visible part of the page: on a phone the on-screen keyboard covers the bottom of the layout
+      // viewport (docs/mobile.md), so the room below the field ends where the visual viewport does.
+      const vv = window.visualViewport;
+      const visibleTop = vv ? vv.offsetTop : 0;
+      const visibleBottom = vv ? Math.min(vh, vv.offsetTop + vv.height) : vh;
+      const below = visibleBottom - r.bottom - GAP_PX - EDGE_PX;
+      const above = r.top - visibleTop - GAP_PX - EDGE_PX;
       const wanted = Math.min(MAX_POPUP_PX, popupRef.current?.scrollHeight || MAX_POPUP_PX);
       const up = below < wanted && above > below;
       setPlace(
@@ -539,7 +544,7 @@ function ComboControl(
           type="button"
           tabIndex={-1}
           aria-label={`Clear ${label}`}
-          className="absolute right-7 top-1/2 inline-flex -translate-y-1/2 rounded-small p-0.5 text-muted hover:bg-hover hover:text-text"
+          className="absolute right-7 top-1/2 inline-flex -translate-y-1/2 rounded-small p-0.5 text-muted hover:bg-hover hover:text-text max-md:right-8 max-md:p-2"
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
             choose(null);
@@ -570,7 +575,7 @@ function ComboControl(
               role="option"
               aria-selected={o.value === selected?.value}
               aria-disabled={off ? true : undefined}
-              className={cx("flex items-center gap-2 px-2.5 py-1.5", off ? "cursor-not-allowed" : "cursor-pointer", i === active && "bg-hover")}
+              className={cx("flex items-center gap-2 px-2.5 py-1.5 max-md:min-h-11", off ? "cursor-not-allowed" : "cursor-pointer", i === active && "bg-hover")}
               onMouseMove={() => {
                 if (i !== active) setActive(i);
               }}

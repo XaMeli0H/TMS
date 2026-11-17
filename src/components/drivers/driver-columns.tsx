@@ -1,4 +1,4 @@
-import { ExpiryValue } from "@/components/masterdata/expiry-value";
+import { expiryAlert, ExpiryValue } from "@/components/masterdata/expiry-value";
 import { StatusLabel, statusText } from "@/components/masterdata/status-label";
 import { DRIVER_STATUSES, driverName, driverTypeText } from "@/lib/drivers/model";
 import { formatDate } from "@/lib/format/datetime";
@@ -16,20 +16,23 @@ const dash = <span className="text-muted">—</span>;
  */
 export function driverColumns({ today }: ListContext): ColumnDef<DriverListRow>[] {
   return [
-    { key: "name", header: "Name", width: 180, sortable: true, hideable: false, cell: (d) => <span className="font-semibold">{driverName(d)}</span>, csv: driverName },
-    { key: "number", header: "Number", width: 96, sortable: true, cell: (d) => d.driver_number, csv: (d) => d.driver_number },
-    { key: "status", header: "Status", width: 130, sortable: true, cell: (d) => <StatusLabel value={d.status} options={DRIVER_STATUSES} />, csv: (d) => statusText(d.status, DRIVER_STATUSES) },
-    { key: "truck", header: "Truck", width: 96, sortable: true, cell: (d) => d.truck_unit ?? dash, csv: (d) => d.truck_unit ?? "" },
+    // Phone card (docs/mobile.md): "Kevin Brandt ● Active" / "D-106 · Truck 1036 · phone" / CDL or medical card that needs attention.
+    { key: "name", header: "Name", width: 180, sortable: true, hideable: false, phone: "primary", cell: (d) => <span className="font-semibold">{driverName(d)}</span>, csv: driverName },
+    { key: "number", header: "Number", width: 96, sortable: true, phone: "secondary", cell: (d) => d.driver_number, csv: (d) => d.driver_number },
+    { key: "status", header: "Status", width: 130, sortable: true, phone: "primary", cell: (d) => <StatusLabel value={d.status} options={DRIVER_STATUSES} />, csv: (d) => statusText(d.status, DRIVER_STATUSES) },
+    { key: "truck", header: "Truck", width: 96, sortable: true, phone: "secondary", phoneCell: (d) => (d.truck_unit ? `Truck ${d.truck_unit}` : null), cell: (d) => d.truck_unit ?? dash, csv: (d) => d.truck_unit ?? "" },
     { key: "trailer", header: "Trailer", width: 96, sortable: true, cell: (d) => d.trailer_unit ?? dash, csv: (d) => d.trailer_unit ?? "" },
     { key: "type", header: "Type", width: 130, cell: (d) => driverTypeText(d.driver_type), csv: (d) => driverTypeText(d.driver_type) },
     { key: "team", header: "Team", width: 140, sortable: true, cell: (d) => d.team_name ?? dash, csv: (d) => d.team_name ?? "" },
     { key: "fleet_manager", header: "Fleet manager", width: 150, cell: (d) => memberReferenceName(d.fleet_manager_member_id, d.fleet_manager_name) ?? dash, csv: (d) => memberReferenceName(d.fleet_manager_member_id, d.fleet_manager_name) ?? "" },
-    { key: "phone", header: "Phone", width: 130, cell: (d) => (d.phone ? formatUsPhone(d.phone) : ""), csv: (d) => (d.phone ? formatUsPhone(d.phone) : "") },
-    { key: "cdl", header: "CDL expires", sortable: true, cell: (d) => <ExpiryValue date={d.cdl_expires_on} today={today} />, csv: (d) => d.cdl_expires_on ?? "" },
+    { key: "phone", header: "Phone", width: 130, phone: "secondary", phoneCell: (d) => (d.phone ? formatUsPhone(d.phone) : null), cell: (d) => (d.phone ? formatUsPhone(d.phone) : ""), csv: (d) => (d.phone ? formatUsPhone(d.phone) : "") },
+    { key: "cdl", header: "CDL expires", sortable: true, phone: "tertiary", phoneCell: (d) => expiryAlert("CDL", d.cdl_expires_on, today), cell: (d) => <ExpiryValue date={d.cdl_expires_on} today={today} />, csv: (d) => d.cdl_expires_on ?? "" },
     {
       key: "medical",
       header: "Medical card expires",
       sortable: true,
+      phone: "tertiary",
+      phoneCell: (d) => expiryAlert("Medical card", d.medical_card_expires_on, today),
       cell: (d) => <ExpiryValue date={d.medical_card_expires_on} today={today} />,
       csv: (d) => d.medical_card_expires_on ?? "",
     },

@@ -37,7 +37,7 @@ export function TimezoneMenu({ model }: { model: TimezoneMenuModel }) {
   return (
     <div className="flex items-center gap-2">
       {error ? (
-        <span role="alert" className="text-secondary text-bad">
+        <span role="alert" className="text-secondary text-bad max-md:max-w-32 max-md:truncate">
           {error}
         </span>
       ) : null}
@@ -45,7 +45,7 @@ export function TimezoneMenu({ model }: { model: TimezoneMenuModel }) {
         label="Time zone"
         placement="down"
         align="end"
-        triggerClassName="flex items-center gap-1 rounded-small px-1.5 py-1 text-text2 hover:bg-hover hover:text-text"
+        triggerClassName="flex items-center gap-1 rounded-small px-1.5 py-1 text-text2 hover:bg-hover hover:text-text max-md:min-h-11 max-md:px-2"
         trigger={
           <span className="flex items-center gap-1" title={model.title} aria-busy={pending || undefined}>
             <span className="num text-secondary font-semibold">{model.short}</span>

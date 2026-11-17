@@ -40,6 +40,16 @@ const BACK_GUARD_KEY = "__tmsDialogBackGuard";
 const FIRST_FIELD = 'input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled)';
 
 /**
+ * The footer row of a dialog's form (Cancel, Save); DIALOG_FOOTER_PHONE is only its phone part, for a
+ * footer whose desktop classes differ. On a phone it sticks to the bottom of the sheet,
+ * above the home indicator and the keyboard, and its buttons share the width (docs/mobile.md).
+ * Desktop: the row as it always was.
+ */
+export const DIALOG_FOOTER_PHONE =
+  "max-md:sticky max-md:-bottom-4 max-md:z-10 max-md:-mx-4 max-md:-mb-4 max-md:mt-auto max-md:border-t max-md:border-line max-md:bg-raised max-md:px-4 max-md:pt-3 max-md:pb-[max(12px,env(safe-area-inset-bottom))] max-md:[&>*]:flex-1";
+export const DIALOG_FOOTER = `flex justify-end gap-2 border-t border-line pt-3 ${DIALOG_FOOTER_PHONE}`;
+
+/**
  * A link that closes the dialog it sits in (a form's Cancel). Inside a Dialog with confirmDiscard it
  * asks first when the form has changed; otherwise a plain Link.
  */
@@ -91,6 +101,7 @@ export function Dialog({
   onClose,
   children,
   width = "md",
+  sheet,
   confirmDiscard,
   focusFirstField = false,
 }: {
@@ -98,6 +109,12 @@ export function Dialog({
   title: string;
   children: ReactNode;
   width?: "md" | "lg";
+  /**
+   * How it opens on a phone (narrower than 768px; desktop is unchanged): "full", a full-height sheet with
+   * the header at the top and the form's footer (DIALOG_FOOTER) at the bottom; "auto", a bottom sheet as
+   * tall as its content (a short confirmation). Default: "full" for width "lg", else "auto".
+   */
+  sheet?: "full" | "auto";
   confirmDiscard?: ConfirmDiscard;
   focusFirstField?: boolean;
 } & ({ closeHref: string; onClose?: never } | { onClose: () => void; closeHref?: never })) {
@@ -128,6 +145,7 @@ export function Dialog({
   const question = confirmDiscard?.question;
   const baseline = confirmDiscard?.baseline;
   const urlDriven = closeHref !== undefined;
+  const full = (sheet ?? (width === "lg" ? "full" : "auto")) === "full";
 
   useEffect(() => {
     const el = ref.current;
@@ -278,37 +296,51 @@ export function Dialog({
         if (pressedOnBackdrop.current && e.target === e.currentTarget) requestClose();
         pressedOnBackdrop.current = false;
       }}
+      data-sheet={full ? "full" : "auto"}
       className={cx(
         "m-auto max-h-[85vh] w-[calc(100%-32px)] overflow-hidden rounded-panel border border-line bg-raised p-0 text-text shadow-pop",
         width === "lg" ? "max-w-2xl" : "max-w-md",
+        // Phone: a sheet (see `sheet`). --vvh, --vvt and --kb are the visible viewport above the keyboard (ViewportVars).
+        "max-md:w-full max-md:max-w-none max-md:open:flex max-md:open:flex-col",
+        full
+          ? "max-md:mx-0 max-md:mt-[var(--vvt,0px)] max-md:mb-0 max-md:h-[var(--vvh,100dvh)] max-md:max-h-none max-md:rounded-none max-md:border-0 max-md:shadow-none max-md:motion-safe:animate-[sheet-full_180ms_ease-out]"
+          : "max-md:mx-0 max-md:mt-auto max-md:mb-[var(--kb,0px)] max-md:max-h-[calc(var(--vvh,100dvh)-24px)] max-md:rounded-b-none max-md:border-x-0 max-md:border-b-0 max-md:motion-safe:animate-[sheet-up_200ms_ease-out]",
       )}
     >
-      <div inert={asking} className="flex items-center gap-3 border-b border-line px-4 py-3">
-        <h2 id={titleId} className="m-0 mr-auto text-base font-semibold tracking-tight">
+      <div inert={asking} className={cx("flex items-center gap-3 border-b border-line px-4 py-3 max-md:flex-none max-md:py-1.5 max-md:pr-2", full && "max-md:pt-[max(6px,env(safe-area-inset-top))]")}>
+        <h2 id={titleId} className="m-0 mr-auto text-base font-semibold tracking-tight max-md:min-w-0 max-md:truncate">
           {title}
         </h2>
         {onClose ? (
-          <button type="button" aria-label="Close" onClick={requestClose} className="inline-flex rounded-small p-1 text-muted hover:bg-hover hover:text-text">
+          <button type="button" aria-label="Close" onClick={requestClose} className="inline-flex rounded-small p-1 text-muted hover:bg-hover hover:text-text max-md:size-11 max-md:items-center max-md:justify-center">
             <Icon name="x" />
           </button>
         ) : (
-          <Link href={href} aria-label="Close" onClick={guard} className="inline-flex rounded-small p-1 text-muted hover:bg-hover hover:text-text">
+          <Link href={href} aria-label="Close" onClick={guard} className="inline-flex rounded-small p-1 text-muted hover:bg-hover hover:text-text max-md:size-11 max-md:items-center max-md:justify-center">
             <Icon name="x" />
           </Link>
         )}
       </div>
-      <div ref={bodyRef} inert={asking} className="max-h-[calc(85vh-52px)] overflow-auto p-4">
+      <div
+        ref={bodyRef}
+        inert={asking}
+        className={cx(
+          "max-h-[calc(85vh-52px)] overflow-auto p-4",
+          "max-md:flex max-md:min-h-0 max-md:max-h-none max-md:flex-1 max-md:flex-col max-md:overscroll-contain max-md:[&>form]:flex-1 max-md:[&>:only-child]:flex-1",
+          !full && "max-md:pb-[max(16px,env(safe-area-inset-bottom))]",
+        )}
+      >
         <CloseGuardContext.Provider value={guard}>{children}</CloseGuardContext.Provider>
       </div>
       {/* The question's containing block is the dialog itself: a modal <dialog> is position: fixed in the
           top layer (an open non-modal one is position: absolute), so no layout class is added to it (fix round 1). */}
       {asking ? (
-        <div className="absolute inset-0 flex items-center justify-center bg-raised/80 p-4">
-          <div role="alertdialog" aria-modal="true" aria-labelledby={questionId} className="w-full max-w-sm rounded-panel border border-line bg-raised p-4 shadow-pop">
+        <div className="absolute inset-0 flex items-center justify-center bg-raised/80 p-4 max-md:z-20 max-md:items-end max-md:pb-[max(16px,env(safe-area-inset-bottom))]">
+          <div role="alertdialog" aria-modal="true" aria-labelledby={questionId} className="w-full max-w-sm rounded-panel border border-line bg-raised p-4 shadow-pop max-md:max-w-none">
             <p id={questionId} className="m-0 font-semibold">
               {question}
             </p>
-            <div className="mt-4 flex justify-end gap-2">
+            <div className="mt-4 flex justify-end gap-2 max-md:[&>*]:flex-1">
               <button ref={keepRef} type="button" onClick={keepEditing} className={buttonClass("secondary")}>
                 Keep editing
               </button>

@@ -46,7 +46,7 @@ export function LoadBilling(p: {
         <div className="flex flex-col gap-1">
           <div className="num flex flex-wrap items-center gap-x-2 gap-y-1">
             {can.accountingView ? (
-              <Link href={invoiceHref(live.id)} className="font-semibold text-text underline underline-offset-2">
+              <Link href={invoiceHref(live.id)} className="font-semibold text-text underline underline-offset-2 max-md:-my-2 max-md:inline-flex max-md:min-h-11 max-md:items-center">
                 {live.invoice_number}
               </Link>
             ) : (
@@ -73,7 +73,7 @@ export function LoadBilling(p: {
       ) : null}
       {view.hint ? <p className="m-0 text-text2">{view.hint}</p> : null}
       {view.offers.moveToReady ? (
-        <Link href={p.statusHref} scroll={false} className="text-text underline underline-offset-2">
+        <Link href={p.statusHref} scroll={false} className="text-text underline underline-offset-2 max-md:inline-flex max-md:min-h-11 max-md:items-center">
           Move to Ready to bill
         </Link>
       ) : null}

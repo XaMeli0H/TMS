@@ -83,7 +83,8 @@ export function Sidebar({
     <div
       data-nav={mode}
       className={cx(
-        "group/nav flex flex-col gap-px overflow-hidden border-r border-line bg-panel px-2 py-3",
+        // Phone: no sidebar; the tab bar and the Menu page take its place (docs/mobile.md).
+        "group/nav flex flex-col gap-px overflow-hidden border-r border-line bg-panel px-2 py-3 max-md:hidden",
         rail ? "w-[56px]" : "w-[192px]",
       )}
     >

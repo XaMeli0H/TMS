@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { buttonClass } from "@/components/ui/button";
-import { Dialog } from "@/components/ui/dialog";
+import { Dialog, DIALOG_FOOTER } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { Textarea } from "@/components/ui/textarea";
@@ -25,7 +25,7 @@ export function CancelDialog({ loadId, loadNumber, updatedAt, closeHref, returnT
           <Textarea key={JSON.stringify(state.values ?? null)} id="cancel-note" name="note" rows={3} maxLength={2000} required defaultValue={state.values?.note ?? ""} />
         </Field>
         {/* The only submit button: Enter never cancels by accident from elsewhere, and the reason is a textarea. */}
-        <div className="flex justify-end gap-2 border-t border-line pt-3">
+        <div className={DIALOG_FOOTER}>
           <Link href={closeHref} scroll={false} className={buttonClass("secondary")}>
             Keep load
           </Link>

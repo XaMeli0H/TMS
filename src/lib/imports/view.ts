@@ -39,8 +39,9 @@ export const UNKNOWN_ID_NOTE = "The record ID in this row is not one of this com
 /**
  * The sentence of a cell error: a choice says which values it takes ("Use
  * one of: Owned, Financed."; a time zone gives an example), a flag says Yes
- * or No, payment terms give examples; every other code is the forms' own
- * sentence (errorMessage).
+ * or No, payment terms give examples, a number field that got no number gives
+ * its own example when it has one; every other code is the forms' own sentence
+ * (errorMessage).
  */
 export function cellErrorMessage(section: ImportSection, key: string, code: string): string {
   const f = SECTION_DEFS[section].fields.find((x) => x.key === key);
@@ -48,6 +49,9 @@ export function cellErrorMessage(section: ImportSection, key: string, code: stri
     if (f.kind === "enum" && f.key === "timezone") return "Use a US time zone, for example Central.";
     if (f.kind === "enum" && f.options && f.options.length > 0) return `Use one of: ${f.options.map((o) => o.label).join(", ")}.`;
     if (f.kind === "bool") return "Use Yes or No.";
+  }
+  if (f?.example && (code === "import_not_number" || code === "import_not_whole_number")) {
+    return `Enter ${code === "import_not_whole_number" ? "a whole number" : "a number"}, for example ${f.example}.`;
   }
   if (f?.kind === "terms" && (code === "invalid" || code === "out_of_range")) {
     const { min, max } = CUSTOMER_FORM_SCHEMA.payment_terms_days;

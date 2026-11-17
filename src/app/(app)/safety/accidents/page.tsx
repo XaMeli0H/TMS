@@ -29,6 +29,7 @@ export default async function AccidentsPage({ searchParams }: { searchParams: Pr
       renderDetail={renderAccidentDetail}
       renderForm={renderAccidentForm}
       extraAction={<SafetySections active="accidents" />}
+      phoneRow={<SafetySections active="accidents" phone />}
     />
   );
 }

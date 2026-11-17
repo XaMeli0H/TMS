@@ -14,9 +14,10 @@ const VARIANTS: Record<ButtonVariant, string> = {
   danger: "bg-raised border-line text-bad hover:bg-pill-bg",
 };
 
+// Phone (docs/mobile.md): every button is a 44px touch target.
 const SIZES: Record<ButtonSize, string> = {
-  md: "rounded-control px-3 py-[7px]",
-  sm: "rounded-small px-[9px] py-1",
+  md: "rounded-control px-3 py-[7px] max-md:min-h-11 max-md:px-3.5",
+  sm: "rounded-small px-[9px] py-1 max-md:min-h-11 max-md:px-3",
 };
 
 export function buttonClass(variant: ButtonVariant = "secondary", size: ButtonSize = "md", extra?: string): string {

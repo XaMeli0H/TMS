@@ -112,3 +112,29 @@ export function navModeFor(pathname: string, cookie: string | undefined): "full"
   if (saved) return saved;
   return RAIL_BY_DEFAULT.some((p) => pathname === p || pathname.startsWith(`${p}/`)) ? "rail" : "full";
 }
+
+/**
+ * The phone's bottom tab bar (docs/mobile.md): up to four destinations, the first the
+ * session may open in this order of preference; "Menu" (the /menu page) always follows
+ * them and holds every item of the sidebar. A session with none of these has only Menu.
+ */
+export const PHONE_TAB_ORDER: readonly NavItem["key"][] = ["loads", "dispatch", "planner", "accounting", "drivers", "trucks"];
+export const PHONE_TAB_COUNT = 4;
+/** The phone's full-screen menu. */
+export const MENU_HREF = "/menu";
+
+/** The tab bar's items for these menu groups (navFor), in PHONE_TAB_ORDER, at most PHONE_TAB_COUNT. */
+export function phoneTabs(groups: readonly NavGroup[]): NavItem[] {
+  const items = groups.flatMap((g) => g.items);
+  return PHONE_TAB_ORDER.map((k) => items.find((i) => i.key === k)).filter((i): i is NavItem => i !== undefined).slice(0, PHONE_TAB_COUNT);
+}
+
+/**
+ * The tab marked as current on `pathname`: the tab whose item is the sidebar's current one
+ * (activeNavKey, so /loads/documents is not Loads), else "menu" — the page lives in the menu
+ * (the menu page itself, or any page that has no tab of its own).
+ */
+export function activePhoneTab(groups: readonly NavGroup[], pathname: string): NavItem["key"] | "menu" {
+  const key = activeNavKey(groups, pathname);
+  return phoneTabs(groups).some((t) => t.key === key) ? (key as NavItem["key"]) : "menu";
+}

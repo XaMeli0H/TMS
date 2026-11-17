@@ -62,7 +62,7 @@ export function LoadCrew({ load, offers, assignHref, crewExtra }: { load: LoadLi
               </Pill>
             ))}
             {assignHref ? (
-              <Link href={assignHref} scroll={false} className="ml-auto font-[550] text-text2 underline-offset-2 hover:text-text hover:underline">
+              <Link href={assignHref} scroll={false} className="ml-auto font-[550] text-text2 underline-offset-2 hover:text-text hover:underline max-md:-my-2 max-md:-mr-2 max-md:inline-flex max-md:min-h-11 max-md:items-center max-md:px-2">
                 {hasCrew ? "Change" : "Assign"}
               </Link>
             ) : null}

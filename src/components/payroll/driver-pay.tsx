@@ -90,7 +90,7 @@ async function PaySection({ driver, c, archived }: { driver: PayDriver; c: Ctx; 
           <ul aria-label="Settlements" className="m-0 flex list-none flex-col gap-1 p-0">
             {pay.recent.map((s) => (
               <li key={s.id} className="num flex items-center gap-2">
-                <Link href={`${PAYROLL_PATH}?week=${s.week_start}&id=${s.id}`} className="font-semibold underline-offset-2 hover:underline">
+                <Link href={`${PAYROLL_PATH}?week=${s.week_start}&id=${s.id}`} className="font-semibold underline-offset-2 hover:underline max-md:inline-flex max-md:min-h-11 max-md:items-center">
                   {s.settlement_number}
                 </Link>
                 <span className="text-muted">{formatDate(s.pay_on)}</span>

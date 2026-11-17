@@ -86,3 +86,19 @@ describe("payroll table (QA MON-4)", () => {
     expect(within(nav).getAllByRole("link", { name: /^Week #/ })[0].parentElement?.className).toContain("overflow-x-auto");
   });
 });
+
+describe("payroll on a phone (docs/mobile.md)", () => {
+  it("the table is card rows: number, driver, state and the settlement first; type, miles and rate; driver pay and adjustments; the rest off the card", () => {
+    const r = row("draft");
+    render(<PayrollScreen state={{ week: "2026-11-10", weeks: "2026-11-17", tab: "all" }} rows={[r]} unsettled={[]} canEdit={false} today="2026-11-17" selectedId={null} />);
+    expect(screen.getByRole("table")).toHaveAttribute("data-cards");
+    const tr = screen.getAllByRole("row")[1];
+    const role = (phone: string) => [...tr.querySelectorAll(`td[data-phone="${phone}"]`)].map((td) => td.textContent);
+    expect(role("primary")).toEqual([r.settlement_number, r.driver_name, "Draft", "$90.00"]);
+    expect(role("secondary")).toEqual(["Company", "$0.91/mi", "110 mi"]);
+    expect(role("tertiary")).toEqual(["Driver pay $100.00", "Adjustments −$10.00"]);
+    expect(tr.querySelectorAll('td[data-phone="hidden"]')).toHaveLength(8);
+    // A tap anywhere on the card opens the settlement: the driver's link covers the card on a phone.
+    expect(within(tr).getByRole("link", { name: r.driver_name }).className).toContain("max-md:after:inset-0");
+  });
+});

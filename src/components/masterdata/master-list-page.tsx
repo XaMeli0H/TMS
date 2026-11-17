@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Fragment, type ReactNode } from "react";
 import { DataGrid } from "@/components/grid/data-grid";
 import { MissingRecordPanel } from "@/components/shell/detail-panel";
-import { TopBar } from "@/components/shell/top-bar";
+import { NewRecordLink, TopBar } from "@/components/shell/top-bar";
 import { buttonClass } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { requireModule } from "@/lib/auth/guards";
@@ -67,6 +67,8 @@ export async function MasterListPage<Row extends { id: string }>(p: {
   renderDetail: (id: string, c: DetailCtx) => Promise<ReactNode>;
   renderForm: (mode: { kind: "new" } | { kind: "edit"; id: string }, c: FormCtx) => Promise<ReactNode>;
   extraAction?: ReactNode;
+  /** Opt-in, phone only: TopBar's `phoneRow` (a section switch under the bar). */
+  phoneRow?: ReactNode;
 }): Promise<ReactNode> {
   const session = await requireModule(p.module, "view");
   const canEdit = hasModuleAccess(session, p.module, "edit");
@@ -116,13 +118,14 @@ export async function MasterListPage<Row extends { id: string }>(p: {
       <TopBar
         title={p.title}
         action={
-          p.extraAction || createLink ? (
+          p.extraAction || canEdit ? (
             <div className="flex items-center gap-2">
               {p.extraAction}
-              {createLink}
+              {canEdit ? <NewRecordLink href={newHref} label={p.newLabel} /> : null}
             </div>
           ) : undefined
         }
+        phoneRow={p.phoneRow}
       />
       <div className="flex min-h-0 flex-1">
         <DataGrid

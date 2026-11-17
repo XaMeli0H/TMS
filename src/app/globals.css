@@ -110,6 +110,98 @@
   dialog::backdrop { background: var(--bg); opacity: .6; }
 }
 
+/* ── Phone (docs/mobile.md) ──────────────────────────────────────────────
+   "Phone" is narrower than 48rem (768px, Tailwind's md); everything here is inside that range,
+   so the desktop layout is untouched. Un-layered on purpose: these rules beat the grid's utility
+   classes (Tailwind's utilities live in a cascade layer). */
+@utility pt-safe { padding-top: env(safe-area-inset-top); }
+@utility pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+@utility pl-safe { padding-left: env(safe-area-inset-left); }
+@utility pr-safe { padding-right: env(safe-area-inset-right); }
+@keyframes sheet-up { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes sheet-full { from { transform: translateY(16px); opacity: .6; } to { transform: none; opacity: 1; } }
+@media (width < 48rem) {
+  /* No rubber band in the installed app; scroll containers keep their own scrolling. */
+  html, body { overscroll-behavior: none; }
+  /* A dialog (sheet) is open: the page behind it does not scroll. */
+  html:has(dialog[open]:modal) { overflow: hidden; }
+  /* No double-tap zoom delay on controls. */
+  a, button, summary, input, select, textarea, label { touch-action: manipulation; }
+
+  /* A record open as a full-screen view (DetailPanel): the page's top bar and list step aside; the list keeps its scroll. */
+  main:has([data-detail-view]) { overflow: hidden; }
+  main:has([data-detail-view]) [data-topbar] { display: none; }
+  main:has([data-detail-view]) [data-grid-root] { visibility: hidden; }
+
+  /* The grid's card rows (DataGrid, data-cards): one row per record, the columns by their phone role. */
+  table[data-cards], table[data-cards] > tbody { display: block; width: 100%; }
+  table[data-cards] > colgroup, table[data-cards] > thead { display: none; }
+  table[data-cards] tr[data-row] {
+    display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; row-gap: 3px;
+    min-height: 56px; padding: 10px 16px; border-bottom: 1px solid var(--line2);
+    -webkit-tap-highlight-color: transparent;
+  }
+  table[data-cards] tr[data-row]:active { background: var(--hover); }
+  table[data-cards] tr[data-row][aria-selected="true"] { background: var(--sel); box-shadow: inset 2px 0 0 var(--selbar); }
+  table[data-cards] td {
+    display: block; min-width: 0; max-width: 100%; padding: 0; border: 0; background: transparent; box-shadow: none;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left;
+  }
+  table[data-cards] td[data-phone="hidden"] { display: none; }
+  table[data-cards] td[data-phone="primary"] { order: 0; flex: 0 1 auto; }
+  table[data-cards] td[data-phone="primary"]:first-child { font-size: 14px; }
+  table[data-cards] td[data-phone="primary"][data-align="right"] { margin-left: auto; text-align: right; }
+  /* The card's line breaks, before the secondary (order 1) and the tertiary line (order 3): the row's own
+     pseudo-elements, so a desktop row has no extra cell (its cells, their order and :first/:last-child stay
+     as they were). A DataGrid without a secondary or tertiary column says so in data-card-breaks. */
+  table[data-cards] tr[data-row]::before,
+  table[data-cards] tr[data-row]::after { content: ""; order: 1; flex-basis: 100%; height: 0; }
+  table[data-cards] tr[data-row]::after { order: 3; }
+  table[data-cards][data-card-breaks="1"] tr[data-row]::after,
+  table[data-cards][data-card-breaks="0"] tr[data-row]::before,
+  table[data-cards][data-card-breaks="0"] tr[data-row]::after { content: none; }
+  table[data-cards] td[data-phone="secondary"],
+  table[data-cards] td[data-phone="tertiary"] { display: flex; align-items: baseline; gap: 8px; order: 2; color: var(--text2); font-size: 13px; }
+  table[data-cards] td[data-phone="tertiary"] { order: 4; color: var(--muted); font-size: 12px; }
+  /* A two-line table cell shows its first line on the card. */
+  table[data-cards] td:is([data-phone="secondary"], [data-phone="tertiary"]) > div + div { display: none; }
+  table[data-cards] td:is([data-phone="secondary"], [data-phone="tertiary"]) > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  table[data-cards] td:empty { display: none; }
+  table[data-cards] td[data-phone="secondary"]:not(:empty) ~ td[data-phone="secondary"]::before,
+  table[data-cards] td[data-phone="tertiary"]:not(:empty) ~ td[data-phone="tertiary"]::before { content: "·"; color: var(--muted); flex: none; }
+  /* A phone-only word around a value, drawn here so the desktop cell's text stays the same (a hidden
+     desktop cell's innerText is its whole text): data-phone-before="Load" → "Load 2611-00003";
+     data-phone-after="In QuickBooks file …" → "… · In QuickBooks file …" (data-phone-tone="warn" colours it). */
+  table[data-cards] [data-phone-before]::before { content: attr(data-phone-before) "\00a0"; color: var(--muted); }
+  table[data-cards] [data-phone-after]::after { content: "\00a0·\00a0" attr(data-phone-after); color: var(--muted); }
+  table[data-cards] [data-phone-after][data-phone-tone="warn"]::after { color: var(--warn); }
+  /* Opt-in roles for hand-built tables that reuse the card rows (Accounting, Expenses, Payroll):
+     "line", a full-width line that wraps (an invoice's papers); "actions", the row's buttons on their
+     own full-width line (a form opened there takes the whole width). The DataGrid never sets them. */
+  table[data-cards] td[data-phone="line"] { order: 5; flex-basis: 100%; white-space: normal; color: var(--text2); font-size: 13px; }
+  table[data-cards] td[data-phone="actions"] { order: 6; flex-basis: 100%; position: static; overflow: visible; white-space: normal; padding-top: 6px; }
+}
+
+/* ── Tablet (768–1023px, docs/mobile.md) ─────────────────────────────────
+   The desktop layout with the sidebar leaves too little room for a list and an open record side by
+   side. In this range only: the record panel (DetailPanel) lies over the right of the list instead of
+   squeezing it, so the list, its filter bar and its columns keep their width; the live map's list
+   gives the card its room; the accounting table keeps its columns and scrolls inside its own box
+   under the pinned actions. From 1024px up nothing here applies. */
+@media (48rem <= width < 64rem) {
+  :has(> aside[data-detail-view]):not(:has(> [class*="grid-cols-[300px"])) { position: relative; }
+  :has(> aside[data-detail-view]):not(:has(> [class*="grid-cols-[300px"])) > aside[data-detail-view] {
+    position: absolute; top: 0; right: 0; bottom: 0; z-index: 20;
+    background: var(--bg); box-shadow: var(--shadow-pop);
+  }
+  /* The live map keeps its card beside the map (its layer bar sits on the map): the list column gives
+     way instead of running under the card; at the narrow end the map yields while a card is open. */
+  [class*="grid-cols-[300px"] { grid-template-columns: minmax(0, 300px) minmax(0, 1fr); }
+  table:has(> tbody > tr > td.sticky) { min-width: 820px; }
+  /* A top bar with many KPIs (the live map) wraps instead of pushing its zone control off the edge. */
+  header[data-topbar] { flex-wrap: wrap; height: auto; min-height: 52px; row-gap: 4px; padding-block: 6px; }
+}
+
 /* The live map's attribution control (maplibre-gl ships a white box): the
    theme's surfaces, in both themes. One class more than the package's rules. */
 .maplibregl-map .maplibregl-ctrl-attrib,

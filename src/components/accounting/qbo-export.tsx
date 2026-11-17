@@ -113,7 +113,7 @@ export function QboExport({ state, canEdit }: { state: AccountingState; canEdit:
           Export for QuickBooks
         </button>
         {filtered ? null : (
-          <label className="inline-flex items-center gap-1.5 text-text2">
+          <label className="inline-flex items-center gap-1.5 text-text2 max-md:min-h-11">
             <input
               type="checkbox"
               checked={includeExported}

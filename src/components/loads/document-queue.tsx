@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { cx } from "@/components/ui/cx";
 import { EmptyState } from "@/components/ui/empty-state";
 import { buttonClass } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -9,8 +10,10 @@ import { formatDayTime } from "@/lib/format/datetime";
 import { DocumentActions } from "./document-forms";
 import { documentViewHref } from "./load-documents";
 
-const PAGER_LINK = "inline-flex items-center gap-1 rounded-small px-1 text-text2 hover:text-text";
-const PAGER_OFF = "inline-flex items-center gap-1 px-1 opacity-50";
+const PAGER_LINK = "inline-flex items-center gap-1 rounded-small px-1 text-text2 hover:text-text max-md:min-h-11";
+const PAGER_OFF = "inline-flex items-center gap-1 px-1 opacity-50 max-md:min-h-11";
+/** A phone: the table row as a card (docs/mobile.md: a table that is not the shared grid gets the same pattern). */
+const CARD_ROW = "max-md:flex max-md:flex-wrap max-md:items-baseline max-md:gap-x-2 max-md:gap-y-0.5 max-md:border-b max-md:border-line max-md:px-4 max-md:py-3";
 
 /** "Office · Dana Whitfield", "Driver link". */
 function source(d: QueueRow): string {
@@ -43,22 +46,22 @@ export function DocumentQueue(p: { rows: QueueRow[]; total: number; page: number
   const rowOf = (d: QueueRow) => {
     const offers = d.load ? documentOffers(d, d.load, { edit: false, review: can.review }) : { accept: false, reject: false, remove: false };
     return (
-      <tr key={d.id} className="align-top">
-        <td className="num whitespace-nowrap border-b border-line px-[18px] py-2">
+      <tr key={d.id} className={cx("align-top", CARD_ROW)}>
+        <td className="num whitespace-nowrap border-b border-line px-[18px] py-2 max-md:order-1 max-md:border-0 max-md:p-0">
           {d.load ? (
-            <Link href={`/loads?id=${d.load.id}`} className="font-semibold text-text underline-offset-2 hover:underline">
+            <Link href={`/loads?id=${d.load.id}`} className="font-semibold text-text underline-offset-2 hover:underline max-md:-my-2 max-md:inline-flex max-md:min-h-11 max-md:items-center max-md:text-[15px]">
               {d.load.load_number}
             </Link>
           ) : (
             <span className="text-muted">Archived load</span>
           )}
         </td>
-        <td className="whitespace-nowrap border-b border-line px-2 py-2">{KIND_LABELS[d.kind]}</td>
-        <td className="max-w-[280px] break-words border-b border-line px-2 py-2">{d.original_name}</td>
-        <td className="border-b border-line px-2 py-2 text-text2">{source(d)}</td>
-        <td className="num whitespace-nowrap border-b border-line px-2 py-2 text-text2">{formatDayTime(d.created_at, tz, now)}</td>
-        <td className="border-b border-line px-[18px] py-2">
-          <div className="flex flex-wrap items-center justify-end gap-1.5">
+        <td className="whitespace-nowrap border-b border-line px-2 py-2 max-md:order-2 max-md:border-0 max-md:p-0 max-md:font-semibold">{KIND_LABELS[d.kind]}</td>
+        <td className="max-w-[280px] break-words border-b border-line px-2 py-2 max-md:order-4 max-md:max-w-none max-md:basis-full max-md:border-0 max-md:p-0">{d.original_name}</td>
+        <td className="border-b border-line px-2 py-2 text-text2 max-md:order-5 max-md:basis-full max-md:border-0 max-md:p-0 max-md:text-secondary">{source(d)}</td>
+        <td className="num whitespace-nowrap border-b border-line px-2 py-2 text-text2 max-md:order-3 max-md:ml-auto max-md:border-0 max-md:p-0 max-md:text-secondary">{formatDayTime(d.created_at, tz, now)}</td>
+        <td className="border-b border-line px-[18px] py-2 max-md:order-6 max-md:basis-full max-md:border-0 max-md:p-0 max-md:pt-2">
+          <div className="flex flex-wrap items-center justify-end gap-1.5 max-md:justify-start">
             <a href={documentViewHref(d.id)} target="_blank" rel="noopener noreferrer" className={buttonClass("secondary", "sm")}>
               View
             </a>
@@ -70,9 +73,11 @@ export function DocumentQueue(p: { rows: QueueRow[]; total: number; page: number
   };
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="min-h-0 flex-1 overflow-auto">
-        <table className="w-full border-collapse text-left">
-          <thead className="sticky top-0 bg-panel">
+      {/* A phone: each upload is a card row (its load and kind, the time, the file, who sent it, the actions);
+          the list keeps room under its last row for the on-screen keyboard (--kb) so a reject reason stays in reach. */}
+      <div className="min-h-0 flex-1 overflow-auto max-md:overscroll-contain max-md:pb-[var(--kb,0px)]">
+        <table className="w-full border-collapse text-left max-md:block">
+          <thead className="sticky top-0 bg-panel max-md:hidden">
             <tr className="text-label uppercase tracking-[.06em] text-muted">
               <th scope="col" className="border-b border-line px-[18px] py-2 font-normal">Load</th>
               <th scope="col" className="border-b border-line px-2 py-2 font-normal">Kind</th>
@@ -84,11 +89,11 @@ export function DocumentQueue(p: { rows: QueueRow[]; total: number; page: number
               </th>
             </tr>
           </thead>
-          <tbody>
+          <tbody className="max-md:block">
             {open.map(rowOf)}
             {closed.length > 0 ? (
-              <tr data-queue-billed>
-                <th scope="colgroup" colSpan={6} className="border-b border-line px-[18px] pt-4 pb-2 text-left font-normal">
+              <tr data-queue-billed className="max-md:block">
+                <th scope="colgroup" colSpan={6} className="border-b border-line px-[18px] pt-4 pb-2 text-left font-normal max-md:block max-md:px-4">
                   <span className="block font-semibold text-text">Cannot be reviewed: the load is billed</span>
                   <span className="block text-secondary text-muted">An invoice was built on these loads&apos; documents. Remove a file on its load card if it is not needed.</span>
                 </th>
@@ -98,7 +103,7 @@ export function DocumentQueue(p: { rows: QueueRow[]; total: number; page: number
           </tbody>
         </table>
       </div>
-      <div className="num flex items-center gap-5 border-t border-line px-[18px] py-2 text-muted">
+      <div className="num flex items-center gap-5 border-t border-line px-[18px] py-2 text-muted max-md:gap-3 max-md:px-4 max-md:py-0">
         <span>{total === 1 ? "1 upload" : `${total} uploads`}</span>
         <nav aria-label="Pages" className="ml-auto flex items-center gap-3">
           <span>

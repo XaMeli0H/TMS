@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { cx } from "@/components/ui/cx";
+import { PhoneFilePicker } from "@/components/ui/phone-file-picker";
 import { putFile } from "@/components/loads/upload-put";
 import { isDriverCode, parseDriverStart, type DriverCode, type DriverKind } from "@/lib/documents/driver-rules";
 import { ACCEPT_ATTRIBUTE } from "@/lib/documents/file-check";
@@ -132,7 +133,7 @@ export function DriverUploadForm({ token }: { token: string }) {
                 <label
                   key={k}
                   className={cx(
-                    "flex min-h-14 cursor-pointer items-center justify-center rounded-control border px-3 text-center text-[17px] font-[600]",
+                    "flex min-h-14 cursor-pointer items-center justify-center rounded-control border px-3 text-center text-[17px] font-[600] max-md:has-[:focus-visible]:outline-2 max-md:has-[:focus-visible]:outline-offset-2 max-md:has-[:focus-visible]:outline-selbar",
                     kind === k ? "border-btn-bg bg-btn-bg text-btn-fg" : "border-line bg-raised text-text",
                   )}
                 >
@@ -154,8 +155,10 @@ export function DriverUploadForm({ token }: { token: string }) {
               multiple
               accept={ACCEPT_ATTRIBUTE}
               disabled={busy}
-              className="min-h-14 w-full min-w-0 rounded-control border border-line bg-raised p-3 text-[16px] text-text file:mr-3 file:rounded-small file:border file:border-line file:bg-panel file:px-3 file:py-2 file:text-[16px] file:text-text"
+              className="min-h-14 w-full min-w-0 rounded-control border border-line bg-raised p-3 text-[16px] text-text file:mr-3 file:rounded-small file:border file:border-line file:bg-panel file:px-3 file:py-2 file:text-[16px] file:text-text max-md:hidden"
             />
+            {/* A phone: Take photo opens the camera, Choose files the library or files; each photo adds to the list. */}
+            <PhoneFilePicker target={input} accept={ACCEPT_ATTRIBUTE} multiple disabled={busy} large />
             <p className="m-0 text-secondary text-muted">Take a photo or choose files. PDF, JPEG, PNG, HEIC or TIFF, up to 25 MB each.</p>
           </div>
 

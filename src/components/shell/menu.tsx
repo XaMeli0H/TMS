@@ -126,7 +126,7 @@ export function Menu({
         aria-label={label}
         role="group"
         style={pos}
-        className="fixed z-30 flex w-[232px] flex-col gap-px rounded-panel border border-line bg-raised p-1 text-text shadow-pop"
+        className="fixed z-30 flex w-[232px] flex-col gap-px rounded-panel border border-line bg-raised p-1 text-text shadow-pop max-md:max-h-[70dvh] max-md:max-w-[calc(100vw-16px)] max-md:overflow-y-auto"
         onClick={(e) => {
           // A chosen item closes the menu; clicks on plain text inside do not.
           if ((e.target as HTMLElement).closest(ITEMS)) setOpen(false);
@@ -140,4 +140,4 @@ export function Menu({
 
 /** Class of one row in a Menu (link or button). */
 export const MENU_ITEM =
-  "flex w-full items-center gap-2.5 rounded-small border-0 bg-transparent px-2.5 py-1.5 text-left text-text2 hover:bg-hover hover:text-text focus-visible:bg-hover disabled:opacity-60";
+  "flex w-full items-center gap-2.5 rounded-small border-0 bg-transparent px-2.5 py-1.5 text-left text-text2 hover:bg-hover hover:text-text focus-visible:bg-hover disabled:opacity-60 max-md:min-h-11";

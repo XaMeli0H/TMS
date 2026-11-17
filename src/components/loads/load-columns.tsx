@@ -93,19 +93,23 @@ const podText = (l: LoadListGridRow) => POD_STATE_LABELS[l.pod_state] ?? "";
  */
 export function loadColumns(extensions: readonly LoadColumnExtension[] = []): ColumnDef<LoadListGridRow>[] {
   const columns: ColumnDef<LoadListGridRow>[] = [
-    { key: "load", header: "Load", width: 110, sortable: true, hideable: false, cell: (l) => <span className="font-semibold">{l.load_number}</span>, csv: (l) => l.load_number },
-    { key: "status", header: "Status", width: 152, sortable: true, hideable: false, cell: (l) => <StatusLabel value={l.status} options={LOAD_STATUSES} />, csv: (l) => statusText(l.status, LOAD_STATUSES) },
+    // Phone card (docs/mobile.md): "2611-00050 ● Assigned … $1,865" / "Green Bay, WI → Kansas City, MO" /
+    // "Dmitri Volkov · 1035 · Sun 11/29 10:00 · +6h 34m". Columns a person hides stay off the card too.
+    { key: "load", header: "Load", width: 110, sortable: true, hideable: false, phone: "primary", cell: (l) => <span className="font-semibold">{l.load_number}</span>, csv: (l) => l.load_number },
+    { key: "status", header: "Status", width: 152, sortable: true, hideable: false, phone: "primary", cell: (l) => <StatusLabel value={l.status} options={LOAD_STATUSES} />, csv: (l) => statusText(l.status, LOAD_STATUSES) },
     // Widths (fix round 1, ruling 1): the default columns plus the ETA buffer (98) fit 928 px, the table
     // at 1440 px with the full menu and the card open, so the grid never scrolls sideways there. Measured
     // in a browser: Load fits "2611-00184", Status "En route to receiver", Pickup "Wed 11/18 14:00",
     // Delivery "Mon 11/23 07:00–14:00"; a rarer one wraps (TimeText). Customer and Driver have a width
     // because a fixed table gives auto columns only what is left (nothing, on a narrow screen).
-    { key: "customer", header: "Customer", width: 100, sortable: true, cell: (l) => l.customer_name, csv: (l) => l.customer_name },
+    { key: "customer", header: "Customer", width: 100, sortable: true, phone: "hidden", cell: (l) => l.customer_name, csv: (l) => l.customer_name },
     {
       key: "driver",
       header: "Driver · Truck",
       width: 100,
       sortable: true,
+      phone: "tertiary",
+      phoneCell: (l) => [l.driver_name, l.truck_unit].filter(Boolean).join(" · ") || null,
       cell: (l) => (l.driver_name || l.truck_unit ? <Lines main={l.driver_name ?? dash} sub={l.truck_unit} /> : dash),
       // The CSV keeps the crew apart, one column each (exploratory fix A2-4).
       csvColumns: [
@@ -119,6 +123,9 @@ export function loadColumns(extensions: readonly LoadColumnExtension[] = []): Co
       header: "Pickup",
       width: 114,
       sortable: true,
+      // The card's route line is the Delivery column's; here the pickup time.
+      phone: "tertiary",
+      phoneCell: (l) => (l.first_pickup_at && l.first_pickup_tz ? formatDayTime(l.first_pickup_at, l.first_pickup_tz) : null),
       cell: (l) => (pickupPlace(l) || l.first_pickup_at ? <Lines main={pickupPlace(l) || dash} wrap sub={l.first_pickup_at && l.first_pickup_tz ? <TimeText text={formatDayTime(l.first_pickup_at, l.first_pickup_tz)} /> : null} /> : dash),
       csv: pickupCsv,
     },
@@ -127,6 +134,8 @@ export function loadColumns(extensions: readonly LoadColumnExtension[] = []): Co
       header: "Delivery",
       width: 154,
       sortable: true,
+      phone: "secondary",
+      phoneCell: (l) => (pickupPlace(l) || deliveryPlace(l) ? `${pickupPlace(l) || "—"} → ${deliveryPlace(l) || "—"}` : null),
       cell: (l) =>
         deliveryPlace(l) || l.last_delivery_at ? (
           <Lines main={deliveryPlace(l) || dash} wrap sub={l.last_delivery_at && l.last_delivery_tz ? <TimeText text={formatWindow(l.last_delivery_at, l.last_delivery_end, l.last_delivery_tz)} /> : null} />
@@ -142,6 +151,8 @@ export function loadColumns(extensions: readonly LoadColumnExtension[] = []): Co
       width: 99,
       align: "right",
       sortable: true,
+      phone: "primary",
+      phoneCell: (l) => <span className="font-semibold">{formatCents(l.total_cents, { cents: "if_any" })}</span>,
       cell: (l) => <Lines main={formatCents(l.total_cents, { cents: "if_any" })} sub={loadRatePerMile(l)} />,
       // The CSV has linehaul and total apart, exact (exploratory fix A2-4).
       csvColumns: [

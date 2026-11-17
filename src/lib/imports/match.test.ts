@@ -3,6 +3,7 @@ import { conflictText, editKey, isPreselected, isSelectable, planImport, type Pl
 import type { ImportSection } from "./sections";
 import { buildTable } from "./table";
 import type { RawCell } from "./values";
+import { cellErrorMessage } from "./view";
 
 const TODAY = "2026-11-16";
 const VIN_A = "1FUJGLDR5CSBK1234";
@@ -104,6 +105,12 @@ describe("trucks", () => {
       ["email", "invalid_email"],
       ["cdl_expires_on", "import_two_digit_year"],
       ["hired_on", "invalid_date"],
+    ]);
+    // A number field that got no number says so with an example (not the form's "Check this value.").
+    const n = plan("trailers", ["Unit", "Length (ft)", "Year"], [["53001", "abc", "2021.5"]], []);
+    expect(row(n, 2).errors.map((e) => [e.field, e.code, cellErrorMessage("trailers", e.field, e.code)])).toEqual([
+      ["year", "import_not_whole_number", "Enter a whole number, for example 2021."],
+      ["length_ft", "import_not_whole_number", "Enter a whole number, for example 48."],
     ]);
     // Once the dates read, the form's own checks speak.
     const p2 = plan("trucks", ["Unit", "VIN", "Year", "Inspection expires"], [["1050", "NOT-A-VIN", "1900", "03/01/2027"]], records);

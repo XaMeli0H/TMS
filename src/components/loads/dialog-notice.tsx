@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { buttonClass } from "@/components/ui/button";
-import { Dialog } from "@/components/ui/dialog";
+import { Dialog, DIALOG_FOOTER_PHONE } from "@/components/ui/dialog";
 
 /**
  * In place of a load dialog the URL names but that cannot open (QA ops,
@@ -15,7 +15,7 @@ export function DialogNotice({ title, text, closeHref }: { title: string; text: 
     <Dialog open title={title} closeHref={closeHref}>
       <div data-dialog-notice className="flex flex-col gap-4">
         <p className="m-0 text-text2">{text}</p>
-        <div className="flex justify-end border-t border-line pt-3">
+        <div className={`flex justify-end border-t border-line pt-3 ${DIALOG_FOOTER_PHONE}`}>
           <Link href={closeHref} scroll={false} className={buttonClass("secondary")}>
             Close
           </Link>

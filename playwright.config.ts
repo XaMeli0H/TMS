@@ -60,12 +60,18 @@ export default defineConfig({
   expect: { timeout: 15_000 },
   reporter: [["list"], ["html", { open: "never" }]],
   use: {
-    ...devices["Desktop Chrome"],
     baseURL,
     actionTimeout: 20_000,
     navigationTimeout: 45_000,
     trace: "retain-on-failure",
   },
+  // "desktop": every scenario as before (Desktop Chrome), except the phone folder. "phone": the phone
+  // version (docs/mobile.md), e2e/phone/ only, on an iPhone 15 Pro (393×852, touch). Both run in one
+  // `playwright test`; `--project desktop` or `--project phone` runs one of them.
+  projects: [
+    { name: "desktop", testIgnore: "phone/**", use: { ...devices["Desktop Chrome"] } },
+    { name: "phone", testMatch: "phone/**/*.spec.ts", use: { ...devices["iPhone 15 Pro"], browserName: "chromium" } },
+  ],
   webServer: {
     command: `npm run build && npx next start -p ${port}`,
     url: `${baseURL}/login`,

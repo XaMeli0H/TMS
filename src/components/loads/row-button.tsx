@@ -10,7 +10,7 @@ export function IconButton({ label, icon, className, ...rest }: { label: string;
       type="button"
       aria-label={label}
       title={label}
-      className={cx("inline-flex rounded-small border border-line bg-raised p-1.5 text-text2 hover:bg-hover hover:text-text disabled:opacity-40 disabled:pointer-events-none", className)}
+      className={cx("inline-flex rounded-small border border-line bg-raised p-1.5 text-text2 max-md:size-11 max-md:items-center max-md:justify-center hover:bg-hover hover:text-text disabled:opacity-40 disabled:pointer-events-none", className)}
       {...rest}
     >
       <Icon name={icon === "x" ? "x" : "chevron-down"} className={icon === "up" ? "rotate-180" : undefined} />

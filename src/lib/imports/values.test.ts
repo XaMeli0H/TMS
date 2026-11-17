@@ -132,6 +132,18 @@ describe("coerceCell", () => {
     expect(coerceCell(3125550100, "phone")).toEqual({ value: "3125550100" });
   });
 
+  it("says a number field got no number, or a whole-number field a fraction, with the import's own codes", () => {
+    expect(coerceCell("abc", "decimal")).toEqual({ error: "import_not_number" });
+    expect(coerceCell("48 ft", "int")).toEqual({ error: "import_not_whole_number" });
+    expect(coerceCell("2021.5", "int")).toEqual({ error: "import_not_whole_number" });
+    expect(coerceCell(48.5, "int")).toEqual({ error: "import_not_whole_number" });
+    expect(coerceCell(true, "decimal")).toEqual({ error: "import_not_number" });
+    expect(coerceCell(new Date(Date.UTC(2021, 0, 1)), "int")).toEqual({ error: "import_not_whole_number" });
+    expect(coerceCell(48, "int")).toEqual({ value: "48" });
+    expect(coerceCell("-87.6298", "decimal")).toEqual({ value: "-87.6298" });
+    expect(coerceCell(2021.0, "int")).toEqual({ value: "2021" });
+  });
+
   it("gives the forms' error codes for what cannot be read", () => {
     expect(coerceCell("soon", "date")).toEqual({ error: "invalid_date" });
     expect(coerceCell("lots", "miles")).toEqual({ error: "invalid_miles" });

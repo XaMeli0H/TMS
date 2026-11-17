@@ -32,6 +32,9 @@ export interface PlannerBar {
   label: string;
   /** The visible text for the bar's width (barFace): the number, its tail, or nothing. */
   face: BarFace;
+  /** The trip span itself in ms (tripSpan), unclipped and unwidened: the phone's day view reads it (day.ts). */
+  start: number;
+  end: number;
   from: number;
   to: number;
   before: boolean;
@@ -159,6 +162,8 @@ export function buildBoard(i: { drivers: readonly PlannerDriverRow[]; loads: rea
       dates,
       label: [load.load_number, route, dates, st.label, ...beyond].join(", "),
       face: barFace(load.load_number, at.to - at.from, Number(at.before) + Number(at.after)),
+      start: span.start,
+      end: span.end,
       ...at,
     });
     bars.set(load.driver_id, list);

@@ -15,7 +15,7 @@ import { DEMO_ACCOUNTS, DEMO_PASSWORD, DEMO_ROOMS } from "../scripts/seed-data/f
 import { homePath } from "../src/lib/auth/home";
 import type { SessionContext } from "../src/lib/auth/session";
 import { DEFAULT_ENABLED_MODULES, type ModuleAccess, type ModuleKey } from "../src/lib/rights/modules";
-import { navFor } from "../src/lib/shell/nav";
+import { navFor, phoneTabs } from "../src/lib/shell/nav";
 import { LINK_PAGE } from "../src/lib/team/invitation-policy";
 import { LINK_DELTA_S } from "../src/lib/team/link-timing";
 
@@ -64,6 +64,16 @@ export function homeFor(x: Standing): string {
 /** The sidebar groups the app's own menu rule (navFor) gives that standing. */
 export function menuFor(x: Standing): string[] {
   return navFor(sessionOf(x)).map((g) => g.label);
+}
+
+/** Every menu item's label, group by group, the app's own rule (navFor) gives that standing. */
+export function menuItemsFor(x: Standing): string[] {
+  return navFor(sessionOf(x)).flatMap((g) => g.items.map((i) => i.label));
+}
+
+/** The phone tab bar's destinations (phoneTabs over navFor) for that standing, before "Menu". */
+export function phoneTabsFor(x: Standing): string[] {
+  return phoneTabs(navFor(sessionOf(x))).map((i) => i.label);
 }
 
 /** A seeded account's standing, from the seed data itself (rights and the room's modules). */

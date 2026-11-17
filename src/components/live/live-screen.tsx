@@ -7,7 +7,9 @@ import { LiveMapSwitch } from "./live-map-switch";
 import { mapTypeOf } from "./map-choice";
 import { withParams } from "@/lib/shell/params";
 import { RiskList } from "./risk-list";
-import { TripStrip } from "./trip-strip";
+import { MapFocusHead, TRIP_STRIP_BOX, TripStrip, type MapFocus } from "./trip-strip";
+import { LiveSheetFrame } from "./live-sheet";
+import { cx } from "@/components/ui/cx";
 
 type SearchParams = Record<string, string | string[] | undefined>;
 
@@ -35,40 +37,59 @@ export function LiveScreen(p: {
   tz: string;
   searchParams: SearchParams;
   card: ReactNode;
+  /**
+   * A phone's `?view=map` (live-sheet.tsx): the selected load shown on the map with its card closed;
+   * its number and route, the link that opens the card and the one that clears the choice. Null otherwise.
+   */
+  mapFocus?: MapFocus | null;
   /** The server has Apple Maps credentials: the map is drawn with MapKit JS, MapLibre being the fallback. */
   appleMaps?: boolean;
 }): ReactNode {
   // The Apple map's type lives in the URL (`?map=satellite`), like the layer.
   const mapTypeHref = { standard: withParams("/live", p.searchParams, { map: null }), satellite: withParams("/live", p.searchParams, { map: "satellite" }) };
+  const list =
+    p.layer === "free" ? (
+      <TruckList key="trucks" trucks={p.model.freeTrucks} hrefFor={p.truckHrefFor} selectedId={p.selectedTruckId} />
+    ) : p.layer === "all" ? (
+      <TruckList key="trucks" title="All trucks" empty="No trucks yet." trucks={p.model.allTrucks} hrefFor={p.truckHrefFor} selectedId={p.selectedTruckId} />
+    ) : (
+      <RiskList key="risk" groups={p.model.groups} hrefFor={p.hrefFor} selectedId={p.selectedId} dataAt={p.model.dataAt} tz={p.tz} />
+    );
+  // A phone's view of a load on the map (`?view=map`, live-sheet.tsx): its number, Open load and Close over the trip strip.
+  const focus = p.mapFocus ? <MapFocusHead {...p.mapFocus} /> : null;
   return (
     <div className="flex min-h-0 flex-1">
-      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[300px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)]">
-        {p.layer === "free" ? (
-          <TruckList trucks={p.model.freeTrucks} hrefFor={p.truckHrefFor} selectedId={p.selectedTruckId} />
-        ) : p.layer === "all" ? (
-          <TruckList title="All trucks" empty="No trucks yet." trucks={p.model.allTrucks} hrefFor={p.truckHrefFor} selectedId={p.selectedTruckId} />
-        ) : (
-          <RiskList groups={p.model.groups} hrefFor={p.hrefFor} selectedId={p.selectedId} dataAt={p.model.dataAt} tz={p.tz} />
-        )}
-        <div className="@container relative min-h-0 overflow-hidden bg-map-bg">
-          <div className="absolute inset-0">
-            <LiveMapSwitch
-              appleMaps={p.appleMaps ?? false}
-              markers={p.model.markers}
-              route={p.route}
-              layer={p.layer}
-              selectedLoadId={p.selectedId}
-              hrefFor={p.hrefFor}
-              truckHrefFor={p.truckHrefFor}
-              selectedTruckId={p.selectedTruckId}
-              mapType={mapTypeOf(p.searchParams.map)}
-              mapTypeHref={mapTypeHref}
-            />
+      <LiveSheetFrame
+        initialSnap={p.mapFocus || p.selectedTruckId ? "peek" : "half"}
+        list={list}
+        map={
+          <div key="map" className="@container relative min-h-0 overflow-hidden bg-map-bg max-md:absolute max-md:inset-x-0 max-md:top-0 max-md:bottom-[var(--peek)]">
+            {/* Keys: these server-made siblings are rendered by a client component (LiveSheetFrame). */}
+            <div key="map" className="absolute inset-0">
+              <LiveMapSwitch
+                appleMaps={p.appleMaps ?? false}
+                markers={p.model.markers}
+                route={p.route}
+                layer={p.layer}
+                selectedLoadId={p.selectedId}
+                hrefFor={p.hrefFor}
+                truckHrefFor={p.truckHrefFor}
+                selectedTruckId={p.selectedTruckId}
+                mapType={mapTypeOf(p.searchParams.map)}
+                mapTypeHref={mapTypeHref}
+              />
+            </div>
+            <LayerToggle key="layers" layer={p.layer} searchParams={p.searchParams} defaultLayer={p.defaultLayer} />
+            {p.trip ? (
+              <TripStrip key="trip" estimate={p.trip.estimate} stopTz={p.trip.stopTz} stopName={p.trip.stopName} etaTz={p.trip.etaTz} zoneLabels={p.trip.zoneLabels} head={focus} />
+            ) : focus ? (
+              <section key="trip" aria-label="Selected load" className={cx(TRIP_STRIP_BOX, "md:hidden")}>
+                {focus}
+              </section>
+            ) : null}
           </div>
-          <LayerToggle layer={p.layer} searchParams={p.searchParams} defaultLayer={p.defaultLayer} />
-          {p.trip ? <TripStrip estimate={p.trip.estimate} stopTz={p.trip.stopTz} stopName={p.trip.stopName} etaTz={p.trip.etaTz} zoneLabels={p.trip.zoneLabels} /> : null}
-        </div>
-      </div>
+        }
+      />
       {p.card}
     </div>
   );

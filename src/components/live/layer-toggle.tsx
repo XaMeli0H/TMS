@@ -26,7 +26,7 @@ export function LayerToggle({ layer, searchParams, defaultLayer = "loads" }: { l
     { key: "all", label: "All trucks", short: "All", href: withParams("/live", searchParams, { layer: "all" }) },
   ] as const;
   return (
-    <nav aria-label="Map layers" data-map-layers className="pointer-events-none absolute top-3 right-[46px] left-3.5 z-10 flex">
+    <nav aria-label="Map layers" data-map-layers className="pointer-events-none absolute top-3 right-[46px] left-3.5 z-10 flex max-md:right-14 max-md:left-3">
       <div className="pointer-events-auto flex max-w-full overflow-x-auto whitespace-nowrap rounded-small border border-line bg-raised shadow-pop [scrollbar-width:none]">
         {items.map((i, k) => (
           <Link
@@ -36,15 +36,15 @@ export function LayerToggle({ layer, searchParams, defaultLayer = "loads" }: { l
             aria-label={i.short ? i.label : undefined}
             aria-current={layer === i.key ? "true" : undefined}
             className={cx(
-              "shrink-0 px-[9px] py-1 text-[12px] no-underline @max-[520px]:px-1.5",
+              "shrink-0 px-[9px] py-1 text-[12px] no-underline md:@max-[520px]:px-1.5 max-md:flex max-md:min-h-11 max-md:items-center max-md:px-3 max-md:text-[14px]",
               k > 0 && "border-l border-line",
               layer === i.key ? "bg-sel font-semibold text-text" : "text-muted hover:text-text",
             )}
           >
             {i.short ? (
               <>
-                <span className="@max-[520px]:hidden">{i.label}</span>
-                <span aria-hidden="true" className="hidden @max-[520px]:inline">
+                <span className="md:@max-[520px]:hidden">{i.label}</span>
+                <span aria-hidden="true" className="hidden md:@max-[520px]:inline">
                   {i.short}
                 </span>
               </>

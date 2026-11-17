@@ -1,6 +1,7 @@
 export type IconName =
   | "box" | "cal" | "pin" | "user" | "truck" | "trailer" | "building" | "flag" | "dollar" | "wallet" | "shield" | "wrench" | "chart" | "search" | "doc"
-  | "chevron-left" | "chevron-right" | "chevron-down" | "x" | "plus" | "check" | "sun" | "moon" | "more" | "settings" | "users" | "logout" | "sidebar" | "upload";
+  | "chevron-left" | "chevron-right" | "chevron-down" | "x" | "plus" | "check" | "sun" | "moon" | "more" | "settings" | "users" | "logout" | "sidebar" | "upload"
+  | "menu" | "arrow-left" | "filter" | "download" | "camera";
 
 // The first 16 are the paths of the approved mockup's <symbol> set (16x16 grid).
 const PATHS: Record<IconName, React.ReactNode> = {
@@ -92,6 +93,17 @@ const PATHS: Record<IconName, React.ReactNode> = {
   ),
   logout: <path d="M6.5 2.5h-3v11h3M10 5.5L12.5 8 10 10.5M12.5 8h-7" />,
   upload: <path d="M8 10.5V2.5M5 5.5l3-3 3 3M2.5 10v3.5h11V10" />,
+  camera: (
+    <>
+      <path d="M2 5h2.6l1.2-1.8h4.4L11.4 5H14v8H2z" />
+      <circle cx="8" cy="9" r="2.4" />
+    </>
+  ),
+  // Phone (docs/mobile.md): the tab bar's Menu, the full-screen record's Back, the list's Filters, Install app.
+  menu: <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />,
+  "arrow-left": <path d="M13 8H3M7 3.5L2.5 8 7 12.5" />,
+  filter: <path d="M2 4h12M4.5 8h7M7 12h2" />,
+  download: <path d="M8 2.5v8M5 7.5l3 3 3-3M2.5 10v3.5h11V10" />,
 };
 
 export function Icon({ name, className }: { name: IconName; className?: string }) {

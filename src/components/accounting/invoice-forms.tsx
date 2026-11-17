@@ -4,6 +4,8 @@ import { useState } from "react";
 import { fieldError, FormAlert } from "@/components/loads/form-state";
 import { RoomIdField } from "@/components/shell/room-scope";
 import { Button } from "@/components/ui/button";
+import { DIALOG_FOOTER_PHONE } from "@/components/ui/dialog";
+import { SheetOnPhone } from "@/components/ui/phone-sheet";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
@@ -55,7 +57,7 @@ export function CreateInvoiceAction({
         <Button size={size} variant="primary" disabled aria-describedby={hintId}>
           Create invoice
         </Button>
-        <p id={hintId} className="m-0 basis-full text-right text-secondary text-warn">
+        <p id={hintId} className="m-0 basis-full text-right text-secondary text-warn max-md:text-left">
           {blocked}
         </p>
       </>
@@ -67,23 +69,25 @@ export function CreateInvoiceAction({
         Create invoice
       </Button>
       {open ? (
-        <form action={action} noValidate className="flex basis-full flex-col gap-2 pt-1 text-left" aria-label={`Create invoice for ${load.load_number}`}>
-          <input type="hidden" name="load_id" value={load.id} />
-          <input type="hidden" name="updated_at" value={load.updated_at} />
-          <RoomIdField />
-          <div key={fieldsKey(state)}>
-            <Field label="Invoice date" name={dateId} error={fieldError(state, "issued_on")} hint="Leave empty for today.">
-              <Input id={dateId} type="date" name="issued_on" max={today} defaultValue={state.values?.issued_on ?? ""} />
-            </Field>
-          </div>
-          <FormAlert state={state} fields={["issued_on"]} />
-          <div className="flex gap-1.5">
-            <SubmitButton size="sm">Create invoice</SubmitButton>
-            <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>
-              Cancel
-            </Button>
-          </div>
-        </form>
+        <SheetOnPhone title={`Create invoice for ${load.load_number}`} onClose={() => setOpen(false)}>
+          <form action={action} noValidate className="flex basis-full flex-col gap-2 pt-1 text-left" aria-label={`Create invoice for ${load.load_number}`}>
+            <input type="hidden" name="load_id" value={load.id} />
+            <input type="hidden" name="updated_at" value={load.updated_at} />
+            <RoomIdField />
+            <div key={fieldsKey(state)}>
+              <Field label="Invoice date" name={dateId} error={fieldError(state, "issued_on")} hint="Leave empty for today.">
+                <Input id={dateId} type="date" name="issued_on" max={today} defaultValue={state.values?.issued_on ?? ""} />
+              </Field>
+            </div>
+            <FormAlert state={state} fields={["issued_on"]} />
+            <div className={`flex gap-1.5 ${DIALOG_FOOTER_PHONE}`}>
+              <SubmitButton size="sm">Create invoice</SubmitButton>
+              <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>
+                Cancel
+              </Button>
+            </div>
+          </form>
+        </SheetOnPhone>
       ) : null}
     </>
   );
@@ -127,57 +131,61 @@ export function InvoiceActions({ invoice, loadVersion, offers, today }: { invoic
         </Button>
       ) : null}
       {open === "paid" ? (
-        <form action={paidAction} noValidate className="flex basis-full flex-col gap-2 pt-1 text-left" aria-label={`Mark ${invoice.invoice_number} paid`}>
-          <InvoiceIds id={invoice.id} loadVersion={loadVersion} />
-          <div key={fieldsKey(paid)} className="flex flex-col gap-2">
-            <Field label="Payment date" name={id("paid-on")} error={fieldError(paid, "paid_on")}>
-              <Input id={id("paid-on")} type="date" name="paid_on" required min={invoice.issued_on} max={today} defaultValue={paid.values?.paid_on ?? today} />
-            </Field>
-            <Field label="Amount ($)" name={id("amount")} error={fieldError(paid, "amount")} hint="The whole invoice total. Partial payments are not supported.">
-              <Input id={id("amount")} name="amount" inputMode="decimal" required defaultValue={paid.values?.amount ?? centsToDecimal(invoice.total_cents)} />
-            </Field>
-            <Field label="Method" name={id("method")} error={fieldError(paid, "payment_method")}>
-              <Select id={id("method")} name="payment_method" required defaultValue={paid.values?.payment_method ?? ""}>
-                <option value="">Choose a method</option>
-                {PAYMENT_METHODS.map((m) => (
-                  <option key={m.value} value={m.value}>
-                    {m.label}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="Reference" name={id("reference")} error={fieldError(paid, "payment_reference")} hint="Check or ACH trace number, optional.">
-              <Input id={id("reference")} name="payment_reference" maxLength={MAX_PAYMENT_REFERENCE} defaultValue={paid.values?.payment_reference ?? ""} />
-            </Field>
-          </div>
-          <FormAlert state={paid} fields={["paid_on", "amount", "payment_method", "payment_reference"]} />
-          <div className="flex gap-1.5">
-            <SubmitButton size="sm">Mark paid</SubmitButton>
-            <Button size="sm" variant="ghost" onClick={() => setOpen(null)}>
-              Cancel
-            </Button>
-          </div>
-        </form>
+        <SheetOnPhone title={`Mark ${invoice.invoice_number} paid`} onClose={() => setOpen(null)}>
+          <form action={paidAction} noValidate className="flex basis-full flex-col gap-2 pt-1 text-left" aria-label={`Mark ${invoice.invoice_number} paid`}>
+            <InvoiceIds id={invoice.id} loadVersion={loadVersion} />
+            <div key={fieldsKey(paid)} className="flex flex-col gap-2">
+              <Field label="Payment date" name={id("paid-on")} error={fieldError(paid, "paid_on")}>
+                <Input id={id("paid-on")} type="date" name="paid_on" required min={invoice.issued_on} max={today} defaultValue={paid.values?.paid_on ?? today} />
+              </Field>
+              <Field label="Amount ($)" name={id("amount")} error={fieldError(paid, "amount")} hint="The whole invoice total. Partial payments are not supported.">
+                <Input id={id("amount")} name="amount" inputMode="decimal" required defaultValue={paid.values?.amount ?? centsToDecimal(invoice.total_cents)} />
+              </Field>
+              <Field label="Method" name={id("method")} error={fieldError(paid, "payment_method")}>
+                <Select id={id("method")} name="payment_method" required defaultValue={paid.values?.payment_method ?? ""}>
+                  <option value="">Choose a method</option>
+                  {PAYMENT_METHODS.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="Reference" name={id("reference")} error={fieldError(paid, "payment_reference")} hint="Check or ACH trace number, optional.">
+                <Input id={id("reference")} name="payment_reference" maxLength={MAX_PAYMENT_REFERENCE} defaultValue={paid.values?.payment_reference ?? ""} />
+              </Field>
+            </div>
+            <FormAlert state={paid} fields={["paid_on", "amount", "payment_method", "payment_reference"]} />
+            <div className={`flex gap-1.5 ${DIALOG_FOOTER_PHONE}`}>
+              <SubmitButton size="sm">Mark paid</SubmitButton>
+              <Button size="sm" variant="ghost" onClick={() => setOpen(null)}>
+                Cancel
+              </Button>
+            </div>
+          </form>
+        </SheetOnPhone>
       ) : null}
       {open === "void" ? (
-        <form action={voidAction} noValidate className="flex basis-full flex-col gap-2 pt-1 text-left" aria-label={`Void ${invoice.invoice_number}`}>
-          <InvoiceIds id={invoice.id} loadVersion={loadVersion} />
-          <p className="m-0 text-text2">The load goes back to Ready to bill. A new invoice gets the next number.</p>
-          <div key={fieldsKey(voided)}>
-            <Field label="Reason" name={id("void-reason")} error={fieldError(voided, "reason")}>
-              <Textarea id={id("void-reason")} name="reason" rows={2} required maxLength={MAX_VOID_REASON} defaultValue={voided.values?.reason ?? ""} />
-            </Field>
-          </div>
-          <FormAlert state={voided} fields={["reason"]} />
-          <div className="flex gap-1.5">
-            <SubmitButton size="sm" variant="danger">
-              Void invoice
-            </SubmitButton>
-            <Button size="sm" variant="ghost" onClick={() => setOpen(null)}>
-              Cancel
-            </Button>
-          </div>
-        </form>
+        <SheetOnPhone title={`Void ${invoice.invoice_number}`} onClose={() => setOpen(null)}>
+          <form action={voidAction} noValidate className="flex basis-full flex-col gap-2 pt-1 text-left" aria-label={`Void ${invoice.invoice_number}`}>
+            <InvoiceIds id={invoice.id} loadVersion={loadVersion} />
+            <p className="m-0 text-text2">The load goes back to Ready to bill. A new invoice gets the next number.</p>
+            <div key={fieldsKey(voided)}>
+              <Field label="Reason" name={id("void-reason")} error={fieldError(voided, "reason")}>
+                <Textarea id={id("void-reason")} name="reason" rows={2} required maxLength={MAX_VOID_REASON} defaultValue={voided.values?.reason ?? ""} />
+              </Field>
+            </div>
+            <FormAlert state={voided} fields={["reason"]} />
+            <div className={`flex gap-1.5 ${DIALOG_FOOTER_PHONE}`}>
+              <SubmitButton size="sm" variant="danger">
+                Void invoice
+              </SubmitButton>
+              <Button size="sm" variant="ghost" onClick={() => setOpen(null)}>
+                Cancel
+              </Button>
+            </div>
+          </form>
+        </SheetOnPhone>
       ) : null}
     </>
   );

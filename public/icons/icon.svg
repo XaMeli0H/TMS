@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- TMS app mark. Colours: the light theme's --btn-bg (#18181b, the brand's dark), --bg (#fff) and the
+       dark theme's --selbar (#5eead4) from src/app/globals.css. Rendered to PNG by scripts/render-icons.mjs. -->
+  <rect data-bg="" width="512" height="512" rx="112" fill="#18181b"/>
+  <g data-mark="">
+    <rect x="132" y="118" width="248" height="58" rx="14" fill="#ffffff"/>
+    <rect x="227" y="118" width="58" height="216" rx="14" fill="#ffffff"/>
+    <circle cx="256" cy="368" r="26" fill="#5eead4"/>
+  </g>
+</svg>

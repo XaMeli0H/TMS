@@ -324,6 +324,9 @@ const MESSAGES: Record<string, string> = {
   import_two_digit_year: "Use a 4-digit year, for example 01/15/2031.",
   import_date_range: "Use a date from 1900 to 50 years from today.",
   import_formula_no_value: "This cell holds a formula without a saved value. Type the value.",
+  // An import cell that is not a number (lib/imports/values.ts); a field with its own example says it instead (view.ts).
+  import_not_number: "Enter a number, for example 48.",
+  import_not_whole_number: "Enter a whole number, for example 2021.",
   // ── end Imports ──
   // ── QuickBooks file (migration 0022, src/lib/accounting/qbo.ts) ──
   qbo_item_name_too_long: "Keep the name under 100 characters.",

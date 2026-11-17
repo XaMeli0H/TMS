@@ -14,7 +14,17 @@ export interface ColumnDef<Row> {
   csv?: (row: Row) => string;
   /** Several CSV columns for this one grid column (loads: "Driver · Truck" → Driver, Truck, Trailer); used instead of `csv`. */
   csvColumns?: { header: string; csv: (row: Row) => string }[];
+  /**
+   * Where the column goes on a phone's card row (docs/mobile.md): "primary" on the first line (the
+   * record's name, its status; a right-aligned one at the line's end), "secondary" on the line under
+   * it, "tertiary" on a third, quieter line, "hidden" not on the card. Unset: phoneRoles' defaults.
+   */
+  phone?: PhoneRole;
+  /** The card's content for this column on a phone, when the table cell is too wide or has two lines (Pickup → "Green Bay, WI · Sun 11/29"). */
+  phoneCell?: (row: Row) => ReactNode;
 }
+
+export type PhoneRole = "primary" | "secondary" | "tertiary" | "hidden";
 
 export type FilterDef = { key: string; label: string } & (
   | {

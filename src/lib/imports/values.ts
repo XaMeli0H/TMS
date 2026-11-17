@@ -199,7 +199,8 @@ export function zipText(c: RawCell): string {
  * The string the section's form parser reads for a cell of a field of `kind`
  * (`options` for an enum), or an error code from the forms' own list
  * (invalid, invalid_date, invalid_miles) or the import's own
- * (import_two_digit_year, import_date_range, import_formula_no_value). An
+ * (import_two_digit_year, import_date_range, import_formula_no_value,
+ * import_not_number, import_not_whole_number). An
  * empty cell is "" (the field is not in the row). Values the form itself
  * checks (lengths, ranges, formats) pass through as text, so the form gives
  * its usual code. `today` (the room's day) bounds dates: from 1900-01-01 to
@@ -229,10 +230,13 @@ export function coerceCell(c: RawCell, kind: ValueKind, options?: readonly Optio
     }
     case "int":
     case "decimal": {
-      if (typeof c === "boolean" || c instanceof Date) return { error: "invalid" };
-      if (typeof c === "number") return { value: numberText(c) };
-      const n = parseNumber(c);
-      return n === null ? { value: c.trim() } : { value: numberText(n) };
+      // Not a number ("abc", "48 ft"), or a fraction for a whole-number field: the import's own sentence
+      // with an example (view.ts cellErrorMessage), not the form's general "Check this value.".
+      const notNumber = { error: kind === "int" ? "import_not_whole_number" : "import_not_number" };
+      if (typeof c === "boolean" || c instanceof Date) return notNumber;
+      const n = typeof c === "number" ? c : parseNumber(c);
+      if (n === null || (kind === "int" && !Number.isInteger(n))) return notNumber;
+      return { value: numberText(n) };
     }
     case "zip":
       return c instanceof Date || typeof c === "boolean" ? { error: "invalid_zip" } : { value: zipText(c) };

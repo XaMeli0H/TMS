@@ -271,7 +271,7 @@ describe("LoadCard", () => {
   it("shows no action buttons to a viewer, and only Update status to billing when delivered", () => {
     const { unmount } = card(detail(), { edit: false, bill: false });
     expect(loadButtons()).toHaveLength(0);
-    expect(within(panel()).getAllByRole("link").map((a) => a.textContent)).toEqual([""]); // the × close link only
+    expect(within(panel()).getAllByRole("link").map((a) => a.getAttribute("aria-label"))).toEqual(["Back", "Close"]); // the phone's Back and the × close link only
     expect(screen.queryByText(/^(Assign|Change)$/)).toBeNull();
     unmount();
 

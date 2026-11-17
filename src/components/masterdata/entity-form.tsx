@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { buttonClass } from "@/components/ui/button";
 import { RoomIdField } from "@/components/shell/room-scope";
-import { Dialog, DialogCloseLink } from "@/components/ui/dialog";
+import { Dialog, DialogCloseLink, DIALOG_FOOTER } from "@/components/ui/dialog";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { useFormAction } from "@/components/ui/use-form-action";
 import { fieldErrorMessage } from "@/lib/errors/field-message";
@@ -93,10 +93,10 @@ export function EntityForm({
           </p>
         ) : null}
         {/* Remounted with the posted values after a failed save, so every input (selects too) shows what was sent. */}
-        <div key={JSON.stringify(state.values ?? null)} className="grid grid-cols-2 gap-x-4 gap-y-3">
+        <div key={JSON.stringify(state.values ?? null)} className="grid grid-cols-2 gap-x-4 gap-y-3 max-md:flex max-md:flex-col max-md:[&>.grid]:grid-cols-1 max-md:[&>.grid]:gap-y-3">
           {children(state)}
         </div>
-        <div className="flex justify-end gap-2 border-t border-line pt-3">
+        <div className={DIALOG_FOOTER}>
           <DialogCloseLink href={closeHref} className={buttonClass("secondary")}>
             Cancel
           </DialogCloseLink>
