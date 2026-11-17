@@ -32,7 +32,7 @@ export interface LoadFormOptions {
   /** Not archived; holder_name is the driver who holds the truck; last_drop is the last delivery place of its latest non-cancelled load (other than the load being edited, when one is given); status as for drivers. */
   trucks: { id: string; unit_number: string; status?: Truck["status"]; holder_name: string | null; last_drop: { lat: number; lng: number } | null; expired?: UnitPaper[]; busy?: LoadRef[]; in_repair?: boolean; repair_problem?: string | null }[];
   trailers: { id: string; unit_number: string; status?: Trailer["status"]; holder_name: string | null; expired?: UnitPaper[]; busy?: LoadRef[]; in_repair?: boolean; repair_problem?: string | null }[];
-  /** Decision 11 (0027): `repair_problem` is the open repair's problem, for loads editors and maintenance viewers (null otherwise). */
+  /** Decision 11 (0027): `repair_problem` is the open repair's problem where unit_open_repair tells the caller (maintenance view: any unit; loads: a unit on a live load); absent otherwise. */
   /** Maintenance (Phase 8): `in_repair` on a truck or trailer is an open repair (unit_open_repair: in service, or urgent and not closed); the picker marks it. Optional like `expired`. */
   /**
    * Active members of the room. Decision 13 (0027): `loads_access` — the member may view loads

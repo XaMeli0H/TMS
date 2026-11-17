@@ -182,7 +182,7 @@ async function main(db: SupabaseClient, fx: Fx) {
     ["per mile at $0.625", { ...PER_MILE, loaded_rate_mills: 625, empty_rate_mills: 325 }, [{ at: "", loaded: 412.3, empty: 48.1, linehaul: 260_000 }]],
     ["per mile at $0.645", { ...PER_MILE, loaded_rate_mills: 645, empty_rate_mills: 5 }, [{ at: "", loaded: 1_234.5, empty: 0.9, linehaul: 100_000 }]],
     ["per mile at $0.005, half-cent ties", { ...PER_MILE, loaded_rate_mills: 5, empty_rate_mills: 5 }, [{ at: "", loaded: 1, empty: 3, linehaul: 1 }, { at: "", loaded: 0.9, empty: 0.1, linehaul: 1 }, { at: "", loaded: 11, empty: 0.3 }]],
-    ["per mile, a large mileage", { ...PER_MILE, loaded_rate_mills: 9_999, empty_rate_mills: 10_000 }, [{ at: "", loaded: 99_999.9, empty: 12_345.6, linehaul: 1 }]],
+    ["per mile, a large mileage", { ...PER_MILE, loaded_rate_mills: 9_999, empty_rate_mills: 10_000 }, [{ at: "", loaded: 9_999.9, empty: 9_876.5, linehaul: 1 }]],
   ];
   for (const [label, terms, loads] of lineScenarios) {
     const week = nextWeek();

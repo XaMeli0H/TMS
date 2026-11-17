@@ -3789,8 +3789,11 @@ async function loadWorkflowCase(ctx) {
       if (o.drivers.find((x) => x.id === d)?.status !== "suspended" || o.trucks.find((x) => x.id === t)?.status !== "needs_repair" || o.trailers.find((x) => x.id === r)?.status !== "out_of_service") throw new Error("status missing");
       if (o.drivers.find((x) => x.id === fx.drivers[0])?.status !== "active") throw new Error("active driver");
       if (keys(o.drivers[0]) !== want("busy,driver_number,expired,id,name,status,trailer_id,truck_id")) throw new Error(`driver keys ${keys(o.drivers[0])}`);
-      if (keys(o.trucks[0]) !== want("busy,expired,holder_name,id,last_drop,status,unit_number", unitAdded)) throw new Error(`truck keys ${keys(o.trucks[0])}`);
-      if (keys(o.trailers[0]) !== want("busy,expired,holder_name,id,status,unit_number", unitAdded)) throw new Error(`trailer keys ${keys(o.trailers[0])}`);
+      // Decision 11 (0027): repair_problem only on a unit with an open repair the caller may know of (unit_open_repair), never otherwise.
+      const unitKeys = (x) => Object.keys(x).filter((k) => !(k === "repair_problem" && x.in_repair === true)).sort().join(",");
+      if ([...o.trucks, ...o.trailers].some((x) => "repair_problem" in x && (x.in_repair !== true || typeof x.repair_problem !== "string"))) throw new Error("repair_problem without an open repair");
+      if (unitKeys(o.trucks[0]) !== want("busy,expired,holder_name,id,last_drop,status,unit_number", unitAdded)) throw new Error(`truck keys ${keys(o.trucks[0])}`);
+      if (unitKeys(o.trailers[0]) !== want("busy,expired,holder_name,id,status,unit_number", unitAdded)) throw new Error(`trailer keys ${keys(o.trailers[0])}`);
     } finally {
       await svc.from("drivers").delete().eq("id", d);
       await svc.from("trucks").delete().eq("id", t);
@@ -4159,6 +4162,10 @@ async function loadDirectWritesCase(ctx) {
 
   await check("3e: references at save time: a deactivated member, a terminated driver, an archived truck or trailer are field errors; an old one does not block an unrelated edit", async () => {
     const member = await memberIdOf(ctx, A, u.memberA.id);
+    // Decision 13 (0027): a load's dispatcher must have the loads right when named, so member A gets loads view
+    // for the load's creation; what is checked here is the later deactivation, as before.
+    const rightsBefore = loadMust(await svc.from("organization_members").select("module_access").eq("id", member).single(), "member A rights").module_access;
+    await setMemberAAccess(ctx, { ...rightsBefore, loads: "view" });
     const term = loadMust(await svc.from("drivers").insert({ organization_id: A, driver_number: `QA-LB${++ltSeq}`, first_name: "Old", last_name: "Hand", status: "active" }).select("id").single(), "driver").id;
     const truck = loadMust(await svc.from("trucks").insert({ organization_id: A, unit_number: `QA-LBT${++ltSeq}` }).select("id").single(), "truck").id;
     const trailer = loadMust(await svc.from("trailers").insert({ organization_id: A, unit_number: `QA-LBR${++ltSeq}` }).select("id").single(), "trailer").id;
@@ -4189,7 +4196,7 @@ async function loadDirectWritesCase(ctx) {
       ltRefused(await db.from("loads").update({ driver_id: term }).eq("id", fresh), "driver_inactive");
       ltRefused(await db.from("loads").update({ dispatcher_member_id: member }).eq("id", fresh), "invalid_choice");
     } finally {
-      await svc.from("organization_members").update({ is_active: true }).eq("id", member);
+      await svc.from("organization_members").update({ is_active: true, module_access: rightsBefore }).eq("id", member);
     }
   });
 
@@ -4503,7 +4510,7 @@ async function companyRulesCase(ctx) {
     refusedOn(await ltSave(db, A, null, null, { ...base, truck_id: await t("SO", "out_of_service") }, stops()), "unit_out_of_service", "truck_id");
     const id = await ltNew(ctx, { crew: false });
     refusedOn(await ltAssign(ctx, id, fx.drivers[0], await t("SF", "for_sale"), null), "unit_for_sale", "truck_id");
-    refusedOn(await ltAssign(ctx, id, fx.drivers[0], fx.trucks[0], await r("RI", "inactive")), "unit_inactive", "trailer_id");
+    refusedOn(await ltAssign(ctx, id, fx.drivers[0], fx.trucks[0], await r("RX", "inactive")), "unit_inactive", "trailer_id");
     refusedOn(await db.from("loads").update({ trailer_id: await r("RF", "for_sale") }).eq("id", id), "unit_for_sale", "trailer_id");
     ltOk(await ltAssign(ctx, id, fx.drivers[0], await t("SH", "on_hold"), await r("RN", "needs_repair")), "on hold and needs repair are warnings");
     const other = await ltNew(ctx, { crew: false });
