@@ -260,6 +260,12 @@ const MESSAGES: Record<string, string> = {
   driver_medical_card_expired: "This driver's medical card has expired.",
   unit_inspection_expired: "This unit's annual inspection has expired.",
   unit_registration_expired: "This unit's registration has expired.",
+  // Decision 11 (0027): the statuses that keep a unit off a new load.
+  unit_out_of_service: "This truck is out of service.",
+  unit_for_sale: "This unit is for sale.",
+  unit_inactive: "This trailer is inactive.",
+  // Decision 12 (0027): asked in a dialog; the sentence is the fallback.
+  step_too_fast: "This time is too soon after the previous stop for the distance. Confirm the real time.",
   place_banned: "This place is banned.",
   rate_confirmation_missing: "Add the rate confirmation before invoicing.",
   bol_missing: "Add the BOL before invoicing.",
