@@ -255,7 +255,7 @@ test("a void with a reason sends the load back to Ready to bill, and the reissue
 
   // The CSV of the tab with its search has the invoice.
   const download = page.waitForEvent("download");
-  await page.getByRole("link", { name: "Export" }).click();
+  await page.getByRole("link", { name: "Export", exact: true }).click();
   const csv = parseCsv(readFileSync(await (await download).path(), "utf8"));
   expect(csv[0].slice(0, 8)).toEqual(["Invoice", "Customer", "Load", "Customer ref", "Invoice date", "Due date", "Amount", "Status"]);
   expect(csv.slice(1).map((r) => [r[0], r[3], r[7]])).toEqual([[before, REISSUE_LOAD, "Issued"]]);
