@@ -5,7 +5,7 @@ import { liveCardSlots } from "@/components/live/card-slots";
 import { LoadCard } from "@/components/loads/load-card";
 import { LoadDialogs } from "@/components/loads/load-dialogs";
 import { LoadNotFound } from "@/components/loads/load-not-found";
-import { PlannerScreen, type PlannerAssign } from "@/components/planner/planner-screen";
+import { PlannerScreen, type PlannerAssign, type PlannerPhone } from "@/components/planner/planner-screen";
 import { TopBar } from "@/components/shell/top-bar";
 import { EmptyState } from "@/components/ui/empty-state";
 import { requireModule } from "@/lib/auth/guards";
@@ -18,6 +18,8 @@ import { currentStopIndex } from "@/lib/loads/status-machine";
 import { ASSIGN_DRIVER_PARAM, LOAD_DIALOG_PARAMS } from "@/lib/loads/urls";
 import { ASSIGNING_PARAM, readAssigning, unitBlocks } from "@/lib/planner/assigning";
 import { buildBoard } from "@/lib/planner/board";
+import { dayOfInstant, plannerDay, plannerView, PLANNER_VIEWS, type PlannerView } from "@/lib/planner/day";
+import { tripSpan } from "@/lib/planner/span";
 import { getPlannerData } from "@/lib/planner/queries";
 import { plannerWeek } from "@/lib/planner/week";
 import { withParams } from "@/lib/shell/params";
@@ -46,6 +48,11 @@ const CLOSE_DIALOGS = Object.fromEntries(LOAD_DIALOG_PARAMS.map((k) => [k, null]
  * the edit right, is removed from the URL by a redirect; one that names no
  * load read for the week (unknown, another room's, malformed, another week's)
  * gets a notice on the board instead (OPS-8).
+ *
+ * On a phone (docs/mobile.md) the same board opens on one day (`?day=`):
+ * each driver with what he does that day; the week matrix (`?view=week`,
+ * scrolling sideways in its box) and the unassigned loads
+ * (`?view=unassigned`) are the other two views. A desktop ignores both.
  */
 export default async function PlannerPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const s = await requireModule("dispatch");
@@ -70,8 +77,8 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
 
   const ids = [...board.rows.flatMap((r) => [...r.bars.map((b) => b.loadId), ...r.undated.map((c) => c.loadId)]), ...board.unassigned.map((u) => u.loadId)];
   const hrefFor = Object.fromEntries(ids.map((id) => [id, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id })]));
-  // Another week closes the card and any dialog; "This week" drops the parameter.
-  const weekHref = (monday: string | null) => withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: null, [ASSIGNING_PARAM]: null, week: monday === week.current ? null : monday });
+  // Another week closes the card and any dialog; "This week" drops the parameter. A phone's chosen day belongs to its week.
+  const weekHref = (monday: string | null) => withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: null, [ASSIGNING_PARAM]: null, day: null, week: monday === week.current ? null : monday });
   const weekHrefs = { prev: weekHref(week.prev), current: weekHref(null), next: weekHref(week.next) };
 
   // The drivers whose own truck or trailer the server would refuse (the pickers' list and rule); a failed read only loses the notes.
@@ -89,7 +96,8 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
   const dialogOpen = LOAD_DIALOG_PARAMS.some((k) => sp[k] !== undefined);
   const assign: PlannerAssign | null = canEdit
     ? {
-        startHrefFor: Object.fromEntries(board.unassigned.map((u) => [u.loadId, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: null, [ASSIGNING_PARAM]: u.loadId })])),
+        // On a phone, placing a load is done from the day's driver list (`view` dropped: the day view).
+        startHrefFor: Object.fromEntries(board.unassigned.map((u) => [u.loadId, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: null, view: null, [ASSIGNING_PARAM]: u.loadId })])),
         // An `?assigning=` that names no load of this week's board says so (OPS-8); Close removes it.
         missingHref: missing ? withParams(PATHNAME, sp, { [ASSIGNING_PARAM]: null }) : null,
         current: assigning
@@ -134,6 +142,17 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
     }
   }
 
+  // The phone's views (lib/planner/day.ts): Day (the default), Week and Unassigned, and the day shown;
+  // while a load is placed without a chosen day, the day of its first pickup.
+  const placingRow = assigning ? data.loads.find((l) => l.id === assigning.loadId) : undefined;
+  const placingSpan = placingRow ? tripSpan(placingRow) : null;
+  const phone: PlannerPhone = {
+    view: plannerView(first(sp.view)),
+    day: plannerDay(first(sp.day), week, placingSpan ? dayOfInstant(placingSpan.start, week.boundaries) : null),
+    viewHrefs: Object.fromEntries(PLANNER_VIEWS.map((v) => [v, withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: null, view: v === "day" ? null : v })])) as Record<PlannerView, string>,
+    dayHrefs: week.days.map((d) => withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: null, day: d })),
+  };
+
   const c = board.counts;
   return (
     <>
@@ -145,7 +164,7 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
           { label: "Unassigned loads", value: String(c.unassigned), tone: c.unassigned > 0 ? "warn" : undefined },
         ]}
       />
-      <PlannerScreen board={board} week={week} weekHrefs={weekHrefs} hrefFor={hrefFor} selectedId={openId} card={card} assign={assign} />
+      <PlannerScreen board={board} week={week} weekHrefs={weekHrefs} hrefFor={hrefFor} selectedId={openId} card={card} assign={assign} phone={phone} />
       <LoadDialogs session={s} pathname={PATHNAME} searchParams={sp} />
     </>
   );

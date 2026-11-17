@@ -4,7 +4,7 @@ import { readAssigning } from "@/lib/planner/assigning";
 import { buildBoard } from "@/lib/planner/board";
 import { plannerWeek } from "@/lib/planner/week";
 import type { PlannerDriverRow, PlannerLoadRow } from "@/types/database";
-import { PlannerScreen, type PlannerAssign } from "./planner-screen";
+import { PlannerScreen, type PlannerAssign, type PlannerPhone } from "./planner-screen";
 
 const replace = vi.fn();
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace }) }));
@@ -248,3 +248,76 @@ describe("PlannerScreen", () => {
     expect(screen.getByText("No drivers yet. Add drivers to plan their week.")).toBeInTheDocument();
   });
 });
+
+describe("PlannerScreen on a phone (day, week and unassigned views)", () => {
+  const PHONE = (o: Partial<PlannerPhone> = {}): PlannerPhone => ({
+    view: "day",
+    day: 2,
+    viewHrefs: { day: "/planner", week: "/planner?view=week", unassigned: "/planner?view=unassigned" },
+    dayHrefs: WEEK.days.map((d) => `/planner?day=${d}`),
+    ...o,
+  });
+  function phoneShow(phone: PlannerPhone, assign: PlannerAssign | null = null, b = board) {
+    return render(
+      <PlannerScreen board={b} week={WEEK} weekHrefs={{ prev: "/p", current: "/c", next: "/n" }} hrefFor={hrefFor} selectedId={null} card={null} assign={assign} phone={phone} />,
+    );
+  }
+  const dayList = () => document.querySelector("[data-planner-day]") as HTMLElement;
+
+  it("switches views by links, marks the current one and counts the unassigned loads", () => {
+    phoneShow(PHONE());
+    const nav = screen.getByRole("navigation", { name: "Planner view" });
+    expect(within(nav).getByRole("link", { name: "Day" })).toHaveAttribute("aria-current", "true");
+    expect(within(nav).getByRole("link", { name: "Week" })).toHaveAttribute("href", "/planner?view=week");
+    expect(within(nav).getByRole("link", { name: "Unassigned, 1" })).toHaveAttribute("href", "/planner?view=unassigned");
+  });
+
+  it("the day view: seven day chips with today named, and each driver with that day's loads or Free", () => {
+    phoneShow(PHONE({ day: 1 }));
+    const chips = within(screen.getByRole("navigation", { name: "Day" })).getAllByRole("link");
+    expect(chips).toHaveLength(7);
+    expect(chips[1]).toHaveAttribute("aria-current", "true");
+    expect(chips[2]).toHaveAccessibleName("Wed 11/18, today");
+    expect(chips[4]).toHaveAttribute("href", "/planner?day=2026-11-20");
+    expect(screen.getByRole("heading", { name: /^Tue 11\/17/ })).toHaveTextContent("1 driver free");
+    const rows = within(dayList()).getAllByRole("listitem");
+    expect(rows.map((r) => r.getAttribute("data-planner-day-row"))).toEqual(["D-1", "D-2"]);
+    // Angela on Tuesday: load 1 (Mon–Tue) and the delivered load 2 (Tue–Wed); the undated load 4 on every day.
+    expect(within(rows[0]).getAllByRole("link").filter((a) => a.hasAttribute("data-planner-day-load")).map((a) => a.getAttribute("href"))).toEqual(["/planner?id=1", "/planner?id=2"]);
+    expect(rows[0]).toHaveTextContent("Mon 11/16 08:00 – Tue 11/17 14:00");
+    expect(within(rows[0]).getByRole("link", { name: /no dates/ })).toHaveAttribute("href", "/planner?id=4");
+    expect(rows[1]).toHaveTextContent("Free");
+    // The week matrix and the side list stay in the page, hidden on a phone in this view.
+    expect(screen.getByRole("region", { name: /^Unassigned/ })).toHaveClass("max-md:hidden");
+  });
+
+  it("the week view keeps the matrix for a phone, its driver column sticky; no day list", () => {
+    phoneShow(PHONE({ view: "week" }));
+    expect(dayList()).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Day" })).toBeNull();
+    const row = document.querySelector('[data-planner-row="D-1"]') as HTMLElement;
+    expect(row.firstElementChild).toHaveClass("max-md:sticky");
+    expect(screen.getByText("Swipe sideways for the whole week.")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: /^Unassigned/ })).toHaveClass("max-md:hidden");
+  });
+
+  it("the unassigned view shows the side list on a phone, the matrix hidden", () => {
+    phoneShow(PHONE({ view: "unassigned" }), { startHrefFor: START, current: null });
+    expect(dayList()).toBeNull();
+    expect(screen.getByRole("region", { name: /^Unassigned/ })).not.toHaveClass("max-md:hidden");
+    expect(screen.getByRole("link", { name: "Assign 2611-00005 to a driver" })).toBeInTheDocument();
+  });
+
+  it("placing a load: the day list offers Assign here and the refusals exactly as the week rows do, even from the unassigned view", () => {
+    const p = placing();
+    const suspended = buildBoard({ drivers: [DRIVERS[0], { ...DRIVERS[1], driver_status: "suspended" }], loads: BUSY_LOADS, boundaries: WEEK.boundaries, tz: TZ, now: NOW });
+    phoneShow(PHONE({ view: "unassigned", day: 3 }), p, suspended);
+    const list = dayList();
+    expect(list).not.toBeNull();
+    const here = within(list).getByRole("link", { name: "Assign 2611-00005 to Angela Ruiz" });
+    expect(here).toHaveAttribute("href", "/planner?id=5&assign=1&assign_driver=1");
+    expect(list.querySelector("[data-planner-day-blocked]")).toHaveTextContent("Can't assign: not active");
+    expect(within(list).queryByRole("link", { name: /to Curtis Pell/ })).toBeNull();
+  });
+});
+
