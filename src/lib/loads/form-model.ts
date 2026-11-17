@@ -279,8 +279,8 @@ export function crewChoices(o: LoadFormOptions, detail: LoadDetail | null): { dr
   // A driver or unit that is not active is marked and comes after the active ones (pickers.ts); one the
   // server would refuse is not choosable, except the load's own (an unchanged crew is never judged).
   const drivers = activeFirst(o.drivers).map((d) => driverOption(d, l?.driver_id));
-  const trucks = activeFirst(o.trucks).map((t) => unitOption(t, l?.truck_id));
-  const trailers = activeFirst(o.trailers).map((t) => unitOption(t, l?.trailer_id));
+  const trucks = activeFirst(o.trucks).map((t) => unitOption(t, l?.truck_id, "truck"));
+  const trailers = activeFirst(o.trailers).map((t) => unitOption(t, l?.trailer_id, "trailer"));
   if (l?.driver_id && !drivers.some((d) => d.value === l.driver_id)) {
     const why = l.driver_status === "terminated" ? "terminated" : "archived";
     drivers.push({ value: l.driver_id, label: `${l.driver_name ?? "Driver"} · ${why}`, detail: l.driver_number ?? undefined, tone: "bad" });
@@ -290,10 +290,23 @@ export function crewChoices(o: LoadFormOptions, detail: LoadDetail | null): { dr
   return { drivers, trucks, trailers };
 }
 
-/** Members for a dispatcher or sales rep picker, plus `current` when it is no longer an active member. */
+/** What a dispatcher or sales rep without the loads right says when the load still names them (decision 13). */
+export const NO_LOADS_ACCESS = "No longer has access to loads";
+
+/**
+ * Members for a dispatcher or sales rep picker (decision 13): the active
+ * members who may view loads (load_form_options' loads_access; absent reads as
+ * yes), plus `current` when the load names someone else — an active member
+ * without the loads right is listed by name with "No longer has access to
+ * loads" (`blocked`: it stays only as the unchanged value), a former member as
+ * "· inactive". check_load_references refuses a newly named one the same way.
+ */
 export function memberChoices(o: LoadFormOptions, current: { id: string; name: string | null } | null): ComboOption[] {
-  const list: ComboOption[] = o.members.map((x) => ({ value: x.id, label: x.name }));
-  if (current && !list.some((x) => x.value === current.id)) list.push({ value: current.id, label: inactiveMemberLabel(current.name) });
+  const list: ComboOption[] = o.members.filter((x) => x.loads_access !== false).map((x) => ({ value: x.id, label: x.name }));
+  if (current && !list.some((x) => x.value === current.id)) {
+    const member = o.members.find((x) => x.id === current.id);
+    list.push(member ? { value: current.id, label: member.name, tone: "warn", blocked: NO_LOADS_ACCESS } : { value: current.id, label: inactiveMemberLabel(current.name) });
+  }
   return list;
 }
 

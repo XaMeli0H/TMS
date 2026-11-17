@@ -142,8 +142,8 @@ export async function LoadDialogs(p: { session: OrgSessionContext; pathname: str
   const options = await getLoadFormOptions(organizationId, l.id);
   // The load's own crew stays choosable whatever its papers say now (an unchanged crew is never judged).
   const drivers = activeFirst(options.drivers).map((d) => ({ option: driverOption(d, l.driver_id), truck_id: d.truck_id, trailer_id: d.trailer_id }));
-  const trucks = activeFirst(options.trucks).map((t) => unitOption(t, l.truck_id));
-  const trailers = activeFirst(options.trailers).map((t) => unitOption(t, l.trailer_id));
+  const trucks = activeFirst(options.trucks).map((t) => unitOption(t, l.truck_id, "truck"));
+  const trailers = activeFirst(options.trailers).map((t) => unitOption(t, l.trailer_id, "trailer"));
   // The Planner's "Assign here": only a driver the picker itself offers as choosable (anything else is ignored).
   const wanted = first(searchParams[ASSIGN_DRIVER_PARAM]);
   const preselectedDriverId = isUuid(wanted) ? (drivers.find((d) => d.option.value.toLowerCase() === wanted.toLowerCase() && !d.option.blocked)?.option.value ?? null) : null;

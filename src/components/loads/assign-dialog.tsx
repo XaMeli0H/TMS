@@ -8,6 +8,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { assignLoad } from "@/lib/actions/loads";
 import type { FormState } from "@/lib/masterdata/form";
+import { CrewWarning } from "./crew-warning";
 import { fieldError, FormAlert, LoadFormIds, useLoadAction } from "./form-state";
 
 /** A driver of the picker with the units of the driver's open assignments. */
@@ -149,6 +150,7 @@ function CrewFields({ p, state }: { p: AssignDialogProps; state: FormState }) {
         error={fieldError(state, "truck_id")}
       />
       <UnitHint id="truck_id-crew-hint" text={hints.truck} />
+      <CrewWarning what="Truck" option={truck} />
       <Combobox
         name="trailer_id"
         label="Trailer"
@@ -164,6 +166,7 @@ function CrewFields({ p, state }: { p: AssignDialogProps; state: FormState }) {
         error={fieldError(state, "trailer_id")}
       />
       <UnitHint id="trailer_id-crew-hint" text={hints.trailer} />
+      <CrewWarning what="Trailer" option={trailer} />
     </>
   );
 }

@@ -308,8 +308,9 @@ describe("choices and errors", () => {
     } as unknown as typeof base;
     const c = crewChoices(withStatus, null);
     expect(c.drivers.map((x) => x.label)).toEqual(["Dana Ortiz", "Marcus Hill · suspended"]);
-    expect(c.trucks.map((x) => x.label)).toEqual(["1032", "1031 · out of service"]);
-    expect(c.trailers.map((x) => x.label)).toEqual(["27721", "27722 · needs repair"]);
+    // Decision 11: out of service blocks (the reason says the status once); needs repair warns.
+    expect(c.trucks.map((x) => [x.label, x.blocked])).toEqual([["1032", undefined], ["1031", "Can't assign: out of service"]]);
+    expect(c.trailers.map((x) => [x.label, x.warning])).toEqual([["27721", undefined], ["27722", "Needs repair"]]);
   });
 
   it("the current terminated driver and archived units stay selectable, labelled, and are the only such options", () => {
@@ -326,6 +327,13 @@ describe("choices and errors", () => {
     expect(memberChoices(o, { id: "M-8", name: null }).map((x) => x.label)).toEqual(["Dana Kowal", "Lee Park", "Inactive member"]);
     expect(memberChoices(o, { id: "M-1", name: "Dana Kowal" })).toHaveLength(2);
     expect(memberChoices(o, null)).toHaveLength(2);
+  });
+
+  it("decision 13: only members with the loads right are offered; a load's current one without it stays as its value only", () => {
+    const withRights = { ...o, members: [{ ...o.members[0], loads_access: true }, { ...o.members[1], loads_access: false }] };
+    expect(memberChoices(withRights, null).map((x) => x.label)).toEqual(["Dana Kowal"]);
+    const kept = memberChoices(withRights, { id: o.members[1].id, name: o.members[1].name });
+    expect(kept.map((x) => [x.label, x.blocked])).toEqual([["Dana Kowal", undefined], ["Lee Park", "No longer has access to loads"]]);
   });
 
   it("errors without a visible field are left for the form-level list", () => {

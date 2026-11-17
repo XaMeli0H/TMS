@@ -17,6 +17,7 @@ import type { PickerEmpties } from "@/lib/loads/pickers";
 import type { LoadDetail, LoadFormOptions, PlaceOption } from "@/lib/loads/types";
 import type { FormState } from "@/lib/masterdata/form";
 import { ChargesEditor } from "./charges-editor";
+import { CrewWarning } from "./crew-warning";
 import { MilesFields } from "./miles-fields";
 import { StopsEditor } from "./stops-editor";
 
@@ -162,8 +163,8 @@ function Fields({
             ))}
           </Select>,
         )}
-        <Combobox name="dispatcher_member_id" label="Dispatcher" value={pick(dispatchers, f.value("dispatcher_member_id"))} options={dispatchers} error={f.error("dispatcher_member_id")} />
-        <Combobox name="sales_rep_member_id" label="Sales rep" value={pick(salesReps, f.value("sales_rep_member_id"))} options={salesReps} error={f.error("sales_rep_member_id")} />
+        <MemberField name="dispatcher_member_id" label="Dispatcher" initial={pick(dispatchers, f.value("dispatcher_member_id"))} options={dispatchers} error={f.error("dispatcher_member_id")} />
+        <MemberField name="sales_rep_member_id" label="Sales rep" initial={pick(salesReps, f.value("sales_rep_member_id"))} options={salesReps} error={f.error("sales_rep_member_id")} />
       </div>
 
       <StopsEditor model={model} update={update} options={options} placeEmpty={empties?.place} listError={f.error("stops")} rowError={(key, field) => rowError("stops", key, field)} />
@@ -179,24 +180,30 @@ function Fields({
           error={f.error("driver_id")}
           onChange={(o) => update((m) => withDriver(m, o?.value ?? "", options))}
         />
-        <Combobox
-          name="truck_id"
-          label="Truck"
-          value={pick(crew.trucks, model.truck_id)}
-          options={crew.trucks}
-          empty={empties?.truck}
-          error={f.error("truck_id")}
-          onChange={(o) => update((m) => withTruck({ ...m, equipmentTouched: true }, o?.value ?? "", options))}
-        />
-        <Combobox
-          name="trailer_id"
-          label="Trailer"
-          value={pick(crew.trailers, model.trailer_id)}
-          options={crew.trailers}
-          empty={empties?.trailer}
-          error={f.error("trailer_id")}
-          onChange={(o) => update((m) => ({ ...m, equipmentTouched: true, trailer_id: o?.value ?? "" }))}
-        />
+        <div className="flex flex-col gap-2">
+          <Combobox
+            name="truck_id"
+            label="Truck"
+            value={pick(crew.trucks, model.truck_id)}
+            options={crew.trucks}
+            empty={empties?.truck}
+            error={f.error("truck_id")}
+            onChange={(o) => update((m) => withTruck({ ...m, equipmentTouched: true }, o?.value ?? "", options))}
+          />
+          <CrewWarning what="Truck" option={pick(crew.trucks, model.truck_id)} />
+        </div>
+        <div className="flex flex-col gap-2">
+          <Combobox
+            name="trailer_id"
+            label="Trailer"
+            value={pick(crew.trailers, model.trailer_id)}
+            options={crew.trailers}
+            empty={empties?.trailer}
+            error={f.error("trailer_id")}
+            onChange={(o) => update((m) => ({ ...m, equipmentTouched: true, trailer_id: o?.value ?? "" }))}
+          />
+          <CrewWarning what="Trailer" option={pick(crew.trailers, model.trailer_id)} />
+        </div>
       </div>
       <input type="hidden" name="equipment_touched" value={model.equipmentTouched ? "1" : ""} />
 
@@ -208,6 +215,21 @@ function Fields({
 
       <div className="col-span-2">{field("notes", "Notes", <Textarea name="notes" defaultValue={f.value("notes")} maxLength={2000} rows={2} />)}</div>
     </>
+  );
+}
+
+/**
+ * A dispatcher or sales rep picker (decision 13): the members with the loads
+ * right; a load's current one without it is kept as the value, and the line
+ * under the field says so while it is chosen.
+ */
+function MemberField({ name, label, initial, options, error }: { name: string; label: string; initial: ComboOption | null; options: ComboOption[]; error?: string }) {
+  const [chosen, setChosen] = useState(initial);
+  return (
+    <div className="flex flex-col gap-2">
+      <Combobox name={name} label={label} value={initial} options={options} error={error} onChange={setChosen} />
+      {chosen?.blocked ? <p className="m-0 -mt-2 text-secondary text-warn">{`${chosen.label}: ${chosen.blocked}.`}</p> : null}
+    </div>
   );
 }
 
