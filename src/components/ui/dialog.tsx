@@ -335,7 +335,7 @@ export function Dialog({
       {/* The question's containing block is the dialog itself: a modal <dialog> is position: fixed in the
           top layer (an open non-modal one is position: absolute), so no layout class is added to it (fix round 1). */}
       {asking ? (
-        <div className="absolute inset-0 flex items-center justify-center bg-raised/80 p-4 max-md:items-end max-md:pb-[max(16px,env(safe-area-inset-bottom))]">
+        <div className="absolute inset-0 flex items-center justify-center bg-raised/80 p-4 max-md:z-20 max-md:items-end max-md:pb-[max(16px,env(safe-area-inset-bottom))]">
           <div role="alertdialog" aria-modal="true" aria-labelledby={questionId} className="w-full max-w-sm rounded-panel border border-line bg-raised p-4 shadow-pop max-md:max-w-none">
             <p id={questionId} className="m-0 font-semibold">
               {question}

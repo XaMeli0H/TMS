@@ -159,8 +159,9 @@
   /* A two-line table cell shows its first line on the card. */
   table[data-cards] td:is([data-phone="secondary"], [data-phone="tertiary"]) > div + div { display: none; }
   table[data-cards] td:is([data-phone="secondary"], [data-phone="tertiary"]) > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  table[data-cards] td[data-phone="secondary"] ~ td[data-phone="secondary"]::before,
-  table[data-cards] td[data-phone="tertiary"] ~ td[data-phone="tertiary"]::before { content: "·"; color: var(--muted); flex: none; }
+  table[data-cards] td:empty:not([data-phone-break]) { display: none; }
+  table[data-cards] td[data-phone="secondary"]:not(:empty) ~ td[data-phone="secondary"]::before,
+  table[data-cards] td[data-phone="tertiary"]:not(:empty) ~ td[data-phone="tertiary"]::before { content: "·"; color: var(--muted); flex: none; }
 }
 
 /* The live map's attribution control (maplibre-gl ships a white box): the

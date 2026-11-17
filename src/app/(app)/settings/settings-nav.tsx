@@ -23,9 +23,16 @@ export function SettingsAction({ canInvite }: { canInvite: boolean }) {
   const searchParams = useSearchParams();
   if (!canInvite || pathname !== "/settings/team") return null;
   return (
-    <Link href={withParams(pathname, new URLSearchParams(searchParams.toString()), { invite: "1", edit: null })} scroll={false} className={buttonClass("primary")}>
+    // Phone (docs/mobile.md): "+ Invite", named in full.
+    <Link
+      href={withParams(pathname, new URLSearchParams(searchParams.toString()), { invite: "1", edit: null })}
+      scroll={false}
+      aria-label="Invite member"
+      className={buttonClass("primary", "md", "max-md:gap-1 max-md:px-3")}
+    >
       <Icon name="plus" />
-      Invite member
+      <span className="max-md:hidden">Invite member</span>
+      <span className="md:hidden">Invite</span>
     </Link>
   );
 }

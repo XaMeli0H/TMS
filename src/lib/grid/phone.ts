@@ -7,20 +7,19 @@ export const DEFAULT_SECONDARY = 2;
 
 /**
  * The phone role of each column of `columns` (the visible ones, in the order shown). A column's own
- * `phone` wins. Then: the first column is primary (the record's name) unless some column is primary
- * on its own; a column keyed "status" is primary (the pill beside the name); when no column is
+ * `phone` wins. Then: the first column is primary (the record's name: the card always shows it
+ * unless the column says otherwise); a column keyed "status" is primary (the pill beside the name); when no column is
  * secondary or tertiary on its own, the next DEFAULT_SECONDARY columns are secondary; everything
  * else is hidden.
  */
 export function phoneRoles(columns: readonly { key: string; phone?: PhoneRole }[]): Record<string, PhoneRole> {
   const roles: Record<string, PhoneRole> = {};
-  const anyPrimary = columns.some((c) => c.phone === "primary");
   const anySecondary = columns.some((c) => c.phone === "secondary" || c.phone === "tertiary");
   let secondaries = 0;
   columns.forEach((c, i) => {
     let role: PhoneRole;
     if (c.phone) role = c.phone;
-    else if ((i === 0 && !anyPrimary) || c.key === "status") role = "primary";
+    else if (i === 0 || c.key === "status") role = "primary";
     else if (!anySecondary && secondaries < DEFAULT_SECONDARY) role = "secondary";
     else role = "hidden";
     if (role === "secondary" && !c.phone) secondaries++;

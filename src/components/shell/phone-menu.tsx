@@ -13,7 +13,8 @@ import { RoomSwitcher, type RoomChoice } from "./room-switcher";
 import { ThemeToggle } from "./theme-toggle";
 
 const CARD = "flex flex-col overflow-hidden rounded-panel border border-line bg-raised";
-const ROW = "flex min-h-12 w-full items-center gap-3 border-0 bg-transparent px-4 text-left text-[15px] text-text active:bg-hover hover:bg-hover [&+&]:border-t [&+&]:border-line2";
+const LIST = `${CARD} divide-y divide-line2`;
+const ROW = "flex min-h-12 w-full items-center gap-3 border-0 bg-transparent px-4 text-left text-[15px] text-text active:bg-hover hover:bg-hover";
 const LABEL = "px-1 pb-1.5 text-label uppercase tracking-[.06em] text-muted";
 
 /**
@@ -45,7 +46,7 @@ export function PhoneMenu({
           <span className="truncate text-[15px] font-semibold">{user.name}</span>
           <span className="truncate text-secondary text-muted">{user.email}</span>
           {canSwitch ? (
-            <div className="-mx-2.5 mt-1.5 [&_summary]:min-h-11 [&_summary]:px-1.5">
+            <div className="-mx-2.5 mt-1.5 -mb-2 [&_summary]:min-h-11 [&_summary]:px-1.5">
               <RoomSwitcher current={room} rooms={rooms} />
             </div>
           ) : room ? (
@@ -59,7 +60,7 @@ export function PhoneMenu({
             <div aria-hidden="true" className={LABEL}>
               {g.label}
             </div>
-            <div className={CARD}>
+            <div className={LIST}>
               {g.items.map((item) => {
                 const on = item.key === active;
                 return (
@@ -80,7 +81,7 @@ export function PhoneMenu({
           <div aria-hidden="true" className={LABEL}>
             This device
           </div>
-          <div className={CARD}>
+          <div className={LIST}>
             <ThemeToggle variant="row" theme={theme} onError={setError} className={ROW} />
             <InstallRow />
           </div>
@@ -119,8 +120,8 @@ function InstallRow() {
     );
   }
   return (
-    <div className="[&+&]:border-t [&+&]:border-line2">
-      <button type="button" aria-expanded={shown} onClick={() => setShown((v) => !v)} className={cx(ROW, "border-t border-line2")}>
+    <div>
+      <button type="button" aria-expanded={shown} onClick={() => setShown((v) => !v)} className={ROW}>
         <Icon name="download" className="size-[18px] text-text2" />
         <span className="min-w-0 flex-1">Install app</span>
         <Icon name="chevron-down" className={cx("text-muted", shown && "rotate-180")} />
