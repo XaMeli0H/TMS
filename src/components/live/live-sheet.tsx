@@ -17,12 +17,10 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, type FocusEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { cx } from "@/components/ui/cx";
+import { isPhoneScreen } from "@/components/ui/phone-sheet";
 import { LIVE_FOCUS_EVENT, type LiveFocusDetail } from "./events";
 import { clampHeight, handleLabel, nextSnap, PEEK_PX, settleSnap, snapHeights, type SheetSnap } from "./sheet-snap";
 
-/** The phone range of docs/mobile.md (Tailwind's max-md). */
-const PHONE_QUERY = "(max-width: 767.98px)";
-const isPhone = () => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(PHONE_QUERY).matches;
 
 /** A pointer that moves less than this between down and up is a tap of the handle. */
 const TAP_SLOP_PX = 6;
@@ -108,7 +106,7 @@ export function LiveSheetFrame({ list, map, initialSnap = "half" }: { list: Reac
 
   // Choosing in the list on a phone (see the file's head). Capture: before the link's own navigation.
   const onListClick = (e: MouseEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || !isPhone()) return;
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || !isPhoneScreen()) return;
     const a = (e.target as Element).closest?.("a[data-live-item], a[data-free-truck]");
     const href = a?.getAttribute("href");
     if (!a || !href || href === "#") return;
@@ -122,7 +120,7 @@ export function LiveSheetFrame({ list, map, initialSnap = "half" }: { list: Reac
 
   // Keyboard focus moving into a sheet at peek (a Tab into the list) opens it to half.
   const onFocus = (e: FocusEvent<HTMLDivElement>) => {
-    if (snap === "peek" && isPhone() && !(e.target as Element).hasAttribute?.("data-sheet-handle")) setSnap("half");
+    if (snap === "peek" && isPhoneScreen() && !(e.target as Element).hasAttribute?.("data-sheet-handle")) setSnap("half");
   };
 
   return (

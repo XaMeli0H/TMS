@@ -15,6 +15,7 @@ beforeAll(() => {
 });
 
 import { undoImport } from "@/lib/actions/imports";
+import { PHONE_QUERY } from "@/components/ui/phone-sheet";
 import { UndoButton } from "./undo-button";
 
 describe("UndoButton", () => {
@@ -32,7 +33,7 @@ describe("UndoButton", () => {
 
   it("asks in a bottom sheet on a phone (narrower than 768px), in the row on a desktop", () => {
     const original = window.matchMedia;
-    window.matchMedia = ((q: string) => ({ matches: q === "(width < 48rem)", media: q, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+    window.matchMedia = ((q: string) => ({ matches: q === PHONE_QUERY, media: q, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
     try {
       render(<UndoButton section="trailers" runId="33333333-3333-4333-8333-333333333333" fileName="trailers.csv" />);
       fireEvent.click(screen.getByRole("button", { name: "Undo" }));

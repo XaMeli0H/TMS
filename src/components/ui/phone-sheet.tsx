@@ -12,7 +12,14 @@ function subscribe(onChange: () => void): () => void {
   mq.addEventListener("change", onChange);
   return () => mq.removeEventListener("change", onChange);
 }
-const snapshot = () => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(PHONE_QUERY).matches;
+
+/**
+ * Whether the screen is a phone's right now: the one check for a decision taken at a tap or in an
+ * effect (Undo's question as a sheet, the live list's sheet, the week strip's scroll). False on the server.
+ */
+export function isPhoneScreen(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(PHONE_QUERY).matches;
+}
 
 /**
  * Whether the screen is a phone's (narrower than 768px). For BEHAVIOUR only (docs/mobile.md): layout is
@@ -20,7 +27,7 @@ const snapshot = () => typeof window !== "undefined" && typeof window.matchMedia
  * appears after a tap (a form opened by a button), never for what the page shows on load.
  */
 export function useIsPhone(): boolean {
-  return useSyncExternalStore(subscribe, snapshot, () => false);
+  return useSyncExternalStore(subscribe, isPhoneScreen, () => false);
 }
 
 /**

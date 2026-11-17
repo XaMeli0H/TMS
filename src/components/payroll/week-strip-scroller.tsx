@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, type ReactNode } from "react";
-import { PHONE_QUERY } from "@/components/ui/phone-sheet";
+import { isPhoneScreen } from "@/components/ui/phone-sheet";
 
 /**
  * The week strip's scrolling row (Payroll). On a phone the chosen week (the link with
@@ -12,7 +12,7 @@ export function WeekStripScroller({ week, className, children }: { week: string;
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const row = ref.current;
-    if (!row || typeof window.matchMedia !== "function" || !window.matchMedia(PHONE_QUERY).matches) return;
+    if (!row || !isPhoneScreen()) return;
     const on = row.querySelector<HTMLElement>('[aria-current="page"]');
     if (!on) return;
     // Only the row scrolls (scrollIntoView would move the page too).

@@ -6,6 +6,7 @@ import { FormAlert } from "@/components/loads/form-state";
 import { RoomIdField } from "@/components/shell/room-scope";
 import { Button } from "@/components/ui/button";
 import { Dialog, DIALOG_FOOTER } from "@/components/ui/dialog";
+import { isPhoneScreen } from "@/components/ui/phone-sheet";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { useFormAction } from "@/components/ui/use-form-action";
 import { undoImport, type UndoState } from "@/lib/actions/imports";
@@ -15,9 +16,6 @@ import type { ImportSection } from "@/lib/imports/sections";
 const EMPTY: UndoState = {};
 
 const QUESTION = "Archive the records this upload created and put back what it changed? Records changed since, or in use now, stay as they are.";
-
-/** A phone (narrower than 768px, docs/mobile.md): the question opens as a bottom sheet instead of inside the row. */
-const onPhone = () => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(width < 48rem)").matches;
 
 /**
  * History's Undo of one upload: asks first, then archives what it created and
@@ -36,7 +34,7 @@ export function UndoButton({ section, runId, fileName }: { section: ImportSectio
   if (open !== "inline") {
     return (
       <>
-        <Button size="sm" onClick={() => setOpen(onPhone() ? "sheet" : "inline")}>
+        <Button size="sm" onClick={() => setOpen(isPhoneScreen() ? "sheet" : "inline")}>
           Undo
         </Button>
         {open === "sheet" ? (

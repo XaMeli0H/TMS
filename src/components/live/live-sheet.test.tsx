@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { LIVE_FOCUS_EVENT } from "./events";
+import { PHONE_QUERY } from "@/components/ui/phone-sheet";
 import { LiveSheetFrame, loadIdOf, mapViewHref } from "./live-sheet";
 
 const push = vi.fn();
@@ -8,7 +9,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push, replace: vi.fn(), 
 
 /** jsdom has no matchMedia: answer the phone query as `phone` says. */
 function widthIs(phone: boolean) {
-  window.matchMedia = ((q: string) => ({ matches: phone && q.includes("max-width"), media: q, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+  window.matchMedia = ((q: string) => ({ matches: phone && q === PHONE_QUERY, media: q, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 }
 
 function show(initialSnap?: "peek" | "half" | "full") {
