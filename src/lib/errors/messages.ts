@@ -20,6 +20,9 @@ const MESSAGES: Record<string, string> = {
   conflict: "This conflicts with an existing record.",
   // The write before the audit insert has already happened; say so honestly.
   audit_failed: "The change was saved but not recorded in the history. Tell your admin.",
+  email_not_set_up: "Email is not set up. Ask the platform administrator to invite this person or send the link.",
+  link_daily_cap: "Too many links for this person today. Try again tomorrow.",
+  invite_daily_cap: "You have sent 50 invitations today. Try again tomorrow.",
   last_owner: "A company needs at least one active owner.",
   grant_ceiling: "You can only give access you have yourself.",
   self_demote: "You can't reduce your own access.",
@@ -271,9 +274,9 @@ const MESSAGES: Record<string, string> = {
   unit_inspection_expired: "This unit's annual inspection has expired.",
   unit_registration_expired: "This unit's registration has expired.",
   // Decision 11 (0027): the statuses that keep a unit off a new load.
-  unit_out_of_service: "This truck is out of service.",
+  unit_out_of_service: "This unit is out of service.",
   unit_for_sale: "This unit is for sale.",
-  unit_inactive: "This trailer is inactive.",
+  unit_inactive: "This unit is inactive.",
   // Decision 12 (0027): asked in a dialog; the sentence is the fallback.
   step_too_fast: "This time is too soon after the previous stop for the distance. Confirm the real time.",
   place_banned: "This place is banned.",
