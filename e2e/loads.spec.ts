@@ -41,7 +41,7 @@ import { estimateLoadedMiles } from "../src/lib/loads/miles";
 import { ACTIVE_STATUSES, BILLING_STATUSES } from "../src/lib/loads/model";
 import { timezoneForState } from "../src/lib/places/timezone";
 import type { BillingStatus, LoadStatus } from "../src/types/database";
-import { alertWith, expectAccessibleBasics, expectRefused, HOMES, parseCsv, signIn, unique, watchPage } from "./helpers";
+import { alertWith, expectAccessibleBasics, expectRefused, HOMES, parseCsv, pressStep, signIn, unique, watchPage } from "./helpers";
 
 const ROOM_TZ = "America/Chicago";
 const EASTERN = "America/New_York";
@@ -202,10 +202,9 @@ async function stepBack(page: Page, note: string): Promise<void> {
 }
 
 /** Presses the card's quick next-step button `label` and waits until the card has moved on. */
-async function quickStep(page: Page, label: string): Promise<void> {
-  const before = await historyItems(page).count();
-  await card(page).getByRole("button", { name: label, exact: true }).click();
-  await expect(historyItems(page)).toHaveCount(before + 1);
+async function quickStep(page: Page, label: string): Promise<boolean> {
+  // A step too fast for its leg asks to confirm the time first (decision 12): pressStep confirms now.
+  return pressStep(page, card(page).getByRole("button", { name: label, exact: true }), historyItems(page));
 }
 
 /**
@@ -406,10 +405,19 @@ test.describe("the dispatcher (edit on loads)", () => {
     await expect(historyItems(page).filter({ hasText: /^At shipper/ })).toContainText(` · ${formatDayTime(at, EASTERN)}`);
     await expect(historyItems(page).filter({ hasText: /^At shipper/ })).toContainText("recorded");
 
-    await quickStep(page, "Loaded");
-    await quickStep(page, "Departed shipper");
-    await quickStep(page, "Arrived at receiver");
+    expect(await quickStep(page, "Loaded")).toBe(false);
+    expect(await quickStep(page, "Departed shipper")).toBe(false);
+    // Decision 12: Groveport, OH to Portland, OR seconds after the departure is too fast for the leg: asked, then saved as now.
+    const receiver = card(page).getByRole("button", { name: "Arrived at receiver", exact: true });
+    await receiver.click();
+    const ask = page.getByRole("dialog", { name: "Confirm the time" });
+    await expect(ask).toContainText(/This is \d+ min after the departure from Buckeye Home Goods for a [\d,]+-mile leg\. Use the real time\?/);
+    await ask.getByRole("button", { name: "Cancel" }).click();
+    await expect(ask).toHaveCount(0);
+    await expect(cardHeading(page)).toContainText("En route to receiver");
+    expect(await quickStep(page, "Arrived at receiver")).toBe(true);
     await expect(cardHeading(page)).toContainText("At receiver");
+    await expect(historyItems(page).filter({ hasText: /^At receiver/ })).toContainText("(time confirmed)");
 
     // Step back: a note is required.
     dialog = await openStatusDialog(page);
@@ -452,8 +460,8 @@ test.describe("the dispatcher (edit on loads)", () => {
       const stepA = card(page).getByRole("button", { name: STEP_BUTTON });
       await expect(stepA).toHaveCount(1);
       const label = (await stepA.innerText()).trim();
-      await stepA.click();
-      await expect(historyItems(page)).toHaveCount(historyBefore + 1);
+      // A step too fast for its leg asks first (decision 12): confirmed as now.
+      await pressStep(page, stepA, historyItems(page));
       const moved = await cardStatus(page);
       expect(moved).not.toBe(start);
 
@@ -664,6 +672,56 @@ test("company rules: a driver whose CDL has expired is listed with the reason an
   await expect(box).toHaveValue("Prewitt");
   await option.click({ force: true });
   await expect(box).toHaveValue("Prewitt");
+  await page.goto("/loads");
+  await expect(dialog).toHaveCount(0);
+});
+
+test("decision 11: a truck out of service or for sale and a trailer inactive or for sale cannot be chosen; a truck on hold warns", async ({ page }) => {
+  await signIn(page, "dispatch");
+  await page.goto("/loads?new=1");
+  const dialog = page.getByRole("dialog", { name: "New load" });
+  await expect(dialog).toBeVisible();
+  // The seed's units (scripts/seed-data/master-data.ts): 1042 out of service, 1044 for sale, 1043 on hold; 27733 inactive, 27734 for sale.
+  const truck = dialog.getByRole("combobox", { name: "Truck" });
+  for (const [unit, reason] of [["1042", "out of service"], ["1044", "for sale"]]) {
+    await truck.fill(unit);
+    const option = (await pickerOptions(page, truck)).filter({ hasText: new RegExp(`^${unit}`) });
+    await expect(option).toHaveCount(1);
+    await expect(option).toContainText(`Can't assign: ${reason}`);
+    await expect(option).toHaveAttribute("aria-disabled", "true");
+  }
+  await truck.fill("1043");
+  const onHold = (await pickerOptions(page, truck)).filter({ hasText: /^1043/ });
+  await expect(onHold).toContainText("On hold");
+  await expect(onHold).not.toHaveAttribute("aria-disabled", "true");
+  await onHold.click();
+  await expect(dialog.getByText("Truck 1043: On hold")).toBeVisible();
+  const trailer = dialog.getByRole("combobox", { name: "Trailer" });
+  for (const [unit, reason] of [["27733", "inactive"], ["27734", "for sale"]]) {
+    await trailer.fill(unit);
+    const option = (await pickerOptions(page, trailer)).filter({ hasText: new RegExp(`^${unit}`) });
+    await expect(option).toContainText(`Can't assign: ${reason}`);
+    await expect(option).toHaveAttribute("aria-disabled", "true");
+  }
+  await page.goto("/loads");
+  await expect(dialog).toHaveCount(0);
+});
+
+test("decision 13: the Dispatcher and Sales rep pickers list only members with the loads right", async ({ page }) => {
+  await signIn(page, "dispatch");
+  await page.goto("/loads?new=1");
+  const dialog = page.getByRole("dialog", { name: "New load" });
+  await expect(dialog).toBeVisible();
+  for (const name of ["Dispatcher", "Sales rep"]) {
+    const box = dialog.getByRole("combobox", { name });
+    await box.fill("");
+    await box.press("ArrowDown");
+    const options = await pickerOptions(page, box);
+    // Sam Brennan is an active member without Loads (seed: nomodules); Elena Marsh has loads view.
+    await expect(options.filter({ hasText: "Elena Marsh" })).toHaveCount(1);
+    await expect(options.filter({ hasText: "Sam Brennan" })).toHaveCount(0);
+    await box.press("Escape");
+  }
   await page.goto("/loads");
   await expect(dialog).toHaveCount(0);
 });

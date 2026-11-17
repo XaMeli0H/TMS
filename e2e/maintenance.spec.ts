@@ -108,14 +108,14 @@ test("a problem reported from a truck card is scheduled, put in service, warned 
   const clerkLoad = await openLoad(clerk, LOAD_ON_1036);
   await expect(clerkLoad.getByRole("list", { name: "Warnings" })).toContainText(warning);
   await clerk.context().close();
-  // The load form's truck picker marks it, last ("1036 · on <its load> · en route to receiver · in repair").
+  // The load form's truck picker warns about it under the option (decision 11): "In repair: <the problem>" for a dispatcher.
   await page.goto("/loads?new=1");
   const form = page.getByRole("dialog", { name: "New load" });
   await expect(form).toBeVisible();
   const box = form.getByRole("combobox", { name: "Truck" });
   await box.fill("1036");
   const options = page.locator(`[id="${await box.getAttribute("aria-controls")}"]`).getByRole("option");
-  await expect(options.filter({ hasText: /^1036 · .*· in repair/ })).toHaveCount(1);
+  await expect(options.filter({ hasText: /^1036 · / }).filter({ hasText: `In repair: ${problem}` })).toHaveCount(1);
 
   // Complete: a date is required, and not before the report.
   await page.goto(`/maintenance?tab=all&q=${encodeURIComponent(roNumber)}`);
