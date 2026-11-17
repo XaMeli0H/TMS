@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { useFormAction } from "@/components/ui/use-form-action";
+import { DIALOG_FOOTER_PHONE } from "@/components/ui/dialog";
 import { errorCode } from "@/lib/actions/action-error";
 import { platformShowLink } from "@/lib/actions/platform-links";
 import { inviteMember, regenerateInviteLink, setMemberActive, updateMember, type InviteResult, type UpdateMemberResult } from "@/lib/actions/team";
@@ -122,7 +123,7 @@ export function InviteForm({
           resend={memberId ? () => regenerateInviteLink(roomId, memberId) : undefined}
           showLink={platform && memberId ? () => platformShowLink(roomId, memberId) : undefined}
         />
-        <div className="flex justify-end">
+        <div className={`flex justify-end ${DIALOG_FOOTER_PHONE}`}>
           <Link href={closeHref} className={buttonClass("secondary")}>
             Done
           </Link>
@@ -171,7 +172,7 @@ export function InviteForm({
           <p className="m-0 text-secondary text-muted">Platform administrators only. Adds a person who already has an account: their password, sessions and links are reset, and the account stays locked until they set a new password with this link.</p>
         </div>
       ) : null}
-      <div className="flex justify-end gap-2">
+      <div className={`flex justify-end gap-2 ${DIALOG_FOOTER_PHONE}`}>
         <Link href={closeHref} className={buttonClass("secondary")}>
           Cancel
         </Link>
@@ -243,7 +244,7 @@ export function MemberForm({
           <RightsMatrix key={state?.round ?? 0} rows={rows} value={access} onChange={setAccess} allowed={allowed} disabled={!!locked || self} />
         </>
       )}
-      <div className="flex justify-end gap-2">
+      <div className={`flex justify-end gap-2 ${DIALOG_FOOTER_PHONE}`}>
         <Link href={closeHref} className={buttonClass("secondary")}>
           Cancel
         </Link>

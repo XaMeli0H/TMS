@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Dialog } from "@/components/ui/dialog";
+import { Dialog, DIALOG_FOOTER } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { SubmitButton } from "@/components/ui/submit-button";
@@ -67,7 +67,7 @@ export function TooFastDialog({
         <Field label={`Time (${zoneLabel(zone)})`} name="too-fast-at" error={error}>
           <Input id="too-fast-at" type="datetime-local" name="at_local" value={local} onChange={(e) => setLocal(e.target.value)} />
         </Field>
-        <div className="flex justify-end gap-2 border-t border-line pt-3">
+        <div className={DIALOG_FOOTER}>
           <Button variant="ghost" onClick={onCancel}>
             Cancel
           </Button>

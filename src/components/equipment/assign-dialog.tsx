@@ -6,7 +6,7 @@ import { formHelpers } from "@/components/masterdata/entity-form";
 import { RoomIdField } from "@/components/shell/room-scope";
 import { buttonClass } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Dialog } from "@/components/ui/dialog";
+import { Dialog, DIALOG_FOOTER } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { Select } from "@/components/ui/select";
 import { SubmitButton } from "@/components/ui/submit-button";
@@ -98,7 +98,7 @@ export function AssignDialog({
           <Fields state={state} options={options} type={type} />
         </div>
         {/* Assign is the form's only submit button, so Enter in any field assigns. */}
-        <div className="flex justify-end gap-2 border-t border-line pt-3">
+        <div className={DIALOG_FOOTER}>
           <Link href={closeHref} scroll={false} className={buttonClass("secondary")}>
             Cancel
           </Link>

@@ -13,6 +13,7 @@ import { Select } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { useFormAction } from "@/components/ui/use-form-action";
+import { DIALOG_FOOTER_PHONE } from "@/components/ui/dialog";
 import { errorCode } from "@/lib/actions/action-error";
 import { platformResendLink, platformShowLink } from "@/lib/actions/platform-links";
 import { createRoom, enterRoom, setRoomArchived, updateRoom, type CreateRoomResult, type UpdateRoomResult } from "@/lib/actions/platform-rooms";
@@ -109,7 +110,7 @@ export function CreateRoomForm({ closeHref, roomsPath }: { closeHref: string; ro
         {state.ownerError ? <Alert message={`The owner could not be invited: ${state.ownerError} Enter the room and invite them from its team page.`} /> : null}
         {!state.inviteLink && !state.ownerMemberId && !state.ownerError ? <p className="m-0 text-text2">The room has no owner yet. Enter it and invite one from Team with Owner ticked.</p> : null}
         {state.auditError ? <Alert message={state.auditError} /> : null}
-        <div className="flex justify-end gap-2">
+        <div className={`flex justify-end gap-2 ${DIALOG_FOOTER_PHONE}`}>
           <Link href={`${roomsPath}?id=${encodeURIComponent(state.roomId)}`} className={buttonClass("secondary")}>
             Open room card
           </Link>
@@ -145,7 +146,7 @@ export function CreateRoomForm({ closeHref, roomsPath }: { closeHref: string; ro
           <p className="m-0 text-secondary text-muted">For a person who already has an account: their password and sessions are reset, and the account stays locked until they set a new password with the link.</p>
         </div>
       </div>
-      <div className="flex justify-end gap-2">
+      <div className={`flex justify-end gap-2 ${DIALOG_FOOTER_PHONE}`}>
         <Link href={closeHref} className={buttonClass("secondary")}>
           Cancel
         </Link>

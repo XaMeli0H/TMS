@@ -4,7 +4,7 @@ import Link from "next/link";
 import { unstable_rethrow, useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { Button, buttonClass } from "@/components/ui/button";
-import { Dialog } from "@/components/ui/dialog";
+import { Dialog, DIALOG_FOOTER } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { errorCode } from "@/lib/actions/action-error";
 import { errorMessage } from "@/lib/errors/messages";
@@ -63,7 +63,7 @@ export function ArchiveDialog({
             {error}
           </p>
         ) : null}
-        <div className="flex justify-end gap-2 border-t border-line pt-3">
+        <div className={DIALOG_FOOTER}>
           <Link href={closeHref} scroll={false} className={buttonClass("secondary")}>
             {refusal ? "Close" : "Cancel"}
           </Link>

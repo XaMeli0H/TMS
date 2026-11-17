@@ -275,9 +275,31 @@ describe("fix round 1", () => {
           x
         </Dialog>,
       );
-      expect(screen.getByRole("dialog", { name: "T" }).className).toBe(
+      // The phone sheet's classes (docs/mobile.md) all sit under max-md:, so from 768px up the list is the same.
+      const classes = screen.getByRole("dialog", { name: "T" }).className.split(" ");
+      expect(classes.filter((c) => !c.startsWith("max-md:")).join(" ")).toBe(
         `m-auto max-h-[85vh] w-[calc(100%-32px)] overflow-hidden rounded-panel border border-line bg-raised p-0 text-text shadow-pop ${width === "lg" ? "max-w-2xl" : "max-w-md"}`,
       );
+      unmount();
+    }
+  });
+
+  it("phone: a wide dialog opens as a full-height sheet, a narrow one as a bottom sheet, and `sheet` overrides", () => {
+    const cases = [
+      { width: "lg", sheet: undefined, want: "full" },
+      { width: "md", sheet: undefined, want: "auto" },
+      { width: "md", sheet: "full", want: "full" },
+      { width: "lg", sheet: "auto", want: "auto" },
+    ] as const;
+    for (const c of cases) {
+      const { unmount } = render(
+        <Dialog open title="T" closeHref="/back" width={c.width} sheet={c.sheet}>
+          x
+        </Dialog>,
+      );
+      const el = screen.getByRole("dialog", { name: "T" });
+      expect(el.dataset.sheet).toBe(c.want);
+      expect(el.className).toContain(c.want === "full" ? "max-md:h-[var(--vvh,100dvh)]" : "max-md:mt-auto");
       unmount();
     }
   });
@@ -290,7 +312,9 @@ describe("fix round 1", () => {
         </form>
       </Dialog>,
     );
-    expect(screen.getByRole("dialog", { name: "T" }).className).not.toMatch(/\b(relative|absolute|fixed|static|sticky)\b/);
+    // Outside the phone classes (max-md:, docs/mobile.md).
+    const desktop = screen.getByRole("dialog", { name: "T" }).className.split(" ").filter((c) => !c.startsWith("max-md:")).join(" ");
+    expect(desktop).not.toMatch(/\b(relative|absolute|fixed|static|sticky)\b/);
   });
 
   it("ruling 3: a modified or non-primary click on Close or Cancel is left to the browser; a plain click asks", () => {

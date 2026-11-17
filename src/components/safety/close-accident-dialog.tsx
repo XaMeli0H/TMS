@@ -2,7 +2,7 @@
 
 import { RoomIdField } from "@/components/shell/room-scope";
 import { buttonClass } from "@/components/ui/button";
-import { Dialog, DialogCloseLink } from "@/components/ui/dialog";
+import { Dialog, DialogCloseLink, DIALOG_FOOTER } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { Textarea } from "@/components/ui/textarea";
@@ -39,7 +39,7 @@ export function CloseAccidentDialog({ id, updatedAt, title, closeHref, returnTo 
             <Textarea name="closing_note" defaultValue={state.values?.closing_note ?? ""} maxLength={2000} required />
           </Field>
         </div>
-        <div className="flex justify-end gap-2 border-t border-line pt-3">
+        <div className={DIALOG_FOOTER}>
           <DialogCloseLink href={closeHref} className={buttonClass("secondary")}>
             Cancel
           </DialogCloseLink>

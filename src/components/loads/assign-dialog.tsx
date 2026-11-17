@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { buttonClass } from "@/components/ui/button";
 import { Combobox, type ComboOption } from "@/components/ui/combobox";
-import { Dialog } from "@/components/ui/dialog";
+import { Dialog, DIALOG_FOOTER } from "@/components/ui/dialog";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { assignLoad } from "@/lib/actions/loads";
 import type { FormState } from "@/lib/masterdata/form";
@@ -184,7 +184,7 @@ export function AssignDialog(p: AssignDialogProps) {
         </div>
         <p className="m-0 text-secondary text-muted">An empty truck or trailer takes the driver&apos;s own. Clear the driver to unassign the load.</p>
         {/* Assign is the first and only submit button, so Enter in a picker with a closed list assigns. */}
-        <div className="flex justify-end gap-2 border-t border-line pt-3">
+        <div className={DIALOG_FOOTER}>
           <Link href={p.closeHref} scroll={false} className={buttonClass("secondary")}>
             Close
           </Link>
