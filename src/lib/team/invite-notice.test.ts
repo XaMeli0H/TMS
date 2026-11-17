@@ -1,4 +1,4 @@
-import { inviteAuditPayload, takeoverNotice } from "./invite-notice";
+import { invitationNotice, inviteAuditPayload, linkAuditPayload, takeoverNotice } from "./invite-notice";
 
 const base = { kind: "takeover" as const, firstInvitedBy: null, otherRooms: [], existingMember: false };
 
@@ -25,9 +25,8 @@ describe("inviteAuditPayload (carried fix 4)", () => {
   const after = { is_owner: true, is_active: true, title: null, module_access: {} };
 
   it("records the written columns only when the invite created the membership", () => {
-    expect(inviteAuditPayload({ kind: "created", userId: "u1", voided: false, existingMember: false }, after, true)).toEqual({
+    expect(inviteAuditPayload({ kind: "created", voided: false, existingMember: false }, after, true)).toEqual({
       outcome: "created",
-      user_id: "u1",
       credentials_voided: false,
       membership: "created",
       after,
@@ -36,8 +35,33 @@ describe("inviteAuditPayload (carried fix 4)", () => {
   });
 
   it("records a kept membership without rights it did not write", () => {
-    const p = inviteAuditPayload({ kind: "takeover", userId: "u1", voided: true, existingMember: true }, after, false);
-    expect(p).toEqual({ outcome: "takeover", user_id: "u1", credentials_voided: true, membership: "kept", email_sent: false });
+    const p = inviteAuditPayload({ kind: "takeover", voided: true, existingMember: true }, after, false);
+    expect(p).toEqual({ outcome: "takeover", credentials_voided: true, membership: "kept", email_sent: false });
     expect(p).not.toHaveProperty("after");
+  });
+});
+
+describe("an invitation of an existing account, as the room's admins can read it (migration 0026)", () => {
+  const after = { is_owner: false, is_active: true, title: "Dispatcher", module_access: { loads: "view" } };
+
+  it("records exactly what a new account's invite records: no user id, outcome created", () => {
+    for (const sent of [true, false]) {
+      const created = inviteAuditPayload({ kind: "created", voided: false, existingMember: false }, after, sent);
+      const invited = inviteAuditPayload({ kind: "invited", voided: false, existingMember: false }, after, sent);
+      expect(invited).toEqual(created);
+      expect(invited).not.toHaveProperty("user_id");
+    }
+  });
+
+  it("a new link is recorded alike for both rows", () => {
+    expect(linkAuditPayload("relinked", true)).toEqual({ outcome: "relinked", credentials_voided: true, email_sent: true });
+    expect(linkAuditPayload("relinked", false)).not.toHaveProperty("user_id");
+  });
+
+  it("the platform admin's note says it was an invitation, and whether one could be sent", () => {
+    expect(invitationNotice(true)).toMatch(/invitation/);
+    expect(invitationNotice(true)).toMatch(/does not change/);
+    expect(invitationNotice(false)).toMatch(/no invitation could be sent/);
+    expect(takeoverNotice({ kind: "invited", firstInvitedBy: null, otherRooms: [], existingMember: false })).toBeUndefined();
   });
 });

@@ -100,7 +100,7 @@ describe("feedLines", () => {
 
   it("never prints a bare verb or a raw name for any action the app records", () => {
     const actions = ["create", "update", "archive", "restore", "advance", "step_back", "cancel", "billing_status", "assign", "equipment_assigned", "equipment_released",
-      "member.invited", "member.updated", "member.activated", "member.deactivated", "member.link_issued", "member.link_shown", "organization.updated", "test", "sync", "close", "reopen"];
+      "member.invited", "member.joined", "member.updated", "member.activated", "member.deactivated", "member.link_issued", "member.link_shown", "organization.updated", "test", "sync", "close", "reopen"];
     for (const action of actions) {
       for (const l of feedLines({ action, payload: {} }, LOAD_AUDIT_FIELDS)) {
         expect(l, action).not.toMatch(BARE);

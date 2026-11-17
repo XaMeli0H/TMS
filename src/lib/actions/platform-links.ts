@@ -7,10 +7,13 @@ import { emailLink } from "@/lib/email/link-email";
 import { emailConfigured } from "@/lib/email/send";
 import { recordPlatformAuditEvent } from "@/lib/platform/audit";
 import { issueLinkForMember } from "@/lib/platform/invites";
+import { reissueRoomInvitation, roomInvitation } from "@/lib/platform/room-invitations";
 import { teamDirectory } from "@/lib/platform/team-directory";
 import { isUuid } from "@/lib/shell/choices";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { emailOutcome, linkForBrowser, type EmailOutcome } from "@/lib/team/email-note";
+import { silentEmailOutcome } from "@/lib/team/invitation-policy";
+import { linkAuditPayload } from "@/lib/team/invite-notice";
 
 // A platform administrator's one-time links for a member of any room, by room
 // id and member id (both validated as uuids, the member looked up inside that
@@ -21,6 +24,9 @@ import { emailOutcome, linkForBrowser, type EmailOutcome } from "@/lib/team/emai
 // Every call issues a NEW link through the invite flow (issueLinkForMember,
 // actor "platform": the same lock-down as "Reset access"), so the earlier link
 // stops working; a link is never stored, so an old one cannot be shown again.
+// A room invitation's row (migration 0026: an existing account not yet
+// joined) gets a new invitation link instead, which changes nothing on the
+// account; one the database decides not to send is a look-alike link.
 // Audit rows go to the member's room through recordPlatformAuditEvent: the
 // outcome and email_sent only, never the link, a token or the address.
 
@@ -29,8 +35,10 @@ export type PlatformLinkResult = { inviteLink?: string } & EmailOutcome;
 
 const PATHS = ["/settings/team", "/platform/rooms"];
 
-/** The member's account and the room's name, through the service client (the platform admin may not be in the room). */
-async function target(roomId: string, memberId: string): Promise<{ userId: string; roomName: string }> {
+type Target = { kind: "member"; userId: string; roomName: string } | { kind: "invitation"; email: string; roomName: string };
+
+/** The member's account (or the room invitation's address) and the room's name, through the service client (the platform admin may not be in the room). */
+async function target(roomId: string, memberId: string): Promise<Target> {
   if (!isUuid(roomId) || !isUuid(memberId)) throw new ActionError("invalid_input");
   const svc = createAdminClient();
   const [member, room] = await Promise.all([
@@ -41,8 +49,22 @@ async function target(roomId: string, memberId: string): Promise<{ userId: strin
     console.error("[platform-links] lookup failed:", member.error?.message ?? room.error?.message);
     throw new ActionError("save_failed");
   }
-  if (!member.data || !room.data) throw new ActionError("not_found");
-  return { userId: (member.data as { user_id: string }).user_id, roomName: (room.data as { name: string }).name };
+  if (!room.data) throw new ActionError("not_found");
+  const roomName = (room.data as { name: string }).name;
+  if (member.data) return { kind: "member", userId: (member.data as { user_id: string }).user_id, roomName };
+  const invitation = await roomInvitation(roomId, memberId);
+  if (!invitation) throw new ActionError("not_found");
+  return { kind: "invitation", email: invitation.email, roomName };
+}
+
+/** A new link for the target: the invite flow's for a member, a new invitation link for an invitation. */
+async function issueFor(t: Target, roomId: string, memberId: string, actorId: string): Promise<{ kind: "relinked" | "reset"; url: string; delivered: boolean }> {
+  if (t.kind === "invitation") {
+    const issued = await reissueRoomInvitation({ organizationId: roomId, id: memberId });
+    return { kind: "relinked", url: issued.url, delivered: issued.delivered };
+  }
+  const result = await issueLinkForMember({ organizationId: roomId, userId: t.userId, actor: { kind: "platform", userId: actorId } });
+  return { kind: result.kind, url: result.inviteLink, delivered: true };
 }
 
 /**
@@ -52,11 +74,15 @@ async function target(roomId: string, memberId: string): Promise<{ userId: strin
 export async function platformResendLink(roomId: string, memberId: string): Promise<PlatformLinkResult> {
   const s = await requirePlatform();
   const t = await target(roomId, memberId);
-  const result = await issueLinkForMember({ organizationId: roomId, userId: t.userId, actor: { kind: "platform", userId: s.userId } });
+  const result = await issueFor(t, roomId, memberId, s.userId);
   for (const p of PATHS) revalidatePath(p);
 
   let mail: EmailOutcome = { emailSent: false };
-  if (emailConfigured()) {
+  if (t.kind === "invitation") {
+    mail = result.delivered
+      ? await emailLink({ kind: "join", to: t.email, inviterName: s.profile.full_name, roomName: t.roomName, link: result.url })
+      : silentEmailOutcome(t.email, emailConfigured());
+  } else if (emailConfigured()) {
     let to: string | undefined;
     try {
       to = (await teamDirectory(roomId, [t.userId])).get(t.userId)?.email;
@@ -64,7 +90,7 @@ export async function platformResendLink(roomId: string, memberId: string): Prom
       console.error("[platform-links] member address lookup failed:", e instanceof Error ? e.message : "unknown");
     }
     mail = to
-      ? await emailLink({ kind: result.kind === "reset" ? "reset" : "invite", to, inviterName: s.profile.full_name, roomName: t.roomName, link: result.inviteLink })
+      ? await emailLink({ kind: result.kind === "reset" ? "reset" : "invite", to, inviterName: s.profile.full_name, roomName: t.roomName, link: result.url })
       : emailOutcome({ sent: false, reason: "unavailable" }, "");
   }
   await recordPlatformAuditEvent({
@@ -72,9 +98,9 @@ export async function platformResendLink(roomId: string, memberId: string): Prom
     entityType: "member",
     entityId: memberId,
     action: "member.link_issued",
-    payload: { outcome: result.kind, user_id: t.userId, credentials_voided: true, email_sent: mail.emailSent },
+    payload: linkAuditPayload(result.kind, mail.emailSent),
   });
-  const link = linkForBrowser(result.inviteLink, mail);
+  const link = linkForBrowser(result.url, mail);
   return { ...(link ? { inviteLink: link } : {}), ...mail };
 }
 
@@ -87,14 +113,14 @@ export async function platformResendLink(roomId: string, memberId: string): Prom
 export async function platformShowLink(roomId: string, memberId: string): Promise<{ inviteLink: string }> {
   const s = await requirePlatform();
   const t = await target(roomId, memberId);
-  const result = await issueLinkForMember({ organizationId: roomId, userId: t.userId, actor: { kind: "platform", userId: s.userId } });
+  const result = await issueFor(t, roomId, memberId, s.userId);
   for (const p of PATHS) revalidatePath(p);
   await recordPlatformAuditEvent({
     organizationId: roomId,
     entityType: "member",
     entityId: memberId,
     action: "member.link_shown",
-    payload: { outcome: result.kind, user_id: t.userId, credentials_voided: true, email_sent: false },
+    payload: linkAuditPayload(result.kind, false),
   });
-  return { inviteLink: result.inviteLink };
+  return { inviteLink: result.url };
 }

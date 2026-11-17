@@ -1,0 +1,136 @@
+// Room invitations of existing accounts (owner's decision, 2026-11-17;
+// migration 0026). Pure, no I/O: the numbers, the delivery rule the database
+// applies under its locks (room_invitation_delivery), and what the inviting
+// admin is told, which must not depend on whether the address already had an
+// account anywhere.
+//
+// The rule behind it: a room admin who invites an address learns one thing,
+// "<Name> was invited", whatever is behind the address. A brand-new address
+// gets a new account and a set-password link (0001c, unchanged); an existing
+// account gets an invitation it must accept while signed in as itself, and
+// nothing about it changes. When the invitation cannot or must not be sent
+// (a platform administrator's address, a banned account, an address that is
+// not the account's own any more, too many open invitations), the inviter is
+// told exactly the same, and nothing goes out.
+import type { EmailOutcome } from "./email-note";
+
+/** Open invitations one account may have at a time, across all rooms; over it, nothing more is sent until one expires or is answered. */
+export const INVITATION_OPEN_CAP = 5;
+
+/** Links one invitation may be issued per day ("New invite link" pressed again and again); over it, nothing is sent. */
+export const INVITATION_DAILY_CAP = 3;
+
+/**
+ * The invite form's answer never comes sooner than this after the press, for
+ * every kind of address: a new account (an Auth user is created, the account
+ * locked) and an existing one (one row written) take different times, and the
+ * difference must not tell them apart. Also used for the team actions on an
+ * invited row. Tests run with 0 (NODE_ENV "test").
+ */
+export const INVITE_RESPONSE_FLOOR_MS = 1500;
+
+export function responseFloorMs(nodeEnv: string | undefined = process.env.NODE_ENV): number {
+  return nodeEnv === "test" ? 0 : INVITE_RESPONSE_FLOOR_MS;
+}
+
+/**
+ * Runs `work` and resolves no earlier than `floorMs` after the start, with its
+ * value or its error. A slower `work` is not cut short.
+ */
+export async function atLeast<T>(floorMs: number, work: () => Promise<T>, deps: { now?: () => number; sleep?: (ms: number) => Promise<void> } = {}): Promise<T> {
+  const now = deps.now ?? Date.now;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const start = now();
+  const pad = async () => {
+    const left = floorMs - (now() - start);
+    if (left > 0) await sleep(left);
+  };
+  try {
+    const value = await work();
+    await pad();
+    return value;
+  } catch (e) {
+    await pad();
+    throw e;
+  }
+}
+
+/** Why an invitation is not sent; logged as a code, never shown. */
+export type DeliverySkip = "no_account" | "platform_admin" | "banned" | "address" | "member" | "open_cap" | "daily_cap";
+
+/** What room_invitation_link reads about the account, under its locks. */
+export type DeliveryFacts = {
+  /** An account is bound or found at the address (not deleted, not SSO). */
+  account: boolean;
+  isPlatformAdmin: boolean;
+  /** Banned now. */
+  banned: boolean;
+  /** The ban is its own unfinished first invite (a pending claim): it can finish that and then accept. */
+  pendingFirstInvite: boolean;
+  /** The account's current Auth email is the invitation's address. */
+  addressMatches: boolean;
+  /** Already a member of the inviting room. */
+  memberOfRoom: boolean;
+  /** Open invitations of the account in other rows (pending, active, link not expired). */
+  openElsewhere: number;
+  /** Links this invitation had in the current one-day window. */
+  sentToday: number;
+};
+
+/** The database's delivery rule, in the same order (migration 0026, room_invitation_delivery and room_invitation_link). */
+export function invitationDelivery(f: DeliveryFacts): { deliver: true } | { deliver: false; reason: DeliverySkip } {
+  if (!f.account) return { deliver: false, reason: "no_account" };
+  if (f.isPlatformAdmin) return { deliver: false, reason: "platform_admin" };
+  if (f.banned && !f.pendingFirstInvite) return { deliver: false, reason: "banned" };
+  if (!f.addressMatches) return { deliver: false, reason: "address" };
+  if (f.memberOfRoom) return { deliver: false, reason: "member" };
+  if (f.openElsewhere >= INVITATION_OPEN_CAP) return { deliver: false, reason: "open_cap" };
+  if (f.sentToday >= INVITATION_DAILY_CAP) return { deliver: false, reason: "daily_cap" };
+  return { deliver: true };
+}
+
+/**
+ * The email outcome the inviter is told when nothing was sent on purpose: the
+ * same as a successful send when email is set up, and nothing (the link is
+ * then shown, as for any link) when it is not.
+ */
+export function silentEmailOutcome(to: string, emailReady: boolean): EmailOutcome {
+  return emailReady ? { emailSent: true, emailTo: to } : { emailSent: false };
+}
+
+/** What the invite form shows after a successful invite: one shape for every outcome. */
+export type InviteSuccess = { memberId: string; inviteLink?: string; notice?: string } & EmailOutcome;
+
+/**
+ * The invite action's result on success. `link`: what may go to the browser
+ * (only when email is not set up: linkForBrowser); `notice`: for a platform
+ * admin only. Nothing in it says what kind of account was behind the address.
+ */
+export function inviteSuccess(input: { memberId: string; link: string | undefined; mail: EmailOutcome; notice?: string }): InviteSuccess {
+  return { ...(input.link ? { inviteLink: input.link } : {}), memberId: input.memberId, ...(input.notice ? { notice: input.notice } : {}), ...input.mail };
+}
+
+/** The acceptance page's buttons and lines (src/app/auth/callback/page.tsx). */
+export const JOIN_TEXT = {
+  title: (room: string) => `Join ${room}`,
+  lead: (inviter: string, room: string) => `${inviter} invited you to join ${room} in TMS.`,
+  keeps: "Joining adds this company to your account. Your password and your other companies stay as they are.",
+  join: (room: string) => `Join ${room}`,
+  decline: "Decline",
+  wrongAccount: "This invitation is for a different account. Sign out and sign in with the invited address.",
+  used: "This invitation link has already been used or is no longer valid. Ask the company's administrator for a new one.",
+  expired: "This invitation link has expired. Ask the company's administrator for a new one.",
+  notReady: "Set your password first, then open this link again.",
+  declined: "You declined the invitation. Nothing about your account changed.",
+} as const;
+
+/**
+ * The team actions on a member row (Edit, Deactivate, Activate) answer no
+ * sooner than this: the row may be a room invitation, written by another path
+ * than a membership, and the time must not tell which.
+ */
+export const TEAM_CHANGE_FLOOR_MS = 600;
+
+export function changeFloorMs(nodeEnv: string | undefined = process.env.NODE_ENV): number {
+  return nodeEnv === "test" ? 0 : TEAM_CHANGE_FLOOR_MS;
+}

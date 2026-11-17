@@ -30,10 +30,13 @@ export type { FinishResult, InviteActor, InviteKind, InviteOutcome, InviteReques
 export { LINK_TOKEN_RE } from "./invite-core";
 
 /**
- * Adds a person to a room and issues our one-time link (locks the account down
- * until the link is used). Throws ActionError: already_member,
- * member_inactive, invite_unavailable, invite_platform_admin, invite_existing_account,
- * invite_pending_elsewhere, invite_account_mismatch, invite_retry, invite_failed.
+ * Adds a person to a room: a new address gets an account and our one-time
+ * link (the account is locked until the link is used); an address that
+ * already has an account gets a room invitation that changes nothing on it
+ * until the person accepts (migration 0026); a platform admin's "Add existing
+ * account" box takes the account over. Throws ActionError: already_member,
+ * member_inactive, invite_platform_admin, invite_pending_elsewhere,
+ * invite_account_mismatch, invite_retry, invite_failed.
  */
 export async function inviteToRoom(req: InviteRequest): Promise<InviteOutcome> {
   return invite(createAdminClient(), req);

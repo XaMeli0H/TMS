@@ -1,4 +1,4 @@
-import { accountFromDirectory, inviteDecision, isInvitePending, relinkDecision, type AccountState, type ActorKind } from "./invite-policy";
+import { accountForInvitation, accountFromDirectory, inviteDecision, isInvitePending, relinkDecision, type AccountState, type ActorKind } from "./invite-policy";
 
 const A = "room-a";
 const B = "room-b";
@@ -33,38 +33,41 @@ describe("inviteDecision", () => {
     ["platform issues again after a takeover that failed half-way", claimed(A, false, [A, B]), A, "platform", true, { kind: "takeover" }],
     ["platform admin's account already in the room, box on", { ...platformAdmin, rooms: [A] }, A, "platform", true, { kind: "already_member" }],
 
-    ["room admin: member of another room", established([B]), A, "room_admin", false, { kind: "refuse", code: "invite_unavailable" }],
-    ["room admin: platform-admin account", platformAdmin, A, "room_admin", false, { kind: "refuse", code: "invite_unavailable" }],
-    ["room admin: established account in no room", established(), A, "room_admin", false, { kind: "refuse", code: "invite_unavailable" }],
-    ["room admin: not-enrolled account of another room", claimed(B, false), A, "room_admin", false, { kind: "refuse", code: "invite_unavailable" }],
-    ["room admin: enrolled account of another room", claimed(B, true), A, "room_admin", false, { kind: "refuse", code: "invite_unavailable" }],
-    ["room admin posts the box: member of another room", established([B]), A, "room_admin", true, { kind: "refuse", code: "invite_unavailable" }],
-    ["room admin posts the box: another room's account", claimed(B, false), A, "room_admin", true, { kind: "refuse", code: "invite_unavailable" }],
-    ["room admin posts the box: platform admin", platformAdmin, A, "room_admin", true, { kind: "refuse", code: "invite_unavailable" }],
-    ["room admin posts the box: established in no room", established(), A, "room_admin", true, { kind: "refuse", code: "invite_unavailable" }],
+    ["room admin: member of another room", established([B]), A, "room_admin", false, { kind: "invitation" }],
+    ["room admin: platform-admin account", platformAdmin, A, "room_admin", false, { kind: "invitation" }],
+    ["room admin: established account in no room", established(), A, "room_admin", false, { kind: "invitation" }],
+    ["room admin: not-enrolled account of another room", claimed(B, false), A, "room_admin", false, { kind: "invitation" }],
+    ["room admin: enrolled account of another room", claimed(B, true), A, "room_admin", false, { kind: "invitation" }],
+    ["room admin posts the box: member of another room", established([B]), A, "room_admin", true, { kind: "invitation" }],
+    ["room admin posts the box: another room's account", claimed(B, false), A, "room_admin", true, { kind: "invitation" }],
+    ["room admin posts the box: platform admin", platformAdmin, A, "room_admin", true, { kind: "invitation" }],
+    ["room admin posts the box: established in no room", established(), A, "room_admin", true, { kind: "invitation" }],
 
     ["own claim, no Auth user yet", unboundClaim(A), A, "room_admin", false, { kind: "resume", step: "create_user" }],
     ["own claim, half-finished create", halfFinished(A), A, "room_admin", false, { kind: "resume", step: "bind" }],
     ["own not-enrolled account, membership missing", claimed(A, false, []), A, "room_admin", false, { kind: "resume", step: "membership" }],
     ["own not-enrolled account, membership missing, platform", claimed(A, false, [B]), A, "platform", false, { kind: "resume", step: "membership" }],
-    ["own enrolled account, membership missing", claimed(A, true, []), A, "room_admin", false, { kind: "refuse", code: "invite_unavailable" }],
-    ["own not-enrolled account that is in another room", claimed(A, false, [B]), A, "room_admin", false, { kind: "refuse", code: "invite_unavailable" }],
-    ["half-finished create of another room", halfFinished(B), A, "room_admin", false, { kind: "refuse", code: "invite_unavailable" }],
-    ["claim without user next to an established account (not half-finished)", { ...base, claim: { organizationId: A, userId: null } }, A, "room_admin", false, { kind: "refuse", code: "invite_unavailable" }],
-    ["own claim whose Auth email changed, room admin", mismatch(A, []), A, "room_admin", false, { kind: "refuse", code: "invite_unavailable" }],
+    ["own enrolled account, membership missing", claimed(A, true, []), A, "room_admin", false, { kind: "invitation" }],
+    ["own not-enrolled account that is in another room", claimed(A, false, [B]), A, "room_admin", false, { kind: "invitation" }],
+    ["half-finished create of another room", halfFinished(B), A, "room_admin", false, { kind: "invitation" }],
+    ["claim without user next to an established account (not half-finished)", { ...base, claim: { organizationId: A, userId: null } }, A, "room_admin", false, { kind: "invitation" }],
+    ["own claim whose Auth email changed, room admin", mismatch(A, []), A, "room_admin", false, { kind: "invitation" }],
 
     ["platform: platform-admin account, box off", platformAdmin, A, "platform", false, { kind: "refuse", code: "invite_platform_admin" }],
     ["platform: platform-admin account, box on", platformAdmin, A, "platform", true, { kind: "refuse", code: "invite_platform_admin" }],
-    ["platform: established account, box off", established([B]), A, "platform", false, { kind: "refuse", code: "invite_existing_account" }],
+    ["platform: established account, box off (an invitation, not a reset)", established([B]), A, "platform", false, { kind: "invitation" }],
     ["platform: established account in no room, box on", established(), A, "platform", true, { kind: "takeover" }],
     ["platform: member of another room, box on", established([B]), A, "platform", true, { kind: "takeover" }],
     ["platform: another room's enrolled account, box on", claimed(B, true), A, "platform", true, { kind: "takeover" }],
-    ["platform: another room's not-enrolled account, box off", claimed(B, false), A, "platform", false, { kind: "refuse", code: "invite_existing_account" }],
+    ["platform: another room's not-enrolled account, box off", claimed(B, false), A, "platform", false, { kind: "invitation" }],
     ["platform: another room's not-enrolled account, box on", claimed(B, false), A, "platform", true, { kind: "takeover" }],
     ["platform: half-finished create of another room, box on", halfFinished(B), A, "platform", true, { kind: "takeover" }],
     ["platform: Auth email changed behind another room's claim, box on (re-sync)", mismatch(B), A, "platform", true, { kind: "takeover" }],
     ["platform: another room's claim with no Auth user, box on", unboundClaim(B), A, "platform", true, { kind: "refuse", code: "invite_pending_elsewhere" }],
-    ["platform: another room's claim with no Auth user, box off", unboundClaim(B), A, "platform", false, { kind: "refuse", code: "invite_pending_elsewhere" }],
+    ["platform: another room's claim with no Auth user, box off", unboundClaim(B), A, "platform", false, { kind: "invitation" }],
+    ["room admin: another room's claim with no Auth user", unboundClaim(B), A, "room_admin", false, { kind: "invitation" }],
+    ["room admin posts the box: another room's claim with no Auth user", unboundClaim(B), A, "room_admin", true, { kind: "invitation" }],
+    ["room admin: Auth email changed behind another room's claim", mismatch(B), A, "room_admin", false, { kind: "invitation" }],
   ];
 
   for (const [label, account, room, actor, box, expected] of ROWS) {
@@ -73,10 +76,21 @@ describe("inviteDecision", () => {
     });
   }
 
-  it("a room admin gets the same answer for every existing account outside the room, box or not", () => {
-    const accounts = [established([B]), platformAdmin, established(), claimed(B, false), claimed(B, true), halfFinished(B), mismatch(B), unboundClaim(B)];
+  it("a room admin is never refused for an existing account outside the room, box or not: always an invitation", () => {
+    const accounts = [established([B]), platformAdmin, established(), claimed(B, false), claimed(B, true), halfFinished(B), mismatch(B), unboundClaim(B), claimed(A, true, []), mismatch(A, [])];
     const answers = accounts.flatMap((account) => [true, false].map((addExisting) => inviteDecision({ account, room: A, actor: "room_admin", addExisting })));
-    expect(new Set(answers.map((a) => JSON.stringify(a)))).toEqual(new Set([JSON.stringify({ kind: "refuse", code: "invite_unavailable" })]));
+    expect(new Set(answers.map((a) => JSON.stringify(a)))).toEqual(new Set([JSON.stringify({ kind: "invitation" })]));
+  });
+
+  it("a room admin is refused nothing but already_member, for any address", () => {
+    const accounts = [none, established([B]), platformAdmin, established(), claimed(B, false), claimed(B, true), halfFinished(B), mismatch(B), unboundClaim(B), unboundClaim(A), halfFinished(A), claimed(A, false, []), claimed(A, true, []), established([A]), claimed(A, false)];
+    for (const account of accounts) {
+      for (const addExisting of [true, false]) {
+        const d = inviteDecision({ account, room: A, actor: "room_admin", addExisting });
+        expect(d.kind, JSON.stringify(account)).not.toBe("refuse");
+        expect(d.kind).not.toBe("takeover");
+      }
+    }
   });
 });
 
@@ -123,5 +137,19 @@ describe("accountFromDirectory", () => {
   it("Invited means a not-enrolled claim of this room only", () => {
     expect(isInvitePending(row("pending_here"), A)).toBe(true);
     for (const s of ["none", "enrolled", "pending_elsewhere", "mismatch"] as const) expect(isInvitePending(row(s), A)).toBe(false);
+  });
+});
+
+describe("accountForInvitation", () => {
+  it("is exactly what the directory gives this room's own unfinished invite of a new account", () => {
+    expect(accountForInvitation(A, "u1")).toEqual(accountFromDirectory({ userId: "u1", room: A, claimState: "pending_here", isPlatformAdmin: false, inOtherRoom: false }));
+  });
+
+  it("so the row is Invited and offers the same New invite link, for a room admin and a platform admin", () => {
+    const a = accountForInvitation(A, "u1");
+    expect(isInvitePending(a, A)).toBe(true);
+    expect(relinkDecision({ account: a, room: A, actor: "room_admin", memberActive: true })).toEqual({ ok: true, kind: "relinked" });
+    expect(relinkDecision({ account: a, room: A, actor: "platform", memberActive: true })).toEqual({ ok: true, kind: "relinked" });
+    expect(relinkDecision({ account: a, room: A, actor: "room_admin", memberActive: false })).toEqual({ ok: false, code: "member_inactive" });
   });
 });

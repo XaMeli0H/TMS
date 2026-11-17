@@ -3,7 +3,8 @@
 import { filterSchemas } from "@/lib/grid/url-state";
 import type { FilterDef, GridSchema, GridState } from "@/lib/grid/types";
 import type { ModuleAccess } from "@/lib/rights/modules";
-import type { AccountState } from "./invite-policy";
+import type { InvitationRow } from "@/lib/platform/invitation-core";
+import { accountForInvitation, isInvitePending, type AccountState } from "./invite-policy";
 
 export type MemberStatus = "active" | "invited" | "deactivated";
 
@@ -77,4 +78,31 @@ export function viewTeam(rows: TeamMember[], state: GridState): TeamMember[] {
     if (x > y) return dir;
     return a.email < b.email ? -1 : a.email > b.email ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
+}
+
+/**
+ * A room invitation of an existing account (migration 0026) as a team row,
+ * exactly as this room's own unfinished invite of a new account looks: status
+ * from the same rule (Invited, or Deactivated), the name the inviter typed
+ * (never the account's own profile name), no last sign-in (never another
+ * room's activity), the same invite facts (accountForInvitation). Its id is
+ * the invitation's, which becomes the membership's id on Join.
+ */
+export function invitationRow(i: InvitationRow, organizationId: string): TeamMember {
+  const userId = i.user_id ?? i.id;
+  const account = accountForInvitation(organizationId, userId);
+  return {
+    id: i.id,
+    userId,
+    name: i.full_name,
+    email: i.email,
+    title: i.title,
+    isOwner: i.is_owner,
+    isActive: i.is_active,
+    moduleAccess: i.module_access,
+    status: memberStatus(i.is_active, isInvitePending(account, organizationId)),
+    lastSignInAt: null,
+    updatedAt: i.updated_at,
+    account,
+  };
 }

@@ -1,16 +1,20 @@
 // Who may be invited into a room, and who may be issued a one-time link (spec
 // 5.3; Task 7 rulings R1, R3, D1–D7). Pure, no I/O.
 //
-// Auth sends no email, and the link may be passed on by hand (or emailed by the
-// app, src/lib/email/): whoever holds a link IS the account. Issuing a
-// link always locks the account down first (migration 0001c, invite_issue): a
-// fresh random password nobody knows, a ban, no sessions, no tokens, no other
-// sign-in routes. The account opens again only when the holder of our link
-// presses Continue, and it is "enrolled" once its password is set on the
-// session that Continue created. So a room creates new accounts only; an
-// existing account joins a room only through a platform admin, which re-issues
-// (and so voids) it; and a room admin may re-issue only an account its room
-// invited that has not enrolled yet.
+// Whoever holds a one-time link of the invite flow IS the account: issuing it
+// locks the account down first (migration 0001c, invite_issue: a fresh random
+// password nobody knows, a ban, no sessions, no tokens, no other sign-in
+// routes), and the account opens again only when the holder presses Continue;
+// it is "enrolled" once its password is set on the session that Continue
+// created. So that flow is for NEW accounts only (and for a platform admin's
+// deliberate takeover, "Add existing account", which resets the password).
+//
+// An account that already exists is never locked by an invite (owner's
+// decision, 2026-11-17; migration 0026): it gets a room invitation that grants
+// nothing until the person, signed in as that account, accepts it
+// (src/lib/team/invitation-policy.ts). The inviting admin sees the same
+// outcome either way, so the decision below never refuses a room admin for a
+// reason that would tell an existing account from a new address.
 
 export type ActorKind = "room_admin" | "platform";
 
@@ -35,23 +39,32 @@ export type AccountState = {
   rooms: string[];
 };
 
-export type InviteRefusal = "invite_unavailable" | "invite_platform_admin" | "invite_existing_account" | "invite_pending_elsewhere";
+/** Refusals left: only for a platform admin who ticked "Add existing account" (or invites a platform admin's address). */
+export type InviteRefusal = "invite_platform_admin" | "invite_pending_elsewhere";
 
 /** `resume`: create the missing Auth user; bind a half-finished one; or just issue and add the missing membership. */
 export type ResumeStep = "create_user" | "bind" | "membership";
 
 export type InviteDecision =
-  | { kind: "create" | "already_member" | "takeover" }
+  | { kind: "create" | "already_member" | "takeover" | "invitation" }
   | { kind: "resume"; step: ResumeStep }
   | { kind: "refuse"; code: InviteRefusal };
 
 /**
  * What an invite into `room` does. `addExisting` (the "Add existing account"
  * box) is read only for a platform admin: a room admin who posts it by hand
- * gets what he would get without it, and every existing account outside the
- * room gives a room admin the same neutral refusal. A platform admin with the
- * box issues again even for an existing membership (a takeover that failed
- * half-way is finished by repeating it).
+ * gets what he would get without it. A platform admin with the box takes the
+ * account over (a password reset), even for an existing membership (a
+ * takeover that failed half-way is finished by repeating it).
+ *
+ * Every address that is neither on the team nor this room's own unfinished
+ * invite becomes a room invitation ("invitation") for a room admin, whatever
+ * the account behind it: established, still waiting on another room's first
+ * invite, another room's claim without an Auth user yet, a platform admin's,
+ * a banned one. Whether anything is sent is decided later, under the
+ * database's locks (room_invitation_link, migration 0026), and never shown.
+ * A platform admin without the box gets the same, except that a platform
+ * admin's own address is refused by name (no oracle: he sees every room).
  */
 export function inviteDecision(input: { account: AccountState; room: string; actor: ActorKind; addExisting: boolean }): InviteDecision {
   const { account: a, room, actor } = input;
@@ -67,12 +80,14 @@ export function inviteDecision(input: { account: AccountState; room: string; act
     }
   }
 
-  if (actor !== "platform") return { kind: "refuse", code: "invite_unavailable" };
-  if (a.isPlatformAdmin) return { kind: "refuse", code: "invite_platform_admin" };
-  // Another room's invite that never got an Auth user: no account exists to add.
-  if (!a.authUser) return { kind: "refuse", code: "invite_pending_elsewhere" };
-  if (!box) return { kind: "refuse", code: "invite_existing_account" };
-  return { kind: "takeover" };
+  if (box) {
+    if (a.isPlatformAdmin) return { kind: "refuse", code: "invite_platform_admin" };
+    // Another room's invite that never got an Auth user: no account exists to take over.
+    if (!a.authUser) return { kind: "refuse", code: "invite_pending_elsewhere" };
+    return { kind: "takeover" };
+  }
+  if (actor === "platform" && a.isPlatformAdmin) return { kind: "refuse", code: "invite_platform_admin" };
+  return { kind: "invitation" };
 }
 
 /**
@@ -122,4 +137,15 @@ export function accountFromDirectory(r: { userId: string; room: string; claimSta
 /** "Invited" on the team screen: this room's claim, bound, not enrolled, untampered. */
 export function isInvitePending(a: AccountState, room: string): boolean {
   return a.claim !== null && a.claim.organizationId === room && a.claim.userId !== null && !a.enrolled && !a.emailMismatch;
+}
+
+/**
+ * The invite facts the team screen gives a room invitation's row (migration
+ * 0026): exactly those accountFromDirectory gives this room's own unfinished
+ * invite of a new account, so the row's status ("Invited") and its "New
+ * invite link" are decided as for one. `rowUserId`: the account the
+ * invitation is bound to, or the row's own id while it is bound to none.
+ */
+export function accountForInvitation(room: string, rowUserId: string): AccountState {
+  return accountFromDirectory({ userId: rowUserId, room, claimState: "pending_here", isPlatformAdmin: false, inOtherRoom: false });
 }

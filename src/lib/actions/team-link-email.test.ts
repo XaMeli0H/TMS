@@ -20,6 +20,7 @@ const target = { id: MEMBER, organization_id: ROOM, user_id: "u-target", is_owne
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/audit/log", () => ({ recordAuditEvent: (e: unknown) => recordAuditEvent(e) }));
+vi.mock("@/lib/platform/room-invitations", () => ({ roomInvitation: async () => null, roomLiveOwners: async () => 2, changeRoomInvitation: vi.fn(), reissueRoomInvitation: vi.fn() }));
 vi.mock("@/lib/platform/invites", () => ({
   deactivateMember: vi.fn(),
   inviteToRoom: (...a: unknown[]) => inviteToRoom(...a),
@@ -61,7 +62,7 @@ function form(): FormData {
 const auditPayload = () => (recordAuditEvent.mock.calls.at(-1)?.[0] as { payload: Record<string, unknown> }).payload;
 
 beforeEach(() => {
-  inviteToRoom.mockReset().mockResolvedValue({ kind: "created", memberId: "m-new", userId: "u-new", inviteLink: LINK, voided: false, firstInvitedBy: null, otherRooms: [], existingMember: false });
+  inviteToRoom.mockReset().mockResolvedValue({ kind: "created", memberId: "m-new", userId: "u-new", inviteLink: LINK, voided: false, firstInvitedBy: null, otherRooms: [], existingMember: false, delivered: true });
   issueLinkForMember.mockReset().mockResolvedValue({ kind: "reset", inviteLink: LINK });
   teamDirectory.mockReset().mockResolvedValue(new Map([["u-target", { email: "sam.ortiz@example.com", fullName: "Sam Ortiz" }]]));
   sendEmail.mockReset().mockResolvedValue({ sent: true });
@@ -128,7 +129,7 @@ describe("regenerateInviteLink: the link by email", () => {
     expect(msg.to).toBe("sam.ortiz@example.com");
     expect(msg.subject).toBe("Ann Admin reset your access to Demo Freight in TMS");
     expect(msg.text).toContain(`Set a new password: ${LINK}`);
-    expect(auditPayload()).toEqual({ outcome: "reset", user_id: "u-target", credentials_voided: true, email_sent: true });
+    expect(auditPayload()).toEqual({ outcome: "reset", credentials_voided: true, email_sent: true });
   });
 
   it("a new link for this room's own unfinished invite: the invite email again", async () => {

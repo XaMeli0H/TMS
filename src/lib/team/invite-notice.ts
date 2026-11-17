@@ -19,23 +19,47 @@ export function takeoverNotice(o: Pick<InviteOutcome, "kind" | "firstInvitedBy" 
 }
 
 /**
+ * What a platform admin reads after inviting an address that already has an
+ * account, without "Add existing account" (migration 0026): it was invited,
+ * not reset. A room admin is never told this (src/lib/actions/team.ts).
+ * `delivered`: the invitation link went out (or may be passed on); false when
+ * nothing could be sent to that account.
+ */
+export function invitationNotice(delivered: boolean): string {
+  return delivered
+    ? "This address already has an account. They were sent an invitation and join when they accept it, signed in with their own password, which does not change."
+    : "This address already has an account, but no invitation could be sent to it now (a platform administrator's or locked account, an address that changed, or too many open invitations). The invitation is recorded; send a new link later.";
+}
+
+/**
  * The audit payload of an invite: the outcome and, only when the invite wrote a
  * membership, the columns it wrote (`after`). An existing membership that was
  * kept as it was is recorded as `membership: "kept"`, with no `after`.
- * `email_sent`: whether the link also went out by email (true or false only).
- * Never a link, a token or an email address; other rooms are named only in
- * the notice.
+ * `email_sent`: whether the link went out by email, as the inviter was told
+ * (true or false only).
+ *
+ * The room's admins can read this row, so it must not tell an existing account
+ * from a new one (migration 0026): a room invitation is recorded as "created"
+ * with "membership: created" (its row becomes the membership on Join, with
+ * these columns), and no user id is written (the invitation may be bound to
+ * no account, and a known account's id is not this room's business before it
+ * joins). Never a link, a token or an email address; other rooms are named
+ * only in the platform admin's notice.
  */
 export function inviteAuditPayload(
-  o: Pick<InviteOutcome, "kind" | "userId" | "voided" | "existingMember">,
+  o: Pick<InviteOutcome, "kind" | "voided" | "existingMember">,
   after: Record<string, unknown>,
   emailSent: boolean,
 ): Record<string, unknown> {
   return {
-    outcome: o.kind,
-    user_id: o.userId,
+    outcome: o.kind === "invited" ? "created" : o.kind,
     credentials_voided: o.voided,
     ...(o.existingMember ? { membership: "kept" } : { membership: "created", after }),
     email_sent: emailSent,
   };
+}
+
+/** The audit payload of a re-issued link (member.link_issued, member.link_shown): the previous link stops working in every case. */
+export function linkAuditPayload(kind: "relinked" | "reset", emailSent: boolean): Record<string, unknown> {
+  return { outcome: kind, credentials_voided: true, email_sent: emailSent };
 }

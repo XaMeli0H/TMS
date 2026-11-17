@@ -1,5 +1,5 @@
 import { LINK_MAX_AGE_S } from "@/lib/team/link-timing";
-import { buildLinkEmail, escapeHtml, FALLBACK_INVITER, IGNORE_LINE, LINK_LIFETIME_LINE, SELF_RESET_IGNORE_LINE, SELF_RESET_LIFETIME_LINE } from "./link-messages";
+import { buildLinkEmail, escapeHtml, FALLBACK_INVITER, IGNORE_LINE, JOIN_IGNORE_LINE, JOIN_SIGN_IN_LINE, LINK_LIFETIME_LINE, SELF_RESET_IGNORE_LINE, SELF_RESET_LIFETIME_LINE } from "./link-messages";
 
 const LINK = "https://tms.example/auth/callback?token_hash=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&type=invite";
 
@@ -85,5 +85,30 @@ describe("buildLinkEmail", () => {
 describe("escapeHtml", () => {
   it("escapes the five characters", () => {
     expect(escapeHtml(`<a href="x">'&'</a>`)).toBe("&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;");
+  });
+});
+
+describe("buildLinkEmail: a room invitation of an existing account (migration 0026)", () => {
+  it("names the room in the subject, the inviter in the lead; sign in to accept; nothing changes; the invite lifetime", () => {
+    const m = buildLinkEmail({ kind: "join", inviterName: "Ann Admin", roomName: "North Freight", link: LINK });
+    expect(m.subject).toBe("You were invited to join North Freight in TMS");
+    expect(m.text.split("\n")[0]).toBe("Ann Admin invited you to join North Freight in TMS.");
+    expect(m.text).toContain(JOIN_SIGN_IN_LINE);
+    expect(JOIN_SIGN_IN_LINE).toMatch(/password and your other companies stay as they are/);
+    expect(m.text).toContain(`Review the invitation: ${LINK}`);
+    expect(m.text).toContain(LINK_LIFETIME_LINE);
+    expect(m.text).toContain(JOIN_IGNORE_LINE);
+    expect(m.text).not.toMatch(/set (a new|your) password/i);
+    expect(m.html).toContain(">Review the invitation</a>");
+    expect(m.html).toContain(escapeHtml(JOIN_SIGN_IN_LINE));
+  });
+
+  it("escapes and flattens the names, falls back when they are empty, and never says more than the link", () => {
+    const m = buildLinkEmail({ kind: "join", inviterName: "<b>Eve</b>\r\nBcc: x", roomName: "", link: LINK });
+    expect(m.subject).toBe("You were invited to join a company in TMS");
+    expect(m.subject).not.toMatch(/[\r\n]/);
+    expect(m.html).not.toContain("<b>Eve</b>");
+    const n = buildLinkEmail({ kind: "join", inviterName: "", roomName: "North Freight", link: LINK });
+    expect(n.text.split("\n")[0]).toBe(`${FALLBACK_INVITER} invited you to join North Freight in TMS.`);
   });
 });

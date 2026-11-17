@@ -14,18 +14,18 @@
 // the first password (enroll). The decisions are the pure functions in
 // src/lib/team/invite-policy.ts and src/lib/team/link-timing.ts. A link or token
 // is never stored in clear, logged or audited.
-import { createHash, randomBytes } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ActionError } from "@/lib/actions/action-error";
 import type { ModuleAccess } from "@/lib/rights/modules";
 import { normalizeEmail } from "@/lib/team/invite";
 import { inviteDecision, relinkDecision, type AccountState, type ActorKind } from "@/lib/team/invite-policy";
 import { LINK_DELTA_S, LINK_MAX_AGE_S } from "@/lib/team/link-timing";
+import { createInvitation, issueInvitationLink } from "./invitation-core";
+import { LINK_TOKEN_RE, linkHash, newLink } from "./link-token";
 
 type Svc = SupabaseClient;
 
-/** Our link token: base64url of 32 random bytes. */
-export const LINK_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+export { LINK_TOKEN_RE, linkHash, newLink } from "./link-token";
 
 /** Who acts: derived from the session by the caller, never from a form. */
 export type InviteActor = { kind: ActorKind; userId: string };
@@ -42,7 +42,7 @@ export type InviteRequest = {
   /** The acting room (session.organization.id, or the room Task 8 just created). */
   organizationId: string;
   email: string;
-  /** Profile name of a new account; an existing account keeps its own. */
+  /** Profile name of a new account; an existing account keeps its own (the room shows this name until it joins). */
   fullName: string;
   title: string | null;
   /** Already sanitised and grant-checked by the caller. */
@@ -51,19 +51,29 @@ export type InviteRequest = {
   actor: InviteActor;
   /** The platform-only "Add existing account" box; ignored for a room admin. */
   addExisting: boolean;
+  /** The inviter's name, shown on a room invitation's acceptance page. */
+  inviterName?: string;
 };
 
-/** What the invite did; recorded in the audit as `outcome`. */
-export type InviteKind = "created" | "resumed" | "takeover";
+/**
+ * What the invite did. "invited": an existing account got a room invitation
+ * (migration 0026); the audit records it as "created" (inviteAuditPayload),
+ * so the room's admins cannot tell it from a new account.
+ */
+export type InviteKind = "created" | "resumed" | "takeover" | "invited";
 
 export type RoomRef = { id: string; name: string };
 
 export type InviteOutcome = {
   kind: InviteKind;
+  /** The membership, or for "invited" the invitation (its id becomes the membership's on Join). */
   memberId: string;
+  /** The account; for "invited" the bound account, or "" while the invitation is bound to none. */
   userId: string;
-  /** Always set: our one-time link (7 days, single use). */
+  /** Always set: our one-time link (7 days, single use); for an undelivered invitation, a look-alike that opens nothing. */
   inviteLink: string;
+  /** The link may be emailed: false only for an invitation the database decided not to send (the inviter is told the same). */
+  delivered: boolean;
   /** An existing account's password, sessions and links were voided (every takeover). */
   voided: boolean;
   /** Takeover: the room whose claim the account had before, if any and not this one. */
@@ -81,10 +91,11 @@ export type InviteOutcome = {
 /** A re-issued link: "relinked" for this room's own invite, "reset" for any other account (platform only). */
 export type RelinkOutcome = { kind: "relinked" | "reset"; inviteLink: string };
 
-type Facts = { account: AccountState; userId: string | null; claimId: string | null };
+type Facts = { account: AccountState; userId: string | null; authEmail: string | null; claimId: string | null };
 
 type StateRow = {
   user_id: string | null;
+  auth_email: string | null;
   claim_id: string | null;
   claim_organization_id: string | null;
   claim_user_id: string | null;
@@ -102,25 +113,14 @@ function fail(where: string, detail: unknown): never {
   throw new ActionError("invite_failed");
 }
 
-/** A race lost to another request: neutral for a platform admin, R1's refusal for a room admin. */
-function lostRace(actor: ActorKind): never {
-  throw new ActionError(actor === "platform" ? "invite_retry" : "invite_unavailable");
-}
-
-/** sha256 (hex) of a presented token: the only form in which a token reaches the database. */
-export function linkHash(token: string): string {
-  return createHash("sha256").update(token).digest("hex");
-}
-
 /**
- * A new link token, its hash and its URL. `type` "invite": an ordinary link
- * (claims, 0001c); "reset": a self-service link waiting for Continue (0021).
+ * A race lost to another request (the address was claimed, or got an account,
+ * between the read and the write). invite() decides once more from fresh
+ * facts, which then name an existing account: a room invitation.
  */
-export function newLink(type: "invite" | "reset" = "invite"): { token: string; hash: string; url: string } {
-  const site = process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/+$/, "");
-  if (!site) fail("config", "NEXT_PUBLIC_SITE_URL is not set");
-  const token = randomBytes(32).toString("base64url");
-  return { token, hash: linkHash(token), url: `${site}/auth/callback?${new URLSearchParams({ token_hash: token, type }).toString()}` };
+class LostRace extends Error {}
+function lostRace(): never {
+  throw new LostRace("lost race");
 }
 
 async function readFacts(svc: Svc, by: { email?: string; userId?: string }): Promise<Facts> {
@@ -139,6 +139,7 @@ async function readFacts(svc: Svc, by: { email?: string; userId?: string }): Pro
       rooms: r.rooms ?? [],
     },
     userId: r.user_id,
+    authEmail: r.auth_email,
     claimId: r.claim_id,
   };
 }
@@ -203,7 +204,7 @@ async function createUser(svc: Svc, req: InviteRequest, email: string, claimId: 
     if (created.error?.code === "email_exists") {
       // An account appeared at this address meanwhile, made outside our flow: this request's own claim goes.
       if (ownClaim) await svc.from("invite_claims").delete().eq("id", claimId).is("user_id", null);
-      lostRace(req.actor.kind);
+      lostRace();
     }
     // The claim stays: the same room can invite this email again to finish.
     fail("create account", created.error?.code ?? created.error?.status ?? "no user");
@@ -221,14 +222,29 @@ async function roomRefs(svc: Svc, ids: string[]): Promise<RoomRef[]> {
 /**
  * Adds a person to `req.organizationId` as ruled (inviteDecision): a new email
  * gets a claim, an account and a link; a half-done invite of the same room is
- * finished; a platform admin who ticks "Add existing account" takes an
- * existing account over (locked down, new link; again even for an existing
- * membership, which is kept as it is, and only while it is active). Throws
- * ActionError: already_member, member_inactive, invite_unavailable,
- * invite_platform_admin, invite_existing_account, invite_pending_elsewhere,
- * invite_account_mismatch, invite_retry, invite_failed.
+ * finished; an address with an existing account gets a room invitation that
+ * changes nothing on the account (migration 0026); a platform admin who ticks
+ * "Add existing account" takes an existing account over (locked down, new
+ * link; again even for an existing membership, which is kept as it is, and
+ * only while it is active). A lost race is decided once more from fresh facts.
+ * Throws ActionError: already_member, member_inactive, invite_platform_admin,
+ * invite_pending_elsewhere, invite_account_mismatch, invite_retry, invite_failed.
  */
 export async function invite(svc: Svc, req: InviteRequest): Promise<InviteOutcome> {
+  try {
+    return await inviteOnce(svc, req, false);
+  } catch (e) {
+    if (!(e instanceof LostRace)) throw e;
+  }
+  try {
+    return await inviteOnce(svc, req, true);
+  } catch (e) {
+    if (e instanceof LostRace) throw new ActionError("invite_retry");
+    throw e;
+  }
+}
+
+async function inviteOnce(svc: Svc, req: InviteRequest, again: boolean): Promise<InviteOutcome> {
   const email = normalizeEmail(req.email);
   const room = req.organizationId;
   const actor = req.actor;
@@ -237,10 +253,23 @@ export async function invite(svc: Svc, req: InviteRequest): Promise<InviteOutcom
 
   const finish = async (userId: string, kind: InviteKind, previous: string | null, url: string): Promise<InviteOutcome> => {
     const m = await membership(svc, req, userId);
-    const base = { kind, memberId: m.id, userId, inviteLink: url, existingMember: m.existing };
+    const base = { kind, memberId: m.id, userId, inviteLink: url, delivered: true, existingMember: m.existing };
     if (kind !== "takeover") return { ...base, voided: false, firstInvitedBy: null, otherRooms: [] };
     const [first] = previous && previous !== room ? await roomRefs(svc, [previous]) : [];
     return { ...base, voided: true, firstInvitedBy: first ?? null, otherRooms: await roomRefs(svc, facts.account.rooms.filter((r) => r !== room)) };
+  };
+
+  /** This room's own invite refused under the issue's locks (its account changed meanwhile): decide again from fresh facts. */
+  const issueOrRetry = async (input: Parameters<typeof issue>[1]) => {
+    try {
+      return await issue(svc, input);
+    } catch (e) {
+      if (actor.kind === "room_admin" && e instanceof ActionError && e.code === "invite_unavailable") {
+        if (!again) lostRace();
+        throw new ActionError("invite_retry");
+      }
+      throw e;
+    }
   };
 
   switch (decision.kind) {
@@ -250,16 +279,16 @@ export async function invite(svc: Svc, req: InviteRequest): Promise<InviteOutcom
       throw new ActionError("already_member");
     case "create": {
       const ins = await svc.from("invite_claims").insert({ email, organization_id: room, created_by: actor.userId }).select("id").single();
-      // Someone claimed this email first: it is an existing account now (R1).
-      if (ins.error?.code === "23505") lostRace(actor.kind);
+      // Someone claimed this email first: it is an existing account (or another room's invite) now.
+      if (ins.error?.code === "23505") lostRace();
       if (ins.error || !ins.data) fail("insert claim", ins.error?.message ?? "no row");
       const userId = await createUser(svc, req, email, (ins.data as { id: string }).id, true);
-      const { url, previous } = await issue(svc, { userId, room, actor, purpose: "invite" });
+      const { url, previous } = await issueOrRetry({ userId, room, actor, purpose: "invite" });
       return finish(userId, "created", previous, url);
     }
     case "resume": {
       const userId = decision.step === "create_user" ? await createUser(svc, req, email, facts.claimId!, false) : facts.userId!;
-      const { url, previous } = await issue(svc, { userId, room, actor, purpose: "invite" });
+      const { url, previous } = await issueOrRetry({ userId, room, actor, purpose: "invite" });
       return finish(userId, "resumed", previous, url);
     }
     case "takeover": {
@@ -267,6 +296,24 @@ export async function invite(svc: Svc, req: InviteRequest): Promise<InviteOutcom
       if (facts.account.rooms.includes(room)) await assertActiveIfMember(svc, room, userId);
       const { url, previous } = await issue(svc, { userId, room, actor, purpose: "invite" });
       return finish(userId, "takeover", previous, url);
+    }
+    case "invitation": {
+      // Bound to the account found at this very address (an account found only through a claim whose
+      // email Auth no longer has is not this address's): the database binds or refuses again under its locks.
+      const bound = facts.userId && facts.authEmail === email ? facts.userId : null;
+      const id = await createInvitation(svc, {
+        organizationId: room,
+        email,
+        userId: bound,
+        by: actor.userId,
+        fullName: req.fullName,
+        title: req.title,
+        isOwner: req.isOwner,
+        moduleAccess: req.moduleAccess,
+        inviterName: req.inviterName ?? "",
+      });
+      const link = await issueInvitationLink(svc, { organizationId: room, id });
+      return { kind: "invited", memberId: id, userId: bound ?? "", inviteLink: link.url, delivered: link.delivered, voided: false, firstInvitedBy: null, otherRooms: [], existingMember: false };
     }
   }
 }
