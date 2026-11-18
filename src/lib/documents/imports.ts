@@ -141,17 +141,18 @@ export async function finishImportApply(organizationId: string, runId: string, c
  */
 export async function claimImportUndo(organizationId: string, run: Pick<ImportRun, "id" | "status" | "apply_started_at">, userId: string, stalledBefore: Date): Promise<boolean> {
   const now = new Date().toISOString();
-  const base = createAdminClient().from("import_runs");
-  const q =
+  const admin = createAdminClient();
+  const { data, error } =
     run.status === "applying" && run.apply_started_at
-      ? base
+      ? await admin
+          .from("import_runs")
           .update({ status: "undone", applied_at: run.apply_started_at, undone_at: now, undone_by: userId })
           .eq("organization_id", organizationId)
           .eq("id", run.id)
           .eq("status", "applying")
           .lt("apply_started_at", stalledBefore.toISOString())
-      : base.update({ status: "undone", undone_at: now, undone_by: userId }).eq("organization_id", organizationId).eq("id", run.id).eq("status", "applied");
-  const { data, error } = await q.select("id");
+          .select("id")
+      : await admin.from("import_runs").update({ status: "undone", undone_at: now, undone_by: userId }).eq("organization_id", organizationId).eq("id", run.id).eq("status", "applied").select("id");
   if (error) log("claim undo", error);
   return !error && (data ?? []).length === 1;
 }
