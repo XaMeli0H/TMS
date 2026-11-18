@@ -62,6 +62,7 @@ beforeEach(() => {
   store.markImportPreviewed.mockResolvedValue(true);
   store.claimImportApply.mockResolvedValue(true);
   store.claimImportUndo.mockResolvedValue(true);
+  store.finishImportApply.mockResolvedValue(true);
   service.loadRunTable.mockResolvedValue({ ok: true, table });
   service.planTable.mockResolvedValue({ plan, records: new Map() });
   service.choosesAny.mockReturnValue(true);
@@ -182,8 +183,33 @@ describe("undoImport", () => {
     // FL-12: the result keeps who undid it.
     expect(r.done).toEqual({ restored: 1, archived: 2, changed_since: [], failed: [], in_use: [], by_name: "Dana Whitfield" });
     expect(store.finishImportUndo).toHaveBeenCalledWith(ROOM, RUN, r.done);
-    expect(store.claimImportUndo).toHaveBeenCalledWith(ROOM, RUN, "u1");
+    expect(store.claimImportUndo).toHaveBeenCalledWith(ROOM, expect.objectContaining({ id: RUN, status: "applied" }), "u1", expect.any(Date));
     expect(audit).toHaveBeenCalledWith(expect.objectContaining({ entityType: "trailer_import", action: "import.undone" }));
+  });
+
+  it("0031: not while an apply is still writing; a run stalled in applying for 10 minutes is undone", async () => {
+    store.getImportRun.mockResolvedValue(run({ status: "applying", applied_at: null, apply_started_at: new Date(Date.now() - 60_000).toISOString() }));
+    expect(await undoImport("trailers", {}, form({ run_id: RUN }))).toEqual({ error: "import_still_applying" });
+    expect(store.claimImportUndo).not.toHaveBeenCalled();
+    const started = new Date(Date.now() - 11 * 60_000).toISOString();
+    store.getImportRun.mockResolvedValue(run({ status: "applying", applied_at: null, apply_started_at: started }));
+    service.undoRun.mockResolvedValue({ restored: 0, archived: 1, changed_since: [], failed: [], in_use: [] });
+    const r = await undoImport("trailers", {}, form({ run_id: RUN }));
+    expect(r.error).toBeUndefined();
+    const [, claimed, , before] = store.claimImportUndo.mock.calls[0];
+    expect(claimed).toMatchObject({ status: "applying", apply_started_at: started });
+    expect((before as Date).getTime()).toBeLessThanOrEqual(Date.now() - 10 * 60_000);
+    expect(service.undoRun).toHaveBeenCalledOnce();
+  });
+
+  it("0031: an apply whose run an undo took meanwhile says so and keeps its result", async () => {
+    store.getImportRun.mockResolvedValue(run({ status: "previewed" }));
+    store.finishImportApply.mockResolvedValue(false);
+    service.applyPlan.mockResolvedValue([{ row: 2, outcome: "created", record: "T-900", record_id: "44444444-4444-4444-8444-444444444444", reason: "New" }]);
+    const r = await applyImport("trailers", form({ run_id: RUN, rows: "[2]" }));
+    expect(r.error).toBe("import_run_gone");
+    expect(r.result?.counts.created).toBe(1);
+    expect(audit).not.toHaveBeenCalled();
   });
 
   it("not after 30 days, not twice, not another section's run", async () => {

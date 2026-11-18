@@ -1280,7 +1280,8 @@ export type ReportTruckCostRow = { truck_id: string; unit_number: string | null;
 // ── Imports (Phase 12, migration 0018) ──
 import type { ImportSection } from "@/lib/imports/sections";
 
-export type ImportRunStatus = "uploaded" | "previewed" | "applied" | "undone";
+/** applying: claimed and being written (0031); the apply's last step makes it applied. */
+export type ImportRunStatus = "uploaded" | "previewed" | "applying" | "applied" | "undone";
 /**
  * What the apply did with a row. Written: created, filled, updated. Not
  * written: same (already there), not_chosen (unticked), conflict, error,
@@ -1316,6 +1317,8 @@ export type ImportRun = {
   created_by: string | null;
   created_by_name: string;
   applied_at: string | null;
+  /** When the apply claimed the run (0031); set from applying on. Optional: rows read before 0031. */
+  apply_started_at?: string | null;
   result_counts: Partial<ImportResultCounts>;
   result_rows: ImportResultRow[];
   undone_at: string | null;

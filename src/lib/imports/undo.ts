@@ -54,6 +54,39 @@ export function sameInstant(a: string | null, b: string | null): boolean {
   return x !== null && x === norm(b);
 }
 
+/**
+ * Minutes after which a run still "applying" counts as finished with
+ * failures (migration 0031): an apply is a server action of at most five
+ * minutes (the import pages' maxDuration), so a run older than this was left
+ * by a server that stopped mid-apply. Undo may then take it and remove what
+ * it wrote.
+ */
+export const APPLY_STALL_MINUTES = 10;
+
+/** Whether a run claimed for apply at `startedAt` is past APPLY_STALL_MINUTES at `now`. */
+export function applyStalled(startedAt: string | null | undefined, now: Date): boolean {
+  if (!startedAt) return false;
+  const t = Date.parse(startedAt);
+  return Number.isFinite(t) && now.getTime() - t >= APPLY_STALL_MINUTES * 60_000;
+}
+
+export type RunUndo = "open" | "applying" | "closed" | "undone" | "none";
+
+/**
+ * What History offers for a run at `now`: undo while it is applied (or
+ * stalled while applying) within UNDO_DAYS of its apply, "applying" while an
+ * apply is still writing, "closed" after UNDO_DAYS, "undone" once undone.
+ */
+export function runUndo(run: { status: string; applied_at: string | null; apply_started_at?: string | null }, now: Date): RunUndo {
+  if (run.status === "undone") return "undone";
+  if (run.status === "applying") {
+    if (!applyStalled(run.apply_started_at, now)) return "applying";
+    return undoOpen(run.apply_started_at ?? null, now) ? "open" : "closed";
+  }
+  if (run.status !== "applied") return "none";
+  return undoOpen(run.applied_at, now) ? "open" : "closed";
+}
+
 /** Whether a run applied at `appliedAt` can still be undone at `now`. */
 export function undoOpen(appliedAt: string | null, now: Date): boolean {
   if (!appliedAt) return false;

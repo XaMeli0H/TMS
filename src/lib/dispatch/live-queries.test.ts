@@ -12,7 +12,7 @@ function builder(table: string) {
   const call: Call = { table, eq: [], inIds: 0 };
   calls.push(call);
   const b: Record<string, unknown> = {};
-  for (const m of ["order", "range", "neq", "gte", "lt"]) b[m] = () => b;
+  for (const m of ["order", "range", "neq", "is", "gte", "lt"]) b[m] = () => b;
   b.select = (cols: string) => {
     call.select = cols;
     return b;

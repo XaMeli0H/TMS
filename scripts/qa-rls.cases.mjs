@@ -9206,7 +9206,7 @@ async function loadHistoryCase(ctx) {
   const mkRun = async (org, userId) => {
     const id = randomUUID();
     loadMust(
-      await svc.from("import_runs").insert({ id, organization_id: org, section: "loads", status: "applied", applied_at: new Date().toISOString(), file_name: "qa-history.csv", file_path: `${org}/${id}/qa-history.csv`, file_kind: "csv", file_size_bytes: 42, created_by: userId, created_by_name: "QA" }).select("id"),
+      await svc.from("import_runs").insert({ id, organization_id: org, section: "loads", status: "applying", apply_started_at: new Date().toISOString(), file_name: "qa-history.csv", file_path: `${org}/${id}/qa-history.csv`, file_kind: "csv", file_size_bytes: 42, created_by: userId, created_by_name: "QA" }).select("id"),
       "history run",
     );
     return id;
@@ -9222,6 +9222,7 @@ async function loadHistoryCase(ctx) {
   });
   const imp = (db, org, actor, run, list) => db.rpc("import_load_history", { p_org: org, p_actor: actor, p_run: run, p_rows: list });
   const runs = [];
+  const made = [];
   try {
     const runA = await mkRun(A, u.ownerA.id);
     const runB = await mkRun(B, u.ownerB.id);
@@ -9249,6 +9250,16 @@ async function loadHistoryCase(ctx) {
       const notOwn = await imp(svc, A, u.memberA.id, runA, [row(A, 2, `QA-${tag}-M`)]);
       if (!notOwn.error || notOwn.error.message !== "import_run_gone") throw new Error(`expected import_run_gone, got ${notOwn.error?.message ?? "ok"}`);
     });
+    await check("a batch of a run that is no longer applying is refused (undo waits for applying runs)", async () => {
+      const runX = await mkRun(A, u.ownerA.id);
+      runs.push(runX);
+      loadMust(await svc.from("import_runs").update({ status: "applied", applied_at: new Date().toISOString() }).eq("id", runX).select("id"), "finish run");
+      const r = await imp(svc, A, u.ownerA.id, runX, [row(A, 2, `QA-${tag}-Y`)]);
+      if (!r.error || r.error.message !== "import_run_gone") throw new Error(`expected import_run_gone, got ${r.error?.message ?? "ok"}`);
+      // An applying run always says when its apply started.
+      const noStart = randomUUID();
+      denied(await svc.from("import_runs").insert({ id: noStart, organization_id: A, section: "loads", status: "applying", file_name: "x.csv", file_path: `${A}/${noStart}/x.csv`, file_kind: "csv", file_size_bytes: 1, created_by_name: "QA" }), ["23514"]);
+    });
     await check("the owner imports; a repeated old number is a row error, not a second load", async () => {
       const r = await imp(svc, A, u.ownerA.id, runA, [row(A, 2, `QA-${tag}-1`), row(A, 3, `qa-${tag}-1`), row(A, 4, `QA-${tag}-2`)]);
       ok(r);
@@ -9272,6 +9283,24 @@ async function loadHistoryCase(ctx) {
       denied(await u.ownerA.db.rpc("upload_link_issue", { p_org: A, p_load_id: loadA, p_token_hash: "a".repeat(64) }), ["P0001"]);
       ok(await u.ownerA.db.from("loads").update({ notes: "Kept by QA" }).eq("id", loadA));
     });
+    await check("no document is ever added to an imported load: office upload (document_add, service key) and driver link", async () => {
+      const obj = await docObject(ctx, made, A, loadA);
+      docRefused(await docAdd(ctx, u.ownerA, A, loadA, obj), "imported_load_locked");
+      // A load given a driver link before it became history (the link cannot be issued after: upload_link_issue is refused).
+      const linked = loadMust(await svc.from("loads").insert({ organization_id: A, customer_id: loadFx[A].customer }).select("id").single(), "linked load").id;
+      const link = await docIssue(ctx, linked);
+      loadMust(await svc.from("loads").update({ imported_at: new Date().toISOString(), import_run_id: runA }).eq("id", linked).select("id"), "mark imported");
+      docRefused(await linkAdd(svc, link.hash, await docObject(ctx, made, A, linked)), "imported_load_locked");
+      rows(await svc.from("load_documents").select("id").in("load_id", [loadA, linked]), 0);
+      docRefused(await linkIssue(u.ownerA.db, A, loadA, docHash(docToken())), "imported_load_locked");
+    });
+    await check("a city place of history is neither restored nor edited by a client", async () => {
+      const place = loadMust(await svc.from("places").select("id").eq("organization_id", A).eq("imported_city", true).limit(1).single(), "city place").id;
+      denied(await u.ownerA.db.from("places").update({ archived_at: null }).eq("id", place), ["P0001"]);
+      denied(await u.ownerA.db.from("places").update({ notes: "x" }).eq("id", place), ["P0001"]);
+      const still = loadMust(await svc.from("places").select("archived_at").eq("id", place).single(), "place");
+      if (!still.archived_at) throw new Error("restored");
+    });
     await check("payroll and the planner leave history out", async () => {
       const un = await u.ownerA.db.rpc("payroll_unsettled", { p_org: A, p_week_start: "2026-10-06" });
       ok(un);
@@ -9279,11 +9308,12 @@ async function loadHistoryCase(ctx) {
       rows(await u.ownerA.db.from("planner_load_list").select("id").eq("organization_id", A).in("id", [loadA, loadA2]), 0);
     });
     await check("undo: only the person who claimed it; archives what nothing changed, names the rest", async () => {
-      loadMust(await svc.from("import_runs").update({ status: "undone", undone_at: new Date().toISOString(), undone_by: u.ownerA.id }).eq("id", runA).select("id"), "claim undo");
+      loadMust(await svc.from("import_runs").update({ status: "undone", applied_at: new Date().toISOString(), undone_at: new Date().toISOString(), undone_by: u.ownerA.id }).eq("id", runA).select("id"), "claim undo");
       denied(await svc.rpc("undo_load_history", { p_org: A, p_actor: u.ownerB.id, p_run: runA }));
       const r = await svc.rpc("undo_load_history", { p_org: A, p_actor: u.ownerA.id, p_run: runA });
       ok(r);
-      if (r.data.archived !== 1 || r.data.changed_since.length !== 1 || r.data.in_use.length !== 0) throw new Error(JSON.stringify(r.data));
+      // loadA2 archived; loadA changed since (its notes); the linked load in use (its driver link).
+      if (r.data.archived !== 1 || r.data.changed_since.length !== 1 || r.data.in_use.length !== 1) throw new Error(JSON.stringify(r.data));
       rows(await u.ownerA.db.from("load_list").select("id").eq("organization_id", A).eq("id", loadA2), 0);
     });
   } finally {
@@ -9291,10 +9321,12 @@ async function loadHistoryCase(ctx) {
     for (const run of runs) {
       const ids = loadMust(await svc.from("loads").select("id").eq("import_run_id", run), "run loads").map((l) => l.id);
       if (ids.length) {
+        loadMust(await svc.from("load_upload_links").delete().in("load_id", ids).select("id"), "history links");
         loadMust(await svc.from("load_status_events").delete().in("load_id", ids).select("id"), "history events");
         loadMust(await svc.from("loads").delete().in("id", ids).select("id"), "history loads");
       }
       loadMust(await svc.from("import_runs").delete().eq("id", run).select("id"), "history run");
     }
+    if (made.length) await svc.storage.from(DOC_BUCKET).remove(made);
   }
 }

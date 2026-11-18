@@ -40,3 +40,28 @@ describe("History: undone runs", () => {
     expect(undoneText(null)).toBe("");
   });
 });
+
+describe("History: runs still applying (0031)", () => {
+  const applying = (startedMinutesAgo: number): RunListRow => ({
+    ...base,
+    status: "applying",
+    applied_at: null,
+    apply_started_at: new Date(Date.parse(NOW) - startedMinutesAgo * 60_000).toISOString(),
+    result_counts: {},
+    undone_at: null,
+    undo_result: null,
+  });
+
+  it("a run being written says so and offers no Undo", () => {
+    render(<ImportHistory rows={[applying(2)]} total={1} page={1} pageSize={50} tz="America/Chicago" now={NOW} />);
+    const row = screen.getByRole("row", { name: /trailers\.csv/ });
+    expect(row.querySelector("[data-applying]")!.textContent).toBe("Still writing. Refresh in a minute.");
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
+  it("a run stalled for 10 minutes (the server stopped mid-apply) offers Undo", () => {
+    render(<ImportHistory rows={[applying(15)]} total={1} page={1} pageSize={50} tz="America/Chicago" now={NOW} />);
+    expect(screen.getByRole("row", { name: /trailers\.csv/ }).querySelector("[data-applying]")!.textContent).toBe("Stopped before it finished. Undo removes what it wrote.");
+    expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+  });
+});

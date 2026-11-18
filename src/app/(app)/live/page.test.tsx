@@ -28,7 +28,7 @@ vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({
     from: (table: string) => {
       const b: Record<string, unknown> = {};
-      for (const m of ["select", "eq", "in", "neq", "gte", "lt", "order", "range"]) b[m] = () => b;
+      for (const m of ["select", "eq", "in", "neq", "is", "gte", "lt", "order", "range"]) b[m] = () => b;
       b.then = (ok: (r: unknown) => unknown, bad: (e: unknown) => unknown) =>
         Promise.resolve(failTables.includes(table) ? { data: null, error: { message: "telematics down" } } : { data: [], error: null }).then(ok, bad);
       return b;

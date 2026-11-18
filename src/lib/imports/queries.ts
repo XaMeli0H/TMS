@@ -13,20 +13,20 @@ export const RUNS_PAGE = 50;
 
 export type RunListRow = Pick<
   ImportRun,
-  "id" | "section" | "status" | "file_name" | "file_removed_at" | "row_count" | "created_by_name" | "applied_at" | "result_counts" | "undone_at" | "undo_result" | "created_at"
+  "id" | "section" | "status" | "file_name" | "file_removed_at" | "row_count" | "created_by_name" | "applied_at" | "apply_started_at" | "result_counts" | "undone_at" | "undo_result" | "created_at"
 >;
 
-/** Applied (and undone) runs of the room in `sections`, newest first: page `page` (from 1; past the end, the last page), the total and the page shown. */
+/** Applied, applying (0031) and undone runs of the room in `sections`, newest first: page `page` (from 1; past the end, the last page), the total and the page shown. */
 export async function listImportRuns(organizationId: string, sections: readonly ImportSection[], page: number): Promise<{ rows: RunListRow[]; total: number; page: number }> {
   if (sections.length === 0) return { rows: [], total: 0, page: 1 };
   const supabase = await createClient();
   const r = await readPage(page, RUNS_PAGE, (from, to) =>
     supabase
       .from("import_runs")
-      .select("id, section, status, file_name, file_removed_at, row_count, created_by_name, applied_at, result_counts, undone_at, undo_result, created_at", { count: "exact" })
+      .select("id, section, status, file_name, file_removed_at, row_count, created_by_name, applied_at, apply_started_at, result_counts, undone_at, undo_result, created_at", { count: "exact" })
       .eq("organization_id", organizationId)
       .in("section", sections as ImportSection[])
-      .in("status", ["applied", "undone"])
+      .in("status", ["applying", "applied", "undone"])
       .order("created_at", { ascending: false })
       .order("id")
       .range(from, to),

@@ -18,6 +18,8 @@ export const DOCUMENT_ERROR_CODES = [
   "file_too_large",
   "link_inactive",
   "link_full",
+  // 0031: no document or driver link on an imported load.
+  "imported_load_locked",
 ] as const;
 
 export type DocumentErrorCode = (typeof DOCUMENT_ERROR_CODES)[number];

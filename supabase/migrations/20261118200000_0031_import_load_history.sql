@@ -13,7 +13,13 @@
 --      per city and state that history stops point at: the file has a city,
 --      not an address, and nothing is geocoded). No client may write any of
 --      them: the column grants of 0007 and 0008 are lists and stay as they are.
---   2. import_runs.section takes 'loads'; audit_required_rights gains the
+--   2. import_runs.section takes 'loads'; a run being written is 'applying'
+--      (apply_started_at), and only the apply's last step makes it 'applied'
+--      with its result: undo is refused while a run is applying, and a run
+--      left applying for 10 minutes (a server that died mid-apply) counts as
+--      finished with failures, so undo can take it (src/lib/imports/undo.ts
+--      states the same rule); import_load_history locks its run row, so an
+--      undo's claim waits for a batch in flight. audit_required_rights gains the
 --      pair ('load_import', 'import.applied' | 'import.undone') at loads:edit
 --      (the list in force, 0022's, plus these two).
 --   3. load_list gains imported_at and legacy_load_number as its last columns
@@ -25,8 +31,15 @@
 --          payroll_unsettled and payroll_load_options (0015's bodies) skip it
 --          (each a copy plus one line marked 0031);
 --        * guard_imported_load: a client changes nothing of an imported load
---          but its notes, adds, changes or removes no stop or charge of it,
---          and adds no document or driver link to it (imported_load_locked).
+--          but its notes, and adds, changes or removes no stop or charge of
+--          it; nobody, the server key included (document_add,
+--          upload_link_add_document run with it), adds a document or a driver
+--          link to it (imported_load_locked);
+--        * load_form_options (0027's body): a truck's last drop is its latest
+--          load made in TMS, not imported history (whose city places have no
+--          coordinates);
+--        * guard_imported_place: a client neither restores nor edits a city
+--          place of history (imported_place_locked), so none reaches a picker.
 --          Billing therefore stays not_ready: Ready to bill and invoices never
 --          see it (billed and paid come only from an invoice, 0010).
 --   5. import_load_history(p_org, p_actor, p_run, p_rows) and
@@ -44,7 +57,7 @@
 -- Codes (P0001, the code as the message): forbidden (42501), import_run_gone,
 -- invalid_input, invalid_date, date_in_future, import_date_too_old,
 -- import_dates_order, import_dates_span, crew_required, import_load_duplicate,
--- invalid_choice, imported_load_locked.
+-- invalid_choice, imported_load_locked, imported_place_locked.
 --
 -- Safe to apply before the app: new nullable columns and a defaulted flag,
 -- new indexes, a wider check, views and functions that read the same rows as
@@ -79,6 +92,17 @@ create index places_imported_city_idx on public.places (organization_id, state, 
 alter table public.import_runs drop constraint import_runs_section_check;
 alter table public.import_runs add constraint import_runs_section_check
   check (section in ('trucks', 'trailers', 'drivers', 'customers', 'places', 'loads'));
+
+-- A run being written: 'applying' from the claim (apply_started_at) until the apply's last step.
+alter table public.import_runs add column apply_started_at timestamptz;
+alter table public.import_runs drop constraint import_runs_status_check;
+alter table public.import_runs add constraint import_runs_status_check
+  check (status in ('uploaded', 'previewed', 'applying', 'applied', 'undone'));
+alter table public.import_runs add constraint import_runs_applying check (status <> 'applying' or apply_started_at is not null);
+-- History lists applying runs too (a stalled one is undone from there).
+drop index public.import_runs_history_idx;
+create index import_runs_history_idx on public.import_runs (organization_id, created_at desc, id)
+  where status in ('applying', 'applied', 'undone');
 
 -- The list in force (0022) plus the two load_import pairs; src/lib/audit/mapping.test.ts reads the last
 -- definition across the migrations and checks it keeps every pair of every earlier one.
@@ -708,10 +732,135 @@ grant execute on function public.settlement_build(uuid, date) to authenticated;
 grant execute on function public.payroll_unsettled(uuid, date) to authenticated;
 grant execute on function public.payroll_load_options(uuid, uuid) to authenticated;
 
--- An imported load is read-only for clients: only its notes change. Its stops
--- and charges are not added, changed or removed, and no document or driver
--- link is added to it. The server key (the import and its undo) is not judged.
--- Owner rights: a child row's load is read whatever the caller's grants.
+-- Load form options (copy of 0027's body; the one line marked 0031): a truck's
+-- last drop is its latest load made in TMS.
+create or replace function public.load_form_options(p_org uuid, p_exclude_load_id uuid default null)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_today date;
+begin
+  if p_org is null or not (p_org in (select public.module_org_ids('loads'))) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  v_today := public.room_today(p_org);
+  return pg_catalog.jsonb_build_object(
+    'drivers', coalesce((
+      select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+               'id', d.id, 'name', d.first_name || ' ' || d.last_name, 'driver_number', d.driver_number, 'status', d.status,
+               'truck_id', et.truck_id, 'trailer_id', er.trailer_id,
+               'expired', pg_catalog.to_jsonb(pg_catalog.array_remove(array[
+                            case when d.cdl_expires_on < v_today then 'cdl' end,
+                            case when d.medical_card_expires_on < v_today then 'medical_card' end], null)),
+               -- Safety (Phase 7): the Safety papers past their date today, [{kind, title}] (crew_compliance).
+               'compliance_expired', (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('kind', e ->> 'kind', 'title', e -> 'title')
+                                                                          order by e ->> 'expires_on', e ->> 'kind'), '[]'::jsonb)
+                                        from pg_catalog.jsonb_array_elements(public.crew_compliance(p_org, 'driver', d.id)) e
+                                       where (e ->> 'expires_on')::date < v_today),
+               'busy', coalesce((select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', o.id, 'load_number', o.load_number, 'status', o.status)
+                                          order by (o.status = 'assigned'), o.load_number)
+                                   from public.loads o
+                                  where o.organization_id = p_org and o.driver_id = d.id and o.archived_at is null
+                                    and o.id is distinct from p_exclude_load_id
+                                    and o.status in ('assigned', 'en_route_to_shipper', 'at_shipper', 'loaded', 'en_route_to_receiver', 'at_receiver')), '[]'::jsonb))
+             order by d.last_name, d.first_name, d.id)
+        from public.drivers d
+        left join public.equipment_assignments et
+          on et.organization_id = d.organization_id and et.driver_id = d.id and et.asset_type = 'truck' and et.ended_at is null
+        left join public.equipment_assignments er
+          on er.organization_id = d.organization_id and er.driver_id = d.id and er.asset_type = 'trailer' and er.ended_at is null
+       where d.organization_id = p_org and d.archived_at is null and d.status <> 'terminated'), '[]'::jsonb),
+    'trucks', coalesce((
+      select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+               'id', t.id, 'unit_number', t.unit_number, 'status', t.status,
+               -- Maintenance (Phase 8): an open repair (unit_in_repair, 0013); the picker marks it.
+               'in_repair', public.unit_in_repair(p_org, 'truck', t.id),
+               'expired', pg_catalog.to_jsonb(pg_catalog.array_remove(array[
+                            case when t.annual_inspection_expires_on < v_today then 'inspection' end,
+                            case when t.registration_expires_on < v_today then 'registration' end], null)),
+               -- Safety (Phase 7): the Safety papers past their date today, [{kind, title}] (crew_compliance).
+               'compliance_expired', (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('kind', e ->> 'kind', 'title', e -> 'title')
+                                                                          order by e ->> 'expires_on', e ->> 'kind'), '[]'::jsonb)
+                                        from pg_catalog.jsonb_array_elements(public.crew_compliance(p_org, 'truck', t.id)) e
+                                       where (e ->> 'expires_on')::date < v_today),
+               'busy', coalesce((select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', o.id, 'load_number', o.load_number, 'status', o.status)
+                                          order by (o.status = 'assigned'), o.load_number)
+                                   from public.loads o
+                                  where o.organization_id = p_org and o.truck_id = t.id and o.archived_at is null
+                                    and o.id is distinct from p_exclude_load_id
+                                    and o.status in ('assigned', 'en_route_to_shipper', 'at_shipper', 'loaded', 'en_route_to_receiver', 'at_receiver')), '[]'::jsonb),
+               'holder_name', (select hd.first_name || ' ' || hd.last_name
+                                 from public.equipment_assignments ea
+                                 join public.drivers hd on hd.organization_id = ea.organization_id and hd.id = ea.driver_id
+                                where ea.organization_id = t.organization_id and ea.truck_id = t.id and ea.ended_at is null),
+               'last_drop', (select case when p.lat is not null then pg_catalog.jsonb_build_object('lat', p.lat, 'lng', p.lng) end
+                               from public.loads l
+                               join lateral (
+                                 select s.place_id, s.appointment_start from public.load_stops s
+                                  where s.organization_id = l.organization_id and s.load_id = l.id and s.stop_type = 'delivery'
+                                  order by s.sequence desc limit 1) ls on true
+                               join public.places p on p.organization_id = l.organization_id and p.id = ls.place_id
+                              where l.organization_id = t.organization_id and l.truck_id = t.id
+                                and l.status <> 'cancelled' and l.archived_at is null
+                                and l.imported_at is null -- 0031: history's city places have no coordinates
+                                and l.id is distinct from p_exclude_load_id
+                              order by ls.appointment_start desc, l.created_at desc
+                              limit 1))
+             -- Decision 11: the problem only where unit_open_repair (0013) tells this caller; no key otherwise.
+             || pg_catalog.jsonb_strip_nulls(pg_catalog.jsonb_build_object('repair_problem', public.unit_open_repair(p_org, 'truck', t.id) ->> 'problem'))
+             order by t.unit_number, t.id)
+        from public.trucks t
+       where t.organization_id = p_org and t.archived_at is null), '[]'::jsonb),
+    'trailers', coalesce((
+      select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+               'id', r.id, 'unit_number', r.unit_number, 'status', r.status,
+               -- Maintenance (Phase 8): an open repair (unit_in_repair, 0013); the picker marks it.
+               'in_repair', public.unit_in_repair(p_org, 'trailer', r.id),
+               'expired', pg_catalog.to_jsonb(pg_catalog.array_remove(array[
+                            case when r.annual_inspection_expires_on < v_today then 'inspection' end,
+                            case when r.registration_expires_on < v_today then 'registration' end], null)),
+               -- Safety (Phase 7): the Safety papers past their date today, [{kind, title}] (crew_compliance).
+               'compliance_expired', (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('kind', e ->> 'kind', 'title', e -> 'title')
+                                                                          order by e ->> 'expires_on', e ->> 'kind'), '[]'::jsonb)
+                                        from pg_catalog.jsonb_array_elements(public.crew_compliance(p_org, 'trailer', r.id)) e
+                                       where (e ->> 'expires_on')::date < v_today),
+               'busy', coalesce((select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', o.id, 'load_number', o.load_number, 'status', o.status)
+                                          order by (o.status = 'assigned'), o.load_number)
+                                   from public.loads o
+                                  where o.organization_id = p_org and o.trailer_id = r.id and o.archived_at is null
+                                    and o.id is distinct from p_exclude_load_id
+                                    and o.status in ('assigned', 'en_route_to_shipper', 'at_shipper', 'loaded', 'en_route_to_receiver', 'at_receiver')), '[]'::jsonb),
+               'holder_name', (select hd.first_name || ' ' || hd.last_name
+                                 from public.equipment_assignments ea
+                                 join public.drivers hd on hd.organization_id = ea.organization_id and hd.id = ea.driver_id
+                                where ea.organization_id = r.organization_id and ea.trailer_id = r.id and ea.ended_at is null))
+             || pg_catalog.jsonb_strip_nulls(pg_catalog.jsonb_build_object('repair_problem', public.unit_open_repair(p_org, 'trailer', r.id) ->> 'problem'))
+             order by r.unit_number, r.id)
+        from public.trailers r
+       where r.organization_id = p_org and r.archived_at is null), '[]'::jsonb),
+    'members', coalesce((
+      select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', x.id, 'name', x.name, 'loads_access', public.member_has_loads_access(p_org, x.id)) order by pg_catalog.lower(x.name), x.id)
+        from (select m.id, coalesce(nullif(pg_catalog.btrim(pr.full_name), ''), nullif(pg_catalog.btrim(m.title), ''), 'Unnamed member') as name
+                from public.organization_members m
+                left join public.profiles pr on pr.id = m.user_id
+               where m.organization_id = p_org and m.is_active) x), '[]'::jsonb)
+  );
+end;
+$$;
+
+revoke all on function public.load_form_options(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.load_form_options(uuid, uuid) to authenticated;
+
+-- An imported load is read-only for clients: only its notes change, and its
+-- stops and charges are not added, changed or removed (the server key, the
+-- import and its undo, is not judged there). No document or driver link is
+-- added to it by anyone: office uploads and driver links file documents with
+-- the server key (document_add, upload_link_add_document), so that rule judges
+-- every role. Owner rights: a child row's load is read whatever the caller's grants.
 create or replace function public.guard_imported_load()
 returns trigger
 language plpgsql
@@ -721,6 +870,12 @@ as $$
 declare
   v_load uuid;
 begin
+  if tg_table_name in ('load_documents', 'load_upload_links') then
+    if exists (select 1 from public.loads l where l.id = new.load_id and l.imported_at is not null) then
+      raise exception 'imported_load_locked';
+    end if;
+    return new;
+  end if;
   if pg_catalog.current_setting('role', true) is distinct from 'authenticated' then
     return case when tg_op = 'DELETE' then old else new end;
   end if;
@@ -757,6 +912,29 @@ create trigger load_documents_guard_imported
 create trigger load_upload_links_guard_imported
   before insert on public.load_upload_links
   for each row execute function public.guard_imported_load();
+
+-- A city place of history (imported_city) stays as the import made it for
+-- clients: archived, out of every picker. Restoring or editing it is
+-- imported_place_locked; the server key is not judged.
+create or replace function public.guard_imported_place()
+returns trigger
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+begin
+  if pg_catalog.current_setting('role', true) = 'authenticated' and old.imported_city then
+    raise exception 'imported_place_locked';
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function public.guard_imported_place() from public, anon, authenticated;
+
+create trigger places_guard_imported
+  before update on public.places
+  for each row execute function public.guard_imported_place();
 
 -- ── 5. The history path ────────────────────────────────────────────────────
 
@@ -822,7 +1000,7 @@ $$;
 revoke all on function public.import_city_place(uuid, text, text, text) from public, anon, authenticated;
 
 -- Writes rows of an applied loads upload as closed history. p_rows is a JSON
--- array (at most 1000 per call; the server sends 500) of objects:
+-- array (at most 1000 per call; the server sends 200) of objects:
 --   row, legacy, customer_id, customer_ref, status ('delivered' | 'cancelled'),
 --   driver_id, truck_id, trailer_id, pickup_at, delivery_at (instants),
 --   pickup_city, pickup_state, pickup_tz, delivery_city, delivery_state,
@@ -832,8 +1010,8 @@ revoke all on function public.import_city_place(uuid, text, text, text) from pub
 -- Each row is its own subtransaction: a refused row is a result, the others
 -- are written. What a row checks here, whatever the server checked before:
 -- the old number (1–50 characters, not a live load of the room yet: the
--- unique index), the status, pickup not after delivery and at most 32 days
--- before it, delivery not after today and pickup not before five years ago
+-- unique index), the status, pickup not after delivery and at most 31 days
+-- before it (the room's days, as the file check), delivery not after today and pickup not before five years ago
 -- (the room's days), the crew of a delivered load, every reference a record
 -- of this room (the composite foreign keys), money and miles within the
 -- tables' checks, the city and state.
@@ -872,8 +1050,10 @@ begin
   if not public.user_edits_module(p_actor, p_org, 'loads') then
     raise exception 'forbidden' using errcode = '42501';
   end if;
-  select * into v_run from public.import_runs x where x.organization_id = p_org and x.id = p_run;
-  if not found or v_run.section is distinct from 'loads' or v_run.status <> 'applied' or v_run.created_by is distinct from p_actor then
+  -- The run stays locked until this batch commits: an undo's claim (an update of the row) waits for it,
+  -- and a batch that comes after the claim finds the run no longer applying.
+  select * into v_run from public.import_runs x where x.organization_id = p_org and x.id = p_run for update;
+  if not found or v_run.section is distinct from 'loads' or v_run.status <> 'applying' or v_run.created_by is distinct from p_actor then
     raise exception 'import_run_gone';
   end if;
   if p_rows is null or pg_catalog.jsonb_typeof(p_rows) <> 'array' or pg_catalog.jsonb_array_length(p_rows) > 1000 then
@@ -907,7 +1087,7 @@ begin
       if v_delivery < v_pickup then
         raise exception 'import_dates_order';
       end if;
-      if v_delivery - v_pickup > interval '32 days' then
+      if (v_delivery at time zone v_tz)::date - (v_pickup at time zone v_tz)::date > 31 then
         raise exception 'import_dates_span';
       end if;
       if (v_delivery at time zone v_tz)::date > v_today then
@@ -916,6 +1096,16 @@ begin
       if (v_pickup at time zone v_tz)::date < (v_today - interval '5 years')::date then
         raise exception 'import_date_too_old';
       end if;
+      -- Money and miles are JSON numbers or null, finite and within range (the tables' checks hold the rest).
+      foreach v_kind in array array['linehaul_cents', 'fuel_surcharge_cents', 'other_cents', 'loaded_mi', 'empty_mi'] loop
+        if pg_catalog.jsonb_typeof(r -> v_kind) not in ('number', 'null') then
+          raise exception 'invalid_input';
+        end if;
+        if (r ->> v_kind) is not null and ((r ->> v_kind)::numeric in ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric)
+                                           or (r ->> v_kind)::numeric < 0) then
+          raise exception 'invalid_input';
+        end if;
+      end loop;
       v_driver := nullif(r ->> 'driver_id', '')::uuid;
       v_truck := nullif(r ->> 'truck_id', '')::uuid;
       if v_status = 'delivered' and (v_driver is null or v_truck is null) then
@@ -1091,8 +1281,8 @@ begin
   insert into public.drivers (organization_id, driver_number, first_name, last_name, status, terminated_on, cdl_expires_on)
   values (v_org, 'T-0031', 'Test', 'Driver', 'terminated', '2021-01-01', '2020-01-01') returning id into v_driver;
   insert into public.trucks (organization_id, unit_number, archived_at) values (v_org, 'T0031', pg_catalog.now()) returning id into v_truck;
-  insert into public.import_runs (id, organization_id, section, status, applied_at, file_name, file_path, file_kind, file_size_bytes, created_by)
-  values (v_run, v_org, 'loads', 'applied', pg_catalog.now(), 'h.csv', v_org::text || '/' || v_run::text || '/h.csv', 'csv', 10, v_user);
+  insert into public.import_runs (id, organization_id, section, status, apply_started_at, file_name, file_path, file_kind, file_size_bytes, created_by)
+  values (v_run, v_org, 'loads', 'applying', pg_catalog.now(), 'h.csv', v_org::text || '/' || v_run::text || '/h.csv', 'csv', 10, v_user);
   v_today := (pg_catalog.now() at time zone 'America/Chicago')::date;
 
   set local role service_role;
@@ -1146,11 +1336,22 @@ begin
     raise exception '0031: the imported load is not as written';
   end if;
   -- The guard against client writes is proven by qa:rls with real sign-ins.
+  -- No driver link (nor document) is added to imported history, whoever writes it.
+  begin
+    v_failed := false;
+    insert into public.load_upload_links (organization_id, load_id, token_hash, expires_at)
+    values (v_org, v_load, pg_catalog.repeat('a', 64), pg_catalog.now() + interval '1 day');
+  exception when raise_exception then
+    v_failed := sqlerrm = 'imported_load_locked';
+  end;
+  if not v_failed then
+    raise exception '0031: a driver link was added to an imported load';
+  end if;
   -- A change after the import (the notes) keeps the load out of undo.
   update public.loads set notes = 'Kept', imported_at = imported_at - interval '1 second' where id = v_load; -- one transaction: an earlier import time stands for a later edit
 
   -- Undo: the load whose notes changed stays (changed since), the cancelled one is archived.
-  update public.import_runs set status = 'undone', undone_at = pg_catalog.now(), undone_by = v_user where id = v_run;
+  update public.import_runs set status = 'undone', applied_at = pg_catalog.now(), undone_at = pg_catalog.now(), undone_by = v_user where id = v_run;
   set local role service_role;
   v_res := public.undo_load_history(v_org, v_user, v_run);
   reset role;

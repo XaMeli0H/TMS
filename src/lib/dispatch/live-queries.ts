@@ -157,6 +157,8 @@ export async function getLiveData(organizationId: string, tz: string, now: Date,
           .select("id, linehaul_cents")
           .eq("organization_id", organizationId)
           .neq("status", "cancelled")
+          // Imported history (0031) is not this week's work.
+          .is("imported_at", null)
           .gte("first_pickup_at", week.gte)
           .lt("first_pickup_at", week.lt)
           .order("id")

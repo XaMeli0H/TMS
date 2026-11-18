@@ -4,7 +4,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { formatDayTime } from "@/lib/format/datetime";
 import type { RunListRow } from "@/lib/imports/queries";
 import { SECTION_LABELS } from "@/lib/imports/sections";
-import { undoOpen } from "@/lib/imports/undo";
+import { runUndo } from "@/lib/imports/undo";
 import { countsText } from "@/lib/imports/view";
 import { UndoButton } from "./undo-button";
 
@@ -61,7 +61,7 @@ export function ImportHistory({ rows, total, page, pageSize, tz, now }: { rows: 
             const section = r.section ?? "trucks";
             return (
               <tr key={r.id} data-run={r.id} className="max-md:flex max-md:flex-wrap max-md:items-center max-md:gap-x-2 max-md:gap-y-1 max-md:border-b max-md:border-line2 max-md:py-3">
-                <td className={cx(TD, "num whitespace-nowrap max-md:order-1 max-md:font-semibold")}>{formatDayTime(r.applied_at ?? r.created_at, tz, at)}</td>
+                <td className={cx(TD, "num whitespace-nowrap max-md:order-1 max-md:font-semibold")}>{formatDayTime(r.applied_at ?? r.apply_started_at ?? r.created_at, tz, at)}</td>
                 <td className={cx(TD, "max-md:order-5 max-md:basis-full max-md:text-secondary max-md:text-text2")}>{r.created_by_name || <span className="text-muted">—</span>}</td>
                 <td className={cx(TD, "max-md:order-2 max-md:font-semibold")}>
                   <span className="text-muted md:hidden">· </span>
@@ -78,7 +78,11 @@ export function ImportHistory({ rows, total, page, pageSize, tz, now }: { rows: 
                 </td>
                 <td className={cx(TD, "max-md:order-6 max-md:basis-full max-md:text-secondary")}>
                   <div className="flex flex-col gap-1">
-                    <span>{countsText(r.result_counts)}</span>
+                    {r.status === "applying" ? (
+                      <span data-applying>{runUndo(r, at) === "applying" ? "Still writing. Refresh in a minute." : "Stopped before it finished. Undo removes what it wrote."}</span>
+                    ) : (
+                      <span>{countsText(r.result_counts)}</span>
+                    )}
                     {r.status === "undone" ? (
                       <>
                         <span className="font-semibold" data-undone-by>
@@ -94,7 +98,7 @@ export function ImportHistory({ rows, total, page, pageSize, tz, now }: { rows: 
                   </div>
                 </td>
                 <td className={cx(TD, "whitespace-nowrap text-right max-md:order-3 max-md:ml-auto max-md:empty:hidden")}>
-                  {r.status === "applied" && undoOpen(r.applied_at, at) ? <UndoButton section={section} runId={r.id} fileName={r.file_name} /> : null}
+                  {runUndo(r, at) === "open" ? <UndoButton section={section} runId={r.id} fileName={r.file_name} /> : null}
                 </td>
               </tr>
             );
