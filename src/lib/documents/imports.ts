@@ -96,11 +96,15 @@ export async function markImportPreviewed(organizationId: string, runId: string,
   return !error && (data ?? []).length === 1;
 }
 
-/** Claims a previewed run for its one apply (status applied); false when another apply took it first. */
+/**
+ * Claims a previewed run for its one apply: status applying (0031) until
+ * finishImportApply; false when another apply took it first. Undo waits for
+ * the apply to finish, or for it to stall (src/lib/imports/undo.ts).
+ */
 export async function claimImportApply(organizationId: string, runId: string, section: ImportSection): Promise<boolean> {
   const { data, error } = await createAdminClient()
     .from("import_runs")
-    .update({ status: "applied", applied_at: new Date().toISOString() })
+    .update({ status: "applying", apply_started_at: new Date().toISOString() })
     .eq("organization_id", organizationId)
     .eq("id", runId)
     .eq("section", section)
@@ -110,21 +114,44 @@ export async function claimImportApply(organizationId: string, runId: string, se
   return !error && (data ?? []).length === 1;
 }
 
-/** The apply's result per row and in total. */
-export async function finishImportApply(organizationId: string, runId: string, counts: ImportResultCounts, rows: ImportResultRow[]): Promise<void> {
-  const { error } = await createAdminClient().from("import_runs").update({ result_counts: counts, result_rows: rows }).eq("organization_id", organizationId).eq("id", runId);
-  if (error) log("finish apply", error);
-}
-
-/** Claims an applied run for its one undo (status undone); false when it is not applied or another undo took it first. */
-export async function claimImportUndo(organizationId: string, runId: string, userId: string): Promise<boolean> {
+/**
+ * The apply's last step: applying → applied, with the result per row and in
+ * total. False when the run is no longer applying (an undo took it as stalled
+ * meanwhile) or the write failed.
+ */
+export async function finishImportApply(organizationId: string, runId: string, counts: ImportResultCounts, rows: ImportResultRow[]): Promise<boolean> {
   const { data, error } = await createAdminClient()
     .from("import_runs")
-    .update({ status: "undone", undone_at: new Date().toISOString(), undone_by: userId })
+    .update({ status: "applied", applied_at: new Date().toISOString(), result_counts: counts, result_rows: rows })
     .eq("organization_id", organizationId)
     .eq("id", runId)
-    .eq("status", "applied")
+    .eq("status", "applying")
     .select("id");
+  if (error) log("finish apply", error);
+  return !error && (data ?? []).length === 1;
+}
+
+/**
+ * Claims a run for its one undo (status undone); false when another undo took
+ * it first or it is not undoable. An applied run is claimed as it is; a run
+ * still applying only once it has stalled (`stalledBefore`: its
+ * apply_started_at must be earlier), taking its claim time as applied_at.
+ * The history import's batches lock the run row (0031), so this claim waits
+ * for a batch in flight, and a later batch finds the run undone.
+ */
+export async function claimImportUndo(organizationId: string, run: Pick<ImportRun, "id" | "status" | "apply_started_at">, userId: string, stalledBefore: Date): Promise<boolean> {
+  const now = new Date().toISOString();
+  const base = createAdminClient().from("import_runs");
+  const q =
+    run.status === "applying" && run.apply_started_at
+      ? base
+          .update({ status: "undone", applied_at: run.apply_started_at, undone_at: now, undone_by: userId })
+          .eq("organization_id", organizationId)
+          .eq("id", run.id)
+          .eq("status", "applying")
+          .lt("apply_started_at", stalledBefore.toISOString())
+      : base.update({ status: "undone", undone_at: now, undone_by: userId }).eq("organization_id", organizationId).eq("id", run.id).eq("status", "applied");
+  const { data, error } = await q.select("id");
   if (error) log("claim undo", error);
   return !error && (data ?? []).length === 1;
 }

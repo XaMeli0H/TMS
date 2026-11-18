@@ -1,4 +1,4 @@
-import { planUndo, sameInstant, undoOpen, type UndoSnapshot } from "./undo";
+import { APPLY_STALL_MINUTES, applyStalled, planUndo, runUndo, sameInstant, undoOpen, type UndoSnapshot } from "./undo";
 
 const AFTER = "2026-11-16T15:00:00.123456+00:00";
 const LATER = "2026-11-16T16:00:00.5+00:00";
@@ -62,5 +62,27 @@ describe("planUndo", () => {
   it("skips snapshots that were never written or are already undone", () => {
     const now = new Map([["r1", { id: "r1", updated_at: AFTER, archived_at: null }]]);
     expect(planUndo([snap({ state: "pending" }), snap({ state: "failed" }), snap({ undo_state: "restored" }), snap({ record_id: null })], now)).toEqual([]);
+  });
+});
+
+describe("a run still applying (0031)", () => {
+  const now = new Date("2026-11-18T12:00:00Z");
+  const at = (min: number) => new Date(now.getTime() - min * 60_000).toISOString();
+
+  it("stalls after APPLY_STALL_MINUTES, not before", () => {
+    expect(APPLY_STALL_MINUTES).toBe(10);
+    expect(applyStalled(at(9.9), now)).toBe(false);
+    expect(applyStalled(at(10), now)).toBe(true);
+    expect(applyStalled(null, now)).toBe(false);
+  });
+
+  it("is undone only once stalled; applied runs within 30 days; undone runs never again", () => {
+    expect(runUndo({ status: "applying", applied_at: null, apply_started_at: at(2) }, now)).toBe("applying");
+    expect(runUndo({ status: "applying", applied_at: null, apply_started_at: at(11) }, now)).toBe("open");
+    expect(runUndo({ status: "applying", applied_at: null, apply_started_at: at(31 * 24 * 60) }, now)).toBe("closed");
+    expect(runUndo({ status: "applied", applied_at: at(60) }, now)).toBe("open");
+    expect(runUndo({ status: "applied", applied_at: at(31 * 24 * 60) }, now)).toBe("closed");
+    expect(runUndo({ status: "undone", applied_at: at(60) }, now)).toBe("undone");
+    expect(runUndo({ status: "previewed", applied_at: null }, now)).toBe("none");
   });
 });

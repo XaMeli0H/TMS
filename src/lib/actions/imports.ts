@@ -23,7 +23,7 @@ import type { CellEdits } from "@/lib/imports/match";
 import { applyHistoryPlan, historyChoosesAny, planHistoryTable, undoHistoryRun } from "@/lib/imports/history-service";
 import { importModule, importSectionsFor, isImportSection, isMasterSection, SECTION_PATHS, type ImportSection } from "@/lib/imports/sections";
 import { applyPlan, choosesAny, loadRunTable, planTable, undoRun } from "@/lib/imports/service";
-import { undoOpen } from "@/lib/imports/undo";
+import { APPLY_STALL_MINUTES, runUndo } from "@/lib/imports/undo";
 import { importObjectPath, planImportUpload } from "@/lib/imports/upload";
 import { countOutcomes, historyPreviewView, previewView, WRITTEN_OUTCOMES, type PreviewView } from "@/lib/imports/view";
 import { isUuid } from "@/lib/shell/choices";
@@ -212,7 +212,8 @@ export async function applyImport(section: string, form: FormData): Promise<Appl
     return { error: "save_failed" };
   }
   const counts = countOutcomes(rows);
-  await finishImportApply(organizationId, run.id, counts, rows);
+  // applying → applied with the result; a run an undo took as stalled meanwhile keeps its undo.
+  if (!(await finishImportApply(organizationId, run.id, counts, rows))) return { error: "import_run_gone", result: { counts, rows, section: sec } };
   revalidateSection(sec);
 
   const written = rows.filter((r) => r.record_id && WRITTEN_OUTCOMES.includes(r.outcome));
@@ -251,10 +252,14 @@ export async function undoImport(section: string, _prev: UndoState, form: FormDa
   const runId = text(form, "run_id").toLowerCase();
   const run = isUuid(runId) ? await getImportRun(organizationId, runId) : null;
   if (!run || run.section !== sec) return { error: "import_run_gone" };
-  if (run.status === "undone") return alreadyUndone();
-  if (run.status !== "applied") return { error: "import_run_gone" };
-  if (!undoOpen(run.applied_at, new Date())) return { error: "import_undo_closed" };
-  if (!(await claimImportUndo(organizationId, run.id, s.userId))) {
+  const at = new Date();
+  const state = runUndo(run, at);
+  if (state === "undone") return alreadyUndone();
+  // An apply still writing (0031): undo waits until it is applied, or stalled for APPLY_STALL_MINUTES.
+  if (state === "applying") return { error: "import_still_applying" };
+  if (state === "closed") return { error: "import_undo_closed" };
+  if (state !== "open") return { error: "import_run_gone" };
+  if (!(await claimImportUndo(organizationId, run, s.userId, new Date(at.getTime() - APPLY_STALL_MINUTES * 60_000)))) {
     // Lost the claim: another undo took it first.
     const now = await getImportRun(organizationId, run.id);
     return now?.status === "undone" ? alreadyUndone() : { error: "import_run_gone" };
