@@ -18,8 +18,14 @@ import { readAll } from "@/lib/supabase/paged";
 // reason); and history is written by import_load_history, which no client
 // may call, so the crew rules of client writes never judge the past.
 
-/** Rows per call of import_load_history (it takes up to 1,000). */
-export const HISTORY_BATCH = 500;
+/**
+ * Rows per call of import_load_history (it takes up to 1,000): small enough for a small
+ * database's statement timeout (production runs on a free-tier instance).
+ */
+export const HISTORY_BATCH = 200;
+
+/** A batch refused by a deadlock or a statement timeout: nothing of it was written, so it is sent once more. */
+export const RETRY_CODES: readonly string[] = ["40P01", "57014"];
 
 /** The room's records a history file is matched against, archived ones included, and its live imported loads. */
 export async function readHistoryRefs(organizationId: string): Promise<HistoryRefs> {
@@ -61,7 +67,12 @@ export async function writeHistory(organizationId: string, actorId: string, runI
   const out: HistoryWritten[] = [];
   for (let i = 0; i < loads.length; i += HISTORY_BATCH) {
     const batch = loads.slice(i, i + HISTORY_BATCH);
-    const { data, error } = await admin.rpc("import_load_history", { p_org: organizationId, p_actor: actorId, p_run: runId, p_rows: batch });
+    const call = () => admin.rpc("import_load_history", { p_org: organizationId, p_actor: actorId, p_run: runId, p_rows: batch });
+    let { data, error } = await call();
+    if (error && RETRY_CODES.includes(error.code ?? "")) {
+      console.error("[imports] history batch retried:", error.code, error.message);
+      ({ data, error } = await call());
+    }
     if (error || !Array.isArray(data)) {
       console.error("[imports] history batch failed:", error?.code, error?.message);
       const code = error?.code === "42501" ? "forbidden" : error?.message === "import_run_gone" ? "import_run_gone" : "save_failed";

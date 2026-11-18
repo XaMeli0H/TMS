@@ -114,6 +114,10 @@ const MESSAGES: Record<string, string> = {
   billing_started: "Billing has started for this load. Ask accounting to reset it first.",
   // Load history (0031): a client write to an imported load other than its notes.
   imported_load_locked: "This load was imported from your previous system and cannot be changed.",
+  // 0031: a city place of imported history, archived for good.
+  imported_place_locked: "This place was made by the load history import and stays archived.",
+  // 0031: undo of an upload whose apply is still writing.
+  import_still_applying: "This upload is still being written. Try again in a minute.",
   not_delivered: "Billing status changes after delivery.",
   invalid_transition: "This change is not allowed.",
   // Shared with Phase 1 equipment (another branch); merge keeps one key each.

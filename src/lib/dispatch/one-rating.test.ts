@@ -19,6 +19,7 @@ vi.mock("@/lib/supabase/server", () => ({
       b.order = () => b;
       b.eq = (c: string, v: unknown) => (filters.push((r) => r[c] === v), b);
       b.neq = (c: string, v: unknown) => (filters.push((r) => r[c] !== v), b);
+      b.is = (c: string, v: unknown) => (filters.push((r) => (r[c] ?? null) === v), b);
       b.in = (c: string, vs: unknown[]) => (filters.push((r) => vs.includes(r[c])), b);
       b.gte = (c: string, v: string) => (filters.push((r) => String(r[c]) >= v), b);
       b.lt = (c: string, v: string) => (filters.push((r) => String(r[c]) < v), b);

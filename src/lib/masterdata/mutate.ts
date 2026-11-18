@@ -34,8 +34,12 @@ export interface WriteOptions {
 
 type PgError = { code?: string; message: string; details?: string | null };
 
-/** The archive refusals the database itself raises (migration 0008, refuse_archive_on_active_load); the load number is the detail. */
-const DB_ARCHIVE_CODES: readonly string[] = ["driver_on_active_load", "truck_on_active_load", "trailer_on_active_load"];
+/**
+ * The refusals the database itself raises on a record: archive refusals (migration 0008,
+ * refuse_archive_on_active_load; the load number is the detail) and a city place of imported
+ * history, which clients neither restore nor edit (0031, imported_place_locked).
+ */
+const DB_ARCHIVE_CODES: readonly string[] = ["driver_on_active_load", "truck_on_active_load", "trailer_on_active_load", "imported_place_locked"];
 
 function failed(t: EntityTable, error: PgError, what: string): MutationResult {
   if (DB_ARCHIVE_CODES.includes(error.message)) {
