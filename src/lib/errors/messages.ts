@@ -115,6 +115,8 @@ const MESSAGES: Record<string, string> = {
   no_next_step: "There is no next step for this load.",
   no_previous_step: "There is no step to go back to.",
   billing_started: "Billing has started for this load. Ask accounting to reset it first.",
+  // Load history (0031): a client write to an imported load other than its notes.
+  imported_load_locked: "This load was imported from your previous system and cannot be changed.",
   not_delivered: "Billing status changes after delivery.",
   invalid_transition: "This change is not allowed.",
   // Shared with Phase 1 equipment (another branch); merge keeps one key each.

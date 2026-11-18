@@ -35,7 +35,7 @@ const DOCUMENTS_ITEM: NavItem = { key: "documents", label: "Unconfirmed uploads"
 /** Phase 9: the Planner board, right under Live map, for the same people (it belongs to the dispatch module; its page asks the same right). */
 const PLANNER_ITEM: NavItem = { key: "planner", label: "Planner", href: "/planner", icon: "cal" };
 
-/** Phase 12: Import, in the Settings group after Settings, for a session that may import at least one section (edit on trucks, trailers, drivers, customers or places). */
+/** Phase 12: Import, in the Settings group after Settings, for a session that may import at least one section (edit on trucks, trailers, drivers, customers, places, or loads for the load history). */
 const IMPORT_ITEM: NavItem = { key: "import", label: "Import", href: "/import", icon: "upload" };
 
 /**

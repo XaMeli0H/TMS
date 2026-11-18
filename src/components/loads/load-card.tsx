@@ -4,10 +4,11 @@ import { AuditFeed } from "@/components/masterdata/audit-feed";
 import { StatusLabel } from "@/components/masterdata/status-label";
 import { DetailPanel } from "@/components/shell/detail-panel";
 import { buttonClass } from "@/components/ui/button";
+import { Pill } from "@/components/ui/pill";
 import { errorMessage } from "@/lib/errors/messages";
 import { formatMiles } from "@/lib/format/distance";
 import { sameClock, todayIn } from "@/lib/format/datetime";
-import { billingNote, cardOffers, eventZone } from "@/lib/loads/card";
+import { billingNote, cardOffers, eventZone, importedNote, isImported } from "@/lib/loads/card";
 import { BILLING_STATUSES, LOAD_STATUSES, LOAD_TYPES } from "@/lib/loads/model";
 import type { LoadDetail } from "@/lib/loads/types";
 import { LOAD_DIALOG_PARAMS, loadHref } from "@/lib/loads/urls";
@@ -100,6 +101,8 @@ export function LoadCard(p: {
   const displayTz = p.displayTz ?? tz;
   const l = detail.load;
   const offers = cardOffers(detail, can);
+  // Imported history (0031): read-only, no billing or documents; the mark and the line say why.
+  const imported = isImported(l);
   const zoneLabels = cardShowsZones(detail, displayTz, slots?.zoneInstants);
   const crewExtra = typeof slots?.crewExtra === "function" ? slots.crewExtra({ zoneLabels }) : slots?.crewExtra;
   const href = (patch: Record<string, string | null>) => loadHref(pathname, searchParams, { ...OPEN, ...patch });
@@ -138,7 +141,12 @@ export function LoadCard(p: {
           <span className="flex-none whitespace-nowrap">{l.load_number}</span>
           <span className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] font-normal">
             <StatusLabel value={l.status} options={LOAD_STATUSES} />
-            {l.status === "delivered" ? <StatusLabel value={l.billing_status} options={BILLING_STATUSES} /> : null}
+            {l.status === "delivered" && !imported ? <StatusLabel value={l.billing_status} options={BILLING_STATUSES} /> : null}
+            {imported ? (
+              <span data-imported>
+                <Pill tone="neutral">Imported</Pill>
+              </span>
+            ) : null}
             {slots?.headerExtra}
           </span>
         </span>
@@ -157,19 +165,28 @@ export function LoadCard(p: {
         <div data-card-sub className="num text-secondary text-muted [overflow-wrap:anywhere]">
           {laneSub(l)}
         </div>
+        {imported ? (
+          <p data-imported-note className="m-0 mt-1 text-secondary text-text2 [overflow-wrap:anywhere]">
+            {importedNote(l)}
+          </p>
+        ) : null}
       </div>
       <LoadStops detail={detail} offers={offers} canEdit={can.edit} returnTo={returnTo} assignHref={href({ assign: "1" })} stopExtra={slots?.stopExtra} zoneLabels={zoneLabels} />
       <LoadCrew load={l} offers={offers} assignHref={offers.assign ? href({ assign: "1" }) : null} crewExtra={crewExtra} />
-      <LoadCharges charges={detail.charges} loadedMi={l.loaded_mi} note={billingNote(l, can)} />
-      <LoadBilling
-        load={{ id: l.id, load_number: l.load_number, updated_at: l.updated_at, status: l.status, billing_status: l.billing_status, total_cents: chargesTotalCents(detail.charges) }}
-        invoices={detail.invoices ?? []}
-        can={{ bill: can.bill, accountingView: (can.accountingView ?? false) && !can.accountingOff, accountingOff: can.accountingOff }}
-        today={todayIn(tz)}
-        statusHref={href({ status: "1" })}
-        papersMissing={papersMissing(detail.documents ?? [])}
-      />
-      <LoadDocuments load={l} documents={detail.documents ?? []} uploadLink={detail.uploadLink ?? null} can={{ edit: can.edit, review: can.bill }} tz={displayTz} returnTo={returnTo} zoneLabels={zoneLabels} />
+      <LoadCharges charges={detail.charges} loadedMi={l.loaded_mi} note={imported ? null : billingNote(l, can)} />
+      {imported ? null : (
+        <LoadBilling
+          load={{ id: l.id, load_number: l.load_number, updated_at: l.updated_at, status: l.status, billing_status: l.billing_status, total_cents: chargesTotalCents(detail.charges) }}
+          invoices={detail.invoices ?? []}
+          can={{ bill: can.bill, accountingView: (can.accountingView ?? false) && !can.accountingOff, accountingOff: can.accountingOff }}
+          today={todayIn(tz)}
+          statusHref={href({ status: "1" })}
+          papersMissing={papersMissing(detail.documents ?? [])}
+        />
+      )}
+      {imported ? null : (
+        <LoadDocuments load={l} documents={detail.documents ?? []} uploadLink={detail.uploadLink ?? null} can={{ edit: can.edit, review: can.bill }} tz={displayTz} returnTo={returnTo} zoneLabels={zoneLabels} />
+      )}
       <LoadHistory events={detail.events} stops={detail.stops} tz={displayTz} zoneLabels={zoneLabels} />
       <AuditFeed organizationId={l.organization_id} entityType="load" entityId={l.id} tz={displayTz} zoneLabels={zoneLabels} />
     </DetailPanel>

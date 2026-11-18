@@ -8,7 +8,7 @@ import type { ImportOutcome, ImportResultRow, ImportRun, ImportUndoResult } from
 import { SECTION_DEFS } from "./fields";
 import { conflictText, planImport, type CellEdits, type Plan, type PlannedRow, type StoredRecord } from "./match";
 import { readRecordStates, readSectionRecords } from "./records";
-import type { ImportSection } from "./sections";
+import type { ImportSection, MasterSection } from "./sections";
 import { buildTable, MAX_FILE_BYTES, type ImportTable } from "./table";
 import { planUndo, type UndoStep } from "./undo";
 import { cellErrorMessage, labelText } from "./view";
@@ -35,13 +35,13 @@ export async function loadRunTable(ctx: MutationCtx, run: ImportRun, choice: Imp
 }
 
 /** The plan of `table` against a fresh read of the room's records. */
-export async function planTable(ctx: MutationCtx, table: ImportTable, today: string, edits: CellEdits): Promise<{ plan: Plan; records: Map<string, StoredRecord> }> {
+export async function planTable(ctx: MutationCtx, table: ImportTable & { section: MasterSection }, today: string, edits: CellEdits): Promise<{ plan: Plan; records: Map<string, StoredRecord> }> {
   const records = await readSectionRecords(ctx, table.section);
   return { plan: planImport(table, records, today, edits), records: new Map(records.map((r) => [r.id, r])) };
 }
 
 /** A failed write as the reason a result row shows: the form's message, or each field's. */
-function failureText(section: ImportSection, state: FormState): string {
+function failureText(section: MasterSection, state: FormState): string {
   if (state.error) return errorMessage(state.error);
   const fields = Object.entries(state.fieldErrors ?? {});
   if (fields.length === 0) return errorMessage("save_failed");
@@ -67,7 +67,7 @@ export function choosesAny(plan: Plan, chosen: ReadonlySet<number>): boolean {
  * never stops the others. `runId` marks every audit row of a record
  * ("source": "import").
  */
-export async function applyPlan(ctx: MutationCtx, section: ImportSection, runId: string, plan: Plan, records: ReadonlyMap<string, StoredRecord>, chosen: ReadonlySet<number>): Promise<ImportResultRow[]> {
+export async function applyPlan(ctx: MutationCtx, section: MasterSection, runId: string, plan: Plan, records: ReadonlyMap<string, StoredRecord>, chosen: ReadonlySet<number>): Promise<ImportResultRow[]> {
   const def = SECTION_DEFS[section];
   const results = new Map<number, ImportResultRow>();
   const skip = (r: PlannedRow, outcome: ImportOutcome, reason: string | null) => results.set(r.rowNumber, { row: r.rowNumber, outcome, record: r.record, record_id: r.recordId, reason });
@@ -160,7 +160,7 @@ function snapshotOf(keys: readonly string[], row: StoredRecord | undefined): Rec
  * records changed since, and created records in use now (FL-11), are left as
  * they are and named.
  */
-export async function undoRun(ctx: MutationCtx, run: ImportRun & { section: ImportSection }): Promise<ImportUndoResult> {
+export async function undoRun(ctx: MutationCtx, run: ImportRun & { section: MasterSection }): Promise<ImportUndoResult> {
   const def = SECTION_DEFS[run.section];
   const snaps = await readSnapshots(ctx.organizationId, run.id);
   const ids = [...new Set(snaps.filter((s) => s.record_id).map((s) => s.record_id!))];
@@ -191,7 +191,7 @@ export async function undoRun(ctx: MutationCtx, run: ImportRun & { section: Impo
   return result;
 }
 
-async function undoStep(ctx: MutationCtx, table: (typeof SECTION_DEFS)[ImportSection]["table"], step: UndoStep, audit: Record<string, unknown>): Promise<"archived" | "restored" | "changed_since" | "in_use" | "failed" | "nothing"> {
+async function undoStep(ctx: MutationCtx, table: (typeof SECTION_DEFS)[MasterSection]["table"], step: UndoStep, audit: Record<string, unknown>): Promise<"archived" | "restored" | "changed_since" | "in_use" | "failed" | "nothing"> {
   if (step.kind === "changed_since" || step.kind === "nothing" || step.kind === "in_use") return step.kind;
   try {
     if (step.kind === "archive") {

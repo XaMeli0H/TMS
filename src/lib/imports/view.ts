@@ -3,9 +3,10 @@
 import { CUSTOMER_FORM_SCHEMA } from "@/lib/customers/form";
 import { errorMessage } from "@/lib/errors/messages";
 import type { ImportOutcome, ImportResultCounts, ImportResultRow } from "@/types/database";
-import { SECTION_DEFS } from "./fields";
+import { COLUMN_DEFS } from "./columns";
 import { conflictText, LABEL_TEXT, type Plan, type PlannedRow, type RowLabel } from "./match";
 import type { ImportSection } from "./sections";
+import type { HistoryPlan } from "./history";
 import type { ImportTable } from "./table";
 
 /** Cell errors listed for editing in place (the design: up to 50). */
@@ -44,7 +45,7 @@ export const UNKNOWN_ID_NOTE = "The record ID in this row is not one of this com
  * (errorMessage).
  */
 export function cellErrorMessage(section: ImportSection, key: string, code: string): string {
-  const f = SECTION_DEFS[section].fields.find((x) => x.key === key);
+  const f = COLUMN_DEFS[section].fields.find((x) => x.key === key);
   if (f && code === "invalid") {
     if (f.kind === "enum" && f.key === "timezone") return "Use a US time zone, for example Central.";
     if (f.kind === "enum" && f.options && f.options.length > 0) return `Use one of: ${f.options.map((o) => o.label).join(", ")}.`;
@@ -75,7 +76,8 @@ export interface PreviewView {
   by: ImportTable["by"];
   ignored: string[];
   counts: Record<RowLabel, number>;
-  untouched: number;
+  /** Live records of the room the file does not name; null for the load history, which only adds. */
+  untouched: number | null;
   rows: RowView[];
   errors: CellErrorView[];
   errorCount: number;
@@ -83,7 +85,7 @@ export interface PreviewView {
 
 /** A field's label in its section ("Unit number"); a form field without a column gets its key in words. */
 export function fieldLabel(section: ImportSection, key: string): string {
-  const f = SECTION_DEFS[section].fields.find((x) => x.key === key);
+  const f = COLUMN_DEFS[section].fields.find((x) => x.key === key);
   if (f) return f.label;
   const words = key.replace(/_/g, " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
@@ -176,4 +178,36 @@ export function outcomeTone(o: ImportOutcome): "ok" | "bad" | "neutral" | "warn"
   if (o === "failed" || o === "error" || o === "conflict") return "bad";
   if (o === "created" || o === "filled" || o === "updated") return "ok";
   return "neutral";
+}
+
+/**
+ * The preview of a Loads (history) file (history.ts): New, Conflict or Error
+ * per row, the cells to fix with their sentences, no "stay as they are" count.
+ */
+export function historyPreviewView(plan: HistoryPlan, table: ImportTable, run: { id: string; file_name: string }): PreviewView {
+  const rows: RowView[] = plan.rows.map((r) => ({
+    row: r.rowNumber,
+    label: r.label,
+    record: r.record,
+    text: r.label === "new" ? "New" : LABEL_TEXT[r.label],
+    changed: [],
+    kept: [],
+    conflict: r.conflict,
+    unknownId: null,
+    note: null,
+    errors: r.errors.map((e) => `${fieldLabel("loads", e.field)}: ${e.message}`),
+  }));
+  const all = plan.rows.flatMap((r) => r.errors.map((e) => ({ row: r.rowNumber, field: e.field, label: fieldLabel("loads", e.field), value: e.value, message: e.message })));
+  return {
+    runId: run.id,
+    fileName: run.file_name,
+    section: "loads",
+    by: table.by,
+    ignored: table.ignored,
+    counts: plan.counts,
+    untouched: null,
+    rows,
+    errors: all.slice(0, MAX_LISTED_ERRORS),
+    errorCount: all.length,
+  };
 }

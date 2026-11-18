@@ -20,11 +20,12 @@ import {
 import { todayIn } from "@/lib/format/datetime";
 import type { FormState } from "@/lib/masterdata/form";
 import type { CellEdits } from "@/lib/imports/match";
-import { importModule, importSectionsFor, isImportSection, SECTION_PATHS, type ImportSection } from "@/lib/imports/sections";
+import { applyHistoryPlan, historyChoosesAny, planHistoryTable, undoHistoryRun } from "@/lib/imports/history-service";
+import { importModule, importSectionsFor, isImportSection, isMasterSection, SECTION_PATHS, type ImportSection } from "@/lib/imports/sections";
 import { applyPlan, choosesAny, loadRunTable, planTable, undoRun } from "@/lib/imports/service";
 import { undoOpen } from "@/lib/imports/undo";
 import { importObjectPath, planImportUpload } from "@/lib/imports/upload";
-import { countOutcomes, previewView, WRITTEN_OUTCOMES, type PreviewView } from "@/lib/imports/view";
+import { countOutcomes, historyPreviewView, previewView, WRITTEN_OUTCOMES, type PreviewView } from "@/lib/imports/view";
 import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
 import type { ImportResultCounts, ImportResultRow, ImportRun, ImportUndoResult } from "@/types/database";
@@ -60,7 +61,8 @@ import type { ImportResultCounts, ImportResultRow, ImportRun, ImportUndoResult }
 async function auditRun(organizationId: string, sec: ImportSection, runId: string, action: string, payload: Record<string, unknown>): Promise<void> {
   await recordAuditEvent({
     organizationId,
-    entityType: sec === "trucks" ? "truck_import" : sec === "trailers" ? "trailer_import" : sec === "drivers" ? "driver_import" : sec === "customers" ? "customer_import" : "place_import",
+    entityType:
+      sec === "trucks" ? "truck_import" : sec === "trailers" ? "trailer_import" : sec === "drivers" ? "driver_import" : sec === "customers" ? "customer_import" : sec === "loads" ? "load_import" : "place_import",
     entityId: runId,
     action,
     payload,
@@ -69,6 +71,12 @@ async function auditRun(organizationId: string, sec: ImportSection, runId: strin
 
 /** At most this many record ids go into the run's audit row (the payload limit); the run itself keeps every one. */
 const AUDIT_IDS = 300;
+
+/** The pages an applied or undone run changes: the section's list (for the load history, /loads without its tab). */
+function revalidateSection(sec: ImportSection): void {
+  revalidatePath(sec === "loads" ? "/loads" : SECTION_PATHS[sec]);
+  revalidatePath("/import/runs");
+}
 
 const text = (form: FormData, key: string): string => {
   const v = form.get(key);
@@ -151,9 +159,13 @@ export async function previewImport(gate: string, form: FormData): Promise<Previ
     }
     const section = loaded.table.section;
     if (!hasModuleAccess(s, section, "edit")) return { error: "import_section_forbidden" };
-    const { plan } = await planTable(ctx, loaded.table, todayIn(s.timezone), postedEdits(form));
-    if (!(await markImportPreviewed(organizationId, run.id, section, loaded.table.rows.length))) return { error: "import_run_gone" };
-    return { preview: previewView(plan, loaded.table, run) };
+    const table = loaded.table;
+    // The load history only adds closed loads (history.ts); the master data is matched and filled (match.ts).
+    const preview = isMasterSection(table.section)
+      ? previewView((await planTable(ctx, { ...table, section: table.section }, todayIn(s.timezone), postedEdits(form))).plan, table, run)
+      : historyPreviewView(await planHistoryTable(organizationId, table, todayIn(s.timezone), s.timezone, postedEdits(form)), table, run);
+    if (!(await markImportPreviewed(organizationId, run.id, section, table.rows.length))) return { error: "import_run_gone" };
+    return { preview };
   } catch (e) {
     console.error("[imports] preview failed:", e instanceof Error ? e.message : e);
     return { error: "save_failed" };
@@ -181,20 +193,27 @@ export async function applyImport(section: string, form: FormData): Promise<Appl
   try {
     const loaded = await loadRunTable(ctx, run, sec);
     if (!loaded.ok) return { error: loaded.code };
-    if (loaded.table.section !== sec) return { error: "import_run_gone" };
-    const { plan, records } = await planTable(ctx, loaded.table, todayIn(s.timezone), postedEdits(form));
+    const table = loaded.table;
+    if (table.section !== sec) return { error: "import_run_gone" };
     const chosen = postedRows(form);
-    if (!choosesAny(plan, chosen)) return { error: "import_nothing_chosen" };
-    if (!(await claimImportApply(organizationId, run.id, sec))) return { error: "import_already_applied" };
-    rows = await applyPlan(ctx, sec, run.id, plan, records, chosen);
+    if (isMasterSection(table.section)) {
+      const { plan, records } = await planTable(ctx, { ...table, section: table.section }, todayIn(s.timezone), postedEdits(form));
+      if (!choosesAny(plan, chosen)) return { error: "import_nothing_chosen" };
+      if (!(await claimImportApply(organizationId, run.id, sec))) return { error: "import_already_applied" };
+      rows = await applyPlan(ctx, table.section, run.id, plan, records, chosen);
+    } else {
+      const plan = await planHistoryTable(organizationId, table, todayIn(s.timezone), s.timezone, postedEdits(form));
+      if (!historyChoosesAny(plan, chosen)) return { error: "import_nothing_chosen" };
+      if (!(await claimImportApply(organizationId, run.id, sec))) return { error: "import_already_applied" };
+      rows = await applyHistoryPlan(organizationId, s.userId, run.id, plan, chosen);
+    }
   } catch (e) {
     console.error("[imports] apply failed:", e instanceof Error ? e.message : e);
     return { error: "save_failed" };
   }
   const counts = countOutcomes(rows);
   await finishImportApply(organizationId, run.id, counts, rows);
-  revalidatePath(SECTION_PATHS[sec]);
-  revalidatePath("/import/runs");
+  revalidateSection(sec);
 
   const written = rows.filter((r) => r.record_id && WRITTEN_OUTCOMES.includes(r.outcome));
   try {
@@ -244,7 +263,7 @@ export async function undoImport(section: string, _prev: UndoState, form: FormDa
   const ctx = { supabase: await createClient(), organizationId };
   let done: ImportUndoResult;
   try {
-    done = await undoRun(ctx, { ...run, section: sec });
+    done = isMasterSection(sec) ? await undoRun(ctx, { ...run, section: sec }) : await undoHistoryRun(organizationId, s.userId, run.id);
   } catch (e) {
     console.error("[imports] undo failed:", e instanceof Error ? e.message : e);
     done = { restored: 0, archived: 0, changed_since: [], failed: ["the rest of this upload"], in_use: [] };
@@ -252,8 +271,7 @@ export async function undoImport(section: string, _prev: UndoState, form: FormDa
   // Who undid it, as History names them ("Undone by Ana Ruiz · …"): the name at the time, as created_by_name.
   done = { ...done, by_name: s.profile.full_name.slice(0, 200) };
   await finishImportUndo(organizationId, run.id, done);
-  revalidatePath(SECTION_PATHS[sec]);
-  revalidatePath("/import/runs");
+  revalidateSection(sec);
   try {
     await auditRun(organizationId, sec, run.id, "import.undone", {
       section: sec,

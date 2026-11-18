@@ -262,6 +262,12 @@ const ROOM_FUNCTIONS = new Set<string>([
   // ── QuickBooks file (0022) ──
   "invoice_mark_qbo_exported",
   // ── end QuickBooks file ──
+  // ── Load history (0031) ──
+  "user_edits_module",
+  "import_city_place",
+  "import_load_history",
+  "undo_load_history",
+  // ── end Load history ──
 ]);
 /** The parameter names a room function takes its room by. */
 const ROOM_PARAMS = new Set(["p_org", "p_organization_id"]);

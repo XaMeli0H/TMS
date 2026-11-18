@@ -29,7 +29,7 @@
 //    as the form); its errors are cell errors, all of them at once: a cell
 //    that cannot be read does not hide the form's errors of the others (FL-4).
 import { formString, isEmptyValue, normKey, recordInput, sameValue, SECTION_DEFS, type Getter, type MatchKey, type SectionDef } from "./fields";
-import type { ImportSection } from "./sections";
+import { isMasterSection, type MasterSection } from "./sections";
 import type { ImportRow, ImportTable } from "./table";
 import { cellText, coerceCell, type RawCell } from "./values";
 
@@ -97,7 +97,7 @@ export interface PlannedRow {
 }
 
 export interface Plan {
-  section: ImportSection;
+  section: MasterSection;
   rows: PlannedRow[];
   counts: Record<RowLabel, number>;
   /** Live records of the room no row of the file names: they stay as they are. */
@@ -259,7 +259,10 @@ function resolveByKeys(def: SectionDef, keys: Map<string, string>, index: KeyInd
  * forms' date rules; `edits` are the preview's corrections.
  */
 export function planImport(table: ImportTable, records: readonly StoredRecord[], today: string, edits: CellEdits = {}): Plan {
-  const def = SECTION_DEFS[table.section];
+  // The load history is planned by history.ts: it creates loads only, nothing is matched or filled.
+  if (!isMasterSection(table.section)) throw new Error(`planImport: ${table.section} is not a master-data section`);
+  const section = table.section;
+  const def = SECTION_DEFS[section];
   const index = indexRecords(def, records);
   const byId = new Map(records.map((r) => [r.id.toLowerCase(), r]));
 
@@ -399,7 +402,7 @@ export function planImport(table: ImportTable, records: readonly StoredRecord[],
   for (const r of rows) labelCounts[r.label]++;
   const named = new Set(rows.filter((r) => r.recordId !== null && r.label !== "conflict").map((r) => r.recordId));
   const untouched = records.filter((r) => r.archived_at === null && !named.has(r.id)).length;
-  return { section: table.section, rows, counts: labelCounts, untouched };
+  return { section, rows, counts: labelCounts, untouched };
 }
 
 /** Rows a person may choose: everything but Conflict and Error. Chosen at first: New, Will fill, Will update. */

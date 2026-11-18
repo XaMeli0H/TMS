@@ -160,6 +160,11 @@ export function ImportWizard({ sections }: { sections: { key: ImportSection; lab
             <p className="m-0 max-w-[720px] text-text2">
               Each file holds the records you have now, with room for more. Fill in empty cells or add rows, keep the hidden columns, and upload it back. Nothing is written until you check the preview and apply.
             </p>
+            {sections.some((s) => s.key === "loads") ? (
+              <p className="m-0 max-w-[720px] text-text2" data-import-history-hint>
+                Loads (history) is a blank file for your past loads: one row per delivered or cancelled load. Import customers, drivers, trucks and trailers first. History counts in reports, but is not billed, paid or dispatched.
+              </p>
+            ) : null}
             {/* Phone: one full-width row per section, with the download mark at its end. */}
             <ul className="m-0 flex list-none flex-wrap gap-2 p-0 max-md:flex-col max-md:gap-0 max-md:overflow-hidden max-md:rounded-control max-md:border max-md:border-line">
               {sections.map((s) => (
@@ -167,7 +172,7 @@ export function ImportWizard({ sections }: { sections: { key: ImportSection; lab
                   <a
                     href={`/import/${s.key}/download`}
                     download
-                    aria-label={`Download your data: ${s.label}`}
+                    aria-label={s.key === "loads" ? `Download a blank file: ${s.label}` : `Download your data: ${s.label}`}
                     className="inline-flex items-center gap-1.5 rounded-control border border-line bg-raised px-2.5 py-1.5 text-text hover:bg-hover max-md:flex max-md:min-h-11 max-md:w-full max-md:justify-between max-md:rounded-none max-md:border-0 max-md:px-3 max-md:active:bg-hover"
                   >
                     {s.label}
@@ -258,6 +263,8 @@ function ResetButton({ label = "Start over" }: { label?: string }) {
 /** Step 3: what the file would do, row by row. Nothing is written yet. */
 function Preview({ view, formAction, pending, error }: { view: PreviewView; formAction: (f: FormData) => void; pending: boolean; error?: string }) {
   const writable = view.counts.new + view.counts.fill + view.counts.update;
+  // The load history only adds: New, Conflict and Error are its labels.
+  const labels = view.section === "loads" ? LABEL_ORDER.filter((l) => l === "new" || l === "conflict" || l === "error") : LABEL_ORDER;
   const [chosen, setChosen] = useState<ReadonlySet<number>>(() => new Set(view.rows.filter(isPreselected).map((r) => r.row)));
   const [filter, setFilter] = useState<RowLabel | "all">("all");
   const shown = view.rows.filter((r) => filter === "all" || r.label === filter);
@@ -288,6 +295,7 @@ function Preview({ view, formAction, pending, error }: { view: PreviewView; form
           3. Check: {SECTION_LABELS[view.section]} from {view.fileName}
         </h2>
         <p className="m-0 text-text2">Nothing is written yet. Rows in conflict or with errors are left out; fix the file or the cells below and check again.</p>
+        {view.section === "loads" ? <p className="m-0 text-text2">Each new row becomes a closed load, delivered or cancelled, with an Imported mark.</p> : null}
         {view.ignored.length > 0 ? <p className="m-0 text-secondary text-muted [overflow-wrap:anywhere]">Not loaded: {view.ignored.join(", ")}</p> : null}
       </div>
 
@@ -305,20 +313,24 @@ function Preview({ view, formAction, pending, error }: { view: PreviewView; form
             <span className="num font-semibold text-text">{view.counts[l]}</span>
           </button>
         ))}
-        <p className="m-0 basis-full text-secondary text-text2">
-          <span className="num font-semibold text-text">{view.untouched}</span> in TMS and not in the file stay as they are
-        </p>
+        {view.untouched !== null ? (
+          <p className="m-0 basis-full text-secondary text-text2">
+            <span className="num font-semibold text-text">{view.untouched}</span> in TMS and not in the file stay as they are
+          </p>
+        ) : null}
       </div>
       <ul aria-label="Counts" className="m-0 flex list-none flex-wrap items-center gap-x-4 gap-y-1.5 p-0 max-md:hidden" data-import-counts>
-        {LABEL_ORDER.map((l) => (
+        {labels.map((l) => (
           <li key={l} data-count={l} className="flex items-center gap-1.5">
             <Pill tone={TONE[l]}>{LABEL_TEXT[l]}</Pill>
             <span className="num font-semibold">{view.counts[l]}</span>
           </li>
         ))}
-        <li data-count="untouched" className="text-text2">
-          <span className="num font-semibold text-text">{view.untouched}</span> in TMS and not in the file stay as they are
-        </li>
+        {view.untouched !== null ? (
+          <li data-count="untouched" className="text-text2">
+            <span className="num font-semibold text-text">{view.untouched}</span> in TMS and not in the file stay as they are
+          </li>
+        ) : null}
       </ul>
 
       {view.errors.length > 0 ? (
@@ -352,7 +364,7 @@ function Preview({ view, formAction, pending, error }: { view: PreviewView; form
           Show
           <Select aria-label="Show rows" value={filter} onChange={(e) => setFilter(e.target.value as RowLabel | "all")} className="w-auto">
             <option value="all">All rows ({view.rows.length})</option>
-            {LABEL_ORDER.map((l) => (
+            {labels.map((l) => (
               <option key={l} value={l}>
                 {LABEL_TEXT[l]} ({view.counts[l]})
               </option>

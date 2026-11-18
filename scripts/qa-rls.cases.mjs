@@ -267,6 +267,10 @@ export const CASES = [
   { table: "import_runs", module: null, custom: importRunsCase, sweep: true },
   { table: "import_row_snapshots", module: null, custom: importSnapshotsCase, sweep: true },
   // ── end Imports ──
+  // ── Load history (0031): import_load_history, undo_load_history and the guard on imported loads.
+  // No table of its own; the case removes the loads and runs it made (sweep() empties import_runs before loads).
+  { table: "import_load_history, undo_load_history", module: null, custom: loadHistoryCase },
+  // ── end Load history ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -9183,5 +9187,114 @@ async function importSnapshotsCase(ctx) {
   } finally {
     await setMemberAAccess(ctx, {});
     await bucket(svc).remove([path]);
+  }
+}
+
+// ── Load history (0031) ─────────────────────────────────────────────────────
+// History is written only by the service key through import_load_history,
+// which checks the named person's loads:edit in the room and the run itself;
+// no client calls it. Another room neither imports into this room nor sees
+// its history. An imported load is read-only for clients but for its notes,
+// stays out of payroll and the planner, and undo archives only its run's
+// loads that nothing changed since.
+
+async function loadHistoryCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, ok } = ctx.expect;
+  await loadFixtures(ctx);
+  const tag = randomUUID().slice(0, 8);
+  const mkRun = async (org, userId) => {
+    const id = randomUUID();
+    loadMust(
+      await svc.from("import_runs").insert({ id, organization_id: org, section: "loads", status: "applied", applied_at: new Date().toISOString(), file_name: "qa-history.csv", file_path: `${org}/${id}/qa-history.csv`, file_kind: "csv", file_size_bytes: 42, created_by: userId, created_by_name: "QA" }).select("id"),
+      "history run",
+    );
+    return id;
+  };
+  // Tuesday 2026-10-06 to Wednesday 2026-10-07, noon in Chicago: a payroll week starting on that Tuesday.
+  const row = (org, n, legacy) => ({
+    row: n, legacy, customer_id: loadFx[org].customer, customer_ref: null, status: "delivered",
+    driver_id: loadFx[org].driver, truck_id: loadFx[org].truck, trailer_id: null,
+    pickup_at: "2026-10-06T17:00:00Z", delivery_at: "2026-10-07T17:00:00Z",
+    pickup_city: "Joliet", pickup_state: "IL", pickup_tz: "America/Chicago",
+    delivery_city: "Denver", delivery_state: "CO", delivery_tz: "America/Denver",
+    linehaul_cents: 120000, fuel_surcharge_cents: 15000, other_cents: null, loaded_mi: 1003.5, empty_mi: 20,
+  });
+  const imp = (db, org, actor, run, list) => db.rpc("import_load_history", { p_org: org, p_actor: actor, p_run: run, p_rows: list });
+  const runs = [];
+  try {
+    const runA = await mkRun(A, u.ownerA.id);
+    const runB = await mkRun(B, u.ownerB.id);
+    runs.push(runA, runB);
+    let loadA;
+    let loadA2;
+
+    await check("no client calls the history functions, not even the owner; anon neither", async () => {
+      for (const db of [u.ownerA.db, u.adminA.db, u.platform.db, anon]) {
+        denied(await imp(db, A, u.ownerA.id, runA, [row(A, 2, `QA-${tag}-X`)]));
+        denied(await db.rpc("undo_load_history", { p_org: A, p_actor: u.ownerA.id, p_run: runA }));
+      }
+    });
+    await check("another room's owner cannot import into this room, nor with this room's run", async () => {
+      denied(await imp(svc, A, u.ownerB.id, runA, [row(A, 2, `QA-${tag}-X`)]));
+      const r = await imp(svc, A, u.ownerA.id, runB, [row(A, 2, `QA-${tag}-X`)]);
+      if (!r.error || r.error.message !== "import_run_gone") throw new Error(`expected import_run_gone, got ${r.error?.message ?? "ok"}`);
+    });
+    await check("a member without loads edit is refused; the run must be the person's own", async () => {
+      await setMemberAAccess(ctx, { loads: "view", customers: "edit", drivers: "edit", trucks: "edit" });
+      const runM = await mkRun(A, u.memberA.id);
+      runs.push(runM);
+      denied(await imp(svc, A, u.memberA.id, runM, [row(A, 2, `QA-${tag}-M`)]));
+      await setMemberAAccess(ctx, { loads: "edit" });
+      const notOwn = await imp(svc, A, u.memberA.id, runA, [row(A, 2, `QA-${tag}-M`)]);
+      if (!notOwn.error || notOwn.error.message !== "import_run_gone") throw new Error(`expected import_run_gone, got ${notOwn.error?.message ?? "ok"}`);
+    });
+    await check("the owner imports; a repeated old number is a row error, not a second load", async () => {
+      const r = await imp(svc, A, u.ownerA.id, runA, [row(A, 2, `QA-${tag}-1`), row(A, 3, `qa-${tag}-1`), row(A, 4, `QA-${tag}-2`)]);
+      ok(r);
+      loadA = r.data[0].load_id;
+      loadA2 = r.data[2].load_id;
+      if (!loadA || !loadA2 || r.data[1].error !== "import_load_duplicate") throw new Error(JSON.stringify(r.data));
+      const l = loadMust(await svc.from("loads").select("status, billing_status, imported_at, legacy_load_number, load_number").eq("id", loadA).single(), "load");
+      if (l.status !== "delivered" || l.billing_status !== "not_ready" || !l.imported_at || !l.load_number.startsWith("2610-")) throw new Error(JSON.stringify(l));
+    });
+    await check("another room sees none of this room's history; the room itself does", async () => {
+      rows(await u.ownerB.db.from("loads").select("id").eq("id", loadA), 0);
+      rows(await u.ownerB.db.from("load_list").select("id").eq("id", loadA), 0);
+      rows(await u.platform.db.from("load_list").select("id").eq("organization_id", B).eq("id", loadA), 0);
+      rows(await u.ownerA.db.from("load_list").select("id, legacy_load_number").eq("organization_id", A).eq("id", loadA), 1);
+    });
+    await check("an imported load is read-only for clients but for its notes", async () => {
+      denied(await u.ownerA.db.from("loads").update({ customer_ref: "X" }).eq("id", loadA), ["P0001"]);
+      denied(await u.ownerA.db.from("load_charges").delete().eq("load_id", loadA), ["P0001"]);
+      denied(await u.ownerA.db.from("load_stops").update({ notes: "x" }).eq("load_id", loadA), ["P0001"]);
+      denied(await u.ownerA.db.from("load_charges").insert({ organization_id: A, load_id: loadA, kind: "misc", amount_cents: 100 }), ["P0001"]);
+      denied(await u.ownerA.db.rpc("upload_link_issue", { p_org: A, p_load_id: loadA, p_token_hash: "a".repeat(64) }), ["P0001"]);
+      ok(await u.ownerA.db.from("loads").update({ notes: "Kept by QA" }).eq("id", loadA));
+    });
+    await check("payroll and the planner leave history out", async () => {
+      const un = await u.ownerA.db.rpc("payroll_unsettled", { p_org: A, p_week_start: "2026-10-06" });
+      ok(un);
+      if ((un.data ?? []).some((d) => d.driver_id === loadFx[A].driver)) throw new Error("payroll_unsettled lists the imported load's driver");
+      rows(await u.ownerA.db.from("planner_load_list").select("id").eq("organization_id", A).in("id", [loadA, loadA2]), 0);
+    });
+    await check("undo: only the person who claimed it; archives what nothing changed, names the rest", async () => {
+      loadMust(await svc.from("import_runs").update({ status: "undone", undone_at: new Date().toISOString(), undone_by: u.ownerA.id }).eq("id", runA).select("id"), "claim undo");
+      denied(await svc.rpc("undo_load_history", { p_org: A, p_actor: u.ownerB.id, p_run: runA }));
+      const r = await svc.rpc("undo_load_history", { p_org: A, p_actor: u.ownerA.id, p_run: runA });
+      ok(r);
+      if (r.data.archived !== 1 || r.data.changed_since.length !== 1 || r.data.in_use.length !== 0) throw new Error(JSON.stringify(r.data));
+      rows(await u.ownerA.db.from("load_list").select("id").eq("organization_id", A).eq("id", loadA2), 0);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    for (const run of runs) {
+      const ids = loadMust(await svc.from("loads").select("id").eq("import_run_id", run), "run loads").map((l) => l.id);
+      if (ids.length) {
+        loadMust(await svc.from("load_status_events").delete().in("load_id", ids).select("id"), "history events");
+        loadMust(await svc.from("loads").delete().in("id", ids).select("id"), "history loads");
+      }
+      loadMust(await svc.from("import_runs").delete().eq("id", run).select("id"), "history run");
+    }
   }
 }

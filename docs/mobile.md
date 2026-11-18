@@ -345,6 +345,8 @@ The desktop layout from 768px, with a few rules in `globals.css` that apply only
 - `e2e/phone/money.spec.ts`: Accounting, Expenses, Payroll and Reports.
 - `e2e/phone/misc.spec.ts`: Safety, Maintenance, Import, Settings (team rights), Teams, Platform › Rooms and
   every page of the menu for four roles.
+- `e2e/phone/import-history.spec.ts`: Import › Loads (history): the blank-file row and the history preview fit
+  the screen.
 - Unit tests next to the code: `src/lib/shell/phone-tabs.test.ts`, `src/lib/grid/phone.test.ts`,
   `src/components/grid/data-grid.test.tsx`, `src/components/ui/phone-sheet.test.tsx`,
   `src/components/ui/filters-sheet.test.tsx`, `src/components/ui/phone-file-picker.test.tsx`,

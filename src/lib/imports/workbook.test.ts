@@ -1,7 +1,8 @@
 import ExcelJS from "exceljs";
 import { customer, driver, place, trailer, truck } from "./fixtures/records";
 import { planImport, type StoredRecord } from "./match";
-import { IMPORT_SECTIONS, type ImportSection } from "./sections";
+import { HISTORY_FIELDS } from "./history-fields";
+import { MASTER_SECTIONS, type MasterSection } from "./sections";
 import { buildTable, MARKER_SHEET, MAX_ROWS } from "./table";
 import { buildSectionWorkbook, EMPTY_ROWS, rawCellOf, readImportFile } from "./workbook";
 
@@ -11,7 +12,7 @@ import { buildSectionWorkbook, EMPTY_ROWS, rawCellOf, readImportFile } from "./w
 
 const TODAY = "2026-11-16";
 
-const RECORDS: Record<ImportSection, StoredRecord[]> = {
+const RECORDS: Record<MasterSection, StoredRecord[]> = {
   trucks: [
     truck({ unit_number: "0042", vin: "1FUJGLDR5CSBK1234", make: "Freightliner", model: "Cascadia", year: 2021, plate_number: "P 1234", plate_state: "IL", ownership: "operating_lease", vendor: "Example Leasing", odometer_mi: 412300.5, annual_inspection_expires_on: "2027-03-15", registration_expires_on: "2027-01-31", notes: "=SUM(A1) is text" }),
     truck({ unit_number: "1031", make: null, year: null }),
@@ -31,7 +32,7 @@ const RECORDS: Record<ImportSection, StoredRecord[]> = {
   ],
 };
 
-async function roundTrip(section: ImportSection) {
+async function roundTrip(section: MasterSection) {
   const bytes = new Uint8Array(await buildSectionWorkbook(section, RECORDS[section]));
   const read = await readImportFile("xlsx", bytes);
   if (!read.ok) throw new Error(read.code);
@@ -41,7 +42,7 @@ async function roundTrip(section: ImportSection) {
 }
 
 describe("the downloaded file reads back as Already there", () => {
-  for (const section of IMPORT_SECTIONS) {
+  for (const section of MASTER_SECTIONS) {
     it(section, async () => {
       const { table, plan } = await roundTrip(section);
       expect(table.by).toBe("marker");
@@ -52,6 +53,16 @@ describe("the downloaded file reads back as Already there", () => {
       expect(plan.untouched).toBe(0);
     });
   }
+});
+
+describe("the load history file", () => {
+  it("is a blank file of the history columns with its marker: the upload knows the section without a choice", async () => {
+    const read = await readImportFile("xlsx", new Uint8Array(await buildSectionWorkbook("loads", [])));
+    if (!read.ok) throw new Error(read.code);
+    expect(read.grid.marker).toBe("loads");
+    expect(read.grid.rows[0].slice(1)).toEqual(HISTORY_FIELDS.map((f) => f.label));
+    expect(buildTable(read.grid)).toEqual({ ok: false, code: "import_no_rows" });
+  });
 });
 
 describe("the file's layout", () => {
