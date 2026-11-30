@@ -10,7 +10,7 @@ import { Tabs } from "@/components/ui/tabs";
 import { ACCOUNTING_TABS, DEFAULT_ACCOUNTING_TAB, type AccountingTab } from "@/lib/accounting/model";
 import { accountingHref, type AccountingState } from "@/lib/accounting/screen";
 import { gallonsToThousandths, formatGallons, formatPerGallon, pricePerGallonCents, totalsLine, type ExpenseTotals } from "@/lib/expenses/calc";
-import { EXPENSE_KINDS, EXPENSES_PATH, expenseKindLabel } from "@/lib/expenses/model";
+import { EXPENSE_KINDS, EXPENSES_PATH, expenseKindLabel, FUEL_IMPORT_PATH } from "@/lib/expenses/model";
 import { expenseDialogHref, expensesExportHref, expensesHref, type ExpensesState } from "@/lib/expenses/screen";
 import { formatDate } from "@/lib/format/datetime";
 import { formatCents } from "@/lib/format/money";
@@ -279,6 +279,11 @@ export function ExpensesScreen(p: {
           <a href={expensesExportHref(state)} download className="rounded-small px-1 text-muted hover:text-text max-md:ml-auto max-md:inline-flex max-md:min-h-11 max-md:items-center max-md:px-2">
             Export
           </a>
+        ) : null}
+        {can.edit ? (
+          <Link href={FUEL_IMPORT_PATH} className={buttonClass("secondary", "sm")}>
+            Import fuel card
+          </Link>
         ) : null}
         {can.edit ? (
           <Link href={expenseDialogHref(state)} scroll={false} className={buttonClass("primary", "sm")}>

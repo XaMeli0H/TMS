@@ -309,6 +309,10 @@ export const CASES = [
   // `module: null`: the case sets member A's rights itself (trucks, trailers or safety view or edit; none).
   { table: "room_files", module: null, custom: roomFilesCase, sweep: true },
   // ── end Room files ──
+  // ── Fuel card (0043): after unit_expenses, so sweep() (reverse order) empties the lines before the expenses they name.
+  // `module: null`: the case sets member A's rights itself (accounting view or edit; none).
+  { table: "fuel_card_lines", module: null, custom: fuelCardCase, sweep: true },
+  // ── end Fuel card ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -10510,3 +10514,52 @@ async function roomFilesCase(ctx) {
   }
 }
 // ── end 0035 ──
+
+// ── Fuel card (0043): fuel_card_lines and its three functions ──
+// Read with accounting view in the room only; no client writes the table;
+// import_fuel_card_lines, assign_fuel_card_unit and dismiss_fuel_card_unit
+// need accounting edit in p_org (else 42501), and a line repeated is skipped.
+
+async function fuelCardCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none } = ctx.expect;
+  const T = "fuel_card_lines";
+  const fx = await ltFixtures(ctx);
+  const day = "2026-03-05";
+  const line = (ref, truck) => ({ external_ref: ref, occurred_on: day, kind: "fuel", unit_label: "QA-9", gallons: 10, amount_cents: 4200, fee_cents: 0, truck_id: truck });
+  const stored = (org, ref) => ({ organization_id: org, external_ref: ref, import_id: crypto.randomUUID(), file_name: "qa.csv", occurred_on: day, kind: "def", unit_label: "QA-8", gallons: 2, amount_cents: 900 });
+  loadMust(await svc.from(T).insert([stored(A, "QA-A:DEFD"), stored(B, "QA-B:DEFD")]).select("id"), "fuel lines");
+  try {
+    await check("fuel card lines: accounting view reads its room only; no right and anon read nothing; no client writes", async () => {
+      await setMemberAAccess(ctx, { accounting: "view" });
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 1);
+      none(await u.memberA.db.from(T).select("id").eq("organization_id", B));
+      denied(await u.memberA.db.from(T).insert(stored(A, "QA-A2:DEFD")));
+      none(await u.memberA.db.from(T).update({ archived_at: new Date().toISOString() }).eq("organization_id", A).select("id"));
+      denied(await u.memberA.db.rpc("import_fuel_card_lines", { p_org: A, p_file_name: "qa.csv", p_lines: [line("QA-1:ULSD", null)] }));
+      denied(await u.memberA.db.rpc("dismiss_fuel_card_unit", { p_org: A, p_unit_label: "QA-8" }));
+      await setMemberAAccess(ctx, {});
+      none(await u.memberA.db.from(T).select("id").eq("organization_id", A));
+      none(await anon.from(T).select("id"));
+    });
+    await check("fuel card import: accounting edit imports into its room, repeats are skipped, another room refused", async () => {
+      await setMemberAAccess(ctx, { accounting: "edit" });
+      const first = await u.memberA.db.rpc("import_fuel_card_lines", { p_org: A, p_file_name: "qa.csv", p_lines: [line("QA-1:ULSD", fx.trucks[0]), line("QA-2:ULSD", null)] });
+      if (first.error || first.data.created !== 1 || first.data.unmatched !== 1) throw new Error(`first upload: ${JSON.stringify(first.error ?? first.data)}`);
+      const again = await u.memberA.db.rpc("import_fuel_card_lines", { p_org: A, p_file_name: "qa.csv", p_lines: [line("QA-1:ULSD", fx.trucks[0])] });
+      if (again.error || again.data.duplicates !== 1) throw new Error(`repeat: ${JSON.stringify(again.error ?? again.data)}`);
+      denied(await u.memberA.db.rpc("import_fuel_card_lines", { p_org: B, p_file_name: "qa.csv", p_lines: [line("QA-3:ULSD", null)] }));
+      denied(await u.memberA.db.rpc("assign_fuel_card_unit", { p_org: B, p_unit_label: "QA-8", p_truck: fx.trucks[0] }));
+      const assigned = await u.memberA.db.rpc("assign_fuel_card_unit", { p_org: A, p_unit_label: "QA-9", p_truck: fx.trucks[0] });
+      if (assigned.error || assigned.data !== 1) throw new Error(`assign: ${JSON.stringify(assigned.error ?? assigned.data)}`);
+      const dismissed = await u.memberA.db.rpc("dismiss_fuel_card_unit", { p_org: A, p_unit_label: "QA-8" });
+      if (dismissed.error || dismissed.data !== 1) throw new Error(`dismiss: ${JSON.stringify(dismissed.error ?? dismissed.data)}`);
+      rows(await svc.from("unit_expenses").select("id").eq("organization_id", A).eq("source", "fleetone"), 2);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    await svc.from(T).delete().in("organization_id", [A, B]);
+    await svc.from("unit_expenses").delete().eq("organization_id", A).eq("source", "fleetone");
+  }
+}
+// ── end Fuel card ──

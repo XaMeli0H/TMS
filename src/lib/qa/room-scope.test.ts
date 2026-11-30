@@ -124,6 +124,8 @@ const ROOM_TABLES = new Set<string>([
   // ── end Payroll ──
   // ── Truck expenses (Phase 11) ──
   "unit_expenses",
+  // 0043: the fuel card lines (the import page's open lines)
+  "fuel_card_lines",
   "unit_expense_list",
   // ── end Truck expenses ──
   // ── Imports (Phase 12) ──
@@ -275,6 +277,11 @@ const ROOM_FUNCTIONS = new Set<string>([
   // ── Truck expenses (Phase 11) ──
   "expense_options",
   "expense_load_lookup",
+  // 0043: the fuel card import (each checks accounting in p_org; fuel_card_live_truck is internal, after that check)
+  "fuel_card_live_truck",
+  "import_fuel_card_lines",
+  "assign_fuel_card_unit",
+  "dismiss_fuel_card_unit",
   "stats_expenses",
   "stats_expenses_monthly",
   "report_truck_costs",

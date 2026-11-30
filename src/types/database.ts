@@ -1418,7 +1418,7 @@ export type PayrollLoadOption = { id: string; load_number: string; status: LoadS
 // ── end Payroll ──
 // ── Truck expenses (Phase 11, migration 0016) ──
 export type UnitExpenseKind = "fuel" | "def" | "toll" | "scale" | "parking" | "other";
-export type UnitExpenseSource = "manual" | "rts" | "ipass";
+export type UnitExpenseSource = "manual" | "rts" | "ipass" | "fleetone";
 
 /** A row of unit_expenses: one cost of a truck. amount_cents above zero; gallons for fuel (required) and DEF (optional). */
 export type UnitExpense = {
@@ -1449,6 +1449,22 @@ export type UnitExpenseListRow = UnitExpense & {
   driver_number: string | null;
   driver_name: string | null;
   load_number: string | null;
+};
+
+/** An open row of fuel_card_lines (migration 0043): a fuel card line whose unit matched no truck yet. */
+export type FuelCardOpenLine = {
+  id: string;
+  external_ref: string;
+  occurred_on: string;
+  kind: "fuel" | "def";
+  unit_label: string;
+  driver_name: string | null;
+  vendor: string | null;
+  city: string | null;
+  state: string | null;
+  gallons: number;
+  amount_cents: number;
+  file_name: string;
 };
 
 /** A row of expense_options(p_org): a truck or driver the expense form may name. */

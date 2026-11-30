@@ -5,6 +5,7 @@
 import { openLocalSeed } from "./seed-steps/context";
 import { seedDocumentsStep, seedHistoryPapersStep, seedRoomFilesStep } from "./seed-steps/documents";
 import { seedExpensesStep } from "./seed-steps/expenses"; // Truck expenses (Phase 11)
+import { seedFuelCardStep } from "./seed-steps/fuel-card"; // Fuel card import (0043)
 import { seedFoundation } from "./seed-steps/foundation";
 import { seedInvoicesStep } from "./seed-steps/invoices";
 import { seedLoadsStep } from "./seed-steps/loads";
@@ -32,6 +33,8 @@ async function main() {
   await seedPayrollStep(seed, foundation);
   // Truck expenses (Phase 11): twelve weeks of fuel, tolls and the rest for the demo trucks, following the miles of the loads; expenses only.
   await seedExpensesStep(seed, foundation);
+  // Fuel card import (0043): a fictional Fleet One report for the demo room, one line of it left without a truck.
+  await seedFuelCardStep(seed, foundation);
   console.log(seed.summary());
 }
 
