@@ -6,7 +6,17 @@
 # Restore: download the artifact, then
 #   gpg --batch --passphrase "<BACKUP_PASSPHRASE>" -d tms-*.dump.gpg > tms.dump
 #   pg_restore --no-owner --clean --if-exists -d "<connection string>" tms.dump
-# Files in Storage (load documents) are NOT in this backup, only their rows.
+#
+# Files in Storage (load documents, room files) are in the job `files` (3 days):
+# the same passphrase, a tar of manifest.tsv and files/<bucket>/<object>.
+#   gpg --batch --passphrase "<BACKUP_PASSPHRASE>" -d tms-files-*.tar.gpg > files.tar
+#   (restore the database dump first: it brings back every Storage row without its file, and Storage calls those files unreadable; run the files restore
+#    with `--upload --refill-unreadable` then, the last line. No run rewrites a stored file it can read; every refill is read back, and one that does not
+#    read back counts as failed.)
+#   mkdir r && tar -xf files.tar -C r
+#   SUPABASE_URL=… SUPABASE_SERVICE_ROLE_KEY=… node scripts/restore-storage.mjs r           # check only
+#   SUPABASE_URL=… SUPABASE_SERVICE_ROLE_KEY=… node scripts/restore-storage.mjs r --upload  # put back; an unreadable stored file counts as failed
+#   SUPABASE_URL=… SUPABASE_SERVICE_ROLE_KEY=… node scripts/restore-storage.mjs r --upload --refill-unreadable   # after a database restore; a refill does not exit 1
 name: Backup
 
 on:
@@ -49,5 +59,63 @@ jobs:
           name: tms-backup-${{ github.run_id }}
           path: tms-*.dump.gpg
           retention-days: 30
+          if-no-files-found: error
+          compression-level: 0
+  files:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install the Supabase client
+        run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+      - name: List, download and encrypt
+        env:
+          CLOUD_DB_URL: ${{ secrets.CLOUD_DB_URL }}
+          CLOUD_SERVICE_ROLE_KEY: ${{ secrets.CLOUD_SERVICE_ROLE_KEY }}
+          CLOUD_SUPABASE_URL: ${{ vars.CLOUD_SUPABASE_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          test -n "$CLOUD_DB_URL" && test -n "$CLOUD_SERVICE_ROLE_KEY" && test -n "$BACKUP_PASSPHRASE"
+          stamp="$(date -u +%Y%m%d-%H%M)"
+          mkdir -p backup
+          docker run --rm postgres:17 \
+            psql "$CLOUD_DB_URL" -v ON_ERROR_STOP=1 -At -F "$(printf '\t')" -c \
+            "select bucket_id, name, coalesce(metadata->>'size', ''), coalesce(metadata->>'mimetype', '') from storage.objects where bucket_id in ('load-documents', 'room-files') order by bucket_id, name" \
+            > backup/manifest.tsv
+          SUPABASE_URL="$(node -e 'import("./scripts/storage-backup-lib.mjs").then((m) => process.stdout.write(m.projectUrl(process.env)))')" \
+          SUPABASE_SERVICE_ROLE_KEY="$CLOUD_SERVICE_ROLE_KEY" \
+            node scripts/backup-storage.mjs backup
+          tar -cf files.tar -C backup manifest.tsv $(test -d backup/files && echo files)
+          gpg --batch --yes --pinentry-mode loopback --passphrase "$BACKUP_PASSPHRASE" --symmetric --cipher-algo AES256 -o "tms-files-$stamp.tar.gpg" files.tar
+          rm -rf backup files.tar
+      - name: Check GitHub's free storage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          live=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" --jq '[.artifacts[] | select(.expired | not) | .size_in_bytes] | add // 0' | awk '{ s += $1 } END { print s + 0 }')
+          new=$(stat -c %s tms-files-*.tar.gpg)
+          cap=$((400 * 1024 * 1024))
+          echo "artifacts kept now: $((live / 1048576)) MB; this files backup: $((new / 1048576)) MB; cap: 400 MB"
+          if [ $((live + new)) -gt "$cap" ]; then
+            echo "::error::The files backup would take GitHub's free storage past 400 MB. Nothing was uploaded; the files need another store (docs/deployment.md, section 1a)."
+            exit 1
+          fi
+      - name: Keep for 3 days
+        uses: actions/upload-artifact@v4
+        with:
+          name: tms-files-${{ github.run_id }}
+          path: tms-files-*.tar.gpg
+          retention-days: 3
           if-no-files-found: error
           compression-level: 0
