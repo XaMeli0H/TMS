@@ -322,6 +322,16 @@ const MESSAGES: Record<string, string> = {
   gallons_not_allowed: "Only fuel and DEF have gallons.",
   expense_load_not_found: "No load of this company has that number.",
   expense_archived: "This expense was archived.",
+  // Fuel card import (0043)
+  fuel_file_missing: "Choose the report's CSV file.",
+  fuel_truck_missing: "Choose a truck.",
+  fuel_file_too_big: "The file is larger than 900 KB. Export a shorter period.",
+  fuel_file_binary: "This file is not a CSV. Export the report as CSV.",
+  fuel_file_not_report: "This file is not a Fleet One transaction report.",
+  fuel_file_empty: "The file has no transactions.",
+  fuel_lines_too_many: "The file has more than 5,000 lines. Export a shorter period.",
+  fuel_line_invalid: "A line of the file has a value that can't be saved. Nothing was imported.",
+  fuel_unit_closed: "These lines were already handled, or the truck is archived. Reload the page.",
   // invalid_choice, invalid_date, invalid_money, invalid_state, invalid_miles, out_of_range, too_long, stale_record, not_found: defined above.
   // ── end Truck expenses ──
   // ── Imports (Phase 12): src/lib/actions/imports.ts, src/lib/imports/ ──

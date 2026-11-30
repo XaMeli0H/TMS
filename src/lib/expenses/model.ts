@@ -34,3 +34,6 @@ export const EXPENSES_PAGE_SIZE = 50;
 export const TRUCK_EXPENSE_DAYS = 90;
 
 export const EXPENSES_PATH = "/accounting/expenses";
+
+/** Accounting › Expenses › Import fuel card (migration 0043). */
+export const FUEL_IMPORT_PATH = "/accounting/expenses/fuel";

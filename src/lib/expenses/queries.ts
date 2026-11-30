@@ -2,7 +2,7 @@ import "server-only";
 import { isUuid } from "@/lib/shell/choices";
 import { readAll, readPage } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
-import type { ExpenseOption, UnitExpenseKind, UnitExpenseListRow } from "@/types/database";
+import type { ExpenseOption, FuelCardOpenLine, UnitExpenseKind, UnitExpenseListRow } from "@/types/database";
 import type { ExpenseCsvRow } from "./csv";
 import { EXPENSES_PAGE_SIZE } from "./model";
 import type { ExpenseFilters } from "./screen";
@@ -117,4 +117,21 @@ export async function getTruckExpenseSums(organizationId: string, truckId: strin
       .order("id", { ascending: true })
       .range(a, b) as unknown as PromiseLike<{ data: { kind: UnitExpenseKind; amount_cents: number }[] | null; error: { message: string } | null }>,
   ).catch(failed("truck expenses read"));
+}
+
+/** Every open fuel card line of the room (no expense, not dismissed), by unit label, day and id (migration 0043). */
+export async function getOpenFuelLines(organizationId: string): Promise<FuelCardOpenLine[]> {
+  const supabase = await createClient();
+  return readAll<FuelCardOpenLine>((from, to) =>
+    supabase
+      .from("fuel_card_lines")
+      .select("id, external_ref, occurred_on, kind, unit_label, driver_name, vendor, city, state, gallons, amount_cents, file_name")
+      .eq("organization_id", organizationId)
+      .is("expense_id", null)
+      .is("archived_at", null)
+      .order("unit_label", { ascending: true })
+      .order("occurred_on", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to) as unknown as PromiseLike<{ data: FuelCardOpenLine[] | null; error: { message: string } | null }>,
+  ).catch(failed("open fuel lines read"));
 }
