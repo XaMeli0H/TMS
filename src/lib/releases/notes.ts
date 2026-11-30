@@ -20,6 +20,52 @@ export interface Release {
 /** Newest first. Edit on each release; src/lib/releases/notes.test.ts checks the list. */
 export const RELEASES: readonly Release[] = [
   {
+    id: "2026-11-30.4",
+    date: "2026-11-30",
+    title: "A truck's card on the Live map",
+    items: [
+      "Select a truck on the Live map to open its card: where it is, its driver with a phone to call, its trailer and its load.",
+      "The card shows the fuel level and whether the engine is on, idling or off; fuel at 15% or less is marked as low.",
+      "It also says whether the trailer Samsara sees is with the truck, or how far away it is.",
+      "The last picture from the truck's road camera shows at the end of the card.",
+      "Open the truck's exact position in Google Maps, or copy its coordinates.",
+    ],
+  },
+  {
+    id: "2026-11-30.3",
+    date: "2026-11-30",
+    title: "Zones and home yards",
+    items: [
+      "Any place with coordinates can be a yard, a shop or a restricted zone: open it in Places and pick its zone.",
+      "The Live map draws each zone as a circle, and the truck list says when a truck is inside a zone.",
+      "A trailer can have a home yard, and Fleet groups the trailers not on a truck by their home yard.",
+    ],
+  },
+  {
+    id: "2026-11-30.2",
+    date: "2026-11-30",
+    title: "Files and accident cases",
+    items: [
+      "Trucks, trailers and accident cases keep files now: upload a PDF or a photo up to 25 MB from their card.",
+      "Company papers, such as the insurance certificate and operating authority, are in Settings › Company.",
+      "An accident case moves from open through waiting on police report, waiting on insurance and in repair to closed.",
+      "The case shows how long it has been open and how long it has been at its current step.",
+      "The accidents list opens on open cases, with days open, time in status and a status filter.",
+    ],
+  },
+  {
+    id: "2026-11-30.1",
+    date: "2026-11-30",
+    title: "Fleet view and more fields for trucks and trailers",
+    items: [
+      "Fleet shows one row per truck with its driver, trailer, open repairs and papers due, like your fleet sheet.",
+      "Assignment history lists every time a truck or trailer was given to or taken from a driver.",
+      "Step deck is a trailer type now, and admins can add their own trailer types and ownership names in Settings › Fleet lists.",
+      "A truck's or trailer's registration can be marked as having no expiration date.",
+      "Trucks have an ELD MAC address, a toll device number and safety notes.",
+    ],
+  },
+  {
     id: "2026-11-18.5",
     date: "2026-11-18",
     title: "Past loads from your old system",
