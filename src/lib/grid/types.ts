@@ -8,6 +8,8 @@ export interface ColumnDef<Row> {
   align?: "left" | "right";
   sortable?: boolean;
   hideable?: boolean;
+  /** Stays the first column: the Columns menu cannot move it or move another column before it (a first cell that holds a link of its own is wrapped by the row link, so it must not move). */
+  pinned?: boolean;
   defaultHidden?: boolean;
   cell: (row: Row) => ReactNode;
   /** Plain text for the CSV export; without it a text or number `cell` is used. */

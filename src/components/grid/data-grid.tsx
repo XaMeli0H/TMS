@@ -15,7 +15,7 @@ import { GridHeader } from "./grid-header";
 import { GridKeyboard } from "./grid-keyboard";
 import { GridPagination } from "./grid-pagination";
 
-const choice = <Row,>(c: ColumnDef<Row>, visible: boolean): ColumnChoice => ({ key: c.key, header: c.header, hideable: c.hideable !== false, visible });
+const choice = <Row,>(c: ColumnDef<Row>, visible: boolean): ColumnChoice => ({ key: c.key, header: c.header, hideable: c.hideable !== false, pinned: c.pinned, visible });
 
 /**
  * One table for every list. A server component: `cell` runs on the server and
@@ -46,6 +46,8 @@ export function DataGrid<Row extends { id: string }>(p: {
   empty: ReactNode;
   exportHref?: string;
   footer?: ReactNode;
+  /** Where a row's link goes; by default the same list with `?id=<row>` (the detail panel). The Fleet board opens the truck card instead. */
+  rowHref?: (row: Row) => string;
 }) {
   const { pathname, schema, state, rows, total, prefs } = p;
   const ordered = orderColumns(p.columns, prefs);
@@ -97,7 +99,7 @@ export function DataGrid<Row extends { id: string }>(p: {
           <tbody>
             {rows.map((row) => {
               const selected = row.id === state.id;
-              const href = gridHref(pathname, schema, state, { id: row.id });
+              const href = p.rowHref ? p.rowHref(row) : gridHref(pathname, schema, state, { id: row.id });
               return (
                 <tr key={row.id} data-row="" data-row-id={row.id} aria-selected={selected} tabIndex={-1} className="cursor-pointer focus-visible:[outline-offset:-2px]">
                   {visible.map((c, i) => {

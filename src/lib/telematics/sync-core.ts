@@ -5,8 +5,8 @@
 // telematics_enabled_rooms(); every other read names the room in the same
 // chain (`.eq("organization_id", organizationId)`) and every function call
 // passes it as p_org. Writes go only through service-only functions:
-// claim_telematics_sync, upsert_truck_positions, upsert_driver_hos and
-// finish_telematics_sync, and, for a room with "Add new vehicles
+// claim_telematics_sync, upsert_truck_positions, upsert_driver_hos,
+// upsert_truck_vitals, upsert_trailer_positions, upsert_truck_camera_stills and finish_telematics_sync (plus the room-bound delete of contradicted trailer points), and, for a room with "Add new vehicles
 // automatically" on, at most once per 15 minutes, the automatic import's
 // three (auto-import.ts). Telematics never touches loads (spec 10а.3).
 //
@@ -24,8 +24,10 @@ import { deadlineIn, ROOM_HEADROOM_MS, SYNC_BUDGET_MS, type Deadline } from "./b
 import { createDriver } from "./driver";
 import { errorCodeOf, TelematicsError } from "./errors";
 import { matchTrucks } from "./match";
+import { matchTrailers, type TrailerMatch } from "./trailer-match";
 import { getRoomSecret, TOKEN_SECRET } from "./secret-store";
-import { clockRows, positionRows, rotateRooms, syncErrorText, type ClockRejects, type PositionRejects } from "./sync-plan";
+import { clockRows, positionRows, rotateRooms, syncErrorText, stillRows, trailerPositionRows, vitalRows, type ClockRejects, type PositionRejects, type StillRejects, type TrailerPositionRejects, type VitalRejects } from "./sync-plan";
+import { TelematicsIncomplete } from "./types";
 import type {
   CapabilityReport,
   CapabilityState,
@@ -42,6 +44,10 @@ import { loadSimWorld, readActiveLoads } from "./world";
 export const DEFAULT_RETRY_AFTER_SEC = 60;
 /** Rows per upsert call (the functions take at most 5000). */
 const UPSERT_CHUNK = 1000;
+/** Trailer ids per delete call (they travel in the URL). */
+const DROP_CHUNK = 100;
+/** The vitals, trailer and camera still steps start only with at least this much of the deadline left (the run still has to finish). */
+const VITALS_MIN_REMAINING_MS = 3_000;
 
 /**
  * What a room's run ended with: a provider or sync error code, or
@@ -58,11 +64,31 @@ export interface RoomSyncResult {
   /** Rows the database wrote (a fix older than the stored one counts 0). */
   positions: number;
   clocks: number;
+  /** Rows the database wrote for fuel and engine state (a reading older than the stored one counts 0). */
+  vitals?: number;
+  /** Why the best-effort vitals step did not run to the end: "budget" (too little time left) or a code. Never changes `ok`. */
+  vitalsSkipped?: "budget" | TelematicsErrorCode;
+  /** Rows the database wrote for trailer points (a fix older than the stored one counts 0). */
+  trailers?: number;
+  /** Why the best-effort trailer step did not run to the end: "budget" or a code. Never changes `ok`. */
+  trailersSkipped?: "budget" | TelematicsErrorCode;
+  /** Stored trailer points this run's read contradicted and removed (only when there were any). */
+  trailersDropped?: number;
+  /** Rows the database wrote for the trucks' latest road-camera still. Each call brings a fresh link, so this counts roughly the trucks with a still, every minute. */
+  stills?: number;
+  /** Why the best-effort still step did not run to the end: "budget" or a code. Never changes `ok`. */
+  stillsSkipped?: "budget" | TelematicsErrorCode;
   code?: SyncResultCode;
   /** Provider positions dropped before writing (see sync-plan.ts). */
   rejected?: PositionRejects;
   /** Provider clocks dropped before writing. */
   rejectedClocks?: ClockRejects;
+  /** Fuel and engine readings dropped before writing. */
+  rejectedVitals?: VitalRejects;
+  /** Trailer fixes dropped before writing. */
+  rejectedTrailers?: TrailerPositionRejects;
+  /** Camera stills dropped before writing. */
+  rejectedStills?: StillRejects;
   /** The automatic import's check, when this run held one. */
   autoImport?: AutoImportResult;
 }
@@ -89,7 +115,7 @@ class SyncStepError extends Error {
   }
 }
 
-async function rpcCount(admin: SupabaseClient, fn: "upsert_truck_positions" | "upsert_driver_hos", org: string, rows: readonly object[]): Promise<number> {
+async function rpcCount(admin: SupabaseClient, fn: "upsert_truck_positions" | "upsert_driver_hos" | "upsert_truck_vitals" | "upsert_trailer_positions" | "upsert_truck_camera_stills", org: string, rows: readonly object[]): Promise<number> {
   let written = 0;
   for (let i = 0; i < rows.length; i += UPSERT_CHUNK) {
     const { data, error } = await admin.rpc(fn, { p_org: org, p_rows: rows.slice(i, i + UPSERT_CHUNK) });
@@ -100,6 +126,60 @@ async function rpcCount(admin: SupabaseClient, fn: "upsert_truck_positions" | "u
 }
 
 const CLAIM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A simulator trailer is "sim-<trailer id>": it links to that trailer, whatever the unit number. */
+function simulatorTrailerMatches(trailers: readonly { id: string }[], list: readonly { externalId: string }[]): TrailerMatch[] {
+  const ids = new Set(trailers.map((t) => t.id));
+  const out: TrailerMatch[] = [];
+  for (const r of list) {
+    const id = r.externalId.startsWith("sim-") ? r.externalId.slice(4) : null;
+    if (id !== null && ids.has(id)) out.push({ trailerId: id, externalId: r.externalId });
+  }
+  return out;
+}
+
+/**
+ * Removes the room's stored trailer points that the provider's complete trailer
+ * list contradicts: the stored Samsara id is in the list but is not linked to
+ * that row's trailer (renamed, ambiguous now, or linked to another trailer). A
+ * stored id absent from the complete list is a trailer Samsara no longer has:
+ * its last point is kept, and once it is over 24 hours old the card reads it
+ * as "Last seen" (trailer-pairing.ts). Each delete names the room, the judged
+ * Samsara id and the judged trailers, so it removes exactly the rows judged.
+ * Returns the number of rows removed.
+ */
+async function dropContradicted(
+  admin: SupabaseClient,
+  org: string,
+  listedIds: ReadonlySet<string>,
+  matched: readonly TrailerMatch[],
+): Promise<number> {
+  const linked = new Map(matched.map((m) => [m.externalId, m.trailerId]));
+  const stored = await readAll<{ trailer_id: string; external_trailer_id: string | null }>((from, to) =>
+    admin.from("trailer_positions").select("trailer_id, external_trailer_id").eq("organization_id", org).order("trailer_id").range(from, to),
+  );
+  const byExternal = new Map<string, string[]>();
+  for (const r of stored) {
+    const ext = r.external_trailer_id;
+    if (ext === null || !listedIds.has(ext) || linked.get(ext) === r.trailer_id) continue;
+    byExternal.set(ext, [...(byExternal.get(ext) ?? []), r.trailer_id]);
+  }
+  let dropped = 0;
+  for (const [ext, ids] of byExternal) {
+    for (let i = 0; i < ids.length; i += DROP_CHUNK) {
+      const { data, error } = await admin
+        .from("trailer_positions")
+        .delete()
+        .eq("organization_id", org)
+        .eq("external_trailer_id", ext)
+        .in("trailer_id", ids.slice(i, i + DROP_CHUNK))
+        .select("trailer_id");
+      if (error) throw new SyncStepError("trailer_positions");
+      dropped += Array.isArray(data) ? data.length : 0;
+    }
+  }
+  return dropped;
+}
 
 /**
  * Releases claim `claim` of room `org`, once, never retried. "done": stored;
@@ -138,8 +218,9 @@ function finishedCode(outcome: "done" | "stale" | "failed", code: TelematicsErro
 
 /**
  * Syncs room `organizationId` once: claim → connection and token → driver →
- * vehicles → match → positions → write → clocks → write → finish. Never
- * throws; whatever fails after the claim, the claim is released by finish.
+ * vehicles → match → positions → write → clocks → write → vitals → write →
+ * trailer points → write → camera stills → write → finish. The vitals, trailer and still steps are best effort: whatever fails in them is reported as
+ * a code in `vitalsSkipped` / `trailersSkipped` / `stillsSkipped` and never fails the run. Never throws; whatever fails after the claim, the claim is released by finish.
  */
 export async function runRoomSync(
   admin: SupabaseClient,
@@ -276,7 +357,81 @@ export async function runRoomSync(
       }
     }
 
-    // 7. Finish: the capabilities are stored only now.
+    // 7. Fuel and engine state, when the provider has them. Best effort: only a code is kept,
+    //    and nothing here touches the capabilities, last_error, retry_after or the cursor.
+    result.vitals = 0;
+    if (driver.getVitals) {
+      if (deadline.remainingMs() < VITALS_MIN_REMAINING_MS) {
+        result.vitalsSkipped = "budget";
+      } else {
+        try {
+          const read = await driver.getVitals({ deadline });
+          const plannedVitals = vitalRows(read, matched, now());
+          result.rejectedVitals = plannedVitals.rejected;
+          result.vitals = await rpcCount(admin, "upsert_truck_vitals", org, plannedVitals.rows);
+        } catch (e) {
+          result.vitalsSkipped = errorCodeOf(e);
+        }
+      }
+    }
+
+    // 7b. Trailer points, when the provider has them. Best effort like step 7: only a code is kept.
+    //     Trailers are linked over the provider's COMPLETE list (a name that fits a TMS trailer
+    //     with another name links nothing, even when that other trailer reports no point), then
+    //     the points are read. A list or a read cut short (deadline, page cap) writes and drops
+    //     nothing and is reported as "budget". A simulator's trailers link by "sim-<id>".
+    result.trailers = 0;
+    if (driver.listTrailers && driver.getTrailerPositions) {
+      if (deadline.remainingMs() < VITALS_MIN_REMAINING_MS) {
+        result.trailersSkipped = "budget";
+      } else {
+        try {
+          const listed = await driver.listTrailers({ deadline });
+          if (listed.length > 0) {
+            const trailers = await readAll<{ id: string; unit_number: string }>((from, to) =>
+              admin.from("trailers").select("id, unit_number").eq("organization_id", org).is("archived_at", null).order("id").range(from, to),
+            );
+            const matchedTrailers = simulator
+              ? simulatorTrailerMatches(trailers, listed)
+              : matchTrailers(trailers, listed.map((r) => ({ externalId: r.externalId, name: r.name }))).matched;
+            // Read before any write: a cut read stops the step with nothing written or dropped.
+            const read = matchedTrailers.length > 0 ? await driver.getTrailerPositions({ deadline }) : [];
+            if (read.length > 0) {
+              const plannedTrailers = trailerPositionRows(read, matchedTrailers, now());
+              result.rejectedTrailers = plannedTrailers.rejected;
+              result.trailers = await rpcCount(admin, "upsert_trailer_positions", org, plannedTrailers.rows);
+            }
+            const dropped = await dropContradicted(admin, org, new Set(listed.map((r) => r.externalId)), matchedTrailers);
+            if (dropped > 0) result.trailersDropped = dropped;
+          }
+        } catch (e) {
+          result.trailersSkipped = e instanceof TelematicsIncomplete ? "budget" : errorCodeOf(e);
+        }
+      }
+    }
+
+    // 7c. The linked trucks' latest road-camera still, when the provider has them. Best effort
+    //     like 7b: only a code is kept. The provider's link is stored for the server alone.
+    result.stills = 0;
+    if (driver.getCameraStills) {
+      if (deadline.remainingMs() < VITALS_MIN_REMAINING_MS) {
+        result.stillsSkipped = "budget";
+      } else {
+        try {
+          const vehicleIds = [...new Set(matched.map((m) => m.externalId))];
+          const read = vehicleIds.length > 0 ? await driver.getCameraStills({ vehicleIds, deadline }) : [];
+          if (read.length > 0) {
+            const plannedStills = stillRows(read, matched, now());
+            result.rejectedStills = plannedStills.rejected;
+            result.stills = await rpcCount(admin, "upsert_truck_camera_stills", org, plannedStills.rows);
+          }
+        } catch (e) {
+          result.stillsSkipped = e instanceof TelematicsIncomplete ? "budget" : errorCodeOf(e);
+        }
+      }
+    }
+
+    // 8. Finish: the capabilities are stored only now.
     const outcome = await finish(admin, org, claim, {
       ok: true,
       cursor: writtenCursor,

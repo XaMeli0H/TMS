@@ -5,7 +5,7 @@
 // master data's (scripts/seed-data/master-data.ts) by driver or unit number;
 // scripts/seed-steps/safety.ts writes these, and the end-to-end checks
 // (e2e/safety.spec.ts) rely on the rows marked below.
-import type { ComplianceItemKind, ComplianceOwnerType } from "@/types/database";
+import type { AccidentStatus, ComplianceItemKind, ComplianceOwnerType } from "@/types/database";
 import type { RoomKey } from "./foundation";
 
 export type SeedPaper = {
@@ -36,6 +36,9 @@ export type SeedAccident = {
   readonly citation: boolean;
   readonly preventable: "yes" | "no" | "undetermined";
   readonly damageCents: number | null;
+  readonly status: AccidentStatus;
+  /** The status was set this many days ago (status_changed_at); a closed one is closed then. */
+  readonly statusDaysAgo: number;
   /** Closed this many days ago with the note; open without. */
   readonly closed?: { daysAgo: number; note: string };
   readonly notes?: string;
@@ -74,6 +77,8 @@ export const SAFETY_ACCIDENTS: Record<RoomKey, readonly SeedAccident[]> = {
       citation: false,
       preventable: "yes",
       damageCents: 185_000,
+      status: "closed",
+      statusDaysAgo: 10,
       closed: { daysAgo: 10, note: "Hinge replaced in the shop. No claim filed." },
     },
     {
@@ -92,7 +97,67 @@ export const SAFETY_ACCIDENTS: Record<RoomKey, readonly SeedAccident[]> = {
       citation: false,
       preventable: "undetermined",
       damageCents: 1_240_000,
+      status: "waiting_police_report",
+      statusDaysAgo: 2,
       notes: "Police report requested. Driver checked at urgent care and released.",
+    },
+    {
+      daysAgo: 1,
+      hour: 7,
+      driver: "D-102",
+      truck: "1032",
+      trailer: null,
+      city: "Joliet",
+      state: "IL",
+      description: "A loose strap tore the tractor's side fairing at a fuel stop.",
+      severity: "minor",
+      dotRecordable: false,
+      injuries: 0,
+      towAway: false,
+      citation: false,
+      preventable: "undetermined",
+      damageCents: null,
+      status: "open",
+      statusDaysAgo: 1,
+    },
+    {
+      daysAgo: 12,
+      hour: 14,
+      driver: "D-103",
+      truck: "1036",
+      trailer: "27726",
+      city: "Davenport",
+      state: "IA",
+      description: "Sideswiped by a box truck while changing lanes near an exit ramp.",
+      severity: "minor",
+      dotRecordable: false,
+      injuries: 0,
+      towAway: false,
+      citation: true,
+      preventable: "no",
+      damageCents: 640_000,
+      status: "waiting_insurance",
+      statusDaysAgo: 3,
+      notes: "Claim opened with the other driver's insurer.",
+    },
+    {
+      daysAgo: 9,
+      hour: 6,
+      driver: "D-105",
+      truck: "1037",
+      trailer: null,
+      city: "Elkhart",
+      state: "IN",
+      description: "Deer strike at dawn; the hood and a headlight were crushed.",
+      severity: "minor",
+      dotRecordable: false,
+      injuries: 0,
+      towAway: false,
+      citation: false,
+      preventable: "no",
+      damageCents: 380_000,
+      status: "in_repair",
+      statusDaysAgo: 5,
     },
   ],
   other: [
@@ -112,6 +177,8 @@ export const SAFETY_ACCIDENTS: Record<RoomKey, readonly SeedAccident[]> = {
       citation: false,
       preventable: "no",
       damageCents: 42_000,
+      status: "open",
+      statusDaysAgo: 7,
     },
   ],
 };

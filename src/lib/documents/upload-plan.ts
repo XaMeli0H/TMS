@@ -14,6 +14,7 @@
 import { isDocumentKind } from "./kinds";
 import { checkFile, fileExtension, FILE_TYPES, MAX_FILE_BYTES, type FileCheck, type FileType, type StoredExtension } from "./file-check";
 import { parseDocumentPath } from "./paths";
+import { parseRoomFilePath } from "./room-file-paths";
 import type { LoadDocumentKind, LoadDocumentMime } from "@/types/database";
 
 /** The longest file name a document keeps (load_documents.original_name). */
@@ -40,6 +41,19 @@ export function typeOfName(name: string): FileType | null {
 export function planUpload(input: { kind: unknown; name: unknown; size: unknown }): UploadPlan {
   if (input.kind === null || input.kind === undefined || input.kind === "") return { ok: false, field: "kind", code: "required" };
   if (!isDocumentKind(input.kind)) return { ok: false, field: "kind", code: "invalid_choice" };
+  const file = planFile(input);
+  return file.ok ? { ...file, kind: input.kind } : file;
+}
+
+export type FilePlan = { ok: true; name: string; size: number; ext: StoredExtension; mime: LoadDocumentMime } | { ok: false; field: "file"; code: string };
+
+/**
+ * The file half of planUpload, for uploads with their own kind check (room
+ * files): name 1..255 characters, size 1 byte .. 25 MB, the name's extension
+ * one of the five types. Codes: required, file_name_too_long, invalid_input,
+ * file_empty, file_too_large, file_type_not_allowed.
+ */
+export function planFile(input: { name: unknown; size: unknown }): FilePlan {
   const name = typeof input.name === "string" ? input.name.trim() : "";
   if (name === "") return { ok: false, field: "file", code: "required" };
   if (name.length > MAX_NAME_LENGTH) return { ok: false, field: "file", code: "file_name_too_long" };
@@ -49,7 +63,7 @@ export function planUpload(input: { kind: unknown; name: unknown; size: unknown 
   if (size > MAX_FILE_BYTES) return { ok: false, field: "file", code: "file_too_large" };
   const type = typeOfName(name);
   if (!type) return { ok: false, field: "file", code: "file_type_not_allowed" };
-  return { ok: true, kind: input.kind, name, size, ext: FILE_TYPES[type].ext, mime: FILE_TYPES[type].mime };
+  return { ok: true, name, size, ext: FILE_TYPES[type].ext, mime: FILE_TYPES[type].mime };
 }
 
 /**
@@ -61,7 +75,7 @@ export function planUpload(input: { kind: unknown; name: unknown; size: unknown 
 export function judgeStoredObject(input: { name: string; path: string; size: number; contentType: string | null; head: Uint8Array }): FileCheck {
   const checked = checkFile({ name: input.name, size: input.size, head: input.head });
   if (!checked.ok) return checked;
-  const parts = parseDocumentPath(input.path);
+  const parts = parseDocumentPath(input.path) ?? parseRoomFilePath(input.path);
   if (!parts) return { ok: false, code: "invalid_input" };
   const recorded = (input.contentType ?? "").split(";")[0].trim().toLowerCase();
   if (parts.ext !== checked.ext || recorded !== checked.mime) return { ok: false, code: "file_type_mismatch" };

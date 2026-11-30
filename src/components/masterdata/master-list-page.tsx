@@ -42,6 +42,8 @@ export interface FormCtx {
   organizationId: string;
   closeHref: string;
   today: string;
+  /** The page's parameters: a new record's prefill from the URL (Places: placePrefill). */
+  searchParams?: SearchParams;
 }
 
 const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
@@ -111,7 +113,7 @@ export async function MasterListPage<Row extends { id: string }>(p: {
 
   const editId = first(p.searchParams.edit);
   const mode = !canEdit ? null : first(p.searchParams.new) === "1" ? ({ kind: "new" } as const) : isUuid(editId) ? ({ kind: "edit", id: editId } as const) : null;
-  const form = mode ? await p.renderForm(mode, { organizationId, closeHref: href({ new: null, edit: null }), today }) : null;
+  const form = mode ? await p.renderForm(mode, { organizationId, closeHref: href({ new: null, edit: null }), today, searchParams: p.searchParams }) : null;
 
   return (
     <>

@@ -61,3 +61,12 @@ describe("isTableKey", () => {
     expect(isTableKey("x;drop")).toBe(false);
   });
 });
+
+describe("a pinned column", () => {
+  it("stays first whatever the saved order says", () => {
+    const list = [col("truck", { pinned: true, hideable: false }), col("driver"), col("trailer")];
+    const prefs = { order: ["driver", "trailer", "truck"], hidden: [], widths: {} };
+    expect(keys(orderColumns(list, prefs))).toEqual(["truck", "driver", "trailer"]);
+    expect(keys(applyColumnPrefs(list, prefs))).toEqual(["truck", "driver", "trailer"]);
+  });
+});

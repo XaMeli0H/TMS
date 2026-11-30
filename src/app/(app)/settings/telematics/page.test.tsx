@@ -1,7 +1,7 @@
 // Polish A, item 2: the Trucks section's error boundary is keyed by the
 // connection's version (its updated_at), so a save or a sync that re-renders
 // the page gives a failed section a fresh try. Its props carry no secret.
-import { isValidElement, type ReactElement, type ReactNode } from "react";
+import { isValidElement, Suspense, type ReactElement, type ReactNode } from "react";
 import type { TelematicsConnection } from "@/types/database";
 
 vi.mock("@/lib/auth/guards", () => ({ requireModule: vi.fn(async () => ({ organization: { id: "org-1" }, timezone: "America/Chicago", displayTimezone: "America/Chicago" })) }));
@@ -12,9 +12,13 @@ vi.mock("@/components/telematics/connection-form", () => ({ ConnectionForm: () =
 vi.mock("@/components/telematics/test-result", () => ({ TestResult: () => null }));
 vi.mock("@/components/telematics/sync-status", () => ({ SyncStatus: () => null }));
 vi.mock("@/components/telematics/trucks-section", () => ({ TrucksSection: () => null }));
+vi.mock("@/components/telematics/trailers-section", () => ({ TrailersSection: () => null }));
 
+import { DetailSection } from "@/components/masterdata/detail-blocks";
 import { AddedTrucksNotice } from "@/components/telematics/fleet-import";
+import { TrailersBoundary } from "@/components/telematics/trailers-boundary";
 import { TrucksBoundary } from "@/components/telematics/trucks-boundary";
+import { TrailersSection } from "@/components/telematics/trailers-section";
 import { TrucksSection } from "@/components/telematics/trucks-section";
 import { getTelematicsSettings } from "@/lib/telematics/queries";
 import TelematicsPage from "./page";
@@ -101,5 +105,48 @@ describe("TelematicsPage: add trucks from the provider", () => {
     expect(await section()).toMatchObject({ canEdit: true, canAddTrucks: false });
     access.denied = ["admin:edit"];
     expect(await section()).toMatchObject({ canEdit: false, canAddTrucks: false });
+  });
+});
+
+/** The elements from the tree's root down to the first element of `type`, both included; null without one. */
+function pathTo(node: ReactNode, type: unknown, above: ReactElement[] = []): ReactElement[] | null {
+  if (Array.isArray(node)) {
+    for (const n of node) {
+      const p = pathTo(n, type, above);
+      if (p) return p;
+    }
+    return null;
+  }
+  if (!isValidElement(node)) return null;
+  const here = [...above, node];
+  if (node.type === type) return here;
+  return pathTo((node.props as { children?: ReactNode }).children, type, here);
+}
+
+/** The titles of the page's sections, in page order. */
+function sectionTitles(node: ReactNode): string[] {
+  if (Array.isArray(node)) return node.flatMap(sectionTitles);
+  if (!isValidElement(node)) return [];
+  const props = node.props as { title?: string; children?: ReactNode };
+  return [...(node.type === DetailSection ? [String(props.title)] : []), ...sectionTitles(props.children)];
+}
+
+describe("TelematicsPage: the Trailers block", () => {
+  it("comes right after the Trucks block, for the session's room, in a boundary and a Suspense of its own", async () => {
+    vi.mocked(getTelematicsSettings).mockResolvedValueOnce({ connection: connection("2026-11-14T10:00:00Z"), hasToken: true });
+    const tree = await TelematicsPage();
+    expect(sectionTitles(tree)).toEqual(["Connection", "Test", "Status", "Trucks", "Trailers"]);
+    const trailers = pathTo(tree, TrailersSection);
+    const trucks = pathTo(tree, TrucksSection);
+    if (!trailers || !trucks) throw new Error("a section is missing");
+    const blockOf = (path: ReactElement[]) => ([...path].reverse().find((e) => e.type === DetailSection)?.props as { title: string } | undefined)?.title;
+    expect(blockOf(trucks)).toBe("Trucks");
+    expect(blockOf(trailers)).toBe("Trailers");
+    // Its own boundary (the trailer list's sentence), keyed like the trucks' one, then its own Suspense; the trucks' boundary is not around it.
+    expect(trailers.slice(-3).map((e) => e.type)).toEqual([TrailersBoundary, Suspense, TrailersSection]);
+    expect(trailers.at(-3)!.key).toBe("trailers-2026-11-14T10:00:00Z");
+    expect(trailers.map((e) => e.type)).not.toContain(TrucksBoundary);
+    expect(trucks.map((e) => e.type)).not.toContain(TrailersBoundary);
+    expect(trailers.at(-1)!.props).toMatchObject({ organizationId: "org-1", enabled: true, canEdit: true });
   });
 });

@@ -43,6 +43,7 @@ const PLAN: ListPlan = {
   in: [],
   isNull: [],
   or: null,
+  anyOf: [],
   range: [],
   order: [
     { column: "name", ascending: true },

@@ -27,7 +27,7 @@ export type DocumentErrorCode = (typeof DOCUMENT_ERROR_CODES)[number];
 const RAISED: ReadonlySet<string> = new Set(DOCUMENT_ERROR_CODES);
 
 /** Unique keys whose violation means "already there": a reused object path, a second live link, a reused token hash. */
-const CONFLICT_KEYS = ["load_documents_file_path_key", "load_upload_links_one_live_key", "load_upload_links_token_hash_key"];
+const CONFLICT_KEYS = ["load_documents_file_path_key", "room_files_file_path_key", "load_upload_links_one_live_key", "load_upload_links_token_hash_key"];
 
 export function documentErrorCode(err: { code?: string; message: string }): DocumentErrorCode | null {
   switch (err.code) {

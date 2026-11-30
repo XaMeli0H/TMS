@@ -18,6 +18,7 @@ const lib = vi.hoisted(() => {
     markers: [] as { el: HTMLElement; lngLat: [number, number] | null; removed: boolean }[],
     jumps: [] as unknown[],
     fits: [] as unknown[],
+    zoom: 5,
   };
   class FakeMap {
     handlers: Record<string, ((e?: unknown) => void)[]> = {};
@@ -53,20 +54,32 @@ const lib = vi.hoisted(() => {
       state.removed++;
       state.alive--;
     }
-    getSource() {
-      return undefined;
+    sources = new Map<string, { spec: unknown; data: unknown; sets: number }>();
+    layers: { layer: { id: string }; beforeId?: string }[] = [];
+    paints: { id: string; prop: string; value: unknown }[] = [];
+    getSource(id: string) {
+      const s = this.sources.get(id);
+      return s && { setData: (d: unknown) => ((s.data = d), (s.sets += 1)) };
     }
-    getLayer() {
-      return undefined;
+    getLayer(id: string) {
+      return this.layers.find((l) => l.layer.id === id)?.layer;
     }
-    addSource() {
+    addSource(id: string, spec: { data: unknown }) {
+      if (this.sources.has(id)) throw new Error(`Source "${id}" already exists.`);
+      this.sources.set(id, { spec, data: spec.data, sets: 0 });
       return this;
     }
-    addLayer() {
+    addLayer(layer: { id: string }, beforeId?: string) {
+      if (this.layers.some((l) => l.layer.id === layer.id)) throw new Error(`Layer "${layer.id}" already exists.`);
+      this.layers.push({ layer, beforeId });
       return this;
     }
-    setPaintProperty() {
+    setPaintProperty(id: string, prop: string, value: unknown) {
+      this.paints.push({ id, prop, value });
       return this;
+    }
+    getZoom() {
+      return state.zoom;
     }
     isStyleLoaded() {
       return false;
@@ -86,6 +99,8 @@ const lib = vi.hoisted(() => {
     }
     setStyle(url: string) {
       state.styles.push(url);
+      this.sources.clear();
+      this.layers = [];
       return this;
     }
   }
@@ -104,6 +119,9 @@ const lib = vi.hoisted(() => {
     addTo(map: FakeMap) {
       map.container.appendChild(this.rec.el);
       return this;
+    }
+    getElement() {
+      return this.rec.el;
     }
     remove() {
       this.rec.removed = true;
@@ -128,6 +146,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 
 import { LIVE_REFRESH_EVENT } from "./events";
 import { collapseAttribution, LiveMap } from "./live-map";
+import type { MapZone } from "@/lib/zones/model";
 
 const marker = (n: number, o: Partial<MapMarker> = {}): MapMarker => ({
   truckId: `T${n}`,
@@ -159,6 +178,8 @@ beforeEach(() => {
   lib.state.alive = 0;
   lib.state.maxAlive = 0;
   lib.state.styles.length = 0;
+  lib.state.zoom = 5;
+  for (const k of ["yard", "shop", "restricted"]) document.documentElement.style.removeProperty(`--zone-${k}`);
   document.documentElement.removeAttribute("data-theme");
   lib.state.maps.length = 0;
   lib.state.markers.length = 0;
@@ -222,8 +243,13 @@ describe("LiveMap", () => {
       expect(m.el).toHaveClass("maplibregl-marker", "maplibregl-marker-anchor-center", "bg-d-bad");
       expect(m.el).not.toHaveClass("bg-d-ok");
       // The chosen one is raised and not dimmed (QA ops); the others stay dimmed while stale.
-      if (m.el.getAttribute("aria-pressed") === "true") expect(m.el).toHaveClass("z-20", "ring-selbar");
-      else expect(m.el).toHaveClass("opacity-60");
+      if (m.el.getAttribute("aria-pressed") === "true") {
+        expect(m.el).toHaveClass("z-20", "ring-selbar");
+        expect(m.el).not.toHaveClass("z-[1]");
+      } else {
+        expect(m.el).toHaveClass("opacity-60", "z-[1]");
+        expect(m.el).not.toHaveClass("z-10");
+      }
     }
   });
 
@@ -285,6 +311,123 @@ describe("LiveMap", () => {
     await waitFor(() => expect(lib.state.created).toBe(1));
     unmount();
     expect(lib.state.removed).toBe(1);
+  });
+});
+
+describe("LiveMap zones", () => {
+  const zone = (n: number, kind: MapZone["kind"] = "yard"): MapZone => ({ id: `Z${n}`, name: `Zone ${n}`, kind, lat: 40 + n, lng: -90 - n, radiusM: 500 });
+  const zones = [zone(1), zone(2, "restricted")];
+  const last = () => lib.state.maps[lib.state.maps.length - 1];
+  const fake = () => last() as unknown as InstanceType<typeof lib.FakeMap>;
+  const labels = () => lib.state.markers.filter((m) => !m.removed && m.el.getAttribute("data-testid") === "zone-label");
+  const data = () => fake().sources.get("zones")?.data as { features: { geometry: { coordinates: unknown[][] }; properties: { kind: string } }[] };
+  async function start(z: MapZone[] | undefined) {
+    const r = render(<LiveMap {...props} zones={z} />);
+    await waitFor(() => expect(lib.state.created).toBe(1));
+    act(() => last().fire("style.load"));
+    return r;
+  }
+
+  it("draws zones as one geojson source and two layers below the route", async () => {
+    document.documentElement.style.setProperty("--zone-yard", "#111111");
+    document.documentElement.style.setProperty("--zone-shop", "#222222");
+    document.documentElement.style.setProperty("--zone-restricted", "#333333");
+    await start(zones);
+    expect(data().features).toHaveLength(2);
+    expect(data().features[0].geometry.coordinates[0]).toHaveLength(65);
+    const ids = fake().layers.map((l) => l.layer.id);
+    expect(ids.indexOf("zones-fill")).toBeLessThan(ids.indexOf("zones-line"));
+    expect(ids.indexOf("zones-line")).toBeLessThan(ids.indexOf("route-travelled"));
+    const paint = (id: string, prop: string) => fake().paints.filter((x) => x.id === id && x.prop === prop).at(-1)?.value;
+    expect(JSON.stringify(paint("zones-fill", "fill-color"))).toContain("#111111");
+    expect(JSON.stringify(paint("zones-fill", "fill-color"))).toContain("#333333");
+    expect(JSON.stringify(paint("zones-line", "line-color"))).toContain("#222222");
+  });
+
+  it("puts a name label at each zone, hidden below zoom 9 and shown from it after zoomend", async () => {
+    await start(zones);
+    expect(labels()).toHaveLength(2);
+    expect(labels().map((l) => l.el.textContent)).toEqual(["Zone 1", "Zone 2"]);
+    expect(labels()[0].lngLat?.[1]).toBeGreaterThan(41);
+    for (const l of labels()) expect(l.el.style.display).toBe("none");
+    lib.state.zoom = 9;
+    act(() => last().fire("zoomend"));
+    for (const l of labels()) expect(l.el.style.display).toBe("");
+    lib.state.zoom = 8.9;
+    act(() => last().fire("zoomend"));
+    for (const l of labels()) expect(l.el.style.display).toBe("none");
+  });
+
+  it("hides a name that overlaps one shown before it in the zoneAt order, again after a move and a zones change", async () => {
+    // Label boxes on screen by zone id (jsdom lays nothing out): 60 by 14 px from (left, top).
+    const at: Record<string, [number, number]> = { Z1: [0, 0], Z2: [30, 0] };
+    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const [left, top] = at[this.getAttribute("data-zone-id") ?? ""] ?? [0, 0];
+      const [w, h] = at[this.getAttribute("data-zone-id") ?? ""] ? [60, 14] : [0, 0];
+      return { left, top, right: left + w, bottom: top + h, x: left, y: top, width: w, height: h, toJSON: () => ({}) } as DOMRect;
+    });
+    try {
+      lib.state.zoom = 9;
+      const { rerender } = await start(zones);
+      const shown = () => labels().filter((l) => l.el.style.display !== "none").map((l) => l.el.textContent);
+      // Zone 2 is restricted, so it comes first and keeps its name; Zone 1's name under it is hidden.
+      expect(shown()).toEqual(["Zone 2"]);
+      // Apart after a move: both show.
+      at.Z1 = [0, 100];
+      act(() => last().fire("moveend"));
+      expect(shown()).toEqual(["Zone 1", "Zone 2"]);
+      // A new, smaller zone over Zone 1's name comes before it (the smaller radius first).
+      at.Z3 = [20, 105];
+      rerender(<LiveMap {...props} zones={[...zones, { ...zone(3), radiusM: 200 }]} />);
+      await waitFor(() => expect(labels()).toHaveLength(3));
+      expect(shown()).toEqual(["Zone 2", "Zone 3"]);
+      // Zoomed out, none.
+      lib.state.zoom = 8.9;
+      act(() => last().fire("zoomend"));
+      expect(shown()).toEqual([]);
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it("replaces the data for a new zones prop without a second source", async () => {
+    const { rerender } = await start(zones);
+    rerender(<LiveMap {...props} zones={[zone(3, "shop")]} />);
+    await waitFor(() => expect(data().features).toHaveLength(1));
+    expect(fake().sources.get("zones")?.sets).toBe(1);
+    expect(labels().map((l) => l.el.textContent)).toEqual(["Zone 3"]);
+  });
+
+  it("a new array with the same content sends no data and makes no new labels", async () => {
+    const { rerender } = await start(zones);
+    const before = lib.state.markers.length;
+    rerender(<LiveMap {...props} zones={zones.map((z) => ({ ...z }))} />);
+    await act(async () => {});
+    expect(fake().sources.get("zones")?.sets).toBe(0);
+    expect(lib.state.markers).toHaveLength(before);
+    rerender(<LiveMap {...props} zones={[{ ...zones[0], name: "Renamed" }, zones[1]]} />);
+    await waitFor(() => expect(labels().map((l) => l.el.textContent)).toEqual(["Renamed", "Zone 2"]));
+    expect(fake().sources.get("zones")?.sets).toBe(1);
+  });
+
+  it("re-colours zones on a theme change", async () => {
+    await start(zones);
+    act(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await waitFor(() => expect(lib.state.styles).toHaveLength(1));
+    expect(fake().getLayer("zones-fill")).toBeUndefined();
+    document.documentElement.style.setProperty("--zone-yard", "#abcdef");
+    document.documentElement.style.setProperty("--zone-shop", "#222222");
+    document.documentElement.style.setProperty("--zone-restricted", "#333333");
+    act(() => last().fire("style.load"));
+    expect(fake().getLayer("zones-fill")).toBeDefined();
+    expect(data().features).toHaveLength(2);
+    expect(JSON.stringify(fake().paints.filter((x) => x.id === "zones-fill").at(-1)?.value)).toContain("#abcdef");
+  });
+
+  it("draws an empty source and no labels without zones", async () => {
+    await start(undefined);
+    expect(data().features).toHaveLength(0);
+    expect(labels()).toHaveLength(0);
   });
 });
 

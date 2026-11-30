@@ -1,13 +1,13 @@
-import { expiryAlert, ExpiryValue } from "@/components/masterdata/expiry-value";
+import { expiryAlert, ExpiryValue, NO_EXPIRY_TEXT } from "@/components/masterdata/expiry-value";
 import { StatusLabel, statusText } from "@/components/masterdata/status-label";
 import { formatMiles } from "@/lib/format/distance";
 import type { ColumnDef } from "@/lib/grid/types";
 import { UNIT_COLUMN_WIDTH } from "@/lib/grid/unit-column";
 import type { ListContext } from "@/lib/masterdata/list";
-import { OWNERSHIP_OPTIONS, TRUCK_STATUSES } from "@/lib/trucks/model";
-import type { Truck } from "@/types/database";
+import { ownershipText, TRUCK_STATUSES } from "@/lib/trucks/model";
+import type { TruckListRow as Truck } from "@/types/database";
 
-const ownershipText = (v: string) => OWNERSHIP_OPTIONS.find((o) => o.value === v)?.label ?? v;
+const ownText = (t: Truck) => ownershipText(t.ownership, t.ownership_option?.label);
 const plateText = (t: Truck) => [t.plate_number, t.plate_state].filter(Boolean).join(" ");
 
 /** Columns of /trucks and its export; column keys that are sortable match TRUCK_LIST.sort. */
@@ -35,8 +35,10 @@ export function truckColumns({ today }: ListContext): ColumnDef<Truck>[] {
     { key: "model", header: "Model", width: 120, phone: "hidden", cell: (t) => t.model ?? "", csv: (t) => t.model ?? "" },
     { key: "vin", header: "VIN", width: 170, defaultHidden: true, cell: (t) => t.vin ?? "", csv: (t) => t.vin ?? "" },
     { key: "plate", header: "Plate", width: 110, phone: "secondary", phoneCell: (t) => plateText(t) || null, cell: (t) => plateText(t), csv: plateText },
-    { key: "ownership", header: "Ownership", width: 130, cell: (t) => ownershipText(t.ownership), csv: (t) => ownershipText(t.ownership) },
+    { key: "ownership", header: "Ownership", width: 130, cell: ownText, csv: ownText },
     { key: "vendor", header: "Vendor", width: 140, defaultHidden: true, cell: (t) => t.vendor ?? "", csv: (t) => t.vendor ?? "" },
+    { key: "eld_mac", header: "ELD MAC address", width: 160, defaultHidden: true, phone: "hidden", cell: (t) => <span className="num">{t.eld_mac_address ?? ""}</span>, csv: (t) => t.eld_mac_address ?? "" },
+    { key: "toll_device", header: "Toll device", width: 130, defaultHidden: true, phone: "hidden", cell: (t) => t.toll_device_number ?? "", csv: (t) => t.toll_device_number ?? "" },
     {
       key: "odometer",
       header: "Odometer",
@@ -61,8 +63,8 @@ export function truckColumns({ today }: ListContext): ColumnDef<Truck>[] {
       sortable: true,
       phone: "tertiary",
       phoneCell: (t) => expiryAlert("Registration", t.registration_expires_on, today),
-      cell: (t) => <ExpiryValue date={t.registration_expires_on} today={today} />,
-      csv: (t) => t.registration_expires_on ?? "",
+      cell: (t) => <ExpiryValue date={t.registration_expires_on} today={today} noExpiry={t.registration_no_expiry} />,
+      csv: (t) => t.registration_expires_on ?? (t.registration_no_expiry ? NO_EXPIRY_TEXT : ""),
     },
   ];
 }

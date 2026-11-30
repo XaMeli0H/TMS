@@ -28,6 +28,16 @@ function publicResult(r: RoomSyncResult): RoomSyncResult {
     const c = r.rejectedClocks;
     out.rejectedClocks = { future: c.future, invalid: c.invalid, unmatched: c.unmatched, ambiguous: c.ambiguous };
   }
+  if (r.vitals !== undefined) out.vitals = r.vitals;
+  if (r.vitalsSkipped !== undefined) out.vitalsSkipped = r.vitalsSkipped;
+  if (r.rejectedVitals) out.rejectedVitals = { future: r.rejectedVitals.future, invalid: r.rejectedVitals.invalid, unmatched: r.rejectedVitals.unmatched };
+  if (r.trailers !== undefined) out.trailers = r.trailers;
+  if (r.trailersSkipped !== undefined) out.trailersSkipped = r.trailersSkipped;
+  if (r.trailersDropped !== undefined) out.trailersDropped = r.trailersDropped;
+  if (r.rejectedTrailers) out.rejectedTrailers = { future: r.rejectedTrailers.future, invalid: r.rejectedTrailers.invalid, unmatched: r.rejectedTrailers.unmatched };
+  if (r.stills !== undefined) out.stills = r.stills;
+  if (r.stillsSkipped !== undefined) out.stillsSkipped = r.stillsSkipped;
+  if (r.rejectedStills) out.rejectedStills = { future: r.rejectedStills.future, invalid: r.rejectedStills.invalid, unmatched: r.rejectedStills.unmatched, expired: r.rejectedStills.expired };
   if (r.autoImport) {
     const a = r.autoImport;
     out.autoImport = { added: a.added, skipped: a.skipped, plates: a.plates, ...(a.code ? { code: a.code } : {}) };

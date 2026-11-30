@@ -4,7 +4,8 @@
 import type { StatusTone } from "@/components/ui/status-dot";
 import { zonedTimeToUtc } from "@/lib/format/datetime";
 import { lastPage } from "@/lib/grid/query";
-import { searchOr } from "@/lib/grid/search";
+import { likeContains, quotePostgrest, sanitizeSearch, searchOr } from "@/lib/grid/search";
+import { isUuid } from "@/lib/shell/choices";
 import { filterSchemas, gridHref } from "@/lib/grid/url-state";
 import type { ColumnDef, FilterDef, GridSchema, GridState } from "@/lib/grid/types";
 
@@ -27,6 +28,12 @@ export interface ListSpec {
   defaultTab: string;
   /** Text columns the search box looks in (ILIKE). */
   search: string[];
+  /**
+   * More texts to look for in one column, made from the query (0032: an ELD
+   * MAC address typed without separators is also looked for in its stored
+   * form, "001a2b" as "00:1A:2B"). Each is searched literally, like the query.
+   */
+  searchAlso?: Record<string, (query: string) => string[]>;
   /** What the search box says while empty, short ("Search loads"); "Search" without one. */
   searchPlaceholder?: string;
   /** What it searches and that Enter runs it: the box's accessible name and tooltip. */
@@ -38,8 +45,11 @@ export interface ListSpec {
    * Filter key → column. An enum filter's values come from the screen's
    * FilterDef[]; a date filter (FilterDef type "date") becomes a half-open
    * range of instants covering whole days in the room's zone (planList's `tz`).
+   * `optionColumn` (0032, fleet lists): the filter's uuid values are the
+   * room's own names, kept in that column; the other values are presets of
+   * `column`. Both kinds picked together match either.
    */
-  filters: Record<string, { column: string }>;
+  filters: Record<string, { column: string; optionColumn?: string }>;
 }
 
 export interface ListPlan {
@@ -50,6 +60,8 @@ export interface ListPlan {
   in: [string, string[]][];
   isNull: string[];
   or: string | null;
+  /** Further or() expressions, each one ANDed with the rest (a filter of presets and the room's own names); [] when none. */
+  anyOf: string[];
   /** Date filters: `column >= gte` and `column < lt` (either side may be absent); [] when none. */
   range: [string, { gte?: string; lt?: string }][];
   order: { column: string; ascending: boolean }[];
@@ -123,9 +135,17 @@ export function planList(spec: ListSpec, state: GridState, opts: { tz?: string }
   const tab = (state.tab !== null && Object.hasOwn(spec.tabs, state.tab) ? spec.tabs[state.tab] : undefined) ?? spec.tabs[spec.defaultTab];
   const inList: [string, string[]][] = Object.entries(tab.in ?? {}).map(([c, v]) => [c, [...v]]);
   const range: ListPlan["range"] = [];
+  const anyOf: string[] = [];
   for (const [key, f] of Object.entries(spec.filters)) {
     const values = Object.hasOwn(state.filters.enums, key) ? state.filters.enums[key] : undefined;
-    if (values?.length) inList.push([f.column, [...values]]);
+    if (values?.length && f.optionColumn) {
+      // Listed values only (parseGridState): presets and option uuids, safe inside the expression.
+      const ids = values.filter((v) => isUuid(v));
+      const presets = values.filter((v) => !isUuid(v));
+      if (ids.length === 0) inList.push([f.column, presets]);
+      else if (presets.length === 0) inList.push([f.optionColumn, ids]);
+      else anyOf.push(`${f.column}.in.(${presets.join(",")}),${f.optionColumn}.in.(${ids.join(",")})`);
+    } else if (values?.length) inList.push([f.column, [...values]]);
     const dates = Object.hasOwn(state.filters.dates, key) ? state.filters.dates[key] : undefined;
     if (dates && (dates.from !== null || dates.to !== null)) {
       if (!opts.tz) throw new RangeError(`planList: date filter "${key}" needs the room's time zone`);
@@ -145,10 +165,20 @@ export function planList(spec: ListSpec, state: GridState, opts: { tz?: string }
     eq: Object.entries(tab.eq ?? {}),
     in: inList,
     isNull: [...(tab.isNull ?? [])],
-    or: searchOr(state.q, spec.search),
+    or: searchWithAlso(spec, state.q),
+    anyOf,
     range,
     order,
   };
+}
+
+/** The search's or() over the list's columns, with the extra texts of `searchAlso`; null without a search. */
+function searchWithAlso(spec: ListSpec, q: string): string | null {
+  const base = searchOr(q, spec.search);
+  if (base === null || !spec.searchAlso) return base;
+  const s = sanitizeSearch(q);
+  const extra = Object.entries(spec.searchAlso).flatMap(([column, texts]) => texts(s).map((t) => `${column}.ilike.${quotePostgrest(likeContains(t))}`));
+  return [base, ...extra].join(",");
 }
 
 /** The page to show for `requested` when the list has `total` rows: a page past the end becomes the last page (page 1 when empty). */

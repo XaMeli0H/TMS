@@ -1,4 +1,5 @@
 import { TRUCK_FIELDS } from "@/lib/trucks/model";
+import { TRAILER_FIELDS } from "@/lib/trailers/model";
 import { changeLines, feedActor, feedLines, feedLink, feedSource, LOAD_AUDIT_FIELDS, type RefNames, refKeys } from "./feed";
 
 const RAW = /\b[a-z]+_[a-z_]+\b/; // a column name such as dispatcher_member_id
@@ -124,6 +125,11 @@ describe("feedLines", () => {
     expect(feedLines({ action: "close", payload: { note: "Claim paid." } })).toEqual(["Closed", "Note: Claim paid."]);
     expect(feedLines({ action: "close", payload: {} })).toEqual(["Closed"]);
     expect(feedLines({ action: "reopen", payload: {} })).toEqual(["Reopened"]);
+  });
+
+  it("an accident's status change names both statuses, an unknown one as unknown", () => {
+    expect(feedLines({ action: "status", payload: { from: "open", to: "waiting_insurance" } })).toEqual(["Changed status from Open to Waiting on insurance"]);
+    expect(feedLines({ action: "status", payload: { from: "weird", to: "in_repair" } })).toEqual(["Changed status from unknown to In repair"]);
   });
 
   it("humanises an unknown action", () => {
@@ -320,5 +326,72 @@ describe("where a change came from (FL-3)", () => {
     expect(feedLink({ source: "import", import_run_id: "../x" })).toBeNull();
     expect(feedLink({ source: "auto_import", import_run_id: RUN })).toBeNull();
     expect(feedLink(null)).toBeNull();
+  });
+});
+
+// ── Fleet feedback (0032): a unit's own type or ownership name is named by its label ──
+describe("own fleet names in a unit's changes (0032)", () => {
+  const A = "0b3d3c1e-6e2a-4f4b-9c1d-2a1b3c4d5e6f";
+  const B = "7a1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+  const names: RefNames = new Map([
+    [`fleet_option:${A}`, "Lease to own"],
+    [`fleet_option:${B}`, "Rent to own"],
+  ]);
+
+  it("a preset to an own name and back: one line with both names, never 'custom' or the id", () => {
+    expect(changeLines({ ownership: { from: "owned", to: "custom" }, ownership_option_id: { from: null, to: A } }, TRUCK_FIELDS, names)).toEqual([
+      "Changed ownership from Owned to Lease to own",
+    ]);
+    expect(changeLines({ ownership: { from: "custom", to: "financed" }, ownership_option_id: { from: A, to: null } }, TRUCK_FIELDS, names)).toEqual([
+      "Changed ownership from Lease to own to Financed",
+    ]);
+  });
+
+  it("one own name to another is told by the option ids alone", () => {
+    expect(changeLines({ ownership_option_id: { from: A, to: B } }, TRUCK_FIELDS, names)).toEqual(["Changed ownership from Lease to own to Rent to own"]);
+  });
+
+  it("a name the reader cannot resolve is a plain line", () => {
+    expect(changeLines({ ownership: { from: "owned", to: "custom" }, ownership_option_id: { from: null, to: A } }, TRUCK_FIELDS)).toEqual(["Changed ownership"]);
+  });
+
+  it("the option ids are references the feed resolves", () => {
+    expect(refKeys("update", { changes: { ownership_option_id: { from: A, to: B } } }, TRUCK_FIELDS)).toEqual([`fleet_option:${A}`, `fleet_option:${B}`]);
+  });
+
+  it("the new truck fields are named", () => {
+    expect(changeLines({ registration_no_expiry: { from: false, to: true }, registration_expires_on: { from: "2027-01-01", to: null }, eld_mac_address: { from: null, to: "00:1A:2B:3C:4D:5E" } }, TRUCK_FIELDS)).toEqual([
+      "Changed no expiration date, registration expires, ELD MAC address",
+    ]);
+  });
+});
+
+describe("file events (room files, 0035)", () => {
+  it("names only a listed kind", () => {
+    expect(feedLines({ action: "file_added", payload: { kind: "insurance" } })).toEqual(["Added a file: Insurance"]);
+    expect(feedLines({ action: "file_removed", payload: { kind: "w9" } })).toEqual(["Removed a file: W-9"]);
+    expect(feedLines({ action: "file_added", payload: { kind: "<script>" } })).toEqual(["Added a file"]);
+    expect(feedLines({ action: "file_removed", payload: { kind: "constructor" } })).toEqual(["Removed a file"]);
+    expect(feedLines({ action: "file_added", payload: null })).toEqual(["Added a file"]);
+  });
+});
+
+// ── Zones (0041): a trailer's home yard is named by the place's name ──
+describe("a trailer's home yard in its changes (0041)", () => {
+  const IL = "0b3d3c1e-6e2a-4f4b-9c1d-2a1b3c4d5e6f";
+  const FL = "7a1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+  const names: RefNames = new Map([
+    [`place:${IL}`, "Demo Carrier Yard"],
+    [`place:${FL}`, "Yard FL"],
+  ]);
+
+  it("names the yard on each side, or none", () => {
+    expect(feedLines({ action: "update", payload: { changes: { home_place_id: { from: IL, to: FL } } } }, TRAILER_FIELDS, names)).toEqual(["Changed home yard from Demo Carrier Yard to Yard FL"]);
+    expect(changeLines({ home_place_id: { from: null, to: FL } }, TRAILER_FIELDS, names)).toEqual(["Changed home yard from none to Yard FL"]);
+  });
+
+  it("the yard ids are place references; a yard the reader cannot read is a plain line", () => {
+    expect(refKeys("update", { changes: { home_place_id: { from: IL, to: FL } } }, TRAILER_FIELDS)).toEqual([`place:${IL}`, `place:${FL}`]);
+    expect(changeLines({ home_place_id: { from: IL, to: FL } }, TRAILER_FIELDS)).toEqual(["Changed home yard"]);
   });
 });

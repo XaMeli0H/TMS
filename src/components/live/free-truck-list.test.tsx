@@ -22,7 +22,7 @@ afterAll(() => {
 });
 
 type Item = Parameters<typeof TruckList>[0]["trucks"][number];
-const item = (o: Partial<Item> & Pick<Item, "truckId" | "unit">): Item => ({ plate: null, driverName: null, location: null, locatedAt: null, state: "offline", place: null, ago: null, ...o });
+const item = (o: Partial<Item> & Pick<Item, "truckId" | "unit">): Item => ({ plate: null, driverName: null, location: null, locatedAt: null, state: "offline", place: null, ago: null, lat: null, lng: null, ...o });
 
 const TRUCKS: Item[] = [
   item({ truckId: "T1", unit: "1041", driverName: "Marcus Hill", location: "1200 W Jefferson St, Joliet, IL, 60431", place: "Joliet, IL", locatedAt: "2026-11-16T14:58:00Z", ago: "2 min ago", state: "moving" }),
@@ -135,6 +135,18 @@ describe("the list helpers", () => {
     expect(filterTrucks(MIXED, "nobody")).toEqual([]);
   });
 
+  it("filterTrucks: the name of the zone a truck stands in (the one its row shows), case-insensitive", () => {
+    // 1052 has no fix: its row says "No position yet", so a zone given for it is not matched.
+    const zoneOf = { T3: { name: "Yard #1", kind: "yard" as const }, T5: { name: "Low bridge", kind: "restricted" as const }, T2: { name: "Yard #1", kind: "yard" as const } };
+    expect(filterTrucks(MIXED, "yard #1", zoneOf).map((t) => t.unit)).toEqual(["1060"]);
+    expect(filterTrucks(MIXED, "  LOW BRIDGE ", zoneOf).map((t) => t.unit)).toEqual(["1103"]);
+    expect(filterTrucks(MIXED, "yard", zoneOf).map((t) => t.unit)).toEqual(["1060"]);
+    // The plate, unit and driver still match beside the zone.
+    expect(filterTrucks(MIXED, "104", zoneOf).map((t) => t.unit)).toEqual(["1041"]);
+    // Without zones (no Places view) the zone names are not searched.
+    expect(filterTrucks(MIXED, "yard #1")).toEqual([]);
+  });
+
   it("groupTrucks: Moving, Stopped, No signal; empty groups left out; input order kept", () => {
     expect(groupTrucks(MIXED).map((g) => [g.label, g.trucks.map((t) => t.unit)])).toEqual([
       ["Moving", ["1041", "1103"]],
@@ -173,7 +185,12 @@ describe("a free truck's marker", () => {
       const cls = markerClass(m, true).split(" ");
       expect(cls).toEqual(expect.arrayContaining(["ring-4", "ring-selbar", "z-20"]));
       expect(cls).not.toContain("opacity-60");
-      expect(markerClass(m, false).split(" ")).not.toContain("z-20");
+      expect(cls).not.toContain("z-[1]");
+      // Every other marker gets the smallest lift: above the zone labels (z-index auto), below MapLibre's control corners (2) and the page's z-10 overlays.
+      const other = markerClass(m, false).split(" ");
+      expect(other).not.toContain("z-20");
+      expect(other).toContain("z-[1]");
+      expect(other.filter((c) => c.startsWith("z-"))).toEqual(["z-[1]"]);
     }
   });
 });
@@ -245,7 +262,67 @@ describe("a truck marker's state, hover and clustering", () => {
     expect(el).toHaveTextContent("12");
     expect(el).toHaveAttribute("aria-label", "12 trucks: zoom in");
     expect(el.className).toContain("rounded-full");
+    // Above the zone labels like the markers, below the map's controls.
+    expect(el.className.split(" ").filter((c) => c.startsWith("z-"))).toEqual(["z-[1]"]);
     el.click();
     expect(zoom).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("TruckList Google Maps link", () => {
+  const withFix = [{ ...TRUCKS[0], lat: 41.5234567, lng: -88.0812347 }, TRUCKS[1]];
+  const hrefs = { T1: "/live?truck=T1", T2: "/live?truck=T2" };
+
+  it("shows an external link under the selected truck with coordinates, outside the row link", () => {
+    render(<TruckList trucks={withFix} hrefFor={hrefs} selectedId="T1" />);
+    const a = screen.getByRole("link", { name: "Open in Google Maps" });
+    expect(a).toHaveAttribute("href", "https://www.google.com/maps/search/?api=1&query=41.523457,-88.081235");
+    expect(a).toHaveAttribute("target", "_blank");
+    expect(a).toHaveAttribute("rel", "noopener noreferrer");
+    expect(a.closest("a[data-free-truck]")).toBeNull();
+    expect(a).not.toHaveAttribute("data-free-truck");
+  });
+  it("is absent for an unselected truck and for a selected truck without coordinates", () => {
+    const { rerender } = render(<TruckList trucks={withFix} hrefFor={hrefs} selectedId={null} />);
+    expect(screen.queryByText("Open in Google Maps")).toBeNull();
+    rerender(<TruckList trucks={withFix} hrefFor={hrefs} selectedId="T2" />);
+    expect(screen.queryByText("Open in Google Maps")).toBeNull();
+  });
+});
+
+describe("TruckList: a truck in a zone", () => {
+  const trucks = [item({ truckId: "T1", unit: "1041", location: "Joliet, IL", place: "Joliet, IL", locatedAt: "2026-11-16T14:55:00Z", ago: "5 min ago", state: "moving" }), item({ truckId: "T2", unit: "1052", location: "Gary, IN", place: "Gary, IN", locatedAt: "2026-11-16T14:58:00Z", ago: "2 min ago", state: "moving" })];
+  const hrefs = { T1: "/a", T2: "/b" };
+
+  it("shows the zone line and the age in place of the place; the title stays the full location", () => {
+    render(<TruckList trucks={trucks} hrefFor={hrefs} selectedId={null} zoneOf={{ T1: { name: "Yard #1", kind: "yard" } }} />);
+    const [a, b] = screen.getAllByRole("link");
+    expect(a).toHaveTextContent("In Yard #1 · 5 min ago");
+    expect(a).not.toHaveTextContent("Joliet, IL");
+    expect(a).toHaveAttribute("title", "Joliet, IL");
+    expect(b).toHaveTextContent("Gary, IN · 2 min ago");
+  });
+
+  it("a restricted zone is in the bad tone", () => {
+    render(<TruckList trucks={trucks} hrefFor={hrefs} selectedId={null} zoneOf={{ T1: { name: "Low bridge", kind: "restricted" } }} />);
+    const [a, b] = screen.getAllByRole("link");
+    expect(a).toHaveTextContent("In restricted zone: Low bridge · 5 min ago");
+    expect(screen.getByText("In restricted zone: Low bridge")).toHaveClass("text-bad");
+    expect(b.querySelector(".text-bad")).toBeNull();
+  });
+
+  it("the search finds the trucks in a zone by its name", () => {
+    render(<TruckList trucks={trucks} hrefFor={hrefs} selectedId={null} zoneOf={{ T1: { name: "Yard #1", kind: "yard" } }} />);
+    const search = screen.getByRole("searchbox", { name: "Search trucks" });
+    const shown = () => screen.queryAllByRole("link").map((a) => a.querySelector(".num")?.textContent);
+    fireEvent.change(search, { target: { value: "YARD #1" } });
+    expect(shown()).toEqual(["1041"]);
+    fireEvent.change(search, { target: { value: "" } });
+    expect(shown()).toEqual(["1041", "1052"]);
+  });
+
+  it("without an age, just the zone line", () => {
+    render(<TruckList trucks={[{ ...trucks[0], ago: null }]} hrefFor={hrefs} selectedId={null} zoneOf={{ T1: { name: "Yard #1", kind: "yard" } }} />);
+    expect(screen.getByRole("link").lastElementChild).toHaveTextContent(/^In Yard #1$/);
   });
 });

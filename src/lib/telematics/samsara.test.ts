@@ -2,6 +2,8 @@
 //   vehicles-page-1/2.json  ← https://developers.samsara.com/reference/listvehicles
 //   stats-feed-*.json       ← https://developers.samsara.com/reference/getvehiclestatsfeed and /docs/vehicle-stats-feed
 //   stats-snapshot.json     ← https://developers.samsara.com/reference/getvehiclestats
+//   stats-snapshot-vitals*.json ← field names of a read-only probe of a real token, 2026-11-29 (fictional values)
+//   trailers.json, trailer-stats-gps.json ← field names of a read-only probe of a real token, 2026-11-29 (fictional values)
 //   hos-clocks.json         ← https://developers.samsara.com/reference/gethosclocks
 //   error.json              ← https://developers.samsara.com/docs/response-codes
 // Errors and 429: https://developers.samsara.com/docs/response-codes, https://developers.samsara.com/docs/rate-limits
@@ -12,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { deadlineIn, SYNC_BUDGET_MS, TELEMATICS_FETCH_TIMEOUT_MS, type Deadline } from "./budget";
 import { createDriver } from "./driver";
 import { TelematicsError } from "./errors";
+import { TelematicsIncomplete } from "./types";
 import { createSamsaraDriver, MAX_FEED_PAGES, MAX_LIST_PAGES, MAX_RETRY_AFTER_SEC } from "./samsara";
 
 const TOKEN = "samsara-secret-TEST-123";
@@ -918,5 +921,359 @@ describe("retryRateLimit: false (the settings screen)", () => {
     const e2 = await caught(d.checkCapabilities());
     expect(e2.kind).toBe("rate_limited");
     expect(calls).toEqual([VEHICLES, VEHICLES]);
+  });
+});
+
+describe("Samsara driver: vitals (fuel and engine state)", () => {
+  const VITALS_FIRST = { fuel: { percent: 72, at: "2026-11-29T15:00:00.000Z" }, engine: { state: "on", at: "2026-11-29T14:41:10.000Z" } };
+
+  it("pages the snapshot with the two types only and reads each part", async () => {
+    const { d, urls } = harness({
+      [SNAPSHOT]: [json(fx("stats-snapshot-vitals")), json(fx("stats-snapshot-vitals-page-2"))],
+    });
+    const vitals = await d.getVitals!();
+    expect(urls()).toHaveLength(2);
+    expect(urls()[0].searchParams.get("types")).toBe("fuelPercents,engineStates");
+    expect(urls()[0].searchParams.has("limit")).toBe(false);
+    expect(urls()[0].searchParams.has("after")).toBe(false);
+    expect(urls()[1].searchParams.get("after")).toBe("vitals-page1-end");
+    expect(vitals).toEqual([
+      { externalId: "281474977075001", ...VITALS_FIRST },
+      // Fuel only; the fractional value stays as sent (sync-plan rounds it).
+      { externalId: "281474977075002", fuel: { percent: 61.6, at: "2026-11-29T15:00:05.000Z" }, engine: null },
+      // Engine "Idle" only, matched without regard to case.
+      { externalId: "281474977075003", fuel: null, engine: { state: "idle", at: "2026-11-29T13:20:00.000Z" } },
+      // An unknown engine value drops the engine part; an item with neither part is not listed.
+      { externalId: "281474977075004", fuel: { percent: 18, at: "2026-11-29T15:00:09.000Z" }, engine: null },
+    ]);
+  });
+
+  it("drops a part without a readable time or value, and an item without an id", async () => {
+    const { d } = harness({
+      [SNAPSHOT]: [
+        json({
+          data: [
+            { id: "a", fuelPercent: { value: 50 }, engineState: { time: "2026-11-29T10:00:00Z", value: "OFF" } },
+            { id: "b", fuelPercent: { time: "not a time", value: 50 }, engineState: { time: "2026-11-29T10:00:00Z", value: 7 } },
+            { id: "c", fuelPercent: { time: "2026-11-29T10:00:00Z", value: "x" } },
+            { fuelPercent: { time: "2026-11-29T10:00:00Z", value: 50 } },
+            { id: 281474977075009, fuelPercent: { time: "2026-11-29T10:00:00Z", value: "40" } },
+            null,
+          ],
+          pagination: { endCursor: "", hasNextPage: false },
+        }),
+      ],
+    });
+    expect(await d.getVitals!()).toEqual([
+      { externalId: "a", fuel: null, engine: { state: "off", at: "2026-11-29T10:00:00.000Z" } },
+      { externalId: "281474977075009", fuel: { percent: 40, at: "2026-11-29T10:00:00.000Z" }, engine: null },
+    ]);
+  });
+
+  it("reads a 401 that names a missing permission as licence, any other 401 as auth, without the body", async () => {
+    const scope = { message: "Token requires Vehicle Statistics read permissions to call this endpoint", requestId: "r1" };
+    const e = await caught(harness({ [SNAPSHOT]: [json(scope, 401)] }).d.getVitals!());
+    expect(e.kind).toBe("licence");
+    expect(e.status).toBe(401);
+    expect(e.message).not.toContain("Vehicle Statistics");
+    expect((await caught(harness({ [SNAPSHOT]: [json({ message: "invalid token" }, 401)] }).d.getVitals!())).kind).toBe("auth");
+    expect((await caught(harness({ [SNAPSHOT]: [json({}, 429)] }).d.getVitals!())).kind).toBe("rate_limited");
+  });
+
+  it("stops on a repeated or empty cursor and at the page cap", async () => {
+    const page = (cursor: string) =>
+      json({
+        data: [{ id: `v-${cursor}`, fuelPercent: { time: "2026-11-29T10:00:00Z", value: 50 } }],
+        pagination: { endCursor: cursor, hasNextPage: true },
+      });
+    const repeated = harness({ [SNAPSHOT]: [page("same")] });
+    await repeated.d.getVitals!();
+    expect(repeated.calls).toHaveLength(2);
+    const empty = harness({ [SNAPSHOT]: [page("")] });
+    await empty.d.getVitals!();
+    expect(empty.calls).toHaveLength(1);
+    let n = 0;
+    const endless = harness({ [SNAPSHOT]: [() => page(`c${n++}`)] });
+    expect(await endless.d.getVitals!()).toHaveLength(MAX_LIST_PAGES);
+    expect(endless.calls).toHaveLength(MAX_LIST_PAGES);
+  });
+
+  it("stops at the deadline", async () => {
+    let n = 0;
+    const { deadline, tick } = steppingDeadline(1_000, 2_000);
+    const h = harness({
+      [SNAPSHOT]: [
+        () =>
+          tick(
+            json({
+              data: [{ id: `v${n}`, fuelPercent: { time: "2026-11-29T10:00:00Z", value: 50 } }],
+              pagination: { endCursor: `c${n++}`, hasNextPage: true },
+            }),
+          )(),
+      ],
+    });
+    expect(await h.d.getVitals!({ deadline })).toHaveLength(1);
+    expect(h.calls).toHaveLength(1);
+    expect(await harness({ [SNAPSHOT]: [json(fx("stats-snapshot-vitals"))] }).d.getVitals!({ deadline: deadlineIn(0) })).toEqual([]);
+  });
+
+  it("sends the token only in the Authorization header", async () => {
+    const { d, calls } = harness({ [SNAPSHOT]: [json(fx("stats-snapshot-vitals-page-2"))] });
+    await d.getVitals!();
+    expect(new Headers(calls[0].init.headers).get("authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(calls[0].url.href).not.toContain(TOKEN);
+  });
+});
+
+describe("Samsara driver: trailers", () => {
+  const TRAILERS = "/fleet/trailers";
+  const TRAILER_STATS = "/beta/fleet/trailers/stats";
+  const gpsItem = (id: string, gps: unknown) => ({ id, name: `Trailer ${id}`, gps });
+  const onePage = (data: unknown[]) => json({ data, pagination: { endCursor: "", hasNextPage: false } });
+  const fix = { time: "2026-11-14T15:00:00Z", latitude: 41.5, longitude: -88.1, speedMilesPerHour: 3 };
+
+  it("lists trailers: id and name, page cap and cursor as for vehicles", async () => {
+    const { d, urls } = harness({ [TRAILERS]: [json({ ...(fx("trailers") as object), pagination: { endCursor: "tr-1", hasNextPage: true } }), onePage([{ id: "x9", name: " " }, { id: "281474977088001", name: "dup" }])] });
+    const list = await d.listTrailers!();
+    expect(urls()[0].pathname).toBe(TRAILERS);
+    expect(urls()[0].searchParams.get("limit")).toBe("512");
+    expect(urls()[1].searchParams.get("after")).toBe("tr-1");
+    expect(list).toEqual([
+      { externalId: "281474977088001", name: "Trailer 27730" },
+      { externalId: "281474977088002", name: "53 Reefer 27845" },
+      { externalId: "281474977088003", name: "Yard spare 9001" },
+      { externalId: "x9", name: "" },
+    ]);
+  });
+
+  it("never returns a partial list: the page cap, a repeated cursor, a cursor-less next page and a missing first page throw TelematicsIncomplete", async () => {
+    let n = 0;
+    const endless = harness({ [TRAILERS]: [() => json({ data: [{ id: `t${n}`, name: "n" }], pagination: { endCursor: `c${n++}`, hasNextPage: true } })] });
+    expect(await caught(endless.d.listTrailers!())).toBeInstanceOf(TelematicsIncomplete);
+    expect(endless.calls).toHaveLength(MAX_LIST_PAGES);
+    const same = harness({ [TRAILERS]: [json({ data: [{ id: "a", name: "n" }], pagination: { endCursor: "same", hasNextPage: true } })] });
+    expect(await caught(same.d.listTrailers!())).toBeInstanceOf(TelematicsIncomplete);
+    const noCursor = harness({ [TRAILERS]: [json({ data: [{ id: "a", name: "n" }], pagination: { endCursor: "", hasNextPage: true } })] });
+    expect(await caught(noCursor.d.listTrailers!())).toBeInstanceOf(TelematicsIncomplete);
+    const e = await caught(harness({ [TRAILERS]: [json(fx("trailers"))] }).d.listTrailers!({ deadline: deadlineIn(0) }));
+    expect(e).toBeInstanceOf(TelematicsIncomplete);
+    expect(e.kind).toBe("unavailable");
+  });
+
+  it("a deadline that cuts a later page or its request is incomplete, not a short list", async () => {
+    const { deadline, tick } = steppingDeadline(1_000, 2_000);
+    const h = harness({ [TRAILERS]: [() => tick(json({ data: [{ id: "a", name: "n" }], pagination: { endCursor: "c1", hasNextPage: true } }))()] });
+    expect(await caught(h.d.listTrailers!({ deadline }))).toBeInstanceOf(TelematicsIncomplete);
+    const s = steppingDeadline(1_000, 2_000);
+    const p = harness({ [TRAILER_STATS]: [() => s.tick(json({ data: [gpsItem("a", fix)], pagination: { endCursor: "c1", hasNextPage: true } }))()] });
+    expect(await caught(p.d.getTrailerPositions!({ deadline: s.deadline }))).toBeInstanceOf(TelematicsIncomplete);
+  });
+
+  it("reads gps sent as an array of fixes as its latest usable one", async () => {
+    const { d } = harness({
+      [TRAILER_STATS]: [
+        onePage([
+          gpsItem("arr", [{ ...fix, time: "2026-11-14T14:00:00Z", latitude: 40 }, { ...fix, time: "2026-11-14T14:30:00Z", latitude: 41 }, { ...fix, time: "2026-11-14T14:45:00Z", latitude: 0, longitude: 0 }]),
+          gpsItem("empty", []),
+        ]),
+      ],
+    });
+    expect(await d.getTrailerPositions!()).toEqual([expect.objectContaining({ externalId: "arr", lat: 41, locatedAt: "2026-11-14T14:30:00.000Z" })]);
+  });
+
+  it("reads trailer positions from the beta stats snapshot, paging with after", async () => {
+    const { d, urls, calls } = harness({
+      [TRAILER_STATS]: [json(fx("trailer-stats-gps")), onePage([gpsItem("t3", { ...fix, reverseGeo: { formattedLocation: " Gary, IN " } })])],
+    });
+    const got = await d.getTrailerPositions!();
+    expect(urls()).toHaveLength(2);
+    expect(urls()[0].searchParams.get("types")).toBe("gps");
+    expect(urls()[0].searchParams.has("after")).toBe(false);
+    expect(urls()[1].searchParams.get("after")).toBe("trailer-page1-end");
+    expect(new Headers(calls[0].init.headers).get("authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(got).toEqual([
+      { externalId: "281474977088001", name: "Trailer 27730", lat: 41.525, lng: -88.0817, headingDeg: 152, speedMph: 0, locatedAt: "2026-11-14T15:00:00.000Z", label: "Joliet, IL" },
+      { externalId: "281474977088002", name: "53 Reefer 27845", lat: 41.8781, lng: -87.6298, headingDeg: 90, speedMph: 54.5, locatedAt: "2026-11-14T14:58:30.000Z", label: null },
+      { externalId: "t3", name: "Trailer t3", lat: 41.5, lng: -88.1, headingDeg: null, speedMph: 3, locatedAt: "2026-11-14T15:00:00.000Z", label: "Gary, IN" },
+    ]);
+  });
+
+  it("drops a 0/0 point, an unreadable or missing time, a future time, out-of-range or missing coordinates and a missing gps", async () => {
+    const { d } = harness({
+      [TRAILER_STATS]: [
+        onePage([
+          gpsItem("zero", { ...fix, latitude: 0, longitude: 0 }),
+          gpsItem("badtime", { ...fix, time: "yesterday" }),
+          gpsItem("notime", { latitude: 41.5, longitude: -88.1 }),
+          gpsItem("future", { ...fix, time: "2026-11-14T15:30:00Z" }),
+          gpsItem("range", { ...fix, latitude: 91 }),
+          gpsItem("nolat", { time: fix.time, longitude: -88.1 }),
+          { id: "nogps", name: "x" },
+          { name: "noid", gps: fix },
+          gpsItem("ok", fix),
+        ]),
+      ],
+    });
+    expect((await d.getTrailerPositions!()).map((p) => p.externalId)).toEqual(["ok"]);
+  });
+
+  it("reads a 401 that names a missing permission as licence, on both endpoints", async () => {
+    const scope = { message: "Token requires Trailers read permissions to call this endpoint", requestId: "r1" };
+    for (const [path, run] of [
+      [TRAILERS, (d: ReturnType<typeof harness>["d"]) => d.listTrailers!()],
+      [TRAILER_STATS, (d: ReturnType<typeof harness>["d"]) => d.getTrailerPositions!()],
+    ] as const) {
+      const e = await caught(run(harness({ [path]: [json(scope, 401)] }).d));
+      expect(e.kind).toBe("licence");
+      expect(e.message).not.toContain("Trailers read");
+      expect((await caught(run(harness({ [path]: [json({ message: "invalid token" }, 401)] }).d))).kind).toBe("auth");
+    }
+  });
+
+});
+
+describe("Samsara driver: camera stills", () => {
+  const MEDIA = "/cameras/media";
+  const NOW5 = () => new Date("2026-11-14T15:05:00Z");
+  const media = (o: Record<string, unknown> = {}) => ({
+    vehicleId: "v1",
+    input: "dashcamRoadFacing",
+    mediaType: "image",
+    triggerReason: "tripEndStill",
+    startTime: "2026-11-14T13:30:00Z",
+    endTime: "2026-11-14T13:30:00Z",
+    availableAtTime: "2026-11-14T13:32:00Z",
+    urlInfo: { url: "https://example.invalid/still/a.jpg", urlExpiryTime: "2026-11-15T01:32:00Z" },
+    ...o,
+  });
+  const onePage = (data: unknown) => json({ data: Array.isArray(data) ? { media: data } : data, pagination: { endCursor: "", hasNextPage: false } });
+
+  it("reads the fixture: keeps road-facing start and end stills, the latest per vehicle, drops the rest", async () => {
+    const { d } = harness({ [MEDIA]: [json(fx("camera-media"))] }, { now: NOW5 });
+    expect(await d.getCameraStills!({ vehicleIds: ["281474977000001", "281474977000002", "281474977000003"] })).toEqual([
+      {
+        externalId: "281474977000001",
+        kind: "trip_end",
+        takenAt: "2026-11-14T13:30:00.000Z",
+        url: "https://example.invalid/still/2.jpg",
+        urlExpiresAt: "2026-11-15T01:32:00.000Z",
+      },
+    ]);
+  });
+
+  it("asks for batches of 20 vehicles with a 23-hour window ending now", async () => {
+    const ids = Array.from({ length: 21 }, (_, i) => `v${i + 1}`);
+    const { d, urls } = harness({ [MEDIA]: [onePage([media({ vehicleId: "v1" }), media({ vehicleId: "v21", triggerReason: "tripStartStill" })])] }, { now: NOW5 });
+    const got = await d.getCameraStills!({ vehicleIds: [...ids, "v1", ""] });
+    expect(urls()).toHaveLength(2);
+    expect(urls()[0].searchParams.get("vehicleIds")).toBe(ids.slice(0, 20).join(","));
+    expect(urls()[1].searchParams.get("vehicleIds")).toBe("v21");
+    expect(urls()[1].searchParams.getAll("triggerReasons")).toEqual(["tripStartStill", "tripEndStill"]);
+    expect(urls()[1].searchParams.get("inputs")).toBe("dashcamRoadFacing");
+    expect(urls()[1].searchParams.get("mediaTypes")).toBe("image");
+    for (const u of urls()) {
+      expect(u.searchParams.get("endTime")).toBe("2026-11-14T15:05:00.000Z");
+      expect(u.searchParams.get("startTime")).toBe("2026-11-13T16:05:00.000Z");
+    }
+    expect(got.map((s) => [s.externalId, s.kind])).toEqual([["v1", "trip_end"], ["v21", "trip_start"]]);
+  });
+
+  it("a batch answering media: null is empty, not an error; a mixed run keeps the other batch's stills", async () => {
+    const ids = Array.from({ length: 21 }, (_, i) => `v${i + 1}`);
+    const empty = json({ data: { media: null }, pagination: { hasNextPage: false, endCursor: "" } });
+    const { d } = harness({ [MEDIA]: [empty, onePage([media({ vehicleId: "v21" })])] }, { now: NOW5 });
+    expect((await d.getCameraStills!({ vehicleIds: ids })).map((s) => s.externalId)).toEqual(["v21"]);
+    const only = harness({ [MEDIA]: [empty] });
+    expect(await only.d.getCameraStills!({ vehicleIds: ["v1"] })).toEqual([]);
+  });
+
+  it("media: null is an empty page, but a data object without media (a renamed key) is bad_response, not zero stills", async () => {
+    const page = (data: unknown) => json({ data, pagination: { hasNextPage: false, endCursor: "" } });
+    expect(await harness({ [MEDIA]: [page({ media: null })] }).d.getCameraStills!({ vehicleIds: ["v1"] })).toEqual([]);
+    for (const data of [{}, { medias: [media()] }, { items: [media()] }]) {
+      expect((await caught(harness({ [MEDIA]: [page(data)] }).d.getCameraStills!({ vehicleIds: ["v1"] }))).kind, JSON.stringify(data)).toBe("bad_response");
+    }
+  });
+
+  it("still refuses a body without a data object or with media of another type", async () => {
+    for (const body of [{ pagination: { hasNextPage: false, endCursor: "" } }, { data: null, pagination: { hasNextPage: false, endCursor: "" } }, { data: { media: "x" }, pagination: { hasNextPage: false, endCursor: "" } }, { data: { media: {} }, pagination: { hasNextPage: false, endCursor: "" } }]) {
+      expect((await caught(harness({ [MEDIA]: [json(body)] }).d.getCameraStills!({ vehicleIds: ["v1"] }))).kind).toBe("bad_response");
+    }
+  });
+
+  it("accepts a realistic presigned link (long, %2F, = and &)", async () => {
+    const url = `https://example.invalid/still/a.jpg?X-Amz-Credential=AKIAFAKE%2F20261114%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Signature=${"ab".repeat(600)}`;
+    expect(url.length).toBeGreaterThan(1000);
+    const { d } = harness({ [MEDIA]: [onePage([media({ urlInfo: { url, urlExpiryTime: "2026-11-15T01:32:00Z" } })])] }, { now: NOW5 });
+    expect((await d.getCameraStills!({ vehicleIds: ["v1"] }))[0].url).toBe(url);
+  });
+
+  it("makes no call for no vehicles", async () => {
+    const { d, urls } = harness({ [MEDIA]: [onePage([])] });
+    expect(await d.getCameraStills!({ vehicleIds: [] })).toEqual([]);
+    expect(urls()).toHaveLength(0);
+  });
+
+  it("drops a driver-facing, a video, a panic-button and an unrelated-type item, and one without urlInfo", async () => {
+    const { d } = harness({
+      [MEDIA]: [
+        onePage({
+          media: [
+            media({ input: "dashcamDriverFacing" }),
+            media({ vehicleId: "v2", mediaType: "video" }),
+            media({ vehicleId: "v3", triggerReason: "panicButton" }),
+            media({ vehicleId: "v4", urlInfo: undefined }),
+            media({ vehicleId: "v5", urlInfo: { url: "https://example.invalid/x.jpg" } }),
+            media({ vehicleId: "v6", urlInfo: { urlExpiryTime: "2026-11-15T01:32:00Z" } }),
+            media({ vehicleId: "v7", startTime: "garbage" }),
+            media({ vehicleId: "v8" }),
+            media({ vehicleId: "other" }),
+          ],
+        }),
+      ],
+    });
+    expect((await d.getCameraStills!({ vehicleIds: ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8"] })).map((s) => s.externalId)).toEqual(["v8"]);
+  });
+
+  it("keeps the latest startTime per vehicle, also across pages", async () => {
+    const { d, urls } = harness({
+      [MEDIA]: [
+        json({ data: { media: [media({ startTime: "2026-11-14T10:00:00Z", triggerReason: "tripStartStill" }), media({ startTime: "2026-11-14T12:00:00Z" })] }, pagination: { endCursor: "m1", hasNextPage: true } }),
+        onePage([media({ startTime: "2026-11-14T11:00:00Z", urlInfo: { url: "https://example.invalid/late.jpg", urlExpiryTime: "2026-11-15T01:00:00Z" } })]),
+      ],
+    });
+    const got = await d.getCameraStills!({ vehicleIds: ["v1"] });
+    expect(got).toEqual([expect.objectContaining({ kind: "trip_end", takenAt: "2026-11-14T12:00:00.000Z" })]);
+    expect(urls()[1].searchParams.get("after")).toBe("m1");
+    expect(urls()[1].search).toMatch(/&inputs=dashcamRoadFacing&mediaTypes=image&triggerReasons=tripStartStill&triggerReasons=tripEndStill&after=m1$/);
+  });
+
+  it("a 401 naming a missing permission is licence; another 401 is auth", async () => {
+    const scope = { message: "Token requires Cameras read permissions to call this endpoint" };
+    expect((await caught(harness({ [MEDIA]: [json(scope, 401)] }).d.getCameraStills!({ vehicleIds: ["v1"] }))).kind).toBe("licence");
+    expect((await caught(harness({ [MEDIA]: [json({ message: "invalid token" }, 401)] }).d.getCameraStills!({ vehicleIds: ["v1"] }))).kind).toBe("auth");
+  });
+
+  it("a read cut short is incomplete, and the token stays in the header", async () => {
+    const cut = harness({ [MEDIA]: [json({ data: { media: [] }, pagination: { endCursor: "x", hasNextPage: true } }), json({ data: { media: [] }, pagination: { endCursor: "x", hasNextPage: true } })] });
+    expect(await caught(cut.d.getCameraStills!({ vehicleIds: ["v1"] }))).toBeInstanceOf(TelematicsIncomplete);
+    const ok = harness({ [MEDIA]: [onePage([])] });
+    await ok.d.getCameraStills!({ vehicleIds: ["v1"] });
+    expect(ok.urls()[0].href).not.toContain(TOKEN);
+    expect((ok.calls[0].init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it("sends the server-side filters as repeated parameters, exactly", async () => {
+    const { d, urls } = harness({ [MEDIA]: [onePage([])] }, { now: NOW5 });
+    await d.getCameraStills!({ vehicleIds: ["v1", "v2"] });
+    expect(urls()[0].search).toBe(
+      "?vehicleIds=v1%2Cv2&startTime=2026-11-13T16%3A05%3A00.000Z&endTime=2026-11-14T15%3A05%3A00.000Z&inputs=dashcamRoadFacing&mediaTypes=image&triggerReasons=tripStartStill&triggerReasons=tripEndStill",
+    );
+  });
+
+  it("accepts only data.media here, and data.media nowhere else", async () => {
+    expect((await caught(harness({ [MEDIA]: [json({ data: [media()], pagination: { endCursor: "", hasNextPage: false } })] }).d.getCameraStills!({ vehicleIds: ["v1"] }))).kind).toBe("bad_response");
+    const other = harness({ [VEHICLES]: [json({ data: { media: [{ id: "x" }] }, pagination: { endCursor: "", hasNextPage: false } })] });
+    expect((await caught(other.d.listVehicles())).kind).toBe("bad_response");
   });
 });

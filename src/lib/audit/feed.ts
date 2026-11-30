@@ -15,6 +15,9 @@
 // Stored strings (actions, field keys, kinds) are only ever looked up as own
 // properties or Map keys, so a row whose action is "__proto__" or
 // "constructor" is a plain line too; every line is cut at LINE_MAX characters.
+import { ROOM_FILE_KIND_LABELS } from "@/lib/documents/room-file-kinds";
+import { ACCIDENT_STATUSES } from "@/lib/safety/model";
+import type { RoomFileKind } from "@/types/database";
 import { BILLING_STATUSES, LOAD_STATUSES, LOAD_TYPES } from "@/lib/loads/model";
 
 /**
@@ -32,6 +35,12 @@ export type FieldLabels = Record<
     number?: true;
     /** A flag saying whether the named field holds the server's estimate: never named itself. */
     estimateOf?: string;
+    /**
+     * An enum whose value "custom" is named by the reference of another key (0032: ownership and
+     * ownership_option_id): "Changed ownership from Owned to Lease to own". That key's own line is
+     * left out while this one is in the change.
+     */
+    optionKey?: string;
   }
 >;
 
@@ -41,7 +50,7 @@ export const LINE_MAX = 300;
 const clip = (line: string) => (line.length > LINE_MAX ? `${line.slice(0, LINE_MAX - 1)}…` : line);
 
 /** Records whose ids the feed resolves to a name or unit number (the room's own rows only). */
-export type RefKind = "driver" | "truck" | "trailer" | "customer";
+export type RefKind = "driver" | "truck" | "trailer" | "customer" | "fleet_option" | "place";
 
 /** Resolved names: `${kind}:${id}` → "Ana Ruiz" / "101". */
 export type RefNames = Map<string, string>;
@@ -108,8 +117,10 @@ function inSentence(label: string): string {
 }
 
 /** An option's label, a resolved id, or null when the value cannot be named. */
-function valueName(f: FieldLabels[string], v: unknown, names: RefNames): string | null {
+function valueName(f: FieldLabels[string], v: unknown, names: RefNames, custom?: { ref: RefKind; id: unknown }): string | null {
   if (v === null || v === undefined) return "none";
+  // A room's own name (0032): the option id beside it in the same change names it.
+  if (v === "custom" && custom) return typeof custom.id === "string" ? (names.get(`${custom.ref}:${custom.id}`) ?? null) : null;
   if (f.options) {
     // Only a known option is named: stored text never reads as a value.
     const o = f.options.find((x) => x.value === v);
@@ -162,6 +173,8 @@ export function changeLines(changes: unknown, fields: FieldLabels = {}, names: R
     }
     if (f.hidden) continue;
     if (crewCleared && (CREW_KEYS as readonly string[]).includes(key)) continue;
+    // The option id of an enum that is in this change too: the enum's line names it.
+    if (Object.entries(fields).some(([k, o]) => o.optionKey === key && k !== key && Object.hasOwn(changes, k))) continue;
     const label = f.label;
     if (f.estimateOf !== undefined) {
       // A changed value speaks for itself; a flag alone says what it now means.
@@ -173,8 +186,11 @@ export function changeLines(changes: unknown, fields: FieldLabels = {}, names: R
       continue;
     }
     if ((f.options || f.ref || f.number) && isObject(c) && "from" in c && "to" in c) {
-      const from = valueName(f, c.from, names);
-      const to = valueName(f, c.to, names);
+      const opt = f.optionKey !== undefined && Object.hasOwn(changes, f.optionKey) ? changes[f.optionKey] : undefined;
+      const optRef = f.optionKey !== undefined && Object.hasOwn(fields, f.optionKey) ? fields[f.optionKey].ref : undefined;
+      const side = (s: "from" | "to") => (optRef && isObject(opt) ? { ref: optRef, id: opt[s] } : undefined);
+      const from = valueName(f, c.from, names, side("from"));
+      const to = valueName(f, c.to, names, side("to"));
       if (from !== null && to !== null) {
         lines.push(`Changed ${inSentence(label)} from ${from} to ${to}`);
         continue;
@@ -189,6 +205,9 @@ export function changeLines(changes: unknown, fields: FieldLabels = {}, names: R
 }
 
 // Only a listed value is named: stored text never reads as a status (review 3, Minor 1).
+const accidentStatusName = (v: unknown) => ACCIDENT_STATUSES.find((s) => s.value === v)?.label ?? "unknown";
+/** ": Insurance" for a listed room file kind, else nothing: stored text is never named. */
+const fileKindSuffix = (v: unknown) => (typeof v === "string" && Object.hasOwn(ROOM_FILE_KIND_LABELS, v) ? `: ${ROOM_FILE_KIND_LABELS[v as RoomFileKind]}` : "");
 const statusName = (v: unknown) => LOAD_STATUSES.find((s) => s.value === v)?.label ?? "unknown";
 const billingName = (v: unknown) => BILLING_STATUSES.find((s) => s.value === v)?.label ?? "unknown";
 
@@ -365,6 +384,12 @@ function rowLines(e: { action: unknown; payload: unknown }, fields: FieldLabels,
       return ["Closed", ...noteLine(p)];
     case "reopen":
       return ["Reopened"];
+    case "status":
+      return [`Changed status from ${accidentStatusName(p.from)} to ${accidentStatusName(p.to)}`];
+    case "file_added":
+      return [`Added a file${fileKindSuffix(p.kind)}`];
+    case "file_removed":
+      return [`Removed a file${fileKindSuffix(p.kind)}`];
     case "billing_status":
       return [`Changed billing status from ${billingName(p.from)} to ${billingName(p.to)}`, ...noteLine(p)];
     case "assign":

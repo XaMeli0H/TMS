@@ -1,0 +1,48 @@
+import { render, screen } from "@testing-library/react";
+import type { DetailCtx } from "@/components/masterdata/master-list-page";
+
+vi.mock("server-only", () => ({}));
+vi.mock("@/lib/actions/trucks", () => ({ setTruckArchived: vi.fn() }));
+vi.mock("@/lib/auth/guards", () => ({ requireModule: vi.fn(async () => ({})) }));
+vi.mock("@/lib/auth/module-access", () => ({ hasModuleAccess: () => false }));
+vi.mock("@/lib/fleet/queries", () => ({ fleetPickOptions: vi.fn() }));
+vi.mock("@/components/files/files-section", () => ({ FilesSection: () => null }));
+vi.mock("@/components/masterdata/audit-feed", () => ({ AuditFeed: () => null }));
+vi.mock("@/components/masterdata/archive-control", () => ({ ArchiveControl: () => null }));
+vi.mock("@/components/equipment/equipment-section", () => ({ UnitDriverSections: () => null }));
+vi.mock("@/components/maintenance/unit-maintenance", () => ({ UnitMaintenance: () => null }));
+vi.mock("@/components/accounting/truck-expenses", () => ({ TruckExpenses: () => null }));
+vi.mock("@/components/safety/compliance-section", () => ({ SafetyPapers: () => null }));
+vi.mock("./truck-form", () => ({ TruckForm: () => null }));
+vi.mock("@/components/shell/detail-panel", () => ({ DetailPanel: ({ children }: { children: React.ReactNode }) => <div>{children}</div> }));
+let row: Record<string, unknown> | null = null;
+vi.mock("@/lib/supabase/server", () => ({
+  createClient: async () => ({ from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: row, error: null }) }) }) }) }) }),
+}));
+
+import { renderTruckDetail } from "./truck-detail";
+
+const c = { organizationId: "o", canEdit: false, today: "2026-11-16", tz: "America/Chicago", displayTz: "America/Chicago", closeHref: "/trucks", href: () => "/trucks" } as unknown as DetailCtx;
+const truck = (o: Record<string, unknown>) => ({ id: "t1", unit_number: "1041", status: "active", archived_at: null, ownership: "owned", ownership_option: null, odometer_mi: null, notes: null, safety_notes: null, ...o });
+
+describe("truck card: Safety notes", () => {
+  it("shows the notes with their line breaks", async () => {
+    row = truck({ safety_notes: "Low clearance\nCheck brakes" });
+    const { container } = render(<>{await renderTruckDetail("t1", c)}</>);
+    expect(screen.getByRole("heading", { name: "Safety notes" })).toBeInTheDocument();
+    const p = container.querySelector("[data-truck-safety-notes]")!;
+    expect(p.textContent).toBe("Low clearance\nCheck brakes");
+    expect(p).toHaveClass("whitespace-pre-wrap");
+  });
+
+  it("is left out when there are none, like Notes", async () => {
+    for (const safety_notes of [null, ""]) {
+      row = truck({ safety_notes, notes: null });
+      const { container, unmount } = render(<>{await renderTruckDetail("t1", c)}</>);
+      expect(screen.queryByRole("heading", { name: "Safety notes" })).toBeNull();
+      expect(container.querySelector("[data-truck-safety-notes]")).toBeNull();
+      expect(screen.queryByRole("heading", { name: "Notes" })).toBeNull();
+      unmount();
+    }
+  });
+});

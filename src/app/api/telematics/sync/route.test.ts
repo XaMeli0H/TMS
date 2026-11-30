@@ -130,6 +130,51 @@ describe("POST /api/telematics/sync", () => {
     expect(syncAllRooms).toHaveBeenCalledTimes(1);
   });
 
+  it("passes the vitals count, its skip code and its reject counts, and nothing else of them", async () => {
+    sweep.impl = async () =>
+      [
+        { organizationId: "r1", ok: true, positions: 1, clocks: 1, vitals: 2, rejectedVitals: { future: 0, invalid: 1, unmatched: 3, extra: 9 } },
+        { organizationId: "r2", ok: true, positions: 1, clocks: 1, vitals: 0, vitalsSkipped: "budget" },
+      ] as unknown as RoomSyncResult[];
+    const res = await post({ authorization: `Bearer ${SECRET}` });
+    expect(await res.json()).toEqual({
+      rooms: [
+        { organizationId: "r1", ok: true, positions: 1, clocks: 1, vitals: 2, rejectedVitals: { future: 0, invalid: 1, unmatched: 3 } },
+        { organizationId: "r2", ok: true, positions: 1, clocks: 1, vitals: 0, vitalsSkipped: "budget" },
+      ],
+    });
+  });
+
+  it("passes the trailer count, its skip code, the dropped count and its reject counts, and nothing else of them", async () => {
+    sweep.impl = async () =>
+      [
+        { organizationId: "r1", ok: true, positions: 1, clocks: 1, trailers: 2, trailersDropped: 1, rejectedTrailers: { future: 0, invalid: 1, unmatched: 3, extra: 9 } },
+        { organizationId: "r2", ok: true, positions: 1, clocks: 1, trailers: 0, trailersSkipped: "licence" },
+      ] as unknown as RoomSyncResult[];
+    const res = await post({ authorization: `Bearer ${SECRET}` });
+    expect(await res.json()).toEqual({
+      rooms: [
+        { organizationId: "r1", ok: true, positions: 1, clocks: 1, trailers: 2, trailersDropped: 1, rejectedTrailers: { future: 0, invalid: 1, unmatched: 3 } },
+        { organizationId: "r2", ok: true, positions: 1, clocks: 1, trailers: 0, trailersSkipped: "licence" },
+      ],
+    });
+  });
+
+  it("passes the still count, its skip code and its reject counts, and nothing else of them", async () => {
+    sweep.impl = async () =>
+      [
+        { organizationId: "r1", ok: true, positions: 1, clocks: 1, stills: 2, rejectedStills: { future: 0, invalid: 1, unmatched: 3, expired: 2, url: "https://secret.invalid" } },
+        { organizationId: "r2", ok: true, positions: 1, clocks: 1, stills: 0, stillsSkipped: "licence" },
+      ] as unknown as RoomSyncResult[];
+    const res = await post({ authorization: `Bearer ${SECRET}` });
+    expect(await res.json()).toEqual({
+      rooms: [
+        { organizationId: "r1", ok: true, positions: 1, clocks: 1, stills: 2, rejectedStills: { future: 0, invalid: 1, unmatched: 3, expired: 2 } },
+        { organizationId: "r2", ok: true, positions: 1, clocks: 1, stills: 0, stillsSkipped: "licence" },
+      ],
+    });
+  });
+
   it("answers 500 with a code, never the error's text, when the sweep throws", async () => {
     sweep.impl = async () => {
       throw new Error(`database said something with ${SECRET}`);

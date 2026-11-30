@@ -1,16 +1,21 @@
-// The simulator driver: stands in for a GPS provider until a real token
-// exists. Given the room's trucks, drivers and active loads it computes,
-// deterministically from `now`, where each truck is and what each driver's
-// hours-of-service clock shows. Pure: no database, no network, no clock of
-// its own (time comes only from the `now` argument).
+// The simulator driver: stands in for a GPS provider (the demo room, the
+// tests). Given the room's trucks, drivers, trailers and active loads it
+// computes, deterministically from `now`, where each truck is, what each
+// driver's hours-of-service clock shows, each truck's fuel and engine state,
+// where each trailer is (riding with its truck, else standing in a demo yard)
+// and each truck's last road-camera still (a marker link the still route
+// answers with a fictional picture). Pure: no database, no network, no clock
+// of its own (time comes only from the `now` argument; the driver reads its
+// clock once per run).
 //
 // The motion model agrees with the ETA module (src/lib/dispatch/eta.ts):
 // 55 mph, great circle × 1.2, an 11-hour driving limit then a 10-hour break.
 // Telematics never stamps arrival: a truck that reaches its stop parks there.
 
-import { greatCircleMiles, isLatLng, ROAD_FACTOR, type LatLng } from "@/lib/dispatch/distance";
-import { compareTruckLoads, isTruckLoadCandidate } from "@/lib/dispatch/truck-load";
-import type { TelematicsDriver, TelematicsHosClock, TelematicsPosition, TelematicsVehicle, DutyStatus } from "./types";
+import { EARTH_RADIUS_MI, greatCircleMiles, isLatLng, ROAD_FACTOR, type LatLng } from "@/lib/dispatch/distance";
+import { compareTruckLoads, isInTransit, isTruckLoadCandidate } from "@/lib/dispatch/truck-load";
+import { SIM_STILL_URL } from "./types";
+import type { TelematicsCameraStill, TelematicsDriver, TelematicsHosClock, TelematicsPosition, TelematicsTrailer, TelematicsTrailerPosition, TelematicsVehicle, TelematicsVitals, DutyStatus, EngineState } from "./types";
 
 import type { LoadStatus } from "@/types/database";
 
@@ -28,6 +33,10 @@ const ODOMETER_SPREAD_MI = 100_000;
 const CYCLE_USED_BASE_MIN = 1200;
 const CYCLE_USED_SPREAD_MIN = 1200;
 const MINUTE_MS = 60_000;
+/** Road miles on one tank: fuel falls from 100 to 5 percent over this many miles, then the truck refuels. */
+const TANK_RANGE_MI = 600;
+const FUEL_FULL = 100;
+const FUEL_LOW = 5;
 
 export interface SimStop {
   lat: number | null;
@@ -66,7 +75,18 @@ export interface SimWorld {
   lastDrops: Record<string, { lat: number; lng: number; label?: string | null }>;
   /** truckId → miles accumulated on earlier loads (absent, non-finite or negative → 0). */
   odometerBaseMi?: Record<string, number>;
+  /**
+   * The room's live trailers; holderTruckId is the truck of the driver holding the trailer
+   * (the driver's open trailer assignment, then that driver's open truck assignment).
+   * Absent: no trailers (hand-built worlds).
+   */
+  trailers?: { id: string; unit_number: string; status: string; holderTruckId: string | null }[];
 }
+
+/** Where trailers that are not with a truck stand: a fictional demo yard. */
+export const SIM_YARD = { lat: 41.525, lng: -88.0817, label: "Joliet, IL" };
+/** A trailer's fix trails its truck's by this much. */
+const TRAILER_LAG_MS = 30_000;
 
 const MOVING: ReadonlySet<LoadStatus> = new Set(["en_route_to_shipper", "en_route_to_receiver"]);
 
@@ -75,6 +95,11 @@ export function simDrivingMinutes(elapsedMin: number): number {
   if (!Number.isFinite(elapsedMin) || elapsedMin <= 0) return 0;
   return Math.floor(elapsedMin / SIM_DAY_MIN) * SIM_DRIVE_MIN + Math.min(elapsedMin % SIM_DAY_MIN, SIM_DRIVE_MIN);
 }
+
+/** A simulated still is a deterministic 5..120 minutes old per truck; its link (SIM_STILL_URL) lasts an hour. */
+const STILL_AGE_MIN_FROM = 5;
+const STILL_AGE_MIN_TO = 120;
+const STILL_LINK_MS = 60 * 60_000;
 
 /** FNV-1a 32-bit: a stable spread per id. */
 function hash(id: string): number {
@@ -87,6 +112,16 @@ function hash(id: string): number {
 }
 
 const rad = (deg: number) => (deg * Math.PI) / 180;
+
+/** The point `miles` behind `from`, against `headingDeg` (spherical, the formula of the card's pairing rule). */
+function carryBack(from: LatLng, headingDeg: number, miles: number): LatLng {
+  const d = miles / EARTH_RADIUS_MI;
+  const th = rad((headingDeg + 180) % 360);
+  const la = rad(from.lat);
+  const lat = Math.asin(Math.sin(la) * Math.cos(d) + Math.cos(la) * Math.sin(d) * Math.cos(th));
+  const lng = rad(from.lng) + Math.atan2(Math.sin(th) * Math.sin(d) * Math.cos(la), Math.cos(d) - Math.sin(la) * Math.sin(lat));
+  return { lat: (lat * 180) / Math.PI, lng: (lng * 180) / Math.PI };
+}
 
 /** Initial great-circle bearing, whole degrees 0..359. */
 function bearingDeg(a: LatLng, b: LatLng): number {
@@ -232,10 +267,11 @@ const FREE: Pick<TruckState, "duty" | "driveMin" | "shiftMin" | "loadMiles"> = {
 export function simulateFleet(
   world: SimWorld,
   now: Date,
-): { vehicles: TelematicsVehicle[]; positions: TelematicsPosition[]; clocks: TelematicsHosClock[] } {
+): { vehicles: TelematicsVehicle[]; positions: TelematicsPosition[]; clocks: TelematicsHosClock[]; vitals: TelematicsVitals[]; trailers: TelematicsTrailer[]; trailerPositions: TelematicsTrailerPosition[]; cameraStills: TelematicsCameraStill[] } {
+  const trailers: TelematicsTrailer[] = (world.trailers ?? []).map((r) => ({ externalId: `sim-${r.id}`, name: r.unit_number }));
   const vehicles = world.trucks.map((t) => ({ externalId: `sim-${t.id}`, name: t.unit_number, vin: t.vin, plate: null }));
   const raw = now instanceof Date ? now.getTime() : Number.NaN;
-  if (!Number.isFinite(raw)) return { vehicles, positions: [], clocks: [] };
+  if (!Number.isFinite(raw)) return { vehicles, positions: [], clocks: [], vitals: [], trailers, trailerPositions: [], cameraStills: [] };
   // Whole seconds, like a provider's fix time.
   const nowMs = Math.floor(raw / 1000) * 1000;
   const stamp = new Date(nowMs).toISOString();
@@ -252,6 +288,7 @@ export function simulateFleet(
   for (const t of world.trucks) states.set(t.id, truckState(activeLoad.get(t.id), point(world.lastDrops[t.id]), nowMs));
 
   const positions: TelematicsPosition[] = [];
+  const vitals: TelematicsVitals[] = [];
   for (const t of world.trucks) {
     const s = states.get(t.id)!;
     if (!s.at || !isLatLng(s.at) || (s.at.lat === 0 && s.at.lng === 0)) continue;
@@ -266,6 +303,13 @@ export function simulateFleet(
       locatedAt: stamp,
       label: s.label,
     });
+    // Engine: on while driving; idling at a stop of a load under way; off otherwise (a break, no load).
+    const load = activeLoad.get(t.id);
+    const engine: EngineState = s.speedMph > 0 ? "on" : load && isInTransit(load.status) && s.duty === "on_duty" ? "idle" : "off";
+    // Fuel: a deterministic start per truck, falling with the miles driven; the tank refills (wraps) when low.
+    const used = ((hash(t.id) % TANK_RANGE_MI) + s.loadMiles + odometerBase(world, t.id)) % TANK_RANGE_MI;
+    const fuel = Math.round(FUEL_FULL - ((FUEL_FULL - FUEL_LOW) * used) / TANK_RANGE_MI);
+    vitals.push({ externalId: `sim-${t.id}`, fuel: { percent: fuel, at: stamp }, engine: { state: engine, at: stamp } });
   }
 
   // A truck's load gives its clock to the load's driver; a driver on several trucks' loads takes the first by the rule.
@@ -305,15 +349,73 @@ export function simulateFleet(
     });
   }
 
-  return { vehicles, positions, clocks };
+  // Trailers. One with an active status rides with its holder's truck when that truck has a load and a
+  // position. Otherwise it stands in the yard. The first active trailer without a holder (by unit number)
+  // is hooked to the first truck (by unit number) that has no holder trailer of its own, has a position
+  // (a truck without a point cannot be ridden with, so the next candidate is taken) and whose load is
+  // en route. The rule reads the load's status, not whether the truck is driving at this minute.
+  const simTrailers = world.trailers ?? [];
+  const byUnit = (a: { unit_number: string }, b: { unit_number: string }) => a.unit_number.localeCompare(b.unit_number, "en", { numeric: true });
+  const truckPoint = new Map(positions.map((p) => [p.externalId, p]));
+  const heldTrucks = new Set(simTrailers.map((r) => r.holderTruckId).filter((id): id is string => id !== null));
+  const freeTrailer = simTrailers.filter((r) => r.status === "active" && r.holderTruckId === null).sort(byUnit)[0];
+  const hookTruck = world.trucks
+    .filter((t) => !heldTrucks.has(t.id) && truckPoint.has(`sim-${t.id}`))
+    .filter((t) => {
+      const l = activeLoad.get(t.id);
+      return l !== undefined && MOVING.has(l.status);
+    })
+    .sort(byUnit)[0];
+  const lagged = new Date(nowMs - TRAILER_LAG_MS).toISOString();
+  const trailerPositions: TelematicsTrailerPosition[] = simTrailers.map((r) => {
+    const base = { externalId: `sim-${r.id}`, name: r.unit_number };
+    const truckId = r.status !== "active" ? null : r === freeTrailer ? (hookTruck?.id ?? null) : r.holderTruckId;
+    const ride = truckId !== null && activeLoad.has(truckId) ? truckPoint.get(`sim-${truckId}`) : undefined;
+    if (ride) {
+      // The trailer's fix is 30 s old: it sits where the truck was then, the truck's current point carried back
+      // along its heading by speed x 30 s (the card carries the older fix forward by the same rule). A parked truck
+      // (no speed or heading) gives the same point.
+      const back = ride.headingDeg !== null && ride.speedMph !== null && ride.speedMph > 0 ? carryBack(ride, ride.headingDeg, (ride.speedMph * TRAILER_LAG_MS) / 3_600_000) : ride;
+      return { ...base, lat: back.lat, lng: back.lng, headingDeg: ride.headingDeg, speedMph: ride.speedMph, locatedAt: lagged, label: ride.label };
+    }
+    return { ...base, lat: SIM_YARD.lat, lng: SIM_YARD.lng, headingDeg: null, speedMph: 0, locatedAt: stamp, label: SIM_YARD.label };
+  });
+
+  // Camera stills: one per truck with a position, by Samsara's trip meaning: a truck moving now is on a trip and
+  // shows its start, a stopped one (parked, at a stop, on a break, with a load or not) its last trip's end. Taken a
+  // deterministic 5..120 minutes ago (the same age per truck at every run); the link is a marker the image route understands.
+  const expires = new Date(nowMs + STILL_LINK_MS).toISOString();
+  const cameraStills: TelematicsCameraStill[] = positions.map((p) => {
+    const truckId = p.externalId.slice("sim-".length);
+    const ageMin = STILL_AGE_MIN_FROM + (hash(truckId) % (STILL_AGE_MIN_TO - STILL_AGE_MIN_FROM + 1));
+    return {
+      externalId: p.externalId,
+      kind: (p.speedMph ?? 0) > 0 ? "trip_start" : "trip_end",
+      takenAt: new Date(nowMs - ageMin * MINUTE_MS).toISOString(),
+      url: SIM_STILL_URL,
+      urlExpiresAt: expires,
+    };
+  });
+
+  return { vehicles, positions, clocks, vitals, trailers, trailerPositions, cameraStills };
 }
 
 export function createSimulatorDriver(world: SimWorld, now: () => Date): TelematicsDriver {
-  // The deadline is accepted for the seam's sake; the simulator does no I/O.
+  // The deadline is accepted for the seam's sake; the simulator does no I/O. One driver serves one sync run:
+  // the clock is read once, on first use, so every read answers from the same instant.
+  let instant: Date | null = null;
+  const fleet = () => simulateFleet(world, (instant ??= now()));
   return {
-    listVehicles: async () => simulateFleet(world, now()).vehicles,
-    getPositions: async () => ({ positions: simulateFleet(world, now()).positions, cursor: null }),
-    getHosClocks: async () => simulateFleet(world, now()).clocks,
+    listVehicles: async () => fleet().vehicles,
+    getPositions: async () => ({ positions: fleet().positions, cursor: null }),
+    getHosClocks: async () => fleet().clocks,
+    getVitals: async () => fleet().vitals,
+    listTrailers: async () => fleet().trailers,
+    getTrailerPositions: async () => fleet().trailerPositions,
+    getCameraStills: async ({ vehicleIds }) => {
+      const asked = new Set(vehicleIds);
+      return fleet().cameraStills.filter((c) => asked.has(c.externalId));
+    },
     checkCapabilities: async () => ({ vehicles: world.trucks.length, gps: "available", hos: "available" }),
   };
 }

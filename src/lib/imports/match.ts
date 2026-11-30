@@ -28,7 +28,7 @@
 //  - Every row goes through the section's form parser (same checks and codes
 //    as the form); its errors are cell errors, all of them at once: a cell
 //    that cannot be read does not hide the form's errors of the others (FL-4).
-import { formString, isEmptyValue, normKey, recordInput, sameValue, SECTION_DEFS, type Getter, type MatchKey, type SectionDef } from "./fields";
+import { formString, isEmptyValue, normKey, recordInput, sameValue, SECTION_DEFS, withClears, writtenColumns, type Getter, type MatchKey, type SectionDef } from "./fields";
 import { isMasterSection, type MasterSection } from "./sections";
 import type { ImportRow, ImportTable } from "./table";
 import { cellText, coerceCell, type RawCell } from "./values";
@@ -362,7 +362,7 @@ export function planImport(table: ImportTable, records: readonly StoredRecord[],
 
     if (r.errors.length > 0) {
       // Every error of the row at once (FL-4): the cells that could not be read, and the form's checks of the others.
-      const p = def.parse(target ? { ...base, ...r.input } : { ...def.defaults, ...r.input }, today);
+      const p = def.parse(withClears(def, target ? { ...base, ...r.input } : { ...def.defaults, ...r.input }), today);
       const more = p.ok ? [] : parseErrors(p.fieldErrors, r.text, target ? base : def.defaults).filter((e) => !r.errors.some((x) => x.field === e.field));
       return { ...out, errors: [...r.errors, ...more].sort(byField) };
     }
@@ -380,22 +380,23 @@ export function planImport(table: ImportTable, records: readonly StoredRecord[],
 
     const same = sameKeySpelling(def, r.input, base);
     const input = Object.fromEntries(Object.entries(r.input).filter(([f]) => !same.includes(f)));
-    const all = def.parse({ ...base, ...input }, today);
+    // A dated registration cell turns "No expiration date" off (clears): the file states a date.
+    const all = def.parse(withClears(def, { ...base, ...input }), today);
     if (!all.ok) return { ...out, errors: parseErrors(all.fieldErrors, r.text, base).sort(byField) };
     const differs = Object.keys(input).filter((f) => !sameValue(all.value[f], target[f]));
 
     if (r.byRecordId) {
       if (differs.length === 0) return { ...out, label: "same" };
-      return { ...out, label: "update", changed: differs, values: pick(all.value, differs) };
+      return { ...out, label: "update", changed: differs, values: pick(all.value, writtenColumns(def, differs)) };
     }
 
     const fills = differs.filter((f) => isEmptyValue(target[f]));
     const kept = differs.filter((f) => !isEmptyValue(target[f]));
     if (fills.length === 0) return { ...out, label: "same", kept };
-    const fillInput = { ...base, ...Object.fromEntries(fills.map((f) => [f, input[f]])) };
+    const fillInput = withClears(def, { ...base, ...Object.fromEntries(fills.map((f) => [f, input[f]])) });
     const p = def.parse(fillInput, today);
     if (!p.ok) return { ...out, kept, errors: parseErrors(p.fieldErrors, r.text, base) };
-    return { ...out, label: "fill", changed: fills, kept, values: pick(p.value, fills) };
+    return { ...out, label: "fill", changed: fills, kept, values: pick(p.value, writtenColumns(def, fills)) };
   });
 
   const labelCounts: Record<RowLabel, number> = { new: 0, same: 0, fill: 0, update: 0, conflict: 0, error: 0 };

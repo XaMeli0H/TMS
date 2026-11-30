@@ -127,6 +127,9 @@ export interface TruckListItem {
   place: string | null;
   /** The fix's age as of the model's clock ("5 min ago"), or null without a fix. */
   ago: string | null;
+  /** The fix's coordinates, or null without a usable fix. */
+  lat: number | null;
+  lng: number | null;
 }
 
 /** What the truck layers show of a truck: its state, short place and the fix's age, as of `now`. */
@@ -145,7 +148,7 @@ function truckView(t: LiveTruckRow, now: Date, tz: string) {
 
 const listItem = (now: Date, tz: string) => (t: LiveTruckRow): TruckListItem => {
   const v = truckView(t, now, tz);
-  return { truckId: t.truck_id, unit: t.unit_number, plate: t.plate_number ?? null, driverName: t.driver_name, location: v.location, locatedAt: v.fix?.located_at ?? null, state: v.state, place: v.place, ago: v.ago };
+  return { truckId: t.truck_id, unit: t.unit_number, plate: t.plate_number ?? null, driverName: t.driver_name, location: v.location, locatedAt: v.fix?.located_at ?? null, state: v.state, place: v.place, ago: v.ago, lat: v.fix?.lat ?? null, lng: v.fix?.lng ?? null };
 };
 const byUnit = (a: TruckListItem, b: TruckListItem) => a.unit.localeCompare(b.unit, "en", { numeric: true }) || (a.truckId < b.truckId ? -1 : 1);
 

@@ -1,8 +1,9 @@
 import { errorMessage } from "@/lib/errors/messages";
 import type { TruckMatch } from "./match";
-import { clockRows, FUTURE_TOLERANCE_MS, matchClocks, positionRows, rotateRooms, syncErrorText } from "./sync-plan";
+import { clockRows, FUTURE_TOLERANCE_MS, matchClocks, positionRows, rotateRooms, stillRows, syncErrorText, trailerPositionRows, vitalRows } from "./sync-plan";
 import { FUTURE_TOLERANCE_MS as SHARED_TOLERANCE_MS } from "./units";
-import type { TelematicsErrorCode, TelematicsHosClock, TelematicsPosition } from "./types";
+import type { TrailerMatch } from "./trailer-match";
+import type { TelematicsCameraStill, TelematicsErrorCode, TelematicsHosClock, TelematicsPosition, TelematicsTrailerPosition, TelematicsVitals } from "./types";
 
 const NOW = new Date("2026-11-14T15:00:00Z");
 const m: TruckMatch[] = [{ truckId: "t1", externalId: "v1", via: "unit_number" }];
@@ -247,5 +248,209 @@ describe("syncErrorText", () => {
     expect(syncErrorText("unavailable")).toBe("Samsara is not answering. The next sync will try again.");
     expect(syncErrorText("licence")).toMatch(/not licensed, or the token lacks access/);
     expect(errorMessage("telematics_cooldown")).toBe("Synced a moment ago. Try again in a few seconds.");
+  });
+});
+
+describe("vitalRows", () => {
+  const V = (o: Partial<TelematicsVitals> = {}): TelematicsVitals => ({
+    externalId: "v1",
+    fuel: { percent: 61.6, at: "2026-11-14T14:58:00Z" },
+    engine: { state: "idle", at: "2026-11-14T14:30:00+00:00" },
+    ...o,
+  });
+
+  it("makes a row of both parts: fuel rounded to a whole percent, times as toISOString", () => {
+    expect(vitalRows([V()], m, NOW)).toEqual({
+      rows: [{ truck_id: "t1", fuel_percent: 62, fuel_at: "2026-11-14T14:58:00.000Z", engine_state: "idle", engine_at: "2026-11-14T14:30:00.000Z" }],
+      rejected: { future: 0, invalid: 0, unmatched: 0 },
+    });
+    expect(vitalRows([V({ fuel: { percent: 0, at: "2026-11-14T14:58:00Z" }, engine: null })], m, NOW).rows).toEqual([
+      { truck_id: "t1", fuel_percent: 0, fuel_at: "2026-11-14T14:58:00.000Z" },
+    ]);
+    expect(vitalRows([V({ fuel: { percent: 100, at: "2026-11-14T14:58:00Z" } })], m, NOW).rows[0].fuel_percent).toBe(100);
+    expect(vitalRows([V({ fuel: null })], m, NOW).rows).toEqual([{ truck_id: "t1", engine_state: "idle", engine_at: "2026-11-14T14:30:00.000Z" }]);
+  });
+
+  it("drops an unmatched vehicle, and a vehicle id the database could not store", () => {
+    expect(vitalRows([V({ externalId: "nope" })], m, NOW)).toEqual({ rows: [], rejected: { future: 0, invalid: 0, unmatched: 1 } });
+    const long = "x".repeat(65);
+    expect(vitalRows([V({ externalId: long })], [{ truckId: "t1", externalId: long, via: "unit_number" }], NOW)).toMatchObject({ rows: [], rejected: { invalid: 1 } });
+  });
+
+  it("drops fuel that is not finite or outside 0..100, and keeps the engine part", () => {
+    for (const percent of [Number.NaN, Infinity, -0.6, 100.4, 250]) {
+      const r = vitalRows([V({ fuel: { percent, at: "2026-11-14T14:58:00Z" } })], m, NOW);
+      expect(r.rows).toEqual([{ truck_id: "t1", engine_state: "idle", engine_at: "2026-11-14T14:30:00.000Z" }]);
+      expect(r.rejected.invalid).toBe(1);
+    }
+    // -0.4 is below 0, so it is dropped like -0.6; 99.9 is inside the range and rounds to 100.
+    const neg = vitalRows([V({ fuel: { percent: -0.4, at: "2026-11-14T14:58:00Z" } })], m, NOW);
+    expect(neg.rows).toEqual([{ truck_id: "t1", engine_state: "idle", engine_at: "2026-11-14T14:30:00.000Z" }]);
+    expect(neg.rejected.invalid).toBe(1);
+    expect(vitalRows([V({ fuel: { percent: 99.9, at: "2026-11-14T14:58:00Z" } })], m, NOW).rows[0].fuel_percent).toBe(100);
+  });
+
+  it("drops an engine state outside off, on and idle", () => {
+    const r = vitalRows([V({ engine: { state: "standby" as never, at: "2026-11-14T14:30:00Z" } })], m, NOW);
+    expect(r.rows[0]).not.toHaveProperty("engine_state");
+    expect(r.rejected.invalid).toBe(1);
+  });
+
+  it("drops a part whose time is unreadable, zoneless or before 2000, the other part stays", () => {
+    for (const at of ["garbage", "2026-11-14T14:58:00", "1999-12-31T23:59:59Z", ""]) {
+      const fuelBad = vitalRows([V({ fuel: { percent: 50, at } })], m, NOW);
+      expect(fuelBad.rows).toEqual([{ truck_id: "t1", engine_state: "idle", engine_at: "2026-11-14T14:30:00.000Z" }]);
+      expect(fuelBad.rejected.invalid).toBe(1);
+      const engineBad = vitalRows([V({ engine: { state: "on", at } })], m, NOW);
+      expect(engineBad.rows[0]).not.toHaveProperty("engine_at");
+      expect(engineBad.rows[0]).toHaveProperty("fuel_at");
+      expect(engineBad.rejected.invalid).toBe(1);
+    }
+  });
+
+  it("tolerates 4 minutes ahead and drops a part beyond it as future", () => {
+    const edge = { percent: 50, at: "2026-11-14T15:04:00Z" };
+    expect(vitalRows([V({ fuel: edge, engine: null })], m, NOW).rows).toHaveLength(1);
+    const over = vitalRows([V({ fuel: { percent: 50, at: "2026-11-14T15:04:00.001Z" }, engine: null })], m, NOW);
+    expect(over).toEqual({ rows: [], rejected: { future: 1, invalid: 0, unmatched: 0 } });
+    const mixed = vitalRows([V({ engine: { state: "on", at: "2026-11-14T15:30:00Z" } })], m, NOW);
+    expect(mixed.rows[0]).toHaveProperty("fuel_percent");
+    expect(mixed.rows[0]).not.toHaveProperty("engine_state");
+    expect(mixed.rejected.future).toBe(1);
+  });
+
+  it("drops a row with no part left", () => {
+    expect(vitalRows([V({ fuel: null, engine: null })], m, NOW)).toEqual({ rows: [], rejected: { future: 0, invalid: 0, unmatched: 0 } });
+  });
+
+  it("keeps the latest of each part for one truck, the later entry on a tie", () => {
+    const r = vitalRows(
+      [
+        V({ fuel: { percent: 30, at: "2026-11-14T14:50:00Z" }, engine: { state: "off", at: "2026-11-14T14:10:00Z" } }),
+        V({ fuel: { percent: 40, at: "2026-11-14T14:40:00Z" }, engine: { state: "on", at: "2026-11-14T14:20:00Z" } }),
+        V({ fuel: { percent: 35, at: "2026-11-14T14:50:00Z" }, engine: null }),
+      ],
+      m,
+      NOW,
+    );
+    expect(r.rows).toEqual([
+      { truck_id: "t1", fuel_percent: 35, fuel_at: "2026-11-14T14:50:00.000Z", engine_state: "on", engine_at: "2026-11-14T14:20:00.000Z" },
+    ]);
+  });
+});
+
+describe("trailerPositionRows", () => {
+  const tm: TrailerMatch[] = [{ trailerId: "tr1", externalId: "s1" }];
+  const TP = (o: Partial<TelematicsTrailerPosition> = {}): TelematicsTrailerPosition => ({
+    externalId: "s1",
+    name: "Trailer 27730",
+    lat: 41.525,
+    lng: -88.0817,
+    headingDeg: 90.4,
+    speedMph: 12.34,
+    locatedAt: "2026-11-14T09:59:00-05:00",
+    label: " Joliet, IL ",
+    ...o,
+  });
+  const rows = (read: TelematicsTrailerPosition[]) => trailerPositionRows(read, tm, NOW);
+
+  it("writes exactly the keys of the function's input", () => {
+    expect(rows([TP()]).rows).toEqual([
+      {
+        trailer_id: "tr1",
+        lat: 41.525,
+        lng: -88.0817,
+        heading_deg: 90,
+        speed_mph: 12.3,
+        located_at: "2026-11-14T14:59:00.000Z",
+        location_label: "Joliet, IL",
+        external_trailer_id: "s1",
+      },
+    ]);
+  });
+
+  it("counts an unlinked trailer as unmatched", () => {
+    expect(rows([TP({ externalId: "s9" })])).toMatchObject({ rows: [], rejected: { unmatched: 1 } });
+  });
+
+  it("counts 0,0, NaN, out of range and an unreadable or zoneless time as invalid", () => {
+    expect(rows([TP({ lat: 0, lng: 0 }), TP({ lat: Number.NaN }), TP({ lng: 181 }), TP({ locatedAt: "nope" }), TP({ locatedAt: "2026-11-14T14:59:00" })]).rejected.invalid).toBe(5);
+  });
+
+  it("tolerates 4 minutes ahead and refuses more", () => {
+    expect(rows([TP({ locatedAt: "2026-11-14T15:04:00Z" })]).rows).toHaveLength(1);
+    expect(rows([TP({ locatedAt: "2026-11-14T15:04:00.001Z" })])).toMatchObject({ rows: [], rejected: { future: 1 } });
+  });
+
+  it("keeps one row per trailer, the latest fix (an older duplicate loses, a tie goes to the later one)", () => {
+    const out = rows([TP({ locatedAt: "2026-11-14T14:59:00Z", lat: 41 }), TP({ locatedAt: "2026-11-14T14:50:00Z", lat: 40 })]).rows;
+    expect(out).toEqual([expect.objectContaining({ lat: 41 })]);
+    expect(rows([TP({ lat: 41 }), TP({ lat: 42 })]).rows).toEqual([expect.objectContaining({ lat: 42 })]);
+  });
+});
+
+describe("stillRows", () => {
+  const S = (o: Partial<TelematicsCameraStill> = {}): TelematicsCameraStill => ({
+    externalId: "v1",
+    kind: "trip_end",
+    takenAt: "2026-11-14T14:30:00Z",
+    url: "https://example.invalid/still/1.jpg",
+    urlExpiresAt: "2026-11-15T02:30:00Z",
+    ...o,
+  });
+  const rows = (read: TelematicsCameraStill[]) => stillRows(read, m, NOW);
+  const none = { future: 0, invalid: 0, unmatched: 0, expired: 0 };
+
+  it("maps a still to the upsert's row", () => {
+    expect(rows([S()])).toEqual({
+      rows: [
+        { truck_id: "t1", external_vehicle_id: "v1", kind: "trip_end", taken_at: "2026-11-14T14:30:00.000Z", url: "https://example.invalid/still/1.jpg", url_expires_at: "2026-11-15T02:30:00.000Z" },
+      ],
+      rejected: none,
+    });
+  });
+
+  it("passes a realistic presigned link (over 1,000 characters, with %2F, = and &) unchanged", () => {
+    const url =
+      "https://s3.samsara.com/samsara-camera-media/281474977000001/still-1.jpg" +
+      "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAFAKEFAKEFAKE%2F20261114%2Fus-west-2%2Fs3%2Faws4_request" +
+      `&X-Amz-Date=20261114T143000Z&X-Amz-Expires=43200&X-Amz-Security-Token=${"FwoGZXIvYXdzEFAKE%2Ftoken%3D".repeat(30)}` +
+      `&X-Amz-SignedHeaders=host&X-Amz-Signature=${"0123456789abcdef".repeat(4)}`;
+    expect(url.length).toBeGreaterThan(1000);
+    expect(url.length).toBeLessThanOrEqual(4096);
+    expect(rows([S({ url })])).toEqual({ rows: [expect.objectContaining({ url })], rejected: none });
+    expect(rows([S({ url })]).rows[0].url).toBe(url);
+  });
+
+  it("accepts the simulator's link marker and nothing but https otherwise", () => {
+    expect(rows([S({ url: "sim:camera-still" })]).rows).toHaveLength(1);
+    for (const url of ["http://example.invalid/a.jpg", "sim:camera-still-2", "SIM:camera-still", "https://", "https://a b", "https://e.invalid/a\u0000b", "https://e.invalid/\ud800", "https://e.invalid/a\tb", "https://e.invalid/é", "file:///etc/passwd", "javascript:alert(1)", "", `https://e.invalid/${"a".repeat(4100)}`]) {
+      expect(rows([S({ url })])).toEqual({ rows: [], rejected: { ...none, invalid: 1 } });
+    }
+  });
+
+  it("counts an unmatched vehicle, an unreadable or future time, and an expired link", () => {
+    expect(rows([S({ externalId: "zz" })])).toEqual({ rows: [], rejected: { ...none, unmatched: 1 } });
+    expect(rows([S({ takenAt: "garbage" })]).rejected).toEqual({ ...none, invalid: 1 });
+    expect(rows([S({ takenAt: "2026-11-14T14:30:00" })]).rejected).toEqual({ ...none, invalid: 1 });
+    expect(rows([S({ urlExpiresAt: "nope" })]).rejected).toEqual({ ...none, invalid: 1 });
+    expect(rows([S({ takenAt: new Date(NOW.getTime() + FUTURE_TOLERANCE_MS + 1000).toISOString(), urlExpiresAt: "2026-11-15T02:30:00Z" })])).toEqual({ rows: [], rejected: { ...none, future: 1 } });
+    expect(rows([S({ takenAt: new Date(NOW.getTime() + FUTURE_TOLERANCE_MS - 1000).toISOString() })]).rows).toHaveLength(1);
+    expect(rows([S({ urlExpiresAt: NOW.toISOString() })])).toEqual({ rows: [], rejected: { ...none, expired: 1 } });
+    expect(rows([S({ urlExpiresAt: "2026-11-14T14:59:59Z" })]).rejected).toEqual({ ...none, expired: 1 });
+    expect(rows([S({ urlExpiresAt: "2026-11-14T15:00:01Z" })]).rows).toHaveLength(1);
+  });
+
+  it("refuses what the database would refuse: an expiry not after the time taken, or over 31 days ahead, an odd kind", () => {
+    expect(rows([S({ urlExpiresAt: "2026-11-14T14:30:00Z" })]).rejected).toEqual({ ...none, invalid: 1 });
+    expect(rows([S({ urlExpiresAt: "2026-12-20T00:00:00Z" })]).rejected).toEqual({ ...none, invalid: 1 });
+    expect(rows([S({ kind: "panic" as "trip_end" })]).rejected).toEqual({ ...none, invalid: 1 });
+  });
+
+  it("keeps the latest still of a truck (ties: the later one)", () => {
+    const old = S({ kind: "trip_start", takenAt: "2026-11-14T10:00:00Z", url: "https://example.invalid/old.jpg" });
+    expect(rows([S(), old]).rows).toEqual([expect.objectContaining({ kind: "trip_end", taken_at: "2026-11-14T14:30:00.000Z" })]);
+    expect(rows([old, S()]).rows).toEqual([expect.objectContaining({ kind: "trip_end" })]);
+    expect(rows([S({ url: "https://example.invalid/1.jpg" }), S({ url: "https://example.invalid/2.jpg" })]).rows).toEqual([expect.objectContaining({ url: "https://example.invalid/2.jpg" })]);
   });
 });

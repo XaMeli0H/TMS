@@ -39,6 +39,10 @@ export type MkMap = {
   setRegionAnimated(r: unknown, animated?: boolean): void;
   /** Called for each cluster MapKit makes; the annotation returned draws it (undefined: MapKit's default). */
   annotationForCluster?: ((cluster: MkAnnotation) => MkAnnotation | undefined) | null;
+  /** The visible region; its latitudeDelta tells the zoom. */
+  region?: { span?: { latitudeDelta: number } };
+  addEventListener?(type: string, cb: () => void): void;
+  removeEventListener?(type: string, cb: () => void): void;
   destroy(): void;
 };
 type ConfigEvent = { status?: string };
@@ -52,6 +56,7 @@ export type MapKit = {
   Padding: new (top: number, right: number, bottom: number, left: number) => unknown;
   Annotation: new (c: MkCoordinate, factory: () => HTMLElement, options?: Record<string, unknown>) => MkAnnotation;
   PolylineOverlay: new (points: MkCoordinate[], options?: { style?: unknown }) => MkOverlay;
+  CircleOverlay: new (center: MkCoordinate, radius: number, options?: { style?: unknown; enabled?: boolean }) => MkOverlay;
   Style: new (o: Record<string, unknown>) => unknown;
   FeatureVisibility?: { Hidden: string };
 };

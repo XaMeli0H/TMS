@@ -11,6 +11,8 @@
 // badge (annotationForCluster); load markers and the chosen truck never fold
 // (the MapLibre map does the same in screen space). Route colours are the theme tokens read at
 // runtime. Apple's logo and legal link are MapKit's own and are never hidden.
+// Zones are circles under the routes and markers with their names as labels
+// (hidden while zoomed out), coloured by the theme's zone tokens.
 // Any failure (script, token, authorization, init, timeout, a later MapKit
 // error) calls onFail, and the switch draws the MapLibre map instead.
 // With `mapTypeHref` it shows the "Map type" control (Map or Satellite, the
@@ -20,11 +22,13 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { markersOn, type LiveLayer, type MapMarker, type RouteLines } from "@/lib/dispatch/live-model";
+import { zoneNorth, type MapZone } from "@/lib/zones/model";
 import { LIVE_FOCUS_EVENT, type LiveFocusDetail } from "./events";
 import { MAPKIT_TYPE, type MapType } from "./map-choice";
 import { MapTypeToggle } from "./map-type-toggle";
 import { clusterElement, isClusterable, isMarkerSelected, markerAttributes, markerClass, markerHref, markerText, SELECTED_Z } from "./marker";
 import { currentTheme, onThemeChange, themeToken } from "./map-theme";
+import { ZONE_FILL_OPACITY, ZONE_LABEL_MAX_SPAN_DEG, ZONE_LINE_WIDTH, ZONE_TOKEN, zoneLabelElement, zonesKey } from "./zones";
 import { loadMapKit, onMapKitFailure, type MapKit, type MkAnnotation, type MkMap, type MkOverlay } from "./mapkit-loader";
 
 type Props = {
@@ -40,6 +44,8 @@ type Props = {
   mapType?: MapType;
   /** The links of the "Map type" control; without them it is not shown. */
   mapTypeHref?: Record<MapType, string>;
+  /** Zones drawn as circles under the routes and markers, with their names when zoomed in. */
+  zones?: MapZone[];
 };
 
 /** The contiguous United States before the first fit (the MapLibre map's centre -96, 38.5 at zoom 3.2). */
@@ -52,8 +58,13 @@ const MIN_SPAN = { lat: 0.8, lng: 1.2 };
 const TRUCK_CLUSTER = "trucks";
 /** A cluster's click: its members in view, inside the fit's padding. */
 const CLUSTER_PADDING = [80, 60, 120, 60] as const;
+const NO_ZONES: MapZone[] = [];
+/** Unselected truck and cluster holders: the markers' smallest lift (marker.ts), above the zone labels (label holders have no z-index), below the map's controls. */
+const TRUCK_Z = "1";
 
 type Rec = { annotation: MkAnnotation; el: HTMLButtonElement; data: MapMarker; styled: string[] };
+/** Zone circles and name labels on the map (a label's holder is the element MapKit positions). */
+type ZoneItems = { overlays: MkOverlay[]; labels: { annotation: MkAnnotation; holder: HTMLElement }[] };
 
 /** The annotation's element: MapKit places its bottom centre on the point; the inner element is moved down by half its height to centre it, as MapLibre does. */
 function holder(child: HTMLElement): HTMLElement {
@@ -83,6 +94,14 @@ export function AppleMap(p: Props): ReactNode {
   const current = useRef<{ mk: MapKit; map: MkMap } | null>(null);
   const recs = useRef(new Map<string, Rec>());
   const routeItems = useRef<{ overlays: MkOverlay[]; annotations: MkAnnotation[] }>({ overlays: [], annotations: [] });
+  /** The zone circles and name labels on the map now. */
+  const zoneItems = useRef<ZoneItems>({ overlays: [], labels: [] });
+  /** Names show only while zoomed in; a map without a region (older MapKit) shows them. */
+  const showZoneLabels = useRef(() => {
+    const span = current.current?.map.region?.span?.latitudeDelta;
+    const hide = typeof span === "number" && span > ZONE_LABEL_MAX_SPAN_DEG;
+    for (const l of zoneItems.current.labels) l.holder.style.display = hide ? "none" : "";
+  });
   /** The layer the view was last fitted to: fit once per layer, then the view is the user's (fix wave 1115, item 8). */
   const fitted = useRef<Props["layer"] | null>(null);
   const latest = useRef(p);
@@ -115,6 +134,7 @@ export function AppleMap(p: Props): ReactNode {
             ...(mk.FeatureVisibility ? { showsCompass: mk.FeatureVisibility.Hidden } : {}),
           });
           current.current = { mk, map };
+          map.addEventListener?.("region-change-end", showZoneLabels.current);
           // A cluster of trucks: our round badge with the count; a click shows its members.
           map.annotationForCluster = (cluster) => {
             const members = cluster.memberAnnotations ?? [];
@@ -125,7 +145,11 @@ export function AppleMap(p: Props): ReactNode {
                 // A zoom MapKit refuses leaves the view as it is.
               }
             });
-            return new mk.Annotation(cluster.coordinate, () => holder(el), { calloutEnabled: false, animates: false });
+            return new mk.Annotation(cluster.coordinate, () => {
+              const h = holder(el);
+              h.style.zIndex = TRUCK_Z;
+              return h;
+            }, { calloutEnabled: false, animates: false });
           };
           setReady((n) => n + 1);
         } catch {
@@ -134,10 +158,20 @@ export function AppleMap(p: Props): ReactNode {
       })
       .catch(fail);
     const records = recs.current;
+    const onRegion = showZoneLabels.current;
     return () => {
       cancelled = true;
       unsubscribe();
       records.clear();
+      const z = zoneItems.current;
+      zoneItems.current = { overlays: [], labels: [] };
+      try {
+        current.current?.map.removeEventListener?.("region-change-end", onRegion);
+        for (const o of z.overlays) current.current?.map.removeOverlay(o);
+        for (const l of z.labels) current.current?.map.removeAnnotation(l.annotation);
+      } catch {
+        // The map is going away anyway.
+      }
       routeItems.current = { overlays: [], annotations: [] };
       fitted.current = null;
       const c = current.current;
@@ -189,7 +223,7 @@ export function AppleMap(p: Props): ReactNode {
       rec.styled = markerClass(m, selected).split(" ").filter(Boolean);
       rec.el.classList.add(...rec.styled);
       // MapKit positions the holder, not the marker: the chosen one's holder is raised above the others.
-      if (rec.el.parentElement) rec.el.parentElement.style.zIndex = selected ? SELECTED_Z : "";
+      if (rec.el.parentElement) rec.el.parentElement.style.zIndex = selected ? SELECTED_Z : TRUCK_Z;
     }
     for (const [id, rec] of recs.current) {
       if (keep.has(id)) continue;
@@ -246,8 +280,58 @@ export function AppleMap(p: Props): ReactNode {
     return () => window.removeEventListener(LIVE_FOCUS_EVENT, onFocus);
   }, []);
 
-  // The selected load's route, drawn again on a new route or theme (the colours are the theme's tokens).
   const [themeTick, setThemeTick] = useState(0);
+
+  // Zones: circles and name labels under the route and markers; drawn again on new content or a new theme.
+  // A MapKit refusal while drawing them (a call that throws) leaves no zones, one log line and the map
+  // as it is: the trucks and routes stay, no onFail and no error for React.
+  const zones = p.zones ?? NO_ZONES;
+  const zoneSig = zonesKey(zones);
+  useEffect(() => {
+    const c = current.current;
+    if (!c) return;
+    const { mk, map } = c;
+    for (const o of zoneItems.current.overlays) map.removeOverlay(o);
+    for (const l of zoneItems.current.labels) map.removeAnnotation(l.annotation);
+    zoneItems.current = { overlays: [], labels: [] };
+    const added: ZoneItems = { overlays: [], labels: [] };
+    try {
+      const overlays: ZoneItems["overlays"] = [];
+      const labels: ZoneItems["labels"] = [];
+      for (const z of latest.current.zones ?? NO_ZONES) {
+        const color = themeToken(ZONE_TOKEN[z.kind]);
+        const style = new mk.Style({ ...(color ? { strokeColor: color, fillColor: color } : {}), strokeOpacity: 0.9, lineWidth: ZONE_LINE_WIDTH, fillOpacity: ZONE_FILL_OPACITY[z.kind] });
+        overlays.push(new mk.CircleOverlay(new mk.Coordinate(z.lat, z.lng), z.radiusM, { style, enabled: false }));
+        const north = zoneNorth(z);
+        const el = document.createElement("div");
+        el.className = "pointer-events-none";
+        el.appendChild(zoneLabelElement(z));
+        labels.push({ annotation: new mk.Annotation(new mk.Coordinate(north.lat, north.lng), () => el, { enabled: false, calloutEnabled: false, animates: false, displayPriority: 250 }), holder: el });
+      }
+      for (const o of overlays) {
+        map.addOverlay(o);
+        added.overlays.push(o);
+      }
+      for (const l of labels) {
+        map.addAnnotation(l.annotation);
+        added.labels.push(l);
+      }
+    } catch (e) {
+      // No zones rather than some: whatever went on comes off again.
+      try {
+        for (const o of added.overlays) map.removeOverlay(o);
+        for (const l of added.labels) map.removeAnnotation(l.annotation);
+      } catch {
+        // What MapKit will not take off stays; the trucks and routes are not touched.
+      }
+      console.error("[live] zones not drawn:", e instanceof Error ? e.message : String(e));
+      return;
+    }
+    zoneItems.current = added;
+    showZoneLabels.current();
+  }, [zoneSig, ready, themeTick]);
+
+  // The selected load's route, drawn again on a new route or theme (the colours are the theme's tokens).
   useEffect(() => {
     const c = current.current;
     if (!c) return;
@@ -273,9 +357,9 @@ export function AppleMap(p: Props): ReactNode {
       annotations.push(dest);
     }
     routeItems.current = { overlays, annotations };
-  }, [p.route, ready, themeTick]);
+  }, [p.route, zoneSig, ready, themeTick]);
 
-  // Theme: MapKit's colour scheme and our route colours follow html[data-theme] and the system preference.
+  // Theme: MapKit's colour scheme and our route and zone colours follow html[data-theme] and the system preference.
   useEffect(() => {
     const check = () => {
       const c = current.current;

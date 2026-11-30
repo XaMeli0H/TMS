@@ -12,6 +12,7 @@ export interface ColumnChoice {
   key: string;
   header: string;
   hideable: boolean;
+  pinned?: boolean;
   visible: boolean;
 }
 
@@ -55,7 +56,7 @@ export function GridColumnsMenu({ tableKey, columns, defaults, widths }: { table
   };
   const move = (i: number, by: -1 | 1) => {
     const j = i + by;
-    if (j < 0 || j >= items.length) return;
+    if (j < 0 || j >= items.length || items[i].pinned || items[j].pinned) return;
     const next = [...items];
     [next[i], next[j]] = [next[j], next[i]];
     save(next, prefsOf(next));
@@ -71,10 +72,10 @@ export function GridColumnsMenu({ tableKey, columns, defaults, widths }: { table
         {items.map((c, i) => (
           <li key={c.key} className="flex items-center gap-1 px-1.5 py-0.5">
             <Checkbox label={c.header} checked={c.visible} disabled={!c.hideable} onChange={() => toggle(c.key)} className="min-w-0 flex-1 truncate" />
-            <button type="button" aria-label={`Move ${c.header} up`} disabled={i === 0} onClick={(e) => { e.stopPropagation(); move(i, -1); }} className="rounded-small p-0.5 text-muted hover:bg-hover hover:text-text">
+            <button type="button" aria-label={`Move ${c.header} up`} disabled={i === 0 || c.pinned || items[i - 1].pinned} onClick={(e) => { e.stopPropagation(); move(i, -1); }} className="rounded-small p-0.5 text-muted hover:bg-hover hover:text-text">
               <Icon name="chevron-down" className="size-3 rotate-180" />
             </button>
-            <button type="button" aria-label={`Move ${c.header} down`} disabled={i === items.length - 1} onClick={(e) => { e.stopPropagation(); move(i, 1); }} className="rounded-small p-0.5 text-muted hover:bg-hover hover:text-text">
+            <button type="button" aria-label={`Move ${c.header} down`} disabled={i === items.length - 1 || c.pinned} onClick={(e) => { e.stopPropagation(); move(i, 1); }} className="rounded-small p-0.5 text-muted hover:bg-hover hover:text-text">
               <Icon name="chevron-down" className="size-3" />
             </button>
           </li>

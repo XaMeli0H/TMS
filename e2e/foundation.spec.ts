@@ -79,7 +79,7 @@ test.describe("an ordinary employee (the dispatcher)", () => {
     expect(groups).not.toContain("Platform");
     await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Rooms" })).toHaveCount(0);
     await page.goto(PROFILE);
-    expect(await settingsTabs(page)).toEqual(["Profile"]);
+    expect(await settingsTabs(page)).toEqual(["Profile", "Company"]);
     await expect(page.getByRole("link", { name: "Invite member" })).toHaveCount(0);
     await expect(page.locator('summary[aria-label^="Account: "]')).toHaveAttribute("aria-label", `Account: ${USERS.dispatch.name} · Demo Carrier`);
   });
@@ -90,8 +90,20 @@ test.describe("an ordinary employee (the dispatcher)", () => {
     await expectRefused(page, "/platform/rooms?new=1", { notFound: true });
     await expectRefused(page, "/settings/team", { redirectTo: HOMES.dispatch });
     await expectRefused(page, "/settings/team?invite=1", { redirectTo: HOMES.dispatch });
-    await expectRefused(page, "/settings/company", { redirectTo: HOMES.dispatch });
     await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+
+  test("sees the company page read-only: the form is locked and the seeded company file has no upload or Remove", async ({ page }) => {
+    await signIn(page, "dispatch");
+    await page.goto("/settings/company");
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await expect(page.getByLabel("Company name")).toHaveValue("Demo Carrier");
+    await expect(page.getByLabel("Company name")).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Save" })).toHaveCount(0);
+    const files = page.locator("section").filter({ has: page.getByRole("heading", { level: 3, name: "Files" }) });
+    await expect(files.getByRole("listitem").filter({ hasText: "Demo Carrier insurance certificate.pdf" })).toBeVisible();
+    await expect(files.getByRole("button", { name: "Remove" })).toHaveCount(0);
+    await expect(files.getByRole("form", { name: "Upload a file" })).toHaveCount(0);
   });
 
   test("theme: Dark survives a reload; the sidebar's rail mode survives a reload", async ({ page }) => {
@@ -131,7 +143,7 @@ test("a member with no module rights lands on the profile, and the sidebar shows
   expect(HOMES.nomodules).toBe(PROFILE);
   await expect(page).toHaveURL(PROFILE);
   expect(await sidebarGroups(page)).toEqual(["Settings"]);
-  expect(await settingsTabs(page)).toEqual(["Profile"]);
+  expect(await settingsTabs(page)).toEqual(["Profile", "Company"]);
   await expectRefused(page, "/settings/team", { redirectTo: PROFILE });
 });
 
@@ -294,7 +306,7 @@ test.describe("team", () => {
     await expect(person).toHaveURL(home);
     expect(await sidebarGroups(person)).toEqual(menuFor(memberStanding({ loads: "view" })));
     await person.goto(PROFILE);
-    expect(await settingsTabs(person)).toEqual(["Profile"]);
+    expect(await settingsTabs(person)).toEqual(["Profile", "Company"]);
     await expect(person.locator('summary[aria-label^="Account: "]')).toHaveAttribute("aria-label", `Account: ${name} · Demo Carrier`);
     await expectRefused(person, "/settings/team", { redirectTo: home });
     await expectRefused(person, "/platform/rooms", { notFound: true });
@@ -464,7 +476,7 @@ test.describe("platform admin", () => {
     await expect(owner.locator('summary[aria-label^="Account: "]')).toHaveAttribute("aria-label", `Account: Quinn Archer · ${room}`);
     await owner.goto(PROFILE);
     // Phase 3 added Settings → Telematics for room admins.
-    expect(await settingsTabs(owner)).toEqual(["Profile", "Team", "Company", "Accounting", "Telematics"]);
+    expect(await settingsTabs(owner)).toEqual(["Profile", "Team", "Company", "Fleet lists", "Accounting", "Telematics"]);
 
     await enterRoom(page, room);
     await page.goto("/settings/team");

@@ -9,11 +9,14 @@ import { buttonClass } from "@/components/ui/button";
 import { Pill } from "@/components/ui/pill";
 import { setPlaceArchived } from "@/lib/actions/places";
 import { geocoderProvider } from "@/lib/places/geocode";
+import { placePrefill } from "@/lib/places/prefill";
 import { PLACE_LIST } from "@/lib/places/list";
 import { coordinatesText, overnightParkingText, PLACE_FIELDS, PLACES_TABLE, timezoneLabel } from "@/lib/places/model";
+import { zoneKindText } from "@/lib/zones/model";
 import { createClient } from "@/lib/supabase/server";
 import type { Place } from "@/types/database";
 import { PlaceForm } from "./place-form";
+import { ZonePill } from "./zone-pill";
 
 /** One place of the active room (RLS permitting), or null: a place of another room is not found. */
 async function loadPlace(id: string, organizationId: string): Promise<Place | null> {
@@ -38,6 +41,7 @@ export async function renderPlaceDetail(id: string, c: DetailCtx): Promise<React
       title={
         <>
           <span className="truncate">{r.name}</span>
+          {r.zone_kind ? <ZonePill kind={r.zone_kind} /> : null}
           {r.is_banned ? <Pill tone="bad">Banned</Pill> : null}
           {archived ? <Pill tone="neutral">Archived</Pill> : null}
         </>
@@ -69,6 +73,7 @@ export async function renderPlaceDetail(id: string, c: DetailCtx): Promise<React
             { label: PLACE_FIELDS.timezone.label, value: timezoneLabel(r.timezone) },
             { label: "Coordinates", value: coordinates ?? <Pill tone="warn">Missing</Pill> },
             { label: PLACE_FIELDS.geofence_radius_m.label, value: `${r.geofence_radius_m.toLocaleString("en-US")} m` },
+            { label: PLACE_FIELDS.zone_kind.label, value: zoneKindText(r.zone_kind) },
           ]}
         />
         {coordinates ? null : <p className="m-0 mt-2 text-warn">No coordinates. Stops at this place will show no ETA.</p>}
@@ -108,7 +113,7 @@ export async function renderPlaceDetail(id: string, c: DetailCtx): Promise<React
 /** The create/edit dialog; an edit of a place that is gone or archived renders nothing. */
 export async function renderPlaceForm(mode: { kind: "new" } | { kind: "edit"; id: string }, c: FormCtx): Promise<ReactNode> {
   const geocoder = geocoderProvider() !== "none";
-  if (mode.kind === "new") return <PlaceForm row={null} closeHref={c.closeHref} geocoder={geocoder} />;
+  if (mode.kind === "new") return <PlaceForm row={null} closeHref={c.closeHref} geocoder={geocoder} prefill={placePrefill(c.searchParams ?? {})} />;
   const r = await loadPlace(mode.id, c.organizationId);
   if (!r || r.archived_at !== null) return null;
   return <PlaceForm row={r} closeHref={c.closeHref} geocoder={geocoder} />;

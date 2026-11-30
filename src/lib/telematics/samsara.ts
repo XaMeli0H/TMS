@@ -1,4 +1,7 @@
-// Samsara driver: vehicles, live positions (vehicle stats feed) and HOS clocks.
+// Samsara driver: vehicles, live positions (vehicle stats feed), HOS clocks,
+// the latest fuel level and engine state (vehicle stats snapshot), the trailers
+// and their latest GPS points (trailer list and trailer stats snapshot), and
+// the latest road-facing camera stills (camera media).
 // Written from https://developers.samsara.com (checked 2026-11-14) and proven
 // on the fixtures in ./fixtures/samsara; see the README there for the pages.
 //
@@ -9,7 +12,11 @@
 // - Requests go only to an allow-listed host (./hosts), with redirect "error",
 //   no-store and a timeout bounded by TELEMATICS_FETCH_TIMEOUT_MS and the deadline.
 // - One bounded wait on 429, never a retry loop. Every pager has a page cap and
-//   stops on an empty or repeated cursor and at the deadline.
+//   stops on an empty or repeated cursor and at the deadline. The reads that
+//   must be complete (trailers, trailer points, camera stills) go through
+//   walkAll: a walk cut short there (the deadline, the page cap, a repeated
+//   cursor, a missing one while more pages follow) throws TelematicsIncomplete
+//   instead of returning part of the list.
 // - A feed request cut off by the run's deadline after at least one page keeps
 //   the pages read and their cursor (a backlog longer than one run still
 //   advances); cut off before any page, or by the 10 s timeout, it throws.
@@ -20,15 +27,21 @@ import type { DriverContext } from "./driver";
 import { TelematicsError } from "./errors";
 import { samsaraBaseUrl } from "./hosts";
 import { FUTURE_TOLERANCE_MS, metersToMiles, msToMinutes, normalizeHeading } from "./units";
+import { TelematicsIncomplete } from "./types";
 import type {
   CapabilityState,
   DutyStatus,
+  EngineState,
   PositionsPage,
   TelematicsConfig,
+  TelematicsCameraStill,
   TelematicsDriver,
   TelematicsHosClock,
   TelematicsPosition,
+  TelematicsTrailer,
+  TelematicsTrailerPosition,
   TelematicsVehicle,
+  TelematicsVitals,
 } from "./types";
 
 export const MAX_FEED_PAGES = 20;
@@ -37,9 +50,24 @@ export const MAX_LIST_PAGES = 20;
 const VEHICLES_PATH = "/fleet/vehicles";
 const FEED_PATH = "/fleet/vehicles/stats/feed";
 const SNAPSHOT_PATH = "/fleet/vehicles/stats";
+const TRAILERS_PATH = "/fleet/trailers";
+/** Beta endpoint; the probe of 2026-11-29 found gps with the same fields as a vehicle's. */
+const TRAILER_STATS_PATH = "/beta/fleet/trailers/stats";
+const CAMERA_MEDIA_PATH = "/cameras/media";
+/** The media call takes at most 20 vehicle ids and a window of at most one day. */
+const CAMERA_BATCH = 20;
+const CAMERA_WINDOW_MS = 23 * 3_600_000;
+/**
+ * Server-side filters. vehicleIds is one comma list, which the server splits; these must repeat
+ * (inputs=a&inputs=b: a comma list here is refused with a 400). The allow-list below stays as the second layer.
+ */
+const CAMERA_FILTERS = { inputs: ["dashcamRoadFacing"], mediaTypes: ["image"], triggerReasons: ["tripStartStill", "tripEndStill"] };
+const STILL_KIND: Record<string, TelematicsCameraStill["kind"]> = { tripStartStill: "trip_start", tripEndStill: "trip_end" };
 const CLOCKS_PATH = "/fleet/hos/clocks";
 /** The feed takes at most 3 types. */
 const FEED_TYPES = "gps,obdOdometerMeters,gpsOdometerMeters";
+/** The snapshot takes the same types; fuel and engine are one snapshot, so no cursor is kept. */
+const VITALS_TYPES = "fuelPercents,engineStates";
 const LIST_LIMIT = "512";
 /** Longest Retry-After the driver waits out itself; longer goes back to the caller. */
 const MAX_RETRY_WAIT_SEC = 5;
@@ -60,7 +88,22 @@ const DUTY_STATUS: Record<string, DutyStatus> = {
   personalConveyance: "personal_conveyance",
 };
 
+const ENGINE_STATE: Record<string, EngineState> = { off: "off", on: "on", idle: "idle" };
+
 type Obj = Record<string, unknown>;
+/** Query parameters; an array value is sent as a repeated parameter. */
+type Params = Record<string, string | string[]>;
+/** Finds a page's items in its body, or null when the body has none. */
+type ItemPicker = (body: Obj) => unknown[] | null;
+const ARRAY_DATA: ItemPicker = (b) => (Array.isArray(b.data) ? b.data : null);
+/** The camera media list nests its items one level down: `data.media` (null: no items; missing: not an answer we can read). */
+const MEDIA_ITEMS: ItemPicker = (b) => {
+  if (!isObj(b.data)) return null;
+  // A batch with no stills answers `media: null` (probe of 2026-11-29), not `[]`: an empty page.
+  if (b.data.media === null) return [];
+  // A missing key is no empty page: a renamed field must surface as bad_response, not as "no stills".
+  return Array.isArray(b.data.media) ? b.data.media : null;
+};
 
 interface Page {
   data: unknown[];
@@ -298,11 +341,15 @@ export function createSamsaraDriver(
   /** One GET with the error mapping and at most one wait on 429. Returns the parsed JSON body. */
   async function request(
     path: string,
-    params: Record<string, string>,
+    params: Params,
     deadline?: Deadline,
   ): Promise<{ body: unknown; date: string | null }> {
     const url = new URL(path, base);
-    for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+    // An array is a repeated parameter (a=1&a=2), the only form Samsara's list filters accept.
+    for (const [k, v] of Object.entries(params)) {
+      if (Array.isArray(v)) for (const x of v) url.searchParams.append(k, x);
+      else url.searchParams.set(k, v);
+    }
     if (url.origin !== base) throw new TelematicsError("bad_response");
 
     let { res, bound } = await send(url.href, deadline);
@@ -354,15 +401,16 @@ export function createSamsaraDriver(
     return { body, date: dateAt === null ? null : new Date(dateAt).toISOString() };
   }
 
-  /** A list or feed page: `data` must be an array and `pagination` an object. */
-  async function getPage(path: string, params: Record<string, string>, deadline?: Deadline): Promise<Page> {
+  /** A list or feed page: `pagination` must be an object and the items (by default `data`, an array) are what `pick` finds. */
+  async function getPage(path: string, params: Params, deadline?: Deadline, pick: ItemPicker = ARRAY_DATA): Promise<Page> {
     const { body, date } = await request(path, params, deadline);
-    if (!isObj(body) || !Array.isArray(body.data) || !isObj(body.pagination)) {
+    const items = isObj(body) ? pick(body) : null;
+    if (!isObj(body) || items === null || !isObj(body.pagination)) {
       throw new TelematicsError("bad_response");
     }
     const endCursor = body.pagination.endCursor;
     return {
-      data: body.data,
+      data: items,
       endCursor: typeof endCursor === "string" ? endCursor : "",
       hasNextPage: body.pagination.hasNextPage === true,
       date,
@@ -376,19 +424,20 @@ export function createSamsaraDriver(
    */
   async function walk(
     path: string,
-    params: Record<string, string>,
+    params: Params,
     start: string | null,
     maxPages: number,
     deadline: Deadline | undefined,
     onPage: (p: Page) => void,
     keepOnCut = false,
+    pick: ItemPicker = ARRAY_DATA,
   ): Promise<string | null> {
     let cursor = start;
     for (let i = 0; i < maxPages; i++) {
       if (deadline?.expired()) break;
       let page: Page;
       try {
-        page = await getPage(path, cursor ? { ...params, after: cursor } : params, deadline);
+        page = await getPage(path, cursor ? { ...params, after: cursor } : params, deadline, pick);
       } catch (e) {
         // The run's deadline cut off a later page: keep the pages already read
         // and their cursor, so a backlog longer than one run still advances.
@@ -507,6 +556,136 @@ export function createSamsaraDriver(
     return [...byDriver.values()];
   }
 
+  /**
+   * Latest fuel level and engine state of each vehicle, from the stats
+   * snapshot. A part without a readable time (fuel: also without a number,
+   * engine: also without an Off/On/Idle value, any case) is dropped; an item
+   * without an id or with no part left is not listed. The fuel value stays as
+   * sent: sync-plan rounds and range-checks it.
+   */
+  async function getVitals(opts?: { deadline?: Deadline }): Promise<TelematicsVitals[]> {
+    const byId = new Map<string, TelematicsVitals>();
+    await walk(SNAPSHOT_PATH, { types: VITALS_TYPES }, null, MAX_LIST_PAGES, budget(opts?.deadline), (page) => {
+      for (const raw of page.data) {
+        const v = obj(raw);
+        const externalId = idOf(v.id);
+        if (!externalId || byId.has(externalId)) continue;
+        const fuelItem = obj(v.fuelPercent);
+        const fuelAt = timeOf(fuelItem.time);
+        const percent = num(fuelItem.value);
+        const engineItem = obj(v.engineState);
+        const engineAt = timeOf(engineItem.time);
+        const engineName = str(engineItem.value)?.toLowerCase();
+        const state = engineName !== undefined && Object.hasOwn(ENGINE_STATE, engineName) ? ENGINE_STATE[engineName] : null;
+        const fuel = fuelAt !== null && percent !== null ? { percent, at: new Date(fuelAt).toISOString() } : null;
+        const engine = engineAt !== null && state !== null ? { state, at: new Date(engineAt).toISOString() } : null;
+        if (fuel === null && engine === null) continue;
+        byId.set(externalId, { externalId, fuel, engine });
+      }
+    });
+    return [...byId.values()];
+  }
+
+  /**
+   * Walks every page or throws TelematicsIncomplete: a deadline that cut the
+   * walk (before the first page, between pages or inside one), the page cap, a
+   * repeated cursor or a missing cursor on a page that says more follows. The
+   * callers link and show trailers (and camera stills), which a partial list would get wrong.
+   */
+  async function walkAll(path: string, params: Params, deadline: Deadline, onPage: (p: Page) => void, pick: ItemPicker = ARRAY_DATA): Promise<void> {
+    let last: Page | null = null;
+    try {
+      await walk(path, params, null, MAX_LIST_PAGES, deadline, (p) => {
+        last = p;
+        onPage(p);
+      }, false, pick);
+    } catch (e) {
+      if (e instanceof DeadlineCut) throw new TelematicsIncomplete();
+      throw e;
+    }
+    if (last === null || (last as Page).hasNextPage) throw new TelematicsIncomplete();
+  }
+
+  async function listTrailers(opts?: { deadline?: Deadline }): Promise<TelematicsTrailer[]> {
+    const byId = new Map<string, TelematicsTrailer>();
+    await walkAll(TRAILERS_PATH, { limit: LIST_LIMIT }, budget(opts?.deadline), (page) => {
+      for (const raw of page.data) {
+        const t = obj(raw);
+        const externalId = idOf(t.id);
+        if (!externalId || byId.has(externalId)) continue;
+        byId.set(externalId, { externalId, name: str(t.name) ?? "" });
+      }
+    });
+    return [...byId.values()];
+  }
+
+  /**
+   * Latest GPS point of each trailer, from the trailer stats snapshot. The
+   * point is read with the vehicle fix's guards (finite, in range, not 0/0,
+   * readable time, not from the future); a trailer without a usable one is
+   * not listed.
+   */
+  async function getTrailerPositions(opts?: { deadline?: Deadline }): Promise<TelematicsTrailerPosition[]> {
+    const nowMs = now().getTime();
+    const byId = new Map<string, TelematicsTrailerPosition>();
+    const fixOf = (g: Obj, at: number) => gpsFix(g, at, nowMs);
+    await walkAll(TRAILER_STATS_PATH, { types: "gps" }, budget(opts?.deadline), (page) => {
+      for (const raw of page.data) {
+        const t = obj(raw);
+        const externalId = idOf(t.id);
+        if (!externalId || byId.has(externalId)) continue;
+        // The snapshot sends gps as one object; an array of timed fixes is read as its latest usable one.
+        let fix: GpsFix | null;
+        if (Array.isArray(t.gps)) fix = latest(t.gps, fixOf)?.value ?? null;
+        else {
+          const gps = obj(t.gps);
+          const at = timeOf(gps.time);
+          fix = at === null ? null : fixOf(gps, at);
+        }
+        if (!fix) continue;
+        byId.set(externalId, { externalId, name: str(t.name) ?? "", ...fix });
+      }
+    });
+    return [...byId.values()];
+  }
+
+  /**
+   * The latest road-facing still of each given vehicle from the last 23 hours.
+   * Kept only: input dashcamRoadFacing, media type image, trigger tripStartStill
+   * or tripEndStill, with a readable start time and a link and its expiry time
+   * (anything else, a driver-facing still above all, is dropped here). Vehicles
+   * go in batches of 20; a batch cut short throws TelematicsIncomplete.
+   */
+  async function getCameraStills(opts: { vehicleIds: readonly string[]; deadline?: Deadline }): Promise<TelematicsCameraStill[]> {
+    const deadline = budget(opts.deadline);
+    const ids = [...new Set(opts.vehicleIds.filter((id) => id !== "" && !id.includes(",")))];
+    const endMs = now().getTime();
+    const startTime = new Date(endMs - CAMERA_WINDOW_MS).toISOString();
+    const endTime = new Date(endMs).toISOString();
+    const byId = new Map<string, { at: number; still: TelematicsCameraStill }>();
+    for (let i = 0; i < ids.length; i += CAMERA_BATCH) {
+      const batch = new Set(ids.slice(i, i + CAMERA_BATCH));
+      await walkAll(CAMERA_MEDIA_PATH, { vehicleIds: [...batch].join(","), startTime, endTime, ...CAMERA_FILTERS }, deadline, (page) => {
+        for (const raw of page.data) {
+          const m = obj(raw);
+          const externalId = idOf(m.vehicleId);
+          const kind = typeof m.triggerReason === "string" && Object.hasOwn(STILL_KIND, m.triggerReason) ? STILL_KIND[m.triggerReason] : null;
+          if (externalId === null || !batch.has(externalId) || kind === null) continue;
+          if (m.input !== "dashcamRoadFacing" || m.mediaType !== "image") continue;
+          const at = timeOf(m.startTime);
+          const urlInfo = obj(m.urlInfo);
+          const url = str(urlInfo.url);
+          const expires = timeOf(urlInfo.urlExpiryTime);
+          if (at === null || url === null || expires === null) continue;
+          const prev = byId.get(externalId);
+          if (prev && prev.at > at) continue;
+          byId.set(externalId, { at, still: { externalId, kind, takenAt: new Date(at).toISOString(), url, urlExpiresAt: new Date(expires).toISOString() } });
+        }
+      }, MEDIA_ITEMS);
+    }
+    return [...byId.values()].map((v) => v.still);
+  }
+
   /** "available" if the probe succeeds, "not_licensed" on 403; anything else throws. */
   async function probe(deadline: Deadline, run: () => Promise<unknown>): Promise<CapabilityState> {
     // Out of time: the report would be a guess, so it is not made.
@@ -538,5 +717,5 @@ export function createSamsaraDriver(
     return { vehicles, gps, hos };
   }
 
-  return { listVehicles, getPositions, getHosClocks, checkCapabilities };
+  return { listVehicles, getPositions, getHosClocks, getVitals, listTrailers, getTrailerPositions, getCameraStills, checkCapabilities };
 }

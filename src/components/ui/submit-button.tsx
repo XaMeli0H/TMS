@@ -17,12 +17,15 @@ export function SubmitButton({
   size = "md",
   blocked = false,
   describedBy,
+  pendingLabel = "Saving",
 }: {
   children: ReactNode;
   variant?: ButtonVariant;
   size?: ButtonSize;
   blocked?: boolean;
   describedBy?: string;
+  /** What a screen reader hears while the action is pending. */
+  pendingLabel?: string;
 }) {
   const { pending } = useFormStatus();
   return (
@@ -37,7 +40,7 @@ export function SubmitButton({
       className={blocked ? "cursor-not-allowed opacity-60" : undefined}
       onClick={blocked ? (e) => e.preventDefault() : undefined}
     >
-      {pending ? <Spinner label="Saving" /> : null}
+      {pending ? <Spinner label={pendingLabel} /> : null}
       {children}
     </Button>
   );

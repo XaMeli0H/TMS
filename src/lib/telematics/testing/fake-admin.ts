@@ -66,6 +66,7 @@ function evaluate(rows: Row[], ops: Op[]): Answer {
         single = name;
         break;
       case "select":
+      case "delete":
         break;
       default:
         throw new Error(`fake: unsupported .${name}()`);
@@ -111,10 +112,16 @@ function chain(ops: Op[], run: () => Promise<Answer>): unknown {
  * `tables` holds the rows of every table the code may read (rows of other
  * rooms included, so a missing room filter shows up in the data too). `rpc`
  * answers function calls; it may throw to simulate a failing client.
- * Writes through `.from()` are refused: the sync writes only through functions.
+ * Writes through `.from()` are refused: the sync writes only through functions,
+ * except `.delete()` on a table the test lists in `deletable` (the trailer step
+ * drops contradicted points): it removes the rows the filters select and
+ * answers with them, as PostgREST does after `.select()`.
  */
 export function fakeAdmin(opts: {
   tables?: Record<string, Row[]>;
+  deletable?: string[];
+  /** Tables whose delete answers with an error (the rows stay). */
+  deleteError?: string[];
   rpc?: (fn: string, args: Record<string, unknown>) => Answer | Promise<Answer>;
 }): FakeAdmin {
   const queries: RecordedQuery[] = [];
@@ -125,9 +132,16 @@ export function fakeAdmin(opts: {
       queries.push(q);
       return chain(q.ops, async () => {
         const write = q.ops.find((o) => ["insert", "update", "upsert", "delete"].includes(o.name));
-        if (write) throw new Error(`fake: the sync must not ${write.name} ${table}`);
+        if (write && !(write.name === "delete" && opts.deletable?.includes(table))) throw new Error(`fake: the sync must not ${write.name} ${table}`);
         const rows = opts.tables?.[table];
         if (!rows) throw new Error(`fake: unexpected read of ${table}`);
+        if (write && opts.deleteError?.includes(table)) return { data: null, error: { code: "XX000", message: `fake: delete of ${table} failed` } };
+        if (write) {
+          const gone = evaluate(rows, q.ops);
+          const goneRows = gone.data as Row[];
+          for (const r of goneRows) rows.splice(rows.indexOf(r), 1);
+          return gone;
+        }
         return evaluate(rows, q.ops);
       });
     },

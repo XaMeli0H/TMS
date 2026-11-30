@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { ArchiveButton } from "@/components/masterdata/archive-button";
 import { ArchiveDialog } from "@/components/masterdata/archive-dialog";
+import { FilesSection } from "@/components/files/files-section";
 import { AuditFeed } from "@/components/masterdata/audit-feed";
 import { DetailSection, KeyValues } from "@/components/masterdata/detail-blocks";
 import type { DetailCtx, FormCtx } from "@/components/masterdata/master-list-page";
@@ -14,10 +15,12 @@ import { getSessionContext } from "@/lib/auth/session";
 import { formatDateTime, utcToZonedLocal } from "@/lib/format/datetime";
 import { zoneLabel } from "@/lib/loads/form-model";
 import { formatCents } from "@/lib/format/money";
-import { ACCIDENT_FIELDS, ACCIDENT_STATUSES, ACCIDENTS_TABLE, preventableText, severityText } from "@/lib/safety/model";
+import { caseLine } from "@/lib/safety/days";
+import { ACCIDENT_FIELDS, ACCIDENT_STATUSES, ACCIDENTS_TABLE, isOpenAccidentStatus, preventableText, severityText } from "@/lib/safety/model";
 import { getAccident, listCrewOptions } from "@/lib/safety/queries";
 import { accidentPlace } from "./accident-columns";
 import { AccidentForm } from "./accident-form";
+import { AccidentStatusForm } from "./accident-status-form";
 import { ActionButton } from "./action-button";
 import { CloseAccidentDialog } from "./close-accident-dialog";
 import { ClampedText } from "@/components/ui/clamped-text";
@@ -30,16 +33,19 @@ const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v
 const accidentTitle = (occurredAt: string, tz: string) => `Accident on ${formatDateTime(occurredAt, tz)}`;
 
 /**
- * An accident's DetailPanel for `?id=`: who and what (links to the driver,
- * unit and load cards), the outcome, notes and the change history. Safety
- * edit: Edit, Close (with a note) and Archive on an open accident; Reopen on
- * a closed one; Restore on an archived one.
+ * An accident's DetailPanel for `?id=`: its status and case line (days open,
+ * days in the status), who and what (links to the driver, unit and load
+ * cards), the outcome, its files, notes and the change history. Safety edit:
+ * on a live case in an open status, the status form (Change status among the
+ * four open statuses), Edit, Close (with a note) and Archive; Reopen on a
+ * closed one; Restore on an archived one. Files can be added and removed on
+ * any live case, closed ones too.
  */
 export async function renderAccidentDetail(id: string, c: DetailCtx): Promise<ReactNode> {
   const a = await getAccident(c.organizationId, id);
   if (!a) return null;
   const archived = a.archived_at !== null;
-  const open = a.status === "open";
+  const open = isOpenAccidentStatus(a.status);
   const closing = c.canEdit && open && !archived && first(c.searchParams.close) === "1";
   const archiving = c.canEdit && !archived && first(c.searchParams.archive) === "1";
   const title = accidentTitle(a.occurred_at, c.tz);
@@ -86,6 +92,10 @@ export async function renderAccidentDetail(id: string, c: DetailCtx): Promise<Re
           <span>· {severityText(a.severity)}</span>
           {place ? <span>· {place}</span> : null}
         </p>
+        <p className="num m-0 text-text2">{caseLine(a, c.today, c.tz)}</p>
+        {c.canEdit && !archived && isOpenAccidentStatus(a.status) ? (
+          <AccidentStatusForm key={`status-${a.updated_at}`} id={a.id} updatedAt={a.updated_at} status={a.status} returnTo={c.href({})} />
+        ) : null}
         <DetailSection title="What happened">
           <ClampedText text={a.description} />
         </DetailSection>
@@ -113,6 +123,7 @@ export async function renderAccidentDetail(id: string, c: DetailCtx): Promise<Re
             ]}
           />
         </DetailSection>
+        <FilesSection organizationId={c.organizationId} owner={{ type: "accident", id: a.id }} canEdit={c.canEdit && !archived} tz={c.displayTz} returnTo={c.href({})} />
         {a.closing_note ? (
           <DetailSection title="Closing note">
             <ClampedText text={a.closing_note} className="text-text2" />
@@ -126,7 +137,15 @@ export async function renderAccidentDetail(id: string, c: DetailCtx): Promise<Re
         <AuditFeed organizationId={c.organizationId} entityType={ACCIDENTS_TABLE.entityType} entityId={a.id} tz={c.displayTz} fields={ACCIDENT_FIELDS} />
       </DetailPanel>
       {closing ? (
-        <CloseAccidentDialog key={`close-${a.updated_at}`} id={a.id} updatedAt={a.updated_at} title={`Close ${title.charAt(0).toLowerCase()}${title.slice(1)}`} closeHref={c.href({ close: null })} returnTo={c.href({ close: null, tab: "closed" })} />
+        // Back to the Closed tab without the Status filter: it names only open statuses, so the closed case would not be listed beside its card.
+        <CloseAccidentDialog
+          key={`close-${a.updated_at}`}
+          id={a.id}
+          updatedAt={a.updated_at}
+          title={`Close ${title.charAt(0).toLowerCase()}${title.slice(1)}`}
+          closeHref={c.href({ close: null })}
+          returnTo={c.href({ close: null, tab: "closed", "f.status": null })}
+        />
       ) : null}
       {archiving ? (
         <ArchiveDialog
@@ -148,7 +167,7 @@ export async function renderAccidentForm(mode: { kind: "new" } | { kind: "edit";
   const session = await getSessionContext();
   const tz = session?.timezone ?? "America/Chicago";
   const [row, crew] = await Promise.all([mode.kind === "edit" ? getAccident(c.organizationId, mode.id) : Promise.resolve(null), listCrewOptions(c.organizationId)]);
-  if (mode.kind === "edit" && (!row || row.archived_at !== null || row.status !== "open")) return null;
+  if (mode.kind === "edit" && (!row || row.archived_at !== null || !isOpenAccidentStatus(row.status))) return null;
   const now = new Date();
   return (
     <AccidentForm

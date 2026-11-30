@@ -95,7 +95,7 @@ describe("applyPlan", () => {
     ]);
     // Rows 4 and 7 repeat T-502: both are conflicts, so only rows 2 and 3 are written.
     expect(rows[2].reason).toBe("Another row of this file has the same unit number (row 7).");
-    expect(rows[3].reason).toBe("Type: Use one of: Dry van, Reefer, Flatbed, Other.");
+    expect(rows[3].reason).toBe("Type: Use one of: Dry van, Reefer, Flatbed, Step deck, Other.");
     expect(rows[4].reason).toBeNull();
     expect(events).toEqual(["snapshots:2=pending,3=pending", "insert", "update:T-501", "snapshots:2=written,3=written"]);
 
@@ -200,5 +200,60 @@ describe("undoRun", () => {
     states = [{ id: NEW_ID, updated_at: AFTER, archived_at: null }];
     archive.mockResolvedValue({ ok: false, state: { error: "trailer_on_active_load" } });
     expect(await undoRun(ctx, run)).toEqual({ restored: 0, archived: 0, changed_since: [], failed: [], in_use: ["T-900"] });
+  });
+});
+
+// ── Fleet feedback (0032): a unit with the room's own type ──
+describe("0032: apply and undo keep a picker and its option column together", () => {
+  const OPT = "6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+  const own = trailer({ unit_number: "T-600", equipment_type: "custom", equipment_type_option_id: OPT });
+
+  it("a preset over an own type writes, snapshots and records the option column with it", async () => {
+    const built = buildTable({ rows: [["Record ID", "Unit", "Type"], [own.id, "T-600", "Reefer"]], marker: "trailers" });
+    if (!built.ok) throw new Error(built.code);
+    const p = planImport(built.table, [own], "2026-11-16");
+    update.mockImplementation(async (_c, _t, id, _at, _v, opts) => {
+      opts?.written?.({ id, updatedAt: AFTER });
+      return { ok: true, id };
+    });
+    const rows = await applyPlan(ctx, "trailers", RUN, p, new Map([[own.id, own]]), new Set([2]));
+    expect(rows[0]).toMatchObject({ outcome: "updated", record_id: own.id });
+    expect(update.mock.calls[0][4]).toEqual({ equipment_type: "reefer", equipment_type_option_id: null });
+    const snapshot = saved[0][0];
+    expect(snapshot.changed_fields).toEqual(["equipment_type", "equipment_type_option_id"]);
+    expect(snapshot.before).toMatchObject({ equipment_type: "custom", equipment_type_option_id: OPT, ownership_option_id: null });
+  });
+
+  const run = { id: RUN, organization_id: ORG, section: "trailers", status: "applied", result_rows: [{ row: 2, outcome: "updated", record: "T-600", record_id: own.id, reason: null }] } as unknown as ImportRun & {
+    section: "trailers";
+  };
+  const snapshot: SnapshotRow = {
+    id: "s9",
+    organization_id: ORG,
+    run_id: RUN,
+    row_number: 2,
+    record_id: own.id,
+    action: "updated",
+    before: { id: own.id, updated_at: V1, equipment_type: "custom", equipment_type_option_id: OPT },
+    changed_fields: ["equipment_type", "equipment_type_option_id"],
+    state: "written",
+    after_updated_at: AFTER,
+    undo_state: null,
+    undone_at: null,
+  };
+
+  it("undo puts the own type back whole", async () => {
+    stored = [snapshot];
+    states = [{ id: own.id, updated_at: AFTER, archived_at: null }];
+    update.mockResolvedValue({ ok: true, id: own.id });
+    expect(await undoRun(ctx, run)).toEqual({ restored: 1, archived: 0, changed_since: [], failed: [], in_use: [] });
+    expect(update.mock.calls[0][4]).toEqual({ equipment_type: "custom", equipment_type_option_id: OPT });
+  });
+
+  it("an own type archived since is changed since, not a failure", async () => {
+    stored = [snapshot];
+    states = [{ id: own.id, updated_at: AFTER, archived_at: null }];
+    update.mockResolvedValue({ ok: false, state: { fieldErrors: { equipment_type: "fleet_option_archived" } } });
+    expect(await undoRun(ctx, run)).toEqual({ restored: 0, archived: 0, changed_since: ["T-600"], failed: [], in_use: [] });
   });
 });

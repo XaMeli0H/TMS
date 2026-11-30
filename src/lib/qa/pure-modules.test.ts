@@ -14,6 +14,7 @@ import { dirname, join, normalize } from "node:path";
 import ts from "typescript";
 
 const EXTRA_PURE = [
+  "src/lib/zones/live.ts",
   "src/lib/masterdata/expiry.ts",
   "src/lib/masterdata/pg-errors.ts",
   "src/lib/masterdata/diff.ts",

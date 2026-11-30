@@ -41,7 +41,29 @@ type PgError = { code?: string; message: string; details?: string | null };
  */
 const DB_ARCHIVE_CODES: readonly string[] = ["driver_on_active_load", "truck_on_active_load", "trailer_on_active_load", "imported_place_locked"];
 
+/**
+ * A unit's picked fleet option refused by guard_unit_fleet_options (0032): archived meanwhile, or
+ * not of the field's kind. The detail names the field (equipment_type or ownership).
+ */
+const FLEET_OPTION_CODES: readonly string[] = ["fleet_option_archived", "fleet_option_wrong_kind"];
+const FLEET_OPTION_FIELDS: readonly string[] = ["equipment_type", "ownership"];
+
+/**
+ * A trailer's home yard refused by trailers_home_place_check (0041, SQLSTATE 23514): not a live
+ * yard of the room when set or changed (archived, or no longer a yard, after the action's check).
+ */
+const HOME_YARD_INVALID = "home_yard_invalid";
+
 function failed(t: EntityTable, error: PgError, what: string): MutationResult {
+  if (FLEET_OPTION_CODES.includes(error.message)) {
+    const field = error.details && FLEET_OPTION_FIELDS.includes(error.details) ? error.details : null;
+    console.error(`[masterdata] ${what} ${t.table} refused: ${error.message} (${error.details ?? "?"})`);
+    return { ok: false, state: field ? { fieldErrors: { [field]: error.message } } : { error: error.message } };
+  }
+  if (error.code === "23514" && error.message === HOME_YARD_INVALID) {
+    console.error(`[masterdata] ${what} ${t.table} refused: ${error.message}`);
+    return { ok: false, state: { fieldErrors: { home_place_id: HOME_YARD_INVALID } } };
+  }
   if (DB_ARCHIVE_CODES.includes(error.message)) {
     console.error(`[masterdata] ${what} ${t.table} refused: ${error.message} (load ${error.details ?? "?"})`);
     return { ok: false, state: { error: error.message } };

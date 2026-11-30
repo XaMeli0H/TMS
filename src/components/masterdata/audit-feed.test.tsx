@@ -1,4 +1,5 @@
 import { TRUCK_FIELDS } from "@/lib/trucks/model";
+import { TRAILER_FIELDS } from "@/lib/trailers/model";
 import { render, screen } from "@testing-library/react";
 import { AuditFeed, changeLines } from "./audit-feed";
 
@@ -115,5 +116,31 @@ describe("AuditFeed", () => {
     expect(screen.getByRole("link", { name: "Archived by undo of an import" })).toHaveAttribute("href", "/import/runs");
     expect(screen.getByText("Added automatically from the provider").tagName).toBe("SPAN");
     expect(screen.getByText(/^Telematics provider ·/)).toBeInTheDocument();
+  });
+
+  it("names a trailer's home yards from the active room's places (0041)", async () => {
+    const TRAILER = "00000000-0000-4000-8000-0000000000e1";
+    const IL = "00000000-0000-4000-8000-0000000000a1";
+    const FL = "00000000-0000-4000-8000-0000000000a2";
+    rpc.mockResolvedValue({
+      data: [{ id: "1", action: "update", actor_name: "Ann", payload: { changes: { home_place_id: { from: IL, to: FL } } }, created_at: "2026-11-30T12:00:00Z" }],
+      error: null,
+    });
+    const places = builder({
+      data: [
+        { id: IL, name: "Demo Carrier Yard" },
+        { id: FL, name: "Yard FL" },
+      ],
+      error: null,
+    });
+    from.mockReset().mockImplementation(() => places.b);
+    render((await AuditFeed({ organizationId: ORG, entityType: "trailer", entityId: TRAILER, tz: "America/Chicago", fields: TRAILER_FIELDS }))!);
+    expect(from).toHaveBeenCalledWith("places");
+    expect(places.calls).toEqual([
+      ["select", ["id, name"]],
+      ["eq", ["organization_id", ORG]],
+      ["in", ["id", [IL, FL]]],
+    ]);
+    expect(screen.getByText("Changed home yard from Demo Carrier Yard to Yard FL")).toBeInTheDocument();
   });
 });

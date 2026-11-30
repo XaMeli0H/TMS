@@ -19,6 +19,8 @@ const CHUNK = 100;
 
 type TruckRow = { id: string; unit_number: string; vin: string | null };
 type DriverRow = { id: string; driver_number: string; first_name: string; last_name: string };
+type TrailerRow = { id: string; unit_number: string; status: string };
+type TrailerAssignmentRow = { id: string; driver_id: string; trailer_id: string | null };
 type AssignmentRow = { id: string; driver_id: string; truck_id: string | null };
 type ActiveLoadRow = { id: string; truck_id: string | null; driver_id: string | null; status: LoadStatus; loaded_mi: number | null; empty_mi: number | null };
 type DeliveredLoadRow = { id: string; truck_id: string; loaded_mi: number | null; empty_mi: number | null; delivered_at: string | null };
@@ -133,6 +135,19 @@ export async function loadSimWorld(admin: SupabaseClient, organizationId: string
       .order("id")
       .range(from, to),
   );
+  const trailers = await readAll<TrailerRow>((from, to) =>
+    admin.from("trailers").select("id, unit_number, status").eq("organization_id", org).is("archived_at", null).order("id").range(from, to),
+  );
+  const trailerAssignments = await readAll<TrailerAssignmentRow>((from, to) =>
+    admin
+      .from("equipment_assignments")
+      .select("id, driver_id, trailer_id")
+      .eq("organization_id", org)
+      .eq("asset_type", "trailer")
+      .is("ended_at", null)
+      .order("id")
+      .range(from, to),
+  );
   // In the truck-load rule's order: the simulator drives each truck's first load by that rule.
   const { loads: active, stops: activeStops } = await readActiveLoads(admin, org);
   const delivered = await readAll<DeliveredLoadRow>((from, to) =>
@@ -225,7 +240,16 @@ export async function loadSimWorld(admin: SupabaseClient, organizationId: string
   const truckOfDriver = new Map<string, string>();
   for (const a of assignments) if (a.truck_id) truckOfDriver.set(a.driver_id, a.truck_id);
 
+  const driverOfTrailer = new Map<string, string>();
+  for (const a of trailerAssignments) if (a.trailer_id) driverOfTrailer.set(a.trailer_id, a.driver_id);
+
   return {
+    trailers: trailers.map((r) => ({
+      id: r.id,
+      unit_number: r.unit_number,
+      status: r.status,
+      holderTruckId: truckOfDriver.get(driverOfTrailer.get(r.id) ?? "") ?? null,
+    })),
     trucks: trucks.map((t) => ({ id: t.id, unit_number: t.unit_number, vin: t.vin })),
     drivers: drivers.map((d) => ({
       id: d.id,

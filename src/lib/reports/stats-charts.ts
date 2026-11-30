@@ -521,26 +521,43 @@ export function expenseMonthlyStats(rows: readonly StatsExpenseMonthRow[], month
 
 // ── Fleet ───────────────────────────────────────────────────────────────────
 
-/** Units alive at each month's end by ownership (the kinds the room has), one chart per unit type. */
+/** The series of the own names past the free tones (not a "custom:<label>" key, so no name can take it). */
+const OTHER_KEY = "custom-other";
+
+/**
+ * Units alive at each month's end by ownership (the kinds the room has), one
+ * chart per unit type: the presets in their order and tones, then the room's
+ * own names (0032, option_label) by label in the tones left free; when
+ * there are more names than free tones, the last tone's place is one "Other"
+ * series of the rest (as topSeries does for people).
+ */
 export function ownershipStats(rows: readonly StatsOwnershipRow[], months: readonly string[]): Record<AssetType, BarChart> {
   const categories = monthCategories(months);
   const at = new Map(months.map((m, i) => [m, i]));
+  const keyOf = (r: StatsOwnershipRow) => (r.ownership === "custom" ? `custom:${r.option_label ?? ""}` : r.ownership);
   const chart = (type: AssetType): BarChart => {
     const own = rows.filter((r) => r.unit_type === type);
-    const kinds = OWNERSHIP_OPTIONS.filter((o) => own.some((r) => r.ownership === o.value));
-    const values = emptyBars(months.length, 1, kinds.length);
+    const presets: Series[] = OWNERSHIP_OPTIONS.filter((o) => own.some((r) => r.ownership === o.value)).map((o) => ({
+      key: o.value,
+      label: o.label,
+      tone: TONES[OWNERSHIP_OPTIONS.findIndex((x) => x.value === o.value)],
+    }));
+    const named = [...new Set(own.filter((r) => r.ownership === "custom" && r.option_label).map((r) => r.option_label as string))].sort((a, b) => a.localeCompare(b, "en-US"));
+    // Own names take the tones the chart's presets leave free, the sixth first; the names past them are one "Other" series.
+    const free = [TONES[OWNERSHIP_OPTIONS.length], ...TONES.slice(0, OWNERSHIP_OPTIONS.length)].filter((t) => !presets.some((p) => p.tone === t));
+    const shown = named.length <= free.length ? named : named.slice(0, free.length - 1);
+    const custom: Series[] = shown.map((label, i) => ({ key: `custom:${label}`, label, tone: free[i] }));
+    const rest = shown.length < named.length;
+    if (rest) custom.push({ key: OTHER_KEY, label: "Other", tone: "other" });
+    const series = [...presets, ...custom];
+    const index = new Map(series.map((s, i) => [s.key, i]));
+    const values = emptyBars(months.length, 1, series.length);
     for (const r of own) {
       const i = at.get(r.month_start);
-      if (i !== undefined) values[i][0][kinds.findIndex((k) => k.value === r.ownership)] += r.units;
+      const k = index.get(keyOf(r)) ?? (rest && r.ownership === "custom" ? index.get(OTHER_KEY) : undefined);
+      if (i !== undefined && k !== undefined) values[i][0][k] += r.units;
     }
-    return {
-      kind: "bars",
-      unit: "count",
-      categories,
-      groups: ONE_GROUP,
-      series: kinds.map((k) => ({ key: k.value, label: k.label, tone: TONES[OWNERSHIP_OPTIONS.findIndex((o) => o.value === k.value)] })),
-      values,
-    };
+    return { kind: "bars", unit: "count", categories, groups: ONE_GROUP, series, values };
   };
   return { truck: chart("truck"), trailer: chart("trailer") };
 }

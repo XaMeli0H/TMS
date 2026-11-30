@@ -6,6 +6,8 @@ import { ConnectionForm } from "@/components/telematics/connection-form";
 import { AddedTrucksNotice } from "@/components/telematics/fleet-import";
 import { SyncStatus } from "@/components/telematics/sync-status";
 import { TestResult } from "@/components/telematics/test-result";
+import { TrailersBoundary } from "@/components/telematics/trailers-boundary";
+import { TrailersSection } from "@/components/telematics/trailers-section";
 import { TrucksBoundary } from "@/components/telematics/trucks-boundary";
 import { TrucksSection } from "@/components/telematics/trucks-section";
 import { requireModule } from "@/lib/auth/guards";
@@ -65,6 +67,14 @@ export default async function TelematicsPage() {
                 </Suspense>
               </TrucksBoundary>
             </AddedTrucksNotice>
+          </DetailSection>
+          <DetailSection title="Trailers">
+            {/* Its own boundary and Suspense: a slow or failed trailer read never holds back or replaces the trucks block. */}
+            <TrailersBoundary key={`trailers-${connection?.updated_at ?? "none"}`}>
+              <Suspense fallback={<p className="m-0 text-text2">Checking the provider&apos;s trailers…</p>}>
+                <TrailersSection organizationId={org} tz={s.displayTimezone} canEdit={canEdit} enabled={connection?.is_enabled ?? false} />
+              </Suspense>
+            </TrailersBoundary>
           </DetailSection>
         </div>
       </ConnectionDraft>

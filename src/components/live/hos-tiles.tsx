@@ -38,7 +38,18 @@ function ageText(iso: string, now: Date): string {
  * `tz`: the reader's display zone (an event time).
  * `zoneLabels`: the card shows more than one zone, so "as of" names it.
  */
-export function HosTiles({ hos, tz, now, zoneLabels = false }: { hos: DriverHos | null; tz: string; now: Date; zoneLabels?: boolean }): ReactNode {
+export function HosTiles({
+  hos,
+  tz,
+  now,
+  zoneLabels = false,
+}: {
+  /** A driver_hos row, or the clock the live view carries (unitHos). */
+  hos: Pick<DriverHos, "duty_status" | "drive_remaining_min" | "shift_remaining_min" | "cycle_remaining_min" | "captured_at"> | null;
+  tz: string;
+  now: Date;
+  zoneLabels?: boolean;
+}): ReactNode {
   if (!hos) return <p className="m-0 text-secondary text-muted">No hours from telematics</p>;
   const tiles: [string, string][] = [
     ["Drive", hm(hos.drive_remaining_min)],

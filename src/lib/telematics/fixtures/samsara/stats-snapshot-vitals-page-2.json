@@ -1,0 +1,17 @@
+{
+  "data": [
+    {
+      "id": "281474977075004",
+      "name": "1034",
+      "externalIds": { "samsara.serial": "TEST-SER-0004", "samsara.vin": "1TSTFAKE000001034" },
+      "fuelPercent": { "time": "2026-11-29T15:00:09Z", "value": 18 },
+      "engineState": { "time": "2026-11-29T12:00:00Z", "value": "Standby" }
+    },
+    {
+      "id": "281474977075005",
+      "name": "1035",
+      "externalIds": { "samsara.serial": "TEST-SER-0005", "samsara.vin": "1TSTFAKE000001035" }
+    }
+  ],
+  "pagination": { "endCursor": "", "hasNextPage": false }
+}

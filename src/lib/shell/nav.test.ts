@@ -73,7 +73,7 @@ describe("navFor", () => {
   it("does not show a module the room has not enabled, even to a platform admin or an owner", () => {
     expect(keys(navFor(session({ isPlatformAdmin: true }), CATALOGUE))).not.toContain("customers");
     // An owner may edit drivers and trucks, so Import follows Settings (Phase 12); loads edit gives Unconfirmed uploads (decision 14).
-    expect(keys(navFor(session({ member: member({}, { is_owner: true }) }), CATALOGUE))).toEqual(["loads", "documents", "drivers", "trucks", "settings", "import"]);
+    expect(keys(navFor(session({ member: member({}, { is_owner: true }) }), CATALOGUE))).toEqual(["loads", "documents", "fleet", "drivers", "trucks", "settings", "import"]);
   });
 
   it("puts Import after Settings for edit on at least one importable section, and only then (Phase 12)", () => {
@@ -99,9 +99,17 @@ describe("navFor", () => {
     const groups = navFor(session(), CATALOGUE);
     expect(groups.map((g) => g.label)).toEqual(["Operations", "Fleet", "Settings"]);
     expect(groups[1].items.map((i) => [i.label, i.href, i.icon])).toEqual([
+      ["Fleet", "/fleet", "users"],
       ["Drivers", "/drivers", "user"],
       ["Trucks", "/trucks", "truck"],
     ]);
+  });
+
+  it("puts Fleet first in the Fleet group for whoever sees trucks, and only them", () => {
+    expect(keys(navFor(session(), CATALOGUE))).toContain("fleet");
+    expect(keys(navFor(session({ member: member({ loads: "view", drivers: "view" }) }), CATALOGUE))).not.toContain("fleet");
+    expect(activeNavKey(navFor(session(), CATALOGUE), "/fleet/history")).toBe("fleet");
+    expect(activeNavKey(navFor(session(), CATALOGUE), "/trucks")).toBe("trucks");
   });
 
   it("puts Planner right under Live map, for exactly the people who see Live map (Phase 9)", () => {

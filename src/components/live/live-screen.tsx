@@ -5,6 +5,7 @@ import { TruckList } from "./free-truck-list";
 import { LayerToggle } from "./layer-toggle";
 import { LiveMapSwitch } from "./live-map-switch";
 import { mapTypeOf } from "./map-choice";
+import type { MapZone } from "@/lib/zones/model";
 import { withParams } from "@/lib/shell/params";
 import { RiskList } from "./risk-list";
 import { MapFocusHead, TRIP_STRIP_BOX, TripStrip, type MapFocus } from "./trip-strip";
@@ -21,6 +22,10 @@ type SearchParams = Record<string, string | string[] | undefined>;
  */
 export function LiveScreen(p: {
   model: LiveModel;
+  /** The room's zones, drawn on the map (only for members with Places view). */
+  zones?: MapZone[];
+  /** The zone each truck stands in, by truck id; named in the truck lists. */
+  truckZones?: Record<string, MapZone>;
   hrefFor: Record<string, string>;
   /** The truck list's links (`?truck=`), keyed by truck id. */
   truckHrefFor: Record<string, string>;
@@ -49,9 +54,9 @@ export function LiveScreen(p: {
   const mapTypeHref = { standard: withParams("/live", p.searchParams, { map: null }), satellite: withParams("/live", p.searchParams, { map: "satellite" }) };
   const list =
     p.layer === "free" ? (
-      <TruckList key="trucks" trucks={p.model.freeTrucks} hrefFor={p.truckHrefFor} selectedId={p.selectedTruckId} />
+      <TruckList key="trucks" trucks={p.model.freeTrucks} hrefFor={p.truckHrefFor} selectedId={p.selectedTruckId} zoneOf={p.truckZones} />
     ) : p.layer === "all" ? (
-      <TruckList key="trucks" title="All trucks" empty="No trucks yet." trucks={p.model.allTrucks} hrefFor={p.truckHrefFor} selectedId={p.selectedTruckId} />
+      <TruckList key="trucks" title="All trucks" empty="No trucks yet." trucks={p.model.allTrucks} hrefFor={p.truckHrefFor} selectedId={p.selectedTruckId} zoneOf={p.truckZones} />
     ) : (
       <RiskList key="risk" groups={p.model.groups} hrefFor={p.hrefFor} selectedId={p.selectedId} dataAt={p.model.dataAt} tz={p.tz} />
     );
@@ -69,6 +74,7 @@ export function LiveScreen(p: {
               <LiveMapSwitch
                 appleMaps={p.appleMaps ?? false}
                 markers={p.model.markers}
+                zones={p.zones}
                 route={p.route}
                 layer={p.layer}
                 selectedLoadId={p.selectedId}

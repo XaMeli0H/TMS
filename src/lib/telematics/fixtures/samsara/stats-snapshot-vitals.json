@@ -1,0 +1,24 @@
+{
+  "data": [
+    {
+      "id": "281474977075001",
+      "name": "1031",
+      "externalIds": { "samsara.serial": "TEST-SER-0001", "samsara.vin": "1TSTFAKE000001031" },
+      "fuelPercent": { "time": "2026-11-29T15:00:00Z", "value": 72 },
+      "engineState": { "time": "2026-11-29T14:41:10Z", "value": "On" }
+    },
+    {
+      "id": "281474977075002",
+      "name": "1032",
+      "externalIds": { "samsara.serial": "TEST-SER-0002", "samsara.vin": "1TSTFAKE000001032" },
+      "fuelPercent": { "time": "2026-11-29T15:00:05Z", "value": 61.6 }
+    },
+    {
+      "id": "281474977075003",
+      "name": "1033",
+      "externalIds": { "samsara.serial": "TEST-SER-0003", "samsara.vin": "1TSTFAKE000001033" },
+      "engineState": { "time": "2026-11-29T13:20:00Z", "value": "Idle" }
+    }
+  ],
+  "pagination": { "endCursor": "vitals-page1-end", "hasNextPage": true }
+}

@@ -1,17 +1,23 @@
-import { expiryAlert, ExpiryValue } from "@/components/masterdata/expiry-value";
+import { expiryAlert, ExpiryValue, NO_EXPIRY_TEXT } from "@/components/masterdata/expiry-value";
 import { StatusLabel, statusText } from "@/components/masterdata/status-label";
 import type { ColumnDef } from "@/lib/grid/types";
 import { UNIT_COLUMN_WIDTH } from "@/lib/grid/unit-column";
 import type { ListContext } from "@/lib/masterdata/list";
-import { equipmentTypeText, TRAILER_STATUSES } from "@/lib/trailers/model";
-import { OWNERSHIP_OPTIONS } from "@/lib/trucks/model";
-import type { Trailer } from "@/types/database";
+import { equipmentTypeText, homeYardText, TRAILER_STATUSES } from "@/lib/trailers/model";
+import { ownershipText } from "@/lib/trucks/model";
+import type { TrailerListRow as Trailer } from "@/types/database";
 
-const ownershipText = (v: string) => OWNERSHIP_OPTIONS.find((o) => o.value === v)?.label ?? v;
+const typeText = (t: Trailer) => equipmentTypeText(t.equipment_type, t.equipment_type_option?.label);
+const ownText = (t: Trailer) => ownershipText(t.ownership, t.ownership_option?.label);
 const plateText = (t: Trailer) => [t.plate_number, t.plate_state].filter(Boolean).join(" ");
+const homeYardCell = (t: Trailer) => (t.home_place ? homeYardText(t.home_place) : "");
 
-/** Columns of /trailers and its export; column keys that are sortable match TRAILER_LIST.sort. */
-export function trailerColumns({ today }: ListContext): ColumnDef<Trailer>[] {
+/**
+ * Columns of /trailers and its export; column keys that are sortable match TRAILER_LIST.sort.
+ * `homeYard` (0041): the Home yard column, for members with Places view (the yard's name is a place),
+ * marked as the form marks a yard archived since or no longer a yard.
+ */
+export function trailerColumns({ today }: ListContext, opts: { homeYard?: boolean } = {}): ColumnDef<Trailer>[] {
   return [
     // Room for a 12-character unit number before it is cut; the full number is the cell's tooltip (FL-17).
     {
@@ -30,7 +36,7 @@ export function trailerColumns({ today }: ListContext): ColumnDef<Trailer>[] {
     },
     // Phone card (docs/mobile.md): "27725 ● Active" / "Dry van · 53 ft · plate" / an expiry that needs attention.
     { key: "status", header: "Status", width: 150, sortable: true, phone: "primary", cell: (t) => <StatusLabel value={t.status} options={TRAILER_STATUSES} />, csv: (t) => statusText(t.status, TRAILER_STATUSES) },
-    { key: "type", header: "Type", width: 100, sortable: true, phone: "secondary", cell: (t) => equipmentTypeText(t.equipment_type), csv: (t) => equipmentTypeText(t.equipment_type) },
+    { key: "type", header: "Type", width: 100, sortable: true, phone: "secondary", cell: typeText, csv: typeText },
     {
       key: "length",
       header: "Length",
@@ -45,7 +51,8 @@ export function trailerColumns({ today }: ListContext): ColumnDef<Trailer>[] {
     { key: "make", header: "Make", width: 120, cell: (t) => t.make ?? "", csv: (t) => t.make ?? "" },
     { key: "vin", header: "VIN", width: 170, defaultHidden: true, cell: (t) => t.vin ?? "", csv: (t) => t.vin ?? "" },
     { key: "plate", header: "Plate", width: 110, phone: "secondary", phoneCell: (t) => plateText(t) || null, cell: (t) => plateText(t), csv: plateText },
-    { key: "ownership", header: "Ownership", width: 130, cell: (t) => ownershipText(t.ownership), csv: (t) => ownershipText(t.ownership) },
+    { key: "ownership", header: "Ownership", width: 130, cell: ownText, csv: ownText },
+    ...(opts.homeYard ? [{ key: "home_yard", header: "Home yard", width: 140, cell: homeYardCell, csv: homeYardCell }] : []),
     { key: "vendor", header: "Vendor", width: 140, defaultHidden: true, cell: (t) => t.vendor ?? "", csv: (t) => t.vendor ?? "" },
     {
       key: "inspection",
@@ -62,8 +69,8 @@ export function trailerColumns({ today }: ListContext): ColumnDef<Trailer>[] {
       sortable: true,
       phone: "tertiary",
       phoneCell: (t) => expiryAlert("Registration", t.registration_expires_on, today),
-      cell: (t) => <ExpiryValue date={t.registration_expires_on} today={today} />,
-      csv: (t) => t.registration_expires_on ?? "",
+      cell: (t) => <ExpiryValue date={t.registration_expires_on} today={today} noExpiry={t.registration_no_expiry} />,
+      csv: (t) => t.registration_expires_on ?? (t.registration_no_expiry ? NO_EXPIRY_TEXT : ""),
     },
   ];
 }

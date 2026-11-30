@@ -88,6 +88,11 @@ export default defineConfig({
       // Email is not set up here and the seed has two rooms: the room admins' invite tests read the link
       // on screen, which only this explicit override allows (src/lib/team/invitation-policy.ts linksNeedEmail).
       INVITE_LINKS_WITHOUT_EMAIL: "allow",
+      // The e2e server never uses Apple Maps, even when .env.local has the keys: an empty value beats the env files
+      // Next reads. The Live map tests expect MapLibre with refused tiles and its schematic.
+      APPLE_MAPS_TEAM_ID: "",
+      APPLE_MAPS_KEY_ID: "",
+      APPLE_MAPS_PRIVATE_KEY: "",
     },
     reuseExistingServer: false,
     // A cold production build on a loaded machine.

@@ -1,6 +1,7 @@
 // The place form's server-side schema. Pure.
 import { US_TIMEZONES } from "@/lib/format/datetime";
 import { parseForm, type FieldSpec, type ParseResult } from "@/lib/masterdata/form";
+import { ZONE_KINDS } from "@/lib/zones/model";
 import { GEOFENCE_RADIUS, LAT_RANGE, LNG_RANGE, OVERNIGHT_PARKING } from "./model";
 import { timezoneForState } from "./timezone";
 
@@ -17,6 +18,7 @@ export const PLACE_FORM_SCHEMA = {
   geofence_radius_m: { kind: "int", min: GEOFENCE_RADIUS.min, max: GEOFENCE_RADIUS.max },
   is_banned: { kind: "bool" },
   overnight_parking: { kind: "enum", values: OVERNIGHT_PARKING.map((o) => o.value) },
+  zone_kind: { kind: "enum", values: ZONE_KINDS.map((k) => k.value) },
   tags: { kind: "tags", maxItems: 10, maxLength: 30 },
   notes: { kind: "text", max: 2000 },
 } satisfies Record<string, FieldSpec>;
@@ -35,15 +37,20 @@ export function parsePlaceForm(input: FormData | Record<string, string>): ParseR
   const fieldErrors: Record<string, string> = r.ok ? {} : { ...r.fieldErrors };
   const value = r.ok ? { ...r.value } : null;
 
+  // Judged on the posted text, so the errors of other fields do not hide each other.
+  const has = (k: string) => {
+    const v = input instanceof FormData ? input.get(k) : Object.hasOwn(input, k) ? input[k] : undefined;
+    return typeof v === "string" && v.trim() !== "";
+  };
+
   // One coordinate without the other: the error goes under the empty one (a bad value keeps its own error).
   if (!fieldErrors.lat && !fieldErrors.lng) {
-    const has = (k: "lat" | "lng") => {
-      const v = input instanceof FormData ? input.get(k) : Object.hasOwn(input, k) ? input[k] : undefined;
-      return typeof v === "string" && v.trim() !== "";
-    };
     if (has("lat") && !has("lng")) fieldErrors.lng = "coordinates_incomplete";
     else if (has("lng") && !has("lat")) fieldErrors.lat = "coordinates_incomplete";
   }
+
+  // A zone is a circle on the map: it needs a centre.
+  if (!fieldErrors.lat && !fieldErrors.lng && !fieldErrors.zone_kind && has("zone_kind") && !has("lat")) fieldErrors.zone_kind = "zone_needs_coordinates";
 
   if (Object.keys(fieldErrors).length > 0 || !value) return { ok: false, fieldErrors };
   if (value.timezone === null) value.timezone = timezoneForState(value.state as string);

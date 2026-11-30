@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { ArchiveControl } from "@/components/masterdata/archive-control";
 import { AuditFeed } from "@/components/masterdata/audit-feed";
 import { DetailSection, KeyValues } from "@/components/masterdata/detail-blocks";
+import { FilesSection } from "@/components/files/files-section";
 import { ExpiryValue } from "@/components/masterdata/expiry-value";
 import type { DetailCtx, FormCtx } from "@/components/masterdata/master-list-page";
 import { StatusLabel } from "@/components/masterdata/status-label";
@@ -16,9 +17,10 @@ import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import { createClient } from "@/lib/supabase/server";
 import { TRAILER_LIST } from "@/lib/trailers/list";
-import { equipmentTypeText, TRAILER_FIELDS, TRAILER_STATUSES, TRAILERS_TABLE } from "@/lib/trailers/model";
-import { OWNERSHIP_OPTIONS } from "@/lib/trucks/model";
-import type { Trailer } from "@/types/database";
+import { equipmentTypeText, homeYardText, TRAILER_FIELDS, TRAILER_STATUSES, TRAILERS_TABLE } from "@/lib/trailers/model";
+import { roomFleetPickOptions } from "@/lib/fleet/queries";
+import { ownershipText } from "@/lib/trucks/model";
+import type { TrailerListRow as Trailer } from "@/types/database";
 import { TrailerForm } from "./trailer-form";
 import { SafetyPapers } from "@/components/safety/compliance-section"; // Safety (Phase 7)
 
@@ -42,7 +44,7 @@ export async function renderTrailerDetail(id: string, c: DetailCtx): Promise<Rea
   // Assign and Release belong to the drivers module: Release shows with drivers:edit, not this page's canEdit.
   const s = await requireModule("trailers", "view");
   const archived = t.archived_at !== null;
-  const subtitle = [t.length_ft === null ? null : `${t.length_ft} ft`, equipmentTypeText(t.equipment_type), [t.year, t.make].filter(Boolean).join(" ")]
+  const subtitle = [t.length_ft === null ? null : `${t.length_ft} ft`, equipmentTypeText(t.equipment_type, t.equipment_type_option?.label), [t.year, t.make].filter(Boolean).join(" ")]
     .filter(Boolean)
     .join(" · ");
   return (
@@ -75,12 +77,13 @@ export async function renderTrailerDetail(id: string, c: DetailCtx): Promise<Rea
         <KeyValues
           rows={[
             { label: TRAILER_FIELDS.status.label, value: <StatusLabel value={t.status} options={TRAILER_STATUSES} /> },
-            { label: TRAILER_FIELDS.equipment_type.label, value: equipmentTypeText(t.equipment_type) },
+            { label: TRAILER_FIELDS.equipment_type.label, value: equipmentTypeText(t.equipment_type, t.equipment_type_option?.label) },
             { label: TRAILER_FIELDS.length_ft.label, value: dash(t.length_ft === null ? null : `${t.length_ft} ft`) },
             { label: TRAILER_FIELDS.vin.label, value: dash(t.vin) },
             { label: "Plate", value: dash([t.plate_number, t.plate_state].filter(Boolean).join(" ")) },
-            { label: TRAILER_FIELDS.ownership.label, value: OWNERSHIP_OPTIONS.find((o) => o.value === t.ownership)?.label ?? t.ownership },
+            { label: TRAILER_FIELDS.ownership.label, value: ownershipText(t.ownership, t.ownership_option?.label) },
             { label: TRAILER_FIELDS.vendor.label, value: dash(t.vendor) },
+            ...(hasModuleAccess(s, "places", "view") ? [{ label: TRAILER_FIELDS.home_place_id.label, value: dash(t.home_place ? homeYardText(t.home_place) : null) }] : []),
           ]}
         />
       </DetailSection>
@@ -88,10 +91,11 @@ export async function renderTrailerDetail(id: string, c: DetailCtx): Promise<Rea
         <KeyValues
           rows={[
             { label: "Annual inspection", value: <ExpiryValue date={t.annual_inspection_expires_on} today={c.today} /> },
-            { label: "Registration", value: <ExpiryValue date={t.registration_expires_on} today={c.today} /> },
+            { label: "Registration", value: <ExpiryValue date={t.registration_expires_on} today={c.today} noExpiry={t.registration_no_expiry} /> },
           ]}
         />
       </DetailSection>
+      <FilesSection organizationId={c.organizationId} owner={{ type: "trailer", id: t.id }} canEdit={c.canEdit && !archived} tz={c.displayTz} returnTo={c.href({})} />
       {/* Safety (Phase 7): the trailer's Safety papers and their dialog. */}
       <SafetyPapers owner={{ type: "trailer", id: t.id, name: t.unit_number }} c={c} archived={archived} />
       <UnitDriverSections
@@ -125,8 +129,10 @@ export async function renderTrailerDetail(id: string, c: DetailCtx): Promise<Rea
 /** The create/edit dialog; an edit of a trailer that is gone or archived renders nothing. */
 export async function renderTrailerForm(mode: { kind: "new" } | { kind: "edit"; id: string }, c: FormCtx): Promise<ReactNode> {
   const maxYear = Number(c.today.slice(0, 4)) + 1;
-  if (mode.kind === "new") return <TrailerForm row={null} closeHref={c.closeHref} maxYear={maxYear} />;
+  // The type and ownership pickers list the room's own names (0032) after the presets.
+  const own = await roomFleetPickOptions(c.organizationId);
+  if (mode.kind === "new") return <TrailerForm row={null} closeHref={c.closeHref} maxYear={maxYear} own={own} />;
   const t = await loadTrailer(mode.id, c.organizationId);
   if (!t || t.archived_at !== null) return null;
-  return <TrailerForm row={t} closeHref={c.closeHref} maxYear={maxYear} />;
+  return <TrailerForm row={t} closeHref={c.closeHref} maxYear={maxYear} own={own} />;
 }

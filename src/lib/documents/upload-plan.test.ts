@@ -1,5 +1,5 @@
 import { MAX_FILE_BYTES } from "./file-check";
-import { formatFileSize, judgeStoredObject, planUpload, typeOfName } from "./upload-plan";
+import { formatFileSize, judgeStoredObject, planFile, planUpload, typeOfName } from "./upload-plan";
 
 const bytes = (...xs: (number | string)[]) => {
   const out: number[] = [];
@@ -100,4 +100,34 @@ describe("formatFileSize", () => {
     [1.45 * 1024 * 1024, "1.4 MB"],
     [24.6 * 1024 * 1024, "25 MB"],
   ])("%d → %s", (n, text) => expect(formatFileSize(n)).toBe(text));
+});
+
+describe("planFile", () => {
+  it("plans a file of an allowed type", () => {
+    expect(planFile({ name: " Scan.JPEG ", size: "1024" })).toEqual({ ok: true, name: "Scan.JPEG", size: 1024, ext: "jpg", mime: "image/jpeg" });
+    expect(planFile({ name: "a.pdf", size: MAX_FILE_BYTES })).toMatchObject({ ok: true, ext: "pdf", mime: "application/pdf" });
+  });
+
+  it.each([
+    [{ name: undefined, size: 5 }, "required"],
+    [{ name: "  ", size: 5 }, "required"],
+    [{ name: `${"a".repeat(252)}.pdf`, size: 5 }, "file_name_too_long"],
+    [{ name: "a.pdf", size: "abc" }, "invalid_input"],
+    [{ name: "a.pdf", size: -1 }, "invalid_input"],
+    [{ name: "a.pdf", size: 0 }, "file_empty"],
+    [{ name: "a.pdf", size: MAX_FILE_BYTES + 1 }, "file_too_large"],
+    [{ name: "a.exe", size: 5 }, "file_type_not_allowed"],
+    [{ name: "noext", size: 5 }, "file_type_not_allowed"],
+  ])("refuses %j as %s", (input, code) => {
+    expect(planFile(input)).toEqual({ ok: false, field: "file", code });
+  });
+});
+
+describe("judgeStoredObject on a room file path", () => {
+  const roomPath = (ext: string) => `${ORG}/truck/${LOAD}/33333333-3333-4333-8333-333333333333.${ext}`;
+  it("judges the bytes against the room file path's extension", () => {
+    expect(judgeStoredObject({ name: "reg.pdf", path: roomPath("pdf"), size: 2000, contentType: "application/pdf", head: PDF }).ok).toBe(true);
+    expect(judgeStoredObject({ name: "reg.pdf", path: roomPath("pdf"), size: 2000, contentType: "application/pdf", head: JPEG })).toEqual({ ok: false, code: "file_type_mismatch" });
+    expect(judgeStoredObject({ name: "reg.pdf", path: "not/a/path.pdf", size: 2000, contentType: "application/pdf", head: PDF })).toEqual({ ok: false, code: "invalid_input" });
+  });
 });

@@ -11,10 +11,13 @@
 // secret must never be posted there. Only CRON_SECRET comes from the
 // environment or .env.local. The target is printed before the call; the
 // secret never is. Prints one line per room:
-//   <room id> ok 12 positions 9 clocks
+//   <room id> ok 12 positions 9 clocks 7 vitals
+//   <room id> ok 12 positions 9 clocks 0 vitals · vitals skipped budget
 //   <room id> ok 12 positions 9 clocks · auto import 2 added 1 skipped 0 plates
 //   <room id> auth
 //   <room id> skipped budget
+
+import { line } from "./telematics-sync-lines.mjs";
 
 const ALLOWED_PORTS = new Set(["3200", "3201", "3202"]);
 const USAGE = "usage: npm run telematics:sync -- [--port 3200|3201|3202] [--watch] [--dry-run]";
@@ -61,19 +64,6 @@ if (!secret || secret.trim() === "") refuse("CRON_SECRET is not set (npm run env
 const target = `http://localhost:${port}/api/telematics/sync`;
 console.log(`POST ${target}`);
 if (flags.has("--dry-run")) process.exit(0);
-
-/** The automatic import's check, when the run held one: " · auto import 2 added 1 skipped 0 plates" or " · auto import <code>". */
-function autoImport(r) {
-  const a = r.autoImport;
-  if (!a) return "";
-  return a.code ? ` · auto import ${a.code}` : ` · auto import ${a.added} added ${a.skipped} skipped ${a.plates} plates`;
-}
-
-function line(r) {
-  if (r.skipped) return `${r.organizationId} skipped ${r.skipped}`;
-  if (r.ok) return `${r.organizationId} ok ${r.positions} positions ${r.clocks} clocks${autoImport(r)}`;
-  return `${r.organizationId} ${r.code ?? "internal"}${autoImport(r)}`;
-}
 
 /** One sweep; true when the route answered 200. */
 async function sweep() {

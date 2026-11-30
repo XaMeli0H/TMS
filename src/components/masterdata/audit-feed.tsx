@@ -26,23 +26,28 @@ function readRefs(supabase: Supabase, organizationId: string, kind: RefKind, ids
       return supabase.from("trailers").select("id, unit_number").eq("organization_id", organizationId).in("id", some);
     case "customer":
       return supabase.from("customers").select("id, name").eq("organization_id", organizationId).in("id", some);
+    case "fleet_option":
+      return supabase.from("fleet_options").select("id, label").eq("organization_id", organizationId).in("id", some);
+    case "place":
+      return supabase.from("places").select("id, name").eq("organization_id", organizationId).in("id", some);
   }
 }
 
-/** "Ana Ruiz", "101", "Acme Feed": the shown name of a referenced row. */
+/** "Ana Ruiz", "101", "Acme Feed", "Demo Carrier Yard": the shown name of a referenced row. */
 function refName(row: Record<string, unknown>): string {
   if ("unit_number" in row) return String(row.unit_number ?? "");
   if ("name" in row) return String(row.name ?? "");
+  if ("label" in row) return String(row.label ?? "");
   return `${String(row.first_name ?? "")} ${String(row.last_name ?? "")}`.trim();
 }
 
-/** Names of the drivers, units and customers the rows refer to; what the reader cannot read stays unnamed. */
+/** Names of the drivers, units, customers, fleet list names (0032) and places (0041) the rows refer to; what the reader cannot read stays unnamed. */
 async function refNames(supabase: Supabase, organizationId: string, keys: string[]): Promise<RefNames> {
   const names: RefNames = new Map();
   const byKind = new Map<RefKind, string[]>();
   for (const k of new Set(keys)) {
     const [kind, id] = k.split(":") as [RefKind, string];
-    if (["driver", "truck", "trailer", "customer"].includes(kind) && UUID.test(id)) byKind.set(kind, [...(byKind.get(kind) ?? []), id]);
+    if (["driver", "truck", "trailer", "customer", "fleet_option", "place"].includes(kind) && UUID.test(id)) byKind.set(kind, [...(byKind.get(kind) ?? []), id]);
   }
   await Promise.all(
     [...byKind].map(async ([kind, ids]) => {

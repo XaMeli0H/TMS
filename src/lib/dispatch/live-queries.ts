@@ -127,9 +127,15 @@ const driverIdsOf = (loads: readonly Pick<LoadListRow, "driver_id">[]) => loads.
  * drivers' hours (the same reads as the card and the grid: one rating per
  * load, fix wave W3), every live truck (live_truck_list: markers and free
  * trucks only) and the linehaul of the non-cancelled loads whose first pickup
- * falls in this week (Monday to Monday in the room's zone).
+ * falls in this week (Monday to Monday in the room's zone). The live trucks
+ * and the active loads are returned as read too: the unit card's input.
  */
-export async function getLiveData(organizationId: string, tz: string, now: Date, displayTz: string = tz): Promise<LiveModel & { stopsByLoad: Record<string, LoadStopView[]> }> {
+export async function getLiveData(
+  organizationId: string,
+  tz: string,
+  now: Date,
+  displayTz: string = tz,
+): Promise<LiveModel & { stopsByLoad: Record<string, LoadStopView[]>; liveTrucks: LiveTruckRow[]; activeLoads: LoadListRow[] }> {
   const db = await createClient();
   const week = weekRange(todayIn(tz, now), tz);
   const [loads, trucks, weekLoads] = await Promise.all([
@@ -182,7 +188,8 @@ export async function getLiveData(organizationId: string, tz: string, now: Date,
   ]);
   const linehaulWeekCents = weekLoads.reduce((sum, l) => sum + Number(l.linehaul_cents ?? 0), 0);
   const distance = await roadDistance((d) => loadEstimates({ loads, stops, positions, clocks, now, distance: d }));
-  return { ...buildLiveModel({ now, loads, stops, trucks, positions, clocks, linehaulWeekCents, tz: displayTz, distance }), stopsByLoad: stopsByLoad(stops) };
+  // The rows themselves too: the unit card (`?truck=`) reads its truck and that truck's loads from them, no second read.
+  return { ...buildLiveModel({ now, loads, stops, trucks, positions, clocks, linehaulWeekCents, tz: displayTz, distance }), stopsByLoad: stopsByLoad(stops), liveTrucks: trucks, activeLoads: loads };
 }
 
 /**

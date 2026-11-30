@@ -47,11 +47,35 @@ describe("parsePlaceForm", () => {
       value: { tags: ["lumper", "drop yard"], is_banned: true, overnight_parking: "yes", geofence_radius_m: 800 },
     });
   });
+
+  it("zone without coordinates is refused; with coordinates it is kept", () => {
+    expect(parsePlaceForm({ ...p, zone_kind: "yard", lat: "", lng: "" })).toMatchObject({ ok: false, fieldErrors: { zone_kind: "zone_needs_coordinates" } });
+    expect(parsePlaceForm({ ...p, zone_kind: "yard", lat: "41.8781", lng: "-87.6298" })).toMatchObject({ ok: true, value: { zone_kind: "yard" } });
+    expect(parsePlaceForm({ ...p, zone_kind: "", lat: "", lng: "" })).toMatchObject({ ok: true, value: { zone_kind: null } });
+    expect(parsePlaceForm({ ...p, zone_kind: "parking", lat: "41.8781", lng: "-87.6298" })).toMatchObject({ ok: false, fieldErrors: { zone_kind: "invalid" } });
+  });
+
+  it("a bad latitude keeps its own error and adds no zone error", () => {
+    const r = parsePlaceForm({ ...p, zone_kind: "shop", lat: "north", lng: "" });
+    expect(r).toMatchObject({ ok: false, fieldErrors: { lat: "invalid" } });
+    expect(!r.ok && r.fieldErrors.zone_kind).toBeUndefined();
+  });
+
+  it("a half-filled coordinate pair gives only its own error, no zone error", () => {
+    const r = parsePlaceForm({ ...p, zone_kind: "yard", lat: "", lng: "-87.6298" });
+    expect(!r.ok && r.fieldErrors).toEqual({ lat: "coordinates_incomplete" });
+  });
+
+  it("shows the zone error together with other field errors", () => {
+    const r = parsePlaceForm({ ...p, zone_kind: "yard", lat: "", lng: "", geofence_radius_m: "20" });
+    expect(!r.ok && r.fieldErrors).toEqual({ geofence_radius_m: "out_of_range", zone_kind: "zone_needs_coordinates" });
+  });
+
 });
 
 describe("PLACE_LIST", () => {
   it("tabs in order, All first and the default", () => {
-    expect(Object.keys(PLACE_LIST.tabs)).toEqual(["all", "missing_coordinates", "banned", "archived"]);
+    expect(Object.keys(PLACE_LIST.tabs)).toEqual(["all", "zones", "missing_coordinates", "banned", "archived"]);
     expect(PLACE_LIST.defaultTab).toBe("all");
     expect(PLACE_LIST.tabs.missing_coordinates).toMatchObject({ archived: false, isNull: ["lat"] });
     expect(PLACE_LIST.tabs.banned).toMatchObject({ archived: false, eq: { is_banned: true } });
@@ -63,5 +87,12 @@ describe("PLACE_LIST", () => {
     expect(PLACE_LIST.search).toEqual(["name", "address_line1", "city", "zip"]);
     expect(PLACE_FILTERS.map((f) => f.key)).toEqual(Object.keys(PLACE_LIST.filters));
     expect(PLACE_LIST.filters.parking).toEqual({ column: "overnight_parking" });
+  });
+
+  it("lists a Zones tab and a zone filter", () => {
+    expect(Object.keys(PLACE_LIST.tabs).slice(0, 2)).toEqual(["all", "zones"]);
+    expect(PLACE_LIST.tabs.zones).toEqual({ label: "Zones", archived: false, in: { zone_kind: ["yard", "shop", "restricted"] } });
+    expect(PLACE_LIST.filters.zone).toEqual({ column: "zone_kind" });
+    expect(PLACE_LIST.select).toContain("zone_kind");
   });
 });

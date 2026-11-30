@@ -4,16 +4,24 @@
 //
 // No `server-only`: the sync core and the seed script import this from Node.
 
-import type { CapabilityState, DutyStatus, TelematicsProvider } from "@/types/database";
+import type { CapabilityState, DutyStatus, EngineState, TelematicsProvider } from "@/types/database";
 import type { Deadline } from "./budget";
+import { TelematicsError } from "./errors";
 
 // Database-facing unions: declared once in src/types/database.ts (migration 0009), re-exported here.
-export type { TelematicsProvider, DutyStatus, TelematicsErrorCode, CapabilityState } from "@/types/database";
+export type { TelematicsProvider, DutyStatus, TelematicsErrorCode, CapabilityState, EngineState } from "@/types/database";
 
 export const PROVIDERS: readonly { value: TelematicsProvider; label: string }[] = [
   { value: "samsara", label: "Samsara" },
   { value: "simulator", label: "Simulator" },
 ];
+
+/**
+ * The simulator's camera-still link: a marker stored where a provider's https link would be (migration 0037
+ * accepts exactly this or https). The sync plan lets it through; the still route sends the browser to the demo
+ * picture for it.
+ */
+export const SIM_STILL_URL = "sim:camera-still";
 
 /** A vehicle as the provider lists it. */
 export interface TelematicsVehicle {
@@ -57,6 +65,63 @@ export interface TelematicsHosClock {
   capturedAt: string;
 }
 
+/**
+ * Latest fuel level and engine state of a vehicle. Each part is null when the
+ * provider sent none (or none readable); a vehicle with neither is not listed.
+ * `at` is the provider's time of the reading (ISO), for the engine as well; it is not known to be when the state began.
+ */
+export interface TelematicsVitals {
+  externalId: string;
+  /** Fuel tank level as the provider sent it (percent; the sync rounds and range-checks it). */
+  fuel: { percent: number; at: string } | null;
+  engine: { state: EngineState; at: string } | null;
+}
+
+/** A trailer as the provider lists it. */
+export interface TelematicsTrailer {
+  externalId: string;
+  name: string;
+}
+
+/** Latest known point of a trailer (its tracker's fix). A trailer without a usable fix has no position at all. */
+export interface TelematicsTrailerPosition {
+  externalId: string;
+  name: string;
+  lat: number;
+  lng: number;
+  /** Whole degrees 0..359. */
+  headingDeg: number | null;
+  speedMph: number | null;
+  /** Time of the fix (ISO), not of the response. */
+  locatedAt: string;
+  label: string | null;
+}
+
+/** A road-facing camera still of a vehicle (the provider's time and short-lived link). externalId is the provider's vehicle id. */
+export interface TelematicsCameraStill {
+  externalId: string;
+  kind: "trip_start" | "trip_end";
+  /** ISO time the still was taken. */
+  takenAt: string;
+  /** The provider's link: a secret of the server, never shown to a client. */
+  url: string;
+  /** ISO time the link stops working. */
+  urlExpiresAt: string;
+}
+
+/**
+ * Thrown by listTrailers, getTrailerPositions and getCameraStills when the read stopped before
+ * the provider's last page (the run's deadline or the page cap): a partial
+ * list must never be linked or shown as the whole. Still an "unavailable" error
+ * to every other caller; the sync reports it as skipped "budget".
+ */
+export class TelematicsIncomplete extends TelematicsError {
+  constructor() {
+    super("unavailable");
+    this.name = "TelematicsIncomplete";
+  }
+}
+
 export interface CapabilityReport {
   vehicles: number;
   gps: CapabilityState;
@@ -76,6 +141,14 @@ export interface TelematicsDriver {
   getPositions(opts?: { after?: string | null; deadline?: Deadline }): Promise<PositionsPage>;
   /** Absent when the provider has no hours of service. */
   getHosClocks?(opts?: { deadline?: Deadline }): Promise<TelematicsHosClock[]>;
+  /** Latest fuel and engine state of each vehicle. Absent when the provider has no fuel or engine data. */
+  getVitals?(opts?: { deadline?: Deadline }): Promise<TelematicsVitals[]>;
+  /** Absent when the provider has no trailers. All of them, or it throws TelematicsIncomplete (never a partial list). */
+  listTrailers?(opts?: { deadline?: Deadline }): Promise<TelematicsTrailer[]>;
+  /** Latest GPS point of each trailer; throws TelematicsIncomplete when the read stopped early. Absent when the provider has no trailer positions. */
+  getTrailerPositions?(opts?: { deadline?: Deadline }): Promise<TelematicsTrailerPosition[]>;
+  /** The latest kept road-facing still of each given vehicle (last 23 hours). Absent when the provider has no camera stills. Throws TelematicsIncomplete when the read stopped early. */
+  getCameraStills?(opts: { vehicleIds: readonly string[]; deadline?: Deadline }): Promise<TelematicsCameraStill[]>;
   checkCapabilities(opts?: { deadline?: Deadline }): Promise<CapabilityReport>;
 }
 

@@ -9,7 +9,7 @@ import { createClient } from "@/lib/supabase/server";
 import type { AccidentListRow, ComplianceItem, ComplianceOwnerType, ExpirationRow, SafetyCrewOptionRow } from "@/types/database";
 import { DEFAULT_EXPIRATION_TAB, EXPIRATION_FILTER_COLUMNS, EXPIRATION_SEARCH, EXPIRATION_SORT, EXPIRATION_TABS, isExpirationTab, tabRange, type ExpirationTab } from "./expirations";
 import { ACCIDENT_LIST_COLUMNS } from "./list";
-import { crewOptionsFrom } from "./model";
+import { ACCIDENT_STATUSES, crewOptionsFrom } from "./model";
 
 // Reads of the Safety screens (Phase 7), as the signed-in user: the views'
 // own gate (safety:view, migration 0012) and RLS apply. Every read is bound to
@@ -187,6 +187,7 @@ export async function accidentFilters(organizationId: string): Promise<FilterDef
   return [
     { key: "driver", label: "Driver", type: "enum", options },
     { key: "period", label: "Date", type: "date" },
+    { key: "status", label: "Status", type: "enum", options: ACCIDENT_STATUSES.filter((s) => s.value !== "closed").map(({ value, label }) => ({ value, label })) },
   ];
 }
 

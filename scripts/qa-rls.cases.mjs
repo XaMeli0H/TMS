@@ -56,6 +56,9 @@ export const OWNER_RIGHTS_VIEWS = {
   // ── Truck expenses (Phase 11) ──
   unit_expense_list: { reason: "an accounting viewer sees each expense's truck number, driver name and load number without the trucks, drivers or loads right; gated on module_org_ids('accounting')", qaCase: "expensesCase" },
   // ── end Truck expenses ──
+  // ── Room files (0035) ──
+  room_file_list: { reason: "a file's reader sees who uploaded it (a current or former member of the file's room by name, else Platform support) without the loads or admin right room_actor_name asks; gated per owner type exactly as room_files' policy: module_org_ids('trucks'), ('trailers') or ('safety'), member_org_ids() for the company", qaCase: "roomFilesCase" },
+  // ── end Room files ──
 };
 
 export const CASES = [
@@ -119,6 +122,14 @@ export const CASES = [
     module: null,
     custom: revocationCase,
   },
+  // ── Fleet lists (0032): before trucks and trailers, so sweep() (reverse order) empties the units that name an option first.
+  // `module: null`: the case sets member A's rights itself (trucks view, trailers view, none).
+  { table: "fleet_options", module: null, custom: fleetOptionsCase, sweep: true },
+  // ── end Fleet lists ──
+  // ── Fleet board (0040): the three views. Not swept (no `sweep: true`): sweep() deletes from the case's table, and a view has no delete;
+  // the case removes its own rows in its `finally`. `module: null`: it sets member A's rights itself.
+  { table: "fleet_board", module: null, custom: fleetBoardCase },
+  // ── end Fleet board ──
   // ── Phase 1 Task 1: trucks ──
   { table: "trucks", module: "trucks", insertRow: truckRow, patch: { notes: "qa" } },
   { table: "trucks", module: "trucks", custom: trucksUnitNumberCase },
@@ -147,6 +158,12 @@ export const CASES = [
   { table: "places", module: "places", custom: placesChecksCase },
   { table: "places", module: "places", custom: placesRoomScopeCase },
   // ── end Phase 1 Task 6 ──
+  // ── Zones (0041): places.zone_kind, trailers.home_place_id and its trigger, fleet_unattached_trailers' new columns ──
+  // After the places cases, so sweep() (reverse order) empties trailers (which name a home yard) before places; the no-op entry only
+  // moves trailers in the sweep order (the Set keeps the first table seen in reverse), the case removes its own rows in `finally`.
+  { table: "places", module: "places", custom: zonesCase },
+  { table: "trailers", module: null, custom: async () => {}, sweep: true },
+  // ── end Zones ──
   // ── Phase 2 Task 1: loads (parents first: sweep() walks the cases in reverse) ──
   { table: "loads", module: "loads", prepare: loadFixtures, insertRow: loadRow, patch: { notes: "qa" } },
   { table: "loads", module: "loads", custom: loadNumbersCase, sweep: true },
@@ -199,6 +216,15 @@ export const CASES = [
   // ── 0017: "Add new vehicles automatically" and the plate on the live view ──
   { table: "telematics_connections", module: "admin", custom: telematicsAutoImportCase, sweep: true },
   // ── end 0017 ──
+  // ── 0033: the fuel level and engine state on a truck's position (upsert_truck_vitals) ──
+  { table: "truck_positions", module: "dispatch", custom: truckVitalsCase, sweep: true },
+  // ── end 0033 ──
+  // ── 0036: the latest GPS point of each trailer (upsert_trailer_positions) ──
+  { table: "trailer_positions", module: "dispatch", custom: trailerPositionsCase, sweep: true },
+  // ── end 0036 ──
+  // ── 0037: the last road camera still of each truck (upsert_truck_camera_stills; url is never readable by clients) ──
+  { table: "truck_camera_stills", module: "dispatch", custom: truckCameraStillsCase, sweep: true },
+  // ── end 0037 ──
   // ── Fix wave D (stream D, dispatch safety): busy crew and papers on a load, search by every stop, one VIN per live unit ──
   // No sweep flag: the rows live in tables earlier cases already sweep (loads before units).
   { table: "loads", module: "loads", custom: crewWarningsCase },
@@ -234,6 +260,8 @@ export const CASES = [
   { table: "accidents", module: "safety", prepare: loadFixtures, insertRow: accidentRow, patch: { notes: "qa" } },
   { table: "compliance_items", module: "safety", custom: safetyRulesCase, sweep: true },
   { table: "accidents", module: "safety", custom: safetyViewsCase, sweep: true },
+  // 0034: the case status and status_changed_at
+  { table: "accidents", module: "safety", custom: accidentStatusCase, sweep: true },
   { table: "compliance_items", module: "safety", custom: safetyCrewPapersCase },
   // ── end Safety ──
   // ── Maintenance (Phase 8): repair orders (last: sweep() walks the cases in reverse, so history goes before repair orders, repair orders before units) ──
@@ -271,6 +299,10 @@ export const CASES = [
   // No table of its own; the case removes the loads and runs it made (sweep() empties import_runs before loads).
   { table: "import_load_history, undo_load_history", module: null, custom: loadHistoryCase },
   // ── end Load history ──
+  // ── Room files (0035): last, so sweep() (reverse order) empties room_files before the trucks, trailers and accidents it names.
+  // `module: null`: the case sets member A's rights itself (trucks, trailers or safety view or edit; none).
+  { table: "room_files", module: null, custom: roomFilesCase, sweep: true },
+  // ── end Room files ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -5577,6 +5609,356 @@ async function truckPositionsCase(ctx) {
   }
 }
 
+// ── 0033: the fuel level and engine state on a truck's position row (upsert_truck_vitals) ──
+const upVitals = (db, org, rows) => db.rpc("upsert_truck_vitals", { p_org: org, p_rows: rows });
+const tmFuel = (truckId, percent, at) => ({ truck_id: truckId, fuel_percent: percent, fuel_at: at });
+const tmEngine = (truckId, state, at) => ({ truck_id: truckId, engine_state: state, engine_at: at });
+
+async function truckVitalsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none, equals } = ctx.expect;
+  const P = "truck_positions";
+  const truck = await tmFixture.truck(svc, A);
+  const parked = await tmFixture.truck(svc, A);
+  const truckB = await tmFixture.truck(svc, B);
+  await tmConnection(svc, A, true);
+  await tmConnection(svc, B, true);
+  const stored = async (id) => tmMust(await svc.from(P).select("*").eq("truck_id", id).maybeSingle(), "read position");
+  equals(await upPositions(svc, A, [tmFix(truck.id, "2026-01-14T15:00:00Z")]), 1);
+  equals(await upPositions(svc, B, [tmFix(truckB.id, "2026-01-14T15:00:00Z")]), 1);
+
+  try {
+    await check("the service key writes both parts onto A's position: returns 1", async () => {
+      equals(await upVitals(svc, A, [{ ...tmFuel(truck.id, 62, "2026-01-14T15:10:00Z"), engine_state: "idle", engine_at: "2026-01-14T15:05:00Z" }]), 1);
+      const r = await stored(truck.id);
+      if (r.fuel_percent !== 62 || !tmSame(r.fuel_at, "2026-01-14T15:10:00Z") || r.engine_state !== "idle" || !tmSame(r.engine_at, "2026-01-14T15:05:00Z")) throw new Error(JSON.stringify(r));
+    });
+    await check("the same reading again, and older ones, return 0 and keep the row", async () => {
+      equals(await upVitals(svc, A, [tmFuel(truck.id, 62, "2026-01-14T15:10:00Z")]), 0);
+      equals(await upVitals(svc, A, [tmFuel(truck.id, 70, "2026-01-14T15:00:00Z"), tmEngine(truck.id, "off", "2026-01-14T15:00:00Z")]), 0);
+      const r = await stored(truck.id);
+      if (r.fuel_percent !== 62 || r.engine_state !== "idle") throw new Error(JSON.stringify(r));
+    });
+    await check("a newer engine state alone is written and the fuel stays; of two rows of one truck the latest counts", async () => {
+      equals(await upVitals(svc, A, [tmEngine(truck.id, "on", "2026-01-14T15:30:00Z"), tmEngine(truck.id, "off", "2026-01-14T15:20:00Z")]), 1);
+      const r = await stored(truck.id);
+      if (r.engine_state !== "on" || !tmSame(r.engine_at, "2026-01-14T15:30:00Z") || r.fuel_percent !== 62) throw new Error(JSON.stringify(r));
+    });
+    await check("a newer fuel level alone is written and the engine state stays", async () => {
+      equals(await upVitals(svc, A, [tmFuel(truck.id, 63, "2026-01-14T15:40:00Z")]), 1);
+      const r = await stored(truck.id);
+      if (r.fuel_percent !== 63 || !tmSame(r.fuel_at, "2026-01-14T15:40:00Z") || r.engine_state !== "on" || !tmSame(r.engine_at, "2026-01-14T15:30:00Z")) throw new Error(JSON.stringify(r));
+    });
+    await check("a newer fix of the same vehicle keeps the fuel level and the engine state", async () => {
+      equals(await upPositions(svc, A, [tmFix(truck.id, "2026-01-14T16:00:00Z")]), 1);
+      const r = await stored(truck.id);
+      if (r.fuel_percent !== 63 || r.engine_state !== "on" || !tmSame(r.located_at, "2026-01-14T16:00:00Z")) throw new Error(JSON.stringify(r));
+    });
+    await check("a fix of another vehicle clears both parts; that vehicle's older readings are then written", async () => {
+      equals(await upPositions(svc, A, [tmFix(truck.id, "2026-01-14T16:30:00Z", { external_vehicle_id: "v2" })]), 1);
+      let r = await stored(truck.id);
+      if (r.external_vehicle_id !== "v2" || r.fuel_percent !== null || r.fuel_at !== null || r.engine_state !== null || r.engine_at !== null) throw new Error(JSON.stringify(r));
+      equals(await upVitals(svc, A, [{ ...tmFuel(truck.id, 62, "2026-01-14T16:40:00Z"), engine_state: "off", engine_at: "2026-01-14T09:00:00Z" }]), 1);
+      r = await stored(truck.id);
+      if (r.fuel_percent !== 62 || r.engine_state !== "off" || !tmSame(r.engine_at, "2026-01-14T09:00:00Z")) throw new Error(JSON.stringify(r));
+    });
+    await check("a truck of the room without a position gets no row (0)", async () => {
+      equals(await upVitals(svc, A, [tmFuel(parked.id, 40, "2026-01-14T16:00:00Z")]), 0);
+      if ((await stored(parked.id)) !== null) throw new Error("a position row was made");
+    });
+    await check("with A's connection disabled nothing is written (0)", async () => {
+      try {
+        await tmConnection(svc, A, false);
+        equals(await upVitals(svc, A, [tmFuel(truck.id, 10, "2026-01-14T17:00:00Z")]), 0);
+      } finally {
+        await tmConnection(svc, A, true);
+      }
+      if ((await stored(truck.id)).fuel_percent !== 62) throw new Error("written while disabled");
+    });
+    await check("a call naming B's truck is refused (23503) and writes nothing, not even A's row", async () => {
+      denied(await upVitals(svc, A, [tmFuel(truck.id, 5, "2026-01-14T18:00:00Z"), tmFuel(truckB.id, 5, "2026-01-14T18:00:00Z")]), ["23503"]);
+      if ((await stored(truck.id)).fuel_percent !== 62) throw new Error("A's row written");
+      if ((await stored(truckB.id)).fuel_percent !== null) throw new Error("B's row written");
+    });
+    await check("malformed input is refused whole (22023) and writes nothing", async () => {
+      const at = "2026-01-14T19:00:00Z";
+      const future = new Date(Date.now() + 86_400_000).toISOString();
+      for (const bad of [
+        tmFuel(truck.id, 50, at), "rows", [42], [null], [{ truck_id: truck.id }], [{ ...tmFuel(truck.id, 50, at), lat: 1 }],
+        [tmFuel(truck.id, 101, at)], [tmFuel(truck.id, -1, at)], [tmFuel(truck.id, 50.5, at)], [tmFuel(truck.id, "50", at)],
+        [{ truck_id: truck.id, fuel_percent: 50 }], [{ truck_id: truck.id, fuel_at: at }], [tmFuel(truck.id, 50, "yesterday")], [tmFuel(truck.id, 50, future)],
+        [tmEngine(truck.id, "running", at)], [tmEngine(truck.id, "On", at)], [{ truck_id: truck.id, engine_state: "on" }], [{ truck_id: truck.id, engine_at: at }],
+        [tmFuel("nope", 50, at)], [{ ...tmFuel(truck.id, 50, at), organization_id: B }], [tmFuel(truck.id, 50, at), tmFuel(truck.id, 200, at)],
+      ]) {
+        const res = await upVitals(svc, A, bad);
+        denied(res, ["22023"]);
+        if (!/^invalid_rows/.test(res.error.message)) throw new Error(res.error.message);
+      }
+      denied(await upVitals(svc, null, [tmFuel(truck.id, 50, at)]), ["22023"]);
+      if ((await stored(truck.id)).fuel_percent !== 62) throw new Error("a malformed call wrote");
+    });
+    await check("viewer A reads the new columns of A's truck; owner B and anon read none", async () => {
+      rows(await u.viewerA.db.from(P).select("fuel_percent, fuel_at, engine_state, engine_at").eq("organization_id", A).eq("truck_id", truck.id), 1);
+      rows(await u.ownerB.db.from(P).select("fuel_percent").eq("truck_id", truck.id), 0);
+      none(await anon.from(P).select("fuel_percent"));
+    });
+    await check("no client writes the new columns: owner A and the platform admin update → 42501; the row is unchanged", async () => {
+      const before = await stored(truck.id);
+      for (const db of [u.ownerA.db, u.platform.db]) {
+        denied(await db.from(P).update({ fuel_percent: 1 }).eq("truck_id", truck.id));
+        denied(await db.from(P).update({ engine_state: "off", engine_at: "2026-01-14T20:00:00Z" }).eq("truck_id", truck.id));
+      }
+      if (JSON.stringify(await stored(truck.id)) !== JSON.stringify(before)) throw new Error("row changed");
+    });
+    await check("clients cannot call upsert_truck_vitals (42501)", async () => {
+      for (const db of [u.ownerA.db, u.platform.db, anon]) denied(await upVitals(db, A, [tmFuel(truck.id, 5, "2026-01-14T21:00:00Z")]));
+    });
+  } finally {
+    await tmConnection(svc, A, true);
+  }
+}
+// ── end 0033 ──
+
+// ── 0036: the latest GPS point of each trailer (upsert_trailer_positions) ──
+const upTrailerPositions = (db, org, rows) => db.rpc("upsert_trailer_positions", { p_org: org, p_rows: rows });
+const tmTrailerFix = (trailerId, at, extra = {}) => ({ trailer_id: trailerId, lat: 41.8781, lng: -87.6298, located_at: at, external_trailer_id: "t1", ...extra });
+
+async function trailerPositionsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none, equals } = ctx.expect;
+  const P = "trailer_positions";
+  const trailer = tmMust(await svc.from("trailers").insert({ organization_id: A, unit_number: `QA-TMP${++tmSeq}` }).select("id").single(), "trailer");
+  const trailerB = tmMust(await svc.from("trailers").insert({ organization_id: B, unit_number: `QA-TMP${++tmSeq}` }).select("id").single(), "trailer");
+  await tmConnection(svc, A, true);
+  await tmConnection(svc, B, true);
+  const stored = async (id) => tmMust(await svc.from(P).select("*").eq("trailer_id", id).maybeSingle(), "read trailer position");
+
+  try {
+    await check("the service key writes a fix of A's trailer: returns 1", async () => {
+      equals(await upTrailerPositions(svc, A, [tmTrailerFix(trailer.id, "2026-01-14T15:00:00Z", { speed_mph: 4.5, location_label: "Joliet, IL" })]), 1);
+      const r = await stored(trailer.id);
+      if (r.organization_id !== A || r.lat !== 41.8781 || r.speed_mph !== 4.5 || !tmSame(r.located_at, "2026-01-14T15:00:00Z") || r.external_trailer_id !== "t1") throw new Error(JSON.stringify(r));
+    });
+    await check("an older fix returns 0 and keeps the row; an equal fix returns 1", async () => {
+      equals(await upTrailerPositions(svc, A, [tmTrailerFix(trailer.id, "2026-01-14T14:00:00Z", { lat: 40 })]), 0);
+      const r = await stored(trailer.id);
+      if (!tmSame(r.located_at, "2026-01-14T15:00:00Z") || r.lat !== 41.8781) throw new Error(JSON.stringify(r));
+      equals(await upTrailerPositions(svc, A, [tmTrailerFix(trailer.id, "2026-01-14T15:00:00Z", { lat: 41.9 })]), 1);
+      if ((await stored(trailer.id)).lat !== 41.9) throw new Error("equal fix not stored");
+    });
+    await check("two fixes of one trailer in one call: the latest wins, 1 row written", async () => {
+      equals(await upTrailerPositions(svc, A, [tmTrailerFix(trailer.id, "2026-01-14T16:45:00Z", { lat: 42 }), tmTrailerFix(trailer.id, "2026-01-14T16:30:00Z", { lat: 43 })]), 1);
+      const r = await stored(trailer.id);
+      if (!tmSame(r.located_at, "2026-01-14T16:45:00Z") || r.lat !== 42) throw new Error(JSON.stringify(r));
+    });
+    await check("a fix of another Samsara trailer replaces the point even when older (re-link)", async () => {
+      equals(await upTrailerPositions(svc, A, [tmTrailerFix(trailer.id, "2026-01-14T10:00:00Z", { lat: 39, external_trailer_id: "t2" })]), 1);
+      const r = await stored(trailer.id);
+      if (r.external_trailer_id !== "t2" || r.lat !== 39 || !tmSame(r.located_at, "2026-01-14T10:00:00Z")) throw new Error(JSON.stringify(r));
+      equals(await upTrailerPositions(svc, A, [tmTrailerFix(trailer.id, "2026-01-14T09:00:00Z", { lat: 38, external_trailer_id: "t2" })]), 0);
+    });
+    await check("with A's connection disabled, then absent, nothing is written (0)", async () => {
+      try {
+        await tmConnection(svc, A, false);
+        equals(await upTrailerPositions(svc, A, [tmTrailerFix(trailer.id, "2026-01-14T17:00:00Z", { external_trailer_id: "t2" })]), 0);
+        tmMust(await svc.from("telematics_connections").delete().eq("organization_id", A).select("id"), "drop connection");
+        equals(await upTrailerPositions(svc, A, [tmTrailerFix(trailer.id, "2026-01-14T17:00:00Z", { external_trailer_id: "t2" })]), 0);
+      } finally {
+        await tmConnection(svc, A, true);
+      }
+      if (!tmSame((await stored(trailer.id)).located_at, "2026-01-14T10:00:00Z")) throw new Error("written while disabled");
+    });
+    await check("a call naming B's trailer is refused (23503) and writes nothing, not even A's row", async () => {
+      denied(await upTrailerPositions(svc, A, [tmTrailerFix(trailer.id, "2026-01-14T18:00:00Z", { external_trailer_id: "t2" }), tmTrailerFix(trailerB.id, "2026-01-14T18:00:00Z")]), ["23503"]);
+      if (!tmSame((await stored(trailer.id)).located_at, "2026-01-14T10:00:00Z")) throw new Error("A's row written");
+      if ((await stored(trailerB.id)) !== null) throw new Error("B's row written");
+    });
+    await check("malformed input is refused whole (22023) and writes nothing", async () => {
+      const good = tmTrailerFix(trailer.id, "2026-01-14T20:00:00Z", { external_trailer_id: "t2" });
+      const without = (key) => Object.fromEntries(Object.entries(good).filter(([k]) => k !== key));
+      const future = new Date(Date.now() + 600_000).toISOString();
+      for (const bad of [
+        { trailer_id: trailer.id }, "rows", [42], [null], [without("lat")], [without("lng")], [without("trailer_id")], [without("located_at")], [without("external_trailer_id")],
+        [{ ...good, lat: 91 }], [{ ...good, lng: -181 }], [{ ...good, heading_deg: 360 }], [{ ...good, speed_mph: -1 }], [{ ...good, speed_mph: 151 }],
+        [{ ...good, trailer_id: "nope" }], [{ ...good, located_at: "yesterday" }], [{ ...good, located_at: future }],
+        [{ ...good, external_trailer_id: "" }], [{ ...good, external_trailer_id: "t".repeat(65) }], [{ ...good, location_label: "x".repeat(201) }],
+        [{ ...good, odometer_mi: 1 }], [{ ...good, organization_id: B }], [good, { ...good, lat: 100 }],
+      ]) {
+        const res = await upTrailerPositions(svc, A, bad);
+        denied(res, ["22023"]);
+        if (!/^invalid_rows/.test(res.error.message)) throw new Error(res.error.message);
+      }
+      denied(await upTrailerPositions(svc, null, [good]), ["22023"]);
+      if (!tmSame((await stored(trailer.id)).located_at, "2026-01-14T10:00:00Z")) throw new Error("a malformed call wrote");
+    });
+    await check("owner A and viewer A (dispatch and loads) read the point; member A without them reads 0", async () => {
+      rows(await u.ownerA.db.from(P).select("*").eq("organization_id", A).eq("trailer_id", trailer.id), 1);
+      rows(await u.viewerA.db.from(P).select("*").eq("organization_id", A).eq("trailer_id", trailer.id), 1);
+      rows(await u.memberA.db.from(P).select("id").eq("organization_id", A), 0);
+    });
+    await check("member A with loads: view only, or dispatch: view only, reads it; with trailers: edit only, reads 0", async () => {
+      try {
+        for (const access of [{ loads: "view" }, { dispatch: "view" }]) {
+          await setMemberAAccess(ctx, access);
+          rows(await u.memberA.db.from(P).select("id").eq("organization_id", A).eq("trailer_id", trailer.id), 1);
+        }
+        await setMemberAAccess(ctx, { trailers: "edit" });
+        rows(await u.memberA.db.from(P).select("id").eq("organization_id", A), 0);
+      } finally {
+        await setMemberAAccess(ctx, {});
+      }
+    });
+    await check("owner B reads 0 of A's trailer points, with or without the room filter; anon reads nothing", async () => {
+      rows(await u.ownerB.db.from(P).select("id").eq("organization_id", A), 0);
+      rows(await u.ownerB.db.from(P).select("id").eq("trailer_id", trailer.id), 0);
+      none(await anon.from(P).select("id"));
+    });
+    await check("no client writes trailer points: owner A and the platform admin insert, update, delete → 42501; the row is unchanged", async () => {
+      const before = await stored(trailer.id);
+      for (const db of [u.ownerA.db, u.platform.db]) {
+        denied(await db.from(P).insert({ organization_id: A, ...tmTrailerFix(trailer.id, "2026-01-14T23:00:00Z") }));
+        denied(await db.from(P).update({ lat: 1 }).eq("trailer_id", trailer.id));
+        denied(await db.from(P).delete().eq("trailer_id", trailer.id));
+      }
+      if (JSON.stringify(await stored(trailer.id)) !== JSON.stringify(before)) throw new Error("row changed");
+    });
+    await check("clients cannot call the upsert function (42501)", async () => {
+      for (const db of [u.ownerA.db, u.platform.db, anon]) denied(await upTrailerPositions(db, A, [tmTrailerFix(trailer.id, "2026-01-14T23:00:00Z")]));
+    });
+    await check("the service key cannot move a point to room B (42501)", async () => denied(await svc.from(P).update({ organization_id: B }).eq("trailer_id", trailer.id)));
+  } finally {
+    await tmConnection(svc, A, true);
+  }
+}
+// ── end 0036 ──
+
+// ── 0037: the last road camera still of each truck (upsert_truck_camera_stills) ──
+const upStills = (db, org, rows) => db.rpc("upsert_truck_camera_stills", { p_org: org, p_rows: rows });
+const tmStill = (truckId, at, extra = {}) => ({
+  truck_id: truckId, external_vehicle_id: "v1", kind: "trip_end", taken_at: at,
+  url: "https://stills.example.invalid/a.jpg", url_expires_at: new Date(Date.now() + 3 * 3_600_000).toISOString(), ...extra,
+});
+const STILL_PUBLIC_COLUMNS = "id, organization_id, truck_id, external_vehicle_id, kind, taken_at, url_expires_at, received_at, created_at, updated_at";
+
+async function truckCameraStillsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none, equals } = ctx.expect;
+  const P = "truck_camera_stills";
+  const truck = await tmFixture.truck(svc, A);
+  const truckB = await tmFixture.truck(svc, B);
+  await tmConnection(svc, A, true);
+  await tmConnection(svc, B, true);
+  const stored = async (id) => tmMust(await svc.from(P).select("*").eq("truck_id", id).maybeSingle(), "read still");
+  const inMinutes = (m) => new Date(Date.now() + m * 60_000).toISOString();
+  const taken = inMinutes(-30);
+
+  try {
+    await check("the service key writes a still of A's truck: returns 1", async () => {
+      equals(await upStills(svc, A, [tmStill(truck.id, taken)]), 1);
+      const r = await stored(truck.id);
+      if (r.organization_id !== A || r.kind !== "trip_end" || r.url !== "https://stills.example.invalid/a.jpg" || !tmSame(r.taken_at, taken)) throw new Error(JSON.stringify(r));
+    });
+    await check("an older still returns 0 and keeps the row; the same instant with a later expiry returns 1 (link refreshed)", async () => {
+      equals(await upStills(svc, A, [tmStill(truck.id, inMinutes(-40), { kind: "trip_start", url: "https://stills.example.invalid/old.jpg" })]), 0);
+      equals(await upStills(svc, A, [tmStill(truck.id, taken, { url: "https://stills.example.invalid/same.jpg", url_expires_at: inMinutes(60) })]), 0);
+      if ((await stored(truck.id)).url !== "https://stills.example.invalid/a.jpg") throw new Error("an older or equal still was written");
+      equals(await upStills(svc, A, [tmStill(truck.id, taken, { url: "https://stills.example.invalid/fresh.jpg", url_expires_at: inMinutes(600) })]), 1);
+      if ((await stored(truck.id)).url !== "https://stills.example.invalid/fresh.jpg") throw new Error("refreshed link not stored");
+    });
+    await check("two stills of one truck in one call: the later taken_at wins, 1 row written; the simulator marker is accepted", async () => {
+      equals(await upStills(svc, A, [tmStill(truck.id, inMinutes(-20), { kind: "trip_start", url: "sim:camera-still", url_expires_at: inMinutes(700) }), tmStill(truck.id, inMinutes(-25))]), 1);
+      const r = await stored(truck.id);
+      if (r.kind !== "trip_start" || r.url !== "sim:camera-still") throw new Error(JSON.stringify(r));
+    });
+    await check("a still of another Samsara vehicle replaces the row even when older (re-link); the same vehicle's older still is skipped; the first vehicle returns", async () => {
+      equals(await upStills(svc, A, [tmStill(truck.id, inMinutes(-90), { external_vehicle_id: "v2", url: "https://stills.example.invalid/relink.jpg" })]), 1);
+      const r = await stored(truck.id);
+      if (r.external_vehicle_id !== "v2" || r.url !== "https://stills.example.invalid/relink.jpg") throw new Error(JSON.stringify(r));
+      equals(await upStills(svc, A, [tmStill(truck.id, inMinutes(-100), { external_vehicle_id: "v2", url: "https://stills.example.invalid/relink-older.jpg" })]), 0);
+      equals(await upStills(svc, A, [tmStill(truck.id, inMinutes(-20), { kind: "trip_start", url: "sim:camera-still", url_expires_at: inMinutes(700) })]), 1);
+      if ((await stored(truck.id)).external_vehicle_id !== "v1") throw new Error("first vehicle did not return");
+    });
+    await check("with A's connection disabled nothing is written (0)", async () => {
+      try {
+        await tmConnection(svc, A, false);
+        equals(await upStills(svc, A, [tmStill(truck.id, inMinutes(-1), { url: "https://stills.example.invalid/off.jpg" })]), 0);
+      } finally {
+        await tmConnection(svc, A, true);
+      }
+      if ((await stored(truck.id)).url !== "sim:camera-still") throw new Error("written while disabled");
+    });
+    await check("a call naming B's truck is refused (23503) and writes nothing, not even A's row", async () => {
+      denied(await upStills(svc, A, [tmStill(truck.id, inMinutes(-2), { url: "https://stills.example.invalid/x.jpg" }), tmStill(truckB.id, inMinutes(-2))]), ["23503"]);
+      if ((await stored(truck.id)).url !== "sim:camera-still") throw new Error("A's row written");
+      if ((await stored(truckB.id)) !== null) throw new Error("B's row written");
+    });
+    await check("malformed input is refused whole (22023): kind driver, an http link, expiry before taken_at, unknown keys, bad shapes", async () => {
+      const good = tmStill(truck.id, inMinutes(-3));
+      const without = (key) => Object.fromEntries(Object.entries(good).filter(([k]) => k !== key));
+      for (const bad of [
+        { truck_id: truck.id }, "rows", [42], [null], [without("kind")], [without("url")], [without("url_expires_at")], [without("taken_at")], [without("external_vehicle_id")], [without("truck_id")],
+        [{ ...good, kind: "driver" }], [{ ...good, url: "http://stills.example.invalid/a.jpg" }], [{ ...good, url: "" }], [{ ...good, url: "sim:camera-still2" }], [{ ...good, url_expires_at: inMinutes(32 * 24 * 60) }], [{ ...good, url: "https://" + "a".repeat(4100) }],
+        [{ ...good, url_expires_at: inMinutes(-10) }], [{ ...good, url_expires_at: good.taken_at }], [{ ...good, taken_at: inMinutes(30) }],
+        [{ ...good, external_vehicle_id: "" }], [{ ...good, external_vehicle_id: "v".repeat(65) }], [{ ...good, truck_id: "nope" }],
+        [{ ...good, organization_id: B }], [good, { ...good, kind: "front" }],
+      ]) {
+        const res = await upStills(svc, A, bad);
+        denied(res, ["22023"]);
+        if (!/^invalid_rows/.test(res.error.message)) throw new Error(res.error.message);
+      }
+      denied(await upStills(svc, null, [good]), ["22023"]);
+      if ((await stored(truck.id)).url !== "sim:camera-still") throw new Error("a malformed call wrote");
+    });
+    await check("owner A and viewer A (dispatch and loads) read the still's other columns; member A without them reads 0", async () => {
+      rows(await u.ownerA.db.from(P).select(STILL_PUBLIC_COLUMNS).eq("organization_id", A).eq("truck_id", truck.id), 1);
+      rows(await u.viewerA.db.from(P).select(STILL_PUBLIC_COLUMNS).eq("organization_id", A).eq("truck_id", truck.id), 1);
+      rows(await u.memberA.db.from(P).select("id").eq("organization_id", A), 0);
+    });
+    await check("member A with loads: view only, or dispatch: view only, reads it; with trailers: edit only, reads 0", async () => {
+      try {
+        for (const access of [{ loads: "view" }, { dispatch: "view" }]) {
+          await setMemberAAccess(ctx, access);
+          rows(await u.memberA.db.from(P).select("id").eq("organization_id", A).eq("truck_id", truck.id), 1);
+        }
+        await setMemberAAccess(ctx, { trailers: "edit" });
+        rows(await u.memberA.db.from(P).select("id").eq("organization_id", A), 0);
+      } finally {
+        await setMemberAAccess(ctx, {});
+      }
+    });
+    await check("owner B reads 0 of A's stills, with or without the room filter; anon reads nothing", async () => {
+      rows(await u.ownerB.db.from(P).select("id").eq("organization_id", A), 0);
+      rows(await u.ownerB.db.from(P).select("id").eq("truck_id", truck.id), 0);
+      none(await anon.from(P).select("id"));
+    });
+    await check("no client role reads url: select url, select *, a url filter → 42501 for owner A, viewer A, owner B, the platform admin and anon", async () => {
+      for (const db of [u.ownerA.db, u.viewerA.db, u.ownerB.db, u.platform.db, anon]) {
+        denied(await db.from(P).select("url"));
+        denied(await db.from(P).select("*"));
+        denied(await db.from(P).select("id").not("url", "is", null));
+        denied(await db.from(P).select("id, url").eq("truck_id", truck.id));
+      }
+    });
+    await check("no client writes stills: owner A and the platform admin insert, update, delete → 42501; the row is unchanged", async () => {
+      const before = await stored(truck.id);
+      for (const db of [u.ownerA.db, u.platform.db]) {
+        denied(await db.from(P).insert({ organization_id: A, ...tmStill(truck.id, inMinutes(-1)) }));
+        denied(await db.from(P).update({ kind: "trip_end" }).eq("truck_id", truck.id));
+        denied(await db.from(P).update({ url: "https://stills.example.invalid/evil.jpg" }).eq("truck_id", truck.id));
+        denied(await db.from(P).delete().eq("truck_id", truck.id));
+      }
+      if (JSON.stringify(await stored(truck.id)) !== JSON.stringify(before)) throw new Error("row changed");
+    });
+    await check("clients cannot call the upsert function (42501)", async () => {
+      for (const db of [u.ownerA.db, u.platform.db, anon]) denied(await upStills(db, A, [tmStill(truck.id, inMinutes(-1))]));
+    });
+    await check("the service key cannot move a still to room B (42501)", async () => denied(await svc.from(P).update({ organization_id: B }).eq("truck_id", truck.id)));
+  } finally {
+    await tmConnection(svc, A, true);
+  }
+}
+// ── end 0037 ──
+
 async function driverHosCase(ctx) {
   const { svc, anon, A, B, u, check } = ctx;
   const { denied, rows, none, equals } = ctx.expect;
@@ -6307,20 +6689,33 @@ async function telematicsResetDropsLiveDataCase(ctx) {
   equals(await upHos(svc, A, [tmHos(dA.id, fresh)]), 1);
   equals(await upPositions(svc, B, [tmFix(tB.id, fresh)]), 1);
   equals(await upHos(svc, B, [tmHos(dB.id, fresh)]), 1);
+  // 0036/0037: the room's trailer point and camera still go with the reset too; room B's stay.
+  const [trA, trB] = [tmMust(await svc.from("trailers").insert({ organization_id: A, unit_number: `QA-TMP${++tmSeq}` }).select("id").single(), "trailer"),
+    tmMust(await svc.from("trailers").insert({ organization_id: B, unit_number: `QA-TMP${++tmSeq}` }).select("id").single(), "trailer")];
+  equals(await upTrailerPositions(svc, A, [tmTrailerFix(trA.id, fresh)]), 1);
+  equals(await upTrailerPositions(svc, B, [tmTrailerFix(trB.id, fresh)]), 1);
+  equals(await upStills(svc, A, [tmStill(tA.id, fresh)]), 1);
+  equals(await upStills(svc, B, [tmStill(tB.id, fresh)]), 1);
   const countOf = async (table, org) => tmMust(await svc.from(table).select("id").eq("organization_id", org), `count ${table}`).length;
-  const bBefore = { positions: await countOf("truck_positions", B), hours: await countOf("driver_hos", B) };
+  const bBefore = { positions: await countOf("truck_positions", B), hours: await countOf("driver_hos", B), trailers: await countOf("trailer_positions", B), stills: await countOf("truck_camera_stills", B) };
 
   await check("no client may call reset_telematics_sync, the room's own admins included (its rights are kept)", async () => {
     for (const db of [u.ownerA.db, u.adminA.db, u.viewerA.db, u.memberA.db, u.ownerB.db, u.platform.db, anon]) denied(await db.rpc("reset_telematics_sync", { p_org: A }));
-    if ((await countOf("truck_positions", A)) < 1 || (await countOf("driver_hos", A)) < 1) throw new Error("a refused call deleted rows");
+    if ((await countOf("truck_positions", A)) < 1 || (await countOf("driver_hos", A)) < 1 || (await countOf("trailer_positions", A)) < 1 || (await countOf("truck_camera_stills", A)) < 1) throw new Error("a refused call deleted rows");
   });
   await check("reset_telematics_sync deletes the room's positions and hours", async () => {
     equals(await svc.rpc("reset_telematics_sync", { p_org: A }), null);
     rows(await svc.from("truck_positions").select("id").eq("organization_id", A), 0);
     rows(await svc.from("driver_hos").select("id").eq("organization_id", A), 0);
   });
-  await check("another room's positions and hours are untouched", async () => {
-    if ((await countOf("truck_positions", B)) !== bBefore.positions || (await countOf("driver_hos", B)) !== bBefore.hours) throw new Error("room B lost rows");
+  await check("reset_telematics_sync also deletes the room's trailer points and camera stills", async () => {
+    rows(await svc.from("trailer_positions").select("id").eq("organization_id", A), 0);
+    rows(await svc.from("truck_camera_stills").select("id").eq("organization_id", A), 0);
+  });
+  await check("another room's positions, hours, trailer points and stills are untouched", async () => {
+    if ((await countOf("truck_positions", B)) !== bBefore.positions || (await countOf("driver_hos", B)) !== bBefore.hours
+        || (await countOf("trailer_positions", B)) !== bBefore.trailers || (await countOf("truck_camera_stills", B)) !== bBefore.stills
+        || bBefore.trailers !== 1 || bBefore.stills !== 1) throw new Error("room B lost rows");
   });
   await check("after the reset the live view reads no position and no hours for the room's trucks (No live data until the next sync)", async () => {
     const r = tmMust(await u.ownerA.db.from("live_truck_list").select("truck_id, lat, lng, located_at, drive_remaining_min, hos_captured_at").eq("organization_id", A).eq("truck_id", tA.id).single(), "view row");
@@ -7248,6 +7643,274 @@ async function accountingSettingsCase(ctx) {
   }
 }
 
+// Fleet lists (migration 0032): the room's own trailer types and ownership
+// names. Room admins write them; members who see trucks or trailers read them;
+// a unit picks only a live option of its room and of the right kind.
+async function fleetOptionsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, rows, count, none } = ctx.expect;
+  const T = "fleet_options";
+  const made = { trucks: [], trailers: [] };
+  try {
+    await check("room B's owner, the viewer and a member without rights cannot add A's names", async () => {
+      denied(await u.ownerB.db.from(T).insert({ organization_id: A, kind: "ownership", label: "QA forged" }));
+      denied(await u.viewerA.db.from(T).insert({ organization_id: A, kind: "ownership", label: "QA forged" }));
+      denied(await u.memberA.db.from(T).insert({ organization_id: A, kind: "ownership", label: "QA forged" }));
+    });
+    let own;
+    let type;
+    let otherRoom;
+    await check("a room admin adds a name of each kind; a second live name differing only in case is refused (23505)", async () => {
+      own = loadMust(await u.adminA.db.from(T).insert({ organization_id: A, kind: "ownership", label: "QA lease to own" }).select("id").single(), "own").id;
+      type = loadMust(await u.adminA.db.from(T).insert({ organization_id: A, kind: "trailer_type", label: "QA conestoga" }).select("id").single(), "type").id;
+      denied(await u.adminA.db.from(T).insert({ organization_id: A, kind: "ownership", label: "qa LEASE to own" }), ["23505"]);
+      otherRoom = loadMust(await u.ownerB.db.from(T).insert({ organization_id: B, kind: "ownership", label: "QA lease to own" }).select("id").single(), "B's own").id;
+    });
+    await check("reads: trucks or trailers viewers and the admin read A's names; room B's owner, a member without rights, a loads-only member and anon read none", async () => {
+      rows(await u.adminA.db.from(T).select("id").eq("organization_id", A), 2);
+      rows(await u.ownerB.db.from(T).select("id").eq("organization_id", A), 0);
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 0);
+      none(await anon.from(T).select("id"));
+      await setMemberAAccess(ctx, { trucks: "view" });
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 2);
+      await setMemberAAccess(ctx, { trailers: "view" });
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 2);
+      await setMemberAAccess(ctx, { loads: "edit" });
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 0);
+    });
+    await check("updates: a trucks editor and room B's owner change nothing; the admin renames and archives; kind, room and stamps are not client columns; nobody deletes", async () => {
+      await setMemberAAccess(ctx, { trucks: "edit", trailers: "edit" });
+      count(await u.memberA.db.from(T).update({ label: "QA forged" }, { count: "exact" }).eq("id", own), 0);
+      count(await u.ownerB.db.from(T).update({ label: "QA forged" }, { count: "exact" }).eq("id", own), 0);
+      count(await u.adminA.db.from(T).update({ label: "QA rent to own" }, { count: "exact" }).eq("id", own), 1);
+      denied(await u.adminA.db.from(T).update({ kind: "trailer_type" }).eq("id", own));
+      denied(await u.adminA.db.from(T).update({ organization_id: B }).eq("id", own));
+      denied(await u.adminA.db.from(T).update({ updated_at: new Date().toISOString() }).eq("id", own));
+      denied(await u.adminA.db.from(T).delete().eq("id", own));
+      denied(await u.adminA.db.from(T).update({ label: " QA padded " }).eq("id", own), ["23514"]);
+    });
+    await check("a trucks editor picks a live name of the room; another room's, a wrong-kind and an archived name are refused", async () => {
+      const truck = loadMust(
+        await u.memberA.db.from("trucks").insert({ organization_id: A, unit_number: "QA0032", ownership: "custom", ownership_option_id: own }).select("id").single(),
+        "truck with own name",
+      ).id;
+      made.trucks.push(truck);
+      // The guard (before the room's foreign key) does not find another room's option: refused as not of the kind.
+      denied(await u.memberA.db.from("trucks").insert({ organization_id: A, unit_number: "QA0032B", ownership: "custom", ownership_option_id: otherRoom }), ["P0001", "23503"]);
+      denied(await u.memberA.db.from("trucks").insert({ organization_id: A, unit_number: "QA0032C", ownership: "custom", ownership_option_id: type }), ["P0001"]);
+      denied(await u.memberA.db.from("trucks").insert({ organization_id: A, unit_number: "QA0032D", ownership: "custom" }), ["23514"]);
+      const trailer = loadMust(
+        await u.memberA.db.from("trailers").insert({ organization_id: A, unit_number: "QA0032T", equipment_type: "custom", equipment_type_option_id: type }).select("id").single(),
+        "trailer with own type",
+      ).id;
+      made.trailers.push(trailer);
+      ok(await u.adminA.db.from(T).update({ archived_at: new Date().toISOString() }).eq("id", type));
+      // Kept after the archive; an unrelated edit still saves, a new pick is refused.
+      count(await u.memberA.db.from("trailers").update({ notes: "qa kept" }, { count: "exact" }).eq("id", trailer), 1);
+      denied(await u.memberA.db.from("trailers").insert({ organization_id: A, unit_number: "QA0032U", equipment_type: "custom", equipment_type_option_id: type }), ["P0001"]);
+    });
+    await check("a permanent registration has no date; the ELD MAC and the toll device are one per live truck of the room", async () => {
+      const id = made.trucks[0];
+      ok(await u.memberA.db.from("trucks").update({ registration_no_expiry: true, registration_expires_on: null, eld_mac_address: "00:1A:2B:3C:4D:5E", toll_device_number: "QA-0140000001" }).eq("id", id));
+      denied(await u.memberA.db.from("trucks").update({ registration_expires_on: "2030-01-01" }).eq("id", id), ["23514"]);
+      denied(await u.memberA.db.from("trucks").insert({ organization_id: A, unit_number: "QA0032E", eld_mac_address: "00:1A:2B:3C:4D:5E" }), ["23505"]);
+      denied(await u.memberA.db.from("trucks").insert({ organization_id: A, unit_number: "QA0032F", toll_device_number: "QA-0140000001" }), ["23505"]);
+      denied(await u.memberA.db.from("trucks").insert({ organization_id: A, unit_number: "QA0032G", eld_mac_address: "001a2b3c4d5f" }), ["23514"]);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    if (made.trucks.length) await svc.from("trucks").delete().in("id", made.trucks);
+    if (made.trailers.length) await svc.from("trailers").delete().in("id", made.trailers);
+    await svc.from(T).delete().in("organization_id", [A, B]);
+  }
+}
+
+// Fleet board (0040): fleet_board, fleet_unattached_trailers and fleet_assignment_history are
+// security_invoker views, so each table's RLS applies to the caller. Room isolation, anon none,
+// a loads-only member none, and the driver columns follow drivers view.
+async function fleetBoardCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { rows, none, denied } = ctx.expect;
+  const made = { trucks: [], trailers: [], drivers: [], assignments: [] };
+  const must = (r, what) => loadMust(r, what);
+  try {
+    const truck = must(await svc.from("trucks").insert({ organization_id: A, unit_number: "QA0040", ownership: "owner_operator", safety_notes: "QA safety note" }).select("id").single(), "truck").id;
+    made.trucks.push(truck);
+    const attached = must(await svc.from("trailers").insert({ organization_id: A, unit_number: "QA0040T" }).select("id").single(), "trailer").id;
+    const loose = must(await svc.from("trailers").insert({ organization_id: A, unit_number: "QA0040L" }).select("id").single(), "loose trailer").id;
+    made.trailers.push(attached, loose);
+    const driver = must(await svc.from("drivers").insert({ organization_id: A, driver_number: "QA0040", first_name: "Quinn", last_name: "Fleet" }).select("id").single(), "driver").id;
+    made.drivers.push(driver);
+    // A trailer held by a driver who has no truck is "not on a truck" too, with the driver's name.
+    const held = must(await svc.from("trailers").insert({ organization_id: A, unit_number: "QA0040H" }).select("id").single(), "held trailer").id;
+    made.trailers.push(held);
+    const driver2 = must(await svc.from("drivers").insert({ organization_id: A, driver_number: "QA0040B", first_name: "Robin", last_name: "Truckless" }).select("id").single(), "driver 2").id;
+    made.drivers.push(driver2);
+    made.assignments.push(
+      must(await svc.from("equipment_assignments").insert({ organization_id: A, driver_id: driver2, asset_type: "trailer", trailer_id: held }).select("id").single(), "held trailer assignment").id,
+      must(await svc.from("equipment_assignments").insert({ organization_id: A, driver_id: driver, asset_type: "truck", truck_id: truck }).select("id").single(), "truck assignment").id,
+      must(await svc.from("equipment_assignments").insert({ organization_id: A, driver_id: driver, asset_type: "trailer", trailer_id: attached }).select("id").single(), "trailer assignment").id,
+    );
+    const otherTruck = must(await svc.from("trucks").insert({ organization_id: B, unit_number: "QA0040B" }).select("id").single(), "truck B").id;
+    made.trucks.push(otherTruck);
+    made.trailers.push(must(await svc.from("trailers").insert({ organization_id: B, unit_number: "QA0040BT" }).select("id").single(), "trailer B").id);
+
+    const views = ["fleet_board", "fleet_unattached_trailers", "fleet_assignment_history"];
+    await check("an owner reads the board row with driver, trailer and safety note, the trailers not on a truck, and the history of room A only", async () => {
+      const b = must(await u.ownerA.db.from("fleet_board").select("*").eq("organization_id", A).eq("id", truck).single(), "board row");
+      if (b.driver_name !== "Quinn Fleet" || b.trailer_unit !== "QA0040T" || b.safety_notes !== "QA safety note" || !b.has_driver || !b.is_owner_operator) throw new Error(JSON.stringify(b));
+      rows(await u.ownerA.db.from("fleet_board").select("id").eq("organization_id", A).eq("id", otherTruck), 0);
+      const t = must(await u.ownerA.db.from("fleet_unattached_trailers").select("unit_number, driver_name").eq("organization_id", A).like("unit_number", "QA0040%").order("unit_number"), "unattached");
+      if (JSON.stringify(t) !== JSON.stringify([{ unit_number: "QA0040H", driver_name: "Robin Truckless" }, { unit_number: "QA0040L", driver_name: null }])) throw new Error(JSON.stringify(t));
+      rows(await u.ownerA.db.from("fleet_assignment_history").select("id").eq("organization_id", A).like("unit_number", "QA0040%"), 3);
+    });
+    await check("room B's owner reads nothing of room A through any of the views", async () => {
+      for (const v of views) rows(await u.ownerB.db.from(v).select("id").eq("organization_id", A), 0);
+    });
+    await check("anon reads nothing", async () => {
+      for (const v of views) none(await anon.from(v).select("id"));
+    });
+    await check("a member with no rights, and a loads-only member, read none of the views", async () => {
+      for (const access of [{}, { loads: "edit" }]) {
+        await setMemberAAccess(ctx, access);
+        for (const v of views) rows(await u.memberA.db.from(v).select("id").eq("organization_id", A), 0);
+      }
+    });
+    await check("trucks view alone: the truck row without the driver's or trailer's columns; drivers view adds the driver's name", async () => {
+      await setMemberAAccess(ctx, { trucks: "view" });
+      const b = must(await u.memberA.db.from("fleet_board").select("driver_id, driver_name, trailer_unit").eq("organization_id", A).eq("id", truck).single(), "board row");
+      if (b.driver_name !== null || b.driver_id !== null || b.trailer_unit !== null) throw new Error(JSON.stringify(b));
+      await setMemberAAccess(ctx, { trucks: "view", drivers: "view" });
+      const d = must(await u.memberA.db.from("fleet_board").select("driver_name").eq("organization_id", A).eq("id", truck).single(), "board row");
+      if (d.driver_name !== "Quinn Fleet") throw new Error(JSON.stringify(d));
+    });
+    await check("trailers view alone reads the trailers not on a truck but no board row; the views are read-only", async () => {
+      await setMemberAAccess(ctx, { trailers: "view" });
+      rows(await u.memberA.db.from("fleet_board").select("id").eq("organization_id", A), 0);
+      // Truck assignments are invisible to a trailers-only reader, so the trailer of a driver with a truck reads as not on a truck too.
+      rows(await u.memberA.db.from("fleet_unattached_trailers").select("id").eq("organization_id", A).like("unit_number", "QA0040%"), 3);
+      denied(await u.ownerA.db.from("fleet_board").update({ notes: "x" }).eq("id", truck), ["42501", "55000"]);
+      denied(await u.ownerA.db.from("fleet_assignment_history").insert({ organization_id: A }), ["42501", "55000"]);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    if (made.assignments.length) await svc.from("equipment_assignments").delete().in("id", made.assignments);
+    if (made.drivers.length) await svc.from("drivers").delete().in("id", made.drivers);
+    if (made.trucks.length) await svc.from("trucks").delete().in("id", made.trucks);
+    const trailers = made.trailers.filter(Boolean);
+    if (trailers.length) await svc.from("trailers").delete().in("id", trailers);
+  }
+}
+
+// Zones (0041): places.zone_kind and trailers.home_place_id. The zone kind follows the places
+// rights; a zone needs coordinates; a home yard is a live yard of the trailer's room, checked
+// only when set or changed (the trigger reads places under the writer's RLS, so a writer without
+// places view cannot set one); fleet_unattached_trailers shows the yard's name only to a reader
+// who can see places.
+async function zonesCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, rows, none, count } = ctx.expect;
+  const made = { places: [], trailers: [] };
+  const must = (r, what) => loadMust(r, what);
+  const placeBase = { address_line1: "1200 W Fulton St", city: "Chicago", state: "IL", timezone: "America/Chicago" };
+  const geo = { lat: 41.8781, lng: -87.6298 };
+  const refusedYard = (res) => {
+    denied(res, ["23514"]);
+    if (!String(res.error.message).includes("home_yard_invalid")) throw new Error(`expected home_yard_invalid, got ${res.error.message}`);
+  };
+  try {
+    const yard = must(await svc.from("places").insert({ ...placeBase, ...geo, organization_id: A, name: "QA0041 yard", zone_kind: "yard" }).select("id").single(), "yard").id;
+    const shop = must(await svc.from("places").insert({ ...placeBase, ...geo, organization_id: A, name: "QA0041 shop", zone_kind: "shop" }).select("id").single(), "shop").id;
+    const archived = must(await svc.from("places").insert({ ...placeBase, ...geo, organization_id: A, name: "QA0041 old yard", zone_kind: "yard", archived_at: new Date().toISOString() }).select("id").single(), "archived yard").id;
+    const otherYard = must(await svc.from("places").insert({ ...placeBase, ...geo, organization_id: B, name: "QA0041 yard B", zone_kind: "yard" }).select("id").single(), "yard B").id;
+    made.places.push(yard, shop, archived, otherYard);
+    const trailer = must(await svc.from("trailers").insert({ organization_id: A, unit_number: "QA0041T" }).select("id").single(), "trailer").id;
+    made.trailers.push(trailer);
+    const setHome = (db, id) => db.from("trailers").update({ home_place_id: id }).eq("id", trailer);
+
+    await check("owner A inserts a place with zone_kind yard and coordinates, and changes its zone_kind", async () => {
+      const r = await u.ownerA.db.from("places").insert({ ...placeBase, ...geo, organization_id: A, name: "QA0041 owner yard", zone_kind: "yard" }).select("id, zone_kind").single();
+      ok(r);
+      made.places.push(r.data.id);
+      if (r.data.zone_kind !== "yard") throw new Error(JSON.stringify(r.data));
+      count(await u.ownerA.db.from("places").update({ zone_kind: "restricted" }, { count: "exact" }).eq("id", r.data.id), 1);
+      const back = must(await svc.from("places").select("zone_kind").eq("id", r.data.id).single(), "read back");
+      if (back.zone_kind !== "restricted") throw new Error(back.zone_kind);
+    });
+    await check("viewer A (places view) cannot change zone_kind; the row is unchanged", async () => {
+      const r = await u.viewerA.db.from("places").update({ zone_kind: "restricted" }, { count: "exact" }).eq("id", yard);
+      if (r.error) denied(r); else count(r, 0);
+      const back = must(await svc.from("places").select("zone_kind").eq("id", yard).single(), "read back");
+      if (back.zone_kind !== "yard") throw new Error(back.zone_kind);
+    });
+    await check("a zone without coordinates is refused (23514)", async () =>
+      denied(await u.ownerA.db.from("places").insert({ ...placeBase, organization_id: A, name: "QA0041 no coords", zone_kind: "yard" }), ["23514"]));
+    await check("an unknown zone kind is refused (23514)", async () =>
+      denied(await u.ownerA.db.from("places").insert({ ...placeBase, ...geo, organization_id: A, name: "QA0041 odd kind", zone_kind: "garage" }), ["23514"]));
+
+    await check("owner A sets a live yard of room A as the trailer's home yard", async () =>
+      count(await u.ownerA.db.from("trailers").update({ home_place_id: yard }, { count: "exact" }).eq("id", trailer), 1));
+    await check("another room's place as home yard is refused (23514)", async () => refusedYard(await setHome(u.ownerA.db, otherYard)));
+    await check("a platform admin cannot set another room's yard on a room A trailer either (23514, not the foreign key)", async () =>
+      refusedYard(await setHome(u.platform.db, otherYard)));
+    await check("a shop as home yard is refused (23514)", async () => refusedYard(await setHome(u.ownerA.db, shop)));
+    await check("an archived yard as home yard is refused (23514)", async () => refusedYard(await setHome(u.ownerA.db, archived)));
+    await check("a home yard can be cleared with null", async () => {
+      count(await u.ownerA.db.from("trailers").update({ home_place_id: null }, { count: "exact" }).eq("id", trailer), 1);
+      count(await u.ownerA.db.from("trailers").update({ home_place_id: yard }, { count: "exact" }).eq("id", trailer), 1);
+    });
+    await check("owner A inserts a trailer with a live yard as home yard; a shop is refused", async () => {
+      const okIns = await u.ownerA.db.from("trailers").insert({ organization_id: A, unit_number: "QA0041I", home_place_id: yard }).select("id").single();
+      if (okIns.data) made.trailers.push(okIns.data.id);
+      ok(okIns);
+      const bad = await u.ownerA.db.from("trailers").insert({ organization_id: A, unit_number: "QA0041J", home_place_id: shop }).select("id");
+      if (bad.data?.length) made.trailers.push(...bad.data.map((r) => r.id));
+      refusedYard(bad);
+    });
+    await check("a yard turned into a shop stays on the trailer and a notes update still succeeds", async () => {
+      must(await svc.from("places").update({ zone_kind: "shop" }).eq("id", yard).select("id").single(), "turn into shop");
+      count(await u.ownerA.db.from("trailers").update({ notes: "QA0041 note" }, { count: "exact" }).eq("id", trailer), 1);
+      const t = must(await svc.from("trailers").select("home_place_id").eq("id", trailer).single(), "read trailer");
+      if (t.home_place_id !== yard) throw new Error(JSON.stringify(t));
+      // The form writes home_place_id again with the unchanged value; that must not fire the check.
+      count(await u.ownerA.db.from("trailers").update({ home_place_id: yard, notes: "QA0041 resave" }, { count: "exact" }).eq("id", trailer), 1);
+      must(await svc.from("places").update({ zone_kind: "yard" }).eq("id", yard).select("id").single(), "turn back into yard");
+    });
+    await check("an archived former yard stays on the trailer and the form's write of the same value still succeeds", async () => {
+      must(await svc.from("places").update({ archived_at: new Date().toISOString() }).eq("id", yard).select("id").single(), "archive yard");
+      count(await u.ownerA.db.from("trailers").update({ home_place_id: yard, notes: "QA0041 resave 2" }, { count: "exact" }).eq("id", trailer), 1);
+      must(await svc.from("places").update({ archived_at: null }).eq("id", yard).select("id").single(), "restore yard");
+    });
+    await check("a member with trailers edit but no places view cannot set a yard (23514)", async () => {
+      await setMemberAAccess(ctx, { trailers: "edit" });
+      const memberYard = must(await svc.from("places").insert({ ...placeBase, ...geo, organization_id: A, name: "QA0041 member yard", zone_kind: "yard" }).select("id").single(), "member yard").id;
+      made.places.push(memberYard);
+      const other = must(await svc.from("trailers").insert({ organization_id: A, unit_number: "QA0041M" }).select("id").single(), "second trailer").id;
+      made.trailers.push(other);
+      refusedYard(await u.memberA.db.from("trailers").update({ home_place_id: memberYard }).eq("id", other));
+    });
+
+    await check("fleet_unattached_trailers gives owner A the home_place_id and home_yard_name", async () => {
+      const r = must(await u.ownerA.db.from("fleet_unattached_trailers").select("home_place_id, home_yard_name").eq("organization_id", A).eq("id", trailer).single(), "view row");
+      if (r.home_place_id !== yard || r.home_yard_name !== "QA0041 yard") throw new Error(JSON.stringify(r));
+    });
+    await check("room B's owner and anon read nothing of room A in fleet_unattached_trailers", async () => {
+      rows(await u.ownerB.db.from("fleet_unattached_trailers").select("id").eq("organization_id", A), 0);
+      none(await anon.from("fleet_unattached_trailers").select("id"));
+    });
+    await check("a member with trailers view only sees home_place_id but a null home_yard_name", async () => {
+      await setMemberAAccess(ctx, { trailers: "view" });
+      const r = must(await u.memberA.db.from("fleet_unattached_trailers").select("home_place_id, home_yard_name").eq("organization_id", A).eq("id", trailer).single(), "view row");
+      if (r.home_place_id !== yard || r.home_yard_name !== null) throw new Error(JSON.stringify(r));
+    });
+  } finally {
+    const trailers = made.trailers.filter(Boolean);
+    if (trailers.length) await svc.from("trailers").delete().in("id", trailers);
+    if (made.places.length) await svc.from("places").delete().in("id", made.places);
+    await setMemberAAccess(ctx, {});
+  }
+}
+
 async function invoiceFunctionsCase(ctx) {
   const { svc, anon, A, B, u, check } = ctx;
   const { denied, rows, none } = ctx.expect;
@@ -7808,6 +8471,57 @@ async function safetyRulesCase(ctx) {
     await setMemberAAccess(ctx, {});
   }
 }
+
+// ── 0034: the accident's status (decision 118) and the time of its last change ──
+async function accidentStatusCase(ctx) {
+  const { svc, A, u, check } = ctx;
+  const { rows, none, denied } = ctx.expect;
+  const stored = async (id) => loadMust(await svc.from("accidents").select("status, status_changed_at, notes").eq("id", id).single(), "read accident");
+  const id = loadMust(
+    await svc.from("accidents").insert({ organization_id: A, occurred_at: "2026-02-03T15:00:00Z", description: "QA status", status_changed_at: "2026-02-04T15:00:00Z" }).select("id").single(),
+    "accident",
+  ).id;
+  try {
+    await setMemberAAccess(ctx, { safety: "edit" });
+    await check("a safety editor moves an open case through every open status; each move sets status_changed_at anew", async () => {
+      let before = (await stored(id)).status_changed_at;
+      for (const status of ["waiting_police_report", "waiting_insurance", "in_repair", "open"]) {
+        rows(await u.memberA.db.from("accidents").update({ status }).eq("organization_id", A).eq("id", id).select("id"), 1);
+        const r = await stored(id);
+        if (r.status !== status || Date.parse(r.status_changed_at) <= Date.parse(before)) throw new Error(`${status}: ${JSON.stringify(r)}`);
+        before = r.status_changed_at;
+      }
+    });
+    await check("an edit of another field keeps status_changed_at", async () => {
+      const before = (await stored(id)).status_changed_at;
+      rows(await u.memberA.db.from("accidents").update({ notes: "Adjuster called" }).eq("organization_id", A).eq("id", id).select("id"), 1);
+      // The same status written again (a form posting the current one) keeps it too.
+      rows(await u.memberA.db.from("accidents").update({ status: "open" }).eq("organization_id", A).eq("id", id).select("id"), 1);
+      const r = await stored(id);
+      if (r.notes !== "Adjuster called" || r.status !== "open" || r.status_changed_at !== before) throw new Error(JSON.stringify(r));
+    });
+    await check("no client writes status_changed_at (42501), and an unknown status is refused (23514)", async () => {
+      const before = await stored(id);
+      denied(await u.memberA.db.from("accidents").update({ status_changed_at: "2026-01-01T00:00:00Z" }).eq("organization_id", A).eq("id", id));
+      denied(await u.memberA.db.from("accidents").insert({ organization_id: A, occurred_at: "2026-02-03T15:00:00Z", description: "QA stamp", status_changed_at: "2026-01-01T00:00:00Z" }));
+      denied(await u.memberA.db.from("accidents").update({ status: "pending" }).eq("organization_id", A).eq("id", id), ["23514"]);
+      if (JSON.stringify(await stored(id)) !== JSON.stringify(before)) throw new Error("row changed");
+    });
+    await setMemberAAccess(ctx, { safety: "view" });
+    await check("a safety viewer cannot move the status (no row updated)", async () => {
+      const before = await stored(id);
+      none(await u.memberA.db.from("accidents").update({ status: "in_repair" }).eq("organization_id", A).eq("id", id).select("id"));
+      if (JSON.stringify(await stored(id)) !== JSON.stringify(before)) throw new Error("row changed");
+    });
+    await check("owner B reads none of A's accidents, with or without the room filter", async () => {
+      rows(await u.ownerB.db.from("accidents").select("id").eq("organization_id", A), 0);
+      rows(await u.ownerB.db.from("accident_list").select("id, status_changed_at").eq("id", id), 0);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+  }
+}
+// ── end 0034 ──
 
 async function safetyViewsCase(ctx) {
   const { svc, anon, A, B, u, check } = ctx;
@@ -9330,3 +10044,217 @@ async function loadHistoryCase(ctx) {
     if (made.length) await svc.storage.from(DOC_BUCKET).remove(made);
   }
 }
+
+// ── 0035: files of a truck, a trailer, an accident and the company ──────────
+// room_files and the bucket room-files. A truck's files are read with trucks
+// view, a trailer's with trailers view, an accident's with safety view, the
+// company's by any member of the room (decision 145); the bucket's objects by
+// the same rules through their first two folders. Rows are written only by
+// room_file_add (service key, on behalf of a user whose room and right it
+// checks) and room_file_archive (edit of the owner's module, admin edit for
+// the company; the Safety right gives no truck file, decision 146). No client
+// writes the table, the view or the bucket. room_file_list has owner rights
+// (OWNER_RIGHTS_VIEWS): each reader gets the uploader's name, and its where
+// clause must answer exactly the rows the table's policy answers. Every check
+// goes through the API: none needs direct database access (catalogSql).
+
+const FILE_BUCKET = "room-files";
+/** A kind each owner type takes (room_files_kind). */
+const ROOM_FILE_KIND = { truck: "registration", trailer: "inspection", accident: "police_report", company: "w9" };
+
+async function roomFilesCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none } = ctx.expect;
+  await loadFixtures(ctx);
+  const T = "room_files";
+  const made = [];
+  const st = (db) => db.storage.from(FILE_BUCKET);
+  /** A refusal from the storage API: an error with a 4xx status, never success and never a 5xx. */
+  const refused = (res) => {
+    if (!res.error) throw new Error(`expected a refusal, got ${JSON.stringify(res.data)}`);
+    const status = Number(res.error.status ?? res.error.statusCode);
+    if (!(status >= 400 && status < 500)) throw new Error(`expected a 4xx refusal, got ${status} ${res.error.message}`);
+  };
+  const pdf = () => new Blob(["%PDF-1.7\n% qa-rls room file\n"], { type: "application/pdf" });
+  /** A small PDF at <org>/<owner type>/<owner id>/<uuid>.pdf, put with the service key. */
+  const put = async (org, owner) => {
+    const path = `${org}/${owner.type}/${owner.id}/${randomUUID()}.pdf`;
+    const blob = pdf();
+    const r = await st(svc).upload(path, blob, { contentType: "application/pdf" });
+    if (r.error) throw new Error(`svc upload ${path}: ${r.error.message}`);
+    made.push(path);
+    return { path, size: blob.size };
+  };
+  /** room_file_add called by the client `db` on behalf of `actor` (a user id). */
+  const addAs = (db, actor, org, owner, obj) =>
+    db.rpc("room_file_add", {
+      p_org: org, p_actor: actor, p_owner_type: owner.type, p_owner_id: owner.id, p_kind: ROOM_FILE_KIND[owner.type],
+      p_file_path: obj.path, p_original_name: "scan.pdf", p_size_bytes: obj.size, p_mime: "application/pdf",
+    });
+  const fileRow = async (id) => loadMust(await svc.from(T).select("*").eq("id", id).single(), "read room file");
+  const archive = async (db, id, org = A) =>
+    db.rpc("room_file_archive", { p_org: org, p_file_id: id, p_expected_updated_at: (await fileRow(id)).updated_at });
+
+  const accident = loadMust(
+    await svc.from("accidents").insert({ organization_id: A, occurred_at: "2026-03-04T15:00:00Z", description: "QA files" }).select("id").single(),
+    "accident",
+  ).id;
+  const owners = {
+    truck: { type: "truck", id: loadFx[A].truck },
+    trailer: { type: "trailer", id: loadFx[A].trailer },
+    accident: { type: "accident", id: accident },
+    company: { type: "company", id: A },
+  };
+  const truckB = { type: "truck", id: loadFx[B].truck };
+  /** Owner type (and roomB) → the filed object: { id, path }. */
+  const files = {};
+  try {
+    await check("no client may call room_file_add, not even owner A or the platform admin", async () => {
+      const obj = await put(A, owners.truck);
+      for (const db of [u.ownerA.db, u.platform.db, u.viewerA.db, anon]) denied(await addAs(db, u.ownerA.id, A, owners.truck, obj));
+      rows(await svc.from(T).select("id").eq("file_path", obj.path), 0);
+    });
+    await check("the service key files an object of each owner for owner A, and one in room B for owner B", async () => {
+      for (const [type, owner] of Object.entries(owners)) {
+        const obj = await put(A, owner);
+        files[type] = { id: docOk(await addAs(svc, u.ownerA.id, A, owner, obj), `room_file_add ${type}`), path: obj.path };
+        const r = await fileRow(files[type].id);
+        if (r.owner_type !== type || r.organization_id !== A || r.uploaded_by !== u.ownerA.id || r.archived_at !== null) throw new Error(JSON.stringify(r));
+      }
+      const objB = await put(B, truckB);
+      files.roomB = { id: docOk(await addAs(svc, u.ownerB.id, B, truckB, objB), "room_file_add in B"), path: objB.path };
+    });
+    const ids = Object.values(files).map((f) => f.id);
+    const readable = async (db, table) =>
+      loadMust(await db.from(table).select("id").eq("organization_id", A).in("id", ids), `read ${table}`).map((r) => r.id).sort();
+    const of = (...types) => types.map((t) => files[t].id).sort();
+    for (const [label, access, types] of [
+      ["a trucks viewer reads the truck's and the company's files, not the trailer's or the accident's", { trucks: "view" }, ["truck", "company"]],
+      ["a trailers viewer reads the trailer's and the company's files", { trailers: "view" }, ["trailer", "company"]],
+      ["a safety viewer reads the accident's and the company's files, not the truck's", { safety: "view" }, ["accident", "company"]],
+      ["a member without modules reads the company's files only (decision 145)", {}, ["company"]],
+    ]) {
+      await check(`${label} (table, view and bucket), each with the uploader's name in the view`, async () => {
+        await setMemberAAccess(ctx, access);
+        for (const table of [T, "room_file_list"]) {
+          const got = await readable(u.memberA.db, table);
+          if (JSON.stringify(got) !== JSON.stringify(of(...types))) throw new Error(`${table}: ${JSON.stringify(got)}`);
+        }
+        // Owner rights: the name comes without the loads or admin right.
+        const named = loadMust(await u.memberA.db.from("room_file_list").select("id, owner_type, uploaded_by_name").eq("organization_id", A).in("id", ids), "names");
+        if (named.length !== types.length || named.some((r) => !types.includes(r.owner_type) || r.uploaded_by_name !== "QA Owner A")) throw new Error(JSON.stringify(named));
+        // The bucket by the same four rules: a link is signed for exactly the owner types this access reads.
+        for (const type of ["truck", "trailer", "accident", "company"]) {
+          const signed = await st(u.memberA.db).createSignedUrl(files[type].path, 60);
+          if (types.includes(type)) {
+            if (signed.error || !signed.data?.signedUrl) throw new Error(`${type} object not signed: ${signed.error?.message ?? "no URL"}`);
+          } else {
+            refused(signed);
+          }
+        }
+      });
+    }
+    await setMemberAAccess(ctx, {});
+    await check("owner B reads none of A's files, with or without the room filter; anon reads nothing", async () => {
+      for (const table of [T, "room_file_list"]) {
+        rows(await u.ownerB.db.from(table).select("id").eq("organization_id", A), 0);
+        rows(await u.ownerB.db.from(table).select("id").in("id", of("truck", "trailer", "accident", "company")), 0);
+        none(await anon.from(table).select("id"));
+      }
+    });
+    await check("with no filter at all the view answers what the table's policy answers: owner B gets room B's file only (with his name), a trucks viewer of A no row of B", async () => {
+      for (const table of [T, "room_file_list"]) {
+        const got = loadMust(await u.ownerB.db.from(table).select("id"), `owner B ${table}`).map((r) => r.id);
+        if (JSON.stringify(got) !== JSON.stringify([files.roomB.id])) throw new Error(`${table}: ${JSON.stringify(got)}`);
+      }
+      const own = loadMust(await u.ownerB.db.from("room_file_list").select("uploaded_by_name").eq("organization_id", B).eq("id", files.roomB.id).single(), "B's row");
+      if (own.uploaded_by_name !== "QA Owner B") throw new Error(JSON.stringify(own));
+      await setMemberAAccess(ctx, { trucks: "view" });
+      const view = loadMust(await u.memberA.db.from("room_file_list").select("id, organization_id"), "member A, the view");
+      const table = loadMust(await u.memberA.db.from(T).select("id, organization_id"), "member A, the table");
+      if (view.some((r) => r.organization_id !== A)) throw new Error(`another room's file through the view: ${JSON.stringify(view)}`);
+      if (JSON.stringify(view.map((r) => r.id).sort()) !== JSON.stringify(table.map((r) => r.id).sort())) throw new Error("the view and the table differ");
+      await setMemberAAccess(ctx, {});
+    });
+    await check("room_file_list names the uploader for a room admin", async () => {
+      const r = loadMust(await u.adminA.db.from("room_file_list").select("uploaded_by_name").eq("organization_id", A).eq("id", files.trailer.id).single(), "list row");
+      if (r.uploaded_by_name !== "QA Owner A") throw new Error(JSON.stringify(r));
+    });
+    await check("no client inserts, updates or deletes room files, not even owner A, the room admin or the platform admin (42501)", async () => {
+      const row = {
+        organization_id: A, owner_type: "truck", truck_id: owners.truck.id, kind: "registration",
+        file_path: `${A}/truck/${owners.truck.id}/${randomUUID()}.pdf`, original_name: "x.pdf", size_bytes: 10, mime: "application/pdf",
+      };
+      for (const db of [u.ownerA.db, u.adminA.db, u.platform.db]) {
+        denied(await db.from(T).insert(row));
+        denied(await db.from(T).update({ archived_at: new Date().toISOString() }).eq("id", files.truck.id));
+        denied(await db.from(T).delete().eq("id", files.truck.id));
+        denied(await db.from("room_file_list").update({ original_name: "forged.pdf" }).eq("id", files.truck.id), ["42501", "55000"]);
+      }
+      const r = await fileRow(files.truck.id);
+      if (r.archived_at !== null || r.original_name !== "scan.pdf") throw new Error(JSON.stringify(r));
+    });
+    await check("only the service key may check, release or sweep objects; a released object can no longer be filed", async () => {
+      const obj = await put(A, owners.truck);
+      const owner = { p_org: A, p_owner_type: "truck", p_owner_id: owners.truck.id };
+      for (const db of [anon, u.ownerA.db, u.viewerA.db, u.platform.db, u.ownerB.db]) {
+        denied(await db.rpc("room_file_object_problem", { ...owner, p_path: obj.path, p_size: obj.size, p_mime: "application/pdf" }));
+        denied(await db.rpc("room_file_object_release", { ...owner, p_path: obj.path }));
+        denied(await db.rpc("room_file_objects_sweep", { ...owner, p_limit: 20 }));
+      }
+      if (docOk(await svc.rpc("room_file_object_release", { ...owner, p_path: obj.path }), "release") !== true) throw new Error("an unfiled object was not released");
+      docRefused(await addAs(svc, u.ownerA.id, A, owners.truck, obj), "document_file_missing");
+    });
+    await check("storage: a trucks viewer signs a link to the truck's file and downloads it, not the accident's; a member signs the company's only; owner B none", async () => {
+      await setMemberAAccess(ctx, { trucks: "view" });
+      const signed = await st(u.memberA.db).createSignedUrl(files.truck.path, 60);
+      if (signed.error || !signed.data?.signedUrl) throw new Error(`truck: ${signed.error?.message}`);
+      const got = await fetch(signed.data.signedUrl);
+      if (!got.ok) throw new Error(`the signed URL answered ${got.status}`);
+      const dl = await st(u.memberA.db).download(files.truck.path);
+      if (dl.error) throw new Error(dl.error.message);
+      refused(await st(u.memberA.db).createSignedUrl(files.accident.path, 60));
+      refused(await st(u.memberA.db).download(files.accident.path));
+      await setMemberAAccess(ctx, {});
+      const company = await st(u.memberA.db).createSignedUrl(files.company.path, 60);
+      if (company.error) throw new Error(`company: ${company.error.message}`);
+      refused(await st(u.memberA.db).createSignedUrl(files.truck.path, 60));
+      for (const f of [files.truck, files.company]) refused(await st(u.ownerB.db).createSignedUrl(f.path, 60));
+    });
+    await check("storage: no client uploads, signs an upload, overwrites or removes, not even owner A or the platform admin; anon reads nothing", async () => {
+      for (const db of [u.ownerA.db, u.adminA.db, u.platform.db]) {
+        refused(await st(db).upload(`${A}/truck/${owners.truck.id}/${randomUUID()}.pdf`, pdf(), { contentType: "application/pdf" }));
+        refused(await st(db).createSignedUploadUrl(`${A}/company/${A}/${randomUUID()}.pdf`));
+      }
+      refused(await st(u.ownerA.db).upload(files.truck.path, pdf(), { contentType: "application/pdf", upsert: true }));
+      const del = await st(u.ownerA.db).remove([files.company.path]);
+      if (!del.error && del.data.length !== 0) throw new Error(`removed ${JSON.stringify(del.data)}`);
+      refused(await st(anon).createSignedUrl(files.company.path, 60));
+      refused(await st(anon).download(files.company.path));
+      const pub = await fetch(st(anon).getPublicUrl(files.company.path).data.publicUrl);
+      if (pub.ok) throw new Error(`the public URL answered ${pub.status}`);
+    });
+    await check("room_file_archive: a trucks viewer is refused (forbidden), owner B and a Safety editor find no truck file (not_found, decision 146); a trucks editor removes it", async () => {
+      await setMemberAAccess(ctx, { trucks: "view" });
+      docRefused(await archive(u.memberA.db, files.truck.id), "forbidden");
+      docRefused(await archive(u.ownerB.db, files.truck.id), "not_found");
+      docRefused(await archive(u.ownerB.db, files.truck.id, B), "not_found");
+      await setMemberAAccess(ctx, { safety: "edit" });
+      docRefused(await archive(u.memberA.db, files.truck.id), "not_found");
+      await setMemberAAccess(ctx, { trucks: "edit" });
+      docOk(await archive(u.memberA.db, files.truck.id), "archive the truck's file");
+      if (!(await fileRow(files.truck.id)).archived_at) throw new Error("not archived");
+      docRefused(await archive(u.memberA.db, files.truck.id), "not_found");
+    });
+    await check("room_file_archive: a stale stamp is refused (stale_record); the company's file needs admin edit", async () => {
+      docRefused(await u.ownerA.db.rpc("room_file_archive", { p_org: A, p_file_id: files.trailer.id, p_expected_updated_at: "2001-01-01T00:00:00Z" }), "stale_record");
+      await setMemberAAccess(ctx, { trucks: "edit", trailers: "edit", safety: "edit" });
+      docRefused(await archive(u.memberA.db, files.company.id), "forbidden");
+      docOk(await archive(u.adminA.db, files.company.id), "the room admin archives the company's file");
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    if (made.length) await st(svc).remove(made);
+  }
+}
+// ── end 0035 ──

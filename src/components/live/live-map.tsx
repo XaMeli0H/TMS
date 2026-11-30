@@ -19,7 +19,7 @@
 // tried again; a failed retry falls back and restarts the wait.
 
 import "maplibre-gl/dist/maplibre-gl.css";
-import type { GeoJSONSource, Map as MapLibreMap, Marker } from "maplibre-gl";
+import type { ExpressionSpecification, GeoJSONSource, Map as MapLibreMap, Marker } from "maplibre-gl";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { markersOn, type LiveLayer, type MapMarker, type RouteLines } from "@/lib/dispatch/live-model";
@@ -28,6 +28,8 @@ import { answerMissingImage, MAP_STYLES, type MapTheme } from "@/lib/dispatch/ma
 import { LIVE_FOCUS_EVENT, LIVE_REFRESH_EVENT, type LiveFocusDetail } from "./events";
 import { MapFallback } from "./map-fallback";
 import { currentTheme, onThemeChange, themeToken } from "./map-theme";
+import { compareZones, ZONE_KINDS, zoneNorth, zoneRing, type MapZone, type ZoneKind } from "@/lib/zones/model";
+import { visibleLabelIds, ZONE_FILL_OPACITY, ZONE_LABEL_MIN_ZOOM, ZONE_LINE_WIDTH, ZONE_TOKEN, zoneLabelElement, zonesKey } from "./zones";
 import { clusterElement, isClusterable, isMarkerSelected, markerAttributes, markerClass, markerHref, markerText } from "./marker";
 
 type Lib = typeof import("maplibre-gl");
@@ -51,6 +53,8 @@ type Props = {
   truckHrefFor?: Record<string, string>;
   /** The chosen truck (Free trucks or All trucks layer): marked, and the map is centred on it. */
   selectedTruckId?: string | null;
+  /** Zones drawn as circles under the routes and markers, with their names from zoom 9. */
+  zones?: MapZone[];
 };
 
 /** The worker bundle of maplibre-gl, emitted by the bundler as a static file. */
@@ -116,6 +120,45 @@ function setRoute(map: MapLibreMap, route: RouteLines | null) {
   for (const id of SOURCES) map.getSource<GeoJSONSource>(id)?.setData(data[id]);
 }
 
+const NO_ZONES: MapZone[] = [];
+const ZONE_KIND_LIST: ZoneKind[] = ZONE_KINDS.map((k) => k.value);
+
+/** A match on the zone kind: one value per kind (the last kind is the fallback). */
+function byKind<T extends string | number>(value: (k: ZoneKind) => T): ExpressionSpecification {
+  const last = ZONE_KIND_LIST[ZONE_KIND_LIST.length - 1];
+  return ["match", ["get", "kind"], ...ZONE_KIND_LIST.slice(0, -1).flatMap((k) => [k, value(k)]), value(last)] as unknown as ExpressionSpecification;
+}
+
+function zoneData(zones: MapZone[]): Geo {
+  return {
+    type: "FeatureCollection",
+    features: zones.map((z) => ({ type: "Feature" as const, properties: { id: z.id, kind: z.kind }, geometry: { type: "Polygon" as const, coordinates: [zoneRing(z)] } })),
+  };
+}
+
+/** Zone source and layers, below the route's (so routes and markers draw above them). */
+function addZoneLayers(map: MapLibreMap, zones: MapZone[]) {
+  if (!map.getSource("zones")) map.addSource("zones", { type: "geojson", data: zoneData(zones) });
+  // Added before the route layers (on every style.load), so routes and markers draw above zones.
+  const opacity = byKind((k) => ZONE_FILL_OPACITY[k]);
+  if (!map.getLayer("zones-fill")) map.addLayer({ id: "zones-fill", type: "fill", source: "zones", paint: { "fill-opacity": opacity } });
+  if (!map.getLayer("zones-line")) map.addLayer({ id: "zones-line", type: "line", source: "zones", paint: { "line-width": ZONE_LINE_WIDTH } });
+}
+
+/** Zone colours from the theme tokens; a missing token leaves the layer's default. */
+function paintZones(map: MapLibreMap) {
+  if (!map.getLayer("zones-fill")) return;
+  const c = Object.fromEntries(ZONE_KIND_LIST.map((k) => [k, token(ZONE_TOKEN[k])])) as Record<ZoneKind, string>;
+  if (ZONE_KIND_LIST.some((k) => !c[k])) return;
+  const color = byKind((k) => c[k]);
+  map.setPaintProperty("zones-fill", "fill-color", color);
+  map.setPaintProperty("zones-line", "line-color", color);
+}
+
+function setZones(map: MapLibreMap, zones: MapZone[]) {
+  map.getSource<GeoJSONSource>("zones")?.setData(zoneData(zones));
+}
+
 /** Below this width of the map the attribution starts collapsed (OPS-5). */
 export const ATTRIBUTION_COLLAPSE_PX = 760;
 
@@ -141,6 +184,10 @@ export function LiveMap(p: Props): ReactNode {
   const clusters = useRef<Marker[]>([]);
   /** The layer the view was last fitted to: fit once per layer, then the view is the user's (fix wave 1115, item 8). */
   const fitted = useRef<Props["layer"] | null>(null);
+  /** The zone name labels on the map now, by zone id, with their zone. */
+  const zoneLabels = useRef(new Map<string, { marker: Marker; zone: MapZone }>());
+  /** The content signature of the zones now drawn, and the map it was drawn on (a new map or style starts again). */
+  const zonesDrawn = useRef<{ key: string; map: MapLibreMap } | null>(null);
   const latest = useRef(p);
   const nav = useRef(router);
   const [failure, setFailure] = useState<Failure | null>(null);
@@ -194,12 +241,29 @@ export function LiveMap(p: Props): ReactNode {
     }
   });
 
+  /**
+   * Names show from ZONE_LABEL_MIN_ZOOM on; of names that overlap on screen the first in the
+   * compareZones order (zoneAt's) stays, the others are hidden (MapKit hides colliding labels itself).
+   */
+  const showZoneLabels = useRef(() => {
+    const c = current.current;
+    if (!c || typeof c.map.getZoom !== "function") return;
+    const show = c.map.getZoom() >= ZONE_LABEL_MIN_ZOOM;
+    const labels = [...zoneLabels.current.values()].sort((a, b) => compareZones(a.zone, b.zone)).map((l) => ({ id: l.zone.id, el: l.marker.getElement() }));
+    for (const l of labels) l.el.style.display = show ? "" : "none";
+    if (!show) return;
+    const keep = visibleLabelIds(labels.map((l) => ({ id: l.id, rect: l.el.getBoundingClientRect() })));
+    for (const l of labels) if (!keep.has(l.id)) l.el.style.display = "none";
+  });
+
   /** Removes the map and its markers; safe to call twice. */
   const teardown = useRef(() => {
     for (const r of markers.current.values()) r.marker.remove();
     markers.current.clear();
     for (const k of clusters.current) k.remove();
     clusters.current = [];
+    for (const l of zoneLabels.current.values()) l.marker.remove();
+    zoneLabels.current.clear();
     fitted.current = null;
     const c = current.current;
     current.current = null;
@@ -250,8 +314,12 @@ export function LiveMap(p: Props): ReactNode {
         map.on("load", () => {
           loaded = true;
         });
-        // Clusters follow the zoom: worked out again once a move or zoom ends.
-        map.on("moveend", () => recluster.current());
+        // Clusters and zone names follow the zoom: worked out again once a move or zoom ends.
+        map.on("moveend", () => {
+          recluster.current();
+          showZoneLabels.current();
+        });
+        map.on("zoomend", () => showZoneLabels.current());
         map.on("error", () => {
           if (!loaded || entry.swapping) return fail("tiles");
           const now = Date.now();
@@ -264,6 +332,8 @@ export function LiveMap(p: Props): ReactNode {
         map.setMissingStyleImageResolver((id) => answerMissingImage(map, id));
         map.on("style.load", () => {
           entry.swapping = false;
+          addZoneLayers(map, latest.current.zones ?? NO_ZONES);
+          paintZones(map);
           addRouteLayers(map, latest.current.route);
           paintRoute(map);
         });
@@ -399,6 +469,24 @@ export function LiveMap(p: Props): ReactNode {
     const c = current.current;
     if (c && !fallback) setRoute(c.map, p.route);
   }, [p.route, ready, fallback]);
+
+  // Zones: new data in the same source; labels made again for the new set.
+  useEffect(() => {
+    const c = current.current;
+    if (!c || fallback) return;
+    const zones = p.zones ?? NO_ZONES;
+    const key = zonesKey(zones);
+    if (zonesDrawn.current?.key === key && zonesDrawn.current.map === c.map) return;
+    zonesDrawn.current = { key, map: c.map };
+    setZones(c.map, zones);
+    for (const l of zoneLabels.current.values()) l.marker.remove();
+    zoneLabels.current.clear();
+    for (const z of zones) {
+      const n = zoneNorth(z);
+      zoneLabels.current.set(z.id, { marker: new c.lib.Marker({ element: zoneLabelElement(z), anchor: "bottom" }).setLngLat([n.lng, n.lat]).addTo(c.map), zone: z });
+    }
+    showZoneLabels.current();
+  }, [p.zones, ready, fallback]);
 
   if (fallback) return <MapFallback {...p} reason={fallback} />;
   return <div ref={container} role="region" aria-label="Map" data-testid="live-map" className="h-full w-full" />;

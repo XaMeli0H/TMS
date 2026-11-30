@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { ArchiveControl } from "@/components/masterdata/archive-control";
 import { AuditFeed } from "@/components/masterdata/audit-feed";
 import { DetailSection, KeyValues } from "@/components/masterdata/detail-blocks";
+import { FilesSection } from "@/components/files/files-section";
 import { ExpiryValue } from "@/components/masterdata/expiry-value";
 import type { DetailCtx, FormCtx } from "@/components/masterdata/master-list-page";
 import { StatusLabel } from "@/components/masterdata/status-label";
@@ -17,8 +18,9 @@ import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import { createClient } from "@/lib/supabase/server";
 import { TRUCK_LIST } from "@/lib/trucks/list";
-import { OWNERSHIP_OPTIONS, TRUCK_FIELDS, TRUCK_STATUSES, TRUCKS_TABLE } from "@/lib/trucks/model";
-import type { Truck } from "@/types/database";
+import { fleetPickOptions } from "@/lib/fleet/queries";
+import { ownershipText, TRUCK_FIELDS, TRUCK_STATUSES, TRUCKS_TABLE } from "@/lib/trucks/model";
+import type { TruckListRow as Truck } from "@/types/database";
 import { TruckForm } from "./truck-form";
 import { SafetyPapers } from "@/components/safety/compliance-section"; // Safety (Phase 7)
 import { TruckExpenses } from "@/components/accounting/truck-expenses"; // Truck expenses (Phase 11)
@@ -76,10 +78,12 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
             { label: TRUCK_FIELDS.status.label, value: <StatusLabel value={t.status} options={TRUCK_STATUSES} /> },
             { label: TRUCK_FIELDS.vin.label, value: dash(t.vin) },
             { label: "Plate", value: dash([t.plate_number, t.plate_state].filter(Boolean).join(" ")) },
-            { label: TRUCK_FIELDS.ownership.label, value: OWNERSHIP_OPTIONS.find((o) => o.value === t.ownership)?.label ?? t.ownership },
+            { label: TRUCK_FIELDS.ownership.label, value: ownershipText(t.ownership, t.ownership_option?.label) },
             { label: TRUCK_FIELDS.vendor.label, value: dash(t.vendor) },
             { label: TRUCK_FIELDS.odometer_mi.label, value: dash(t.odometer_mi === null ? null : `${formatMiles(t.odometer_mi)} mi`) },
             { label: TRUCK_FIELDS.external_vehicle_id.label, value: dash(t.external_vehicle_id) },
+            { label: TRUCK_FIELDS.eld_mac_address.label, value: dash(t.eld_mac_address) },
+            { label: TRUCK_FIELDS.toll_device_number.label, value: dash(t.toll_device_number) },
           ]}
         />
       </DetailSection>
@@ -87,10 +91,11 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
         <KeyValues
           rows={[
             { label: "Annual inspection", value: <ExpiryValue date={t.annual_inspection_expires_on} today={c.today} /> },
-            { label: "Registration", value: <ExpiryValue date={t.registration_expires_on} today={c.today} /> },
+            { label: "Registration", value: <ExpiryValue date={t.registration_expires_on} today={c.today} noExpiry={t.registration_no_expiry} /> },
           ]}
         />
       </DetailSection>
+      <FilesSection organizationId={c.organizationId} owner={{ type: "truck", id: t.id }} canEdit={c.canEdit && !archived} tz={c.displayTz} returnTo={c.href({})} />
       {/* Safety (Phase 7): the truck's Safety papers and their dialog. */}
       <SafetyPapers owner={{ type: "truck", id: t.id, name: t.unit_number }} c={c} archived={archived} />
       <UnitDriverSections
@@ -113,6 +118,14 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
       />
       {/* Truck expenses (Phase 11): the last 90 days by kind, for accounting viewers. */}
       <TruckExpenses organizationId={c.organizationId} truckId={t.id} today={c.today} canView={hasModuleAccess(s, "accounting", "view")} />
+      {/* Shown only when there are some, like Notes. */}
+      {t.safety_notes ? (
+        <DetailSection title={TRUCK_FIELDS.safety_notes.label}>
+          <p data-truck-safety-notes className="m-0 whitespace-pre-wrap break-words text-text2">
+            {t.safety_notes}
+          </p>
+        </DetailSection>
+      ) : null}
       {t.notes ? (
         <DetailSection title="Notes">
           <p className="m-0 whitespace-pre-wrap break-words text-text2">{t.notes}</p>
@@ -126,8 +139,10 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
 /** The create/edit dialog; an edit of a truck that is gone or archived renders nothing. */
 export async function renderTruckForm(mode: { kind: "new" } | { kind: "edit"; id: string }, c: FormCtx): Promise<ReactNode> {
   const maxYear = Number(c.today.slice(0, 4)) + 1;
-  if (mode.kind === "new") return <TruckForm row={null} closeHref={c.closeHref} maxYear={maxYear} />;
+  // The ownership picker lists the room's own names (0032) after the presets.
+  const ownership = await fleetPickOptions(c.organizationId, "ownership");
+  if (mode.kind === "new") return <TruckForm row={null} closeHref={c.closeHref} maxYear={maxYear} ownership={ownership} />;
   const t = await loadTruck(mode.id, c.organizationId);
   if (!t || t.archived_at !== null) return null;
-  return <TruckForm row={t} closeHref={c.closeHref} maxYear={maxYear} />;
+  return <TruckForm row={t} closeHref={c.closeHref} maxYear={maxYear} ownership={ownership} />;
 }

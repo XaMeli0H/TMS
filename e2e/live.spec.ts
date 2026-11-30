@@ -22,7 +22,13 @@
 //   connection is saved switched off, and the seed's simulator connection is
 //   put back in a `finally`, before any other test can sweep;
 // - the checks read the live loads by their drivers (D-113–D-115), whom no
-//   other spec touches, and assert patterns, never minutes or miles.
+//   other spec touches, and assert patterns, never minutes or miles;
+// - the unit card checks use the seed's trucks whose story no other spec
+//   changes: 1045 (LIVE-LATE's truck, no trailer of its own: the simulator
+//   hooks the free trailer 27730 to it), 1035 (on its load with its trailer,
+//   and its camera still) and 1038 (between loads, its trailer standing at the
+//   demo yard), with the simulator's trailers from the beforeAll sync; never
+//   1039, whose driver D-109 other specs give loads.
 import { spawnSync } from "node:child_process";
 import { expect, test, type Page } from "@playwright/test";
 import { LIVE_LOADS, liveDriverName } from "../scripts/seed-data/live";
@@ -187,6 +193,79 @@ test.describe("the dispatcher (dispatch and loads, an ordinary employee)", () =>
     for (const unit of LIVE_LOADS.map((l) => l.truck)) await expect(page.locator(`[data-testid="truck-marker"][data-unit="${unit}"]`)).toHaveCount(0);
   });
 
+  test("a simulated truck's unit card shows its fuel level from the sync", async ({ page }) => {
+    // The beforeAll sync wrote the simulator's vitals (fuel and engine) on every truck with a position, the live trucks among them.
+    const plate = `P${live("LIVE-RISK").truck}TM`;
+    await signIn(page, "dispatch");
+    await page.goto("/live?layer=all");
+    const href = await page.locator("a[data-free-truck]").filter({ hasText: plate }).getAttribute("href");
+    expect(href).toMatch(/^\/live\?(.*&)?truck=[0-9a-f-]{36}(&|$)/);
+    expect(href).toContain("layer=all");
+    await page.goto(href!);
+    const card = page.getByRole("complementary");
+    await expect(card.getByRole("heading", { level: 2 })).toContainText(plate);
+    const where = card.locator("section").filter({ has: page.getByRole("heading", { level: 3, name: "Where" }) });
+    await expect(where.locator("[data-unit-vitals]")).toContainText(/(Low fuel|Fuel) \d{1,3}%/);
+  });
+
+  test("a unit card's Trailer section says whether the trailer is with the truck", async ({ page }) => {
+    // The simulator's trailers (seed sync): 1031-1037 hold their trailers on a load, 1038 is parked between loads, 1045 has none and shows another one moving with it.
+    await signIn(page, "dispatch");
+    const trailerSection = async (unit: string) => {
+      await page.goto("/live?layer=all");
+      const href = await page.locator("a[data-free-truck]").filter({ hasText: `P${unit}TM` }).getAttribute("href");
+      expect(href).toMatch(/^\/live\?(.*&)?truck=[0-9a-f-]{36}(&|$)/);
+      await page.goto(href!);
+      const card = page.getByRole("complementary");
+      await expect(card.getByRole("heading", { level: 2 })).toContainText(`P${unit}TM`);
+      return card.locator("section").filter({ has: page.getByRole("heading", { level: 3, name: "Trailer" }) });
+    };
+
+    const free = await trailerSection(live("LIVE-LATE").truck);
+    const moving = free.locator('[data-trailer-state="moving_with"]');
+    await expect(moving).toHaveText("Samsara sees 27730 moving with the truck");
+    await expect(moving.getByRole("link", { name: "27730" })).toHaveAttribute("href", /^\/trailers\?id=[0-9a-f-]{36}$/);
+    await expect(free.locator("[data-trailer-state]")).toHaveCount(1);
+
+    const loaded = await trailerSection("1035");
+    await expect(loaded.locator('[data-trailer-state="with_truck"]')).toHaveText("With the truck");
+
+    const parked = await trailerSection("1038");
+    const away = parked.locator('[data-trailer-state="away"]');
+    await expect(away).toHaveText(/^Not with the truck · /);
+    await expect(away).toContainText("Joliet, IL");
+  });
+
+  test("a unit card shows the truck's road camera still, served by the app", async ({ page }) => {
+    // The simulator gives every truck with a position a still with the demo picture behind the route: a trip start
+    // while it moves, a trip end while it stands (1035 stands at Memphis on its load). It sits in the card's last
+    // section, Camera.
+    await signIn(page, "dispatch");
+    await page.goto("/live?layer=all");
+    const href = await page.locator("a[data-free-truck]").filter({ hasText: "P1035TM" }).first().getAttribute("href");
+    expect(href).toMatch(/^\/live\?(.*&)?truck=[0-9a-f-]{36}(&|$)/);
+    await page.goto(href!);
+    const card = page.getByRole("complementary");
+    await expect(card.getByRole("heading", { level: 2 })).toContainText("P1035TM");
+    const camera = card.locator("section").filter({ has: page.getByRole("heading", { level: 3, name: "Camera" }) });
+    await expect(camera.getByText(/^Road camera · trip (start|end) · /)).toBeVisible();
+    const img = camera.getByRole("img", { name: "Road camera still" });
+    await expect(img).toBeVisible();
+    // next/image may make the address absolute once the page is live (it re-sets src to catch an early error).
+    const src = new URL((await img.getAttribute("src"))!, page.url());
+    expect(src.origin).toBe(new URL(page.url()).origin);
+    expect(src.pathname).toMatch(/^\/live\/still\/[0-9a-f-]{36}$/);
+    expect(src.searchParams.get("t")).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/);
+    // The simulator's marker: the route answers with a redirect to the demo picture, which is served as a PNG.
+    const redirect = await page.request.get(src.href, { maxRedirects: 0 });
+    expect(redirect.status()).toBe(302);
+    const location = redirect.headers()["location"];
+    expect(location.endsWith("/demo/camera-still.png")).toBe(true);
+    const picture = await page.request.get(location);
+    expect(picture.status()).toBe(200);
+    expect(picture.headers()["content-type"]).toContain("image/png");
+  });
+
   test("the loads list's Active tab carries the ETA buffer with the miles left", async ({ page }) => {
     await signIn(page, "dispatch");
     await page.goto(`/loads?tab=active&q=${encodeURIComponent("LIVE-RISK")}`);
@@ -294,7 +373,10 @@ test("the owner tests and syncs the simulator, sees the trucks matched; a pasted
     await expect(page.getByLabel("API token")).toHaveValue("");
     // The trucks section asked Samsara for its vehicles while the page rendered: refused here, and, this connection being off,
     // the section asks to turn it on to load the list (fix wave C-5: no sync sentence; stream P, P-3: no reload either).
-    await expect(page.getByText("Turn the connection on to load the vehicle list.")).toBeVisible();
+    // The Trailers section asked for Samsara's trailers the same way and says so of its own list.
+    const settingsBlock = (name: string) => page.locator("section").filter({ has: page.getByRole("heading", { level: 3, name, exact: true }) });
+    await expect(settingsBlock("Trucks").getByText("Turn the connection on to load the vehicle list.")).toBeVisible();
+    await expect(settingsBlock("Trailers").getByText("Turn the connection on to load the trailer list.")).toBeVisible();
     const refused = blockedHosts().slice(refusedBefore);
     expect(refused.length, "the app tried Samsara and the block refused it").toBeGreaterThanOrEqual(1);
     expect(new Set(refused)).toEqual(new Set(["api.samsara.com"]));

@@ -44,7 +44,7 @@ async function roomSelect(organizationId: string): Promise<RoomSelect> {
   return (source, columns, opts) => (supabase.from(source).select(columns, opts) as unknown as Query).eq("organization_id", organizationId);
 }
 
-function narrow(q: Query, p: Pick<ListPlan, "archived" | "eq" | "isNull"> & Partial<Pick<ListPlan, "in" | "or" | "range">>): Query {
+function narrow(q: Query, p: Pick<ListPlan, "archived" | "eq" | "isNull"> & Partial<Pick<ListPlan, "in" | "or" | "anyOf" | "range">>): Query {
   let r = p.archived ? q.not("archived_at", "is", null) : q.is("archived_at", null);
   for (const [c, v] of p.eq) r = r.eq(c, v);
   for (const c of p.isNull) r = r.is(c, null);
@@ -54,6 +54,8 @@ function narrow(q: Query, p: Pick<ListPlan, "archived" | "eq" | "isNull"> & Part
     if (lt !== undefined) r = r.lt(c, lt);
   }
   if (p.or) r = r.or(p.or);
+  // Each a separate or= parameter: PostgREST ANDs them with the search and every other filter.
+  for (const expr of p.anyOf ?? []) r = r.or(expr);
   return r;
 }
 
@@ -69,7 +71,7 @@ function fail(what: string, error: PgError): never {
  * an offset above the total (PGRST103, no count) costs one count and one
  * re-query; an offset equal to the total (empty page with the count) one re-query.
  */
-export async function runList<Row>(organizationId: string, plan: ListPlan, range: { page: number } | "all"): Promise<{ rows: Row[]; total: number; page: number }> {
+export async function runList<Row>(organizationId: string, plan: ListPlan, range: { page: number } | { first: number } | "all"): Promise<{ rows: Row[]; total: number; page: number }> {
   const select = await roomSelect(organizationId);
   const query = (count?: "exact") => {
     let q = narrow(select(plan.source, plan.select, count ? { count } : undefined), plan);
@@ -90,6 +92,13 @@ export async function runList<Row>(organizationId: string, plan: ListPlan, range
     if ((await total()) > EXPORT_CAP) throw new ActionError("too_many_rows");
     const rows = await readAll<unknown>((from, to) => query().range(from, to));
     return { rows: rows as Row[], total: rows.length, page: 1 };
+  }
+
+  // `{ first: n }`: the first n rows of the ordered list with the total (a short block under a screen, not a pager).
+  if ("first" in range) {
+    const top = await query("exact").range(0, range.first - 1);
+    if (top.error) fail(`list ${plan.source}`, top.error);
+    return { rows: (top.data ?? []) as Row[], total: top.count ?? 0, page: 1 };
   }
 
   let res = await page(range.page);

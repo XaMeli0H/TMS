@@ -100,6 +100,10 @@ const ALLOW_UNAUDITED: Record<string, string> = {
   "src/lib/actions/invitations.ts:declineRoomInvitation":
     "by design nothing goes where the room can read it: its admins must not tell a decline from a link nobody used (a new account cannot decline); only the invitation's own state changes",
   "src/lib/actions/platform-rooms.ts:enterRoom": "the platform administrator's active room, a personal setting (unaudited by ruling, Phase 0)",
+  "src/lib/actions/room-files.ts:startTruckFileUpload": "writes no row: signs a one-time upload URL; the file exists, and is audited, only when confirmTruckFileUpload files it",
+  "src/lib/actions/room-files.ts:startTrailerFileUpload": "writes no row: signs a one-time upload URL; the file exists, and is audited, only when confirmTrailerFileUpload files it",
+  "src/lib/actions/room-files.ts:startAccidentFileUpload": "writes no row: signs a one-time upload URL; the file exists, and is audited, only when confirmAccidentFileUpload files it",
+  "src/lib/actions/room-files.ts:startCompanyFileUpload": "writes no row: signs a one-time upload URL; the file exists, and is audited, only when confirmCompanyFileUpload files it",
   "src/lib/actions/documents.ts:startDocumentUpload": "writes no row: signs a one-time upload URL; the document exists, and is audited, only when confirmDocumentUpload files it",
   "src/lib/actions/imports.ts:startImportUpload": "changes no record: opens the upload's journal row (import_runs) and signs a one-time upload URL; an import is audited when applied (import.applied)",
   "src/lib/actions/imports.ts:previewImport": "changes no record: reads the file and the room's records and returns the plan; only the journal row learns the section and row count",

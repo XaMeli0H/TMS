@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { AutoRefresh } from "@/components/live/auto-refresh";
 import { liveCardSlots } from "@/components/live/card-slots";
 import { LiveScreen } from "@/components/live/live-screen";
+import { UnitCard } from "@/components/live/unit-card";
 import { cardShowsZones, LoadCard } from "@/components/loads/load-card";
 import { LoadDialogs } from "@/components/loads/load-dialogs";
 import { LoadNotFound } from "@/components/loads/load-not-found";
@@ -12,6 +13,8 @@ import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import { defaultLiveLayer, liveLayerOf, selectedRoute, selectedTrip } from "@/lib/dispatch/live-model";
 import { getLiveData, getLoadLiveInfo } from "@/lib/dispatch/live-queries";
+import { truckLoads } from "@/lib/dispatch/unit-card";
+import { getUnitCardExtras } from "@/lib/dispatch/unit-card-queries";
 import { formatCents } from "@/lib/format/money";
 import { accountingSwitchedOff, billingSwitchedOff } from "@/lib/loads/card";
 import { currentStopIndex } from "@/lib/loads/status-machine";
@@ -19,6 +22,8 @@ import { getLoadDetail } from "@/lib/loads/queries";
 import { appleMapsConfigured } from "@/lib/maps/apple-token";
 import { LOAD_DIALOG_PARAMS } from "@/lib/loads/urls";
 import { withParams } from "@/lib/shell/params";
+import { markersWithZones, truckZones } from "@/lib/zones/live";
+import { roomZones } from "@/lib/zones/queries";
 
 export const metadata: Metadata = { title: "Live map · TMS" };
 
@@ -29,7 +34,9 @@ const CLOSE_DIALOGS = Object.fromEntries(LOAD_DIALOG_PARAMS.map((k) => [k, null]
 
 /**
  * The live map (spec 5.7, 10а.5): active loads by risk, the trucks on the
- * map, the selected load's route and trip strip, and the shared load card.
+ * map, the selected load's route and trip strip, and the shared load card;
+ * a truck chosen on the truck layers (`?truck=`) opens its unit card in the
+ * same slot (unit-card.tsx), an open load (`?id=`) taking precedence.
  * Guarded by dispatch:view; the trip data lives in the loads views, so
  * without loads:view the screen says so instead of showing half of it.
  * Every read is bound to the active room; the page re-reads every minute.
@@ -54,7 +61,9 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
   const organizationId = s.organization.id;
   const now = new Date();
   // The room's zone for the week's KPIs; the reader's display zone for event times (a fix's day, "as of", the ETA).
-  const data = await getLiveData(organizationId, s.timezone, now, s.displayTimezone);
+  // Map zones (places with a zone kind) only for members with Places view, read alongside the live data.
+  const [data, zones] = await Promise.all([getLiveData(organizationId, s.timezone, now, s.displayTimezone), hasModuleAccess(s, "places", "view") ? roomZones(organizationId) : Promise.resolve([])]);
+  const zoneOf = truckZones(data.allTrucks, zones);
   const openId = first(sp.id) ?? null;
 
   const items = data.groups.flatMap((g) => g.items);
@@ -105,6 +114,38 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
       // The same sentence as /loads for a missing, another company's or malformed id; Close keeps the map's parameters.
       card = <LoadNotFound pathname={PATHNAME} searchParams={sp} />;
     }
+  } else if (!openId && selectedTruckId) {
+    // The unit card of the chosen truck (spec 2026-11-29): from the rows already read, plus its own small reads.
+    const truckRow = data.liveTrucks.find((t) => t.truck_id === selectedTruckId);
+    const item = truckList.find((t) => t.truckId === selectedTruckId);
+    if (truckRow && item) {
+      const can = {
+        trucks: hasModuleAccess(s, "trucks", "view"),
+        drivers: hasModuleAccess(s, "drivers", "view"),
+        trailers: hasModuleAccess(s, "trailers", "view"),
+        placesEdit: hasModuleAccess(s, "places", "edit"),
+        maintenanceEdit: hasModuleAccess(s, "maintenance", "edit"),
+      };
+      const extras = await getUnitCardExtras(organizationId, { truckId: truckRow.truck_id, driverId: truckRow.driver_id }, can);
+      card = (
+        <UnitCard
+          truck={truckRow}
+          item={item}
+          extras={extras}
+          loads={truckLoads(data.activeLoads, truckRow.truck_id, truckRow.active_load_id)}
+          stopsByLoad={data.stopsByLoad}
+          estimates={Object.fromEntries(items.map((it) => [it.loadId, it.estimate]))}
+          // The load opens in the load card over the map; closing it comes back to this card (`?truck=` stays).
+          loadHrefFor={(loadId) => withParams(PATHNAME, sp, { ...CLOSE_DIALOGS, id: loadId, view: null })}
+          can={can}
+          roomTz={s.timezone}
+          displayTz={s.displayTimezone}
+          now={now}
+          closeHref={withParams(PATHNAME, sp, { truck: null })}
+          zone={zoneOf[truckRow.truck_id] ?? null}
+        />
+      );
+    }
   }
 
   // The strip shows the card's estimate when the card is open for it, so the two never disagree.
@@ -126,7 +167,9 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
         action={<AutoRefresh />}
       />
       <LiveScreen
-        model={data}
+        model={{ ...data, markers: markersWithZones(data.markers, zoneOf) }}
+        zones={zones}
+        truckZones={zoneOf}
         hrefFor={hrefFor}
         truckHrefFor={truckHrefFor}
         selectedId={openId}

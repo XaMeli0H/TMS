@@ -52,8 +52,9 @@ const DEVIATIONS: Record<string, Tokens> = { light: { muted: "#6a6a73" }, dark: 
 // both dark modes (forced and system) get them (Phase 3 Task 8): the mockup's
 // `.hos div` is panel/line in light and raised/transparent in dark.
 const ADDITIONS: Record<string, Tokens> = {
-  light: { tile: "var(--panel)", "tile-line": "var(--line)" },
-  dark: { tile: "var(--raised)", "tile-line": "transparent" },
+  // Zone colours (zones feature): the blue, teal and red dot colours of each block.
+  light: { tile: "var(--panel)", "tile-line": "var(--line)", "zone-yard": "#2563eb", "zone-shop": "#0d9488", "zone-restricted": "#dc2626" },
+  dark: { tile: "var(--raised)", "tile-line": "transparent", "zone-yard": "#60a5fa", "zone-shop": "#2dd4bf", "zone-restricted": "#f87171" },
 };
 
 describe("the checker itself (non-vacuity)", () => {

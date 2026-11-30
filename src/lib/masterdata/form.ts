@@ -3,6 +3,7 @@
 // normalised value or one error code (errorMessage() turns codes into text).
 // Pure: imported by client forms and by the seed script.
 import { safeNextPath } from "@/lib/auth/safe-next";
+import { parseFleetChoice } from "@/lib/fleet/options";
 import { plausibleDateError, type PlausibleDateKind } from "@/lib/format/date-range";
 import { normalizeUsPhone, isUsState } from "@/lib/format/us";
 import { isIsoDate } from "@/lib/grid/url-state";
@@ -26,6 +27,12 @@ export type FieldSpec =
   | { kind: "text"; required?: boolean; max?: number }
   | { kind: "code"; required?: boolean; max?: number }
   | { kind: "enum"; values: readonly string[]; required?: boolean }
+  /** A preset of `values` or a room's own option, "option:<uuid>" (fleet lists, 0032); "custom" itself is refused. */
+  | { kind: "fleet_choice"; values: readonly string[]; required?: boolean }
+  /** An ELD's MAC address, normalised to "00:1A:2B:3C:4D:5E" (0032). */
+  | { kind: "mac"; required?: boolean }
+  /** A toll transponder number (iPass, E-ZPass): upper case, no spaces, letters, digits and dashes, up to 30 (0032). */
+  | { kind: "toll_device"; required?: boolean }
   | { kind: "int"; min: number; max: number; required?: boolean }
   /** `invalid`: the code of a value that is not a number (default "invalid"; "invalid_miles" for miles). */
   | { kind: "decimal"; min: number; max: number; scale: number; required?: boolean; invalid?: string }
@@ -46,6 +53,10 @@ const CODE_RE = /^[A-Z0-9-]+$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ZIP_RE = /^\d{5}(-\d{4})?$/;
 const VIN_RE = /^[A-HJ-NPR-Z0-9]{17}$/;
+/** Twelve hex digits once the usual separators (colons, dashes, dots, spaces) are taken out. */
+const MAC_DIGITS_RE = /^[0-9A-F]{12}$/;
+/** trucks.toll_device_number's own check. */
+const TOLL_DEVICE_RE = /^[A-Z0-9-]{1,30}$/;
 /** Whole numbers; a comma only between groups of three, the first group starting with 1–9 ("42,000"; not "4,12" or "0,500"). */
 const INT_RE = /^-?([1-9]\d{0,2}(,\d{3})+|\d+)$/;
 /** A comma only between groups of three digits in the whole part, the first group starting with 1–9 ("12,500.5"); "4,12" and "0,500" are not numbers. */
@@ -75,7 +86,10 @@ function parseField(spec: FieldSpec, input: string): Outcome {
 
   const s = input.trim();
   if (s === "") return spec.required ? { error: "required" } : { value: null };
-  const max = spec.kind === "int" || spec.kind === "decimal" || spec.kind === "enum" ? undefined : (spec.max ?? DEFAULT_MAX[spec.kind]);
+  const max =
+    spec.kind === "int" || spec.kind === "decimal" || spec.kind === "enum" || spec.kind === "fleet_choice" || spec.kind === "mac" || spec.kind === "toll_device"
+      ? undefined
+      : (spec.max ?? DEFAULT_MAX[spec.kind]);
   if (max !== undefined && s.length > max) return { error: "too_long" };
 
   switch (spec.kind) {
@@ -87,6 +101,17 @@ function parseField(spec: FieldSpec, input: string): Outcome {
     }
     case "enum":
       return spec.values.includes(s) ? { value: s } : { error: "invalid" };
+    case "fleet_choice":
+      return parseFleetChoice(s, spec.values);
+    case "mac": {
+      // "001a2b3c4d5e", "00-1A-2B-3C-4D-5E", "00:1a:2b:3c:4d:5e", "001A.2B3C.4D5E": one address.
+      const digits = s.length > 40 ? "" : s.replace(/[\s:.-]+/g, "").toUpperCase();
+      return MAC_DIGITS_RE.test(digits) ? { value: digits.match(/../g)!.join(":") } : { error: "invalid_mac" };
+    }
+    case "toll_device": {
+      const v = s.replace(/\s+/g, "").toUpperCase();
+      return TOLL_DEVICE_RE.test(v) ? { value: v } : { error: "invalid_toll_device" };
+    }
     case "int": {
       if (!INT_RE.test(s)) return { error: "invalid" };
       const n = Number(s.replace(/,/g, ""));

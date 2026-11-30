@@ -399,3 +399,50 @@ describe("places", () => {
     expect(row(p, 2).errors).toEqual([{ field: "lng", code: "coordinates_incomplete", value: "" }]);
   });
 });
+
+// ── Fleet feedback (0032): a unit with the room's own type or ownership name ──
+describe("0032: units with the room's own names", () => {
+  const OWN = "0b3d3c1e-6e2a-4f4b-9c1d-2a1b3c4d5e6f";
+  const TYPE = "6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+
+  it("a truck with its own ownership name reads back as that name: a file without the column changes nothing about it", () => {
+    const t = truck({ unit_number: "1031", make: null, ownership: "custom", ownership_option_id: OWN });
+    const p = plan("trucks", ["Unit", "Make"], [["1031", "Volvo"]], [t]);
+    expect(row(p, 2)).toMatchObject({ label: "fill", changed: ["make"] });
+    expect(row(p, 2).values).toEqual({ make: "Volvo" });
+  });
+
+  it("a preset from the file replaces the own name and clears its option id with it", () => {
+    const t = truck({ unit_number: "1031", ownership: "custom", ownership_option_id: OWN });
+    const p = plan("trucks", ["Record ID", "Unit", "Ownership"], [[t.id, "1031", "Owned"]], [t]);
+    expect(row(p, 2)).toMatchObject({ label: "update", changed: ["ownership"] });
+    expect(row(p, 2).values).toEqual({ ownership: "owned", ownership_option_id: null });
+  });
+
+  it("trailers: step deck is a file choice; an own type stays when the file says nothing", () => {
+    const tr = trailer({ unit_number: "T-501", equipment_type: "custom", equipment_type_option_id: TYPE, make: null });
+    const p = plan("trailers", ["Unit", "Make"], [["T-501", "Fontaine"]], [tr]);
+    expect(row(p, 2).values).toEqual({ make: "Fontaine" });
+    const n = plan("trailers", ["Unit", "Type"], [["T-900", "Step deck"]], []);
+    expect(row(n, 2)).toMatchObject({ label: "new" });
+    expect(row(n, 2).values).toMatchObject({ equipment_type: "step_deck", equipment_type_option_id: null });
+  });
+});
+
+describe("0032: a dated registration cell on a unit with No expiration date", () => {
+  it("fills the date and turns the flag off, by key or by Record ID", () => {
+    const t = truck({ unit_number: "1038", registration_no_expiry: true, registration_expires_on: null });
+    const byKey = plan("trucks", ["Unit", "Registration expires"], [["1038", "12/31/2027"]], [t]);
+    expect(row(byKey, 2)).toMatchObject({ label: "fill", changed: ["registration_expires_on"], errors: [] });
+    expect(row(byKey, 2).values).toEqual({ registration_expires_on: "2027-12-31", registration_no_expiry: false });
+    const byId = plan("trucks", ["Record ID", "Unit", "Registration expires"], [[t.id, "1038", "12/31/2027"]], [t]);
+    expect(row(byId, 2)).toMatchObject({ label: "update", changed: ["registration_expires_on"] });
+    expect(row(byId, 2).values).toEqual({ registration_expires_on: "2027-12-31", registration_no_expiry: false });
+  });
+
+  it("a file without the date leaves the flag alone", () => {
+    const tr = trailer({ unit_number: "T-501", registration_no_expiry: true, make: null });
+    const p = plan("trailers", ["Unit", "Make"], [["T-501", "Wabash"]], [tr]);
+    expect(row(p, 2).values).toEqual({ make: "Wabash" });
+  });
+});

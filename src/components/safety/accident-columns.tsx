@@ -4,6 +4,7 @@ import { formatCsvDateTime, formatDateTime } from "@/lib/format/datetime";
 import { formatCents } from "@/lib/format/money";
 import type { ColumnDef } from "@/lib/grid/types";
 import type { ListContext } from "@/lib/masterdata/list";
+import { accidentDays } from "@/lib/safety/days";
 import { ACCIDENT_STATUSES, preventableText, severityText } from "@/lib/safety/model";
 import type { AccidentListRow } from "@/types/database";
 
@@ -17,7 +18,7 @@ export const accidentPlace = (a: Pick<AccidentListRow, "city" | "state">) => [a.
  * On a phone's card (docs/mobile.md): the date and the status, then "Rosa Jimenez · Truck 1037 · Gary, IN",
  * then the severity, the injured and the damage estimate.
  */
-export function accidentColumns({ tz }: ListContext): ColumnDef<AccidentListRow>[] {
+export function accidentColumns({ tz, today }: ListContext): ColumnDef<AccidentListRow>[] {
   return [
     { key: "date", header: "Date", width: 150, sortable: true, hideable: false, cell: (a) => <span className="font-semibold">{formatDateTime(a.occurred_at, tz)}</span>, csv: (a) => formatCsvDateTime(a.occurred_at, tz) },
     { key: "driver", header: "Driver", width: 160, sortable: true, phone: "secondary", cell: (a) => a.driver_name ?? dash, csv: (a) => a.driver_name ?? "" },
@@ -48,6 +49,33 @@ export function accidentColumns({ tz }: ListContext): ColumnDef<AccidentListRow>
       csv: (a) => (a.damage_estimate_cents === null ? "" : (a.damage_estimate_cents / 100).toFixed(2)),
     },
     { key: "load", header: "Load", width: 110, phone: "hidden", cell: (a) => a.load_number ?? dash, csv: (a) => a.load_number ?? "" },
-    { key: "status", header: "Status", width: 100, sortable: true, phone: "primary", cell: (a) => <StatusLabel value={a.status} options={ACCIDENT_STATUSES} />, csv: (a) => statusText(a.status, ACCIDENT_STATUSES) },
+    // Wide enough for "Waiting on police report"; the title still reads it where a person narrows the column.
+    {
+      key: "status",
+      header: "Status",
+      width: 190,
+      sortable: true,
+      phone: "primary",
+      cell: (a) => (
+        <span title={statusText(a.status, ACCIDENT_STATUSES)}>
+          <StatusLabel value={a.status} options={ACCIDENT_STATUSES} />
+        </span>
+      ),
+      csv: (a) => statusText(a.status, ACCIDENT_STATUSES),
+    },
+    // Calendar days in the room's zone; not sortable (the Date column gives that order).
+    { key: "days_open", header: "Days open", width: 90, align: "right", phone: "hidden", cell: (a) => <span className="num">{accidentDays(a, today, tz).open}</span>, csv: (a) => String(accidentDays(a, today, tz).open) },
+    {
+      key: "in_status",
+      header: "In status",
+      width: 90,
+      align: "right",
+      phone: "hidden",
+      cell: (a) => {
+        const n = accidentDays(a, today, tz).inStatus;
+        return n === null ? dash : <span className="num">{n}</span>;
+      },
+      csv: (a) => String(accidentDays(a, today, tz).inStatus ?? ""),
+    },
   ];
 }

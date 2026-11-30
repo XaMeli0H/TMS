@@ -1,6 +1,6 @@
 import "server-only";
 import type { MutationCtx } from "@/lib/masterdata/mutate";
-import { SECTION_DEFS } from "./fields";
+import { recordColumns, SECTION_DEFS } from "./fields";
 import type { StoredRecord } from "./match";
 import type { MasterSection } from "./sections";
 
@@ -17,12 +17,13 @@ export const MAX_RECORDS = 50_000;
 
 /**
  * Every record of `section` in the room (archived ones too unless `liveOnly`),
- * with the form's columns, ordered by the section's first column, then id.
+ * with the form's columns and the pickers' option columns (0032), ordered by
+ * the section's first column, then id.
  * Throws on a failed read (the action answers save_failed) or past MAX_RECORDS.
  */
 export async function readSectionRecords(c: MutationCtx, section: MasterSection, opts: { liveOnly?: boolean } = {}): Promise<StoredRecord[]> {
   const def = SECTION_DEFS[section];
-  const columns = ["id", "archived_at", "updated_at", ...def.formKeys].join(", ");
+  const columns = ["id", "archived_at", "updated_at", ...recordColumns(def)].join(", ");
   const first = def.fields[0].key;
   const out: StoredRecord[] = [];
   for (let from = 0; from < MAX_RECORDS; from += PAGE) {

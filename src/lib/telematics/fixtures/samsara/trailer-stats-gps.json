@@ -1,0 +1,28 @@
+{
+  "data": [
+    {
+      "id": "281474977088001",
+      "name": "Trailer 27730",
+      "gps": {
+        "time": "2026-11-14T15:00:00Z",
+        "latitude": 41.525,
+        "longitude": -88.0817,
+        "headingDegrees": 152,
+        "speedMilesPerHour": 0,
+        "reverseGeo": { "formattedLocation": "Joliet, IL" }
+      }
+    },
+    {
+      "id": "281474977088002",
+      "name": "53 Reefer 27845",
+      "gps": {
+        "time": "2026-11-14T14:58:30Z",
+        "latitude": 41.8781,
+        "longitude": -87.6298,
+        "headingDegrees": 90,
+        "speedMilesPerHour": 54.5
+      }
+    }
+  ],
+  "pagination": { "endCursor": "trailer-page1-end", "hasNextPage": true }
+}

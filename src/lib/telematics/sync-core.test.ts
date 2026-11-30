@@ -6,13 +6,21 @@ import type { DriverContext } from "./driver";
 import { runRoomSync, runSweep } from "./sync-core";
 import { syncErrorText } from "./sync-plan";
 import { boundTo, fakeAdmin, type Answer } from "./testing/fake-admin";
-import type { TelematicsDriver } from "./types";
+import { SIM_STILL_URL, type TelematicsDriver } from "./types";
 
 // createDriver is wrapped (not replaced): every driver call's options are
 // recorded, and a test can make one method throw anything at all.
 const hook = vi.hoisted(() => ({
   calls: [] as { method: string; opts: unknown }[],
   throwIn: null as null | { method: string; error: unknown },
+  /** Wrap a driver that has no getVitals. */
+  noVitals: false,
+  /** Wrap a driver that has no trailer methods. */
+  noTrailers: false,
+  /** Wrap a driver that has no getCameraStills. */
+  noStills: false,
+  /** Replaces the driver's trailer methods (the simulator has none until C3). */
+  inject: null as null | { list: { externalId: string; name: string }[]; positions: Record<string, unknown>[] },
 }));
 vi.mock("./driver", async (importOriginal) => {
   const real = await importOriginal<typeof import("./driver")>();
@@ -31,6 +39,18 @@ vi.mock("./driver", async (importOriginal) => {
         listVehicles: wrap("listVehicles", d.listVehicles),
         getPositions: wrap("getPositions", d.getPositions),
         getHosClocks: d.getHosClocks ? wrap("getHosClocks", d.getHosClocks) : undefined,
+        getVitals: d.getVitals && !hook.noVitals ? wrap("getVitals", d.getVitals) : undefined,
+        listTrailers: hook.inject
+          ? wrap("listTrailers", async () => hook.inject!.list)
+          : d.listTrailers && !hook.noTrailers
+            ? wrap("listTrailers", d.listTrailers)
+            : undefined,
+        getTrailerPositions: hook.inject
+          ? wrap("getTrailerPositions", async () => hook.inject!.positions as unknown as Awaited<ReturnType<NonNullable<TelematicsDriver["getTrailerPositions"]>>>)
+          : d.getTrailerPositions && !hook.noTrailers
+            ? wrap("getTrailerPositions", d.getTrailerPositions)
+            : undefined,
+        getCameraStills: d.getCameraStills && !hook.noStills ? wrap("getCameraStills", d.getCameraStills) : undefined,
         checkCapabilities: wrap("checkCapabilities", d.checkCapabilities),
       };
     },
@@ -60,6 +80,12 @@ function roomRows(org: string, provider: "samsara" | "simulator", extra: { curso
       { id: `${p}-d1`, organization_id: org, driver_number: "D1", first_name: "Dana", last_name: "Reyes", external_driver_id: "sd1", archived_at: null },
       { id: `${p}-d2`, organization_id: org, driver_number: "D2", first_name: "Lee", last_name: "Park", external_driver_id: null, archived_at: null },
     ],
+    trailers: [
+      { id: `${p}-r1`, organization_id: org, unit_number: "27730", archived_at: null },
+      { id: `${p}-r2`, organization_id: org, unit_number: "9001", archived_at: null },
+      { id: `${p}-r9`, organization_id: org, unit_number: "27845", archived_at: "2026-01-01T00:00:00Z" },
+    ],
+    trailer_positions: [] as Row[],
     equipment_assignments: [{ id: `${p}-a1`, organization_id: org, driver_id: `${p}-d2`, asset_type: "truck", truck_id: `${p}-t1`, ended_at: null }],
     loads: [] as Row[],
     load_stops: [] as Row[],
@@ -76,6 +102,7 @@ function merge(...rooms: Record<string, Row[]>[]): Record<string, Row[]> {
 function db(tables: Record<string, Row[]>, override: (fn: string, args: Record<string, unknown>) => Answer | undefined = () => undefined) {
   return fakeAdmin({
     tables,
+    deletable: ["trailer_positions"],
     rpc: (fn, args) => {
       const o = override(fn, args);
       if (o) return o;
@@ -88,6 +115,9 @@ function db(tables: Record<string, Row[]>, override: (fn: string, args: Record<s
           return { data: TOKEN[args.p_org as string] ?? null, error: null };
         case "upsert_truck_positions":
         case "upsert_driver_hos":
+        case "upsert_truck_vitals":
+        case "upsert_trailer_positions":
+        case "upsert_truck_camera_stills":
           return { data: (args.p_rows as unknown[]).length, error: null };
         case "finish_telematics_sync":
           return { data: args.p_claim === CLAIM(args.p_org as string), error: null };
@@ -127,13 +157,26 @@ function fakeFetch(route: Route) {
   });
   return { fetch: fn as unknown as typeof fetch, seen, fn };
 }
-const healthy: Route = (path) => (path === "/fleet/vehicles" ? VEHICLES() : path === "/fleet/vehicles/stats/feed" ? FEED() : CLOCKS());
+const healthy: Route = (path) =>
+  path === "/fleet/vehicles"
+    ? VEHICLES()
+    : path === "/fleet/vehicles/stats/feed"
+      ? FEED()
+      : path === "/cameras/media"
+        ? json({ data: { media: [] }, pagination: { endCursor: "", hasNextPage: false } })
+        : path === "/fleet/vehicles/stats" || path === "/fleet/trailers" || path === "/beta/fleet/trailers/stats"
+          ? page([])
+          : CLOCKS();
 
 const finishOf = (d: ReturnType<typeof db>, org: string) => d.calls("finish_telematics_sync").filter((c) => c.p_org === org);
 
 beforeEach(() => {
   hook.calls = [];
   hook.throwIn = null;
+  hook.noVitals = false;
+  hook.noTrailers = false;
+  hook.noStills = false;
+  hook.inject = null;
 });
 
 describe("runRoomSync", () => {
@@ -146,8 +189,12 @@ describe("runRoomSync", () => {
       ok: true,
       positions: 1,
       clocks: 1,
+      vitals: 0,
+      trailers: 0,
+      stills: 0,
       rejected: { future: 0, invalid: 0, unmatched: 0 },
       rejectedClocks: { future: 0, invalid: 0, unmatched: 0, ambiguous: 0 },
+      rejectedVitals: { future: 0, invalid: 0, unmatched: 0 },
     });
     expect(d.rpcs.map((c) => c.fn)).toEqual([
       "claim_telematics_sync",
@@ -191,9 +238,11 @@ describe("runRoomSync", () => {
     expect(f.seen.find((s) => s.url.includes("/stats/feed"))!.url).toContain("after=stored-cursor");
   });
 
-  it("binds every read to the room, reads only base tables, and writes only through the four functions (10а.3)", async () => {
+  it("binds every read to the room, reads only base tables, and writes only through the five functions (10а.3)", async () => {
     const d = db(merge(roomRows(A, "samsara"), roomRows(B, "samsara")));
-    await runRoomSync(d.client, A, { now, fetch: fakeFetch(healthy).fetch });
+    const withFuel: Route = (path, token) =>
+      path === "/fleet/vehicles/stats" ? page([{ id: "v1", fuelPercent: { time: "2026-11-14T14:58:00Z", value: 50 } }]) : healthy(path, token);
+    await runRoomSync(d.client, A, { now, fetch: fakeFetch(withFuel).fetch });
     expect(d.queries.length).toBeGreaterThan(0);
     for (const q of d.queries) {
       expect(boundTo(q, A), `${q.table} ${JSON.stringify(q.ops)}`).toBe(true);
@@ -201,7 +250,7 @@ describe("runRoomSync", () => {
     }
     expect(new Set(d.queries.map((q) => q.table))).toEqual(new Set(["telematics_connections", "trucks", "drivers", "equipment_assignments", "loads"]));
     const writes = new Set(d.rpcs.map((c) => c.fn).filter((fn) => fn !== "get_room_secret"));
-    expect(writes).toEqual(new Set(["claim_telematics_sync", "upsert_truck_positions", "upsert_driver_hos", "finish_telematics_sync"]));
+    expect(writes).toEqual(new Set(["claim_telematics_sync", "upsert_truck_positions", "upsert_driver_hos", "upsert_truck_vitals", "finish_telematics_sync"]));
     for (const c of d.rpcs) expect(c.args.p_org).toBe(A);
   });
 
@@ -357,7 +406,7 @@ describe("runRoomSync", () => {
   it("passes a deadline to every driver call", async () => {
     const deadline: Deadline = deadlineIn(45_000);
     await runRoomSync(db(roomRows(A, "samsara")).client, A, { now, fetch: fakeFetch(healthy).fetch, deadline });
-    expect(hook.calls.map((c) => c.method)).toEqual(["listVehicles", "getPositions", "getHosClocks"]);
+    expect(hook.calls.map((c) => c.method)).toEqual(["listVehicles", "getPositions", "getHosClocks", "getVitals", "listTrailers", "getCameraStills"]);
     for (const c of hook.calls) expect((c.opts as { deadline?: Deadline }).deadline).toBe(deadline);
     expect((hook.calls[1].opts as { after?: string | null }).after).toBeNull();
   });
@@ -463,6 +512,115 @@ describe("runRoomSync", () => {
 // Fix wave W3 (final review B-I1, related): a clock that names no known driver
 // lands on the driver of the truck's load (the truck-load rule), not on the
 // truck's equipment holder; the holder only when the truck has no load.
+describe("runRoomSync: fuel and engine state (best effort)", () => {
+  const STATS = "/fleet/vehicles/stats";
+  const VITALS = () =>
+    page([
+      {
+        id: "v1",
+        fuelPercent: { time: "2026-11-14T14:58:00Z", value: 61.6 },
+        engineState: { time: "2026-11-14T14:30:00Z", value: "Idle" },
+      },
+      { id: "ghost", fuelPercent: { time: "2026-11-14T14:58:00Z", value: 40 } },
+    ]);
+  const withVitals = (answer: () => Response): Route => (path, token) => (path === STATS ? answer() : healthy(path, token));
+
+  it("writes the planned rows with p_org, after the clocks and before finish", async () => {
+    const d = db(roomRows(A, "samsara"));
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(withVitals(VITALS)).fetch });
+    expect(r).toMatchObject({ ok: true, positions: 1, clocks: 1, vitals: 1, rejectedVitals: { future: 0, invalid: 0, unmatched: 1 } });
+    expect(r.vitalsSkipped).toBeUndefined();
+    expect(d.calls("upsert_truck_vitals")).toEqual([
+      {
+        p_org: A,
+        p_rows: [{ truck_id: "aa-t1", fuel_percent: 62, fuel_at: "2026-11-14T14:58:00.000Z", engine_state: "idle", engine_at: "2026-11-14T14:30:00.000Z" }],
+      },
+    ]);
+    expect(d.rpcs.map((c) => c.fn).slice(-3)).toEqual(["upsert_driver_hos", "upsert_truck_vitals", "finish_telematics_sync"]);
+    expect(finishOf(d, A)[0]).toMatchObject({ p_ok: true, p_cursor: "cur-1", p_capabilities: { vehicles: 1, gps: "available", hos: "available" } });
+  });
+
+  it("asks the provider with the run's deadline", async () => {
+    const deadline: Deadline = deadlineIn(45_000);
+    await runRoomSync(db(roomRows(A, "samsara")).client, A, { now, fetch: fakeFetch(withVitals(VITALS)).fetch, deadline });
+    expect((hook.calls.find((c) => c.method === "getVitals")!.opts as { deadline?: Deadline }).deadline).toBe(deadline);
+  });
+
+  it("a provider failure leaves the run ok: positions and clocks written, finish as before, a code only", async () => {
+    for (const status of [401, 403, 429, 500]) {
+      const d = db(roomRows(A, "samsara"));
+      const f = fakeFetch(withVitals(() => json({ message: `secret provider text ${TOKEN[A]}` }, status, status === 429 ? { "retry-after": "30" } : {})));
+      const r = await runRoomSync(d.client, A, { now, fetch: f.fetch });
+      expect(r).toMatchObject({ ok: true, positions: 1, clocks: 1, vitals: 0 });
+      expect(r.vitalsSkipped).toBe({ 401: "auth", 403: "licence", 429: "rate_limited", 500: "unavailable" }[status]);
+      expect(r.code).toBeUndefined();
+      expect(d.calls("upsert_truck_vitals")).toEqual([]);
+      expect(finishOf(d, A)).toEqual([
+        {
+          p_org: A,
+          p_claim: CLAIM(A),
+          p_ok: true,
+          p_code: null,
+          p_error: null,
+          p_cursor: "cur-1",
+          p_retry_after_sec: null,
+          p_capabilities: { vehicles: 1, gps: "available", hos: "available" },
+        },
+      ]);
+      expect(JSON.stringify(r)).not.toContain("secret provider text");
+    }
+  });
+
+  it("a thrown non-provider error is a code too, not its text", async () => {
+    hook.throwIn = { method: "getVitals", error: new TypeError(`boom with Bearer ${TOKEN[A]}`) };
+    const d = db(roomRows(A, "samsara"));
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(healthy).fetch });
+    expect(r).toMatchObject({ ok: true, positions: 1, clocks: 1, vitalsSkipped: "internal" });
+    expect(JSON.stringify(r)).not.toContain(TOKEN[A]);
+  });
+
+  it("a database error on the vitals write does not fail the run", async () => {
+    const d = db(roomRows(A, "samsara"), (fn) => (fn === "upsert_truck_vitals" ? { data: null, error: { code: "23503", message: "truck not in room" } } : undefined));
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(withVitals(VITALS)).fetch });
+    expect(r).toMatchObject({ ok: true, positions: 1, clocks: 1, vitals: 0, vitalsSkipped: "internal" });
+    expect(JSON.stringify(r)).not.toContain("truck not in room");
+    expect(finishOf(d, A)[0]).toMatchObject({ p_ok: true, p_code: null, p_cursor: "cur-1" });
+  });
+
+  it("makes no vitals call when the deadline leaves under 3 seconds", async () => {
+    let t = 0;
+    const deadline = deadlineIn(10_000, () => t);
+    const d = db(roomRows(A, "samsara"));
+    const f = fakeFetch((path, token) => {
+      if (path === "/fleet/hos/clocks") t = 8_000; // the clocks use the time up
+      return withVitals(VITALS)(path, token);
+    });
+    const r = await runRoomSync(d.client, A, { now, fetch: f.fetch, deadline });
+    expect(r).toMatchObject({ ok: true, clocks: 1, vitals: 0, vitalsSkipped: "budget" });
+    expect(hook.calls.map((c) => c.method)).not.toContain("getVitals");
+    expect(f.seen.some((s) => s.url.includes("/stats?"))).toBe(false);
+    expect(d.calls("upsert_truck_vitals")).toEqual([]);
+    expect(finishOf(d, A)[0]).toMatchObject({ p_ok: true });
+  });
+
+  it("a driver without getVitals skips the step quietly", async () => {
+    hook.noVitals = true;
+    const d = db(roomRows(A, "samsara"));
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(withVitals(VITALS)).fetch });
+    expect(r).toMatchObject({ ok: true, vitals: 0 });
+    expect(r.vitalsSkipped).toBeUndefined();
+    expect(d.calls("upsert_truck_vitals")).toEqual([]);
+  });
+
+  it("a simulator room whose truck has no position writes no vitals", async () => {
+    const d = db(roomRows(A, "simulator"));
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(healthy).fetch });
+    expect(r.ok).toBe(true);
+    // No active load and no last drop: the truck has no position, so no vitals either.
+    expect(d.calls("upsert_truck_vitals")).toEqual([]);
+  });
+});
+
 describe("runRoomSync: a clock without a known driver id (fix wave W3)", () => {
   const UNKNOWN_CLOCK = () =>
     page([
@@ -551,6 +709,303 @@ describe("runRoomSync: a clock without a known driver id (fix wave W3)", () => {
   });
 });
 
+describe("runRoomSync: trailer points (best effort)", () => {
+  const LIST_PATH = "/fleet/trailers";
+  const STATS_PATH = "/beta/fleet/trailers/stats";
+  const gps = (lat: number) => ({ time: "2026-11-14T14:58:00Z", latitude: lat, longitude: -88.08, headingDegrees: 90, speedMilesPerHour: 0, reverseGeo: { formattedLocation: "Joliet, IL" } });
+  /** The room's Samsara trailers: s1 fits unit 27730, s2 fits nothing. */
+  const LIST = () => page([{ id: "s1", name: "Trailer 27730" }, { id: "s2", name: "Spare 555" }]);
+  const POINTS = () => page([{ id: "s1", name: "Trailer 27730", gps: gps(41.5) }, { id: "s2", name: "Spare 555", gps: gps(41.6) }]);
+  const trailerRoute = (stats: () => Response = POINTS, list: () => Response = LIST): Route => (path, token) =>
+    path === LIST_PATH ? list() : path === STATS_PATH ? stats() : healthy(path, token);
+  const stored = (org: string, trailer: string, ext: string | null) => ({ organization_id: org, trailer_id: trailer, external_trailer_id: ext });
+  const methods = () => hook.calls.map((c) => c.method);
+
+  it("writes the linked trailer's row after the clocks and before finish", async () => {
+    const d = db(roomRows(A, "samsara"));
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(trailerRoute()).fetch });
+    expect(r).toMatchObject({ ok: true, positions: 1, clocks: 1, trailers: 1, rejectedTrailers: { future: 0, invalid: 0, unmatched: 1 } });
+    expect(r.trailersSkipped).toBeUndefined();
+    expect(r.trailersDropped).toBeUndefined();
+    expect(d.calls("upsert_trailer_positions")).toEqual([
+      {
+        p_org: A,
+        p_rows: [
+          {
+            trailer_id: "aa-r1",
+            lat: 41.5,
+            lng: -88.08,
+            heading_deg: 90,
+            speed_mph: 0,
+            located_at: "2026-11-14T14:58:00.000Z",
+            location_label: "Joliet, IL",
+            external_trailer_id: "s1",
+          },
+        ],
+      },
+    ]);
+    expect(d.rpcs.map((c) => c.fn).slice(-3)).toEqual(["upsert_driver_hos", "upsert_trailer_positions", "finish_telematics_sync"]);
+    expect(methods()).toEqual(["listVehicles", "getPositions", "getHosClocks", "getVitals", "listTrailers", "getTrailerPositions", "getCameraStills"]);
+  });
+
+  it("two names fit unit 27730 and only one reports a point: nothing is linked, nothing written", async () => {
+    const list = () => page([{ id: "s1", name: "Trailer 27730" }, { id: "s3", name: "27730 B" }]);
+    const stats = () => page([{ id: "s1", name: "Trailer 27730", gps: gps(41.5) }, { id: "s3", name: "27730 B" }]);
+    const rows = roomRows(A, "samsara");
+    const d = db(rows);
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(trailerRoute(stats, list)).fetch });
+    expect(r).toMatchObject({ ok: true, trailers: 0 });
+    expect(r.trailersSkipped).toBeUndefined();
+    expect(d.calls("upsert_trailer_positions")).toEqual([]);
+    expect(methods()).not.toContain("getTrailerPositions");
+  });
+
+  it("never links an archived TMS trailer", async () => {
+    const list = () => page([{ id: "s9", name: "Trailer 27845" }]); // unit 27845 is archived (aa-r9)
+    const stats = () => page([{ id: "s9", name: "Trailer 27845", gps: gps(41.5) }]);
+    const d = db(roomRows(A, "samsara"));
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(trailerRoute(stats, list)).fetch });
+    expect(r).toMatchObject({ ok: true, trailers: 0 });
+    expect(d.calls("upsert_trailer_positions")).toEqual([]);
+  });
+
+  it("reads the room's non-archived trailers and stored points bound to the room, in order", async () => {
+    const d = db(merge(roomRows(A, "samsara"), roomRows(B, "samsara")));
+    await runRoomSync(d.client, A, { now, fetch: fakeFetch(trailerRoute()).fetch });
+    for (const q of d.queries) expect(boundTo(q, A), `${q.table} ${JSON.stringify(q.ops)}`).toBe(true);
+    const q = d.queries.find((x) => x.table === "trailers")!;
+    expect(q.ops.map((o) => o.name)).toEqual(expect.arrayContaining(["is", "order", "range"]));
+    expect(d.queries.some((x) => x.table === "trailer_positions")).toBe(true);
+  });
+
+  it("hands the deadline to both driver calls", async () => {
+    const deadline = deadlineIn(30_000);
+    await runRoomSync(db(roomRows(A, "samsara")).client, A, { now, fetch: fakeFetch(trailerRoute()).fetch, deadline });
+    for (const m of ["listTrailers", "getTrailerPositions"]) expect((hook.calls.find((c) => c.method === m)!.opts as { deadline?: Deadline }).deadline).toBe(deadline);
+  });
+
+  it("makes no trailer call when the deadline leaves under 3 seconds", async () => {
+    let t = 0;
+    const deadline = deadlineIn(10_000, () => t);
+    const d = db(roomRows(A, "samsara"));
+    const f = fakeFetch((path, token) => {
+      if (path === "/fleet/hos/clocks") t = 8_000;
+      return trailerRoute()(path, token);
+    });
+    const r = await runRoomSync(d.client, A, { now, fetch: f.fetch, deadline });
+    expect(r).toMatchObject({ ok: true, trailers: 0, trailersSkipped: "budget" });
+    expect(methods()).not.toContain("listTrailers");
+    expect(f.seen.some((s) => s.url.includes("/trailers"))).toBe(false);
+    expect(finishOf(d, A)[0]).toMatchObject({ p_ok: true });
+  });
+
+  it("a trailer list cut by the deadline writes and drops nothing and is skipped as budget", async () => {
+    let t = 0;
+    const deadline = deadlineIn(10_000, () => t);
+    const rows = roomRows(A, "samsara");
+    rows.trailer_positions.push(stored(A, "aa-r1", "s1"));
+    const d = db(rows);
+    // The first list page uses the time up and says more follows; s1 is renamed in it, which would drop the stored point if it were trusted.
+    const cutList = () => {
+      t = 10_500;
+      return json({ data: [{ id: "s1", name: "Spare 555" }], pagination: { endCursor: "c1", hasNextPage: true } });
+    };
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(trailerRoute(POINTS, cutList)).fetch, deadline });
+    expect(r).toMatchObject({ ok: true, positions: 1, trailers: 0, trailersSkipped: "budget" });
+    expect(r.trailersDropped).toBeUndefined();
+    expect(d.calls("upsert_trailer_positions")).toEqual([]);
+    expect(rows.trailer_positions).toHaveLength(1);
+    expect(finishOf(d, A)[0]).toMatchObject({ p_ok: true, p_cursor: "cur-1" });
+  });
+
+  it("a position read cut by the deadline writes and drops nothing and is skipped as budget", async () => {
+    let t = 0;
+    const deadline = deadlineIn(10_000, () => t);
+    const rows = roomRows(A, "samsara");
+    rows.trailer_positions.push(stored(A, "aa-r2", "s1")); // would be dropped by a complete read
+    const d = db(rows);
+    const cutStats = () => {
+      t = 10_500;
+      return json({ data: [{ id: "s1", name: "Trailer 27730", gps: gps(41.5) }], pagination: { endCursor: "c1", hasNextPage: true } });
+    };
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(trailerRoute(cutStats)).fetch, deadline });
+    expect(r).toMatchObject({ ok: true, trailers: 0, trailersSkipped: "budget" });
+    expect(r.trailersDropped).toBeUndefined();
+    expect(d.calls("upsert_trailer_positions")).toEqual([]);
+    expect(rows.trailer_positions).toHaveLength(1);
+  });
+
+  const scope = { message: "Token requires Trailers read permissions to call this endpoint" };
+  it.each([
+    [LIST_PATH, 401, "licence", scope],
+    [STATS_PATH, 401, "licence", scope],
+    [STATS_PATH, 401, "auth", { message: "invalid" }],
+    [LIST_PATH, 429, "rate_limited", {}],
+    [STATS_PATH, 500, "unavailable", {}],
+  ])("a failing %s (%i) leaves ok, positions, hours and the cursor, and only a code (%s)", async (failing, status, code, body) => {
+    const d = db(roomRows(A, "samsara", { cursor: "stored" }));
+    const fail = () => json({ ...body, detail: `secret provider text ${TOKEN[A]}` }, status, status === 429 ? { "retry-after": "30" } : {});
+    const route = failing === LIST_PATH ? trailerRoute(POINTS, fail) : trailerRoute(fail);
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(route).fetch });
+    expect(r).toMatchObject({ ok: true, positions: 1, clocks: 1, trailers: 0, trailersSkipped: code });
+    expect(r.code).toBeUndefined();
+    expect(d.calls("upsert_trailer_positions")).toEqual([]);
+    expect(finishOf(d, A)).toEqual([
+      expect.objectContaining({ p_ok: true, p_code: null, p_error: null, p_cursor: "cur-1", p_retry_after_sec: null, p_capabilities: { vehicles: 1, gps: "available", hos: "available" } }),
+    ]);
+    expect(JSON.stringify(r)).not.toContain("secret provider text");
+  });
+
+  it("a thrown non-provider error is a code, not its text", async () => {
+    hook.throwIn = { method: "listTrailers", error: new TypeError(`boom with Bearer ${TOKEN[A]}`) };
+    const r = await runRoomSync(db(roomRows(A, "samsara")).client, A, { now, fetch: fakeFetch(healthy).fetch });
+    expect(r).toMatchObject({ ok: true, positions: 1, trailersSkipped: "internal" });
+    expect(JSON.stringify(r)).not.toContain(TOKEN[A]);
+  });
+
+  it("a database error on the trailer write or on reading the room's trailers does not fail the run", async () => {
+    const write = db(roomRows(A, "samsara"), (fn) => (fn === "upsert_trailer_positions" ? { data: null, error: { code: "23503", message: "trailer not in room" } } : undefined));
+    const r = await runRoomSync(write.client, A, { now, fetch: fakeFetch(trailerRoute()).fetch });
+    expect(r).toMatchObject({ ok: true, positions: 1, trailers: 0, trailersSkipped: "internal" });
+    expect(JSON.stringify(r)).not.toContain("trailer not in room");
+    expect(finishOf(write, A)[0]).toMatchObject({ p_ok: true, p_cursor: "cur-1" });
+    const tables = roomRows(A, "samsara");
+    delete (tables as Record<string, unknown>).trailers;
+    const read = db(tables);
+    expect(await runRoomSync(read.client, A, { now, fetch: fakeFetch(trailerRoute()).fetch })).toMatchObject({ ok: true, positions: 1, trailersSkipped: "internal" });
+  });
+
+  it("a driver without the trailer methods skips the step quietly", async () => {
+    hook.noTrailers = true;
+    const d = db(roomRows(A, "samsara"));
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(trailerRoute()).fetch });
+    expect(r).toMatchObject({ ok: true, trailers: 0 });
+    expect(r.trailersSkipped).toBeUndefined();
+    expect(d.queries.some((q) => q.table === "trailers" || q.table === "trailer_positions")).toBe(false);
+  });
+
+  it("a simulator room writes the simulated trailers' points, linked as sim-<id>", async () => {
+    const d = db(roomRows(A, "simulator"));
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(healthy).fetch });
+    expect(r).toMatchObject({ ok: true, trailers: 2 });
+    expect(r.trailersSkipped).toBeUndefined();
+    const rows = (d.calls("upsert_trailer_positions")[0].p_rows as Row[]).map((x) => ({ id: x.trailer_id, ext: x.external_trailer_id, label: x.location_label, at: x.located_at }));
+    // The fixture's trailers have no active status, so both stand at the yard at the run's time.
+    expect(rows).toEqual([
+      { id: "aa-r1", ext: "sim-aa-r1", label: "Joliet, IL", at: NOW.toISOString() },
+      { id: "aa-r2", ext: "sim-aa-r2", label: "Joliet, IL", at: NOW.toISOString() },
+    ]);
+  });
+
+
+  const renamedList = () => page([{ id: "s1", name: "Spare 555" }]);
+  const renamedStats = () => page([{ id: "s1", name: "Spare 555", gps: gps(41.5) }]);
+
+  it("drops the stored point of a Samsara trailer the list names but no longer links to that trailer", async () => {
+    const rows = roomRows(A, "samsara");
+    rows.trailer_positions.push(stored(A, "aa-r1", "s1"), stored(A, "aa-r2", "gone-tracker"));
+    const d = db(rows);
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(trailerRoute(renamedStats, renamedList)).fetch });
+    expect(r).toMatchObject({ ok: true, trailers: 0, trailersDropped: 1 });
+    expect(rows.trailer_positions).toEqual([stored(A, "aa-r2", "gone-tracker")]);
+  });
+
+  it("drops the point of the trailer a Samsara id used to be linked to, once it links to another", async () => {
+    const rows = roomRows(A, "samsara");
+    rows.trailer_positions.push(stored(A, "aa-r2", "s1"));
+    const d = db(rows);
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(trailerRoute()).fetch });
+    expect(r).toMatchObject({ ok: true, trailers: 1, trailersDropped: 1 });
+    expect(rows.trailer_positions).toEqual([]);
+    const del = d.queries.find((q) => q.ops.some((o) => o.name === "delete"))!;
+    expect(del.ops.filter((o) => o.name === "eq").map((o) => o.args)).toEqual([["organization_id", A], ["external_trailer_id", "s1"]]);
+  });
+
+  it("keeps a point whose Samsara trailer is absent from the list, one still linked, and one without an id", async () => {
+    const rows = roomRows(A, "samsara");
+    rows.trailer_positions.push(stored(A, "aa-r1", "s1"), stored(A, "aa-r2", "absent"), stored(A, "aa-r9", null));
+    const d = db(rows);
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(trailerRoute()).fetch });
+    expect(r.trailersDropped).toBeUndefined();
+    expect(rows.trailer_positions).toHaveLength(3);
+  });
+
+  it("never reads or deletes another room's stored points", async () => {
+    const mine = roomRows(A, "samsara");
+    const theirs = roomRows(B, "samsara");
+    mine.trailer_positions.push(stored(A, "aa-r1", "s1"));
+    theirs.trailer_positions.push(stored(B, "bb-r1", "s1"), stored(B, "aa-r1", "s1"));
+    const tables = merge(mine, theirs);
+    const d = db(tables);
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(trailerRoute(renamedStats, renamedList)).fetch });
+    expect(r.trailersDropped).toBe(1);
+    const all = d.queries.filter((q) => q.table === "trailer_positions");
+    expect(all).toHaveLength(2); // the read and the delete
+    for (const q of all) expect(boundTo(q, A)).toBe(true);
+    expect(all[1].ops.map((o) => o.name)).toContain("delete");
+    // The merged store holds only the other room's two rows now (one even carrying aa-r1).
+    expect(tables.trailer_positions).toEqual([stored(B, "bb-r1", "s1"), stored(B, "aa-r1", "s1")]);
+  });
+
+  it("a delete that answers with an error is a code in trailersSkipped and does not fail the run", async () => {
+    const rows = roomRows(A, "samsara");
+    rows.trailer_positions.push(stored(A, "aa-r1", "s1"));
+    const d = fakeAdmin({
+      tables: rows,
+      deletable: ["trailer_positions"],
+      deleteError: ["trailer_positions"],
+      rpc: (fn, args) => {
+        if (fn === "claim_telematics_sync") return { data: CLAIM(A), error: null };
+        if (fn === "get_room_secret") return { data: TOKEN[A], error: null };
+        if (fn === "finish_telematics_sync") return { data: args.p_claim === CLAIM(A), error: null };
+        return { data: (args.p_rows as unknown[]).length, error: null };
+      },
+    });
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(trailerRoute(renamedStats, renamedList)).fetch });
+    expect(r).toMatchObject({ ok: true, positions: 1, trailersSkipped: "internal" });
+    expect(JSON.stringify(r)).not.toContain("fake: delete");
+    expect(rows.trailer_positions).toHaveLength(1);
+  });
+
+  it("a delete that throws is a code too", async () => {
+    const rows = roomRows(A, "samsara");
+    rows.trailer_positions.push(stored(A, "aa-r1", "s1"));
+    const d = fakeAdmin({
+      tables: rows, // trailer_positions is not deletable here: the fake throws
+      rpc: (fn, args) => {
+        if (fn === "claim_telematics_sync") return { data: CLAIM(A), error: null };
+        if (fn === "get_room_secret") return { data: TOKEN[A], error: null };
+        if (fn === "finish_telematics_sync") return { data: args.p_claim === CLAIM(A), error: null };
+        return { data: (args.p_rows as unknown[]).length, error: null };
+      },
+    });
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(trailerRoute(renamedStats, renamedList)).fetch });
+    expect(r).toMatchObject({ ok: true, positions: 1, trailersSkipped: "internal" });
+  });
+
+  describe("a simulator room", () => {
+    const simRows = () => roomRows(A, "simulator");
+    const point = (id: string, lat: number) => ({ externalId: id, name: "Whatever", lat, lng: -88.08, headingDeg: 0, speedMph: 0, locatedAt: "2026-11-14T14:58:00.000Z", label: null });
+
+    it("links 'sim-<trailer id>' to that trailer whatever its name", async () => {
+      hook.inject = { list: [{ externalId: "sim-aa-r2", name: "Whatever" }, { externalId: "sim-nope", name: "27730" }], positions: [point("sim-aa-r2", 41.5), point("sim-nope", 41.6)] };
+      const d = db(simRows());
+      const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(healthy).fetch });
+      expect(r).toMatchObject({ ok: true, trailers: 1, rejectedTrailers: { future: 0, invalid: 0, unmatched: 1 } });
+      expect(d.calls("upsert_trailer_positions")).toEqual([{ p_org: A, p_rows: [expect.objectContaining({ trailer_id: "aa-r2", external_trailer_id: "sim-aa-r2", lat: 41.5 })] }]);
+    });
+
+    it("drops a stored point whose sim id is listed but now belongs to another trailer, and keeps the rest", async () => {
+      const rows = simRows();
+      rows.trailer_positions.push(stored(A, "aa-r1", "sim-aa-r2"), stored(A, "aa-r9", "sim-aa-r9"));
+      hook.inject = { list: [{ externalId: "sim-aa-r2", name: "x" }], positions: [point("sim-aa-r2", 41.5)] };
+      const r = await runRoomSync(db(rows).client, A, { now, fetch: fakeFetch(healthy).fetch });
+      expect(r).toMatchObject({ ok: true, trailers: 1, trailersDropped: 1 });
+      expect(rows.trailer_positions).toEqual([stored(A, "aa-r9", "sim-aa-r9")]);
+    });
+  });
+});
+
 describe("runRoomSync: simulator rooms", () => {
   const SIM_TABLES = () => {
     const r = roomRows(A, "simulator");
@@ -585,6 +1040,30 @@ describe("runRoomSync: simulator rooms", () => {
     // loadSimWorld reads the active loads once; the clock step does not read them again.
     const activeReads = d.queries.filter((q) => q.table === "loads" && q.ops.some((o) => o.name === "in" && o.args[0] === "status"));
     expect(activeReads).toHaveLength(1);
+  });
+
+  it("a simulator room writes its fleet's vitals for the matched truck", async () => {
+    const d = db(SIM_TABLES());
+    const r = await runRoomSync(d.client, A, { now });
+    expect(r).toMatchObject({ ok: true, positions: 1 });
+    const calls = d.calls("upsert_truck_vitals");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].p_org).toBe(A);
+    expect(calls[0].p_rows).toEqual([expect.objectContaining({ truck_id: "aa-t1" })]);
+    expect(r.vitals).toBe(1);
+  });
+
+  it("a simulator room writes its truck's still: the simulator's vehicle, the kind of its trip (moving: its start), the marker link", async () => {
+    const d = db(SIM_TABLES());
+    const r = await runRoomSync(d.client, A, { now });
+    expect(r).toMatchObject({ ok: true, positions: 1, stills: 1, rejectedStills: { future: 0, invalid: 0, unmatched: 0, expired: 0 } });
+    expect(r.stillsSkipped).toBeUndefined();
+    const calls = d.calls("upsert_truck_camera_stills");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].p_org).toBe(A);
+    expect(calls[0].p_rows).toEqual([
+      expect.objectContaining({ truck_id: "aa-t1", external_vehicle_id: "sim-aa-t1", kind: "trip_start", url: SIM_STILL_URL, url_expires_at: "2026-11-14T16:00:00.000Z" }),
+    ]);
   });
 
   it("loads the world, never reads a token, and puts the clock on the load's driver", async () => {
@@ -703,5 +1182,149 @@ describe("runSweep", () => {
     } finally {
       for (const s of spies) s.mockRestore();
     }
+  });
+});
+
+describe("runRoomSync: camera stills (best effort)", () => {
+  const MEDIA_PATH = "/cameras/media";
+  const still = (o: Record<string, unknown> = {}) => ({
+    vehicleId: "v1",
+    input: "dashcamRoadFacing",
+    mediaType: "image",
+    triggerReason: "tripEndStill",
+    startTime: "2026-11-14T14:30:00Z",
+    urlInfo: { url: "https://example.invalid/still/1.jpg", urlExpiryTime: "2026-11-15T02:30:00Z" },
+    ...o,
+  });
+  const media = (items: unknown[]) => json({ data: { media: items }, pagination: { endCursor: "", hasNextPage: false } });
+  const MEDIA = () => media([still(), still({ vehicleId: "unknown-vehicle" })]);
+  const route = (mediaReply: () => Response = MEDIA): Route => (path, token) => (path === MEDIA_PATH ? mediaReply() : healthy(path, token));
+  const methods = () => hook.calls.map((c) => c.method);
+
+  it("writes the linked truck's still after the trailer step and before finish; the link never leaves the call", async () => {
+    const d = db(roomRows(A, "samsara"));
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(route()).fetch });
+    expect(r).toMatchObject({ ok: true, positions: 1, clocks: 1, stills: 1, rejectedStills: { future: 0, invalid: 0, unmatched: 0, expired: 0 } });
+    expect(r.stillsSkipped).toBeUndefined();
+    expect(d.calls("upsert_truck_camera_stills")).toEqual([
+      {
+        p_org: A,
+        p_rows: [
+          { truck_id: "aa-t1", external_vehicle_id: "v1", kind: "trip_end", taken_at: "2026-11-14T14:30:00.000Z", url: "https://example.invalid/still/1.jpg", url_expires_at: "2026-11-15T02:30:00.000Z" },
+        ],
+      },
+    ]);
+    expect(JSON.stringify(r)).not.toContain("example.invalid");
+    expect(d.rpcs.map((c) => c.fn).slice(-3)).toEqual(["upsert_driver_hos", "upsert_truck_camera_stills", "finish_telematics_sync"]);
+  });
+
+  it("asks only for the linked trucks' vehicle ids, with the run's deadline", async () => {
+    const deadline = deadlineIn(60_000);
+    const f = fakeFetch(route());
+    await runRoomSync(db(roomRows(A, "samsara")).client, A, { now, fetch: f.fetch, deadline });
+    const call = hook.calls.find((c) => c.method === "getCameraStills")!.opts as { vehicleIds: string[]; deadline: Deadline };
+    expect(call.vehicleIds).toEqual(["v1"]);
+    expect(call.deadline).toBe(deadline);
+    const media = f.seen.find((s) => s.url.includes(MEDIA_PATH))!;
+    expect(new URL(media.url).searchParams.get("vehicleIds")).toBe("v1");
+  });
+
+  it("makes no call and writes nothing when no vehicle is linked", async () => {
+    const tables = roomRows(A, "samsara");
+    tables.trucks.length = 0;
+    const d = db(tables);
+    const f = fakeFetch(route());
+    const r = await runRoomSync(d.client, A, { now, fetch: f.fetch });
+    expect(r).toMatchObject({ ok: true, stills: 0 });
+    expect(r.stillsSkipped).toBeUndefined();
+    expect(f.seen.some((s) => s.url.includes(MEDIA_PATH))).toBe(false);
+    expect(d.calls("upsert_truck_camera_stills")).toEqual([]);
+  });
+
+  it("makes no still call when the deadline leaves under 3 seconds", async () => {
+    let t = 0;
+    const deadline = deadlineIn(10_000, () => t);
+    const d = db(roomRows(A, "samsara"));
+    const f = fakeFetch((path, token) => {
+      if (path === "/fleet/hos/clocks") t = 8_000;
+      return route()(path, token);
+    });
+    const r = await runRoomSync(d.client, A, { now, fetch: f.fetch, deadline });
+    expect(r).toMatchObject({ ok: true, stills: 0, stillsSkipped: "budget" });
+    expect(methods()).not.toContain("getCameraStills");
+    expect(finishOf(d, A)[0]).toMatchObject({ p_ok: true });
+  });
+
+  it("the real empty answer (media: null) is no stills and no error", async () => {
+    const empty = () => json({ data: { media: null }, pagination: { hasNextPage: false, endCursor: "" } });
+    const d = db(roomRows(A, "samsara"));
+    const f = fakeFetch(route(empty));
+    const r = await runRoomSync(d.client, A, { now, fetch: f.fetch });
+    // The media call was made and answered: the empty result is Samsara's, not a skipped step.
+    expect(f.seen.filter((s) => s.url.includes(MEDIA_PATH))).toHaveLength(1);
+    expect(r).toMatchObject({ ok: true, stills: 0 });
+    expect(r.stillsSkipped).toBeUndefined();
+    expect(d.calls("upsert_truck_camera_stills")).toEqual([]);
+  });
+
+  it("counts rejected stills (an expired link) and writes nothing for them", async () => {
+    const d = db(roomRows(A, "samsara"));
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(route(() => media([still({ urlInfo: { url: "https://example.invalid/old.jpg", urlExpiryTime: "2026-11-14T14:59:00Z" } })]))).fetch });
+    expect(r).toMatchObject({ ok: true, stills: 0, rejectedStills: { expired: 1 } });
+    expect(d.calls("upsert_truck_camera_stills")).toEqual([]);
+  });
+
+  const scope = { message: "Token requires Cameras read permissions to call this endpoint" };
+  it.each([
+    [401, "licence", scope],
+    [401, "auth", { message: "invalid" }],
+    [429, "rate_limited", {}],
+    [500, "unavailable", {}],
+  ])("a failing media call (%i) leaves ok, the other counts and the cursor, and only a code (%s)", async (status, code, body) => {
+    const d = db(roomRows(A, "samsara", { cursor: "stored" }));
+    const fail = () => json({ ...body, detail: `secret provider text ${TOKEN[A]}` }, status, status === 429 ? { "retry-after": "30" } : {});
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(route(fail)).fetch });
+    expect(r).toMatchObject({ ok: true, positions: 1, clocks: 1, trailers: 0, stills: 0, stillsSkipped: code });
+    expect(r.code).toBeUndefined();
+    expect(d.calls("upsert_truck_camera_stills")).toEqual([]);
+    expect(finishOf(d, A)).toEqual([
+      expect.objectContaining({ p_ok: true, p_code: null, p_error: null, p_cursor: "cur-1", p_retry_after_sec: null, p_capabilities: { vehicles: 1, gps: "available", hos: "available" } }),
+    ]);
+    expect(JSON.stringify(r)).not.toContain("secret provider text");
+  });
+
+  it("a read cut short is skipped as budget; a thrown non-provider error is a code, not its text", async () => {
+    const more = () => json({ data: { media: [] }, pagination: { endCursor: "m1", hasNextPage: true } });
+    expect(await runRoomSync(db(roomRows(A, "samsara")).client, A, { now, fetch: fakeFetch(route(more)).fetch })).toMatchObject({ ok: true, stills: 0, stillsSkipped: "budget" });
+    hook.throwIn = { method: "getCameraStills", error: new TypeError(`boom with Bearer ${TOKEN[A]}`) };
+    const r = await runRoomSync(db(roomRows(A, "samsara")).client, A, { now, fetch: fakeFetch(route()).fetch });
+    expect(r).toMatchObject({ ok: true, positions: 1, stillsSkipped: "internal" });
+    expect(JSON.stringify(r)).not.toContain(TOKEN[A]);
+  });
+
+  it("a database error on the still write does not fail the run", async () => {
+    const d = db(roomRows(A, "samsara"), (fn) => (fn === "upsert_truck_camera_stills" ? { data: null, error: { code: "22023", message: "bad still row" } } : undefined));
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(route()).fetch });
+    expect(r).toMatchObject({ ok: true, positions: 1, stills: 0, stillsSkipped: "internal" });
+    expect(JSON.stringify(r)).not.toContain("bad still row");
+    expect(finishOf(d, A)[0]).toMatchObject({ p_ok: true, p_cursor: "cur-1" });
+  });
+
+  it("a driver without getCameraStills skips the step quietly", async () => {
+    hook.noStills = true;
+    const d = db(roomRows(A, "samsara"));
+    const f = fakeFetch(route());
+    const r = await runRoomSync(d.client, A, { now, fetch: f.fetch });
+    expect(r).toMatchObject({ ok: true, stills: 0 });
+    expect(r.stillsSkipped).toBeUndefined();
+    expect(f.seen.some((s) => s.url.includes(MEDIA_PATH))).toBe(false);
+  });
+
+  it("a simulator room whose truck has no position writes no still, quietly", async () => {
+    const d = db(roomRows(A, "simulator"));
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(healthy).fetch });
+    expect(r).toMatchObject({ ok: true, positions: 0, stills: 0 });
+    expect(r.stillsSkipped).toBeUndefined();
+    expect(d.calls("upsert_truck_camera_stills")).toEqual([]);
   });
 });

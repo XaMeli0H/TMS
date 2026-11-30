@@ -13,6 +13,7 @@
   --pill-bg:#fee2e2;--pill-fg:#991b1b;
   --btn-bg:#18181b;--btn-fg:#fff;
   --d-ok:#16a34a;--d-warn:#d97706;--d-bad:#dc2626;--d-blue:#2563eb;--d-teal:#0d9488;--d-idle:#a1a1aa;
+  --zone-yard:#2563eb;--zone-shop:#0d9488;--zone-restricted:#dc2626;
   --map-bg:#f1f2f5;--map-land:#fff;--map-line:#d9dce3;--map-grid:#eceef2;--route:#d97706;
   --tile:var(--panel);--tile-line:var(--line); /* hours-of-service tiles (mockup .hos div) */
   --shadow:0 1px 2px rgba(0,0,0,.06),0 4px 14px rgba(0,0,0,.06);
@@ -26,6 +27,7 @@
   --pill-bg:#3b1518;--pill-fg:#fca5a5;
   --btn-bg:#5eead4;--btn-fg:#062b27;
   --d-ok:#5eead4;--d-warn:#fbbf24;--d-bad:#f87171;--d-blue:#60a5fa;--d-teal:#2dd4bf;--d-idle:#6b7280;
+  --zone-yard:#60a5fa;--zone-shop:#2dd4bf;--zone-restricted:#f87171;
   --map-bg:#0b0d10;--map-land:#14181e;--map-line:#272d36;--map-grid:#1f242c;--route:#fbbf24;
   --tile:var(--raised);--tile-line:transparent;
   --shadow:none;
@@ -40,6 +42,7 @@
     --pill-bg:#3b1518;--pill-fg:#fca5a5;
     --btn-bg:#5eead4;--btn-fg:#062b27;
     --d-ok:#5eead4;--d-warn:#fbbf24;--d-bad:#f87171;--d-blue:#60a5fa;--d-teal:#2dd4bf;--d-idle:#6b7280;
+    --zone-yard:#60a5fa;--zone-shop:#2dd4bf;--zone-restricted:#f87171;
     --map-bg:#0b0d10;--map-land:#14181e;--map-line:#272d36;--map-grid:#1f242c;--route:#fbbf24;
     --tile:var(--raised);--tile-line:transparent;
     --shadow:none;
@@ -71,6 +74,9 @@
   --color-d-bad: var(--d-bad);
   --color-d-blue: var(--d-blue);
   --color-d-teal: var(--d-teal);
+  --color-zone-yard: var(--zone-yard);
+  --color-zone-shop: var(--zone-shop);
+  --color-zone-restricted: var(--zone-restricted);
   --color-d-idle: var(--d-idle);
   --color-map-bg: var(--map-bg);
   --color-map-land: var(--map-land);

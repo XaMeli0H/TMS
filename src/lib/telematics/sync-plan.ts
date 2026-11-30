@@ -17,6 +17,17 @@
 //                                                  other format characters (\p{Cf}) removed, lone surrogates → U+FFFD,
 //                                                  trimmed, cut to 200 characters; blank → null
 //     several fixes of one truck                 → the latest locatedAt (ties: the later one)
+//   trailer positions (trailer_positions, upsert_trailer_positions): the rules of positions, minus odometer
+//
+//   camera stills (truck_camera_stills, upsert_truck_camera_stills)
+//     unmatched vehicle                          → row dropped, rejected.unmatched
+//     takenAt unreadable, zoneless or before 2000 → row dropped, rejected.invalid; > now + 4 min → rejected.future
+//     link neither https:// (printable ASCII, no spaces or control characters) nor exactly sim:camera-still, or longer than 4096 → rejected.invalid
+//     urlExpiresAt unreadable, or not after takenAt, or more than 31 days ahead → rejected.invalid
+//     urlExpiresAt <= now (the link is dead)     → row dropped, rejected.expired
+//     vehicle id longer than 64 or unprintable   → row dropped, rejected.invalid
+//     several stills of one truck                → the latest takenAt (ties: the later one)
+//
 //   clocks (driver_hos)
 //     no driver (by id, or vehicle → truck → its driver) → dropped, unmatched
 //     two clocks on one driver                   → one naming him and the rest inferred from a
@@ -26,12 +37,24 @@
 //     duty status outside the list               → "unknown"
 //     minutes                                    → floored; negative → 0; > 20 160 or not finite → null
 //
+//   vitals (truck_positions: fuel and engine, upsert_truck_vitals)
+//     unmatched vehicle                          → row dropped, rejected.unmatched
+//     fuel not finite or outside 0..100          → fuel part dropped, rejected.invalid; else rounded to a whole percent
+//     a part's time unreadable, zoneless or before 2000 → that part dropped, rejected.invalid
+//     a part's time > now + 4 min                → that part dropped, rejected.future
+//     vehicle id longer than 64 or unprintable   → row dropped, rejected.invalid
+//     several entries of one truck               → the latest of each part (ties: the later entry)
+//     no part left                               → row dropped (its parts are already counted)
+//
 // Timestamps leave as `toISOString()`: a `T`, a `Z` and 3 fractional digits.
 
 import { errorMessage } from "@/lib/errors/messages";
 import type { TruckMatch } from "./match";
+import type { TrailerMatch } from "./trailer-match";
 import { FUTURE_TOLERANCE_MS, normalizeHeading } from "./units";
-import type { DutyStatus, TelematicsErrorCode, TelematicsHosClock, TelematicsPosition } from "./types";
+import { SIM_STILL_URL } from "./types";
+import type { DutyStatus, EngineState, TelematicsCameraStill, TelematicsErrorCode, TelematicsHosClock, TelematicsPosition, TelematicsTrailerPosition, TelematicsVitals } from "./types";
+import type { TrailerPositionInput, TruckCameraStillInput, TruckVitalsInput } from "@/types/database";
 
 /** A fix further ahead of now than this is a clock fault: 4 minutes, shared with the driver (the database refuses 5). */
 export { FUTURE_TOLERANCE_MS };
@@ -82,11 +105,31 @@ export interface PositionRejects {
   unmatched: number;
 }
 
+/** The counts of trailer fixes dropped; same reasons as for trucks. */
+export type TrailerPositionRejects = PositionRejects;
+
+export interface StillRejects {
+  future: number;
+  invalid: number;
+  unmatched: number;
+  /** The link had already expired. */
+  expired: number;
+}
+
 export interface ClockRejects {
   future: number;
   invalid: number;
   unmatched: number;
   ambiguous: number;
+}
+
+const ENGINE_STATES: ReadonlySet<EngineState> = new Set<EngineState>(["off", "on", "idle"]);
+
+/** The counts of vitals dropped; a part is counted, not its row. */
+export interface VitalRejects {
+  future: number;
+  invalid: number;
+  unmatched: number;
 }
 
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -195,6 +238,194 @@ export function positionRows(
     if (!prev || at >= prev.at) latest.set(truckId, { at, row });
   }
   return { rows: [...latest.values()].map((v) => v.row), rejected };
+}
+
+/** Trailer fixes to rows of upsert_trailer_positions; the rules of positionRows (several fixes of one trailer: the latest, ties the later one). */
+export function trailerPositionRows(
+  read: readonly TelematicsTrailerPosition[],
+  matched: readonly TrailerMatch[],
+  now: Date,
+): { rows: TrailerPositionInput[]; rejected: TrailerPositionRejects } {
+  const trailerOf = new Map(matched.map((m) => [m.externalId, m.trailerId]));
+  const rejected: TrailerPositionRejects = { future: 0, invalid: 0, unmatched: 0 };
+  const latest = new Map<string, { at: number; row: TrailerPositionInput }>();
+  const limit = now.getTime() + FUTURE_TOLERANCE_MS;
+
+  for (const p of read) {
+    const trailerId = trailerOf.get(p.externalId);
+    if (trailerId === undefined) {
+      rejected.unmatched++;
+      continue;
+    }
+    const at = instant(p.locatedAt);
+    const external = externalId(p.externalId);
+    const { lat, lng } = p;
+    if (
+      at === null ||
+      external === null ||
+      !finite(lat) ||
+      !finite(lng) ||
+      Math.abs(lat) > 90 ||
+      Math.abs(lng) > 180 ||
+      (lat === 0 && lng === 0)
+    ) {
+      rejected.invalid++;
+      continue;
+    }
+    if (!(at <= limit)) {
+      rejected.future++;
+      continue;
+    }
+    const row: TrailerPositionInput = {
+      trailer_id: trailerId,
+      lat: round(lat, 6),
+      lng: round(lng, 6),
+      heading_deg: normalizeHeading(p.headingDeg),
+      speed_mph: speed(p.speedMph),
+      located_at: new Date(at).toISOString(),
+      location_label: label(p.label),
+      external_trailer_id: external,
+    };
+    const prev = latest.get(trailerId);
+    if (!prev || at >= prev.at) latest.set(trailerId, { at, row });
+  }
+  return { rows: [...latest.values()].map((v) => v.row), rejected };
+}
+
+/** The stored link is https or the simulator's marker (SIM_STILL_URL); the database refuses anything else (and a link over 4096 characters). */
+const MAX_STILL_LINK = 4096;
+const STILL_LINK = /^https:\/\/[\x21-\x7e]+$/;
+const MAX_STILL_AHEAD_MS = 31 * 86_400_000;
+
+/**
+ * Camera stills to rows of upsert_truck_camera_stills. Several stills of one
+ * truck: the latest takenAt stays (ties: the later one). A dead link, a
+ * future time and a link of another shape never reach the database.
+ */
+export function stillRows(
+  read: readonly TelematicsCameraStill[],
+  matched: readonly TruckMatch[],
+  now: Date,
+): { rows: TruckCameraStillInput[]; rejected: StillRejects } {
+  const truckOf = new Map(matched.map((m) => [m.externalId, m.truckId]));
+  const rejected: StillRejects = { future: 0, invalid: 0, unmatched: 0, expired: 0 };
+  const latest = new Map<string, { at: number; row: TruckCameraStillInput }>();
+  const nowMs = now.getTime();
+  const limit = nowMs + FUTURE_TOLERANCE_MS;
+
+  for (const s of read) {
+    const truckId = truckOf.get(s.externalId);
+    if (truckId === undefined) {
+      rejected.unmatched++;
+      continue;
+    }
+    const at = instant(s.takenAt);
+    const expires = instant(s.urlExpiresAt);
+    const external = externalId(s.externalId);
+    const linkOk = typeof s.url === "string" && s.url.length <= MAX_STILL_LINK && (s.url === SIM_STILL_URL || STILL_LINK.test(s.url));
+    if (
+      at === null ||
+      expires === null ||
+      external === null ||
+      !linkOk ||
+      (s.kind !== "trip_start" && s.kind !== "trip_end") ||
+      expires <= at ||
+      expires > nowMs + MAX_STILL_AHEAD_MS
+    ) {
+      rejected.invalid++;
+      continue;
+    }
+    if (!(at <= limit)) {
+      rejected.future++;
+      continue;
+    }
+    if (expires <= nowMs) {
+      rejected.expired++;
+      continue;
+    }
+    const row: TruckCameraStillInput = {
+      truck_id: truckId,
+      external_vehicle_id: external,
+      kind: s.kind,
+      taken_at: new Date(at).toISOString(),
+      url: s.url,
+      url_expires_at: new Date(expires).toISOString(),
+    };
+    const prev = latest.get(truckId);
+    if (!prev || at >= prev.at) latest.set(truckId, { at, row });
+  }
+  return { rows: [...latest.values()].map((v) => v.row), rejected };
+}
+
+/**
+ * Fuel and engine readings to rows of upsert_truck_vitals. Each part is judged
+ * alone (a bad fuel value does not cost the engine part); of several entries
+ * for one truck the latest of each part stays.
+ */
+export function vitalRows(
+  vitals: readonly TelematicsVitals[],
+  matched: readonly TruckMatch[],
+  now: Date,
+): { rows: TruckVitalsInput[]; rejected: VitalRejects } {
+  const truckOf = new Map(matched.map((m) => [m.externalId, m.truckId]));
+  const rejected: VitalRejects = { future: 0, invalid: 0, unmatched: 0 };
+  const limit = now.getTime() + FUTURE_TOLERANCE_MS;
+  type Parts = { fuel: { at: number; percent: number } | null; engine: { at: number; state: EngineState } | null };
+  const byTruck = new Map<string, Parts>();
+
+  /** The part's time when it may be written, else null with the reason counted. */
+  const timeOk = (v: unknown): number | null => {
+    const at = instant(v);
+    if (at === null) {
+      rejected.invalid++;
+      return null;
+    }
+    if (!(at <= limit)) {
+      rejected.future++;
+      return null;
+    }
+    return at;
+  };
+
+  for (const v of vitals) {
+    const truckId = truckOf.get(v.externalId);
+    if (truckId === undefined) {
+      rejected.unmatched++;
+      continue;
+    }
+    if (externalId(v.externalId) === null) {
+      rejected.invalid++;
+      continue;
+    }
+    const parts = byTruck.get(truckId) ?? { fuel: null, engine: null };
+    if (v.fuel) {
+      const percent = v.fuel.percent;
+      if (!finite(percent) || percent < 0 || percent > 100) rejected.invalid++;
+      else {
+        const at = timeOk(v.fuel.at);
+        if (at !== null && (!parts.fuel || at >= parts.fuel.at)) parts.fuel = { at, percent: Math.round(percent) };
+      }
+    }
+    if (v.engine) {
+      if (!ENGINE_STATES.has(v.engine.state)) rejected.invalid++;
+      else {
+        const at = timeOk(v.engine.at);
+        if (at !== null && (!parts.engine || at >= parts.engine.at)) parts.engine = { at, state: v.engine.state };
+      }
+    }
+    byTruck.set(truckId, parts);
+  }
+
+  const rows: TruckVitalsInput[] = [];
+  for (const [truckId, p] of byTruck) {
+    if (!p.fuel && !p.engine) continue;
+    rows.push({
+      truck_id: truckId,
+      ...(p.fuel ? { fuel_percent: p.fuel.percent, fuel_at: new Date(p.fuel.at).toISOString() } : {}),
+      ...(p.engine ? { engine_state: p.engine.state, engine_at: new Date(p.engine.at).toISOString() } : {}),
+    });
+  }
+  return { rows, rejected };
 }
 
 /**

@@ -2,7 +2,7 @@
 // same form validation as the screens, and its equipment history is one the
 // database and the screens can live with: no unit or driver holds two things
 // at once, nothing ends in the future, nobody terminated holds equipment.
-import { DEMO_MASTER_DATA, OTHER_ROOM_MASTER_DATA, addDays, assignmentPeriods, formFields, type SeedMasterData } from "../../../scripts/seed-data/master-data";
+import { DEMO_MASTER_DATA, OTHER_ROOM_MASTER_DATA, addDays, assignmentPeriods, fleetOptionKey, formFields, unitFormFields, type SeedMasterData } from "../../../scripts/seed-data/master-data";
 import { parseCustomerForm } from "@/lib/customers/form";
 import { parseDriverForm } from "@/lib/drivers/form";
 import { expiryTone } from "@/lib/masterdata/expiry";
@@ -23,9 +23,23 @@ const SOME_ID = "00000000-0000-4000-8000-000000000001";
 
 describe("demo master data", () => {
   it("has the planned number of rows", () => {
-    expect([d.trucks.length, d.trailers.length, d.teams.length, d.drivers.length, d.customers.length, d.places.length]).toEqual([14, 16, 2, 13, 12, 25]);
+    expect([d.trucks.length, d.trailers.length, d.teams.length, d.drivers.length, d.customers.length, d.places.length]).toEqual([14, 16, 2, 13, 12, 28]);
     expect(OTHER_ROOM_MASTER_DATA.trucks.map((t) => t.unit_number)).toEqual(["1041", "1042"]);
     expect(OTHER_ROOM_MASTER_DATA.drivers).toHaveLength(1);
+  });
+
+  it("has zones and home yards for the zones feature", () => {
+    const kind = (name: string) => d.places.find((p) => p.name === name)?.zone_kind;
+    expect(kind("Demo Carrier Yard")).toBe("yard");
+    expect(kind("Demo Carrier Yard FL")).toBe("yard");
+    expect(d.places.filter((p) => p.zone_kind === "restricted")).toHaveLength(1);
+    expect(d.places.filter((p) => p.zone_kind === "shop")).toHaveLength(1);
+    for (const t of d.trailers) if (t.home_yard) expect(kind(t.home_yard), t.home_yard).toBe("yard");
+    expect(d.trailers.filter((t) => t.home_yard === "Demo Carrier Yard")).toHaveLength(4);
+    expect(d.trailers.filter((t) => t.home_yard === "Demo Carrier Yard FL")).toHaveLength(3);
+    // The home yard is not a form field: the unit's form strings leave it out.
+    const t = d.trailers.find((x) => x.home_yard)!;
+    expect(unitFormFields(t, today, {})).not.toHaveProperty("home_yard");
   });
 
   it.each(ROOMS)("passes the same form validation as the screens (%s room)", (_room, data) => {
@@ -33,8 +47,12 @@ describe("demo master data", () => {
     const check = (what: string, r: { ok: boolean; fieldErrors?: Record<string, string> }) => {
       if (!r.ok) failures.push(`${what}: ${JSON.stringify(r.fieldErrors)}`);
     };
-    for (const t of data.trucks) check(`truck ${t.unit_number}`, parseTruckForm(formFields(t, today), today));
-    for (const t of data.trailers) check(`trailer ${t.unit_number}`, parseTrailerForm(formFields(t, today), today));
+    // The room's own names (0032) as the seed resolves them, and without them (the preset when one was archived).
+    const own = Object.fromEntries((data.fleetOptions ?? []).map((o) => [fleetOptionKey(o.kind, o.label), SOME_ID]));
+    for (const ids of [own, {}]) {
+      for (const t of data.trucks) check(`truck ${t.unit_number}`, parseTruckForm(unitFormFields(t, today, ids), today));
+      for (const t of data.trailers) check(`trailer ${t.unit_number}`, parseTrailerForm(unitFormFields(t, today, ids), today));
+    }
     for (const t of data.teams) check(`team ${t.name}`, parseTeamForm({ name: t.name, manager_member_id: t.managerEmail ? SOME_ID : "" }));
     for (const x of data.drivers) {
       check(`driver ${x.fields.driver_number}`, parseDriverForm({ ...formFields(x.fields, today), team_id: x.team ? SOME_ID : "", fleet_manager_member_id: x.fleetManagerEmail ? SOME_ID : "" }, today));
@@ -140,10 +158,10 @@ describe("demo master data", () => {
   });
 
   it("has one expired and two soon-expiring truck inspections", () => {
-    const tones = d.trucks.map((t) => expiryTone(formFields(t, today).annual_inspection_expires_on || null, today));
+    const tones = d.trucks.map((t) => expiryTone(unitFormFields(t, today, {}).annual_inspection_expires_on || null, today));
     expect(tones.filter((x) => x === "bad")).toHaveLength(1);
     expect(tones.filter((x) => x === "warn")).toHaveLength(2);
-    expect(expiryTone(formFields(d.trucks.find((t) => t.unit_number === "1031")!, today).annual_inspection_expires_on, today)).toBe("bad");
+    expect(expiryTone(unitFormFields(d.trucks.find((t) => t.unit_number === "1031")!, today, {}).annual_inspection_expires_on, today)).toBe("bad");
   });
 
   it("has two expired CDLs (suspended D-111; active D-116, company rules) and one medical card that expires within 30 days", () => {
@@ -162,11 +180,35 @@ describe("demo master data", () => {
     expect(count(d.customers)).toEqual({ active: 9, prospect: 1, inactive: 1, do_not_use: 1 });
   });
 
-  it("has 14 dry vans of 53 ft, one reefer and one flatbed", () => {
-    const kinds = d.trailers.map((t) => `${t.equipment_type} ${t.length_ft}`);
+  it("0032: the demo room's own names are used, a truck has no expiration date, an ELD and a toll device", () => {
+    const labels = (d.fleetOptions ?? []).map((o) => o.label);
+    const used = [...d.trucks, ...d.trailers].flatMap((u) => Object.values(u.own ?? {}));
+    expect(new Set(used)).toEqual(new Set(labels));
+    const ids = Object.fromEntries((d.fleetOptions ?? []).map((o) => [fleetOptionKey(o.kind, o.label), SOME_ID]));
+    // A name is matched with its kind: an ownership name never fills the type picker.
+    expect(unitFormFields({ unit_number: "X1", status: "active", equipment_type: "dry_van", own: { equipment_type: "Lease to own" } }, today, ids).equipment_type).toBe("dry_van");
+    const t1043 = parseTruckForm(unitFormFields(d.trucks.find((t) => t.unit_number === "1043")!, today, ids), today);
+    expect(t1043).toMatchObject({ ok: true, value: { ownership: "custom", ownership_option_id: SOME_ID } });
+    expect(parseTrailerForm(unitFormFields(d.trailers.find((t) => t.unit_number === "27736")!, today, ids), today)).toMatchObject({ ok: true, value: { equipment_type: "custom" } });
+    expect(parseTruckForm(unitFormFields(d.trucks.find((t) => t.unit_number === "1038")!, today, ids), today)).toMatchObject({
+      ok: true,
+      value: { registration_no_expiry: true, registration_expires_on: null, eld_mac_address: "02:54:4D:53:10:38", toll_device_number: "TMS-0001038" },
+    });
+  });
+
+  it("has 14 dry vans of 53 ft, one reefer and one Conestoga of 48 ft (the room's own type; a flatbed only if it was archived)", () => {
+    // As seeded: the own name wins over the row's preset (unitFormFields with the room's ids).
+    const ids = Object.fromEntries((d.fleetOptions ?? []).map((o) => [fleetOptionKey(o.kind, o.label), SOME_ID]));
+    const kinds = d.trailers.map((t) => {
+      const r = parseTrailerForm(unitFormFields(t, today, ids), today);
+      if (!r.ok) throw new Error(t.unit_number);
+      return r.value.equipment_type === "custom" ? `${t.own?.equipment_type} ${r.value.length_ft}` : `${r.value.equipment_type} ${r.value.length_ft}`;
+    });
     expect(kinds.filter((k) => k === "dry_van 53")).toHaveLength(14);
     expect(kinds.filter((k) => k.startsWith("reefer"))).toHaveLength(1);
-    expect(kinds.filter((k) => k.startsWith("flatbed"))).toHaveLength(1);
+    expect(kinds.filter((k) => k === "Conestoga 48")).toHaveLength(1);
+    expect(kinds.filter((k) => k.startsWith("flatbed"))).toHaveLength(0);
+    expect(d.trailers.find((t) => t.unit_number === "27736")).toMatchObject({ equipment_type: "flatbed", own: { equipment_type: "Conestoga" } });
   });
 
   it("uses invented street names and an unmistakably fictional do-not-use customer", () => {

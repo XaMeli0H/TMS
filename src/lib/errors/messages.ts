@@ -88,6 +88,7 @@ const MESSAGES: Record<string, string> = {
   restore_duplicate_mc: "Another active customer already uses this MC number. Change or archive it first, then restore.",
   // ── end Phase 1 Task 5 ──
   // ── Phase 1 Task 6: places ──
+  zone_needs_coordinates: "A zone needs coordinates.",
   coordinates_incomplete: "Enter both latitude and longitude, or neither.",
   geocoder_off: "Address lookup is off. Enter coordinates by hand.",
   geocode_no_match: "No match for this address.",
@@ -176,6 +177,13 @@ const MESSAGES: Record<string, string> = {
   telematics_trucks_disabled_view: "The connection is turned off.",
   telematics_trucks_rate_limited: "Could not load the vehicle list. Samsara is limiting requests. Try again in a minute.",
   telematics_trucks_provider_error: "Could not load the vehicle list. Samsara returned an error.",
+  // Final review C/D: the Trailers section's own sentences, the Trucks set for the trailer list.
+  telematics_trailers_internal: "Could not load the trailer list. Reload the page to try again.",
+  telematics_trailers_unavailable: "Could not load the trailer list. Samsara is not answering.",
+  telematics_trailers_disabled: "Turn the connection on to load the trailer list.",
+  telematics_trailers_disabled_view: "The connection is turned off.",
+  telematics_trailers_rate_limited: "Could not load the trailer list. Samsara is limiting requests. Try again in a minute.",
+  telematics_trailers_provider_error: "Could not load the trailer list. Samsara returned an error.",
   telematics_disabled: "Turn on the connection and save it first.",
   telematics_not_configured: "Save the connection first.",
   telematics_stale_claim: "The settings changed while this sync ran, so its result was not kept. Sync again.",
@@ -358,6 +366,25 @@ const MESSAGES: Record<string, string> = {
   item_date_out_of_window: "Enter a date from a year before the settlement's week to 31 days after it.",
   expense_date_too_old: "The date can't be more than 5 years ago.",
   // ── end Money fixes ──
+  // ── Fleet feedback (migration 0032) ──
+  invalid_mac: "Enter 12 hex digits, like 00:1A:2B:3C:4D:5E.",
+  invalid_toll_device: "Use letters, digits and dashes, up to 30.",
+  registration_no_expiry_date: "Clear the date, or untick No expiration date.",
+  eld_mac_taken: "Another truck has this ELD MAC address.",
+  toll_device_taken: "Another truck has this toll device.",
+  restore_duplicate_eld_mac: "Another active truck already uses this ELD MAC address. Change or archive it first, then restore.",
+  restore_duplicate_toll_device: "Another active truck already uses this toll device. Change or archive it first, then restore.",
+  // Raised by guard_unit_fleet_options when the picked name changed meanwhile.
+  fleet_option_archived: "This name was archived. Choose another one.",
+  fleet_option_wrong_kind: "Choose one of the listed options.",
+  fleet_option_builtin: "This name is already built in.",
+  fleet_option_taken: "This list already has this name.",
+  fleet_option_restore_duplicate: "An active name in this list is the same. Rename or archive it first, then restore.",
+  // ── end Fleet feedback ──
+  // ── Zones (migration 0041) ──
+  // A trailer's home yard that is not a live yard of the room (saveTrailer).
+  home_yard_invalid: "Choose a yard from the list.",
+  // ── end Zones ──
 };
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;

@@ -319,3 +319,33 @@ describe("archiving crew that is on an active load", () => {
     vi.mocked(console.error).mockRestore();
   });
 });
+
+// ── Zones (0041): the home yard trigger's refusal ──
+describe("a trailer's home yard refused by the database (0041)", () => {
+  const YARD = "00000000-0000-4000-8000-0000000000a1";
+  const refused = { code: "23514", message: "home_yard_invalid" };
+
+  it("a yard archived or changed after the action's check is told under the field, on insert and update", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const upd = stubClient((q) => (q.op === "select" ? { data: ROW, error: null } : { data: null, error: refused }));
+    expect(await updateRecord(ctx(upd.supabase), TRAILERS_TABLE, ID, ROW.updated_at, { home_place_id: YARD })).toEqual({
+      ok: false,
+      state: { fieldErrors: { home_place_id: "home_yard_invalid" } },
+    });
+    const ins = stubClient(() => ({ data: null, error: refused }));
+    expect(await insertRecord(ctx(ins.supabase), TRAILERS_TABLE, { unit_number: "27735", home_place_id: YARD })).toEqual({
+      ok: false,
+      state: { fieldErrors: { home_place_id: "home_yard_invalid" } },
+    });
+    // Another check violation stays the form's invalid_input; the same text with another SQLSTATE is not the trigger's refusal.
+    for (const error of [
+      { code: "23514", message: 'new row for relation "trailers" violates check constraint "trailers_length_ft_check"' },
+      { code: "P0001", message: "home_yard_invalid" },
+    ]) {
+      const other = stubClient(() => ({ data: null, error }));
+      expect(await insertRecord(ctx(other.supabase), TRAILERS_TABLE, { unit_number: "27735" }), error.code).toEqual({ ok: false, state: { error: error.code === "23514" ? "invalid_input" : "save_failed" } });
+    }
+    expect(audit).not.toHaveBeenCalled();
+    vi.mocked(console.error).mockRestore();
+  });
+});

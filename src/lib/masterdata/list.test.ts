@@ -1,5 +1,5 @@
 import { parseGridState } from "@/lib/grid/url-state";
-import { TRUCK_FILTERS, TRUCK_LIST } from "@/lib/trucks/list";
+import { macSearchTexts, TRUCK_FILTERS, TRUCK_LIST, truckFilters } from "@/lib/trucks/list";
 import { clampPage, exportHref, gridSchemaFor, planList, sanitizeSearch, statusTabs, type ListSpec } from "./list";
 
 const UUID = "00000000-0000-4000-8000-000000000001";
@@ -16,13 +16,42 @@ describe("list plans (also the CSV export of a filtered list)", () => {
       eq: [["status", "needs_repair"]],
       in: [["ownership", ["owned"]]],
       isNull: [],
-      or: 'unit_number.ilike."%10,4)%",vin.ilike."%10,4)%",plate_number.ilike."%10,4)%",make.ilike."%10,4)%",model.ilike."%10,4)%",vendor.ilike."%10,4)%"',
+      or: 'unit_number.ilike."%10,4)%",vin.ilike."%10,4)%",plate_number.ilike."%10,4)%",make.ilike."%10,4)%",model.ilike."%10,4)%",vendor.ilike."%10,4)%",eld_mac_address.ilike."%10,4)%",toll_device_number.ilike."%10,4)%"',
+      anyOf: [],
       range: [],
       order: [
         { column: "unit_number", ascending: false },
         { column: "id", ascending: true },
       ],
     });
+  });
+
+  it("0032: an ownership filter of presets and the room's own names matches either", () => {
+    const own = "00000000-0000-4000-8000-0000000000aa";
+    const filters = truckFilters([{ id: own, label: "Lease to own", archived: false }]);
+    const s2 = gridSchemaFor(TRUCK_LIST, filters);
+    expect(planList(TRUCK_LIST, parseGridState({ "f.ownership": own }, s2))).toMatchObject({ in: [["ownership_option_id", [own]]], anyOf: [] });
+    expect(planList(TRUCK_LIST, parseGridState({ "f.ownership": "owned" }, s2))).toMatchObject({ in: [["ownership", ["owned"]]], anyOf: [] });
+    expect(planList(TRUCK_LIST, parseGridState({ "f.ownership": `owned,${own}` }, s2))).toMatchObject({
+      in: [],
+      anyOf: [`ownership.in.(owned),ownership_option_id.in.(${own})`],
+    });
+    // A name the room does not have is dropped by the grid parser.
+    expect(planList(TRUCK_LIST, parseGridState({ "f.ownership": UUID }, s2)).in).toEqual([]);
+    expect(filters[0].type === "enum" && filters[0].options.map((o) => o.label)).toEqual(["Owned", "Financed", "Operating lease", "Trip lease", "Owner-operator", "Lease to own"]);
+  });
+
+  it("0032: an ELD MAC address is found however its separators were typed", () => {
+    expect(macSearchTexts("001a2b")).toEqual(["00:1A:2B", "0:01:A2:B"]);
+    expect(macSearchTexts("00-1a-2b")).toEqual(["00:1A:2B", "0:01:A2:B"]);
+    expect(macSearchTexts("1a2b3")).toEqual(["1A:2B:3", "1:A2:B3"]);
+    for (const q of ["Volvo", "1", "0010", "001a2b3c4d5e6f"]) expect(macSearchTexts(q).length > 0, q).toBe(q === "0010");
+    const or = planList(TRUCK_LIST, parseGridState({ q: "001a2b" }, schema)).or!;
+    expect(or).toContain('eld_mac_address.ilike."%001a2b%"');
+    expect(or).toContain('eld_mac_address.ilike."%00:1A:2B%"');
+    expect(or).toContain('eld_mac_address.ilike."%0:01:A2:B%"');
+    // A query that is not a MAC adds nothing.
+    expect(planList(TRUCK_LIST, parseGridState({ q: "Volvo" }, schema)).or!.split(",")).toHaveLength(TRUCK_LIST.search.length);
   });
 
   it("archived and all tabs", () => {

@@ -27,9 +27,10 @@
 import { randomUUID } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { documentPath } from "@/lib/documents/paths";
+import { roomFilePath } from "@/lib/documents/room-file-paths";
 import { generateUploadToken, hashUploadToken } from "@/lib/documents/token";
 import { DEMO_PASSWORD, DEMO_ROOMS, type RoomKey } from "../seed-data/foundation";
-import { buildPdf, buildPng, DEMO_DOCUMENTS, type SeedDocument } from "../seed-data/documents";
+import { buildPdf, buildPng, DEMO_DOCUMENTS, DEMO_ROOM_FILES, type SeedDocument } from "../seed-data/documents";
 import { HISTORY_LOADS } from "../seed-data/history";
 import { must, type SeedContext } from "./context";
 import type { Foundation } from "./foundation";
@@ -260,4 +261,52 @@ async function seedHistoryPapers(ctx: SeedContext, foundation: Foundation, loads
 /** The history's papers in both rooms (after the loads, before the invoices). */
 export async function seedHistoryPapersStep(ctx: SeedContext, foundation: Foundation, loads: Loads): Promise<void> {
   for (const room of DEMO_ROOMS) await seedHistoryPapers(ctx, foundation, loads, room.key);
+}
+
+// ── Room files (migration 0035) ─────────────────────────────────────────────
+
+/** Files a truck's registration and the company's insurance certificate in Demo Carrier, through room_file_add; an owner that has a live file already is left alone. */
+export async function seedRoomFilesStep(ctx: SeedContext, foundation: Foundation): Promise<void> {
+  const admin = ctx.svc;
+  const org = foundation.rooms.demo.id;
+  let filed = 0;
+  for (const f of DEMO_ROOM_FILES) {
+    const actor = foundation.users[f.by];
+    if (!actor) throw new Error(`documents seed: no account ${f.by}`);
+    let ownerId = org;
+    let have: { id: string }[];
+    if (f.owner.type === "truck") {
+      const truck = must(await admin.from("trucks").select("id").eq("organization_id", org).eq("unit_number", f.owner.unit).is("archived_at", null).order("created_at").order("id").limit(1), `truck ${f.owner.unit}`) as { id: string }[];
+      if (truck.length === 0) {
+        console.log(`  room files: skipped ${f.name}: no truck ${f.owner.unit} in Demo Carrier`);
+        continue;
+      }
+      ownerId = truck[0].id;
+      have = must(await admin.from("room_files").select("id").eq("organization_id", org).eq("truck_id", ownerId).is("archived_at", null).limit(1), `files of truck ${f.owner.unit}`) as { id: string }[];
+    } else {
+      have = must(await admin.from("room_files").select("id").eq("organization_id", org).eq("owner_type", "company").is("archived_at", null).limit(1), "company files") as { id: string }[];
+    }
+    if (have.length > 0) continue;
+    const bytes = buildPdf(`Demo file: ${f.name}`);
+    const path = roomFilePath(org, { type: f.owner.type, id: ownerId }, randomUUID(), "pdf");
+    const up = await admin.storage.from("room-files").upload(path, bytes, { contentType: "application/pdf", upsert: false });
+    if (up.error) throw new Error(`documents seed: upload ${f.name}: ${up.error.message}`);
+    must(
+      await admin.rpc("room_file_add", {
+        p_org: org,
+        p_actor: actor.id,
+        p_owner_type: f.owner.type,
+        p_owner_id: ownerId,
+        p_kind: f.kind,
+        p_file_path: path,
+        p_original_name: f.name,
+        p_size_bytes: bytes.length,
+        p_mime: "application/pdf",
+      }),
+      `room file ${f.name}`,
+    );
+    filed++;
+  }
+  if (filed > 0) ctx.created(`${filed} room file${filed === 1 ? "" : "s"} in Demo Carrier`);
+  console.log(`  Demo Carrier room files: filed ${filed}`);
 }

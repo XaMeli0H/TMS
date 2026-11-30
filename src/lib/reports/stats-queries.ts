@@ -65,7 +65,7 @@ export async function getStatsMaintenance(organizationId: string, r: DateRange):
   return rowsOf("stats_maintenance", await supabase.rpc("stats_maintenance", { p_org: organizationId, p_from: r.from, p_to: r.to }));
 }
 
-/** Units alive at the end of each month of `r`, by type and ownership. */
+/** Units alive at the end of each month of `r`, by type and ownership; a room's own ownership name as option_label (0032). */
 export async function getStatsOwnership(organizationId: string, r: DateRange): Promise<StatsOwnershipRow[]> {
   const supabase = await createClient();
   return rowsOf("stats_fleet_ownership", await supabase.rpc("stats_fleet_ownership", { p_org: organizationId, p_from: r.from, p_to: r.to }));

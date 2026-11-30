@@ -107,3 +107,9 @@ export const DEMO_DOCUMENTS: readonly { ref: string; documents: readonly SeedDoc
     ],
   },
 ];
+
+/** Room files of Demo Carrier (migration 0035): a registration on one truck, an insurance certificate on the company. Fictional, tiny PDFs. */
+export const DEMO_ROOM_FILES = [
+  { owner: { type: "truck", unit: "1031" }, kind: "registration", name: "Truck 1031 registration.pdf", by: "owner@demo.tms.local" },
+  { owner: { type: "company" }, kind: "insurance_certificate", name: "Demo Carrier insurance certificate.pdf", by: "owner@demo.tms.local" },
+] as const;

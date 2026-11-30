@@ -1,5 +1,5 @@
 import { render } from "@testing-library/react";
-import type { Trailer, Truck } from "@/types/database";
+import type { TrailerListRow as Trailer, TruckListRow as Truck } from "@/types/database";
 import { trailerColumns } from "@/components/trailers/trailer-columns";
 import { truckColumns } from "./truck-columns";
 

@@ -214,10 +214,10 @@ describe("sales, maintenance, ownership, trucks by hour", () => {
   it("ownership per unit type, the kinds the room has, months filled", () => {
     const o = ownershipStats(
       [
-        { month_start: "2026-10-01", unit_type: "truck", ownership: "owned", units: 3 },
-        { month_start: "2026-11-01", unit_type: "truck", ownership: "owned", units: 4 },
-        { month_start: "2026-11-01", unit_type: "truck", ownership: "owner_operator", units: 1 },
-        { month_start: "2026-11-01", unit_type: "trailer", ownership: "operating_lease", units: 2 },
+        { month_start: "2026-10-01", unit_type: "truck", ownership: "owned", option_label: null, units: 3 },
+        { month_start: "2026-11-01", unit_type: "truck", ownership: "owned", option_label: null, units: 4 },
+        { month_start: "2026-11-01", unit_type: "truck", ownership: "owner_operator", option_label: null, units: 1 },
+        { month_start: "2026-11-01", unit_type: "trailer", ownership: "operating_lease", option_label: null, units: 2 },
       ],
       ["2026-09-01", "2026-10-01", "2026-11-01"],
     );
@@ -229,6 +229,55 @@ describe("sales, maintenance, ownership, trucks by hour", () => {
     expect(o.truck.categories.map((c) => [c.label, c.title])[2]).toEqual(["Nov", "Nov 2026"]);
     expect(o.trailer.values.map((v) => v[0])).toEqual([[0], [0], [2]]);
   });
+  it("0032: the room's own ownership names are series of their own, by label, never 'custom'", () => {
+    const months = ["2026-10-01", "2026-11-01"];
+    const o = ownershipStats(
+      [
+        { month_start: "2026-10-01", unit_type: "truck", ownership: "owned", option_label: null, units: 3 },
+        { month_start: "2026-10-01", unit_type: "truck", ownership: "custom", option_label: "Rent to own", units: 1 },
+        { month_start: "2026-11-01", unit_type: "truck", ownership: "custom", option_label: "Lease to own", units: 2 },
+        { month_start: "2026-11-01", unit_type: "truck", ownership: "custom", option_label: "Rent to own", units: 1 },
+      ],
+      months,
+    );
+    expect(o.truck.series.map((s) => [s.label, s.tone])).toEqual([
+      ["Owned", 1],
+      ["Lease to own", 6],
+      ["Rent to own", 2],
+    ]);
+    expect(o.truck.values).toEqual([[[3, 0, 1]], [[0, 2, 1]]]);
+    expect(o.truck.series.some((s) => /custom/i.test(s.label))).toBe(false);
+    expect(o.trailer.series).toEqual([]);
+  });
+
+  it("0032: own names past the free tones are one Other series, not several of the same grey", () => {
+    const names = ["A1", "A2", "A3", "A4", "A5", "A6", "A7"];
+    const o = ownershipStats(
+      [
+        { month_start: "2026-11-01", unit_type: "truck", ownership: "owned", option_label: null, units: 1 },
+        ...names.map((n) => ({ month_start: "2026-11-01", unit_type: "truck" as const, ownership: "custom" as const, option_label: n, units: 1 })),
+      ],
+      ["2026-11-01"],
+    );
+    // Owned takes tone 1; five tones are free: four names, then Other for the last three.
+    expect(o.truck.series.map((s) => [s.label, s.tone])).toEqual([
+      ["Owned", 1],
+      ["A1", 6],
+      ["A2", 2],
+      ["A3", 3],
+      ["A4", 4],
+      ["Other", "other"],
+    ]);
+    expect(o.truck.values).toEqual([[[1, 1, 1, 1, 1, 3]]]);
+    expect(o.truck.series.filter((s) => s.tone === "other")).toHaveLength(1);
+    // As many names as free tones: each its own series.
+    const five = ownershipStats(
+      [{ month_start: "2026-11-01", unit_type: "truck", ownership: "owned", option_label: null, units: 1 }, ...names.slice(0, 5).map((n) => ({ month_start: "2026-11-01", unit_type: "truck" as const, ownership: "custom" as const, option_label: n, units: 1 }))],
+      ["2026-11-01"],
+    );
+    expect(five.truck.series.map((s) => s.label)).toEqual(["Owned", "A1", "A2", "A3", "A4", "A5"]);
+  });
+
   it("trucks by hour in the room's zone", () => {
     const c = trucksByHour(
       [

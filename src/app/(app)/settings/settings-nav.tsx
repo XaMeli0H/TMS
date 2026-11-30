@@ -8,11 +8,14 @@ import { Tabs } from "@/components/ui/tabs";
 import { withParams } from "@/lib/shell/params";
 import { SETTINGS_SECTIONS } from "./sections";
 
-
-/** Settings sections: Profile for everyone; Team, Company and Telematics for room admins (the pages guard themselves too). */
-export function SettingsNav({ showAdmin }: { showAdmin: boolean }) {
+/**
+ * Settings sections: Profile for everyone; Company for every member of a room (`inRoom`: it is the room's
+ * page, read-only without admin edit); Team, Fleet lists, Accounting and Telematics for room admins
+ * (`showAdmin`). The pages guard themselves too.
+ */
+export function SettingsNav({ showAdmin, inRoom }: { showAdmin: boolean; inRoom: boolean }) {
   const pathname = usePathname();
-  const items = SETTINGS_SECTIONS.filter((i) => showAdmin || !i.admin);
+  const items = SETTINGS_SECTIONS.filter((i) => (i.admin ? showAdmin : i.key !== "company" || inRoom));
   const active = items.find((i) => pathname === i.href || pathname.startsWith(`${i.href}/`))?.key ?? "profile";
   return <Tabs label="Settings sections" items={items} active={active} />;
 }

@@ -286,9 +286,11 @@ export async function seedTelematicsStep(ctx: SeedContext, foundation: Foundatio
   };
   const r = await seedTelematics(ctx.svc, id, new Date(), log, room.timezone);
   console.log(`  ${name} telematics: created ${r.created}`);
+  /** "18 trailer points", or "0 trailer points (skipped: budget)" when the best-effort step gave up. */
+  const step = (count: number | undefined, what: string, skipped: string | undefined) => `${count ?? 0} ${what}${skipped ? ` (skipped: ${skipped})` : ""}`;
   console.log(
     r.sync.ok
-      ? `  ${name} telematics sync: ${r.sync.positions} positions, ${r.sync.clocks} driver clocks`
+      ? `  ${name} telematics sync: ${r.sync.positions} positions, ${r.sync.clocks} driver clocks, ${step(r.sync.trailers, "trailer points", r.sync.trailersSkipped)}, ${step(r.sync.stills, "camera stills", r.sync.stillsSkipped)}`
       : `  ${name} telematics sync skipped: a sync ran moments ago (the positions are fresh)`,
   );
 }

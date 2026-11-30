@@ -52,7 +52,9 @@ export function orderColumns<Row>(columns: ColumnDef<Row>[], prefs: ColumnPrefs 
     }
   }
   for (const c of columns) if (byKey.has(c.key)) ordered.push(c);
-  return ordered.map((c) => {
+  // A pinned column keeps the front whatever the saved order says.
+  const front = [...ordered.filter((c) => c.pinned), ...ordered.filter((c) => !c.pinned)];
+  return front.map((c) => {
     const w = prefs?.widths[c.key];
     return w ? { ...c, width: w } : c;
   });

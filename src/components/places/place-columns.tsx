@@ -1,6 +1,8 @@
+import { ZonePill } from "./zone-pill";
 import { Pill } from "@/components/ui/pill";
 import type { ColumnDef } from "@/lib/grid/types";
 import { coordinatesText, overnightParkingText, timezoneLabel } from "@/lib/places/model";
+import { zoneKindText } from "@/lib/zones/model";
 import type { Place } from "@/types/database";
 
 /** Columns of /places and its export; column keys that are sortable match PLACE_LIST.sort. No cell depends on the room's date. */
@@ -19,6 +21,13 @@ export function placeColumns(): ColumnDef<Place>[] {
       cell: (p) => coordinatesText(p) ?? <Pill tone="warn">Missing</Pill>,
       // An empty cell rather than a word, so the column can be split or parsed as numbers.
       csv: (p) => coordinatesText(p) ?? "",
+    },
+    {
+      key: "zone",
+      header: "Zone",
+      width: 110,
+      cell: (p) => (p.zone_kind ? <ZonePill kind={p.zone_kind} /> : ""),
+      csv: (p) => (p.zone_kind ? zoneKindText(p.zone_kind) : ""),
     },
     { key: "parking", header: "Overnight parking", width: 130, cell: (p) => overnightParkingText(p.overnight_parking), csv: (p) => overnightParkingText(p.overnight_parking) },
     { key: "banned", header: "Banned", width: 90, phone: "primary", phoneCell: (p) => (p.is_banned ? <Pill tone="bad">Banned</Pill> : null), cell: (p) => (p.is_banned ? <Pill tone="bad">Banned</Pill> : ""), csv: (p) => (p.is_banned ? "Banned" : "") },

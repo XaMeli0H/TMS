@@ -10,7 +10,12 @@ function expiryNote(date: string, today: string): { tone: "bad" | "warn" | null;
   return { tone, note: tone === "bad" ? "Expired" : tone === "warn" ? (days === 0 ? "Today" : days === 1 ? "Tomorrow" : `In ${days} days`) : null };
 }
 
-export function ExpiryValue({ date, today }: { date: string | null; today: string }) {
+/** What a registration that does not expire (0032, registration_no_expiry) shows instead of a date. */
+export const NO_EXPIRY_TEXT = "No expiration";
+
+/** `noExpiry`: the date is empty on purpose (a permanent registration), so it says so instead of "—". */
+export function ExpiryValue({ date, today, noExpiry = false }: { date: string | null; today: string; noExpiry?: boolean }) {
+  if (!date && noExpiry) return <span className="whitespace-nowrap text-text2">{NO_EXPIRY_TEXT}</span>;
   if (!date) return <span className="text-muted">—</span>;
   const { tone, note } = expiryNote(date, today);
   return (

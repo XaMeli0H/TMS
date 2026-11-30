@@ -83,6 +83,10 @@ const ROOM_TABLES = new Set<string>([
   "truck_positions",
   "driver_hos",
   "live_truck_list",
+  // ── 0036: the latest GPS point of each trailer (read per room by the live unit card) ──
+  "trailer_positions",
+  // ── 0037: the last road camera still of each truck (read per room by the live unit card; url is not readable by clients) ──
+  "truck_camera_stills",
   // ── Final review (A-I4 / D-I2): read per room by the team screen, the member pickers and the invite flow ──
   "organization_members",
   // ── Phase 5 Task 1 ──
@@ -129,6 +133,18 @@ const ROOM_TABLES = new Set<string>([
   // ── Room invitations (0026) ──
   "room_invitations",
   // ── end Room invitations ──
+  // ── Fleet lists (0032) ──
+  "fleet_options",
+  // ── end Fleet lists ──
+  // ── Room files (0035) ──
+  "room_files",
+  "room_file_list",
+  // ── end Room files ──
+  // ── Fleet board (0040) ──
+  "fleet_board",
+  "fleet_unattached_trailers",
+  "fleet_assignment_history",
+  // ── end Fleet board ──
 ]);
 
 /** Database functions that act in one room: their room argument (p_org or p_organization_id) must be passed. Each module adds its own. */
@@ -183,6 +199,12 @@ const ROOM_FUNCTIONS = new Set<string>([
   "claim_telematics_auto_import",
   "telematics_import_truck",
   "finish_telematics_auto_import",
+  // ── 0033: fuel level and engine state on a truck's position ──
+  "upsert_truck_vitals",
+  // ── 0036: the latest GPS point of each trailer ──
+  "upsert_trailer_positions",
+  // ── 0037: the last road camera still of each truck ──
+  "upsert_truck_camera_stills",
   // ── Phase 4 Task 1 (upload_link_resolve and upload_link_add_document take a token hash, not a room) ──
   "document_add",
   "document_review",
@@ -268,6 +290,13 @@ const ROOM_FUNCTIONS = new Set<string>([
   "import_load_history",
   "undo_load_history",
   // ── end Load history ──
+  // ── Room files (0035) ──
+  "room_file_object_problem",
+  "room_file_add",
+  "room_file_archive",
+  "room_file_object_release",
+  "room_file_objects_sweep",
+  // ── end Room files ──
 ]);
 /** The parameter names a room function takes its room by. */
 const ROOM_PARAMS = new Set(["p_org", "p_organization_id"]);
@@ -296,7 +325,7 @@ const EXCLUDED = [/^src\/lib\/supabase\//, /^src\/lib\/qa\//, /^src\/lib\/telema
 
 /** Files that may call `.rpc(<expression>)`, each with its reason; the room argument is still checked. */
 const DYNAMIC_RPC_ALLOW: Record<string, string> = {
-  "src/lib/telematics/sync-core.ts": "rpcCount's fn is typed as the union of upsert_truck_positions and upsert_driver_hos, both room functions, and passes p_org",
+  "src/lib/telematics/sync-core.ts": "rpcCount's fn is typed as the union of upsert_truck_positions, upsert_driver_hos, upsert_truck_vitals (0033), upsert_trailer_positions (0036) and upsert_truck_camera_stills (0037), all room functions, and passes p_org",
 };
 /** Chains that write the room in their payload and need no filter. */
 const WRITES_WITH_ROOM = new Set(["insert", "upsert"]);

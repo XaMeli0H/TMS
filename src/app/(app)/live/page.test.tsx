@@ -6,10 +6,13 @@ import { render, screen } from "@testing-library/react";
 import { LiveScreen } from "@/components/live/live-screen";
 import { LoadCard } from "@/components/loads/load-card";
 import { LoadNotFound } from "@/components/loads/load-not-found";
+import { UnitCard } from "@/components/live/unit-card";
 import { getLoadDetail } from "@/lib/loads/queries";
 import { enRouteDetail } from "@/lib/loads/form-model.fixtures";
 
 let failTables: string[] = [];
+/** Rows a table returns (none by default); a `.maybeSingle()` read gets its first row or null. */
+let tableRows: Record<string, unknown[]> = {};
 
 let enabledModules = ["loads", "dispatch", "accounting"];
 vi.mock("@/lib/auth/guards", () => ({
@@ -22,15 +25,27 @@ vi.mock("@/lib/auth/guards", () => ({
     member: { id: "m1", is_owner: false, is_active: true, module_access: { loads: "edit", dispatch: "view", accounting: "edit" } },
   })),
 }));
-vi.mock("@/lib/auth/module-access", () => ({ hasModuleAccess: () => true }));
+/** Whether the member may view Places (zones are read only for those who may). */
+let placesView = true;
+/** Every table the page read, in order. */
+let reads: string[] = [];
+vi.mock("@/lib/auth/module-access", () => ({ hasModuleAccess: (_s: unknown, module: string, level: string) => (module === "places" && level === "view" ? placesView : true) }));
 vi.mock("@/lib/loads/queries", () => ({ getLoadDetail: vi.fn(async () => enRouteDetail), getLoadFormOptions: vi.fn(), getPlacesById: vi.fn(async () => []) }));
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({
     from: (table: string) => {
+      reads.push(table);
       const b: Record<string, unknown> = {};
-      for (const m of ["select", "eq", "in", "neq", "is", "gte", "lt", "order", "range"]) b[m] = () => b;
-      b.then = (ok: (r: unknown) => unknown, bad: (e: unknown) => unknown) =>
-        Promise.resolve(failTables.includes(table) ? { data: null, error: { message: "telematics down" } } : { data: [], error: null }).then(ok, bad);
+      let single = false;
+      for (const m of ["select", "eq", "in", "neq", "is", "gte", "lt", "order", "range", "limit", "not"]) b[m] = () => b;
+      b.maybeSingle = () => {
+        single = true;
+        return b;
+      };
+      b.then = (ok: (r: unknown) => unknown, bad: (e: unknown) => unknown) => {
+        const rows = tableRows[table] ?? [];
+        return Promise.resolve(failTables.includes(table) ? { data: null, error: { message: "telematics down" } } : { data: single ? (rows[0] ?? null) : rows, error: null }).then(ok, bad);
+      };
       return b;
     },
   }),
@@ -166,5 +181,134 @@ describe("LivePage: Apple Maps", () => {
     for (const k of KEYS) delete process.env[k];
     const screenEl = find(await LivePage({ searchParams: Promise.resolve({}) }), LiveScreen);
     expect((screenEl!.props as { appleMaps?: boolean }).appleMaps).toBe(false);
+  });
+});
+
+// The unit card (spec 2026-11-29, phase A): a truck chosen on a truck layer opens it in the card slot; an open load keeps the slot.
+describe("LivePage: the unit card", () => {
+  const T1 = {
+    truck_id: "T1",
+    organization_id: "ORG",
+    unit_number: "1041",
+    plate_number: "P1041TM",
+    truck_status: "active",
+    driver_id: "D1",
+    driver_name: "Marcus Hill",
+    active_load_id: null,
+    is_free: true,
+    lat: 41.52,
+    lng: -88.08,
+    heading_deg: 90,
+    speed_mph: 0,
+    located_at: "2026-11-16T19:55:00Z",
+    location_label: "Joliet, IL",
+    duty_status: null,
+    drive_remaining_min: null,
+    shift_remaining_min: null,
+    cycle_remaining_min: null,
+    hos_captured_at: null,
+  };
+  beforeEach(() => {
+    tableRows = { live_truck_list: [T1], trucks: [{ id: "T1", make: "Freightliner", model: "Cascadia", year: 2022, plate_state: "IL" }] };
+  });
+  afterEach(() => {
+    tableRows = {};
+  });
+
+  it("opens for ?truck= on a truck layer, with the room's rights and a Close that clears the truck", async () => {
+    const tree = await LivePage({ searchParams: Promise.resolve({ layer: "all", truck: "T1", map: "satellite" }) });
+    const card = find(tree, UnitCard);
+    expect(card).not.toBeNull();
+    const props = card!.props as { closeHref: string; can: Record<string, boolean>; extras: { truck: unknown }; loadHrefFor: (id: string) => string };
+    expect(props.closeHref).toBe("/live?layer=all&map=satellite");
+    expect(props.can).toEqual({ trucks: true, drivers: true, trailers: true, placesEdit: true, maintenanceEdit: true });
+    expect(props.extras.truck).toEqual({ id: "T1", make: "Freightliner", model: "Cascadia", year: 2022, plate_state: "IL" });
+    expect(props.loadHrefFor("L9")).toBe("/live?layer=all&truck=T1&map=satellite&id=L9");
+    expect((find(tree, LiveScreen)!.props as { selectedTruckId: string | null }).selectedTruckId).toBe("T1");
+  });
+
+  it("an open load (?id=) keeps the slot: the load card, no unit card", async () => {
+    const tree = await LivePage({ searchParams: Promise.resolve({ layer: "all", truck: "T1", id: enRouteDetail.load.id }) });
+    expect(find(tree, LoadCard)).not.toBeNull();
+    expect(find(tree, UnitCard)).toBeNull();
+  });
+
+  it("not on the Loads layer, nor for a truck the room's list does not have", async () => {
+    expect(find(await LivePage({ searchParams: Promise.resolve({ layer: "loads", truck: "T1" }) }), UnitCard)).toBeNull();
+    expect(find(await LivePage({ searchParams: Promise.resolve({ layer: "all", truck: "T2" }) }), UnitCard)).toBeNull();
+  });
+});
+
+// Zones (spec 2026-11-30): read for members with Places view, in parallel with the live data; trucks inside one are named on the map and in the list.
+describe("LivePage: zones", () => {
+  const T1 = {
+    truck_id: "T1",
+    organization_id: "ORG",
+    unit_number: "1041",
+    plate_number: null,
+    truck_status: "active",
+    driver_id: null,
+    driver_name: null,
+    active_load_id: null,
+    is_free: true,
+    lat: 41.52,
+    lng: -88.08,
+    heading_deg: 90,
+    speed_mph: 0,
+    located_at: "2026-11-16T19:55:00Z",
+    location_label: "Joliet, IL",
+    duty_status: null,
+    drive_remaining_min: null,
+    shift_remaining_min: null,
+    cycle_remaining_min: null,
+    hos_captured_at: null,
+  };
+  const yard = { id: "Z1", name: "Yard #1", zone_kind: "yard", lat: 41.52, lng: -88.08, geofence_radius_m: 300 };
+  type ScreenProps = { zones: { id: string }[]; truckZones: Record<string, { name: string }>; model: { markers: { label: string; hover: string }[] } };
+  const screenProps = async () => (find(await LivePage({ searchParams: Promise.resolve({ layer: "all" }) }), LiveScreen)!.props as unknown as ScreenProps);
+  beforeEach(() => {
+    reads = [];
+    tableRows = { live_truck_list: [T1], places: [yard] };
+  });
+  afterEach(() => {
+    placesView = true;
+    tableRows = {};
+  });
+
+  it("the unit card gets the selected truck's zone, null without one", async () => {
+    const card = async (truck: string) => find(await LivePage({ searchParams: Promise.resolve({ layer: "all", truck }) }), UnitCard)!.props as { zone: { name: string } | null };
+    expect((await card("T1")).zone?.name).toBe("Yard #1");
+    tableRows = { live_truck_list: [T1], places: [] };
+    expect((await card("T1")).zone).toBeNull();
+  });
+
+  it("with Places view: reads places once and hands the screen the zones, the trucks' zones and zone-named markers", async () => {
+    const p = await screenProps();
+    expect(reads.filter((t) => t === "places")).toHaveLength(1);
+    expect(p.zones.map((z) => z.id)).toEqual(["Z1"]);
+    expect(p.truckZones.T1.name).toBe("Yard #1");
+    expect(p.model.markers[0].label.endsWith(" · In Yard #1")).toBe(true);
+    expect(p.model.markers[0].hover.endsWith(" · In Yard #1")).toBe(true);
+  });
+
+  it("without Places view: no places read, no zones, markers as they were", async () => {
+    placesView = false;
+    const p = await screenProps();
+    expect(reads).not.toContain("places");
+    expect(p.zones).toEqual([]);
+    expect(p.truckZones).toEqual({});
+    expect(p.model.markers[0].label).not.toContain("In Yard");
+  });
+
+  it("a failed places read throws like the other live reads, with a log line", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    failTables = ["places"];
+    try {
+      await expect(screenProps()).rejects.toThrow("zones read failed");
+      expect(log).toHaveBeenCalledWith("[live] zones read failed:", expect.any(String));
+    } finally {
+      failTables = [];
+      log.mockRestore();
+    }
   });
 });

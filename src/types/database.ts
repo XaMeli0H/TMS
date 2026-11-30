@@ -100,16 +100,29 @@ export type Truck = {
   plate_number: string | null;
   plate_state: string | null;
   ownership: Ownership;
+  /** The room's own ownership name (fleet_options, kind ownership): set exactly when ownership is "custom" (0032). */
+  ownership_option_id: string | null;
   vendor: string | null;
   odometer_mi: number | null;
   annual_inspection_expires_on: string | null;
   registration_expires_on: string | null;
+  /** A permanent registration: no date on purpose (0032). */
+  registration_no_expiry: boolean;
   external_vehicle_id: string | null;
+  /** Six upper-case hex pairs with colons, unique among the room's live trucks (0032). */
+  eld_mac_address: string | null;
+  /** The iPass or E-ZPass transponder number, unique among the room's live trucks (0032). */
+  toll_device_number: string | null;
   notes: string | null;
+  /** Safety notes of the truck (0040), up to 2000 characters. */
+  safety_notes: string | null;
   archived_at: string | null;
   created_at: string;
   updated_at: string;
 };
+
+/** A truck as the list and the card read it: with the label of its own ownership name (TRUCK_LIST.select). */
+export type TruckListRow = Truck & { ownership_option: { label: string } | null };
 // ── end Phase 1 Task 1 ──
 
 // ── Phase 1 Task 2: trailers (migration 0003) ──
@@ -121,22 +134,48 @@ export type Trailer = {
   unit_number: string;
   status: TrailerStatus;
   equipment_type: EquipmentType;
+  /** The room's own trailer type (fleet_options, kind trailer_type): set exactly when equipment_type is "custom" (0032). */
+  equipment_type_option_id: string | null;
   vin: string | null;
   make: string | null;
   year: number | null;
   plate_number: string | null;
   plate_state: string | null;
   ownership: Ownership;
+  /** The room's own ownership name: set exactly when ownership is "custom" (0032). */
+  ownership_option_id: string | null;
   vendor: string | null;
   length_ft: number | null;
   annual_inspection_expires_on: string | null;
   registration_expires_on: string | null;
+  /** A permanent registration: no date on purpose (0032). */
+  registration_no_expiry: boolean;
   notes: string | null;
+  /** The trailer's home yard: a live yard of the room when chosen; may since be archived or no longer a yard (0041). */
+  home_place_id: string | null;
   archived_at: string | null;
   created_at: string;
   updated_at: string;
 };
+
+/** A trailer as the list and the card read it: with the labels of its own type and ownership name (TRAILER_LIST.select). */
+export type TrailerListRow = Trailer & { equipment_type_option: { label: string } | null; ownership_option: { label: string } | null; home_place: { name: string; zone_kind: ZoneKind | null; archived_at: string | null } | null };
 // ── end Phase 1 Task 2 ──
+
+// ── Fleet lists (migration 0032) ──
+import type { FleetOptionKind } from "@/lib/fleet/options";
+
+/** A room's own trailer type or ownership name, kept in Settings › Fleet lists. */
+export type FleetOption = {
+  id: string;
+  organization_id: string;
+  kind: FleetOptionKind;
+  label: string;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+// ── end Fleet lists ──
 
 // ── Phase 1 Task 3: teams and drivers (migration 0004) ──
 import type { DriverStatus, DriverType } from "@/lib/drivers/model";
@@ -214,6 +253,7 @@ export type Customer = {
 
 // ── Phase 1 Task 6: places (migration 0007) ──
 import type { OvernightParking } from "@/lib/places/model";
+import type { ZoneKind } from "@/lib/zones/model";
 
 export type Place = {
   id: string;
@@ -231,6 +271,8 @@ export type Place = {
   overnight_parking: OvernightParking;
   tags: string[];
   notes: string | null;
+  /** Null for an ordinary place; a zone has coordinates (0041). */
+  zone_kind: ZoneKind | null;
   archived_at: string | null;
   created_at: string;
   updated_at: string;
@@ -552,6 +594,8 @@ export type DriverCurrentEquipment = {
 // Self-contained: nothing here is imported from src/lib (src/lib/telematics/types.ts re-exports the unions).
 export type TelematicsProvider = "samsara" | "simulator";
 export type DutyStatus = "off_duty" | "sleeper_berth" | "driving" | "on_duty" | "yard_move" | "personal_conveyance" | "unknown";
+/** A truck's engine as the provider last reported it (truck_positions.engine_state, migration 0033). */
+export type EngineState = "off" | "on" | "idle";
 export type TelematicsErrorCode = "auth" | "licence" | "rate_limited" | "unavailable" | "bad_response" | "no_token" | "internal";
 /** `not_licensed`: the provider plan lacks it; `not_supported`: the driver cannot do it. */
 export type CapabilityState = "available" | "not_licensed" | "not_supported";
@@ -615,6 +659,12 @@ export type TruckPosition = {
   external_vehicle_id: string;
   created_at: string;
   updated_at: string;
+  /** Latest fuel level in whole percent 0..100 and the provider's time of that reading; null together (0033, upsert_truck_vitals). */
+  fuel_percent: number | null;
+  fuel_at: string | null;
+  /** Latest engine state and the provider's time of that reading; null together (0033). Cleared when the row's vehicle changes. */
+  engine_state: EngineState | null;
+  engine_at: string | null;
 };
 
 /** Latest hours-of-service snapshot of a driver (written only by upsert_driver_hos); whole minutes. */
@@ -643,6 +693,67 @@ export type TruckPositionInput = {
   speed_mph?: number | null;
   odometer_mi?: number | null;
   location_label?: string | null;
+};
+
+/**
+ * One element of upsert_truck_vitals' p_rows (migration 0033): each value with
+ * its time or neither, at least one value; fuel_percent whole 0..100. Written
+ * only onto an existing truck_positions row, each part only when newer.
+ */
+export type TruckVitalsInput = {
+  truck_id: string;
+  fuel_percent?: number;
+  fuel_at?: string;
+  engine_state?: EngineState;
+  engine_at?: string;
+};
+
+/** Latest GPS point of a trailer (written only by upsert_trailer_positions, migration 0036). */
+export type TrailerPosition = {
+  id: string;
+  organization_id: string;
+  trailer_id: string;
+  lat: number;
+  lng: number;
+  heading_deg: number | null;
+  speed_mph: number | null;
+  located_at: string;
+  received_at: string;
+  location_label: string | null;
+  external_trailer_id: string;
+  created_at: string;
+  updated_at: string;
+};
+
+/** One element of upsert_trailer_positions' p_rows (migration 0036). */
+export type TrailerPositionInput = Pick<
+  TrailerPosition,
+  "trailer_id" | "lat" | "lng" | "heading_deg" | "speed_mph" | "located_at" | "location_label" | "external_trailer_id"
+>;
+
+/** Kind of a camera still: taken at the start or at the end of a trip. */
+export type TruckCameraStillKind = "trip_start" | "trip_end";
+
+/**
+ * The last road-facing camera still of a truck, as clients see the table (migration 0037).
+ * The provider's link (`url`) is not readable by any client; the server reads it with the service role.
+ */
+export type TruckCameraStill = {
+  id: string;
+  organization_id: string;
+  truck_id: string;
+  external_vehicle_id: string;
+  kind: TruckCameraStillKind;
+  taken_at: string;
+  url_expires_at: string;
+  received_at: string;
+  created_at: string;
+  updated_at: string;
+};
+
+/** One element of upsert_truck_camera_stills' p_rows (migration 0037). url is https://... or "sim:camera-still". */
+export type TruckCameraStillInput = Pick<TruckCameraStill, "truck_id" | "external_vehicle_id" | "kind" | "taken_at" | "url_expires_at"> & {
+  url: string;
 };
 
 /** One element of upsert_driver_hos' p_rows (absent clocks store null). */
@@ -919,7 +1030,8 @@ export type ExpirationRow = {
 
 export type AccidentSeverity = "minor" | "major";
 export type AccidentPreventable = "yes" | "no" | "undetermined";
-export type AccidentStatus = "open" | "closed";
+/** The case's status (decision 118, migration 0034): the four open ones in flow order, then closed. */
+export type AccidentStatus = "open" | "waiting_police_report" | "waiting_insurance" | "in_repair" | "closed";
 
 export type Accident = {
   id: string;
@@ -947,6 +1059,8 @@ export type Accident = {
   archived_at: string | null;
   created_at: string;
   updated_at: string;
+  /** When the status last changed (trigger accidents_status_changed_at, 0034); rows before 0034 got closed_at or created_at. */
+  status_changed_at: string;
 };
 
 /** A row of the view accident_list. */
@@ -957,6 +1071,51 @@ export type AccidentListRow = Accident & {
   trailer_unit: string | null;
   load_number: string | null;
 };
+
+// ── Room files (migration 0035): files of a truck, trailer, accident or the company ──
+/** Whose file it is; the company's files belong to the room itself. */
+export type RoomFileOwnerType = "truck" | "trailer" | "accident" | "company";
+/** The kinds of every owner type (src/lib/documents/room-file-kinds.ts lists which owner takes which). */
+export type RoomFileKind =
+  | "registration"
+  | "insurance"
+  | "inspection"
+  | "title"
+  | "lease"
+  | "photo"
+  | "other"
+  | "police_report"
+  | "insurance_claim"
+  | "repair_estimate"
+  | "driver_statement"
+  | "citation"
+  | "insurance_certificate"
+  | "operating_authority"
+  | "w9"
+  | "ifta_license";
+/** A row of room_files: written only by room_file_add and room_file_archive (0035). */
+export type RoomFile = {
+  id: string;
+  organization_id: string;
+  owner_type: RoomFileOwnerType;
+  truck_id: string | null;
+  trailer_id: string | null;
+  accident_id: string | null;
+  kind: RoomFileKind;
+  /** <organization_id>/<owner_type>/<owner id>/<uuid>.<ext> in the room-files bucket (the company's owner id is the room id). */
+  file_path: string;
+  original_name: string;
+  size_bytes: number;
+  mime: LoadDocumentMime;
+  /** Null when the uploader's account was deleted. */
+  uploaded_by: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+/** A row of the view room_file_list (0035): the file and its uploader's name in the room. */
+export type RoomFileListRow = RoomFile & { uploaded_by_name: string | null };
+// ── end Room files ──
 // ── end Safety ──
 
 // ── Phase 8 Task 1: maintenance, repair orders (migration 0013) ──
@@ -1101,7 +1260,8 @@ export type StatsWeeklyRow = {
 /** A row of stats_sales: delivered loads of a week by sales rep (null key: none). */
 export type StatsSalesRow = { week_start: string; sales_rep_member_id: string | null; sales_rep_name: string | null; inactive: boolean; loads: number; revenue_cents: number };
 /** A row of stats_fleet_ownership: units alive at the end of a month, by type and ownership (as it is now). */
-export type StatsOwnershipRow = { month_start: string; unit_type: AssetType; ownership: Ownership; units: number };
+/** option_label: the room's own name of a 'custom' unit (0032), null for a preset. */
+export type StatsOwnershipRow = { month_start: string; unit_type: AssetType; ownership: Ownership; option_label: string | null; units: number };
 /** A row of stats_trucks_by_hour: an hour of the day that has begun, active trucks busy with a load and free. */
 export type StatsTrucksHourRow = { hour_start: string; busy: number; free: number };
 /** A row of stats_maintenance: completed repair orders of a week (from Sunday) by unit type. */
@@ -1329,3 +1489,76 @@ export type ImportRun = {
   updated_at: string;
 };
 // ── end Imports ──
+
+// ── Fleet board (migration 0040) ──
+/** One of the paper kinds fleet_board.papers_due names. */
+export type FleetPaperKind = "truck_inspection" | "truck_registration" | "trailer_inspection" | "trailer_registration" | "driver_cdl" | "driver_medical";
+
+/** A row of the view fleet_board: a live truck with its open driver and that driver's open trailer. */
+export type FleetBoardRow = {
+  id: string;
+  organization_id: string;
+  unit_number: string;
+  plate_number: string | null;
+  plate_state: string | null;
+  status: TruckStatus;
+  ownership: Ownership;
+  ownership_label: string | null;
+  vendor: string | null;
+  notes: string | null;
+  safety_notes: string | null;
+  archived_at: null;
+  has_driver: boolean;
+  is_owner_operator: boolean;
+  driver_id: string | null;
+  driver_name: string | null;
+  driver_phone: string | null;
+  driver_type: "company" | "owner_operator" | null;
+  trailer_id: string | null;
+  trailer_unit: string | null;
+  trailer_plate: string | null;
+  trailer_equipment_type: string | null;
+  trailer_type_label: string | null;
+  trailer_ownership: string | null;
+  trailer_ownership_label: string | null;
+  open_repairs: number;
+  papers_due: FleetPaperKind[];
+};
+
+/** A row of the view fleet_unattached_trailers: a live trailer not on a truck (no open assignment, or held by a driver without a truck). */
+export type FleetUnattachedTrailerRow = {
+  id: string;
+  organization_id: string;
+  unit_number: string;
+  status: string;
+  plate_number: string | null;
+  plate_state: string | null;
+  equipment_type: string;
+  type_label: string | null;
+  ownership: string;
+  ownership_label: string | null;
+  /** The driver holding the trailer when it is not on a truck; null for a loose trailer. */
+  driver_id: string | null;
+  driver_name: string | null;
+  archived_at: null;
+  home_place_id: string | null;
+  home_yard_name: string | null;
+};
+
+/** A row of the view fleet_assignment_history: one assignment period of a truck or trailer. */
+export type FleetAssignmentHistoryRow = {
+  id: string;
+  organization_id: string;
+  started_at: string;
+  ended_at: string | null;
+  asset_type: "truck" | "trailer";
+  truck_id: string | null;
+  trailer_id: string | null;
+  unit_number: string | null;
+  driver_id: string | null;
+  driver_name: string | null;
+  assigned_by_name: string | null;
+  note: string | null;
+  archived_at: null;
+};
+// ── end Fleet board ──

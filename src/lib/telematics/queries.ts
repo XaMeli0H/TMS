@@ -23,11 +23,12 @@ import { createDriver, type DriverContext } from "./driver";
 import { errorCodeOf, TelematicsError } from "./errors";
 import { planFleetImport, type FleetImportPlan } from "./fleet-import";
 import { matchTrucks, type MatchSummary, type MatchTruck } from "./match";
+import { matchTrailers, type UnlinkedTrailer } from "./trailer-match";
 import { hasRoomToken, readRoomToken } from "./secrets";
 import type { SyncGate } from "./settings";
 import { cacheKey, heldVehicles, holdScreen, markTest, roomGeneration, screenWaitUntil, sharedVehicles, testCooldownLeft } from "./screen-cache";
 import { DEFAULT_RETRY_AFTER_SEC } from "./sync-core";
-import type { CapabilityReport, TelematicsConfig, TelematicsDriver, TelematicsErrorCode, TelematicsProvider, TelematicsVehicle } from "./types";
+import type { CapabilityReport, TelematicsConfig, TelematicsDriver, TelematicsErrorCode, TelematicsProvider, TelematicsTrailer, TelematicsVehicle } from "./types";
 import { loadSimWorld } from "./world";
 
 /** The deadline of one live provider call from the settings screen. */
@@ -244,6 +245,80 @@ export async function getMatchSummary(organizationId: string, opts: Opts = {}): 
   } catch (e) {
     return { error: errorCodeOf(e) };
   }
+}
+
+export type TrailerMatchData = {
+  /** The provider whose trailer list this is: the section's count line names it. */
+  provider: TelematicsProvider;
+  total: number;
+  linked: number;
+  unlinked: UnlinkedTrailer[];
+  /** Trailer id → unit number, for the units the reasons name. */
+  units: Record<string, string>;
+};
+
+/** The room's Samsara trailer lists held for a minute, like the vehicle lists: key (room, provider, base URL) plus the room's generation. */
+const trailerLists = new Map<string, { gen: number; at: number; list: TelematicsTrailer[] }>();
+const TRAILER_TTL_MS = 60_000;
+
+/**
+ * How the provider's trailers link to the room's non-archived trailers (the
+ * rule of the sync: trailer-match.ts, or "sim-<id>" for the simulator). The
+ * provider's list is read live (10-second deadline) and held 60 s per room,
+ * provider and base URL; it waits out a 429 like the vehicle read, and a list
+ * that stopped early is an error ("unavailable"), never a partial list. A
+ * driver without trailers gives an empty summary.
+ */
+export async function getTrailerMatchSummary(organizationId: string, opts: Opts = {}): Promise<TrailerMatchData | MatchError> {
+  const clock = opts.now ?? (() => new Date());
+  const nowMs = clock().getTime();
+  const gen = roomGeneration(organizationId);
+  const r = await readConn(organizationId);
+  if ("error" in r) return { error: "internal" };
+  const conn = r.conn;
+  if (!conn) return { error: "not_configured" };
+  const simulator = conn.provider === "simulator";
+  const key = cacheKey(organizationId, conn.provider, conn.config?.baseUrl ?? null);
+  try {
+    const held = simulator ? undefined : trailerLists.get(key);
+    let list: TelematicsTrailer[];
+    if (held && held.gen === gen && nowMs - held.at < TRAILER_TTL_MS) {
+      list = held.list.map((t) => ({ ...t }));
+    } else {
+      const wait = simulator ? null : waitOf(conn, key, nowMs);
+      if (wait) return { error: "wait", waitUntil: wait };
+      try {
+        const driver = await roomDriver(organizationId, conn, opts);
+        if ("error" in driver) return { error: "no_token" };
+        if (!driver.listTrailers) return { provider: conn.provider, total: 0, linked: 0, unlinked: [], units: {} };
+        list = await driver.listTrailers({ deadline: deadlineIn(SETTINGS_PROVIDER_DEADLINE_MS) });
+      } catch (e) {
+        const until = holdAfter429(e, key, clock().getTime());
+        if (until) return { error: "wait", waitUntil: until };
+        throw e;
+      }
+      if (!simulator && gen === roomGeneration(organizationId)) trailerLists.set(key, { gen, at: clock().getTime(), list: list.map((t) => ({ externalId: t.externalId, name: t.name })) });
+    }
+    const trailers = await readAll<{ id: string; unit_number: string }>((from, to) =>
+      createAdminClient().from("trailers").select("id, unit_number").eq("organization_id", organizationId).is("archived_at", null).order("id").range(from, to),
+    );
+    const units = Object.fromEntries(trailers.map((t) => [t.id, t.unit_number]));
+    if (simulator) {
+      // A simulator trailer is "sim-<trailer id>": it links to that trailer, whatever the unit number.
+      const linked = list.filter((t) => t.externalId.startsWith("sim-") && trailers.some((x) => x.id === t.externalId.slice(4)));
+      const rest = list.filter((t) => !linked.includes(t));
+      return { provider: conn.provider, total: list.length, linked: linked.length, unlinked: rest.map((t) => ({ externalId: t.externalId, name: t.name, reason: "no_trailer" as const, trailerIds: [] })), units };
+    }
+    const { matched, unlinked } = matchTrailers(trailers, list);
+    return { provider: conn.provider, total: list.length, linked: matched.length, unlinked, units };
+  } catch (e) {
+    return { error: errorCodeOf(e) };
+  }
+}
+
+/** Tests only. */
+export function resetTrailerLists(): void {
+  trailerLists.clear();
 }
 
 /** The claim gate of the room's connection (service-only columns), to word a refused "Sync now". Throws when unreadable. */

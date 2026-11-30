@@ -4,7 +4,8 @@
 // edited and closed; a member without the safety right; another room.
 // Against the production build and the seeded stack: the seed
 // (scripts/seed-data/safety.ts) gives Demo Carrier papers in every state and
-// two accidents, Other Carrier one of each.
+// five accidents, one in each status, Other Carrier one paper and one open
+// accident.
 //
 // Reruns: the paper is an Other paper with a unique name, archived at the end;
 // the accident has a unique description and is archived at the end.

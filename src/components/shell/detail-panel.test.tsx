@@ -47,6 +47,29 @@ describe("DetailPanel", () => {
   });
 });
 
+// The live map's unit card: on a phone a bottom sheet, not a full-screen view (no Back, the top bar stays).
+describe("DetailPanel as a phone sheet", () => {
+  it("is not a full-screen record view and closes with its × only", () => {
+    render(
+      <DetailPanel title="T" closeHref="/live?layer=all" phone="sheet">
+        body
+      </DetailPanel>,
+    );
+    const panel = screen.getByRole("complementary", { name: "T" });
+    expect(panel).not.toHaveAttribute("data-detail-view");
+    expect(panel).toHaveAttribute("data-detail-sheet");
+    expect(screen.queryByRole("link", { name: "Back" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Close" })).toHaveAttribute("href", "/live?layer=all");
+    expect(screen.getByRole("link", { name: "Close" }).className).not.toContain("max-md:hidden");
+  });
+
+  it("the default stays the full-screen view with Back", () => {
+    render(<DetailPanel title="T" closeHref="/loads">body</DetailPanel>);
+    expect(screen.getByRole("complementary", { name: "T" })).toHaveAttribute("data-detail-view");
+    expect(screen.getByRole("link", { name: "Back" })).toBeInTheDocument();
+  });
+});
+
 describe("DetailPanel Esc from fields", () => {
   it("ignores Esc from an input, a contenteditable, and during IME composition", () => {
     render(

@@ -32,11 +32,26 @@ vi.mock("@/lib/supabase/server", () => ({
   }),
 }));
 vi.mock("./secrets", () => ({ hasRoomToken: (...a: unknown[]) => hasRoomToken(...a), readRoomToken: (...a: unknown[]) => readRoomToken(...a) }));
+const driverOverride = vi.hoisted(() => ({ noTrailers: false }));
+vi.mock("./driver", async (orig) => {
+  const mod = await orig<typeof import("./driver")>();
+  return {
+    ...mod,
+    createDriver: (...a: Parameters<typeof mod.createDriver>) => {
+      const d = mod.createDriver(...a);
+      return driverOverride.noTrailers ? { ...d, listTrailers: undefined } : d;
+    },
+  };
+});
 vi.mock("./world", () => ({
   loadSimWorld: async () => ({
     trucks: [
       { id: T1, unit_number: "1041", vin: null },
       { id: T2, unit_number: "1042", vin: null },
+    ],
+    trailers: [
+      { id: "bbbbbbbb-0000-4000-8000-000000000001", unit_number: "27730", status: "active", holderTruckId: null },
+      { id: "bbbbbbbb-0000-4000-8000-000000000002", unit_number: "27731", status: "active", holderTruckId: null },
     ],
     drivers: [],
     loads: [],
@@ -44,7 +59,7 @@ vi.mock("./world", () => ({
   }),
 }));
 
-import { getMatchSummary, getTelematicsSettings, probeRoomConnection, readSyncGate } from "./queries";
+import { getMatchSummary, getTelematicsSettings, getTrailerMatchSummary, resetTrailerLists, probeRoomConnection, readSyncGate } from "./queries";
 import { clearRoom, resetScreenCache, screenCacheSnapshot } from "./screen-cache";
 
 function tables(provider: "samsara" | "simulator") {
@@ -77,12 +92,14 @@ const vehiclesBody = {
 
 beforeEach(() => {
   resetScreenCache();
+  resetTrailerLists();
   admin = fakeAdmin({ tables: tables("samsara") });
   userRows = [];
   userEqs.length = 0;
   hasRoomToken.mockReset();
   readRoomToken.mockReset();
   readRoomToken.mockResolvedValue(TOKEN);
+  driverOverride.noTrailers = false;
 });
 
 describe("getTelematicsSettings", () => {
@@ -486,5 +503,105 @@ describe("provider calls from the settings screen (fix round 2)", () => {
       expect(snap).toContain("Truck 1041");
       for (const bad of [TOKEN, "Bearer", "authorization", "DO-NOT-LEAK"]) expect(snap).not.toContain(bad);
     });
+  });
+});
+
+describe("getTrailerMatchSummary", () => {
+  const R1 = "bbbbbbbb-0000-4000-8000-000000000001";
+  const R2 = "bbbbbbbb-0000-4000-8000-000000000002";
+  const R3 = "bbbbbbbb-0000-4000-8000-000000000003";
+  const RX = "bbbbbbbb-0000-4000-8000-0000000000ff";
+  const RA = "bbbbbbbb-0000-4000-8000-0000000000aa";
+  const trailerTables = (provider: "samsara" | "simulator" = "samsara") => ({
+    ...tables(provider),
+    trailers: [
+      { id: R1, organization_id: ROOM, unit_number: "27730", archived_at: null },
+      { id: R2, organization_id: ROOM, unit_number: "27731", archived_at: null },
+      { id: R3, organization_id: ROOM, unit_number: "27845", archived_at: null },
+      { id: RA, organization_id: ROOM, unit_number: "9001", archived_at: "2026-11-01T00:00:00Z" },
+      { id: RX, organization_id: OTHER, unit_number: "9001", archived_at: null },
+    ],
+  });
+  const body = (data: unknown[], hasNextPage = false) => new Response(JSON.stringify({ data, pagination: { endCursor: hasNextPage ? "c" : "", hasNextPage } }), { status: 200, headers: { "content-type": "application/json" } });
+  const fetchOf = (data: unknown[], hasNextPage = false) => vi.fn(async () => body(data, hasNextPage)) as unknown as typeof globalThis.fetch & ReturnType<typeof vi.fn>;
+
+  it("counts the room's linked trailers and says why each other one is not, reading only the room's live trailers", async () => {
+    admin = fakeAdmin({ tables: trailerTables() });
+    const fetch = fetchOf([
+      { id: "s1", name: "Trailer 27845" },
+      { id: "s2", name: "Yard spare 9001" },
+      { id: "s3", name: "Pair 27730 27731" },
+      { id: "s4", name: "Also 27845" },
+    ]);
+    const r = await getTrailerMatchSummary(ROOM, { fetch });
+    if ("error" in r) throw new Error(`unexpected ${r.error}`);
+    expect(r.total).toBe(4);
+    expect(r.linked).toBe(0);
+    expect(r.unlinked.map((u) => [u.name, u.reason])).toEqual([
+      ["Trailer 27845", "shared_trailer"],
+      ["Yard spare 9001", "no_trailer"],
+      ["Pair 27730 27731", "several_trailers"],
+      ["Also 27845", "shared_trailer"],
+    ]);
+    expect(r.units).toEqual({ [R1]: "27730", [R2]: "27731", [R3]: "27845" });
+    const reads = admin.queries.filter((q) => q.table === "trailers");
+    expect(reads.length).toBeGreaterThan(0);
+    for (const q of reads) {
+      expect(boundTo(q, ROOM)).toBe(true);
+      expect(q.ops.some((o) => o.name === "is" && o.args[0] === "archived_at")).toBe(true);
+    }
+    expect(JSON.stringify(r)).not.toContain(TOKEN);
+  });
+
+  it("links one-to-one names and leaves the rest listed", async () => {
+    admin = fakeAdmin({ tables: trailerTables() });
+    const r = await getTrailerMatchSummary(ROOM, { fetch: fetchOf([{ id: "s1", name: "Trailer 27845" }, { id: "s2", name: "53 Reefer 27730" }, { id: "s3", name: "Spare 5" }]) });
+    if ("error" in r) throw new Error(`unexpected ${r.error}`);
+    expect({ provider: r.provider, total: r.total, linked: r.linked, unlinked: r.unlinked.map((u) => u.name) }).toEqual({ provider: "samsara", total: 3, linked: 2, unlinked: ["Spare 5"] });
+  });
+
+  it("shares one provider read between views within a minute", async () => {
+    admin = fakeAdmin({ tables: trailerTables() });
+    const fetch = fetchOf([{ id: "s1", name: "Trailer 27845" }]);
+    await getTrailerMatchSummary(ROOM, { fetch });
+    const calls = (fetch as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
+    await getTrailerMatchSummary(ROOM, { fetch });
+    expect((fetch as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(calls);
+    clearRoom(ROOM);
+    await getTrailerMatchSummary(ROOM, { fetch });
+    expect((fetch as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBeGreaterThan(calls);
+  });
+
+  it("is an error, never a partial list, when the provider's list stops early", async () => {
+    admin = fakeAdmin({ tables: trailerTables() });
+    expect(await getTrailerMatchSummary(ROOM, { fetch: fetchOf([{ id: "s1", name: "Trailer 27845" }], true) })).toEqual({ error: "unavailable" });
+  });
+
+  it("answers the codes of the vehicle table: no connection, no token, a provider wait", async () => {
+    admin = fakeAdmin({ tables: trailerTables() });
+    expect(await getTrailerMatchSummary("33333333-3333-4333-8333-333333333333")).toEqual({ error: "not_configured" });
+    readRoomToken.mockResolvedValueOnce(null);
+    expect(await getTrailerMatchSummary(ROOM)).toEqual({ error: "no_token" });
+    const t = trailerTables();
+    t.telematics_connections[0] = { ...t.telematics_connections[0], last_error_code: "rate_limited", retry_after: "2099-01-01T00:00:00.000Z" } as never;
+    admin = fakeAdmin({ tables: t });
+    expect(await getTrailerMatchSummary(ROOM)).toEqual({ error: "wait", waitUntil: "2099-01-01T00:00:00.000Z" });
+  });
+
+  it("is empty for a driver without trailers", async () => {
+    admin = fakeAdmin({ tables: trailerTables("simulator") });
+    driverOverride.noTrailers = true;
+    expect(await getTrailerMatchSummary(ROOM)).toMatchObject({ provider: "simulator", total: 0, linked: 0, unlinked: [] });
+  });
+
+  it("links simulator trailers by their sim id", async () => {
+    const t = trailerTables("simulator");
+    admin = fakeAdmin({ tables: t });
+    const r = await getTrailerMatchSummary(ROOM);
+    if ("error" in r) throw new Error(`unexpected ${r.error}`);
+    expect(r.provider).toBe("simulator");
+    expect(r.total).toBe(2);
+    expect(r.linked).toBe(2);
+    expect(r.unlinked).toEqual([]);
   });
 });

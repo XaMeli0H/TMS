@@ -2,6 +2,7 @@
 // the table description. Pure: imported by client forms and the seed script.
 import { US_TIMEZONES } from "@/lib/format/datetime";
 import type { EntityTable } from "@/lib/masterdata/types";
+import { ZONE_KINDS } from "@/lib/zones/model";
 import type { Place } from "@/types/database";
 
 export const OVERNIGHT_PARKING = [
@@ -57,4 +58,5 @@ export const PLACE_FIELDS = {
   overnight_parking: { label: "Overnight parking", options: OVERNIGHT_PARKING },
   tags: { label: "Tags" },
   notes: { label: "Notes" },
+  zone_kind: { label: "Zone", options: ZONE_KINDS },
 } satisfies Record<keyof Omit<Place, "id" | "organization_id" | "archived_at" | "created_at" | "updated_at">, FieldLabel>;

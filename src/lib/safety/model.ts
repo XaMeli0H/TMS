@@ -115,8 +115,19 @@ export const COMPLIANCE_FIELDS = {
 
 export const ACCIDENT_STATUSES = [
   { value: "open", label: "Open", tone: "warn" },
+  { value: "waiting_police_report", label: "Waiting on police report", tone: "blue" },
+  { value: "waiting_insurance", label: "Waiting on insurance", tone: "teal" },
+  { value: "in_repair", label: "In repair", tone: "ok" },
   { value: "closed", label: "Closed", tone: "idle" },
 ] as const satisfies readonly StatusOption<AccidentStatus>[];
+
+/** The statuses of a case that is not closed, in flow order. */
+export const OPEN_ACCIDENT_STATUSES = ["open", "waiting_police_report", "waiting_insurance", "in_repair"] as const;
+export type OpenAccidentStatus = (typeof OPEN_ACCIDENT_STATUSES)[number];
+
+export function isOpenAccidentStatus(v: unknown): v is OpenAccidentStatus {
+  return typeof v === "string" && (OPEN_ACCIDENT_STATUSES as readonly string[]).includes(v);
+}
 
 export const ACCIDENT_SEVERITIES = [
   { value: "minor", label: "Minor" },
@@ -164,8 +175,9 @@ export const ACCIDENT_FIELDS = {
   citation_issued: { label: "Driver cited" },
   preventable: { label: "Preventable", options: ACCIDENT_PREVENTABLE },
   damage_estimate_cents: { label: "Damage estimate" },
-  // Moved only by Close and Reopen (their own audit actions).
+  // Moved only by Change status, Close and Reopen (their own audit actions).
   status: { label: "Status", hidden: true },
+  status_changed_at: { label: "Status changed", hidden: true },
   closed_at: { label: "Closed", hidden: true },
   closing_note: { label: "Closing note" },
   notes: { label: "Notes" },

@@ -70,4 +70,20 @@ describe("security response headers", () => {
     }
     expect((await headersFor("/loads"))["referrer-policy"]).toBe("strict-origin-when-cross-origin");
   });
+
+  it("the road-camera still: no referrer, a sandbox policy that still forbids framing, and the common headers", async () => {
+    const h = await headersFor("/live/still/22222222-2222-4222-8222-222222222222");
+    expect(h["referrer-policy"]).toBe("no-referrer");
+    expect(h["content-security-policy"]).toBe("default-src 'none'; sandbox; frame-ancestors 'none'");
+    expect(h["x-frame-options"]).toBe("DENY");
+    expect(h["x-content-type-options"]).toBe("nosniff");
+    expect((await headersFor("/live"))["content-security-policy"]).toBe("frame-ancestors 'none'");
+  });
+
+  it("a room file's view address: no referrer (it redirects to a signed link), the rest unchanged", async () => {
+    const h = await headersFor("/files/22222222-2222-4222-8222-222222222222");
+    expect(h["referrer-policy"]).toBe("no-referrer");
+    expect(h["x-frame-options"]).toBe("DENY");
+    expect((await headersFor("/files"))["referrer-policy"]).toBe("strict-origin-when-cross-origin");
+  });
 });

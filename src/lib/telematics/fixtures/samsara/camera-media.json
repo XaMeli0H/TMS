@@ -1,0 +1,66 @@
+{
+  "data": {
+    "media": [
+      {
+        "vehicleId": "281474977000001",
+        "input": "dashcamRoadFacing",
+        "mediaType": "image",
+        "triggerReason": "tripStartStill",
+        "startTime": "2026-11-14T08:00:00Z",
+        "endTime": "2026-11-14T08:00:00Z",
+        "availableAtTime": "2026-11-14T08:02:00Z",
+        "urlInfo": { "url": "https://example.invalid/still/1.jpg", "urlExpiryTime": "2026-11-14T20:02:00Z" }
+      },
+      {
+        "vehicleId": "281474977000001",
+        "input": "dashcamRoadFacing",
+        "mediaType": "image",
+        "triggerReason": "tripEndStill",
+        "startTime": "2026-11-14T13:30:00Z",
+        "endTime": "2026-11-14T13:30:00Z",
+        "availableAtTime": "2026-11-14T13:32:00Z",
+        "urlInfo": { "url": "https://example.invalid/still/2.jpg", "urlExpiryTime": "2026-11-15T01:32:00Z" }
+      },
+      {
+        "vehicleId": "281474977000001",
+        "input": "dashcamDriverFacing",
+        "mediaType": "image",
+        "triggerReason": "tripEndStill",
+        "startTime": "2026-11-14T14:00:00Z",
+        "endTime": "2026-11-14T14:00:00Z",
+        "availableAtTime": "2026-11-14T14:02:00Z",
+        "urlInfo": { "url": "https://example.invalid/still/3.jpg", "urlExpiryTime": "2026-11-15T02:02:00Z" }
+      },
+      {
+        "vehicleId": "281474977000002",
+        "input": "dashcamRoadFacing",
+        "mediaType": "video",
+        "triggerReason": "tripEndStill",
+        "startTime": "2026-11-14T12:00:00Z",
+        "endTime": "2026-11-14T12:00:10Z",
+        "availableAtTime": "2026-11-14T12:05:00Z",
+        "urlInfo": { "url": "https://example.invalid/still/4.mp4", "urlExpiryTime": "2026-11-15T00:05:00Z" }
+      },
+      {
+        "vehicleId": "281474977000002",
+        "input": "dashcamRoadFacing",
+        "mediaType": "image",
+        "triggerReason": "panicButton",
+        "startTime": "2026-11-14T12:30:00Z",
+        "endTime": "2026-11-14T12:30:00Z",
+        "availableAtTime": "2026-11-14T12:32:00Z",
+        "urlInfo": { "url": "https://example.invalid/still/5.jpg", "urlExpiryTime": "2026-11-15T00:32:00Z" }
+      },
+      {
+        "vehicleId": "281474977000003",
+        "input": "dashcamRoadFacing",
+        "mediaType": "image",
+        "triggerReason": "tripEndStill",
+        "startTime": "2026-11-14T11:00:00Z",
+        "endTime": "2026-11-14T11:00:00Z",
+        "availableAtTime": "2026-11-14T11:02:00Z"
+      }
+    ]
+  },
+  "pagination": { "endCursor": "", "hasNextPage": false }
+}

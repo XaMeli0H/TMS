@@ -1,0 +1,8 @@
+{
+  "data": [
+    { "id": "281474977088001", "name": "Trailer 27730", "enabledForMobile": true },
+    { "id": "281474977088002", "name": "53 Reefer 27845", "enabledForMobile": false },
+    { "id": "281474977088003", "name": "Yard spare 9001", "enabledForMobile": true }
+  ],
+  "pagination": { "endCursor": "", "hasNextPage": false }
+}

@@ -14,6 +14,7 @@ import { US_STATES } from "@/lib/format/us";
 import type { FormState } from "@/lib/masterdata/form";
 import { PLACE_FORM_SCHEMA } from "@/lib/places/form";
 import { GEOFENCE_RADIUS, OVERNIGHT_PARKING, PLACE_FIELDS } from "@/lib/places/model";
+import { ZONE_KINDS } from "@/lib/zones/model";
 import { timezoneForState } from "@/lib/places/timezone";
 import type { Place } from "@/types/database";
 
@@ -74,9 +75,12 @@ function StateAndTimezone({ state: initialState, timezone: initialTz, errors }: 
   );
 }
 
-/** Create (`row` null) or edit a place. Fields in spec order; the server validates (parsePlaceForm). */
-export function PlaceForm({ row, closeHref, geocoder }: { row: Place | null; closeHref: string; geocoder: boolean }) {
-  const initial = row ? { ...row, tags: row.tags.join(", ") } : { geofence_radius_m: GEOFENCE_RADIUS.default, overnight_parking: "unknown" };
+/**
+ * Create (`row` null) or edit a place. Fields in spec order; the server validates (parsePlaceForm).
+ * `prefill`: a new place's starting values from the URL (placePrefill: the live map's Create place here).
+ */
+export function PlaceForm({ row, closeHref, geocoder, prefill }: { row: Place | null; closeHref: string; geocoder: boolean; prefill?: Record<string, string> }) {
+  const initial = row ? { ...row, tags: row.tags.join(", ") } : { geofence_radius_m: GEOFENCE_RADIUS.default, overnight_parking: "unknown", ...prefill };
   return (
     <EntityForm
       action={geocoder ? saveOrFind : savePlace}
@@ -116,6 +120,18 @@ export function PlaceForm({ row, closeHref, geocoder }: { row: Place | null; clo
               "geofence_radius_m",
               <Input name="geofence_radius_m" defaultValue={f.value("geofence_radius_m")} inputMode="numeric" />,
               `Meters, ${GEOFENCE_RADIUS.min} to ${GEOFENCE_RADIUS.max}. Empty is ${GEOFENCE_RADIUS.default}.`,
+            )}
+            {field(
+              "zone_kind",
+              <Select name="zone_kind" defaultValue={f.value("zone_kind")}>
+                <option value="">None</option>
+                {ZONE_KINDS.map((k) => (
+                  <option key={k.value} value={k.value}>
+                    {k.label}
+                  </option>
+                ))}
+              </Select>,
+              "A zone is drawn on the Live map as a circle of the geofence radius.",
             )}
             {field(
               "overnight_parking",

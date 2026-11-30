@@ -1,4 +1,4 @@
-import { crewOptionsFrom, itemKindsFor, ownerHref, ownerLabel, paperInSentence, paperName } from "./model";
+import { ACCIDENT_STATUSES, crewOptionsFrom, isOpenAccidentStatus, OPEN_ACCIDENT_STATUSES, itemKindsFor, ownerHref, ownerLabel, paperInSentence, paperName } from "./model";
 
 describe("Safety model", () => {
   it("names papers, an other paper by its title", () => {
@@ -41,5 +41,23 @@ describe("Safety model", () => {
       trailers: [{ value: "r1", label: "TR-501" }],
     });
     expect(crewOptionsFrom([])).toEqual({ drivers: [], trucks: [], trailers: [] });
+  });
+});
+
+describe("Accident statuses", () => {
+  it("lists five statuses in flow order with their tones", () => {
+    expect(ACCIDENT_STATUSES.map((s) => [s.value, s.label, s.tone])).toEqual([
+      ["open", "Open", "warn"],
+      ["waiting_police_report", "Waiting on police report", "blue"],
+      ["waiting_insurance", "Waiting on insurance", "teal"],
+      ["in_repair", "In repair", "ok"],
+      ["closed", "Closed", "idle"],
+    ]);
+    expect([...OPEN_ACCIDENT_STATUSES]).toEqual(["open", "waiting_police_report", "waiting_insurance", "in_repair"]);
+  });
+
+  it("knows an open status", () => {
+    for (const v of OPEN_ACCIDENT_STATUSES) expect(isOpenAccidentStatus(v)).toBe(true);
+    for (const v of ["closed", "constructor", "", null, undefined, 3]) expect(isOpenAccidentStatus(v)).toBe(false);
   });
 });

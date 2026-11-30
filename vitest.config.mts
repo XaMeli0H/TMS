@@ -17,6 +17,6 @@ export default defineConfig({
     testTimeout: 15_000,
     // Agent worktrees live under .claude/worktrees and carry their own copies of the tests;
     // agents' scratch copies live in .scratch*/ (final review D, Minor 5).
-    exclude: ["**/node_modules/**", "**/.next/**", ".claude/**", "e2e/**", "**/.scratch*/**"],
+    exclude: ["**/node_modules/**", "**/.next/**", ".claude/**", "e2e/**", "**/.scratch*/**", "**/.superpowers/**"],
   },
 });

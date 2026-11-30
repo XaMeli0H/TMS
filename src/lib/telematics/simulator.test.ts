@@ -1,7 +1,9 @@
 import { AVG_SPEED_MPH, BREAK_MIN, DRIVE_LIMIT_MIN } from "@/lib/dispatch/eta";
 import { greatCircleMiles, ROAD_FACTOR } from "@/lib/dispatch/distance";
+import { trailerView, type TrailerFix } from "@/lib/dispatch/trailer-pairing";
 import {
   createSimulatorDriver,
+  SIM_YARD,
   SIM_BREAK_MIN,
   SIM_DRIVE_MIN,
   simDrivingMinutes,
@@ -586,5 +588,355 @@ describe("a parked truck's label (R-2)", () => {
 
   it("a stop without a label: none", () => {
     expect(pos(single(null, DAL), 60, "t1")!.label).toBeNull();
+  });
+});
+
+// ── Fuel and engine state ──
+describe("simulated vitals", () => {
+  const vit = (w: SimWorld, min: number, truck: string) => simulateFleet(w, at(min)).vitals.find((x) => x.externalId === `sim-${truck}`);
+  it("has the same vehicle ids as the positions, stamped with the simulator's now", () => {
+    const out = simulateFleet(world, at(60));
+    expect(out.vitals.map((v) => v.externalId)).toEqual(out.positions.map((x) => x.externalId));
+    for (const v of out.vitals) {
+      expect(v.fuel!.at).toBe(at(60).toISOString());
+      expect(v.engine!.at).toBe(at(60).toISOString());
+    }
+    expect(simulateFleet(world, new Date(Number.NaN)).vitals).toEqual([]);
+  });
+
+  it("is deterministic and equal through the driver", async () => {
+    expect(simulateFleet(world, at(60)).vitals).toEqual(simulateFleet(world, at(60)).vitals);
+    const d = createSimulatorDriver(world, () => at(60));
+    expect(await d.getVitals!()).toEqual(simulateFleet(world, at(60)).vitals);
+  });
+
+  it("engine is on while driving, idle at a stop of a load under way, off otherwise", () => {
+    expect(vit(world, 60, "t1")!.engine!.state).toBe("on");
+    expect(p(60).speedMph).toBeGreaterThan(0);
+    expect(vit(single({ status: "at_shipper" }), 60, "t1")!.engine!.state).toBe("idle");
+    expect(vit(single({ status: "at_receiver" }), 60, "t1")!.engine!.state).toBe("idle");
+    // The 10-hour break on the road, no load, and a planned load: off. One world, one moment: Chicago to Dallas, 30 min into the break.
+    const breakMin = SIM_DRIVE_MIN + 30;
+    const road = single({ stops: [{ ...CHI, arrived_at: T0, departed_at: T0 }, { ...DAL, arrived_at: null, departed_at: null }], startedAt: T0, status: "en_route_to_receiver" });
+    const parked = pos(road, breakMin, "t1")!;
+    expect(parked.speedMph).toBe(0);
+    // Really the road break: not still at the origin and not arrived at the destination.
+    expect([parked.lat, parked.lng]).not.toEqual([CHI.lat, CHI.lng]);
+    expect([parked.lat, parked.lng]).not.toEqual([DAL.lat, DAL.lng]);
+    expect(vit(road, breakMin, "t1")!.engine!.state).toBe("off");
+    expect(vit(single(null, DAL), 60, "t1")!.engine!.state).toBe("off");
+    expect(vit(single({ status: "assigned" }, DAL), 60, "t1")!.engine!.state).toBe("off");
+    expect(SIM_BREAK_MIN).toBeGreaterThan(30);
+  });
+
+  it("fuel is a whole percent within 5..100, falls while driving and refills when low", () => {
+    const w = single({ stops: [{ ...CHI, arrived_at: T0, departed_at: T0 }, { ...DAL, arrived_at: null, departed_at: null }], startedAt: T0 });
+    const levels: number[] = [];
+    for (let min = 0; min <= 3 * 24 * 60; min += 30) {
+      const f = vit(w, min, "t1")!.fuel!.percent;
+      expect(Number.isInteger(f)).toBe(true);
+      expect(f).toBeGreaterThanOrEqual(5);
+      expect(f).toBeLessThanOrEqual(100);
+      levels.push(f);
+    }
+    const falls = levels.filter((v, i) => i > 0 && v < levels[i - 1]).length;
+    const refills = levels.filter((v, i) => i > 0 && v > levels[i - 1]).length;
+    expect(falls).toBeGreaterThan(0);
+    expect(refills).toBeGreaterThan(0);
+    // Parked: the level holds.
+    expect(vit(single(null, DAL), 60, "t1")!.fuel!.percent).toBe(vit(single(null, DAL), 600, "t1")!.fuel!.percent);
+    // Differs by truck id.
+    const levelsByTruck = new Set(["t1", "t2", "t3", "t4", "t5"].map((id) => vit({ ...world, trucks: [{ id, unit_number: id, vin: null }], loads: [], drivers: [], lastDrops: { [id]: DAL } }, 0, id)!.fuel!.percent));
+    expect(levelsByTruck.size).toBeGreaterThan(1);
+  });
+});
+
+describe("simulated trailers (phase C)", () => {
+  const open = (c: { lat: number; lng: number }) => ({ ...c, arrived_at: null, departed_at: null });
+  const run = (truckId: string, driverId: string, status: SimLoad["status"], id: string, startedAt = T0, to = IND): SimLoad => ({
+    id,
+    truckId,
+    driverId,
+    status,
+    startedAt,
+    stops: [{ ...CHI, arrived_at: T0, departed_at: startedAt }, open(to)],
+  });
+  const LATER = "2026-11-16T12:20:00Z";
+  const story: SimWorld = {
+    trucks: [
+      { id: "tA", unit_number: "1001", vin: null },
+      { id: "tB", unit_number: "1002", vin: null },
+      // E: unheld, moving, higher unit number than C, listed before C.
+      { id: "tE", unit_number: "1009", vin: null },
+      { id: "tC", unit_number: "1003", vin: null },
+      { id: "tD", unit_number: "1004", vin: null },
+    ],
+    drivers: [],
+    loads: [
+      run("tA", "dA", "en_route_to_receiver", "lA"),
+      run("tE", "dE", "en_route_to_receiver", "lE", "2026-11-16T12:40:00Z", COL),
+      run("tC", "dC", "en_route_to_receiver", "lC", LATER),
+      run("tD", "dD", "loaded", "lD"),
+    ],
+    lastDrops: { tB: DAL },
+    trailers: [
+      // N: not active, no holder, lowest unit number, listed first.
+      { id: "rN", unit_number: "27700", status: "needs_repair", holderTruckId: null },
+      // Z2: active, no holder, higher unit number than Z, listed before Z.
+      { id: "rZ2", unit_number: "27735", status: "active", holderTruckId: null },
+      { id: "rW", unit_number: "27732", status: "needs_repair", holderTruckId: "tD" },
+      { id: "rX", unit_number: "27721", status: "active", holderTruckId: "tA" },
+      { id: "rY", unit_number: "27722", status: "active", holderTruckId: "tB" },
+      { id: "rZ", unit_number: "27731", status: "active", holderTruckId: null },
+    ],
+  };
+  const now = at(60);
+  const stamp = now.toISOString();
+  const at30 = new Date(now.getTime() - 30_000).toISOString();
+  const out = simulateFleet(story, now);
+  const trailerPos = (id: string) => out.trailerPositions.find((x) => x.externalId === `sim-${id}`)!;
+  const truckPos = (id: string) => out.positions.find((x) => x.externalId === `sim-${id}`)!;
+
+  it("lists every trailer as sim-<id> named by its unit number", () => {
+    expect(out.trailers).toEqual([
+      { externalId: "sim-rN", name: "27700" },
+      { externalId: "sim-rZ2", name: "27735" },
+      { externalId: "sim-rW", name: "27732" },
+      { externalId: "sim-rX", name: "27721" },
+      { externalId: "sim-rY", name: "27722" },
+      { externalId: "sim-rZ", name: "27731" },
+    ]);
+  });
+
+  /** A trailer rides 30 s behind its truck: the truck's heading, speed and label, a point speed x 30 s back along the heading. */
+  const rides = (res: ReturnType<typeof simulateFleet>, trailerId: string, truckId: string) => {
+    const t = res.positions.find((x) => x.externalId === `sim-${truckId}`)!;
+    const r = res.trailerPositions.find((x) => x.externalId === `sim-${trailerId}`)!;
+    expect(r).toMatchObject({ headingDeg: t.headingDeg, speedMph: t.speedMph, label: t.label, locatedAt: at30 });
+    expect(greatCircleMiles(t, r)).toBeCloseTo(((t.speedMph ?? 0) * 30) / 3600, 2);
+    return { t, r };
+  };
+  const fix = (p: { lat: number; lng: number; speedMph: number | null; headingDeg: number | null; locatedAt: string; label: string | null }): TrailerFix => ({
+    lat: p.lat, lng: p.lng, speedMph: p.speedMph, headingDeg: p.headingDeg, at: p.locatedAt, label: p.label,
+  });
+
+  it("an active trailer rides with its holder's truck: its fix 30 s older, at the truck's current point carried back along the heading by speed x 30 s", () => {
+    const { t, r } = rides(out, "rX", "tA");
+    expect(t.speedMph).toBeGreaterThan(0);
+    expect(r.lat).not.toBe(t.lat);
+    expect(r.name).toBe("27721");
+  });
+
+  it("a trailer at a parked truck has the same point as the truck", () => {
+    const parkedWorld: SimWorld = {
+      trucks: [{ id: "tP", unit_number: "1010", vin: null }],
+      drivers: [],
+      loads: [{ ...run("tP", "dP", "loaded", "lP"), stops: [{ ...CHI, label: "Chicago, IL", arrived_at: T0, departed_at: T0 }, { ...IND, label: "Indianapolis, IN", arrived_at: T0, departed_at: null }] }],
+      lastDrops: {},
+      trailers: [{ id: "rP", unit_number: "27740", status: "active", holderTruckId: "tP" }],
+    };
+    const res = simulateFleet(parkedWorld, now);
+    const t = res.positions.find((x) => x.externalId === "sim-tP")!;
+    expect(t.speedMph).toBe(0);
+    expect(res.trailerPositions[0]).toMatchObject({ lat: t.lat, lng: t.lng, speedMph: 0, label: "Indianapolis, IN", locatedAt: at30 });
+  });
+
+  it("a trailer whose holder is between loads, and one needing repair, stand at the yard", () => {
+    for (const id of ["rY", "rW", "rN", "rZ2"]) {
+      expect(trailerPos(id)).toMatchObject({ lat: SIM_YARD.lat, lng: SIM_YARD.lng, label: "Joliet, IL", speedMph: 0, headingDeg: null, locatedAt: stamp });
+    }
+  });
+
+  it("the first free active trailer is hooked to the first moving truck nobody holds a trailer for", () => {
+    const t = truckPos("tC");
+    const { r } = rides(out, "rZ", "tC");
+    expect(r.lat).not.toBe(t.lat);
+    // The candidates' points differ, so the choice is visible.
+    expect(truckPos("tC")).not.toMatchObject({ lat: truckPos("tA").lat, lng: truckPos("tA").lng });
+    expect(truckPos("tC")).not.toMatchObject({ lat: truckPos("tE").lat, lng: truckPos("tE").lng });
+  });
+
+  it("the outcome does not depend on the order of trucks and trailers", () => {
+    const shuffled = simulateFleet({ ...story, trucks: [...story.trucks].reverse(), trailers: [...story.trailers!].reverse() }, now);
+    const byId = <T extends { externalId: string }>(xs: T[]) => [...xs].sort((a, b) => a.externalId.localeCompare(b.externalId));
+    expect(byId(shuffled.trailerPositions)).toEqual(byId(out.trailerPositions));
+  });
+
+  it("a truck without a point is passed over: the trailer hooks to the next unheld truck on a moving load", () => {
+    const noPoint: SimLoad = { ...run("tC", "dC", "en_route_to_receiver", "lC"), stops: [{ lat: null, lng: null, arrived_at: null, departed_at: null }] };
+    const w: SimWorld = { ...story, loads: story.loads.map((l) => (l.truckId === "tC" ? noPoint : l)) };
+    const res = simulateFleet(w, now);
+    expect(res.positions.some((x) => x.externalId === "sim-tC")).toBe(false);
+    const e = res.positions.find((x) => x.externalId === "sim-tE")!;
+    expect(rides(res, "rZ", "tE").t).toBe(e);
+  });
+
+  it("the output is deterministic", () => {
+    expect(simulateFleet(story, now)).toEqual(out);
+  });
+
+  it("through the card's rule: the hooked pair is moving_with and the held pair is with_truck, at every third second of the minute", () => {
+    for (let sec = 0; sec < 60; sec += 3) {
+      const res = simulateFleet(story, new Date(now.getTime() + sec * 1000));
+      const stampNow = new Date(Date.parse(res.positions[0].locatedAt));
+      const truckFix = (id: string) => fix(res.positions.find((x) => x.externalId === `sim-${id}`)!);
+      const trailerFix = (id: string) => fix(res.trailerPositions.find((x) => x.externalId === `sim-${id}`)!);
+      const hooked = trailerView({ truck: truckFix("tC"), assigned: null, others: [{ id: "rZ", unit_number: "27731", fix: trailerFix("rZ") }], now: stampNow });
+      expect(hooked.movingWith, `hook at +${sec}s`).toMatchObject({ id: "rZ" });
+      const held = trailerView({ truck: truckFix("tA"), assigned: { id: "rX", fix: trailerFix("rX") }, others: [], now: stampNow });
+      expect(held.assigned, `held at +${sec}s`).toEqual({ state: "with_truck" });
+    }
+  });
+
+  it("the driver serves both trailer methods; a world without trailers has none", async () => {
+    const driver = createSimulatorDriver(story, () => now);
+    expect(await driver.listTrailers!()).toEqual(out.trailers);
+    expect(await driver.getTrailerPositions!()).toEqual(out.trailerPositions);
+    expect(simulateFleet(world, now).trailers).toEqual([]);
+  });
+
+  it("every read of one driver answers from one instant, even when the clock advances on each call", async () => {
+    let calls = 0;
+    const driver = createSimulatorDriver(story, () => new Date(now.getTime() + 20_000 * calls++));
+    const { positions } = await driver.getPositions({});
+    const trailerPositions = await driver.getTrailerPositions!();
+    expect(positions.every((x) => x.locatedAt === stamp)).toBe(true);
+    expect(trailerPositions.find((x) => x.externalId === "sim-rX")!.locatedAt).toBe(at30);
+    expect(trailerPositions.find((x) => x.externalId === "sim-rY")!.locatedAt).toBe(stamp);
+    expect(await driver.getTrailerPositions!()).toEqual(trailerPositions);
+    expect(calls).toBe(1);
+  });
+
+  it("all the driver's reads, listVehicles first as the sync does, answer from one instant: the clock is read once", async () => {
+    // A driver on tA's load, so that there is a clock to stamp.
+    const crewed: SimWorld = { ...story, drivers: [{ id: "dA", driver_number: "D-1", name: "Ana Diaz", truckId: "tA" }] };
+    let calls = 0;
+    const driver = createSimulatorDriver(crewed, () => new Date(now.getTime() + 20_000 * calls++));
+    const vehicles = await driver.listVehicles({});
+    const { positions } = await driver.getPositions({});
+    const clocks = await driver.getHosClocks!({});
+    const vitals = await driver.getVitals!({});
+    const trailers = await driver.listTrailers!({});
+    const trailerPositions = await driver.getTrailerPositions!({});
+    const stills = await driver.getCameraStills!({ vehicleIds: vehicles.map((v) => v.externalId) });
+    expect(calls).toBe(1);
+    expect(vehicles.map((v) => v.externalId)).toEqual(story.trucks.map((t) => `sim-${t.id}`));
+    expect(positions.length).toBeGreaterThan(0);
+    expect(positions.map((p) => p.locatedAt)).toEqual(positions.map(() => stamp));
+    expect(clocks.map((c) => [c.externalDriverId, c.capturedAt])).toEqual([["sim-dA", stamp]]);
+    expect(vitals).toHaveLength(positions.length);
+    for (const v of vitals) expect([v.fuel?.at, v.engine?.at]).toEqual([stamp, stamp]);
+    expect(trailers).toEqual(out.trailers);
+    expect(trailerPositions).toEqual(out.trailerPositions);
+    expect(stills).toHaveLength(positions.length);
+    for (const s of stills) expect(s.urlExpiresAt).toBe(new Date(now.getTime() + 60 * 60_000).toISOString());
+  });
+});
+
+describe("simulated camera stills (phase D)", () => {
+  const now = new Date("2026-11-29T12:00:00.000Z");
+  /** An hour before `now`: t1 left Chicago then and is on the road to Indianapolis. */
+  const HOUR_AGO = "2026-11-29T11:00:00.000Z";
+  const w: SimWorld = {
+    trucks: [
+      { id: "t1", unit_number: "1041", vin: null },
+      { id: "t2", unit_number: "1042", vin: null },
+      { id: "t3", unit_number: "1043", vin: null },
+    ],
+    drivers: [{ id: "d1", driver_number: "D-101", name: "Marcus Hill", truckId: "t1" }],
+    loads: [
+      {
+        truckId: "t1",
+        driverId: "d1",
+        status: "en_route_to_receiver",
+        startedAt: null,
+        stops: [
+          { ...CHI, arrived_at: T0, departed_at: HOUR_AGO },
+          { ...IND, arrived_at: null, departed_at: null },
+        ],
+      },
+    ],
+    lastDrops: { t2: DAL }, // t3 has no position
+  };
+  const ids = ["sim-t1", "sim-t2", "sim-t3"];
+  const ageMin = (s: { takenAt: string }) => (now.getTime() - Date.parse(s.takenAt)) / 60_000;
+  /** The truck's position and its still at `at`. */
+  const pair = (world: SimWorld, truckId: string, at = now) => {
+    const out = simulateFleet(world, at);
+    return { p: out.positions.find((x) => x.externalId === `sim-${truckId}`)!, s: out.cameraStills.find((x) => x.externalId === `sim-${truckId}`)! };
+  };
+
+  it("by Samsara's trip meaning: a truck moving now has a trip start still, a stopped one a trip end still", async () => {
+    const stills = await createSimulatorDriver(w, () => now).getCameraStills!({ vehicleIds: ids });
+    const moving = pair(w, "t1");
+    expect(moving.p.speedMph).toBeGreaterThan(0);
+    expect(stills.find((s) => s.externalId === "sim-t1")!.kind).toBe("trip_start");
+    const parked = pair(w, "t2");
+    expect(parked.p.speedMph).toBe(0);
+    expect(stills.find((s) => s.externalId === "sim-t2")!.kind).toBe("trip_end");
+  });
+
+  it("a stopped truck has a trip end still even with a load: only planned and parked, or standing at its stop", () => {
+    const planned: SimWorld = { ...w, loads: [{ ...w.loads[0], status: "assigned" }], lastDrops: { t1: DAL } };
+    const p1 = pair(planned, "t1");
+    expect(p1.p).toMatchObject({ speedMph: 0, lat: DAL.lat, lng: DAL.lng });
+    expect(p1.s.kind).toBe("trip_end");
+    const atStop: SimWorld = { ...w, loads: [{ ...w.loads[0], status: "loaded" }] };
+    const p2 = pair(atStop, "t1");
+    expect(p2.p.speedMph).toBe(0);
+    expect(p2.s.kind).toBe("trip_end");
+  });
+
+  it("the same truck's still is the same age at every run: at now and three hours later", () => {
+    const later = new Date(now.getTime() + 3 * 3_600_000);
+    const ages = (at: Date) => Object.fromEntries(simulateFleet(w, at).cameraStills.map((s) => [s.externalId, (at.getTime() - Date.parse(s.takenAt)) / 60_000]));
+    expect(Object.keys(ages(now)).sort()).toEqual(["sim-t1", "sim-t2"]);
+    expect(ages(later)).toEqual(ages(now));
+  });
+
+  it("a clock inside a second gives whole-second stamps: the still's time and its link's expiry", () => {
+    const out = simulateFleet(w, new Date("2026-11-29T12:00:00.750Z"));
+    expect(out.cameraStills).toHaveLength(2);
+    for (const s of out.cameraStills) {
+      expect(Date.parse(s.takenAt) % 1000).toBe(0);
+      expect(s.takenAt).toMatch(/:\d\d\.000Z$/);
+      expect(s.urlExpiresAt).toBe("2026-11-29T13:00:00.000Z");
+    }
+  });
+
+  it("answers only for asked trucks that have a position", async () => {
+    const driver = createSimulatorDriver(w, () => now);
+    expect((await driver.getCameraStills!({ vehicleIds: ids })).map((s) => s.externalId).sort()).toEqual(["sim-t1", "sim-t2"]);
+    expect((await driver.getCameraStills!({ vehicleIds: ["sim-t2", "sim-zz"] })).map((s) => s.externalId)).toEqual(["sim-t2"]);
+    expect(await driver.getCameraStills!({ vehicleIds: [] })).toEqual([]);
+  });
+
+  it("the age is a deterministic 5..120 minutes per truck", async () => {
+    const a = await createSimulatorDriver(w, () => now).getCameraStills!({ vehicleIds: ids });
+    const b = await createSimulatorDriver(w, () => now).getCameraStills!({ vehicleIds: ids });
+    expect(b).toEqual(a);
+    for (const s of a) {
+      expect(ageMin(s)).toBeGreaterThanOrEqual(5);
+      expect(ageMin(s)).toBeLessThanOrEqual(120);
+      expect(Number.isInteger(ageMin(s))).toBe(true);
+    }
+  });
+
+  it("carries the marker link and expires 60 minutes after the run's stamp", async () => {
+    const stills = await createSimulatorDriver(w, () => now).getCameraStills!({ vehicleIds: ids });
+    expect(stills).toHaveLength(2);
+    for (const s of stills) {
+      expect(s.url).toBe("sim:camera-still");
+      expect(s.urlExpiresAt).toBe("2026-11-29T13:00:00.000Z");
+    }
+  });
+
+  it("answers from one instant even when the clock advances", async () => {
+    let calls = 0;
+    const driver = createSimulatorDriver(w, () => new Date(now.getTime() + 20_000 * calls++));
+    await driver.getPositions({});
+    const stills = await driver.getCameraStills!({ vehicleIds: ids });
+    expect(stills[0].urlExpiresAt).toBe(new Date(now.getTime() + 60 * 60_000).toISOString());
+    expect(calls).toBe(1);
   });
 });

@@ -10,7 +10,7 @@ import { formValues, savedRecordHref, type FormState } from "@/lib/masterdata/fo
 import { archiveError, insertRecord, setArchived, updateRecord } from "@/lib/masterdata/mutate";
 import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
-import { parseTruckForm, restoreVinRefusal, withVinTaken } from "@/lib/trucks/form";
+import { parseTruckForm, restoreTruckRefusal, withTruckTaken } from "@/lib/trucks/form";
 import { TRUCKS_TABLE } from "@/lib/trucks/model";
 import { TRUCK_LIST } from "@/lib/trucks/list";
 
@@ -37,7 +37,7 @@ export async function saveTruck(_prev: FormState, form: FormData): Promise<FormS
   if (!result.ok) {
     // Saved but not recorded in the history: the list must show the saved row behind the dialog.
     if (result.state.saved) revalidatePath(PATH);
-    return { ...withVinTaken(result.state, "vin_taken_truck"), values };
+    return { ...withTruckTaken(result.state), values };
   }
 
   revalidatePath(PATH);
@@ -45,7 +45,7 @@ export async function saveTruck(_prev: FormState, form: FormData): Promise<FormS
   redirect(savedRecordHref(form.get("returnTo"), PATH, result.id, { spec: TRUCK_LIST, row: parsed.value, created: id === null || id === "" }));
 }
 
-/** Archive (`archived` true) or restore a truck. Restoring is refused while another live truck has its unit number or its VIN. */
+/** Archive (`archived` true) or restore a truck. Restoring is refused while another live truck has its unit number, VIN, ELD or toll device. */
 export async function setTruckArchived(roomId: string, id: string, archived: boolean): Promise<void> {
   const s = await assertModule("trucks", "edit");
   assertRoom(s, roomId);
@@ -54,8 +54,8 @@ export async function setTruckArchived(roomId: string, id: string, archived: boo
   const r = await setArchived(ctx, TRUCKS_TABLE, id, archived);
   if (!r.ok) {
     if (r.state.saved) revalidatePath(PATH);
-    const vin = restoreVinRefusal(r.state, archived, "restore_duplicate_vin_truck");
-    throw vin ? new ActionError(vin) : archiveError(r.state, archived);
+    const taken = restoreTruckRefusal(r.state, archived);
+    throw taken ? new ActionError(taken) : archiveError(r.state, archived);
   }
   revalidatePath(PATH);
 }

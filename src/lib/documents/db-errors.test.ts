@@ -13,6 +13,7 @@ describe("documentErrorCode", () => {
 
   it("maps a duplicate path or a second live link to conflict", () => {
     expect(documentErrorCode({ code: "23505", message: 'duplicate key value violates unique constraint "load_documents_file_path_key"' })).toBe("conflict");
+    expect(documentErrorCode({ code: "23505", message: 'duplicate key value violates unique constraint "room_files_file_path_key"' })).toBe("conflict");
     expect(documentErrorCode({ code: "23505", message: 'duplicate key value violates unique constraint "load_upload_links_one_live_key"' })).toBe("conflict");
     expect(documentErrorCode({ code: "23505", message: 'duplicate key value violates unique constraint "load_upload_links_token_hash_key"' })).toBe("conflict");
   });

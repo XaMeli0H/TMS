@@ -4,6 +4,7 @@
 // else is refused before any request. Every run here uses --dry-run (or is
 // refused), so no request is sent anywhere.
 import { spawnSync } from "node:child_process";
+import { line } from "../../../scripts/telematics-sync-lines.mjs";
 
 const SECRET = "fake-cron-secret-script-test-0001";
 
@@ -64,5 +65,31 @@ describe("scripts/telematics-sync.mjs", () => {
     expect(r.out).toContain("usage: npm run telematics:sync -- [--port 3200|3201|3202] [--watch] [--dry-run]");
     expect(r.out).not.toContain("POST ");
     expect(r.out).not.toContain(SECRET);
+  });
+});
+
+describe("scripts/telematics-sync-lines.mjs: one line per room", () => {
+  it("prints positions, clocks and the vitals count of an ok run, and the vitals skip code", () => {
+    expect(line({ organizationId: "r1", ok: true, positions: 4, clocks: 3, vitals: 2 })).toBe("r1 ok 4 positions 3 clocks 2 vitals");
+    expect(line({ organizationId: "r2", ok: true, positions: 4, clocks: 3, vitals: 0, vitalsSkipped: "budget" })).toBe("r2 ok 4 positions 3 clocks 0 vitals · vitals skipped budget");
+    expect(line({ organizationId: "r3", ok: true, positions: 4, clocks: 3, vitalsSkipped: "licence" })).toBe("r3 ok 4 positions 3 clocks · vitals skipped licence");
+    expect(line({ organizationId: "r4", ok: true, positions: 4, clocks: 3 })).toBe("r4 ok 4 positions 3 clocks");
+    expect(line({ organizationId: "r4", ok: true, positions: 4, clocks: 3, vitals: 2, trailers: 5 })).toBe("r4 ok 4 positions 3 clocks 2 vitals 5 trailers");
+    expect(line({ organizationId: "r4", ok: true, positions: 4, clocks: 3, vitals: 2, trailers: 5, trailersDropped: 1 })).toBe("r4 ok 4 positions 3 clocks 2 vitals 5 trailers 1 dropped");
+    expect(line({ organizationId: "r4", ok: true, positions: 4, clocks: 3, trailers: 0, trailersSkipped: "budget" })).toBe("r4 ok 4 positions 3 clocks 0 trailers · trailers skipped budget");
+    expect(line({ organizationId: "r4", ok: true, positions: 4, clocks: 3, trailersSkipped: "licence" })).toBe("r4 ok 4 positions 3 clocks · trailers skipped licence");
+    expect(line({ organizationId: "r4", ok: true, positions: 4, clocks: 3, trailers: 5, stills: 2 })).toBe("r4 ok 4 positions 3 clocks 5 trailers 2 stills");
+    expect(line({ organizationId: "r4", ok: true, positions: 4, clocks: 3, stills: 0, stillsSkipped: "budget" })).toBe("r4 ok 4 positions 3 clocks 0 stills · stills skipped budget");
+    expect(line({ organizationId: "r4", ok: true, positions: 4, clocks: 3, stillsSkipped: "licence" })).toBe("r4 ok 4 positions 3 clocks · stills skipped licence");
+  });
+
+  it("keeps the failure, skip and automatic import forms", () => {
+    expect(line({ organizationId: "r5", ok: false, code: "auth", positions: 0, clocks: 0 })).toBe("r5 auth");
+    expect(line({ organizationId: "r6", ok: false, positions: 0, clocks: 0 })).toBe("r6 internal");
+    expect(line({ organizationId: "r7", ok: false, skipped: "budget", positions: 0, clocks: 0 })).toBe("r7 skipped budget");
+    expect(line({ organizationId: "r8", ok: true, positions: 1, clocks: 0, vitals: 1, autoImport: { added: 2, skipped: 1, plates: 0 } })).toBe(
+      "r8 ok 1 positions 0 clocks 1 vitals · auto import 2 added 1 skipped 0 plates",
+    );
+    expect(line({ organizationId: "r9", ok: false, code: "rate_limited", positions: 0, clocks: 0, autoImport: { code: "unavailable" } })).toBe("r9 rate_limited · auto import unavailable");
   });
 });

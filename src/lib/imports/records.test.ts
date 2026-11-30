@@ -40,6 +40,19 @@ describe("readSectionRecords", () => {
     expect(select.split(", ")).toEqual(expect.arrayContaining(["id", "archived_at", "updated_at", "unit_number", "equipment_type", "status"]));
   });
 
+  it("0032: units are read with the pickers' option columns, so a room's own name reads back", async () => {
+    for (const [section, option] of [
+      ["trucks", ["ownership_option_id"]],
+      ["trailers", ["equipment_type_option_id", "ownership_option_id"]],
+    ] as const) {
+      const { supabase, queries } = recorder([[]]);
+      await readSectionRecords({ supabase, organizationId: ORG }, section);
+      const select = (queries[0].calls.find((c) => c[0] === "select")![1] as string).split(", ");
+      expect(select).toEqual(expect.arrayContaining(["ownership", "registration_no_expiry", ...option]));
+      expect(new Set(select).size).toBe(select.length);
+    }
+  });
+
   it("live only for the download", async () => {
     const { supabase, queries } = recorder([[]]);
     await readSectionRecords({ supabase, organizationId: ORG }, "customers", { liveOnly: true });

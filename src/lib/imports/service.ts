@@ -5,7 +5,7 @@ import { insertRecord, setArchived, updateRecord, type MutationCtx, type WriteOp
 import type { FormState } from "@/lib/masterdata/form";
 import { downloadImportFile, readRecordsInUse, readSnapshots, saveSnapshots, type SnapshotRow } from "@/lib/documents/imports";
 import type { ImportOutcome, ImportResultRow, ImportRun, ImportUndoResult } from "@/types/database";
-import { SECTION_DEFS } from "./fields";
+import { recordColumns, SECTION_DEFS, writtenColumns } from "./fields";
 import { conflictText, planImport, type CellEdits, type Plan, type PlannedRow, type StoredRecord } from "./match";
 import { readRecordStates, readSectionRecords } from "./records";
 import type { ImportSection, MasterSection } from "./sections";
@@ -89,7 +89,8 @@ export async function applyPlan(ctx: MutationCtx, section: MasterSection, runId:
   for (let i = 0; i < toWrite.length; i += BATCH) {
     const batch = toWrite.slice(i, i + BATCH);
     const snaps: SnapshotRow[] = batch.map((r) => {
-      const before = r.label === "new" || !r.recordId ? null : snapshotOf(def.formKeys, records.get(r.recordId));
+      // The pickers' option columns go with them (0032), so undo puts a room's own name back whole.
+      const before = r.label === "new" || !r.recordId ? null : snapshotOf(recordColumns(def), records.get(r.recordId));
       return {
         id: randomUUID(),
         organization_id: ctx.organizationId,
@@ -98,7 +99,7 @@ export async function applyPlan(ctx: MutationCtx, section: MasterSection, runId:
         record_id: r.label === "new" ? null : r.recordId,
         action: r.label === "new" ? "created" : r.label === "fill" ? "filled" : "updated",
         before,
-        changed_fields: r.label === "new" ? [] : r.changed,
+        changed_fields: r.label === "new" ? [] : writtenColumns(def, r.changed),
         state: "pending",
         after_updated_at: null,
         undo_state: null,
@@ -202,6 +203,8 @@ async function undoStep(ctx: MutationCtx, table: (typeof SECTION_DEFS)[MasterSec
     }
     const r = await updateRecord(ctx, table, step.recordId, step.expectedUpdatedAt, step.values, { audit });
     if (r.ok || r.state.error === "audit_failed") return "restored";
+    // The room's own name it had was archived since (0032, guard_unit_fleet_options): changed since, left as it is.
+    if (Object.values(r.state.fieldErrors ?? {}).includes("fleet_option_archived")) return "changed_since";
     return r.state.error === "stale_record" ? "changed_since" : "failed";
   } catch (e) {
     console.error(`[imports] undo of ${step.recordId} threw:`, e instanceof Error ? e.message : e);

@@ -13,7 +13,7 @@ import { archiveError, insertRecord, setArchived, updateRecord } from "@/lib/mas
 import { checkOffered } from "@/lib/masterdata/references";
 import { parseAccidentForm, parseClosingNote, parseComplianceForm, parseOwnerValue } from "@/lib/safety/form";
 import { ACCIDENT_LIST } from "@/lib/safety/list";
-import { ACCIDENTS_TABLE, COMPLIANCE_ITEMS_TABLE, itemKindsFor } from "@/lib/safety/model";
+import { ACCIDENTS_TABLE, COMPLIANCE_ITEMS_TABLE, isOpenAccidentStatus, itemKindsFor } from "@/lib/safety/model";
 import { findLoadByNumber, getAccident, getComplianceItem, listCrewOptions } from "@/lib/safety/queries";
 import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
@@ -233,8 +233,69 @@ export async function saveAccident(_prev: FormState, form: FormData): Promise<Fo
   redirect(savedRecordHref(form.get("returnTo"), ACCIDENTS, result.id, { spec: ACCIDENT_LIST, row: id === null ? { status: "open" } : {}, created: id === null }));
 }
 
+/** The live accident's status and raw updated_at in the room; null when missing or archived. A failed read ends as "save_failed". */
+async function readLiveAccident(supabase: Awaited<ReturnType<typeof createClient>>, organizationId: string, id: string): Promise<{ status: string; updated_at: string } | null> {
+  const { data, error } = await supabase.from("accidents").select("status, updated_at").eq("organization_id", organizationId).eq("id", id).is("archived_at", null).maybeSingle();
+  if (error) {
+    console.error("[safety] accident read failed:", error.code, error.message);
+    throw new ReadFailed("accident read");
+  }
+  return data ?? null;
+}
+
 /**
- * Close an open accident (`id`, its raw `updated_at`, the required
+ * Move an open accident to another open status (`id`, its raw `updated_at`,
+ * `status`: open, waiting_police_report, waiting_insurance or in_repair).
+ * Closing goes through closeAccident. Someone else's change in between is
+ * `stale_record`; a missing, archived or closed accident is `not_found`; the
+ * same status is a no-op. On success, back to `returnTo` (the card).
+ */
+export async function setAccidentStatus(_prev: FormState, form: FormData): Promise<FormState> {
+  const s = await assertModule("safety", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed" };
+  const values = formValues(form);
+  const id = form.get("id");
+  const updatedAt = form.get("updated_at");
+  if (!isUuid(id) || typeof updatedAt !== "string" || updatedAt === "") return { error: "invalid_input", values };
+  const status = form.get("status");
+  if (!isOpenAccidentStatus(status)) return { fieldErrors: { status: "invalid_choice" }, values };
+  const organizationId = s.organization.id;
+  const supabase = await createClient();
+  let current: { status: string; updated_at: string } | null;
+  try {
+    current = await readLiveAccident(supabase, organizationId, id);
+  } catch (e) {
+    if (!(e instanceof ReadFailed)) throw e;
+    return { error: "save_failed", values };
+  }
+  if (!current || current.status === "closed") return { error: "not_found", values };
+  if (current.status === status) return {};
+  const { data, error } = await supabase
+    .from("accidents")
+    .update({ status })
+    .eq("organization_id", organizationId)
+    .eq("id", id)
+    .neq("status", "closed")
+    .is("archived_at", null)
+    .eq("updated_at", updatedAt)
+    .select("id");
+  if (error) {
+    console.error("[safety] set accident status failed:", error.code, error.message);
+    return { error: error.code === "42501" ? "forbidden" : "save_failed", values };
+  }
+  if ((data ?? []).length !== 1) return { error: "stale_record", values };
+  try {
+    await recordAuditEvent({ organizationId, entityType: "accident", entityId: id, action: "status", payload: { from: current.status, to: status } });
+  } catch {
+    revalidateAccidents();
+    return { error: "audit_failed", values };
+  }
+  revalidateAccidents();
+  redirect(safeNextPath(form.get("returnTo"), `${ACCIDENTS}?id=${id}`));
+}
+
+/**
+ * Close an accident from any open status (`id`, its raw `updated_at`, the required
  * `closing_note`): status closed, closed now. Someone else's change in
  * between is `stale_record`; an accident already closed is `not_found`
  * (the card reloads). On success, back to `returnTo` (the card).
@@ -250,12 +311,20 @@ export async function closeAccident(_prev: FormState, form: FormData): Promise<F
   if (!note.ok) return { fieldErrors: note.fieldErrors, values };
   const organizationId = s.organization.id;
   const supabase = await createClient();
+  let current: { status: string; updated_at: string } | null;
+  try {
+    current = await readLiveAccident(supabase, organizationId, id);
+  } catch (e) {
+    if (!(e instanceof ReadFailed)) throw e;
+    return { error: "save_failed", values };
+  }
+  if (!current || current.status === "closed") return { error: "not_found", values };
   const { data, error } = await supabase
     .from("accidents")
     .update({ status: "closed", closed_at: new Date().toISOString(), closing_note: note.note })
     .eq("organization_id", organizationId)
     .eq("id", id)
-    .eq("status", "open")
+    .neq("status", "closed")
     .is("archived_at", null)
     .eq("updated_at", updatedAt)
     .select("id");
@@ -267,7 +336,7 @@ export async function closeAccident(_prev: FormState, form: FormData): Promise<F
   }
   if ((data ?? []).length !== 1) return { error: "stale_record", values };
   try {
-    await recordAuditEvent({ organizationId, entityType: ENTITY_ACCIDENT, entityId: id, action: "close", payload: { note: note.note } });
+    await recordAuditEvent({ organizationId, entityType: ENTITY_ACCIDENT, entityId: id, action: "close", payload: { note: note.note, from: current.status } });
   } catch {
     revalidateAccidents();
     return { error: "audit_failed", values };

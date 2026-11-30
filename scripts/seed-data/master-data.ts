@@ -14,6 +14,7 @@
 // the seed runs. scripts/seed-steps/master-data.ts writes these; the
 // end-to-end checks (e2e/master-data.spec.ts) rely on the numbers below.
 import type { CUSTOMER_FORM_SCHEMA } from "@/lib/customers/form";
+import { optionChoice, type FleetOptionKind } from "@/lib/fleet/options";
 import type { DRIVER_FORM_SCHEMA } from "@/lib/drivers/form";
 import type { PLACE_FORM_SCHEMA } from "@/lib/places/form";
 import type { trailerFormSchema } from "@/lib/trailers/form";
@@ -31,8 +32,17 @@ export type SeedRow<F extends string, D extends F = never> = { readonly [K in Ex
 type TruckDates = "annual_inspection_expires_on" | "registration_expires_on";
 type DriverDates = "cdl_expires_on" | "medical_card_expires_on" | "hired_on" | "terminated_on";
 
-export type SeedTruck = SeedRow<TruckFormField, TruckDates> & { readonly unit_number: string; readonly status: string };
-export type SeedTrailer = SeedRow<TrailerFormField, TruckDates> & { readonly unit_number: string; readonly status: string };
+/**
+ * The room's own names a unit uses (0032), by label: the seed puts the
+ * option's id in the picker. The row's own field is what the unit gets when
+ * the room no longer has that name live (someone archived it).
+ */
+export type SeedOwnNames = { readonly own?: Partial<Record<"equipment_type" | "ownership", string>> };
+export type SeedTruck = SeedRow<TruckFormField, TruckDates> & { readonly unit_number: string; readonly status: string } & SeedOwnNames;
+/** `home_yard` is a place name of the same room; not a form field, the seed sets it after the places exist. */
+export type SeedTrailer = SeedRow<TrailerFormField, TruckDates> & { readonly unit_number: string; readonly status: string; readonly home_yard?: string } & SeedOwnNames;
+/** A name of the room's own fleet lists (Settings › Fleet lists). */
+export type SeedFleetOption = { readonly kind: FleetOptionKind; readonly label: string };
 export type SeedTeam = { readonly name: string; readonly managerEmail: string | null };
 export type SeedDriver = {
   /** The form without its two references, which the seed resolves. */
@@ -54,6 +64,8 @@ export type SeedAssignment = {
 };
 
 export type SeedMasterData = {
+  /** Written before the units that name them. */
+  readonly fleetOptions?: readonly SeedFleetOption[];
   readonly trucks: readonly SeedTruck[];
   readonly trailers: readonly SeedTrailer[];
   readonly teams: readonly SeedTeam[];
@@ -82,6 +94,31 @@ export function formFields(row: Readonly<Record<string, string | number | undefi
   for (const [k, v] of Object.entries(row)) {
     if (v === undefined) continue;
     out[k] = typeof v === "number" ? addDays(today, v) : v;
+  }
+  return out;
+}
+
+/** The key of a room's own name as the database keeps it unique among live ones: its kind and its label in lower case. */
+export function fleetOptionKey(kind: FleetOptionKind, label: string): string {
+  return `${kind}:${label.trim().toLowerCase()}`;
+}
+
+/** The list each picker of a unit takes its own names from. */
+const PICKER_KIND: Record<"equipment_type" | "ownership", FleetOptionKind> = { equipment_type: "trailer_type", ownership: "ownership" };
+
+/**
+ * A unit's form strings: formFields of its row without `own`, each own name
+ * put in its picker as the option's id from `ids` (fleetOptionKey → id), or
+ * the row's own field when the room has no live option of that kind and label.
+ */
+export function unitFormFields(row: SeedTruck | SeedTrailer, today: string, ids: Readonly<Record<string, string>>): Record<string, string> {
+  const { own, ...rest } = row;
+  const fields: Record<string, unknown> = { ...rest };
+  delete fields.home_yard;
+  const out = formFields(fields as Readonly<Record<string, string | number | undefined>>, today);
+  for (const [field, label] of Object.entries(own ?? {}) as ["equipment_type" | "ownership", string | undefined][]) {
+    const key = label ? fleetOptionKey(PICKER_KIND[field], label) : null;
+    if (key && Object.hasOwn(ids, key)) out[field] = optionChoice(ids[key]);
   }
   return out;
 }
@@ -134,16 +171,19 @@ const DEMO_TRUCKS: SeedTruck[] = [
   truck("1031", "active", "Freightliner", "Cascadia", 2021, "owned", 412_380, -12, 212),
   truck("1032", "active", "Freightliner", "Cascadia", 2022, "financed", 318_904, 96, 98, "Lakefront Truck Finance"),
   truck("1033", "active", "Volvo", "VNL 760", 2023, "owned", 201_455, 18, 265),
-  truck("1034", "active", "Volvo", "VNL 860", 2020, "operating_lease", 498_120, 210, 143, "Prairie Fleet Leasing"),
+  // 0040: a safety note, shown on the Fleet board.
+  { ...truck("1034", "active", "Volvo", "VNL 860", 2020, "operating_lease", 498_120, 210, 143, "Prairie Fleet Leasing"), safety_notes: "Left rear brake chamber replaced; recheck at the next service." },
   truck("1035", "active", "Kenworth", "T680", 2024, "owned", 96_310, 25, 301),
   truck("1036", "active", "Kenworth", "T680", 2022, "owned", 287_640, 155, 77),
   truck("1037", "active", "Peterbilt", "579", 2021, "financed", 366_215, 178, 188, "Lakefront Truck Finance"),
-  truck("1038", "active", "Peterbilt", "579", 2025, "owned", 41_870, 302, 329),
+  // 0032: a permanent registration (no date), an ELD and a toll transponder; the MAC is a locally administered (02:…) one and the number made up.
+  { ...truck("1038", "active", "Peterbilt", "579", 2025, "owned", 41_870, 302, 329), registration_expires_on: undefined, registration_no_expiry: "on", eld_mac_address: "02:54:4D:53:10:38", toll_device_number: "TMS-0001038" },
   truck("1039", "active", "International", "LT", 2023, "owned", 188_402, 244, 156),
   truck("1040", "active", "International", "LT", 2019, "owned", 612_955, 61, 240),
   truck("1041", "needs_repair", "Freightliner", "Cascadia", 2019, "owned", 702_118, 88, 118),
   truck("1042", "out_of_service", "Volvo", "VNL 760", 2019, "owned", 688_430, 120, 62),
-  truck("1043", "on_hold", "Kenworth", "T680", 2020, "operating_lease", 455_760, 190, 275, "Prairie Fleet Leasing"),
+  // 0032: the room's own ownership name; operating lease if the room has archived it.
+  { ...truck("1043", "on_hold", "Kenworth", "T680", 2020, "operating_lease", 455_760, 190, 275, "Prairie Fleet Leasing"), own: { ownership: "Lease to own" } },
   truck("1044", "for_sale", "International", "LT", 2019, "owned", 731_002, 47, 171),
 ];
 
@@ -162,6 +202,17 @@ const trailer = (unit: string, status: string, type: string, make: string, year:
   registration_expires_on: 100 + (Number(unit) % 9) * 29,
 });
 
+/** Where each listed trailer is based: a place name of the demo room. */
+const HOME_YARDS: Record<string, string> = {
+  "27730": "Demo Carrier Yard",
+  "27731": "Demo Carrier Yard",
+  "27732": "Demo Carrier Yard",
+  "27733": "Demo Carrier Yard",
+  "27734": "Demo Carrier Yard FL",
+  "27735": "Demo Carrier Yard FL",
+  "27736": "Demo Carrier Yard FL",
+};
+
 const DEMO_TRAILERS: SeedTrailer[] = [
   trailer("27721", "active", "dry_van", "Utility", 2021, 53, 150),
   trailer("27722", "active", "dry_van", "Utility", 2021, 53, 162),
@@ -175,11 +226,12 @@ const DEMO_TRAILERS: SeedTrailer[] = [
   trailer("27730", "active", "dry_van", "Stoughton", 2019, 53, 104),
   trailer("27731", "active", "dry_van", "Wabash", 2024, 53, 318),
   trailer("27732", "needs_repair", "dry_van", "Utility", 2018, 53, 41),
-  trailer("27733", "inactive", "dry_van", "Great Dane", 2017, 53, 190),
+  { ...trailer("27733", "inactive", "dry_van", "Great Dane", 2017, 53, 190), own: { ownership: "Lease to own" } },
   trailer("27734", "for_sale", "dry_van", "Wabash", 2016, 53, 66),
   trailer("27735", "active", "reefer", "Utility", 2022, 53, 222),
-  trailer("27736", "active", "flatbed", "Fontaine", 2021, 48, 175),
-];
+  // 0032: the room's own trailer type; a flatbed if the room has archived it.
+  { ...trailer("27736", "active", "flatbed", "Fontaine", 2021, 48, 175), own: { equipment_type: "Conestoga" } },
+].map((t) => (HOME_YARDS[t.unit_number] ? { ...t, home_yard: HOME_YARDS[t.unit_number] } : t));
 
 const DEMO_TEAMS: SeedTeam[] = [
   { name: "Team North", managerEmail: "dispatch@demo.tms.local" },
@@ -290,7 +342,7 @@ const place = (
   zip: string,
   lat: number,
   lng: number,
-  extra: { tags?: string; parking?: string; banned?: boolean; timezone?: string; notes?: string } = {},
+  extra: { tags?: string; parking?: string; banned?: boolean; timezone?: string; notes?: string; zone?: string; radius?: number } = {},
 ): SeedPlace => ({
   name,
   address_line1: address,
@@ -304,11 +356,13 @@ const place = (
   overnight_parking: extra.parking ?? "unknown",
   is_banned: extra.banned ? "on" : "",
   notes: extra.notes,
+  ...(extra.zone ? { zone_kind: extra.zone } : {}),
+  ...(extra.radius ? { geofence_radius_m: String(extra.radius) } : {}),
 });
 
 const DEMO_PLACES: SeedPlace[] = [
   place("Lakeshore Grocers DC", "100 Larkspur Dock Rd", "Chicago", "IL", "60609", 41.8781, -87.6298, { tags: "shipper, receiver", parking: "no" }),
-  place("Demo Carrier Yard", "200 Tallgrass Yard Ln", "Joliet", "IL", "60436", 41.525, -88.0817, { tags: "drop yard", parking: "yes" }),
+  place("Demo Carrier Yard", "200 Tallgrass Yard Ln", "Joliet", "IL", "60436", 41.525, -88.0817, { tags: "drop yard", parking: "yes", zone: "yard", radius: 400 }),
   place("Buckeye Home Goods", "300 Quillfeather Pkwy", "Groveport", "OH", "43125", 39.8784, -82.8838, { tags: "receiver" }),
   place("Circle City Paper Co", "400 Bramblewood Ct", "Indianapolis", "IN", "46221", 39.7684, -86.1581, { tags: "shipper" }),
   place("Bluegrass Appliance Plant", "500 Thistlecrest Dr", "Louisville", "KY", "40218", 38.2527, -85.7585, { tags: "shipper", parking: "yes" }),
@@ -336,10 +390,21 @@ const DEMO_PLACES: SeedPlace[] = [
   place("Delta Valley Produce", "250 Tulefen Ln", "Stockton", "CA", "95206", 37.9577, -121.2908, { tags: "shipper, cold storage" }),
   place("Columbia River Lumber", "260 Cedarlode Rd", "Portland", "OR", "97203", 45.5152, -122.6784, { tags: "shipper", parking: "yes" }),
   place("Green River Distribution", "270 Fernwater Way", "Kent", "WA", "98032", 47.3809, -122.2348, { tags: "receiver" }),
+  place("Demo Carrier Yard FL", "280 Larkmeadow Yard Rd", "Lakeland", "FL", "33805", 28.0895, -81.9598, { tags: "drop yard", parking: "yes", zone: "yard", radius: 400 }),
+  place("Demo Carrier Shop", "205 Wrenchwood Ln", "Joliet", "IL", "60436", 41.5282, -88.0765, { tags: "shop", zone: "shop", radius: 200 }),
+  place("Low clearance underpass", "290 Cindergate Underpass", "Chicago", "IL", "60608", 41.8527, -87.6547, {
+    zone: "restricted",
+    radius: 150,
+    notes: "Clearance 12 ft 6 in. Trucks must not enter.",
+  }),
 ];
 
 /** Demo Carrier: a small dry-van carrier out of the Chicago area. */
 export const DEMO_MASTER_DATA: SeedMasterData = {
+  fleetOptions: [
+    { kind: "trailer_type", label: "Conestoga" },
+    { kind: "ownership", label: "Lease to own" },
+  ],
   trucks: DEMO_TRUCKS,
   trailers: DEMO_TRAILERS,
   teams: DEMO_TEAMS,

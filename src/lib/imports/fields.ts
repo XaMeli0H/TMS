@@ -18,6 +18,7 @@ import type { EntityTable } from "@/lib/masterdata/types";
 import { OVERNIGHT_PARKING, PLACE_FIELDS, PLACES_TABLE } from "@/lib/places/model";
 import { parsePlaceForm, PLACE_FORM_SCHEMA } from "@/lib/places/form";
 import { EQUIPMENT_TYPES, TRAILER_FIELDS, TRAILERS_TABLE } from "@/lib/trailers/model";
+import { choiceOf } from "@/lib/fleet/options";
 import { parseTrailerForm, trailerFormSchema } from "@/lib/trailers/form";
 import { OWNERSHIP_OPTIONS, TRUCK_FIELDS, TRUCKS_TABLE } from "@/lib/trucks/model";
 import { parseTruckForm, truckFormSchema } from "@/lib/trucks/form";
@@ -77,6 +78,19 @@ export interface SectionDef {
   defaults: Readonly<Record<string, string>>;
   /** The section's form parser; `today` is todayIn(room tz). */
   parse: (input: Record<string, string>, today: string) => ParseResult;
+  /**
+   * Pickers whose value also writes a room's option (0032, fleet lists): a
+   * stored "custom" reads back as "option:<id>", and a written picker writes
+   * its option column with it. A file holds presets only.
+   */
+  choices?: Readonly<Record<string, { optionColumn: string }>>;
+  /**
+   * A field whose value in the file turns a flag off (0032: a dated
+   * registration cell means the registration expires, so a unit stored with
+   * "No expiration date" takes the date and loses the flag). The flag is
+   * written with the field; the file has no column of its own for it.
+   */
+  clears?: Readonly<Record<string, string>>;
   /** How a record is named on the screen ("1031", "D-104 · Ray Okafor"). */
   describe: (get: Getter) => string;
 }
@@ -170,6 +184,8 @@ const TRUCKS: SectionDef = {
   formKeys: Object.keys(truckFormSchema("2026-01-01")),
   defaults: { status: "active", ownership: "owned" },
   parse: (input, today) => parseTruckForm(input, today),
+  choices: { ownership: { optionColumn: "ownership_option_id" } },
+  clears: { registration_expires_on: "registration_no_expiry" },
   describe: (get) => get("unit_number"),
 };
 
@@ -192,6 +208,8 @@ const TRAILERS: SectionDef = {
   formKeys: Object.keys(trailerFormSchema("2026-01-01")),
   defaults: { status: "active", equipment_type: "dry_van", ownership: "owned" },
   parse: (input, today) => parseTrailerForm(input, today),
+  choices: { equipment_type: { optionColumn: "equipment_type_option_id" }, ownership: { optionColumn: "ownership_option_id" } },
+  clears: { registration_expires_on: "registration_no_expiry" },
   describe: (get) => get("unit_number"),
 };
 
@@ -337,7 +355,35 @@ export function formString(v: unknown): string {
 
 /** A stored record read back into its form's strings (every form field). */
 export function recordInput(def: SectionDef, row: Record<string, unknown>): Record<string, string> {
-  return Object.fromEntries(def.formKeys.map((k) => [k, formString(row[k])]));
+  const input: Record<string, string> = Object.fromEntries(def.formKeys.map((k) => [k, formString(row[k])]));
+  for (const [k, c] of Object.entries(def.choices ?? {})) input[k] = choiceOf(formString(row[k]), formString(row[c.optionColumn]) || null);
+  return input;
+}
+
+/** The stored columns a record is read with: every form field, and each picker's option column (0032). */
+export function recordColumns(def: SectionDef): string[] {
+  return writtenColumns(def, def.formKeys);
+}
+
+/** The columns a write of `fields` touches: each picker with its option column, a field with the flag it clears (0032). */
+export function writtenColumns(def: SectionDef, fields: readonly string[]): string[] {
+  const out = [...fields];
+  for (const f of fields) {
+    const c = def.choices && Object.hasOwn(def.choices, f) ? def.choices[f] : undefined;
+    if (c && !out.includes(c.optionColumn)) out.push(c.optionColumn);
+    const flag = def.clears && Object.hasOwn(def.clears, f) ? def.clears[f] : undefined;
+    if (flag && !out.includes(flag)) out.push(flag);
+  }
+  return out;
+}
+
+/** The form's input with each flag a filled field clears turned off (`clears`). */
+export function withClears(def: SectionDef, input: Record<string, string>): Record<string, string> {
+  let out = input;
+  for (const [field, flag] of Object.entries(def.clears ?? {})) {
+    if ((input[field] ?? "").trim() !== "" && input[flag] !== "") out = { ...out, [flag]: "" };
+  }
+  return out;
 }
 
 /** Empty as a record holds it: null, "", or no tags. A flag is never empty. */
@@ -359,6 +405,8 @@ export function exportCell(field: ImportField, v: unknown): ExportCell {
   if (isEmptyValue(v)) return field.kind === "bool" ? "No" : null;
   switch (field.kind) {
     case "enum":
+      // A room's own type or ownership name (0032) is not a choice of the file: an empty cell, which keeps it on upload.
+      if (v === "custom") return null;
       return field.options?.find((o) => o.value === v)?.label ?? String(v);
     case "phone":
       return formatUsPhone(String(v));

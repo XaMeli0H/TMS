@@ -84,7 +84,9 @@ async function seedRoom(ctx: SeedContext, key: RoomKey, organizationId: string, 
           preventable: a.preventable,
           damage_estimate_cents: a.damageCents,
           notes: a.notes ?? null,
-          ...(a.closed ? { status: "closed", closed_at: at(today, a.closed.daysAgo, 15, tz), closing_note: a.closed.note } : {}),
+          status: a.status,
+          status_changed_at: at(today, a.statusDaysAgo, 15, tz),
+          ...(a.closed ? { closed_at: at(today, a.closed.daysAgo, 15, tz), closing_note: a.closed.note } : {}),
         })
         .select("id")
         .single(),

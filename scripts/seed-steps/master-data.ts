@@ -29,7 +29,16 @@ import { parseTrailerForm } from "@/lib/trailers/form";
 import { parseTruckForm } from "@/lib/trucks/form";
 import { readAll } from "@/lib/supabase/paged";
 import { DEMO_ROOMS, type RoomKey } from "../seed-data/foundation";
-import { assignmentPeriods, DEMO_MASTER_DATA, formFields, OTHER_ROOM_MASTER_DATA, type SeedMasterData } from "../seed-data/master-data";
+import {
+  assignmentPeriods,
+  DEMO_MASTER_DATA,
+  fleetOptionKey,
+  formFields,
+  OTHER_ROOM_MASTER_DATA,
+  unitFormFields,
+  type SeedFleetOption,
+  type SeedMasterData,
+} from "../seed-data/master-data";
 import { must, type SeedContext } from "./context";
 import type { Foundation } from "./foundation";
 
@@ -158,6 +167,47 @@ async function upsertByKey(
   return { ids, created: made.length };
 }
 
+/**
+ * The room's own fleet names (0032), matched by kind and label as the database
+ * keeps them unique (fleet_options_label_active_key: lower(label) per kind
+ * among live ones): a live match is used, an archived one is kept archived
+ * (its units get their preset), a missing one is created. Returns the live
+ * ids by fleetOptionKey and the number created.
+ */
+async function seedFleetOptions(admin: SupabaseClient, organizationId: string, options: readonly SeedFleetOption[], log: Log): Promise<{ ids: Record<string, string>; created: number }> {
+  const ids: Record<string, string> = {};
+  if (options.length === 0) return { ids, created: 0 };
+  type Row = { id: string; kind: SeedFleetOption["kind"]; label: string; archived_at: string | null };
+  const found = await readAll<Row>(
+    (from, to) =>
+      admin.from("fleet_options").select("id, kind, label, archived_at").eq("organization_id", organizationId).order("id").range(from, to) as unknown as PromiseLike<{
+        data: Row[] | null;
+        error: { message: string } | null;
+      }>,
+  );
+  const made: string[] = [];
+  for (const o of options) {
+    const key = fleetOptionKey(o.kind, o.label);
+    const same = found.filter((f) => fleetOptionKey(f.kind, f.label) === key);
+    const live = same.find((f) => f.archived_at === null);
+    if (live) {
+      ids[key] = live.id;
+      continue;
+    }
+    if (same.length > 0) {
+      log.note(`kept fleet list name ${o.label} archived (archived rows are not restored)`);
+      continue;
+    }
+    const row = must(await admin.from("fleet_options").insert({ organization_id: organizationId, kind: o.kind, label: o.label }).select("id").single(), `create fleet list name ${o.label}`) as {
+      id: string;
+    };
+    ids[key] = row.id;
+    made.push(o.label);
+  }
+  if (made.length > 0) log.created(`${made.length} fleet list name${made.length === 1 ? "" : "s"} (${made.join(", ")})`);
+  return { ids, created: made.length };
+}
+
 /** An MC number as the database keeps it unique: digits, leading zeros dropped (customers_mc_number_key on ltrim(mc_number, '0')). */
 function mcKey(v: string): string | null {
   const digits = v.replace(/\D/g, "").replace(/^0+/, "");
@@ -197,13 +247,17 @@ export async function seedMasterData(
   };
   const code = (s: string) => s.trim().toUpperCase();
 
+  // The room's own fleet names (0032) first: the units below name them.
+  const fleet = await seedFleetOptions(admin, organizationId, data.fleetOptions ?? [], log);
+  created += fleet.created;
+  const own = fleet.ids;
   const trucks = await run(
     { table: "trucks", keyColumn: "unit_number", label: "truck" },
-    data.trucks.map((t) => ({ key: code(t.unit_number), build: () => parsed(parseTruckForm(formFields(t, today), today), `truck ${t.unit_number}`) })),
+    data.trucks.map((t) => ({ key: code(t.unit_number), build: () => parsed(parseTruckForm(unitFormFields(t, today, own), today), `truck ${t.unit_number}`) })),
   );
   const trailers = await run(
     { table: "trailers", keyColumn: "unit_number", label: "trailer" },
-    data.trailers.map((t) => ({ key: code(t.unit_number), build: () => parsed(parseTrailerForm(formFields(t, today), today), `trailer ${t.unit_number}`) })),
+    data.trailers.map((t) => ({ key: code(t.unit_number), build: () => parsed(parseTrailerForm(unitFormFields(t, today, own), today), `trailer ${t.unit_number}`) })),
   );
 
   const members = new Map<string, string>();
@@ -248,7 +302,55 @@ export async function seedMasterData(
     data.places.map((p) => ({ key: p.name, build: () => parsed(parsePlaceForm(formFields(p, today)), `place ${p.name}`) })),
   );
 
+  created += await seedHomeYards(admin, organizationId, data, log);
+
   return { created, ids: { trucks, trailers, teams, drivers, customers, places } };
+}
+
+/**
+ * Home yards of the listed trailers, after the places exist. Only where the
+ * trailer has none yet and the named place is a live yard of the room; any
+ * other trailer is skipped (never overwritten, never an error).
+ */
+export async function seedHomeYards(admin: SupabaseClient, organizationId: string, data: SeedMasterData, log: Log = silent): Promise<number> {
+  const wanted = data.trailers.filter((t) => t.home_yard);
+  if (wanted.length === 0) return 0;
+  const yards = must(
+    await admin
+      .from("places")
+      .select("id, name")
+      .eq("organization_id", organizationId)
+      .eq("zone_kind", "yard")
+      .is("archived_at", null)
+      .in("name", [...new Set(wanted.map((t) => t.home_yard!))]),
+    "yards of the home yards",
+  ) as { id: string; name: string }[];
+  const yardId = new Map(yards.map((y) => [y.name, y.id]));
+  const units = must(
+    await admin
+      .from("trailers")
+      .select("id, unit_number, home_place_id")
+      .eq("organization_id", organizationId)
+      .in("unit_number", wanted.map((t) => t.unit_number.trim().toUpperCase())),
+    "trailers of the home yards",
+  ) as { id: string; unit_number: string; home_place_id: string | null }[];
+  let set = 0;
+  for (const t of wanted) {
+    const unit = units.find((u) => u.unit_number === t.unit_number.trim().toUpperCase());
+    const yard = yardId.get(t.home_yard!);
+    if (!unit || unit.home_place_id !== null || !yard) {
+      log.note(`left the home yard of trailer ${t.unit_number} alone`);
+      continue;
+    }
+    const rows = must(
+      await admin.from("trailers").update({ home_place_id: yard }).eq("organization_id", organizationId).eq("id", unit.id).is("home_place_id", null).select("id"),
+      `home yard of trailer ${t.unit_number}`,
+    ) as { id: string }[];
+    // 0 rows: someone set it meanwhile; leave it.
+    set += rows.length;
+  }
+  if (set > 0) log.created(`${set} trailer home yard${set === 1 ? "" : "s"}`);
+  return set;
 }
 
 /**

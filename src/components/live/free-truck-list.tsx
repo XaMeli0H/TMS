@@ -7,6 +7,8 @@ import { FIELD_CLASS } from "@/components/ui/input";
 import { StatusDot, type StatusTone } from "@/components/ui/status-dot";
 import type { TruckListItem, TruckState } from "@/lib/dispatch/live-model";
 import { truckNameParts } from "@/lib/dispatch/truck-label";
+import { googleMapsHref } from "@/lib/maps/google-link";
+import { zoneLine, type MapZone } from "@/lib/zones/model";
 
 /** The list's groups, in order; "No signal" (offline) starts collapsed. Dots in the markers' tones. */
 export const TRUCK_GROUPS: { state: TruckState; label: string; dot: StatusTone }[] = [
@@ -15,11 +17,21 @@ export const TRUCK_GROUPS: { state: TruckState; label: string; dot: StatusTone }
   { state: "offline", label: "No signal", dot: "idle" },
 ];
 
-/** Trucks whose plate, unit number or driver's name contains `query` (case-insensitive, trimmed); all for an empty query. */
-export function filterTrucks(trucks: readonly TruckListItem[], query: string): TruckListItem[] {
+/** The zone a truck stands in, by truck id. */
+type ZoneOf = Readonly<Record<string, Pick<MapZone, "name" | "kind">>>;
+
+/** The zone a truck's row shows: only with a fix (without one the row says "No position yet"). */
+const shownZone = (t: TruckListItem, zoneOf: ZoneOf | undefined) => (t.locatedAt ? zoneOf?.[t.truckId] : undefined);
+
+/**
+ * Trucks whose plate, unit number, driver's name or, with `zoneOf`, the name of the zone its row
+ * shows contains `query` (case-insensitive, trimmed); all for an empty query.
+ */
+export function filterTrucks(trucks: readonly TruckListItem[], query: string, zoneOf?: ZoneOf): TruckListItem[] {
   const q = query.trim().toLowerCase();
   if (q === "") return [...trucks];
-  return trucks.filter((t) => (t.plate ?? "").toLowerCase().includes(q) || t.unit.toLowerCase().includes(q) || (t.driverName ?? "").toLowerCase().includes(q));
+  const has = (s: string | null | undefined) => (s ?? "").toLowerCase().includes(q);
+  return trucks.filter((t) => has(t.plate) || has(t.unit) || has(t.driverName) || has(shownZone(t, zoneOf)?.name));
 }
 
 /** The groups that have trucks, in TRUCK_GROUPS order; each keeps the input's order (the model's, by unit number). */
@@ -29,7 +41,7 @@ export function groupTrucks(trucks: readonly TruckListItem[]): { state: TruckSta
 
 /**
  * The side panel on the Free trucks layer (fix wave C-4) and, titled "All
- * trucks", on the All trucks layer: a search over plate, unit and driver, then the
+ * trucks", on the All trucks layer: a search over plate, unit, driver and zone, then the
  * trucks grouped Moving, Stopped and No signal (collapsed, unless it is the only group), each a link
  * (`?truck=`) that centres the map on it and marks it. ↑/↓ (and Home/End)
  * move between the visible rows, across groups. The rows scroll inside the panel.
@@ -40,6 +52,7 @@ export function TruckList({
   trucks,
   hrefFor,
   selectedId,
+  zoneOf,
 }: {
   title?: string;
   /** Said when the list is empty. */
@@ -47,11 +60,13 @@ export function TruckList({
   trucks: TruckListItem[];
   hrefFor: Record<string, string>;
   selectedId: string | null;
+  /** The zone a truck stands in, by truck id: its line replaces the place, and the search finds it by name. */
+  zoneOf?: ZoneOf;
 }): ReactNode {
   const root = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
   const searchId = useId();
-  const groups = groupTrucks(filterTrucks(trucks, query));
+  const groups = groupTrucks(filterTrucks(trucks, query, zoneOf));
   const searching = query.trim() !== "";
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -104,6 +119,7 @@ export function TruckList({
               <ul className="m-0 list-none p-0">
                 {g.trucks.map((t) => {
                   const on = t.truckId === selectedId;
+                  const zone = shownZone(t, zoneOf);
                   const where = t.locatedAt ? [t.place, t.ago].filter(Boolean).join(" · ") : "No position yet";
                   const name = truckNameParts(t);
                   return (
@@ -121,8 +137,27 @@ export function TruckList({
                           {name.secondary ? <span className="num text-muted">{` ${name.secondary}`}</span> : null}
                           {t.driverName ? <span className="text-text2">{` · ${t.driverName}`}</span> : null}
                         </span>
-                        <span className="num truncate text-secondary text-muted">{where}</span>
+                        <span className="num truncate text-secondary text-muted">
+                          {zone ? (
+                            <>
+                              <span className={zone.kind === "restricted" ? "text-bad" : undefined}>{zoneLine(zone)}</span>
+                              {t.ago ? ` · ${t.ago}` : null}
+                            </>
+                          ) : (
+                            where
+                          )}
+                        </span>
                       </Link>
+                      {on && t.lat !== null && t.lng !== null ? (
+                        <a
+                          href={googleMapsHref(t.lat, t.lng)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="block border-l-2 border-selbar bg-sel px-3.5 pb-1 text-secondary text-muted hover:text-text max-md:px-4 max-md:py-2"
+                        >
+                          Open in Google Maps
+                        </a>
+                      ) : null}
                     </li>
                   );
                 })}
