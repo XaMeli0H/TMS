@@ -20,6 +20,28 @@ export interface Release {
 /** Newest first. Edit on each release; src/lib/releases/notes.test.ts checks the list. */
 export const RELEASES: readonly Release[] = [
   {
+    id: "2026-11-30.6",
+    date: "2026-11-30",
+    title: "Import fuel card",
+    items: [
+      "Upload the Fleet One transaction report in Accounting › Expenses › Import fuel card, and its fuel and DEF lines become truck expenses.",
+      "A line is matched to a truck by its unit number; a line already imported is skipped, so the same report can be uploaded again.",
+      "Lines with an unknown unit wait on the import page until you choose a truck for that unit or dismiss it.",
+    ],
+  },
+  {
+    id: "2026-11-30.5",
+    date: "2026-11-30",
+    title: "Dispatchers and team drivers",
+    items: [
+      "Every driver can have a dispatcher; select several drivers to hand them to another dispatcher, with their open loads if you like.",
+      "A truck has two seats now, so a team of two drivers can share it.",
+      "A load can have a co-driver; picking a team truck or one of its drivers fills in the other driver and the dispatcher.",
+      "Each driver of a team is paid at their own terms for all the load's miles.",
+      "Planner filters by dispatcher and shows each dispatcher's drivers and loads.",
+    ],
+  },
+  {
     id: "2026-11-30.4",
     date: "2026-11-30",
     title: "A truck's card on the Live map",
