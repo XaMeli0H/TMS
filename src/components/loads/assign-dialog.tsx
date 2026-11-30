@@ -16,6 +16,8 @@ export interface AssignDriver {
   option: ComboOption;
   truck_id: string | null;
   trailer_id: string | null;
+  /** 0042: the other seat of the team truck this driver sits in (crewFromTruck); absent or null: none. */
+  co_driver_id?: string | null;
 }
 
 /** Plain data from the server (LoadDialogs). */
@@ -28,8 +30,10 @@ export interface AssignDialogProps {
   drivers: AssignDriver[];
   trucks: ComboOption[];
   trailers: ComboOption[];
+  /** The co-driver picker (0042): the drivers, with the load's own co-driver kept choosable. */
+  coDrivers: ComboOption[];
   /** The load's crew now; an entry may be outside the lists (a terminated driver, an archived unit). */
-  current: { driver: ComboOption | null; truck: ComboOption | null; trailer: ComboOption | null };
+  current: { driver: ComboOption | null; coDriver: ComboOption | null; truck: ComboOption | null; trailer: ComboOption | null };
   /**
    * A driver to start with instead of the current one (the Planner's "Assign here"): one of
    * `drivers` (LoadDialogs checks it), with that driver's truck and trailer where listed.
@@ -38,7 +42,7 @@ export interface AssignDialogProps {
   preselectedDriverId?: string | null;
 }
 
-const CREW_FIELDS = ["driver_id", "truck_id", "trailer_id"] as const;
+const CREW_FIELDS = ["driver_id", "co_driver_id", "truck_id", "trailer_id"] as const;
 
 /** The option `id` names: from the list, else the load's current one; never built from a posted label. */
 function pick(id: string | undefined, list: readonly ComboOption[], current: ComboOption | null): ComboOption | null {
@@ -47,6 +51,7 @@ function pick(id: string | undefined, list: readonly ComboOption[], current: Com
 }
 
 type Crew = { driver: ComboOption | null; truck: ComboOption | null; trailer: ComboOption | null };
+type CrewProps = Pick<AssignDialogProps, "drivers" | "trucks" | "trailers" | "current" | "preselectedDriverId">;
 /** Why the chosen driver's own truck or trailer was not filled in (a unit the server would refuse), or null. */
 type Hints = { truck: string | null; trailer: string | null };
 type Followed = { option: ComboOption | null; hint: string | null };
@@ -72,9 +77,9 @@ export function followUnit(kind: "truck" | "trailer", id: string | null | undefi
  * lists do not have falling back to the load's own, a blocked one left empty
  * with its hint; else the load's crew.
  */
-export function initialCrew(p: Pick<AssignDialogProps, "drivers" | "trucks" | "trailers" | "current" | "preselectedDriverId">): Crew & { hints: Hints } {
+export function initialCrew(p: CrewProps): Crew & { hints: Hints } {
   const chosen = p.preselectedDriverId ? p.drivers.find((d) => d.option.value === p.preselectedDriverId) : undefined;
-  if (!chosen) return { ...p.current, hints: { truck: null, trailer: null } };
+  if (!chosen) return { driver: p.current.driver, truck: p.current.truck, trailer: p.current.trailer, hints: { truck: null, trailer: null } };
   const truck = followUnit("truck", chosen.truck_id, p.trucks);
   const trailer = followUnit("trailer", chosen.trailer_id, p.trailers);
   return {
@@ -95,11 +100,12 @@ function UnitHint({ id, text }: { id: string; text: string | null }) {
 }
 
 /**
- * The three pickers. Truck and trailer follow the chosen driver's units
+ * The four pickers. Truck and trailer follow the chosen driver's units
  * (defaultEquipment) until the user picks one by hand; clearing the driver
  * also clears a truck and trailer that only followed (un-assign: the load
  * becomes booked again). A unit the server would refuse is not followed: the
- * field stays empty with a hint. Remounted with the posted ids after a failed submit.
+ * field stays empty with a hint. An empty co-driver is filled from the driver's
+ * team truck (0042), and one not picked by hand follows a new driver; clearing the driver clears it too (a co-driver needs a driver). Remounted with the posted ids after a failed submit.
  */
 function CrewFields({ p, state }: { p: AssignDialogProps; state: FormState }) {
   const v = state.values;
@@ -108,15 +114,28 @@ function CrewFields({ p, state }: { p: AssignDialogProps; state: FormState }) {
   const [driver, setDriver] = useState(() => (v ? pick(v.driver_id, p.drivers.map((d) => d.option), p.current.driver) : first.driver));
   const [truck, setTruck] = useState(() => (v ? pick(v.truck_id, p.trucks, p.current.truck) : first.truck));
   const [trailer, setTrailer] = useState(() => (v ? pick(v.trailer_id, p.trailers, p.current.trailer) : first.trailer));
+  // A preselected driver ("Assign here") starts a new crew, without the load's co-driver.
+  // The other seat of a driver's team truck, when the server takes that driver as co-driver.
+  const teamMate = (driverId: string | undefined) => {
+    const id = unitsOf(driverId)?.co_driver_id;
+    const o = id ? p.coDrivers.find((c) => c.value === id) : undefined;
+    return o && !o.blocked ? o : null;
+  };
+  const [coDriver, setCoDriver] = useState(() => (v ? pick(v.co_driver_id, p.coDrivers, p.current.coDriver) : p.preselectedDriverId && first.driver?.value !== p.current.driver?.value ? teamMate(first.driver?.value) : p.current.coDriver));
   const [hints, setHints] = useState<Hints>(() => (v ? { truck: null, trailer: null } : first.hints));
   // After a failed submit, a unit counts as picked by hand only when it is neither the
   // load's own nor the posted driver's (a terminated driver is not in the list).
   const byHand = (posted: string | undefined, own: string | null | undefined, current: ComboOption | null) => !!posted && posted !== (own ?? "") && posted !== (current?.value ?? "");
   const [truckByHand, setTruckByHand] = useState(() => !!v && byHand(v.truck_id, unitsOf(v.driver_id)?.truck_id, p.current.truck));
   const [trailerByHand, setTrailerByHand] = useState(() => !!v && byHand(v.trailer_id, unitsOf(v.driver_id)?.trailer_id, p.current.trailer));
+  // A co-driver picked by hand stays with a new driver; one that came with the load or a
+  // driver's team truck follows the driver, as the load form's withDriver does (final review 1).
+  const [coDriverByHand, setCoDriverByHand] = useState(() => !!v && byHand(v.co_driver_id, unitsOf(v.driver_id)?.co_driver_id, p.current.coDriver));
 
   const onDriver = (o: ComboOption | null) => {
     setDriver(o);
+    if (o === null || coDriver?.value === o.value) setCoDriver(null);
+    if (o !== null && (!coDriverByHand || coDriver === null || coDriver.value === o.value)) setCoDriver(teamMate(o.value));
     const units = o ? unitsOf(o.value) : null;
     const next = { ...hints };
     if (!truckByHand) {
@@ -135,6 +154,7 @@ function CrewFields({ p, state }: { p: AssignDialogProps; state: FormState }) {
   return (
     <>
       <Combobox name="driver_id" label="Driver" value={driver} onChange={onDriver} options={p.drivers.map((d) => d.option)} empty={{ text: "No drivers to choose from." }} placeholder="Choose a driver" error={fieldError(state, "driver_id")} />
+      <Combobox name="co_driver_id" label="Co-driver" value={coDriver} onChange={(o) => { setCoDriver(o); setCoDriverByHand(o !== null); }} options={p.coDrivers} empty={{ text: "No drivers to choose from." }} placeholder="No co-driver" error={fieldError(state, "co_driver_id")} />
       <Combobox
         name="truck_id"
         label="Truck"

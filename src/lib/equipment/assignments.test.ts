@@ -10,6 +10,7 @@ describe("assignmentErrorCode", () => {
 
   it("maps every stable code the functions raise, and only as the whole message", () => {
     expect(assignmentErrorCode({ code: "P0001", message: "asset_archived" })).toBe("asset_archived");
+    expect(assignmentErrorCode({ code: "P0001", message: "seat_primary_required" })).toBe("seat_primary_required");
     expect(assignmentErrorCode({ code: "P0001", message: "not_found" })).toBe("not_found");
     expect(assignmentErrorCode({ code: "P0001", message: "already_closed" })).toBe("not_found");
     expect(assignmentErrorCode({ code: "P0001", message: "asset_taken by someone" })).toBeNull();
@@ -55,7 +56,7 @@ describe("parseAssignForm", () => {
   const T = "4f1d2c3b-1111-4a2b-9c3d-000000000002";
   it("reads the unit, the take-over box and a trimmed note", () => {
     const r = parseAssignForm({ driver_id: D, asset_type: "truck", asset_id: T, take_over: "on", note: "  Swap at Joliet  " });
-    expect(r).toEqual({ ok: true, value: { driver_id: D, asset_type: "truck", asset_id: T, take_over: true, note: "Swap at Joliet" } });
+    expect(r).toEqual({ ok: true, value: { driver_id: D, asset_type: "truck", asset_id: T, take_over: true, note: "Swap at Joliet", seat: null } });
   });
   it("requires a unit, refuses an unknown type and a long note", () => {
     const r = parseAssignForm({ driver_id: D, asset_type: "tractor", asset_id: "", note: "x".repeat(501) });

@@ -129,6 +129,6 @@ describe("DRIVER_LIST", () => {
     expect(DRIVER_LIST.source).toBe("driver_list");
     expect(DRIVER_LIST.search).toEqual(["first_name", "last_name", "driver_number", "phone", "email", "cdl_number"]);
     expect(DRIVER_LIST.sort).toMatchObject({ name: "last_name", number: "driver_number", team: "team_name", cdl: "cdl_expires_on", medical: "medical_card_expires_on" });
-    expect(DRIVER_LIST.filters).toEqual({ driver_type: { column: "driver_type" }, team: { column: "team_id" } });
+    expect(DRIVER_LIST.filters).toEqual({ driver_type: { column: "driver_type" }, team: { column: "team_id" }, dispatcher: { column: "fleet_manager_member_id" } });
   });
 });

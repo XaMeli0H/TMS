@@ -14,6 +14,7 @@ import { GridFilters } from "./grid-filters";
 import { GridHeader } from "./grid-header";
 import { GridKeyboard } from "./grid-keyboard";
 import { GridPagination } from "./grid-pagination";
+import { GridSelection, PageCheck, RowCheck, SelectionBar } from "./grid-selection";
 
 const choice = <Row,>(c: ColumnDef<Row>, visible: boolean): ColumnChoice => ({ key: c.key, header: c.header, hideable: c.hideable !== false, pinned: c.pinned, visible });
 
@@ -48,6 +49,12 @@ export function DataGrid<Row extends { id: string }>(p: {
   footer?: ReactNode;
   /** Where a row's link goes; by default the same list with `?id=<row>` (the detail panel). The Fleet board opens the truck card instead. */
   rowHref?: (row: Row) => string;
+  /**
+   * Row checkboxes for a bulk action (dispatchers Task 6): `label` names a row for its
+   * checkbox, `bar` (a client component reading useGridSelection) shows while rows
+   * are checked. Not drawn on a phone. `onSelectionChange` only from a client caller.
+   */
+  selection?: { label: (row: Row) => string; bar: ReactNode; onSelectionChange?: (ids: string[]) => void };
 }) {
   const { pathname, schema, state, rows, total, prefs } = p;
   const ordered = orderColumns(p.columns, prefs);
@@ -57,6 +64,8 @@ export function DataGrid<Row extends { id: string }>(p: {
   const roles = phoneRoles(visible);
   const hasSecondary = visible.some((c) => roles[c.key] === "secondary");
   const hasTertiary = visible.some((c) => roles[c.key] === "tertiary");
+  const sel = p.selection;
+  const rowIds = rows.map((r) => r.id);
 
   let body: ReactNode;
   if (total === 0) {
@@ -91,17 +100,23 @@ export function DataGrid<Row extends { id: string }>(p: {
         {/* The card's line breaks are the row's ::before / ::after (globals.css): none, one or both by the roles in use. */}
         <table data-cards="" data-card-breaks={hasSecondary && hasTertiary ? undefined : hasSecondary || hasTertiary ? "1" : "0"} className="num w-full table-fixed border-collapse">
           <colgroup>
+            {sel ? <col style={{ width: 36 }} /> : null}
             {visible.map((c) => (
               <col key={c.key} style={c.width ? { width: c.width } : undefined} />
             ))}
           </colgroup>
-          <GridHeader pathname={pathname} schema={schema} state={state} columns={visible} />
+          <GridHeader pathname={pathname} schema={schema} state={state} columns={visible} lead={sel ? <PageCheck ids={rowIds} /> : undefined} />
           <tbody>
             {rows.map((row) => {
               const selected = row.id === state.id;
               const href = p.rowHref ? p.rowHref(row) : gridHref(pathname, schema, state, { id: row.id });
               return (
                 <tr key={row.id} data-row="" data-row-id={row.id} aria-selected={selected} tabIndex={-1} className="cursor-pointer focus-visible:[outline-offset:-2px]">
+                  {sel ? (
+                    <td data-phone="hidden" className={cx("border-b border-line2 py-2 pl-[18px] align-top", selected && "bg-sel")}>
+                      <RowCheck id={row.id} label={sel.label(row)} order={rowIds} />
+                    </td>
+                  ) : null}
                   {visible.map((c, i) => {
                     const content = c.cell(row);
                     // A shorter phone version beside the desktop one; each is display:none on the other side (no box on a desktop).
@@ -165,7 +180,7 @@ export function DataGrid<Row extends { id: string }>(p: {
     </>
   );
 
-  return (
+  const grid = (
     <div data-grid-root="" className="flex min-h-0 min-w-0 flex-1 flex-col">
       {p.tabs && p.tabs.length > 0 ? (
         <Tabs
@@ -183,10 +198,18 @@ export function DataGrid<Row extends { id: string }>(p: {
       >
         {tools}
       </GridFilters>
+      {sel ? <SelectionBar>{sel.bar}</SelectionBar> : null}
       {body}
       <GridPagination pathname={pathname} schema={schema} state={state} total={total} rowCount={rows.length}>
         {p.footer}
       </GridPagination>
     </div>
+  );
+  return sel ? (
+    <GridSelection rowIds={rowIds} onSelectionChange={sel.onSelectionChange}>
+      {grid}
+    </GridSelection>
+  ) : (
+    grid
   );
 }

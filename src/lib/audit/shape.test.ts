@@ -96,10 +96,10 @@ describe("every producer of `changes` conforms", () => {
     }
   });
 
-  it("no other file builds `changes` (team and settings record before/after; the load's builder is load-changes.ts)", () => {
+  it("no other file builds `changes` (team and settings record before/after; the load's builder is load-changes.ts, the dispatcher reassign's is reassign.ts)", () => {
     const walk = (dir: string): string[] =>
       readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : /\.tsx?$/.test(e.name) && !/\.test\./.test(e.name) ? [join(dir, e.name)] : []));
     const producers = walk("src").filter((f) => /\{\s*changes\s*[,}:]/.test(readFileSync(f, "utf8")));
-    expect(producers.sort()).toEqual(["src/lib/audit/load-changes.ts", "src/lib/masterdata/mutate.ts"]);
+    expect(producers.sort()).toEqual(["src/lib/audit/load-changes.ts", "src/lib/dispatchers/reassign.ts", "src/lib/masterdata/mutate.ts"]);
   });
 });

@@ -13,8 +13,10 @@
 // week, if a run left one, is voided first; every amount carries a unique
 // note; the totals checked are the settlement's own.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { todayIn } from "../src/lib/format/datetime";
-import { defaultWeek, weekEndOf, weekLabel } from "../src/lib/payroll/week";
+import { HISTORY_LOADS } from "../scripts/seed-data/history";
+import { addDays } from "../scripts/seed-data/master-data";
+import { todayIn, zonedTimeToUtc } from "../src/lib/format/datetime";
+import { defaultWeek, weekEndOf, weekLabel, weekOfInstant } from "../src/lib/payroll/week";
 import { expectRefused, HOMES, parseCsv, signIn, unique, watchPage } from "./helpers";
 
 const ROOM_TZ = "America/Chicago";
@@ -209,4 +211,21 @@ test("another room's owner sees only their own settlements", async ({ page }) =>
   await expect(page.getByRole("heading", { level: 1, name: "Payroll" })).toBeVisible();
   await expect(page.getByText(DRIVER)).toHaveCount(0);
   await expect(page.getByText("Andre Whitlock")).toHaveCount(0);
+});
+
+// Dispatchers (2026-11-30): the seed's team load (D-101 with D-120 in the co seat) was
+// settled in its week; each driver's settlement has a line for it, by their own terms. Only reads.
+test("the team load is a line on both drivers' settlements of its week", async ({ page }) => {
+  const team = HISTORY_LOADS.demo.find((l) => l.coDriver)!;
+  await signIn(page, "owner");
+  await page.goto(`/loads?tab=all&q=${encodeURIComponent(team.ref)}`);
+  await expect(rows(page)).toHaveCount(1);
+  const number = (await rows(page).getByRole("checkbox").getAttribute("aria-label"))!.replace(/^Select load /, "");
+  const last = team.stops.at(-1)!;
+  const week = weekOfInstant(zonedTimeToUtc(`${addDays(todayIn(ROOM_TZ), last.day)}T${last.start}`, ROOM_TZ)!, ROOM_TZ);
+  for (const name of ["Marcus Delaney", "Lena Ortiz"]) {
+    await page.goto(`/payroll?tab=all&week=${week}`);
+    await rows(page).filter({ hasText: name }).filter({ hasNotText: "Void" }).first().getByRole("link", { name }).click();
+    await expect(stPanel(page).getByRole("list", { name: "Load lines" }), name).toContainText(number);
+  }
 });

@@ -47,6 +47,8 @@ export const DEMO_TERMS: readonly SeedTerms[] = [
   { driver: "D-107", method: "per_mile", loadedRate: "0.61", emptyRate: "0.30" },
   { driver: "D-108", method: "percent", percent: "72", includesFuel: true, detention: "100", escrowWeekly: "100", escrowTarget: "2,500" },
   { driver: "D-109", method: "percent", percent: "70", includesFuel: true, detention: "100", escrowWeekly: "100", escrowTarget: "2,500" },
+  // Dispatchers (2026-11-30): D-101's team partner; on the team load she is paid by her own terms for all its miles.
+  { driver: "D-120", method: "per_mile", loadedRate: "0.50", emptyRate: "0.25" },
   { driver: "D-111", method: "per_mile", loadedRate: "0.60", emptyRate: "0.30" },
   { driver: "D-112", method: "per_mile", loadedRate: "0.58", emptyRate: "0.25" },
 ];

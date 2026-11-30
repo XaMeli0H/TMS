@@ -14,6 +14,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useFormAction } from "@/components/ui/use-form-action";
 import { assignEquipment } from "@/lib/actions/equipment";
 import { errorMessage } from "@/lib/errors/messages";
+import { SEATS, isSeat, seatLabel } from "@/lib/equipment/seat";
 import { FORM_STATE_REFUSAL } from "@/lib/forms/refusal";
 import { activeFirst, statusNote } from "@/lib/loads/pickers";
 import type { FormState } from "@/lib/masterdata/form";
@@ -23,6 +24,8 @@ export interface AssetOption {
   id: string;
   unit_number: string;
   holder: { driverId: string; name: string } | null;
+  /** A truck's co-driver seat holder (0042); absent or null when the seat is open. */
+  coHolder?: { driverId: string; name: string } | null;
   /** The unit's status; absent means active. */
   status?: string;
 }
@@ -44,7 +47,11 @@ function optionLabel(o: AssetOption, type: AssetType): string {
 function Fields({ state, options, type }: { state: FormState; options: AssetOption[]; type: AssetType }) {
   const f = formHelpers(state);
   const [selected, setSelected] = useState(f.value("asset_id"));
-  const holder = options.find((o) => o.id === selected)?.holder ?? null;
+  // Dispatchers Task 6: a truck is assigned to a seat; the take-over names whoever holds that seat.
+  const posted = f.value("seat");
+  const [seat, setSeat] = useState(isSeat(posted) ? posted : "primary");
+  const unit = options.find((o) => o.id === selected);
+  const holder = (type === "truck" && seat === "co" ? unit?.coHolder : unit?.holder) ?? null;
   const takeOver = f.value("take_over");
   return (
     <>
@@ -59,6 +66,17 @@ function Fields({ state, options, type }: { state: FormState; options: AssetOpti
           ))}
         </Select>
       </Field>
+      {type === "truck" ? (
+        <Field label="Seat" name="seat" error={f.error("seat")}>
+          <Select name="seat" value={seat} onChange={(e) => setSeat(isSeat(e.target.value) ? e.target.value : "primary")}>
+            {SEATS.map((s) => (
+              <option key={s} value={s}>
+                {seatLabel(s)}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      ) : null}
       {holder ? <Checkbox name="take_over" label={`Take it from ${holder.name}`} defaultChecked={takeOver === "on" || takeOver === "true"} /> : null}
       <Field label="Note" name="note" error={f.error("note")}>
         <Textarea name="note" defaultValue={f.value("note")} maxLength={500} rows={2} />

@@ -71,6 +71,8 @@ export async function MasterListPage<Row extends { id: string }>(p: {
   extraAction?: ReactNode;
   /** Opt-in, phone only: TopBar's `phoneRow` (a section switch under the bar). */
   phoneRow?: ReactNode;
+  /** Row checkboxes and a bulk bar (DataGrid `selection`), drawn only with the module's edit right. */
+  selection?: { label: (row: Row) => string; bar: ReactNode };
 }): Promise<ReactNode> {
   const session = await requireModule(p.module, "view");
   const canEdit = hasModuleAccess(session, p.module, "edit");
@@ -144,6 +146,7 @@ export async function MasterListPage<Row extends { id: string }>(p: {
           prefs={prefs}
           empty={empty}
           exportHref={exportHref(p.pathname, schema, state)}
+          selection={canEdit ? p.selection : undefined}
         />
         {detail}
       </div>

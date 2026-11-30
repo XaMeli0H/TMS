@@ -3,8 +3,9 @@
 import { formatDate } from "@/lib/format/datetime";
 import { parseForm, savedRecordHref, type FieldSpec } from "@/lib/masterdata/form";
 import type { AssetType } from "@/types/database";
+import { SEATS } from "./seat";
 
-export type AssignmentErrorCode = "asset_taken" | "driver_inactive" | "asset_archived" | "not_found" | "assignment_conflict";
+export type AssignmentErrorCode = "asset_taken" | "driver_inactive" | "asset_archived" | "not_found" | "assignment_conflict" | "seat_primary_required";
 
 export const ASSET_TYPES: readonly AssetType[] = ["truck", "trailer"];
 export const isAssetType = (v: unknown): v is AssetType => v === "truck" || v === "trailer";
@@ -33,6 +34,7 @@ export function assignmentErrorCode(err: { code?: string; message: string }): As
       case "driver_inactive":
       case "asset_archived":
       case "not_found":
+      case "seat_primary_required":
         return err.message;
       case "already_closed":
         return "not_found";
@@ -57,6 +59,8 @@ export const ASSIGN_FORM_SCHEMA = {
   asset_id: { kind: "uuid", required: true },
   take_over: { kind: "bool" },
   note: { kind: "text", max: 500 },
+  // 0042: the truck seat; absent means primary, and a trailer is always primary.
+  seat: { kind: "enum", values: SEATS },
 } as const satisfies Record<string, FieldSpec>;
 
 export function parseAssignForm(input: FormData | Record<string, string>) {

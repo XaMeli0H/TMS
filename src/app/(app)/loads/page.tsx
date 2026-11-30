@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { ReassignButton } from "@/components/dispatchers/reassign-dialog";
 import { DataGrid } from "@/components/grid/data-grid";
 import { liveCardSlots } from "@/components/live/card-slots";
 import { etaExtension } from "@/components/loads/eta-column";
@@ -16,6 +17,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import { cardLiveInfo, gridEstimates } from "@/lib/dispatch/live-queries";
+import { listDispatcherOptions } from "@/lib/dispatchers/queries";
 import { loadTablePrefs } from "@/lib/grid/prefs";
 import { parseGridState } from "@/lib/grid/url-state";
 import { LOAD_LIST, type LoadListGridRow } from "@/lib/loads/list";
@@ -54,10 +56,12 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
   const state = parseGridState(sp, schema);
   const plan = planList(list, state, { tz: session.timezone });
 
-  const [{ rows, total, page }, counts, prefs] = await Promise.all([
+  const [{ rows, total, page }, counts, prefs, members] = await Promise.all([
     runList<LoadListGridRow>(organizationId, plan, { page: state.page }),
     tabCounts(organizationId, list),
     loadTablePrefs("loads"),
+    // Dispatchers Task 6: the "Change dispatcher" picker, for editors only.
+    canEdit ? listDispatcherOptions(organizationId) : Promise.resolve([]),
   ]);
   const totals = total > 0 ? await loadListTotals(organizationId, plan, total) : null;
   // Phase 3: the ETA buffer of the visible page's active rows (one chunked read each for stops, positions, hours;
@@ -130,6 +134,7 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
           empty={empty}
           exportHref={exportHref(PATHNAME, schema, state)}
           footer={totals ? <LoadFooter totals={totals} /> : undefined}
+          selection={canEdit ? { label: (r) => `load ${r.load_number}`, bar: <ReassignButton kind="loads" members={members} canMoveLoads={false} /> } : undefined}
         />
         {card}
       </div>

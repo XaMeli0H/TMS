@@ -69,7 +69,7 @@ async function accountingRows(page: Page, tab: "ready" | "billed" | "paid" | "vo
 
 /** Picks an option of an async picker by typing, ArrowDown and Enter. */
 async function pick(scope: Locator, label: string, typed: string, option: string): Promise<void> {
-  const box = scope.getByRole("combobox", { name: label });
+  const box = scope.getByRole("combobox", { name: label, exact: true });
   await box.fill(typed);
   await expect(scope.page().getByRole("option", { name: option }).first()).toBeVisible();
   await box.press("ArrowDown");

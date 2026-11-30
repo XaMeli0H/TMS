@@ -36,6 +36,8 @@ const driver = (id: string, name: string, truck: string | null): PlannerDriverRo
 const load = (id: string, o: Partial<PlannerLoadRow>): PlannerLoadRow => ({
   id,
   organization_id: "org",
+    co_driver_id: null,
+    co_driver_name: null,
   load_number: `2611-0000${id}`,
   customer_ref: null,
   status: "assigned",
@@ -321,3 +323,104 @@ describe("PlannerScreen on a phone (day, week and unassigned views)", () => {
   });
 });
 
+
+describe("PlannerScreen, dispatchers (Task 7)", () => {
+  const ALL = { dispatcher: "all", equipment: null, state: null, availableBy: null };
+  const detailed = buildBoard({
+    drivers: [
+      {
+        ...driver("1", "Angela Ruiz", "1033"),
+        dispatcher_member_id: "m1",
+        dispatcher_name: "Lee Park",
+        co_seat_driver_name: "Bo Ortiz",
+        trailer_id: "r1",
+        trailer_unit: "5301",
+        equipment_type: "reefer",
+        next_available_city: "Dallas",
+        next_available_state: "TX",
+        next_available_at: "2026-12-03T20:00:00Z",
+      },
+    ],
+    loads: [],
+    boundaries: WEEK.boundaries,
+    tz: TZ,
+    now: NOW,
+  });
+  const SUMMARY = [
+    { member_id: "m1", name: "Lee Park", drivers: 4, available_now: 1, open_loads: 6, delivering_this_week: 3 },
+    { member_id: null, name: null, drivers: 2, available_now: 2, open_loads: 0, delivering_this_week: 0 },
+  ];
+  const filters = (dispatcher: string) => ({
+    value: { ...ALL, dispatcher },
+    dispatchers: [
+      { value: "me", label: "My drivers" },
+      { value: "all", label: "All dispatchers" },
+      { value: "none", label: "No dispatcher" },
+      { value: "m1", label: "Lee Park" },
+    ],
+    pathname: "/planner",
+    searchParams: { week: "2026-11-16", id: "1" },
+  });
+  const showWith = (dispatcher: string) =>
+    render(
+      <PlannerScreen
+        board={detailed}
+        week={WEEK}
+        weekHrefs={{ prev: "/p", current: "/c", next: "/n" }}
+        hrefFor={{}}
+        selectedId={null}
+        card={null}
+        filters={filters(dispatcher)}
+        summary={SUMMARY}
+      />,
+    );
+
+  it("shows the row's next availability, co-driver, trailer with its type, and dispatcher", () => {
+    showWith("all");
+    const row = document.querySelector('[data-planner-row="D-1"]') as HTMLElement;
+    expect(row).toHaveTextContent("Available Dallas, TX · Thu 12/3 14:00");
+    expect(row).toHaveTextContent("Co-driver Bo Ortiz");
+    expect(row).toHaveTextContent("Trailer 5301 · Reefer");
+    expect(row).toHaveTextContent("Dispatcher Lee Park");
+  });
+
+  it("shows the dispatchers' summary only with the all filter; a row links to that dispatcher's board", () => {
+    const { unmount } = showWith("all");
+    const strip = screen.getByRole("region", { name: "Dispatchers" });
+    const lee = within(strip).getByRole("link", { name: /Lee Park/ });
+    expect(lee.getAttribute("href")).toBe("/planner?week=2026-11-16&dispatcher=m1");
+    expect(within(strip).getByRole("link", { name: /No dispatcher/ }).getAttribute("href")).toBe("/planner?week=2026-11-16&dispatcher=none");
+    unmount();
+    showWith("me");
+    expect(screen.queryByRole("region", { name: "Dispatchers" })).toBeNull();
+  });
+
+  it("offers the filters as a form that keeps the week", () => {
+    showWith("m1");
+    const form = screen.getByRole("search", { name: "Board filters" });
+    expect((within(form).getByLabelText("Dispatcher") as HTMLSelectElement).value).toBe("m1");
+    expect(within(form).getByLabelText("Trailer type")).toBeTruthy();
+    expect(within(form).getByLabelText("State")).toBeTruthy();
+    expect(within(form).getByLabelText("Available by")).toBeTruthy();
+    expect((form.querySelector('input[type="hidden"][name="week"]') as HTMLInputElement).value).toBe("2026-11-16");
+    expect(form.querySelector('input[name="id"]')).toBeNull();
+  });
+});
+
+describe("PlannerScreen, empty filtered board (dispatchers Task 7)", () => {
+  it("says no driver matches instead of no drivers yet", () => {
+    render(
+      <PlannerScreen
+        board={{ rows: [], unassigned: [], counts: { drivers: 0, free: 0, unassigned: 0 } }}
+        week={WEEK}
+        weekHrefs={{ prev: "/a", current: "/b", next: "/c" }}
+        hrefFor={{}}
+        selectedId={null}
+        card={null}
+        filters={{ value: { dispatcher: "me", equipment: null, state: null, availableBy: null }, dispatchers: [], pathname: "/planner", searchParams: {} }}
+      />,
+    );
+    expect(screen.getByText("No drivers match these filters.")).toBeTruthy();
+    expect(screen.queryByText(/No drivers yet/)).toBeNull();
+  });
+});

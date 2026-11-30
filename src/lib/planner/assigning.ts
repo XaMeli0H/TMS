@@ -28,7 +28,7 @@ export function spansOverlap(a: Span, b: Span): boolean {
 }
 
 /**
- * The drivers who have a load drawn on the board (BOARD_STATUSES) whose trip
+ * The drivers (driver or co-driver) who have a load drawn on the board (BOARD_STATUSES) whose trip
  * overlaps `span`, other than `loadId` itself; sorted, each once. Only the
  * loads read for the week count: a trip that reaches beyond the week may meet
  * loads that are not on it (the dialog's own warnings still name them).
@@ -39,7 +39,9 @@ export function busyDrivers(loads: readonly PlannerLoadRow[], loadId: string, sp
   for (const l of loads) {
     if (l.id === loadId || l.driver_id === null || !BOARD_STATUSES.includes(l.status)) continue;
     const s = tripSpan(l);
-    if (s !== null && spansOverlap(s, span)) out.add(l.driver_id);
+    if (s === null || !spansOverlap(s, span)) continue;
+    out.add(l.driver_id);
+    if (l.co_driver_id) out.add(l.co_driver_id); // a team load keeps both drivers busy
   }
   return [...out].sort();
 }

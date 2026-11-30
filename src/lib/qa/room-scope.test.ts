@@ -297,6 +297,12 @@ const ROOM_FUNCTIONS = new Set<string>([
   "room_file_object_release",
   "room_file_objects_sweep",
   // ── end Room files ──
+  // ── Dispatchers (0042 §4): reassigning, the summary, the member name helper (definer-only) ──
+  "member_display_name",
+  "reassign_drivers_dispatcher",
+  "reassign_loads_dispatcher",
+  "dispatcher_summary",
+  "dispatcher_options",
 ]);
 /** The parameter names a room function takes its room by. */
 const ROOM_PARAMS = new Set(["p_org", "p_organization_id"]);

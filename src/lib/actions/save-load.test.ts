@@ -20,6 +20,7 @@ const orderCalls: [string, string][] = [];
 const rpc = vi.fn();
 const audit = vi.fn();
 const optionsCalls: unknown[][] = [];
+let rpcResult: { data: unknown; error: { code: string; message: string; details?: string } | null } | null = null;
 
 function builder(table: string) {
   const b: Record<string, unknown> = {};
@@ -59,7 +60,7 @@ vi.mock("@/lib/supabase/server", () => ({
     from: (t: string) => builder(t),
     rpc: async (name: string, args: unknown) => {
       rpc(name, args);
-      return { data: LOAD, error: null };
+      return rpcResult ?? { data: LOAD, error: null };
     },
   }),
 }));
@@ -115,6 +116,7 @@ beforeEach(() => {
   optionsCalls.length = 0;
   rpc.mockClear();
   audit.mockClear();
+  rpcResult = null;
 });
 
 const savedStops = () => (rpc.mock.calls.find(([n]) => n === "save_load")![1] as { p_stops: { appointment_start: string }[] }).p_stops;
@@ -159,5 +161,24 @@ describe("saveLoad, fix round 1", () => {
     // Fix round 2 (ruling 2): `changes` holds {from, to} pairs only; a reorder is a flag beside it.
     expect(audit.mock.calls[0][0].payload.changes.charges).toBeUndefined();
     expect(audit.mock.calls[0][0].payload.charges_reordered).toBe(true);
+  });
+});
+
+describe("saveLoad, team loads (Task 2)", () => {
+  const D1 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
+  const D2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2";
+  it("the co-driver reaches the save_load payload", async () => {
+    await expect(saveLoad({}, editForm({ driver_id: D1, co_driver_id: D2 }))).rejects.toThrow("NEXT_REDIRECT");
+    expect(savedLoad()).toMatchObject({ driver_id: D1, co_driver_id: D2 });
+  });
+  it("the same driver twice is refused before the database", async () => {
+    const r = await saveLoad({}, editForm({ driver_id: D1, co_driver_id: D1 }));
+    expect(r.fieldErrors).toMatchObject({ co_driver_id: "co_driver_same" });
+    expect(rpc.mock.calls.some(([n]) => n === "save_load")).toBe(false);
+  });
+  it.each(["driver_not_active", "driver_cdl_expired"])("%s with DETAIL co_driver_id lands on the co-driver field", async (code) => {
+    rpcResult = { data: null, error: { code: "P0001", message: code, details: "co_driver_id" } };
+    const r = await saveLoad({}, editForm({ driver_id: D1, co_driver_id: D2 }));
+    expect(r.fieldErrors).toEqual({ co_driver_id: code });
   });
 });

@@ -29,6 +29,8 @@ const load = (over: Partial<PlannerLoadRow> & { trip?: [string | null, string | 
   return {
     id: `l${n}`,
     organization_id: "org",
+    co_driver_id: null,
+    co_driver_name: null,
     load_number: `2611-${String(n).padStart(5, "0")}`,
     customer_ref: null,
     status: "assigned",
@@ -161,5 +163,41 @@ describe("buildBoard", () => {
   it("shows the pickup window in the pickup place's zone", () => {
     const l = load({ status: "booked", trip: [at(1, 7), at(2, 8)], first_pickup_tz: "America/New_York" });
     expect(board([], [l]).unassigned[0].pickup).toBe("Tue 11/17 08:00");
+  });
+});
+
+describe("buildBoard, team loads and row details (dispatchers Task 7)", () => {
+  it("puts a team load on both drivers' rows", () => {
+    const b = board([driver("1", "Ann Lee"), driver("2", "Bo Ortiz")], [load({ driver_id: "1", co_driver_id: "2", trip: [at(1, 8), at(2, 14)] })]);
+    expect(b.rows.map((r) => r.bars.map((x) => x.loadNumber))).toEqual([[b.rows[0].bars[0].loadNumber], [b.rows[0].bars[0].loadNumber]]);
+    expect(b.rows.every((r) => !r.free)).toBe(true);
+  });
+
+  it("puts an undated team load in both drivers' No dates", () => {
+    const b = board([driver("1", "Ann Lee"), driver("2", "Bo Ortiz")], [load({ driver_id: "1", co_driver_id: "2" })]);
+    expect(b.rows.map((r) => r.undated.length)).toEqual([1, 1]);
+  });
+
+  it("reads the row details: co-driver, trailer with its type, dispatcher and next availability", () => {
+    const b = board(
+      [
+        driver("1", "Ann Lee", {
+          dispatcher_member_id: "m1",
+          dispatcher_name: "Lee Park",
+          co_seat_driver_name: "Bo Ortiz",
+          trailer_id: "r1",
+          trailer_unit: "5301",
+          equipment_type: "reefer",
+          next_available_city: "Dallas",
+          next_available_state: "TX",
+          next_available_at: "2026-12-03T20:00:00Z",
+        } as Partial<PlannerDriverRow>),
+        driver("2", "Bo Ortiz", { next_available_city: "Tulsa", next_available_state: "OK", next_available_at: "2026-11-18T14:00:00Z" } as Partial<PlannerDriverRow>),
+      ],
+      [],
+    );
+    expect(b.rows[0]).toMatchObject({ coDriverName: "Bo Ortiz", trailerUnit: "5301", equipment: "Reefer", dispatcherName: "Lee Park", available: "Available Dallas, TX · Thu 12/3 14:00" });
+    // At or before now: no time.
+    expect(b.rows[1]).toMatchObject({ coDriverName: null, trailerUnit: null, equipment: null, dispatcherName: null, available: "Available now · Tulsa, OK" });
   });
 });

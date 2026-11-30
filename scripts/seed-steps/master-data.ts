@@ -400,6 +400,7 @@ async function seedAssignments(
             asset_type: p.assetType,
             truck_id: p.assetType === "truck" ? unitId : null,
             trailer_id: p.assetType === "trailer" ? unitId : null,
+            seat: p.seat ?? "primary",
             started_at: p.startedAt.toISOString(),
             ended_at: p.endedAt?.toISOString() ?? null,
           },

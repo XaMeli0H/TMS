@@ -25,5 +25,5 @@ export const DRIVER_LIST: ListSpec = {
     trailer: "trailer_unit",
   },
   defaultSort: { key: "name", dir: "asc" },
-  filters: { driver_type: { column: "driver_type" }, team: { column: "team_id" } },
+  filters: { driver_type: { column: "driver_type" }, team: { column: "team_id" }, dispatcher: { column: "fleet_manager_member_id" } },
 };

@@ -23,4 +23,10 @@ describe("DriverForm", () => {
     expect(screen.queryByText(/10-digit/)).toBeNull();
     expect(errorMessage("invalid_phone")).toContain("312-555-0100");
   });
+
+  it("names the fleet manager field Dispatcher (dispatchers Task 6)", () => {
+    render(<DriverForm row={null} closeHref="/drivers" teams={[]} members={[{ value: "M-1", label: "Dana Kowal" }]} />);
+    expect(screen.getByLabelText("Dispatcher")).toBeTruthy();
+    expect(screen.queryByText("Fleet manager")).toBeNull();
+  });
 });

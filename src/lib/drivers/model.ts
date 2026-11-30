@@ -47,7 +47,7 @@ export const DRIVER_FIELDS = {
   phone: { label: "Phone" },
   email: { label: "Email" },
   team_id: { label: "Team" },
-  fleet_manager_member_id: { label: "Fleet manager" },
+  fleet_manager_member_id: { label: "Dispatcher" },
   cdl_number: { label: "CDL number" },
   cdl_state: { label: "CDL state" },
   cdl_expires_on: { label: "CDL expires" },

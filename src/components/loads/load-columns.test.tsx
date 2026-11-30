@@ -66,8 +66,8 @@ describe("loadColumns", () => {
   it("the CSV has Driver, Truck and Trailer apart, and Linehaul and Total apart; the grid is unchanged (exploratory fix A2-4)", () => {
     const shown = loadColumns().filter((c) => !c.defaultHidden);
     const csv = toCsv(shown, [{ ...row, linehaul_cents: 650000, total_cents: 691250 }]).slice(CSV_BOM.length).split("\r\n");
-    expect(csv[0]).toBe("Load,Status,Customer,Driver,Truck,Trailer,Pickup,Delivery,Linehaul,Total");
-    expect(csv[1]).toMatch(/,Marcus Hill,1041,T-220,.*,6500\.00,6912\.50$/);
+    expect(csv[0]).toBe("Load,Status,Customer,Driver,Co-driver,Truck,Trailer,Pickup,Delivery,Linehaul,Total");
+    expect(csv[1]).toMatch(/,Marcus Hill,,1041,T-220,.*,6500\.00,6912\.50$/);
     // The Trailer column shown as well: still one Trailer in the file.
     expect(toCsv(loadColumns(), [row]).slice(CSV_BOM.length).split("\r\n")[0].split(",").filter((h) => h === "Trailer")).toHaveLength(1);
     // On screen: one "Driver · Truck" column and one "Rate".
@@ -174,10 +174,17 @@ describe("loadColumns", () => {
     expect(text(col("rate"), r)).toBe("$6,750$2.71/mi");
   });
 
+  it("a team row shows both drivers, and the export has a Co-driver column", () => {
+    const team = { ...row, driver_name: "Lee", co_driver_id: "d-2", co_driver_name: "Ortiz" };
+    expect(text(col("driver"), team)).toBe("Lee / Ortiz1041");
+    expect(col("driver").phoneCell!(team)).toBe("Lee / Ortiz · 1041");
+    expect(csvOf(loadColumns(), team)).toMatchObject({ Driver: "Lee", "Co-driver": "Ortiz", Truck: "1041" });
+  });
+
   it("driver and truck, or a dash; loaded miles with est. when estimated", () => {
     expect(text(col("driver"), row)).toBe("Marcus Hill1041");
     expect(text(col("driver"), { ...row, driver_name: null, truck_unit: null })).toBe("—");
-    expect(csvOf(loadColumns(), { ...row, driver_name: null, truck_unit: null, trailer_unit: null })).toMatchObject({ Driver: "", Truck: "", Trailer: "" });
+    expect(csvOf(loadColumns(), { ...row, driver_name: null, truck_unit: null, trailer_unit: null })).toMatchObject({ Driver: "", "Co-driver": "", Truck: "", Trailer: "" });
     expect(text(col("miles"), { ...row, loaded_mi: 2402.4, loaded_mi_estimated: true })).toBe("2,402 mi est.");
     expect(col("miles").csv!({ ...row, loaded_mi: 2402.4 })).toBe("2402.4");
     expect(text(col("pickup"), { ...row, first_pickup_at: null, first_pickup_city: null, first_pickup_state: null, first_pickup_tz: null })).toBe("—");

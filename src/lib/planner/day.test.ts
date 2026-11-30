@@ -25,6 +25,8 @@ const driver = (id: string, name: string): PlannerDriverRow => ({
 const load = (id: string, driverId: string | null, trip: [string | null, string | null], status: PlannerLoadRow["status"] = "assigned"): PlannerLoadRow => ({
   id,
   organization_id: "org",
+  co_driver_id: null,
+  co_driver_name: null,
   load_number: `2611-0000${id}`,
   customer_ref: null,
   status,

@@ -61,6 +61,8 @@ export type SeedAssignment = {
   readonly unitNumber: string;
   readonly startedDaysAgo: number;
   readonly endedDaysAgo: number | null;
+  /** A truck's seat (dispatchers, 2026-11-30); default primary. A co seat sits next to another driver's open primary seat. */
+  readonly seat?: "primary" | "co";
 };
 
 export type SeedMasterData = {
@@ -286,6 +288,8 @@ const DEMO_DRIVERS: SeedDriver[] = [
   // Company rules (2026-11-16): active, but the CDL ran out three days ago, so no load may be given to him
   // (the load form lists him as not choosable). No team, no units, never on a load. D-113–D-115 are the live demo's.
   driver(116, "Nolan", "Prewitt", "active", null, { hired: -260, cdl: -3, home: ["Tinley Park", "IL"], notes: "CDL renewal at the DMV is booked." }),
+  // Dispatchers (2026-11-30): D-101's team partner, in the co seat of truck 1031 for 30 days (one team load in the history).
+  driver(120, "Lena", "Ortiz", "active", "Team North", { hired: -200, home: ["Joliet", "IL"] }),
 ];
 
 const DEMO_ASSIGNMENTS: SeedAssignment[] = [
@@ -299,6 +303,8 @@ const DEMO_ASSIGNMENTS: SeedAssignment[] = [
   { driverNumber: "D-103", assetType: "trailer", unitNumber: "27731", startedDaysAgo: 300, endedDaysAgo: 31 },
   { driverNumber: "D-112", assetType: "truck", unitNumber: "1040", startedDaysAgo: 400, endedDaysAgo: 40 },
   { driverNumber: "D-112", assetType: "trailer", unitNumber: "27730", startedDaysAgo: 400, endedDaysAgo: 40 },
+  // Dispatchers (2026-11-30): D-120 rides in the co seat of D-101's truck 1031.
+  { driverNumber: "D-120", assetType: "truck", unitNumber: "1031", startedDaysAgo: 30, endedDaysAgo: null, seat: "co" },
 ];
 
 const customer = (name: string, status: string, n: number, contact: string, city: string, state: string, terms?: number, notes?: string): SeedCustomer => {

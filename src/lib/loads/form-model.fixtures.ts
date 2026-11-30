@@ -6,7 +6,7 @@ import type { LoadDetail, LoadFormOptions, PlaceOption } from "./types";
 export function fixtureOptions(): LoadFormOptions {
   return {
     drivers: [
-      { id: "D-101", name: "Marcus Hill", driver_number: "101", truck_id: "T1031", trailer_id: "R27721" },
+      { id: "D-101", name: "Marcus Hill", driver_number: "101", truck_id: "T1031", trailer_id: "R27721", fleet_manager_member_id: "M-2" },
       { id: "D-102", name: "Dana Ortiz", driver_number: "102", truck_id: null, trailer_id: null },
     ],
     trucks: [
@@ -44,6 +44,8 @@ export function loadRow(o: Partial<LoadListRow> = {}): LoadListRow {
   return {
     id: "L-1",
     organization_id: "ORG",
+    co_driver_id: null,
+    co_driver_name: null,
     load_number: "2611-00184",
     customer_id: "C-TQL",
     customer_ref: "3142728",

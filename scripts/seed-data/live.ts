@@ -319,6 +319,7 @@ export function buildLiveSeed(now: Date): { loads: PlannedLoad[]; world: SimWorl
         load_type: "spot",
         dispatcher_member_id: null,
         sales_rep_member_id: null,
+        co_driver_id: null,
         driver_id: l.driver,
         truck_id: l.truck,
         trailer_id: null,

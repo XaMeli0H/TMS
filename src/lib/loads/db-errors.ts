@@ -81,7 +81,7 @@ export function loadErrorCode(err: { code?: string; message: string }): LoadErro
 }
 
 /** Form keys a load error may name in DETAIL. */
-const FIELD = /^(customer_id|driver_id|truck_id|trailer_id|dispatcher_member_id|sales_rep_member_id|stops|stops\.\d{1,2}\.(stop_type|place_id))$/;
+const FIELD = /^(customer_id|driver_id|co_driver_id|truck_id|trailer_id|dispatcher_member_id|sales_rep_member_id|stops|stops\.\d{1,2}\.(stop_type|place_id))$/;
 
 /** The form field a load error names (its DETAIL), or null. Stop keys use the index in the posted order. */
 export function loadErrorField(err: { details?: string | null }): string | null {

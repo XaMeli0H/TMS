@@ -30,6 +30,7 @@ export const LOAD_LIST_COLUMNS = [
   "dispatcher_name",
   "driver_id",
   "driver_name",
+  "co_driver_name",
   "truck_id",
   "truck_unit",
   "trailer_id",

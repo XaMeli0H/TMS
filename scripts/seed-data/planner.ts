@@ -51,8 +51,9 @@ export function plannerLoads(today: string): SeedLoad[] {
     // Across the week's end (D-105): Sunday → the next Monday.
     { ref: "PLN-50103", customer: "Echo Global Logistics", type: "contract", driver: "D-105", target: "assigned", billing: "not_ready", commodity: "Newsprint rolls", weightLb: 43_200,
       stops: [pu("Northwoods Paper Mill", M + 6, "10:00", "14:00"), del("Heartland Distribution", M + 7, "08:00", "12:00")], charges: [lh("1,650.00"), fsc("215.00")] },
-    // An ordinary day (D-106): Wednesday.
-    { ref: "PLN-50104", customer: "Landstar", type: "spot", driver: "D-106", target: "assigned", billing: "not_ready", commodity: "Bath towels", weightLb: 21_800,
+    // An ordinary day (D-106): Wednesday. Dispatched by D-106's own dispatcher, Dana Whitfield (dispatchers, 2026-11-30):
+    // moving D-106 to another dispatcher with their open loads moves this one and keeps SNI-448033 (Luis Ortega's).
+    { ref: "PLN-50104", customer: "Landstar", type: "spot", driver: "D-106", target: "assigned", billing: "not_ready", commodity: "Bath towels", weightLb: 21_800, dispatcher: "owner@demo.tms.local",
       stops: [pu("Lakeshore Grocers DC", M + 2, "06:00", "09:00"), del("Buckeye Home Goods", M + 2, "17:00", "21:00")], charges: [lh("1,250.00"), fsc("165.00")] },
     // Without a driver yet: Thursday → Friday, Friday → Saturday.
     { ref: "PLN-50105", customer: "J.B. Hunt", type: "contract", driver: null, target: "booked", billing: "not_ready", commodity: "Wheel hubs", weightLb: 36_500,

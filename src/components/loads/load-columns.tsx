@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { crewLabel } from "@/lib/dispatchers/defaults";
 import { StatusLabel, statusText } from "@/components/masterdata/status-label";
 import { formatCsvDateTime, formatDayTime, formatWindow } from "@/lib/format/datetime";
 import { formatMiles } from "@/lib/format/distance";
@@ -109,11 +110,13 @@ export function loadColumns(extensions: readonly LoadColumnExtension[] = []): Co
       width: 100,
       sortable: true,
       phone: "tertiary",
-      phoneCell: (l) => [l.driver_name, l.truck_unit].filter(Boolean).join(" · ") || null,
-      cell: (l) => (l.driver_name || l.truck_unit ? <Lines main={l.driver_name ?? dash} sub={l.truck_unit} /> : dash),
+      // A team (0042) reads "Lee / Ortiz".
+      phoneCell: (l) => [crewLabel(l.driver_name, l.co_driver_name), l.truck_unit].filter(Boolean).join(" · ") || null,
+      cell: (l) => (l.driver_name || l.truck_unit ? <Lines main={crewLabel(l.driver_name, l.co_driver_name) || dash} sub={l.truck_unit} /> : dash),
       // The CSV keeps the crew apart, one column each (exploratory fix A2-4).
       csvColumns: [
         { header: "Driver", csv: (l) => l.driver_name ?? "" },
+        { header: "Co-driver", csv: (l) => l.co_driver_name ?? "" },
         { header: "Truck", csv: (l) => l.truck_unit ?? "" },
         { header: "Trailer", csv: (l) => l.trailer_unit ?? "" },
       ],

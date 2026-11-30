@@ -7,11 +7,12 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { defaultDispatcher } from "@/lib/dispatchers/defaults";
 import { searchLoadCustomers } from "@/lib/actions/load-pickers";
 import { saveLoad } from "@/lib/actions/loads";
 import { errorMessage } from "@/lib/errors/messages";
 import { LOAD_FIELDS } from "@/lib/loads/form";
-import { crewChoices, initialLoadFormModel, keyRowErrors, memberChoices, rowErrorKey, unplacedErrors, withDriver, withTruck, type LoadFormModel } from "@/lib/loads/form-model";
+import { crewChoices, initialLoadFormModel, keyRowErrors, memberChoices, rowErrorKey, unplacedErrors, withCoDriver, withDriver, withTruckByHand, type LoadFormModel } from "@/lib/loads/form-model";
 import { LOAD_TYPES } from "@/lib/loads/model";
 import type { PickerEmpties } from "@/lib/loads/pickers";
 import type { LoadDetail, LoadFormOptions, PlaceOption } from "@/lib/loads/types";
@@ -123,6 +124,14 @@ function Fields({
 }): ReactNode {
   // The load fields' rules: a number field's error says what it expects (fix wave E-6).
   const f = formHelpers(state, row, LOAD_FIELDS);
+  // 0042: the dispatcher is held here so a picked driver can fill it while it is empty (with the driver's own, when offered).
+  const [dispatcher, setDispatcher] = useState(() => pick(dispatchers, f.value("dispatcher_member_id")));
+  const pickDriver = (driverId: string) => {
+    update((m) => withDriver(m, driverId, options));
+    if (dispatcher) return;
+    const fill = pick(dispatchers, defaultDispatcher(null, options.drivers.find((d) => d.id === driverId) ?? null) ?? "");
+    if (fill && !fill.blocked) setDispatcher(fill);
+  };
   const rowError = (group: "stops" | "charges", key: string, field: string) => f.error(rowErrorKey(group, key, field));
   const leftover = Object.entries(unplacedErrors(state.fieldErrors, model));
   const field = (name: string, label: string, control: ReactNode, hint?: string) => (
@@ -163,23 +172,35 @@ function Fields({
             ))}
           </Select>,
         )}
-        <MemberField name="dispatcher_member_id" label="Dispatcher" initial={pick(dispatchers, f.value("dispatcher_member_id"))} options={dispatchers} error={f.error("dispatcher_member_id")} />
-        <MemberField name="sales_rep_member_id" label="Sales rep" initial={pick(salesReps, f.value("sales_rep_member_id"))} options={salesReps} error={f.error("sales_rep_member_id")} />
+        <MemberField name="dispatcher_member_id" label="Dispatcher" value={dispatcher} onChange={setDispatcher} options={dispatchers} error={f.error("dispatcher_member_id")} />
+        <SalesRepField initial={pick(salesReps, f.value("sales_rep_member_id"))} options={salesReps} error={f.error("sales_rep_member_id")} />
       </div>
 
       <StopsEditor model={model} update={update} options={options} placeEmpty={empties?.place} listError={f.error("stops")} rowError={(key, field) => rowError("stops", key, field)} />
 
       <h3 className="col-span-2 m-0 text-sm font-semibold">Crew</h3>
       <div className="col-span-2 grid grid-cols-3 gap-x-4">
-        <Combobox
-          name="driver_id"
-          label="Driver"
-          value={pick(crew.drivers, model.driver_id)}
-          options={crew.drivers}
-          empty={empties?.driver}
-          error={f.error("driver_id")}
-          onChange={(o) => update((m) => withDriver(m, o?.value ?? "", options))}
-        />
+        {/* 0042: the optional co-driver of a team load sits under the driver. */}
+        <div className="flex flex-col gap-2">
+          <Combobox
+            name="driver_id"
+            label="Driver"
+            value={pick(crew.drivers, model.driver_id)}
+            options={crew.drivers}
+            empty={empties?.driver}
+            error={f.error("driver_id")}
+            onChange={(o) => pickDriver(o?.value ?? "")}
+          />
+          <Combobox
+            name="co_driver_id"
+            label="Co-driver"
+            value={pick(crew.coDrivers, model.co_driver_id)}
+            options={crew.coDrivers.filter((o) => o.value !== model.driver_id)}
+            empty={empties?.driver}
+            error={f.error("co_driver_id")}
+            onChange={(o) => update((m) => withCoDriver(m, o?.value ?? ""))}
+          />
+        </div>
         <div className="flex flex-col gap-2">
           <Combobox
             name="truck_id"
@@ -188,7 +209,7 @@ function Fields({
             options={crew.trucks}
             empty={empties?.truck}
             error={f.error("truck_id")}
-            onChange={(o) => update((m) => withTruck({ ...m, equipmentTouched: true }, o?.value ?? "", options))}
+            onChange={(o) => update((m) => withTruckByHand(m, o?.value ?? "", options))}
           />
           <CrewWarning what="Truck" option={pick(crew.trucks, model.truck_id)} />
         </div>
@@ -223,14 +244,18 @@ function Fields({
  * right; a load's current one without it is kept as the value, and the line
  * under the field says so while it is chosen.
  */
-function MemberField({ name, label, initial, options, error }: { name: string; label: string; initial: ComboOption | null; options: ComboOption[]; error?: string }) {
-  const [chosen, setChosen] = useState(initial);
+function MemberField({ name, label, value, onChange, options, error }: { name: string; label: string; value: ComboOption | null; onChange: (o: ComboOption | null) => void; options: ComboOption[]; error?: string }) {
   return (
     <div className="flex flex-col gap-2">
-      <Combobox name={name} label={label} value={initial} options={options} error={error} onChange={setChosen} />
-      {chosen?.blocked ? <p className="m-0 -mt-2 text-secondary text-warn">{`${chosen.label}: ${chosen.blocked}.`}</p> : null}
+      <Combobox name={name} label={label} value={value} options={options} error={error} onChange={onChange} />
+      {value?.blocked ? <p className="m-0 -mt-2 text-secondary text-warn">{`${value.label}: ${value.blocked}.`}</p> : null}
     </div>
   );
+}
+
+function SalesRepField({ initial, options, error }: { initial: ComboOption | null; options: ComboOption[]; error?: string }) {
+  const [chosen, setChosen] = useState(initial);
+  return <MemberField name="sales_rep_member_id" label="Sales rep" value={chosen} onChange={setChosen} options={options} error={error} />;
 }
 
 /** "Stop 2: Invalid." for a row key, the message alone otherwise. */

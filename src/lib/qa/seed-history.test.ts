@@ -261,3 +261,16 @@ describe("the trucks over the whole history", () => {
     }
   });
 });
+
+describe("the team load (dispatchers, 2026-11-30)", () => {
+  it("is one delivered run of D-101 with D-120 as co-driver, inside D-120's co seat of 1031 and a past week", () => {
+    const team = LOADS_BY_ROOM.demo.filter((l) => l.coDriver);
+    expect(team.map((l) => [l.driver, l.coDriver, l.target])).toEqual([["D-101", "D-120", "delivered"]]);
+    const seat = DEMO_MASTER_DATA.assignments.find((a) => a.driverNumber === "D-120" && a.seat === "co")!;
+    expect(seat.unitNumber).toBe("1031");
+    // Picked up after the co seat began, delivered more than a week ago (a settled payroll week).
+    expect(team[0].stops[0].day).toBeGreaterThan(-seat.startedDaysAgo);
+    expect(team[0].stops.at(-1)!.day).toBeLessThan(-7);
+    expect(LOADS_BY_ROOM.other.some((l) => l.coDriver)).toBe(false);
+  });
+});

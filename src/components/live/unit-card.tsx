@@ -293,6 +293,8 @@ export function UnitCard(p: {
                 </a>
               ) : null}
             </div>
+            {/* 0042: the co seat of a team truck. */}
+            {t.co_driver_name ? <p className="m-0 text-text2">{`Co-driver: ${t.co_driver_name}`}</p> : null}
             <HosTiles hos={hos} tz={p.displayTz} now={now} />
           </div>
         )}

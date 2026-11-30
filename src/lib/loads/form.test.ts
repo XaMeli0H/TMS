@@ -50,6 +50,7 @@ describe("parseLoadForm (the window is read in the place's zone, not the room's)
         dispatcher_member_id: null,
         sales_rep_member_id: null,
         driver_id: null,
+        co_driver_id: null,
         truck_id: null,
         trailer_id: null,
         commodity: "Paper",

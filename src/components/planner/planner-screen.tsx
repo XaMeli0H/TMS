@@ -10,7 +10,10 @@ import { dayAgenda, freeOnDay, PLANNER_VIEWS, type DayRow, type PlannerView } fr
 import type { BarTone, PlannerBar, PlannerBoard, PlannerRow, UnassignedLoad } from "@/lib/planner/board";
 import { plannerLegend } from "@/lib/planner/legend";
 import { dayHeading, WEEK_DAYS, type PlannerWeek } from "@/lib/planner/week";
+import type { DispatcherSummaryRow } from "@/lib/dispatchers/types";
 import { AssigningEscape } from "./assigning-escape";
+import { BoardFilterForm, type PlannerFilterBar } from "./board-filters";
+import { DispatcherSummary } from "./dispatcher-summary";
 
 /** Height of one lane of bars and the padding above and below a row's lanes, in px. */
 const LANE_PX = 34;
@@ -28,6 +31,9 @@ const BAR_TONE: Record<BarTone, string> = {
 };
 /** Delivered loads: quieter than the work ahead. */
 const MUTED = "border-line bg-hover text-muted";
+
+const NO_DRIVERS = "No drivers yet. Add drivers to plan their week.";
+const NO_MATCH = "No drivers match these filters.";
 
 const pct = (days: number) => (days / WEEK_DAYS) * 100;
 
@@ -89,6 +95,10 @@ export function PlannerScreen(p: {
   assign?: PlannerAssign | null;
   /** The phone's day, week and unassigned views (PlannerPhone). */
   phone?: PlannerPhone | null;
+  /** Dispatchers Task 7: the board's filters; absent in tests of the plain board. */
+  filters?: PlannerFilterBar | null;
+  /** The dispatchers' strip, drawn only with the "all" dispatcher filter. */
+  summary?: DispatcherSummaryRow[] | null;
 }): ReactNode {
   const { board, week } = p;
   const assign = p.assign ?? null;
@@ -96,6 +106,9 @@ export function PlannerScreen(p: {
   const phone = p.phone ?? null;
   // Placing a load is done from the driver list: on a phone it shows the day view, not the unassigned list.
   const view: PlannerView | null = phone ? (placing && phone.view === "unassigned" ? "day" : phone.view) : null;
+  // Dispatchers Task 7: an empty board under a filter says so, not "No drivers yet".
+  const f = p.filters?.value;
+  const emptyText = f && (f.dispatcher !== "all" || f.equipment || f.state || f.availableBy) ? NO_MATCH : NO_DRIVERS;
   return (
     <div className="flex min-h-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 px-[18px] py-3 max-md:px-4">
@@ -118,6 +131,8 @@ export function PlannerScreen(p: {
           </nav>
           <p className="m-0 ml-auto text-secondary text-muted max-md:hidden">{assign ? "Assign a load from the list, or on its card" : "Assign drivers on the load card"}</p>
         </div>
+        {p.filters ? <BoardFilterForm bar={p.filters} /> : null}
+        {p.filters && p.filters.value.dispatcher === "all" && p.summary ? <DispatcherSummary rows={p.summary} pathname={p.filters.pathname} searchParams={p.filters.searchParams} /> : null}
         {phone && view ? <PhoneControls phone={phone} view={view} week={week} unassigned={board.unassigned.length} /> : null}
         <Legend hiddenOnPhone={view !== null && view !== "week"} />
         {placing ? <AssigningBanner state={placing.state} cancelHref={placing.cancelHref} escape={placing.escape} /> : null}
@@ -132,7 +147,7 @@ export function PlannerScreen(p: {
           </div>
         ) : null}
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_280px] gap-3 max-md:grid-cols-[minmax(0,1fr)] max-md:grid-rows-[minmax(0,1fr)]">
-          <Board board={board} week={week} hrefFor={p.hrefFor} selectedId={p.selectedId} placing={placing} hiddenOnPhone={view !== null && view !== "week"} />
+          <Board board={board} week={week} hrefFor={p.hrefFor} selectedId={p.selectedId} placing={placing} hiddenOnPhone={view !== null && view !== "week"} emptyText={emptyText} />
           <Unassigned
             loads={board.unassigned}
             hrefFor={p.hrefFor}
@@ -142,7 +157,7 @@ export function PlannerScreen(p: {
             hiddenOnPhone={view !== null && view !== "unassigned"}
           />
           {phone && view === "day" ? (
-            <DayList agenda={dayAgenda(board, phone.day, week.boundaries)} week={week} day={phone.day} hrefFor={p.hrefFor} selectedId={p.selectedId} placing={placing} />
+            <DayList agenda={dayAgenda(board, phone.day, week.boundaries)} week={week} day={phone.day} hrefFor={p.hrefFor} selectedId={p.selectedId} placing={placing} emptyText={emptyText} />
           ) : null}
         </div>
       </div>
@@ -189,12 +204,14 @@ function Board({
   selectedId,
   placing,
   hiddenOnPhone = false,
+  emptyText = NO_DRIVERS,
 }: {
   board: PlannerBoard;
   week: PlannerWeek;
   hrefFor: Record<string, string>;
   selectedId: string | null;
   placing: Placing;
+  emptyText?: string;
   hiddenOnPhone?: boolean;
 }): ReactNode {
   // On a phone the week scrolls sideways inside its own box; the driver column stays (sticky) and is narrower.
@@ -219,7 +236,7 @@ function Board({
             </ol>
           </div>
           {board.rows.length === 0 ? (
-            <p className="m-0 px-3.5 py-6 text-text2">No drivers yet. Add drivers to plan their week.</p>
+            <p className="m-0 px-3.5 py-6 text-text2">{emptyText}</p>
           ) : (
             <ul aria-label="Drivers" className="m-0 list-none p-0">
               {board.rows.map((r) => (
@@ -231,6 +248,21 @@ function Board({
       </div>
     </section>
   );
+}
+
+/** Dispatchers Task 7: the row's next availability, co-driver, trailer and dispatcher (each only when known). */
+function RowDetails({ row }: { row: PlannerRow }): ReactNode {
+  const lines = [
+    row.available,
+    row.coDriverName ? `Co-driver ${row.coDriverName}` : null,
+    row.trailerUnit ? [`Trailer ${row.trailerUnit}`, row.equipment].filter(Boolean).join(" · ") : null,
+    row.dispatcherName ? `Dispatcher ${row.dispatcherName}` : null,
+  ].filter((l): l is string => l !== null);
+  return lines.map((l) => (
+    <span key={l} className="truncate text-secondary text-muted" title={l}>
+      {l}
+    </span>
+  ));
 }
 
 function DriverRow({ row, todayIndex, hrefFor, selectedId, placing }: { row: PlannerRow; todayIndex: number | null; hrefFor: Record<string, string>; selectedId: string | null; placing: Placing }): ReactNode {
@@ -262,6 +294,7 @@ function DriverRow({ row, todayIndex, hrefFor, selectedId, placing }: { row: Pla
           {row.truckUnit ? `Truck ${row.truckUnit}` : "No truck"}
           {row.free ? " · Free this week" : ""}
         </span>
+        <RowDetails row={row} />
         {row.undated.length > 0 ? (
           <span className="text-secondary">
             <span className="text-muted">No dates: </span>
@@ -472,12 +505,14 @@ function DayList({
   hrefFor,
   selectedId,
   placing,
+  emptyText = NO_DRIVERS,
 }: {
   agenda: DayRow[];
   week: PlannerWeek;
   day: number;
   hrefFor: Record<string, string>;
   selectedId: string | null;
+  emptyText?: string;
   placing: Placing;
 }): ReactNode {
   const h = dayHeading(week.days[day]);
@@ -490,7 +525,7 @@ function DayList({
         <span className="num ml-auto text-secondary font-normal text-muted">{agenda.length === 0 ? "" : free === 1 ? "1 driver free" : `${free} drivers free`}</span>
       </h2>
       {agenda.length === 0 ? (
-        <p className="m-0 px-3.5 py-6 text-text2">No drivers yet. Add drivers to plan their week.</p>
+        <p className="m-0 px-3.5 py-6 text-text2">{emptyText}</p>
       ) : (
         <ul aria-label={`Drivers on ${label}`} className="m-0 min-h-0 flex-1 list-none overflow-y-auto overscroll-contain p-0">
           {agenda.map((d) => (

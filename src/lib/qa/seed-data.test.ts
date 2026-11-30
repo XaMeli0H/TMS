@@ -23,7 +23,7 @@ const SOME_ID = "00000000-0000-4000-8000-000000000001";
 
 describe("demo master data", () => {
   it("has the planned number of rows", () => {
-    expect([d.trucks.length, d.trailers.length, d.teams.length, d.drivers.length, d.customers.length, d.places.length]).toEqual([14, 16, 2, 13, 12, 28]);
+    expect([d.trucks.length, d.trailers.length, d.teams.length, d.drivers.length, d.customers.length, d.places.length]).toEqual([14, 16, 2, 14, 12, 28]);
     expect(OTHER_ROOM_MASTER_DATA.trucks.map((t) => t.unit_number)).toEqual(["1041", "1042"]);
     expect(OTHER_ROOM_MASTER_DATA.drivers).toHaveLength(1);
   });
@@ -126,7 +126,7 @@ describe("demo master data", () => {
         for (let j = i + 1; j < rows.length; j++) {
           const a = rows[i];
           const b = rows[j];
-          const sameUnit = a.assetType === b.assetType && a.unitNumber === b.unitNumber;
+          const sameUnit = a.assetType === b.assetType && a.unitNumber === b.unitNumber && (a.seat ?? "primary") === (b.seat ?? "primary"); // one row per truck and seat
           const sameDriver = a.assetType === b.assetType && a.driverNumber === b.driverNumber;
           if ((sameUnit || sameDriver) && overlap(a, b)) clashes.push(`${a.driverNumber}/${a.unitNumber} × ${b.driverNumber}/${b.unitNumber}`);
         }
@@ -142,15 +142,21 @@ describe("demo master data", () => {
       expect(r.endedAt?.getTime()).toBe(now.getTime());
     });
 
-    it("demo room: D-101 to D-109 hold trucks 1031 to 1039 and trailers 27721 to 27729, plus four closed rows", () => {
+    it("demo room: D-101 to D-109 hold trucks 1031 to 1039 and trailers 27721 to 27729, D-120 the co seat of 1031, plus four closed rows", () => {
       const open = assignmentPeriods(d.assignments, now).filter((r) => r.endedAt === null);
       const held = (type: "truck" | "trailer") =>
         open
-          .filter((r) => r.assetType === type)
+          .filter((r) => r.assetType === type && r.seat !== "co")
           .map((r) => `${r.driverNumber}:${r.unitNumber}`)
           .sort();
       expect(held("truck")).toEqual(Array.from({ length: 9 }, (_, i) => `D-10${i + 1}:${1031 + i}`));
       expect(held("trailer")).toEqual(Array.from({ length: 9 }, (_, i) => `D-10${i + 1}:${27721 + i}`));
+      expect(open.filter((r) => r.seat === "co").map((r) => `${r.driverNumber}:${r.unitNumber}`)).toEqual(["D-120:1031"]);
+      // A co seat sits next to another driver's primary seat that was open when it began.
+      for (const c of open.filter((r) => r.seat === "co")) {
+        const p = open.find((r) => r.assetType === "truck" && r.unitNumber === c.unitNumber && r.seat !== "co");
+        expect(p && p.driverNumber !== c.driverNumber && p.startedAt <= c.startedAt, `${c.driverNumber} co seat of ${c.unitNumber}`).toBe(true);
+      }
       expect(d.assignments.filter((a) => a.endedDaysAgo !== null)).toHaveLength(4);
       // Truck 1040 is free: the end-to-end checks give it to a pre-hire driver.
       expect(open.some((r) => r.unitNumber === "1040")).toBe(false);
@@ -176,7 +182,7 @@ describe("demo master data", () => {
     const count = (xs: readonly { status?: string }[]) => xs.reduce<Record<string, number>>((acc, x) => ({ ...acc, [x.status!]: (acc[x.status!] ?? 0) + 1 }), {});
     expect(count(d.trucks)).toEqual({ active: 10, needs_repair: 1, out_of_service: 1, on_hold: 1, for_sale: 1 });
     expect(count(d.trailers)).toEqual({ active: 13, needs_repair: 1, inactive: 1, for_sale: 1 });
-    expect(count(d.drivers.map((x) => x.fields))).toEqual({ active: 10, pre_hire: 1, suspended: 1, terminated: 1 });
+    expect(count(d.drivers.map((x) => x.fields))).toEqual({ active: 11, pre_hire: 1, suspended: 1, terminated: 1 });
     expect(count(d.customers)).toEqual({ active: 9, prospect: 1, inactive: 1, do_not_use: 1 });
   });
 

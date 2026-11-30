@@ -34,6 +34,8 @@ const truck: LiveTruckRow = {
   shift_remaining_min: 300,
   cycle_remaining_min: 2460,
   hos_captured_at: "2026-11-16T19:50:00Z",
+  co_driver_id: null,
+  co_driver_name: null,
 };
 
 const item: TruckListItem = {
@@ -432,6 +434,11 @@ describe("UnitCard", () => {
     expect(within(d).queryByRole("link")).toBeNull();
     expect(within(d).getByText("2h 05m")).toBeInTheDocument();
     expect(screen.queryByText("2022 Freightliner Cascadia")).toBeNull();
+  });
+
+  it("a team truck names its co-driver under the driver (0042)", () => {
+    show({ truck: { ...truck, co_driver_id: "D-102", co_driver_name: "Dana Ortiz" } });
+    expect(within(section("Driver")).getByText("Co-driver: Dana Ortiz")).toBeInTheDocument();
   });
 
   it("a truck without a driver says so", () => {

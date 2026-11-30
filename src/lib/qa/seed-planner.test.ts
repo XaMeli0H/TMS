@@ -108,6 +108,8 @@ describe.each(MOMENTS)("the planner's week planned on $today at $now", ({ today,
         return {
           id: p.ref,
           organization_id: "demo",
+          co_driver_id: null,
+          co_driver_name: null,
           load_number: p.ref,
           customer_ref: p.ref,
           status: p.status,

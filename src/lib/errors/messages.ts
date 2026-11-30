@@ -97,6 +97,8 @@ const MESSAGES: Record<string, string> = {
   pickup_required: "Add at least one pickup.",
   delivery_required: "Add at least one delivery.",
   first_stop_pickup: "The first stop must be a pickup.",
+  co_driver_same: "Pick a different driver.",
+  co_driver_needs_driver: "Pick the driver first.",
   last_stop_delivery: "The last stop must be a delivery.",
   window_end_before_start: "The window ends before it starts.",
   stops_out_of_order: "Stops must be in time order.",
@@ -132,6 +134,7 @@ const MESSAGES: Record<string, string> = {
   asset_taken: "This unit is with another driver. Confirm take over to move it.",
   // driver_inactive and asset_archived: one key each, defined in the Phase 2 block above.
   assignment_conflict: "This driver's equipment changed at the same moment. Reload and try again.",
+  seat_primary_required: "Assign the truck's driver first, then the co-driver.",
   // ── end Phase 1 Task 4 ──
   // ── Phase 2 Task 3: load functions and their database rules ──
   // crew_required, no_next_step, no_previous_step, billing_started, not_delivered, invalid_transition,

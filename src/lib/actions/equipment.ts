@@ -11,7 +11,7 @@ import { assignedHref, assignmentErrorCode, parseAssignForm } from "@/lib/equipm
 import { formValues, type FormState } from "@/lib/masterdata/form";
 import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
-import type { AssetType } from "@/types/database";
+import type { AssetType, Seat } from "@/types/database";
 
 // Assign and release equipment. The rules live in the database
 // (assign_equipment / release_equipment, migration 0005); these actions guard,
@@ -58,13 +58,16 @@ export async function assignEquipment(_prev: FormState, form: FormData): Promise
   const values = formValues(form);
   const parsed = parseAssignForm(form);
   if (!parsed.ok) return { fieldErrors: parsed.fieldErrors, values };
-  const { driver_id: driverId, asset_type: type, asset_id: assetId, take_over: takeOver, note } = parsed.value as {
+  const { driver_id: driverId, asset_type: type, asset_id: assetId, take_over: takeOver, note, seat: postedSeat } = parsed.value as {
     driver_id: string;
     asset_type: AssetType;
     asset_id: string;
     take_over: boolean;
     note: string | null;
+    seat: Seat | null;
   };
+  // A trailer row is always primary (migration 0042); a truck seat defaults to primary.
+  const seat: Seat = type === "truck" && postedSeat === "co" ? "co" : "primary";
   const organizationId = s.organization.id;
   const supabase = await createClient();
   const column = type === "truck" ? "truck_id" : "trailer_id";
@@ -76,11 +79,11 @@ export async function assignEquipment(_prev: FormState, form: FormData): Promise
   try {
     own = await readOne<{ id: string }>(
       "own row read",
-      supabase.from("equipment_assignments").select("id").eq("organization_id", organizationId).eq("driver_id", driverId).eq("asset_type", type).eq(column, assetId).is("ended_at", null).maybeSingle(),
+      supabase.from("equipment_assignments").select("id").eq("organization_id", organizationId).eq("driver_id", driverId).eq("asset_type", type).eq(column, assetId).eq("seat", seat).is("ended_at", null).maybeSingle(),
     );
     holder = await readOne<{ driver_id: string }>(
       "holder read",
-      supabase.from("equipment_assignments").select("driver_id").eq("organization_id", organizationId).eq(column, assetId).is("ended_at", null).maybeSingle(),
+      supabase.from("equipment_assignments").select("driver_id").eq("organization_id", organizationId).eq(column, assetId).eq("seat", seat).is("ended_at", null).maybeSingle(),
     );
   } catch (e) {
     if (e instanceof ReadFailed) return { error: "save_failed", values };
@@ -94,6 +97,7 @@ export async function assignEquipment(_prev: FormState, form: FormData): Promise
     p_asset_id: assetId,
     p_take_over: takeOver,
     p_note: note,
+    p_seat: seat,
   });
   if (error) {
     const code = assignmentErrorCode(error);
@@ -115,6 +119,7 @@ export async function assignEquipment(_prev: FormState, form: FormData): Promise
           asset_id: assetId,
           unit_number: await unitNumber(supabase, organizationId, type, assetId),
           took_over_from: holder && holder.driver_id !== driverId ? holder.driver_id : null,
+          seat,
         },
       });
     } catch (e) {

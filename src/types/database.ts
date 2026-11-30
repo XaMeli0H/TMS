@@ -318,6 +318,8 @@ export type Load = {
   dispatcher_member_id: string | null;
   sales_rep_member_id: string | null;
   driver_id: string | null;
+  /** The second driver of a team load (0042); null on a solo load. */
+  co_driver_id: string | null;
   truck_id: string | null;
   trailer_id: string | null;
   commodity: string | null;
@@ -474,6 +476,8 @@ export type LoadNumberCounter = {
 export type LoadListRow = Load & {
   customer_name: string;
   driver_name: string | null;
+  /** 0042: the co-driver's name, appended to load_list. */
+  co_driver_name: string | null;
   driver_number: string | null;
   driver_status: DriverStatus | null;
   driver_archived_at: string | null;
@@ -563,6 +567,8 @@ export type LoadEventView = LoadStatusEvent & { actor_name: string | null };
 
 // ── Phase 1 Task 4: equipment assignments (migration 0005) ──
 export type AssetType = "truck" | "trailer";
+/** The seat of a truck row (migration 0042): a team truck has a primary driver and a co-driver; trailer rows are always primary. */
+export type Seat = "primary" | "co";
 
 export type EquipmentAssignment = {
   id: string;
@@ -577,6 +583,7 @@ export type EquipmentAssignment = {
   note: string | null;
   created_at: string;
   updated_at: string;
+  seat: Seat;
 };
 
 /** The columns driver_list appends: the driver's open truck and trailer (null when none, or when the caller cannot view that unit's module). */
@@ -793,6 +800,9 @@ export type LiveTruckRow = {
   shift_remaining_min: number | null;
   cycle_remaining_min: number | null;
   hos_captured_at: string | null;
+  /** A team truck's co-driver (the open co seat, 0042); driver_id is the primary seat. */
+  co_driver_id: string | null;
+  co_driver_name: string | null;
 };
 // ── end Phase 3 Task 1 ──
 
@@ -1203,6 +1213,23 @@ export type PlannerDriverRow = {
   driver_medical_card_expires_on: string | null;
 };
 
+/** Dispatchers (0042): the row details planner_driver_list appends; the board reads them with the row. */
+export type PlannerDriverDetails = {
+  /** The driver's dispatcher (fleet_manager_member_id) and its name. */
+  dispatcher_member_id: string | null;
+  dispatcher_name: string | null;
+  /** The other driver on the same truck, by seat. */
+  co_seat_driver_name: string | null;
+  /** The driver's open trailer assignment. */
+  trailer_id: string | null;
+  trailer_unit: string | null;
+  equipment_type: string | null;
+  /** The last delivery of the driver's latest open load (either seat); else home, now. */
+  next_available_city: string | null;
+  next_available_state: string | null;
+  next_available_at: string;
+};
+
 /**
  * A row of the view planner_load_list: a load of the room, not archived and
  * not cancelled, readable with dispatch:view and loads:view. trip_start and
@@ -1228,6 +1255,9 @@ export type PlannerLoadRow = {
   last_delivery_end: string | null;
   trip_start: string | null;
   trip_end: string | null;
+  /** 0042, appended to planner_load_list. */
+  co_driver_id: string | null;
+  co_driver_name: string | null;
 };
 // ── end Planner ──
 

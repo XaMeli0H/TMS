@@ -6,7 +6,7 @@ import { errorMessage } from "@/lib/errors/messages";
 import { DEN, detail, enRouteDetail, fixtureOptions, GRV, loadRow, PDX } from "@/lib/loads/form-model.fixtures";
 import { estimateEmptyMiles, estimateLoadedMiles } from "@/lib/loads/miles";
 import { placeOption } from "@/lib/loads/pickers";
-import type { LoadDetail } from "@/lib/loads/types";
+import type { LoadDetail, LoadFormOptions } from "@/lib/loads/types";
 import type { FormState } from "@/lib/masterdata/form";
 import { LoadForm } from "./load-form";
 
@@ -62,10 +62,10 @@ afterEach(() => {
 
 const o = fixtureOptions();
 
-function renderForm(d: LoadDetail | null = null) {
+function renderForm(d: LoadDetail | null = null, opts: { options?: LoadFormOptions; dispatcher?: string | null } = {}) {
   const utils = render(
     <RoomScope roomId="R-1">
-      <LoadForm options={o} detail={d} places={[]} defaultDispatcherId="M-1" closeHref="/loads" returnTo="/loads?tab=all" />
+      <LoadForm options={opts.options ?? o} detail={d} places={[]} defaultDispatcherId={opts.dispatcher === undefined ? "M-1" : opts.dispatcher} closeHref="/loads" returnTo="/loads?tab=all" />
     </RoomScope>,
   );
   const form = () => utils.container.ownerDocument.querySelector("form") as HTMLFormElement;
@@ -143,6 +143,7 @@ const TWO_STOPS = {
   "stops.1.reference": "",
   "stops.1.notes": "Call ahead",
   driver_id: "D-101",
+  co_driver_id: "",
   truck_id: "T1031",
   trailer_id: "R27721",
   equipment_touched: "",
@@ -248,6 +249,52 @@ describe("LoadForm posts", () => {
     for (let i = 0; i < 18; i++) fireEvent.click(screen.getByRole("button", { name: "Add delivery" }));
     expect(screen.getByRole("button", { name: "Add pickup" })).toBeDisabled();
     expect(screen.getByText("A load can have up to 20 stops.")).toBeInTheDocument();
+  });
+});
+
+describe("LoadForm crew defaults", () => {
+  /** T1031 driven as a team: Marcus Hill in the primary seat, Dana Ortiz as co-driver. */
+  const team: LoadFormOptions = { ...o, trucks: o.trucks.map((t) => (t.id === "T1031" ? { ...t, primary_driver_id: "D-101", co_driver_id: "D-102" } : t)) };
+
+  it("picking a driver fills the empty dispatcher with the driver's dispatcher", () => {
+    renderForm(null, { dispatcher: null });
+    expect(byId("dispatcher_member_id").value).toBe("");
+    pickFixed("driver_id", "marcus", /Marcus Hill/);
+    expect(byId("dispatcher_member_id").value).toBe("Lee Park");
+  });
+
+  it("picking a driver keeps a dispatcher already chosen", () => {
+    renderForm();
+    pickFixed("driver_id", "marcus", /Marcus Hill/);
+    expect(byId("dispatcher_member_id").value).toBe("Dana Kowal");
+  });
+
+  it("picking a team truck's driver fills the co-driver from the truck", () => {
+    const { form } = renderForm(null, { options: team });
+    pickFixed("driver_id", "marcus", /Marcus Hill/);
+    expect(byId("co_driver_id").value).toBe("Dana Ortiz");
+    expect(new FormData(form()).get("co_driver_id")).toBe("D-102");
+  });
+
+  it("picking a truck by hand fills an empty driver and co-driver", () => {
+    const { form } = renderForm(null, { options: team });
+    pickFixed("truck_id", "1031", /1031/);
+    expect(byId("driver_id").value).toBe("Marcus Hill");
+    expect(byId("co_driver_id").value).toBe("Dana Ortiz");
+    expect(new FormData(form()).get("co_driver_id")).toBe("D-102");
+  });
+
+  it("the co-driver cannot be the driver: choosing the co-driver as driver clears the co-driver", () => {
+    const { form } = renderForm(null, { options: team });
+    pickFixed("driver_id", "marcus", /Marcus Hill/);
+    pickFixed("driver_id", "dana", /Dana Ortiz/);
+    expect(new FormData(form()).get("co_driver_id")).toBe("");
+  });
+
+  it("an edit posts the load's stored co-driver", () => {
+    const d = { ...enRouteDetail, load: { ...enRouteDetail.load, co_driver_id: "D-102", co_driver_name: "Dana Ortiz" } };
+    const { form } = renderForm(d);
+    expect(new FormData(form()).get("co_driver_id")).toBe("D-102");
   });
 });
 

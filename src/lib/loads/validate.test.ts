@@ -17,6 +17,7 @@ const ok: LoadInput = {
   dispatcher_member_id: null,
   sales_rep_member_id: null,
   driver_id: null,
+  co_driver_id: null,
   truck_id: null,
   trailer_id: null,
   commodity: null,
@@ -120,5 +121,26 @@ describe("instants carry an offset (review P5)", () => {
 describe("calendar-invalid instants (fix round 1)", () => {
   it("February 30 is invalid, not rolled over to March", () => {
     expect(validateLoadInput({ ...ok, stops: [S("pickup", "2026-02-30T13:00:00Z"), S("delivery", "2026-03-18T15:00:00Z")] })).toEqual({ "stops.0.appointment_start": "invalid" });
+  });
+});
+
+describe("validateCrew (team loads, Task 2)", async () => {
+  const { validateCrew } = await import("./validate");
+  const { errorMessage } = await import("@/lib/errors/messages");
+  it("a co-driver equal to the driver is refused", () => {
+    expect(validateCrew({ driverId: "d1", coDriverId: "d1" })).toEqual({ co_driver_id: "co_driver_same" });
+    expect(errorMessage("co_driver_same")).toBe("Pick a different driver.");
+  });
+  it("a co-driver without a driver is refused", () => {
+    expect(validateCrew({ driverId: null, coDriverId: "d2" })).toEqual({ co_driver_id: "co_driver_needs_driver" });
+    expect(errorMessage("co_driver_needs_driver")).toBe("Pick the driver first.");
+  });
+  it("two different drivers, one driver or none pass", () => {
+    expect(validateCrew({ driverId: "d1", coDriverId: "d2" })).toEqual({});
+    expect(validateCrew({ driverId: "d1", coDriverId: null })).toEqual({});
+    expect(validateCrew({ driverId: null, coDriverId: null })).toEqual({});
+  });
+  it("validateLoadInput includes the crew check", () => {
+    expect(validateLoadInput({ ...ok, driver_id: "d1", co_driver_id: "d1" }).co_driver_id).toBe("co_driver_same");
   });
 });

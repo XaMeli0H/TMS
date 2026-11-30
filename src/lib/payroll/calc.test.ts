@@ -218,3 +218,20 @@ describe("escrowRefundRoom (QA MON-2)", () => {
     expect(escrowRefundRoom(-500, 0)).toBe(0);
   });
 });
+
+describe("a team load (0042, decision 265: each driver at their own terms for all the miles)", () => {
+  const team = load({ loaded_mi: 500, empty_mi: 50, linehaul_cents: 300000, fuel_surcharge_cents: 0, detention_cents: 0 });
+  const amounts = (t: PayTermsInput) => loadLines(t, team).map((l) => [l.kind, l.amount_cents]);
+
+  it("pays driver A at 60¢/50¢ and driver B at 55¢/no empty pay, each for all 500 + 50 miles", () => {
+    const a: PayTermsInput = { ...perMile, loaded_rate_mills: 600, empty_rate_mills: 500 };
+    const b: PayTermsInput = { ...perMile, loaded_rate_mills: 550, empty_rate_mills: null };
+    expect(amounts(a)).toEqual([["load_pay", 30000], ["empty_miles", 2500]]);
+    expect(amounts(b)).toEqual([["load_pay", 27500]]);
+    expect(loadLines(a, team).reduce((s, l) => s + l.amount_cents, 0)).toBe(32500);
+  });
+
+  it("pays a percent driver on the whole revenue, not a share of it", () => {
+    expect(amounts({ ...percent, pay_percent: 25 })).toEqual([["load_pay", 75000]]);
+  });
+});

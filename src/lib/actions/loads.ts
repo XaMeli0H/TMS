@@ -21,7 +21,7 @@ import { getLoadFormOptions, getPlacesById } from "@/lib/loads/queries";
 import { isIsoInstant, parseTooFast, validateStopEdit } from "@/lib/loads/status-machine";
 import type { LoadFormOptions, PlaceOption } from "@/lib/loads/types";
 import { afterActionHref } from "@/lib/loads/urls";
-import type { LoadInput } from "@/lib/loads/validate";
+import { validateCrew, type LoadInput } from "@/lib/loads/validate";
 import { formValues, type FormState } from "@/lib/masterdata/form";
 import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
@@ -102,7 +102,7 @@ function dbFailure(error: DbError, values: Record<string, string>, what: string,
 }
 
 const NOTE_DIALOG = ["note"] as const;
-const CREW_DIALOG = ["driver_id", "truck_id", "trailer_id"] as const;
+const CREW_DIALOG = ["driver_id", "co_driver_id", "truck_id", "trailer_id"] as const;
 
 /**
  * Records the audit row of a write that has already happened. On failure the
@@ -149,7 +149,7 @@ function noteField(form: FormData): { note: string } | { error: string } {
 type StoredStop = { id: string; stop_type: StopType; place_id: string; arrived_at: string | null; departed_at: string | null; appointment_start: string; appointment_end: string | null; reference: string | null; notes: string | null };
 type StoredCharge = { id: string; kind: string; amount_cents: number; description: string | null };
 const LOAD_FIELDS = [
-  "customer_id", "customer_ref", "load_type", "dispatcher_member_id", "sales_rep_member_id", "driver_id", "truck_id", "trailer_id",
+  "customer_id", "customer_ref", "load_type", "dispatcher_member_id", "sales_rep_member_id", "driver_id", "co_driver_id", "truck_id", "trailer_id",
   "commodity", "weight_lb", "loaded_mi", "empty_mi", "loaded_mi_estimated", "empty_mi_estimated", "notes",
 ] as const;
 
@@ -254,6 +254,7 @@ export async function saveLoad(_prev: FormState, form: FormData): Promise<FormSt
     dispatcher_member_id: dispatcher,
     sales_rep_member_id: v.sales_rep_member_id,
     driver_id: v.driver_id,
+    co_driver_id: v.co_driver_id,
     truck_id: v.truck_id,
     trailer_id: v.trailer_id,
     commodity: v.commodity,
@@ -296,7 +297,8 @@ export async function saveLoad(_prev: FormState, form: FormData): Promise<FormSt
 // ── Crew ───────────────────────────────────────────────────────────────────
 
 /**
- * Set the driver, truck and trailer (fields driver_id, truck_id, trailer_id).
+ * Set the driver, co-driver, truck and trailer (fields driver_id, co_driver_id, truck_id, trailer_id).
+ * The dialog always posts co_driver_id, so an absent one is no co-driver (0042).
  * An empty truck or trailer takes the driver's current unit (defaultEquipment).
  */
 export async function assignLoad(_prev: FormState, form: FormData): Promise<FormState> {
@@ -305,10 +307,12 @@ export async function assignLoad(_prev: FormState, form: FormData): Promise<Form
   const values = formValues(form);
   const t = target(form);
   if (!t) return { error: "invalid_input", values };
-  const fields = { driver_id: uuidField(form, "driver_id"), truck_id: uuidField(form, "truck_id"), trailer_id: uuidField(form, "trailer_id") };
+  const fields = { driver_id: uuidField(form, "driver_id"), co_driver_id: uuidField(form, "co_driver_id"), truck_id: uuidField(form, "truck_id"), trailer_id: uuidField(form, "trailer_id") };
   const bad = Object.entries(fields).filter(([, x]) => x === "invalid");
   if (bad.length > 0) return { fieldErrors: Object.fromEntries(bad.map(([k]) => [k, "invalid"])), values };
-  const chosen = fields as { driver_id: string | null; truck_id: string | null; trailer_id: string | null };
+  const chosen = fields as { driver_id: string | null; co_driver_id: string | null; truck_id: string | null; trailer_id: string | null };
+  const crewErrors = validateCrew({ driverId: chosen.driver_id, coDriverId: chosen.co_driver_id });
+  if (Object.keys(crewErrors).length > 0) return { fieldErrors: crewErrors, values };
   const organizationId = s.organization.id;
 
   let driverUnits: { truck_id: string | null; trailer_id: string | null } | null = null;
@@ -327,26 +331,27 @@ export async function assignLoad(_prev: FormState, form: FormData): Promise<Form
   // before; only the audit row depends on the read: when the function wrote the crew the load
   // already had at the posted version, nothing changed and no row is written (polish A, item 8,
   // fix round 1). A failed read or a read at another version keeps the audit row.
-  let had: { driver_id: string | null; truck_id: string | null; trailer_id: string | null; updated_at: string } | null = null;
+  let had: { driver_id: string | null; co_driver_id: string | null; truck_id: string | null; trailer_id: string | null; updated_at: string } | null = null;
   try {
-    had = await readOne("load read", supabase.from("load_list").select("driver_id, truck_id, trailer_id, updated_at").eq("organization_id", organizationId).eq("id", t.id).maybeSingle());
+    had = await readOne("load read", supabase.from("load_list").select("driver_id, co_driver_id, truck_id, trailer_id, updated_at").eq("organization_id", organizationId).eq("id", t.id).maybeSingle());
   } catch {
     had = null;
   }
-  const unchanged = had !== null && had.updated_at === t.updatedAt && had.driver_id === chosen.driver_id && had.truck_id === units.truck_id && had.trailer_id === units.trailer_id;
+  const unchanged = had !== null && had.updated_at === t.updatedAt && had.driver_id === chosen.driver_id && had.co_driver_id === chosen.co_driver_id && had.truck_id === units.truck_id && had.trailer_id === units.trailer_id;
 
   const { error } = await supabase.rpc("assign_load", {
     p_org: organizationId,
     p_load_id: t.id,
     p_expected_updated_at: t.updatedAt,
     p_driver_id: chosen.driver_id,
+    p_co_driver_id: chosen.co_driver_id,
     p_truck_id: units.truck_id,
     p_trailer_id: units.trailer_id,
   });
   if (error) return dbFailure(error, values, "assign", CREW_DIALOG);
   // The crew before, when read at the posted version, lets the feed say what was removed (A1, addition 2).
-  const before = had !== null && had.updated_at === t.updatedAt ? { before: { driver_id: had.driver_id, truck_id: had.truck_id, trailer_id: had.trailer_id } } : {};
-  const failed = unchanged ? null : await audited(supabase, organizationId, t.id, "assign", { driver_id: chosen.driver_id, truck_id: units.truck_id, trailer_id: units.trailer_id, ...before }, values);
+  const before = had !== null && had.updated_at === t.updatedAt ? { before: { driver_id: had.driver_id, co_driver_id: had.co_driver_id, truck_id: had.truck_id, trailer_id: had.trailer_id } } : {};
+  const failed = unchanged ? null : await audited(supabase, organizationId, t.id, "assign", { driver_id: chosen.driver_id, co_driver_id: chosen.co_driver_id, truck_id: units.truck_id, trailer_id: units.trailer_id, ...before }, values);
   if (failed) return failed;
   revalidate(form.get("returnTo"));
   redirect(afterActionHref(form.get("returnTo"), t.id));

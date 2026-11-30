@@ -232,7 +232,7 @@ describe("assignLoad", () => {
 describe("assignLoad with the crew the load already has (polish A, item 8; fix round 1, ruling 1)", () => {
   const TRUCK = "66666666-6666-4666-8666-666666666666";
   const TRAILER = "77777777-7777-4777-8777-777777777777";
-  const crew = (patch: Record<string, unknown> = {}) => ({ data: { driver_id: DRIVER, truck_id: TRUCK, trailer_id: TRAILER, updated_at: UPDATED, ...patch }, error: null });
+  const crew = (patch: Record<string, unknown> = {}) => ({ data: { driver_id: DRIVER, co_driver_id: null, truck_id: TRUCK, trailer_id: TRAILER, updated_at: UPDATED, ...patch }, error: null });
   const posted = (extra: Record<string, string> = {}) => form({ driver_id: DRIVER, truck_id: TRUCK, trailer_id: TRAILER, ...extra });
 
   it("the same crew with a driver terminated since: the function is called and driver_inactive lands on the driver field", async () => {
@@ -259,7 +259,7 @@ describe("assignLoad with the crew the load already has (polish A, item 8; fix r
     tableResults.load_list = [crew()];
     await expect(assignLoad({}, posted())).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
     expect(rpc).toHaveBeenCalledTimes(1);
-    expect(rpc).toHaveBeenCalledWith("assign_load", { p_org: ROOM, p_load_id: LOAD, p_expected_updated_at: UPDATED, p_driver_id: DRIVER, p_truck_id: TRUCK, p_trailer_id: TRAILER });
+    expect(rpc).toHaveBeenCalledWith("assign_load", { p_org: ROOM, p_load_id: LOAD, p_expected_updated_at: UPDATED, p_driver_id: DRIVER, p_co_driver_id: null, p_truck_id: TRUCK, p_trailer_id: TRAILER });
     expect(audit).not.toHaveBeenCalled();
     expect(revalidatePath).toHaveBeenCalled();
     expect(redirect).toHaveBeenCalledTimes(1);
@@ -269,7 +269,7 @@ describe("assignLoad with the crew the load already has (polish A, item 8; fix r
   });
 
   it("an empty crew on a load without one: one call, no audit row", async () => {
-    tableResults.load_list = [crew({ driver_id: null, truck_id: null, trailer_id: null })];
+    tableResults.load_list = [crew({ driver_id: null, co_driver_id: null, truck_id: null, trailer_id: null })];
     await expect(assignLoad({}, form({ driver_id: "", truck_id: "", trailer_id: "" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
     expect(rpc).toHaveBeenCalledTimes(1);
     expect(audit).not.toHaveBeenCalled();
@@ -289,7 +289,7 @@ describe("assignLoad with the crew the load already has (polish A, item 8; fix r
   it("A1, addition 2: the audit row carries the crew before when it was read at the posted version", async () => {
     tableResults.load_list = [crew()];
     await expect(assignLoad({}, posted({ trailer_id: "" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
-    expect(audit.mock.calls[0][0].payload).toEqual({ driver_id: DRIVER, truck_id: TRUCK, trailer_id: null, before: { driver_id: DRIVER, truck_id: TRUCK, trailer_id: TRAILER } });
+    expect(audit.mock.calls[0][0].payload).toEqual({ driver_id: DRIVER, co_driver_id: null, truck_id: TRUCK, trailer_id: null, before: { driver_id: DRIVER, co_driver_id: null, truck_id: TRUCK, trailer_id: TRAILER } });
     audit.mockClear();
     tableResults.load_list = [crew({ updated_at: "2026-11-16T15:05:00.000001+00:00" })];
     await expect(assignLoad({}, posted({ trailer_id: "" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
@@ -382,5 +382,36 @@ describe("setLoadBillingStatus: the POD requirement (Phase 5)", () => {
     rpcResult = { data: null, error: { code: "P0001", message: "invoice_required" } };
     expect(await setLoadBillingStatus({}, form({ to: "billed" }))).toMatchObject({ error: "invoice_required" });
     expect(audit).not.toHaveBeenCalled();
+  });
+});
+
+describe("assignLoad, team loads (Task 2)", () => {
+  const TRUCK = "66666666-6666-4666-8666-666666666666";
+  const CO = "99999999-9999-4999-8999-999999999999";
+  const crew = (patch: Record<string, unknown> = {}) => ({ data: { driver_id: DRIVER, co_driver_id: null, truck_id: TRUCK, trailer_id: null, updated_at: UPDATED, ...patch }, error: null });
+
+  it("passes the co-driver to assign_load and audits it with the crew before", async () => {
+    tableResults.load_list = [crew()];
+    await expect(assignLoad({}, form({ driver_id: DRIVER, co_driver_id: CO, truck_id: TRUCK }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(rpc).toHaveBeenCalledWith("assign_load", expect.objectContaining({ p_driver_id: DRIVER, p_co_driver_id: CO }));
+    expect(audit.mock.calls[0][0].payload).toMatchObject({ co_driver_id: CO, before: { co_driver_id: null } });
+  });
+
+  it("the same person on both seats, or a co-driver without a driver, is refused before the call", async () => {
+    expect(await assignLoad({}, form({ driver_id: DRIVER, co_driver_id: DRIVER }))).toMatchObject({ fieldErrors: { co_driver_id: "co_driver_same" } });
+    expect(await assignLoad({}, form({ driver_id: "", co_driver_id: CO }))).toMatchObject({ fieldErrors: { co_driver_id: "co_driver_needs_driver" } });
+    expect(await assignLoad({}, form({ driver_id: DRIVER, co_driver_id: "x" }))).toMatchObject({ fieldErrors: { co_driver_id: "invalid" } });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("a co-driver refusal from the database lands on the co-driver field", async () => {
+    rpcResult = { data: null, error: { code: "P0001", message: "driver_cdl_expired", details: "co_driver_id" } };
+    expect(await assignLoad({}, form({ driver_id: DRIVER, co_driver_id: CO, truck_id: TRUCK }))).toMatchObject({ fieldErrors: { co_driver_id: "driver_cdl_expired" } });
+  });
+
+  it("removing the co-driver is a change: one audit row", async () => {
+    tableResults.load_list = [crew({ co_driver_id: CO })];
+    await expect(assignLoad({}, form({ driver_id: DRIVER, co_driver_id: "", truck_id: TRUCK }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(audit).toHaveBeenCalledTimes(1);
   });
 });

@@ -130,18 +130,28 @@ export async function UnitDriverSections({
 }): Promise<ReactNode> {
   const { open, closed, more } = await load(organizationId, type === "truck" ? { truckId: unitId } : { trailerId: unitId });
   const name = (r: AssignmentView) => (canOpenDrivers ? <Link href={`/drivers?tab=all&id=${r.driver_id}`}>{r.driver_name}</Link> : r.driver_name);
-  const row = open[0];
+  // Dispatchers Task 6: a truck has two seats (0042), each its own row; a trailer has one holder ("Now").
+  const seats: { label: string; row: AssignmentView | undefined }[] =
+    type === "truck"
+      ? [
+          { label: "Driver", row: open.find((r) => r.seat !== "co") },
+          { label: "Co-driver", row: open.find((r) => r.seat === "co") },
+        ]
+      : [{ label: "Now", row: open[0] }];
   return (
     <>
-      <DetailSection title="Driver">
+      <DetailSection title={type === "truck" ? "Drivers" : "Driver"}>
         <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
-          <Line
-            label="Now"
-            value={row ? name(row) : dash}
-            full={row?.driver_name}
-            since={row ? formatDate(row.started_at, tz) : null}
-            actions={row && canRelease ? <ReleaseButton assignmentId={row.id} label={`Release ${type} from ${row.driver_name}`} /> : null}
-          />
+          {seats.map(({ label, row }) => (
+            <Line
+              key={label}
+              label={label}
+              value={row ? name(row) : dash}
+              full={row?.driver_name}
+              since={row ? formatDate(row.started_at, tz) : null}
+              actions={row && canRelease ? <ReleaseButton assignmentId={row.id} label={`Release ${type} from ${row.driver_name}`} /> : null}
+            />
+          ))}
         </ul>
       </DetailSection>
       <AssignmentHistory title="Driver history" more={more} items={closed.map((r) => ({ id: r.id, title: name(r), period: periodLabel(r, tz), note: r.note }))} />

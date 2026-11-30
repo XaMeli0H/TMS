@@ -109,6 +109,8 @@ function truck(n: number, o: Partial<LiveTruckRow> = {}): LiveTruckRow {
     shift_remaining_min: 700,
     cycle_remaining_min: 2400,
     hos_captured_at: at(-2),
+    co_driver_id: null,
+    co_driver_name: null,
     ...o,
   };
 }

@@ -15,6 +15,8 @@ const driver = (id: string, name: string): PlannerDriverRow => ({ driver_id: id,
 const load = (id: string, o: Partial<PlannerLoadRow>): PlannerLoadRow => ({
   id,
   organization_id: "org",
+    co_driver_id: null,
+    co_driver_name: null,
   load_number: `2611-0000${id}`,
   customer_ref: null,
   status: "assigned",
@@ -68,6 +70,11 @@ describe("busyDrivers", () => {
 
   it("is empty for a load without dates", () => {
     expect(busyDrivers(LOADS, "9", null)).toEqual([]);
+  });
+
+  it("a team load makes both of its drivers busy (Task 2)", () => {
+    const team = [load("7", { driver_id: "x", co_driver_id: "y", trip_start: at(3, 0), trip_end: at(3, 12) })];
+    expect(busyDrivers(team, "9", { start: t(3, 6), end: t(4, 8) })).toEqual(["x", "y"]);
   });
 });
 

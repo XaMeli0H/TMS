@@ -49,6 +49,8 @@ export interface SeedLoad {
   type: LoadType;
   /** A driver number; null for a load without crew. Truck and trailer are the units the driver held at the time. */
   driver: string | null;
+  /** The team's second driver (dispatchers, 2026-11-30): a driver number, never the driver. */
+  coDriver?: string;
   target: LoadStatus;
   billing: BillingStatus;
   /** The reason a cancelled load was cancelled (its history note). */
@@ -513,6 +515,7 @@ export function planLoad(load: SeedLoad, today: string, tz: string, now: Date, f
       load_type: load.type,
       dispatcher_member_id: null,
       sales_rep_member_id: null,
+      co_driver_id: load.coDriver ?? null,
       driver_id: load.driver,
       truck_id: units?.truck ?? null,
       trailer_id: units?.trailer ?? null,

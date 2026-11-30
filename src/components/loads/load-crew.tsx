@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { crewLabel } from "@/lib/dispatchers/defaults";
 import type { ReactNode } from "react";
 import { DetailSection } from "@/components/masterdata/detail-blocks";
 import { Pill } from "@/components/ui/pill";
@@ -10,9 +11,9 @@ import type { LoadListRow } from "@/types/database";
 /** The id of the "Reassign before the next step." line, which the disabled step button refers to. */
 export const crewBlockedId = (loadId: string) => `crew-blocked-${loadId}`;
 
-/** "Marcus Hill · truck 1041 · trailer 27734": the parts the load has; "Crew" without any. */
+/** "Marcus Hill · truck 1041 · trailer 27734" ("Lee / Ortiz · …" for a team): the parts the load has; "Crew" without any. */
 export function crewTitle(l: LoadListRow): string {
-  const parts = [l.driver_name, l.truck_unit ? `truck ${l.truck_unit}` : null, l.trailer_unit ? `trailer ${l.trailer_unit}` : null].filter(Boolean);
+  const parts = [crewLabel(l.driver_name, l.co_driver_name) || null, l.truck_unit ? `truck ${l.truck_unit}` : null, l.trailer_unit ? `trailer ${l.trailer_unit}` : null].filter(Boolean);
   return parts.length ? parts.join(" · ") : "Crew";
 }
 

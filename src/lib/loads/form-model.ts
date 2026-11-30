@@ -8,6 +8,7 @@
 // rows' place coordinates, estimateEmptyMiles from the truck's last drop to
 // the first pickup), so a posted estimate is recognised as one by the server.
 import type { ComboOption } from "@/components/ui/combobox";
+import { crewFromTruck } from "@/lib/dispatchers/defaults";
 import { utcToZonedLocal } from "@/lib/format/datetime";
 import { formatCents, parseDollarsToCents } from "@/lib/format/money";
 import { timezoneLabel } from "@/lib/places/model";
@@ -50,9 +51,11 @@ export interface ChargeRow {
 export interface LoadFormModel {
   customer: { id: string; name: string } | null;
   driver_id: string;
+  /** 0042: the team's second driver ("" for none); never the driver, never without one. */
+  co_driver_id: string;
   truck_id: string;
   trailer_id: string;
-  /** The truck or trailer was changed by hand: a new driver no longer refills them. */
+  /** The truck, trailer or co-driver was changed by hand: a new driver no longer refills them. */
   equipmentTouched: boolean;
   stops: StopRow[];
   charges: ChargeRow[];
@@ -215,9 +218,31 @@ export function withTruck(m: LoadFormModel, truckId: string, o: LoadFormOptions)
  * become the driver's open assignments (none for no driver: booked again).
  */
 export function withDriver(m: LoadFormModel, driverId: string, o: LoadFormOptions): LoadFormModel {
-  if (m.equipmentTouched) return withTruck({ ...m, driver_id: driverId }, m.truck_id, o);
-  const d = driverId === "" ? undefined : o.drivers.find((x) => x.id === driverId);
-  return withTruck({ ...m, driver_id: driverId, trailer_id: d?.trailer_id ?? "" }, d?.truck_id ?? "", o);
+  if (driverId === "") return withTruck({ ...m, driver_id: "", co_driver_id: "", ...(m.equipmentTouched ? {} : { trailer_id: "" }) }, m.equipmentTouched ? m.truck_id : "", o);
+  if (m.equipmentTouched) return withTruck({ ...m, driver_id: driverId, co_driver_id: m.co_driver_id === driverId ? "" : m.co_driver_id }, m.truck_id, o);
+  const d = o.drivers.find((x) => x.id === driverId);
+  const truckId = d?.truck_id ?? "";
+  // 0042: the co-driver comes with the truck like the units do: the other seat of a team truck the driver sits in.
+  const crew = crewFromTruck({ driverId, coDriverId: null }, seatsOf(o, truckId));
+  return withTruck({ ...m, driver_id: driverId, co_driver_id: crew.coDriverId ?? "", trailer_id: d?.trailer_id ?? "" }, truckId, o);
+}
+
+/** 0042: a truck chosen by hand; an empty driver and co-driver become the truck's seats. */
+export function withTruckByHand(m: LoadFormModel, truckId: string, o: LoadFormOptions): LoadFormModel {
+  const crew = crewFromTruck({ driverId: m.driver_id || null, coDriverId: m.co_driver_id || null }, seatsOf(o, truckId));
+  const driverId = crew.driverId ?? "";
+  const coDriverId = crew.coDriverId === driverId ? "" : (crew.coDriverId ?? "");
+  return withTruck({ ...m, equipmentTouched: true, driver_id: driverId, co_driver_id: driverId === "" ? "" : coDriverId }, truckId, o);
+}
+
+/** 0042: a co-driver chosen by hand (a hand change, like a unit's); the driver cannot be their own co-driver. */
+export function withCoDriver(m: LoadFormModel, coDriverId: string): LoadFormModel {
+  return { ...m, equipmentTouched: true, co_driver_id: coDriverId === m.driver_id ? "" : coDriverId };
+}
+
+function seatsOf(o: LoadFormOptions, truckId: string): { primary_driver_id: string | null; co_driver_id: string | null } {
+  const t = truckId === "" ? undefined : o.trucks.find((x) => x.id === truckId);
+  return { primary_driver_id: t?.primary_driver_id ?? null, co_driver_id: t?.co_driver_id ?? null };
 }
 
 // ── Charges ────────────────────────────────────────────────────────────────
@@ -274,7 +299,7 @@ export function chargeAmounts(m: LoadFormModel): { rows: (number | null)[]; erro
  * load's current driver or unit when it is no longer offered (terminated or
  * archived), labelled so; that is the only such option.
  */
-export function crewChoices(o: LoadFormOptions, detail: LoadDetail | null): { drivers: ComboOption[]; trucks: ComboOption[]; trailers: ComboOption[] } {
+export function crewChoices(o: LoadFormOptions, detail: LoadDetail | null): { drivers: ComboOption[]; coDrivers: ComboOption[]; trucks: ComboOption[]; trailers: ComboOption[] } {
   const l = detail?.load;
   // A driver or unit that is not active is marked and comes after the active ones (pickers.ts); one the
   // server would refuse is not choosable, except the load's own (an unchanged crew is never judged).
@@ -285,9 +310,13 @@ export function crewChoices(o: LoadFormOptions, detail: LoadDetail | null): { dr
     const why = l.driver_status === "terminated" ? "terminated" : "archived";
     drivers.push({ value: l.driver_id, label: `${l.driver_name ?? "Driver"} · ${why}`, detail: l.driver_number ?? undefined, tone: "bad" });
   }
+  const coDrivers = activeFirst(o.drivers).map((d) => driverOption(d, l?.co_driver_id));
+  if (l?.co_driver_id && !coDrivers.some((d) => d.value === l.co_driver_id)) {
+    coDrivers.push({ value: l.co_driver_id, label: `${l.co_driver_name ?? "Driver"} · inactive`, tone: "bad" });
+  }
   if (l?.truck_id && !trucks.some((t) => t.value === l.truck_id)) trucks.push({ value: l.truck_id, label: `${l.truck_unit ?? "Truck"} · archived`, tone: "bad" });
   if (l?.trailer_id && !trailers.some((t) => t.value === l.trailer_id)) trailers.push({ value: l.trailer_id, label: `${l.trailer_unit ?? "Trailer"} · archived`, tone: "bad" });
-  return { drivers, trucks, trailers };
+  return { drivers, coDrivers, trucks, trailers };
 }
 
 /** What a dispatcher or sales rep without the loads right says when the load still names them (decision 13). */
@@ -313,7 +342,7 @@ export function memberChoices(o: LoadFormOptions, current: { id: string; name: s
 // ── Errors ─────────────────────────────────────────────────────────────────
 
 const LOAD_KEYS = new Set([
-  "customer_id", "customer_ref", "load_type", "dispatcher_member_id", "sales_rep_member_id", "driver_id", "truck_id", "trailer_id",
+  "customer_id", "customer_ref", "load_type", "dispatcher_member_id", "sales_rep_member_id", "driver_id", "co_driver_id", "truck_id", "trailer_id",
   "commodity", "weight_lb", "loaded_mi", "empty_mi", "notes", "stops", "charges",
 ]);
 const STOP_FIELDS = ["stop_type", "place_id", "start_local", "end_local", "reference", "notes"];
@@ -475,11 +504,12 @@ export function initialLoadFormModel(
     charges = [{ key: key(null), id: null, kind: "linehaul", amount: "", description: "" }];
   }
 
-  const text = (k: "driver_id" | "truck_id" | "trailer_id", stored: string | null | undefined) => (has(k) ? v[k].trim() : (stored ?? ""));
+  const text = (k: "driver_id" | "co_driver_id" | "truck_id" | "trailer_id", stored: string | null | undefined) => (has(k) ? v[k].trim() : (stored ?? ""));
   const miles = (k: "loaded_mi" | "empty_mi", stored: number | null | undefined) => (has(k) ? v[k] : stored === null || stored === undefined ? "" : String(stored));
   let m: LoadFormModel = {
     customer,
     driver_id: text("driver_id", l?.driver_id),
+    co_driver_id: text("co_driver_id", l?.co_driver_id),
     truck_id: text("truck_id", l?.truck_id),
     trailer_id: text("trailer_id", l?.trailer_id),
     equipmentTouched: flag(v.equipment_touched),

@@ -71,7 +71,7 @@ export function settlementForItem(item: { driver: string; item_on: string }, pla
 
 const clampNow = (iso: string) => new Date(Math.min(Date.parse(iso), Date.now())).toISOString();
 
-type DbLoad = { id: string; load_number: string; driver_id: string; delivered_at: string; loaded_mi: number | null; empty_mi: number | null; customer_ref: string | null };
+type DbLoad = { id: string; load_number: string; driver_id: string; co_driver_id: string | null; delivered_at: string; loaded_mi: number | null; empty_mi: number | null; customer_ref: string | null };
 
 async function seedRoom(ctx: SeedContext, admin: SupabaseClient, room: RoomKey, organizationId: string, name: string, tz: string, actorId: string | null): Promise<void> {
   const today = todayIn(tz);
@@ -98,7 +98,7 @@ async function seedRoom(ctx: SeedContext, admin: SupabaseClient, room: RoomKey, 
     (from, to) =>
       admin
         .from("loads")
-        .select("id, load_number, driver_id, delivered_at, loaded_mi, empty_mi, customer_ref")
+        .select("id, load_number, driver_id, co_driver_id, delivered_at, loaded_mi, empty_mi, customer_ref")
         .eq("organization_id", organizationId)
         .eq("status", "delivered")
         .is("archived_at", null)
@@ -157,11 +157,14 @@ async function seedRoom(ctx: SeedContext, admin: SupabaseClient, room: RoomKey, 
     (must(await admin.from("driver_settlements").select("driver_id, week_start").eq("organization_id", organizationId).limit(5000), `settlements of ${name}`) as { driver_id: string; week_start: string }[]).map((s) => `${s.driver_id}:${s.week_start}`),
   );
   const groups = new Map<string, { driver: string; week: string }>();
+  // A team load (dispatchers, 2026-11-30) goes on both drivers' settlements, each by their own terms.
   for (const l of loads) {
-    if (!terms.has(l.driver_id)) continue;
-    const week = weekOfInstant(l.delivered_at, tz);
-    if (existing.has(`${l.driver_id}:${week}`)) continue;
-    groups.set(`${l.driver_id}:${week}`, { driver: numberOf.get(l.driver_id)!, week });
+    for (const d of [l.driver_id, l.co_driver_id]) {
+      if (d === null || !terms.has(d)) continue;
+      const week = weekOfInstant(l.delivered_at, tz);
+      if (existing.has(`${d}:${week}`)) continue;
+      groups.set(`${d}:${week}`, { driver: numberOf.get(d)!, week });
+    }
   }
   const plan = planSettlements([...groups.values()], today);
   if (plan.length === 0) return;
@@ -178,7 +181,7 @@ async function seedRoom(ctx: SeedContext, admin: SupabaseClient, room: RoomKey, 
     const id = driverId.get(p.driver)!;
     const t = terms.get(id)!;
     const weekLoads: LoadInput[] = loads
-      .filter((l) => l.driver_id === id && weekOfInstant(l.delivered_at, tz) === p.week)
+      .filter((l) => (l.driver_id === id || l.co_driver_id === id) && weekOfInstant(l.delivered_at, tz) === p.week)
       .map((l) => ({ ...l, linehaul_cents: sum(l.id, "linehaul"), fuel_surcharge_cents: sum(l.id, "fuel_surcharge"), detention_cents: sum(l.id, "detention") }));
     const items: ItemInput[] = toAttach
       .filter((i) => i.driver === p.driver && settlementForItem(i, plan) === p)

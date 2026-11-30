@@ -1,4 +1,5 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { cx } from "@/components/ui/cx";
 import { Icon } from "@/components/ui/icon";
 import { gridHref } from "@/lib/grid/url-state";
@@ -10,10 +11,15 @@ function nextSort(current: GridState["sort"], key: string): GridState["sort"] {
   return current.dir === "asc" ? { key, dir: "desc" } : null;
 }
 
-export function GridHeader<Row>({ pathname, schema, state, columns }: { pathname: string; schema: GridSchema; state: GridState; columns: ColumnDef<Row>[] }) {
+export function GridHeader<Row>({ pathname, schema, state, columns, lead }: { pathname: string; schema: GridSchema; state: GridState; columns: ColumnDef<Row>[]; lead?: ReactNode }) {
   return (
     <thead>
       <tr>
+        {lead ? (
+          <th scope="col" className="border-b border-line py-[7px] pl-[18px] text-left">
+            {lead}
+          </th>
+        ) : null}
         {columns.map((c) => {
           const right = c.align === "right";
           const sorted = state.sort?.key === c.key ? state.sort.dir : null;

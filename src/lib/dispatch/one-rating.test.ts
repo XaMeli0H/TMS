@@ -103,6 +103,8 @@ const VIEW_ROW = {
   shift_remaining_min: 700,
   cycle_remaining_min: 3000,
   hos_captured_at: at(-2),
+  co_driver_id: null,
+  co_driver_name: null,
 } satisfies LiveTruckRow;
 
 function seed(clocks: DriverHos[], o: { positions?: TruckPosition[]; view?: LiveTruckRow[] } = {}) {

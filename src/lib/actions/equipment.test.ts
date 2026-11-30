@@ -76,6 +76,7 @@ describe("assignEquipment", () => {
       p_asset_id: TRUCK,
       p_take_over: true,
       p_note: null,
+      p_seat: "primary",
     });
     expect(eqCalls.filter(([c]) => c === "organization_id").every(([, v]) => v === ROOM)).toBe(true);
     expect(audit).toHaveBeenCalledWith({
@@ -83,8 +84,24 @@ describe("assignEquipment", () => {
       entityType: "driver",
       entityId: DRIVER,
       action: "equipment_assigned",
-      payload: { asset_type: "truck", asset_id: TRUCK, unit_number: "1041", took_over_from: "d-old" },
+      payload: { asset_type: "truck", asset_id: TRUCK, unit_number: "1041", took_over_from: "d-old", seat: "primary" },
     });
+  });
+
+  it("sends the co seat for a truck and reads the holder of that seat only", async () => {
+    tableResults.equipment_assignments = [{ data: null, error: null }, { data: null, error: null }];
+    tableResults.trucks = [{ data: { unit_number: "1041" }, error: null }];
+    await expect(assignEquipment({}, form({ seat: "co" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(rpc).toHaveBeenCalledWith("assign_equipment", expect.objectContaining({ p_seat: "co" }));
+    expect(eqCalls.filter(([c, v]) => c === "seat" && v === "co")).toHaveLength(2);
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ payload: expect.objectContaining({ seat: "co" }) }));
+  });
+
+  it("defaults to the primary seat, and a trailer is always primary", async () => {
+    await expect(assignEquipment({}, form())).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(rpc).toHaveBeenLastCalledWith("assign_equipment", expect.objectContaining({ p_seat: "primary" }));
+    await expect(assignEquipment({}, form({ asset_type: "trailer", seat: "co" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(rpc).toHaveBeenLastCalledWith("assign_equipment", expect.objectContaining({ p_asset_type: "trailer", p_seat: "primary" }));
   });
 
   it("an unchanged re-assign (the driver already holds the unit) is not audited", async () => {
@@ -100,6 +117,7 @@ describe("assignEquipment", () => {
     [{ code: "23P01", message: 'conflicting key value violates exclusion constraint "equipment_assignments_truck_period_excl"' }, "asset_taken"],
     [{ code: "23P01", message: 'conflicting key value violates exclusion constraint "equipment_assignments_driver_type_period_excl"' }, "assignment_conflict"],
     [{ code: "P0001", message: "asset_archived" }, "asset_archived"],
+    [{ code: "P0001", message: "seat_primary_required" }, "seat_primary_required"],
     [{ code: "P0001", message: "not_found" }, "not_found"],
     [{ code: "42501", message: "forbidden" }, "forbidden"],
     [{ code: "XX000", message: "relation secret_table is broken" }, "save_failed"],

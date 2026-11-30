@@ -63,6 +63,7 @@ export const LOAD_AUDIT_FIELDS: FieldLabels = {
   dispatcher_member_id: { label: "Dispatcher" },
   sales_rep_member_id: { label: "Sales rep" },
   driver_id: { label: "Driver", ref: "driver" },
+  co_driver_id: { label: "Co-driver", ref: "driver" },
   truck_id: { label: "Truck", ref: "truck" },
   trailer_id: { label: "Trailer", ref: "trailer" },
   commodity: { label: "Commodity" },

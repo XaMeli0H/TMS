@@ -12,6 +12,7 @@ import { errorMessage } from "@/lib/errors/messages";
 import { ASSIGN_DRIVER_PARAM, dialogParamsToDrop, LOAD_DIALOG_PARAMS, loadHref } from "@/lib/loads/urls";
 import { isUuid } from "@/lib/shell/choices";
 import { withParams } from "@/lib/shell/params";
+import { crewFromTruck } from "@/lib/dispatchers/defaults";
 import { AssignDialog } from "./assign-dialog";
 import { CancelDialog } from "./cancel-dialog";
 import { DialogNotice } from "./dialog-notice";
@@ -70,11 +71,15 @@ export function statusDialogProps(detail: LoadDetail, can: CardRights, roomTz: s
  * The assign dialog's current crew: the load's driver and units as the pickers list them (with
  * a status that is not active), also when they are no longer in the lists.
  */
-function currentCrew(detail: LoadDetail, lists: { drivers: ComboOption[]; trucks: ComboOption[]; trailers: ComboOption[] }): { driver: ComboOption | null; truck: ComboOption | null; trailer: ComboOption | null } {
+function currentCrew(
+  detail: LoadDetail,
+  lists: { drivers: ComboOption[]; coDrivers: ComboOption[]; trucks: ComboOption[]; trailers: ComboOption[] },
+): { driver: ComboOption | null; coDriver: ComboOption | null; truck: ComboOption | null; trailer: ComboOption | null } {
   const l = detail.load;
   const listed = (list: ComboOption[], id: string) => list.find((o) => o.value === id);
   return {
     driver: l.driver_id ? (listed(lists.drivers, l.driver_id) ?? { value: l.driver_id, label: l.driver_name ?? "Driver", detail: l.driver_number ?? undefined }) : null,
+    coDriver: l.co_driver_id ? (listed(lists.coDrivers, l.co_driver_id) ?? { value: l.co_driver_id, label: l.co_driver_name ?? "Driver" }) : null,
     truck: l.truck_id ? (listed(lists.trucks, l.truck_id) ?? { value: l.truck_id, label: l.truck_unit ?? "Truck" }) : null,
     trailer: l.trailer_id ? (listed(lists.trailers, l.trailer_id) ?? { value: l.trailer_id, label: l.trailer_unit ?? "Trailer" }) : null,
   };
@@ -141,7 +146,13 @@ export async function LoadDialogs(p: { session: OrgSessionContext; pathname: str
   // The load itself is not "another load" its crew is on (fix wave D).
   const options = await getLoadFormOptions(organizationId, l.id);
   // The load's own crew stays choosable whatever its papers say now (an unchanged crew is never judged).
-  const drivers = activeFirst(options.drivers).map((d) => ({ option: driverOption(d, l.driver_id), truck_id: d.truck_id, trailer_id: d.trailer_id }));
+  const drivers = activeFirst(options.drivers).map((d) => {
+    // 0042: the co-driver a team truck brings along (the other seat of the driver's truck).
+    const t = d.truck_id ? options.trucks.find((x) => x.id === d.truck_id) : undefined;
+    const seats = { primary_driver_id: t?.primary_driver_id ?? null, co_driver_id: t?.co_driver_id ?? null };
+    return { option: driverOption(d, l.driver_id), truck_id: d.truck_id, trailer_id: d.trailer_id, co_driver_id: crewFromTruck({ driverId: d.id, coDriverId: null }, seats).coDriverId };
+  });
+  const coDrivers = activeFirst(options.drivers).map((d) => driverOption(d, l.co_driver_id));
   const trucks = activeFirst(options.trucks).map((t) => unitOption(t, l.truck_id, "truck"));
   const trailers = activeFirst(options.trailers).map((t) => unitOption(t, l.trailer_id, "trailer"));
   // The Planner's "Assign here": only a driver the picker itself offers as choosable (anything else is ignored).
@@ -158,7 +169,8 @@ export async function LoadDialogs(p: { session: OrgSessionContext; pathname: str
       drivers={drivers}
       trucks={trucks}
       trailers={trailers}
-      current={currentCrew(detail, { drivers: drivers.map((d) => d.option), trucks, trailers })}
+      coDrivers={coDrivers}
+      current={currentCrew(detail, { drivers: drivers.map((d) => d.option), coDrivers, trucks, trailers })}
       preselectedDriverId={preselectedDriverId}
     />
   );

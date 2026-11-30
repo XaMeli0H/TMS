@@ -163,7 +163,7 @@ export async function writeLoad(
   admin: SupabaseClient,
   organizationId: string,
   p: PlannedLoad,
-  ref: { customer: string; driver: string | null; truck: string | null; trailer: string | null; dispatcher: string | null; salesRep?: string | null; places: string[]; type: string; commodity: string | null; weight: number | null; notes: string | null },
+  ref: { customer: string; driver: string | null; coDriver?: string | null; truck: string | null; trailer: string | null; dispatcher: string | null; salesRep?: string | null; places: string[]; type: string; commodity: string | null; weight: number | null; notes: string | null },
 ): Promise<string> {
   const made = must(
     await admin
@@ -178,6 +178,7 @@ export async function writeLoad(
         dispatcher_member_id: ref.dispatcher,
         sales_rep_member_id: ref.salesRep ?? null,
         driver_id: ref.driver,
+        co_driver_id: ref.coDriver ?? null, // dispatchers (2026-11-30): the team's second driver
         truck_id: ref.truck,
         trailer_id: ref.trailer,
         commodity: ref.commodity,
@@ -360,6 +361,7 @@ export async function seedLoads(
         ids.customers[l.customer] ? null : `customer ${l.customer}`,
         ...l.stops.map((s) => (ids.places[s.place] ? null : `place ${s.place}`)),
         l.driver === null || ids.drivers[l.driver] ? null : `driver ${l.driver}`,
+        !l.coDriver || ids.drivers[l.coDriver] ? null : `driver ${l.coDriver}`,
         p.truck === null || ids.trucks[p.truck] ? null : `truck ${p.truck}`,
         p.trailer === null || ids.trailers[p.trailer] ? null : `trailer ${p.trailer}`,
       ].filter((x): x is string => x !== null);
@@ -370,6 +372,7 @@ export async function seedLoads(
       await writeLoad(admin, organizationId, p, {
         customer: ids.customers[l.customer],
         driver: l.driver === null ? null : ids.drivers[l.driver],
+        coDriver: l.coDriver ? ids.drivers[l.coDriver] : null,
         truck: p.truck === null ? null : ids.trucks[p.truck],
         trailer: p.trailer === null ? null : ids.trailers[p.trailer],
         dispatcher: await memberId(l.dispatcher ?? defaultDispatcher),

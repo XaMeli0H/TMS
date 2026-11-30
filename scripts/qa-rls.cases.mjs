@@ -130,6 +130,9 @@ export const CASES = [
   // the case removes its own rows in its `finally`. `module: null`: it sets member A's rights itself.
   { table: "fleet_board", module: null, custom: fleetBoardCase },
   // ── end Fleet board ──
+  // ── Dispatchers (0042): truck seats. Removes its own rows in its `finally`.
+  { table: "equipment_assignments", module: null, custom: truckSeatsCase },
+  // ── end Dispatchers seats ──
   // ── Phase 1 Task 1: trucks ──
   { table: "trucks", module: "trucks", insertRow: truckRow, patch: { notes: "qa" } },
   { table: "trucks", module: "trucks", custom: trucksUnitNumberCase },
@@ -177,6 +180,9 @@ export const CASES = [
   { table: "loads", module: "loads", custom: loadDirectWritesCase, sweep: true },
   { table: "loads", module: "loads", custom: loadEventNamesCase, sweep: true },
   { table: "loads", module: "loads", custom: loadConcurrencyCase, sweep: true },
+  // ── Dispatchers (0042): the team's second driver on a load ──
+  { table: "loads", module: "loads", custom: teamLoadCase, sweep: true },
+  { table: "drivers", module: "drivers", custom: dispatchersCase },
   // ── Phase 2 Task 3, fix round 1 ──
   { table: "loads", module: "loads", custom: loadEnteredTimesCase, sweep: true },
   { table: "loads", module: "loads", custom: loadMalformedRouteCase, sweep: true },
@@ -4344,6 +4350,10 @@ async function loadWorkflowCase(ctx) {
       const added = [
         "compliance_expired", // Safety (Phase 7)
       ];
+      // Keys later phases add to the driver options only.
+      const driverAdded = [
+        "seat", "fleet_manager_member_id", // Dispatchers (0042)
+      ];
       // Keys later phases add to the truck and trailer options only.
       const unitAdded = [
         "in_repair", // Maintenance (Phase 8)
@@ -4351,11 +4361,11 @@ async function loadWorkflowCase(ctx) {
       const want = (base, more = []) => [...base.split(","), ...added, ...more].sort().join(",");
       if (o.drivers.find((x) => x.id === d)?.status !== "suspended" || o.trucks.find((x) => x.id === t)?.status !== "needs_repair" || o.trailers.find((x) => x.id === r)?.status !== "out_of_service") throw new Error("status missing");
       if (o.drivers.find((x) => x.id === fx.drivers[0])?.status !== "active") throw new Error("active driver");
-      if (keys(o.drivers[0]) !== want("busy,driver_number,expired,id,name,status,trailer_id,truck_id")) throw new Error(`driver keys ${keys(o.drivers[0])}`);
+      if (keys(o.drivers[0]) !== want("busy,driver_number,expired,id,name,status,trailer_id,truck_id", driverAdded)) throw new Error(`driver keys ${keys(o.drivers[0])}`);
       // Decision 11 (0027): repair_problem only on a unit with an open repair the caller may know of (unit_open_repair), never otherwise.
       const unitKeys = (x) => Object.keys(x).filter((k) => !(k === "repair_problem" && x.in_repair === true)).sort().join(",");
       if ([...o.trucks, ...o.trailers].some((x) => "repair_problem" in x && (x.in_repair !== true || typeof x.repair_problem !== "string"))) throw new Error("repair_problem without an open repair");
-      if (unitKeys(o.trucks[0]) !== want("busy,expired,holder_name,id,last_drop,status,unit_number", unitAdded)) throw new Error(`truck keys ${keys(o.trucks[0])}`);
+      if (unitKeys(o.trucks[0]) !== want("busy,expired,holder_name,id,last_drop,status,unit_number", [...unitAdded, "primary_driver_id", "co_driver_id"])) throw new Error(`truck keys ${keys(o.trucks[0])}`);
       if (unitKeys(o.trailers[0]) !== want("busy,expired,holder_name,id,status,unit_number", unitAdded)) throw new Error(`trailer keys ${keys(o.trailers[0])}`);
     } finally {
       await svc.from("drivers").delete().eq("id", d);
@@ -4773,6 +4783,187 @@ async function loadDirectWritesCase(ctx) {
 // Ruling 4: names in load_event_list. A loads viewer sees the names of current
 // and former members of the load's room; any other actor (a platform admin
 // acting in a room he is not a member of) reads "Platform support".
+// Team loads (0042): loads.co_driver_id needs a driver and someone else, a driver of the room,
+// with the driver's checks (sync_load_assignment, DETAIL co_driver_id); assign_load writes it;
+// the views name it; a driver on either seat of a live load cannot be archived.
+// Dispatchers (0042 §4): who may reassign (drivers edit, plus loads edit when the
+// loads move; loads edit for loads), room isolation, the kept count, the target
+// check, the board's row details and the summary of the active room only.
+let dsSeq = 0;
+async function dispatchersCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const n = ++dsSeq;
+  const one = async (org, T, row) => loadMust(await svc.from(T).insert({ organization_id: org, ...row }).select("id").single(), T).id;
+  const member = async (org, user) => loadMust(await svc.from("organization_members").select("id").eq("organization_id", org).eq("user_id", user).single(), "member").id;
+  const mOwner = await member(A, u.ownerA.id);
+  const mViewer = await member(A, u.viewerA.id);
+  const mMember = await member(A, u.memberA.id);
+  const d = await one(A, "drivers", { driver_number: `QA-DS${n}A`, first_name: "Dina", last_name: `Dispatch ${n}`, status: "active", fleet_manager_member_id: mOwner, home_city: "Dayton", home_state: "OH" });
+  const dFree = await one(A, "drivers", { driver_number: `QA-DS${n}F`, first_name: "Fay", last_name: `Free ${n}`, status: "active", home_city: "Peoria", home_state: "IL" });
+  const dB = await one(B, "drivers", { driver_number: `QA-DS${n}B`, first_name: "Bo", last_name: `Other ${n}`, status: "active" });
+  const truck = await one(A, "trucks", { unit_number: `QA-DST${n}` });
+  const customer = await one(A, "customers", { name: `QA Dispatch Freight ${n}` });
+  const from = await one(A, "places", { name: `QA Dispatch Mill ${n}`, address_line1: "1 Mill Rd", city: "Joliet", state: "IL", timezone: "America/Chicago" });
+  const to = await one(A, "places", { name: `QA Dispatch DC ${n}`, address_line1: "2 Dock St", city: "Columbus", state: "OH", timezone: "America/New_York" });
+  let day = 0;
+  const load = async (row) => {
+    const id = await one(A, "loads", { customer_id: customer, status: "assigned", driver_id: d, truck_id: truck, ...row });
+    const at = (h) => new Date(Date.UTC(2031, 5, 2 + 2 * day, h)).toISOString();
+    const done = row.status === "delivered" ? (h) => ({ arrived_at: at(h), departed_at: at(h + 1) }) : () => ({});
+    loadMust(await svc.from("load_stops").insert([
+      { organization_id: A, load_id: id, sequence: 1, place_id: from, stop_type: "pickup", appointment_start: at(14), ...done(14) },
+      { organization_id: A, load_id: id, sequence: 2, place_id: to, stop_type: "delivery", appointment_start: at(40), ...done(40) },
+    ]).select("id"), "stops");
+    day += 1;
+    return id;
+  };
+  const lMine = await load({ dispatcher_member_id: mOwner });
+  const lOther = await load({ dispatcher_member_id: mViewer });
+  const lNone = await load({});
+  const lDelivered = await load({ status: "delivered", delivered_at: "2031-12-31T00:00:00Z", dispatcher_member_id: mOwner });
+  const lCancelled = await load({ status: "cancelled", cancelled_at: new Date().toISOString(), driver_id: null, truck_id: null, dispatcher_member_id: mOwner });
+  const loads = [lMine, lOther, lNone, lDelivered, lCancelled];
+  const disp = async (id) => loadMust(await svc.from("loads").select("dispatcher_member_id").eq("id", id).single(), "load").dispatcher_member_id;
+  const fm = async (id) => loadMust(await svc.from("drivers").select("fleet_manager_member_id").eq("id", id).single(), "driver").fleet_manager_member_id;
+  const code = (r, c, msg) => {
+    if (r.error?.code !== c || (msg && r.error.message !== msg)) throw new Error(JSON.stringify(r));
+  };
+  try {
+    await check("drivers edit without loads edit: drivers move, loads do not (42501 with p_move_loads)", async () => {
+      await setMemberAAccess(ctx, { drivers: "edit", loads: "view", dispatch: "view" });
+      code(await u.memberA.db.rpc("reassign_drivers_dispatcher", { p_org: A, p_driver_ids: [d], p_to: mViewer, p_move_loads: true }), "42501", "forbidden");
+      code(await u.memberA.db.rpc("reassign_loads_dispatcher", { p_org: A, p_load_ids: [lMine], p_to: mViewer }), "42501", "forbidden");
+      await setMemberAAccess(ctx, { loads: "edit" });
+      code(await u.memberA.db.rpc("reassign_drivers_dispatcher", { p_org: A, p_driver_ids: [d], p_to: mViewer, p_move_loads: false }), "42501", "forbidden");
+      if ((await fm(d)) !== mOwner || (await disp(lMine)) !== mOwner) throw new Error("changed");
+    });
+    await check("a loads viewer cannot reassign anything", async () => {
+      code(await u.viewerA.db.rpc("reassign_loads_dispatcher", { p_org: A, p_load_ids: [lMine], p_to: mViewer }), "42501", "forbidden");
+      code(await u.viewerA.db.rpc("reassign_drivers_dispatcher", { p_org: A, p_driver_ids: [d], p_to: mViewer, p_move_loads: false }), "42501", "forbidden");
+    });
+    await check("owner B cannot move room A's drivers; owner A's call skips room B's driver", async () => {
+      code(await u.ownerB.db.rpc("reassign_drivers_dispatcher", { p_org: A, p_driver_ids: [d], p_to: null, p_move_loads: true }), "42501", "forbidden");
+      const r = await u.ownerA.db.rpc("reassign_drivers_dispatcher", { p_org: A, p_driver_ids: [dB], p_to: mViewer, p_move_loads: true });
+      if (r.error || r.data.drivers.length !== 0 || r.data.loads.length !== 0) throw new Error(JSON.stringify(r));
+      if ((await fm(dB)) !== null) throw new Error("B's driver changed");
+    });
+    await check("a target without loads access is invalid_choice", async () => {
+      await setMemberAAccess(ctx, {});
+      code(await u.ownerA.db.rpc("reassign_drivers_dispatcher", { p_org: A, p_driver_ids: [d], p_to: mMember, p_move_loads: false }), "P0001", "invalid_choice");
+      code(await u.ownerA.db.rpc("reassign_loads_dispatcher", { p_org: A, p_load_ids: [lMine], p_to: mMember }), "P0001", "invalid_choice");
+    });
+    await check("to No dispatcher: the previous dispatcher's open load moves, another's is kept, delivered stays", async () => {
+      const r = await u.ownerA.db.rpc("reassign_drivers_dispatcher", { p_org: A, p_driver_ids: [d], p_to: null, p_move_loads: true });
+      if (r.error) throw new Error(JSON.stringify(r));
+      const got = { drivers: r.data.drivers, loads: r.data.loads, loads_kept: r.data.loads_kept };
+      const want = { drivers: [{ id: d, from: mOwner }], loads: [{ id: lMine, from: mOwner }], loads_kept: 1 };
+      if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(JSON.stringify(r.data));
+      if ((await fm(d)) !== null || (await disp(lMine)) !== null || (await disp(lOther)) !== mViewer || (await disp(lDelivered)) !== mOwner) throw new Error("rows");
+    });
+    await check("back to the owner: loads without a dispatcher follow, the other dispatcher's is kept", async () => {
+      const r = await u.ownerA.db.rpc("reassign_drivers_dispatcher", { p_org: A, p_driver_ids: [d], p_to: mOwner, p_move_loads: true });
+      if (r.error) throw new Error(JSON.stringify(r));
+      const moved = r.data.loads.map((l) => l.id).sort();
+      if (JSON.stringify(moved) !== JSON.stringify([lMine, lNone].sort()) || r.data.loads_kept !== 1 || r.data.drivers.length !== 1) throw new Error(JSON.stringify(r.data));
+    });
+    await check("reassign_loads_dispatcher moves an open and a delivered load, keeps a cancelled one", async () => {
+      const r = await u.ownerA.db.rpc("reassign_loads_dispatcher", { p_org: A, p_load_ids: [lOther, lDelivered, lCancelled], p_to: null });
+      if (r.error) throw new Error(JSON.stringify(r));
+      const moved = r.data.loads.map((l) => l.id).sort();
+      if (JSON.stringify(moved) !== JSON.stringify([lOther, lDelivered].sort()) || r.data.loads_kept !== 1) throw new Error(JSON.stringify(r.data));
+      if ((await disp(lCancelled)) !== mOwner || (await disp(lDelivered)) !== null) throw new Error("rows");
+    });
+    await check("planner_driver_list gives the dispatcher and the next availability (home when free)", async () => {
+      const rows = loadMust(await u.ownerA.db.from("planner_driver_list").select("driver_id, dispatcher_member_id, dispatcher_name, next_available_city, next_available_state, next_available_at").eq("organization_id", A).in("driver_id", [d, dFree]), "board");
+      const free = rows.find((r) => r.driver_id === dFree);
+      const busy = rows.find((r) => r.driver_id === d);
+      if (!busy || busy.dispatcher_member_id !== mOwner || !busy.dispatcher_name) throw new Error(JSON.stringify(busy));
+      if (!free || free.dispatcher_member_id !== null || free.dispatcher_name !== null || free.next_available_city !== "Peoria" || free.next_available_state !== "IL" || !free.next_available_at) throw new Error(JSON.stringify(free));
+    });
+    await check("dispatcher_summary: room A's members only (and No dispatcher); owner B is refused for room A", async () => {
+      const r = await u.ownerA.db.rpc("dispatcher_summary", { p_org: A });
+      if (r.error) throw new Error(JSON.stringify(r));
+      const members = new Set(loadMust(await svc.from("organization_members").select("id").eq("organization_id", A), "members").map((m) => m.id));
+      if (!r.data.every((row) => row.member_id === null || members.has(row.member_id))) throw new Error(JSON.stringify(r.data));
+      const mine = r.data.find((row) => row.member_id === mOwner);
+      if (!mine || mine.drivers < 1 || mine.open_loads < 2 || !mine.name) throw new Error(JSON.stringify(mine));
+      if (!r.data.some((row) => row.member_id === null && row.drivers >= 1 && row.available_now >= 1)) throw new Error("no No-dispatcher row");
+      code(await u.ownerB.db.rpc("dispatcher_summary", { p_org: A }), "42501", "forbidden");
+    });
+    await check("dispatcher_options: room A's members with the loads right; a drivers-only member may read it; owner B is refused", async () => {
+      await setMemberAAccess(ctx, { drivers: "view" });
+      const r = await u.memberA.db.rpc("dispatcher_options", { p_org: A });
+      if (r.error) throw new Error(JSON.stringify(r));
+      const ids = r.data.map((x) => x.id);
+      if (!ids.includes(mOwner) || ids.includes(mMember) || !r.data.every((x) => x.name)) throw new Error(JSON.stringify(r.data));
+      const members = new Set(loadMust(await svc.from("organization_members").select("id").eq("organization_id", A), "members").map((m) => m.id));
+      if (!ids.every((id) => members.has(id))) throw new Error("another room's member");
+      await setMemberAAccess(ctx, {});
+      code(await u.memberA.db.rpc("dispatcher_options", { p_org: A }), "42501", "forbidden");
+      code(await u.ownerB.db.rpc("dispatcher_options", { p_org: A }), "42501", "forbidden");
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    await svc.from("loads").update({ status: "cancelled", cancelled_at: new Date().toISOString(), archived_at: new Date().toISOString() }).in("id", loads);
+    await svc.from("drivers").update({ archived_at: new Date().toISOString() }).in("id", [d, dFree, dB]);
+  }
+}
+
+async function teamLoadCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const fx = await ltFixtures(ctx);
+  const db = u.ownerA.db;
+  const extra = [];
+  const driver = async (org, row) => {
+    const id = loadMust(await svc.from("drivers").insert({ organization_id: org, driver_number: `QA-TM${++ltSeq}`, first_name: "Tess", last_name: `Team ${ltSeq}`, status: "active", ...row }).select("id").single(), "driver").id;
+    extra.push(id);
+    return id;
+  };
+  let id = null;
+  try {
+    await check("save_load keeps a co-driver; load_list and planner_load_list name it", async () => {
+      id = await ltNew(ctx, { extra: { co_driver_id: fx.drivers[1] } });
+      const row = await ltRow(ctx, id);
+      if (row.co_driver_id !== fx.drivers[1] || row.status !== "assigned") throw new Error(JSON.stringify(row));
+      const l = loadMust(await db.from("load_list").select("co_driver_id, co_driver_name").eq("organization_id", A).eq("id", id).single(), "list");
+      const p = loadMust(await db.from("planner_load_list").select("co_driver_name").eq("organization_id", A).eq("id", id).maybeSingle(), "planner");
+      if (l.co_driver_id !== fx.drivers[1] || !l.co_driver_name || (p && p.co_driver_name !== l.co_driver_name)) throw new Error(JSON.stringify({ l, p }));
+    });
+    await check("the same person on both seats, or a co-driver without a driver, is refused (23514)", async () => {
+      const same = await ltSave(db, A, null, null, { customer_id: fx.customer, load_type: "spot", driver_id: fx.drivers[2], co_driver_id: fx.drivers[2] }, [ltStop("pickup", fx.pickups[0], 1), ltStop("delivery", fx.deliveries[0], 9)]);
+      if (same.error?.code !== "23514" || !/loads_co_driver_distinct/.test(same.error.message)) throw new Error(JSON.stringify(same));
+      const lone = await ltSave(db, A, null, null, { customer_id: fx.customer, load_type: "spot", co_driver_id: fx.drivers[2] }, [ltStop("pickup", fx.pickups[0], 1), ltStop("delivery", fx.deliveries[0], 9)]);
+      if (lone.error?.code !== "23514" || !/loads_co_driver_needs_driver/.test(lone.error.message)) throw new Error(JSON.stringify(lone));
+    });
+    await check("a co-driver of another room is refused by the foreign key (23503)", async () => {
+      const other = await driver(B, {});
+      const { updated_at } = await ltRow(ctx, id);
+      const r = await db.rpc("assign_load", { p_org: A, p_load_id: id, p_expected_updated_at: updated_at, p_driver_id: fx.drivers[0], p_truck_id: fx.trucks[0], p_trailer_id: null, p_co_driver_id: other });
+      if (r.error?.code !== "23503") throw new Error(JSON.stringify(r));
+    });
+    await check("a co-driver with an expired CDL is driver_cdl_expired with DETAIL co_driver_id", async () => {
+      const expired = await driver(A, { cdl_expires_on: "2020-01-01" });
+      const { updated_at } = await ltRow(ctx, id);
+      const r = await db.rpc("assign_load", { p_org: A, p_load_id: id, p_expected_updated_at: updated_at, p_driver_id: fx.drivers[0], p_truck_id: fx.trucks[0], p_trailer_id: null, p_co_driver_id: expired });
+      if (r.error?.message !== "driver_cdl_expired" || r.error.details !== "co_driver_id") throw new Error(JSON.stringify(r));
+    });
+    await check("the co-driver of a live load cannot be archived (driver_on_active_load)", async () => {
+      const r = await db.from("drivers").update({ archived_at: new Date().toISOString() }).eq("id", fx.drivers[1]).select("id");
+      if (r.error?.message !== "driver_on_active_load") throw new Error(JSON.stringify(r));
+    });
+    await check("assign_load without p_co_driver_id clears the co-driver; with it, sets one", async () => {
+      ltOk(await ltAssign(ctx, id, fx.drivers[0], fx.trucks[0], null), "assign solo");
+      if ((await ltRow(ctx, id)).co_driver_id !== null) throw new Error("co-driver kept");
+      const { updated_at } = await ltRow(ctx, id);
+      ltOk(await db.rpc("assign_load", { p_org: A, p_load_id: id, p_expected_updated_at: updated_at, p_driver_id: fx.drivers[0], p_truck_id: fx.trucks[0], p_trailer_id: null, p_co_driver_id: fx.drivers[2] }), "assign team");
+      if ((await ltRow(ctx, id)).co_driver_id !== fx.drivers[2]) throw new Error("co-driver not set");
+    });
+  } finally {
+    if (id) await ltCancel(ctx, id);
+    if (extra.length) await svc.from("drivers").delete().in("id", extra);
+  }
+}
+
 async function loadEventNamesCase(ctx) {
   const { svc, A, u, check } = ctx;
   const fx = await ltFixtures(ctx);
@@ -6057,6 +6248,7 @@ async function liveTruckListCase(ctx) {
     "truck_id", "organization_id", "unit_number", "truck_status", "driver_id", "driver_name", "active_load_id", "is_free",
     "lat", "lng", "heading_deg", "speed_mph", "located_at", "location_label",
     "duty_status", "drive_remaining_min", "shift_remaining_min", "cycle_remaining_min", "hos_captured_at", "plate_number",
+    "co_driver_id", "co_driver_name", // Dispatchers (0042)
   ];
   await tmConnection(svc, A, true);
   await tmConnection(svc, B, true);
@@ -7802,6 +7994,63 @@ async function fleetBoardCase(ctx) {
   }
 }
 
+// Truck seats (0042): a truck holds a primary and a co seat; one open row per seat; a co seat
+// needs an open primary seat; a trailer row is always primary; fleet_board keeps one row per
+// team truck and names both drivers.
+async function truckSeatsCase(ctx) {
+  const { svc, A, u, check } = ctx;
+  const { denied } = ctx.expect;
+  const made = { trucks: [], trailers: [], drivers: [] };
+  const must = (r, what) => loadMust(r, what);
+  const seatRpc = (driver, truck, seat, takeOver = false) =>
+    u.ownerA.db.rpc("assign_equipment", { p_organization_id: A, p_driver_id: driver, p_asset_type: "truck", p_asset_id: truck, p_take_over: takeOver, p_seat: seat });
+  try {
+    const truck = must(await svc.from("trucks").insert({ organization_id: A, unit_number: "QA0042" }).select("id").single(), "truck").id;
+    const solo = must(await svc.from("trucks").insert({ organization_id: A, unit_number: "QA0042S" }).select("id").single(), "solo truck").id;
+    made.trucks.push(truck, solo);
+    const trailer = must(await svc.from("trailers").insert({ organization_id: A, unit_number: "QA0042T" }).select("id").single(), "trailer").id;
+    made.trailers.push(trailer);
+    const lead = must(await svc.from("drivers").insert({ organization_id: A, driver_number: "QA0042A", first_name: "Avery", last_name: "Lead" }).select("id").single(), "lead").id;
+    const co = must(await svc.from("drivers").insert({ organization_id: A, driver_number: "QA0042B", first_name: "Blair", last_name: "Second" }).select("id").single(), "co").id;
+    const third = must(await svc.from("drivers").insert({ organization_id: A, driver_number: "QA0042C", first_name: "Casey", last_name: "Third" }).select("id").single(), "third").id;
+    made.drivers.push(lead, co, third);
+
+    await check("a co seat on a truck with no open primary seat is refused with seat_primary_required", async () => {
+      const r = await seatRpc(co, solo, "co");
+      if (!r.error || r.error.message !== "seat_primary_required") throw new Error(JSON.stringify(r));
+    });
+    await check("primary and co seats on one truck both open; fleet_board shows one row with both names", async () => {
+      must(await seatRpc(lead, truck, "primary"), "primary seat");
+      must(await seatRpc(co, truck, "co"), "co seat");
+      const open = must(await svc.from("equipment_assignments").select("driver_id, seat").eq("truck_id", truck).is("ended_at", null).order("seat"), "open rows");
+      if (JSON.stringify(open) !== JSON.stringify([{ driver_id: co, seat: "co" }, { driver_id: lead, seat: "primary" }])) throw new Error(JSON.stringify(open));
+      const b = must(await u.ownerA.db.from("fleet_board").select("driver_name, co_driver_name").eq("organization_id", A).eq("id", truck), "board");
+      if (JSON.stringify(b) !== JSON.stringify([{ driver_name: "Avery Lead", co_driver_name: "Blair Second" }])) throw new Error(JSON.stringify(b));
+      const h = must(await u.ownerA.db.from("fleet_assignment_history").select("seat").eq("organization_id", A).eq("truck_id", truck).order("seat"), "history");
+      if (h.map((x) => x.seat).join() !== "co,primary") throw new Error(JSON.stringify(h));
+    });
+    await check("a second open primary row on the same truck is refused; the primary seat taken without take-over is asset_taken", async () => {
+      denied(await svc.from("equipment_assignments").insert({ organization_id: A, driver_id: third, asset_type: "truck", truck_id: truck, seat: "primary" }), ["23505", "23P01"]);
+      const r = await seatRpc(third, truck, "primary");
+      if (!r.error || r.error.message !== "asset_taken") throw new Error(JSON.stringify(r));
+    });
+    await check("a trailer row in the co seat is refused (23514), by the function as invalid_input", async () => {
+      denied(await svc.from("equipment_assignments").insert({ organization_id: A, driver_id: third, asset_type: "trailer", trailer_id: trailer, seat: "co" }), ["23514"]);
+      const r = await u.ownerA.db.rpc("assign_equipment", { p_organization_id: A, p_driver_id: third, p_asset_type: "trailer", p_asset_id: trailer, p_seat: "co" });
+      if (!r.error || r.error.code !== "22023") throw new Error(JSON.stringify(r));
+    });
+    await check("the seat of an open row cannot be changed by a client", async () => {
+      const row = must(await svc.from("equipment_assignments").select("id").eq("truck_id", truck).eq("seat", "co").is("ended_at", null).single(), "co row");
+      denied(await u.ownerA.db.from("equipment_assignments").update({ seat: "primary" }).eq("id", row.id), ["42501"]);
+    });
+  } finally {
+    if (made.drivers.length) await svc.from("equipment_assignments").delete().in("driver_id", made.drivers);
+    if (made.drivers.length) await svc.from("drivers").delete().in("id", made.drivers);
+    if (made.trucks.length) await svc.from("trucks").delete().in("id", made.trucks);
+    if (made.trailers.length) await svc.from("trailers").delete().in("id", made.trailers);
+  }
+}
+
 // Zones (0041): places.zone_kind and trailers.home_place_id. The zone kind follows the places
 // rights; a zone needs coordinates; a home yard is a live yard of the trailer's room, checked
 // only when set or changed (the trigger reads places under the writer's RLS, so a writer without
@@ -8862,11 +9111,14 @@ async function plannerViewsCase(ctx) {
   const DV = "planner_driver_list";
   const LV = "planner_load_list";
   // Company rules (2026-11-16): the CDL and medical card dates, so the board offers no "Assign here" on a driver the server would refuse.
-  const DRIVER_COLUMNS = ["driver_id", "organization_id", "driver_number", "driver_name", "driver_status", "truck_id", "truck_unit", "driver_cdl_expires_on", "driver_medical_card_expires_on"];
+  const DRIVER_COLUMNS = ["driver_id", "organization_id", "driver_number", "driver_name", "driver_status", "truck_id", "truck_unit", "driver_cdl_expires_on", "driver_medical_card_expires_on",
+    // Dispatchers (0042): the row details.
+    "dispatcher_member_id", "dispatcher_name", "co_seat_driver_name", "trailer_id", "trailer_unit", "equipment_type", "next_available_city", "next_available_state", "next_available_at"];
   const LOAD_COLUMNS = [
     "id", "organization_id", "load_number", "customer_ref", "status", "driver_id", "customer_name",
     "first_pickup_city", "first_pickup_state", "first_pickup_at", "first_pickup_end", "first_pickup_tz",
     "last_delivery_city", "last_delivery_state", "last_delivery_at", "last_delivery_end", "trip_start", "trip_end",
+    "co_driver_id", "co_driver_name", // Dispatchers (0042)
   ];
   const one = async (org, T, row) => tmMust(await svc.from(T).insert({ organization_id: org, ...row }).select("id").single(), T).id;
   const n = ++plSeq;

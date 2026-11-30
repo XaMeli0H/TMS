@@ -11,6 +11,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import { cardLiveInfo } from "@/lib/dispatch/live-queries";
+import { listDispatcherOptions } from "@/lib/dispatchers/queries";
 import { todayIn } from "@/lib/format/datetime";
 import { accountingSwitchedOff, billingSwitchedOff } from "@/lib/loads/card";
 import { getLoadDetail, getLoadFormOptions } from "@/lib/loads/queries";
@@ -19,8 +20,9 @@ import { ASSIGN_DRIVER_PARAM, LOAD_DIALOG_PARAMS } from "@/lib/loads/urls";
 import { ASSIGNING_PARAM, readAssigning, unitBlocks } from "@/lib/planner/assigning";
 import { buildBoard } from "@/lib/planner/board";
 import { dayOfInstant, plannerDay, plannerView, PLANNER_VIEWS, type PlannerView } from "@/lib/planner/day";
+import { applyBoardFilters, boardTitle, parseBoardFilters } from "@/lib/planner/filters";
 import { tripSpan } from "@/lib/planner/span";
-import { getPlannerData } from "@/lib/planner/queries";
+import { getDispatcherSummary, getPlannerData } from "@/lib/planner/queries";
 import { plannerWeek } from "@/lib/planner/week";
 import { withParams } from "@/lib/shell/params";
 
@@ -69,8 +71,13 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
   const organizationId = s.organization.id;
   const now = new Date();
   const week = plannerWeek(first(sp.week), todayIn(s.timezone, now), s.timezone);
-  const data = await getPlannerData(organizationId, week.boundaries);
-  const board = buildBoard({ drivers: data.drivers, loads: data.loads, boundaries: week.boundaries, tz: s.timezone, now });
+  const [data, members] = await Promise.all([getPlannerData(organizationId, week.boundaries), listDispatcherOptions(organizationId)]);
+  // Dispatchers Task 7 (decision 264): everyone sees every driver; "My board" is only the default for a member who dispatches someone.
+  const meMemberId = s.member?.id ?? "";
+  const filters = parseBoardFilters(sp, meMemberId !== "" && data.drivers.some((d) => d.dispatcher_member_id === meMemberId));
+  const drivers = applyBoardFilters(data.drivers, filters, meMemberId, s.timezone);
+  const summary = filters.dispatcher === "all" ? await getDispatcherSummary(organizationId) : null;
+  const board = buildBoard({ drivers, loads: data.loads, boundaries: week.boundaries, tz: s.timezone, now });
   const canEdit = hasModuleAccess(s, "loads", "edit");
   const { assigning, drop, missing } = readAssigning({ value: first(sp[ASSIGNING_PARAM]), canEdit, board, loads: data.loads });
   if (drop) redirect(withParams(PATHNAME, sp, { [ASSIGNING_PARAM]: null }));
@@ -157,14 +164,35 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
   return (
     <>
       <TopBar
-        title="Planner"
+        title={boardTitle(filters)}
         kpis={[
           { label: "Drivers", value: String(c.drivers) },
           { label: "No load this week", value: String(c.free) },
           { label: "Unassigned loads", value: String(c.unassigned), tone: c.unassigned > 0 ? "warn" : undefined },
         ]}
       />
-      <PlannerScreen board={board} week={week} weekHrefs={weekHrefs} hrefFor={hrefFor} selectedId={openId} card={card} assign={assign} phone={phone} />
+      <PlannerScreen
+        board={board}
+        week={week}
+        weekHrefs={weekHrefs}
+        hrefFor={hrefFor}
+        selectedId={openId}
+        card={card}
+        assign={assign}
+        phone={phone}
+        filters={{
+          value: filters,
+          dispatchers: [
+            ...(meMemberId ? [{ value: "me", label: "My drivers" }] : []),
+            { value: "all", label: "All dispatchers" },
+            { value: "none", label: "No dispatcher" },
+            ...members.map((m) => ({ value: m.id, label: m.name })),
+          ],
+          pathname: PATHNAME,
+          searchParams: sp,
+        }}
+        summary={summary}
+      />
       <LoadDialogs session={s} pathname={PATHNAME} searchParams={sp} />
     </>
   );

@@ -199,7 +199,7 @@ test("phone: the planner opens on a day; Week scrolls inside its box; assigning 
   await here.click();
   const dialog = page.getByRole("dialog", { name: /^Crew of load / });
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole("combobox", { name: "Driver" })).not.toHaveValue("");
+  await expect(dialog.getByRole("combobox", { name: "Driver", exact: true })).not.toHaveValue("");
   await expectTouchTarget(page, dialog.getByRole("button", { name: "Assign" }), "the dialog's Assign");
   // The footer's Close (the header's × has the same name).
   await dialog.getByRole("link", { name: "Close" }).last().click();
@@ -219,7 +219,7 @@ test("phone: a load of our own through status, a document, the driver link and t
   const form = page.getByRole("dialog", { name: "New load" });
   await expect(form).toBeVisible();
   const pick = async (scope: Locator, label: string, typed: string, option: string | RegExp) => {
-    const box = scope.getByRole("combobox", { name: label });
+    const box = scope.getByRole("combobox", { name: label, exact: true });
     await box.fill(typed);
     await expect(page.getByRole("option", { name: option }).first()).toBeVisible();
     await box.press("ArrowDown");

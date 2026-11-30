@@ -118,7 +118,7 @@ async function cardBilling(page: Page): Promise<BillingStatus> {
 
 /** Picks an option of an async picker by typing, ArrowDown and Enter. */
 async function pick(scope: Locator, label: string, typed: string, option: string | RegExp): Promise<void> {
-  const box = scope.getByRole("combobox", { name: label });
+  const box = scope.getByRole("combobox", { name: label, exact: true });
   await box.fill(typed);
   await expect(scope.page().getByRole("option", { name: option }).first()).toBeVisible();
   await box.press("ArrowDown");
@@ -613,7 +613,7 @@ test("the load form's driver picker marks a driver who is not active, lists him 
   const dialog = page.getByRole("dialog", { name: "New load" });
   await expect(dialog).toBeVisible();
   // "D-11" finds the live drivers D-113–D-115 and D-116 (active), pre-hire D-110 and suspended D-111 (terminated D-112 is not offered).
-  const box = dialog.getByRole("combobox", { name: "Driver" });
+  const box = dialog.getByRole("combobox", { name: "Driver", exact: true });
   await box.fill("D-11");
   // The picker's own list (the page's selects have options too).
   const options = page.locator(`[id="${await box.getAttribute("aria-controls")}"]`).getByRole("option");
@@ -656,7 +656,7 @@ test("company rules: a driver whose CDL has expired is listed with the reason an
   const dialog = page.getByRole("dialog", { name: "New load" });
   await expect(dialog).toBeVisible();
   // D-116 Nolan Prewitt: active, CDL expired three days ago (seed cdl: -3).
-  const box = dialog.getByRole("combobox", { name: "Driver" });
+  const box = dialog.getByRole("combobox", { name: "Driver", exact: true });
   await box.fill("Prewitt");
   const option = await pickerOptions(page, box);
   await expect(option).toHaveCount(1);
@@ -845,14 +845,19 @@ test("the other room's owner sees exactly their own loads, numbered from the sam
   await page.goto("/loads?tab=all&sort=load");
   await expect(rows(page)).toHaveCount(otherLoads.length);
   expect(await tabCount(page, "All")).toBe(otherLoads.length);
-  const otherFirst = (await rows(page).first().locator("td").first().innerText()).trim();
+  // Dispatchers Task 6: an editor's list starts with the selection checkbox, so read the "Load" column.
+  const firstLoad = async (p: Page) => {
+    const headers = (await p.locator("thead th").allInnerTexts()).map((t) => t.trim());
+    return (await rows(p).first().locator("td").nth(headers.indexOf("Load")).innerText()).trim();
+  };
+  const otherFirst = await firstLoad(page);
 
   const ctx = await browser.newContext();
   const demo = await ctx.newPage();
   try {
     await signIn(demo, "dispatch");
     await demo.goto("/loads?tab=all&sort=load");
-    const demoFirst = (await rows(demo).first().locator("td").first().innerText()).trim();
+    const demoFirst = await firstLoad(demo);
     expect(otherFirst).toMatch(/^\d{4}-\d{5}$/);
     expect(otherFirst).toBe(demoFirst);
     // The other room's load id typed into the demo room: no card of it.
@@ -873,4 +878,23 @@ test("the other room's owner sees exactly their own loads, numbered from the sam
   } finally {
     await ctx.close();
   }
+});
+
+// Dispatchers (2026-11-30): the seed's one team load (scripts/seed-data/history.ts, TEAM_LOAD):
+// D-101 Marcus Delaney with D-120 Lena Ortiz in the co seat. Only reads.
+test("the team load names both drivers in the list and has a bar in each driver's row on the Planner", async ({ page }) => {
+  const team = HISTORY_LOADS.demo.find((l) => l.coDriver)!;
+  await signIn(page, "dispatch");
+  await page.goto(`/loads?tab=all&q=${encodeURIComponent(team.ref)}`);
+  const row = page.locator("tr[data-row]");
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText("Marcus Delaney / Lena Ortiz");
+
+  // The Planner's week (Monday to Sunday) of its pickup, every dispatcher's drivers.
+  const pickup = addDays(todayIn(ROOM_TZ), team.stops[0].day);
+  const monday = addDays(pickup, -((new Date(`${pickup}T12:00:00Z`).getUTCDay() + 6) % 7));
+  await page.goto(`/planner?dispatcher=all&week=${monday}`);
+  const from = DEMO_MASTER_DATA.places.find((p) => p.name === team.stops[0].place)!;
+  const lane = new RegExp(`${from.city}, ${from.state} → `.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  for (const n of ["D-101", "D-120"]) await expect(page.locator(`li[data-planner-row="${n}"]`).getByRole("link", { name: lane }).first(), n).toBeVisible();
 });

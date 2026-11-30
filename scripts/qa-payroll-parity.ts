@@ -62,9 +62,9 @@ const setTerms = async (fx: Fx, driver: string, t: PayTermsInput) =>
   must(await svc.from("driver_pay_terms").upsert({ organization_id: fx.org, driver_id: driver, ...t }, { onConflict: "organization_id,driver_id" }).select("id"), "terms");
 
 type LoadSpec = { at: string; loaded: number | null; empty: number | null; linehaul?: number; fsc?: number; detention?: number };
-async function newLoad(fx: Fx, driver: string, l: LoadSpec): Promise<string> {
+async function newLoad(fx: Fx, driver: string, l: LoadSpec, coDriver: string | null = null): Promise<string> {
   const id = (must(
-    await svc.from("loads").insert({ organization_id: fx.org, customer_id: fx.customer, driver_id: driver, truck_id: fx.truck, status: "delivered", delivered_at: l.at, loaded_mi: l.loaded, empty_mi: l.empty }).select("id").single(),
+    await svc.from("loads").insert({ organization_id: fx.org, customer_id: fx.customer, driver_id: driver, co_driver_id: coDriver, truck_id: fx.truck, status: "delivered", delivered_at: l.at, loaded_mi: l.loaded, empty_mi: l.empty }).select("id").single(),
     "load",
   ) as { id: string }).id;
   must(
@@ -80,13 +80,13 @@ async function newLoad(fx: Fx, driver: string, l: LoadSpec): Promise<string> {
   return id;
 }
 
-/** What the TypeScript rule reads, from the database: the driver's delivered loads of the week not on a live line of another settlement than `except`, with their charge sums. */
+/** What the TypeScript rule reads, from the database: the delivered loads of the week the driver drove (either seat, 0042) not on a live line of theirs in another settlement than `except`, with their charge sums. */
 async function loadInputs(fx: Fx, driver: string, week: string, except: string | null = null): Promise<LoadInput[]> {
-  const loads = must(await svc.from("loads").select("id, load_number, delivered_at, loaded_mi, empty_mi, status").eq("organization_id", fx.org).eq("driver_id", driver), "loads") as (LoadInput & { status: string })[];
+  const loads = must(await svc.from("loads").select("id, load_number, delivered_at, loaded_mi, empty_mi, status").eq("organization_id", fx.org).or(`driver_id.eq.${driver},co_driver_id.eq.${driver}`), "loads") as (LoadInput & { status: string })[];
   const out: LoadInput[] = [];
   for (const l of loads) {
     if (l.status !== "delivered" || !inWeek(l.delivered_at, week, TZ)) continue;
-    const live = must(await svc.from("driver_settlement_lines").select("settlement_id").eq("load_id", l.id).eq("is_live", true), "live lines") as { settlement_id: string }[];
+    const live = must(await svc.from("driver_settlement_lines").select("settlement_id").eq("load_id", l.id).eq("driver_id", driver).eq("is_live", true), "live lines") as { settlement_id: string }[];
     if (live.some((x) => x.settlement_id !== except)) continue;
     const charges = must(await svc.from("load_charges").select("kind, amount_cents").eq("load_id", l.id), "charges") as { kind: string; amount_cents: number }[];
     const sum = (k: string) => charges.filter((c) => c.kind === k).reduce((a, c) => a + c.amount_cents, 0);
@@ -313,6 +313,44 @@ async function main(db: SupabaseClient, fx: Fx) {
 
   // 6. A one-off amount's day window and an escrow refund's ceiling (migration 0024).
   await itemRules(db, fx, nextWeek());
+
+  // 7. A team load (0042, decision 265).
+  await teamPay(db, fx, nextWeek());
+}
+
+/**
+ * 7. A team load (0042, decision 265): one build pays each driver at their own
+ * terms for all the miles, both settlements match buildSettlement, each driver
+ * has exactly their own live lines of the load, and a second build adds none.
+ */
+async function teamPay(db: SupabaseClient, fx: Fx, week: string) {
+  scenarios++;
+  const a = await newDriver(fx);
+  const b = await newDriver(fx);
+  const ta: PayTermsInput = { ...PER_MILE, loaded_rate_mills: 600, empty_rate_mills: 500, detention_share_pct: 0 };
+  const tb: PayTermsInput = { ...PER_MILE, loaded_rate_mills: 550, empty_rate_mills: null, detention_share_pct: 0 };
+  await setTerms(fx, a, ta);
+  await setTerms(fx, b, tb);
+  const load = await newLoad(fx, a, { at: `${addDays(week, 1)}T18:00:00Z`, loaded: 500, empty: 50, linehaul: 300_000 }, b);
+  const payOn = payDayOf(week);
+  const crew: [string, string, PayTermsInput][] = [["driver", a, ta], ["co-driver", b, tb]];
+  const wants = [];
+  for (const [, d, t] of crew) wants.push(buildSettlement({ terms: t, loads: await loadInputs(fx, d, week), items: [], escrowBalance: await balanceOf(db, fx, d), payOn }));
+  const made = must(await db.rpc("settlement_build", { p_org: fx.org, p_week_start: week }), "team: build") as { settlement_id: string; driver_id: string }[];
+  for (const [i, [who, d]] of crew.entries()) await compareSettlement(`team load: the ${who}`, made.find((m) => m.driver_id === d)?.settlement_id ?? null, wants[i]);
+  const liveLines = async () =>
+    (must(await svc.from("driver_settlement_lines").select("driver_id, kind, amount_cents").eq("load_id", load).eq("is_live", true), "team lines") as { driver_id: string; kind: string; amount_cents: number }[])
+      .map((l) => `${l.driver_id === a ? "A" : l.driver_id === b ? "B" : "?"}:${l.kind}:${l.amount_cents}`)
+      .sort()
+      .join(" ");
+  const want = "A:empty_miles:2500 A:load_pay:30000 B:load_pay:27500";
+  comparisons++;
+  const first = await liveLines();
+  if (first !== want) differences.push(`team load: live lines\n  want ${want}\n  got  ${first}`);
+  const again = must(await db.rpc("settlement_build", { p_org: fx.org, p_week_start: week }), "team: build again") as { driver_id: string }[];
+  comparisons++;
+  const second = await liveLines();
+  if (again.some((m) => m.driver_id === a || m.driver_id === b) || second !== want) differences.push(`team load: a second build changed the lines: ${second}`);
 }
 
 /** One write both sides judge: TypeScript says ok or the code, SQL answers; a difference is recorded. */

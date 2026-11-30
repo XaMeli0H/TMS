@@ -28,9 +28,9 @@ export type UnitPaper = "inspection" | "registration";
  */
 export interface LoadFormOptions {
   /** Neither terminated nor archived; truck_id and trailer_id are the driver's current units (open assignments); status is the driver's: load_form_options always sends it; optional here so fixtures written before it still type-check (absent reads as active). */
-  drivers: { id: string; name: string; driver_number: string; status?: Driver["status"]; truck_id: string | null; trailer_id: string | null; expired?: DriverPaper[]; busy?: LoadRef[] }[];
+  drivers: { id: string; name: string; driver_number: string; status?: Driver["status"]; truck_id: string | null; trailer_id: string | null; expired?: DriverPaper[]; busy?: LoadRef[]; seat?: "primary" | "co" | null; fleet_manager_member_id?: string | null }[];
   /** Not archived; holder_name is the driver who holds the truck; last_drop is the last delivery place of its latest non-cancelled load (other than the load being edited, when one is given); status as for drivers. */
-  trucks: { id: string; unit_number: string; status?: Truck["status"]; holder_name: string | null; last_drop: { lat: number; lng: number } | null; expired?: UnitPaper[]; busy?: LoadRef[]; in_repair?: boolean; repair_problem?: string | null }[];
+  trucks: { id: string; unit_number: string; status?: Truck["status"]; holder_name: string | null; last_drop: { lat: number; lng: number } | null; expired?: UnitPaper[]; busy?: LoadRef[]; in_repair?: boolean; repair_problem?: string | null; primary_driver_id?: string | null; co_driver_id?: string | null }[];
   trailers: { id: string; unit_number: string; status?: Trailer["status"]; holder_name: string | null; expired?: UnitPaper[]; busy?: LoadRef[]; in_repair?: boolean; repair_problem?: string | null }[];
   /** Decision 11 (0027): `repair_problem` is the open repair's problem where unit_open_repair tells the caller (maintenance view: any unit; loads: a unit on a live load); absent otherwise. */
   /** Maintenance (Phase 8): `in_repair` on a truck or trailer is an open repair (unit_open_repair: in service, or urgent and not closed); the picker marks it. Optional like `expired`. */

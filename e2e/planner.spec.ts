@@ -53,15 +53,41 @@ const row = (page: Page, driverNumber: string) => page.locator(`li[data-planner-
 const bar = (page: Page, driverNumber: string, lane: string) => row(page, driverNumber).getByRole("link", { name: new RegExp(escape(lane)) });
 const unassigned = (page: Page) => page.getByRole("region", { name: /^Unassigned/ });
 
+/**
+ * The Planner with exactly these search parameters. Dispatchers (2026-11-30): a
+ * dispatcher's board opens on their own drivers ("My board"); the checks that
+ * need every driver open `?dispatcher=all`, which the week links keep.
+ */
+async function expectPlannerAt(page: Page, params: Record<string, string>) {
+  const at = () => {
+    const u = new URL(page.url());
+    return `${u.pathname}?${[...u.searchParams].filter(([, v]) => v !== "").map(([k, v]) => `${k}=${v}`).sort().join("&")}`;
+  };
+  await expect.poll(at).toBe(`/planner?${Object.entries(params).map(([k, v]) => `${k}=${v}`).sort().join("&")}`);
+}
+
 test.describe("the dispatcher (dispatch and loads)", () => {
-  test("finds Planner under Live map; the board lists the drivers with this week's work, today marked, the counts on top", async ({ page }) => {
+  test("finds Planner under Live map: My board with their own drivers; All shows every driver and the dispatchers' strip, today marked, the counts on top", async ({ page }) => {
     const health = watchPage(page);
     await signIn(page, "dispatch");
     const nav = page.getByRole("navigation", { name: "Main" });
     await expect(nav.getByRole("link", { name: "Live map" })).toBeVisible();
     await nav.getByRole("link", { name: "Planner" }).click();
     await expect(page).toHaveURL(/\/planner$/);
+    // Dispatchers (2026-11-30): Luis Ortega dispatches Team North; his board shows only them.
+    await expect(page.getByRole("heading", { level: 1, name: "My board" })).toBeVisible();
+    const filters = page.getByRole("search", { name: "Board filters" });
+    await expect(filters.getByLabel("Dispatcher")).toHaveValue("me");
+    for (const n of ["D-103", "D-105"]) await expect(row(page, n), n).toContainText(driverName(n));
+    for (const n of ["D-107", "D-108", "D-116"]) await expect(row(page, n), n).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Dispatchers" })).toHaveCount(0);
+    // All dispatchers: the whole board, titled Planner, with the dispatchers' strip.
+    await filters.getByLabel("Dispatcher").selectOption("all");
+    await filters.getByRole("button", { name: "Apply" }).click();
+    await expect(page).toHaveURL(/[?&]dispatcher=all/);
     await expect(page.getByRole("heading", { level: 1, name: "Planner" })).toBeVisible();
+    const strip = page.getByRole("region", { name: "Dispatchers" });
+    for (const name of ["Luis Ortega", "Dana Whitfield", "No dispatcher"]) await expect(strip.getByRole("link", { name }), name).toBeVisible();
     await expectAccessibleBasics(page);
     for (const k of ["Drivers", "No load this week", "Unassigned loads"]) await expect(page.getByText(k, { exact: true }).first()).toBeVisible();
 
@@ -78,16 +104,22 @@ test.describe("the dispatcher (dispatch and loads)", () => {
     // Suspended D-111 has never had a load.
     await expect(row(page, "D-111")).toContainText("Free this week");
     await expect(unassigned(page)).toBeVisible();
+
+    // A strip row opens that dispatcher's drivers: Dana Whitfield has Team South.
+    await strip.getByRole("link", { name: "Dana Whitfield" }).click();
+    await expect(page).toHaveURL(/[?&]dispatcher=[0-9a-f-]{36}/);
+    await expect(row(page, "D-107")).toContainText(driverName("D-107"));
+    await expect(row(page, "D-103")).toHaveCount(0);
     health.expectClean();
   });
 
   test("week navigation moves the URL and the board: next week's pair on two lanes, the load across the week's end, the loads without a driver", async ({ page }) => {
     await signIn(page, "dispatch");
-    await page.goto("/planner");
+    await page.goto("/planner?dispatcher=all");
     const weekNav = page.getByRole("navigation", { name: "Week" });
     await weekNav.getByRole("link", { name: "Next week" }).click();
     const monday = nextMonday();
-    await expect(page).toHaveURL(new RegExp(`/planner\\?week=${monday}$`));
+    await expectPlannerAt(page, { dispatcher: "all", week: monday });
     await expect(page.getByRole("heading", { level: 2, name: plannerWeek(monday, today(), ROOM_TZ).label })).toBeVisible();
     await expect(weekNav.getByRole("link", { name: "This week" })).not.toHaveAttribute("aria-current", "true");
     await expect(page.locator('[aria-current="date"]')).toHaveCount(0);
@@ -108,15 +140,15 @@ test.describe("the dispatcher (dispatch and loads)", () => {
 
     // The week after: the end of D-105's load, coming from the week before.
     await weekNav.getByRole("link", { name: "Next week" }).click();
-    await expect(page).toHaveURL(new RegExp(`/planner\\?week=${addDays(monday, 7)}$`));
+    await expectPlannerAt(page, { dispatcher: "all", week: addDays(monday, 7) });
     await expect(bar(page, "D-105", ACROSS)).toHaveAttribute("data-continues", "before");
     await expect(bar(page, "D-103", PAIR_A)).toHaveCount(0);
 
     // Back twice: this week has no parameter.
     await weekNav.getByRole("link", { name: "Previous week" }).click();
-    await expect(page).toHaveURL(new RegExp(`/planner\\?week=${monday}$`));
+    await expectPlannerAt(page, { dispatcher: "all", week: monday });
     await weekNav.getByRole("link", { name: "Previous week" }).click();
-    await expect(page).toHaveURL(/\/planner$/);
+    await expectPlannerAt(page, { dispatcher: "all" });
     await expect(weekNav.getByRole("link", { name: "This week" })).toHaveAttribute("aria-current", "true");
 
     // A week that is not a Monday, or not a date, is this week.
@@ -130,7 +162,7 @@ test.describe("the dispatcher (dispatch and loads)", () => {
     const health = watchPage(page);
     await signIn(page, "dispatch");
     const monday = nextMonday();
-    await page.goto(`/planner?week=${monday}`);
+    await page.goto(`/planner?dispatcher=all&week=${monday}`);
     await bar(page, "D-103", PAIR_A).click();
     await expect(page).toHaveURL(new RegExp(`[?&]id=[0-9a-f-]{36}`));
     await expect(page).toHaveURL(new RegExp(`[?&]week=${monday}`));
@@ -139,7 +171,7 @@ test.describe("the dispatcher (dispatch and loads)", () => {
     await expect(card).toContainText("ref PLN-50101");
     await expect(card).toContainText(driverName("D-103"));
     await card.getByRole("link", { name: "Close" }).click();
-    await expect(page).toHaveURL(new RegExp(`/planner\\?week=${monday}$`));
+    await expectPlannerAt(page, { dispatcher: "all", week: monday });
     await expect(page.getByRole("complementary")).toHaveCount(0);
 
     // An unassigned load opens the same card (where a driver is assigned).
@@ -152,7 +184,7 @@ test.describe("the dispatcher (dispatch and loads)", () => {
     const health = watchPage(page);
     await signIn(page, "dispatch");
     const monday = nextMonday();
-    await page.goto(`/planner?week=${monday}`);
+    await page.goto(`/planner?dispatcher=all&week=${monday}`);
     const items = unassigned(page).locator("a[data-planner-unassigned]");
     await expect(items.first()).toBeVisible();
     const before = await items.count();
@@ -166,7 +198,7 @@ test.describe("the dispatcher (dispatch and loads)", () => {
     await expect(banner.getByRole("status")).toContainText(new RegExp(`^Choose a driver for .+ · ${escape(FREE_A)} · Pickup `));
     await expect(item).toHaveAttribute("data-assigning", "true");
     await page.keyboard.press("Escape");
-    await expect(page).toHaveURL(new RegExp(`/planner\\?week=${monday}$`));
+    await expectPlannerAt(page, { dispatcher: "all", week: monday });
     await expect(banner).toHaveCount(0);
 
     // Again, and D-107 (free next week) takes it: the crew dialog of the load card, the driver chosen.
@@ -184,7 +216,7 @@ test.describe("the dispatcher (dispatch and loads)", () => {
     await here.click();
     const dialog = page.getByRole("dialog", { name: /^Crew of load / });
     await expect(dialog).toBeVisible();
-    await expect(dialog.getByRole("combobox", { name: "Driver" })).toHaveValue(new RegExp(`^${escape(name)}`));
+    await expect(dialog.getByRole("combobox", { name: "Driver", exact: true })).toHaveValue(new RegExp(`^${escape(name)}`));
     await dialog.getByRole("button", { name: "Assign" }).click();
 
     // Back on the same week, the assigning state gone: the bar in D-107's row, one load fewer on the side.
@@ -212,13 +244,13 @@ test.describe("the dispatcher (dispatch and loads)", () => {
   test("an assigning id that names no load of the week says so; Close removes it (QA ops, OPS-8)", async ({ page }) => {
     await signIn(page, "dispatch");
     const monday = nextMonday();
-    await page.goto(`/planner?week=${monday}&assigning=00000000-0000-4000-8000-000000000000`);
+    await page.goto(`/planner?dispatcher=all&week=${monday}&assigning=00000000-0000-4000-8000-000000000000`);
     const notice = page.locator("[data-planner-assigning-missing]");
     await expect(notice).toContainText("This load is not on this week's board. It may be on another week, or it was not found.");
     await expect(page.locator("[data-planner-assigning]")).toHaveCount(0);
     await expect(row(page, "D-103").getByText("Assign here")).toHaveCount(0);
     await notice.getByRole("link", { name: "Close" }).click();
-    await expect(page).toHaveURL(new RegExp(`/planner\\?week=${monday}$`));
+    await expectPlannerAt(page, { dispatcher: "all", week: monday });
     await expect(notice).toHaveCount(0);
   });
 });

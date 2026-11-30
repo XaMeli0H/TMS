@@ -15,7 +15,7 @@ import type { AssetType, EquipmentAssignment } from "@/types/database";
  */
 export type AssignmentView = EquipmentAssignment & { driver_name: string; unit_number: string | null };
 
-const COLUMNS = "id, organization_id, driver_id, asset_type, truck_id, trailer_id, started_at, ended_at, created_by, note, created_at, updated_at";
+const COLUMNS = "id, organization_id, driver_id, asset_type, truck_id, trailer_id, seat, started_at, ended_at, created_by, note, created_at, updated_at";
 const LABEL_CHUNK = 200;
 
 export type AssignmentsBy = { driverId: string } | { truckId: string } | { trailerId: string };
@@ -63,6 +63,8 @@ export interface AssignableAsset {
   id: string;
   unit_number: string;
   holder: { driverId: string; name: string } | null;
+  /** The co-driver seat of a team truck (0042); null when open, always null for a trailer. */
+  coHolder: { driverId: string; name: string } | null;
   status: string;
 }
 
@@ -77,10 +79,10 @@ export async function listAssignableAssets(organizationId: string, type: AssetTy
       : await readAll<{ id: string; unit_number: string; status: string }>((from, to) =>
           supabase.from("trailers").select("id, unit_number, status").eq("organization_id", organizationId).is("archived_at", null).order("unit_number").order("id").range(from, to),
         );
-  const open = await readAll<{ id: string; driver_id: string; truck_id: string | null; trailer_id: string | null }>((from, to) =>
+  const open = await readAll<{ id: string; driver_id: string; truck_id: string | null; trailer_id: string | null; seat: string }>((from, to) =>
     supabase
       .from("equipment_assignments")
-      .select("id, driver_id, truck_id, trailer_id")
+      .select("id, driver_id, truck_id, trailer_id, seat")
       .eq("organization_id", organizationId)
       .eq("asset_type", type)
       .is("ended_at", null)
@@ -88,6 +90,10 @@ export async function listAssignableAssets(organizationId: string, type: AssetTy
       .range(from, to),
   );
   const labels = await assignmentLabels(organizationId, open.map((o) => o.id));
-  const holderOf = new Map(open.map((o) => [(type === "truck" ? o.truck_id : o.trailer_id) as string, { driverId: o.driver_id, name: labels.get(o.id)?.driver_name ?? "Driver" }]));
-  return units.map((u) => ({ id: u.id, unit_number: u.unit_number, holder: holderOf.get(u.id) ?? null, status: u.status }));
+  // One map per seat (0042): a team truck has a primary holder and a co-driver.
+  const holdersOf = (seat: string) =>
+    new Map(open.filter((o) => o.seat === seat).map((o) => [(type === "truck" ? o.truck_id : o.trailer_id) as string, { driverId: o.driver_id, name: labels.get(o.id)?.driver_name ?? "Driver" }]));
+  const primary = holdersOf("primary");
+  const co = holdersOf("co");
+  return units.map((u) => ({ id: u.id, unit_number: u.unit_number, holder: primary.get(u.id) ?? null, coHolder: co.get(u.id) ?? null, status: u.status }));
 }

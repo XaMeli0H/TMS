@@ -31,6 +31,8 @@ export interface LoadInput {
   dispatcher_member_id: string | null;
   sales_rep_member_id: string | null;
   driver_id: string | null;
+  /** The team's second driver (0042). */
+  co_driver_id: string | null;
   truck_id: string | null;
   trailer_id: string | null;
   commodity: string | null;
@@ -57,9 +59,19 @@ function instant(v: string): number | null {
   return Number.isNaN(t) ? null : t;
 }
 
+/**
+ * The crew pair of a load: a co-driver needs a driver and is someone else
+ * (loads_co_driver_distinct and loads_co_driver_needs_driver in 0042).
+ */
+export function validateCrew(i: { driverId: string | null; coDriverId: string | null }): Record<string, string> {
+  if (!i.coDriverId) return {};
+  if (i.driverId === null) return { co_driver_id: "co_driver_needs_driver" };
+  return i.coDriverId === i.driverId ? { co_driver_id: "co_driver_same" } : {};
+}
+
 /** Field error codes of `i`; {} when it can be saved. */
 export function validateLoadInput(i: LoadInput): Record<string, string> {
-  const e: Record<string, string> = {};
+  const e: Record<string, string> = { ...validateCrew({ driverId: i.driver_id, coDriverId: i.co_driver_id }) };
 
   if (!i.customer_id) e.customer_id = "required";
   if (tooLong(i.customer_ref, TEXT_LIMITS.customer_ref)) e.customer_ref = "too_long";

@@ -24,7 +24,7 @@ export function driverColumns({ today }: ListContext): ColumnDef<DriverListRow>[
     { key: "trailer", header: "Trailer", width: 96, sortable: true, cell: (d) => d.trailer_unit ?? dash, csv: (d) => d.trailer_unit ?? "" },
     { key: "type", header: "Type", width: 130, cell: (d) => driverTypeText(d.driver_type), csv: (d) => driverTypeText(d.driver_type) },
     { key: "team", header: "Team", width: 140, sortable: true, cell: (d) => d.team_name ?? dash, csv: (d) => d.team_name ?? "" },
-    { key: "fleet_manager", header: "Fleet manager", width: 150, cell: (d) => memberReferenceName(d.fleet_manager_member_id, d.fleet_manager_name) ?? dash, csv: (d) => memberReferenceName(d.fleet_manager_member_id, d.fleet_manager_name) ?? "" },
+    { key: "fleet_manager", header: "Dispatcher", width: 150, cell: (d) => memberReferenceName(d.fleet_manager_member_id, d.fleet_manager_name) ?? dash, csv: (d) => memberReferenceName(d.fleet_manager_member_id, d.fleet_manager_name) ?? "" },
     { key: "phone", header: "Phone", width: 130, phone: "secondary", phoneCell: (d) => (d.phone ? formatUsPhone(d.phone) : null), cell: (d) => (d.phone ? formatUsPhone(d.phone) : ""), csv: (d) => (d.phone ? formatUsPhone(d.phone) : "") },
     { key: "cdl", header: "CDL expires", sortable: true, phone: "tertiary", phoneCell: (d) => expiryAlert("CDL", d.cdl_expires_on, today), cell: (d) => <ExpiryValue date={d.cdl_expires_on} today={today} />, csv: (d) => d.cdl_expires_on ?? "" },
     {

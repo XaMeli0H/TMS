@@ -389,8 +389,18 @@ function otherHistory(): SeedLoad[] {
   });
 }
 
+/** The team load (dispatchers, 2026-11-30): D-120 rode in the co seat of D-101's truck 1031 on one run. */
+export const TEAM_LOAD = { driver: "D-101", coDriver: "D-120", firstDay: -27, lastDay: -14 } as const;
+
+/** Makes D-101's first delivered run picked up and delivered between days -27 and -14 a team load: inside a settled payroll week, after D-120 took the co seat. */
+export function withTeamLoad(loads: SeedLoad[]): SeedLoad[] {
+  const i = loads.findIndex((l) => l.driver === TEAM_LOAD.driver && l.target === "delivered" && l.stops[0].day >= TEAM_LOAD.firstDay && l.stops.at(-1)!.day <= TEAM_LOAD.lastDay);
+  if (i < 0) throw new Error(`no delivered run of ${TEAM_LOAD.driver} between days ${TEAM_LOAD.firstDay} and ${TEAM_LOAD.lastDay} for the team load`);
+  return loads.map((l, j) => (j === i ? { ...l, coDriver: TEAM_LOAD.coDriver } : l));
+}
+
 /** The history loads of each room. */
 export const HISTORY_LOADS: Record<RoomKey, readonly SeedLoad[]> = {
-  demo: historyLoadsOf(DEMO_HISTORY_RUNS, { readyToBill: 3 }),
+  demo: withTeamLoad(historyLoadsOf(DEMO_HISTORY_RUNS, { readyToBill: 3 })),
   other: otherHistory(),
 };

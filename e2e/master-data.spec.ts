@@ -409,7 +409,7 @@ test.describe("the dispatcher (edit on the master-data modules)", () => {
       expect(await driverCell(page, "D-101", "Truck")).toBe("—");
       expect(await driverCell(page, "D-110", "Truck")).toBe("1031");
       const truck = await openPanel(page, await rowOf(page, "/trucks", "1031"), "Truck 1031");
-      const now = truck.getByRole("listitem").filter({ hasText: /^Now/ });
+      const now = truck.getByRole("listitem").filter({ hasText: /^Driver/ });
       await expect(now).toContainText(driverName("D-110"));
       await expect(truck).toContainText("Driver history");
       await expect(truck.getByRole("link", { name: driverName("D-101") })).not.toHaveCount(0);
@@ -429,7 +429,7 @@ test.describe("the dispatcher (edit on the master-data modules)", () => {
       await setDriverStatus(page, "D-102", "Terminated", todayIn(TZ));
       await expect(await rowOf(page, "/drivers", "D-102")).toContainText("Terminated");
       const truck = await openPanel(page, await rowOf(page, "/trucks", "1032"), "Truck 1032");
-      const now = truck.getByRole("listitem").filter({ hasText: /^Now/ });
+      const now = truck.getByRole("listitem").filter({ hasText: /^Driver/ });
       await expect(now).toContainText("—");
       await expect(now).not.toContainText(driverName("D-102"));
       await expect(truck.getByRole("button", { name: /^Release/ })).toHaveCount(0);
@@ -438,6 +438,53 @@ test.describe("the dispatcher (edit on the master-data modules)", () => {
     } finally {
       await restoreD102(page);
     }
+  });
+
+  // Dispatchers (2026-11-30). D-106 and D-109 are Dana Whitfield's (Team South); D-106's open
+  // PLN-50104 is hers too, his SNI-448033 is Luis Ortega's. Moved to No dispatcher, PLN-50104
+  // follows them and SNI-448033 keeps Luis (a load already with the new dispatcher is not
+  // counted at all, so the target is not Luis). Every step is undone at the end.
+  test("drivers: two drivers change dispatcher with their open loads; a load of another dispatcher keeps its own; all goes back", async ({ page }) => {
+    await signIn(page, "dispatch");
+    const dispatcherOf = async (number: string) => {
+      const row = await rowOf(page, "/drivers?tab=all", number);
+      const headers = (await page.locator("thead th").allInnerTexts()).map((t) => t.trim());
+      return (await row.locator("td").nth(headers.indexOf("Dispatcher")).innerText()).trim();
+    };
+    const reassign = async (path: string, labels: string[], to: string, moveLoads: boolean | null, done: string) => {
+      await page.goto(path);
+      for (const l of labels) await page.getByRole("checkbox", { name: `Select ${l}` }).check();
+      const bar = page.getByRole("toolbar", { name: "Selected rows" });
+      await expect(bar).toContainText(`${labels.length} selected`);
+      await bar.getByRole("button", { name: "Change dispatcher" }).click();
+      const dialog = page.getByRole("dialog", { name: "Change dispatcher" });
+      const pick = dialog.getByRole("combobox", { name: "New dispatcher" });
+      await pick.fill(to.split(" ")[0]);
+      await dialog.getByRole("option", { name: new RegExp(to) }).click();
+      const box = dialog.getByRole("checkbox", { name: "Also move their open loads" });
+      if (moveLoads === null) await expect(box).toHaveCount(0);
+      else if (moveLoads) await expect(box).toBeChecked();
+      else await box.uncheck();
+      await dialog.getByRole("button", { name: "Change dispatcher" }).click();
+      await expect(dialog.getByRole("status")).toHaveText(done);
+      await dialog.getByRole("button", { name: "Done" }).click();
+      await expect(dialog).toHaveCount(0);
+    };
+    const names = ["D-106", "D-109"].map(driverName);
+    expect(await dispatcherOf("D-106")).toBe("Dana Whitfield");
+    try {
+      await reassign("/drivers?tab=all&q=D-10", names, "No dispatcher", true, "Moved 2 drivers and 1 load. 1 load kept its dispatcher.");
+      expect(await dispatcherOf("D-106")).toBe("—");
+      expect(await dispatcherOf("D-109")).toBe("—");
+    } finally {
+      // Back: the drivers without their loads, then PLN-50104 on the loads list.
+      await reassign("/drivers?tab=all&q=D-10", names, "Dana Whitfield", false, "Moved 2 drivers.");
+      await page.goto("/loads?tab=all&q=PLN-50104");
+      await expect(rows(page)).toHaveCount(1);
+      const label = (await rows(page).first().getByRole("checkbox").getAttribute("aria-label"))!.replace(/^Select /, "");
+      await reassign("/loads?tab=all&q=PLN-50104", [label], "Dana Whitfield", null, "Moved 1 load.");
+    }
+    expect(await dispatcherOf("D-106")).toBe("Dana Whitfield");
   });
 
   test("places: a place without coordinates gets its state's zone, says it has no ETA, and is listed as missing coordinates", async ({ page }) => {

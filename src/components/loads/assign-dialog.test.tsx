@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { RoomScope } from "@/components/shell/room-scope";
 import type { ComboOption } from "@/components/ui/combobox";
 
@@ -37,7 +37,11 @@ const PROPS: AssignDialogProps = {
   ],
   trucks: [T_BAD, T_OK],
   trailers: [R_BAD, R_OK],
-  current: { driver: null, truck: null, trailer: null },
+  coDrivers: [
+    { value: "d1", label: "Angela Ruiz" },
+    { value: "d2", label: "Curtis Pell" },
+  ],
+  current: { driver: null, coDriver: null, truck: null, trailer: null },
 };
 
 describe("followUnit (OPS-1)", () => {
@@ -59,7 +63,7 @@ describe("initialCrew (OPS-1)", () => {
     expect(c.hints).toEqual({ truck: "Truck 1031 can't be assigned: annual inspection expired. Choose another truck.", trailer: null });
   });
   it("a blocked unit does not fall back to the load's own either", () => {
-    const c = initialCrew({ ...PROPS, current: { driver: null, truck: T_OK, trailer: null }, preselectedDriverId: "d1" });
+    const c = initialCrew({ ...PROPS, current: { driver: null, coDriver: null, truck: T_OK, trailer: null }, preselectedDriverId: "d1" });
     expect(c.truck).toBeNull();
   });
 });
@@ -87,5 +91,75 @@ describe("AssignDialog (OPS-1)", () => {
     expect(screen.getByText("Truck 1043: On hold")).toHaveClass("text-warn");
     expect(screen.getByText("Trailer 27733: In repair: Door seal torn")).toBeInTheDocument();
     expect((document.querySelector('input[name="truck_id"]') as HTMLInputElement).value).toBe("t3");
+  });
+});
+
+describe("AssignDialog, team loads (Task 2)", () => {
+  it("shows a Co-driver field that posts the load's co-driver", () => {
+    render(
+      <RoomScope roomId={ROOM_ID}>
+        <AssignDialog {...PROPS} current={{ driver: { value: "d1", label: "Angela Ruiz" }, coDriver: { value: "d2", label: "Curtis Pell" }, truck: T_OK, trailer: null }} />
+      </RoomScope>,
+    );
+    expect(screen.getByRole("combobox", { name: "Co-driver" })).toBeInTheDocument();
+    expect((document.querySelector('input[name="co_driver_id"]') as HTMLInputElement).value).toBe("d2");
+  });
+});
+
+describe("AssignDialog, team trucks (Task 5)", () => {
+  /** Curtis Pell drives t2 as a team with Angela Ruiz in the co seat. */
+  const team: AssignDialogProps = { ...PROPS, drivers: PROPS.drivers.map((d) => (d.option.value === "d2" ? { ...d, co_driver_id: "d1" } : d)) };
+  const posted = () => (document.querySelector('input[name="co_driver_id"]') as HTMLInputElement).value;
+
+  it("picking a team truck's driver fills the empty co-driver from the truck", () => {
+    render(
+      <RoomScope roomId={ROOM_ID}>
+        <AssignDialog {...team} />
+      </RoomScope>,
+    );
+    fireEvent.change(screen.getByRole("combobox", { name: "Driver" }), { target: { value: "curtis" } });
+    fireEvent.click(screen.getByRole("option", { name: /Curtis Pell/ }));
+    expect(posted()).toBe("d1");
+  });
+
+  it("a preselected team driver starts with the truck's co-driver", () => {
+    render(
+      <RoomScope roomId={ROOM_ID}>
+        <AssignDialog {...team} preselectedDriverId="d2" />
+      </RoomScope>,
+    );
+    expect(posted()).toBe("d1");
+  });
+
+  // Final review, finding 1: the load's co-driver came with the old driver's truck, so a new
+  // driver brings their own (as the load form's withDriver does); keeping it paid the old team mate.
+  it("the load's co-driver follows a new driver: the team truck's co seat, or none for a solo driver", () => {
+    const ivy = { value: "d3", label: "Ivy Long" };
+    const props = { ...team, current: { ...PROPS.current, coDriver: ivy }, coDrivers: [...PROPS.coDrivers, ivy] };
+    render(
+      <RoomScope roomId={ROOM_ID}>
+        <AssignDialog {...props} />
+      </RoomScope>,
+    );
+    fireEvent.change(screen.getByRole("combobox", { name: "Driver" }), { target: { value: "curtis" } });
+    fireEvent.click(screen.getByRole("option", { name: /Curtis Pell/ }));
+    expect(posted()).toBe("d1");
+    fireEvent.change(screen.getByRole("combobox", { name: "Driver" }), { target: { value: "angela" } });
+    fireEvent.click(screen.getByRole("option", { name: /Angela Ruiz/ }));
+    expect(posted()).toBe("");
+  });
+
+  it("a co-driver picked by hand is kept when the driver changes", () => {
+    const ivy = { value: "d3", label: "Ivy Long" };
+    render(
+      <RoomScope roomId={ROOM_ID}>
+        <AssignDialog {...team} coDrivers={[...PROPS.coDrivers, ivy]} />
+      </RoomScope>,
+    );
+    fireEvent.change(screen.getByRole("combobox", { name: "Co-driver" }), { target: { value: "ivy" } });
+    fireEvent.click(screen.getByRole("option", { name: /Ivy Long/ }));
+    fireEvent.change(screen.getByRole("combobox", { name: "Driver" }), { target: { value: "curtis" } });
+    fireEvent.click(screen.getByRole("option", { name: /Curtis Pell/ }));
+    expect(posted()).toBe("d3");
   });
 });

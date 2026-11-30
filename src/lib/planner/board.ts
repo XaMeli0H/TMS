@@ -2,10 +2,11 @@
 // bars, the loads without a driver on the side, and the header's counts.
 // Built from the two planner views (migration 0014); the clock and the zones
 // are parameters. Pure.
-import { formatWindow, todayIn } from "@/lib/format/datetime";
+import { formatDayTime, formatWindow, todayIn } from "@/lib/format/datetime";
 import { driverRefusal, expiredDriverPapers } from "@/lib/loads/assign-rules";
 import { LOAD_STATUSES } from "@/lib/loads/model";
-import type { LoadStatus, PlannerDriverRow, PlannerLoadRow } from "@/types/database";
+import { equipmentTypeText } from "@/lib/trailers/model";
+import type { LoadStatus, PlannerDriverDetails, PlannerDriverRow, PlannerLoadRow } from "@/types/database";
 import { barFace, type BarFace } from "./bar-face";
 import { packLanes } from "./lanes";
 import { inWeek, placeOnWeek, tripSpan, type Span } from "./span";
@@ -66,6 +67,13 @@ export interface PlannerRow {
    * offers no "Assign here" on such a row.
    */
   assignBlocked: string | null;
+  /** Dispatchers Task 7 (0042): the other seat of the truck, the trailer and its type, the dispatcher. */
+  coDriverName: string | null;
+  trailerUnit: string | null;
+  equipment: string | null;
+  dispatcherName: string | null;
+  /** "Available Dallas, TX · Thu 12/3 14:00"; "Available now · Tulsa, OK" when that time has come; null without the details. */
+  available: string | null;
 }
 
 export interface UnassignedLoad {
@@ -125,7 +133,16 @@ function spanText(span: Span, tz: string, now: Date): string {
  * whose span is on the week or that have no dates, by first pickup (undated
  * last), then number.
  */
-export function buildBoard(i: { drivers: readonly PlannerDriverRow[]; loads: readonly PlannerLoadRow[]; boundaries: readonly number[]; tz: string; now: Date }): PlannerBoard {
+/** The row's next availability (planner_driver_list, spec §5): where, and when unless it is now or past. */
+function availableText(d: Partial<PlannerDriverDetails>, tz: string, now: Date): string | null {
+  if (!d.next_available_at) return null;
+  const where = d.next_available_city || d.next_available_state ? place(d.next_available_city ?? null, d.next_available_state ?? null) : null;
+  if (Date.parse(d.next_available_at) <= now.getTime()) return where ? `Available now · ${where}` : "Available now";
+  const when = formatDayTime(d.next_available_at, tz, now);
+  return where ? `Available ${where} · ${when}` : `Available ${when}`;
+}
+
+export function buildBoard(i: { drivers: readonly (PlannerDriverRow & Partial<PlannerDriverDetails>)[]; loads: readonly PlannerLoadRow[]; boundaries: readonly number[]; tz: string; now: Date }): PlannerBoard {
   const { boundaries, tz, now } = i;
   const bars = new Map<string, Omit<PlannerBar, "lane">[]>();
   const chips = new Map<string, PlannerChip[]>();
@@ -140,18 +157,21 @@ export function buildBoard(i: { drivers: readonly PlannerDriverRow[]; loads: rea
       continue;
     }
     if (!BOARD_STATUSES.includes(load.status)) continue;
+    // Dispatchers Task 7: a team load is on both drivers' rows.
+    const crew = load.co_driver_id && load.co_driver_id !== load.driver_id ? [load.driver_id, load.co_driver_id] : [load.driver_id];
     if (span === null) {
-      const list = chips.get(load.driver_id) ?? [];
-      list.push({ loadId: load.id, loadNumber: load.load_number, label: `${load.load_number}, ${route}, no dates, ${st.label}` });
-      chips.set(load.driver_id, list);
+      for (const id of crew) {
+        const list = chips.get(id) ?? [];
+        list.push({ loadId: load.id, loadNumber: load.load_number, label: `${load.load_number}, ${route}, no dates, ${st.label}` });
+        chips.set(id, list);
+      }
       continue;
     }
     const at = placeOnWeek(span, boundaries);
     if (!at) continue;
     const dates = spanText(span, tz, now);
     const beyond = [at.before ? "continues from the week before" : null, at.after ? "continues into the next week" : null].filter(Boolean);
-    const list = bars.get(load.driver_id) ?? [];
-    list.push({
+    const bar = {
       loadId: load.id,
       loadNumber: load.load_number,
       status: load.status,
@@ -165,8 +185,8 @@ export function buildBoard(i: { drivers: readonly PlannerDriverRow[]; loads: rea
       start: span.start,
       end: span.end,
       ...at,
-    });
-    bars.set(load.driver_id, list);
+    };
+    for (const id of crew) bars.set(id, [...(bars.get(id) ?? []), bar]);
   }
 
   const today = todayIn(tz, now);
@@ -189,6 +209,12 @@ export function buildBoard(i: { drivers: readonly PlannerDriverRow[]; loads: rea
         undated,
         free: packed.items.length === 0 && undated.length === 0,
         assignBlocked: refusal ? `Can't assign: ${refusal.reason}` : null,
+        coDriverName: d.co_seat_driver_name ?? null,
+        trailerUnit: d.trailer_unit ?? null,
+        // A room's own type ("custom", 0032) has no label in the view: the trailer unit alone.
+        equipment: d.equipment_type && d.equipment_type !== "custom" ? equipmentTypeText(d.equipment_type) : null,
+        dispatcherName: d.dispatcher_name ?? null,
+        available: availableText(d, tz, now),
       };
     });
 

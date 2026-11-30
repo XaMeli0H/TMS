@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { parseGridState } from "@/lib/grid/url-state";
 import type { GridSchema } from "@/lib/grid/types";
 import { DataGrid } from "./data-grid";
@@ -117,5 +117,53 @@ describe("DataGrid card rows", () => {
     expect(city.querySelector(".max-md\\:hidden")).toHaveTextContent("Chicago");
     expect(city.querySelector(".max-md\\:inline")).toHaveTextContent("in Chicago");
     expect(cells.at(-1)).toHaveAttribute("data-phone", "hidden");
+  });
+});
+
+// Dispatchers Task 6: row selection for bulk actions (a client island inside the server grid).
+describe("DataGrid selection", () => {
+  const schema: GridSchema = { sortable: [], filters: [] };
+  const draw = (onSelectionChange: (ids: string[]) => void) =>
+    render(
+      <DataGrid
+        tableKey="t"
+        pathname="/x"
+        searchParams={{}}
+        schema={schema}
+        state={parseGridState({}, schema)}
+        columns={[{ key: "name", header: "Name", cell: (r: { id: string; name: string }) => r.name }]}
+        rows={[
+          { id: "a", name: "Alpha" },
+          { id: "b", name: "Bravo" },
+        ]}
+        total={2}
+        prefs={null}
+        empty={null}
+        selection={{ label: (r: { id: string; name: string }) => r.name, bar: <span>Bar</span>, onSelectionChange }}
+      />,
+    );
+
+  it("calls onSelectionChange with the checked ids", () => {
+    const spy = vi.fn();
+    draw(spy);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Bravo" }));
+    expect(spy).toHaveBeenLastCalledWith(["b"]);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all on this page" }));
+    expect(spy).toHaveBeenLastCalledWith(["a", "b"]);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all on this page" }));
+    expect(spy).toHaveBeenLastCalledWith([]);
+  });
+
+  it("shows the bar only while something is checked", () => {
+    draw(vi.fn());
+    expect(screen.queryByText("Bar")).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Alpha" }));
+    expect(screen.getByText("Bar")).toBeInTheDocument();
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+  });
+
+  it("draws no checkboxes without selection", () => {
+    render(<DataGrid tableKey="t" pathname="/x" searchParams={{}} schema={schema} state={parseGridState({}, schema)} columns={[{ key: "name", header: "Name", cell: (r: { id: string }) => r.id }]} rows={[{ id: "a" }]} total={1} prefs={null} empty={null} />);
+    expect(screen.queryByRole("checkbox", { name: /^Select/ })).toBeNull();
   });
 });
