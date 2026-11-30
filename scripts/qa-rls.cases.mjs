@@ -9240,6 +9240,16 @@ async function plannerViewsCase(ctx) {
       // The gate is the view's own: the base tables stay closed to a dispatch-only member.
       await setMemberAAccess(ctx, { dispatch: "view" });
       rows(await u.memberA.db.from("drivers").select("id").eq("organization_id", A).in("id", driverIds), 0);
+      // Security review (0042): the next availability comes from the loads, so a dispatch-only member gets none,
+      // and dispatcher_summary (load counts) needs loads too; with loads the board shows the delivery's city.
+      const next = async () => loadMust(await u.memberA.db.from(DV).select("next_available_city, next_available_state, next_available_at").eq("organization_id", A).eq("driver_id", d1), "next")[0];
+      const hidden = await next();
+      if (!hidden || hidden.next_available_city !== null || hidden.next_available_state !== null || hidden.next_available_at !== null) throw new Error(`dispatch only: ${JSON.stringify(hidden)}`);
+      denied(await u.memberA.db.rpc("dispatcher_summary", { p_org: A }));
+      await setMemberAAccess(ctx, { dispatch: "view", loads: "view" });
+      const shown = await next();
+      if (!shown || shown.next_available_city !== "Columbus" || shown.next_available_state !== "OH" || !shown.next_available_at) throw new Error(`dispatch and loads: ${JSON.stringify(shown)}`);
+      ok(await u.memberA.db.rpc("dispatcher_summary", { p_org: A }));
     });
     await check("a deactivated dispatch and loads member reads 0", async () => {
       await setMemberAAccess(ctx, { dispatch: "view", loads: "view" });

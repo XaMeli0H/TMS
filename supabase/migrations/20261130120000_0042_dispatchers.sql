@@ -1933,9 +1933,11 @@ select
   tw.trailer_id,
   tr.unit_number as trailer_unit,
   tr.equipment_type,
-  case when nx.load_id is not null then nx.city else d.home_city end as next_available_city,
-  case when nx.load_id is not null then nx.state else d.home_state end as next_available_state,
-  case when nx.load_id is not null then nx.at else pg_catalog.now() end as next_available_at
+  -- The next availability comes from the loads: none without the loads right (security review),
+  -- as planner_load_list needs dispatch and loads.
+  case when not lv.ok then null when nx.load_id is not null then nx.city else d.home_city end as next_available_city,
+  case when not lv.ok then null when nx.load_id is not null then nx.state else d.home_state end as next_available_state,
+  case when not lv.ok then null when nx.load_id is not null then nx.at else pg_catalog.now() end as next_available_at
 from public.drivers d
 left join public.equipment_assignments a
   on a.organization_id = d.organization_id and a.driver_id = d.id
@@ -1954,6 +1956,9 @@ left join lateral (
 ) tw on true
 left join public.trailers tr
   on tr.organization_id = d.organization_id and tr.id = tw.trailer_id
+cross join lateral (
+  select d.organization_id in (select public.module_org_ids('loads')) as ok
+) lv
 left join lateral (
   select l.id as load_id, pl.city, pl.state, coalesce(st.appointment_end, st.appointment_start) as at
     from public.loads l
@@ -1964,7 +1969,7 @@ left join lateral (
        limit 1
     ) st on true
     join public.places pl on pl.organization_id = l.organization_id and pl.id = st.place_id
-   where l.organization_id = d.organization_id and (l.driver_id = d.id or l.co_driver_id = d.id)
+   where lv.ok and l.organization_id = d.organization_id and (l.driver_id = d.id or l.co_driver_id = d.id)
      and l.archived_at is null and l.status not in ('delivered', 'cancelled')
    order by coalesce(st.appointment_end, st.appointment_start) desc, l.id desc
    limit 1
@@ -1988,7 +1993,9 @@ declare
   v_tz text;
   v_mon date;
 begin
-  if p_org is null or not (p_org in (select public.module_org_ids('dispatch'))) then
+  -- Load counts: dispatch and loads, as planner_load_list (security review).
+  if p_org is null or not (p_org in (select public.module_org_ids('dispatch')))
+     or not (p_org in (select public.module_org_ids('loads'))) then
     raise exception 'forbidden' using errcode = '42501';
   end if;
   select o.timezone into v_tz from public.organizations o where o.id = p_org;
