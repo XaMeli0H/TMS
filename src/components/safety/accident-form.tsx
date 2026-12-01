@@ -4,6 +4,7 @@ import { EntityForm, formHelpers } from "@/components/masterdata/entity-form";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { DateTimeField } from "@/components/ui/date-time-field";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { saveAccident } from "@/lib/actions/safety";
@@ -66,7 +67,7 @@ export function AccidentForm({
         return (
           <>
             <Field label={`${ACCIDENT_FIELDS.occurred_at.label} (${zone})`} name="occurred_at" error={f.error("occurred_at")}>
-              <Input type="datetime-local" name="occurred_at" defaultValue={f.value("occurred_at")} max={maxLocal} required />
+              <DateTimeField name="occurred_at" defaultValue={f.value("occurred_at")} max={maxLocal} required />
             </Field>
             {select("driver_id", drivers)}
             {select("truck_id", trucks)}

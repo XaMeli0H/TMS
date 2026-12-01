@@ -12,6 +12,7 @@ import { choiceOf, pickerEntries, type FleetPickOption } from "@/lib/fleet/optio
 import { MAC_INPUT_MAX, truckFormSchema, VIN_INPUT_MAX } from "@/lib/trucks/form";
 import { OWNERSHIP_OPTIONS, TRUCK_FIELDS, TRUCK_STATUSES } from "@/lib/trucks/model";
 import type { TruckListRow } from "@/types/database";
+import { DateField } from "@/components/ui/date-field";
 
 /**
  * Create (`row` null) or edit a truck. Fields in spec order; the server validates (parseTruckForm).
@@ -80,7 +81,7 @@ export function TruckForm({ row, closeHref, maxYear, ownership }: { row: TruckLi
             )}
             {field("vendor", <Input name="vendor" defaultValue={f.value("vendor")} maxLength={100} />)}
             {field("odometer_mi", <Input name="odometer_mi" defaultValue={f.value("odometer_mi")} inputMode="decimal" />, "Miles.")}
-            {field("annual_inspection_expires_on", <Input type="date" name="annual_inspection_expires_on" defaultValue={f.value("annual_inspection_expires_on")} />)}
+            {field("annual_inspection_expires_on", <DateField name="annual_inspection_expires_on" defaultValue={f.value("annual_inspection_expires_on")} />)}
             <RegistrationField
               label={TRUCK_FIELDS.registration_expires_on.label}
               date={f.value("registration_expires_on")}

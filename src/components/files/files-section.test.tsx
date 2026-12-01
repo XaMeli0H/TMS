@@ -71,7 +71,7 @@ describe("FilesSection", () => {
     await show({ files: [row({ id: "a", original_name: "new.pdf", kind: "insurance" }), row({ id: "b", original_name: "old.pdf" })] });
     const items = screen.getAllByRole("listitem");
     expect(items.map((i) => i.textContent)).toEqual([expect.stringContaining("Insurance · new.pdf"), expect.stringContaining("Registration · old.pdf")]);
-    expect(items[1].textContent).toContain("Dana Whitfield · Sat 11/14 15:54 · 1.4 MB");
+    expect(items[1].textContent).toContain("Dana Whitfield · Sat 11/14 3:54 PM · 1.4 MB");
     const view = within(items[0]).getByRole("link", { name: "View new.pdf" });
     expect(view.getAttribute("href")).toBe("/files/a");
     expect(view.getAttribute("target")).toBe("_blank");

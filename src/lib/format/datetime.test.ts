@@ -36,88 +36,88 @@ const NOW = new Date("2026-11-14T18:00:00Z");
 
 describe("formatDayTime", () => {
   it("weekday, month/day and 24-hour time in the zone", () => {
-    expect(formatDayTime("2026-11-16T13:00:00Z", "America/Chicago", NOW)).toBe("Mon 11/16 07:00");
-    expect(formatDayTime("2026-11-17T05:30:00Z", "America/Chicago", NOW)).toBe("Mon 11/16 23:30");
-    expect(formatDayTime("2026-11-16T06:00:00Z", "America/Chicago", NOW)).toBe("Mon 11/16 00:00");
+    expect(formatDayTime("2026-11-16T13:00:00Z", "America/Chicago", NOW)).toBe("Mon 11/16 7:00 AM");
+    expect(formatDayTime("2026-11-17T05:30:00Z", "America/Chicago", NOW)).toBe("Mon 11/16 11:30 PM");
+    expect(formatDayTime("2026-11-16T06:00:00Z", "America/Chicago", NOW)).toBe("Mon 11/16 12:00 AM");
   });
 
   it("two Tuesdays a month apart read differently (the old format printed both as \"Tue 09:00\")", () => {
-    expect(formatDayTime("2026-10-20T14:00:00Z", "America/Chicago", NOW)).toBe("Tue 10/20 09:00");
-    expect(formatDayTime("2026-11-17T15:00:00Z", "America/Chicago", NOW)).toBe("Tue 11/17 09:00");
+    expect(formatDayTime("2026-10-20T14:00:00Z", "America/Chicago", NOW)).toBe("Tue 10/20 9:00 AM");
+    expect(formatDayTime("2026-11-17T15:00:00Z", "America/Chicago", NOW)).toBe("Tue 11/17 9:00 AM");
   });
 
   it("the year is added when it is not the current year in that zone", () => {
-    expect(formatDayTime("2025-11-18T15:00:00Z", "America/Chicago", NOW)).toBe("Tue 11/18/25 09:00");
-    expect(formatDayTime("2027-01-05T15:00:00Z", "America/Chicago", NOW)).toBe("Tue 1/5/27 09:00");
+    expect(formatDayTime("2025-11-18T15:00:00Z", "America/Chicago", NOW)).toBe("Tue 11/18/25 9:00 AM");
+    expect(formatDayTime("2027-01-05T15:00:00Z", "America/Chicago", NOW)).toBe("Tue 1/5/27 9:00 AM");
   });
 
   it("year boundary west of UTC: the zone's year decides, for the time and for now", () => {
     // 03:00 UTC on 1 January 2027 is 21:00 on 31 December 2026 in Chicago.
     const newYearsEveLocal = "2027-01-01T03:00:00Z";
     // Now = 20:00 on 31 December in Chicago (already 2027 in UTC at 02:00Z the next day).
-    expect(formatDayTime(newYearsEveLocal, "America/Chicago", new Date("2027-01-01T02:00:00Z"))).toBe("Thu 12/31 21:00");
+    expect(formatDayTime(newYearsEveLocal, "America/Chicago", new Date("2027-01-01T02:00:00Z"))).toBe("Thu 12/31 9:00 PM");
     // Now = 01:00 on 1 January 2027 in Chicago: the evening before is last year.
-    expect(formatDayTime(newYearsEveLocal, "America/Chicago", new Date("2027-01-01T07:00:00Z"))).toBe("Thu 12/31/26 21:00");
+    expect(formatDayTime(newYearsEveLocal, "America/Chicago", new Date("2027-01-01T07:00:00Z"))).toBe("Thu 12/31/26 9:00 PM");
     // The same instant in New York is already 2027 there.
-    expect(formatDayTime(newYearsEveLocal, "America/New_York", new Date("2027-01-01T07:00:00Z"))).toBe("Thu 12/31/26 22:00");
-    expect(formatDayTime("2027-01-01T05:30:00Z", "America/New_York", new Date("2027-01-01T07:00:00Z"))).toBe("Fri 1/1 00:30");
+    expect(formatDayTime(newYearsEveLocal, "America/New_York", new Date("2027-01-01T07:00:00Z"))).toBe("Thu 12/31/26 10:00 PM");
+    expect(formatDayTime("2027-01-01T05:30:00Z", "America/New_York", new Date("2027-01-01T07:00:00Z"))).toBe("Fri 1/1 12:30 AM");
   });
 
   it("daylight-saving nights: the repeated hour and the skipped hour", () => {
     // Fall back, 1 November 2026 in Chicago: 01:30 happens twice (CDT, then CST).
-    expect(formatDayTime("2026-11-01T06:30:00Z", "America/Chicago", NOW)).toBe("Sun 11/1 01:30");
-    expect(formatDayTime("2026-11-01T07:30:00Z", "America/Chicago", NOW)).toBe("Sun 11/1 01:30");
+    expect(formatDayTime("2026-11-01T06:30:00Z", "America/Chicago", NOW)).toBe("Sun 11/1 1:30 AM");
+    expect(formatDayTime("2026-11-01T07:30:00Z", "America/Chicago", NOW)).toBe("Sun 11/1 1:30 AM");
     // Spring forward, 14 March 2027: 01:59 CST is followed by 03:00 CDT.
     const spring = new Date("2027-03-01T12:00:00Z");
-    expect(formatDayTime("2027-03-14T07:59:00Z", "America/Chicago", spring)).toBe("Sun 3/14 01:59");
-    expect(formatDayTime("2027-03-14T08:00:00Z", "America/Chicago", spring)).toBe("Sun 3/14 03:00");
+    expect(formatDayTime("2027-03-14T07:59:00Z", "America/Chicago", spring)).toBe("Sun 3/14 1:59 AM");
+    expect(formatDayTime("2027-03-14T08:00:00Z", "America/Chicago", spring)).toBe("Sun 3/14 3:00 AM");
     // Arizona keeps standard time all year.
-    expect(formatDayTime("2027-03-14T08:00:00Z", "America/Phoenix", spring)).toBe("Sun 3/14 01:00");
+    expect(formatDayTime("2027-03-14T08:00:00Z", "America/Phoenix", spring)).toBe("Sun 3/14 1:00 AM");
   });
 });
 
 describe("formatTime", () => {
   it("24-hour time in the zone", () => {
-    expect(formatTime("2026-11-16T13:00:00Z", "America/Chicago")).toBe("07:00");
-    expect(formatTime("2026-11-16T13:00:00Z", "America/Los_Angeles")).toBe("05:00");
+    expect(formatTime("2026-11-16T13:00:00Z", "America/Chicago")).toBe("7:00 AM");
+    expect(formatTime("2026-11-16T13:00:00Z", "America/Los_Angeles")).toBe("5:00 AM");
   });
 });
 
 describe("formatWindow", () => {
   it("contract value: same day", () => {
-    expect(formatWindow("2026-11-16T13:00:00Z", "2026-11-16T20:00:00Z", "America/Los_Angeles", NOW)).toBe("Mon 11/16 05:00–12:00");
+    expect(formatWindow("2026-11-16T13:00:00Z", "2026-11-16T20:00:00Z", "America/Los_Angeles", NOW)).toBe("Mon 11/16 5:00 AM–12:00 PM");
   });
 
   it("crosses midnight in the zone", () => {
-    expect(formatWindow("2026-11-17T04:00:00Z", "2026-11-17T08:00:00Z", "America/Chicago", NOW)).toBe("Mon 11/16 22:00 – Tue 11/17 02:00");
+    expect(formatWindow("2026-11-17T04:00:00Z", "2026-11-17T08:00:00Z", "America/Chicago", NOW)).toBe("Mon 11/16 10:00 PM – Tue 11/17 2:00 AM");
   });
 
   it("no end: just the start", () => {
-    expect(formatWindow("2026-11-16T13:00:00Z", null, "America/Chicago", NOW)).toBe("Mon 11/16 07:00");
+    expect(formatWindow("2026-11-16T13:00:00Z", null, "America/Chicago", NOW)).toBe("Mon 11/16 7:00 AM");
   });
 
   it("each end carries its own year when it is not this year", () => {
     const now = new Date("2026-12-31T18:00:00Z");
-    expect(formatWindow("2027-01-01T04:00:00Z", "2027-01-01T08:00:00Z", "America/Chicago", now)).toBe("Thu 12/31 22:00 – Fri 1/1/27 02:00");
-    expect(formatWindow("2025-06-02T13:00:00Z", "2025-06-02T20:00:00Z", "America/Chicago", now)).toBe("Mon 6/2/25 08:00–15:00");
+    expect(formatWindow("2027-01-01T04:00:00Z", "2027-01-01T08:00:00Z", "America/Chicago", now)).toBe("Thu 12/31 10:00 PM – Fri 1/1/27 2:00 AM");
+    expect(formatWindow("2025-06-02T13:00:00Z", "2025-06-02T20:00:00Z", "America/Chicago", now)).toBe("Mon 6/2/25 8:00 AM–3:00 PM");
   });
 });
 
 describe("zone labels (exploratory fix A2-1)", () => {
   it("formatDayTime with { zone: true } adds the zone's short name at that instant, after the time", () => {
     // Winter and summer in one zone: standard and daylight names.
-    expect(formatDayTime("2026-11-14T23:54:00Z", "America/Los_Angeles", NOW, { zone: true })).toBe("Sat 11/14 15:54 PST");
-    expect(formatDayTime("2026-07-14T22:54:00Z", "America/Los_Angeles", NOW, { zone: true })).toBe("Tue 7/14 15:54 PDT");
-    expect(formatDayTime("2026-11-14T23:54:00Z", "America/New_York", NOW, { zone: true })).toBe("Sat 11/14 18:54 EST");
-    expect(formatDayTime("2026-07-14T22:54:00Z", "America/New_York", NOW, { zone: true })).toBe("Tue 7/14 18:54 EDT");
+    expect(formatDayTime("2026-11-14T23:54:00Z", "America/Los_Angeles", NOW, { zone: true })).toBe("Sat 11/14 3:54 PM PST");
+    expect(formatDayTime("2026-07-14T22:54:00Z", "America/Los_Angeles", NOW, { zone: true })).toBe("Tue 7/14 3:54 PM PDT");
+    expect(formatDayTime("2026-11-14T23:54:00Z", "America/New_York", NOW, { zone: true })).toBe("Sat 11/14 6:54 PM EST");
+    expect(formatDayTime("2026-07-14T22:54:00Z", "America/New_York", NOW, { zone: true })).toBe("Tue 7/14 6:54 PM EDT");
     // Arizona has no daylight time: MST in summer too.
-    expect(formatDayTime("2026-07-14T22:54:00Z", "America/Phoenix", NOW, { zone: true })).toBe("Tue 7/14 15:54 MST");
-    expect(formatDayTime("2026-11-14T22:54:00Z", "America/Phoenix", NOW, { zone: true })).toBe("Sat 11/14 15:54 MST");
+    expect(formatDayTime("2026-07-14T22:54:00Z", "America/Phoenix", NOW, { zone: true })).toBe("Tue 7/14 3:54 PM MST");
+    expect(formatDayTime("2026-11-14T22:54:00Z", "America/Phoenix", NOW, { zone: true })).toBe("Sat 11/14 3:54 PM MST");
     // The two-digit-year form keeps the label last.
-    expect(formatDayTime("2025-11-18T15:00:00Z", "America/Chicago", NOW, { zone: true })).toBe("Tue 11/18/25 09:00 CST");
-    // The two 01:30s of the fall-back night now read differently.
-    expect(formatDayTime("2026-11-01T06:30:00Z", "America/Chicago", NOW, { zone: true })).toBe("Sun 11/1 01:30 CDT");
-    expect(formatDayTime("2026-11-01T07:30:00Z", "America/Chicago", NOW, { zone: true })).toBe("Sun 11/1 01:30 CST");
+    expect(formatDayTime("2025-11-18T15:00:00Z", "America/Chicago", NOW, { zone: true })).toBe("Tue 11/18/25 9:00 AM CST");
+    // The two 1:30 AMs of the fall-back night now read differently.
+    expect(formatDayTime("2026-11-01T06:30:00Z", "America/Chicago", NOW, { zone: true })).toBe("Sun 11/1 1:30 AM CDT");
+    expect(formatDayTime("2026-11-01T07:30:00Z", "America/Chicago", NOW, { zone: true })).toBe("Sun 11/1 1:30 AM CST");
   });
 
   it("sameClock: the same short name and offset at that instant (A2-5)", () => {
@@ -130,21 +130,21 @@ describe("zone labels (exploratory fix A2-1)", () => {
   });
 
   it("without the option nothing changes", () => {
-    expect(formatDayTime("2026-11-14T23:54:00Z", "America/Los_Angeles", NOW)).toBe("Sat 11/14 15:54");
-    expect(formatDayTime("2026-11-14T23:54:00Z", "America/Los_Angeles", NOW, { zone: false })).toBe("Sat 11/14 15:54");
+    expect(formatDayTime("2026-11-14T23:54:00Z", "America/Los_Angeles", NOW)).toBe("Sat 11/14 3:54 PM");
+    expect(formatDayTime("2026-11-14T23:54:00Z", "America/Los_Angeles", NOW, { zone: false })).toBe("Sat 11/14 3:54 PM");
   });
 
   it("formatTime takes the same option", () => {
-    expect(formatTime("2026-11-16T13:00:00Z", "America/Chicago", { zone: true })).toBe("07:00 CST");
+    expect(formatTime("2026-11-16T13:00:00Z", "America/Chicago", { zone: true })).toBe("7:00 AM CST");
   });
 
   it("formatWindow: one label after a same-day range, one per end across days, both when the name changes within the day", () => {
-    expect(formatWindow("2026-11-16T13:00:00Z", "2026-11-16T20:00:00Z", "America/Los_Angeles", NOW, { zone: true })).toBe("Mon 11/16 05:00–12:00 PST");
-    expect(formatWindow("2026-11-17T04:00:00Z", "2026-11-17T08:00:00Z", "America/Chicago", NOW, { zone: true })).toBe("Mon 11/16 22:00 CST – Tue 11/17 02:00 CST");
-    expect(formatWindow("2026-11-16T13:00:00Z", null, "America/Chicago", NOW, { zone: true })).toBe("Mon 11/16 07:00 CST");
-    // Fall back inside the window: 00:30 CDT to 03:00 CST.
-    expect(formatWindow("2026-11-01T05:30:00Z", "2026-11-01T09:00:00Z", "America/Chicago", NOW, { zone: true })).toBe("Sun 11/1 00:30 CDT–03:00 CST");
-    expect(formatWindow("2026-11-16T13:00:00Z", "2026-11-16T20:00:00Z", "America/Los_Angeles", NOW)).toBe("Mon 11/16 05:00–12:00");
+    expect(formatWindow("2026-11-16T13:00:00Z", "2026-11-16T20:00:00Z", "America/Los_Angeles", NOW, { zone: true })).toBe("Mon 11/16 5:00 AM–12:00 PM PST");
+    expect(formatWindow("2026-11-17T04:00:00Z", "2026-11-17T08:00:00Z", "America/Chicago", NOW, { zone: true })).toBe("Mon 11/16 10:00 PM CST – Tue 11/17 2:00 AM CST");
+    expect(formatWindow("2026-11-16T13:00:00Z", null, "America/Chicago", NOW, { zone: true })).toBe("Mon 11/16 7:00 AM CST");
+    // Fall back inside the window: 12:30 AM CDT to 3:00 AM CST.
+    expect(formatWindow("2026-11-01T05:30:00Z", "2026-11-01T09:00:00Z", "America/Chicago", NOW, { zone: true })).toBe("Sun 11/1 12:30 AM CDT–3:00 AM CST");
+    expect(formatWindow("2026-11-16T13:00:00Z", "2026-11-16T20:00:00Z", "America/Los_Angeles", NOW)).toBe("Mon 11/16 5:00 AM–12:00 PM");
   });
 });
 
@@ -236,8 +236,8 @@ describe("formatDate", () => {
 
 describe("formatDateTime", () => {
   it("is the one day-and-time format (kept as a name for its callers)", () => {
-    expect(formatDateTime("2026-11-14T03:30:00Z", "America/Chicago", NOW)).toBe("Fri 11/13 21:30");
-    expect(formatDateTime("2025-11-14T03:30:00Z", "America/Chicago", NOW)).toBe("Thu 11/13/25 21:30");
+    expect(formatDateTime("2026-11-14T03:30:00Z", "America/Chicago", NOW)).toBe("Fri 11/13 9:30 PM");
+    expect(formatDateTime("2025-11-14T03:30:00Z", "America/Chicago", NOW)).toBe("Thu 11/13/25 9:30 PM");
   });
 });
 
@@ -252,7 +252,7 @@ describe("zonedTimeToUtc and utcToZonedLocal", () => {
     expect(zonedTimeToUtc("2027-03-14T02:30", "America/Chicago")).toBeNull(); // clocks skip 02:00–03:00
     expect(zonedTimeToUtc("2026-02-30T07:00", "America/Chicago")).toBeNull();
     expect(utcToZonedLocal("2026-11-01T07:30:00Z", "America/Chicago")).toBe("2026-11-01T01:30");
-    expect(formatWindow("2026-11-01T05:00:00Z", "2026-11-01T10:00:00Z", "America/Chicago", NOW)).toBe("Sun 11/1 00:00–04:00");
+    expect(formatWindow("2026-11-01T05:00:00Z", "2026-11-01T10:00:00Z", "America/Chicago", NOW)).toBe("Sun 11/1 12:00 AM–4:00 AM");
   });
 
   it("fall back: both 01:30s read back as 01:30; the local time names the earlier one", () => {

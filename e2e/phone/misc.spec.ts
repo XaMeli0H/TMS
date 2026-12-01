@@ -7,7 +7,7 @@
 // at the end), an invited member, and a room with one module switched off.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { todayIn } from "../../src/lib/format/datetime";
-import { menuItemsFor, signIn, standingOf, unique, uniqueEmail, type Who } from "../helpers";
+import { fillDateTime, menuItemsFor, signIn, standingOf, unique, uniqueEmail, type Who } from "../helpers";
 
 const TZ = "America/Chicago";
 const rows = (page: Page) => page.locator("tr[data-row]");
@@ -96,7 +96,7 @@ test("phone: an accident is recorded and closed with its note", async ({ page })
   await expectNoSidewaysScroll(page, "/safety/accidents");
   await page.getByRole("link", { name: "New accident" }).click();
   const sheet = page.getByRole("dialog", { name: "New accident" });
-  await sheet.getByLabel("Date and time (Central time)").fill(`${yesterday}T08:15`);
+  await fillDateTime(sheet.getByLabel("Date and time (Central time)"), `${yesterday}T08:15`);
   await sheet.getByLabel("Driver", { exact: true }).selectOption({ label: "Kevin Brandt · D-106" });
   await sheet.getByLabel("City", { exact: true }).fill("Joliet");
   await sheet.getByLabel("State", { exact: true }).selectOption("IL");

@@ -8,6 +8,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: 
 import { advanceLoad } from "@/lib/actions/loads";
 import { LoadHistory } from "./load-history";
 import { NextStepButton } from "./next-step-button";
+import { dateTimeValue, setDateTime } from "@/components/ui/date-time-field.testing";
 
 const ROOM = "11111111-1111-4111-8111-111111111111";
 const LOAD = "55555555-5555-4555-8555-555555555555";
@@ -46,15 +47,15 @@ describe("decision 12: the one-click step asks when it is too fast for the leg",
     });
     const dialog = screen.getByRole("dialog", { name: "Confirm the time" });
     expect(dialog).toHaveTextContent("This is 12 min after the departure from Prairie Foods DC for a 380-mile leg. Use the real time?");
-    expect((screen.getByLabelText(/^Time \(/) as HTMLInputElement).value).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+    expect(dateTimeValue(screen.getByLabelText(/^Time \(/))).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
     // No refusal under the button: it is a question.
     expect(screen.queryByRole("alert")).toBeNull();
-    fireEvent.change(screen.getByLabelText(/^Time \(/), { target: { value: "2026-11-16T09:30" } });
+    setDateTime(screen.getByLabelText(/^Time \(/), "2026-11-16T09:30");
     await click("Save with this time");
     expect(posted[1]).toMatchObject({ confirm_time: "1", at_local: "2026-11-16T09:30", at_tz: "America/Denver", id: LOAD });
     // A refusal of the confirmed time stays in the question, with the typed time.
     expect(screen.getByRole("dialog", { name: "Confirm the time" })).toHaveTextContent("This time is in the future.");
-    expect(screen.getByLabelText(/^Time \(/)).toHaveValue("2026-11-16T09:30");
+    expect(dateTimeValue(screen.getByLabelText(/^Time \(/))).toBe("2026-11-16T09:30");
     await click("Cancel");
     expect(screen.queryByRole("dialog", { name: "Confirm the time" })).toBeNull();
   });

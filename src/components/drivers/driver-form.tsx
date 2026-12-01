@@ -9,6 +9,7 @@ import { saveDriver } from "@/lib/actions/drivers";
 import { DRIVER_FIELDS, DRIVER_STATUSES, DRIVER_TYPES, driverName } from "@/lib/drivers/model";
 import { formatUsPhone, US_STATES } from "@/lib/format/us";
 import type { DriverListRow } from "@/types/database";
+import { DateField } from "@/components/ui/date-field";
 
 type Option = { value: string; label: string };
 
@@ -81,10 +82,10 @@ export function DriverForm({ row, closeHref, teams, members }: { row: DriverList
             )}
             {field("cdl_number", <Input name="cdl_number" defaultValue={f.value("cdl_number")} maxLength={30} autoComplete="off" />)}
             {field("cdl_state", states("cdl_state"))}
-            {field("cdl_expires_on", <Input type="date" name="cdl_expires_on" defaultValue={f.value("cdl_expires_on")} />)}
-            {field("medical_card_expires_on", <Input type="date" name="medical_card_expires_on" defaultValue={f.value("medical_card_expires_on")} />)}
-            {field("hired_on", <Input type="date" name="hired_on" defaultValue={f.value("hired_on")} />)}
-            {field("terminated_on", <Input type="date" name="terminated_on" defaultValue={f.value("terminated_on")} />, "Required when terminated.")}
+            {field("cdl_expires_on", <DateField name="cdl_expires_on" defaultValue={f.value("cdl_expires_on")} />)}
+            {field("medical_card_expires_on", <DateField name="medical_card_expires_on" defaultValue={f.value("medical_card_expires_on")} />)}
+            {field("hired_on", <DateField name="hired_on" defaultValue={f.value("hired_on")} />)}
+            {field("terminated_on", <DateField name="terminated_on" defaultValue={f.value("terminated_on")} />, "Required when terminated.")}
             {field("home_city", <Input name="home_city" defaultValue={f.value("home_city")} maxLength={100} />)}
             {field("home_state", states("home_state"))}
             {field("external_driver_id", <Input name="external_driver_id" defaultValue={f.value("external_driver_id")} maxLength={64} autoComplete="off" />)}

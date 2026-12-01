@@ -91,10 +91,10 @@ describe("AuditFeed", () => {
       rpc.mockResolvedValue({ data: [{ id: "1", action: "create", actor_name: "Ann", payload: {}, created_at: "2026-11-14T23:54:00Z" }], error: null });
       from.mockReset();
       const { unmount } = render((await AuditFeed({ organizationId: ORG, entityType: "load", entityId: LOAD, tz: "America/New_York", zoneLabels: true }))!);
-      expect(screen.getByText("Ann · Sat 11/14 18:54 EST")).toBeInTheDocument();
+      expect(screen.getByText("Ann · Sat 11/14 6:54 PM EST")).toBeInTheDocument();
       unmount();
       render((await AuditFeed({ organizationId: ORG, entityType: "load", entityId: LOAD, tz: "America/New_York" }))!);
-      expect(screen.getByText("Ann · Sat 11/14 18:54")).toBeInTheDocument();
+      expect(screen.getByText("Ann · Sat 11/14 6:54 PM")).toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }

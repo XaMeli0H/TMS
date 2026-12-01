@@ -88,7 +88,7 @@ describe("TrailersSection", () => {
     try {
       getTrailerMatchSummary.mockResolvedValue({ error: "wait", waitUntil: "2026-11-29T18:00:00.000Z" });
       await show();
-      expect(document.body.textContent).toBe("Samsara asked us to wait. Try again after Sun 11/29 12:00.");
+      expect(document.body.textContent).toBe("Samsara asked us to wait. Try again after Sun 11/29 12:00 PM.");
     } finally {
       vi.useRealTimers();
     }

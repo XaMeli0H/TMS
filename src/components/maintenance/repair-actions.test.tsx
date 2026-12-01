@@ -53,7 +53,7 @@ describe("RepairActions", () => {
     actions("in_service", { parts_cents: 12_050, labor_cents: null });
     fireEvent.click(screen.getByRole("button", { name: "Complete" }));
     const form = screen.getByRole("form", { name: "Complete RO-2611-0007" });
-    expect(within(form).getByLabelText("Completed on")).toHaveValue("2026-11-15");
+    expect(within(form).getByLabelText("Completed on")).toHaveValue("11/15/2026");
     expect(within(form).getByLabelText("Parts ($)")).toHaveValue("120.50");
     expect(within(form).getByLabelText("Labor ($)")).toHaveValue("");
     fireEvent.change(within(form).getByLabelText("Labor ($)"), { target: { value: "80" } });

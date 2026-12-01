@@ -12,7 +12,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { buildPdf, DEMO_ROOM_FILES } from "../scripts/seed-data/documents";
 import { todayIn } from "../src/lib/format/datetime";
 import { addDays } from "../src/lib/safety/expirations";
-import { signIn, unique, watchPage } from "./helpers";
+import { fillDateTime, signIn, unique, watchPage } from "./helpers";
 
 const TZ = "America/Chicago"; // Demo Carrier's zone
 const TRUCK = "1031";
@@ -78,7 +78,7 @@ test("an accident moves to Waiting on insurance, its card says how long the case
   await page.goto("/safety/accidents");
   await page.getByRole("link", { name: "New accident" }).click();
   const dialog = page.getByRole("dialog", { name: "New accident" });
-  await dialog.getByLabel("Date and time (Central time)").fill(`${twoDaysAgo}T10:00`);
+  await fillDateTime(dialog.getByLabel("Date and time (Central time)"), `${twoDaysAgo}T10:00`);
   await dialog.getByLabel("Driver", { exact: true }).selectOption({ label: "Kevin Brandt · D-106" });
   await dialog.getByLabel("Truck", { exact: true }).selectOption({ label: "1036" });
   await dialog.getByLabel("City", { exact: true }).fill("Joliet");

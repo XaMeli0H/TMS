@@ -83,7 +83,7 @@ describe("readAssigning", () => {
 
   it("names the unassigned load being placed, with its number, route, pickup and the busy drivers", () => {
     expect(readAssigning({ value: "9", canEdit: true, board, loads: LOADS })).toEqual({
-      assigning: { loadId: "9", loadNumber: "2611-00009", route: "Chicago, IL → Columbus, OH", pickup: "Thu 11/19 06:00", busyDriverIds: ["a", "e"] },
+      assigning: { loadId: "9", loadNumber: "2611-00009", route: "Chicago, IL → Columbus, OH", pickup: "Thu 11/19 6:00 AM", busyDriverIds: ["a", "e"] },
       drop: false,
       missing: false,
     });

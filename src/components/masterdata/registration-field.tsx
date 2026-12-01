@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import { DateField } from "@/components/ui/date-field";
 
 /**
  * A unit's registration date with "No expiration date" under it (0032): while
@@ -16,7 +16,7 @@ export function RegistrationField({ label, date, noExpiry, error }: { label: str
   return (
     <div className="flex flex-col gap-1.5">
       <Field label={label} name="registration_expires_on" error={error}>
-        <Input type="date" name="registration_expires_on" value={value} onChange={(e) => setValue(e.target.value)} disabled={permanent} />
+        <DateField name="registration_expires_on" value={value} onChange={(e) => setValue(e.target.value)} disabled={permanent} />
       </Field>
       <Checkbox
         name="registration_no_expiry"

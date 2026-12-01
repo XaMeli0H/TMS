@@ -27,6 +27,7 @@ import type { FormState } from "@/lib/masterdata/form";
 import { DRIVER_PAYMENT_METHODS, MAX_ITEM_NOTE, MAX_PAYMENT_REFERENCE, MAX_VOID_NOTE, PAY_ITEM_KINDS } from "@/lib/payroll/model";
 import { canMarkSent, canVoid, isEditable } from "@/lib/payroll/status-machine";
 import type { PayrollLoadOption, SettlementStatus } from "@/types/database";
+import { DateField } from "@/components/ui/date-field";
 
 const EMPTY: FormState = {};
 /** Remounts a form's fields with what was posted after a failed submit (React resets a form after its action). */
@@ -138,7 +139,7 @@ export function SettlementActions({ s, today, loads, printHref }: { s: Settlemen
                 </Select>
               </Field>
               <Field label="Date" name={id("item-on")} error={fieldError(item, "item_on")}>
-                <Input id={id("item-on")} type="date" name="item_on" required defaultValue={item.values?.item_on ?? (today < s.pay_on ? today : s.pay_on)} />
+                <DateField id={id("item-on")} name="item_on" required defaultValue={item.values?.item_on ?? (today < s.pay_on ? today : s.pay_on)} />
               </Field>
               <Field label="Amount ($)" name={id("amount")} error={fieldError(item, "amount")}>
                 <Input id={id("amount")} name="amount" inputMode="decimal" required defaultValue={item.values?.amount ?? ""} />
@@ -173,7 +174,7 @@ export function SettlementActions({ s, today, loads, printHref }: { s: Settlemen
             <Ids s={s} />
             <div key={fieldsKey(paid)} className="flex flex-col gap-2">
               <Field label="Paid on" name={id("paid-on")} error={fieldError(paid, "paid_on")}>
-                <Input id={id("paid-on")} type="date" name="paid_on" required max={today} defaultValue={paid.values?.paid_on ?? today} />
+                <DateField id={id("paid-on")} name="paid_on" required max={today} defaultValue={paid.values?.paid_on ?? today} />
               </Field>
               <Field label="Method" name={id("method")} error={fieldError(paid, "payment_method")}>
                 <Select id={id("method")} name="payment_method" required defaultValue={paid.values?.payment_method ?? "ach"}>

@@ -67,13 +67,13 @@ describe("TrucksSection", () => {
   it("says until when the provider asked us to wait, when no list is held", async () => {
     getMatchSummary.mockResolvedValue({ error: "wait", waitUntil: "2026-11-14T20:05:00.000Z" });
     await show();
-    expect(screen.getByText("Samsara asked us to wait. Try again after Sat 11/14 14:05.")).toBeTruthy();
+    expect(screen.getByText("Samsara asked us to wait. Try again after Sat 11/14 2:05 PM.")).toBeTruthy();
   });
 
   it("shows a held list with the wait", async () => {
     getMatchSummary.mockResolvedValue({ ...data, waitUntil: "2026-11-14T20:05:00.000Z" });
     await show();
-    expect(screen.getByText("Samsara asked us to wait. Try again after Sat 11/14 14:05.")).toBeTruthy();
+    expect(screen.getByText("Samsara asked us to wait. Try again after Sat 11/14 2:05 PM.")).toBeTruthy();
     expect(screen.getByText("1 of 1 trucks matched")).toBeTruthy();
   });
 

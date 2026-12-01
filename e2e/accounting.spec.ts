@@ -27,7 +27,7 @@ import { HISTORY_LOADS } from "../scripts/seed-data/history";
 import { OTHER_ROOM_LOADS } from "../scripts/seed-data/loads";
 import { DEMO_ACCOUNTING_SETTINGS } from "../scripts/seed-steps/invoices";
 import { todayIn } from "../src/lib/format/datetime";
-import { alertWith, expectRefused, HOMES, parseCsv, pressStep, signIn, unique, watchPage, type Who } from "./helpers";
+import { alertWith, expectRefused, fillDateTime, HOMES, parseCsv, pressStep, signIn, unique, watchPage, type Who } from "./helpers";
 
 const EASTERN = "America/New_York";
 const REISSUE_LOAD = "UF-2207731"; // billed in the seed
@@ -94,11 +94,11 @@ async function deliveredLoad(page: Page, ref: string): Promise<string> {
   await dialog.getByRole("textbox", { name: "Reference", exact: true }).first().fill(ref);
   const pickup = dialog.getByRole("group", { name: /^Stop 1 of 2/ });
   await pick(pickup, "Place", "grove", "Buckeye Home Goods");
-  await pickup.getByLabel("Window start (Eastern time)").fill(`${plusDays(todayIn(EASTERN), 1)}T07:00`);
-  await pickup.getByLabel("Window end (Eastern time)").fill(`${plusDays(todayIn(EASTERN), 1)}T14:00`);
+  await fillDateTime(pickup.getByLabel("Window start (Eastern time)"), `${plusDays(todayIn(EASTERN), 1)}T07:00`);
+  await fillDateTime(pickup.getByLabel("Window end (Eastern time)"), `${plusDays(todayIn(EASTERN), 1)}T14:00`);
   const delivery = dialog.getByRole("group", { name: /^Stop 2 of 2/ });
   await pick(delivery, "Place", "portland", "Columbia River Lumber");
-  await delivery.getByLabel("Window start (Pacific time)").fill(`${plusDays(todayIn("America/Los_Angeles"), 3)}T08:00`);
+  await fillDateTime(delivery.getByLabel("Window start (Pacific time)"), `${plusDays(todayIn("America/Los_Angeles"), 3)}T08:00`);
   await pick(dialog, "Driver", "Whitlock", "Andre Whitlock");
   await dialog.getByLabel("Amount ($)").first().fill("2,150");
   await dialog.getByRole("button", { name: "Save" }).click();

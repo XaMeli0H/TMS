@@ -32,7 +32,7 @@ describe("ComplianceForm", () => {
     expect(screen.getByRole("dialog", { name: "Add paper · Dmitri Volkov" })).toBeTruthy();
     expect(screen.queryByLabelText("Driver or unit")).toBeNull();
     expect(kindOptions()).toEqual(["—", "MVR", "Drug test", "Clearinghouse query", "Annual review", "Other"]);
-    expect(screen.getByLabelText("Expires")).toHaveAttribute("type", "date");
+    expect(screen.getByLabelText("Expires")).toHaveAttribute("placeholder", "MM/DD/YYYY");
   });
 
   it("on the Safety page: the papers follow the chosen driver or unit", () => {

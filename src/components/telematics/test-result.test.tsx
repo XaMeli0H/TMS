@@ -34,7 +34,7 @@ describe("TestResult", () => {
     test.mockResolvedValue({ provider: "samsara", error: "wait", waitUntil: "2026-11-14T20:05:00.000Z" });
     render(<TestResult canEdit hasConnection tz="America/Chicago" />);
     await click();
-    expect(await screen.findByText("Samsara asked us to wait. Try again after Sat 11/14 14:05.")).toBeTruthy();
+    expect(await screen.findByText("Samsara asked us to wait. Try again after Sat 11/14 2:05 PM.")).toBeTruthy();
   });
 
   it("says a test just ran inside the 15 seconds", async () => {

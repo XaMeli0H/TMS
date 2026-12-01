@@ -92,6 +92,6 @@ describe("RiskList", () => {
   it("says when there are no active loads, and when the positions are from", () => {
     render(<RiskList groups={[]} hrefFor={{}} selectedId={null} dataAt="2026-11-16T20:02:00Z" tz="America/Chicago" />);
     expect(screen.getByText("No active loads")).toBeInTheDocument();
-    expect(screen.getByText("Positions as of Mon 11/16 14:02")).toBeInTheDocument();
+    expect(screen.getByText("Positions as of Mon 11/16 2:02 PM")).toBeInTheDocument();
   });
 });

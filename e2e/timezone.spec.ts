@@ -7,8 +7,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { signIn, watchPage } from "./helpers";
 
-/** "Mon 11/16 09:00", with the two-digit year outside the current one. */
-const DAY_TIME = /(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2}\/\d{1,2}(?:\/\d{2})? (\d{2}):(\d{2})/;
+/** "Mon 11/16 9:00 AM", with the two-digit year outside the current one. */
+const DAY_TIME = /(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2}\/\d{1,2}(?:\/\d{2})? (\d{1,2}):(\d{2}) ([AP])M/;
 /** A zone's short name after a time ("CST", "PDT"), which the card adds once it shows more than one zone. */
 const ZONE_NAMES = / [A-Z]{2,4}\b/g;
 
@@ -27,7 +27,7 @@ async function chooseZone(page: Page, option: string, short: string): Promise<vo
 function clock(text: string): { h: number; m: number } {
   const m = DAY_TIME.exec(text);
   expect(m, `a day and time in "${text}"`).not.toBeNull();
-  return { h: Number(m![1]), m: Number(m![2]) };
+  return { h: (Number(m![1]) % 12) + (m![3] === "P" ? 12 : 0), m: Number(m![2]) };
 }
 
 async function readLoad(page: Page, url: string): Promise<{ booked: string; stop: string }> {

@@ -56,13 +56,13 @@ describe("SettlementActions", () => {
   it("keeps the payment form's fields after a refused day, with the payroll sentence under it", async () => {
     actions("approved");
     fireEvent.click(screen.getByRole("button", { name: "Mark paid" }));
-    expect(screen.getByLabelText("Paid on")).toHaveValue("2026-11-18");
-    fireEvent.change(screen.getByLabelText("Paid on"), { target: { value: "2026-11-16" } });
+    expect(screen.getByLabelText("Paid on")).toHaveValue("11/18/2026");
+    fireEvent.change(screen.getByLabelText("Paid on"), { target: { value: "11/16/2026" } });
     fireEvent.change(screen.getByLabelText("Method"), { target: { value: "check" } });
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save payment" })));
     expect(posted(markSettlementPaid)).toMatchObject({ paid_on: "2026-11-16", payment_method: "check" });
     expect(await screen.findByText("Use a payment date after the week ends, through today.")).toBeInTheDocument();
-    expect(screen.getByLabelText("Paid on")).toHaveValue("2026-11-16");
+    expect(screen.getByLabelText("Paid on")).toHaveValue("11/16/2026");
     expect(screen.getByLabelText("Method")).toHaveValue("check");
   });
 });

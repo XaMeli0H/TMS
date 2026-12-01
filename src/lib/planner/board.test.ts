@@ -97,8 +97,8 @@ describe("buildBoard", () => {
     const [bar] = board([driver("1", "Angela Ruiz")], [l]).rows[0].bars;
     expect(bar).toMatchObject({ loadId: l.id, loadNumber: l.load_number, statusLabel: "En route to receiver", tone: "ok", muted: false, from: 0.25, to: 1.75, lane: 0, before: false, after: false });
     expect(bar.route).toBe("Chicago, IL → Columbus, OH");
-    expect(bar.dates).toBe("Mon 11/16 06:00 – Tue 11/17 18:00");
-    expect(bar.label).toBe(`${l.load_number}, Chicago, IL → Columbus, OH, Mon 11/16 06:00 – Tue 11/17 18:00, En route to receiver`);
+    expect(bar.dates).toBe("Mon 11/16 6:00 AM – Tue 11/17 6:00 PM");
+    expect(bar.label).toBe(`${l.load_number}, Chicago, IL → Columbus, OH, Mon 11/16 6:00 AM – Tue 11/17 6:00 PM, En route to receiver`);
   });
 
   it("stacks an overlapping pair of one driver on two lanes", () => {
@@ -153,8 +153,8 @@ describe("buildBoard", () => {
     const nextWeek = load({ status: "booked", trip: [at(8, 7), at(9, 8)] });
     const b = board([], [undated, later, nextWeek, sooner]);
     expect(b.unassigned.map((u) => u.loadId)).toEqual([sooner.id, later.id, undated.id]);
-    expect(b.unassigned[1]).toMatchObject({ customer: "RXO", statusLabel: "Booked", tone: "idle", pickup: "Fri 11/20 08:00–12:00", route: "Chicago, IL → Columbus, OH" });
-    expect(b.unassigned[1].label).toBe(`${later.load_number}, Chicago, IL → Columbus, OH, pickup Fri 11/20 08:00–12:00, RXO, Booked`);
+    expect(b.unassigned[1]).toMatchObject({ customer: "RXO", statusLabel: "Booked", tone: "idle", pickup: "Fri 11/20 8:00 AM–12:00 PM", route: "Chicago, IL → Columbus, OH" });
+    expect(b.unassigned[1].label).toBe(`${later.load_number}, Chicago, IL → Columbus, OH, pickup Fri 11/20 8:00 AM–12:00 PM, RXO, Booked`);
     expect(b.unassigned[2]).toMatchObject({ pickup: null });
     expect(b.unassigned[2].label).toContain(", no dates, ");
     expect(b.counts.unassigned).toBe(3);
@@ -162,7 +162,7 @@ describe("buildBoard", () => {
 
   it("shows the pickup window in the pickup place's zone", () => {
     const l = load({ status: "booked", trip: [at(1, 7), at(2, 8)], first_pickup_tz: "America/New_York" });
-    expect(board([], [l]).unassigned[0].pickup).toBe("Tue 11/17 08:00");
+    expect(board([], [l]).unassigned[0].pickup).toBe("Tue 11/17 8:00 AM");
   });
 });
 
@@ -196,7 +196,7 @@ describe("buildBoard, team loads and row details (dispatchers Task 7)", () => {
       ],
       [],
     );
-    expect(b.rows[0]).toMatchObject({ coDriverName: "Bo Ortiz", trailerUnit: "5301", equipment: "Reefer", dispatcherName: "Lee Park", available: "Available Dallas, TX · Thu 12/3 14:00" });
+    expect(b.rows[0]).toMatchObject({ coDriverName: "Bo Ortiz", trailerUnit: "5301", equipment: "Reefer", dispatcherName: "Lee Park", available: "Available Dallas, TX · Thu 12/3 2:00 PM" });
     // At or before now: no time.
     expect(b.rows[1]).toMatchObject({ coDriverName: null, trailerUnit: null, equipment: null, dispatcherName: null, available: "Available now · Tulsa, OK" });
   });

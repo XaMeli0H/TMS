@@ -59,8 +59,8 @@ describe("Create invoice", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create invoice" }));
     const form = screen.getByRole("form", { name: "Create invoice for 2611-00012" });
     const date = within(form).getByLabelText("Invoice date");
-    expect(date).toHaveAttribute("type", "date");
-    expect(date).toHaveAttribute("max", "2026-11-15");
+    expect(date).toHaveAttribute("placeholder", "MM/DD/YYYY");
+    expect(document.getElementById(`${date.id}-value`)).toHaveAttribute("max", "2026-11-15");
     expect(date).not.toBeRequired();
     await act(async () => {
       fireEvent.submit(form);
@@ -78,7 +78,7 @@ describe("Create invoice", () => {
       fireEvent.submit(form);
     });
     expect(screen.getByText("Use an invoice date from the delivery day through today.")).toBeInTheDocument();
-    expect(within(screen.getByRole("form")).getByLabelText("Invoice date")).toHaveValue("2026-10-01");
+    expect(within(screen.getByRole("form")).getByLabelText("Invoice date")).toHaveValue("10/01/2026");
   });
 
   it("a guard refusal becomes the form's error, never a thrown page", async () => {
@@ -103,8 +103,8 @@ describe("Mark paid and Void", () => {
     actions();
     fireEvent.click(screen.getByRole("button", { name: "Mark paid" }));
     const form = screen.getByRole("form", { name: "Mark INV-2611-00012 paid" });
-    expect(within(form).getByLabelText("Payment date")).toHaveValue("2026-11-15");
-    expect(within(form).getByLabelText("Payment date")).toHaveAttribute("min", "2026-11-10");
+    expect(within(form).getByLabelText("Payment date")).toHaveValue("11/15/2026");
+    expect(document.getElementById(`${within(form).getByLabelText("Payment date").id}-value`)).toHaveAttribute("min", "2026-11-10");
     expect(within(form).getByLabelText("Amount ($)")).toHaveValue("2500.50");
     const method = within(form).getByLabelText("Method") as HTMLSelectElement;
     expect([...method.options].map((o) => o.text)).toEqual(["Choose a method", "ACH", "Check", "Wire", "Factoring", "Other"]);

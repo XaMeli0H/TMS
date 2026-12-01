@@ -1,4 +1,4 @@
-@import "tailwindcss";
+@import "tailwindcss" source("..");
 
 /* Design tokens: the only place in src/ that may contain raw colours.
    Values are copied from docs/design/approved-shell-loads-live.html.

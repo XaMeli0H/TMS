@@ -8,6 +8,7 @@ import { saveExpense } from "@/lib/actions/expenses";
 import { EXPENSE_KINDS, MAX_EXPENSE_NOTES, MAX_EXPENSE_VENDOR, MAX_LOAD_NUMBER } from "@/lib/expenses/model";
 import { US_STATES } from "@/lib/format/us";
 import type { ExpenseOption, UnitExpenseListRow } from "@/types/database";
+import { DateField } from "@/components/ui/date-field";
 
 /** The form's values of a saved expense (amount in dollars, gallons and miles as typed numbers). */
 function rowValues(e: UnitExpenseListRow): Record<string, string> {
@@ -77,7 +78,7 @@ export function ExpenseForm({
               </Select>
             </Field>
             <Field label="Date" name="occurred_on" error={f.error("occurred_on")}>
-              <Input name="occurred_on" type="date" required max={today} defaultValue={f.value("occurred_on")} />
+              <DateField name="occurred_on" required max={today} defaultValue={f.value("occurred_on")} />
             </Field>
             <Field label="Truck" name="truck_id" error={f.error("truck_id")}>
               <Select name="truck_id" defaultValue={f.value("truck_id")} required>

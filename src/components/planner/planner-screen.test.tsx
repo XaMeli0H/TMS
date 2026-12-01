@@ -132,7 +132,7 @@ describe("PlannerScreen", () => {
     const row = document.querySelector('[data-planner-row="D-1"]') as HTMLElement;
     const bars = within(row).getAllByRole("link").filter((a) => a.hasAttribute("data-planner-bar"));
     expect(bars).toHaveLength(3);
-    const first = within(row).getByRole("link", { name: "2611-00001, Chicago, IL → Columbus, OH, Mon 11/16 08:00 – Tue 11/17 14:00, Assigned" });
+    const first = within(row).getByRole("link", { name: "2611-00001, Chicago, IL → Columbus, OH, Mon 11/16 8:00 AM – Tue 11/17 2:00 PM, Assigned" });
     expect(first).toHaveAttribute("href", "/planner?id=1");
     expect(first).toHaveAttribute("aria-current", "true");
     expect(first).toHaveAttribute("data-lane", "0");
@@ -147,9 +147,9 @@ describe("PlannerScreen", () => {
     show();
     const side = screen.getByRole("region", { name: /^Unassigned/ });
     expect(side).toHaveTextContent("Unassigned· 1");
-    const link = within(side).getByRole("link", { name: "2611-00005, Chicago, IL → Columbus, OH, pickup Thu 11/19 06:00, TQL, Booked" });
+    const link = within(side).getByRole("link", { name: "2611-00005, Chicago, IL → Columbus, OH, pickup Thu 11/19 6:00 AM, TQL, Booked" });
     expect(link).toHaveAttribute("href", "/planner?id=5");
-    expect(link).toHaveTextContent("Pickup Thu 11/19 06:00 · TQL");
+    expect(link).toHaveTextContent("Pickup Thu 11/19 6:00 AM · TQL");
   });
 
   it("shows the whole number on a wide bar and its tail on a short one; the name stays whole", () => {
@@ -186,7 +186,7 @@ describe("PlannerScreen", () => {
 
   it("while placing a load: the banner with Cancel, the load marked, Assign here on every row, Busy where the driver has a load over the trip", () => {
     show(null, placing(), busyBoard);
-    expect(screen.getByRole("status")).toHaveTextContent("Choose a driver for 2611-00005 · Chicago, IL → Columbus, OH · Pickup Thu 11/19 06:00");
+    expect(screen.getByRole("status")).toHaveTextContent("Choose a driver for 2611-00005 · Chicago, IL → Columbus, OH · Pickup Thu 11/19 6:00 AM");
     expect(screen.getByRole("link", { name: "Cancel assigning 2611-00005" })).toHaveAttribute("href", "/planner");
     const side = screen.getByRole("region", { name: /^Unassigned/ });
     expect(side.querySelector('[data-assigning="true"]')).toHaveTextContent("Assigning");
@@ -286,7 +286,7 @@ describe("PlannerScreen on a phone (day, week and unassigned views)", () => {
     expect(rows.map((r) => r.getAttribute("data-planner-day-row"))).toEqual(["D-1", "D-2"]);
     // Angela on Tuesday: load 1 (Mon–Tue) and the delivered load 2 (Tue–Wed); the undated load 4 on every day.
     expect(within(rows[0]).getAllByRole("link").filter((a) => a.hasAttribute("data-planner-day-load")).map((a) => a.getAttribute("href"))).toEqual(["/planner?id=1", "/planner?id=2"]);
-    expect(rows[0]).toHaveTextContent("Mon 11/16 08:00 – Tue 11/17 14:00");
+    expect(rows[0]).toHaveTextContent("Mon 11/16 8:00 AM – Tue 11/17 2:00 PM");
     expect(within(rows[0]).getByRole("link", { name: /no dates/ })).toHaveAttribute("href", "/planner?id=4");
     expect(rows[1]).toHaveTextContent("Free");
     // The week matrix and the side list stay in the page, hidden on a phone in this view.
@@ -378,7 +378,7 @@ describe("PlannerScreen, dispatchers (Task 7)", () => {
   it("shows the row's next availability, co-driver, trailer with its type, and dispatcher", () => {
     showWith("all");
     const row = document.querySelector('[data-planner-row="D-1"]') as HTMLElement;
-    expect(row).toHaveTextContent("Available Dallas, TX · Thu 12/3 14:00");
+    expect(row).toHaveTextContent("Available Dallas, TX · Thu 12/3 2:00 PM");
     expect(row).toHaveTextContent("Co-driver Bo Ortiz");
     expect(row).toHaveTextContent("Trailer 5301 · Reefer");
     expect(row).toHaveTextContent("Dispatcher Lee Park");

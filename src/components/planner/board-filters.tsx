@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
 import { buttonClass } from "@/components/ui/button";
 import { cx } from "@/components/ui/cx";
-import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { US_STATES } from "@/lib/format/us";
 import type { BoardFilters } from "@/lib/planner/filters";
 import { EQUIPMENT_TYPES } from "@/lib/trailers/model";
+import { DateField } from "@/components/ui/date-field";
 
 // The Planner board's filters (dispatchers Task 7): a plain GET form, so it
 // works without scripts. It keeps the week and the phone's view and day;
@@ -69,7 +69,7 @@ export function BoardFilterForm({ bar }: { bar: PlannerFilterBar }): ReactNode {
       </label>
       <label className={LABEL}>
         Available by
-        <Input type="date" name="available_by" defaultValue={value.availableBy ?? ""} />
+        <DateField name="available_by" defaultValue={value.availableBy ?? ""} />
       </label>
       <button type="submit" className={cx(buttonClass("secondary"), "max-md:min-h-11")}>
         Apply

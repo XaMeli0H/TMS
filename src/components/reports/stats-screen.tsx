@@ -1,7 +1,6 @@
 import Link from "next/link";
 import { buttonClass } from "@/components/ui/button";
 import { cx } from "@/components/ui/cx";
-import { FIELD_CLASS } from "@/components/ui/input";
 import { formatDate } from "@/lib/format/datetime";
 import { formatCents } from "@/lib/format/money";
 import type { Change } from "@/lib/reports/metrics";
@@ -9,6 +8,7 @@ import { rangeLabel, type DateRange } from "@/lib/reports/period";
 import { DEFAULT_WEEKS, enteredHref, MAX_WEEKS, STATS_PATH, statsExportHref, statsHref, WEEK_PRESETS, type StatsState, type WeekRange } from "@/lib/reports/stats";
 import type { BarChart, EnteredStats, ExpenseMonthlyStats, ExpenseWeeklyStats, LineChart, MovedStats, WeeklyStats } from "@/lib/reports/stats-charts";
 import { StatsChart } from "./stats-chart";
+import { DateField } from "@/components/ui/date-field";
 
 const COUNT = new Intl.NumberFormat("en-US");
 const TONE = { good: "text-ok", bad: "text-bad", flat: "text-muted" } as const;
@@ -139,11 +139,11 @@ export function StatsScreen(p: {
               {state.day !== null ? <input type="hidden" name="day" value={state.day} /> : null}
               <label className={cx("flex items-center gap-1.5 text-text2", PHONE_LABEL)}>
                 From
-                <input type="date" name="from" required defaultValue={range.from} className={cx(FIELD_CLASS, "w-auto py-1", PHONE_DATE)} />
+                <DateField name="from" required defaultValue={range.from} className="py-1" wrapperClassName={cx("w-40", PHONE_DATE)} />
               </label>
               <label className={cx("flex items-center gap-1.5 text-text2", PHONE_LABEL)}>
                 To
-                <input type="date" name="to" required defaultValue={range.to} className={cx(FIELD_CLASS, "w-auto py-1", PHONE_DATE)} />
+                <DateField name="to" required defaultValue={range.to} className="py-1" wrapperClassName={cx("w-40", PHONE_DATE)} />
               </label>
               <button type="submit" className={buttonClass(state.weeks === "custom" ? "primary" : "secondary", "sm")}>
                 Apply
@@ -215,7 +215,7 @@ export function StatsScreen(p: {
                 <KeepWeeks state={state} />
                 <label className={cx("flex items-center gap-1.5 text-text2", PHONE_LABEL)}>
                   Day
-                  <input type="date" name="day" required max={p.today} defaultValue={p.day} className={cx(FIELD_CLASS, "w-auto py-1", PHONE_DATE)} />
+                  <DateField name="day" required max={p.today} defaultValue={p.day} className="py-1" wrapperClassName={cx("w-40", PHONE_DATE)} />
                 </label>
                 <button type="submit" className={buttonClass("secondary", "sm")}>
                   Show

@@ -51,8 +51,8 @@ describe("tripStrip", () => {
       left: "2,444 mi",
       driving: "44h 26m",
       rest: "4 10-hour breaks",
-      etaLabel: "ETA · appointment closes Thu 11/19 19:00",
-      etaValue: "Thu 11/19 19:26",
+      etaLabel: "ETA · appointment closes Thu 11/19 7:00 PM",
+      etaValue: "Thu 11/19 7:26 PM",
       tone: "warn",
       note: null,
     });
@@ -66,15 +66,15 @@ describe("tripStrip", () => {
       left: "600 mi",
       driving: "10h 55m",
       rest: "None",
-      etaLabel: "ETA · appointment closes Mon 11/16 21:00",
-      etaValue: "Mon 11/16 19:55",
+      etaLabel: "ETA · appointment closes Mon 11/16 9:00 PM",
+      etaValue: "Mon 11/16 7:55 PM",
       tone: "ok",
       note: null,
     });
-    expect(tripStrip(W2, "America/Chicago")).toMatchObject({ rest: "One 10-hour break", tone: "warn", etaValue: "Tue 11/17 05:55" });
+    expect(tripStrip(W2, "America/Chicago")).toMatchObject({ rest: "One 10-hour break", tone: "warn", etaValue: "Tue 11/17 5:55 AM" });
   });
   it("late: the appointment already closed", () => {
-    expect(tripStrip(LATE, "America/Chicago")).toMatchObject({ tone: "bad", etaLabel: "ETA · appointment closed Mon 11/16 08:00", etaValue: "Mon 11/16 09:29" });
+    expect(tripStrip(LATE, "America/Chicago")).toMatchObject({ tone: "bad", etaLabel: "ETA · appointment closed Mon 11/16 8:00 AM", etaValue: "Mon 11/16 9:29 AM" });
   });
   it("without an estimate: no numbers, the state in words", () => {
     expect(tripStrip(NO_POS, "America/Chicago")).toEqual({
@@ -82,12 +82,12 @@ describe("tripStrip", () => {
       left: "—",
       driving: "—",
       rest: "—",
-      etaLabel: "ETA · appointment closes Mon 11/16 21:00",
+      etaLabel: "ETA · appointment closes Mon 11/16 9:00 PM",
       etaValue: null,
       tone: "idle",
       note: "No truck position yet",
     });
-    expect(tripStrip(NO_POS_LATE, "America/Chicago")).toMatchObject({ tone: "bad", etaValue: null, etaLabel: "ETA · appointment closed Mon 11/16 08:00" });
+    expect(tripStrip(NO_POS_LATE, "America/Chicago")).toMatchObject({ tone: "bad", etaValue: null, etaLabel: "ETA · appointment closed Mon 11/16 8:00 AM" });
     expect(tripStrip(STALE, "America/Chicago")).toMatchObject({ etaValue: null, tone: "idle", note: "Position is 42 min old" });
     expect(tripStrip(NO_COORDS, "America/Chicago")).toMatchObject({ etaValue: null, tone: "idle", note: "This stop has no coordinates, so there is no ETA." });
     expect(tripStrip(ARRIVED, "America/Chicago")).toEqual({ target: "Left", left: "0 mi", driving: "—", rest: "—", etaLabel: "ETA", etaValue: null, tone: "ok", note: "At stop" });
@@ -97,11 +97,11 @@ describe("tripStrip", () => {
 describe("tripStrip zone names (R-3)", () => {
   it("with { zone: true } every day-time carries its zone's name; without it none", () => {
     expect(tripStrip(W1, "America/Chicago", { zone: true })).toMatchObject({
-      etaLabel: "ETA · appointment closes Mon 11/16 21:00 CST",
-      etaValue: "Mon 11/16 19:55 CST",
+      etaLabel: "ETA · appointment closes Mon 11/16 9:00 PM CST",
+      etaValue: "Mon 11/16 7:55 PM CST",
     });
-    expect(tripStrip(NO_POS, "America/Chicago", { zone: true }).etaLabel).toBe("ETA · appointment closes Mon 11/16 21:00 CST");
-    expect(tripStrip(W1, "America/Chicago", { zone: false }).etaValue).toBe("Mon 11/16 19:55");
+    expect(tripStrip(NO_POS, "America/Chicago", { zone: true }).etaLabel).toBe("ETA · appointment closes Mon 11/16 9:00 PM CST");
+    expect(tripStrip(W1, "America/Chicago", { zone: false }).etaValue).toBe("Mon 11/16 7:55 PM");
     for (const e of [W1, LATE, NO_POS, ARRIVED]) expect(tripStrip(e, "America/Chicago").etaLabel).not.toMatch(/est\./);
   });
 });
@@ -170,8 +170,8 @@ describe("tripStrip with the reader's zone (personal time zone)", () => {
     const inStop = tripStrip(LATE, "America/Chicago");
     const forReader = tripStrip(LATE, "America/Chicago", { etaTz: "America/New_York" });
     expect(forReader.etaLabel).toBe(inStop.etaLabel);
-    expect(forReader.etaLabel).toBe("ETA · appointment closed Mon 11/16 08:00");
-    expect(forReader.etaValue).toBe("Mon 11/16 10:29");
-    expect(tripStrip(LATE, "America/Chicago", { etaTz: "America/New_York", zone: true })).toMatchObject({ etaLabel: "ETA · appointment closed Mon 11/16 08:00 CST", etaValue: "Mon 11/16 10:29 EST" });
+    expect(forReader.etaLabel).toBe("ETA · appointment closed Mon 11/16 8:00 AM");
+    expect(forReader.etaValue).toBe("Mon 11/16 10:29 AM");
+    expect(tripStrip(LATE, "America/Chicago", { etaTz: "America/New_York", zone: true })).toMatchObject({ etaLabel: "ETA · appointment closed Mon 11/16 8:00 AM CST", etaValue: "Mon 11/16 10:29 AM EST" });
   });
 });

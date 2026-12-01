@@ -7,6 +7,7 @@ import { cx } from "@/components/ui/cx";
 import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
+import { DateTimeField } from "@/components/ui/date-time-field";
 import { Pill } from "@/components/ui/pill";
 import { Select } from "@/components/ui/select";
 import { searchLoadPlaces } from "@/lib/actions/load-pickers";
@@ -245,10 +246,10 @@ function StopRowFields(p: {
 
       <div className="grid grid-cols-2 gap-x-3 gap-y-2 pl-7 pr-[92px] max-md:grid-cols-1 max-md:px-0">
         <Field label={zone ? `Window start (${zone})` : "Window start (choose a place first)"} name={`${n}.start_local`} error={p.error("start_local")}>
-          <Input type="datetime-local" name={`${n}.start_local`} value={row.start_local} onChange={(e) => p.onText("start_local", e.target.value)} />
+          <DateTimeField name={`${n}.start_local`} value={row.start_local} onChange={(e) => p.onText("start_local", e.target.value)} />
         </Field>
         <Field label={zone ? `Window end (${zone})` : "Window end (choose a place first)"} name={`${n}.end_local`} error={p.error("end_local")}>
-          <Input type="datetime-local" name={`${n}.end_local`} value={row.end_local} onChange={(e) => p.onText("end_local", e.target.value)} />
+          <DateTimeField name={`${n}.end_local`} value={row.end_local} onChange={(e) => p.onText("end_local", e.target.value)} />
         </Field>
         <Field label="Reference" name={`${n}.reference`} error={p.error("reference")}>
           <Input name={`${n}.reference`} value={row.reference} maxLength={100} autoComplete="off" onChange={(e) => p.onText("reference", e.target.value)} />

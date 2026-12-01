@@ -17,7 +17,7 @@
 // truck 1031, which no test reports on.
 import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 import { todayIn } from "../src/lib/format/datetime";
-import { expectRefused, HOMES, parseCsv, signIn, unique, watchPage, type Who } from "./helpers";
+import { expectRefused, HOMES, parseCsv, signIn, unique, usDate, watchPage, type Who } from "./helpers";
 
 const ROOM_TZ = "America/Chicago";
 const LOAD_ON_1036 = "SNI-448033"; // en route to the receiver with D-106, who holds truck 1036
@@ -76,7 +76,7 @@ test("a problem reported from a truck card is scheduled, put in service, warned 
   await expect(dialog).toBeVisible();
   await expect(dialog.getByLabel("Unit")).toHaveValue(/^truck:/);
   await expect(dialog.getByLabel("Unit").locator("option:checked")).toHaveText("Truck 1036");
-  await expect(dialog.getByLabel("Reported on")).toHaveValue(today);
+  await expect(dialog.getByLabel("Reported on")).toHaveValue(usDate(today));
   await dialog.getByLabel("Problem").fill(problem);
   await dialog.getByLabel("Reported by").fill("Kevin Brandt");
   await dialog.getByRole("button", { name: "Save" }).click();

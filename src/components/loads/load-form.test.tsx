@@ -9,6 +9,7 @@ import { placeOption } from "@/lib/loads/pickers";
 import type { LoadDetail, LoadFormOptions } from "@/lib/loads/types";
 import type { FormState } from "@/lib/masterdata/form";
 import { LoadForm } from "./load-form";
+import { dateTimeValue, setDateTime } from "@/components/ui/date-time-field.testing";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 vi.mock("@/lib/actions/loads", () => ({ saveLoad: vi.fn() }));
@@ -73,7 +74,8 @@ function renderForm(d: LoadDetail | null = null, opts: { options?: LoadFormOptio
 }
 
 const byId = (id: string) => document.getElementById(id) as HTMLInputElement;
-const typeIn = (el: HTMLElement, value: string) => fireEvent.change(el, { target: { value } });
+const typeIn = (el: HTMLElement, value: string) =>
+  /^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(value) ? setDateTime(el, value) : fireEvent.change(el, { target: { value } });
 
 /** Types into an async picker and clicks the option whose label matches. */
 async function pickAsync(id: string, text: string, option: RegExp) {
@@ -214,7 +216,7 @@ describe("LoadForm posts", () => {
     expect(byId("stops.0.place_id")).toBeNull();
     expect(byId("stops.1.stop_type")).toBeNull();
     expect(byId("stops.1.place_id")).not.toBeNull(); // the current stop's place may change
-    expect(within(rows[0]).queryAllByRole("button")).toHaveLength(0);
+    expect(within(rows[0]).queryAllByRole("button", { name: /Move|Remove/ })).toHaveLength(0);
     expect(within(rows[1]).queryAllByRole("button", { name: /Move|Remove/ })).toHaveLength(0);
     expect(within(rows[2]).getByRole("button", { name: "Move stop 3 up" })).toBeDisabled();
     await submit(form());
@@ -313,7 +315,7 @@ describe("LoadForm after a failed save", () => {
     expect(byId("stops.1.place_id").value).toBe("High Plains Market");
     expect(byId("stops.2.place_id").value).toBe("Cascade Cold Storage");
     expect(byId("stops.2.notes").value).toBe("Call ahead");
-    expect(byId("stops.0.start_local").value).toBe("2026-11-16T07:00");
+    expect(dateTimeValue(byId("stops.0.start_local"))).toBe("2026-11-16T07:00");
     expect(byId("charges.1.kind").value).toBe("fuel_surcharge");
     expect(byId("loaded_mi").value).toBe("2100");
     expect(byId("driver_id").value).toBe("Marcus Hill");
@@ -411,8 +413,8 @@ describe("LoadForm buttons", () => {
   it("an edit shows each window in its place's zone and the current customer", () => {
     renderForm(detail);
     expect(byId("customer_id").value).toBe("TQL");
-    expect(screen.getByLabelText("Window start (Eastern time)")).toHaveValue("2026-11-11T08:00");
-    expect(screen.getByLabelText("Window start (Pacific time)")).toHaveValue("2026-11-16T07:00");
+    expect(dateTimeValue(screen.getByLabelText("Window start (Eastern time)"))).toBe("2026-11-11T08:00");
+    expect(dateTimeValue(screen.getByLabelText("Window start (Pacific time)"))).toBe("2026-11-16T07:00");
     expect(byId("stops.1.place_id").value).toBe(placeOption(PDX).label);
     expect(screen.getByText("$6,912.50")).toBeInTheDocument();
   });
@@ -421,7 +423,7 @@ describe("LoadForm buttons", () => {
 /** The values one stop row shows: type (select or fixed text), place, window, reference, notes. */
 function rowShows(i: number) {
   const type = byId(`stops.${i}.stop_type`);
-  return [type ? type.value : null, byId(`stops.${i}.place_id`).value, byId(`stops.${i}.start_local`).value, byId(`stops.${i}.end_local`).value, byId(`stops.${i}.reference`).value, byId(`stops.${i}.notes`).value];
+  return [type ? type.value : null, byId(`stops.${i}.place_id`).value, dateTimeValue(byId(`stops.${i}.start_local`)), dateTimeValue(byId(`stops.${i}.end_local`)), byId(`stops.${i}.reference`).value, byId(`stops.${i}.notes`).value];
 }
 const rowPosted = (p: Record<string, string>, i: number) => ["stop_type", "place_id", "start_local", "end_local", "reference", "notes"].map((f) => p[`stops.${i}.${f}`]);
 

@@ -14,6 +14,7 @@ import { EQUIPMENT_TYPES, homeYardText, TRAILER_FIELDS, TRAILER_STATUSES } from 
 import { VIN_INPUT_MAX } from "@/lib/trucks/form";
 import { OWNERSHIP_OPTIONS } from "@/lib/trucks/model";
 import type { TrailerListRow } from "@/types/database";
+import { DateField } from "@/components/ui/date-field";
 
 type Own = {
   trailerTypes: readonly FleetPickOption[];
@@ -127,7 +128,7 @@ export function TrailerForm({ row, closeHref, maxYear, own }: { row: TrailerList
                   </Select>,
                 )
               : null}
-            {field("annual_inspection_expires_on", <Input type="date" name="annual_inspection_expires_on" defaultValue={f.value("annual_inspection_expires_on")} />)}
+            {field("annual_inspection_expires_on", <DateField name="annual_inspection_expires_on" defaultValue={f.value("annual_inspection_expires_on")} />)}
             <RegistrationField
               label={TRAILER_FIELDS.registration_expires_on.label}
               date={f.value("registration_expires_on")}

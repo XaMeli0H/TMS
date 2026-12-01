@@ -269,7 +269,7 @@ describe("estimateStop — daylight saving (UTC arithmetic, zone only for displa
       distance: fixed(165),
     });
     expect(dst).toMatchObject({ eta: "2026-11-01T08:30:00.000Z", bufferMin: 30 });
-    expect(tripStrip(dst, "America/Chicago").etaValue).toBe("Sun 11/1 02:30");
+    expect(tripStrip(dst, "America/Chicago").etaValue).toBe("Sun 11/1 2:30 AM");
   });
   it("spring forward 2026-03-08 in Chicago — 180 min of driving across the change", () => {
     // 00:30 CST (06:30Z) + 3 h = 09:30Z = 04:30 CDT: the wall clock shows 4 h, the truck drives 3.
@@ -281,8 +281,8 @@ describe("estimateStop — daylight saving (UTC arithmetic, zone only for displa
       distance: fixed(165),
     });
     expect(dst).toMatchObject({ drivingMin: 180, eta: "2026-03-08T09:30:00.000Z", bufferMin: 30, risk: "at_risk" });
-    expect(tripStrip(dst, "America/Chicago").etaValue).toBe("Sun 3/8 04:30");
-    expect(tripStrip(dst, "America/Chicago").etaLabel).toBe("ETA · appointment closes Sun 3/8 05:00");
+    expect(tripStrip(dst, "America/Chicago").etaValue).toBe("Sun 3/8 4:30 AM");
+    expect(tripStrip(dst, "America/Chicago").etaLabel).toBe("ETA · appointment closes Sun 3/8 5:00 AM");
   });
 });
 

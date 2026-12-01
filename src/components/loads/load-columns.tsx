@@ -35,8 +35,8 @@ function Lines({ main, sub, wrap = false }: { main: ReactNode; sub?: ReactNode; 
   );
 }
 
-/** "Mon 11/23 22:00 – Tue 11/24 02:00" → ["Mon 11/23", "22:00 –", "Tue 11/24", "02:00"]: the places a time line may break, before a time and after the dash. */
-export const timePieces = (text: string): string[] => text.split(/ (?=\d{2}:\d{2})|(?<=–) /);
+/** "Mon 11/23 10:00 PM – Tue 11/24 2:00 AM" → ["Mon 11/23", "10:00 PM –", "Tue 11/24", "2:00 AM"]: the places a time line may break, before a time and after the dash. */
+export const timePieces = (text: string): string[] => text.split(/ (?=\d{1,2}:\d{2} [AP]M)|(?<=–) /);
 
 /**
  * A shown time that wraps instead of being cut (fix round 1, ruling 1). The

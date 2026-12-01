@@ -58,7 +58,7 @@ describe("GridFiltersSheet (docs/mobile.md)", () => {
     // Choosing again removes the value; the link keeps the rest of the list's state.
     expect(booked.getAttribute("href")).not.toContain("f.status");
     expect(within(dialog).getByRole("link", { name: /^Assigned/ }).getAttribute("href")).toContain("f.status=booked,assigned");
-    expect(within(dialog).getByLabelText("From")).toHaveAttribute("name", "f.pickup.from");
+    expect(document.getElementById(`${within(dialog).getByLabelText("From").id}-value`)).toHaveAttribute("name", "f.pickup.from");
     expect(within(dialog).getByRole("link", { name: "Export" })).toBeInTheDocument();
     expect(within(dialog).getByRole("link", { name: "Clear all" })).toBeInTheDocument();
   });

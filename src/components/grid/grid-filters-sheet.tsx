@@ -12,6 +12,7 @@ import { FIELD_CLASS } from "@/components/ui/input";
 import { activeFilterCount, isCustomSort } from "@/lib/grid/phone";
 import { emptyFilters, gridHref, hasActiveFilters } from "@/lib/grid/url-state";
 import type { FilterDef, GridSchema, GridState } from "@/lib/grid/types";
+import { DateField } from "@/components/ui/date-field";
 
 export interface SortOption {
   key: string;
@@ -174,11 +175,11 @@ export function GridFiltersSheet({
                       <div className="grid grid-cols-2 gap-2">
                         <label className="flex min-w-0 flex-col gap-1 text-secondary text-muted">
                           From
-                          <input key={`f${range?.from}`} type="date" name={`f.${f.key}.from`} defaultValue={range?.from ?? ""} onChange={apply} className={FIELD_CLASS} />
+                          <DateField key={`f${range?.from}`} name={`f.${f.key}.from`} defaultValue={range?.from ?? ""} onChange={apply} />
                         </label>
                         <label className="flex min-w-0 flex-col gap-1 text-secondary text-muted">
                           To
-                          <input key={`t${range?.to}`} type="date" name={`f.${f.key}.to`} defaultValue={range?.to ?? ""} onChange={apply} className={FIELD_CLASS} />
+                          <DateField key={`t${range?.to}`} name={`f.${f.key}.to`} defaultValue={range?.to ?? ""} onChange={apply} />
                         </label>
                       </div>
                     </fieldset>

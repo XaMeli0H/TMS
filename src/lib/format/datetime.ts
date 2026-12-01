@@ -2,6 +2,8 @@
 // room's zone (organizations.timezone) or a place's zone decides what a person
 // sees. "Today" on the server is todayIn(tz), never the UTC date.
 
+import { hmToTimeText } from "./date-text";
+
 /** Zones a room may use; organizations.timezone has the same check in SQL. */
 export const US_TIMEZONES: { value: string; label: string }[] = [
   { value: "America/New_York", label: "Eastern" },
@@ -102,31 +104,31 @@ export function sameClock(iso: string, a: string, b: string): boolean {
 
 const withZone = (text: string, iso: string, tz: string, opts: ZoneOption) => (opts.zone ? `${text} ${zoneName(iso, tz)}` : text);
 
-/** "07:00": 24-hour time in `tz`, for a second time on a day already shown; "07:00 CST" with `{ zone: true }`. */
+/** "7:00 AM": 12-hour time in `tz` (owner, 2026-11-30), for a second time on a day already shown; "7:00 AM CST" with `{ zone: true }`. */
 export function formatTime(iso: string, tz: string, opts: ZoneOption = {}): string {
   const { hour, minute } = parts(iso, tz);
-  return withZone(`${hour}:${minute}`, iso, tz, opts);
+  return withZone(hmToTimeText(`${hour}:${minute}`), iso, tz, opts);
 }
 
 /**
- * The one way a day and time is shown: "Tue 11/17 09:00" — weekday,
- * month/day, 24-hour time in `tz` — with the two-digit year when it is not
- * the current year in that zone at `now`: "Tue 11/18/25 09:00". Each screen
+ * The one way a day and time is shown: "Tue 11/17 9:00 AM" — weekday,
+ * month/day, 12-hour time in `tz` — with the two-digit year when it is not
+ * the current year in that zone at `now`: "Tue 11/18/25 9:00 AM". Each screen
  * keeps its zone (a place's zone for stops, the room's elsewhere). With
  * `{ zone: true }` (a screen that shows more than one zone) the zone's short
- * name at that instant follows the time: "Tue 11/17 09:00 CST".
+ * name at that instant follows the time: "Tue 11/17 9:00 AM CST".
  */
 export function formatDayTime(iso: string, tz: string, now: Date = new Date(), opts: ZoneOption = {}): string {
   const { weekday, year, month, day, hour, minute } = parts(iso, tz);
   const thisYear = todayIn(tz, now).slice(0, 4);
   const date = year === thisYear ? `${month}/${day}` : `${month}/${day}/${year.slice(-2)}`;
-  return withZone(`${weekday} ${date} ${hour}:${minute}`, iso, tz, opts);
+  return withZone(`${weekday} ${date} ${hmToTimeText(`${hour}:${minute}`)}`, iso, tz, opts);
 }
 
 /**
- * "Mon 11/16 07:00–14:00" within one local day; "Mon 11/16 22:00 – Tue 11/17 02:00" across days; just the start without an end.
- * With `{ zone: true }`: "Mon 11/16 07:00–14:00 PST" (one name for a day's range, both when it changes within the day: "00:30 CDT–03:00 CST"),
- * "Mon 11/16 22:00 CST – Tue 11/17 02:00 CST" across days.
+ * "Mon 11/16 7:00 AM–2:00 PM" within one local day; "Mon 11/16 10:00 PM – Tue 11/17 2:00 AM" across days; just the start without an end.
+ * With `{ zone: true }`: "Mon 11/16 7:00 AM–2:00 PM PST" (one name for a day's range, both when it changes within the day),
+ * "Mon 11/16 10:00 PM CST – Tue 11/17 2:00 AM CST" across days.
  */
 export function formatWindow(startIso: string, endIso: string | null, tz: string, now: Date = new Date(), opts: ZoneOption = {}): string {
   if (endIso === null) return formatDayTime(startIso, tz, now, opts);
@@ -183,7 +185,7 @@ export function formatDate(value: string, tz?: string): string {
   return formatter(tz as string, { year: "numeric", month: "short", day: "numeric" }).format(validDate(new Date(value), value));
 }
 
-/** The same as formatDayTime ("Fri 11/13 21:30"): one format for a day and time everywhere; this name stays for its callers. */
+/** The same as formatDayTime ("Fri 11/13 9:30 PM"): one format for a day and time everywhere; this name stays for its callers. */
 export function formatDateTime(iso: string, tz: string, now: Date = new Date(), opts: ZoneOption = {}): string {
   return formatDayTime(iso, tz, now, opts);
 }

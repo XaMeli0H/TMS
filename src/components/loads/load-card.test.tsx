@@ -31,6 +31,7 @@ import { liveCardSlots, type LoadLiveInfo } from "@/components/live/card-slots";
 import { LoadDialogs, statusDialogProps } from "./load-dialogs";
 import { CancelDialog } from "./cancel-dialog";
 import { StatusDialog, type StatusDialogProps } from "./status-dialog";
+import { dateTimeValue, setDateTime } from "@/components/ui/date-time-field.testing";
 
 beforeAll(() => {
   // jsdom has no <dialog> methods.
@@ -238,8 +239,8 @@ describe("LoadCard", () => {
     expect(screen.getByText("TQL · ref 3142728 · 2,402 mi · Spot")).toBeInTheDocument();
     // A long reference without spaces breaks inside the card (OPS-6).
     expect(screen.getByText("TQL · ref 3142728 · 2,402 mi · Spot")).toHaveClass("[overflow-wrap:anywhere]");
-    expect(screen.getByText("Arrived Wed 11/11 13:42 EST · departed 15:10")).toBeInTheDocument();
-    expect(screen.getByText("Appointment Mon 11/16 07:00–14:00 PST")).toBeInTheDocument();
+    expect(screen.getByText("Arrived Wed 11/11 1:42 PM EST · departed 3:10 PM")).toBeInTheDocument();
+    expect(screen.getByText("Appointment Mon 11/16 7:00 AM–2:00 PM PST")).toBeInTheDocument();
     expect(screen.getByText("Pickup · Prairie Foods DC, Groveport, OH")).toBeInTheDocument();
     expect(screen.getByText("Total")).toBeInTheDocument();
     expect(screen.getByText("$6,912.50")).toBeInTheDocument();
@@ -375,8 +376,8 @@ describe("LoadCard", () => {
 
   it("shows when a late-recorded step was recorded", () => {
     const { unmount } = card(detail({ events: [event("e1", { recorded_at: "2026-11-11T21:42:00Z" })] }));
-    expect(screen.getByText(/recorded Wed 11\/11 16:42/)).toBeInTheDocument();
-    expect(screen.getByText("At shipper").closest("li")).toHaveTextContent("At shipper · Wed 11/11 13:42 EST · Dana Kowal · recorded Wed 11/11 16:42 EST");
+    expect(screen.getByText(/recorded Wed 11\/11 4:42 PM/)).toBeInTheDocument();
+    expect(screen.getByText("At shipper").closest("li")).toHaveTextContent("At shipper · Wed 11/11 1:42 PM EST · Dana Kowal · recorded Wed 11/11 4:42 PM EST");
     unmount();
     card(detail({ events: [event("e1", { recorded_at: "2026-11-11T18:44:00Z" })] }));
     expect(screen.queryByText(/recorded/)).toBeNull();
@@ -391,8 +392,8 @@ describe("LoadCard", () => {
         ],
       }),
     );
-    expect(screen.getByText("Billing: Ready to bill").closest("li")).toHaveTextContent("Billing: Ready to bill · Tue 11/17 09:00 CST · Platform support"); // Chicago
-    expect(screen.getByText("Back to En route to receiver").closest("li")).toHaveTextContent("Mon 11/16 08:05 PST · Dana Kowal"); // Portland
+    expect(screen.getByText("Billing: Ready to bill").closest("li")).toHaveTextContent("Billing: Ready to bill · Tue 11/17 9:00 AM CST · Platform support"); // Chicago
+    expect(screen.getByText("Back to En route to receiver").closest("li")).toHaveTextContent("Mon 11/16 8:05 AM PST · Dana Kowal"); // Portland
     expect(screen.getByText("Wrong button")).toBeInTheDocument();
   });
 
@@ -443,8 +444,8 @@ describe("LoadCard", () => {
 
 // ── Exploratory fix A2-1: one card, more than one zone ───────────────────────
 
-/** Every "Wed 11/11 13:42" (or "Wed 11/11/25 13:42") on the card, with what follows it. */
-const DAY_TIME = /\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2}\/\d{1,2}(?:\/\d{2})? \d{2}:\d{2}(?:–\d{2}:\d{2})?( [A-Z]{2,4}T)?/g;
+/** Every "Wed 11/11 1:42 PM" (or "Wed 11/11/25 1:42 PM") on the card, with what follows it. */
+const DAY_TIME = /\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2}\/\d{1,2}(?:\/\d{2})? \d{1,2}:\d{2} [AP]M(?:–\d{1,2}:\d{2} [AP]M)?( [A-Z]{2,4}T)?/g;
 const ZONE_NAME = /\b(?:[ECMP]|AK|H)[SD]T\b/;
 
 describe("exploratory fix A2-1: zone names on a card that shows more than one zone", () => {
@@ -464,13 +465,13 @@ describe("exploratory fix A2-1: zone names on a card that shows more than one zo
     expect(shown.length).toBeGreaterThanOrEqual(8);
     expect(shown.filter((m) => !m[1]).map((m) => m[0])).toEqual([]);
     // Stops in their place's zone; the departure on the same day keeps no second name.
-    expect(screen.getByText("Arrived Wed 11/11 13:42 EST · departed 15:10")).toBeInTheDocument();
-    expect(screen.getByText("Appointment Mon 11/16 07:00–14:00 PST")).toBeInTheDocument();
+    expect(screen.getByText("Arrived Wed 11/11 1:42 PM EST · departed 3:10 PM")).toBeInTheDocument();
+    expect(screen.getByText("Appointment Mon 11/16 7:00 AM–2:00 PM PST")).toBeInTheDocument();
     // History: a step at a stop in that stop's zone, the start of the trip in the first stop's, billing in the room's.
-    expect(screen.getByText("Back to En route to receiver").closest("li")).toHaveTextContent("Mon 11/16 08:05 PST · Dana Kowal");
-    expect(screen.getByText("En route to shipper").closest("li")).toHaveTextContent("Wed 11/11 07:00 EST");
-    expect(screen.getByText("Billing: Ready to bill").closest("li")).toHaveTextContent("Tue 11/17 09:00 CST · Dana Kowal");
-    expect(screen.getByText("At shipper").closest("li")).toHaveTextContent("At shipper · Wed 11/11 13:42 EST · Dana Kowal · recorded Wed 11/11 16:42 EST");
+    expect(screen.getByText("Back to En route to receiver").closest("li")).toHaveTextContent("Mon 11/16 8:05 AM PST · Dana Kowal");
+    expect(screen.getByText("En route to shipper").closest("li")).toHaveTextContent("Wed 11/11 7:00 AM EST");
+    expect(screen.getByText("Billing: Ready to bill").closest("li")).toHaveTextContent("Tue 11/17 9:00 AM CST · Dana Kowal");
+    expect(screen.getByText("At shipper").closest("li")).toHaveTextContent("At shipper · Wed 11/11 1:42 PM EST · Dana Kowal · recorded Wed 11/11 4:42 PM EST");
     // The changes feed is told once, by the card.
     expect(auditFeedProps.at(-1)).toMatchObject({ tz: ROOM_TZ, zoneLabels: true });
   });
@@ -482,15 +483,15 @@ describe("exploratory fix A2-1: zone names on a card that shows more than one zo
     const text = panel().textContent ?? "";
     expect([...text.matchAll(DAY_TIME)].length).toBeGreaterThanOrEqual(8);
     expect(text).not.toMatch(ZONE_NAME);
-    expect(screen.getByText("Arrived Wed 11/11 13:42 · departed 15:10")).toBeInTheDocument();
-    expect(screen.getByText("Appointment Mon 11/16 10:00–17:00")).toBeInTheDocument();
+    expect(screen.getByText("Arrived Wed 11/11 1:42 PM · departed 3:10 PM")).toBeInTheDocument();
+    expect(screen.getByText("Appointment Mon 11/16 10:00 AM–5:00 PM")).toBeInTheDocument();
     expect(auditFeedProps.at(-1)).toMatchObject({ zoneLabels: false });
   });
 
   it("a same-day departure names its zone again only when the name changed in between", () => {
     const night = stop("s9", 1, { place_timezone: "America/Chicago", arrived_at: "2026-11-01T05:30:00Z", departed_at: "2026-11-01T09:00:00Z" });
-    expect(stopTimes(night, { zone: true })).toBe("Arrived Sun 11/1 00:30 CDT · departed 03:00 CST");
-    expect(stopTimes(night)).toBe("Arrived Sun 11/1 00:30 · departed 03:00");
+    expect(stopTimes(night, { zone: true })).toBe("Arrived Sun 11/1 12:30 AM CDT · departed 3:00 AM CST");
+    expect(stopTimes(night)).toBe("Arrived Sun 11/1 12:30 AM · departed 3:00 AM");
   });
 
   it("cardShowsZones: the room's zone against each printed time's zone, by the clock a reader sees (A2-5)", () => {
@@ -522,23 +523,23 @@ describe("exploratory fix A2-1: zone names on a card that shows more than one zo
       position: null,
     } as unknown as LoadLiveInfo;
     const { unmount } = card(detail(), EDIT, liveCardSlots(info, PORTLAND.place_timezone, "s2", ROOM_TZ, now));
-    expect(screen.getByText("ETA Mon 11/16 20:26 CST")).toBeInTheDocument();
-    expect(screen.getByText(/^Off duty · as of Mon 11\/16 17:25 CST/)).toBeInTheDocument();
+    expect(screen.getByText("ETA Mon 11/16 8:26 PM CST")).toBeInTheDocument();
+    expect(screen.getByText(/^Off duty · as of Mon 11\/16 5:25 PM CST/)).toBeInTheDocument();
     unmount();
     // A reader who chose Pacific: the ETA and the clock follow; the stop's appointment stays in its place's zone.
     const pacific = render(
       <LoadCard detail={detail()} can={EDIT} tz={ROOM_TZ} displayTz="America/Los_Angeles" pathname="/loads" searchParams={{ id: LOAD_ID }} slots={liveCardSlots(info, PORTLAND.place_timezone, "s2", "America/Los_Angeles", now)} />,
     );
-    expect(screen.getByText("ETA Mon 11/16 18:26 PST")).toBeInTheDocument();
-    expect(screen.getByText(/^Off duty · as of Mon 11\/16 15:25 PST/)).toBeInTheDocument();
+    expect(screen.getByText("ETA Mon 11/16 6:26 PM PST")).toBeInTheDocument();
+    expect(screen.getByText(/^Off duty · as of Mon 11\/16 3:25 PM PST/)).toBeInTheDocument();
     pacific.unmount();
     // One zone on the card: the same lines without names.
     const chicago = (st: LoadStopView) => ({ ...st, place_timezone: ROOM_TZ });
     render(
       <LoadCard detail={detail({ stops: [chicago(GROVEPORT), chicago(PORTLAND)], events: [] })} can={EDIT} tz={ROOM_TZ} pathname="/loads" searchParams={{ id: LOAD_ID }} slots={liveCardSlots(info, ROOM_TZ, "s2", ROOM_TZ, now)} />,
     );
-    expect(screen.getByText("ETA Mon 11/16 20:26")).toBeInTheDocument();
-    expect(screen.getByText(/^Off duty · as of Mon 11\/16 17:25$/)).toBeInTheDocument();
+    expect(screen.getByText("ETA Mon 11/16 8:26 PM")).toBeInTheDocument();
+    expect(screen.getByText(/^Off duty · as of Mon 11\/16 5:25 PM$/)).toBeInTheDocument();
   });
 });
 
@@ -566,7 +567,7 @@ describe("StatusDialog", () => {
     vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
     statusDialog();
     const input = screen.getByLabelText(/Pacific time/) as HTMLInputElement;
-    expect(input.value).toBe("2026-11-16T10:00");
+    expect(dateTimeValue(input)).toBe("2026-11-16T10:00");
     // Untouched: no time at all is posted; the server takes its own now (A1 fix round 1, ruling 1a).
     let posted = new FormData(formOf("Arrived at receiver"));
     expect(posted.has("at")).toBe(false);
@@ -576,7 +577,7 @@ describe("StatusDialog", () => {
     expect(posted.get("updated_at")).toBe("2026-11-11T20:10:00.123456+00:00");
     expect(posted.get("returnTo")).toBe(HREFS.returnTo);
     // Edited: `at_local` only.
-    fireEvent.change(input, { target: { value: "2026-11-16T09:30" } });
+    setDateTime(input, "2026-11-16T09:30");
     posted = new FormData(formOf("Arrived at receiver"));
     expect(posted.get("at_local")).toBe("2026-11-16T09:30");
     expect(posted.has("at")).toBe(false);
@@ -587,36 +588,36 @@ describe("StatusDialog", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-11T12:00:00Z"));
     statusDialog(detail({ load: { status: "assigned" }, stops: [{ ...GROVEPORT, arrived_at: null, departed_at: null }, PORTLAND] }), EDIT, "2026-11-11T12:00:00.000Z");
-    expect((screen.getByLabelText(/Eastern time/) as HTMLInputElement).value).toBe("2026-11-11T07:00");
+    expect(dateTimeValue((screen.getByLabelText(/Eastern time/) as HTMLInputElement))).toBe("2026-11-11T07:00");
   });
 
   it("shows the server's time error under the field and keeps the entered time", async () => {
     vi.mocked(advanceLoad).mockResolvedValue({ fieldErrors: { at_local: "time_in_future" }, values: { id: LOAD_ID, at_local: "2026-11-16T11:00" } });
     statusDialog();
     const input = screen.getByLabelText(/Pacific time/);
-    fireEvent.change(input, { target: { value: "2026-11-16T11:00" } });
+    setDateTime(input, "2026-11-16T11:00");
     await act(async () => {
       fireEvent.submit(formOf("Arrived at receiver"));
     });
     expect(screen.getByText("This time is in the future.")).toBeInTheDocument();
-    expect((screen.getByLabelText(/Pacific time/) as HTMLInputElement).value).toBe("2026-11-16T11:00");
+    expect(dateTimeValue((screen.getByLabelText(/Pacific time/) as HTMLInputElement))).toBe("2026-11-16T11:00");
     expect(new FormData(formOf("Arrived at receiver")).has("at")).toBe(false);
   });
 
   it("a time before the previous step names the limit in the field's zone, keeps the entered time and takes the focus (A1-1)", async () => {
     vi.mocked(advanceLoad).mockResolvedValue({ fieldErrors: { at_local: "time_before_previous" }, values: { id: LOAD_ID, at_local: "2026-11-16T09:00", at_limit: "2026-11-16T23:32:10.250Z" } });
     statusDialog();
-    fireEvent.change(screen.getByLabelText(/Pacific time/), { target: { value: "2026-11-16T09:00" } });
+    setDateTime(screen.getByLabelText(/Pacific time/), "2026-11-16T09:00");
     await act(async () => {
       fireEvent.submit(formOf("Arrived at receiver"));
     });
-    expect(screen.getByText(/^This time is earlier than the previous step \(Mon 11\/16(\/26)? 15:32\)\.$/)).toBeInTheDocument();
+    expect(screen.getByText(/^This time is earlier than the previous step \(Mon 11\/16(\/26)? 3:32 PM\)\.$/)).toBeInTheDocument();
     const input = screen.getByLabelText(/Pacific time/) as HTMLInputElement;
-    expect(input.value).toBe("2026-11-16T09:00");
+    expect(dateTimeValue(input)).toBe("2026-11-16T09:00");
     expect(document.activeElement).toBe(input);
     // Without the limit: the plain sentence; the focus still goes to the field.
     vi.mocked(advanceLoad).mockResolvedValue({ fieldErrors: { at_local: "time_in_future" }, values: { id: LOAD_ID, at_local: "2026-11-16T11:00" } });
-    fireEvent.change(screen.getByLabelText(/Pacific time/), { target: { value: "2026-11-16T11:00" } });
+    setDateTime(screen.getByLabelText(/Pacific time/), "2026-11-16T11:00");
     await act(async () => {
       fireEvent.submit(formOf("Arrived at receiver"));
     });
@@ -1016,7 +1017,7 @@ describe("fix round 1: the untouched time is the browser's current time (ruling 
     vi.setSystemTime(new Date("2026-11-16T18:30:00Z"));
     statusDialog(detail(), EDIT, "2026-11-16T18:00:00.000Z"); // rendered 30 minutes ago
     const input = () => screen.getByLabelText(/Pacific time/) as HTMLInputElement;
-    expect(input().value).toBe("2026-11-16T10:30");
+    expect(dateTimeValue(input())).toBe("2026-11-16T10:30");
     await act(async () => {
       fireEvent.submit(formOf("Arrived at receiver"));
     });
@@ -1025,7 +1026,7 @@ describe("fix round 1: the untouched time is the browser's current time (ruling 
     act(() => {
       vi.advanceTimersByTime(10 * 60_000);
     });
-    expect(input().value).toBe("2026-11-16T10:40");
+    expect(dateTimeValue(input())).toBe("2026-11-16T10:40");
     await act(async () => {
       fireEvent.submit(formOf("Arrived at receiver"));
     });
@@ -1049,7 +1050,7 @@ describe("fix round 1: the untouched time is the browser's current time (ruling 
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-11T20:08:00Z")); // two minutes before the departure stamp 20:10
     statusDialog();
-    expect((screen.getByLabelText(/Pacific time/) as HTMLInputElement).value).toBe("2026-11-11T12:10");
+    expect(dateTimeValue((screen.getByLabelText(/Pacific time/) as HTMLInputElement))).toBe("2026-11-11T12:10");
     await act(async () => {
       fireEvent.submit(formOf("Arrived at receiver"));
     });
@@ -1065,7 +1066,7 @@ describe("fix round 1: the untouched time is the browser's current time (ruling 
     act(() => {
       vi.advanceTimersByTime(5 * 60_000);
     });
-    expect(input.value).toBe("2026-11-16T10:05");
+    expect(dateTimeValue(input)).toBe("2026-11-16T10:05");
   });
 });
 
@@ -1075,19 +1076,19 @@ describe("fix round 1: touched means different from the default (ruling 3) and b
     vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
     statusDialog();
     const input = screen.getByLabelText(/Pacific time/) as HTMLInputElement;
-    fireEvent.change(input, { target: { value: "2026-11-16T10:00" } });
+    setDateTime(input, "2026-11-16T10:00");
     await act(async () => {
       formOf("Arrived at receiver").requestSubmit();
     });
     expect(timeEntries(0)).toEqual([]);
-    fireEvent.change(input, { target: { value: "2026-11-16T09:15" } });
+    setDateTime(input, "2026-11-16T09:15");
     expect(new FormData(formOf("Arrived at receiver")).get("at_local")).toBe("2026-11-16T09:15");
     fireEvent.change(input, { target: { value: "" } });
     fireEvent.blur(input);
     const posted = new FormData(formOf("Arrived at receiver"));
     expect(posted.has("at_local")).toBe(false);
     expect(posted.has("at")).toBe(false);
-    expect(input.value).toBe("2026-11-16T10:00");
+    expect(dateTimeValue(input)).toBe("2026-11-16T10:00");
   });
 
   it("an edited time does not carry over to the next step after audit_failed", async () => {
@@ -1096,7 +1097,7 @@ describe("fix round 1: touched means different from the default (ruling 3) and b
     vi.mocked(advanceLoad).mockResolvedValueOnce({ error: "audit_failed", values: { id: LOAD_ID, at_local: "2026-11-16T09:15" }, saved: { id: LOAD_ID, updatedAt: "2026-11-16T17:15:00+00:00" } });
     const d = detail();
     const { rerender } = render(<StatusDialog {...statusDialogProps(d, EDIT, ROOM_TZ, HREFS)} />);
-    fireEvent.change(screen.getByLabelText(/Pacific time/), { target: { value: "2026-11-16T09:15" } });
+    setDateTime(screen.getByLabelText(/Pacific time/), "2026-11-16T09:15");
     await act(async () => {
       fireEvent.submit(formOf("Arrived at receiver"));
     });
@@ -1104,7 +1105,7 @@ describe("fix round 1: touched means different from the default (ruling 3) and b
     const after = detail({ load: { status: "at_receiver", updated_at: "2026-11-16T17:15:00+00:00" }, stops: [GROVEPORT, { ...PORTLAND, arrived_at: "2026-11-16T17:15:00Z" }] });
     rerender(<StatusDialog {...statusDialogProps(after, EDIT, ROOM_TZ, HREFS)} />);
     const input = screen.getByLabelText(/Pacific time/) as HTMLInputElement;
-    expect(input.value).toBe("2026-11-16T10:00");
+    expect(dateTimeValue(input)).toBe("2026-11-16T10:00");
     const posted = new FormData(formOf("Mark delivered"));
     expect(posted.has("at_local")).toBe(false);
     expect(posted.has("at")).toBe(false);
@@ -1125,9 +1126,9 @@ describe("fix round 1: history of steps without a stop in the zone they were ent
         ],
       }),
     );
-    expect(screen.getByText("En route to shipper").closest("li")).toHaveTextContent("Wed 11/11 07:00");
-    expect(screen.getByText("Assigned").closest("li")).toHaveTextContent("Wed 11/11 06:30");
-    expect(screen.getAllByText("Cancelled").find((e) => e.closest("li"))?.closest("li")).toHaveTextContent("Wed 11/11 08:00"); // Chicago
+    expect(screen.getByText("En route to shipper").closest("li")).toHaveTextContent("Wed 11/11 7:00 AM");
+    expect(screen.getByText("Assigned").closest("li")).toHaveTextContent("Wed 11/11 6:30 AM");
+    expect(screen.getAllByText("Cancelled").find((e) => e.closest("li"))?.closest("li")).toHaveTextContent("Wed 11/11 8:00 AM"); // Chicago
   });
 });
 
@@ -1270,8 +1271,8 @@ describe("fix round 2: what is posted is decided at submit from what the field s
     act(() => {
       vi.advanceTimersByTime(10 * 60_000);
     });
-    fireEvent.change(field(), { target: { value: "2026-11-16T10:00" } });
-    expect(field().value).toBe("2026-11-16T10:00");
+    setDateTime(field(), "2026-11-16T10:00");
+    expect(dateTimeValue(field())).toBe("2026-11-16T10:00");
     await enter();
     expect(timeEntries(0)).toEqual([["at_local", "2026-11-16T10:00"]]);
   });
@@ -1284,7 +1285,7 @@ describe("fix round 2: what is posted is decided at submit from what the field s
     act(() => {
       vi.advanceTimersByTime(10 * 60_000 + 20_000);
     });
-    expect(field().value).toBe("2026-11-16T10:10");
+    expect(dateTimeValue(field())).toBe("2026-11-16T10:10");
     await enter();
     expect(timeEntries(0)).toEqual([]);
   });
@@ -1296,7 +1297,7 @@ describe("fix round 2: what is posted is decided at submit from what the field s
     act(() => {
       vi.advanceTimersByTime(4 * 60_000 + 30_000);
     });
-    fireEvent.change(field(), { target: { value: "2026-11-16T10:04" } });
+    setDateTime(field(), "2026-11-16T10:04");
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Arrived at receiver" }));
     });
@@ -1308,18 +1309,18 @@ describe("fix round 2: what is posted is decided at submit from what the field s
     vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
     statusDialog();
     fireEvent.focus(field());
-    fireEvent.change(field(), { target: { value: "2026-11-16T09:15" } });
+    setDateTime(field(), "2026-11-16T09:15");
     fireEvent.change(field(), { target: { value: "" } }); // one segment cleared in the native control
     expect(field().value).toBe("");
     act(() => {
       vi.advanceTimersByTime(60_000);
     });
     expect(field().value).toBe("");
-    fireEvent.change(field(), { target: { value: "2026-11-16T09:20" } });
-    expect(field().value).toBe("2026-11-16T09:20");
+    setDateTime(field(), "2026-11-16T09:20");
+    expect(dateTimeValue(field())).toBe("2026-11-16T09:20");
     fireEvent.change(field(), { target: { value: "" } });
     fireEvent.blur(field());
-    expect(field().value).toBe("2026-11-16T10:01");
+    expect(dateTimeValue(field())).toBe("2026-11-16T10:01");
     await enter();
     expect(timeEntries(0)).toEqual([]);
   });
@@ -1328,7 +1329,7 @@ describe("fix round 2: what is posted is decided at submit from what the field s
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-16T18:00:00Z"));
     statusDialog();
-    fireEvent.change(field(), { target: { value: "2026-11-16T09:15" } });
+    setDateTime(field(), "2026-11-16T09:15");
     fireEvent.change(field(), { target: { value: "" } });
     vi.setSystemTime(new Date("2026-11-16T18:02:05Z"));
     await enter();
@@ -1339,7 +1340,7 @@ describe("fix round 2: what is posted is decided at submit from what the field s
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-01T06:30:15Z")); // 01:30:15 EST, the second 01:30 in New York
     statusDialog(detail({ load: { status: "assigned" }, stops: [{ ...GROVEPORT, arrived_at: null, departed_at: null }, PORTLAND] }));
-    expect((screen.getByLabelText(/Eastern time/) as HTMLInputElement).value).toBe("2026-11-01T01:30");
+    expect(dateTimeValue((screen.getByLabelText(/Eastern time/) as HTMLInputElement))).toBe("2026-11-01T01:30");
     await act(async () => {
       formOf("Start trip").requestSubmit();
     });
@@ -1382,7 +1383,7 @@ describe("A1 fix round 1, ruling 1: an untouched time posts none; the default is
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-14T21:30:30Z")); // two minutes behind the server
     statusDialog(started());
-    expect(field().value).toBe("2026-11-14T16:32"); // the Start trip's minute in Eastern time, not 16:30
+    expect(dateTimeValue(field())).toBe("2026-11-14T16:32"); // the Start trip's minute in Eastern time, not 16:30
     await act(async () => {
       formOf("Arrived at shipper").requestSubmit();
     });
@@ -1394,19 +1395,19 @@ describe("A1 fix round 1, ruling 1: an untouched time posts none; the default is
     vi.setSystemTime(new Date("2026-11-14T21:30:30Z"));
     vi.mocked(advanceLoad).mockResolvedValue({ fieldErrors: { at_local: "time_before_previous" }, values: { id: LOAD_ID, at_local: "2026-11-14T16:31", at_limit: START } });
     statusDialog(started());
-    fireEvent.change(field(), { target: { value: "2026-11-14T16:31" } });
+    setDateTime(field(), "2026-11-14T16:31");
     await act(async () => {
       formOf("Arrived at shipper").requestSubmit();
     });
     expect(timeEntries(0)).toEqual([["at_local", "2026-11-14T16:31"]]);
-    expect(screen.getByText(/^This time is earlier than the previous step \(Sat 11\/14(\/26)? 16:32\)\.$/)).toBeInTheDocument();
-    expect(field().value).toBe("2026-11-14T16:31");
+    expect(screen.getByText(/^This time is earlier than the previous step \(Sat 11\/14(\/26)? 4:32 PM\)\.$/)).toBeInTheDocument();
+    expect(dateTimeValue(field())).toBe("2026-11-14T16:31");
   });
 
   it("a browser ahead of the reference shows its own minute", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-14T21:40:10Z"));
     statusDialog(started());
-    expect(field().value).toBe("2026-11-14T16:40");
+    expect(dateTimeValue(field())).toBe("2026-11-14T16:40");
   });
 });

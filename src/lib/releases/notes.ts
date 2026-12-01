@@ -20,6 +20,15 @@ export interface Release {
 /** Newest first. Edit on each release; src/lib/releases/notes.test.ts checks the list. */
 export const RELEASES: readonly Release[] = [
   {
+    id: "2026-11-30.7",
+    date: "2026-11-30",
+    title: "Dates and times",
+    items: [
+      "Dates are typed and shown as month, day and year (11/30/2026) in every browser; a button next to each date opens a calendar.",
+      "Times are typed and shown in 12-hour format with AM and PM, for example 9:30 PM.",
+    ],
+  },
+  {
     id: "2026-11-30.6",
     date: "2026-11-30",
     title: "Import fuel card",

@@ -8,7 +8,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { buildPdf, buildPng } from "../../scripts/seed-data/documents";
 import { addDays } from "../../scripts/seed-data/master-data";
 import { todayIn } from "../../src/lib/format/datetime";
-import { signIn, unique, watchPage } from "../helpers";
+import { fillDateTime, signIn, unique, watchPage } from "../helpers";
 
 /** Neither the page nor <main> scrolls sideways. */
 async function expectNoSidewaysScroll(page: Page, what: string): Promise<void> {
@@ -230,11 +230,11 @@ test("phone: a load of our own through status, a document, the driver link and t
   const pickup = form.getByRole("group", { name: /^Stop 1 of 2/ });
   await pick(pickup, "Place", "grove", "Buckeye Home Goods");
   const east = todayIn("America/New_York");
-  await pickup.getByLabel("Window start (Eastern time)").fill(`${east}T00:00`);
-  await pickup.getByLabel("Window end (Eastern time)").fill(`${addDays(east, 1)}T14:00`);
+  await fillDateTime(pickup.getByLabel("Window start (Eastern time)"), `${east}T00:00`);
+  await fillDateTime(pickup.getByLabel("Window end (Eastern time)"), `${addDays(east, 1)}T14:00`);
   const delivery = form.getByRole("group", { name: /^Stop 2 of 2/ });
   await pick(delivery, "Place", "portland", "Columbia River Lumber");
-  await delivery.getByLabel("Window start (Pacific time)").fill(`${addDays(todayIn("America/Los_Angeles"), 4)}T08:00`);
+  await fillDateTime(delivery.getByLabel("Window start (Pacific time)"), `${addDays(todayIn("America/Los_Angeles"), 4)}T08:00`);
   await form.getByLabel("Amount ($)").first().fill("6,500");
   await form.getByRole("button", { name: "Save" }).click();
   await expect(form).toHaveCount(0);

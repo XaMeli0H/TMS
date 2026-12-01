@@ -52,34 +52,34 @@ describe("an event time in the display zone", () => {
   const now = new Date("2026-11-16T18:00:00Z");
 
   it("moves with the personal zone and stays in the room's without one", () => {
-    expect(formatDayTime(iso, displayZone(null, ROOM), now)).toBe("Mon 11/16 09:00");
-    expect(formatDayTime(iso, displayZone("America/Los_Angeles", ROOM), now)).toBe("Mon 11/16 07:00");
-    expect(formatDayTime(iso, displayZone("America/New_York", ROOM), now, { zone: true })).toBe("Mon 11/16 10:00 EST");
+    expect(formatDayTime(iso, displayZone(null, ROOM), now)).toBe("Mon 11/16 9:00 AM");
+    expect(formatDayTime(iso, displayZone("America/Los_Angeles", ROOM), now)).toBe("Mon 11/16 7:00 AM");
+    expect(formatDayTime(iso, displayZone("America/New_York", ROOM), now, { zone: true })).toBe("Mon 11/16 10:00 AM EST");
   });
 
   it("a stop time keeps its place's zone whatever the person chose (the formatter is given the place's zone)", () => {
     const start = "2026-11-16T13:00:00Z";
     const end = "2026-11-16T20:00:00Z";
     const place = "America/New_York";
-    expect(formatWindow(start, end, place, now)).toBe("Mon 11/16 08:00–15:00");
+    expect(formatWindow(start, end, place, now)).toBe("Mon 11/16 8:00 AM–3:00 PM");
   });
 
   it("today stays the room's day near midnight, whatever the display zone shows", () => {
     // 05:30 UTC: still Nov 15 in Chicago, already 00:30 on Nov 16 in New York.
     const at = new Date("2026-11-16T05:30:00Z");
     expect(todayIn(ROOM, at)).toBe("2026-11-15");
-    expect(formatDayTime(at.toISOString(), displayZone("America/New_York", ROOM), at)).toBe("Mon 11/16 00:30");
+    expect(formatDayTime(at.toISOString(), displayZone("America/New_York", ROOM), at)).toBe("Mon 11/16 12:30 AM");
   });
 
   it("DST edges: the spring-forward and fall-back hours read right in each zone", () => {
-    // Spring forward 2027-03-14: 08:30 UTC is 03:30 CDT in Chicago (02:xx skipped), 00:30 PST in Los Angeles.
+    // Spring forward 2027-03-14: 08:30 UTC is 3:30 AM CDT in Chicago (2:xx skipped), 12:30 AM PST in Los Angeles.
     const spring = "2027-03-14T08:30:00Z";
-    expect(formatTime(spring, displayZone(null, ROOM), { zone: true })).toBe("03:30 CDT");
-    expect(formatTime(spring, displayZone("America/Los_Angeles", ROOM), { zone: true })).toBe("00:30 PST");
+    expect(formatTime(spring, displayZone(null, ROOM), { zone: true })).toBe("3:30 AM CDT");
+    expect(formatTime(spring, displayZone("America/Los_Angeles", ROOM), { zone: true })).toBe("12:30 AM PST");
     // Fall back 2026-11-01: 06:30 and 07:30 UTC are both 01:30 in Chicago (CDT, then CST); Phoenix has no DST.
-    expect(formatTime("2026-11-01T06:30:00Z", ROOM, { zone: true })).toBe("01:30 CDT");
-    expect(formatTime("2026-11-01T07:30:00Z", ROOM, { zone: true })).toBe("01:30 CST");
-    expect(formatTime("2026-11-01T06:30:00Z", displayZone("America/Phoenix", ROOM), { zone: true })).toBe("23:30 MST");
-    expect(formatTime("2026-11-01T07:30:00Z", displayZone("America/Phoenix", ROOM), { zone: true })).toBe("00:30 MST");
+    expect(formatTime("2026-11-01T06:30:00Z", ROOM, { zone: true })).toBe("1:30 AM CDT");
+    expect(formatTime("2026-11-01T07:30:00Z", ROOM, { zone: true })).toBe("1:30 AM CST");
+    expect(formatTime("2026-11-01T06:30:00Z", displayZone("America/Phoenix", ROOM), { zone: true })).toBe("11:30 PM MST");
+    expect(formatTime("2026-11-01T07:30:00Z", displayZone("America/Phoenix", ROOM), { zone: true })).toBe("12:30 AM MST");
   });
 });

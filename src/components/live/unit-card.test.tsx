@@ -328,7 +328,7 @@ describe("UnitCard", () => {
     expect(within(d).getByRole("link", { name: "Marcus Hill" })).toHaveAttribute("href", "/drivers?id=D1");
     expect(within(d).getByRole("link", { name: "(312) 555-0101" })).toHaveAttribute("href", "tel:3125550101");
     expect(within(d).getByText("2h 05m")).toBeInTheDocument();
-    expect(within(d).getByText(/Driving · as of Mon 11\/16 13:50/)).toBeInTheDocument();
+    expect(within(d).getByText(/Driving · as of Mon 11\/16 1:50 PM/)).toBeInTheDocument();
   });
 
   it("the trailer: a link, the room's own type and the plate; No trailer assigned without one", () => {
@@ -397,7 +397,7 @@ describe("UnitCard", () => {
     expect(within(l).getByText("Groveport, OH to Portland, OR")).toBeInTheDocument();
     expect(within(l).getByText("TQL")).toBeInTheDocument();
     expect(within(l).getByText("Delivery").parentElement).toHaveTextContent("Delivery · Portland, OR");
-    expect(within(l).getByText("Tue 11/17 08:00")).toBeInTheDocument();
+    expect(within(l).getByText("Tue 11/17 8:00 AM")).toBeInTheDocument();
     expect(within(l).getByText(/^On time · \+4h 00m$/)).toBeInTheDocument();
     expect(within(l).getByText(/^ETA /)).toBeInTheDocument();
     expect(within(l).getByRole("link", { name: "2611-002" })).toHaveAttribute("href", "/live?layer=all&truck=T1&id=L2");

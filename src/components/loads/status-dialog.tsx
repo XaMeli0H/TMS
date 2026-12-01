@@ -6,7 +6,7 @@ import { buttonClass } from "@/components/ui/button";
 import { Dialog, DIALOG_FOOTER_PHONE } from "@/components/ui/dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import { DateTimeField } from "@/components/ui/date-time-field";
 import { Select } from "@/components/ui/select";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { Textarea } from "@/components/ui/textarea";
@@ -121,9 +121,8 @@ function StepTime({ next, posted, error }: { next: NonNullable<StatusDialogProps
   return (
     <>
       <Field label={`Time (${next.zoneLabel})`} name="step-at" error={error} hint="Change it when the step happened earlier.">
-        <Input
+        <DateTimeField
           id="step-at"
-          type="datetime-local"
           name={typed === null ? undefined : "at_local"}
           value={typed ?? shown ?? ""}
           min={live === null ? undefined : local(Math.max(live - MAX_PAST_MS, latest ?? -Infinity))}

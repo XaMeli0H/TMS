@@ -45,7 +45,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const unread = pathname === "/no-room" ? [] : unreadReleases(session.profile.release_seen ?? null);
   // Forms post the room this screen was rendered for; actions refuse another one (room_changed).
   return (
-    <RoomScope roomId={session.organization?.id ?? null}>
+    <RoomScope roomId={session.organization?.id ?? null} zone={session.displayTimezone}>
       <AppShell session={session} navMode={navMode} navCookie={navCookie ?? null}>
         {sync}
         {children}

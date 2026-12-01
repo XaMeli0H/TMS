@@ -16,6 +16,7 @@ import { MAX_REPAIR_NOTE, repairStatusLabel } from "@/lib/maintenance/model";
 import { canCancel, nextStep, previousStatus } from "@/lib/maintenance/status-machine";
 import type { FormState } from "@/lib/masterdata/form";
 import type { RepairStatus } from "@/types/database";
+import { DateField } from "@/components/ui/date-field";
 
 const EMPTY: FormState = {};
 /** Remounts a form's fields with what was posted after a failed submit (React resets a form after its action). */
@@ -91,7 +92,7 @@ export function RepairActions({ r, today }: { r: RepairForActions; today: string
           <Ids r={r} />
           <div key={fieldsKey(next)} className="flex flex-col gap-2">
             <Field label="Completed on" name={id("completed-on")} error={fieldError(next, "completed_on")}>
-              <Input id={id("completed-on")} type="date" name="completed_on" required min={r.reported_on} max={today} defaultValue={next.values?.completed_on ?? today} />
+              <DateField id={id("completed-on")} name="completed_on" required min={r.reported_on} max={today} defaultValue={next.values?.completed_on ?? today} />
             </Field>
             <Field label="Parts ($)" name={id("parts")} error={fieldError(next, "parts")} hint="Use 0 if there were none.">
               <Input id={id("parts")} name="parts" inputMode="decimal" required defaultValue={next.values?.parts ?? money(r.parts_cents)} />

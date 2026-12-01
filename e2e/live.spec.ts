@@ -127,7 +127,7 @@ test.describe("the dispatcher (dispatch and loads, an ordinary employee)", () =>
     const card = page.getByRole("complementary");
     await expect(card).toContainText("ref LIVE-RISK");
     await expect(card).toContainText(/At risk · \+\d+h \d\dm/); // the list's form (fix wave C-3)
-    await expect(card).toContainText(/ETA .*\d\d:\d\d \(estimate\)/);
+    await expect(card).toContainText(/ETA .*\d{1,2}:\d\d [AP]M \(estimate\)/);
     for (const tile of ["Drive", "Shift", "Cycle"]) await expect(card.getByRole("term").filter({ hasText: new RegExp(`^${tile}$`) })).toBeVisible();
     // The beforeAll sync made the hours fresh: the driver is driving, as of this hour.
     await expect(card).toContainText(/Driving · as of /);

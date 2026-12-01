@@ -11,6 +11,7 @@ import { dateRangeText, emptyFilters, gridHref, hasActiveFilters } from "@/lib/g
 import type { FilterDef, GridSchema, GridState } from "@/lib/grid/types";
 import { FILTER_CHIP, FILTER_GHOST } from "./filter-chip";
 import { GridFiltersSheet, type SortOption } from "./grid-filters-sheet";
+import { DateField } from "@/components/ui/date-field";
 
 const CHIP = FILTER_CHIP;
 const GHOST = FILTER_GHOST;
@@ -40,9 +41,9 @@ function DateFilter({ def, range }: { def: FilterDef; range: Range | undefined }
   return (
     <span className="inline-flex items-center gap-1 text-muted max-md:hidden">
       <span>{def.label}</span>
-      <input key={`f${range?.from}`} type="date" name={`f.${def.key}.from`} aria-label={`${def.label} from`} defaultValue={range?.from ?? ""} onChange={apply} className={SMALL_FIELD} />
+      <DateField key={`f${range?.from}`} name={`f.${def.key}.from`} aria-label={`${def.label} from`} defaultValue={range?.from ?? ""} onChange={apply} className="py-1" wrapperClassName="w-36" />
       <span aria-hidden="true">–</span>
-      <input key={`t${range?.to}`} type="date" name={`f.${def.key}.to`} aria-label={`${def.label} to`} defaultValue={range?.to ?? ""} onChange={apply} className={SMALL_FIELD} />
+      <DateField key={`t${range?.to}`} name={`f.${def.key}.to`} aria-label={`${def.label} to`} defaultValue={range?.to ?? ""} onChange={apply} className="py-1" wrapperClassName="w-36" />
     </span>
   );
 }

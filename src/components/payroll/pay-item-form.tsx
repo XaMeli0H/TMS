@@ -7,6 +7,7 @@ import { Select } from "@/components/ui/select";
 import { addPayItem } from "@/lib/actions/payroll";
 import { MAX_ITEM_NOTE, PAY_ITEM_KINDS } from "@/lib/payroll/model";
 import type { PayrollLoadOption } from "@/types/database";
+import { DateField } from "@/components/ui/date-field";
 
 /**
  * A one-off amount for a driver (payroll edit): an advance, fine or other
@@ -32,7 +33,7 @@ export function PayItemForm({ driver, loads, today, closeHref }: { driver: { id:
               </Select>
             </Field>
             <Field label="Date" name="item_on" error={f.error("item_on")}>
-              <Input name="item_on" type="date" required defaultValue={f.value("item_on")} />
+              <DateField name="item_on" required defaultValue={f.value("item_on")} />
             </Field>
             <Field label="Amount ($)" name="amount" error={f.error("amount")}>
               <Input name="amount" inputMode="decimal" required defaultValue={f.value("amount")} />

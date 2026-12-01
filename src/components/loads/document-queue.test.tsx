@@ -68,7 +68,7 @@ describe("DocumentQueue", () => {
     expect(body.textContent).toContain("POD");
     expect(body.textContent).toContain("pod-signed.pdf");
     expect(body.textContent).toContain("Office · Dana Whitfield");
-    expect(body.textContent).toContain("Sat 11/14 15:54");
+    expect(body.textContent).toContain("Sat 11/14 3:54 PM");
     const view = within(body).getByRole("link", { name: "View" });
     expect(view.getAttribute("href")).toBe("/loads/documents/66666666-6666-4666-8666-666666666666/file");
     expect(view.getAttribute("rel")).toContain("noreferrer");

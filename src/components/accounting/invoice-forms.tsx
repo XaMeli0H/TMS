@@ -17,6 +17,7 @@ import { centsToDecimal } from "@/lib/accounting/csv";
 import { MAX_PAYMENT_REFERENCE, MAX_VOID_REASON, PAYMENT_METHODS } from "@/lib/accounting/model";
 import { papersMissingText, type InvoicePaper } from "@/lib/accounting/papers";
 import { FORM_STATE_REFUSAL } from "@/lib/forms/refusal";
+import { DateField } from "@/components/ui/date-field";
 
 const EMPTY: AccountingFormState = {};
 
@@ -76,7 +77,7 @@ export function CreateInvoiceAction({
             <RoomIdField />
             <div key={fieldsKey(state)}>
               <Field label="Invoice date" name={dateId} error={fieldError(state, "issued_on")} hint="Leave empty for today.">
-                <Input id={dateId} type="date" name="issued_on" max={today} defaultValue={state.values?.issued_on ?? ""} />
+                <DateField id={dateId} name="issued_on" max={today} defaultValue={state.values?.issued_on ?? ""} />
               </Field>
             </div>
             <FormAlert state={state} fields={["issued_on"]} />
@@ -136,7 +137,7 @@ export function InvoiceActions({ invoice, loadVersion, offers, today }: { invoic
             <InvoiceIds id={invoice.id} loadVersion={loadVersion} />
             <div key={fieldsKey(paid)} className="flex flex-col gap-2">
               <Field label="Payment date" name={id("paid-on")} error={fieldError(paid, "paid_on")}>
-                <Input id={id("paid-on")} type="date" name="paid_on" required min={invoice.issued_on} max={today} defaultValue={paid.values?.paid_on ?? today} />
+                <DateField id={id("paid-on")} name="paid_on" required min={invoice.issued_on} max={today} defaultValue={paid.values?.paid_on ?? today} />
               </Field>
               <Field label="Amount ($)" name={id("amount")} error={fieldError(paid, "amount")} hint="The whole invoice total. Partial payments are not supported.">
                 <Input id={id("amount")} name="amount" inputMode="decimal" required defaultValue={paid.values?.amount ?? centsToDecimal(invoice.total_cents)} />

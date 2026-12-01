@@ -13,7 +13,7 @@ import { expect, test, type Browser, type Locator, type Page } from "@playwright
 import { buildPdf } from "../../scripts/seed-data/documents";
 import { todayIn } from "../../src/lib/format/datetime";
 import { defaultWeek, weekEndOf } from "../../src/lib/payroll/week";
-import { parseCsv, pressStep, signIn, unique, type Who } from "../helpers";
+import { fillDateTime, parseCsv, pressStep, signIn, unique, type Who } from "../helpers";
 
 const EASTERN = "America/New_York";
 const ROOM_TZ = "America/Chicago";
@@ -80,11 +80,11 @@ async function readyToBillLoad(browser: Browser, ref: string): Promise<string> {
   await dialog.getByRole("textbox", { name: "Reference", exact: true }).first().fill(ref);
   const pickup = dialog.getByRole("group", { name: /^Stop 1 of 2/ });
   await pick(pickup, "Place", "grove", "Buckeye Home Goods");
-  await pickup.getByLabel("Window start (Eastern time)").fill(`${plusDays(todayIn(EASTERN), 1)}T07:00`);
-  await pickup.getByLabel("Window end (Eastern time)").fill(`${plusDays(todayIn(EASTERN), 1)}T14:00`);
+  await fillDateTime(pickup.getByLabel("Window start (Eastern time)"), `${plusDays(todayIn(EASTERN), 1)}T07:00`);
+  await fillDateTime(pickup.getByLabel("Window end (Eastern time)"), `${plusDays(todayIn(EASTERN), 1)}T14:00`);
   const delivery = dialog.getByRole("group", { name: /^Stop 2 of 2/ });
   await pick(delivery, "Place", "portland", "Columbia River Lumber");
-  await delivery.getByLabel("Window start (Pacific time)").fill(`${plusDays(todayIn("America/Los_Angeles"), 3)}T08:00`);
+  await fillDateTime(delivery.getByLabel("Window start (Pacific time)"), `${plusDays(todayIn("America/Los_Angeles"), 3)}T08:00`);
   await pick(dialog, "Driver", "Whitlock", "Andre Whitlock");
   await dialog.getByLabel("Amount ($)").first().fill("1,875");
   await dialog.getByRole("button", { name: "Save" }).click();

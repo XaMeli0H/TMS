@@ -15,6 +15,7 @@ import { errorMessage } from "@/lib/errors/messages";
 import { ownerValue, parseOwnerValue } from "@/lib/safety/form";
 import { COMPLIANCE_FIELDS, itemKindsFor, ownerLabel, paperName } from "@/lib/safety/model";
 import type { ComplianceItem, ComplianceOwnerType } from "@/types/database";
+import { DateField } from "@/components/ui/date-field";
 
 type Option = { value: string; label: string };
 export type OwnerChoices = { drivers: Option[]; trucks: Option[]; trailers: Option[] };
@@ -129,7 +130,7 @@ export function ComplianceForm({
               </Select>
             </Field>
             <Field label={COMPLIANCE_FIELDS.expires_on.label} name="expires_on" error={f.error("expires_on")}>
-              <Input type="date" name="expires_on" defaultValue={f.value("expires_on")} required />
+              <DateField name="expires_on" defaultValue={f.value("expires_on")} required />
             </Field>
             <Field label={COMPLIANCE_FIELDS.title.label} name="title" error={f.error("title")} hint="For Other: what the paper is.">
               <Input name="title" defaultValue={f.value("title")} maxLength={60} autoComplete="off" />

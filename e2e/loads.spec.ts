@@ -41,7 +41,7 @@ import { estimateLoadedMiles } from "../src/lib/loads/miles";
 import { ACTIVE_STATUSES, BILLING_STATUSES } from "../src/lib/loads/model";
 import { timezoneForState } from "../src/lib/places/timezone";
 import type { BillingStatus, LoadStatus } from "../src/types/database";
-import { alertWith, expectAccessibleBasics, expectRefused, HOMES, parseCsv, pressStep, signIn, unique, watchPage } from "./helpers";
+import { alertWith, dateTimeValue, expectAccessibleBasics, fillDateTime, expectRefused, HOMES, parseCsv, pressStep, signIn, unique, watchPage } from "./helpers";
 
 const ROOM_TZ = "America/Chicago";
 const EASTERN = "America/New_York";
@@ -146,11 +146,11 @@ async function createLoad(page: Page, ref: string, opts: { driver?: { search: st
   const pickup = dialog.getByRole("group", { name: /^Stop 1 of 2/ });
   await pick(pickup, "Place", "grove", "Buckeye Home Goods");
   const eastToday = todayIn(EASTERN);
-  await pickup.getByLabel("Window start (Eastern time)").fill(`${addDays(eastToday, 2)}T07:00`);
-  await pickup.getByLabel("Window end (Eastern time)").fill(`${addDays(eastToday, 2)}T14:00`);
+  await fillDateTime(pickup.getByLabel("Window start (Eastern time)"), `${addDays(eastToday, 2)}T07:00`);
+  await fillDateTime(pickup.getByLabel("Window end (Eastern time)"), `${addDays(eastToday, 2)}T14:00`);
   const delivery = dialog.getByRole("group", { name: /^Stop 2 of 2/ });
   await pick(delivery, "Place", "portland", "Columbia River Lumber");
-  await delivery.getByLabel("Window start (Pacific time)").fill(`${addDays(todayIn("America/Los_Angeles"), 4)}T08:00`);
+  await fillDateTime(delivery.getByLabel("Window start (Pacific time)"), `${addDays(todayIn("America/Los_Angeles"), 4)}T08:00`);
 
   // Loaded miles: the estimate from the two places' coordinates.
   await expect(dialog.getByLabel("Loaded miles")).toHaveValue("2443.6");
@@ -373,7 +373,7 @@ test.describe("the dispatcher (edit on loads)", () => {
     // a step's time is never before the previous step of the trip (exploratory fix wave, A1-1).
     let dialog = await openStatusDialog(page);
     const startAt = local(Date.now() - 30 * 60_000, EASTERN);
-    await dialog.getByLabel("Time (Eastern time)").fill(startAt);
+    await fillDateTime(dialog.getByLabel("Time (Eastern time)"), startAt);
     await dialog.getByRole("button", { name: "Start trip" }).click();
     await expect(dialog).toHaveCount(0);
     await expect(cardHeading(page)).toContainText("En route to shipper");
@@ -383,19 +383,19 @@ test.describe("the dispatcher (edit on loads)", () => {
     dialog = await openStatusDialog(page);
     const time = dialog.getByLabel("Time (Eastern time)");
     const beforeStart = local(Date.now() - 40 * 60_000, EASTERN);
-    await time.fill(beforeStart);
+    await fillDateTime(time, beforeStart);
     await dialog.getByRole("button", { name: "Arrived at shipper" }).click();
     await expect(dialog.getByText(`This time is earlier than the previous step (${formatDayTime(zonedTimeToUtc(startAt, EASTERN)!, EASTERN)}).`)).toBeVisible();
-    await expect(time).toHaveValue(beforeStart);
+    expect(await dateTimeValue(time)).toBe(beforeStart);
     await expect(time).toBeFocused();
     const ahead = local(Date.now() + 60 * 60_000, EASTERN);
-    await time.fill(ahead);
+    await fillDateTime(time, ahead);
     await dialog.getByRole("button", { name: "Arrived at shipper" }).click();
     await expect(dialog.getByText("This time is in the future.")).toBeVisible();
-    await expect(time).toHaveValue(ahead);
+    expect(await dateTimeValue(time)).toBe(ahead);
     await expect(cardHeading(page)).toContainText("En route to shipper");
     const entered = local(Date.now() - 20 * 60_000, EASTERN);
-    await time.fill(entered);
+    await fillDateTime(time, entered);
     await dialog.getByRole("button", { name: "Arrived at shipper" }).click();
     await expect(dialog).toHaveCount(0);
     await expect(cardHeading(page)).toContainText("At shipper");
@@ -500,13 +500,13 @@ test.describe("the dispatcher (edit on loads)", () => {
     }
     const fifth = dialog.getByRole("group", { name: /^Stop 5 of 5: Delivery/ });
     await expect(fifth.getByRole("button", { name: "Remove stop 5" })).toBeVisible();
-    const shown = await fifth.getByLabel(lastName).inputValue();
+    const shown = await dateTimeValue(fifth.getByLabel(lastName));
     expect(shown).toMatch(/T\d\d:\d\d$/);
     // The seed's window: its day as the card shows it (no test moves the day), the seed's planned time.
     const original = shown.slice(0, 11) + last.start;
     const moved = original.slice(0, 11) + "13:30";
     try {
-      await fifth.getByLabel(lastName).fill(moved);
+      await fillDateTime(fifth.getByLabel(lastName), moved);
       await dialog.getByRole("button", { name: "Save" }).click();
       await expect(dialog).toHaveCount(0);
       await expect(stopRow(page, last.place)).toContainText(`Appointment ${formatDayTime(zonedTimeToUtc(moved, lastZone)!, lastZone)}`);
@@ -514,8 +514,8 @@ test.describe("the dispatcher (edit on loads)", () => {
       // The seed's window again.
       dialog = await openEdit();
       const field = dialog.getByRole("group", { name: /^Stop 5 of 5: Delivery/ }).getByLabel(lastName);
-      if ((await field.inputValue()) !== original) {
-        await field.fill(original);
+      if ((await dateTimeValue(field)) !== original) {
+        await fillDateTime(field, original);
         await dialog.getByRole("button", { name: "Save" }).click();
         await expect(dialog).toHaveCount(0);
       }
@@ -579,8 +579,8 @@ test.describe("the dispatcher (edit on loads)", () => {
 
 // ── What the fix wave changed (final review C-I2, C-I4) ─────────────────────
 
-/** A day and time as every screen shows one: "Tue 11/17 09:00", with the year outside the current one ("Tue 11/17/25 09:00"). */
-const DAY_TIME = String.raw`(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2}\/\d{1,2}(?:\/\d{2})? \d{2}:\d{2}`;
+/** A day and time as every screen shows one: "Tue 11/17 9:00 AM", with the year outside the current one ("Tue 11/17/25 9:00 AM"). */
+const DAY_TIME = String.raw`(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2}\/\d{1,2}(?:\/\d{2})? \d{1,2}:\d{2} [AP]M`;
 
 test("a time is never shown without its date: the list's pickups, a card's stops and its status history", async ({ page }) => {
   await signIn(page, "dispatch");
@@ -591,19 +591,19 @@ test("a time is never shown without its date: the list's pickups, a card's stops
   expect(pickup, `a Pickup column in ${JSON.stringify(headers)}`).toBeGreaterThanOrEqual(0);
   const n = await rows(page).count();
   expect(n).toBeGreaterThan(0);
-  // Each cell ("Groveport, OH" then "Wed 11/18 07:00–14:00"): at least one day and time, and no time left over once
-  // every day-and-time (with a same-day window's end, "–14:00") is taken out: no time without its date.
+  // Each cell ("Groveport, OH" then "Wed 11/18 7:00 AM–2:00 PM"): at least one day and time, and no time left over once
+  // every day-and-time (with a same-day window's end, "–2:00 PM") is taken out: no time without its date.
   for (let i = 0; i < n; i++) {
     const text = (await rows(page).nth(i).locator("td").nth(pickup).innerText()).replace(/\s+/g, " ");
     expect(text, `row ${i + 1}'s pickup`).toMatch(new RegExp(DAY_TIME));
-    expect(text.replace(new RegExp(`${DAY_TIME}(?:–\\d{2}:\\d{2})?`, "g"), ""), `row ${i + 1}'s pickup: "${text}"`).not.toMatch(/\d{1,2}:\d{2}/);
+    expect(text.replace(new RegExp(`${DAY_TIME}(?:–\\d{1,2}:\\d{2} [AP]M)?`, "g"), ""), `row ${i + 1}'s pickup: "${text}"`).not.toMatch(/\d{1,2}:\d{2}/);
   }
 
   // The five-stop load: its first pickup was reached, its last delivery is ahead.
   await openLoad(page, FIVE_STOP.ref);
   await expect(stopRow(page, FIVE_STOP.stops[0].place)).toContainText(new RegExp(`Arrived ${DAY_TIME}`));
   await expect(stopRow(page, FIVE_STOP.stops.at(-1)!.place)).toContainText(new RegExp(`Appointment ${DAY_TIME}`));
-  // A card that shows more than one zone names the zone after each time ("Wed 11/18 07:00 EST"; exploratory fix A2-1).
+  // A card that shows more than one zone names the zone after each time ("Wed 11/18 7:00 AM EST"; exploratory fix A2-1).
   await expect(historyItems(page).first()).toContainText(new RegExp(` · ${DAY_TIME}(?: [A-Z]{2,4})? · `));
 });
 

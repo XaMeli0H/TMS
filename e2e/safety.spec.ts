@@ -12,7 +12,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { formatDate, todayIn } from "../src/lib/format/datetime";
 import { addDays } from "../src/lib/safety/expirations";
-import { expectRefused, HOMES, parseCsv, signIn, unique, watchPage } from "./helpers";
+import { expectRefused, fillDateTime, HOMES, parseCsv, signIn, unique, watchPage } from "./helpers";
 
 const TZ = "America/Chicago"; // Demo Carrier's zone
 const rows = (page: Page) => page.locator("tr[data-row]");
@@ -120,7 +120,7 @@ test("an accident is recorded, edited and closed", async ({ page }) => {
   await expect(rows(page).filter({ hasText: "Rosa Jimenez" })).toContainText("Major");
   await page.getByRole("link", { name: "New accident" }).click();
   const dialog = page.getByRole("dialog", { name: "New accident" });
-  await dialog.getByLabel("Date and time (Central time)").fill(`${yesterday}T08:15`);
+  await fillDateTime(dialog.getByLabel("Date and time (Central time)"), `${yesterday}T08:15`);
   await dialog.getByLabel("Driver", { exact: true }).selectOption({ label: "Kevin Brandt · D-106" });
   await dialog.getByLabel("Truck", { exact: true }).selectOption({ label: "1036" });
   await dialog.getByLabel("City", { exact: true }).fill("Joliet");

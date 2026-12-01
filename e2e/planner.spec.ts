@@ -134,7 +134,7 @@ test.describe("the dispatcher (dispatch and loads)", () => {
     await expect(bar(page, "D-105", ACROSS)).toHaveAccessibleName(/, continues into the next week$/);
     // Two booked loads without a driver, with their pickup windows.
     for (const lane of [FREE_A, FREE_B]) await expect(unassigned(page).getByRole("link", { name: new RegExp(escape(lane)) }), lane).toHaveCount(1);
-    await expect(unassigned(page).getByRole("link", { name: new RegExp(escape(FREE_A)) })).toContainText(/Pickup \w{3} \d+\/\d+(\/\d+)? 06:00/);
+    await expect(unassigned(page).getByRole("link", { name: new RegExp(escape(FREE_A)) })).toContainText(/Pickup \w{3} \d+\/\d+(\/\d+)? 6:00 AM/);
     // Nothing for D-108 that week.
     await expect(row(page, "D-108")).toContainText("Free this week");
 

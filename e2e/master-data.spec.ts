@@ -523,8 +523,8 @@ test.describe("the dispatcher (edit on the master-data modules)", () => {
   });
 });
 
-/** A day and time as every screen shows one: "Tue 11/17 09:00", with the year outside the current one ("Tue 11/17/25 09:00"). */
-const DAY_TIME = String.raw`(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2}\/\d{1,2}(?:\/\d{2})? \d{2}:\d{2}`;
+/** A day and time as every screen shows one: "Tue 11/17 9:00 AM", with the year outside the current one ("Tue 11/17/25 9:00 AM"). */
+const DAY_TIME = String.raw`(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2}\/\d{1,2}(?:\/\d{2})? \d{1,2}:\d{2} [AP]M`;
 
 test("the Changes feed names the change and the editor in plain English (owner, a truck of this run)", async ({ page }) => {
   await signIn(page, "owner");

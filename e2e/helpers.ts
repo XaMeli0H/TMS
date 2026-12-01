@@ -455,3 +455,20 @@ export async function pressStep(page: Page, button: Locator, history: Locator): 
   await expect(history).toHaveCount(before + 1);
   return asked;
 }
+
+/** Fill a DateTimeField: `field` is its labelled date box, `value` is "YYYY-MM-DDTHH:mm". */
+export async function fillDateTime(field: Locator, value: string): Promise<void> {
+  await field.fill(value.slice(0, 10));
+  await field.locator("xpath=ancestor::*[@data-date-time][1]").getByLabel("Time", { exact: true }).fill(value.slice(11, 16));
+}
+
+/** The "YYYY-MM-DDTHH:mm" value a DateTimeField carries (its hidden datetime-local input). */
+export async function dateTimeValue(field: Locator): Promise<string> {
+  return field.locator("xpath=ancestor::*[@data-date-time][1]").locator('input[type="datetime-local"]').inputValue();
+}
+
+/** "2026-11-15" as a date box shows it: "11/15/2026". */
+export function usDate(iso: string): string {
+  const [y, m, d] = iso.split("-");
+  return `${m}/${d}/${y}`;
+}

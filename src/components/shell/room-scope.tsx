@@ -11,9 +11,20 @@ import { ROOM_FIELD } from "@/lib/auth/room";
 // room_changed. Not a secret, and never used to choose a room.
 
 const RoomContext = createContext<string | null>(null);
+const ZoneContext = createContext<string | null>(null);
 
-export function RoomScope({ roomId, children }: { roomId: string | null; children: ReactNode }) {
-  return <RoomContext.Provider value={roomId}>{children}</RoomContext.Provider>;
+/** `zone`: the session's display time zone (the user's own, else the room's), for "today" on the client. */
+export function RoomScope({ roomId, zone = null, children }: { roomId: string | null; zone?: string | null; children: ReactNode }) {
+  return (
+    <RoomContext.Provider value={roomId}>
+      <ZoneContext.Provider value={zone}>{children}</ZoneContext.Provider>
+    </RoomContext.Provider>
+  );
+}
+
+/** The session's display time zone; null outside the app shell. */
+export function useDisplayZone(): string | null {
+  return useContext(ZoneContext);
 }
 
 /** The room this screen was rendered for; "" outside a room (the server then refuses). */

@@ -10,6 +10,7 @@ import { centsToDecimal } from "@/lib/accounting/csv";
 import { unitKey } from "@/lib/maintenance/form";
 import { MAX_PROBLEM, MAX_REPAIR_NOTES, MAX_REPORTED_BY, MAX_VENDOR, MAX_VENDOR_INVOICE, REPAIR_KINDS, REPAIR_URGENCIES, unitLabel } from "@/lib/maintenance/model";
 import type { RepairOrderListRow, RepairUnitOption } from "@/types/database";
+import { DateField } from "@/components/ui/date-field";
 
 const money = (c: number | null | undefined) => (c === null || c === undefined ? "" : centsToDecimal(c));
 
@@ -106,10 +107,10 @@ export function RepairForm({
               <Input name="reported_by" maxLength={MAX_REPORTED_BY} defaultValue={f.value("reported_by")} readOnly={completed} />
             </Field>
             <Field label="Reported on" name="reported_on" error={f.error("reported_on")}>
-              <Input type="date" name="reported_on" required max={today} defaultValue={f.value("reported_on")} readOnly={completed} />
+              <DateField name="reported_on" required max={today} defaultValue={f.value("reported_on")} readOnly={completed} />
             </Field>
             <Field label="Planned date" name="scheduled_on" error={f.error("scheduled_on")}>
-              <Input type="date" name="scheduled_on" defaultValue={f.value("scheduled_on")} readOnly={completed} />
+              <DateField name="scheduled_on" defaultValue={f.value("scheduled_on")} readOnly={completed} />
             </Field>
             <Field label="Vendor or shop" name="vendor" error={f.error("vendor")}>
               <Input name="vendor" maxLength={MAX_VENDOR} defaultValue={f.value("vendor")} />

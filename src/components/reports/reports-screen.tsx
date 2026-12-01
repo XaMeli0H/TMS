@@ -2,7 +2,6 @@ import Link from "next/link";
 import { buttonClass } from "@/components/ui/button";
 import { cx } from "@/components/ui/cx";
 import { EmptyState } from "@/components/ui/empty-state";
-import { FIELD_CLASS } from "@/components/ui/input";
 import { Tabs } from "@/components/ui/tabs";
 import { formatCents } from "@/lib/format/money";
 import { cancelledLine, formatPerMile, formatShare, formatTenths, type Tile } from "@/lib/reports/metrics";
@@ -28,6 +27,7 @@ import {
 import type { ReportSummaryRow } from "@/types/database";
 import { SortSheet, type SortChoice } from "./sort-sheet";
 import { TrendChart } from "./trend-chart";
+import { DateField } from "@/components/ui/date-field";
 
 const TH = "border-b border-line px-2 py-2 font-normal first:pl-[18px] last:pr-[18px]";
 const TD = "border-b border-line px-2 py-2 first:pl-[18px] last:pr-[18px]";
@@ -248,11 +248,11 @@ export function ReportsScreen(p: {
           ) : null}
           <label className="flex items-center gap-1.5 text-text2 max-md:min-w-0 max-md:flex-col max-md:items-stretch max-md:gap-1">
             From
-            <input type="date" name="from" required defaultValue={period.from} className={cx(FIELD_CLASS, "w-auto py-1 max-md:w-full max-md:min-w-0")} />
+            <DateField name="from" required defaultValue={period.from} className="py-1" wrapperClassName="w-40 max-md:w-full max-md:min-w-0" />
           </label>
           <label className="flex items-center gap-1.5 text-text2 max-md:min-w-0 max-md:flex-col max-md:items-stretch max-md:gap-1">
             To
-            <input type="date" name="to" required defaultValue={period.to} className={cx(FIELD_CLASS, "w-auto py-1 max-md:w-full max-md:min-w-0")} />
+            <DateField name="to" required defaultValue={period.to} className="py-1" wrapperClassName="w-40 max-md:w-full max-md:min-w-0" />
           </label>
           <button type="submit" className={buttonClass(state.period === "custom" ? "primary" : "secondary", "sm")}>
             Apply

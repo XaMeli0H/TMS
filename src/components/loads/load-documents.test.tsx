@@ -93,7 +93,7 @@ describe("LoadDocuments: the list", () => {
     show();
     const item = screen.getByRole("listitem");
     expect(item.textContent).toContain("POD · pod-signed.pdf");
-    expect(item.textContent).toContain("Office · Dana Whitfield · Sat 11/14 15:54 · 1.4 MB");
+    expect(item.textContent).toContain("Office · Dana Whitfield · Sat 11/14 3:54 PM · 1.4 MB");
     expect(item.textContent).toContain("Pending");
     const view = within(item).getByRole("link", { name: "View" });
     expect(view.getAttribute("href")).toBe("/loads/documents/66666666-6666-4666-8666-666666666666/file");
@@ -104,7 +104,7 @@ describe("LoadDocuments: the list", () => {
   it("a driver link upload names no person; a rejection shows its reason", () => {
     show({ documents: [doc({ source: "driver_link", uploaded_by: null, uploaded_by_name: null, upload_link_id: "l1", review_status: "rejected", review_note: "Unsigned", kind: "bol" })] });
     const item = screen.getByRole("listitem");
-    expect(item.textContent).toContain("Driver link · Sat 11/14 15:54");
+    expect(item.textContent).toContain("Driver link · Sat 11/14 3:54 PM");
     expect(item.textContent).not.toContain("Former member");
     expect(item.textContent).toContain("Rejected");
     expect(item.textContent).toContain("Reason: Unsigned");
@@ -303,7 +303,7 @@ describe("LoadDocuments: the driver upload link (Phase 4, task 5)", () => {
 
   it("shows an active link's expiry and file count, with Copy and Revoke for loads editors", () => {
     show({ link: link() });
-    expect(group().textContent).toContain("Driver upload link active until Sat 11/28 15:54 · 3 files");
+    expect(group().textContent).toContain("Driver upload link active until Sat 11/28 3:54 PM · 3 files");
     expect(within(group()).getByRole("button", { name: "Copy driver upload link" })).toBeTruthy();
     expect(within(group()).getByRole("button", { name: "Revoke" })).toBeTruthy();
   });
@@ -319,7 +319,7 @@ describe("LoadDocuments: the driver upload link (Phase 4, task 5)", () => {
 
   it("says when a link expired, filled up or closed with the load; a closed load offers no new link", () => {
     show({ link: link({ expires_at: "2026-11-16T17:00:00Z" }) });
-    expect(group().textContent).toContain("Driver upload link expired Mon 11/16 11:00 · 3 files");
+    expect(group().textContent).toContain("Driver upload link expired Mon 11/16 11:00 AM · 3 files");
     cleanup();
     show({ link: link({ uploads_count: 30 }) });
     expect(group().textContent).toContain("Driver upload link full · 30 files");

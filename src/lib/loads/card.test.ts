@@ -227,7 +227,7 @@ describe("stepTimeMessage: the time refusal names its limit in the field's zone 
   it("with the limit: the card's day-time format in the given zone", () => {
     const limit = "2026-11-14T21:32:10.250Z";
     expect(stepTimeMessage("time_before_previous", limit, "America/Chicago")).toBe(`This time is earlier than the previous step (${formatDayTime(limit, "America/Chicago")}).`);
-    expect(stepTimeMessage("time_before_previous", limit, "America/Chicago")).toMatch(/^This time is earlier than the previous step \(Sat 11\/14(\/26)? 15:32\)\.$/);
+    expect(stepTimeMessage("time_before_previous", limit, "America/Chicago")).toMatch(/^This time is earlier than the previous step \(Sat 11\/14(\/26)? 3:32 PM\)\.$/);
   });
   it("without the limit, or for another code: the plain sentence", () => {
     expect(stepTimeMessage("time_before_previous", null, "America/Chicago")).toBe("This time is earlier than the previous step on this load.");

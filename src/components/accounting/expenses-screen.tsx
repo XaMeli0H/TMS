@@ -16,6 +16,7 @@ import { formatDate } from "@/lib/format/datetime";
 import { formatCents } from "@/lib/format/money";
 import type { ExpenseOption, UnitExpenseListRow } from "@/types/database";
 import { ArchiveExpenseButton } from "./archive-expense-button";
+import { DateField } from "@/components/ui/date-field";
 
 const PAGER_LINK = "inline-flex items-center gap-1 rounded-small px-1 text-text2 hover:text-text max-md:min-h-11";
 const PAGER_OFF = "inline-flex items-center gap-1 px-1 opacity-50 max-md:min-h-11";
@@ -76,11 +77,11 @@ function FilterFields({ state, trucks, stacked }: { state: ExpensesState; trucks
       <div className={stacked ? "grid grid-cols-2 gap-2" : "contents"}>
         <label className={cx(label, stacked && "min-w-0")}>
           From
-          <input type="date" name="from" defaultValue={state.from ?? ""} className={field} />
+          <DateField name="from" defaultValue={state.from ?? ""} className={stacked ? undefined : "py-1"} wrapperClassName={stacked ? undefined : "w-40"} />
         </label>
         <label className={cx(label, stacked && "min-w-0")}>
           To
-          <input type="date" name="to" defaultValue={state.to ?? ""} className={field} />
+          <DateField name="to" defaultValue={state.to ?? ""} className={stacked ? undefined : "py-1"} wrapperClassName={stacked ? undefined : "w-40"} />
         </label>
       </div>
     </>
