@@ -56,4 +56,20 @@ describe("fleet list choices (0032)", () => {
     });
     expect(errorMessage("fleet_option_taken")).toBe("This list already has this name.");
   });
+
+  it("the room's order puts its own name first, then the presets in code order", () => {
+    const own = [{ id: ID, label: "Conestoga", archived: false }];
+    const layout = [
+      { entry: `option:${ID}`, position: 10, hidden: false },
+      { entry: "dry_van", position: 20, hidden: false },
+    ];
+    expect(pickerEntries(EQUIPMENT_TYPES, own, null, layout).map((e) => e.label)).toEqual(["Conestoga", "Dry van", "Reefer", "Flatbed", "Step deck", "Other"]);
+  });
+
+  it("a hidden preset leaves the picker, but stays, marked, for the unit that has it", () => {
+    const layout = [{ entry: "reefer", position: 10, hidden: true }];
+    expect(pickerEntries(EQUIPMENT_TYPES, [], null, layout).map((e) => e.value)).not.toContain("reefer");
+    expect(pickerEntries(EQUIPMENT_TYPES, [], null, layout, "reefer").find((e) => e.value === "reefer")).toEqual({ value: "reefer", label: "Reefer (hidden)" });
+    expect(pickerEntries(EQUIPMENT_TYPES, [], null, layout, "dry_van").find((e) => e.value === "reefer")).toBeUndefined();
+  });
 });

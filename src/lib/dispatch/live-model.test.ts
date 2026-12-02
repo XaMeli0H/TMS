@@ -68,6 +68,7 @@ function stop(loadId: string, sequence: number, o: Partial<LoadStopView> = {}): 
     departed_at: null,
     reference: null,
     notes: null,
+    fcfs: false,
     created_at: at(-9000),
     updated_at: at(-9000),
     place_name: "Place",

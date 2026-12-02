@@ -1,6 +1,6 @@
 import "server-only";
 import { requirePlatform } from "@/lib/auth/guards";
-import { PAGE_SIZE } from "@/lib/grid/query";
+import { PAGE_SIZE, rowsPerPage, type PageSize } from "@/lib/grid/query";
 import { readPage } from "@/lib/supabase/paged";
 import type { GridState } from "@/lib/grid/types";
 import type { ModuleKey } from "@/lib/rights/modules";
@@ -49,11 +49,11 @@ function toRow(r: ListRow): RoomRow {
 }
 
 /**
- * One page of the rooms grid (PAGE_SIZE rows) for the state's tab, search and
+ * One page of the rooms grid (`size` rows, 50 by default) for the state's tab, search and
  * sort, with the total of the filtered list. Ordered by the chosen column, then
  * name, then id, so pages never overlap.
  */
-export async function listRooms(state: GridState): Promise<{ rows: RoomRow[]; total: number; page: number }> {
+export async function listRooms(state: GridState, size: PageSize = PAGE_SIZE): Promise<{ rows: RoomRow[]; total: number; page: number }> {
   await requirePlatform();
   const svc = createAdminClient();
   const args = {
@@ -63,7 +63,7 @@ export async function listRooms(state: GridState): Promise<{ rows: RoomRow[]; to
     p_desc: state.sort?.dir === "desc",
   };
   // Every row carries the filtered total; a page past the end (an old link) shows the last page.
-  const r = await readPage(state.page, PAGE_SIZE, async (from, to) => {
+  const r = await readPage(size === "all" ? 1 : state.page, rowsPerPage(size), async (from, to) => {
     const { data, error } = await svc.rpc("platform_room_list", { ...args, p_limit: to - from + 1, p_offset: from });
     const rows = (data ?? []) as ListRow[];
     return { data: rows, error, count: rows.length > 0 ? Number(rows[0].total_count) : null };

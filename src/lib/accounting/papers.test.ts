@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { errorMessage } from "@/lib/errors/messages";
 import { accountingErrorCode } from "./db-errors";
-import { INVOICE_PAPERS, missingFromRow, paperMissingCode, papersMissing, papersMissingText } from "./papers";
+import { INVOICE_PAPERS, missingFromRow, paperMissingCode, papersMissing, papersMissingText, TONU_PAPERS } from "./papers";
 
 const doc = (kind: string, review_status: "pending" | "accepted" | "rejected" = "accepted", archived_at: string | null = null) => ({ kind, review_status, archived_at });
 
@@ -12,6 +12,10 @@ describe("papersMissing: invoice_papers_missing's rule", () => {
   it("an accepted or pending live file counts; a rejected or archived one does not", () => {
     expect(papersMissing([doc("rate_confirmation", "pending"), doc("bol", "accepted"), doc("pod", "accepted")])).toEqual([]);
     expect(papersMissing([doc("rate_confirmation"), doc("bol", "rejected"), doc("pod", "accepted", "2026-11-10T00:00:00Z")])).toEqual(["bol", "pod"]);
+  });
+  it("a TONU invoice needs only the rate confirmation", () => {
+    expect(papersMissing([], TONU_PAPERS)).toEqual(["rate_confirmation"]);
+    expect(papersMissing([doc("rate_confirmation")], TONU_PAPERS)).toEqual([]);
   });
   it("other kinds do not stand in for a paper", () => {
     expect(papersMissing([doc("lumper_receipt"), doc("other")])).toEqual([...INVOICE_PAPERS]);

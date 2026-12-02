@@ -172,6 +172,17 @@ const refusedPaper = (r: Refusal | null): string | null => (r === null ? null : 
  * for a new or moved stop, with the reason under it ("Can't use: banned"),
  * said once. `data` is the whole place (time zone, coordinates).
  */
+/** The heading of Apple's suggestions in the Place field (0044). */
+export const APPLE_GROUP = "Addresses from Apple Maps";
+/** The value prefix of an Apple address option; the rest is its ref for placeFromSuggestion. */
+export const APPLE_VALUE_PREFIX = "apple:";
+
+/** An Apple suggestion as a Place option: an address resolves to a place when chosen; an area refines the search. */
+export function appleSuggestionOption(a: { kind: "address" | "area"; label: string; detail: string; ref: string }): ComboOption {
+  const base = { label: a.label, ...(a.detail ? { detail: a.detail } : {}), group: APPLE_GROUP };
+  return a.kind === "area" ? { value: `apple-area:${a.label}`, ...base, refine: true } : { value: `${APPLE_VALUE_PREFIX}${a.ref}`, ...base };
+}
+
 export function placeOption(p: PlaceOption): ComboOption {
   const line = `${p.city}, ${p.state}${p.zip ? ` ${p.zip}` : ""}`;
   const r = placeRefusal(p);
@@ -266,4 +277,16 @@ export function pickerEmpties(p: { hasCustomers: boolean; hasPlaces: boolean; ca
     truck: one("trucks", "Trucks"),
     trailer: one("trailers", "Trailers"),
   };
+}
+
+/**
+ * The options without the busy marks of `loadIds` (the edited load's trip,
+ * 0046): a crew on the trip's other loads is not busy elsewhere. The same
+ * object when there is nothing to leave out.
+ */
+export function withoutBusyOn<T extends { drivers: { busy?: LoadRef[] }[]; trucks: { busy?: LoadRef[] }[]; trailers: { busy?: LoadRef[] }[] }>(options: T, loadIds: readonly string[]): T {
+  if (loadIds.length === 0) return options;
+  const skip = new Set(loadIds);
+  const clean = <R extends { busy?: LoadRef[] }>(r: R): R => (r.busy === undefined ? r : { ...r, busy: r.busy.filter((b) => !skip.has(b.id)) });
+  return { ...options, drivers: options.drivers.map(clean), trucks: options.trucks.map(clean), trailers: options.trailers.map(clean) };
 }

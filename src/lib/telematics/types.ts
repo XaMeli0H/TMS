@@ -149,7 +149,16 @@ export interface TelematicsDriver {
   getTrailerPositions?(opts?: { deadline?: Deadline }): Promise<TelematicsTrailerPosition[]>;
   /** The latest kept road-facing still of each given vehicle (last 23 hours). Absent when the provider has no camera stills. Throws TelematicsIncomplete when the read stopped early. */
   getCameraStills?(opts: { vehicleIds: readonly string[]; deadline?: Deadline }): Promise<TelematicsCameraStill[]>;
+  /** 0044: the vehicle's odometer readings between `start` and `end` (ISO), OBD and GPS, in miles. Absent when the provider has no odometer history. Throws TelematicsIncomplete when the read stopped early. */
+  getOdometerHistory?(opts: { vehicleId: string; start: string; end: string; deadline?: Deadline }): Promise<OdometerReading[]>;
   checkCapabilities(opts?: { deadline?: Deadline }): Promise<CapabilityReport>;
+}
+
+/** One odometer reading (0044): its time (ISO), the odometer in miles, and where it came from. */
+export interface OdometerReading {
+  at: string;
+  miles: number;
+  source: "obd" | "gps";
 }
 
 /** Non-secret part of a connection (the `config` column). The token lives elsewhere. */

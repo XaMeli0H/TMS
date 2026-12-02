@@ -6,6 +6,9 @@ import { Button } from "@/components/ui/button";
 interface Selection {
   ids: string[];
   set: (ids: string[]) => void;
+  /** A bulk action's result is on screen: the bar stays although no row is checked. */
+  held: boolean;
+  hold: (on: boolean) => void;
 }
 
 const SelectionContext = createContext<Selection | null>(null);
@@ -18,6 +21,7 @@ const SelectionContext = createContext<Selection | null>(null);
  */
 export function GridSelection({ rowIds, onSelectionChange, children }: { rowIds: string[]; onSelectionChange?: (ids: string[]) => void; children: ReactNode }) {
   const [ids, setIds] = useState<string[]>([]);
+  const [held, hold] = useState(false);
   const notify = useRef(onSelectionChange);
   useEffect(() => {
     notify.current = onSelectionChange;
@@ -36,14 +40,21 @@ export function GridSelection({ rowIds, onSelectionChange, children }: { rowIds:
       return kept;
     });
   }, [key]);
-  const value = useMemo(() => ({ ids, set }), [ids, set]);
+  const value = useMemo(() => ({ ids, set, held, hold }), [ids, set, held]);
   return <SelectionContext.Provider value={value}>{children}</SelectionContext.Provider>;
 }
 
-/** The checked ids in page order, and a way to clear them (after a bulk action). */
-export function useGridSelection(): { ids: string[]; clear: () => void } {
+/** The checked ids in page order, a way to clear them (after a bulk action), and a way to keep the bar while a result is read. */
+export function useGridSelection(): { ids: string[]; clear: () => void; hold: () => void } {
   const s = useContext(SelectionContext);
-  return { ids: s?.ids ?? [], clear: () => s?.set([]) };
+  return {
+    ids: s?.ids ?? [],
+    clear: () => {
+      s?.hold(false);
+      s?.set([]);
+    },
+    hold: () => s?.hold(true),
+  };
 }
 
 const BOX = "size-3.5 flex-none cursor-pointer accent-[var(--btn-bg)] max-md:size-5";
@@ -73,17 +84,20 @@ export function PageCheck({ ids }: { ids: string[] }) {
   return <input ref={ref} type="checkbox" aria-label="Select all on this page" className={BOX} checked={all} onChange={() => s?.set(all ? [] : ids)} />;
 }
 
-/** The bulk actions line: shown only while rows are checked. */
+/** The bulk actions line: shown while rows are checked, or while a bulk action's result waits to be read. */
 export function SelectionBar({ children }: { children: ReactNode }) {
   const { ids, clear } = useGridSelection();
-  if (ids.length === 0) return null;
+  const held = useContext(SelectionContext)?.held ?? false;
+  if (ids.length === 0 && !held) return null;
   return (
     <div role="toolbar" aria-label="Selected rows" className="flex items-center gap-3 border-b border-line bg-sel px-[18px] py-2">
-      <span className="font-semibold">{`${ids.length} selected`}</span>
+      {ids.length > 0 ? <span className="font-semibold">{`${ids.length} selected`}</span> : null}
       {children}
-      <Button type="button" variant="ghost" onClick={clear}>
-        Clear
-      </Button>
+      {ids.length > 0 ? (
+        <Button type="button" variant="ghost" onClick={clear}>
+          Clear
+        </Button>
+      ) : null}
     </div>
   );
 }

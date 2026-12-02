@@ -1,9 +1,11 @@
 import { expiryAlert, ExpiryValue, NO_EXPIRY_TEXT } from "@/components/masterdata/expiry-value";
-import { StatusLabel, statusText } from "@/components/masterdata/status-label";
+import { statusText } from "@/components/masterdata/status-label";
 import { formatMiles } from "@/lib/format/distance";
 import type { ColumnDef } from "@/lib/grid/types";
 import { UNIT_COLUMN_WIDTH } from "@/lib/grid/unit-column";
 import type { ListContext } from "@/lib/masterdata/list";
+import { StatusCell } from "@/components/masterdata/status-menu";
+import { TRUCK_LIST } from "@/lib/trucks/list";
 import { ownershipText, TRUCK_STATUSES } from "@/lib/trucks/model";
 import type { TruckListRow as Truck } from "@/types/database";
 
@@ -11,7 +13,7 @@ const ownText = (t: Truck) => ownershipText(t.ownership, t.ownership_option?.lab
 const plateText = (t: Truck) => [t.plate_number, t.plate_state].filter(Boolean).join(" ");
 
 /** Columns of /trucks and its export; column keys that are sortable match TRUCK_LIST.sort. */
-export function truckColumns({ today }: ListContext): ColumnDef<Truck>[] {
+export function truckColumns({ today, canEdit }: ListContext): ColumnDef<Truck>[] {
   return [
     // Room for a 12-character unit number before it is cut; the full number is the cell's tooltip (FL-17).
     {
@@ -29,7 +31,7 @@ export function truckColumns({ today }: ListContext): ColumnDef<Truck>[] {
       csv: (t) => t.unit_number,
     },
     // Phone card (docs/mobile.md): "1031 ● Active" / "2021 Freightliner Cascadia · P1031TM IL" / an expiry that needs attention.
-    { key: "status", header: "Status", width: 150, sortable: true, phone: "primary", cell: (t) => <StatusLabel value={t.status} options={TRUCK_STATUSES} />, csv: (t) => statusText(t.status, TRUCK_STATUSES) },
+    { key: "status", header: "Status", width: 150, sortable: true, phone: "primary", cell: (t) => <StatusCell entity="trucks" id={t.id} updatedAt={t.updated_at} value={t.status} options={TRUCK_STATUSES} defaultTab={TRUCK_LIST.defaultTab} canEdit={canEdit} />, csv: (t) => statusText(t.status, TRUCK_STATUSES) },
     { key: "year", header: "Year", width: 64, sortable: true, phone: "secondary", phoneCell: (t) => [t.year, t.make, t.model].filter(Boolean).join(" ") || null, cell: (t) => t.year ?? "", csv: (t) => (t.year === null ? "" : String(t.year)) },
     { key: "make", header: "Make", width: 120, sortable: true, phone: "hidden", cell: (t) => t.make ?? "", csv: (t) => t.make ?? "" },
     { key: "model", header: "Model", width: 120, phone: "hidden", cell: (t) => t.model ?? "", csv: (t) => t.model ?? "" },

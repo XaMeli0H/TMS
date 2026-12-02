@@ -3,6 +3,7 @@ import Link from "next/link";
 import { DataGrid } from "@/components/grid/data-grid";
 import { DetailPanel, MissingRecordPanel } from "@/components/shell/detail-panel";
 import { NewLinkButton } from "@/components/team/invite-link";
+import { Commission, type CommissionTerms } from "@/components/team/commission-form";
 import { ActiveToggle, InviteForm, MemberForm } from "@/components/team/member-form";
 import type { MatrixRow } from "@/components/team/rights-matrix";
 import { buttonClass } from "@/components/ui/button";
@@ -13,14 +14,14 @@ import { StatusDot, type StatusTone } from "@/components/ui/status-dot";
 import { requireModule } from "@/lib/auth/guards";
 import { emailConfigured } from "@/lib/email/send";
 import { hasModuleAccess, type OrgSessionContext } from "@/lib/auth/session";
-import { formatCsvDateTime, formatDayTime } from "@/lib/format/datetime";
-import { loadTablePrefs } from "@/lib/grid/prefs";
+import { formatCsvDateTime, formatDayTime, todayIn } from "@/lib/format/datetime";
+import { loadTablePrefs, loadTableSettings } from "@/lib/grid/prefs";
 import { pageRange } from "@/lib/grid/query";
 import { gridHref, parseGridState } from "@/lib/grid/url-state";
 import type { ColumnDef } from "@/lib/grid/types";
 import { MODULES, rightsHint } from "@/lib/rights/modules";
 import { withParams } from "@/lib/shell/params";
-import { loadTeam } from "@/lib/team/queries";
+import { loadCommissionTerms, loadTeam } from "@/lib/team/queries";
 import { DELIVERY_LABEL } from "@/lib/team/invitation-policy";
 import { relinkDecision, type ActorKind } from "@/lib/team/invite-policy";
 import { allowedLevels, canGrantOwner, canIssueLink, memberActions, PLATFORM_ACTOR, rightsLabel, rightsSummary, type MemberRights } from "@/lib/team/rules";
@@ -108,7 +109,12 @@ function MemberPanel({
   viewer,
   relink,
   relinkVoids,
+  commission,
+  today,
 }: {
+  /** The commission terms; null for an invitation. */
+  commission: CommissionTerms[] | null;
+  today: string;
   m: TeamMember;
   tz: string;
   closeHref: string;
@@ -158,6 +164,11 @@ function MemberPanel({
           <span className="num text-text2">{signInBeforeJoining(m) ? "—" : lastSignIn(memberSignInAt(m), tz)}</span>
         </Section>
       )}
+      {commission ? (
+        <Section title="Commission">
+          <Commission key={m.id} memberId={m.id} terms={commission} today={today} canEdit={canEdit} />
+        </Section>
+      ) : null}
       {/* The real fate of the last link's email: platform admins only (relinkVoids marks one). */}
       {relinkVoids && m.delivery ? (
         <Section title="Last email">
@@ -202,10 +213,12 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
   const viewer = viewerRights(s);
   const tz = s.timezone;
 
-  const [all, prefs] = await Promise.all([loadTeam(s.organization.id, s.isPlatformAdmin), loadTablePrefs("team")]);
+  const [all, prefs, settings] = await Promise.all([loadTeam(s.organization.id, s.isPlatformAdmin), loadTablePrefs("team"), loadTableSettings("team")]);
   const rows = viewTeam(all, state);
-  const range = pageRange(state.page);
+  const range = pageRange(state.page, settings.pageSize);
   const open = state.id ? all.find((m) => m.id === state.id) : undefined;
+
+  const commission = open && open.status !== "invited" ? await loadCommissionTerms(s.organization.id, open.id) : null;
 
   const listHref = gridHref(PATH, TEAM_SCHEMA, state, {});
   const closePanelHref = gridHref(PATH, TEAM_SCHEMA, state, { id: null });
@@ -230,6 +243,7 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
         total={rows.length}
         filters={TEAM_FILTERS}
         prefs={prefs}
+        pageSize={settings.pageSize}
         empty={<EmptyState title="No members yet" body="People you invite appear here." />}
       />
       {open ? (
@@ -242,6 +256,8 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
           viewer={viewer}
           relink={canEdit && canRelink(viewer, s.isPlatformAdmin ? "platform" : "room_admin", open, s.organization.id)}
           relinkVoids={s.isPlatformAdmin}
+          commission={commission}
+          today={todayIn(tz)}
         />
       ) : state.id ? (
         // An id that is not a member of this room (gone, mistyped, or another room's): not found, nothing else.

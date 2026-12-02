@@ -3,6 +3,11 @@
 // the fact stays on top — with the time it happened as the tie-break.
 const ROOM = "11111111-1111-4111-8111-111111111111";
 const LOAD = "55555555-5555-4555-8555-555555555555";
+const STOP_ROWS = [
+  { sequence: 1, stop_type: "pickup", place_name: "Acme Chicago", place_lat: 41.8781, place_lng: -87.6298 },
+  { sequence: 2, stop_type: "delivery", place_name: "Dock Dallas", place_lat: 32.7767, place_lng: -96.797 },
+];
+const routeFor = vi.fn<(...args: unknown[]) => Promise<unknown[]>>(async () => [{ miles: 967.4 }]);
 const calls: { table: string; method: string; args: unknown[] }[] = [];
 
 function builder(table: string) {
@@ -13,7 +18,7 @@ function builder(table: string) {
       return b;
     };
   }
-  const data = table === "load_list" ? { id: LOAD } : [];
+  const data = table === "load_list" ? { id: LOAD } : table === "load_stop_list" ? STOP_ROWS : [];
   b.then = (ok: (r: unknown) => unknown) => Promise.resolve({ data, error: null }).then(ok);
   return b;
 }
@@ -21,7 +26,27 @@ function builder(table: string) {
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/supabase/server", () => ({ createClient: async () => ({ from: (t: string) => builder(t) }) }));
 
+vi.mock("./route-server", () => ({ routeFor: (...a: unknown[]) => routeFor(...a) }));
+vi.mock("@/lib/maps/apple-token", () => ({ appleMapsConfigured: () => true }));
+
 import { getLoadDetail } from "./queries";
+
+describe("getLoadDetail: the route (0044)", () => {
+  it("reads the room's cached legs only: Apple is never asked and nothing is written on view", async () => {
+    routeFor.mockClear();
+    const detail = await getLoadDetail(ROOM, LOAD);
+    expect(routeFor).toHaveBeenCalledTimes(1);
+    const [, org, stops, lastDrop, o] = routeFor.mock.calls[0];
+    expect(org).toBe(ROOM);
+    expect(stops).toEqual([
+      { lat: 41.8781, lng: -87.6298, stop_type: "pickup", sequence: 1, name: "Acme Chicago" },
+      { lat: 32.7767, lng: -96.797, stop_type: "delivery", sequence: 2, name: "Dock Dallas" },
+    ]);
+    expect(lastDrop).toBeNull();
+    expect(o).toMatchObject({ ask: false, write: false });
+    expect(detail?.route).toEqual({ stops, legs: [{ miles: 967.4 }], appleMaps: true });
+  });
+});
 
 describe("getLoadDetail: the status history order", () => {
   it("reads the room's events newest recorded first, then newest happened, then id", async () => {

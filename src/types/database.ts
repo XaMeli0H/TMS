@@ -175,6 +175,18 @@ export type FleetOption = {
   created_at: string;
   updated_at: string;
 };
+
+/** A room's place for one Fleet lists name (0045): `entry` is a preset value or `option:<uuid>`; `hidden` applies to presets only. */
+export type FleetListEntry = {
+  id: string;
+  organization_id: string;
+  kind: FleetOptionKind;
+  entry: string;
+  position: number;
+  hidden: boolean;
+  created_at: string;
+  updated_at: string;
+};
 // ── end Fleet lists ──
 
 // ── Phase 1 Task 3: teams and drivers (migration 0004) ──
@@ -296,7 +308,23 @@ export type LoadStatus =
 export type BillingStatus = "not_ready" | "missing_paperwork" | "ready_to_bill" | "billed" | "paid";
 export type LoadType = "spot" | "contract" | "dedicated" | "internal";
 export type StopType = "pickup" | "delivery";
-export type ChargeKind = "linehaul" | "fuel_surcharge" | "detention" | "lumper" | "storage" | "misc";
+export type ChargeKind =
+  | "linehaul"
+  | "fuel_surcharge"
+  | "detention"
+  | "lumper"
+  | "storage"
+  | "layover"
+  | "tonu"
+  | "extra_stop"
+  | "extra_mileage"
+  | "tarping"
+  | "driver_assist"
+  | "permit"
+  | "misc";
+/** 0047: what may wait for the broker's approval (load_pending_charges): everything but the agreed rate. */
+export type PendingChargeKind = Exclude<ChargeKind, "linehaul" | "fuel_surcharge">;
+export type PendingChargeStatus = "pending" | "approved" | "rejected";
 export type LoadEventField = "status" | "billing_status";
 export type LoadEventSource = "manual" | "telematics";
 export type LoadDocumentKind = "rate_confirmation" | "bol" | "pod" | "lumper_receipt" | "other";
@@ -341,6 +369,33 @@ export type Load = {
    */
   imported_at?: string | null;
   legacy_load_number?: string | null;
+  /**
+   * Route miles (0044): the miles actually driven, from the Samsara odometer or typed (actual_mi_manual,
+   * which the sweep never overwrites); null until known. Reporting only: pay reads loaded_mi and empty_mi.
+   * actual_mi_checked_at is the sweep's last attempt (service role). Optional: fixtures written before 0044.
+   */
+  actual_loaded_mi?: number | null;
+  actual_empty_mi?: number | null;
+  actual_mi_manual?: boolean;
+  actual_mi_checked_at?: string | null;
+  /** 0046: the trip the load runs in (written only by the trip functions). */
+  trip_id?: string | null;
+};
+
+/** A cached road leg (0044, route_legs): coordinates rounded to 4 decimals; road_mi null when Apple had no route. */
+export type RouteLeg = {
+  id: string;
+  organization_id: string;
+  from_lat: number;
+  from_lng: number;
+  to_lat: number;
+  to_lng: number;
+  road_mi: number | null;
+  /** [[lat, lng], ...], at most LINE_MAX_POINTS points. */
+  line: [number, number][] | null;
+  fetched_at: string;
+  created_at: string;
+  updated_at: string;
 };
 
 export type LoadStop = {
@@ -356,6 +411,24 @@ export type LoadStop = {
   departed_at: string | null;
   reference: string | null;
   notes: string | null;
+  /** 0046: the window is first come, first served (open hours), not an appointment. */
+  fcfs: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+/** 0047: money a broker has not agreed to yet; written only by pending_charge_add and pending_charge_decide. */
+export type LoadPendingCharge = {
+  id: string;
+  organization_id: string;
+  load_id: string;
+  kind: PendingChargeKind;
+  amount_cents: number;
+  description: string | null;
+  status: PendingChargeStatus;
+  created_by: string | null;
+  decided_at: string | null;
+  decided_by: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -545,6 +618,15 @@ export type LoadListRow = Load & {
   truck_open_repair?: OpenRepair | null;
   trailer_open_repair?: OpenRepair | null;
   // ── end Maintenance ──
+  // ── 0046: FCFS windows and the trip (optional like the appended columns above) ──
+  first_pickup_fcfs?: boolean | null;
+  last_delivery_fcfs?: boolean | null;
+  current_stop_fcfs?: boolean | null;
+  trip_id?: string | null;
+  trip_number?: string | null;
+  // ── 0047: what RPM divides (all charges but lumper), and the charges not approved yet ──
+  rate_basis_cents: number;
+  pending_cents: number;
 };
 
 /** Another load named by its id, number and status (load_list's *_other_loads, load_form_options' busy). */
@@ -821,6 +903,9 @@ export type AccountingSettings = {
   default_payment_terms_days: number;
   /** Migration 0022: the QuickBooks product/service name of each line kind; a kind left out uses its default (src/lib/accounting/qbo.ts). */
   qbo_item_names: Partial<Record<ChargeKind, string>>;
+  /** 0047: the usual factor and its fee, prefilled when an invoice is marked factored. */
+  factor_name?: string | null;
+  factor_fee_percent?: number | null;
   created_at: string;
   updated_at: string;
 };
@@ -878,6 +963,11 @@ export type Invoice = InvoiceSnapshotColumns & {
   created_by: string | null;
   created_at: string;
   updated_at: string;
+  /** 0047: the factored mark; all four set or all null. */
+  factored_on?: string | null;
+  factor_name?: string | null;
+  factor_fee_cents?: number | null;
+  factor_advance_cents?: number | null;
   /** Migration 0022: when the invoice last went into a QuickBooks file downloaded with accounting edit; null before. */
   qbo_exported_at: string | null;
 };
@@ -901,7 +991,7 @@ export type InvoiceListRow = Omit<Invoice, "paid_by" | "voided_by" | "created_by
   load_billing_status: BillingStatus;
 };
 
-/** A row of the view accounting_ready_list (accounting:view): a live delivered load in ready_to_bill. */
+/** A row of the view accounting_ready_list (accounting:view): a live delivered load in ready_to_bill, or (0047) a cancelled one with TONU. */
 export type AccountingReadyRow = {
   id: string;
   organization_id: string;
@@ -924,7 +1014,39 @@ export type AccountingReadyRow = {
   last_delivery_state: string | null;
   /** Company rules (2026-11-16): the papers invoice_create still needs (invoice_papers_missing), in its order. */
   documents_missing: ("rate_confirmation" | "bol" | "pod")[];
+  /** 0047: a cancelled load is billed for its TONU only, dated from its cancellation. */
+  status?: LoadStatus;
+  cancelled_at?: string | null;
 };
+
+/** 0047: a dispatcher's percent from a day on; rows are never edited. */
+export type DispatcherCommissionTerms = {
+  id: string;
+  organization_id: string;
+  member_id: string;
+  percent: number;
+  valid_from: string;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** A row of load_profit(p_org, p_load_ids) (0047). profit_cents is null when `missing` names what it lacks. */
+export type LoadProfitRow = {
+  load_id: string;
+  revenue_cents: number;
+  lumper_cents: number;
+  driver_pay_cents: number | null;
+  driver_pay_settled: boolean;
+  commission_cents: number;
+  truck_cost_cents: number | null;
+  cost_source: "truck" | "fleet" | "none";
+  profit_cents: number | null;
+  missing: "truck" | "miles" | "pay_terms" | "expenses" | null;
+};
+
+/** A row of report_dispatcher_money(p_org, p_from, p_to) (0047); member_id null: loads without a dispatcher. */
+export type ReportDispatcherMoneyRow = { member_id: string | null; commission_cents: number; profit_cents: number | null; profit_unknown: number };
 
 /** A row of the view load_invoice_summary (loads:view): what the load card shows of a load's invoices. */
 export type LoadInvoiceSummary = {
@@ -967,6 +1089,9 @@ export type ReportSummaryRow = {
   /** Cancelled, not archived loads with charges above zero, cancelled in the period. */
   cancelled_loads: number;
   cancelled_cents: number;
+  /** 0047: TONU of the period's cancelled loads (inside revenue_cents) and the trucks that delivered. */
+  tonu_cents?: number;
+  trucks?: number;
 };
 
 export type ReportBy = "customer" | "driver" | "dispatcher" | "truck";
@@ -983,9 +1108,13 @@ export type ReportBreakdownRow = {
   miles_revenue_cents: number;
   on_time: number;
   on_time_known: number;
+  /** 0047: empty miles × 10, the loads that have them, and charges not approved yet. */
+  empty_tenths?: number;
+  empty_known?: number;
+  pending_cents?: number;
 };
 
-/** A row of report_trend: a bucket (day, or week from Monday) that has loads. */
+/** A row of report_trend: a bucket (day, week from Monday, month or year) that has loads. */
 export type ReportTrendRow = { bucket_start: string; loads: number; revenue_cents: number };
 // ── end Phase 6 Task 1 ──
 
@@ -1258,6 +1387,9 @@ export type PlannerLoadRow = {
   /** 0042, appended to planner_load_list. */
   co_driver_id: string | null;
   co_driver_name: string | null;
+  /** 0046, appended. */
+  first_pickup_fcfs?: boolean | null;
+  last_delivery_fcfs?: boolean | null;
 };
 // ── end Planner ──
 
@@ -1569,6 +1701,23 @@ export type FleetBoardRow = {
   trailer_ownership_label: string | null;
   open_repairs: number;
   papers_due: FleetPaperKind[];
+  /** 0045: hidden from the working tabs (the hand choice, or Inactive and For sale by status). */
+  board_hidden: boolean;
+  /** 0045: true when someone chose hide or show by hand. */
+  board_hidden_by_hand: boolean;
+  /** 0045: the room's board order; null until the first move. */
+  board_position: number | null;
+};
+
+/** A row of fleet_board_layout (0045): the room's hand choice and order of one truck on the board. */
+export type FleetBoardLayout = {
+  id: string;
+  organization_id: string;
+  truck_id: string;
+  hidden: boolean | null;
+  position: number | null;
+  created_at: string;
+  updated_at: string;
 };
 
 /** A row of the view fleet_unattached_trailers: a live trailer not on a truck (no open assignment, or held by a driver without a truck). */
@@ -1608,3 +1757,40 @@ export type FleetAssignmentHistoryRow = {
   archived_at: null;
 };
 // ── end Fleet board ──
+
+// ── Trips (0046) ──
+export type Trip = {
+  id: string;
+  organization_id: string;
+  trip_number: string;
+  notes: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type TripStopOrder = {
+  id: string;
+  organization_id: string;
+  trip_id: string;
+  stop_id: string;
+  position: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type RateConReadOutcome = "ok" | "refused" | "failed" | "limit";
+
+export type RateConRead = {
+  id: string;
+  organization_id: string;
+  member_id: string | null;
+  file_bytes: number;
+  pages: number | null;
+  outcome: RateConReadOutcome;
+  input_tokens: number;
+  output_tokens: number;
+  created_at: string;
+  updated_at: string;
+};
+// ── end Trips ──

@@ -1,8 +1,11 @@
 import type { ReactNode } from "react";
+import { appleMapsConfigured } from "@/lib/maps/apple-token";
+import { anthropicKeyConfigured } from "@/lib/platform/secrets";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import type { OrgSessionContext } from "@/lib/auth/session";
 import { pickerEmpties } from "@/lib/loads/pickers";
 import { getLoadDetail, getLoadFormOptions, getPickerStock, getPlacesById } from "@/lib/loads/queries";
+import { duplicateDraft, type LoadDraft } from "@/lib/loads/draft";
 import type { LoadDetail } from "@/lib/loads/types";
 import { errorMessage } from "@/lib/errors/messages";
 import { isUuid } from "@/lib/shell/choices";
@@ -27,7 +30,7 @@ export function notEditableText(l: Pick<LoadDetail["load"], "status" | "billing_
 }
 
 /**
- * The server part of the load form (`?new=1`, `?edit=<uuid>`): reads the
+ * The server part of the load form (`?new=1`, `?new=1&copy=<uuid>`, `?edit=<uuid>`): reads the
  * options, the load and its places for the session's room only, and hands
  * plain data to the client LoadForm. Renders nothing without loads edit or
  * without either parameter. A malformed or unknown id (another room's, an
@@ -62,12 +65,25 @@ export async function LoadFormDialog({
     if (!detail) return <DialogNotice title="Load not found" text={errorMessage("load_not_found")} closeHref={closeHref} />;
     if (!isLoadEditable(detail.load)) return <DialogNotice title={`Edit ${detail.load.load_number}`} text={notEditableText(detail.load)} closeHref={closeHref} />;
   }
-  const [options, places, stock] = await Promise.all([
+  // `?new=1&copy=<id>`: a new load that starts as a copy of a load of this room (group 3, point 3).
+  const copy = create ? one(searchParams.copy) || undefined : undefined;
+  let draft: LoadDraft | undefined;
+  let note: string | undefined;
+  if (copy !== undefined) {
+    const original = isUuid(copy) ? await getLoadDetail(organizationId, copy) : null;
+    if (original) {
+      draft = duplicateDraft(original);
+      note = `Copy of ${original.load.load_number}. Set the dates and crew`;
+    } else note = "Load to copy not found";
+  }
+  const [options, places, stock, rateCon] = await Promise.all([
     // On an edit a truck's last drop leaves out this load (saveLoad reads the same).
     getLoadFormOptions(organizationId, detail?.load.id ?? null),
     detail ? getPlacesById(organizationId, detail.stops.map((s) => s.place_id)) : Promise.resolve([]),
     // An empty room: the customer and place pickers say so instead of "No matches".
     getPickerStock(organizationId),
+    // "Fill from rate confirmation" is offered on a new load only while the platform has an Anthropic key (Task 8).
+    detail ? Promise.resolve(false) : anthropicKeyConfigured(),
   ]);
   const empties = pickerEmpties({
     hasCustomers: stock.customers,
@@ -87,12 +103,17 @@ export async function LoadFormDialog({
   return (
     <LoadForm
       // A new dialog (another load, or new after edit) starts from its own data.
-      key={detail?.load.id ?? "new"}
+      key={detail?.load.id ?? (copy ? `copy-${copy}` : "new")}
       options={options}
       detail={detail ? { ...detail, events: [] } : null}
       places={places}
       empties={empties}
+      canEditPlaces={hasModuleAccess(session, "places", "edit")}
+      appleMaps={appleMapsConfigured()}
       defaultDispatcherId={defaultDispatcherId}
+      draft={draft}
+      note={note}
+      rateCon={rateCon}
       closeHref={closeHref}
       returnTo={returnTo}
     />

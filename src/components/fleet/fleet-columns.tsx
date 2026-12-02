@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { BoardEditControls } from "@/components/fleet/board-edit-controls";
 import { StatusLabel, statusText } from "@/components/masterdata/status-label";
 import { driverTypeText } from "@/lib/drivers/model";
 import { formatCsvDateTime, formatDateTime } from "@/lib/format/datetime";
@@ -7,9 +8,9 @@ import { tasksText, type FleetRights } from "@/lib/fleet/board";
 import { assetTypeLabel } from "@/lib/equipment/assignments";
 import type { ColumnDef } from "@/lib/grid/types";
 import { UNIT_COLUMN_WIDTH } from "@/lib/grid/unit-column";
-import { equipmentTypeText } from "@/lib/trailers/model";
+import { equipmentTypeText, TRAILER_STATUSES } from "@/lib/trailers/model";
 import { ownershipText, TRUCK_STATUSES } from "@/lib/trucks/model";
-import type { FleetAssignmentHistoryRow, FleetBoardRow } from "@/types/database";
+import type { FleetAssignmentHistoryRow, FleetBoardRow, FleetUnattachedTrailerRow } from "@/types/database";
 
 const plateText = (plate: string | null, state: string | null) => [plate, state].filter(Boolean).join(" ");
 const driverType = (r: FleetBoardRow) => (r.driver_type ? driverTypeText(r.driver_type) : "");
@@ -21,10 +22,25 @@ const link = "text-text underline-offset-2 hover:underline";
 /**
  * Columns of /fleet and its export. A column of a module the session may not open is not
  * offered at all (the view returns no such data anyway): driver columns need drivers view,
- * trailer columns trailers view. Sortable keys match FLEET_BOARD_LIST.sort.
+ * trailer columns trailers view. Sortable keys match FLEET_BOARD_LIST.sort. In edit mode a first
+ * column holds the eye and the order buttons (`boardOrder`: no column sort is on, so the arrows are offered).
  */
-export function fleetColumns(rights: FleetRights): ColumnDef<FleetBoardRow>[] {
-  const cols: ColumnDef<FleetBoardRow>[] = [
+export function fleetColumns(rights: FleetRights, opts: { edit?: boolean; boardOrder?: boolean } = {}): ColumnDef<FleetBoardRow>[] {
+  const cols: ColumnDef<FleetBoardRow>[] = [];
+  if (opts.edit) {
+    cols.push({
+      key: "board_edit",
+      link: false,
+      header: "Board",
+      width: opts.boardOrder ? 260 : 150,
+      hideable: false,
+      pinned: true,
+      phone: "primary",
+      cell: (r) => <BoardEditControls id={r.id} hidden={r.board_hidden} byHand={r.board_hidden_by_hand} boardOrder={opts.boardOrder === true} />,
+      csv: () => "",
+    });
+  }
+  cols.push(
     {
       key: "truck",
       header: "Truck",
@@ -47,7 +63,7 @@ export function fleetColumns(rights: FleetRights): ColumnDef<FleetBoardRow>[] {
     { key: "status", header: "Status", width: 150, sortable: true, phone: "primary", cell: (r) => <StatusLabel value={r.status} options={TRUCK_STATUSES} />, csv: (r) => statusText(r.status, TRUCK_STATUSES) },
     { key: "ownership", header: "Ownership", width: 130, sortable: true, phone: "hidden", cell: (r) => ownershipText(r.ownership, r.ownership_label), csv: (r) => ownershipText(r.ownership, r.ownership_label) },
     { key: "owner", header: "Owner company", width: 150, sortable: true, phone: "hidden", cell: (r) => r.vendor ?? "", csv: (r) => r.vendor ?? "" },
-  ];
+  );
   if (rights.drivers) {
     cols.push(
       {
@@ -177,5 +193,55 @@ export function historyColumns(tz: string, rights: Pick<FleetRights, "drivers">)
     { key: "assigned_by", header: "Assigned by", width: 160, phone: "hidden", cell: (r) => r.assigned_by_name ?? "", csv: (r) => r.assigned_by_name ?? "" },
     { key: "note", header: "Note", phone: "tertiary", cell: (r) => r.note ?? "", csv: (r) => r.note ?? "" },
   );
+  return cols;
+}
+
+/**
+ * Columns of the "Trailers not on a truck" tab: the same facts as the block under the trucks.
+ * No Yard column without Places view and no Driver column without drivers view.
+ */
+export function looseTrailerColumns(rights: Pick<FleetRights, "drivers"> & { yards: boolean }): ColumnDef<FleetUnattachedTrailerRow>[] {
+  const cols: ColumnDef<FleetUnattachedTrailerRow>[] = [
+    {
+      key: "unit",
+      header: "Unit",
+      width: UNIT_COLUMN_WIDTH + 30,
+      hideable: false,
+      pinned: true,
+      phone: "primary",
+      cell: (r) => (
+        <Link href={`/trailers?id=${r.id}`} className="font-semibold hover:underline">
+          {r.unit_number}
+        </Link>
+      ),
+      csv: (r) => r.unit_number,
+    },
+  ];
+  if (rights.yards) cols.push({ key: "yard", header: "Yard", width: 160, phone: "secondary", cell: (r) => r.home_yard_name ?? "", csv: (r) => r.home_yard_name ?? "" });
+  const type = (r: FleetUnattachedTrailerRow) => equipmentTypeText(r.equipment_type, r.type_label);
+  const plate = (r: FleetUnattachedTrailerRow) => plateText(r.plate_number, r.plate_state);
+  cols.push(
+    { key: "type", header: "Type", width: 140, phone: "secondary", cell: type, csv: type },
+    { key: "status", header: "Status", width: 150, phone: "primary", cell: (r) => <StatusLabel value={r.status} options={TRAILER_STATUSES} />, csv: (r) => statusText(r.status, TRAILER_STATUSES) },
+    { key: "ownership", header: "Ownership", width: 130, phone: "hidden", cell: (r) => ownershipText(r.ownership, r.ownership_label), csv: (r) => ownershipText(r.ownership, r.ownership_label) },
+    { key: "plate", header: "Plate", width: 120, phone: "hidden", cell: plate, csv: plate },
+  );
+  if (rights.drivers) {
+    cols.push({
+      key: "driver",
+      header: "Driver",
+      width: 160,
+      phone: "secondary",
+      cell: (r) =>
+        r.driver_id && r.driver_name ? (
+          <Link href={`/drivers?id=${r.driver_id}`} className={link}>
+            {r.driver_name}
+          </Link>
+        ) : (
+          ""
+        ),
+      csv: (r) => r.driver_name ?? "",
+    });
+  }
   return cols;
 }

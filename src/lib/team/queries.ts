@@ -65,3 +65,22 @@ export async function loadTeam(organizationId: string, viewerIsPlatformAdmin = f
     return d ? { ...m, delivery: d } : m;
   });
 }
+
+/** A member's commission terms in this room, newest first; null when the id is not a member of it (an invitation). */
+export async function loadCommissionTerms(organizationId: string, memberId: string): Promise<{ id: string; percent: number; valid_from: string }[] | null> {
+  const supabase = await createClient();
+  const member = await supabase.from("organization_members").select("id").eq("organization_id", organizationId).eq("id", memberId).maybeSingle();
+  if (member.error) throw new Error(member.error.message);
+  if (!member.data) return null;
+  const rows = await readAll<{ id: string; percent: number; valid_from: string }>((from, to) =>
+    supabase
+      .from("dispatcher_commission_terms")
+      .select("id, percent, valid_from")
+      .eq("organization_id", organizationId)
+      .eq("member_id", memberId)
+      .order("valid_from", { ascending: false })
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
+  return rows.map((r) => ({ ...r, percent: Number(r.percent) }));
+}

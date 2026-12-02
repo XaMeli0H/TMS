@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { saveTrailer } from "@/lib/actions/trailers";
-import { choiceOf, pickerEntries, type FleetPickOption } from "@/lib/fleet/options";
+import { choiceOf, pickerEntries, type FleetListLayout, type FleetPickOption } from "@/lib/fleet/options";
 import { US_STATES } from "@/lib/format/us";
 import { trailerFormSchema } from "@/lib/trailers/form";
 import { EQUIPMENT_TYPES, homeYardText, TRAILER_FIELDS, TRAILER_STATUSES } from "@/lib/trailers/model";
@@ -19,6 +19,9 @@ import { DateField } from "@/components/ui/date-field";
 type Own = {
   trailerTypes: readonly FleetPickOption[];
   ownership: readonly FleetPickOption[];
+  /** The room's order and hidden built-in names (0045). */
+  trailerTypeLayout?: FleetListLayout;
+  ownershipLayout?: FleetListLayout;
   /** The room's live yards (0041). */
   yards?: readonly FleetPickOption[];
   /** The session may choose a home yard (Places view in the room, roomFleetPickOptions); otherwise the form has no Home yard field. */
@@ -52,8 +55,8 @@ function homeYardEntries(own: Own, row: TrailerListRow | null): { value: string;
  * yards (0041) for Home yard, shown only when `own.homeYard` (Places view).
  */
 export function TrailerForm({ row, closeHref, maxYear, own }: { row: TrailerListRow | null; closeHref: string; maxYear: number; own: Own }) {
-  const typeEntries = pickerEntries(EQUIPMENT_TYPES, own.trailerTypes, currentOption(row?.equipment_type, row?.equipment_type_option_id, row?.equipment_type_option?.label));
-  const ownershipEntries = pickerEntries(OWNERSHIP_OPTIONS, own.ownership, currentOption(row?.ownership, row?.ownership_option_id, row?.ownership_option?.label));
+  const typeEntries = pickerEntries(EQUIPMENT_TYPES, own.trailerTypes, currentOption(row?.equipment_type, row?.equipment_type_option_id, row?.equipment_type_option?.label), own.trailerTypeLayout, row?.equipment_type ?? null);
+  const ownershipEntries = pickerEntries(OWNERSHIP_OPTIONS, own.ownership, currentOption(row?.ownership, row?.ownership_option_id, row?.ownership_option?.label), own.ownershipLayout, row?.ownership ?? null);
   const yardEntries = homeYardEntries(own, row);
   // The pickers' values name the room's options as "option:<id>".
   const shown = row

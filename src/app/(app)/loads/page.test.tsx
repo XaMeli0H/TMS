@@ -17,7 +17,7 @@ vi.mock("@/lib/loads/queries", () => ({
   getPickerStock: vi.fn(async () => ({ customers: true, places: true })),
 }));
 vi.mock("@/lib/masterdata/run-list", () => ({ runList: vi.fn(async () => ({ rows: [], total: 0, page: 1 })), tabCounts: vi.fn(async () => ({})) }));
-vi.mock("@/lib/grid/prefs", async (orig) => ({ ...(await orig<typeof import("@/lib/grid/prefs")>()), loadTablePrefs: vi.fn(async () => null) }));
+vi.mock("@/lib/grid/prefs", async (orig) => ({ ...(await orig<typeof import("@/lib/grid/prefs")>()), loadTablePrefs: vi.fn(async () => null), loadTableSettings: vi.fn(async () => ({ pageSize: 50, showTrailers: true })) }));
 vi.mock("@/lib/loads/totals", () => ({ loadListTotals: vi.fn() }));
 // Dispatchers Task 6: the "Change dispatcher" picker's options (not what this test is about).
 vi.mock("@/lib/dispatchers/queries", () => ({ listDispatcherOptions: vi.fn(async () => []) }));
@@ -33,6 +33,9 @@ vi.mock("@/lib/supabase/server", () => ({
 vi.mock("@/lib/actions/loads", () => ({ advanceLoad: vi.fn(), stepBackLoad: vi.fn(), cancelLoad: vi.fn(), assignLoad: vi.fn(), setLoadBillingStatus: vi.fn(), saveLoad: vi.fn() }));
 vi.mock("@/components/masterdata/audit-feed", () => ({ AuditFeed: () => null }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }), usePathname: () => "/loads", useSearchParams: () => new URLSearchParams() }));
+
+// 0047: the profit read has its own tests (lib/profit).
+vi.mock("@/lib/profit/queries", () => ({ getLoadProfit: vi.fn(async () => null) }));
 
 import { LoadCard } from "@/components/loads/load-card";
 import LoadsPage from "./page";

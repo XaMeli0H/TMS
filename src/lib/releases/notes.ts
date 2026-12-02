@@ -20,6 +20,30 @@ export interface Release {
 /** Newest first. Edit on each release; src/lib/releases/notes.test.ts checks the list. */
 export const RELEASES: readonly Release[] = [
   {
+    id: "2026-12-02.1",
+    date: "2026-12-02",
+    title: "Version 3.0",
+    items: [
+      "A stop suggests addresses as you type, and the picked address becomes a place.",
+      "A load's miles follow the road, and its route is drawn on a map.",
+      "Actual miles come from the truck's odometer after delivery, and you can correct them.",
+      "RPM is shown for loaded miles and for all miles.",
+      "Change a status right in the row; the list stays on the same tab.",
+      "Change the status of several trucks or trailers at once.",
+      "The Fleet board can hide units and keep your own order; loose trailers have their own tab.",
+      "Choose how many rows a list shows on a page.",
+      "In Settings › Fleet lists, hide built-in names and drag them into order.",
+      "Fill a new load from a rate confirmation file, then check the fields and save.",
+      "Duplicate a load, search loads by dispatcher, and mark a stop as FCFS.",
+      "Put several partial loads into one trip with a shared order of stops and one RPM.",
+      "A load takes more kinds of charges; an extra charge can wait for approval and stays out of the total until then.",
+      "A cancelled load can be billed for its TONU with the rate confirmation alone.",
+      "Invoices can be marked as factored, and a file for the factor can be exported from Accounting.",
+      "Set a dispatcher's commission in Settings › Team; a load shows its estimated profit to people with Reports and Payroll rights.",
+      "Reports have more rates and averages, monthly and yearly trends, and a page to print.",
+    ],
+  },
+  {
     id: "2026-11-30.7",
     date: "2026-11-30",
     title: "Dates and times",

@@ -8,14 +8,15 @@ import { SubmitButton } from "@/components/ui/submit-button";
 import { Textarea } from "@/components/ui/textarea";
 import { useFormAction } from "@/components/ui/use-form-action";
 import { saveAccountingSettings } from "@/lib/actions/accounting";
+import { MAX_FACTOR_NAME } from "@/lib/accounting/factor";
 import { DEFAULT_TERMS_DAYS, MAX_CARRIER_DETAILS, MAX_INVOICE_FOOTER, MAX_REMIT_TO, MAX_TERMS_DAYS } from "@/lib/accounting/model";
 import { FORM_STATE_REFUSAL, type RefusalOptions } from "@/lib/forms/refusal";
 import type { FormState } from "@/lib/masterdata/form";
 
-type Stored = { carrier_details: string | null; remit_to: string | null; invoice_footer: string | null; default_payment_terms_days: number; updated_at: string };
+type Stored = { carrier_details: string | null; remit_to: string | null; invoice_footer: string | null; default_payment_terms_days: number; factor_name?: string | null; factor_fee_percent?: number | null; updated_at: string };
 type State = FormState & { done?: boolean };
 
-const FIELDS = ["carrier_details", "remit_to", "invoice_footer", "default_payment_terms_days"];
+const FIELDS = ["carrier_details", "remit_to", "invoice_footer", "default_payment_terms_days", "factor_name", "factor_fee_percent"];
 
 /** The save, marked done when it went through (React resets the form after each action). */
 async function save(prev: State, form: FormData): Promise<State> {
@@ -55,6 +56,12 @@ export function AccountingSettingsForm({ settings, readOnly }: { settings: Store
           hint={`Used for a customer without payment terms of its own, 0 to ${MAX_TERMS_DAYS}. A customer's own terms come first.`}
         >
           <Input name="default_payment_terms_days" inputMode="numeric" className="max-w-[120px]" defaultValue={settings || state.values ? v("default_payment_terms_days") : String(DEFAULT_TERMS_DAYS)} disabled={readOnly} />
+        </Field>
+        <Field label="Factoring company" name="factor_name" error={fieldError(state, "factor_name")} hint="Filled in when you mark an invoice factored.">
+          <Input name="factor_name" maxLength={MAX_FACTOR_NAME} defaultValue={v("factor_name")} disabled={readOnly} />
+        </Field>
+        <Field label="Usual factoring fee (%)" name="factor_fee_percent" error={fieldError(state, "factor_fee_percent")} hint="0 to 100, two decimals at most.">
+          <Input name="factor_fee_percent" inputMode="decimal" className="max-w-[120px]" defaultValue={v("factor_fee_percent")} disabled={readOnly} />
         </Field>
       </div>
       {readOnly ? (

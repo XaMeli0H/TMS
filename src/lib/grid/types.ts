@@ -8,6 +8,8 @@ export interface ColumnDef<Row> {
   align?: "left" | "right";
   sortable?: boolean;
   hideable?: boolean;
+  /** false: the cell is never wrapped by the row link (it holds buttons of its own); the link goes on the next column. */
+  link?: false;
   /** Stays the first column: the Columns menu cannot move it or move another column before it (a first cell that holds a link of its own is wrapped by the row link, so it must not move). */
   pinned?: boolean;
   defaultHidden?: boolean;

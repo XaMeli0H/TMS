@@ -3,7 +3,7 @@
 // (src/lib/audit/shape.ts): column-style keys with {from, to} pairs.
 import { diffValues } from "@/lib/masterdata/diff";
 
-export type ChangeStop = { id: string | null; stop_type: string; place_id: string; appointment_start: string; appointment_end: string | null; reference: string | null; notes: string | null };
+export type ChangeStop = { id: string | null; stop_type: string; place_id: string; appointment_start: string; appointment_end: string | null; fcfs?: boolean; reference: string | null; notes: string | null };
 export type ChangeCharge = { id: string | null; kind: string; amount_cents: number; description: string | null };
 type Side = { load: Record<string, unknown>; stops: readonly ChangeStop[]; charges: readonly ChangeCharge[] };
 
@@ -16,7 +16,7 @@ type Side = { load: Record<string, unknown>; stops: readonly ChangeStop[]; charg
  */
 export function loadUpdatePayload(fields: readonly string[], before: Side, after: Side): { changes: Record<string, { from: unknown; to: unknown }>; charges_reordered?: true } | null {
   const changes = diffValues(Object.fromEntries(fields.map((k) => [k, before.load[k] ?? null])), Object.fromEntries(fields.map((k) => [k, after.load[k] ?? null])));
-  const stopKey = (x: ChangeStop) => [x.id, x.stop_type, x.place_id, Date.parse(x.appointment_start), x.appointment_end === null ? null : Date.parse(x.appointment_end), x.reference, x.notes];
+  const stopKey = (x: ChangeStop) => [x.id, x.stop_type, x.place_id, Date.parse(x.appointment_start), x.appointment_end === null ? null : Date.parse(x.appointment_end), x.fcfs ?? false, x.reference, x.notes];
   if (JSON.stringify(before.stops.map(stopKey)) !== JSON.stringify(after.stops.map(stopKey))) changes.stops = { from: before.stops.length, to: after.stops.length };
   const chargeKey = (x: ChangeCharge) => JSON.stringify([x.id, x.kind, x.amount_cents, x.description]);
   const beforeKeys = before.charges.map(chargeKey);

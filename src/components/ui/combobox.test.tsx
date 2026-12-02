@@ -322,6 +322,19 @@ describe("Combobox, keyboard and composition inside a form", () => {
     expect(search).toHaveBeenCalledWith("abc");
   });
 
+  it("initialText: an empty async field starts with the text and searches it when opened, posting nothing until a pick", async () => {
+    vi.useFakeTimers();
+    const search = vi.fn(async (q: string) => [{ value: "p1", label: q }]);
+    const { container } = render(<Combobox name="place_id" label="Place" value={null} search={search} initialText="12 Main St, Joliet, IL 60431" />);
+    expect(input().value).toBe("12 Main St, Joliet, IL 60431");
+    expect(hidden(container, "place_id").value).toBe("");
+    fireEvent.focus(input());
+    fireEvent.click(input());
+    await act(async () => vi.advanceTimersByTime(250));
+    expect(search).toHaveBeenCalledWith("12 Main St, Joliet, IL 60431");
+    vi.useRealTimers();
+  });
+
   it("survives a form reset: the text, the hidden value and the selection agree with the value prop", async () => {
     function Host() {
       const [v] = useState<ComboOption | null>(UNITS[0]);
@@ -1093,5 +1106,46 @@ describe("Combobox, the empty room's link as the field's hint", () => {
     render(<Combobox name="customer_id" label="Customer" value={null} search={async () => []} empty={EMPTY} />);
     fireEvent.click(input());
     expect(popup()).toHaveTextContent("No customers yet. Add one under Customers. Your entries here are not kept.");
+  });
+});
+
+describe("Combobox, groups and refine options (0044)", () => {
+  const ROWS: ComboOption[] = [
+    { value: "p1", label: "Dock 9" },
+    { value: "apple:/v1/search?q=a", label: "1200 W Lake St", group: "Addresses from Apple Maps" },
+    { value: "apple-area:Chicago, IL", label: "Chicago, IL", group: "Addresses from Apple Maps", refine: true },
+  ];
+
+  it("shows a group heading once, before the group's first option", async () => {
+    vi.useFakeTimers();
+    render(<Combobox name="p" label="Place" value={null} search={async () => ROWS} />);
+    type("lake");
+    await act(async () => vi.advanceTimersByTime(500));
+    expect(screen.getAllByText("Addresses from Apple Maps")).toHaveLength(1);
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  });
+
+  it("choosing a refine option searches its text again and does not change the value", async () => {
+    vi.useFakeTimers();
+    const onChange = vi.fn();
+    const search = vi.fn(async () => ROWS);
+    render(<Combobox name="p" label="Place" value={null} search={search} onChange={onChange} />);
+    type("chic");
+    await act(async () => vi.advanceTimersByTime(500));
+    fireEvent.click(screen.getByRole("option", { name: /Chicago, IL/ }));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("combobox")).toHaveValue("Chicago, IL ");
+    await act(async () => vi.advanceTimersByTime(500));
+    expect(search).toHaveBeenLastCalledWith("Chicago, IL");
+    expect(screen.getAllByRole("option").length).toBeGreaterThan(0);
+  });
+
+  it("a long saved list does not push the grouped suggestions out", async () => {
+    vi.useFakeTimers();
+    const many = Array.from({ length: 25 }, (_, i) => ({ value: `p${i}`, label: `Dock ${i}` }));
+    render(<Combobox name="p" label="Place" value={null} search={async () => [...many, ROWS[1]]} />);
+    type("dock");
+    await act(async () => vi.advanceTimersByTime(500));
+    expect(screen.getByRole("option", { name: /1200 W Lake St/ })).toBeInTheDocument();
   });
 });

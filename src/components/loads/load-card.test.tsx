@@ -15,7 +15,7 @@ vi.mock("@/lib/actions/loads", () => ({
 const auditFeedProps: Record<string, unknown>[] = [];
 vi.mock("@/components/masterdata/audit-feed", () => ({ AuditFeed: (p: Record<string, unknown>) => (auditFeedProps.push(p), null) }));
 vi.mock("@/lib/loads/queries", () => ({ getLoadDetail: vi.fn(), getLoadFormOptions: vi.fn(), getPlacesById: vi.fn(async () => []), getPickerStock: vi.fn(async () => ({ customers: true, places: true })) }));
-vi.mock("@/lib/actions/accounting", () => ({ createInvoice: vi.fn(), markInvoicePaid: vi.fn(), voidInvoice: vi.fn() }));
+vi.mock("@/lib/actions/accounting", () => ({ createInvoice: vi.fn(), markInvoicePaid: vi.fn(), voidInvoice: vi.fn(), factorInvoice: vi.fn(), unfactorInvoice: vi.fn() }));
 vi.mock("@/lib/actions/load-pickers", () => ({ searchLoadCustomers: vi.fn(async () => []), searchLoadPlaces: vi.fn(async () => []) }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
@@ -126,6 +126,8 @@ function loadRow(patch: Partial<LoadListRow> = {}): LoadListRow {
     total_cents: 691250,
     linehaul_cents: 650000,
     fuel_surcharge_cents: 41250,
+    rate_basis_cents: 691250,
+    pending_cents: 0,
     status_rank: 6,
     pod_state: "none",
     ...patch,
@@ -146,6 +148,7 @@ function stop(id: string, seq: number, patch: Partial<LoadStopView>): LoadStopVi
     departed_at: null,
     reference: null,
     notes: null,
+    fcfs: false,
     created_at: "2026-11-10T12:00:00Z",
     updated_at: "2026-11-10T12:00:00Z",
     place_name: "Place",
@@ -226,8 +229,9 @@ const row = (text: RegExp) => screen.getByText(text).closest("li") as HTMLElemen
 const panel = () => screen.getByRole("complementary");
 /** The card's buttons outside the Documents section's upload form (Phase 4: office uploads are offered on any load to loads editors). */
 // The Documents section's upload form and driver link controls are offered on any load an editor sees (their own tests cover them).
+// So is "Add pending charge" (0047; pending-charges.test.tsx): a cancelled load still takes a TONU.
 const loadButtons = () =>
-  within(panel()).queryAllByRole("button").filter((b) => !b.closest('form[aria-label="Upload a document"]') && !b.closest('[aria-label="Driver upload link"]'));
+  within(panel()).queryAllByRole("button").filter((b) => !b.closest('form[aria-label="Upload a document"]') && !b.closest('[aria-label="Driver upload link"]') && b.textContent !== "Add pending charge");
 
 // ── The brief's cases ────────────────────────────────────────────────────────
 
@@ -244,6 +248,74 @@ describe("LoadCard", () => {
     expect(screen.getByText("Pickup · Prairie Foods DC, Groveport, OH")).toBeInTheDocument();
     expect(screen.getByText("Total")).toBeInTheDocument();
     expect(screen.getByText("$6,912.50")).toBeInTheDocument();
+  });
+
+  it("0047: shows the estimated profit it is given; without one, and on an imported load, nothing", () => {
+    const profit = { load_id: LOAD_ID, revenue_cents: 300_000, lumper_cents: 0, driver_pay_cents: 90_000, driver_pay_settled: false, commission_cents: 0, truck_cost_cents: 80_000, cost_source: "truck" as const, profit_cents: 130_000, missing: null };
+    const show = (d: LoadDetail, p: typeof profit | null) => render(<LoadCard detail={d} can={EDIT} tz={ROOM_TZ} pathname="/loads" searchParams={{ id: LOAD_ID }} profit={p} />);
+    show(detail(), profit);
+    expect(screen.getByTestId("load-profit")).toHaveTextContent("$1,300.00");
+    cleanup();
+    show(detail(), null);
+    expect(screen.queryByText("Estimated profit")).toBeNull();
+    cleanup();
+    show(detail({ load: { status: "delivered", imported_at: "2026-11-01T00:00:00Z" } as Partial<LoadListRow> }), profit);
+    expect(screen.queryByText("Estimated profit")).toBeNull();
+  });
+
+  it("Task 8: the rate confirmation notice shows under ?notice=; an unknown notice shows nothing; a dialog link drops it", () => {
+    render(<LoadCard detail={detail()} can={EDIT} tz={ROOM_TZ} pathname="/loads" searchParams={{ id: LOAD_ID, notice: "rate_con_not_attached" }} />);
+    expect(screen.getByRole("status")).toHaveTextContent("Load saved. The rate confirmation was not attached");
+    expect(screen.getByRole("link", { name: "Edit" }).getAttribute("href")).not.toContain("notice=");
+    cleanup();
+    render(<LoadCard detail={detail()} can={EDIT} tz={ROOM_TZ} pathname="/loads" searchParams={{ id: LOAD_ID, notice: "x" }} />);
+    expect(screen.queryByText(/rate confirmation was not attached/)).toBeNull();
+  });
+
+  it("0044: a Route section after the stops when the detail carries the route; none without it", () => {
+    const { unmount } = card();
+    expect(screen.queryByRole("heading", { name: "Route" })).toBeNull();
+    unmount();
+    const stops = [
+      { lat: 39.88, lng: -82.99, stop_type: "pickup" as const, sequence: 1, name: "Prairie Foods DC" },
+      { lat: 45.52, lng: -122.68, stop_type: "delivery" as const, sequence: 2, name: "Portland dock" },
+    ];
+    card({ ...detail(), route: { stops, legs: [], appleMaps: false } });
+    expect(screen.getByRole("heading", { name: "Route" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "1 P: Prairie Foods DC" })).toBeInTheDocument();
+  });
+
+  it("0044: the miles lines for an estimated load, and Edit actual miles for an editor only", () => {
+    const d = detail({ load: { loaded_mi: 1240, empty_mi: 85, loaded_mi_estimated: true, empty_mi_estimated: true }, charges: [charge("c1", "linehaul", 298840)] });
+    const { unmount } = card(d);
+    const miles = within(screen.getByRole("heading", { name: "Miles" }).closest("section") as HTMLElement);
+    expect(miles.getByText("Loaded 1,240 mi est. · Empty 85 mi est. · Total 1,325 mi")).toBeInTheDocument();
+    expect(miles.getByText("RPM $2.41 loaded · $2.26 all-mile (est.)")).toBeInTheDocument();
+    expect(miles.queryByText(/^Actual/)).toBeNull();
+    expect(miles.getByRole("link", { name: "Edit actual miles" }).getAttribute("href")).toContain("actual=1");
+    unmount();
+    card(d, { edit: false, bill: false });
+    expect(screen.queryByRole("link", { name: "Edit actual miles" })).toBeNull();
+  });
+
+  it("0044: the actual line for a load with actual miles", () => {
+    card(detail({ load: { loaded_mi: 1240, empty_mi: 85, loaded_mi_estimated: true, empty_mi_estimated: true, actual_loaded_mi: 1262, actual_empty_mi: 91 }, charges: [charge("c1", "linehaul", 298840)] }));
+    expect(screen.getByText("Actual 1,262 + 91 = 1,353 mi")).toBeInTheDocument();
+    expect(screen.getByText("RPM $2.37 loaded · $2.21 all-mile (actual)")).toBeInTheDocument();
+  });
+
+  it("0046: a trip load links to its trip, shows the trip's RPM and each stop's place in the shared order", () => {
+    const TRIP = "22222222-2222-4222-8222-222222222222";
+    card({ ...detail({ load: { loaded_mi: 1240, empty_mi: 85 } }), trip: { id: TRIP, trip_number: "T-2612-00004", load_ids: [LOAD_ID], stopIndex: { s1: 1, s2: 4 }, stopCount: 5, rpm: "Trip RPM $2.10 loaded · $1.95 all-mile" } });
+    expect(screen.getByRole("link", { name: "Trip T-2612-00004" })).toHaveAttribute("href", `/loads?trip=${TRIP}`);
+    expect(screen.getByText("Trip RPM $2.10 loaded · $1.95 all-mile")).toBeInTheDocument();
+    expect(within(row(/^Pickup · .*Groveport, OH$/)).getByText("Trip stop 1 of 5")).toBeInTheDocument();
+    expect(within(row(/^Delivery · .*Portland, OR$/)).getByText("Trip stop 4 of 5")).toBeInTheDocument();
+  });
+
+  it("0046: no trip line on a load outside a trip", () => {
+    card();
+    expect(screen.queryByText(/^Trip /)).toBeNull();
   });
 
   it("marks estimated miles", () => {
@@ -374,6 +446,11 @@ describe("LoadCard", () => {
     expect(screen.getByRole("link", { name: "Edit" })).toBeInTheDocument();
   });
 
+  it("offers Duplicate: the new-load form with this load to copy", () => {
+    card();
+    expect(screen.getByRole("link", { name: "Duplicate" })).toHaveAttribute("href", `/loads?tab=active&id=${LOAD_ID}&new=1&copy=${LOAD_ID}`);
+  });
+
   it("shows when a late-recorded step was recorded", () => {
     const { unmount } = card(detail({ events: [event("e1", { recorded_at: "2026-11-11T21:42:00Z" })] }));
     expect(screen.getByText(/recorded Wed 11\/11 4:42 PM/)).toBeInTheDocument();
@@ -403,10 +480,10 @@ describe("LoadCard", () => {
     expect(screen.queryByText(/Back to/)).toBeNull();
   });
 
-  it("shows the rate per mile without detention", () => {
-    card(detail({ charges: [charge("c1", "linehaul", 650000), charge("c2", "detention", 25000)] }));
-    expect(screen.getByText("$6,750.00")).toBeInTheDocument();
-    expect(screen.getByText("$2.71/mi")).toBeInTheDocument();
+  it("shows the rate per mile with every charge but lumper", () => {
+    card(detail({ charges: [charge("c1", "linehaul", 650000), charge("c2", "detention", 25000), charge("c3", "lumper", 5000)] }));
+    expect(screen.getByText("$6,800.00")).toBeInTheDocument();
+    expect(screen.getByText("$2.81/mi")).toBeInTheDocument();
   });
 
   it("shows no next-step button and one plain line on a malformed route", () => {
@@ -435,9 +512,9 @@ describe("LoadCard", () => {
     expect(screen.queryByRole("link", { name: "Update status" })).toBeNull();
   });
 
-  it("offers nothing to change on a cancelled load", () => {
+  it("offers nothing to change on a cancelled load (a copy of it only)", () => {
     card(detail({ load: { status: "cancelled" } }), { edit: true, bill: true });
-    expect(within(panel()).getAllByRole("link").filter((a) => a.textContent)).toHaveLength(0);
+    expect(within(panel()).getAllByRole("link").filter((a) => a.textContent).map((a) => a.textContent)).toEqual(["Duplicate"]);
     expect(loadButtons()).toHaveLength(0);
   });
 });
@@ -492,6 +569,11 @@ describe("exploratory fix A2-1: zone names on a card that shows more than one zo
     const night = stop("s9", 1, { place_timezone: "America/Chicago", arrived_at: "2026-11-01T05:30:00Z", departed_at: "2026-11-01T09:00:00Z" });
     expect(stopTimes(night, { zone: true })).toBe("Arrived Sun 11/1 12:30 AM CDT · departed 3:00 AM CST");
     expect(stopTimes(night)).toBe("Arrived Sun 11/1 12:30 AM · departed 3:00 AM");
+  });
+
+  it("an FCFS stop not yet reached reads FCFS and its opening hours (group 3, point 5)", () => {
+    const s = stop("s8", 1, { place_timezone: "America/Chicago", appointment_start: "2026-12-03T14:00:00Z", appointment_end: "2026-12-03T22:00:00Z", fcfs: true });
+    expect(stopTimes(s)).toBe("FCFS Thu 12/3 8:00 AM–4:00 PM");
   });
 
   it("cardShowsZones: the room's zone against each printed time's zone, by the clock a reader sees (A2-5)", () => {

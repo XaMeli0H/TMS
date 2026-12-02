@@ -30,6 +30,9 @@ const row: FleetBoardRow = {
   trailer_ownership_label: null,
   open_repairs: 1,
   papers_due: ["driver_cdl"],
+  board_hidden: false,
+  board_hidden_by_hand: false,
+  board_position: null,
 };
 
 const keys = (r: { drivers: boolean; trailers: boolean }) => fleetColumns(r).map((c) => c.key);
@@ -39,6 +42,13 @@ describe("fleetColumns", () => {
     expect(keys({ drivers: true, trailers: true })).toEqual(["truck", "status", "ownership", "owner", "driver", "phone", "driver_type", "trailer", "trailer_ownership", "trailer_plate", "tasks", "notes", "safety_notes"]);
     expect(keys({ drivers: false, trailers: true })).toEqual(["truck", "status", "ownership", "owner", "trailer", "trailer_ownership", "trailer_plate", "tasks", "notes", "safety_notes"]);
     expect(keys({ drivers: true, trailers: false })).toEqual(["truck", "status", "ownership", "owner", "driver", "phone", "driver_type", "tasks", "notes", "safety_notes"]);
+  });
+  it("adds the board controls as the first column only in edit mode", () => {
+    const r = { drivers: false, trailers: false };
+    expect(fleetColumns(r)[0].key).toBe("truck");
+    expect(fleetColumns(r, { edit: true, boardOrder: true })[0].key).toBe("board_edit");
+    // A button inside the row link would follow the link and drop the save (e2e fleet.spec.ts:73).
+    expect(fleetColumns(r, { edit: true, boardOrder: true })[0].link).toBe(false);
   });
   it("links the driver, the phone and the trailer", () => {
     const cols = fleetColumns({ drivers: true, trailers: true });

@@ -7,13 +7,17 @@ import { seedDocumentsStep, seedHistoryPapersStep, seedRoomFilesStep } from "./s
 import { seedExpensesStep } from "./seed-steps/expenses"; // Truck expenses (Phase 11)
 import { seedFuelCardStep } from "./seed-steps/fuel-card"; // Fuel card import (0043)
 import { seedFoundation } from "./seed-steps/foundation";
+import { seedChargesStep } from "./seed-steps/charges";
 import { seedInvoicesStep } from "./seed-steps/invoices";
 import { seedLoadsStep } from "./seed-steps/loads";
 import { seedMaintenanceStep } from "./seed-steps/maintenance";
 import { seedMasterDataStep } from "./seed-steps/master-data";
+import { seedBoardLayoutStep } from "./seed-steps/board-layout"; // Board layout and Fleet lists (0045)
+import { seedRouteMilesStep } from "./seed-steps/route-miles"; // Route miles (0044)
 import { seedPayrollStep } from "./seed-steps/payroll"; // Payroll (Phase 10)
 import { seedSafetyStep } from "./seed-steps/safety"; // Safety (Phase 7)
 import { seedTelematicsStep } from "./seed-steps/telematics";
+import { seedTripsStep } from "./seed-steps/trips"; // Trips (0046)
 
 async function main() {
   const seed = await openLocalSeed();
@@ -21,11 +25,17 @@ async function main() {
   await seedMasterDataStep(seed, foundation);
   const loads = await seedLoadsStep(seed, foundation);
   await seedTelematicsStep(seed, foundation);
+  // Route miles (0044): road legs for three demo lanes and actual miles on two delivered loads.
+  await seedRouteMilesStep(seed, foundation, loads);
+  // Trips (0046): one trip of two booked demo loads.
+  await seedTripsStep(seed, foundation, loads);
+  await seedBoardLayoutStep(seed, foundation); // Board layout and Fleet lists (0045)
   await seedDocumentsStep(seed, foundation, loads);
   await seedRoomFilesStep(seed, foundation);
   // The history's papers (rate confirmation, BOL, POD), which its invoices need (company rules).
   await seedHistoryPapersStep(seed, foundation, loads);
   await seedInvoicesStep(seed, foundation, loads);
+  await seedChargesStep(seed, foundation, loads); // Pending charge, commission, factored invoice (0047)
   await seedSafetyStep(seed, foundation); // Safety (Phase 7)
   // Maintenance (Phase 8): repair orders in every state.
   await seedMaintenanceStep(seed, foundation);

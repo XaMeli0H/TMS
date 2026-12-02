@@ -8,7 +8,7 @@ import { MODULES, type ModuleDef, type ModuleKey } from "@/lib/rights/modules";
 import { parseNavMode } from "./choices";
 
 export interface NavItem {
-  key: ModuleKey | "platform" | "settings" | "documents" | "planner" | "import" | "fleet";
+  key: ModuleKey | "platform" | "platform-settings" | "settings" | "documents" | "planner" | "import" | "fleet";
   label: string;
   href: string;
   icon: IconName;
@@ -69,7 +69,14 @@ export function navFor(s: SessionContext, modules: readonly ModuleDef[] = MODULE
     if (items.length > 0) groups.push({ key: g.key, label: g.label, items });
   }
   if (s.isPlatformAdmin) {
-    groups.push({ key: "platform", label: "Platform", items: [{ key: "platform", label: "Rooms", href: "/platform/rooms", icon: "building" }] });
+    groups.push({
+      key: "platform",
+      label: "Platform",
+      items: [
+        { key: "platform", label: "Rooms", href: "/platform/rooms", icon: "building" },
+        { key: "platform-settings", label: "Platform settings", href: "/platform/settings", icon: "settings" },
+      ],
+    });
   }
   const settings: NavItem = { key: "settings", label: "Settings", href: "/settings/profile", icon: "settings" };
   groups.push({ key: "settings", label: "Settings", items: importSectionsFor(s).length > 0 ? [settings, IMPORT_ITEM] : [settings] });

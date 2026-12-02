@@ -53,12 +53,22 @@ export const LOAD_LIST_COLUMNS = [
   "current_stop_state",
   "loaded_mi",
   "loaded_mi_estimated",
+  // Route miles (0044): the optional Total mi, All-mile RPM and Actual mi columns, plain columns of the row.
+  "empty_mi",
+  "actual_loaded_mi",
+  "actual_empty_mi",
   "total_cents",
   "linehaul_cents",
-  "fuel_surcharge_cents",
+  "rate_basis_cents",
   "archived_at",
   // Phase 4: the Docs column (one indexed probe per load, cheap enough for the list).
   "pod_state",
+  // Group 3 (trips): the trip badge and search by trip number (0046).
+  "trip_id",
+  "trip_number",
+  // Group 3, point 5: an FCFS pickup or delivery reads "FCFS" in its cell (0046).
+  "first_pickup_fcfs",
+  "last_delivery_fcfs",
 ] as const;
 
 /**
@@ -76,9 +86,9 @@ export const LOAD_LIST: ListSpec = {
   defaultTab: "active",
   // stop_search is every stop's place name and city (fix wave D, D-3): one text per load, so paging and the count stay one row per load.
   // legacy_load_number: an imported load is found by its number in the previous system too (0031; a plain column).
-  search: ["load_number", "customer_ref", "customer_name", "driver_name", "truck_unit", "trailer_unit", "stop_search", "legacy_load_number"],
+  search: ["load_number", "customer_ref", "customer_name", "driver_name", "truck_unit", "trailer_unit", "stop_search", "legacy_load_number", "dispatcher_name", "trip_number"],
   searchPlaceholder: "Search loads",
-  searchHint: "Search by load, customer, city, driver or unit, then press Enter",
+  searchHint: "Search by load, customer, city, driver, dispatcher or unit, then press Enter",
   sort: {
     load: "load_number",
     status: "status_rank",
@@ -98,6 +108,8 @@ export const LOAD_LIST: ListSpec = {
     delivered: { column: "delivered_at" },
     // Stats charts (Phase 6b): the Stats tab's "Loads this week" and "Loads last week" lead to the All tab of the days the loads were entered.
     entered: { column: "created_at" },
+    // 0047: loads with charges waiting for the broker; the column is not read by the list.
+    pending: { column: "pending_cents", positive: true },
   },
 };
 
@@ -121,6 +133,7 @@ export function loadFilterDefs(o: {
     { key: "pickup", label: "Pickup", type: "date" },
     { key: "delivered", label: "Delivered", type: "date" },
     { key: "entered", label: "Entered", type: "date" },
+    { key: "pending", label: "Pending charges", type: "enum", options: [{ value: "yes", label: "Has pending charges" }] },
   ];
 }
 

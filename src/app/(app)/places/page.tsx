@@ -20,6 +20,7 @@ export default async function PlacesPage({ searchParams }: { searchParams: Promi
       filters={PLACE_FILTERS}
       searchParams={await searchParams}
       empty={{ title: "No places yet", body: "Add the warehouses and yards your trucks pick up from and deliver to." }}
+      recordLabel={(r) => r.name}
       renderDetail={renderPlaceDetail}
       renderForm={renderPlaceForm}
     />

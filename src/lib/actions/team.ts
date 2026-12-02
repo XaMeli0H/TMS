@@ -37,6 +37,8 @@ import { sanitizeModuleAccess } from "@/lib/rights/access";
 import type { ModuleAccess } from "@/lib/rights/modules";
 import { cleanName, isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
+import { parseCommission } from "@/lib/team/commission";
+import type { FormState } from "@/lib/masterdata/form";
 import { normalizeEmail, validateInvite } from "@/lib/team/invite";
 import { emailOutcome, linkForBrowser, type EmailOutcome } from "@/lib/team/email-note";
 import { atLeast, changeFloorMs, deliveryState, inviteSuccess, linksNeedEmail, linksWithoutEmailAllowed, responseFloorMs, silentEmailOutcome } from "@/lib/team/invitation-policy";
@@ -564,4 +566,40 @@ async function emailNewLink(s: OrgSessionContext, userId: string, result: { kind
         ? emailLink({ kind: result.kind === "reset" ? "reset" : "invite", to: address, inviterName: s.profile.full_name, roomName: s.organization.name, link: result.inviteLink })
         : emailOutcome({ sent: false, reason: "unavailable" }, ""),
   });
+}
+
+/**
+ * A new commission percent of a member from a day on (fields `member_id`,
+ * `percent`, `valid_from`). Terms are never edited (0047); the function refuses
+ * a second percent from the same day and a member of another room.
+ */
+export async function addCommission(_prev: FormState, form: FormData): Promise<FormState> {
+  const s = await assertModule("admin", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed" };
+  const text = (k: string) => {
+    const v = form.get(k);
+    return typeof v === "string" ? v : "";
+  };
+  const values = { percent: text("percent"), valid_from: text("valid_from") };
+  const memberId = text("member_id");
+  if (!isUuid(memberId)) return { error: "invalid_input", values };
+  const parsed = parseCommission(form);
+  if (!parsed.ok) return { fieldErrors: parsed.fieldErrors, values };
+
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("commission_terms_add", { p_org: s.organization.id, p_member_id: memberId, p_percent: parsed.value.percent, p_valid_from: parsed.value.valid_from });
+  if (error) {
+    if (error.code === "42501") return { error: "forbidden", values };
+    if (error.message === "commission_exists") return { fieldErrors: { valid_from: "commission_exists" }, values };
+    if (error.message === "not_found" || error.message === "invalid_input") return { error: error.message, values };
+    console.error("[team] commission failed", { code: error.code, error: error.message });
+    return { error: "save_failed", values };
+  }
+  revalidatePath(TEAM_PATH);
+  try {
+    await recordAuditEvent({ organizationId: s.organization.id, entityType: "member", entityId: memberId, action: "member.updated", payload: { after: { commission_percent: parsed.value.percent, commission_from: parsed.value.valid_from } } });
+  } catch {
+    return { error: "audit_failed", values };
+  }
+  return {};
 }

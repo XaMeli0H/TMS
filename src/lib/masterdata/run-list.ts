@@ -1,6 +1,6 @@
 import "server-only";
 import { ActionError } from "@/lib/actions/action-error";
-import { pageRange } from "@/lib/grid/query";
+import { PAGE_SIZE, pageRange, type PageSize } from "@/lib/grid/query";
 import { createClient } from "@/lib/supabase/server";
 import { readAll } from "@/lib/supabase/paged";
 import { clampPage, type ListPlan, type ListSpec, type TabRule } from "./list";
@@ -28,7 +28,7 @@ interface Query extends PromiseLike<{ data: unknown[] | null; error: PgError | n
   gte(column: string, value: string): Query;
   lt(column: string, value: string): Query;
   or(filters: string): Query;
-  order(column: string, o: { ascending: boolean }): Query;
+  order(column: string, o: { ascending: boolean; nullsFirst?: boolean }): Query;
   range(from: number, to: number): Query;
 }
 
@@ -71,11 +71,13 @@ function fail(what: string, error: PgError): never {
  * an offset above the total (PGRST103, no count) costs one count and one
  * re-query; an offset equal to the total (empty page with the count) one re-query.
  */
-export async function runList<Row>(organizationId: string, plan: ListPlan, range: { page: number } | { first: number } | "all"): Promise<{ rows: Row[]; total: number; page: number }> {
+export async function runList<Row>(organizationId: string, plan: ListPlan, range: { page: number; size?: PageSize } | { first: number } | "all"): Promise<{ rows: Row[]; total: number; page: number }> {
+  // The user's page size (spec 2026-12-01, B3); "all" is one page of at most 1,000 rows.
+  const size: PageSize = typeof range === "object" && "page" in range ? (range.size ?? PAGE_SIZE) : PAGE_SIZE;
   const select = await roomSelect(organizationId);
   const query = (count?: "exact") => {
     let q = narrow(select(plan.source, plan.select, count ? { count } : undefined), plan);
-    for (const o of plan.order) q = q.order(o.column, { ascending: o.ascending });
+    for (const o of plan.order) q = q.order(o.column, o.nullsLast ? { ascending: o.ascending, nullsFirst: false } : { ascending: o.ascending });
     return q;
   };
   const total = async () => {
@@ -84,7 +86,7 @@ export async function runList<Row>(organizationId: string, plan: ListPlan, range
     return head.count ?? 0;
   };
   const page = async (n: number) => {
-    const { from, to } = pageRange(n);
+    const { from, to } = pageRange(n, size);
     return query("exact").range(from, to);
   };
 
@@ -101,15 +103,16 @@ export async function runList<Row>(organizationId: string, plan: ListPlan, range
     return { rows: (top.data ?? []) as Row[], total: top.count ?? 0, page: 1 };
   }
 
-  let res = await page(range.page);
+  const requested = size === "all" ? 1 : range.page;
+  let res = await page(requested);
   if (res.error && res.error.code !== RANGE_NOT_SATISFIABLE) fail(`list ${plan.source}`, res.error);
-  const past = res.error !== null || ((res.data ?? []).length === 0 && (res.count ?? 0) > 0 && range.page > 1);
-  if (!past) return { rows: (res.data ?? []) as Row[], total: res.count ?? 0, page: range.page };
+  const past = res.error !== null || ((res.data ?? []).length === 0 && (res.count ?? 0) > 0 && requested > 1);
+  if (!past) return { rows: (res.data ?? []) as Row[], total: res.count ?? 0, page: requested };
 
   // Past the end: an offset above the total is PGRST103 without a count; an
   // offset equal to it is an empty page with the count. Either way, show the last page.
   const n = res.error ? await total() : (res.count ?? 0);
-  const shown = clampPage(range.page, n);
+  const shown = clampPage(requested, n, size);
   if (n === 0) return { rows: [], total: 0, page: 1 };
   res = await page(shown);
   // Rows vanished since the count: show an empty first page rather than fail.
@@ -134,4 +137,12 @@ export async function tabCounts(organizationId: string, spec: ListSpec): Promise
     }),
   );
   return Object.fromEntries(entries);
+}
+
+/** One live or archived row of the list's source by id, in the active room (the moved note); null when not visible. */
+export async function readListRecord<Row>(organizationId: string, spec: ListSpec, id: string): Promise<Row | null> {
+  const select = await roomSelect(organizationId);
+  const { data, error } = await select(spec.source, spec.select).eq("id", id);
+  if (error) fail(`record ${spec.source}`, error);
+  return ((data ?? [])[0] as Row | undefined) ?? null;
 }

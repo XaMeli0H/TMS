@@ -213,6 +213,7 @@ export async function writeLoad(
             appointment_end: s.end,
             arrived_at: s.arrivedAt,
             departed_at: s.departedAt,
+            fcfs: s.fcfs === true,
             reference: s.reference,
             notes: s.notes,
             created_at: p.createdAt,

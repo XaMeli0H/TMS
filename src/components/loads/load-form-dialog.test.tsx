@@ -68,6 +68,18 @@ describe("LoadFormDialog", () => {
     expect(calls).toEqual([{ fn: "options", org: ROOM, arg: null }]);
   });
 
+  it("new=1&copy=<id>: a new load filled from the room's load; an unknown or malformed id opens it empty with a note", async () => {
+    const p = await dialog({ new: "1", copy: LOAD });
+    expect(p).toMatchObject({ detail: null, note: `Copy of ${stored?.load.load_number}. Set the dates and crew` });
+    expect(p?.draft?.source).toEqual({ kind: "copy", loadNumber: stored?.load.load_number });
+    expect(calls).toContainEqual({ fn: "detail", org: ROOM, arg: LOAD });
+    for (const copy of ["66666666-6666-4666-8666-666666666666", "nope"]) {
+      const q = await dialog({ new: "1", copy });
+      expect(q).toMatchObject({ detail: null, draft: undefined, note: "Load to copy not found" });
+    }
+    expect((await dialog({ edit: LOAD, copy: LOAD }))?.note).toBeUndefined(); // copy belongs to new=1 only
+  });
+
   it("no dispatcher default for someone who is not an active member of the room", async () => {
     expect((await dialog({ new: "1" }, session(null)))?.defaultDispatcherId).toBeNull();
     expect((await dialog({ new: "1" }, session("M-OTHER")))?.defaultDispatcherId).toBeNull();

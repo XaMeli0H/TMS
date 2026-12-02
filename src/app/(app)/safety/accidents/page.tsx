@@ -26,6 +26,7 @@ export default async function AccidentsPage({ searchParams }: { searchParams: Pr
       filters={await accidentFilters(session.organization.id)}
       searchParams={await searchParams}
       empty={{ title: "No accidents on file", body: "Record an accident to keep its details, outcome and costs in one place." }}
+      recordLabel={(a) => (a.driver_name ? `Accident of ${a.driver_name}` : "Accident")}
       renderDetail={renderAccidentDetail}
       renderForm={renderAccidentForm}
       extraAction={<SafetySections active="accidents" />}

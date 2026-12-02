@@ -37,16 +37,16 @@ import type { Foundation } from "./foundation";
 import type { Loads } from "./loads";
 
 const BILLING = "billing@demo.tms.local";
-const DISPATCH = "dispatch@demo.tms.local";
+export const DISPATCH = "dispatch@demo.tms.local";
 
 /** A client signed in as a demo account (never the service key). */
-async function signedIn(email: string): Promise<SupabaseClient> {
+export async function signedIn(email: string): Promise<SupabaseClient> {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-  if (!url || !key) throw new Error("documents seed: NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY are needed (locally: npm run env:local)");
+  if (!url || !key) throw new Error("seed: NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY are needed (locally: npm run env:local)");
   const client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } });
   const { error } = await client.auth.signInWithPassword({ email, password: DEMO_PASSWORD });
-  if (error) throw new Error(`documents seed: sign in as ${email}: ${error.message}`);
+  if (error) throw new Error(`seed: sign in as ${email}: ${error.message}`);
   return client;
 }
 

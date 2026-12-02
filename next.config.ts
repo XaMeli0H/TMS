@@ -25,6 +25,9 @@ const nextConfig: NextConfig = {
   agentRules: false,
   // Phase 12, Import: the spreadsheet library runs on the server only and is loaded from node_modules as is.
   serverExternalPackages: ["exceljs"],
+  // Group 3, point 3: a rate confirmation (at most 4 MB) is posted to a server action; the limit is the raw
+  // multipart body, so it leaves room for the form's own bytes. Vercel's own body limit is 4.5 MB.
+  experimental: { serverActions: { bodySizeLimit: "4.2mb" } },
   async headers() {
     return [
       { source: "/:path*", headers: securityHeaders() },

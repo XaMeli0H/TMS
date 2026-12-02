@@ -33,6 +33,7 @@ export default async function DriversPage({ searchParams }: { searchParams: Prom
       filters={filters}
       searchParams={await searchParams}
       empty={{ title: "No drivers yet", body: "Add your first driver to assign trucks and loads." }}
+      recordLabel={(d) => `${d.first_name} ${d.last_name}`}
       renderDetail={renderDriverDetail}
       renderForm={renderDriverForm}
       selection={{ label: (d) => `${d.first_name} ${d.last_name}`, bar: <ReassignButton kind="drivers" members={members} canMoveLoads={hasModuleAccess(session, "loads", "edit")} /> }}

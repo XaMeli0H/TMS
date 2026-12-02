@@ -13,7 +13,7 @@ import { setComplianceItemArchived } from "@/lib/actions/safety";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import { todayIn } from "@/lib/format/datetime";
-import { loadTablePrefs } from "@/lib/grid/prefs";
+import { loadTablePrefs, loadTableSettings } from "@/lib/grid/prefs";
 import { gridHref, parseGridState } from "@/lib/grid/url-state";
 import { EXPIRATION_FILTERS, EXPIRATION_TABS, EXPIRATIONS_SCHEMA } from "@/lib/safety/expirations";
 import { expirationTabCounts, getComplianceItem, getExpiration, listCrewOptions, listExpirations } from "@/lib/safety/queries";
@@ -42,8 +42,9 @@ export default async function SafetyPage({ searchParams }: { searchParams: Promi
   const state = parseGridState(sp, EXPIRATIONS_SCHEMA);
   const href = (patch: Record<string, string | null>) => withParams(PATH, sp, patch);
 
+  const settings = await loadTableSettings("safety-expirations");
   const [{ rows, total, page }, counts, prefs] = await Promise.all([
-    listExpirations(organizationId, state, today, { page: state.page }),
+    listExpirations(organizationId, state, today, { page: state.page, size: settings.pageSize }),
     expirationTabCounts(organizationId, today),
     loadTablePrefs("safety-expirations"),
   ]);
@@ -112,6 +113,7 @@ export default async function SafetyPage({ searchParams }: { searchParams: Promi
           tabs={EXPIRATION_TABS.map((t) => ({ key: t.key, label: t.label, count: counts[t.key] }))}
           filters={EXPIRATION_FILTERS}
           prefs={prefs}
+          pageSize={settings.pageSize}
           empty={empty}
           exportHref={gridHref(`${PATH}/export`, EXPIRATIONS_SCHEMA, state, { page: 1, id: null })}
         />

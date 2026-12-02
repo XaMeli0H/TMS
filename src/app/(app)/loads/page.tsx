@@ -11,16 +11,20 @@ import { LoadFooter } from "@/components/loads/load-footer";
 import { LoadNotFound } from "@/components/loads/load-not-found";
 import { LoadsEmpty } from "@/components/loads/loads-empty";
 import { loadColumns } from "@/components/loads/load-columns";
+import { DetailPanel } from "@/components/shell/detail-panel";
 import { NewRecordLink, TopBar } from "@/components/shell/top-bar";
+import { CombineButton } from "@/components/trips/combine-button";
+import { TripPanel } from "@/components/trips/trip-panel";
 import { buttonClass } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import { cardLiveInfo, gridEstimates } from "@/lib/dispatch/live-queries";
 import { listDispatcherOptions } from "@/lib/dispatchers/queries";
-import { loadTablePrefs } from "@/lib/grid/prefs";
+import { loadTablePrefs, loadTableSettings } from "@/lib/grid/prefs";
 import { parseGridState } from "@/lib/grid/url-state";
 import { LOAD_LIST, type LoadListGridRow } from "@/lib/loads/list";
+import { getLoadProfit } from "@/lib/profit/queries";
 import { getLoadDetail, getPickerStock, loadFilters } from "@/lib/loads/queries";
 import { accountingSwitchedOff, billingSwitchedOff } from "@/lib/loads/card";
 import { withRoomTabs } from "@/lib/loads/tabs";
@@ -29,6 +33,8 @@ import { loadListTotals } from "@/lib/loads/totals";
 import { exportHref, gridSchemaFor, planList, type ListSpec } from "@/lib/masterdata/list";
 import { runList, tabCounts } from "@/lib/masterdata/run-list";
 import { withParams } from "@/lib/shell/params";
+import { errorMessage } from "@/lib/errors/messages";
+import { getTripPanel } from "@/lib/trips/panel";
 
 export const metadata: Metadata = { title: "Loads · TMS" };
 
@@ -56,8 +62,9 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
   const state = parseGridState(sp, schema);
   const plan = planList(list, state, { tz: session.timezone });
 
+  const settings = await loadTableSettings("loads");
   const [{ rows, total, page }, counts, prefs, members] = await Promise.all([
-    runList<LoadListGridRow>(organizationId, plan, { page: state.page }),
+    runList<LoadListGridRow>(organizationId, plan, { page: state.page, size: settings.pageSize }),
     tabCounts(organizationId, list),
     loadTablePrefs("loads"),
     // Dispatchers Task 6: the "Change dispatcher" picker, for editors only.
@@ -94,6 +101,7 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
   let card: ReactNode = null;
   if (openId) {
     const detail = await getLoadDetail(organizationId, openId);
+    const profit = detail ? ((await getLoadProfit(session, [detail.load.id]))?.[0] ?? null) : null;
     // A failed telematics read leaves the card without its live additions (logged), like the grid's cells.
     const live = detail ? await cardLiveInfo(organizationId, detail.load, detail.stops, now) : null;
     const at = detail ? currentStopIndex(detail.stops) : null;
@@ -106,10 +114,24 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
         displayTz={session.displayTimezone}
         pathname={PATHNAME}
         searchParams={sp}
+        profit={profit}
         slots={live ? liveCardSlots(live, current?.place_timezone ?? session.timezone, current?.id ?? null, session.displayTimezone, now) : undefined}
       />
     ) : (
       <LoadNotFound pathname={PATHNAME} searchParams={sp} />
+    );
+  }
+  // 0046: `?trip=<id>` opens the trip panel in the card's place (a load's `?id` wins).
+  const tripId = typeof sp.trip === "string" ? sp.trip : undefined;
+  if (!openId && tripId) {
+    const trip = await getTripPanel(session, tripId);
+    const closeHref = withParams(PATHNAME, sp, { trip: null });
+    card = trip ? (
+      <TripPanel view={trip} canEdit={canEdit} closeHref={closeHref} />
+    ) : (
+      <DetailPanel key="missing-trip" title="Trip not found" closeHref={closeHref}>
+        <p className="m-0 text-text2">{errorMessage("not_found")}</p>
+      </DetailPanel>
     );
   }
   const dialog: ReactNode = <LoadDialogs session={session} pathname={PATHNAME} searchParams={sp} />;
@@ -131,10 +153,23 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
           tabs={Object.entries(list.tabs).map(([key, t]) => ({ key, label: t.label, count: counts[key] }))}
           filters={filters}
           prefs={prefs}
+          pageSize={settings.pageSize}
           empty={empty}
           exportHref={exportHref(PATHNAME, schema, state)}
           footer={totals ? <LoadFooter totals={totals} /> : undefined}
-          selection={canEdit ? { label: (r) => `load ${r.load_number}`, bar: <ReassignButton kind="loads" members={members} canMoveLoads={false} /> } : undefined}
+          selection={
+            canEdit
+              ? {
+                  label: (r) => `load ${r.load_number}`,
+                  bar: (
+                    <>
+                      <ReassignButton kind="loads" members={members} canMoveLoads={false} />
+                      <CombineButton />
+                    </>
+                  ),
+                }
+              : undefined
+          }
         />
         {card}
       </div>

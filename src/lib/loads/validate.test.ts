@@ -7,6 +7,7 @@ const S = (t: StopInput["stop_type"], start: string, end: string | null = null):
   place_id: "pl",
   appointment_start: start,
   appointment_end: end,
+  fcfs: false,
   reference: null,
   notes: null,
 });

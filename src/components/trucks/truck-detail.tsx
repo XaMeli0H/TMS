@@ -18,7 +18,7 @@ import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import { createClient } from "@/lib/supabase/server";
 import { TRUCK_LIST } from "@/lib/trucks/list";
-import { fleetPickOptions } from "@/lib/fleet/queries";
+import { fleetPickOptions, listFleetLayout } from "@/lib/fleet/queries";
 import { ownershipText, TRUCK_FIELDS, TRUCK_STATUSES, TRUCKS_TABLE } from "@/lib/trucks/model";
 import type { TruckListRow as Truck } from "@/types/database";
 import { TruckForm } from "./truck-form";
@@ -140,9 +140,9 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
 export async function renderTruckForm(mode: { kind: "new" } | { kind: "edit"; id: string }, c: FormCtx): Promise<ReactNode> {
   const maxYear = Number(c.today.slice(0, 4)) + 1;
   // The ownership picker lists the room's own names (0032) after the presets.
-  const ownership = await fleetPickOptions(c.organizationId, "ownership");
-  if (mode.kind === "new") return <TruckForm row={null} closeHref={c.closeHref} maxYear={maxYear} ownership={ownership} />;
+  const [ownership, ownershipLayout] = await Promise.all([fleetPickOptions(c.organizationId, "ownership"), listFleetLayout(c.organizationId, "ownership")]);
+  if (mode.kind === "new") return <TruckForm row={null} closeHref={c.closeHref} maxYear={maxYear} ownership={ownership} ownershipLayout={ownershipLayout} />;
   const t = await loadTruck(mode.id, c.organizationId);
   if (!t || t.archived_at !== null) return null;
-  return <TruckForm row={t} closeHref={c.closeHref} maxYear={maxYear} ownership={ownership} />;
+  return <TruckForm row={t} closeHref={c.closeHref} maxYear={maxYear} ownership={ownership} ownershipLayout={ownershipLayout} />;
 }

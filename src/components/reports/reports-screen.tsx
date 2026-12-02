@@ -1,16 +1,16 @@
 import Link from "next/link";
+import { Fragment } from "react";
 import { buttonClass } from "@/components/ui/button";
 import { cx } from "@/components/ui/cx";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Tabs } from "@/components/ui/tabs";
-import { formatCents } from "@/lib/format/money";
-import { cancelledLine, formatPerMile, formatShare, formatTenths, type Tile } from "@/lib/reports/metrics";
-import { bucketFor, PERIOD_PRESETS, rangeLabel, type Period, type TrendPoint } from "@/lib/reports/period";
+import { cancelledLine, tonuLine, type Tile } from "@/lib/reports/metrics";
+import { BUCKETS, PERIOD_PRESETS, rangeLabel, type Bucket, type Period, type TrendPoint } from "@/lib/reports/period";
 import {
   BREAKDOWNS,
+  breakdownColumns,
   breakdownOf,
-  costTotals,
-  NET_HINT,
+  breakdownTotals,
   DEFAULT_BREAKDOWN,
   DEFAULT_SORT,
   deliveredHref,
@@ -18,11 +18,12 @@ import {
   REPORTS_PATH,
   reportsExportHref,
   reportsHref,
+  reportsPrintHref,
   sortHref,
+  type BreakdownColumn,
   type BreakdownLine,
   type ReportsState,
   type SortKey,
-  type TruckCosts,
 } from "@/lib/reports/screen";
 import type { ReportSummaryRow } from "@/types/database";
 import { SortSheet, type SortChoice } from "./sort-sheet";
@@ -45,7 +46,6 @@ const PHONE_PRIMARY = `${PHONE_CELL} max-md:order-1 max-md:whitespace-nowrap max
 const PHONE_KV = `${PHONE_CELL} max-md:order-3 max-md:basis-[calc((100%-24px)/3)] max-md:min-w-0 max-md:text-left max-md:before:block max-md:before:text-label max-md:before:font-normal max-md:before:uppercase max-md:before:tracking-[.06em] max-md:before:text-muted max-md:before:content-[attr(data-label)]`;
 /** The end of a card's first line (phone only; not displayed from 768px up). */
 const PhoneBreak = () => <td aria-hidden="true" className="hidden max-md:order-2 max-md:block max-md:h-0 max-md:basis-full max-md:border-0 max-md:p-0" />;
-const COUNT = new Intl.NumberFormat("en-US");
 const TONE = { good: "text-ok", bad: "text-bad", flat: "text-muted" } as const;
 
 function KpiTile({ tile }: { tile: Tile }) {
@@ -79,44 +79,38 @@ function SortHeader({ state, k, label, right, hint }: { state: ReportsState; k: 
   );
 }
 
-/** A truck's fuel, tolls, repairs and net (the Trucks tab); a net below zero in the bad tone. */
-function CostCells({ c }: { c: TruckCosts | null }) {
-  const money = (n: number | undefined) => (n === undefined ? "—" : formatCents(n, { cents: "if_any" }));
+/** One figure of a row: on a phone on the card's first line (`primary`) or in its label-value grid. */
+function Figure({ c, l }: { c: BreakdownColumn; l: BreakdownLine }) {
   return (
-    <>
-      <td data-label="Fuel" className={cx(TD, "text-right", PHONE_KV)}>{money(c?.fuelCents)}</td>
-      <td data-label="Tolls" className={cx(TD, "text-right", PHONE_KV)}>{money(c?.tollCents)}</td>
-      <td data-label="Other" className={cx(TD, "text-right", PHONE_KV)}>{money(c?.otherCents)}</td>
-      <td data-label="Maintenance" className={cx(TD, "text-right", PHONE_KV)}>{money(c?.maintenanceCents)}</td>
-      <td className={cx(TD, "text-right", c !== null && c.netCents < 0 && "text-bad", PHONE_PRIMARY, "max-md:before:font-normal max-md:before:text-muted max-md:before:content-['Net_']")}>{money(c?.netCents)}</td>
-    </>
+    <td
+      data-label={c.phone ?? c.label}
+      title={c.title?.(l)}
+      className={cx(TD, "text-right", c.bad?.(l) && "text-bad", c.primary ? PHONE_PRIMARY : PHONE_KV, c.key === "net" && "max-md:before:font-normal max-md:before:text-muted max-md:before:content-['Net_']")}
+    >
+      {c.text(l)}
+    </td>
   );
 }
 
-function BreakdownTable({ state, lines, period, summary, canLoads }: { state: ReportsState; lines: BreakdownLine[]; period: Period; summary: ReportSummaryRow; canLoads: boolean }) {
+function Figures({ columns, l }: { columns: BreakdownColumn[]; l: BreakdownLine }) {
+  return columns.map((c) => (
+    <Fragment key={c.key}>
+      <Figure c={c} l={l} />
+      {c.key === "revenue" ? <PhoneBreak /> : null}
+    </Fragment>
+  ));
+}
+
+function BreakdownTable({ state, lines, period, columns, canLoads }: { state: ReportsState; lines: BreakdownLine[]; period: Period; columns: BreakdownColumn[]; canLoads: boolean }) {
   const def = breakdownOf(state.by);
-  // Truck expenses (Phase 11): the Trucks tab adds each truck's costs and net.
-  const costs = state.by === "trucks" ? costTotals(lines) : null;
   return (
     <table aria-label={def.label} className={cx("num w-full border-collapse text-left", PHONE_TABLE)}>
       <thead className="max-md:hidden">
         <tr className="text-label uppercase tracking-[.06em] text-muted">
           <SortHeader state={state} k="name" label={def.column} />
-          <SortHeader state={state} k="loads" label="Loads" right />
-          <SortHeader state={state} k="revenue" label="Revenue" right />
-          <SortHeader state={state} k="share" label="Share" right />
-          <SortHeader state={state} k="miles" label="Loaded mi" right />
-          <SortHeader state={state} k="rate" label="Per mile" right />
-          {costs ? (
-            <>
-              <SortHeader state={state} k="fuel" label="Fuel" right />
-              <SortHeader state={state} k="tolls" label="Tolls" right />
-              <SortHeader state={state} k="other" label="Other expenses" right hint="DEF, scale, parking and other truck expenses." />
-              <SortHeader state={state} k="maintenance" label="Maintenance" right />
-              <SortHeader state={state} k="net" label="Net" right hint={NET_HINT} />
-            </>
-          ) : null}
-          <SortHeader state={state} k="on_time" label="On time" right />
+          {columns.map((c) => (
+            <SortHeader key={c.key} state={state} k={c.key} label={c.label} right hint={c.hint} />
+          ))}
         </tr>
       </thead>
       <tbody className="max-md:block">
@@ -133,16 +127,7 @@ function BreakdownTable({ state, lines, period, summary, canLoads }: { state: Re
                   l.name
                 )}
               </th>
-              <td data-label="Loads" className={cx(TD, "text-right", PHONE_KV)}>{COUNT.format(l.loads)}</td>
-              <td className={cx(TD, "text-right", PHONE_PRIMARY)}>{formatCents(l.revenueCents, { cents: "if_any" })}</td>
-              <PhoneBreak />
-              <td data-label="Share" className={cx(TD, "text-right", PHONE_KV)}>{formatShare(l.shareTenths)}</td>
-              <td data-label="Loaded mi" className={cx(TD, "text-right", PHONE_KV)}>{formatTenths(l.loadedTenths)}</td>
-              <td data-label="Per mile" className={cx(TD, "text-right", PHONE_KV)}>{formatPerMile(l.perMileCents)}</td>
-              {costs ? <CostCells c={l.costs} /> : null}
-              <td data-label="On time" className={cx(TD, "text-right", PHONE_KV)} title={`${l.onTime} of ${l.onTimeKnown} loads with an arrival and a window`}>
-                {formatShare(l.onTimeTenths)}
-              </td>
+              <Figures columns={columns} l={l} />
             </tr>
           );
         })}
@@ -152,45 +137,20 @@ function BreakdownTable({ state, lines, period, summary, canLoads }: { state: Re
           <th scope="row" className={cx(TD, "font-semibold", PHONE_NAME)}>
             Total
           </th>
-          <td data-label="Loads" className={cx(TD, "text-right", PHONE_KV)}>{COUNT.format(summary.loads)}</td>
-          <td className={cx(TD, "text-right", PHONE_PRIMARY)}>{formatCents(summary.revenue_cents, { cents: "if_any" })}</td>
-          <PhoneBreak />
-          <td data-label="Share" className={cx(TD, "text-right", PHONE_KV)}>{summary.loads > 0 ? "100.0%" : "—"}</td>
-          <td data-label="Loaded mi" className={cx(TD, "text-right", PHONE_KV)}>{formatTenths(summary.loaded_tenths)}</td>
-          <td className={cx(TD, "max-md:hidden")} />
-          {costs ? <CostCells c={costs} /> : null}
-          <td className={cx(TD, "max-md:hidden")} />
+          <Figures columns={columns} l={breakdownTotals(lines)} />
         </tr>
       </tfoot>
     </table>
   );
 }
 
-/** The labels of the sort keys, as the headers say them. */
-function sortLabel(state: ReportsState, k: SortKey): string {
-  const labels: Record<SortKey, string> = {
-    name: breakdownOf(state.by).column,
-    loads: "Loads",
-    revenue: "Revenue",
-    share: "Share",
-    miles: "Loaded mi",
-    rate: "Per mile",
-    fuel: "Fuel",
-    tolls: "Tolls",
-    other: "Other expenses",
-    maintenance: "Maintenance",
-    net: "Net",
-    on_time: "On time",
-  };
-  return labels[k];
-}
-
 /** The phone's Sort by sheet: every column the table sorts by (the headers' order), and the direction of the current one. */
-export function sortChoices(state: ReportsState): { current: string; choices: SortChoice[]; directions: SortChoice[] } {
-  const keys: SortKey[] = ["name", "loads", "revenue", "share", "miles", "rate", ...(state.by === "trucks" ? (["fuel", "tolls", "other", "maintenance", "net"] as SortKey[]) : []), "on_time"];
-  const choices = keys.map((k) => ({
+export function sortChoices(state: ReportsState, showMoney: boolean): { current: string; choices: SortChoice[]; directions: SortChoice[] } {
+  const cols = [{ key: "name" as SortKey, label: breakdownOf(state.by).column }, ...breakdownColumns(state.by, showMoney)];
+  const currentLabel = cols.find((c) => c.key === state.sort.key)?.label ?? "Revenue";
+  const choices = cols.map(({ key: k, label }) => ({
     key: k,
-    label: sortLabel(state, k),
+    label,
     on: state.sort.key === k,
     href: reportsHref(state, { sort: { key: k, dir: state.sort.key === k ? state.sort.dir : k === "name" ? "asc" : "desc" } }),
   }));
@@ -200,13 +160,13 @@ export function sortChoices(state: ReportsState): { current: string; choices: So
     on: state.sort.dir === dir,
     href: reportsHref(state, { sort: { key: state.sort.key, dir } }),
   }));
-  return { current: `${sortLabel(state, state.sort.key)} ${state.sort.dir === "asc" ? "↑" : "↓"}`, choices, directions };
+  return { current: `${currentLabel} ${state.sort.dir === "asc" ? "↑" : "↓"}`, choices, directions };
 }
 
 /**
  * The Reports screen (Phase 6): the period (presets and a custom range), the
  * indicators against the previous period, the cancelled-with-charges line,
- * revenue by day or week, and the breakdown tabs with their sortable table
+ * revenue by day, week, month or year, and the breakdown tabs with their sortable table
  * and CSV export. Every number comes from the room's delivered loads in the
  * period (src/lib/reports/); a person with loads view can open the loads
  * behind them in the loads list.
@@ -218,11 +178,13 @@ export function ReportsScreen(p: {
   tiles: Tile[];
   trend: TrendPoint[];
   lines: BreakdownLine[];
+  bucket: Bucket;
   canLoads: boolean;
+  showMoney: boolean;
 }) {
-  const { state, period, summary, tiles, trend, lines, canLoads } = p;
+  const { state, period, summary, tiles, trend, lines, bucket, canLoads, showMoney } = p;
   const cancelled = cancelledLine(summary);
-  const bucket = bucketFor(period);
+  const tonu = tonuLine(summary);
   return (
     <div className="min-h-0 min-w-0 flex-1 overflow-auto">
       <div className="flex flex-wrap items-center gap-3 border-b border-line px-[18px] py-2 max-md:px-4">
@@ -246,6 +208,7 @@ export function ReportsScreen(p: {
           {state.sort.key !== DEFAULT_SORT.key || state.sort.dir !== DEFAULT_SORT.dir ? (
             <input type="hidden" name="sort" value={`${state.sort.dir === "desc" ? "-" : ""}${state.sort.key}`} />
           ) : null}
+          {state.trend ? <input type="hidden" name="trend" value={state.trend} /> : null}
           <label className="flex items-center gap-1.5 text-text2 max-md:min-w-0 max-md:flex-col max-md:items-stretch max-md:gap-1">
             From
             <DateField name="from" required defaultValue={period.from} className="py-1" wrapperClassName="w-40 max-md:w-full max-md:min-w-0" />
@@ -277,6 +240,7 @@ export function ReportsScreen(p: {
             <KpiTile key={t.key} tile={t} />
           ))}
         </section>
+        {tonu ? <p className="num m-0 text-text2">Revenue includes TONU of cancelled loads: {tonu}</p> : null}
         {cancelled ? (
           <p className="num m-0 text-text2">
             Cancelled with charges: {cancelled} <span className="text-muted">(not in revenue)</span>
@@ -284,9 +248,23 @@ export function ReportsScreen(p: {
         ) : null}
 
         <section aria-labelledby="trend-heading" className="flex flex-col gap-2">
-          <h2 id="trend-heading" className="m-0 text-[15px] font-[650]">
-            Revenue by {bucket === "day" ? "day" : "week"}
-          </h2>
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 id="trend-heading" className="m-0 text-[15px] font-[650]">
+              Revenue by {bucket}
+            </h2>
+            <nav aria-label="Trend" className="inline-flex overflow-hidden rounded-control border border-line bg-raised">
+              {BUCKETS.map((b) => (
+                <Link
+                  key={b.key}
+                  href={reportsHref(state, { trend: b.key })}
+                  aria-current={bucket === b.key ? "page" : undefined}
+                  className={cx("block px-2.5 py-[3px] font-medium text-text2 hover:bg-hover max-md:flex max-md:min-h-11 max-md:items-center max-md:px-3", bucket === b.key && "bg-hover font-semibold text-text")}
+                >
+                  {b.label}
+                </Link>
+              ))}
+            </nav>
+          </div>
           <TrendChart points={trend} bucket={bucket} />
         </section>
       </div>
@@ -299,17 +277,22 @@ export function ReportsScreen(p: {
           <Tabs label="Breakdown" className="flex-1 px-[18px] max-md:min-w-0 max-md:basis-full max-md:px-4" active={state.by} items={BREAKDOWNS.map((b) => ({ key: b.key, label: b.label, href: reportsHref(state, { by: b.key }) }))} />
           {lines.length > 0 ? (
             <div className="contents max-md:flex max-md:w-full max-md:items-center max-md:justify-between max-md:gap-2 max-md:border-b max-md:border-line max-md:px-4 max-md:py-2">
-              <SortSheet {...sortChoices(state)} />
+              <SortSheet {...sortChoices(state, showMoney)} />
               <a href={reportsExportHref(state, period)} download className="border-b border-line px-[18px] py-2 text-muted hover:text-text max-md:inline-flex max-md:min-h-11 max-md:items-center max-md:border-0 max-md:px-2">
                 Export
               </a>
+              <Link href={reportsPrintHref(state, period)} className="border-b border-line px-[18px] py-2 text-muted hover:text-text max-md:inline-flex max-md:min-h-11 max-md:items-center max-md:border-0 max-md:px-2">
+                Print
+              </Link>
             </div>
           ) : null}
         </div>
         {lines.length === 0 ? (
           <EmptyState title="No delivered loads" body="Loads delivered in this period are counted here." />
         ) : (
-          <BreakdownTable state={state} lines={lines} period={period} summary={summary} canLoads={canLoads} />
+          <div className="overflow-x-auto max-md:overflow-x-visible">
+            <BreakdownTable state={state} lines={lines} period={period} columns={breakdownColumns(state.by, showMoney)} canLoads={canLoads} />
+          </div>
         )}
       </section>
     </div>

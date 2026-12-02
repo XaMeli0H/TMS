@@ -58,6 +58,8 @@ const ROOM_CHECK_EXEMPT: Record<string, string> = {
     "read-only search of the session's room for a picker; a stale tab sees options of the room it may read now, and saving any of them is refused by saveLoad's own room check",
   "src/lib/actions/load-pickers.ts:searchLoadPlaces": "read-only search, as searchLoadCustomers",
   "src/lib/actions/places.ts:findPlaceCoordinates": "looks up the posted address with the geocoder; reads and writes no room data",
+  "src/lib/actions/load-route.ts:estimateLoadRoute":
+    "read-only miles estimate for the open form, from the session's room; saveLoad recomputes the miles under its own room check",
 };
 
 /**
@@ -70,6 +72,7 @@ const NON_ROOM_FILES: Record<string, string> = {
   "src/lib/actions/shell.ts": "personal settings (AGENTS.md): theme, menu mode, active room, own name, own time zone, release notes read; requireSession, may run without a room",
   "src/lib/actions/table-prefs.ts": "the user's own column layout; requireSession, a personal preference kept per room",
   "src/lib/actions/platform-rooms.ts": "the platform's own actions behind requirePlatform; each names the room it acts on",
+  "src/lib/actions/platform-settings.ts": "the platform-wide Anthropic key behind requirePlatform; no room's data (the audit row only goes to the admin's active room)",
   "src/lib/actions/platform-links.ts": "the platform's one-time links (Send again, Show link) behind requirePlatform; each names the room and member it acts on",
   "src/lib/actions/invitations.ts":
     "the person's own answer to a room invitation (migration 0026) under requireSession: the person is not in that room yet; the room comes from the link's invitation and the database acts only for the session's own account",
@@ -77,6 +80,8 @@ const NON_ROOM_FILES: Record<string, string> = {
 
 /** Exports that change nothing in a room (or nothing at all), each with why it is not audited. */
 const ALLOW_UNAUDITED: Record<string, string> = {
+  "src/lib/actions/rate-con.ts:readRateConfirmation": "returns a draft for the open new-load form and changes no record; every read is logged in rate_con_reads instead (src/lib/documents/rate-con.ts)",
+  "src/lib/actions/load-route.ts:estimateLoadRoute": "a miles estimate for the open form; it only fills the shared road-leg cache (route_legs), no record the user changed",
   "src/lib/actions/auth.ts:signIn": "authentication, not room data",
   "src/lib/actions/auth.ts:signOut": "authentication, not room data",
   "src/lib/actions/auth.ts:setInitialPassword": "the person's own password, set through the invite flow (which audits the invite)",
@@ -92,6 +97,7 @@ const ALLOW_UNAUDITED: Record<string, string> = {
   "src/lib/actions/shell.ts:setTimezone": "personal setting: the zone the user's own screens show event times in (profiles.timezone); no room data, may run without a room",
   "src/lib/actions/shell.ts:markReleasesRead": "personal setting (AGENTS.md): the release notes the user marked as read",
   "src/lib/actions/table-prefs.ts:saveTablePrefs": "personal setting: the user's own column layout",
+  "src/lib/actions/table-prefs.ts:saveTableSettings": "personal setting: the user's own page size and loose-trailers toggle",
   "src/lib/actions/load-pickers.ts:searchLoadCustomers": "read-only search",
   "src/lib/actions/load-pickers.ts:searchLoadPlaces": "read-only search",
   "src/lib/actions/places.ts:findPlaceCoordinates": "writes nothing: returns coordinates to the form",
@@ -110,7 +116,8 @@ const ALLOW_UNAUDITED: Record<string, string> = {
 };
 
 /** Calls that write an audit row (directly, or inside the master-data write helpers). */
-const AUDIT_CALLS = new Set(["recordAuditEvent", "recordPlatformAuditEvent", "insertRecord", "updateRecord", "setArchived"]);
+// recordPlatformOnlyAuditEvent: platform-wide changes (the Anthropic key) that are no room's data.
+const AUDIT_CALLS = new Set(["recordAuditEvent", "recordPlatformAuditEvent", "recordPlatformOnlyAuditEvent", "insertRecord", "updateRecord", "setArchived"]);
 
 type FunctionNode = ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction;
 type ExportCheck = { name: string; problem: string | null; room: string | null; audited: boolean };

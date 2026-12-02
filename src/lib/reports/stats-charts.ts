@@ -280,7 +280,9 @@ const CHARGE_COLUMNS = {
   lumper: "lumper_cents",
   storage: "storage_cents",
   misc: "misc_cents",
-} as const satisfies Record<(typeof CHARGE_KINDS)[number]["value"], keyof StatsMovedRow>;
+} as const satisfies Partial<Record<(typeof CHARGE_KINDS)[number]["value"], keyof StatsMovedRow>>;
+/** The kinds stats_moved has a column for; its misc holds every other kind (0047). */
+const MOVED_KINDS = CHARGE_KINDS.filter((k): k is Extract<typeof k, { value: keyof typeof CHARGE_COLUMNS }> => k.value in CHARGE_COLUMNS);
 
 export type MovedStats = {
   /** Charges by day and kind, last week beside this week. */
@@ -293,8 +295,8 @@ export type MovedStats = {
 
 /** Delivered or picked up loads (stats_moved) by day: every kind of charge that has an amount (linehaul always). */
 export function movedStats(rows: readonly StatsMovedRow[], p: WeekPair): MovedStats {
-  const kinds = CHARGE_KINDS.filter((k) => k.value === "linehaul" || rows.some((r) => r[CHARGE_COLUMNS[k.value]] > 0));
-  const series: Series[] = kinds.map((k) => ({ key: k.value, label: k.label, tone: TONES[CHARGE_KINDS.findIndex((x) => x.value === k.value)] }));
+  const kinds = MOVED_KINDS.filter((k) => k.value === "linehaul" || rows.some((r) => r[CHARGE_COLUMNS[k.value]] > 0));
+  const series: Series[] = kinds.map((k) => ({ key: k.value, label: k.label, tone: TONES[MOVED_KINDS.findIndex((x) => x.value === k.value)] }));
   const categories = weekdayCategories(p);
   const charges = emptyBars(7, 2, series.length);
   const count = emptyBars(7, 2, 1);

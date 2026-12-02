@@ -1,7 +1,7 @@
 import "server-only";
 import { readAll } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
-import type { ReportBreakdownRow, ReportBy, ReportSummaryRow, ReportTrendRow, ReportTruckCostRow } from "@/types/database";
+import type { ReportBreakdownRow, ReportBy, ReportDispatcherMoneyRow, ReportSummaryRow, ReportTrendRow, ReportTruckCostRow } from "@/types/database";
 import type { Bucket, DateRange } from "./period";
 
 // Reads of the Reports screen (Phase 6), as the signed-in user: the report
@@ -52,4 +52,12 @@ export async function getReportTruckCosts(organizationId: string, period: DateRa
   return readAll<ReportTruckCostRow>((from, to) =>
     supabase.rpc("report_truck_costs", { p_org: organizationId, p_from: period.from, p_to: period.to }).order("truck_id", { ascending: true }).range(from, to),
   ).catch((e: unknown) => fail("report truck costs", { message: e instanceof Error ? e.message : String(e) }));
+}
+
+/** Each dispatcher's commission and estimated profit of `period` (0047). Ask only with canSeeProfit: the database refuses everyone else. */
+export async function getReportDispatcherMoney(organizationId: string, period: DateRange): Promise<ReportDispatcherMoneyRow[]> {
+  const supabase = await createClient();
+  return readAll<ReportDispatcherMoneyRow>((from, to) =>
+    supabase.rpc("report_dispatcher_money", { p_org: organizationId, p_from: period.from, p_to: period.to }).order("member_id", { ascending: true, nullsFirst: true }).range(from, to),
+  ).catch((e: unknown) => fail("report dispatcher money", { message: e instanceof Error ? e.message : String(e) }));
 }

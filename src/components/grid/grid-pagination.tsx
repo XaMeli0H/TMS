@@ -1,9 +1,10 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { Icon } from "@/components/ui/icon";
-import { PAGE_SIZE, lastPage } from "@/lib/grid/query";
+import { ALL_ROWS_CAP, PAGE_SIZE, lastPage, rowsPerPage, type PageSize } from "@/lib/grid/query";
 import { gridHref } from "@/lib/grid/url-state";
 import type { GridSchema, GridState } from "@/lib/grid/types";
+import { PageSizeSelect } from "./page-size-select";
 
 // Phone (docs/mobile.md): Previous and Next are 44px buttons.
 const PHONE_BTN = "max-md:min-h-11 max-md:rounded-control max-md:border max-md:border-line max-md:px-3";
@@ -18,10 +19,31 @@ const OFF = `inline-flex items-center gap-1 px-1 opacity-50 ${PHONE_BTN}`;
  * wrap; the caller's extras give way with an ellipsis.
  * On a phone (docs/mobile.md): the caller's extras (totals) take a line of their own and wrap,
  * then "1–25 of 273" and Previous / Next; "Page 2 of 11" is left out.
+ *
+ * With a `tableKey` it offers "Rows per page" (spec 2026-12-01, B3); "All" is one
+ * page of at most 1,000 rows, with "Showing the first 1,000" past that.
  */
-export function GridPagination({ pathname, schema, state, total, rowCount, children }: { pathname: string; schema: GridSchema; state: GridState; total: number; rowCount: number; children?: ReactNode }) {
-  const last = lastPage(total);
-  const from = (state.page - 1) * PAGE_SIZE + 1;
+export function GridPagination({
+  pathname,
+  schema,
+  state,
+  total,
+  rowCount,
+  pageSize = PAGE_SIZE,
+  tableKey,
+  children,
+}: {
+  pathname: string;
+  schema: GridSchema;
+  state: GridState;
+  total: number;
+  rowCount: number;
+  pageSize?: PageSize;
+  tableKey?: string;
+  children?: ReactNode;
+}) {
+  const last = lastPage(total, pageSize);
+  const from = pageSize === "all" ? 1 : (state.page - 1) * rowsPerPage(pageSize) + 1;
   const to = from + rowCount - 1;
   const prev = state.page > 1 ? gridHref(pathname, schema, state, { page: Math.min(state.page - 1, last) }) : null;
   const next = state.page < last ? gridHref(pathname, schema, state, { page: state.page + 1 }) : null;
@@ -32,8 +54,10 @@ export function GridPagination({ pathname, schema, state, total, rowCount, child
           {from}–{to} of {total}
         </span>
       ) : null}
+      {pageSize === "all" && total > ALL_ROWS_CAP ? <span className="shrink-0">Showing the first 1,000</span> : null}
       {children ? <span className="min-w-0 truncate max-md:order-first max-md:basis-full max-md:whitespace-normal max-md:text-secondary">{children}</span> : null}
       <nav aria-label="Pages" className="ml-auto flex shrink-0 items-center gap-3 max-md:gap-2">
+        {tableKey ? <PageSizeSelect tableKey={tableKey} pageSize={pageSize} firstPageHref={gridHref(pathname, schema, state, { page: 1 })} /> : null}
         <span className="max-md:hidden">
           Page {Math.min(state.page, last)} of {last}
         </span>

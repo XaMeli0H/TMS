@@ -55,6 +55,9 @@ vi.mock("maplibre-gl/dist/maplibre-gl.css", () => ({}));
 vi.mock("@/lib/actions/loads", () => ({ advanceLoad: vi.fn(), stepBackLoad: vi.fn(), cancelLoad: vi.fn(), assignLoad: vi.fn(), setLoadBillingStatus: vi.fn(), saveLoad: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }), usePathname: () => "/live", useSearchParams: () => new URLSearchParams() }));
 
+// 0047: the profit read has its own tests (lib/profit).
+vi.mock("@/lib/profit/queries", () => ({ getLoadProfit: vi.fn(async () => null) }));
+
 import LivePage from "./page";
 
 const open = () => LivePage({ searchParams: Promise.resolve({ id: enRouteDetail.load.id }) });

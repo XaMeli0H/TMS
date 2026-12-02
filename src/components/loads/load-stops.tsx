@@ -4,6 +4,7 @@ import { buttonClass } from "@/components/ui/button";
 import { DetailSection } from "@/components/masterdata/detail-blocks";
 import { cx } from "@/components/ui/cx";
 import { formatDayTime, formatTime, formatWindow, todayIn, zoneName, type ZoneOption } from "@/lib/format/datetime";
+import { formatStopWindow } from "@/lib/loads/fcfs";
 import type { CardOffers } from "@/lib/loads/card";
 import type { CardZoneContext } from "./load-card";
 import { currentStopIndex } from "@/lib/loads/status-machine";
@@ -19,7 +20,7 @@ import { NextStepButton, NextStepMessage, NextStepState } from "./next-step-butt
  */
 export function stopTimes(s: LoadStopView, opts: ZoneOption = {}): string {
   const tz = s.place_timezone;
-  if (s.arrived_at === null) return `Appointment ${formatWindow(s.appointment_start, s.appointment_end, tz, undefined, opts)}`;
+  if (s.arrived_at === null) return s.fcfs ? formatStopWindow(s.appointment_start, s.appointment_end, tz, true, undefined, opts) : `Appointment ${formatWindow(s.appointment_start, s.appointment_end, tz, undefined, opts)}`;
   const arrived = `Arrived ${formatDayTime(s.arrived_at, tz, undefined, opts)}`;
   if (s.departed_at === null) return arrived;
   const sameDay = todayIn(tz, new Date(s.arrived_at)) === todayIn(tz, new Date(s.departed_at));
@@ -81,6 +82,7 @@ export function LoadStops({
                 {isCurrent ? <span className="sr-only"> (current stop)</span> : null}
               </div>
               <div className="num text-secondary text-muted">{stopTimes(s, { zone: zoneLabels })}</div>
+              {detail.trip?.stopIndex[s.id] ? <div className="num text-secondary text-muted">{`Trip stop ${detail.trip.stopIndex[s.id]} of ${detail.trip.stopCount}`}</div> : null}
               {stopExtra ? stopExtra(s, { zoneLabels }) : null}
               {step !== null && i === stepAt ? (
                 <NextStepButton

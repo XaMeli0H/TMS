@@ -10,7 +10,7 @@ import { Pill } from "@/components/ui/pill";
 import { Tabs } from "@/components/ui/tabs";
 import { daysOverdue, invoiceAgeDays, isOverdue } from "@/lib/accounting/dates";
 import { ACCOUNTING_TABS, paymentMethodLabel, type AccountingTab } from "@/lib/accounting/model";
-import { INVOICE_PAPERS, missingFromRow, PAPER_WORDS } from "@/lib/accounting/papers";
+import { INVOICE_PAPERS, missingFromRow, PAPER_WORDS, TONU_PAPERS } from "@/lib/accounting/papers";
 import { qboExportState } from "@/lib/accounting/qbo";
 import { invoiceOffers } from "@/lib/accounting/rules";
 import { accountingExportHref, accountingHref, ACCOUNTING_PATH, MAX_ACCOUNTING_SEARCH, type AccountingState } from "@/lib/accounting/screen";
@@ -20,7 +20,8 @@ import { POD_STATE_LABELS } from "@/lib/documents/pod";
 import { formatDate } from "@/lib/format/datetime";
 import { formatCents } from "@/lib/format/money";
 import type { AccountingReadyRow, InvoiceListRow } from "@/types/database";
-import { CreateInvoiceAction, InvoiceActions } from "./invoice-forms";
+import { FactorDownload, FactorPick, FactorSelection } from "./factor-selection";
+import { CreateInvoiceAction, InvoiceActions, type FactorDefaults } from "./invoice-forms";
 import { QboExport } from "./qbo-export";
 
 const PAGER_LINK = "inline-flex items-center gap-1 rounded-small px-1 text-text2 hover:text-text max-md:min-h-11";
@@ -50,6 +51,12 @@ const STICKY = "sticky right-0 z-[1] border-l bg-panel";
  * a hidden cell's innerText is its whole text) the word is `data-phone-before` instead, drawn by CSS.
  */
 const PhoneWord = ({ children }: { children: string }) => <span className="text-muted md:hidden">{children} </span>;
+
+const FACTOR_FILTERS = [
+  { value: null, label: "All" },
+  { value: "yes", label: "Factored" },
+  { value: "no", label: "Not factored" },
+] as const;
 
 export type AccountingData =
   | { tab: "ready"; rows: AccountingReadyRow[]; total: number; page: number; pageSize: number }
@@ -96,16 +103,32 @@ function QboMark({ row, tz }: { row: InvoiceListRow; tz: string }) {
 }
 
 /**
- * The QuickBooks mark on a phone's card, after the issue day on the third line ("Issued Oct 1, 2026 ·
+ * The Factored and QuickBooks marks on a phone's card, after the issue day on the third line ("Issued Oct 1, 2026 ·
  * In QuickBooks file Nov 14, 2026 · Changed after export", the last in the warning tone): attributes the
  * phone's CSS draws (globals.css, data-phone-after), so the desktop's Issued cell keeps its text (the
  * first cell's QboMark says it there).
  */
-function qboPhoneMark(row: InvoiceListRow, tz: string): { "data-phone-after"?: string; "data-phone-tone"?: "warn" } {
+function phoneMarks(row: InvoiceListRow, tz: string): { "data-phone-after"?: string; "data-phone-tone"?: "warn" } {
   const s = qboExportState(row);
-  if (s === "not_exported" || !row.qbo_exported_at) return {};
-  const mark = `In QuickBooks file ${formatDate(row.qbo_exported_at, tz)}`;
-  return s === "changed" ? { "data-phone-after": `${mark} · Changed after export`, "data-phone-tone": "warn" } : { "data-phone-after": mark };
+  const marks: string[] = [];
+  if (row.factored_on) marks.push(`Factored ${formatDate(row.factored_on)}`);
+  if (s !== "not_exported" && row.qbo_exported_at) marks.push(`In QuickBooks file ${formatDate(row.qbo_exported_at, tz)}`);
+  if (s === "changed") marks.push("Changed after export");
+  if (marks.length === 0) return {};
+  return { "data-phone-after": marks.join(" · "), ...(s === "changed" ? { "data-phone-tone": "warn" as const } : {}) };
+}
+
+/** The Factored mark (0047): the day, the company and the fee it kept. A phone's card has it in phoneMarks. */
+function FactorMark({ row }: { row: InvoiceListRow }) {
+  if (!row.factored_on) return null;
+  return (
+    <div className="pt-0.5 text-secondary font-normal text-muted max-md:hidden">
+      <Pill tone="neutral">Factored</Pill>
+      <div className="max-w-[220px] whitespace-normal pt-0.5 [overflow-wrap:anywhere]">
+        {formatDate(row.factored_on)} · {row.factor_name} · fee {formatCents(row.factor_fee_cents ?? 0)}
+      </div>
+    </div>
+  );
 }
 
 /** The load's card (loads view), or the plain number. */
@@ -141,7 +164,7 @@ function Papers({ row }: { row: AccountingReadyRow }) {
   const missing = missingFromRow(row.documents_missing);
   return (
     <ul aria-label={`Documents of ${row.load_number}`} className="m-0 list-none p-0 max-md:flex max-md:flex-wrap max-md:gap-x-3 max-md:gap-y-0.5">
-      {INVOICE_PAPERS.map((p) => {
+      {(row.status === "cancelled" ? TONU_PAPERS : INVOICE_PAPERS).map((p) => {
         const has = !missing.includes(p);
         const words = PAPER_WORDS[p];
         const text = !has ? `No ${words}` : p === "pod" ? POD_STATE_LABELS[row.pod_state] : `${words.charAt(0).toUpperCase()}${words.slice(1)} ✓`;
@@ -176,6 +199,11 @@ function ReadyTable({ rows, can, today, tz }: { rows: AccountingReadyRow[]; can:
           <tr key={r.id} data-row="" data-row-id={r.id}>
             <td data-phone="primary" className={`${TD} whitespace-nowrap font-semibold`}>
               <LoadNumber id={r.id} number={r.load_number} canOpen={can.loads} />
+              {r.status === "cancelled" ? (
+                <div className="pt-0.5 max-md:ml-2 max-md:inline max-md:pt-0">
+                  <Pill tone="neutral">TONU</Pill>
+                </div>
+              ) : null}
               {r.voided_count > 0 ? <div className="text-secondary font-normal text-muted max-md:ml-2 max-md:inline">{plural(r.voided_count, "void invoice", "void invoices")}</div> : null}
             </td>
             <td data-phone="secondary" className={TD}>
@@ -186,7 +214,9 @@ function ReadyTable({ rows, can, today, tz }: { rows: AccountingReadyRow[]; can:
               {place(r.first_pickup_city, r.first_pickup_state)} to {place(r.last_delivery_city, r.last_delivery_state)}
             </td>
             <td data-phone="secondary" className={`${TD} ${WIDE} whitespace-nowrap`}>
-              {r.delivered_at ? <span data-phone-before="Delivered">{formatDate(r.delivered_at, tz)}</span> : "—"}
+              {r.status === "cancelled" ? (
+                r.cancelled_at ? <>Cancelled {formatDate(r.cancelled_at, tz)}</> : "—"
+              ) : r.delivered_at ? <span data-phone-before="Delivered">{formatDate(r.delivered_at, tz)}</span> : "—"}
             </td>
             <td data-phone="line" className={`${TD} whitespace-nowrap`}>
               <Papers row={r} />
@@ -204,7 +234,7 @@ function ReadyTable({ rows, can, today, tz }: { rows: AccountingReadyRow[]; can:
   );
 }
 
-function InvoiceTable({ tab, rows, can, today, tz }: { tab: Exclude<AccountingTab, "ready">; rows: InvoiceListRow[]; can: { edit: boolean; loads: boolean }; today: string; tz: string }) {
+function InvoiceTable({ tab, rows, can, today, tz, factor }: { factor?: FactorDefaults; tab: Exclude<AccountingTab, "ready">; rows: InvoiceListRow[]; can: { edit: boolean; loads: boolean }; today: string; tz: string }) {
   const heads: { label: string; right?: boolean; at?: string }[] = [
     { label: "Invoice" },
     { label: "Customer" },
@@ -236,10 +266,12 @@ function InvoiceTable({ tab, rows, can, today, tz }: { tab: Exclude<AccountingTa
           return (
             <tr key={r.id} data-row="" data-row-id={r.id}>
               <td data-phone="primary" className={`${TD} whitespace-nowrap font-semibold`}>
+                {tab === "void" ? null : <FactorPick id={r.id} number={r.invoice_number} />}
                 {r.invoice_number}
+                <FactorMark row={r} />
                 <QboMark row={r} tz={tz} />
               </td>
-                <td data-phone="secondary" className={TD}>
+              <td data-phone="secondary" className={TD}>
                 {r.customer_name}
                 {r.customer_ref ? <div className="text-secondary text-muted">Ref {r.customer_ref}</div> : null}
               </td>
@@ -249,7 +281,7 @@ function InvoiceTable({ tab, rows, can, today, tz }: { tab: Exclude<AccountingTa
                 </span>
               </td>
               <td data-phone="tertiary" className={`${TD} ${WIDE} whitespace-nowrap`}>
-                <span data-phone-before="Issued" {...qboPhoneMark(r, tz)}>
+                <span data-phone-before="Issued" {...phoneMarks(r, tz)}>
                   {formatDate(r.issued_on)}
                 </span>
               </td>
@@ -294,8 +326,8 @@ function InvoiceTable({ tab, rows, can, today, tz }: { tab: Exclude<AccountingTa
               <td data-phone="actions" className={`${TD} ${STICKY}`}>
                 <Actions>
                   <OpenInvoice id={r.id} number={r.invoice_number} />
-                  {offers.markPaid || offers.void ? (
-                    <InvoiceActions key={`${r.id}:${r.load_updated_at}`} invoice={r} loadVersion={r.load_updated_at} offers={offers} today={today} />
+                  {offers.markPaid || offers.void || offers.factor || offers.unfactor ? (
+                    <InvoiceActions key={`${r.id}:${r.load_updated_at}:${r.factored_on ?? ""}`} invoice={r} loadVersion={r.load_updated_at} offers={offers} today={today} factorDefaults={factor} />
                   ) : null}
                 </Actions>
               </td>
@@ -325,6 +357,8 @@ export function AccountingScreen(p: {
   can: { edit: boolean; loads: boolean };
   today: string;
   tz: string;
+  /** What Mark factored fills in (Settings, Accounting). */
+  factor?: FactorDefaults;
 }) {
   const { state, counts, totals, data, can, today, tz } = p;
   const exportHref = accountingExportHref(state);
@@ -353,6 +387,16 @@ export function AccountingScreen(p: {
           </Link>
         }
       />
+    ) : state.factored ? (
+      <EmptyState
+        title={state.factored === "yes" ? "No factored invoices" : "Every invoice is factored"}
+        body={state.factored === "yes" ? "No invoice here is marked as factored." : "Every invoice here is marked as factored."}
+        action={
+          <Link href={accountingHref(state, { factored: null })} className={buttonClass("secondary")}>
+            Show all invoices
+          </Link>
+        }
+      />
     ) : (
       <EmptyState {...EMPTY[state.tab]} />
     );
@@ -371,13 +415,15 @@ export function AccountingScreen(p: {
   } else {
     body = (
       <div className="min-h-0 min-w-0 flex-1 overflow-auto max-md:flex-none max-md:overflow-visible">
-        {data.tab === "ready" ? <ReadyTable rows={data.rows} can={can} today={today} tz={tz} /> : <InvoiceTable tab={data.tab} rows={data.rows} can={can} today={today} tz={tz} />}
+        {data.tab === "ready" ? <ReadyTable rows={data.rows} can={can} today={today} tz={tz} /> : <InvoiceTable tab={data.tab} rows={data.rows} can={can} today={today} tz={tz} factor={p.factor} />}
       </div>
     );
   }
 
   // On a phone the whole screen scrolls as one (the bars above the list would leave it a sliver); the pager sticks to the bottom.
   return (
+    // The invoices of this page chosen for the factoring file; another page or filter starts empty.
+    <FactorSelection key={accountingHref(state)}>
     <div className="flex min-h-0 min-w-0 flex-1 flex-col max-md:overflow-y-auto max-md:overscroll-contain max-md:[&>*]:shrink-0">
       <Tabs
         label="Views"
@@ -392,6 +438,7 @@ export function AccountingScreen(p: {
         <form action={ACCOUNTING_PATH} method="get" role="search" aria-label="Search invoices" className="flex items-center gap-2 max-md:w-full">
           {state.tab !== "ready" ? <input type="hidden" name="tab" value={state.tab} /> : null}
           {state.tab === "billed" && state.qbo === "new" ? <input type="hidden" name="qbo" value="new" /> : null}
+          {state.factored ? <input type="hidden" name="factored" value={state.factored} /> : null}
           <input
             key={`q${state.q}`}
             type="search"
@@ -436,6 +483,14 @@ export function AccountingScreen(p: {
               </Link>
             </nav>
           ) : null}
+          <nav aria-label="Factoring filter" className="flex items-center gap-1 pt-1 max-md:pt-0">
+            {FACTOR_FILTERS.map((f) => (
+              <Link key={f.label} href={accountingHref(state, { factored: f.value })} aria-current={(state.factored ?? null) === f.value ? "page" : undefined} className={`${FILTER_LINK} ${(state.factored ?? null) === f.value ? FILTER_ON : ""}`}>
+                {f.label}
+              </Link>
+            ))}
+          </nav>
+          <FactorDownload />
           {data.total > 0 ? <QboExport key={accountingHref(state, { page: 1 })} state={state} canEdit={can.edit} /> : null}
         </div>
       ) : null}
@@ -470,5 +525,6 @@ export function AccountingScreen(p: {
         </nav>
       </div>
     </div>
+    </FactorSelection>
   );
 }

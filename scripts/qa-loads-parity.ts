@@ -25,7 +25,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { dayIn } from "../src/lib/accounting/dates";
 import { invoiceNumber } from "../src/lib/accounting/number";
-import { papersMissing } from "../src/lib/accounting/papers";
+import { papersMissing, TONU_PAPERS } from "../src/lib/accounting/papers";
 import { createInvoiceProblem } from "../src/lib/accounting/rules";
 import { buildInvoiceSnapshot, type SnapshotInput } from "../src/lib/accounting/snapshot";
 import { podState } from "../src/lib/documents/pod";
@@ -579,16 +579,19 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
   };
   /** What the pure functions say of invoicing `id` on `issuedOn`: the refusal, else the snapshot and the number. */
   const tsInvoice = async (id: string, issuedOn: string) => {
-    const l = must(await svc.from("loads").select("load_number, customer_ref, customer_id, status, billing_status, delivered_at").eq("id", id).single(), "load") as {
-      load_number: string; customer_ref: string | null; customer_id: string; status: LoadStatus; billing_status: BillingStatus; delivered_at: string | null;
+    const l = must(await svc.from("loads").select("load_number, customer_ref, customer_id, status, billing_status, delivered_at, cancelled_at, imported_at").eq("id", id).single(), "load") as {
+      load_number: string; customer_ref: string | null; customer_id: string; status: LoadStatus; billing_status: BillingStatus; delivered_at: string | null; cancelled_at: string | null; imported_at: string | null;
     };
+    const tonu = l.status === "cancelled"; // 0047: a cancelled load is invoiced for its TONU lines only
     const charges = must(await svc.from("load_charges").select("sequence, kind, description, amount_cents").eq("load_id", id), "charges") as SnapshotInput["charges"];
     const invoices = must(await svc.from("invoices").select("status").eq("load_id", id), "invoices") as { status: string }[];
     const documents = must(await svc.from("load_documents").select("kind, review_status, archived_at").eq("load_id", id), "documents") as Parameters<typeof papersMissing>[0];
-    const total = charges.reduce((sum, c) => sum + c.amount_cents, 0);
+    const billed = tonu ? charges.filter((c) => c.kind === "tonu") : charges;
+    const total = billed.reduce((sum, c) => sum + c.amount_cents, 0);
     const today = todayIn(room.timezone);
     const code = createInvoiceProblem(
-      { status: l.status, billing_status: l.billing_status, has_live_invoice: invoices.some((i) => i.status !== "void"), delivered_on: l.delivered_at === null ? null : dayIn(l.delivered_at, room.timezone), charge_count: charges.length, total_cents: total, papers_missing: papersMissing(documents) },
+      { status: l.status, billing_status: l.billing_status, has_live_invoice: invoices.some((i) => i.status !== "void"), delivered_on: l.delivered_at === null ? null : dayIn(l.delivered_at, room.timezone), charge_count: billed.length, total_cents: total, papers_missing: papersMissing(documents, tonu ? TONU_PAPERS : undefined),
+        cancelled_on: l.cancelled_at === null ? null : dayIn(l.cancelled_at, room.timezone), imported: l.imported_at !== null },
       issuedOn,
       today,
     );
@@ -600,7 +603,7 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
       { default_payment_terms_days: number; carrier_details: string | null; remit_to: string | null; invoice_footer: string | null } | null;
     const roomName = (must(await svc.from("organizations").select("name").eq("id", org).single(), "room name") as { name: string }).name;
     const snapshot = buildInvoiceSnapshot({
-      load: l, customer, stops, charges, issuedOn, roomDefaultTermsDays: settings?.default_payment_terms_days ?? null,
+      load: l, customer, stops, charges, issuedOn, tonu, roomDefaultTermsDays: settings?.default_payment_terms_days ?? null,
       room: { name: roomName, carrier_details: settings?.carrier_details ?? null, remit_to: settings?.remit_to ?? null, invoice_footer: settings?.invoice_footer ?? null },
     });
     return { code, snapshot, number: invoiceNumber(l.load_number, invoices.length + 1) };
@@ -670,6 +673,24 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
     must(await db.rpc("invoice_void", { p_org: org, p_invoice_id: first, p_expected_updated_at: l.updated_at, p_reason: "Parity" }), "void");
     issued("reissue after a void", await invoiceStep("reissue after a void (the -2 suffix)", multi, null));
   }
+  // 0047: a cancelled load is invoiced for its TONU: without one, without the rate confirmation, then issued.
+  const addCharge = async (id: string, kind: ChargeKind, cents: number) => {
+    const pending = must(await db.rpc("pending_charge_add", { p_org: org, p_load_id: id, p_kind: kind, p_amount_cents: cents, p_description: null }), "pending charge") as string;
+    must(await db.rpc("pending_charge_decide", { p_org: org, p_id: pending, p_approve: true }), "approve the charge");
+  };
+  const cancelledWith = async (lines: Charge[]) => {
+    const id = await newLoad();
+    for (const c of lines) await addCharge(id, c.kind, c.amount_cents);
+    const l = (await read(id)).load;
+    must(await db.rpc("cancel_load", { p_org: org, p_load_id: id, p_expected_updated_at: l.updated_at, p_note: "Parity" }), "cancel");
+    return id;
+  };
+  await invoiceStep("invoice a cancelled load without a TONU", await cancelledWith([{ kind: "lumper", amount_cents: 15_000, description: null }]), null);
+  const tonuLoad = await cancelledWith([{ kind: "lumper", amount_cents: 15_000, description: null }]);
+  await addCharge(tonuLoad, "tonu", 20_000);
+  await refusedFor("invoice a TONU without the rate confirmation", tonuLoad, "rate_confirmation_missing");
+  await addPapers(tonuLoad, ["rate_confirmation"]);
+  issued("invoice a cancelled load's TONU", await invoiceStep("invoice a cancelled load's TONU", tonuLoad, null));
   // The customer's terms and the room's default.
   must(await svc.from("customers").update({ payment_terms_days: 45, address_line1: "9 Grain Rd", city: "Gary", state: "IN", zip: "46402", mc_number: "451230", billing_email: "ap@parity.test" }).eq("id", fx.customer).select("id"), "customer terms");
   must(await svc.from("accounting_settings").insert({ organization_id: org, default_payment_terms_days: 15, carrier_details: "Parity Carrier LLC\nMC 000000", remit_to: "Parity Factor LLC\nPO Box 1", invoice_footer: "Parity footer" }).select("id"), "settings");
@@ -725,7 +746,7 @@ let exitCode = 0;
 const cleanup = async (orgId: string | null, userId: string | null) => {
   const rooms = orgId ? [orgId] : (must(await svc.from("organizations").select("id").like("name", `${PREFIX} %`), "list rooms") as { id: string }[]).map((r) => r.id);
   // Maintenance (Phase 8): repair orders name trucks and trailers, so they (history first) go before the units.
-  for (const T of ["repair_order_events", "repair_orders", "repair_order_number_counters", "invoice_lines", "invoices", "accounting_settings", "load_status_events", "load_documents", "load_charges", "load_stops", "loads", "equipment_assignments", "drivers", "trucks", "trailers", "places", "customers"]) {
+  for (const T of ["repair_order_events", "repair_orders", "repair_order_number_counters", "invoice_lines", "invoices", "accounting_settings", "load_status_events", "load_documents", "load_pending_charges", "load_charges", "load_stops", "loads", "equipment_assignments", "drivers", "trucks", "trailers", "places", "customers"]) {
     if (rooms.length) must(await svc.from(T).delete().in("organization_id", rooms), `clean ${T}`);
   }
   if (rooms.length) must(await svc.from("organizations").delete().in("id", rooms), "delete rooms");

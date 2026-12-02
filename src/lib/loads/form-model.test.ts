@@ -15,6 +15,7 @@ import {
   removeStop,
   rowErrorKey,
   setCharge,
+  setStopFcfs,
   setStopPlace,
   setStopText,
   setStopType,
@@ -22,12 +23,17 @@ import {
   withDriver,
   withEmptyMi,
   withLoadedMi,
+  CALCULATING_HINT,
+  ESTIMATE_FAILED_HINT,
+  ESTIMATE_HINT,
+  estimateFailed,
+  reestimate,
+  routeKey,
   withStops,
   withTruck,
   zoneLabel,
   type LoadFormModel,
 } from "./form-model";
-import { estimateEmptyMiles, estimateLoadedMiles } from "./miles";
 import type { PlaceOption } from "./types";
 
 describe("load form model (brief)", () => {
@@ -40,16 +46,28 @@ describe("load form model (brief)", () => {
     expect(m.stops.map((s) => s.stop_type)).toEqual(["pickup", "delivery"]);
     expect(m.charges).toMatchObject([{ kind: "linehaul", amount: "" }]);
     m = withStops(m, [{ ...m.stops[0], place: GRV_ }, { ...m.stops[1], place: PDX_ }], o);
-    expect(m).toMatchObject({ loaded_mi: "2443.6", loadedHint: "Estimate: straight line × 1.2" });
+    expect(m).toMatchObject({ loaded_mi: "", loadedHint: CALCULATING_HINT, estState: "pending" });
+    m = reestimate(m, { loaded_mi: 2443.6, empty_mi: null }, o);
+    expect(m).toMatchObject({ loaded_mi: "2443.6", loadedHint: ESTIMATE_HINT, estState: "idle" });
     m = withDriver(m, "D-101", o);
     expect(m).toMatchObject({ truck_id: "T1031", trailer_id: "R27721" });
     expect(withDriver({ ...m, equipmentTouched: true, truck_id: "T1032" }, "D-101", o).truck_id).toBe("T1032");
-    expect(m.empty_mi).toBe(String(estimateEmptyMiles({ lat: 41.8781, lng: -87.6298 }, { lat: 39.8784, lng: -82.8838 })));
+    expect(m.estState).toBe("pending"); // the truck changed the route
+    m = reestimate(m, { loaded_mi: 2443.6, empty_mi: 412.3 }, o);
+    expect(m.empty_mi).toBe("412.3");
     const typed = { ...m, loaded_mi: "2500", loadedTouched: true };
-    expect(withStops(typed, [...typed.stops, { ...typed.stops[1], key: "x", id: null, place: GRV_ }], o).loaded_mi).toBe("2500"); // never overwrite typed miles
-    expect(withStops(m, [{ ...m.stops[0], place: NOC_ }, m.stops[1]], o)).toMatchObject({ loaded_mi: "", loadedHint: "No estimate: Nowhere Cold Storage has no coordinates." });
+    const grown = withStops(typed, [...typed.stops, { ...typed.stops[1], key: "x", id: null, place: GRV_ }], o);
+    expect(reestimate(grown, { loaded_mi: 9999, empty_mi: 412.3 }, o).loaded_mi).toBe("2500"); // never overwrite typed miles
+    expect(reestimate(withStops(m, [{ ...m.stops[0], place: NOC_ }, m.stops[1]], o), { loaded_mi: null, empty_mi: null }, o)).toMatchObject({
+      loaded_mi: "",
+      loadedHint: "No estimate: Nowhere Cold Storage has no coordinates.",
+    });
     // OPS-7: one located stop has no leg, so no estimate: the field stays empty and no note is shown.
-    expect(withStops(initialLoadFormModel(o, null), [{ ...m.stops[0], place: GRV_ }], o)).toMatchObject({ loaded_mi: "", loadedTouched: false, loadedHint: null });
+    expect(reestimate(withStops(initialLoadFormModel(o, null), [{ ...m.stops[0], place: GRV_ }], o), { loaded_mi: null, empty_mi: null }, o)).toMatchObject({
+      loaded_mi: "",
+      loadedTouched: false,
+      loadedHint: null,
+    });
     expect(initialLoadFormModel(o, enRouteDetail).stops.map((s) => s.locked)).toEqual(["place", "type", "none"]); // visited, current, later
     expect(initialLoadFormModel(o, detail).stops[1].start_local).toBe("2026-11-16T07:00"); // shown in the place's zone (PDX)
     expect(initialLoadFormModel(o, detail, { "charges.0.amount": "6,5x" }).charges[0].amount).toBe("6,5x"); // input survives a failed save
@@ -73,7 +91,44 @@ function filled(): LoadFormModel {
   m = setCharge(m, 1, { kind: "fuel_surcharge", amount: "412.50", description: "FSC" });
   return m;
 }
-const loadedOf = (...ps: PlaceOption[]) => String(estimateLoadedMiles(ps).miles);
+
+describe("miles follow the server's estimate", () => {
+  it("an untouched field follows est", () => {
+    const m = reestimate(filled(), { loaded_mi: 2443.6, empty_mi: 412.3 }, o);
+    expect(m).toMatchObject({ loaded_mi: "2443.6", empty_mi: "412.3", loadedHint: ESTIMATE_HINT, emptyHint: ESTIMATE_HINT });
+  });
+
+  it("a touched field never changes", () => {
+    const m = reestimate(withLoadedMi(filled(), "2100", o), { loaded_mi: 2443.6, empty_mi: 412.3 }, o);
+    expect(m).toMatchObject({ loaded_mi: "2100", loadedTouched: true, loadedHint: null, empty_mi: "412.3" });
+  });
+
+  it("est null keeps the value with \"Calculating…\"", () => {
+    const m = reestimate(reestimate(filled(), { loaded_mi: 2443.6, empty_mi: 412.3 }, o), null, o);
+    expect(m).toMatchObject({ loaded_mi: "2443.6", loadedHint: CALCULATING_HINT, emptyHint: CALCULATING_HINT, estState: "pending" });
+  });
+
+  it("clearing a typed field returns it to the latest est", () => {
+    let m = reestimate(filled(), { loaded_mi: 2443.6, empty_mi: 412.3 }, o);
+    m = withLoadedMi(m, "2100", o);
+    m = withLoadedMi(m, " ", o);
+    expect(m).toMatchObject({ loaded_mi: "2443.6", loadedTouched: false, loadedHint: ESTIMATE_HINT });
+  });
+
+  it("a failed call keeps the values and says so", () => {
+    const m = estimateFailed(reestimate(reestimate(filled(), { loaded_mi: 2443.6, empty_mi: 412.3 }, o), null, o), o);
+    expect(m).toMatchObject({ loaded_mi: "2443.6", loadedHint: ESTIMATE_FAILED_HINT, estState: "failed" });
+  });
+
+  it("text fields do not change the route; places, types, order and the truck do", () => {
+    const m = reestimate(filled(), { loaded_mi: 2443.6, empty_mi: 412.3 }, o);
+    expect(setStopText(m, 0, "notes", "x").estState).toBe("idle");
+    expect(routeKey(setStopText(m, 0, "notes", "x"))).toBe(routeKey(m));
+    expect(setStopType(m, 1, "pickup", o).estState).toBe("pending");
+    expect(withTruck(m, "T1032", o).estState).toBe("pending");
+    expect(withTruck(m, m.truck_id, o).estState).toBe("idle");
+  });
+});
 
 describe("rows keep their values when moved or removed, and untouched miles follow", () => {
   it("adds a delivery after the last row and moves it up; every row keeps its values", () => {
@@ -84,49 +139,53 @@ describe("rows keep their values when moved or removed, and untouched miles foll
     expect(new Set(m.stops.map((s) => s.key)).size).toBe(3);
     m = setStopPlace(m, 2, DEN, o);
     m = setStopText(m, 2, "start_local", "2026-11-17T09:00");
-    expect(m.loaded_mi).toBe(loadedOf(GRV, PDX, DEN));
+    expect(m.loadedHint).toBe(CALCULATING_HINT);
+    m = reestimate(m, { loaded_mi: 3000, empty_mi: 412.3 }, o);
     m = moveStop(m, 2, -1, o);
     expect(m.stops.map((s) => s.place?.id)).toEqual(["GRV", "DEN", "PDX"]);
     expect(m.stops[1]).toMatchObject({ key: added, start_local: "2026-11-17T09:00" });
     expect(m.stops[2]).toMatchObject({ start_local: "2026-11-18T08:00", notes: "Call ahead" });
-    expect(m.loaded_mi).toBe(loadedOf(GRV, DEN, PDX));
+    expect(m).toMatchObject({ loaded_mi: "3000", estState: "pending" });
     m = removeStop(m, 1, o);
     expect(m.stops.map((s) => s.place?.id)).toEqual(["GRV", "PDX"]);
     expect(m.stops[0]).toMatchObject({ reference: "PU-1", start_local: "2026-11-16T07:00" });
-    expect(m.loaded_mi).toBe(loadedOf(GRV, PDX));
+    expect(m.estState).toBe("pending");
   });
 
-  it("re-estimates empty miles when the first pickup moves, and keeps typed miles", () => {
+  it("asks again when the first pickup moves, and keeps typed miles", () => {
     let m = filled();
     m = addStop(m, "pickup");
     m = setStopPlace(m, 2, DEN, o);
+    m = reestimate(m, { loaded_mi: 3000, empty_mi: 412.3 }, o);
     m = moveStop(moveStop(m, 2, -1, o), 1, -1, o);
     expect(m.stops.map((s) => s.place?.id)).toEqual(["DEN", "GRV", "PDX"]);
-    expect(m.empty_mi).toBe(String(estimateEmptyMiles({ lat: 41.8781, lng: -87.6298 }, DEN)));
+    expect(m).toMatchObject({ empty_mi: "412.3", emptyHint: CALCULATING_HINT });
     const typed = withEmptyMi(withLoadedMi(m, "1999", o), "12", o);
     const moved = moveStop(typed, 0, 1, o);
     expect(moved).toMatchObject({ loaded_mi: "1999", empty_mi: "12", loadedTouched: true, emptyTouched: true, loadedHint: null, emptyHint: null });
   });
 
   it("clearing typed miles returns the field to the estimate", () => {
-    let m = withLoadedMi(filled(), "2500", o);
+    let m = withLoadedMi(reestimate(filled(), { loaded_mi: 2443.6, empty_mi: 412.3 }, o), "2500", o);
     expect(m).toMatchObject({ loaded_mi: "2500", loadedTouched: true, loadedHint: null });
     m = withLoadedMi(m, "  ", o);
-    expect(m).toMatchObject({ loaded_mi: loadedOf(GRV, PDX), loadedTouched: false, loadedHint: "Estimate: straight line × 1.2" });
+    expect(m).toMatchObject({ loaded_mi: "2443.6", loadedTouched: false, loadedHint: ESTIMATE_HINT });
     m = withEmptyMi(withEmptyMi(m, "5", o), "", o);
-    expect(m).toMatchObject({ empty_mi: String(estimateEmptyMiles({ lat: 41.8781, lng: -87.6298 }, GRV)), emptyTouched: false });
+    expect(m).toMatchObject({ empty_mi: "412.3", emptyTouched: false });
   });
 
   it("a truck chosen by hand keeps the driver from refilling it, and re-estimates empty miles", () => {
     let m = filled();
     m = withTruck({ ...m, equipmentTouched: true }, "T1032", o);
-    expect(m).toMatchObject({ truck_id: "T1032", empty_mi: "", emptyHint: null });
+    expect(m).toMatchObject({ truck_id: "T1032", estState: "pending" });
+    m = reestimate(m, { loaded_mi: 2443.6, empty_mi: null }, o);
+    expect(m).toMatchObject({ empty_mi: "", emptyHint: null });
     m = withDriver(m, "D-102", o);
     expect(m).toMatchObject({ driver_id: "D-102", truck_id: "T1032", trailer_id: "R27721" });
   });
 
   it("clearing the driver clears the units it filled (booked again)", () => {
-    const m = withDriver(filled(), "", o);
+    const m = reestimate(withDriver(filled(), "", o), { loaded_mi: 2443.6, empty_mi: null }, o);
     expect(m).toMatchObject({ driver_id: "", truck_id: "", trailer_id: "", empty_mi: "" });
   });
 
@@ -209,7 +268,7 @@ describe("initialLoadFormModel", () => {
       ["CH-1", "linehaul", "6,500.00", ""],
       ["CH-2", "fuel_surcharge", "412.50", "FSC"],
     ]);
-    expect(m).toMatchObject({ loaded_mi: "2443.6", loadedTouched: false, loadedHint: "Estimate: straight line × 1.2", empty_mi: "", emptyTouched: false });
+    expect(m).toMatchObject({ loaded_mi: "2443.6", loadedTouched: false, loadedHint: ESTIMATE_HINT, empty_mi: "", emptyTouched: false });
   });
 
   it("edit: typed miles stay typed, a place passed in replaces the view's copy", () => {
@@ -225,6 +284,7 @@ describe("initialLoadFormModel", () => {
     m = setStopPlace(m, 2, DEN, o);
     m = setStopText(m, 2, "start_local", "2026-11-17T09:00");
     m = moveStop(m, 2, -1, o);
+    m = reestimate(m, { loaded_mi: 3000, empty_mi: 412.3 }, o);
     m = withLoadedMi(m, "2100", o);
     m = { ...m, customer: { id: "C-1", name: "Acme Freight" } };
     const values: Record<string, string> = {
@@ -252,7 +312,8 @@ describe("initialLoadFormModel", () => {
       values[`charges.${i}.description`] = c.description;
     });
     const rebuilt = initialLoadFormModel(o, null, values, [GRV, PDX, DEN], [{ id: "C-1", name: "Acme Freight" }]);
-    const strip = (x: LoadFormModel) => ({ ...x, nextKey: 0, stops: x.stops.map((s) => ({ ...s, key: "" })), charges: x.charges.map((c) => ({ ...c, key: "" })) });
+    // The server's rebuild does not know the last answer: only the values and the hints must match.
+    const strip = (x: LoadFormModel) => ({ ...x, est: null, estState: "idle", nextKey: 0, stops: x.stops.map((s) => ({ ...s, key: "" })), charges: x.charges.map((c) => ({ ...c, key: "" })) });
     expect(strip(rebuilt)).toEqual(strip(m));
   });
 
@@ -280,12 +341,13 @@ describe("initialLoadFormModel", () => {
   });
 
   it("a stop without a place has no miles hint; a place without coordinates names it", () => {
+    const none = { loaded_mi: null, empty_mi: null };
     let m = initialLoadFormModel(o, null);
-    m = setStopPlace(m, 0, GRV, o);
+    m = reestimate(setStopPlace(m, 0, GRV, o), none, o);
     expect(m).toMatchObject({ loaded_mi: "", loadedHint: null });
-    m = setStopPlace(m, 1, NOC, o);
+    m = reestimate(setStopPlace(m, 1, NOC, o), none, o);
     expect(m.loadedHint).toBe("No estimate: Nowhere Cold Storage has no coordinates.");
-    m = withDriver(setStopPlace(setStopPlace(m, 1, GRV, o), 0, NOC, o), "D-101", o);
+    m = reestimate(withDriver(setStopPlace(setStopPlace(m, 1, GRV, o), 0, NOC, o), "D-101", o), none, o);
     expect(m).toMatchObject({ empty_mi: "", emptyHint: "No estimate: Nowhere Cold Storage has no coordinates." });
   });
 
@@ -377,11 +439,25 @@ describe("choices and errors", () => {
     const d = { ...detail, load: loadRow({ truck_id: "T1031", empty_mi: null, empty_mi_estimated: false, loaded_mi: null, loaded_mi_estimated: false }) };
     const m = initialLoadFormModel(o, d);
     expect(m).toMatchObject({ empty_mi: "", loaded_mi: "", emptyTouched: false, loadedTouched: false });
-    expect(withTruck(m, "T1031", o).empty_mi).toBe(String(estimateEmptyMiles({ lat: 41.8781, lng: -87.6298 }, GRV)));
+    expect(withTruck(m, "T1031", o)).toMatchObject({ empty_mi: "", estState: "idle" }); // the same truck: no new question
+    expect(reestimate(withTruck(m, "T1032", o), { loaded_mi: 2443.6, empty_mi: null }, o).loaded_mi).toBe("2443.6");
   });
 
   it("zone labels", () => {
     expect(zoneLabel("America/Los_Angeles")).toBe("Pacific time");
     expect(zoneLabel("Pacific/Honolulu")).toBe("Hawaii time");
+  });
+});
+
+describe("FCFS on a stop row (group 3, point 5)", () => {
+  it("a new row is an appointment; the switch flips it; a stored or posted flag is read back", () => {
+    const o = fixtureOptions();
+    const m = addStop(initialLoadFormModel(o, null), "delivery");
+    expect(m.stops.map((s) => s.fcfs)).toEqual([false, false, false]);
+    expect(setStopFcfs(m, 2, true).stops[2].fcfs).toBe(true);
+    expect(setStopFcfs(m, 9, true)).toBe(m);
+    const stored = { ...detail, stops: detail.stops.map((s, i) => ({ ...s, fcfs: i === 1 })) };
+    expect(initialLoadFormModel(o, stored).stops.map((s) => s.fcfs)).toEqual([false, true]);
+    expect(initialLoadFormModel(o, null, { "stops.0.stop_type": "pickup", "stops.0.fcfs": "1", "stops.1.stop_type": "delivery" }).stops.map((s) => s.fcfs)).toEqual([true, false]);
   });
 });

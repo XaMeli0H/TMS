@@ -1,5 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
-import { runList, tabCounts } from "./run-list";
+import { readListRecord, runList, tabCounts } from "./run-list";
 import type { ListPlan, ListSpec } from "./list";
 
 vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn() }));
@@ -205,5 +205,16 @@ describe("a page past the end (R2, fix round 2)", () => {
     recordingClient(() => ({ error: { code: "42501", message: "permission denied" } }));
     await expect(runList(ORG, PLAN, { page: 1 })).rejects.toThrow();
     spy.mockRestore();
+  });
+});
+
+// Group 2, point 17: the moved note reads the one record by id, in the active room.
+describe("readListRecord", () => {
+  it("reads one row by id, bound to the room; null when none", async () => {
+    const queries = recordingClient((calls) => (calls.some((c) => c[0] === "eq" && c[1] === "id" && c[2] === "a") ? { data: [{ id: "a" }] } : { data: [] }));
+    expect(await readListRecord(ORG, SPEC, "a")).toEqual({ id: "a" });
+    expect(await readListRecord(ORG, SPEC, "b")).toBeNull();
+    for (const q of queries) expect(roomBound(q), JSON.stringify(q)).toBe(true);
+    expect(queries[0]).toContainEqual(["select", "id", undefined]);
   });
 });

@@ -1,15 +1,14 @@
 import { DetailSection } from "@/components/masterdata/detail-blocks";
 import { formatCents } from "@/lib/format/money";
 import { CHARGE_KINDS } from "@/lib/loads/model";
-import { chargesTotalCents, linehaulCents, loadRatePerMile, rateBasisCents } from "@/lib/loads/money";
+import { chargesTotalCents, loadRatePerMile, rateBasisCents } from "@/lib/loads/money";
 import type { LoadCharge } from "@/types/database";
 
 const kindLabel = (k: string) => CHARGE_KINDS.find((c) => c.value === k)?.label ?? k;
 
 /**
  * The "Charges" section (the mockup's `.kv` with its `.tot` row): one row per
- * charge, the total, and the rate per mile on linehaul plus fuel surcharge
- * only. The layout of KeyValues, written out because charges may repeat a
+ * charge, the total, and the rate per mile on every charge but lumper. The layout of KeyValues, written out because charges may repeat a
  * kind (KeyValues keys rows by label) and the total has its own rule.
  */
 export function LoadCharges({
@@ -22,8 +21,7 @@ export function LoadCharges({
   /** The one billing line under the charges (billingNote in card.ts), or null. */
   note?: string | null;
 }) {
-  const linehaul = linehaulCents(charges);
-  const rate = loadRatePerMile({ linehaul_cents: linehaul, fuel_surcharge_cents: rateBasisCents(charges) - linehaul, loaded_mi: loadedMi });
+  const rate = loadRatePerMile({ rate_cents: rateBasisCents(charges), loaded_mi: loadedMi });
   return (
     <DetailSection title="Charges">
       {charges.length === 0 ? (

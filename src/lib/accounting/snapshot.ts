@@ -34,6 +34,8 @@ export type SnapshotInput = {
   };
   stops: readonly SnapshotStop[];
   charges: readonly SnapshotCharge[];
+  /** A cancelled load's TONU invoice (0047): only its TONU charges become lines. */
+  tonu?: boolean;
   /** "YYYY-MM-DD", the invoice date. */
   issuedOn: string;
   /** accounting_settings.default_payment_terms_days, or null without settings. */
@@ -62,7 +64,8 @@ export function buildInvoiceSnapshot(input: SnapshotInput): InvoiceSnapshot {
   const stops = [...input.stops].sort((a, b) => a.sequence - b.sequence);
   const pickup = stops.find((s) => s.stop_type === "pickup") ?? null;
   const delivery = [...stops].reverse().find((s) => s.stop_type === "delivery") ?? null;
-  const lines = [...input.charges]
+  const lines = input.charges
+    .filter((c) => !input.tonu || c.kind === "tonu")
     .sort((a, b) => a.sequence - b.sequence)
     .map((c, i) => ({ sequence: i + 1, kind: c.kind, description: c.description, amount_cents: c.amount_cents }));
   const terms = paymentTermsDays(input.customer.payment_terms_days, input.roomDefaultTermsDays);

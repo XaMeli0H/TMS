@@ -11,12 +11,12 @@ vi.mock("@/lib/auth/session", () => ({ getSessionContext: async () => session })
 vi.mock("@/lib/zones/queries", () => ({ roomYardOptions: (...a: unknown[]) => yardOptions(...a) }));
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({
-    from: () => {
+    from: (table: string) => {
       const b: Record<string, unknown> = {};
       for (const m of ["select", "eq", "order", "range"]) b[m] = () => b;
       b.then = (ok: (r: unknown) => unknown, bad: (e: unknown) => unknown) => {
         yardReadsAtFleetRead = yardOptions.mock.calls.length;
-        const data = [
+        const data = table === "fleet_list_entries" ? [] : [
           { id: "t1", organization_id: ROOM, kind: "trailer_type", label: "Curtain side", archived_at: null },
           { id: "o1", organization_id: ROOM, kind: "ownership", label: "Lease to own", archived_at: null },
           { id: "o2", organization_id: ROOM, kind: "ownership", label: "Old lease", archived_at: "2026-11-01T00:00:00Z" },
@@ -51,6 +51,8 @@ describe("roomFleetPickOptions", () => {
         { id: "o1", label: "Lease to own", archived: false },
         { id: "o2", label: "Old lease", archived: true },
       ],
+      trailerTypeLayout: [],
+      ownershipLayout: [],
       yards: [{ id: "y1", label: "Demo Carrier Yard", archived: false }],
       homeYard: true,
     });

@@ -17,7 +17,7 @@ export type LoadBillingView<I extends CardInvoice = CardInvoice> = {
   /** The live invoice is issued and past its due date today. */
   overdue: boolean;
   offers: {
-    /** Create invoice: a delivered load in Ready to bill without a live invoice. */
+    /** Create invoice: a delivered load in Ready to bill, or a cancelled one with TONU, without a live invoice. */
     create: boolean;
     markPaid: boolean;
     void: boolean;
@@ -30,22 +30,24 @@ export type LoadBillingView<I extends CardInvoice = CardInvoice> = {
 
 /**
  * The Billing section of a load, or null when there is none to show: before
- * delivery, without invoices. `can.bill` is accounting edit; with the room's
+ * delivery, without invoices. A cancelled load has one only for its TONU
+ * (`tonu_cents`, the sum of its TONU charges; never an imported load). `can.bill` is accounting edit; with the room's
  * Accounting off nobody acts here. `today` is todayIn of the room.
  */
 export function loadBilling<I extends CardInvoice>(
-  l: { status: LoadStatus; billing_status: BillingStatus },
+  l: { status: LoadStatus; billing_status: BillingStatus; tonu_cents?: number; imported?: boolean },
   invoices: readonly I[],
   can: { bill: boolean; accountingOff?: boolean },
   today: string,
 ): LoadBillingView<I> | null {
-  if (l.status !== "delivered" && invoices.length === 0) return null;
+  const tonu = l.status === "cancelled" && l.imported !== true && (l.tonu_cents ?? 0) > 0;
+  if (l.status !== "delivered" && !tonu && invoices.length === 0) return null;
   const sorted = [...invoices].sort((a, b) => b.sequence - a.sequence);
   const live = sorted.find((i) => i.status !== "void") ?? null;
   const voided = sorted.filter((i) => i.status === "void");
   const acts = can.bill && !can.accountingOff;
   const paying = live ? invoiceOffers(live, acts) : { markPaid: false, void: false };
-  const create = acts && l.status === "delivered" && l.billing_status === "ready_to_bill" && live === null;
+  const create = acts && ((l.status === "delivered" && l.billing_status === "ready_to_bill") || (tonu && l.billing_status === "not_ready")) && live === null;
   const moveToReady = acts && l.status === "delivered" && (l.billing_status === "not_ready" || l.billing_status === "missing_paperwork");
   let hint: string | null = null;
   if (live === null) {

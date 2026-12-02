@@ -6,6 +6,7 @@
 // 30-minute break, traffic, fuel and the time spent at earlier stops. The
 // result is an estimate and every screen says so.
 
+import { stopDeadline } from "@/lib/loads/fcfs";
 import { isLatLng, straightLineDistance, type DistanceSource } from "./distance";
 
 export const AVG_SPEED_MPH = 55;
@@ -71,6 +72,9 @@ export interface EstimateInput {
     appointment_start: string;
     appointment_end: string | null;
     arrived_at: string | null;
+    /** FCFS (0046) with its place's zone: without a close time the window ends with the opening's local day. */
+    fcfs?: boolean;
+    timezone?: string;
   };
   distance?: DistanceSource;
 }
@@ -142,7 +146,12 @@ export function estimateStop(i: EstimateInput): StopEstimate {
 
   const now = i.now instanceof Date ? i.now.getTime() : Number.NaN;
   if (Number.isNaN(now)) throw new RangeError(`Invalid now: ${JSON.stringify(String(i.now))}`);
-  const windowEndMs = stop.appointment_end != null ? instant(stop.appointment_end, "appointment_end") : instant(stop.appointment_start, "appointment_start");
+  const windowEndMs =
+    stop.appointment_end != null
+      ? instant(stop.appointment_end, "appointment_end")
+      : stop.fcfs && stop.timezone
+        ? instant(stopDeadline(stop.appointment_start, null, stop.timezone, true), "appointment_start")
+        : instant(stop.appointment_start, "appointment_start");
   const windowEnd = new Date(windowEndMs).toISOString();
 
   // Spec 10а.5: the window closed and there is no arrival → late, whatever the data.

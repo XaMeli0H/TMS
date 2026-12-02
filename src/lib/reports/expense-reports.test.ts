@@ -87,7 +87,7 @@ describe("the Trucks tab's costs", () => {
     expect(sortLines(lines, { key: "net", dir: "asc" }).map((l) => l.name)).toEqual(["1032", "No truck", "1031"]);
     expect(sortLines(lines, { key: "other", dir: "desc" }).map((l) => l.name)).toEqual(["1031", "1032", "No truck"]);
     const csv = breakdownCsv("trucks", lines).split("\r\n");
-    expect(csv[0].endsWith("On-time %,Fuel,Tolls,Other expenses,Maintenance,Net")).toBe(true);
+    expect(csv[0].endsWith("On-time %,Empty miles,Loads with empty miles,Total miles,Deadhead %,Revenue per mile,Fuel,Tolls,Other expenses,Maintenance,Net")).toBe(true);
     expect(csv[1].endsWith(",800.00,50.00,73.00,250.00,3827.00")).toBe(true);
     expect(NET_HINT).toBe("Revenue less fuel, tolls, other expenses and repairs.");
     expect(breakdownCsv("drivers", plain).split("\r\n")[0]).not.toContain("Fuel");

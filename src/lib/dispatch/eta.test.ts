@@ -165,6 +165,19 @@ describe("estimateStop — late: window closed, no arrival, with or without data
   });
 });
 
+describe("estimateStop — an FCFS stop without a close time (group 3, point 5)", () => {
+  it("is on time until the end of the opening's local day, not late from its opening", () => {
+    // Opens 7:00 AM Chicago (13:00Z); without a close time the deadline is 11:59:59.999 PM local.
+    const fcfs = S(null, { fcfs: true, timezone: "America/Chicago" });
+    expect(estimateStop({ now: NOW, position: null, driveRemainingMin: null, stop: fcfs })).toEqual({
+      state: "no_position",
+      risk: "unknown",
+      windowEnd: "2026-11-17T05:59:59.999Z",
+    });
+    expect(estimateStop({ now: NOW, position: null, driveRemainingMin: null, stop: S(null) })).toMatchObject({ risk: "late" });
+  });
+});
+
 describe("estimateStop — explicit states", () => {
   it("stop without coordinates (both or either)", () => {
     expect(estimateStop({ now: NOW, position: pos, driveRemainingMin: 660, stop: S("2026-11-17T03:00:00Z", { lat: null, lng: null }) })).toMatchObject({ state: "no_coordinates", risk: "unknown" });

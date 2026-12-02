@@ -163,6 +163,7 @@ describe("buildBoard", () => {
   it("shows the pickup window in the pickup place's zone", () => {
     const l = load({ status: "booked", trip: [at(1, 7), at(2, 8)], first_pickup_tz: "America/New_York" });
     expect(board([], [l]).unassigned[0].pickup).toBe("Tue 11/17 8:00 AM");
+    expect(board([], [{ ...l, first_pickup_fcfs: true }]).unassigned[0].pickup).toBe("FCFS Tue 11/17 8:00 AM");
   });
 });
 

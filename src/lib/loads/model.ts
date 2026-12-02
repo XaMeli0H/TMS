@@ -41,6 +41,13 @@ export const CHARGE_KINDS = [
   { value: "detention", label: "Detention" },
   { value: "lumper", label: "Lumper" },
   { value: "storage", label: "Storage" },
+  { value: "layover", label: "Layover" },
+  { value: "tonu", label: "TONU" },
+  { value: "extra_stop", label: "Extra stop" },
+  { value: "extra_mileage", label: "Extra mileage" },
+  { value: "tarping", label: "Tarping" },
+  { value: "driver_assist", label: "Driver assist" },
+  { value: "permit", label: "Permit" },
   { value: "misc", label: "Misc" },
 ] as const satisfies readonly { value: ChargeKind; label: string }[];
 

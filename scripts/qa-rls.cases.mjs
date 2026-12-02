@@ -133,6 +133,10 @@ export const CASES = [
   // ── Dispatchers (0042): truck seats. Removes its own rows in its `finally`.
   { table: "equipment_assignments", module: null, custom: truckSeatsCase },
   // ── end Dispatchers seats ──
+  // ── Status, board and lists (0045): the board layout and the Fleet lists order. Each removes its own rows in its `finally`.
+  { table: "fleet_board_layout", module: null, custom: boardLayoutCase },
+  { table: "fleet_list_entries", module: null, custom: fleetListEntriesCase },
+  // ── end Status, board and lists ──
   // ── Phase 1 Task 1: trucks ──
   { table: "trucks", module: "trucks", insertRow: truckRow, patch: { notes: "qa" } },
   { table: "trucks", module: "trucks", custom: trucksUnitNumberCase },
@@ -182,6 +186,18 @@ export const CASES = [
   { table: "loads", module: "loads", custom: loadConcurrencyCase, sweep: true },
   // ── Dispatchers (0042): the team's second driver on a load ──
   { table: "loads", module: "loads", custom: teamLoadCase, sweep: true },
+  // ── Route miles (0044): route_legs, create_place_from_suggestion, actual miles ──
+  { table: "route_legs", module: "loads", insertRow: routeLegRow, patch: { road_mi: 12.5 } },
+  { table: "route_legs", module: "loads", custom: routeMilesCase, sweep: true },
+  // ── Trips and rate confirmations (0046): trips, trip_stop_order, rate_con_reads, platform secrets. ──
+  { table: "trips", module: null, custom: tripsCase },
+  // trip_stop_order and rate_con_reads are checked inside tripsCase (one set of fixtures).
+  { table: "trip_stop_order", module: null, custom: async () => {} },
+  { table: "rate_con_reads", module: null, custom: async () => {} },
+  { table: "trip_number_counters", module: "loads", custom: tripCountersCase, sweep: true },
+  // ── Charges, profit and reports (0047): both tables are checked inside chargesProfitCase. ──
+  { table: "load_pending_charges", module: null, custom: chargesProfitCase },
+  { table: "dispatcher_commission_terms", module: null, custom: async () => {} },
   { table: "drivers", module: "drivers", custom: dispatchersCase },
   // ── Phase 2 Task 3, fix round 1 ──
   { table: "loads", module: "loads", custom: loadEnteredTimesCase, sweep: true },
@@ -741,6 +757,12 @@ const AUDIT_FAMILIES = [
   { entity: "unit_expense", action: "archive", module: "accounting" },
   // QuickBooks file (0022): markInvoicesInQboFile.
   { entity: "invoice", action: "qbo_exported", module: "accounting" },
+  // Charges and factoring (0047): src/lib/actions/pending-charges.ts and accounting.ts.
+  { entity: "load", action: "pending_add", module: "loads" },
+  { entity: "load", action: "pending_approve", module: "loads" },
+  { entity: "load", action: "pending_reject", module: "loads" },
+  { entity: "invoice", action: "factor", module: "accounting" },
+  { entity: "invoice", action: "unfactor", module: "accounting" },
 ];
 /** A refusal whose message is exactly the stable code `want`. */
 function auditRefused(res, want) {
@@ -3242,6 +3264,28 @@ async function loadDocumentsCase(ctx) {
 
 // The counters belong to next_load_number(): no client role reads or writes
 // them, not even the owner (no grant: 42501).
+// 0046: trip numbers come only from next_trip_number(); clients neither read nor write the counters.
+async function tripCountersCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, none } = ctx.expect;
+  const T = "trip_number_counters";
+  ok(await svc.from(T).upsert({ organization_id: A, period: "2911", last_value: 7 }));
+  await check("owner A and the platform admin cannot read trip counters (42501)", async () => {
+    denied(await u.ownerA.db.from(T).select("period").eq("organization_id", A));
+    denied(await u.platform.db.from(T).select("period").eq("organization_id", A));
+  });
+  await check("owner A cannot insert, update or delete trip counters (42501); the counter is unchanged", async () => {
+    denied(await u.ownerA.db.from(T).insert({ organization_id: A, period: "2912", last_value: 1 }));
+    denied(await u.ownerA.db.from(T).update({ last_value: 0 }).eq("organization_id", A).eq("period", "2911"));
+    denied(await u.ownerA.db.from(T).delete().eq("organization_id", A));
+    const c = loadMust(await svc.from(T).select("last_value").eq("organization_id", A).eq("period", "2911").single(), "re-read");
+    if (c.last_value !== 7) throw new Error(`counter ${c.last_value}`);
+  });
+  await check("service key cannot move a trip counter to room B", async () => denied(await svc.from(T).update({ organization_id: B }).eq("organization_id", A).eq("period", "2911")));
+  await check("anon reads no trip counters", async () => none(await anon.from(T).select("period")));
+  ok(await svc.from(T).delete().eq("organization_id", A).eq("period", "2911"));
+}
+
 async function loadCountersCase(ctx) {
   const { svc, anon, A, B, u, check } = ctx;
   const { denied, ok, none } = ctx.expect;
@@ -7998,6 +8042,107 @@ async function fleetBoardCase(ctx) {
   }
 }
 
+// Board layout (0045): fleet_board_layout is read by trucks viewers and written by trucks
+// editors of its room; move_fleet_board_unit runs as the caller; fleet_board derives
+// board_hidden from the hand choice or the status; user_table_prefs.settings is the user's own.
+async function boardLayoutCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, count, none } = ctx.expect;
+  const T = "fleet_board_layout";
+  const made = [];
+  const must = (r, what) => loadMust(r, what);
+  try {
+    const a1 = must(await svc.from("trucks").insert({ organization_id: A, unit_number: "QA0045A" }).select("id").single(), "truck").id;
+    const a2 = must(await svc.from("trucks").insert({ organization_id: A, unit_number: "QA0045B", status: "inactive" }).select("id").single(), "inactive truck").id;
+    const b1 = must(await svc.from("trucks").insert({ organization_id: B, unit_number: "QA0045C" }).select("id").single(), "truck B").id;
+    made.push(a1, a2, b1);
+
+    await check("an inactive truck is hidden by its status; a hand choice wins and is marked", async () => {
+      const r = must(await u.ownerA.db.from("fleet_board").select("board_hidden, board_hidden_by_hand, board_position").eq("organization_id", A).eq("id", a2).single(), "row");
+      if (r.board_hidden !== true || r.board_hidden_by_hand !== false || r.board_position !== null) throw new Error(JSON.stringify(r));
+      must(await u.ownerA.db.from(T).insert({ organization_id: A, truck_id: a2, hidden: false }).select("id").single(), "show by hand");
+      const h = must(await u.ownerA.db.from("fleet_board").select("board_hidden, board_hidden_by_hand").eq("organization_id", A).eq("id", a2).single(), "row");
+      if (h.board_hidden !== false || h.board_hidden_by_hand !== true) throw new Error(JSON.stringify(h));
+    });
+    await check("a trucks viewer reads but cannot write; room B's owner, a loads-only member and anon read none and write none", async () => {
+      await setMemberAAccess(ctx, { trucks: "view" });
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A).eq("truck_id", a2), 1);
+      count(await u.memberA.db.from(T).update({ hidden: true }, { count: "exact" }).eq("truck_id", a2), 0);
+      denied(await u.memberA.db.from(T).insert({ organization_id: A, truck_id: a1, hidden: true }));
+      denied(await u.memberA.db.rpc("move_fleet_board_unit", { p_truck: a1, p_to: "top" }), ["42501"]);
+      await setMemberAAccess(ctx, { loads: "edit" });
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 0);
+      rows(await u.ownerB.db.from(T).select("id").eq("organization_id", A), 0);
+      denied(await u.ownerB.db.from(T).insert({ organization_id: A, truck_id: a1, hidden: true }));
+      denied(await u.ownerB.db.rpc("move_fleet_board_unit", { p_truck: a1, p_to: "top" }), ["P0002"]);
+      none(await anon.from(T).select("id"));
+    });
+    await check("a trucks editor moves a truck to the top; room, truck and stamps are not client columns; nobody deletes", async () => {
+      await setMemberAAccess(ctx, { trucks: "edit" });
+      must(await u.memberA.db.rpc("move_fleet_board_unit", { p_truck: a2, p_to: "top" }), "move");
+      const first = must(await u.memberA.db.from("fleet_board").select("id").eq("organization_id", A).order("board_position", { ascending: true, nullsFirst: false }).limit(1).single(), "first");
+      if (first.id !== a2) throw new Error(JSON.stringify(first));
+      rows(await svc.from(T).select("id").eq("organization_id", B), 0);
+      denied(await u.memberA.db.from(T).update({ organization_id: B }).eq("truck_id", a2));
+      denied(await u.memberA.db.from(T).update({ truck_id: a1 }).eq("truck_id", a2));
+      denied(await u.memberA.db.from(T).delete().eq("truck_id", a2));
+      denied(await u.memberA.db.rpc("move_fleet_board_unit", { p_truck: a2, p_to: "sideways" }), ["22023"]);
+    });
+    await check("a truck of room B cannot be named in room A's layout (23503)", async () => {
+      denied(await u.ownerA.db.from(T).insert({ organization_id: A, truck_id: b1, hidden: true }), ["23503", "42501"]);
+    });
+    await check("user_table_prefs.settings: the user writes their own settings", async () => {
+      const where = { user_id: u.ownerA.id, organization_id: A, table_key: "qa-0045" };
+      must(await u.ownerA.db.from("user_table_prefs").insert({ ...where, columns: [], settings: { pageSize: 100 } }).select("id").single(), "prefs");
+      count(await u.ownerA.db.from("user_table_prefs").update({ settings: { pageSize: 150 } }, { count: "exact" }).match(where), 1);
+      denied(await u.ownerA.db.from("user_table_prefs").insert({ ...where, table_key: "qa-0045b", columns: [], settings: [] }), ["23514"]);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    await svc.from("user_table_prefs").delete().like("table_key", "qa-0045%");
+    if (made.length) await svc.from(T).delete().in("truck_id", made);
+    await svc.from(T).delete().eq("organization_id", A);
+    if (made.length) await svc.from("trucks").delete().in("id", made);
+  }
+}
+
+// Fleet lists order (0045): fleet_list_entries is read like fleet_options (trucks or trailers
+// viewers, admins) and written by room admins only; only a preset is hidden.
+async function fleetListEntriesCase(ctx) {
+  const { svc, anon, A, u, check } = ctx;
+  const { denied, rows, count, none } = ctx.expect;
+  const T = "fleet_list_entries";
+  try {
+    await check("a room admin writes the order and hides a preset; a room's own name cannot be hidden (23514)", async () => {
+      loadMust(await u.adminA.db.from(T).insert({ organization_id: A, kind: "trailer_type", entry: "dry_van", position: 10, hidden: true }).select("id").single(), "preset");
+      loadMust(await u.adminA.db.from(T).insert({ organization_id: A, kind: "trailer_type", entry: "option:00000000-0000-4000-8000-000000000045", position: 20 }).select("id").single(), "own");
+      denied(await u.adminA.db.from(T).insert({ organization_id: A, kind: "ownership", entry: "option:00000000-0000-4000-8000-000000000046", position: 10, hidden: true }), ["23514"]);
+      denied(await u.adminA.db.from(T).insert({ organization_id: A, kind: "trailer_type", entry: "dry_van", position: 30 }), ["23505"]);
+    });
+    await check("trucks or trailers viewers read; a trucks editor, room B's owner and the viewer cannot write; anon reads none", async () => {
+      await setMemberAAccess(ctx, { trailers: "view" });
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 2);
+      await setMemberAAccess(ctx, { loads: "edit" });
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 0);
+      await setMemberAAccess(ctx, { trucks: "edit", trailers: "edit" });
+      count(await u.memberA.db.from(T).update({ position: 99 }, { count: "exact" }).eq("organization_id", A), 0);
+      denied(await u.memberA.db.from(T).insert({ organization_id: A, kind: "ownership", entry: "company", position: 10 }));
+      denied(await u.ownerB.db.from(T).insert({ organization_id: A, kind: "ownership", entry: "company", position: 10 }));
+      rows(await u.ownerB.db.from(T).select("id").eq("organization_id", A), 0);
+      none(await anon.from(T).select("id"));
+    });
+    await check("the admin reorders; kind, entry and room are not client columns; nobody deletes", async () => {
+      count(await u.adminA.db.from(T).update({ position: 5 }, { count: "exact" }).eq("organization_id", A).eq("entry", "dry_van"), 1);
+      denied(await u.adminA.db.from(T).update({ entry: "reefer" }).eq("organization_id", A).eq("entry", "dry_van"));
+      denied(await u.adminA.db.from(T).update({ kind: "ownership" }).eq("organization_id", A).eq("entry", "dry_van"));
+      denied(await u.adminA.db.from(T).delete().eq("organization_id", A));
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    await svc.from(T).delete().eq("organization_id", A);
+  }
+}
+
 // Truck seats (0042): a truck holds a primary and a co seat; one open row per seat; a co seat
 // needs an open primary seat; a trailer row is always primary; fleet_board keeps one row per
 // team truck and names both drivers.
@@ -8574,7 +8719,7 @@ async function reportsCase(ctx) {
       ltRefused(await repCall(owner, "report_trend", A, "2031-02-05", "2030-01-01", { p_bucket: "week" }), "period_too_long");
       ltRefused(await repCall(owner, "report_summary", A, null, "2031-01-15"), "period_invalid");
       ltRefused(await repCall(owner, "report_breakdown", A, "2031-01-14", "2031-01-15", { p_by: "route" }), "invalid_choice");
-      ltRefused(await repCall(owner, "report_trend", A, "2031-01-14", "2031-01-15", { p_bucket: "month" }), "invalid_choice");
+      ltRefused(await repCall(owner, "report_trend", A, "2031-01-14", "2031-01-15", { p_bucket: "quarter" }), "invalid_choice");
     });
 
     await check("the day boundary follows the room's zone: in New York L1 (00:59:59 Jan 15) is a load of Jan 15", async () => {
@@ -9123,6 +9268,7 @@ async function plannerViewsCase(ctx) {
     "first_pickup_city", "first_pickup_state", "first_pickup_at", "first_pickup_end", "first_pickup_tz",
     "last_delivery_city", "last_delivery_state", "last_delivery_at", "last_delivery_end", "trip_start", "trip_end",
     "co_driver_id", "co_driver_name", // Dispatchers (0042)
+    "first_pickup_fcfs", "last_delivery_fcfs", // FCFS windows (0046)
   ];
   const one = async (org, T, row) => tmMust(await svc.from(T).insert({ organization_id: org, ...row }).select("id").single(), T).id;
   const n = ++plSeq;
@@ -10573,3 +10719,361 @@ async function fuelCardCase(ctx) {
   }
 }
 // ── end Fuel card ──
+
+// ── Route miles (0044) ──
+let routeLegSeq = 0;
+function routeLegRow(orgId) {
+  routeLegSeq += 1;
+  return { organization_id: orgId, from_lat: 40.6936, from_lng: -89.5890, to_lat: 41.2565, to_lng: -95.9345 + routeLegSeq / 10000, road_mi: 440.2, line: [[40.69, -89.59], [41.26, -95.93]], fetched_at: new Date().toISOString() };
+}
+
+// Decision 362: a member with loads edit rights (no places rights) creates a place
+// from an Apple suggestion; one place per normalized address, also in parallel;
+// a loads viewer and another room are refused. Actual miles are writable on a billed load.
+async function routeMilesCase(ctx) {
+  const { svc, A, u, check } = ctx;
+  const place = (extra = {}) => ({ name: "QA Apple Dock", address_line1: "4500 Amon Carter Blvd", city: "Fort Worth", state: "TX", zip: "76155", lat: 32.8312, lng: -97.0461, timezone: "America/Chicago", ...extra });
+  const access = await ltViewerAccess(ctx);
+  try {
+    await setMemberAAccess(ctx, { loads: "edit" });
+    await check("member A (loads edit, no places) creates a place from a suggestion", async () => {
+      const r = ltOk(await u.memberA.db.rpc("create_place_from_suggestion", { p_org: A, p_place: place() }));
+      const row = Array.isArray(r) ? r[0] : r;
+      if (!row?.id || row.created !== true) throw new Error(JSON.stringify(r));
+      const p = loadMust(await svc.from("places").select("organization_id, name, zip, timezone").eq("id", row.id).single(), "read place");
+      if (p.organization_id !== A || p.name !== "QA Apple Dock" || p.zip !== "76155") throw new Error(JSON.stringify(p));
+    });
+    await check("the same address in other case and spacing returns the same place, created = false", async () => {
+      const first = ltOk(await u.memberA.db.rpc("create_place_from_suggestion", { p_org: A, p_place: place() }));
+      const again = ltOk(await u.memberA.db.rpc("create_place_from_suggestion", { p_org: A, p_place: place({ name: "Other name", address_line1: "  4500  amon carter BLVD ", city: "fort worth", zip: "76155-1234" }) }));
+      const a = Array.isArray(first) ? first[0] : first;
+      const b = Array.isArray(again) ? again[0] : again;
+      if (a.id !== b.id || b.created !== false) throw new Error(JSON.stringify({ a, b }));
+    });
+    await check("two parallel calls for a new address give one place", async () => {
+      const p = place({ address_line1: "77 Parallel Way", zip: "76101" });
+      const [x, y] = await Promise.all([u.memberA.db.rpc("create_place_from_suggestion", { p_org: A, p_place: p }), u.ownerA.db.rpc("create_place_from_suggestion", { p_org: A, p_place: p })]);
+      const a = ltOk(x), b = ltOk(y);
+      const ida = (Array.isArray(a) ? a[0] : a).id, idb = (Array.isArray(b) ? b[0] : b).id;
+      if (ida !== idb) throw new Error(`${ida} vs ${idb}`);
+      const n = loadMust(await svc.from("places").select("id").eq("organization_id", A).eq("address_line1", "77 Parallel Way"), "count");
+      if (n.length !== 1) throw new Error(`${n.length} places`);
+    });
+    await check("viewer A (loads view) and owner B for room A are refused", async () => {
+      ltRefused(await u.viewerA.db.rpc("create_place_from_suggestion", { p_org: A, p_place: place() }), "forbidden");
+      ltRefused(await u.ownerB.db.rpc("create_place_from_suggestion", { p_org: A, p_place: place() }), "forbidden");
+    });
+    await check("a bad state or zone is refused by the places checks", async () => {
+      const r = await u.memberA.db.rpc("create_place_from_suggestion", { p_org: A, p_place: place({ address_line1: "1 Bad St", state: "ZZ" }) });
+      if (!r.error) throw new Error("accepted state ZZ");
+    });
+    await check("anon cannot execute create_place_from_suggestion", async () => {
+      const r = await ctx.anon.rpc("create_place_from_suggestion", { p_org: A, p_place: place() });
+      if (!r.error || !["42501", "PGRST202"].includes(r.error.code)) throw new Error(JSON.stringify(r.error ?? r.data));
+    });
+    await check("load_list has the actual miles columns; actual miles can be set on a billed load", async () => {
+      const id = await ltNew(ctx);
+      // Billing moves only after delivery (loads_billing_after_delivery): walk the load to delivered
+      // through advance_load (stops stamped, as check_load_state wants), then bill as the service role.
+      await ltWalk(ctx, id, 6);
+      if ((await ltRow(ctx, id)).status !== "delivered") throw new Error("setup: not delivered");
+      loadMust(await svc.from("loads").update({ billing_status: "billed" }).eq("id", id).select("id").single(), "bill");
+      const res = await u.ownerA.db.from("loads").update({ actual_loaded_mi: 431.2, actual_empty_mi: 12.4, actual_mi_manual: true }, { count: "exact" }).eq("organization_id", A).eq("id", id);
+      ctx.expect.count(res, 1);
+      const row = loadMust(await u.ownerA.db.from("load_list").select("actual_loaded_mi, actual_empty_mi, actual_mi_manual, empty_mi").eq("id", id).single(), "list");
+      if (Number(row.actual_loaded_mi) !== 431.2 || row.actual_mi_manual !== true) throw new Error(JSON.stringify(row));
+      ctx.expect.denied(await u.ownerA.db.from("loads").update({ loaded_mi: 1 }).eq("id", id), ["P0001"]);
+      ctx.expect.denied(await u.ownerA.db.from("loads").update({ actual_loaded_mi: 10000.1 }).eq("id", id), ["23514"]);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    await ltSetViewerAccess(ctx, access);
+  }
+}
+
+// ── Trips and rate confirmations (0046) ──
+async function tripsCase(ctx) {
+  const { svc, A, u, check } = ctx;
+  const access = await ltViewerAccess(ctx);
+  try {
+    await setMemberAAccess(ctx, { loads: "view" });
+    const a = await ltNew(ctx);
+    const b = await ltNew(ctx, { crew: false });
+    let trip;
+    await check("owner A combines two loads; the crewless one gets the crew", async () => {
+      const r = ltOk(await u.ownerA.db.rpc("create_trip", { p_org: A, p_load_ids: [a, b] }), "create_trip");
+      if (!r?.trip_id || !/^T-\d{4}-\d{5,}$/.test(r.trip_number) || !r.assigned.includes(b)) throw new Error(JSON.stringify(r));
+      trip = r;
+      const row = await ltRow(ctx, b);
+      if (!row.driver_id || !row.truck_id) throw new Error(JSON.stringify(row));
+      const order = loadMust(await u.ownerA.db.from("trip_stop_order").select("stop_id, position").eq("organization_id", A).eq("trip_id", r.trip_id), "order");
+      if (order.length !== 4) throw new Error(`${order.length} order rows`);
+      const list = loadMust(await u.ownerA.db.from("load_list").select("trip_id, trip_number, truck_other_loads").eq("id", a).single(), "list");
+      if (list.trip_number !== r.trip_number || list.truck_other_loads.some((o) => o.id === b)) throw new Error(JSON.stringify(list));
+    });
+    await check("member A (loads view) and owner B cannot combine or reorder; room B sees no trip rows of A", async () => {
+      const c = await ltNew(ctx), d = await ltNew(ctx);
+      ltRefused(await u.memberA.db.rpc("create_trip", { p_org: A, p_load_ids: [c, d] }), "forbidden");
+      ltRefused(await u.ownerB.db.rpc("create_trip", { p_org: A, p_load_ids: [c, d] }), "forbidden");
+      const t = loadMust(await u.ownerB.db.from("trips").select("id").eq("id", trip.trip_id), "trips B");
+      const o = loadMust(await u.ownerB.db.from("trip_stop_order").select("id").eq("trip_id", trip.trip_id), "order B");
+      if (t.length || o.length) throw new Error("room B sees room A's trip");
+    });
+    await check("a client cannot write trips, trip_stop_order or loads.trip_id directly", async () => {
+      const ins = await u.ownerA.db.from("trips").insert({ organization_id: A, trip_number: "x" });
+      // 42501 only: a missing table also answers with an error, and must not pass as a refusal.
+      if (ins.error?.code !== "42501") throw new Error(`trips insert: expected 42501, got ${ins.error?.code ?? "success"}`);
+      const ord = await u.ownerA.db.from("trip_stop_order").insert({ organization_id: A, trip_id: trip.trip_id, position: 99 });
+      if (ord.error?.code !== "42501") throw new Error(`trip_stop_order insert: expected 42501, got ${ord.error?.code ?? "success"}`);
+      const upd = await u.ownerA.db.from("loads").update({ trip_id: null }).eq("id", a);
+      if (upd.error?.code !== "42501") throw new Error(`trip_id update: expected 42501, got ${upd.error?.code ?? "success"}`);
+    });
+    await check("save_trip_plan refuses an old updated_at, a broken order and accepts a good one", async () => {
+      const t = loadMust(await svc.from("trips").select("updated_at").eq("id", trip.trip_id).single(), "trip");
+      const order = loadMust(await svc.from("trip_stop_order").select("stop_id, position").eq("trip_id", trip.trip_id).order("position"), "order").map((x) => x.stop_id);
+      ltRefused(await u.ownerA.db.rpc("save_trip_plan", { p_org: A, p_trip_id: trip.trip_id, p_expected_updated_at: "2000-01-01T00:00:00Z", p_order: order, p_miles: [] }), "stale_record");
+      ltRefused(await u.ownerA.db.rpc("save_trip_plan", { p_org: A, p_trip_id: trip.trip_id, p_expected_updated_at: t.updated_at, p_order: [...order].reverse(), p_miles: [] }), "trip_order_invalid");
+      ltOk(await u.ownerA.db.rpc("save_trip_plan", { p_org: A, p_trip_id: trip.trip_id, p_expected_updated_at: t.updated_at, p_order: order,
+        p_miles: [{ load_id: a, loaded_mi: 100.5, empty_mi: 10, loaded_mi_estimated: true, empty_mi_estimated: true }] }), "save_trip_plan");
+      if (Number((await ltRow(ctx, a)).loaded_mi) !== 100.5) throw new Error("miles not written");
+    });
+    await check("a load in a trip cannot join another; leaving ends a two-load trip", async () => {
+      const c = await ltNew(ctx);
+      ltRefused(await u.ownerA.db.rpc("create_trip", { p_org: A, p_load_ids: [a, c] }), "trip_load_taken");
+      const r = ltOk(await u.ownerA.db.rpc("leave_trip", { p_org: A, p_load_id: b }), "leave_trip");
+      if (r.ended !== true) throw new Error(JSON.stringify(r));
+      const t = loadMust(await svc.from("trips").select("archived_at").eq("id", trip.trip_id).single(), "trip");
+      if (!t.archived_at || (await ltRow(ctx, a)).trip_id) throw new Error("trip not ended");
+    });
+    await check("FCFS: save_load writes it, and load_stop_list, load_list and planner_load_list return it", async () => {
+      const fx = await ltFixtures(ctx);
+      const id = await ltNew(ctx, { stops: [{ ...ltStop("pickup", fx.pickups[0], 1), fcfs: true }, ltStop("delivery", fx.deliveries[0], 9)] });
+      const stops = loadMust(await u.ownerA.db.from("load_stop_list").select("sequence, fcfs").eq("organization_id", A).eq("load_id", id).order("sequence"), "load_stop_list");
+      if (JSON.stringify(stops.map((x) => x.fcfs)) !== "[true,false]") throw new Error(JSON.stringify(stops));
+      for (const view of ["load_list", "planner_load_list"]) {
+        const row = loadMust(await u.ownerA.db.from(view).select("first_pickup_fcfs, last_delivery_fcfs").eq("organization_id", A).eq("id", id).single(), view);
+        if (row.first_pickup_fcfs !== true || row.last_delivery_fcfs !== false) throw new Error(`${view}: ${JSON.stringify(row)}`);
+      }
+    });
+    await check("assign_trip_crew gives every open load the crew; after a departure the old order is refused and the departed-first one is taken", async () => {
+      const fx = await ltFixtures(ctx);
+      const c = await ltNew(ctx), d = await ltNew(ctx);
+      const t2 = ltOk(await u.ownerA.db.rpc("create_trip", { p_org: A, p_load_ids: [c, d] }), "create_trip").trip_id;
+      const changed = ltOk(await u.ownerA.db.rpc("assign_trip_crew", { p_org: A, p_trip_id: t2, p_driver_id: fx.drivers[1], p_truck_id: fx.trucks[1], p_trailer_id: null, p_co_driver_id: null }), "assign_trip_crew");
+      if (JSON.stringify([...changed].sort()) !== JSON.stringify([c, d].sort())) throw new Error(`changed ${JSON.stringify(changed)}`);
+      for (const id of [c, d]) {
+        const row = await ltRow(ctx, id);
+        if (row.driver_id !== fx.drivers[1] || row.truck_id !== fx.trucks[1]) throw new Error(JSON.stringify(row));
+      }
+      // Walk d until it has left its pickup.
+      for (let i = 0; i < 6 && !(await ltStops(ctx, d))[0].departed_at; i++) ltOk(await ltAdvance(ctx, d), `advance ${i + 1}`);
+      const [c1, c2] = (await ltStops(ctx, c)).map((x) => x.id);
+      const [dep, d2] = await ltStops(ctx, d);
+      if (!dep.departed_at) throw new Error("d never left its pickup");
+      const save = async (order) => {
+        const t = loadMust(await svc.from("trips").select("updated_at").eq("id", t2).single(), "trip");
+        return u.ownerA.db.rpc("save_trip_plan", { p_org: A, p_trip_id: t2, p_expected_updated_at: t.updated_at, p_order: order, p_miles: [] });
+      };
+      ltRefused(await save([c1, c2, dep.id, d2.id]), "trip_order_invalid");
+      ltOk(await save([dep.id, c1, c2, d2.id]), "save_trip_plan departed first");
+    });
+    await check("rate_con_reads: room B cannot read room A's rows; a client cannot insert", async () => {
+      loadMust(await svc.from("rate_con_reads").insert({ organization_id: A, file_bytes: 10, outcome: "ok" }).select("id").single(), "insert");
+      const rows = loadMust(await u.ownerB.db.from("rate_con_reads").select("id").eq("organization_id", A), "read B");
+      if (rows.length) throw new Error("room B reads room A's rate con reads");
+      const ins = await u.ownerA.db.from("rate_con_reads").insert({ organization_id: A, file_bytes: 1, outcome: "ok" });
+      if (!ins.error) throw new Error("client insert accepted");
+      await svc.from("rate_con_reads").delete().eq("organization_id", A);
+    });
+    await check("platform secrets: service role only", async () => {
+      const r = await u.ownerA.db.rpc("has_platform_secret", { p_name: "anthropic_api_key" });
+      if (r.error?.code !== "42501") throw new Error(`has_platform_secret as a user: expected 42501, got ${r.error?.code ?? "success"}`);
+      equalsQa(await svc.rpc("set_platform_secret", { p_name: "qa_probe", p_secret: "qa-fake-0001" }), null);
+      equalsQa(await svc.rpc("has_platform_secret", { p_name: "qa_probe" }), true);
+      equalsQa(await svc.rpc("get_platform_secret", { p_name: "qa_probe" }), "qa-fake-0001");
+      equalsQa(await svc.rpc("set_platform_secret", { p_name: "qa_probe", p_secret: null }), null);
+      equalsQa(await svc.rpc("has_platform_secret", { p_name: "qa_probe" }), false);
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    await ltSetViewerAccess(ctx, access);
+  }
+}
+function equalsQa(res, want) {
+  if (res.error) throw new Error(res.error.message);
+  if (JSON.stringify(res.data) !== JSON.stringify(want)) throw new Error(`${JSON.stringify(res.data)} != ${JSON.stringify(want)}`);
+}
+// ── end Trips and rate confirmations ──
+
+// ── Charges, profit and reports (0047) ──
+async function chargesProfitCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const owner = u.ownerA.db;
+  const access = await ltViewerAccess(ctx);
+  const add = (db, load, kind, cents, org = A) => db.rpc("pending_charge_add", { p_org: org, p_load_id: load, p_kind: kind, p_amount_cents: cents, p_description: null });
+  const decide = (db, id, approve, org = A) => db.rpc("pending_charge_decide", { p_org: org, p_id: id, p_approve: approve });
+  const onInvoice = async (fn, id, extra, db = owner, org = A) => {
+    const inv = await accInvoice(ctx, id);
+    const { updated_at } = await ltRow(ctx, inv.load_id);
+    return db.rpc(fn, { p_org: org, p_invoice_id: id, p_expected_updated_at: updated_at, ...extra });
+  };
+  const terms = [];
+  const loads = [];
+  try {
+    const set = async (id, patch) => loadMust(await svc.from("loads").update(patch).eq("id", id).select("id").single(), "date load");
+    const delivered = await accDelivered(ctx, { ready: false });
+    await set(delivered, { delivered_at: "2033-05-10T15:00:00Z", loaded_mi: 250, empty_mi: 0 });
+    loads.push(delivered);
+
+    await check("pending charges: only loads editors of the room add them; the agreed rate, a zero and a foreign load are refused", async () => {
+      await setMemberAAccess(ctx, { loads: "view" });
+      ltRefused(await add(u.memberA.db, delivered, "layover", 100), "forbidden");
+      ltRefused(await add(u.ownerB.db, delivered, "layover", 100), "not_found");
+      ltRefused(await add(u.ownerB.db, delivered, "layover", 100, B), "not_found");
+      ctx.expect.denied(await add(anon, delivered, "layover", 100));
+      ltRefused(await add(owner, delivered, "linehaul", 100), "invalid_choice");
+      ltRefused(await add(owner, delivered, "layover", 0), "invalid_input");
+      const ins = await owner.from("load_pending_charges").insert({ organization_id: A, load_id: delivered, kind: "layover", amount_cents: 100 });
+      if (ins.error?.code !== "42501") throw new Error(`direct insert: ${ins.error?.code ?? "success"}`);
+    });
+
+    const before = await repSummary(owner, A, "2033-05-10", "2033-05-10");
+    let pending;
+    await check("a pending charge stays out of the load's total, RPM and reports; room B cannot see it", async () => {
+      pending = ltOk(await add(owner, delivered, "layover", 15000), "add");
+      const row = loadMust(await owner.from("load_list").select("total_cents, rate_basis_cents, pending_cents").eq("id", delivered).single(), "list");
+      repSame(row, { total_cents: 280050, rate_basis_cents: 280050, pending_cents: 15000 }, "list");
+      repSame(await repSummary(owner, A, "2033-05-10", "2033-05-10"), before, "summary");
+      const by = ltOk(await repCall(owner, "report_breakdown", A, "2033-05-10", "2033-05-10", { p_by: "customer" }), "by");
+      repSame(by[0], { revenue_cents: 280050, pending_cents: 15000 }, "by customer");
+      const foreign = loadMust(await u.ownerB.db.from("load_pending_charges").select("id").eq("id", pending), "B");
+      if (foreign.length) throw new Error("room B sees it");
+    });
+    await check("two approvals at once add one charge; another room's is refused", async () => {
+      ltRefused(await decide(u.ownerB.db, pending, true), "not_found");
+      const both = await Promise.all([decide(owner, pending, true), decide(owner, pending, true)]);
+      const got = both.map((r) => ltOk(r, "approve")).sort();
+      if (JSON.stringify(got) !== JSON.stringify(["approved", "unchanged"])) throw new Error(JSON.stringify(got));
+      const rows = loadMust(await svc.from("load_charges").select("amount_cents").eq("load_id", delivered).eq("kind", "layover"), "charges");
+      if (rows.length !== 1 || rows[0].amount_cents !== 15000) throw new Error(JSON.stringify(rows));
+    });
+    await check("RPM leaves lumper out, gross keeps it", async () => {
+      loadMust(await svc.from("load_charges").insert({ organization_id: A, load_id: delivered, kind: "lumper", amount_cents: 5000 }).select("id"), "lumper");
+      repSame(await repSummary(owner, A, "2033-05-10", "2033-05-10"), { revenue_cents: 300050, miles_revenue_cents: 295050, trucks: 1, tonu_cents: 0 }, "summary");
+    });
+
+    await check("approve is refused once the load is billed; reject still works", async () => {
+      const id = await accDelivered(ctx);
+      const p = ltOk(await add(owner, id, "detention", 7500), "add");
+      const inv = ltOk(await accCreate(ctx, owner, A, id), "invoice");
+      const doc = await accInvoice(ctx, inv);
+      if (doc.total_cents !== 280050) throw new Error(`total ${doc.total_cents}`);
+      ltRefused(await decide(owner, p, true), "charges_locked");
+      equalsQa(await decide(owner, p, false), "rejected");
+      equalsQa(await decide(owner, p, true), "unchanged");
+    });
+
+    let tonuInvoice;
+    await check("a cancelled load takes only TONU; its invoice holds the TONU line and needs the rate confirmation alone", async () => {
+      const id = await ltNew(ctx, { charges: [{ id: null, kind: "linehaul", amount_cents: 100000, description: null }] });
+      loads.push(id);
+      ltOk(await ltCancel(ctx, id), "cancel");
+      ltRefused(await add(owner, id, "layover", 100), "load_cancelled");
+      const p = ltOk(await add(owner, id, "tonu", 25000), "tonu");
+      ltRefused(await accCreate(ctx, owner, A, id), "no_charges");
+      equalsQa(await decide(owner, p, true), "approved");
+      const ready = loadMust(await owner.from("accounting_ready_list").select("total_cents, documents_missing, status").eq("id", id).single(), "ready");
+      repSame(ready, { total_cents: 25000, documents_missing: ["rate_confirmation"], status: "cancelled" }, "ready");
+      ltRefused(await accCreate(ctx, owner, A, id), "rate_confirmation_missing");
+      await qaPapers(ctx, A, id, ["rate_confirmation"]);
+      tonuInvoice = ltOk(await accCreate(ctx, owner, A, id), "invoice");
+      const lines = loadMust(await svc.from("invoice_lines").select("kind, amount_cents").eq("invoice_id", tonuInvoice), "lines");
+      if (JSON.stringify(lines) !== JSON.stringify([{ kind: "tonu", amount_cents: 25000 }])) throw new Error(JSON.stringify(lines));
+      await set(id, { cancelled_at: "2033-06-10T15:00:00Z" });
+      repSame(await repSummary(owner, A, "2033-06-10", "2033-06-10"), { loads: 0, revenue_cents: 25000, tonu_cents: 25000, miles_revenue_cents: 0, cancelled_cents: 100000 }, "TONU in gross");
+    });
+
+    await check("factored: accounting editors only, not voidable while marked, the mark keeps updated_at", async () => {
+      const inv = await accInvoice(ctx, tonuInvoice);
+      const mark = { p_on: inv.issued_on, p_name: "QA Factor", p_fee_cents: 750, p_advance_cents: 20000 };
+      await setMemberAAccess(ctx, { accounting: "view" });
+      ltRefused(await onInvoice("invoice_factor", tonuInvoice, mark, u.memberA.db), "forbidden");
+      ltRefused(await onInvoice("invoice_factor", tonuInvoice, mark, u.ownerB.db), "not_found");
+      ltRefused(await onInvoice("invoice_factor", tonuInvoice, { ...mark, p_fee_cents: 20000 }), "factor_amounts_invalid");
+      ltOk(await onInvoice("invoice_factor", tonuInvoice, mark), "factor");
+      ltRefused(await onInvoice("invoice_factor", tonuInvoice, mark), "invoice_factored");
+      if ((await accInvoice(ctx, tonuInvoice)).updated_at !== inv.updated_at) throw new Error("updated_at moved");
+      ltRefused(await onInvoice("invoice_void", tonuInvoice, { p_reason: "QA" }), "invoice_factored");
+      ltRefused(await onInvoice("invoice_unfactor", tonuInvoice, { p_reason: " " }), "reason_required");
+      ltOk(await onInvoice("invoice_unfactor", tonuInvoice, { p_reason: "QA" }), "unfactor");
+      ltRefused(await onInvoice("invoice_unfactor", tonuInvoice, { p_reason: "QA" }), "not_factored");
+      ltOk(await onInvoice("invoice_void", tonuInvoice, { p_reason: "QA" }), "void");
+      if ((await ltRow(ctx, inv.load_id)).billing_status !== "not_ready") throw new Error("not back to not_ready");
+    });
+
+    await check("commission terms: room admins add them, one per day, nobody edits or deletes", async () => {
+      const m = loadMust(await svc.from("organization_members").select("id").eq("organization_id", A).eq("user_id", u.ownerA.id).single(), "member").id;
+      const call = (db, extra = {}) => db.rpc("commission_terms_add", { p_org: A, p_member_id: m, p_percent: 5, p_valid_from: "2030-01-01", ...extra });
+      ltRefused(await call(u.memberA.db), "forbidden");
+      ltRefused(await call(u.ownerB.db), "forbidden");
+      ltRefused(await call(u.ownerB.db, { p_org: B }), "not_found");
+      ltRefused(await call(owner, { p_percent: 100.01 }), "invalid_input");
+      terms.push(ltOk(await call(owner), "add"));
+      ltRefused(await call(owner), "commission_exists");
+      for (const r of [await owner.from("dispatcher_commission_terms").update({ percent: 1 }).eq("id", terms[0]), await owner.from("dispatcher_commission_terms").delete().eq("id", terms[0])]) {
+        if (r.error?.code !== "42501") throw new Error(`write: ${r.error?.code ?? "success"}`);
+      }
+      const b = loadMust(await u.ownerB.db.from("dispatcher_commission_terms").select("id").eq("id", terms[0]), "B");
+      if (b.length) throw new Error("room B sees the terms");
+      await set(delivered, { dispatcher_member_id: m });
+    });
+
+    await check("estimated profit needs reports view and payroll view; another room's load gives no row", async () => {
+      const call = (db, ids = [delivered], org = A) => db.rpc("load_profit", { p_org: org, p_load_ids: ids });
+      const rows = ltOk(await call(owner), "profit");
+      repSame(rows[0], { load_id: delivered, revenue_cents: 300050, lumper_cents: 5000, commission_cents: 15003 }, "row");
+      await setMemberAAccess(ctx, { reports: "view" });
+      ltRefused(await call(u.memberA.db), "forbidden");
+      ltRefused(await repCall(u.memberA.db, "report_dispatcher_money", A, "2033-05-10", "2033-05-10"), "forbidden");
+      await setMemberAAccess(ctx, { payroll: "view" });
+      ltRefused(await call(u.memberA.db), "forbidden");
+      ltRefused(await repCall(u.memberA.db, "report_dispatcher_money", A, "2033-05-10", "2033-05-10"), "forbidden");
+      await setMemberAAccess(ctx, { reports: "view", payroll: "view" });
+      ltOk(await call(u.memberA.db), "both rights");
+      const money = ltOk(await repCall(u.memberA.db, "report_dispatcher_money", A, "2033-05-10", "2033-05-10"), "money");
+      repSame(money[0], { commission_cents: 15003 }, "money");
+      ltRefused(await call(u.ownerB.db), "forbidden");
+      // Room B has no payroll module, so a platform admin (who may read both rooms) checks the room filter.
+      ltRefused(await call(u.ownerB.db, [delivered], B), "forbidden");
+      equalsQa(await call(u.platform.db, [delivered], B), []);
+      ctx.expect.denied(await call(anon));
+      ltRefused(await call(owner, Array.from({ length: 201 }, () => randomUUID())), "too_many");
+      ctx.expect.denied(await owner.rpc("load_profit_rows", { p_org: A, p_load_ids: [delivered] }));
+    });
+
+    await check("imported history has no commission and no estimated profit in the report", async () => {
+      const id = randomUUID();
+      loadMust(await svc.from("import_runs").insert({ id, organization_id: A, section: "loads", status: "applying", apply_started_at: new Date().toISOString(), file_name: "qa-profit.csv", file_path: `${A}/${id}/qa-profit.csv`, file_kind: "csv", file_size_bytes: 1, created_by_name: "QA" }).select("id"), "run");
+      await set(delivered, { imported_at: new Date().toISOString(), import_run_id: id });
+      try {
+        equalsQa(await repCall(owner, "report_dispatcher_money", A, "2033-05-10", "2033-05-10"), []);
+      } finally {
+        await set(delivered, { imported_at: null, import_run_id: null });
+        await svc.from("import_runs").delete().eq("id", id);
+      }
+    });
+
+    await check("the trend takes months and years", async () => {
+      for (const [p_bucket, bucket_start] of [["month", "2033-05-01"], ["year", "2033-01-01"]]) {
+        equalsQa(await repCall(owner, "report_trend", A, "2033-05-10", "2033-05-10", { p_bucket }), [{ bucket_start, loads: 1, revenue_cents: 300050 }]);
+      }
+    });
+  } finally {
+    await svc.from("loads").update({ dispatcher_member_id: null }).in("id", loads);
+    await svc.from("dispatcher_commission_terms").delete().eq("organization_id", A);
+    await svc.from("load_pending_charges").delete().eq("organization_id", A);
+    await setMemberAAccess(ctx, {});
+    await ltSetViewerAccess(ctx, access);
+  }
+}
+// ── end Charges, profit and reports ──

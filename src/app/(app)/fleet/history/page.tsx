@@ -8,7 +8,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import { historyFiltersFor, historyListFor } from "@/lib/fleet/board";
-import { loadTablePrefs } from "@/lib/grid/prefs";
+import { loadTablePrefs, loadTableSettings } from "@/lib/grid/prefs";
 import { parseGridState } from "@/lib/grid/url-state";
 import { exportHref, gridSchemaFor, planList } from "@/lib/masterdata/list";
 import { runList } from "@/lib/masterdata/run-list";
@@ -26,8 +26,9 @@ export default async function FleetHistoryPage({ searchParams }: { searchParams:
   const filters = historyFiltersFor(rights);
   const schema = gridSchemaFor(spec, filters);
   const state = parseGridState(params, schema);
+  const settings = await loadTableSettings("fleet-history");
   const [{ rows, total, page }, prefs] = await Promise.all([
-    runList<FleetAssignmentHistoryRow>(session.organization.id, planList(spec, state, { tz: session.timezone }), { page: state.page }),
+    runList<FleetAssignmentHistoryRow>(session.organization.id, planList(spec, state, { tz: session.timezone }), { page: state.page, size: settings.pageSize }),
     loadTablePrefs("fleet-history"),
   ]);
   return (
@@ -52,6 +53,7 @@ export default async function FleetHistoryPage({ searchParams }: { searchParams:
           total={total}
           filters={filters}
           prefs={prefs}
+          pageSize={settings.pageSize}
           empty={<EmptyState title="No assignments yet" body="Assignments appear here once a driver is given a truck or trailer." />}
           exportHref={exportHref("/fleet/history", schema, state)}
           rowHref={(r) => (r.truck_id ? `/trucks?id=${r.truck_id}` : `/trailers?id=${r.trailer_id}`)}

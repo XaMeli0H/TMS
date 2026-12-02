@@ -11,6 +11,9 @@ import type { LoadDocumentKind, LoadDocumentReviewStatus } from "@/types/databas
 export const INVOICE_PAPERS = ["rate_confirmation", "bol", "pod"] as const satisfies readonly LoadDocumentKind[];
 export type InvoicePaper = (typeof INVOICE_PAPERS)[number];
 
+/** A TONU invoice (a cancelled load, 0047) needs only the rate confirmation. */
+export const TONU_PAPERS: readonly InvoicePaper[] = ["rate_confirmation"];
+
 /** The words of each paper in a sentence. */
 export const PAPER_WORDS: Record<InvoicePaper, string> = {
   rate_confirmation: "rate confirmation",
@@ -23,9 +26,9 @@ export function paperMissingCode(p: InvoicePaper): `${InvoicePaper}_missing` {
   return `${p}_missing`;
 }
 
-/** The papers missing from a load's documents, in INVOICE_PAPERS order (the database's rule). */
-export function papersMissing(docs: readonly { kind: string; review_status: LoadDocumentReviewStatus; archived_at: string | null }[]): InvoicePaper[] {
-  return INVOICE_PAPERS.filter((k) => !docs.some((d) => d.kind === k && d.archived_at === null && (d.review_status === "accepted" || d.review_status === "pending")));
+/** The papers of `papers` missing from a load's documents, in INVOICE_PAPERS order (the database's rule). */
+export function papersMissing(docs: readonly { kind: string; review_status: LoadDocumentReviewStatus; archived_at: string | null }[], papers: readonly InvoicePaper[] = INVOICE_PAPERS): InvoicePaper[] {
+  return papers.filter((k) => !docs.some((d) => d.kind === k && d.archived_at === null && (d.review_status === "accepted" || d.review_status === "pending")));
 }
 
 /** accounting_ready_list.documents_missing read defensively: the known papers, in their order; [] for anything else. */

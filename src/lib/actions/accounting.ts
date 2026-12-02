@@ -6,6 +6,7 @@ import { assertModule } from "@/lib/auth/guards";
 import { recordAuditEvent } from "@/lib/audit/log";
 import { isCalendarDate } from "@/lib/accounting/dates";
 import { accountingErrorCode, accountingErrorField } from "@/lib/accounting/db-errors";
+import { MAX_FACTOR_NAME } from "@/lib/accounting/factor";
 import { isPaymentMethod, MAX_PAYMENT_REFERENCE, MAX_VOID_REASON } from "@/lib/accounting/model";
 import { parseQboItemNames, QBO_LINE_KINDS, QBO_MAX_INVOICES_PER_FILE } from "@/lib/accounting/qbo";
 import { parseAccountingSettings, type AccountingSettingsInput } from "@/lib/accounting/settings";
@@ -61,7 +62,7 @@ function dbFailure(error: DbError, values: Record<string, string>, what: string,
 }
 
 /** The audit row of an invoice change that has already happened; on failure the change stands and the answer is audit_failed. */
-async function audited(organizationId: string, invoiceId: string, action: "create" | "mark_paid" | "void", payload: Record<string, unknown>): Promise<string | null> {
+async function audited(organizationId: string, invoiceId: string, action: "create" | "mark_paid" | "void" | "factor" | "unfactor", payload: Record<string, unknown>): Promise<string | null> {
   try {
     await recordAuditEvent({ organizationId, entityType: ENTITY, entityId: invoiceId, action, payload });
     return null;
@@ -220,11 +221,87 @@ export async function voidInvoice(_prev: AccountingFormState, form: FormData): P
   return failed ? { error: failed, values } : {};
 }
 
-const SETTINGS_FIELDS = ["carrier_details", "remit_to", "invoice_footer", "default_payment_terms_days"] as const;
+/**
+ * Mark factored (fields `id`, `updated_at` of its load, `factored_on`,
+ * `factor_name`, `fee` and `advance` in dollars). Only an issued invoice; it
+ * stays issued (0047).
+ */
+export async function factorInvoice(_prev: AccountingFormState, form: FormData): Promise<AccountingFormState> {
+  const s = await assertModule("accounting", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed" };
+  const values = formValues(form);
+  const t = target(form, "id");
+  if (!t) return { error: "invalid_input", values };
+  const on = text(form, "factored_on");
+  const name = text(form, "factor_name");
+  const fee = parseDollarsToCents(text(form, "fee"));
+  const advance = parseDollarsToCents(text(form, "advance"));
+  const fieldErrors: Record<string, string> = {};
+  if (!isCalendarDate(on)) fieldErrors.factored_on = on === "" ? "required" : "invalid_date";
+  if (name === "") fieldErrors.factor_name = "required";
+  else if (name.length > MAX_FACTOR_NAME) fieldErrors.factor_name = "too_long";
+  if (fee === null || fee < 0) fieldErrors.fee = "invalid_money";
+  if (advance === null || advance < 0) fieldErrors.advance = "invalid_money";
+  if (Object.keys(fieldErrors).length > 0) return { fieldErrors, values };
+  const organizationId = s.organization.id;
+
+  const head = await invoiceHead(organizationId, t.id);
+  if (head === "failed") return { error: "save_failed", values };
+  if (!head) return { error: "not_found", values };
+
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("invoice_factor", {
+    p_org: organizationId,
+    p_invoice_id: t.id,
+    p_expected_updated_at: t.updatedAt,
+    p_on: on,
+    p_name: name,
+    p_fee_cents: fee,
+    p_advance_cents: advance,
+  });
+  if (error) return dbFailure(error, values, "factor", { factored_date_invalid: "factored_on", factor_amounts_invalid: "fee" });
+  const failed = await audited(organizationId, t.id, "factor", {
+    load_id: head.load_id,
+    invoice_number: head.invoice_number,
+    factored_on: on,
+    factor_name: name,
+    factor_fee_cents: fee,
+    factor_advance_cents: advance,
+  });
+  revalidate();
+  return failed ? { error: failed, values } : {};
+}
+
+/** Remove the Factored mark (fields `id`, `updated_at` of its load, `reason`); until the invoice is paid. */
+export async function unfactorInvoice(_prev: AccountingFormState, form: FormData): Promise<AccountingFormState> {
+  const s = await assertModule("accounting", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed" };
+  const values = formValues(form);
+  const t = target(form, "id");
+  if (!t) return { error: "invalid_input", values };
+  const reason = text(form, "reason");
+  if (reason === "") return { fieldErrors: { reason: "reason_required" }, values };
+  if (reason.length > MAX_VOID_REASON) return { fieldErrors: { reason: "reason_too_long" }, values };
+  const organizationId = s.organization.id;
+
+  const head = await invoiceHead(organizationId, t.id);
+  if (head === "failed") return { error: "save_failed", values };
+  if (!head) return { error: "not_found", values };
+
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("invoice_unfactor", { p_org: organizationId, p_invoice_id: t.id, p_expected_updated_at: t.updatedAt, p_reason: reason });
+  if (error) return dbFailure(error, values, "unfactor", { reason_required: "reason", reason_too_long: "reason" });
+  const failed = await audited(organizationId, t.id, "unfactor", { load_id: head.load_id, invoice_number: head.invoice_number, reason });
+  revalidate();
+  return failed ? { error: failed, values } : {};
+}
+
+const SETTINGS_FIELDS = ["carrier_details", "remit_to", "invoice_footer", "default_payment_terms_days", "factor_name", "factor_fee_percent"] as const;
 
 /**
  * Save the room's accounting settings (fields `carrier_details`, `remit_to`,
- * `invoice_footer`, `default_payment_terms_days`, and `updated_at` of the
+ * `invoice_footer`, `default_payment_terms_days`, `factor_name`,
+ * `factor_fee_percent`, and `updated_at` of the
  * stored row: empty when the form was opened before there was one). A room
  * admin (admin:edit). Someone else's save in between is stale_record.
  */
@@ -242,7 +319,7 @@ export async function saveAccountingSettings(_prev: FormState, form: FormData): 
   const supabase = await createClient();
   const { data: stored, error: readError } = await supabase
     .from("accounting_settings")
-    .select("id, updated_at, carrier_details, remit_to, invoice_footer, default_payment_terms_days")
+    .select("id, updated_at, carrier_details, remit_to, invoice_footer, default_payment_terms_days, factor_name, factor_fee_percent")
     .eq("organization_id", organizationId)
     .maybeSingle();
   if (readError) {

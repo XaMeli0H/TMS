@@ -13,7 +13,11 @@ export async function GET(request: Request) {
   const session = await requireModule("accounting", "view");
   const state = parseAccountingState(Object.fromEntries(new URL(request.url).searchParams));
   if (state.tab === "ready") return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
-  const rows = await getInvoicesForExport(session.organization.id, state.tab, state.qbo === "new" ? { q: state.q, notExported: true } : { q: state.q });
+  const rows = await getInvoicesForExport(session.organization.id, state.tab, {
+    q: state.q,
+    ...(state.qbo === "new" ? { notExported: true } : {}),
+    ...(state.factored ? { factored: state.factored } : {}),
+  });
   return new Response(invoicesCsv(rows), {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",

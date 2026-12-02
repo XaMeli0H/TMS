@@ -9,8 +9,8 @@ describe("load URLs", () => {
   });
 
   it("every dialog key is removed after an action; other keys stay", () => {
-    expect(LOAD_DIALOG_PARAMS).toEqual(["new", "edit", "status", "cancel", "assign", "assign_driver"]);
-    expect(afterActionHref("/loads?new=1&edit=Z&status=1&cancel=1&assign=1&assign_driver=D&sort=-pickup&f.status=booked", "Y")).toBe("/loads?sort=-pickup&f.status=booked&id=Y");
+    expect(LOAD_DIALOG_PARAMS).toEqual(["new", "copy", "edit", "status", "cancel", "assign", "assign_driver", "actual"]);
+    expect(afterActionHref("/loads?new=1&copy=C&edit=Z&status=1&cancel=1&assign=1&assign_driver=D&sort=-pickup&f.status=booked", "Y")).toBe("/loads?sort=-pickup&f.status=booked&id=Y");
     expect(afterActionHref(undefined, "Y")).toBe("/loads?id=Y");
     expect(afterActionHref(42, "Y")).toBe("/loads?id=Y");
   });

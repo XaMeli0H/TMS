@@ -117,3 +117,16 @@ describe("TrailerForm: Home yard (0041)", () => {
     expect(document.querySelector('[name="home_place_id"]')).toBeNull();
   });
 });
+
+describe("TrailerForm: hidden built-in names (0045)", () => {
+  it("keeps a unit's hidden type, marked, and leaves it out for other units", () => {
+    const layout = [{ entry: "reefer", position: 10, hidden: true }];
+    const own = { trailerTypes: [], ownership: [], trailerTypeLayout: layout };
+    const { unmount } = render(<TrailerForm row={{ ...trailer({ home_place_id: null, home_place: null }), equipment_type: "reefer" }} closeHref="/trailers" maxYear={2027} own={own} />);
+    const select = screen.getByRole("option", { name: "Reefer (hidden)" }).closest("select") as HTMLSelectElement;
+    expect(select.value).toBe("reefer");
+    unmount();
+    render(<TrailerForm row={null} closeHref="/trailers" maxYear={2027} own={own} />);
+    expect(screen.queryByRole("option", { name: /Reefer/ })).toBeNull();
+  });
+});

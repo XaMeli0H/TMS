@@ -1,6 +1,6 @@
 import "server-only";
 import { ActionError } from "@/lib/actions/action-error";
-import { PAGE_SIZE } from "@/lib/grid/query";
+import { PAGE_SIZE, rowsPerPage, type PageSize } from "@/lib/grid/query";
 import type { FilterDef, GridState } from "@/lib/grid/types";
 import { searchOr } from "@/lib/grid/search";
 import { EXPORT_CAP } from "@/lib/masterdata/run-list";
@@ -75,7 +75,7 @@ const tabOf = (state: GridState): ExpirationTab => (isExpirationTab(state.tab) ?
  * past the end shows the last one), or (export) every row, refused with
  * too_many_rows above EXPORT_CAP. `today` is todayIn(room zone).
  */
-export async function listExpirations(organizationId: string, state: GridState, today: string, range: { page: number } | "all"): Promise<{ rows: ExpirationRow[]; total: number; page: number }> {
+export async function listExpirations(organizationId: string, state: GridState, today: string, range: { page: number; size?: PageSize } | "all"): Promise<{ rows: ExpirationRow[]; total: number; page: number }> {
   const tab = tabOf(state);
   const supabase = await createClient();
   const count = () => expirationsQuery(supabase, organizationId, tab, state, today, { columns: "id", head: true });
@@ -87,7 +87,8 @@ export async function listExpirations(organizationId: string, state: GridState, 
     const rows = await readAll<unknown>((from, to) => ordered(rowsQuery(), state).range(from, to));
     return { rows: rows as ExpirationRow[], total: rows.length, page: 1 };
   }
-  const r = await readPage(range.page, PAGE_SIZE, (from, to) => ordered(rowsQuery(), state).range(from, to));
+  const size = range.size ?? PAGE_SIZE;
+  const r = await readPage(size === "all" ? 1 : range.page, rowsPerPage(size), (from, to) => ordered(rowsQuery(), state).range(from, to));
   if (r.error) fail("expirations read", r.error);
   return { rows: r.rows as ExpirationRow[], total: r.total, page: r.page };
 }

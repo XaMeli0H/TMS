@@ -9,5 +9,7 @@ import type { FleetBoardRow } from "@/types/database";
 export async function GET(request: Request) {
   const session = await requireModule("trucks", "view");
   const columns = fleetColumns({ drivers: hasModuleAccess(session, "drivers"), trailers: hasModuleAccess(session, "trailers") });
-  return csvExportResponse<FleetBoardRow>({ module: "trucks", spec: FLEET_BOARD_LIST, filters: [], tableKey: "fleet", columns, filename: "fleet", request });
+  // The trailers tab is not a board query (the page shows the loose trailers); a link with it exports the board's all tab.
+  const spec = { ...FLEET_BOARD_LIST, tabs: { ...FLEET_BOARD_LIST.tabs, trailers: FLEET_BOARD_LIST.tabs.all } };
+  return csvExportResponse<FleetBoardRow>({ module: "trucks", spec, filters: [], tableKey: "fleet", columns, filename: "fleet", request });
 }

@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import type { ComboOption } from "@/components/ui/combobox";
 import type { OrgSessionContext } from "@/lib/auth/session";
 import { hasModuleAccess } from "@/lib/auth/module-access";
-import { accountingSwitchedOff, cardOffers, machineLoad, statusLabel, stepZone, zoneLabel, type CardRights } from "@/lib/loads/card";
+import { accountingSwitchedOff, actualMilesEditable, cardOffers, machineLoad, statusLabel, stepZone, zoneLabel, type CardRights } from "@/lib/loads/card";
 import { activeFirst, driverOption, unitOption } from "@/lib/loads/pickers";
 import { getLoadDetail, getLoadFormOptions } from "@/lib/loads/queries";
 import { stepReference } from "@/lib/loads/status-machine";
@@ -13,6 +13,7 @@ import { ASSIGN_DRIVER_PARAM, dialogParamsToDrop, LOAD_DIALOG_PARAMS, loadHref }
 import { isUuid } from "@/lib/shell/choices";
 import { withParams } from "@/lib/shell/params";
 import { crewFromTruck } from "@/lib/dispatchers/defaults";
+import { ActualMilesDialog } from "./actual-miles-dialog";
 import { AssignDialog } from "./assign-dialog";
 import { CancelDialog } from "./cancel-dialog";
 import { DialogNotice } from "./dialog-notice";
@@ -24,7 +25,7 @@ type SearchParams = Record<string, string | string[] | undefined>;
 const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 
 /** The card dialogs, in the order one wins when the URL names several. */
-const CARD_DIALOGS = ["status", "cancel", "assign"] as const;
+const CARD_DIALOGS = ["status", "cancel", "assign", "actual"] as const;
 type CardDialog = (typeof CARD_DIALOGS)[number];
 
 /** `href` (a path with a query, every dialog closed) with one more parameter. */
@@ -140,6 +141,11 @@ export async function LoadDialogs(p: { session: OrgSessionContext; pathname: str
     const refused = cardDialogRefusal("cancel", l, offers);
     if (refused) return <DialogNotice title={`Cancel load ${l.load_number}`} text={refused} closeHref={closeHref} />;
     return <CancelDialog key={l.id} loadId={l.id} loadNumber={l.load_number} updatedAt={l.updated_at} closeHref={closeHref} returnTo={returnTo} />;
+  }
+  if (which === "actual") {
+    // 0044: the typed actual miles; never on imported history or a cancelled load (guard_load_row refuses those).
+    if (!actualMilesEditable(l)) return null;
+    return <ActualMilesDialog key={l.id} loadId={l.id} loadNumber={l.load_number} updatedAt={l.updated_at} loaded={l.actual_loaded_mi ?? null} empty={l.actual_empty_mi ?? null} closeHref={closeHref} returnTo={returnTo} />;
   }
   const refused = cardDialogRefusal("assign", l, offers);
   if (refused) return <DialogNotice title={`Crew of load ${l.load_number}`} text={refused} closeHref={closeHref} />;

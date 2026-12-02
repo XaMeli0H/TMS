@@ -131,7 +131,10 @@ describe("navFor", () => {
     expect(navFor(session(), CATALOGUE).some((g) => g.key === "platform")).toBe(false);
     const admin = navFor(session({ isPlatformAdmin: true }), CATALOGUE);
     const platform = admin.find((g) => g.key === "platform");
-    expect(platform?.items).toEqual([expect.objectContaining({ key: "platform", href: "/platform/rooms" })]);
+    expect(platform?.items).toEqual([
+      expect.objectContaining({ key: "platform", href: "/platform/rooms" }),
+      expect.objectContaining({ key: "platform-settings", label: "Platform settings", href: "/platform/settings" }),
+    ]);
   });
 
   it("always shows Settings", () => {

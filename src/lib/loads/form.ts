@@ -147,6 +147,7 @@ export function parseLoadForm(
       place_id: placeId ?? "",
       appointment_start: "value" in start ? (start.value ?? "") : "",
       appointment_end: "value" in end ? end.value : null,
+      fcfs: raw(input, `${k}.fcfs`) === "1",
       reference: (v[`${k}.reference`] as string | null | undefined) ?? null,
       notes: (v[`${k}.notes`] as string | null | undefined) ?? null,
     });

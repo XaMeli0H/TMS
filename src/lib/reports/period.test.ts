@@ -55,6 +55,42 @@ describe("presets", () => {
   });
 });
 
+describe("years (0047)", () => {
+  it("this year: Jan 1 to today, against the same days a year back, cut at Feb 28", () => {
+    expect(presetPeriod("this_year", "2026-11-18")).toEqual({ key: "this_year", from: "2026-01-01", to: "2026-11-18", previous: { from: "2025-01-01", to: "2025-11-18" } });
+    expect(presetPeriod("this_year", "2028-02-29").previous).toEqual({ from: "2027-01-01", to: "2027-02-28" });
+  });
+
+  it("last year: the whole year, against the year before; a leap year fits the longest range", () => {
+    expect(presetPeriod("last_year", "2029-03-02")).toEqual({ key: "last_year", from: "2028-01-01", to: "2028-12-31", previous: { from: "2027-01-01", to: "2027-12-31" } });
+    expect(dayCount(presetPeriod("last_year", "2029-03-02"))).toBe(366);
+  });
+});
+
+describe("month and year buckets (0047)", () => {
+  it("fills every month, from the first of the first one, across a year", () => {
+    const pts = trendBuckets({ from: "2026-11-18", to: "2027-01-02" }, "month", [{ bucket_start: "2026-12-01", loads: 2, revenue_cents: 500 }]);
+    expect(pts).toEqual([
+      { start: "2026-11-01", loads: 0, revenueCents: 0 },
+      { start: "2026-12-01", loads: 2, revenueCents: 500 },
+      { start: "2027-01-01", loads: 0, revenueCents: 0 },
+    ]);
+  });
+
+  it("fills every year", () => {
+    expect(trendBuckets({ from: "2026-11-18", to: "2027-01-02" }, "year", [{ bucket_start: "2027-01-01", loads: 1, revenue_cents: 9 }]).map((p) => [p.start, p.loads])).toEqual([
+      ["2026-01-01", 0],
+      ["2027-01-01", 1],
+    ]);
+  });
+
+  it("labels a month and a year by name", () => {
+    expect(bucketLabel("2026-12-01", "month")).toBe("Dec 2026");
+    expect(bucketLabel("2026-01-01", "year")).toBe("2026");
+    expect(bucketLabel("2026-11-09", "week")).toBe("Nov 9");
+  });
+});
+
 describe("custom ranges", () => {
   it("reads a reversed range the right way round and compares with the days just before", () => {
     expect(customPeriod("2026-11-10", "2026-11-01")).toEqual({ key: "custom", from: "2026-11-01", to: "2026-11-10", previous: { from: "2026-10-22", to: "2026-10-31" }, clipped: false });

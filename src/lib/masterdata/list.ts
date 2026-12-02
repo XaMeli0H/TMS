@@ -3,7 +3,7 @@
 // plain description of the query that run-list.ts executes. Pure.
 import type { StatusTone } from "@/components/ui/status-dot";
 import { zonedTimeToUtc } from "@/lib/format/datetime";
-import { lastPage } from "@/lib/grid/query";
+import { PAGE_SIZE, lastPage, type PageSize } from "@/lib/grid/query";
 import { likeContains, quotePostgrest, sanitizeSearch, searchOr } from "@/lib/grid/search";
 import { isUuid } from "@/lib/shell/choices";
 import { filterSchemas, gridHref } from "@/lib/grid/url-state";
@@ -42,14 +42,21 @@ export interface ListSpec {
   sort: Record<string, string>;
   defaultSort: { key: string; dir: "asc" | "desc" };
   /**
+   * Sort keys whose column holds NULLs that belong at the end in either direction
+   * (the board's position); `thenBy` is the column that orders the rows within the
+   * NULLs and the ties (the id follows as the last tie-breaker).
+   */
+  nullsLast?: Record<string, { thenBy: string }>;
+  /**
    * Filter key → column. An enum filter's values come from the screen's
    * FilterDef[]; a date filter (FilterDef type "date") becomes a half-open
    * range of instants covering whole days in the room's zone (planList's `tz`).
    * `optionColumn` (0032, fleet lists): the filter's uuid values are the
    * room's own names, kept in that column; the other values are presets of
    * `column`. Both kinds picked together match either.
+   * `positive` (0047): any value picked keeps the rows whose whole-number column is above 0.
    */
-  filters: Record<string, { column: string; optionColumn?: string }>;
+  filters: Record<string, { column: string; optionColumn?: string; positive?: true }>;
 }
 
 export interface ListPlan {
@@ -64,13 +71,15 @@ export interface ListPlan {
   anyOf: string[];
   /** Date filters: `column >= gte` and `column < lt` (either side may be absent); [] when none. */
   range: [string, { gte?: string; lt?: string }][];
-  order: { column: string; ascending: boolean }[];
+  order: { column: string; ascending: boolean; nullsLast?: true }[];
 }
 
 /** What cells that depend on the room's calendar need: today ("YYYY-MM-DD") and the zone, both of the active room. */
 export interface ListContext {
   today: string;
   tz: string;
+  /** The viewer may edit the module: status cells become menus. Absent (the export) means no. */
+  canEdit?: boolean;
 }
 
 /** A column list, or a factory for lists whose cells depend on the room's date (expiry tones). */
@@ -138,7 +147,8 @@ export function planList(spec: ListSpec, state: GridState, opts: { tz?: string }
   const anyOf: string[] = [];
   for (const [key, f] of Object.entries(spec.filters)) {
     const values = Object.hasOwn(state.filters.enums, key) ? state.filters.enums[key] : undefined;
-    if (values?.length && f.optionColumn) {
+    if (values?.length && f.positive) range.push([f.column, { gte: "1" }]);
+    else if (values?.length && f.optionColumn) {
       // Listed values only (parseGridState): presets and option uuids, safe inside the expression.
       const ids = values.filter((v) => isUuid(v));
       const presets = values.filter((v) => !isUuid(v));
@@ -156,7 +166,9 @@ export function planList(spec: ListSpec, state: GridState, opts: { tz?: string }
     }
   }
   const sort = state.sort && Object.hasOwn(spec.sort, state.sort.key) ? state.sort : spec.defaultSort;
-  const order = [{ column: spec.sort[sort.key], ascending: sort.dir === "asc" }];
+  const nulls = spec.nullsLast && Object.hasOwn(spec.nullsLast, sort.key) ? spec.nullsLast[sort.key] : undefined;
+  const order: ListPlan["order"] = [{ column: spec.sort[sort.key], ascending: sort.dir === "asc", ...(nulls ? { nullsLast: true as const } : {}) }];
+  if (nulls) order.push({ column: nulls.thenBy, ascending: sort.dir === "asc" });
   if (order[0].column !== "id") order.push({ column: "id", ascending: true });
   return {
     source: spec.source,
@@ -182,8 +194,8 @@ function searchWithAlso(spec: ListSpec, q: string): string | null {
 }
 
 /** The page to show for `requested` when the list has `total` rows: a page past the end becomes the last page (page 1 when empty). */
-export function clampPage(requested: number, total: number): number {
-  return Math.min(Math.max(1, requested), lastPage(total));
+export function clampPage(requested: number, total: number, size: PageSize = PAGE_SIZE): number {
+  return Math.min(Math.max(1, requested), lastPage(total, size));
 }
 
 /** The CSV export of what the grid shows: same tab, filters, search and sort; all pages. */

@@ -34,6 +34,13 @@ describe("load model", () => {
       ["detention", "Detention"],
       ["lumper", "Lumper"],
       ["storage", "Storage"],
+      ["layover", "Layover"],
+      ["tonu", "TONU"],
+      ["extra_stop", "Extra stop"],
+      ["extra_mileage", "Extra mileage"],
+      ["tarping", "Tarping"],
+      ["driver_assist", "Driver assist"],
+      ["permit", "Permit"],
       ["misc", "Misc"],
     ]);
     expect([MAX_STOPS, MAX_CHARGES]).toEqual([20, 20]);

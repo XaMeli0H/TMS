@@ -99,9 +99,21 @@ describe("feedLines", () => {
     expect(feedLines({ action: "equipment_released", payload: { asset_type: "trailer", unit_number: "5301" } })).toEqual(["Released trailer 5301"]);
   });
 
+  it("actual miles (0044): the typed values, or back to the odometer", () => {
+    expect(feedLines({ action: "actual_miles", payload: { actual_loaded_mi: 1262.4, actual_empty_mi: null, actual_mi_manual: true } })).toEqual(["Set actual miles: loaded 1,262.4 mi, empty —"]);
+    expect(feedLines({ action: "actual_miles", payload: { actual_loaded_mi: null, actual_empty_mi: null, actual_mi_manual: false } })).toEqual(["Returned actual miles to the odometer"]);
+  });
+
+  it("says what happened to a pending charge", () => {
+    const payload = { kind: "tonu", amount_cents: 15000 };
+    expect(feedLines({ action: "pending_add", payload })).toEqual(["Added pending charge: TONU $150.00"]);
+    expect(feedLines({ action: "pending_approve", payload })).toEqual(["Approved pending charge: TONU $150.00"]);
+    expect(feedLines({ action: "pending_reject", payload: {} })).toEqual(["Rejected pending charge"]);
+  });
+
   it("never prints a bare verb or a raw name for any action the app records", () => {
     const actions = ["create", "update", "archive", "restore", "advance", "step_back", "cancel", "billing_status", "assign", "equipment_assigned", "equipment_released",
-      "member.invited", "member.joined", "member.updated", "member.activated", "member.deactivated", "member.link_issued", "member.link_shown", "organization.updated", "test", "sync", "close", "reopen"];
+      "member.invited", "member.joined", "member.updated", "member.activated", "member.deactivated", "member.link_issued", "member.link_shown", "organization.updated", "test", "sync", "close", "reopen", "actual_miles", "pending_add", "pending_approve", "pending_reject"];
     for (const action of actions) {
       for (const l of feedLines({ action, payload: {} }, LOAD_AUDIT_FIELDS)) {
         expect(l, action).not.toMatch(BARE);

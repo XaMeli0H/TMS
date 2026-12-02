@@ -27,6 +27,7 @@ function stop(seq: number, city: string, state: string, p: { lat: number; lng: n
     departed_at: null,
     reference: null,
     notes: null,
+    fcfs: false,
     created_at: at(-9000),
     updated_at: at(-9000),
     place_name: `${city} yard`,

@@ -59,8 +59,8 @@ describe("parseLoadForm (the window is read in the place's zone, not the room's)
         empty_mi: null,
         notes: null,
         stops: [
-          { id: STOP_ID, stop_type: "pickup", place_id: GRV_ID, appointment_start: "2026-11-16T12:00:00.000Z", appointment_end: null, reference: null, notes: null },
-          { id: null, stop_type: "delivery", place_id: PDX_ID, appointment_start: "2026-11-18T15:00:00.000Z", appointment_end: "2026-11-18T22:00:00.000Z", reference: null, notes: null },
+          { id: STOP_ID, stop_type: "pickup", place_id: GRV_ID, appointment_start: "2026-11-16T12:00:00.000Z", appointment_end: null, fcfs: false, reference: null, notes: null },
+          { id: null, stop_type: "delivery", place_id: PDX_ID, appointment_start: "2026-11-18T15:00:00.000Z", appointment_end: "2026-11-18T22:00:00.000Z", fcfs: false, reference: null, notes: null },
         ],
         charges: [{ id: CHARGE_ID, kind: "linehaul", amount_cents: 650000, description: null }],
       },

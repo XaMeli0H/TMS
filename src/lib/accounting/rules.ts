@@ -17,16 +17,23 @@ export type CreateRefusal = "not_delivered" | "not_ready_to_bill" | "invoice_exi
  * zero (no_charges); then the first paper the load lacks (company rules,
  * 2026-11-16: `papers_missing` as papersMissing gives it, in INVOICE_PAPERS
  * order): rate_confirmation_missing, bol_missing, pod_missing.
+ *
+ * A cancelled load that was not imported may be billed for its TONU (0047):
+ * billing not_ready, the date from the day of the cancellation; the caller
+ * gives `charge_count` and `total_cents` of the TONU lines alone and
+ * `papers_missing` by TONU_PAPERS.
  */
 export function createInvoiceProblem(
-  l: { status: LoadStatus; billing_status: BillingStatus; has_live_invoice: boolean; delivered_on: string | null; charge_count: number; total_cents: number; papers_missing: readonly InvoicePaper[] },
+  l: { status: LoadStatus; billing_status: BillingStatus; has_live_invoice: boolean; delivered_on: string | null; cancelled_on?: string | null; imported?: boolean; charge_count: number; total_cents: number; papers_missing: readonly InvoicePaper[] },
   issuedOn: string,
   today: string,
 ): CreateRefusal | null {
-  if (l.status !== "delivered") return "not_delivered";
-  if (l.billing_status !== "ready_to_bill") return "not_ready_to_bill";
+  const tonu = l.status === "cancelled" && l.imported !== true;
+  if (l.status !== "delivered" && !tonu) return "not_delivered";
+  const from = tonu ? (l.cancelled_on ?? null) : l.delivered_on;
+  if (l.billing_status !== (tonu ? "not_ready" : "ready_to_bill")) return "not_ready_to_bill";
   if (l.has_live_invoice) return "invoice_exists";
-  if (!isCalendarDate(issuedOn) || daysBetween(today, issuedOn) > 0 || (l.delivered_on !== null && daysBetween(l.delivered_on, issuedOn) < 0)) return "issue_date_invalid";
+  if (!isCalendarDate(issuedOn) || daysBetween(today, issuedOn) > 0 || (from !== null && daysBetween(from, issuedOn) < 0)) return "issue_date_invalid";
   if (l.charge_count === 0 || l.total_cents <= 0) return "no_charges";
   if (l.papers_missing.length > 0) return paperMissingCode(l.papers_missing[0]);
   return null;
@@ -51,19 +58,21 @@ export function markPaidProblem(inv: { status: InvoiceStatus; issued_on: string;
   return null;
 }
 
-export type VoidRefusal = "invoice_not_issued" | "reason_required" | "reason_too_long";
+export type VoidRefusal = "invoice_not_issued" | "invoice_factored" | "reason_required" | "reason_too_long";
 
-/** Why invoice_void would refuse, or null: an issued invoice only (a paid one stays), with a non-blank reason of at most 500 characters. */
-export function voidProblem(inv: { status: InvoiceStatus }, reason: string | null): VoidRefusal | null {
+/** Why invoice_void would refuse, or null: an issued invoice only (a paid one stays), not while it is marked Factored, with a non-blank reason of at most 500 characters. */
+export function voidProblem(inv: { status: InvoiceStatus; factored_on?: string | null }, reason: string | null): VoidRefusal | null {
   if (inv.status !== "issued") return "invoice_not_issued";
+  if (inv.factored_on != null) return "invoice_factored";
   const r = (reason ?? "").trim();
   if (r === "") return "reason_required";
   if (r.length > MAX_VOID_REASON) return "reason_too_long";
   return null;
 }
 
-/** What the screens offer on an invoice: Mark paid and Void only while issued. */
-export function invoiceOffers(inv: { status: InvoiceStatus }, canEdit: boolean): { markPaid: boolean; void: boolean } {
+/** What the screens offer on an invoice while issued: Mark paid; Void and Mark factored until it is factored, then Remove mark. */
+export function invoiceOffers(inv: { status: InvoiceStatus; factored_on?: string | null }, canEdit: boolean): { markPaid: boolean; void: boolean; factor: boolean; unfactor: boolean } {
+  const factored = inv.factored_on != null;
   const open = canEdit && inv.status === "issued";
-  return { markPaid: open, void: open };
+  return { markPaid: open, void: open && !factored, factor: open && !factored, unfactor: open && factored };
 }

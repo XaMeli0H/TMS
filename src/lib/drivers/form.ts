@@ -28,6 +28,11 @@ export const DRIVER_FORM_SCHEMA = {
 /** The driver's dates held to a plausible range (ACC-6): the papers' expiry from 1990 to today + 30 years, the hire day from 1950 to today. */
 export const DRIVER_DATE_RANGES = { cdl_expires_on: "expiry", medical_card_expires_on: "expiry", hired_on: "happened" } as const;
 
+/** A terminated driver needs a termination date: the one rule of a driver's status the form and the row's status menu share (the database holds it too). */
+export function terminationDateMissing(status: string, terminatedOn: string | null | undefined): boolean {
+  return status === "terminated" && (terminatedOn ?? "").trim() === "";
+}
+
 /**
  * Parses the driver form. CDL numbers are kept as printed, upper-cased.
  * A terminated driver needs a termination date (`required`), never before the hire date (`before_hire`).
@@ -49,7 +54,7 @@ export function parseDriverForm(input: FormData | Record<string, string>, today?
   if (!errors.terminated_on) {
     const terminatedOn = raw("terminated_on");
     const hiredOn = raw("hired_on");
-    if (raw("status") === "terminated" && terminatedOn === "") errors.terminated_on = "required";
+    if (terminationDateMissing(raw("status"), terminatedOn)) errors.terminated_on = "required";
     else if (terminatedOn !== "" && hiredOn !== "" && !errors.hired_on && terminatedOn < hiredOn) errors.terminated_on = "before_hire";
   }
   if (Object.keys(errors).length > 0) return { ok: false, fieldErrors: errors };

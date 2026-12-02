@@ -1,8 +1,8 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { RoomScope } from "@/components/shell/room-scope";
 import type { AccountingReadyRow, InvoiceListRow } from "@/types/database";
 
-vi.mock("@/lib/actions/accounting", () => ({ createInvoice: vi.fn(), markInvoicePaid: vi.fn(), voidInvoice: vi.fn(), markInvoicesInQboFile: vi.fn(async () => ({})) }));
+vi.mock("@/lib/actions/accounting", () => ({ createInvoice: vi.fn(), markInvoicePaid: vi.fn(), voidInvoice: vi.fn(), factorInvoice: vi.fn(), unfactorInvoice: vi.fn(), markInvoicesInQboFile: vi.fn(async () => ({})) }));
 
 import { AccountingScreen, totalsText, type AccountingData } from "./accounting-screen";
 
@@ -61,11 +61,11 @@ const invoice = (over: Partial<InvoiceListRow> = {}): InvoiceListRow =>
     ...over,
   }) as InvoiceListRow;
 
-function show(data: AccountingData, opts: { q?: string; edit?: boolean; loads?: boolean; totals?: typeof NO_TOTALS; qbo?: "new" } = {}) {
+function show(data: AccountingData, opts: { q?: string; edit?: boolean; loads?: boolean; totals?: typeof NO_TOTALS; qbo?: "new"; factored?: "yes" | "no" } = {}) {
   return render(
     <RoomScope roomId={ROOM}>
       <AccountingScreen
-        state={{ tab: data.tab, q: opts.q ?? "", page: data.page, qbo: opts.qbo ?? null }}
+        state={{ tab: data.tab, q: opts.q ?? "", page: data.page, qbo: opts.qbo ?? null, factored: opts.factored ?? null }}
         counts={COUNTS}
         totals={opts.totals ?? NO_TOTALS}
         data={data}
@@ -273,5 +273,94 @@ describe("accounting on a phone (docs/mobile.md)", () => {
     expect(issued).not.toHaveAttribute("data-phone-tone");
     expect(issued.closest("td")?.textContent).not.toContain("QuickBooks");
     expect(within(tr.querySelector('td[data-phone="actions"]') as HTMLElement).getByRole("link", { name: "Open INV-2611-00012" })).toBeTruthy();
+  });
+});
+
+describe("factoring", () => {
+  const FACTORED = { factored_on: "2026-11-10", factor_name: "Demo Factor", factor_fee_cents: 6_000, factor_advance_cents: 194_000 };
+
+  it("a factored invoice carries its mark, date, company and fee; no Void, Remove mark instead", () => {
+    show({ tab: "billed", rows: [invoice(FACTORED)], ...page });
+    const row = screen.getAllByRole("row")[1];
+    expect(within(row).getByText("Factored")).toBeInTheDocument();
+    expect(row).toHaveTextContent("Nov 10, 2026 · Demo Factor · fee $60.00");
+    expect(row.querySelector("[data-phone-after]")).toHaveAttribute("data-phone-after", "Factored Nov 10, 2026");
+    expect(within(row).getByRole("button", { name: "Remove mark" })).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Void" })).toBeNull();
+    expect(within(row).queryByRole("button", { name: "Mark factored" })).toBeNull();
+  });
+
+  it("the open form closes when the mark is set and when it is removed", () => {
+    const screenOf = (row: InvoiceListRow) => (
+      <RoomScope roomId={ROOM}>
+        <AccountingScreen
+          state={{ tab: "billed", q: "", page: 1, qbo: null, factored: null }}
+          counts={COUNTS}
+          totals={NO_TOTALS}
+          data={{ tab: "billed", rows: [row], ...page }}
+          can={{ edit: true, loads: true }}
+          today={TODAY}
+          tz={TZ}
+        />
+      </RoomScope>
+    );
+    const { rerender } = render(screenOf(invoice()));
+    fireEvent.click(screen.getByRole("button", { name: "Mark factored" }));
+    expect(screen.getByLabelText("Factoring company")).toBeInTheDocument();
+    rerender(screenOf(invoice(FACTORED)));
+    expect(screen.queryByLabelText("Factoring company")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Remove mark" }));
+    expect(screen.getByLabelText("Reason")).toBeInTheDocument();
+    rerender(screenOf(invoice()));
+    expect(screen.queryByLabelText("Reason")).toBeNull();
+  });
+
+  it("the filter keeps the tab and shows on Billed and Paid only", () => {
+    const { unmount } = show({ tab: "billed", rows: [invoice()], ...page }, { factored: "no" });
+    const nav = screen.getByRole("navigation", { name: "Factoring filter" });
+    expect(within(nav).getAllByRole("link").map((a) => [a.textContent, a.getAttribute("href"), a.getAttribute("aria-current")])).toEqual([
+      ["All", "/accounting?tab=billed", null],
+      ["Factored", "/accounting?tab=billed&factored=yes", null],
+      ["Not factored", "/accounting?tab=billed&factored=no", "page"],
+    ]);
+    unmount();
+    show({ tab: "void", rows: [invoice({ status: "void" })], ...page });
+    expect(screen.queryByRole("navigation", { name: "Factoring filter" })).toBeNull();
+  });
+
+  it("a search keeps the filter; an empty filtered list offers the whole one", () => {
+    const { container } = show({ tab: "paid", rows: [], total: 0, page: 1, pageSize: 50 }, { factored: "yes" });
+    expect(container.querySelector('input[type="hidden"][name="factored"]')).toHaveValue("yes");
+    expect(screen.getByText("No factored invoices")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Show all invoices" })).toHaveAttribute("href", "/accounting?tab=paid");
+  });
+
+  it("the chosen invoices make the factoring file's link", () => {
+    const B = "44444444-4444-4444-8444-444444444444";
+    show({ tab: "billed", rows: [invoice(), invoice({ id: B, invoice_number: "INV-2611-00013" })], ...page, total: 2 });
+    expect(screen.queryByRole("link", { name: /Download for factoring/ })).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Choose INV-2611-00012" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Choose INV-2611-00013" }));
+    expect(screen.getByRole("link", { name: "Download for factoring (2)" })).toHaveAttribute("href", `/accounting/factor-export?ids=22222222-2222-4222-8222-222222222222,${B}`);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Choose INV-2611-00013" }));
+    expect(screen.getByRole("link", { name: "Download for factoring (1)" })).toBeInTheDocument();
+  });
+
+  it("nothing to choose on Void and Ready to bill", () => {
+    const { unmount } = show({ tab: "void", rows: [invoice({ status: "void" })], ...page });
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    unmount();
+    show({ tab: "ready", rows: [ready()], ...page });
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+});
+
+describe("a TONU in Ready to bill", () => {
+  it("is named, dated from the cancellation and needs only the rate confirmation", () => {
+    show({ tab: "ready", rows: [ready({ status: "cancelled", cancelled_at: "2026-11-12T20:00:00Z", delivered_at: null, billing_status: "not_ready", documents_missing: ["rate_confirmation"] })], ...page });
+    const row = screen.getAllByRole("row")[1];
+    expect(within(row).getByText("TONU")).toBeInTheDocument();
+    expect(row).toHaveTextContent("Cancelled Nov 12, 2026");
+    expect(within(screen.getByRole("list", { name: "Documents of 2611-00012" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["No rate confirmation"]);
   });
 });

@@ -4,8 +4,10 @@
 // decimals; no names, no ids. Nothing here ever throws to the caller: any
 // failure (not configured, HTTP error, timeout, odd body, implausible value)
 // is a null for that pair, and the ETA falls back to the straight line.
-// The cache, the per-call cap, the 429 back-off and the daily call budget are
-// in this process's memory (each server instance has its own).
+// The cache and the per-call cap are in this process's memory (each server
+// instance has its own); the access token, the 429 back-off, the daily call
+// budget and the host allow-list are apple-client.ts's, shared with search
+// and directions.
 //
 // Apple facts (developer.apple.com, Apple Maps Server API, checked 2026-11-15):
 //   * GET https://maps-api.apple.com/v1/token with `Authorization: Bearer
@@ -21,16 +23,21 @@
 //     honoured when present, else 5 minutes.
 import "server-only";
 import { greatCircleMiles, isLatLng, type LatLng } from "@/lib/dispatch/distance";
-import { appleKeyConfig, signServerToken, type AppleKeyConfig } from "./apple-token";
+import {
+  appleBackingOff,
+  appleCall,
+  appleServerEnabled,
+  resetAppleClientState,
+  type AppleCallOptions,
+  type Env,
+} from "./apple-client";
 
-/** Closed allow-list: no request carrying an Apple token goes anywhere else. */
-export const APPLE_MAPS_HOSTS = ["maps-api.apple.com"] as const;
-const BASE = "https://maps-api.apple.com";
+// Kept here for the existing callers and tests; they live in apple-client.ts.
+export { APPLE_MAPS_HOSTS, DEFAULT_BACKOFF_MS, DEFAULT_DAILY_CALLS, DEFAULT_REQUEST_TIMEOUT_MS, isAppleUrl, roadEtaConfig, roadEtaMode } from "./apple-client";
 
 /** Apple's documented limit of destinations per /v1/etas call. */
 export const MAX_DESTINATIONS = 10;
 export const DEFAULT_BUDGET_MS = 2500;
-export const DEFAULT_REQUEST_TIMEOUT_MS = 2000;
 /** Uncached pairs looked up per call; the rest resolve to null (straight line). */
 export const DEFAULT_MAX_LOOKUPS = 40;
 export const CACHE_MAX = 2000;
@@ -42,16 +49,6 @@ export const REUSE_RADIUS_MI = 15;
 /** Below this many miles to the stop the answer is not scaled (see scaledHit). */
 export const NEAR_MI = 1;
 export const NEGATIVE_TTL_MS = 2 * 60_000;
-export const DEFAULT_BACKOFF_MS = 5 * 60_000;
-/**
- * Calls to Apple (token and etas) this process makes per UTC day at most;
- * past it every uncached pair is null until the next UTC day. A safety net
- * under the team's 25,000 daily service calls, which MapKit JS shares.
- */
-export const DEFAULT_DAILY_CALLS = 20_000;
-const DAY_MS = 86_400_000;
-/** An access token is renewed this long before Apple says it expires. */
-const TOKEN_MARGIN_MS = 60_000;
 const WARN_EVERY_MS = 60_000;
 const CONCURRENCY = 4;
 const METERS_PER_MILE = 1609.344;
@@ -65,31 +62,9 @@ export const MAX_RATIO = 6;
 const LOW_SLACK_MI = 1;
 const HIGH_SLACK_MI = 5;
 
-type Env = Partial<Record<string, string | undefined>>;
-
-/** `TMS_ROAD_ETA`: "apple" (default, blank or unset) or "off"; any other value is "off" (nothing leaves the server). */
-export function roadEtaMode(env: Env = process.env): "apple" | "off" {
-  const v = env.TMS_ROAD_ETA?.trim().toLowerCase();
-  return !v || v === "apple" ? "apple" : "off";
-}
-
-/** The signing key when road estimates are on and Apple is configured, else null. */
-export function roadEtaConfig(env: Env = process.env): AppleKeyConfig | null {
-  return roadEtaMode(env) === "apple" ? appleKeyConfig(env) : null;
-}
-
+/** Road estimates on and Apple configured (the one switch of apple-client.ts). */
 export function roadEtaEnabled(env: Env = process.env): boolean {
-  return roadEtaConfig(env) !== null;
-}
-
-/** True only for an https URL on an allowed host, without user, password or port. */
-export function isAppleUrl(url: string): boolean {
-  try {
-    const u = new URL(url);
-    return u.protocol === "https:" && !u.username && !u.password && !u.port && (APPLE_MAPS_HOSTS as readonly string[]).includes(u.hostname);
-  } catch {
-    return false;
-  }
+  return appleServerEnabled(env);
 }
 
 export type RoadPair = { from: LatLng; to: LatLng };
@@ -116,21 +91,14 @@ type Entry = { origin: LatLng; miles: number | null; expiresAt: number };
 /** By destination (4 decimals), least recently used first; at most PER_DESTINATION entries each, CACHE_MAX in all. */
 const cache = new Map<string, Entry[]>();
 let cacheCount = 0;
-let access: { token: string; expiresAt: number } | null = null;
-let accessInFlight: Promise<{ token: string } | { status: string }> | null = null;
-let backoffUntil = 0;
 let lastWarnAt = Number.NEGATIVE_INFINITY;
-let spent = { day: -1, calls: 0 };
 
-/** Forget the cache, the access token, the back-off and the warning clock (tests). */
+/** Forget the cache, the warning clock and the shared Apple client state (tests). */
 export function resetRoadMilesState(): void {
   cache.clear();
   cacheCount = 0;
-  access = null;
-  accessInFlight = null;
-  backoffUntil = 0;
   lastWarnAt = Number.NEGATIVE_INFINITY;
-  spent = { day: -1, calls: 0 };
+  resetAppleClientState();
 }
 
 /** Entries in the cache, all destinations together (tests). */
@@ -222,77 +190,6 @@ function plausibleRoadMiles(miles: number, from: LatLng, to: LatLng): number | n
   return miles;
 }
 
-function retryAfterMs(h: string | null, t: number): number {
-  if (!h) return DEFAULT_BACKOFF_MS;
-  const s = Number(h.trim());
-  if (Number.isFinite(s) && s >= 0) return s * 1000;
-  const at = Date.parse(h);
-  return Number.isNaN(at) ? DEFAULT_BACKOFF_MS : Math.max(0, at - t);
-}
-
-type Ctx = {
-  config: AppleKeyConfig;
-  fetch: typeof fetch;
-  now: () => number;
-  signal: AbortSignal;
-  requestTimeoutMs: number;
-  dailyCalls: number;
-  failure: (status: string, count: number) => void;
-};
-
-/** A GET to Apple: allowed host only, no redirects, its own timeout inside the call's budget. */
-async function appleGet(c: Ctx, path: string, query: Record<string, string> | null, bearer: string): Promise<Response> {
-  const day = Math.floor(c.now() / DAY_MS);
-  if (spent.day !== day) spent = { day, calls: 0 };
-  if (spent.calls >= c.dailyCalls) throw new DailyBudgetSpent();
-  spent.calls++;
-  const url = `${BASE}${path}${query ? `?${new URLSearchParams(query).toString()}` : ""}`;
-  if (!isAppleUrl(url)) throw new Error("host not allowed");
-  return c.fetch(url, {
-    method: "GET",
-    headers: { Authorization: `Bearer ${bearer}` },
-    redirect: "error",
-    cache: "no-store",
-    signal: AbortSignal.any([c.signal, AbortSignal.timeout(c.requestTimeoutMs)]),
-  });
-}
-
-class DailyBudgetSpent extends Error {}
-
-const reason = (e: unknown) =>
-  e instanceof DailyBudgetSpent ? "daily_budget" : e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError") ? "timeout" : "network";
-
-function back429(res: Response, t: number): void {
-  backoffUntil = Math.max(backoffUntil, t + retryAfterMs(res.headers.get("retry-after"), t));
-}
-
-type TokenResult = { token: string } | { status: string };
-
-/** A cached access token, or a new one from /v1/token; a failure status when Apple refuses or fails. */
-async function accessToken(c: Ctx): Promise<TokenResult> {
-  if (access && c.now() < access.expiresAt - TOKEN_MARGIN_MS) return { token: access.token };
-  if (!accessInFlight) {
-    accessInFlight = (async (): Promise<TokenResult> => {
-      try {
-        const res = await appleGet(c, "/v1/token", null, signServerToken(c.config, Math.floor(c.now() / 1000)));
-        if (res.status === 429) back429(res, c.now());
-        if (res.status !== 200) return { status: String(res.status) };
-        const body = (await res.json().catch(() => null)) as { accessToken?: unknown; expiresInSeconds?: unknown } | null;
-        const token = body?.accessToken;
-        const ttl = body?.expiresInSeconds;
-        if (typeof token !== "string" || !token || typeof ttl !== "number" || !Number.isFinite(ttl) || ttl <= 0) return { status: "bad_body" };
-        access = { token, expiresAt: c.now() + ttl * 1000 };
-        return { token };
-      } catch (e) {
-        return { status: reason(e) };
-      } finally {
-        accessInFlight = null;
-      }
-    })();
-  }
-  return accessInFlight;
-}
-
 type Miss = { key: string; origin: string; dest: string; idx: number[] };
 
 type Eta = { distanceMeters?: unknown; destination?: { latitude?: unknown; longitude?: unknown } };
@@ -317,31 +214,18 @@ function matchEtas(etas: Eta[], dests: LatLng[]): (Eta | null)[] {
   return etas.length === dests.length ? etas.map((e) => (e && typeof e === "object" ? e : null)) : dests.map(() => null);
 }
 
+type Ctx = { call: AppleCallOptions; failure: (status: string, count: number) => void };
+
 /** One /v1/etas call for one origin and up to 10 destinations; writes miles (or null) per miss. */
 async function etaBatch(c: Ctx, origin: string, batch: Miss[], settle: (m: Miss, miles: number | null, cacheIt: boolean) => void): Promise<void> {
   const fail = (status: string, cacheIt = true) => {
     c.failure(status, batch.length);
     for (const m of batch) settle(m, null, cacheIt);
   };
-  if (c.now() < backoffUntil) return fail("429", false);
-  const got = await accessToken(c);
+  const r = await appleCall("/v1/etas", { origin, destinations: batch.map((m) => m.dest).join("|"), transportType: "Automobile" }, c.call);
   // Not cached: a 429 has its own back-off, a spent daily budget its own day.
-  if ("status" in got) return fail(got.status, got.status !== "429" && got.status !== "daily_budget");
-  const token = got.token;
-  let res: Response;
-  try {
-    res = await appleGet(c, "/v1/etas", { origin, destinations: batch.map((m) => m.dest).join("|"), transportType: "Automobile" }, token);
-  } catch (e) {
-    const why = reason(e);
-    return fail(why, why !== "daily_budget");
-  }
-  if (res.status === 429) {
-    back429(res, c.now());
-    return fail("429", false);
-  }
-  if (res.status === 401) access = null;
-  if (res.status !== 200) return fail(String(res.status));
-  const body = (await res.json().catch(() => null)) as { etas?: unknown } | null;
+  if (!r.ok) return fail(r.status, r.status !== "429" && r.status !== "daily_budget");
+  const body = r.body as { etas?: unknown } | null;
   if (!body || !Array.isArray(body.etas)) return fail("bad_body");
   const from = point(origin);
   const dests = batch.map((m) => point(m.dest));
@@ -366,8 +250,7 @@ export async function roadMiles(pairs: readonly RoadPair[], o: RoadMilesOptions 
   const out: (number | null)[] = pairs.map(() => null);
   try {
     if (pairs.length === 0) return out;
-    const config = roadEtaConfig(o.env ?? process.env);
-    if (!config) return out;
+    if (!appleServerEnabled(o.env ?? process.env)) return out;
     const now = o.now ?? Date.now;
     const t0 = now();
 
@@ -386,7 +269,7 @@ export async function roadMiles(pairs: readonly RoadPair[], o: RoadMilesOptions 
       if (m) m.idx.push(i);
       else misses.set(key, { key, origin, dest, idx: [i] });
     });
-    if (misses.size === 0 || t0 < backoffUntil) return out;
+    if (misses.size === 0 || appleBackingOff(t0)) return out;
 
     const byOrigin = new Map<string, Miss[]>();
     for (const m of [...misses.values()].slice(0, Math.max(0, o.maxLookups ?? DEFAULT_MAX_LOOKUPS))) {
@@ -402,12 +285,7 @@ export async function roadMiles(pairs: readonly RoadPair[], o: RoadMilesOptions 
     let lastStatus = "";
     const budget = new AbortController();
     const c: Ctx = {
-      config,
-      fetch: o.fetch ?? globalThis.fetch,
-      now,
-      signal: budget.signal,
-      requestTimeoutMs: o.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
-      dailyCalls: o.dailyCalls ?? DEFAULT_DAILY_CALLS,
+      call: { fetch: o.fetch, now, env: o.env, signal: budget.signal, requestTimeoutMs: o.requestTimeoutMs, dailyCalls: o.dailyCalls },
       failure: (status, count) => {
         lastStatus = status;
         failed += count;

@@ -21,13 +21,13 @@ export function niceCeiling(cents: number): number {
   return step * power * 100;
 }
 
-function Drawing({ d, points, max }: { d: (typeof DRAWINGS)[number]; points: TrendPoint[]; max: number }) {
+function Drawing({ d, points, max, bucket }: { d: (typeof DRAWINGS)[number]; points: TrendPoint[]; max: number; bucket: Bucket }) {
   const { W, H, PAD } = d;
   const innerW = W - PAD.left - PAD.right;
   const innerH = H - PAD.top - PAD.bottom;
   const slot = innerW / Math.max(1, points.length);
-  const barW = Math.max(2, Math.min(36, slot * 0.7));
-  const every = d.phone ? labelStep(points.length, Math.max(1, ...points.map((p) => bucketLabel(p.start).length)), innerW) : Math.max(1, Math.ceil(points.length / 10));
+  const barW = Math.max(1, Math.min(36, slot * 0.7));
+  const every = d.phone ? labelStep(points.length, Math.max(1, ...points.map((p) => bucketLabel(p.start, bucket).length)), innerW) : Math.max(1, Math.ceil(points.length / 10));
   const y = (cents: number) => PAD.top + innerH - (cents / max) * innerH;
   return (
     <svg viewBox={`0 0 ${W} ${H}`} data-drawing={d.phone ? "phone" : "desktop"} className={`block h-auto w-full ${d.className}`} aria-hidden="true" focusable="false">
@@ -46,12 +46,12 @@ function Drawing({ d, points, max }: { d: (typeof DRAWINGS)[number]; points: Tre
           <g key={p.start}>
             {p.revenueCents > 0 ? (
               <rect x={cx - barW / 2} y={top} width={barW} height={PAD.top + innerH - top} rx={2} className="fill-d-blue">
-                <title>{`${bucketLabel(p.start)}: ${formatCents(p.revenueCents)}, ${COUNT.format(p.loads)} ${p.loads === 1 ? "load" : "loads"}`}</title>
+                <title>{`${bucketLabel(p.start, bucket)}: ${formatCents(p.revenueCents)}, ${COUNT.format(p.loads)} ${p.loads === 1 ? "load" : "loads"}`}</title>
               </rect>
             ) : null}
             {i % every === 0 ? (
               <text x={cx} y={H - 6} textAnchor="middle" className="fill-muted text-[11px]">
-                {bucketLabel(p.start)}
+                {bucketLabel(p.start, bucket)}
               </text>
             ) : null}
           </g>
@@ -69,14 +69,14 @@ function Drawing({ d, points, max }: { d: (typeof DRAWINGS)[number]; points: Tre
  */
 export function TrendChart({ points, bucket }: { points: TrendPoint[]; bucket: Bucket }) {
   const max = niceCeiling(Math.max(0, ...points.map((p) => p.revenueCents)));
-  const title = bucket === "day" ? "Day" : "Week of";
+  const title = { day: "Day", week: "Week of", month: "Month", year: "Year" }[bucket];
   return (
     <figure className="m-0">
       {DRAWINGS.map((d) => (
-        <Drawing key={String(d.phone)} d={d} points={points} max={max} />
+        <Drawing key={String(d.phone)} d={d} points={points} max={max} bucket={bucket} />
       ))}
       <table className="sr-only">
-        <caption>Revenue by {bucket === "day" ? "day" : "week"}</caption>
+        <caption>Revenue by {bucket}</caption>
         <thead>
           <tr>
             <th scope="col">{title}</th>
@@ -87,7 +87,7 @@ export function TrendChart({ points, bucket }: { points: TrendPoint[]; bucket: B
         <tbody>
           {points.map((p) => (
             <tr key={p.start}>
-              <th scope="row">{bucketLabel(p.start)}</th>
+              <th scope="row">{bucketLabel(p.start, bucket)}</th>
               <td>{COUNT.format(p.loads)}</td>
               <td>{formatCents(p.revenueCents, { cents: "if_any" })}</td>
             </tr>

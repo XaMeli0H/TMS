@@ -1,16 +1,19 @@
 "use client";
 
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import Link from "next/link";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { Combobox, type ComboEmpty } from "@/components/ui/combobox";
+import { useRoomId } from "@/components/shell/room-scope";
+import { Combobox, type ComboEmpty, type ComboOption } from "@/components/ui/combobox";
 import { cx } from "@/components/ui/cx";
 import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { DateTimeField } from "@/components/ui/date-time-field";
 import { Pill } from "@/components/ui/pill";
+import { Segmented } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
-import { searchLoadPlaces } from "@/lib/actions/load-pickers";
+import { placeFromSuggestion, searchLoadPlaces } from "@/lib/actions/load-pickers";
 import {
   addStop,
   canAddStop,
@@ -19,6 +22,7 @@ import {
   moveStop,
   removeStop,
   setStopPlace,
+  setStopFcfs,
   setStopText,
   setStopType,
   zoneLabel,
@@ -26,7 +30,8 @@ import {
   type StopRow,
 } from "@/lib/loads/form-model";
 import { MAX_STOPS } from "@/lib/loads/model";
-import { placeOption } from "@/lib/loads/pickers";
+import { APPLE_VALUE_PREFIX, placeOption } from "@/lib/loads/pickers";
+import { TWO_ZONE_STATES } from "@/lib/places/timezone";
 import type { LoadFormOptions, PlaceOption } from "@/lib/loads/types";
 import type { StopType } from "@/types/database";
 import { IconButton } from "./row-button";
@@ -49,6 +54,7 @@ export function StopsEditor({
   update,
   options,
   placeEmpty,
+  canEditPlaces = false,
   listError,
   rowError,
 }: {
@@ -57,6 +63,8 @@ export function StopsEditor({
   options: LoadFormOptions;
   /** What the place picker says when the room has no places at all. */
   placeEmpty?: ComboEmpty;
+  /** The user may edit places: a two-zone state's zone note links to the place (0044). */
+  canEditPlaces?: boolean;
   /** The message of a list-level error ("stops"). */
   listError: string | undefined;
   /** The message of a row's field error, by the row's stable key (errors follow their row). */
@@ -128,9 +136,11 @@ export function StopsEditor({
               onType={(t) => byKey(s.key, (m, j) => setStopType(m, j, t, options))}
               onPlace={(p) => byKey(s.key, (m, j) => setStopPlace(m, j, p, options))}
               onText={(field, value) => byKey(s.key, (m, j) => setStopText(m, j, field, value))}
+              onFcfs={(fcfs) => byKey(s.key, (m, j) => setStopFcfs(m, j, fcfs))}
               onMove={(d) => move(s.key, d)}
               onRemove={() => remove(s.key)}
               placeEmpty={placeEmpty}
+              canEditPlaces={canEditPlaces}
             />
           </li>
         ))}
@@ -164,11 +174,40 @@ function StopRowFields(p: {
   onType: (t: StopType) => void;
   onPlace: (p: PlaceOption | null) => void;
   onText: (field: "start_local" | "end_local" | "reference" | "notes", value: string) => void;
+  onFcfs: (fcfs: boolean) => void;
   onMove: (delta: -1 | 1) => void;
   onRemove: () => void;
   placeEmpty?: ComboEmpty;
+  canEditPlaces: boolean;
 }): ReactNode {
   const { row, index: i } = p;
+  // 0044: an Apple address becomes a place of the room first ("Adding address…"); only the latest pick counts.
+  const [adding, setAdding] = useState(false);
+  const [addFailed, setAddFailed] = useState(false);
+  const pickSeq = useRef(0);
+  const roomId = useRoomId();
+  const onPick = (o: ComboOption | null) => {
+    const mine = ++pickSeq.current;
+    setAddFailed(false);
+    if (!o || !o.value.startsWith(APPLE_VALUE_PREFIX)) {
+      setAdding(false);
+      p.onPlace(o ? (o.data as PlaceOption) : null);
+      return;
+    }
+    setAdding(true);
+    placeFromSuggestion(o.value.slice(APPLE_VALUE_PREFIX.length), roomId).then(
+      (made) => {
+        if (mine !== pickSeq.current) return;
+        setAdding(false);
+        p.onPlace(made.data as PlaceOption);
+      },
+      () => {
+        if (mine !== pickSeq.current) return;
+        setAdding(false);
+        setAddFailed(true);
+      },
+    );
+  };
   const n = `stops.${i}`;
   const place = row.place;
   const zone = place ? zoneLabel(place.timezone) : null;
@@ -215,18 +254,33 @@ function StopRowFields(p: {
               <Combobox
                 name={`${n}.place_id`}
                 label="Place"
-                value={place ? placeOption(place) : null}
+                value={adding ? { value: "", label: "Adding address…" } : place ? placeOption(place) : null}
                 search={searchLoadPlaces}
+                initialText={row.address_query}
                 empty={p.placeEmpty}
-                placeholder="Search by name, city or ZIP"
+                placeholder="Search by name, address, city or ZIP"
                 error={placeError}
-                onChange={(o) => p.onPlace(o ? (o.data as PlaceOption) : null)}
+                onChange={onPick}
               />
-              {place ? (
+              {addFailed ? <p className="m-0 mt-1 text-secondary text-bad">Could not add this address</p> : null}
+              {place && !adding ? (
                 <p className={cx("m-0 mt-1 text-secondary", place.is_banned ? "font-semibold text-bad" : "text-muted")}>
                   {placeLine}
                   {place.is_banned ? " · banned" : ""}
                   {row.locked === "type" ? <span className="text-muted"> · current stop</span> : null}
+                </p>
+              ) : null}
+              {place && !adding && TWO_ZONE_STATES.has(place.state) && zone ? (
+                <p className="m-0 mt-0.5 text-secondary text-muted">
+                  {zone}; part of {place.state} uses another zone.
+                  {p.canEditPlaces ? (
+                    <>
+                      {" "}
+                      <Link href={`/places?edit=${place.id}`} target="_blank" rel="noopener noreferrer" className="font-[550] text-text2 underline underline-offset-2 hover:text-text">
+                        Change
+                      </Link>
+                    </>
+                  ) : null}
                 </p>
               ) : null}
             </>
@@ -245,10 +299,20 @@ function StopRowFields(p: {
       </div>
 
       <div className="grid grid-cols-2 gap-x-3 gap-y-2 pl-7 pr-[92px] max-md:grid-cols-1 max-md:px-0">
-        <Field label={zone ? `Window start (${zone})` : "Window start (choose a place first)"} name={`${n}.start_local`} error={p.error("start_local")}>
+        {/* Point 5: an FCFS stop has opening hours instead of an appointment; the times keep their fields. */}
+        <div className="col-span-2 max-md:col-span-1">
+          <Segmented
+            name={`${n}.fcfs`}
+            label={`Stop ${i + 1} timing`}
+            options={TIMING_OPTIONS}
+            value={row.fcfs ? "1" : "0"}
+            onChange={(v) => p.onFcfs(v === "1")}
+          />
+        </div>
+        <Field label={windowLabel(row.fcfs ? "Opens" : "Window start", zone)} name={`${n}.start_local`} error={p.error("start_local")}>
           <DateTimeField name={`${n}.start_local`} value={row.start_local} onChange={(e) => p.onText("start_local", e.target.value)} />
         </Field>
-        <Field label={zone ? `Window end (${zone})` : "Window end (choose a place first)"} name={`${n}.end_local`} error={p.error("end_local")}>
+        <Field label={windowLabel(row.fcfs ? "Closes, optional" : "Window end", zone)} name={`${n}.end_local`} error={p.error("end_local")}>
           <DateTimeField name={`${n}.end_local`} value={row.end_local} onChange={(e) => p.onText("end_local", e.target.value)} />
         </Field>
         <Field label="Reference" name={`${n}.reference`} error={p.error("reference")}>
@@ -261,6 +325,13 @@ function StopRowFields(p: {
     </fieldset>
   );
 }
+
+const TIMING_OPTIONS = [
+  { value: "0", label: "Appointment" },
+  { value: "1", label: "FCFS" },
+];
+
+const windowLabel = (what: string, zone: string | null) => (zone ? `${what} (${zone})` : `${what} (choose a place first)`);
 
 /** A fixed value shown as text where a control would be, with its own label and error, all real text. */
 function FixedText({ label, name, error, className, children }: { label: string; name: string; error?: string; className?: string; children: ReactNode }) {

@@ -4,9 +4,9 @@
 // never loses a row, a picked place or a typed value. Pure: the client form
 // and its tests import it; nothing server-only.
 //
-// Miles are estimated exactly as saveLoad does (estimateLoadedMiles over the
-// rows' place coordinates, estimateEmptyMiles from the truck's last drop to
-// the first pickup), so a posted estimate is recognised as one by the server.
+// Miles are estimated by the server (estimateLoadRoute: road legs from Apple,
+// straight legs as the fallback); the model only keeps the latest answer and
+// whether one is on its way. saveLoad recomputes untouched miles itself.
 import type { ComboOption } from "@/components/ui/combobox";
 import { crewFromTruck } from "@/lib/dispatchers/defaults";
 import { utcToZonedLocal } from "@/lib/format/datetime";
@@ -14,7 +14,6 @@ import { formatCents, parseDollarsToCents } from "@/lib/format/money";
 import { timezoneLabel } from "@/lib/places/model";
 import type { ChargeKind, StopType } from "@/types/database";
 import { rowIndexes } from "./form";
-import { estimateEmptyMiles, estimateLoadedMiles } from "./miles";
 import { CHARGE_KINDS, inactiveMemberLabel, MAX_CHARGES, MAX_STOPS } from "./model";
 import { chargesTotalCents } from "./money";
 import { activeFirst, driverOption, unitOption } from "./pickers";
@@ -34,9 +33,13 @@ export interface StopRow {
   /** "YYYY-MM-DDTHH:mm" in the place's zone, as typed. */
   start_local: string;
   end_local: string;
+  /** First come, first served: the times are opening hours (0046). */
+  fcfs: boolean;
   reference: string;
   notes: string;
   locked: StopLock;
+  /** A rate confirmation's address for a stop whose place was not matched: the place search starts with it (Task 8). */
+  address_query?: string;
 }
 
 export interface ChargeRow {
@@ -65,13 +68,20 @@ export interface LoadFormModel {
   emptyTouched: boolean;
   loadedHint: string | null;
   emptyHint: string | null;
+  /** The server's latest estimate (null before the first answer). */
+  est: MilesEstimate | null;
+  /** idle: no question open; pending: the stops or the truck changed and the server is asked; failed: the last question failed. */
+  estState: "idle" | "pending" | "failed";
   /** Delivered: every stop is fixed and none can be added (validateStopEdit). */
   closed: boolean;
   /** Counter for the keys of new rows. */
   nextKey: number;
 }
 
-export const ESTIMATE_HINT = "Estimate: straight line × 1.2";
+export const ESTIMATE_HINT = "Estimate from the route";
+export const CALCULATING_HINT = "Calculating…";
+export const ESTIMATE_FAILED_HINT = "Could not estimate miles";
+export type MilesEstimate = { loaded_mi: number | null; empty_mi: number | null };
 const noCoordinatesHint = (name: string) => `No estimate: ${name} has no coordinates.`;
 
 type TextField = "start_local" | "end_local" | "reference" | "notes";
@@ -88,71 +98,98 @@ const CHARGE_VALUES: readonly string[] = CHARGE_KINDS.map((c) => c.value);
 
 // ── Miles ──────────────────────────────────────────────────────────────────
 
-type Estimate = { miles: number | null; missing: string | null };
-
-/** Loaded miles over the rows in order; `missing` names the first place without coordinates (null while a row has no place). */
-function loadedEstimate(stops: readonly StopRow[]): Estimate {
-  const coords = stops.map((s) => s.place ?? { lat: null, lng: null });
-  const e = estimateLoadedMiles(coords);
-  if (e.miles !== null) return { miles: e.miles, missing: null };
-  if (stops.some((s) => s.place === null)) return { miles: null, missing: null };
-  const first = e.missing[0];
-  return { miles: null, missing: first === undefined ? null : (stops[first].place?.name ?? null) };
+/** The first place without coordinates on the loaded route; null while a row has no place. */
+function loadedMissing(stops: readonly StopRow[]): string | null {
+  if (stops.length < 2 || stops.some((s) => s.place === null)) return null;
+  return stops.find((s) => s.place !== null && (s.place.lat === null || s.place.lng === null))?.place?.name ?? null;
 }
 
-/** Empty miles from the truck's last drop to the first pickup (null without a truck, a last drop or a pickup with a place). */
-function emptyEstimate(stops: readonly StopRow[], truckId: string, o: LoadFormOptions): Estimate {
+/** The first pickup's place when it has no coordinates and the truck has a last drop. */
+function emptyMissing(stops: readonly StopRow[], truckId: string, o: LoadFormOptions): string | null {
   const pickup = stops.find((s) => s.stop_type === "pickup");
   const lastDrop = o.trucks.find((t) => t.id === truckId)?.last_drop ?? null;
-  if (!pickup?.place || lastDrop === null) return { miles: null, missing: null };
-  const miles = estimateEmptyMiles(lastDrop, pickup.place);
-  const hasCoords = pickup.place.lat !== null && pickup.place.lng !== null;
-  return { miles, missing: miles === null && !hasCoords ? pickup.place.name : null };
+  if (!pickup?.place || lastDrop === null) return null;
+  return pickup.place.lat === null || pickup.place.lng === null ? pickup.place.name : null;
 }
 
-function hint(touched: boolean, value: string, e: Estimate): string | null {
+function hint(m: LoadFormModel, touched: boolean, value: string, missing: string | null): string | null {
   if (touched) return null;
-  if (e.miles !== null) return value === String(e.miles) ? ESTIMATE_HINT : null;
-  return e.missing !== null ? noCoordinatesHint(e.missing) : null;
+  if (m.estState === "pending") return CALCULATING_HINT;
+  if (m.estState === "failed") return ESTIMATE_FAILED_HINT;
+  if (value !== "") return ESTIMATE_HINT;
+  return missing !== null ? noCoordinatesHint(missing) : null;
 }
 
-/** Untouched miles follow the estimate; typed miles never change. Hints follow both. */
-function reestimate(m: LoadFormModel, o: LoadFormOptions): LoadFormModel {
-  const le = loadedEstimate(m.stops);
-  const ee = emptyEstimate(m.stops, m.truck_id, o);
-  const loaded_mi = m.loadedTouched ? m.loaded_mi : le.miles === null ? "" : String(le.miles);
-  const empty_mi = m.emptyTouched ? m.empty_mi : ee.miles === null ? "" : String(ee.miles);
-  return { ...m, loaded_mi, empty_mi, loadedHint: hint(m.loadedTouched, loaded_mi, le), emptyHint: hint(m.emptyTouched, empty_mi, ee) };
-}
-
-/** Hints of the miles as they are, without changing them (a form just opened keeps the stored miles). */
+/** Hints of the miles as they are, without changing them. */
 function withHints(m: LoadFormModel, o: LoadFormOptions): LoadFormModel {
   return {
     ...m,
-    loadedHint: hint(m.loadedTouched, m.loaded_mi, loadedEstimate(m.stops)),
-    emptyHint: hint(m.emptyTouched, m.empty_mi, emptyEstimate(m.stops, m.truck_id, o)),
+    loadedHint: hint(m, m.loadedTouched, m.loaded_mi, loadedMissing(m.stops)),
+    emptyHint: hint(m, m.emptyTouched, m.empty_mi, emptyMissing(m.stops, m.truck_id, o)),
   };
+}
+
+const milesText = (mi: number | null) => (mi === null ? "" : String(mi));
+
+/**
+ * The server's estimate: untouched miles take it, typed miles never change.
+ * `est` null means "asked, no answer yet": the fields keep their values and
+ * untouched ones say "Calculating…".
+ */
+export function reestimate(m: LoadFormModel, est: MilesEstimate | null, o: LoadFormOptions): LoadFormModel {
+  if (est === null) return withHints({ ...m, estState: "pending" }, o);
+  return withHints(
+    {
+      ...m,
+      est,
+      estState: "idle",
+      loaded_mi: m.loadedTouched ? m.loaded_mi : milesText(est.loaded_mi),
+      empty_mi: m.emptyTouched ? m.empty_mi : milesText(est.empty_mi),
+    },
+    o,
+  );
+}
+
+/** The estimate call failed: the fields keep their values, untouched ones say so. */
+export function estimateFailed(m: LoadFormModel, o: LoadFormOptions): LoadFormModel {
+  return withHints({ ...m, estState: "failed" }, o);
+}
+
+/** What the route depends on: the places in order, the stop types and the truck. The form asks the server again when it changes. */
+export function routeKey(m: LoadFormModel): string {
+  return JSON.stringify([m.truck_id, m.stops.map((s) => [s.stop_type, s.place?.id ?? null])]);
+}
+
+/** After a change: a new route key asks for a new estimate (pending); otherwise only the hints follow. */
+function routeChanged(prev: LoadFormModel, next: LoadFormModel, o: LoadFormOptions): LoadFormModel {
+  return routeKey(prev) === routeKey(next) ? withHints(next, o) : reestimate(next, null, o);
+}
+
+/** Clearing a typed field returns it to the latest estimate (empty before the first answer). */
+function untouch(m: LoadFormModel, k: "loaded_mi" | "empty_mi", o: LoadFormOptions): LoadFormModel {
+  const value = m.est === null ? "" : milesText(m.est[k]);
+  return withHints(k === "loaded_mi" ? { ...m, loadedTouched: false, loaded_mi: value } : { ...m, emptyTouched: false, empty_mi: value }, o);
 }
 
 /** Typed loaded miles; an empty field returns to the estimate. */
 export function withLoadedMi(m: LoadFormModel, text: string, o: LoadFormOptions): LoadFormModel {
-  return text.trim() === "" ? reestimate({ ...m, loadedTouched: false }, o) : withHints({ ...m, loaded_mi: text, loadedTouched: true }, o);
+  return text.trim() === "" ? untouch(m, "loaded_mi", o) : withHints({ ...m, loaded_mi: text, loadedTouched: true }, o);
 }
 
 /** Typed empty miles; an empty field returns to the estimate. */
 export function withEmptyMi(m: LoadFormModel, text: string, o: LoadFormOptions): LoadFormModel {
-  return text.trim() === "" ? reestimate({ ...m, emptyTouched: false }, o) : withHints({ ...m, empty_mi: text, emptyTouched: true }, o);
+  return text.trim() === "" ? untouch(m, "empty_mi", o) : withHints({ ...m, empty_mi: text, emptyTouched: true }, o);
 }
 
 // ── Stops ──────────────────────────────────────────────────────────────────
 
-/** Sets the rows and re-estimates untouched miles from each row's place coordinates. */
+/** Sets the rows; a changed route asks the server for new miles. */
 export function withStops(m: LoadFormModel, stops: StopRow[], o: LoadFormOptions): LoadFormModel {
-  return reestimate({ ...m, stops }, o);
+  return routeChanged(m, { ...m, stops }, o);
 }
 
 function emptyStop(key: string, stop_type: StopType): StopRow {
-  return { key, id: null, stop_type, place: null, start_local: "", end_local: "", reference: "", notes: "", locked: "none" };
+  return { key, id: null, stop_type, place: null, start_local: "", end_local: "", fcfs: false, reference: "", notes: "", locked: "none" };
 }
 
 export function canAddStop(m: LoadFormModel): boolean {
@@ -201,6 +238,12 @@ export function setStopPlace(m: LoadFormModel, index: number, place: PlaceOption
   return withStops(m, m.stops.map((s, i) => (i === index ? { ...s, place } : s)), o);
 }
 
+/** An appointment or FCFS opening hours; the typed times stay. */
+export function setStopFcfs(m: LoadFormModel, index: number, fcfs: boolean): LoadFormModel {
+  if (m.stops[index] === undefined) return m;
+  return { ...m, stops: m.stops.map((s, i) => (i === index ? { ...s, fcfs } : s)) };
+}
+
 export function setStopText(m: LoadFormModel, index: number, field: TextField, value: string): LoadFormModel {
   if (m.stops[index] === undefined) return m;
   return { ...m, stops: m.stops.map((s, i) => (i === index ? { ...s, [field]: value } : s)) };
@@ -210,7 +253,7 @@ export function setStopText(m: LoadFormModel, index: number, field: TextField, v
 
 /** A truck (as withDriver fills it, or by hand with equipmentTouched set first); re-estimates untouched empty miles. */
 export function withTruck(m: LoadFormModel, truckId: string, o: LoadFormOptions): LoadFormModel {
-  return reestimate({ ...m, truck_id: truckId }, o);
+  return routeChanged(m, { ...m, truck_id: truckId }, o);
 }
 
 /**
@@ -464,6 +507,7 @@ export function initialLoadFormModel(
         place: placeId === "" ? null : (placeById.get(placeId) ?? null),
         start_local: v[`${k}.start_local`] ?? "",
         end_local: v[`${k}.end_local`] ?? "",
+        fcfs: v[`${k}.fcfs`] === "1",
         reference: v[`${k}.reference`] ?? "",
         notes: v[`${k}.notes`] ?? "",
         locked: (id !== null ? locks.get(id) : undefined) ?? "none",
@@ -479,6 +523,7 @@ export function initialLoadFormModel(
         place: p,
         start_local: localOf(s.appointment_start, p.timezone),
         end_local: localOf(s.appointment_end, p.timezone),
+        fcfs: s.fcfs === true,
         reference: s.reference ?? "",
         notes: s.notes ?? "",
         locked: locks.get(s.id) ?? "none",
@@ -521,20 +566,21 @@ export function initialLoadFormModel(
     emptyTouched: false,
     loadedHint: null,
     emptyHint: null,
+    est: null,
+    estState: "idle",
     closed: l?.status === "delivered" || l?.status === "cancelled",
     nextKey,
   };
 
-  // Typed or estimated: the posted flag, else (posted miles without one) whether the value is the estimate, else the stored flag.
-  const le = loadedEstimate(m.stops);
-  const ee = emptyEstimate(m.stops, m.truck_id, o);
-  const touched = (k: "loaded_mi" | "empty_mi", value: string, e: Estimate, storedEstimated: boolean | undefined) => {
+  // Typed or estimated: the posted flag, else (posted miles without one) untouched, so the server
+  // recomputes them, else the stored flag.
+  const touched = (k: "loaded_mi" | "empty_mi", value: string, storedEstimated: boolean | undefined) => {
     if (has(`${k}_touched`)) return flag(v[`${k}_touched`]);
-    if (has(k)) return value.trim() !== "" && value !== String(e.miles);
+    if (has(k)) return false;
     return value !== "" && storedEstimated === false;
   };
-  m = { ...m, loadedTouched: touched("loaded_mi", m.loaded_mi, le, l?.loaded_mi_estimated), emptyTouched: touched("empty_mi", m.empty_mi, ee, l?.empty_mi_estimated) };
-  // Stored or posted miles, an empty value included, are kept as they are: an estimate is made only
-  // once a stop, the stop list or the truck changes (a truck's last drop can be this very load).
+  m = { ...m, loadedTouched: touched("loaded_mi", m.loaded_mi, l?.loaded_mi_estimated), emptyTouched: touched("empty_mi", m.empty_mi, l?.empty_mi_estimated) };
+  // Stored or posted miles, an empty value included, are kept as they are: the server is asked
+  // only once a stop, the stop list or the truck changes (a truck's last drop can be this very load).
   return withHints(m, o);
 }

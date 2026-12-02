@@ -1,4 +1,4 @@
-import { formValues, parseForm, savedRecordHref } from "./form";
+import { formValues, movedTarget, parseForm, savedRecordHref } from "./form";
 
 // Review Focus 1 (normalisation) and state typos: values are contract.
 const s = {
@@ -134,7 +134,7 @@ describe("savedRecordHref with the list's tabs", () => {
   const list = (row: Record<string, unknown>) => ({ spec: { tabs, defaultTab: "active" }, row, created: false });
 
   it("a new driver in Pre-hire, saved from the default tab: the list opens on Pre-hire", () => {
-    expect(savedRecordHref("/drivers?new=1", "/drivers", "abc", list({ status: "prehire" }))).toBe("/drivers?tab=prehire&id=abc");
+    expect(savedRecordHref("/drivers?new=1", "/drivers", "abc", { ...list({ status: "prehire" }), created: true })).toBe("/drivers?tab=prehire&id=abc");
   });
 
   // Fix round 1, ruling 3: a create lands where the new record is in view; an edit keeps the person's selection.
@@ -145,13 +145,29 @@ describe("savedRecordHref with the list's tabs", () => {
     expect(savedRecordHref("/drivers?tab=all&q=zzz&new=1", "/drivers", "abc", { ...list({ status: "prehire" }), created: true })).toBe("/drivers?tab=all&id=abc");
   });
 
-  it("an edit keeps the search and filters, also when it follows the record to another tab", () => {
-    expect(savedRecordHref("/drivers?f.team=t1&q=lee&edit=1&id=abc", "/drivers", "abc", { ...list({ status: "inactive" }), created: false })).toBe("/drivers?f.team=t1&q=lee&tab=inactive&id=abc");
+  // Group 2, point 17 (A1): an edit never moves the list; a record that left the tab is named in a note.
+  it("an edit keeps the search, filters and tab; a record that left the tab gets the moved note", () => {
+    expect(savedRecordHref("/drivers?f.team=t1&q=lee&edit=1&id=abc", "/drivers", "abc", { ...list({ status: "inactive" }), created: false })).toBe("/drivers?f.team=t1&q=lee&moved=abc&to=inactive");
   });
 
-  it("an edit that moves the record to another tab follows it, back to page 1", () => {
-    expect(savedRecordHref("/drivers?tab=prehire&page=3&q=lee&edit=1&id=abc", "/drivers", "abc", list({ status: "active" }))).toBe("/drivers?q=lee&id=abc");
-    expect(savedRecordHref("/drivers?tab=active&edit=1&id=abc", "/drivers", "abc", list({ status: "inactive" }))).toBe("/drivers?tab=inactive&id=abc");
+  it("an edit that moves the record to another tab stays on the tab and the page", () => {
+    expect(savedRecordHref("/drivers?tab=prehire&page=3&q=lee&edit=1&id=abc", "/drivers", "abc", list({ status: "active" }))).toBe("/drivers?tab=prehire&page=3&q=lee&moved=abc&to=active");
+    expect(savedRecordHref("/drivers?tab=active&edit=1&id=abc", "/drivers", "abc", list({ status: "inactive" }))).toBe("/drivers?tab=active&moved=abc&to=inactive");
+  });
+
+  it("an edit the tab still holds keeps the record open and clears an old note", () => {
+    expect(savedRecordHref("/drivers?tab=active&page=3&moved=x1&to=inactive&edit=1&id=abc", "/drivers", "abc", list({ status: "active" }))).toBe("/drivers?tab=active&page=3&id=abc");
+    expect(savedRecordHref("/drivers?tab=active&edit=1&id=abc", "/drivers", "abc", list({ notes: "late" }))).toBe("/drivers?tab=active&id=abc");
+  });
+
+  it("trucks: an edit to Inactive from Active names the record; a create still follows it (m8)", () => {
+    const trucks = {
+      tabs: { active: { label: "Active", archived: false, eq: { status: "active" } }, inactive: { label: "Inactive", archived: false, eq: { status: "inactive" } }, archived: { label: "Archived", archived: true } },
+      defaultTab: "active",
+    };
+    const at = (row: Record<string, unknown>, created: boolean) => ({ spec: trucks, row, created });
+    expect(savedRecordHref("/trucks?tab=active&page=3&edit=t1&id=t1", "/trucks", "t1", at({ status: "inactive" }, false))).toBe("/trucks?tab=active&page=3&moved=t1&to=inactive");
+    expect(savedRecordHref("/trucks?tab=active&new=1", "/trucks", "t1", at({ status: "inactive" }, true))).toBe("/trucks?tab=inactive&id=t1");
   });
 
   it("stays on a tab that still holds the record (All, or its own status)", () => {
@@ -169,7 +185,7 @@ describe("savedRecordHref with the list's tabs", () => {
       },
       defaultTab: "all",
     };
-    expect(savedRecordHref("/places?tab=missing_coordinates&edit=1&id=p1", "/places", "p1", { spec: places, row: { lat: 41.5, is_banned: false }, created: false })).toBe("/places?id=p1");
+    expect(savedRecordHref("/places?tab=missing_coordinates&edit=1&id=p1", "/places", "p1", { spec: places, row: { lat: 41.5, is_banned: false }, created: false })).toBe("/places?tab=missing_coordinates&moved=p1&to=all");
     expect(savedRecordHref("/places?tab=banned&edit=1&id=p1", "/places", "p1", { spec: places, row: { lat: null, is_banned: true }, created: false })).toBe("/places?tab=banned&id=p1");
   });
 
@@ -204,5 +220,21 @@ describe("savedRecordHref with the list's tabs", () => {
     it("an edit of an archived record from the Archived tab stays there", () => {
       expect(savedRecordHref("/drivers?tab=archived&page=2&edit=1&id=abc", "/drivers", "abc", list({ status: "active" }))).toBe("/drivers?tab=archived&page=2&id=abc");
     });
+  });
+});
+
+describe("movedTarget", () => {
+  const spec = { tabs: { active: { label: "Active", archived: false }, inactive: { label: "Inactive", archived: false } }, defaultTab: "active" };
+  const ID = "0b9e5f8e-2a4c-4f3e-9d5e-1c2b3a4d5e6f";
+
+  it("reads a uuid and a known tab", () => {
+    expect(movedTarget(spec, { moved: ID, to: "inactive" })).toEqual({ id: ID, to: "inactive" });
+  });
+
+  it("refuses an unknown tab, a non-uuid and a missing value", () => {
+    expect(movedTarget(spec, { moved: ID, to: "bogus" })).toBeNull();
+    expect(movedTarget(spec, { moved: "abc", to: "inactive" })).toBeNull();
+    expect(movedTarget(spec, { moved: ID })).toBeNull();
+    expect(movedTarget(spec, { moved: ID, to: "toString" })).toBeNull();
   });
 });

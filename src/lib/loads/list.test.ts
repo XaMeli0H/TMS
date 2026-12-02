@@ -35,8 +35,16 @@ describe("LOAD_LIST: the plan of the loads screen and its export", () => {
       ["pickup", "date"],
       ["delivered", "date"],
       ["entered", "date"],
+      ["pending", "enum"],
     ]);
-    expect(filters.map((f) => f.label)).toEqual(["Dispatcher", "Customer", "Status", "Pickup", "Delivered", "Entered"]);
+    expect(filters.map((f) => f.label)).toEqual(["Dispatcher", "Customer", "Status", "Pickup", "Delivered", "Entered", "Pending charges"]);
+  });
+
+  it("the pending charges filter keeps loads with money still pending, without reading the column", () => {
+    const plan = planList(LOAD_LIST, parseGridState({ tab: "all", "f.pending": "yes" }, schema), { tz: "America/Chicago" });
+    expect(plan.range).toEqual([["pending_cents", { gte: "1" }]]);
+    expect(plan.in).toEqual([]);
+    expect(LOAD_LIST_COLUMNS).not.toContain("pending_cents");
   });
 
   it("a delivered range (Phase 6: the Reports screen's links) is whole days of delivered_at in the room's zone", () => {
@@ -71,9 +79,9 @@ describe("LOAD_LIST: the plan of the loads screen and its export", () => {
     });
   });
 
-  it("search looks in load number, customer reference, customer, driver, truck, trailer and every stop's place and city", () => {
+  it("search looks in load number, customer reference, customer, driver, truck, trailer, every stop's place and city, dispatcher and trip", () => {
     expect(planList(LOAD_LIST, parseGridState({ q: "1041" }, schema)).or).toBe(
-      'load_number.ilike."%1041%",customer_ref.ilike."%1041%",customer_name.ilike."%1041%",driver_name.ilike."%1041%",truck_unit.ilike."%1041%",trailer_unit.ilike."%1041%",stop_search.ilike."%1041%",legacy_load_number.ilike."%1041%"',
+      'load_number.ilike."%1041%",customer_ref.ilike."%1041%",customer_name.ilike."%1041%",driver_name.ilike."%1041%",truck_unit.ilike."%1041%",trailer_unit.ilike."%1041%",stop_search.ilike."%1041%",legacy_load_number.ilike."%1041%",dispatcher_name.ilike."%1041%",trip_number.ilike."%1041%"',
     );
   });
 
@@ -89,7 +97,7 @@ describe("LOAD_LIST: the plan of the loads screen and its export", () => {
   it("the search box: a short placeholder that never gets cut; what it searches and that Enter runs it in its name (fix wave 1115, item 9)", () => {
     expect(schema.searchPlaceholder).toBe("Search loads");
     expect(schema.searchPlaceholder!.length).toBeLessThanOrEqual(20);
-    expect(schema.searchHint).toBe("Search by load, customer, city, driver or unit, then press Enter");
+    expect(schema.searchHint).toBe("Search by load, customer, city, driver, dispatcher or unit, then press Enter");
   });
 });
 
@@ -129,5 +137,13 @@ describe("a former dispatcher from a link (a Reports row of a member deactivated
     expect(parseGridState({ "f.dispatcher": STRANGER }, schema).filters.enums.dispatcher).toBeUndefined();
     const plain = gridSchemaFor(LOAD_LIST, loadFilterDefs({ members: [], customers: [] }));
     expect(parseGridState({ "f.dispatcher": FORMER }, plain).filters.enums.dispatcher).toBeUndefined();
+  });
+});
+
+describe("search by dispatcher and trip (group 3)", () => {
+  it("search includes dispatcher and trip", () => {
+    expect(LOAD_LIST.search).toEqual(expect.arrayContaining(["dispatcher_name", "trip_number"]));
+    expect(LOAD_LIST.searchHint).toBe("Search by load, customer, city, driver, dispatcher or unit, then press Enter");
+    expect(LOAD_LIST_COLUMNS).toEqual(expect.arrayContaining(["trip_id", "trip_number"]));
   });
 });

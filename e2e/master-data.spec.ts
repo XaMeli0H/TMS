@@ -45,7 +45,8 @@ async function tabCount(page: Page, label: string): Promise<number> {
 }
 /** The first cells (unit numbers) of the rows shown. */
 async function firstCells(page: Page): Promise<string[]> {
-  return (await rows(page).locator("td:first-child").allInnerTexts()).map((t) => t.trim());
+  // The row link's cell, not td:first-child: lists with bulk status (trucks, trailers) start with a checkbox cell.
+  return rows(page).evaluateAll((trs) => trs.map((tr) => (tr.querySelector("td > a")?.closest("td") as HTMLElement | null)?.innerText.trim() ?? ""));
 }
 
 /** Opens a list searched for `q` (all non-archived rows) and returns the one row containing `text`. */
@@ -540,6 +541,9 @@ test("the Changes feed names the change and the editor in plain English (owner, 
   await edit.getByLabel("Status").selectOption({ label: "Needs repair" });
   await edit.getByRole("button", { name: "Save" }).click();
   await expect(edit).toHaveCount(0);
+  // The truck left the Active tab: the panel closed and the note links to it on its new tab (spec 2026-12-01, A1).
+  await page.getByRole("status").getByRole("link", { name: `Truck ${unit}` }).click();
+  await expect(page).toHaveURL(/tab=needs_repair/);
 
   const feed = panel.locator("section").filter({ has: page.getByRole("heading", { name: "Changes" }) });
   const latest = feed.getByRole("listitem").first();

@@ -14,7 +14,8 @@ import { relativeAge } from "@/lib/dispatch/truck-view";
 import { truckNameParts } from "@/lib/dispatch/truck-label";
 import { coordinatesText, ENGINE_LAST_TEXT, MOTION_TEXT, newPlaceHref, speedText, unitHos, vitalsView } from "@/lib/dispatch/unit-card";
 import type { UnitCardExtras } from "@/lib/dispatch/unit-card-queries";
-import { formatDayTime, formatWindow } from "@/lib/format/datetime";
+import { formatDayTime } from "@/lib/format/datetime";
+import { formatStopWindow } from "@/lib/loads/fcfs";
 import { currentStopIndex } from "@/lib/loads/status-machine";
 import { unitKey } from "@/lib/maintenance/form";
 import { reportProblemHref } from "@/lib/maintenance/screen";
@@ -73,7 +74,7 @@ function StopLine({ stop, roomTz, now }: { stop: LoadStopView; roomTz: string; n
       <span className="[overflow-wrap:anywhere]">
         <span className="text-text2">{stop.stop_type === "pickup" ? "Pickup" : "Delivery"}</span> · {stopPlace(stop)}
       </span>
-      <span className="num text-secondary text-muted">{formatWindow(stop.appointment_start, stop.appointment_end, tz, now)}</span>
+      <span className="num text-secondary text-muted">{formatStopWindow(stop.appointment_start, stop.appointment_end, tz, stop.fcfs === true, now)}</span>
     </div>
   );
 }

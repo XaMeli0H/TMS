@@ -37,6 +37,8 @@ export interface SeedStop {
   end: string | null;
   reference?: string;
   notes?: string;
+  /** First come, first served (migration 0046): start is the opening time, end (if any) the closing time. */
+  fcfs?: boolean;
   /** The truck arrived this many minutes after the window closed (a late delivery); default: shortly before the window opens. */
   arriveLateMin?: number;
 }
@@ -128,7 +130,7 @@ export const DEMO_LOADS: SeedLoad[] = [
   { ref: "SNI-447120", customer: "Schneider", type: "dedicated", driver: null, target: "booked", billing: "not_ready", commodity: "Breakfast cereal", weightLb: 33_000, dispatcher: OWNER,
     stops: [pu(NORTH_STAR, 3, "07:00", "10:00"), del(LAKESHORE, 4, "05:00", "08:00")], charges: [lh("1,150.00"), fsc("140.00")] },
   { ref: "RXO-771032", customer: "RXO", type: "spot", driver: null, target: "booked", billing: "not_ready", commodity: "New wood pallets", weightLb: 30_000,
-    stops: [pu(COLUMBIA, 4, "08:00", "12:00"), del(FRONT_RANGE, 6, "06:00", "10:00")], charges: [lh("3,300.00"), fsc("520.00")] },
+    stops: [pu(COLUMBIA, 4, "08:00", "12:00"), del(FRONT_RANGE, 6, "08:00", "15:00", { fcfs: true })], charges: [lh("3,300.00"), fsc("520.00")] },
   { ref: "472910385", customer: "C.H. Robinson", type: "spot", driver: null, target: "booked", billing: "not_ready", commodity: "Camping gear", weightLb: 22_500,
     stops: [pu(WASATCH, 5, "10:00", "14:00"), del(GREEN_RIVER, 7, "07:00", "11:00")], charges: [lh("2,450.00"), fsc("360.00")] },
 
@@ -197,7 +199,7 @@ export const DEMO_LOADS: SeedLoad[] = [
     stops: [pu(NORTH_STAR, -3, "07:00", "10:00"), del(HEARTLAND, -2, "08:00", "12:00")], charges: [lh("1,350.00")] },
   { ref: "SNI-446201", customer: "Schneider", type: "contract", driver: "D-104", target: "cancelled", billing: "not_ready", commodity: "Axle housings", weightLb: 37_500, cancelFrom: "assigned",
     cancelNote: "Receiver closed for inventory; broker cancelled.",
-    stops: [pu(MOTOR, -8, "07:00", "10:00"), del(RIVERBEND, -7, "08:00", "12:00")], charges: [lh("1,800.00"), fsc("240.00")] },
+    stops: [pu(MOTOR, -8, "07:00", "10:00"), del(RIVERBEND, -7, "08:00", "12:00")], charges: [lh("1,800.00"), fsc("240.00"), { kind: "tonu", dollars: "250.00", description: "Truck ordered, not used" }] },
 ];
 
 // ── Other Carrier: 3 loads ──────────────────────────────────────────────────
@@ -272,7 +274,7 @@ export interface PlannedLoad {
   cancelledAt: string | null;
   loadedMi: number | null;
   emptyMi: number | null;
-  stops: { place: string; type: StopType; start: string; end: string | null; arrivedAt: string | null; departedAt: string | null; reference: string | null; notes: string | null }[];
+  stops: { place: string; type: StopType; start: string; end: string | null; arrivedAt: string | null; departedAt: string | null; fcfs?: boolean; reference: string | null; notes: string | null }[];
   charges: { sequence: number; kind: ChargeKind; cents: number; description: string | null }[];
   events: PlannedEvent[];
   /** The load as the dialog would post it (ids replaced by names), for validateLoadInput. */
@@ -489,6 +491,7 @@ export function planLoad(load: SeedLoad, today: string, tz: string, now: Date, f
     end: windows[i].end === null ? null : iso(windows[i].end!),
     arrivedAt: m.stops[i].arrived_at,
     departedAt: m.stops[i].departed_at,
+    fcfs: s.fcfs === true,
     reference: s.reference ?? null,
     notes: s.notes ?? null,
   }));
@@ -524,7 +527,7 @@ export function planLoad(load: SeedLoad, today: string, tz: string, now: Date, f
       loaded_mi: loaded.miles,
       empty_mi: emptyMi,
       notes: load.notes ?? null,
-      stops: load.stops.map((s, i) => ({ id: null, stop_type: s.type, place_id: s.place, appointment_start: stops[i].start, appointment_end: stops[i].end, reference: s.reference ?? null, notes: s.notes ?? null })),
+      stops: load.stops.map((s, i) => ({ id: null, stop_type: s.type, place_id: s.place, appointment_start: stops[i].start, appointment_end: stops[i].end, fcfs: s.fcfs === true, reference: s.reference ?? null, notes: s.notes ?? null })),
       charges: charges.map((c) => ({ id: null, kind: c.kind, amount_cents: c.cents, description: c.description })),
     },
   };

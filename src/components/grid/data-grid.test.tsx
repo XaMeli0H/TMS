@@ -44,6 +44,33 @@ describe("DataGrid cells", () => {
   });
 });
 
+// Fleet board edit mode: the first column holds buttons; a button inside the row link followed the link and
+// dropped the save. A column with link: false is never wrapped; the row link goes on the first column that allows it.
+describe("the row link", () => {
+  it("skips a column that opts out and wraps the next one", () => {
+    const schema: GridSchema = { sortable: [], filters: [] };
+    render(
+      <DataGrid
+        tableKey="t"
+        pathname="/x"
+        searchParams={{}}
+        schema={schema}
+        state={parseGridState({}, schema)}
+        columns={[
+          { key: "ctl", header: "Board", link: false, cell: () => <button type="button">Hide</button> },
+          { key: "name", header: "Name", cell: (r: { id: string }) => r.id },
+        ]}
+        rows={[{ id: "a" }]}
+        total={1}
+        prefs={null}
+        empty={null}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Hide" }).closest("a")).toBeNull();
+    expect(screen.getByRole("link", { name: "a" })).toHaveAttribute("href", "/x?id=a");
+  });
+});
+
 describe("the search box (fix wave 1115, item 9)", () => {
   it("a short placeholder; the fuller hint is its accessible name and tooltip", () => {
     const schema: GridSchema = { sortable: [], filters: [], searchPlaceholder: "Search accidents", searchHint: "Search by driver, unit, load, city or description, then press Enter" };

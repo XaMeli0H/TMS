@@ -24,7 +24,7 @@ let rpcResult: { data: unknown; error: { code: string; message: string; details?
 
 function builder(table: string) {
   const b: Record<string, unknown> = {};
-  for (const m of ["select", "eq", "is", "maybeSingle", "order", "limit"]) {
+  for (const m of ["select", "eq", "is", "in", "maybeSingle", "order", "limit", "upsert", "update"]) {
     b[m] = (...a: unknown[]) => {
       if (m === "order") orderCalls.push([table, a[0] as string]);
       return b;
@@ -34,12 +34,17 @@ function builder(table: string) {
   return b;
 }
 
+/** Apple's answer for each leg (route miles, 0044); a fresh 500-mile road leg by default. */
+let roadLegImpl: () => Promise<unknown> = async () => ({ miles: 500, line: [[41.52, -88.08], [45.51, -122.67]] });
+vi.mock("@/lib/maps/apple-directions", () => ({ roadLegAnswer: () => roadLegImpl() }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("next/navigation", () => ({
-  redirect: () => {
-    throw new Error("NEXT_REDIRECT");
+  redirect: (url: string) => {
+    throw new Error(`NEXT_REDIRECT ${url}`);
   },
 }));
+const store = vi.fn();
+vi.mock("@/lib/documents/storage", () => ({ storeOfficeDocument: (...a: unknown[]) => store(...a) }));
 vi.mock("@/lib/auth/guards", () => ({
   assertModule: async () => ({ userId: "u1", isPlatformAdmin: false, organization: { id: ROOM }, member: { id: "m1" }, timezone: "America/Chicago" }),
 }));
@@ -63,6 +68,17 @@ vi.mock("@/lib/supabase/server", () => ({
       return rpcResult ?? { data: LOAD, error: null };
     },
   }),
+}));
+
+const tripSync = vi.fn();
+let tripSyncResult: string | undefined;
+vi.mock("@/lib/trips/recalc", () => ({
+  syncTripCrew: async (...a: unknown[]) => {
+    rpc("syncTripCrew", a);
+    tripSync(...a);
+    return tripSyncResult;
+  },
+  takeOutOfTrip: async () => ({ ended: false, remaining: [] }),
 }));
 
 import { saveLoad } from "./loads";
@@ -117,6 +133,9 @@ beforeEach(() => {
   rpc.mockClear();
   audit.mockClear();
   rpcResult = null;
+  store.mockReset();
+  store.mockResolvedValue({ id: "doc-1" });
+  roadLegImpl = async () => ({ miles: 500, line: [[41.52, -88.08], [45.51, -122.67]] });
 });
 
 const savedStops = () => (rpc.mock.calls.find(([n]) => n === "save_load")![1] as { p_stops: { appointment_start: string }[] }).p_stops;
@@ -139,18 +158,16 @@ describe("saveLoad, fix round 1", () => {
   });
 
   it("A1, addition 2: an edit that changes nothing saves and writes no audit row", async () => {
+    // Untouched miles are recomputed on save (0044); stored miles equal to the road estimate are no change.
+    tableResults.loads = [{ data: { ...storedLoad, loaded_mi: 500, loaded_mi_estimated: true, empty_mi: 500, empty_mi_estimated: true }, error: null }];
     await expect(saveLoad({}, editForm())).rejects.toThrow("NEXT_REDIRECT");
     expect(rpc.mock.calls.some(([n]) => n === "save_load")).toBe(true);
     expect(audit).not.toHaveBeenCalled();
   });
 
-  it("ruling 2: on an edit the truck's last drop leaves out the edited load; stored empty miles posted empty stay not estimated", async () => {
-    await expect(saveLoad({}, editForm({ empty_mi: "12" }))).rejects.toThrow("NEXT_REDIRECT");
+  it("ruling 2: on an edit the truck's last drop leaves out the edited load", async () => {
+    await expect(saveLoad({}, editForm({ empty_mi: "12", empty_mi_touched: "" }))).rejects.toThrow("NEXT_REDIRECT");
     expect(optionsCalls).toEqual([[ROOM, LOAD]]);
-    tableResults = { loads: [{ data: storedLoad, error: null }], load_stops: [{ data: storedStops, error: null }], load_charges: [{ data: storedCharges, error: null }] };
-    rpc.mockClear();
-    await expect(saveLoad({}, editForm({ empty_mi: "" }))).rejects.toThrow("NEXT_REDIRECT");
-    expect(savedLoad()).toMatchObject({ empty_mi: null, empty_mi_estimated: false });
   });
 
   it("ruling 5: charges are read in their entered order; an edit that only reorders them says so in the audit", async () => {
@@ -180,5 +197,154 @@ describe("saveLoad, team loads (Task 2)", () => {
     rpcResult = { data: null, error: { code: "P0001", message: code, details: "co_driver_id" } };
     const r = await saveLoad({}, editForm({ driver_id: D1, co_driver_id: D2 }));
     expect(r.fieldErrors).toEqual({ co_driver_id: code });
+  });
+});
+
+describe("saveLoad, route miles (0044)", () => {
+  const fresh = () => {
+    tableResults = { loads: [{ data: storedLoad, error: null }], load_stops: [{ data: storedStops, error: null }], load_charges: [{ data: storedCharges, error: null }] };
+    rpc.mockClear();
+  };
+
+  it("stores road miles for untouched fields", async () => {
+    await expect(saveLoad({}, editForm({ loaded_mi: "1", loaded_mi_touched: "", empty_mi: "", empty_mi_touched: "" }))).rejects.toThrow("NEXT_REDIRECT");
+    expect(savedLoad()).toMatchObject({ loaded_mi: 500, loaded_mi_estimated: true, empty_mi: 500, empty_mi_estimated: true });
+  });
+
+  it("keeps typed miles", async () => {
+    await expect(saveLoad({}, editForm({ loaded_mi: "2100", loaded_mi_touched: "1", empty_mi: "12", empty_mi_touched: "1" }))).rejects.toThrow("NEXT_REDIRECT");
+    expect(savedLoad()).toMatchObject({ loaded_mi: 2100, loaded_mi_estimated: false, empty_mi: 12, empty_mi_estimated: false });
+    expect(optionsCalls).toHaveLength(0);
+    fresh();
+    // A post without the flags (no script) counts a value as typed.
+    await expect(saveLoad({}, editForm({ loaded_mi: "2100" }))).rejects.toThrow("NEXT_REDIRECT");
+    expect(savedLoad()).toMatchObject({ loaded_mi: 2100, loaded_mi_estimated: false });
+  });
+
+  it("keeps stored miles on a delivered load, and once billing has started", async () => {
+    const stored = { ...storedLoad, status: "delivered", loaded_mi: 1234.5, loaded_mi_estimated: true, empty_mi: 55, empty_mi_estimated: false };
+    tableResults = { loads: [{ data: stored, error: null }], load_stops: [{ data: storedStops, error: null }], load_charges: [{ data: storedCharges, error: null }] };
+    await expect(saveLoad({}, editForm({ loaded_mi: "", loaded_mi_touched: "", empty_mi: "", empty_mi_touched: "" }))).rejects.toThrow("NEXT_REDIRECT");
+    expect(savedLoad()).toMatchObject({ loaded_mi: 1234.5, loaded_mi_estimated: true, empty_mi: 55, empty_mi_estimated: false });
+    fresh();
+    tableResults.loads = [{ data: { ...storedLoad, billing_status: "ready_to_bill", loaded_mi: 1234.5, loaded_mi_estimated: true }, error: null }];
+    await expect(saveLoad({}, editForm({ loaded_mi: "", loaded_mi_touched: "" }))).rejects.toThrow("NEXT_REDIRECT");
+    expect(savedLoad()).toMatchObject({ loaded_mi: 1234.5, loaded_mi_estimated: true });
+  });
+
+  it("a delivered load takes typed miles; only untouched ones keep the stored value (final review 1)", async () => {
+    const stored = { ...storedLoad, status: "delivered", loaded_mi: 1240, loaded_mi_estimated: true, empty_mi: 55, empty_mi_estimated: true };
+    tableResults = { loads: [{ data: stored, error: null }], load_stops: [{ data: storedStops, error: null }], load_charges: [{ data: storedCharges, error: null }] };
+    await expect(saveLoad({}, editForm({ loaded_mi: "1300", loaded_mi_touched: "1", empty_mi: "", empty_mi_touched: "" }))).rejects.toThrow("NEXT_REDIRECT");
+    expect(savedLoad()).toMatchObject({ loaded_mi: 1300, loaded_mi_estimated: false, empty_mi: 55, empty_mi_estimated: true });
+  });
+
+  it("saves with fallback legs when Apple times out", async () => {
+    roadLegImpl = () => new Promise(() => {});
+    const t0 = Date.now();
+    await expect(saveLoad({}, editForm({ loaded_mi: "", loaded_mi_touched: "", empty_mi: "", empty_mi_touched: "" }))).rejects.toThrow("NEXT_REDIRECT");
+    expect(Date.now() - t0).toBeLessThan(3000);
+    const l = savedLoad();
+    expect(l.loaded_mi_estimated).toBe(true);
+    expect(l.loaded_mi).not.toBe(500); // the straight estimate
+    expect(Number(l.loaded_mi)).toBeGreaterThan(0);
+  });
+});
+
+describe("saveLoad, the rate confirmation file (Task 8)", () => {
+  const pdf = () => new File([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d])], "rc-1234.pdf", { type: "application/pdf" });
+  const newForm = (file: File | null) => {
+    const f = editForm();
+    f.delete("id");
+    f.delete("updated_at");
+    f.delete("stops.0.id");
+    f.delete("stops.1.id");
+    f.delete("charges.0.id");
+    f.delete("charges.1.id");
+    if (file) f.set("rate_con_file", file);
+    return f;
+  };
+  const fresh = () => {
+    tableResults = { load_list: [{ data: { load_number: "L-1" }, error: null }] };
+  };
+
+  it("a new load attaches the file as a rate confirmation after save_load and audits the document", async () => {
+    fresh();
+    const err = await saveLoad({}, newForm(pdf())).catch((e: Error) => e);
+    expect(String(err)).toContain("NEXT_REDIRECT");
+    expect(String(err)).not.toContain("notice=");
+    expect(store).toHaveBeenCalledTimes(1);
+    const [org, user, loadId, kind, file] = store.mock.calls[0];
+    expect([org, user, loadId, kind, (file as File).name]).toEqual([ROOM, "u1", LOAD, "rate_confirmation", "rc-1234.pdf"]);
+    expect(rpc.mock.invocationCallOrder[0]).toBeLessThan(store.mock.invocationCallOrder[0]);
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ entityType: "load_document", entityId: "doc-1", action: "create", payload: { load_id: LOAD, kind: "rate_confirmation", source: "rate_con" } }));
+  });
+
+  it("a failed attach keeps the load saved and says so in the redirect", async () => {
+    fresh();
+    store.mockResolvedValue({ error: "upload_failed" });
+    const err = await saveLoad({}, newForm(pdf())).catch((e: Error) => e);
+    expect(String(err)).toContain("notice=rate_con_not_attached");
+    expect(String(err)).toContain(`id=${LOAD}`);
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ entityType: "load", action: "create" }));
+  });
+
+  it("a load without a file attaches nothing", async () => {
+    fresh();
+    await expect(saveLoad({}, newForm(null))).rejects.toThrow("NEXT_REDIRECT");
+    expect(store).not.toHaveBeenCalled();
+  });
+
+  it("an edit ignores the field", async () => {
+    const f = editForm({ loaded_mi: "2100" });
+    f.set("rate_con_file", pdf());
+    await expect(saveLoad({}, f)).rejects.toThrow("NEXT_REDIRECT");
+    expect(store).not.toHaveBeenCalled();
+  });
+});
+
+describe("saveLoad of a trip load (0046)", () => {
+  const TRIP = "22222222-2222-4222-8222-222222222222";
+  const tripLoad = { ...storedLoad, trip_id: TRIP, loaded_mi: 321, empty_mi: 12, loaded_mi_estimated: true, empty_mi_estimated: true };
+
+  it("keeps the stored miles, not the posted ones, and recalculates the trip after save_load", async () => {
+    tableResults.loads = [{ data: tripLoad, error: null }];
+    tripSync.mockClear();
+    await expect(saveLoad({}, editForm({ loaded_mi: "999", loaded_mi_touched: "1", empty_mi: "5", empty_mi_touched: "1" }))).rejects.toThrow("NEXT_REDIRECT");
+    expect(savedLoad()).toMatchObject({ loaded_mi: 321, empty_mi: 12, loaded_mi_estimated: true, empty_mi_estimated: true });
+    const names = rpc.mock.calls.map(([n]) => n);
+    expect(names.indexOf("save_load")).toBeLessThan(names.indexOf("syncTripCrew"));
+    expect(tripSync).toHaveBeenCalledWith(expect.anything(), ROOM, TRIP, { driver_id: null, co_driver_id: null, truck_id: TRUCK, trailer_id: null }, { crew: false, stops: false });
+  });
+
+  it("a new crew is copied to the trip", async () => {
+    tableResults.loads = [{ data: { ...tripLoad, truck_id: null }, error: null }];
+    tripSync.mockClear();
+    await expect(saveLoad({}, editForm())).rejects.toThrow("NEXT_REDIRECT");
+    expect(tripSync.mock.calls[0][4]).toEqual({ crew: true, stops: false });
+  });
+
+  it("a delivered load's new crew stays its own", async () => {
+    tableResults.loads = [{ data: { ...tripLoad, truck_id: null, status: "delivered" }, error: null }];
+    tripSync.mockClear();
+    await expect(saveLoad({}, editForm())).rejects.toThrow("NEXT_REDIRECT");
+    expect(tripSync.mock.calls[0][4]).toEqual({ crew: false, stops: false });
+  });
+
+  it("a stop at another place asks for new trip miles", async () => {
+    tableResults.loads = [{ data: tripLoad, error: null }];
+    tripSync.mockClear();
+    await expect(saveLoad({}, editForm({ "stops.1.place_id": P1 }))).rejects.toThrow("NEXT_REDIRECT");
+    expect(tripSync.mock.calls[0][4]).toEqual({ crew: false, stops: true });
+  });
+
+  it("says on the card that the trip did not get the crew", async () => {
+    tableResults.loads = [{ data: { ...tripLoad, truck_id: null }, error: null }];
+    tripSyncResult = "trip_crew_not_copied";
+    try {
+      await expect(saveLoad({}, editForm())).rejects.toThrow("notice=trip_crew_not_copied");
+    } finally {
+      tripSyncResult = undefined;
+    }
   });
 });

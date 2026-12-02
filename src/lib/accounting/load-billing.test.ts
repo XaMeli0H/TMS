@@ -76,3 +76,15 @@ describe("loadBilling: the card's Billing section", () => {
     expect(loadBilling(load("delivered", "not_ready"), [], { bill: true, accountingOff: true }, TODAY)!.hint).toBe("No invoice yet.");
   });
 });
+
+describe("a cancelled load with TONU", () => {
+  const can = { bill: true };
+  it("offers Create invoice; without TONU there is no section", () => {
+    const l = { status: "cancelled" as const, billing_status: "not_ready" as const };
+    expect(loadBilling(l, [], can, "2026-12-02")).toBeNull();
+    expect(loadBilling({ ...l, tonu_cents: 0 }, [], can, "2026-12-02")).toBeNull();
+    expect(loadBilling({ ...l, tonu_cents: 15_000 }, [], can, "2026-12-02")?.offers).toMatchObject({ create: true, moveToReady: false });
+    expect(loadBilling({ ...l, tonu_cents: 15_000 }, [], { bill: false }, "2026-12-02")?.offers.create).toBe(false);
+    expect(loadBilling({ ...l, tonu_cents: 15_000, imported: true }, [], can, "2026-12-02")).toBeNull();
+  });
+});

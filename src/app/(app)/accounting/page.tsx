@@ -3,7 +3,7 @@ import { AccountingScreen, type AccountingData } from "@/components/accounting/a
 import { TopBar } from "@/components/shell/top-bar";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
-import { getAccountingTabCounts, getAccountingTotals, getInvoices, getReadyToBill } from "@/lib/accounting/queries";
+import { getAccountingTabCounts, getAccountingSettings, getAccountingTotals, getInvoices, getReadyToBill } from "@/lib/accounting/queries";
 import { parseAccountingState } from "@/lib/accounting/screen";
 import { todayIn } from "@/lib/format/datetime";
 
@@ -22,10 +22,11 @@ export default async function AccountingPage({ searchParams }: { searchParams: P
   const today = todayIn(session.timezone);
   // The Billed tab's "Not exported yet" filter (QuickBooks file, 0022) narrows the list and its totals, not the tab counts.
   const notExported = state.tab === "billed" && state.qbo === "new";
-  const opts = { q: state.q, page: state.page, notExported };
-  const [counts, totals, data] = await Promise.all([
+  const opts = { q: state.q, page: state.page, notExported, factored: state.factored };
+  const [counts, totals, settings, data] = await Promise.all([
     getAccountingTabCounts(organizationId),
-    getAccountingTotals(organizationId, state.tab, today, { q: state.q, notExported }),
+    getAccountingTotals(organizationId, state.tab, today, opts),
+    getAccountingSettings(organizationId),
     state.tab === "ready"
       ? getReadyToBill(organizationId, opts).then((p): AccountingData => ({ tab: "ready", ...p }))
       : getInvoices(organizationId, state.tab, opts).then((p): AccountingData => ({ tab: state.tab as Exclude<typeof state.tab, "ready">, ...p })),
@@ -40,6 +41,7 @@ export default async function AccountingPage({ searchParams }: { searchParams: P
         data={data}
         can={{ edit: hasModuleAccess(session, "accounting", "edit"), loads: hasModuleAccess(session, "loads", "view") }}
         today={today}
+        factor={{ name: settings?.factor_name ?? null, feePercent: settings?.factor_fee_percent ?? null }}
         tz={session.timezone}
       />
     </>

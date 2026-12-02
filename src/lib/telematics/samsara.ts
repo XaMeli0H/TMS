@@ -27,7 +27,7 @@ import type { DriverContext } from "./driver";
 import { TelematicsError } from "./errors";
 import { samsaraBaseUrl } from "./hosts";
 import { FUTURE_TOLERANCE_MS, metersToMiles, msToMinutes, normalizeHeading } from "./units";
-import { TelematicsIncomplete } from "./types";
+import { TelematicsIncomplete, type OdometerReading } from "./types";
 import type {
   CapabilityState,
   DutyStatus,
@@ -51,6 +51,12 @@ const VEHICLES_PATH = "/fleet/vehicles";
 const FEED_PATH = "/fleet/vehicles/stats/feed";
 const SNAPSHOT_PATH = "/fleet/vehicles/stats";
 const TRAILERS_PATH = "/fleet/trailers";
+// 0044, checked 2026-12-01 on https://developers.samsara.com/reference/getvehiclestatshistory:
+// startTime and endTime (RFC 3339) and types (comma-separated, at most 3) are required, vehicleIds
+// comma-separated; each type is an array of { time, value } (meters for the odometers); paged by
+// pagination.endCursor / hasNextPage. The page states no time-window or vehicle-count limit.
+const HISTORY_PATH = "/fleet/vehicles/stats/history";
+const ODOMETER_TYPES = "obdOdometerMeters,gpsOdometerMeters";
 /** Beta endpoint; the probe of 2026-11-29 found gps with the same fields as a vehicle's. */
 const TRAILER_STATS_PATH = "/beta/fleet/trailers/stats";
 const CAMERA_MEDIA_PATH = "/cameras/media";
@@ -686,6 +692,29 @@ export function createSamsaraDriver(
     return [...byId.values()].map((v) => v.still);
   }
 
+  /** The vehicle's odometer readings in the window, OBD and GPS, in miles (unreadable times and values dropped). */
+  async function getOdometerHistory(opts: { vehicleId: string; start: string; end: string; deadline?: Deadline }): Promise<OdometerReading[]> {
+    if (opts.vehicleId === "" || opts.vehicleId.includes(",")) return [];
+    const out: OdometerReading[] = [];
+    const series = (list: unknown, source: OdometerReading["source"]) => {
+      for (const raw of arr(list)) {
+        const item = obj(raw);
+        const at = timeOf(item.time);
+        const miles = metersToMiles(meters(item));
+        if (at !== null && miles !== null) out.push({ at: new Date(at).toISOString(), miles, source });
+      }
+    };
+    await walkAll(HISTORY_PATH, { vehicleIds: opts.vehicleId, startTime: opts.start, endTime: opts.end, types: ODOMETER_TYPES }, budget(opts.deadline), (page) => {
+      for (const raw of page.data) {
+        const v = obj(raw);
+        if (idOf(v.id) !== opts.vehicleId) continue;
+        series(v.obdOdometerMeters, "obd");
+        series(v.gpsOdometerMeters, "gps");
+      }
+    });
+    return out;
+  }
+
   /** "available" if the probe succeeds, "not_licensed" on 403; anything else throws. */
   async function probe(deadline: Deadline, run: () => Promise<unknown>): Promise<CapabilityState> {
     // Out of time: the report would be a guess, so it is not made.
@@ -717,5 +746,5 @@ export function createSamsaraDriver(
     return { vehicles, gps, hos };
   }
 
-  return { listVehicles, getPositions, getHosClocks, getVitals, listTrailers, getTrailerPositions, getCameraStills, checkCapabilities };
+  return { listVehicles, getPositions, getHosClocks, getVitals, listTrailers, getTrailerPositions, getCameraStills, getOdometerHistory, checkCapabilities };
 }

@@ -152,9 +152,9 @@ async function createLoad(page: Page, ref: string, opts: { driver?: { search: st
   await pick(delivery, "Place", "portland", "Columbia River Lumber");
   await fillDateTime(delivery.getByLabel("Window start (Pacific time)"), `${addDays(todayIn("America/Los_Angeles"), 4)}T08:00`);
 
-  // Loaded miles: the estimate from the two places' coordinates.
+  // Loaded miles: the server's route estimate (without Apple keys locally, the straight-line leg).
   await expect(dialog.getByLabel("Loaded miles")).toHaveValue("2443.6");
-  await expect(dialog.getByText("Estimate: straight line × 1.2").first()).toBeVisible();
+  await expect(dialog.getByText("Estimate from the route").first()).toBeVisible();
 
   if (opts.driver) {
     await pick(dialog, "Driver", opts.driver.search, opts.driver.name);
@@ -438,6 +438,63 @@ test.describe("the dispatcher (edit on loads)", () => {
     await expect(await searchRef(page, ref, "delivered")).toHaveCount(1);
   });
 
+  test("route miles (spec 2026-12-01): the card shows the route and the miles; actual miles typed by hand", async ({ page }) => {
+    test.setTimeout(180_000);
+    await signIn(page, "dispatch");
+    await createLoad(page, unique("e2e-miles").toUpperCase());
+    await expect(card(page).getByText("Route", { exact: true })).toBeVisible();
+    // The card shows whole miles (formatMiles): the route estimate 2,443.6 reads 2,444.
+    await expect(card(page).getByText(/^Loaded 2,444 mi est\. · Empty .* · Total [\d,]+ mi$/)).toBeVisible();
+
+    // Loaded typed with a comma; empty left blank: the all-mile RPM is still an estimate.
+    await card(page).getByRole("link", { name: "Edit actual miles" }).click();
+    let dialog = page.getByRole("dialog", { name: /^Actual miles of load / });
+    await dialog.getByLabel("Loaded miles").fill("2,500");
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(card(page).getByText("Actual 2,500 + — = — mi")).toBeVisible();
+    await expect(card(page).getByText(/^RPM .* \(est\.\)$/)).toBeVisible();
+
+    // Both typed: actual.
+    await card(page).getByRole("link", { name: "Edit actual miles" }).click();
+    dialog = page.getByRole("dialog", { name: /^Actual miles of load / });
+    await expect(dialog.getByLabel("Loaded miles")).toHaveValue("2500");
+    await dialog.getByLabel("Empty miles").fill("40");
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(card(page).getByText("Actual 2,500 + 40 = 2,540 mi")).toBeVisible();
+    await expect(card(page).getByText(/^RPM .* \(actual\)$/)).toBeVisible();
+  });
+
+  test("Duplicate opens the new-load form with the stops copied and their dates empty; the seeded FCFS stop shows FCFS on its card", async ({ page }) => {
+    await signIn(page, "dispatch");
+    // Seeded: the last stop of this booked load is first come, first served (scripts/seed-data/loads.ts).
+    const seeded = DEMO_LOADS.find((l) => l.stops.some((s) => s.fcfs))!;
+    const fcfsStop = seeded.stops.findIndex((s) => s.fcfs);
+    expect(seeded.stops.filter((s) => s.fcfs)).toHaveLength(1);
+    await openLoad(page, seeded.ref);
+    await expect(stopRow(page, seeded.stops[fcfsStop].place)).toContainText("FCFS");
+    await expect(stopRow(page, seeded.stops[fcfsStop].place)).not.toContainText("Appointment");
+    const appointment = seeded.stops.findIndex((s) => !s.fcfs);
+    await expect(stopRow(page, seeded.stops[appointment].place)).toContainText("Appointment");
+
+    await card(page).getByRole("link", { name: "Duplicate", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "New load" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText(/^Copy of \d{4}-\d{5}\./)).toBeVisible();
+    for (const [i, s] of seeded.stops.entries()) {
+      const group = dialog.getByRole("group", { name: new RegExp(`^Stop ${i + 1} of ${seeded.stops.length}`) });
+      await expect(group.getByRole("combobox", { name: "Place", exact: true })).toHaveValue(s.place);
+      // The timing is copied; the dates are not.
+      await expect(group.getByRole("radio", { name: s.fcfs ? "FCFS" : "Appointment" })).toBeChecked();
+      const [from, to] = s.fcfs ? [/^Opens/, /^Closes/] : [/^Window start/, /^Window end/];
+      expect(await dateTimeValue(group.getByLabel(from))).toBe("");
+      expect(await dateTimeValue(group.getByLabel(to))).toBe("");
+    }
+    // The reference does not repeat.
+    await expect(dialog.getByRole("textbox", { name: "Reference", exact: true }).first()).toHaveValue("");
+  });
+
   test("two pages on the five-stop load: the second press is refused as stale; after a reload it shows the first page's step once", async ({ page, browser }) => {
     await signIn(page, "dispatch");
     const url = await openLoad(page, FIVE_STOP.ref);
@@ -486,7 +543,7 @@ test.describe("the dispatcher (edit on loads)", () => {
     const lastName = `Window start (${zoneLabel(lastZone)})`;
     const openEdit = async () => {
       await page.goto(url);
-      await card(page).getByRole("link", { name: "Edit" }).click();
+      await card(page).getByRole("link", { name: "Edit", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: /^Edit \d{4}-\d{5}/ });
       await expect(dialog).toBeVisible();
       return dialog;
@@ -522,6 +579,32 @@ test.describe("the dispatcher (edit on loads)", () => {
     }
     await page.goto(url);
     await expect(stopRow(page, last.place)).toContainText(`Appointment ${formatDayTime(zonedTimeToUtc(original, lastZone)!, lastZone)}`);
+  });
+
+  test("pending charges (0047): added, shown apart from the charges, approved into them, rejected", async ({ page }) => {
+    await signIn(page, "dispatch");
+    await createLoad(page, unique("e2e-pending").toUpperCase());
+    const add = async (kind: string, amount: string) => {
+      await card(page).getByRole("button", { name: "Add pending charge" }).click();
+      const form = card(page).getByRole("form", { name: "Add pending charge" });
+      await form.getByLabel("Kind").selectOption({ label: kind });
+      await form.getByLabel("Amount ($)").fill(amount);
+      await form.getByRole("button", { name: "Add", exact: true }).click();
+      await expect(form).toHaveCount(0);
+    };
+    await add("Detention", "150");
+    await add("Lumper", "50");
+    const pending = card(page).locator("section").filter({ has: page.getByRole("heading", { level: 3, name: "Pending charges" }) });
+    await expect(pending).toContainText("$200.00");
+    // The load's own total is untouched while they wait.
+    await expect(card(page)).not.toContainText("$6,650.00");
+    await pending.getByRole("button", { name: "Approve Detention $150.00" }).click();
+    await expect(pending.getByRole("button", { name: "Approve Detention $150.00" })).toHaveCount(0);
+    await expect(card(page)).toContainText("$6,650.00");
+    await pending.getByRole("button", { name: "Reject Lumper $50.00" }).click();
+    await expect(pending.getByRole("button", { name: "Reject Lumper $50.00" })).toHaveCount(0);
+    await expect(card(page)).toContainText("$6,650.00");
+    await expect(pending).not.toContainText("Pending total");
   });
 
   test("cancels a booked load with a reason; a delivered load offers no Cancel", async ({ page }) => {

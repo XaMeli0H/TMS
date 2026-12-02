@@ -57,9 +57,31 @@ describe("voidProblem and the offers", () => {
     expect(voidProblem({ status: "issued" }, "x".repeat(501))).toBe("reason_too_long");
   });
   it("Mark paid and Void only on an issued invoice and only with accounting edit", () => {
-    expect(invoiceOffers({ status: "issued" }, true)).toEqual({ markPaid: true, void: true });
-    expect(invoiceOffers({ status: "issued" }, false)).toEqual({ markPaid: false, void: false });
-    expect(invoiceOffers({ status: "paid" }, true)).toEqual({ markPaid: false, void: false });
-    expect(invoiceOffers({ status: "void" }, true)).toEqual({ markPaid: false, void: false });
+    expect(invoiceOffers({ status: "issued" }, true)).toEqual({ markPaid: true, void: true, factor: true, unfactor: false });
+    // Factored: no Void until the mark is removed; payment still goes through.
+    expect(invoiceOffers({ status: "issued", factored_on: "2026-12-01" }, true)).toEqual({ markPaid: true, void: false, factor: false, unfactor: true });
+    expect(invoiceOffers({ status: "issued" }, false)).toEqual({ markPaid: false, void: false, factor: false, unfactor: false });
+    expect(invoiceOffers({ status: "paid" }, true)).toEqual({ markPaid: false, void: false, factor: false, unfactor: false });
+    expect(invoiceOffers({ status: "void" }, true)).toEqual({ markPaid: false, void: false, factor: false, unfactor: false });
+  });
+});
+
+describe("a cancelled load's TONU invoice", () => {
+  const tonu = { status: "cancelled" as const, billing_status: "not_ready" as const, has_live_invoice: false, delivered_on: null, cancelled_on: "2026-11-10", imported: false, charge_count: 1, total_cents: 15_000, papers_missing: [] as never[] };
+  it("is billable from the day of the cancellation", () => {
+    expect(createInvoiceProblem(tonu, "2026-11-10", "2026-11-12")).toBeNull();
+    expect(createInvoiceProblem(tonu, "2026-11-09", "2026-11-12")).toBe("issue_date_invalid");
+  });
+  it("not when imported, already billed, or without a TONU line", () => {
+    expect(createInvoiceProblem({ ...tonu, imported: true }, "2026-11-10", "2026-11-12")).toBe("not_delivered");
+    expect(createInvoiceProblem({ ...tonu, billing_status: "billed" }, "2026-11-10", "2026-11-12")).toBe("not_ready_to_bill");
+    expect(createInvoiceProblem({ ...tonu, charge_count: 0, total_cents: 0 }, "2026-11-10", "2026-11-12")).toBe("no_charges");
+  });
+});
+
+describe("a factored invoice", () => {
+  it("is not voided while the mark stands", () => {
+    expect(voidProblem({ status: "issued", factored_on: "2026-11-10" }, "Wrong")).toBe("invoice_factored");
+    expect(voidProblem({ status: "paid", factored_on: "2026-11-10" }, "Wrong")).toBe("invoice_not_issued");
   });
 });

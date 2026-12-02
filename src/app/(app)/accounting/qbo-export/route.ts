@@ -30,7 +30,7 @@ export async function GET(request: Request) {
   const organizationId = session.organization.id;
   const notExported = state.qbo === "new" || !includeExported;
 
-  const [invoices, settings] = await Promise.all([getQboExportInvoices(organizationId, state.tab, { q: state.q, notExported }), getAccountingSettings(organizationId)]);
+  const [invoices, settings] = await Promise.all([getQboExportInvoices(organizationId, state.tab, { q: state.q, notExported, ...(state.factored ? { factored: state.factored } : {}) }), getAccountingSettings(organizationId)]);
   const lines = await getQboExportLines(
     organizationId,
     invoices.map((i) => i.id),

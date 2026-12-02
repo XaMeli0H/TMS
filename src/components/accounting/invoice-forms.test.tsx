@@ -6,9 +6,11 @@ vi.mock("@/lib/actions/accounting", () => ({
   createInvoice: vi.fn(async () => ({ invoiceId: "i1" })),
   markInvoicePaid: vi.fn(async () => ({})),
   voidInvoice: vi.fn(async () => ({})),
+  factorInvoice: vi.fn(async () => ({})),
+  unfactorInvoice: vi.fn(async () => ({})),
 }));
 
-import { createInvoice, markInvoicePaid, voidInvoice } from "@/lib/actions/accounting";
+import { createInvoice, factorInvoice, markInvoicePaid, unfactorInvoice, voidInvoice } from "@/lib/actions/accounting";
 import { CreateInvoiceAction, InvoiceActions } from "./invoice-forms";
 
 const ROOM = "99999999-9999-4999-8999-999999999999";
@@ -30,10 +32,11 @@ function create() {
   );
 }
 
-function actions(offers = { markPaid: true, void: true }) {
+type Offers = { markPaid: boolean; void: boolean; factor?: boolean; unfactor?: boolean };
+function actions(offers: Offers = { markPaid: true, void: true }) {
   return render(
     <RoomScope roomId={ROOM}>
-      <InvoiceActions invoice={INV} loadVersion={VERSION} offers={offers} today="2026-11-15" />
+      <InvoiceActions invoice={INV} loadVersion={VERSION} offers={offers} today="2026-11-15" factorDefaults={{ name: "Demo Factor", feePercent: 3 }} />
     </RoomScope>,
   );
 }
@@ -148,5 +151,59 @@ describe("Mark paid and Void", () => {
     expect(screen.queryByRole("form", { name: "Mark INV-2611-00012 paid" })).toBeNull();
     fireEvent.click(within(screen.getByRole("form", { name: "Void INV-2611-00012" })).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("form")).toBeNull();
+  });
+});
+
+describe("Mark factored and Remove mark", () => {
+  it("Mark factored: today, the settings' company, its fee and the rest as the advance; posts the invoice", async () => {
+    actions({ markPaid: true, void: true, factor: true, unfactor: false });
+    expect(screen.queryByRole("button", { name: "Remove mark" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Mark factored" }));
+    const form = screen.getByRole("form", { name: "Mark INV-2611-00012 factored" });
+    expect(within(form).getByLabelText("Factored on")).toHaveValue("11/15/2026");
+    expect(document.getElementById(`${within(form).getByLabelText("Factored on").id}-value`)).toHaveAttribute("min", "2026-11-10");
+    expect(within(form).getByLabelText("Factoring company")).toHaveValue("Demo Factor");
+    expect(within(form).getByLabelText("Fee ($)")).toHaveValue("75.02");
+    expect(within(form).getByLabelText("Advance ($)")).toHaveValue("2425.48");
+    await act(async () => {
+      fireEvent.submit(form);
+    });
+    expect(posted(factorInvoice)).toMatchObject({ id: INVOICE, updated_at: VERSION, factored_on: "2026-11-15", factor_name: "Demo Factor", fee: "75.02", advance: "2425.48", room_id: ROOM });
+  });
+
+  it("without a usual fee the fee and the advance start empty", () => {
+    render(
+      <RoomScope roomId={ROOM}>
+        <InvoiceActions invoice={INV} loadVersion={VERSION} offers={{ markPaid: true, void: true, factor: true }} today="2026-11-15" />
+      </RoomScope>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Mark factored" }));
+    expect(screen.getByLabelText("Factoring company")).toHaveValue("");
+    expect(screen.getByLabelText("Fee ($)")).toHaveValue("");
+    expect(screen.getByLabelText("Advance ($)")).toHaveValue("");
+  });
+
+  it("a refused amount lands under its field and keeps what was typed", async () => {
+    vi.mocked(factorInvoice).mockResolvedValueOnce({ fieldErrors: { advance: "factor_amounts_invalid" }, values: { advance: "9999" } });
+    actions({ markPaid: true, void: true, factor: true });
+    fireEvent.click(screen.getByRole("button", { name: "Mark factored" }));
+    await act(async () => {
+      fireEvent.submit(screen.getByRole("form"));
+    });
+    expect(screen.getByLabelText("Advance ($)")).toHaveValue("9999");
+    expect(screen.getByLabelText("Advance ($)")).toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("Remove mark: a required reason", async () => {
+    actions({ markPaid: true, void: false, factor: false, unfactor: true });
+    expect(screen.queryByRole("button", { name: "Mark factored" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Remove mark" }));
+    const form = screen.getByRole("form", { name: "Remove the factored mark of INV-2611-00012" });
+    expect(within(form).getByLabelText("Reason")).toBeRequired();
+    fireEvent.change(within(form).getByLabelText("Reason"), { target: { value: "Bought back" } });
+    await act(async () => {
+      fireEvent.submit(form);
+    });
+    expect(posted(unfactorInvoice)).toMatchObject({ id: INVOICE, updated_at: VERSION, reason: "Bought back", room_id: ROOM });
   });
 });

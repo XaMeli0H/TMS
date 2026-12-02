@@ -16,9 +16,10 @@
 // properties or Map keys, so a row whose action is "__proto__" or
 // "constructor" is a plain line too; every line is cut at LINE_MAX characters.
 import { ROOM_FILE_KIND_LABELS } from "@/lib/documents/room-file-kinds";
+import { formatCents } from "@/lib/format/money";
 import { ACCIDENT_STATUSES } from "@/lib/safety/model";
 import type { RoomFileKind } from "@/types/database";
-import { BILLING_STATUSES, LOAD_STATUSES, LOAD_TYPES } from "@/lib/loads/model";
+import { BILLING_STATUSES, CHARGE_KINDS, LOAD_STATUSES, LOAD_TYPES } from "@/lib/loads/model";
 
 /**
  * Field labels, enum value labels, (`ref`) the kind of record an id field
@@ -210,6 +211,11 @@ const accidentStatusName = (v: unknown) => ACCIDENT_STATUSES.find((s) => s.value
 /** ": Insurance" for a listed room file kind, else nothing: stored text is never named. */
 const fileKindSuffix = (v: unknown) => (typeof v === "string" && Object.hasOwn(ROOM_FILE_KIND_LABELS, v) ? `: ${ROOM_FILE_KIND_LABELS[v as RoomFileKind]}` : "");
 const statusName = (v: unknown) => LOAD_STATUSES.find((s) => s.value === v)?.label ?? "unknown";
+/** ": TONU $150.00" of a pending charge's row; "" when the kind or the amount is not a known one. */
+const pendingChargeName = (p: Record<string, unknown>) => {
+  const kind = CHARGE_KINDS.find((c) => c.value === p.kind)?.label;
+  return kind && Number.isSafeInteger(p.amount_cents) ? `: ${kind} ${formatCents(p.amount_cents as number)}` : "";
+};
 const billingName = (v: unknown) => BILLING_STATUSES.find((s) => s.value === v)?.label ?? "unknown";
 
 /** A load number as next_load_number issues it: YYMM, a dash, at least five digits ("2611-00007"). */
@@ -358,6 +364,12 @@ export function feedActor(e: { actor_name: unknown; payload: unknown }): string 
   return feedSource(e.payload) === "auto_import" ? "Telematics provider" : "Unknown user";
 }
 
+const ACTUAL_MI = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
+/** A typed actual miles value: "1,262.4 mi", or a dash when not typed. */
+function actualMi(v: unknown): string {
+  return typeof v === "number" && Number.isFinite(v) ? `${ACTUAL_MI.format(v)} mi` : "—";
+}
+
 function rowLines(e: { action: unknown; payload: unknown }, fields: FieldLabels, names: RefNames): string[] {
   const action = typeof e.action === "string" && e.action !== "" ? e.action : "changed";
   const p = isObject(e.payload) ? e.payload : {};
@@ -391,8 +403,18 @@ function rowLines(e: { action: unknown; payload: unknown }, fields: FieldLabels,
       return [`Added a file${fileKindSuffix(p.kind)}`];
     case "file_removed":
       return [`Removed a file${fileKindSuffix(p.kind)}`];
+    // A load's typed actual miles (0044, setActualMiles).
+    case "actual_miles":
+      if (p.actual_mi_manual !== true) return ["Returned actual miles to the odometer"];
+      return [`Set actual miles: loaded ${actualMi(p.actual_loaded_mi)}, empty ${actualMi(p.actual_empty_mi)}`];
     case "billing_status":
       return [`Changed billing status from ${billingName(p.from)} to ${billingName(p.to)}`, ...noteLine(p)];
+    case "pending_add":
+      return [`Added pending charge${pendingChargeName(p)}`];
+    case "pending_approve":
+      return [`Approved pending charge${pendingChargeName(p)}`];
+    case "pending_reject":
+      return [`Rejected pending charge${pendingChargeName(p)}`];
     case "assign":
       return [assignLine(p, names)];
     case "equipment_assigned":

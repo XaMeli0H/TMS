@@ -1,13 +1,13 @@
 // The Fleet board (feedback item 9): list specs of the three views of migration 0040
 // (fleet_board, fleet_unattached_trailers, fleet_assignment_history), the text of a
 // truck's tasks and the phone number's look. Pure, shared by the pages and the CSV exports.
-import type { FilterDef } from "@/lib/grid/types";
+import type { FilterDef, GridState } from "@/lib/grid/types";
 import type { ListSpec } from "@/lib/masterdata/list";
 import type { FleetBoardRow, FleetPaperKind, FleetUnattachedTrailerRow } from "@/types/database";
 
 /** The views are read by their columns: the list plan names them, never `*`. */
 const BOARD_COLUMNS =
-  "id, organization_id, unit_number, plate_number, plate_state, status, ownership, ownership_label, vendor, notes, safety_notes, archived_at, has_driver, is_owner_operator, driver_id, driver_name, driver_phone, driver_type, trailer_id, trailer_unit, trailer_plate, trailer_equipment_type, trailer_type_label, trailer_ownership, trailer_ownership_label, open_repairs, papers_due";
+  "id, organization_id, unit_number, plate_number, plate_state, status, ownership, ownership_label, vendor, notes, safety_notes, archived_at, has_driver, is_owner_operator, driver_id, driver_name, driver_phone, driver_type, trailer_id, trailer_unit, trailer_plate, trailer_equipment_type, trailer_type_label, trailer_ownership, trailer_ownership_label, open_repairs, papers_due, board_hidden, board_hidden_by_hand, board_position";
 
 /**
  * One row per live truck. The tabs are equalities on two columns the view computes:
@@ -18,19 +18,40 @@ export const FLEET_BOARD_LIST: ListSpec = {
   source: "fleet_board",
   select: BOARD_COLUMNS,
   tabs: {
-    all: { label: "All", archived: false },
-    with_driver: { label: "With driver", archived: false, eq: { has_driver: true } },
-    no_driver: { label: "No driver", archived: false, eq: { has_driver: false } },
-    owner_operators: { label: "Owner-operators", archived: false, eq: { is_owner_operator: true } },
+    all: { label: "All", archived: false, eq: { board_hidden: false } },
+    with_driver: { label: "With driver", archived: false, eq: { has_driver: true, board_hidden: false } },
+    no_driver: { label: "No driver", archived: false, eq: { has_driver: false, board_hidden: false } },
+    owner_operators: { label: "Owner-operators", archived: false, eq: { is_owner_operator: true, board_hidden: false } },
+    hidden: { label: "Hidden", archived: false, eq: { board_hidden: true } },
+    // Not a board query: the page shows FLEET_TRAILERS_LIST for this tab.
+    trailers: { label: "Trailers not on a truck", archived: false },
   },
   defaultTab: "all",
   search: ["unit_number", "plate_number", "vendor", "driver_name", "driver_phone", "trailer_unit"],
   searchPlaceholder: "Search fleet",
   searchHint: "Search by unit, plate, vendor, driver, phone or trailer. Press Enter to search.",
-  sort: { truck: "unit_number", status: "status", ownership: "ownership", owner: "vendor", driver: "driver_name", trailer: "trailer_unit" },
-  defaultSort: { key: "truck", dir: "asc" },
+  sort: { order: "board_position", truck: "unit_number", status: "status", ownership: "ownership", owner: "vendor", driver: "driver_name", trailer: "trailer_unit" },
+  nullsLast: { order: { thenBy: "unit_number" } },
+  defaultSort: { key: "order", dir: "asc" },
   filters: {},
 };
+
+/** The board's own order (the room's positions, then unit): no column sort is asked for. */
+export function isBoardOrder(state: GridState): boolean {
+  return state.sort === null || state.sort.key === "order";
+}
+
+function hasFilters({ filters }: GridState): boolean {
+  return Object.values(filters.enums).some((v) => v.length > 0) || Object.values(filters.texts).some((v) => v !== "") || Object.values(filters.dates).some((d) => d.from !== null || d.to !== null);
+}
+
+/**
+ * The order arrows move a unit among the visible units of the whole room, so they make sense only on the
+ * unfiltered "All" tab in board order: no other tab, search text or column filter.
+ */
+export function showsOrderControls(state: GridState): boolean {
+  return isBoardOrder(state) && (state.tab === null || state.tab === "all") && state.q.trim() === "" && !hasFilters(state);
+}
 
 /** Rows of the "Trailers not on a truck" block; a longer list says how many more there are. */
 export const TRAILERS_BLOCK_CAP = 200;

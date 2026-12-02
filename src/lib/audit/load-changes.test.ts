@@ -26,4 +26,8 @@ describe("loadUpdatePayload", () => {
     expect(loadUpdatePayload(FIELDS, side(), side({ charges: [charge("k1", 150), charge("k2", 200)] }))).toEqual({ changes: { charges: { from: 300, to: 350 } } });
     expect(loadUpdatePayload(FIELDS, side(), side({ charges: [charge("k2", 200), charge("k1", 100)] }))).toEqual({ changes: {}, charges_reordered: true });
   });
+
+  it("switching a stop to FCFS is a stop change (group 3, point 5)", () => {
+    expect(loadUpdatePayload(FIELDS, side(), side({ stops: [stop("s1", { fcfs: true }), stop("s2", { stop_type: "delivery" })] }))).toEqual({ changes: { stops: { from: 2, to: 2 } } });
+  });
 });

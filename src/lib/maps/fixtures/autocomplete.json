@@ -1,0 +1,9 @@
+{
+  "results": [
+    { "completionUrl": "/v1/search?q=4500%20Amon%20Carter%20Blvd&metadata=AAA1", "displayLines": ["4500 Amon Carter Blvd", "Fort Worth, TX  76155, United States"], "location": { "lat": 32.8312, "lng": -97.0461 }, "structuredAddress": { "administrativeArea": "Texas", "administrativeAreaCode": "TX", "locality": "Fort Worth", "postCode": "76155", "thoroughfare": "Amon Carter Blvd", "subThoroughfare": "4500", "fullThoroughfare": "4500 Amon Carter Blvd" } },
+    { "completionUrl": "/v1/search?q=Dallas%2C%20TX&metadata=AAA2", "displayLines": ["Dallas, TX", "United States"], "location": { "lat": 32.7767, "lng": -96.797 }, "structuredAddress": { "administrativeArea": "Texas", "administrativeAreaCode": "TX", "locality": "Dallas" } },
+    { "completionUrl": "/v1/search?q=75261&metadata=AAA3", "displayLines": ["75261", "Dallas, TX, United States"], "location": { "lat": 32.8998, "lng": -97.0403 }, "structuredAddress": { "administrativeArea": "Texas", "administrativeAreaCode": "TX", "locality": "Dallas", "postCode": "75261" } },
+    { "completionUrl": "/v1/search?q=100%20Queen%20St%20W&metadata=AAA4", "displayLines": ["100 Queen St W", "Toronto ON M5H 2N2, Canada"], "location": { "lat": 43.6525, "lng": -79.3832 }, "structuredAddress": { "administrativeArea": "Ontario", "administrativeAreaCode": "ON", "locality": "Toronto", "postCode": "M5H 2N2", "thoroughfare": "Queen St W", "subThoroughfare": "100", "fullThoroughfare": "100 Queen St W" } },
+    { "completionUrl": "/v1/search?q=warehouse", "displayLines": ["Warehouse", "Search Nearby"] }
+  ]
+}

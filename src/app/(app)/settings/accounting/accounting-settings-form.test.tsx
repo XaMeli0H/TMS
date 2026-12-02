@@ -7,7 +7,7 @@ import { saveAccountingSettings } from "@/lib/actions/accounting";
 import { AccountingSettingsForm } from "./accounting-settings-form";
 
 const ROOM = "99999999-9999-4999-8999-999999999999";
-const STORED = { carrier_details: "Demo Carrier LLC\nColumbus, OH", remit_to: "PO Box 100", invoice_footer: null, default_payment_terms_days: 30, updated_at: "2026-11-15T10:00:00.123Z" };
+const STORED = { carrier_details: "Demo Carrier LLC\nColumbus, OH", remit_to: "PO Box 100", invoice_footer: null, default_payment_terms_days: 30, factor_name: "Demo Factor", factor_fee_percent: 2.5, updated_at: "2026-11-15T10:00:00.123Z" };
 
 function show(p: { settings?: typeof STORED | null; readOnly?: boolean } = {}) {
   return render(
@@ -24,12 +24,14 @@ describe("Settings → Accounting", () => {
     expect(screen.getByLabelText("Remit to")).toHaveValue("PO Box 100");
     expect(screen.getByLabelText("Invoice footer")).toHaveValue("");
     expect(screen.getByLabelText("Default payment terms (days)")).toHaveValue("30");
+    expect(screen.getByLabelText("Factoring company")).toHaveValue("Demo Factor");
+    expect(screen.getByLabelText("Usual factoring fee (%)")).toHaveValue("2.5");
     fireEvent.change(screen.getByLabelText("Invoice footer"), { target: { value: "Thank you." } });
     await act(async () => {
       fireEvent.submit(screen.getByRole("form", { name: "Accounting settings" }));
     });
     const posted = Object.fromEntries(vi.mocked(saveAccountingSettings).mock.calls.at(-1)![1] as FormData);
-    expect(posted).toMatchObject({ carrier_details: "Demo Carrier LLC\nColumbus, OH", remit_to: "PO Box 100", invoice_footer: "Thank you.", default_payment_terms_days: "30", updated_at: STORED.updated_at, room_id: ROOM });
+    expect(posted).toMatchObject({ carrier_details: "Demo Carrier LLC\nColumbus, OH", remit_to: "PO Box 100", invoice_footer: "Thank you.", default_payment_terms_days: "30", factor_name: "Demo Factor", factor_fee_percent: "2.5", updated_at: STORED.updated_at, room_id: ROOM });
     expect(screen.getByRole("status")).toHaveTextContent("Saved");
   });
 

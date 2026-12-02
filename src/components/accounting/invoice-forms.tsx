@@ -12,8 +12,9 @@ import { Select } from "@/components/ui/select";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { Textarea } from "@/components/ui/textarea";
 import { useFormAction } from "@/components/ui/use-form-action";
-import { createInvoice, markInvoicePaid, voidInvoice, type AccountingFormState } from "@/lib/actions/accounting";
+import { createInvoice, factorInvoice, markInvoicePaid, unfactorInvoice, voidInvoice, type AccountingFormState } from "@/lib/actions/accounting";
 import { centsToDecimal } from "@/lib/accounting/csv";
+import { factorFeeCents, MAX_FACTOR_NAME } from "@/lib/accounting/factor";
 import { MAX_PAYMENT_REFERENCE, MAX_VOID_REASON, PAYMENT_METHODS } from "@/lib/accounting/model";
 import { papersMissingText, type InvoicePaper } from "@/lib/accounting/papers";
 import { FORM_STATE_REFUSAL } from "@/lib/forms/refusal";
@@ -107,23 +108,54 @@ function InvoiceIds({ id, loadVersion }: { id: string; loadVersion: string }) {
 
 type InvoiceForActions = { id: string; invoice_number: string; total_cents: number; issued_on: string };
 
+/** The room's usual factoring company and fee (Settings, Accounting). */
+export type FactorDefaults = { name: string | null; feePercent: number | null };
+type OpenForm = "paid" | "void" | "factor" | "unfactor";
+
 /**
  * Mark paid (the date, today by default; the amount, the whole total by
  * default, since there are no partial payments; the method; a reference) and
  * Void (a reason) of one issued invoice, as `offers` allows (invoiceOffers).
+ * Mark factored fills in the settings' company and usual fee (`factorDefaults`)
+ * and the rest as the advance; Remove mark asks for a reason (0047).
  * One form open at a time. Render it keyed by the load's version.
  */
-export function InvoiceActions({ invoice, loadVersion, offers, today }: { invoice: InvoiceForActions; loadVersion: string; offers: { markPaid: boolean; void: boolean }; today: string }) {
-  const [open, setOpen] = useState<"paid" | "void" | null>(null);
+export function InvoiceActions({
+  invoice,
+  loadVersion,
+  offers,
+  today,
+  factorDefaults,
+}: {
+  invoice: InvoiceForActions;
+  loadVersion: string;
+  offers: { markPaid: boolean; void: boolean; factor?: boolean; unfactor?: boolean };
+  today: string;
+  factorDefaults?: FactorDefaults;
+}) {
+  const [open, setOpen] = useState<OpenForm | null>(null);
   const [paid, paidAction] = useFormAction(markInvoicePaid, EMPTY, FORM_STATE_REFUSAL);
   const [voided, voidAction] = useFormAction(voidInvoice, EMPTY, FORM_STATE_REFUSAL);
-  const toggle = (which: "paid" | "void") => setOpen(open === which ? null : which);
+  const [factored, factorAction] = useFormAction(factorInvoice, EMPTY, FORM_STATE_REFUSAL);
+  const [unfactored, unfactorAction] = useFormAction(unfactorInvoice, EMPTY, FORM_STATE_REFUSAL);
+  const usualFee = factorDefaults && factorDefaults.feePercent !== null ? factorFeeCents(invoice.total_cents, factorDefaults.feePercent) : null;
+  const toggle = (which: OpenForm) => setOpen(open === which ? null : which);
   const id = (field: string) => `${field}-${invoice.id}`;
   return (
     <>
       {offers.markPaid ? (
         <Button size="sm" aria-expanded={open === "paid"} onClick={() => toggle("paid")}>
           Mark paid
+        </Button>
+      ) : null}
+      {offers.factor ? (
+        <Button size="sm" variant="ghost" aria-expanded={open === "factor"} onClick={() => toggle("factor")}>
+          Mark factored
+        </Button>
+      ) : null}
+      {offers.unfactor ? (
+        <Button size="sm" variant="ghost" aria-expanded={open === "unfactor"} onClick={() => toggle("unfactor")}>
+          Remove mark
         </Button>
       ) : null}
       {offers.void ? (
@@ -166,11 +198,59 @@ export function InvoiceActions({ invoice, loadVersion, offers, today }: { invoic
           </form>
         </SheetOnPhone>
       ) : null}
+      {open === "factor" ? (
+        <SheetOnPhone title={`Mark ${invoice.invoice_number} factored`} onClose={() => setOpen(null)}>
+          <form action={factorAction} noValidate className="flex basis-full flex-col gap-2 pt-1 text-left" aria-label={`Mark ${invoice.invoice_number} factored`}>
+            <InvoiceIds id={invoice.id} loadVersion={loadVersion} />
+            <div key={fieldsKey(factored)} className="flex flex-col gap-2">
+              <Field label="Factored on" name={id("factored-on")} error={fieldError(factored, "factored_on")}>
+                <DateField id={id("factored-on")} name="factored_on" required min={invoice.issued_on} max={today} defaultValue={factored.values?.factored_on ?? today} />
+              </Field>
+              <Field label="Factoring company" name={id("factor-name")} error={fieldError(factored, "factor_name")}>
+                <Input id={id("factor-name")} name="factor_name" required maxLength={MAX_FACTOR_NAME} defaultValue={factored.values?.factor_name ?? factorDefaults?.name ?? ""} />
+              </Field>
+              <Field label="Fee ($)" name={id("fee")} error={fieldError(factored, "fee")} hint="What the factoring company keeps.">
+                <Input id={id("fee")} name="fee" inputMode="decimal" required defaultValue={factored.values?.fee ?? (usualFee === null ? "" : centsToDecimal(usualFee))} />
+              </Field>
+              <Field label="Advance ($)" name={id("advance")} error={fieldError(factored, "advance")} hint="What it paid you. Fee and advance are at most the invoice total.">
+                <Input id={id("advance")} name="advance" inputMode="decimal" required defaultValue={factored.values?.advance ?? (usualFee === null ? "" : centsToDecimal(invoice.total_cents - usualFee))} />
+              </Field>
+            </div>
+            <FormAlert state={factored} fields={["factored_on", "factor_name", "fee", "advance"]} />
+            <div className={`flex gap-1.5 ${DIALOG_FOOTER_PHONE}`}>
+              <SubmitButton size="sm">Mark factored</SubmitButton>
+              <Button size="sm" variant="ghost" onClick={() => setOpen(null)}>
+                Cancel
+              </Button>
+            </div>
+          </form>
+        </SheetOnPhone>
+      ) : null}
+      {open === "unfactor" ? (
+        <SheetOnPhone title={`Remove the factored mark of ${invoice.invoice_number}`} onClose={() => setOpen(null)}>
+          <form action={unfactorAction} noValidate className="flex basis-full flex-col gap-2 pt-1 text-left" aria-label={`Remove the factored mark of ${invoice.invoice_number}`}>
+            <InvoiceIds id={invoice.id} loadVersion={loadVersion} />
+            <p className="m-0 text-text2">The invoice is no longer marked as factored.</p>
+            <div key={fieldsKey(unfactored)}>
+              <Field label="Reason" name={id("unfactor-reason")} error={fieldError(unfactored, "reason")}>
+                <Textarea id={id("unfactor-reason")} name="reason" rows={2} required maxLength={MAX_VOID_REASON} defaultValue={unfactored.values?.reason ?? ""} />
+              </Field>
+            </div>
+            <FormAlert state={unfactored} fields={["reason"]} />
+            <div className={`flex gap-1.5 ${DIALOG_FOOTER_PHONE}`}>
+              <SubmitButton size="sm">Remove mark</SubmitButton>
+              <Button size="sm" variant="ghost" onClick={() => setOpen(null)}>
+                Cancel
+              </Button>
+            </div>
+          </form>
+        </SheetOnPhone>
+      ) : null}
       {open === "void" ? (
         <SheetOnPhone title={`Void ${invoice.invoice_number}`} onClose={() => setOpen(null)}>
           <form action={voidAction} noValidate className="flex basis-full flex-col gap-2 pt-1 text-left" aria-label={`Void ${invoice.invoice_number}`}>
             <InvoiceIds id={invoice.id} loadVersion={loadVersion} />
-            <p className="m-0 text-text2">The load goes back to Ready to bill. A new invoice gets the next number.</p>
+            <p className="m-0 text-text2">The load can be invoiced again. The new invoice gets the next number.</p>
             <div key={fieldsKey(voided)}>
               <Field label="Reason" name={id("void-reason")} error={fieldError(voided, "reason")}>
                 <Textarea id={id("void-reason")} name="reason" rows={2} required maxLength={MAX_VOID_REASON} defaultValue={voided.values?.reason ?? ""} />

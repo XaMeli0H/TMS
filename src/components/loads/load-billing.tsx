@@ -26,7 +26,7 @@ export const overdueText = (days: number) => `Overdue ${days} ${days === 1 ? "da
  * invoice ("Add the BOL before invoicing.").
  */
 export function LoadBilling(p: {
-  load: { id: string; load_number: string; updated_at: string; status: LoadStatus; billing_status: BillingStatus; total_cents: number };
+  load: { id: string; load_number: string; updated_at: string; status: LoadStatus; billing_status: BillingStatus; total_cents: number; tonu_cents?: number };
   invoices: LoadInvoiceSummary[];
   can: { bill: boolean; accountingView: boolean; accountingOff?: boolean };
   today: string;

@@ -11,6 +11,8 @@ export const PERIOD_PRESETS = [
   { key: "this_month", label: "This month" },
   { key: "last_month", label: "Last month" },
   { key: "last_90", label: "Last 90 days" },
+  { key: "this_year", label: "This year" },
+  { key: "last_year", label: "Last year" },
 ] as const;
 
 export type PeriodPreset = (typeof PERIOD_PRESETS)[number]["key"];
@@ -75,6 +77,11 @@ function previousMonthStart(date: string): string {
   return monthStart(addDays(monthStart(date), -1));
 }
 
+/** "2025" for a date in 2026. */
+function yearBefore(date: string): string {
+  return String(Number(date.slice(0, 4)) - 1).padStart(4, "0");
+}
+
 /** The range just before `r` with as many days. */
 export function precedingRange(r: DateRange): DateRange {
   const n = dayCount(r);
@@ -88,7 +95,9 @@ export function precedingRange(r: DateRange): DateRange {
  * - This month: the 1st to today, against the same days of last month (cut at
  *   its end: on Mar 31 the comparison is Feb 1 – Feb 28);
  * - Last month: the whole month, against the whole month before;
- * - Last 90 days: today and the 89 days before, against the 90 days before.
+ * - Last 90 days: today and the 89 days before, against the 90 days before;
+ * - This year: Jan 1 to today, against the same days of last year (on Feb 29, to Feb 28);
+ * - Last year: the whole year, against the year before.
  */
 export function presetPeriod(key: PeriodPreset, today: string): Period {
   switch (key) {
@@ -116,6 +125,16 @@ export function presetPeriod(key: PeriodPreset, today: string): Period {
       const r = { from: addDays(today, -89), to: today };
       return { key, ...r, previous: precedingRange(r) };
     }
+    case "this_year": {
+      const prev = yearBefore(today);
+      const sameDay = `${prev}${today.slice(4)}`;
+      return { key, from: `${today.slice(0, 4)}-01-01`, to: today, previous: { from: `${prev}-01-01`, to: isIsoDate(sameDay) ? sameDay : `${prev}-02-28` } };
+    }
+    case "last_year": {
+      const year = yearBefore(today);
+      const prev = yearBefore(`${year}-01-01`);
+      return { key, from: `${year}-01-01`, to: `${year}-12-31`, previous: { from: `${prev}-01-01`, to: `${prev}-12-31` } };
+    }
   }
 }
 
@@ -140,7 +159,31 @@ export function rangeLabel(r: DateRange): string {
   return `${start} – ${formatDate(r.to)}`;
 }
 
-export type Bucket = "day" | "week";
+export const BUCKETS = [
+  { key: "day", label: "Day" },
+  { key: "week", label: "Week" },
+  { key: "month", label: "Month" },
+  { key: "year", label: "Year" },
+] as const;
+export type Bucket = (typeof BUCKETS)[number]["key"];
+
+export function isBucket(v: unknown): v is Bucket {
+  return typeof v === "string" && BUCKETS.some((b) => b.key === v);
+}
+
+/** The first day of the bucket `date` falls in (weeks from Monday), as report_trend names it. */
+function bucketStart(date: string, bucket: Bucket): string {
+  if (bucket === "day") return date;
+  if (bucket === "week") return weekStart(date);
+  return bucket === "month" ? monthStart(date) : `${date.slice(0, 4)}-01-01`;
+}
+
+/** The first day of the bucket after the one starting on `start`. */
+function nextBucket(start: string, bucket: Bucket): string {
+  if (bucket === "day") return addDays(start, 1);
+  if (bucket === "week") return addDays(start, 7);
+  return addDays(bucket === "month" ? monthEnd(start) : `${start.slice(0, 4)}-12-31`, 1);
+}
 
 /** By day for a period shorter than DAILY_BELOW_DAYS days, else by week. */
 export function bucketFor(r: DateRange): Bucket {
@@ -151,21 +194,22 @@ export type TrendPoint = { start: string; loads: number; revenueCents: number };
 
 /**
  * Every bucket of `r` in order, the database's rows (report_trend: buckets
- * with loads, by their first day) filled in and the rest zero. A week bucket
- * starts on the Monday of its week, so the first one may start before `r`.
+ * with loads, by their first day) filled in and the rest zero. A week, month
+ * or year starts on its first day, so the first one may start before `r`.
  */
 export function trendBuckets(r: DateRange, bucket: Bucket, rows: readonly { bucket_start: string; loads: number; revenue_cents: number }[]): TrendPoint[] {
   const by = new Map(rows.map((x) => [x.bucket_start, x]));
   const out: TrendPoint[] = [];
-  const step = bucket === "day" ? 1 : 7;
-  for (let d = bucket === "day" ? r.from : weekStart(r.from); d <= r.to; d = addDays(d, step)) {
+  for (let d = bucketStart(r.from, bucket); d <= r.to; d = nextBucket(d, bucket)) {
     const x = by.get(d);
     out.push({ start: d, loads: x?.loads ?? 0, revenueCents: x?.revenue_cents ?? 0 });
   }
   return out;
 }
 
-/** A bucket's label on the chart and in its table: "Nov 9". */
-export function bucketLabel(start: string): string {
+/** A bucket's label on the chart and in its table: "Nov 9"; a month "Nov 2026"; a year "2026". */
+export function bucketLabel(start: string, bucket: Bucket = "day"): string {
+  if (bucket === "year") return start.slice(0, 4);
+  if (bucket === "month") return formatDate(start).replace(/ \d+,/, "");
   return formatDate(start).replace(/, \d{4}$/, "");
 }

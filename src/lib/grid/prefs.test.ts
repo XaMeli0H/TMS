@@ -70,3 +70,17 @@ describe("a pinned column", () => {
     expect(keys(applyColumnPrefs(list, prefs))).toEqual(["truck", "driver", "trailer"]);
   });
 });
+
+describe("parseTableSettings (spec 2026-12-01, B3)", () => {
+  it("keeps a valid page size and the trailers toggle", async () => {
+    const { parseTableSettings } = await import("./prefs");
+    expect(parseTableSettings({ pageSize: 150, showTrailers: false })).toEqual({ pageSize: 150, showTrailers: false });
+  });
+
+  it("falls back to 50 rows and trailers shown", async () => {
+    const { parseTableSettings } = await import("./prefs");
+    expect(parseTableSettings({ pageSize: 3 })).toEqual({ pageSize: 50, showTrailers: true });
+    expect(parseTableSettings(null)).toEqual({ pageSize: 50, showTrailers: true });
+    expect(parseTableSettings([])).toEqual({ pageSize: 50, showTrailers: true });
+  });
+});

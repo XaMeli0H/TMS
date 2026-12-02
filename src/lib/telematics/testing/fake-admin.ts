@@ -45,6 +45,15 @@ function evaluate(rows: Row[], ops: Op[]): Answer {
       case "in":
         out = out.filter((r) => (v as unknown[]).includes(r[col]));
         break;
+      case "gte":
+        out = out.filter((r) => r[col] !== null && r[col] !== undefined && cmp(r[col], v) >= 0);
+        break;
+      case "lt":
+        out = out.filter((r) => r[col] !== null && r[col] !== undefined && cmp(r[col], v) < 0);
+        break;
+      case "lte":
+        out = out.filter((r) => r[col] !== null && r[col] !== undefined && cmp(r[col], v) <= 0);
+        break;
       case "is":
         out = out.filter((r) => (r[col] ?? null) === v);
         break;
@@ -67,6 +76,7 @@ function evaluate(rows: Row[], ops: Op[]): Answer {
         break;
       case "select":
       case "delete":
+      case "update":
         break;
       default:
         throw new Error(`fake: unsupported .${name}()`);
@@ -113,7 +123,7 @@ function chain(ops: Op[], run: () => Promise<Answer>): unknown {
  * rooms included, so a missing room filter shows up in the data too). `rpc`
  * answers function calls; it may throw to simulate a failing client.
  * Writes through `.from()` are refused: the sync writes only through functions,
- * except `.delete()` on a table the test lists in `deletable` (the trailer step
+ * except `.update()` on a table listed in `updatable`, and `.delete()` on a table the test lists in `deletable` (the trailer step
  * drops contradicted points): it removes the rows the filters select and
  * answers with them, as PostgREST does after `.select()`.
  */
@@ -122,6 +132,8 @@ export function fakeAdmin(opts: {
   deletable?: string[];
   /** Tables whose delete answers with an error (the rows stay). */
   deleteError?: string[];
+  /** Tables `.update()` may write: the patch lands on the rows the filters select, which are the answer. */
+  updatable?: string[];
   rpc?: (fn: string, args: Record<string, unknown>) => Answer | Promise<Answer>;
 }): FakeAdmin {
   const queries: RecordedQuery[] = [];
@@ -132,6 +144,12 @@ export function fakeAdmin(opts: {
       queries.push(q);
       return chain(q.ops, async () => {
         const write = q.ops.find((o) => ["insert", "update", "upsert", "delete"].includes(o.name));
+        if (write?.name === "update" && opts.updatable?.includes(table)) {
+          const rows = opts.tables?.[table] ?? [];
+          const hit = evaluate(rows, q.ops.filter((o) => o.name !== "update")).data as Row[];
+          for (const r of hit) Object.assign(r, write.args[0] as Row);
+          return { data: hit, error: null };
+        }
         if (write && !(write.name === "delete" && opts.deletable?.includes(table))) throw new Error(`fake: the sync must not ${write.name} ${table}`);
         const rows = opts.tables?.[table];
         if (!rows) throw new Error(`fake: unexpected read of ${table}`);

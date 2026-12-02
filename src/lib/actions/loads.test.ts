@@ -13,6 +13,11 @@ let tableResults: Record<string, Result[]> = {};
 let rpcResult: Result = { data: "en_route_to_shipper", error: null };
 const rpc = vi.fn();
 const eqCalls: [string, unknown][] = [];
+const updates: { table: string; patch: Record<string, unknown> }[] = [];
+const afterCalls: (() => unknown)[] = [];
+const fillAfter = vi.fn();
+vi.mock("next/server", () => ({ after: (fn: () => unknown) => afterCalls.push(fn) }));
+vi.mock("@/lib/telematics/actual-after-delivery", () => ({ fillActualMilesAfterDelivery: (org: string, id: string) => fillAfter(org, id) }));
 const audit = vi.fn();
 const redirect = vi.fn((href: string) => {
   throw Object.assign(new Error("NEXT_REDIRECT"), { href });
@@ -21,9 +26,10 @@ const redirect = vi.fn((href: string) => {
 function builder(table: string) {
   const result = () => (tableResults[table]?.shift() ?? { data: null, error: null }) as Result;
   const b: Record<string, unknown> = {};
-  for (const m of ["select", "eq", "is", "maybeSingle", "order", "limit", "range"]) {
+  for (const m of ["select", "eq", "is", "maybeSingle", "order", "limit", "range", "update"]) {
     b[m] = (...a: unknown[]) => {
       if (m === "eq") eqCalls.push([a[0] as string, a[1]]);
+      if (m === "update") updates.push({ table, patch: a[0] as Record<string, unknown> });
       return b;
     };
   }
@@ -45,6 +51,15 @@ vi.mock("@/lib/loads/queries", () => ({
   getLoadFormOptions: async () => ({ drivers: [{ id: DRIVER, name: "A B", driver_number: "1", truck_id: null, trailer_id: null }], trucks: [], trailers: [], members: [] }),
   getPlacesById: async () => [],
 }));
+const tripSync = vi.fn();
+let tripNotice: string | undefined;
+vi.mock("@/lib/trips/recalc", async (original) => ({
+  ...(await original<typeof import("@/lib/trips/recalc")>()),
+  syncTripCrew: async (...a: unknown[]) => {
+    tripSync(...a);
+    return tripNotice;
+  },
+}));
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({
     from: (t: string) => builder(t),
@@ -55,7 +70,7 @@ vi.mock("@/lib/supabase/server", () => ({
   }),
 }));
 
-import { advanceLoad, assignLoad, cancelLoad, setLoadBillingStatus, stepBackLoad } from "./loads";
+import { advanceLoad, assignLoad, cancelLoad, setActualMiles, setLoadBillingStatus, stepBackLoad } from "./loads";
 
 const form = (extra: Record<string, string> = {}) => {
   const f = new FormData();
@@ -78,6 +93,9 @@ beforeEach(() => {
   redirect.mockClear();
   revalidatePath.mockClear();
   eqCalls.length = 0;
+  updates.length = 0;
+  afterCalls.length = 0;
+  fillAfter.mockClear();
 });
 
 describe("advanceLoad", () => {
@@ -268,6 +286,20 @@ describe("assignLoad with the crew the load already has (polish A, item 8; fix r
     expect(roomFilters.every(([, v]) => v === ROOM)).toBe(true);
   });
 
+  it("a trip load's new crew goes to the trip and a failure shows on the card; a delivered load's crew stays its own (final review, I5)", async () => {
+    const TRIP = "99999999-9999-4999-8999-999999999999";
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    tableResults.load_list = [crew({ trip_id: TRIP, status: "assigned" })];
+    tripNotice = "trip_crew_not_copied";
+    await expect(assignLoad({}, posted({ trailer_id: "" }))).rejects.toMatchObject({ href: expect.stringContaining("notice=trip_crew_not_copied") });
+    expect(tripSync).toHaveBeenCalledTimes(1);
+    tripSync.mockClear();
+    tableResults.load_list = [crew({ trip_id: TRIP, status: "delivered" })];
+    await expect(assignLoad({}, posted({ trailer_id: "" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
+    expect(tripSync).not.toHaveBeenCalled();
+    tripNotice = undefined;
+  });
+
   it("an empty crew on a load without one: one call, no audit row", async () => {
     tableResults.load_list = [crew({ driver_id: null, co_driver_id: null, truck_id: null, trailer_id: null })];
     await expect(assignLoad({}, form({ driver_id: "", truck_id: "", trailer_id: "" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
@@ -413,5 +445,40 @@ describe("assignLoad, team loads (Task 2)", () => {
     tableResults.load_list = [crew({ co_driver_id: CO })];
     await expect(assignLoad({}, form({ driver_id: DRIVER, co_driver_id: "", truck_id: TRUCK }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
     expect(audit).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("setActualMiles (0044)", () => {
+  const delivered = () => ({ data: { ...current().data, status: "delivered", delivered_at: "2026-11-20T18:00:00Z" }, error: null });
+
+  it("clearing actual miles returns to automatic and asks the odometer again", async () => {
+    tableResults = { load_list: [delivered()], loads: [{ data: [{ id: LOAD }], error: null }] };
+    await expect(setActualMiles({}, form({ actual_loaded_mi: "", actual_empty_mi: "" }))).rejects.toThrow("NEXT_REDIRECT");
+    expect(updates).toEqual([{ table: "loads", patch: { actual_loaded_mi: null, actual_empty_mi: null, actual_mi_manual: false } }]);
+    expect(eqCalls).toEqual(expect.arrayContaining([["organization_id", ROOM], ["id", LOAD], ["updated_at", UPDATED]]));
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ entityType: "load", entityId: LOAD, action: "actual_miles", payload: { actual_loaded_mi: null, actual_empty_mi: null, actual_mi_manual: false } }));
+    expect(afterCalls).toHaveLength(1);
+    await afterCalls[0]();
+    expect(fillAfter).toHaveBeenCalledWith(ROOM, LOAD);
+  });
+
+  it("a typed value sets manual and leaves the odometer alone", async () => {
+    tableResults = { load_list: [delivered()], loads: [{ data: [{ id: LOAD }], error: null }] };
+    await expect(setActualMiles({}, form({ actual_loaded_mi: "1262.4", actual_empty_mi: "" }))).rejects.toThrow("NEXT_REDIRECT");
+    expect(updates[0].patch).toEqual({ actual_loaded_mi: 1262.4, actual_empty_mi: null, actual_mi_manual: true });
+    expect(afterCalls).toHaveLength(0);
+  });
+
+  it("rejects 10000.1 and two decimals as field errors before any write", async () => {
+    tableResults = { load_list: [delivered()] };
+    expect(await setActualMiles({}, form({ actual_loaded_mi: "10000.1", actual_empty_mi: "12.25" }))).toMatchObject({ fieldErrors: { actual_loaded_mi: "invalid", actual_empty_mi: "invalid" } });
+    expect(updates).toHaveLength(0);
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("stale gives stale_record", async () => {
+    tableResults = { load_list: [delivered()], loads: [{ data: [], error: null }] };
+    expect(await setActualMiles({}, form({ actual_loaded_mi: "500", actual_empty_mi: "90" }))).toMatchObject({ error: "stale_record" });
+    expect(audit).not.toHaveBeenCalled();
   });
 });

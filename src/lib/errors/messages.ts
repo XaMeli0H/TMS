@@ -14,8 +14,22 @@ const MESSAGES: Record<string, string> = {
   auto_import_needs_trucks_edit: "Turning this on needs the right to edit trucks.",
   // True for a person never invited, deactivated, or whose company was archived (fix round 1, ruling 2; as the no-room page).
   no_room: "You have no active company. Ask your company's admin for access.",
+  platform_room_required: "Enter a room first (Platform, Rooms): the change is logged there.",
   not_found: "This record no longer exists.",
   invalid_input: "Some fields are not valid. Check them and try again.",
+  rate_con_no_key: "Reading rate confirmations is not set up",
+  trip_size: "A trip has 2 to 5 loads",
+  trip_load_closed: "Delivered or cancelled loads cannot join a trip",
+  trip_load_taken: "A load is already in another trip",
+  trip_crew_mismatch: "The loads have different drivers or trucks",
+  trip_order_invalid: "That order breaks a load's own stop order",
+  trip_miles_frozen: "A load of this trip is delivered or billed. Its miles stay as they are",
+  rate_con_limit: "Today's limit of 100 rate confirmations is reached",
+  rate_con_refused: "The document could not be read",
+  rate_con_failed: "The document could not be read. Try again or fill the form by hand",
+  rate_con_too_large: "This file is over 4 MB.",
+  rate_con_type: "Upload a PDF, JPEG or PNG file.",
+  invalid_key: "Paste an Anthropic API key. It starts with sk-ant-.",
   stale_record: "Someone else changed this record. Reload it and try again.",
   // The form was opened in another room than the session's (another tab switched company).
   room_changed: "You switched company in another tab. Reload this page.",
@@ -32,6 +46,8 @@ const MESSAGES: Record<string, string> = {
   self_rights: "You can't change your own rights.",
   link_expired: "This link has expired. Ask your admin for a new one.",
   save_failed: "We could not save that. Try again.",
+  // The status menu of a driver row: the form asks for the date next to the status.
+  terminated_on_required: "Enter the termination date in the driver form first.",
   // Team and company settings (Task 7).
   owner_only: "Only an owner can change an owner or make someone an owner.",
   // ACC-11: a non-owner's Owner flag (posted by hand); the member form says the same under the box.
@@ -103,6 +119,10 @@ const MESSAGES: Record<string, string> = {
   window_end_before_start: "The window ends before it starts.",
   stops_out_of_order: "Stops must be in time order.",
   nonexistent_time: "This time does not exist that day because the clocks change.",
+  // Pending charges (0047): approval refused on an invoiced or cancelled load, and the list's limit.
+  pending_locked: "This load is already invoiced. Void the invoice to add a charge.",
+  pending_tonu_only: "A cancelled load takes a TONU charge only.",
+  pending_too_many: "A load can have up to 50 pending charges.",
   invalid_money: "Enter a dollar amount such as 1,250.00.",
   invalid_miles: "Enter miles as a number such as 412,300.",
   // The load form's miles (numeric(10,1)): more decimals are refused, not rounded (QA ops, OPS-7).
@@ -242,6 +262,10 @@ const MESSAGES: Record<string, string> = {
   file_name_too_long: "Rename the file to under 255 characters.",
   // The browser's upload to storage failed (network, storage refused it).
   upload_failed: "The upload failed. Check your connection and try again.",
+  // Route miles (0044): the load form's estimate call failed (the fields keep their values).
+  estimate_failed: "Could not estimate miles",
+  // A place from an Apple suggestion (0044): the suggestion did not resolve to a street address.
+  address_not_found: "Could not add this address",
   // ── end Phase 4 Tasks 3–4 ──
   // ── Phase 4 Task 5: the driver upload link (the page /u/<token> and its routes) ──
   upload_rate_limited: "Too many uploads from here. Wait 15 minutes and try again.",
@@ -261,6 +285,13 @@ const MESSAGES: Record<string, string> = {
   paid_date_invalid: "Use a payment date from the invoice date through today.",
   amount_mismatch: "The payment must equal the invoice total. Partial payments are not supported.",
   reason_too_long: "Keep the reason under 500 characters.",
+  // The Factored mark and the dispatcher's commission (0047).
+  invoice_factored: "This invoice is marked factored. Remove the mark first.",
+  not_factored: "This invoice is not marked factored. Reload to see it.",
+  factored_date_invalid: "Use a date from the invoice date through today.",
+  factor_amounts_invalid: "Fee and advance can't be below zero or add up to more than the invoice total.",
+  percent_invalid: "Enter a percent from 0 to 100 with at most two decimals.",
+  commission_exists: "There is already a percent from this date. Choose another date.",
   // reason_required, not_delivered, invalid_transition, invalid_choice, invalid_date, invalid_money: defined above.
   // ── end Phase 5 Tasks 1–3 ──
   // ── Safety (Phase 7): compliance items and accidents ──

@@ -5,8 +5,15 @@ import { isUuid } from "@/lib/shell/choices";
 import { readAll } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
 import { UPLOAD_LINK_COLUMNS } from "@/lib/documents/link-rules";
-import type { LoadCharge, LoadDocumentView, LoadEventView, LoadInvoiceSummary, LoadListRow, LoadStopView, LoadUploadLink } from "@/types/database";
+import type { LoadCharge, LoadPendingCharge, LoadDocumentView, LoadEventView, LoadInvoiceSummary, LoadListRow, LoadStopView, LoadUploadLink } from "@/types/database";
+import { appleMapsConfigured } from "@/lib/maps/apple-token";
+import { routeFor } from "./route-server";
+import type { RouteStop } from "./route";
 import { loadFilterDefs, urlInactiveDispatcherIds } from "./list";
+import { withoutBusyOn } from "./pickers";
+import { tripTotals } from "@/lib/trips/plan";
+import type { TripLoad } from "@/lib/trips/types";
+import { tripRpmText } from "@/lib/trips/view";
 import type { LoadDetail, LoadFormOptions, PlaceOption } from "./types";
 
 // Reads of the load screens, as the signed-in user (RLS and the views' own
@@ -34,6 +41,9 @@ export async function getLoadDetail(organizationId: string, id: string): Promise
   if (stops.error) fail("stops read", stops.error);
   const charges = await supabase.from("load_charges").select("*").eq("organization_id", organizationId).eq("load_id", id).order("sequence").limit(100);
   if (charges.error) fail("charges read", charges.error);
+  // At most 50 per load (pending_charge_add).
+  const pending = await supabase.from("load_pending_charges").select("*").eq("organization_id", organizationId).eq("load_id", id).eq("status", "pending").order("created_at").order("id").limit(100);
+  if (pending.error) fail("pending charges read", pending.error);
   // The history grows with every step: read page by page, in the order the steps were recorded,
   // newest first (a step entered after the fact stays on top, so the top line says where the load
   // stands), the time it happened as the tie-break (exploratory fix wave, A1-1 addition 1).
@@ -79,15 +89,47 @@ export async function getLoadDetail(organizationId: string, id: string): Promise
     .order("sequence", { ascending: false })
     .limit(100);
   if (invoices.error) fail("invoices read", invoices.error);
+  // 0044: the card's route from the room's cached legs only: viewing never asks Apple and never writes
+  // (a missing leg is the straight estimate). The loaded stops only: the empty leg needs the truck's last drop.
+  const routeStops: RouteStop[] = ((stops.data ?? []) as LoadStopView[]).map((s) => ({ lat: s.place_lat, lng: s.place_lng, stop_type: s.stop_type, sequence: s.sequence, name: s.place_name }));
+  const legs = await routeFor(supabase, organizationId, routeStops, null, { ask: false, write: false });
+
+  // 0046: the trip the load is in: its loads and where this load's stops stand in the shared order.
+  let trip: LoadDetail["trip"] = null;
+  const row = load as LoadListRow;
+  if (row.trip_id) {
+    const mates = await supabase
+      .from("load_list")
+      .select("id, load_number, loaded_mi, empty_mi, total_cents, rate_basis_cents")
+      .eq("organization_id", organizationId)
+      .eq("trip_id", row.trip_id)
+      .order("load_number")
+      .limit(10);
+    if (mates.error) fail("trip loads read", mates.error);
+    const order = await supabase.from("trip_stop_order").select("stop_id").eq("organization_id", organizationId).eq("trip_id", row.trip_id).order("position").limit(200);
+    if (order.error) fail("trip order read", order.error);
+    const ids = ((order.data ?? []) as { stop_id: string }[]).map((o) => o.stop_id);
+    const own = new Set(((stops.data ?? []) as LoadStopView[]).map((st) => st.id));
+    const stopIndex: Record<string, number> = {};
+    ids.forEach((id, i) => {
+      if (own.has(id)) stopIndex[id] = i + 1;
+    });
+    const loads: TripLoad[] = ((mates.data ?? []) as Omit<TripLoad, "frozen">[]).map((m) => ({ ...m, frozen: false, loaded_mi: m.loaded_mi === null ? null : Number(m.loaded_mi), empty_mi: m.empty_mi === null ? null : Number(m.empty_mi) }));
+    const rpm = tripRpmText(tripTotals(loads, new Map(loads.map((m) => [m.id, m]))));
+    trip = { id: row.trip_id, trip_number: row.trip_number ?? "", load_ids: loads.map((m) => m.id), stopIndex, stopCount: ids.length, rpm };
+  }
 
   return {
+    trip,
     load: load as LoadListRow,
     stops: (stops.data ?? []) as LoadStopView[],
     charges: (charges.data ?? []) as LoadCharge[],
+    pendingCharges: (pending.data ?? []) as LoadPendingCharge[],
     events,
     documents,
     uploadLink: ((link.data ?? []) as unknown as LoadUploadLink[])[0] ?? null,
     invoices: (invoices.data ?? []) as LoadInvoiceSummary[],
+    route: { stops: routeStops, legs, appleMaps: appleMapsConfigured() },
   };
 }
 
@@ -101,7 +143,16 @@ export const getLoadFormOptions = cache(async (organizationId: string, excludeLo
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("load_form_options", { p_org: organizationId, p_exclude_load_id: excludeLoadId });
   if (error) fail("form options read", error);
-  return data as LoadFormOptions;
+  const options = data as LoadFormOptions;
+  if (excludeLoadId === null) return options;
+  // 0046: the edited load's trip mates do not make its crew busy (load_list's busy lists skip them too).
+  const { data: own, error: ownError } = await supabase.from("loads").select("trip_id").eq("organization_id", organizationId).eq("id", excludeLoadId).maybeSingle();
+  if (ownError) fail("trip read", ownError);
+  const tripId = (own as { trip_id?: string | null } | null)?.trip_id ?? null;
+  if (tripId === null) return options;
+  const { data: mates, error: matesError } = await supabase.from("loads").select("id").eq("organization_id", organizationId).eq("trip_id", tripId).is("archived_at", null).order("id").limit(10);
+  if (matesError) fail("trip loads read", matesError);
+  return withoutBusyOn(options, ((mates as { id: string }[] | null) ?? []).map((m) => m.id));
 });
 
 /**

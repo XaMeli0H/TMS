@@ -3,6 +3,7 @@
 // Built from the two planner views (migration 0014); the clock and the zones
 // are parameters. Pure.
 import { formatDayTime, formatWindow, todayIn } from "@/lib/format/datetime";
+import { formatStopWindow } from "@/lib/loads/fcfs";
 import { driverRefusal, expiredDriverPapers } from "@/lib/loads/assign-rules";
 import { LOAD_STATUSES } from "@/lib/loads/model";
 import { equipmentTypeText } from "@/lib/trailers/model";
@@ -223,7 +224,7 @@ export function buildBoard(i: { drivers: readonly (PlannerDriverRow & Partial<Pl
     .map(({ load }): UnassignedLoad => {
       const st = statusOf(load.status);
       const route = routeText(load);
-      const pickup = load.first_pickup_at ? formatWindow(load.first_pickup_at, load.first_pickup_end, load.first_pickup_tz ?? tz, now) : null;
+      const pickup = load.first_pickup_at ? formatStopWindow(load.first_pickup_at, load.first_pickup_end, load.first_pickup_tz ?? tz, load.first_pickup_fcfs === true, now) : null;
       return {
         loadId: load.id,
         loadNumber: load.load_number,

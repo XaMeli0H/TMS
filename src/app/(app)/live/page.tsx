@@ -18,6 +18,7 @@ import { getUnitCardExtras } from "@/lib/dispatch/unit-card-queries";
 import { formatCents } from "@/lib/format/money";
 import { accountingSwitchedOff, billingSwitchedOff } from "@/lib/loads/card";
 import { currentStopIndex } from "@/lib/loads/status-machine";
+import { getLoadProfit } from "@/lib/profit/queries";
 import { getLoadDetail } from "@/lib/loads/queries";
 import { appleMapsConfigured } from "@/lib/maps/apple-token";
 import { LOAD_DIALOG_PARAMS } from "@/lib/loads/urls";
@@ -93,6 +94,7 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
   if (openId && !onMap) {
     const detail = await getLoadDetail(organizationId, openId);
     if (detail) {
+      const profit = (await getLoadProfit(s, [detail.load.id]))?.[0] ?? null;
       const info = await getLoadLiveInfo(organizationId, detail.load, detail.stops, now);
       cardEstimate = info.estimate;
       const at = currentStopIndex(detail.stops);
@@ -107,6 +109,7 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
           displayTz={s.displayTimezone}
           pathname={PATHNAME}
           searchParams={sp}
+          profit={profit}
           slots={slots}
         />
       );

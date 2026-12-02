@@ -11,7 +11,7 @@ import { Pill } from "@/components/ui/pill";
 import { StatusDot } from "@/components/ui/status-dot";
 import { requirePlatform } from "@/lib/auth/guards";
 import { formatCsvDateTime } from "@/lib/format/datetime";
-import { loadTablePrefs } from "@/lib/grid/prefs";
+import { loadTablePrefs, loadTableSettings } from "@/lib/grid/prefs";
 import { gridHref, parseGridState } from "@/lib/grid/url-state";
 import type { ColumnDef } from "@/lib/grid/types";
 import { getRoom, listRooms, roomTabCounts, type RoomDetail } from "@/lib/platform/room-queries";
@@ -133,7 +133,8 @@ export default async function RoomsPage({ searchParams }: { searchParams: Promis
   const state = parseGridState(sp, ROOMS_SCHEMA);
   const tz = s.timezone;
 
-  const [list, counts, prefs, open] = await Promise.all([listRooms(state), roomTabCounts(), loadTablePrefs("platform-rooms"), state.id ? getRoom(state.id) : Promise.resolve(null)]);
+  const settings = await loadTableSettings("platform-rooms");
+  const [list, counts, prefs, open] = await Promise.all([listRooms(state, settings.pageSize), roomTabCounts(), loadTablePrefs("platform-rooms"), state.id ? getRoom(state.id) : Promise.resolve(null)]);
 
   const listHref = gridHref(PATH, ROOMS_SCHEMA, state, {});
   const closePanelHref = gridHref(PATH, ROOMS_SCHEMA, state, { id: null });
@@ -166,6 +167,7 @@ export default async function RoomsPage({ searchParams }: { searchParams: Promis
             { key: "archived", label: "Archived", count: counts.archived },
           ]}
           prefs={prefs}
+          pageSize={settings.pageSize}
           empty={
             archivedTab ? (
               <EmptyState title="No archived rooms" body="Rooms you archive appear here and can be restored." />

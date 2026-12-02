@@ -1,15 +1,18 @@
-import { StatusLabel, statusText } from "@/components/masterdata/status-label";
+import { statusText } from "@/components/masterdata/status-label";
+import { StatusCell } from "@/components/masterdata/status-menu";
+import { CUSTOMER_LIST } from "@/lib/customers/list";
 import { CUSTOMER_STATUSES, paymentTermsText } from "@/lib/customers/model";
 import { formatUsPhone } from "@/lib/format/us";
 import type { ColumnDef } from "@/lib/grid/types";
+import type { ListContext } from "@/lib/masterdata/list";
 import type { Customer } from "@/types/database";
 
 /** Columns of /customers and its export; column keys that are sortable match CUSTOMER_LIST.sort. No cell depends on the room's date. */
-export function customerColumns(): ColumnDef<Customer>[] {
+export function customerColumns({ canEdit }: ListContext = { today: "", tz: "" }): ColumnDef<Customer>[] {
   return [
     // Phone card (docs/mobile.md): "Echo Global Logistics ● Active" / "Chicago, IL · MC 123456 · phone".
     { key: "name", header: "Name", width: 220, sortable: true, hideable: false, phone: "primary", cell: (c) => <span className="font-semibold">{c.name}</span>, csv: (c) => c.name },
-    { key: "status", header: "Status", width: 130, sortable: true, phone: "primary", cell: (c) => <StatusLabel value={c.status} options={CUSTOMER_STATUSES} />, csv: (c) => statusText(c.status, CUSTOMER_STATUSES) },
+    { key: "status", header: "Status", width: 130, sortable: true, phone: "primary", cell: (c) => <StatusCell entity="customers" id={c.id} updatedAt={c.updated_at} value={c.status} options={CUSTOMER_STATUSES} defaultTab={CUSTOMER_LIST.defaultTab} canEdit={canEdit} />, csv: (c) => statusText(c.status, CUSTOMER_STATUSES) },
     { key: "mc", header: "MC", width: 96, sortable: true, phone: "secondary", phoneCell: (c) => (c.mc_number ? `MC ${c.mc_number}` : null), cell: (c) => c.mc_number ?? "", csv: (c) => c.mc_number ?? "" },
     { key: "dot", header: "DOT", width: 96, cell: (c) => c.dot_number ?? "", csv: (c) => c.dot_number ?? "" },
     { key: "contact", header: "Contact", width: 150, cell: (c) => c.contact_name ?? "", csv: (c) => c.contact_name ?? "" },

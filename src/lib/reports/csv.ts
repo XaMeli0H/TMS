@@ -9,10 +9,10 @@ import type { BreakdownLine, BreakdownKey } from "./screen";
 import { breakdownOf } from "./screen";
 
 const tenths = (n: number | null) => (n === null ? "" : `${Math.trunc(n / 10)}.${Math.abs(n % 10)}`);
-const money = (n: number | undefined) => (n === undefined ? "" : centsToDecimal(n));
+const money = (n: number | null | undefined) => (n === null || n === undefined ? "" : centsToDecimal(n));
 const col = (key: string, header: string, csv: (r: BreakdownLine) => string): ColumnDef<BreakdownLine> => ({ key, header, cell: csv, csv });
 
-export function breakdownCsvColumns(by: BreakdownKey): ColumnDef<BreakdownLine>[] {
+export function breakdownCsvColumns(by: BreakdownKey, showMoney: boolean): ColumnDef<BreakdownLine>[] {
   return [
     col("name", breakdownOf(by).column, (r) => r.name),
     col("loads", "Loads", (r) => String(r.loads)),
@@ -23,6 +23,25 @@ export function breakdownCsvColumns(by: BreakdownKey): ColumnDef<BreakdownLine>[
     col("on_time", "On-time loads", (r) => String(r.onTime)),
     col("on_time_known", "Loads with arrival and window", (r) => String(r.onTimeKnown)),
     col("on_time_share", "On-time %", (r) => tenths(r.onTimeTenths)),
+    // 0047: all miles, and the Dispatchers tab's comparison.
+    col("empty", "Empty miles", (r) => tenths(r.emptyTenths)),
+    col("empty_known", "Loads with empty miles", (r) => String(r.emptyKnown)),
+    col("total", "Total miles", (r) => tenths(r.totalTenths)),
+    col("deadhead", "Deadhead %", (r) => tenths(r.deadheadTenths)),
+    col("all_rate", "Revenue per mile", (r) => money(r.allMileCents)),
+    ...(by === "dispatchers"
+      ? [
+          col("average", "Average per load", (r) => money(r.averageCents)),
+          col("pending", "Pending charges", (r) => money(r.pendingCents)),
+          ...(showMoney
+            ? [
+                col("commission", "Commission", (r) => money(r.money?.commissionCents)),
+                col("profit", "Estimated profit", (r) => money(r.money?.profitCents)),
+                col("profit_unknown", "Loads without a known profit", (r) => (r.money ? String(r.money.profitUnknown) : "")),
+              ]
+            : []),
+        ]
+      : []),
     // Truck expenses (Phase 11): the Trucks tab's costs and net.
     ...(by === "trucks"
       ? [
@@ -36,7 +55,7 @@ export function breakdownCsvColumns(by: BreakdownKey): ColumnDef<BreakdownLine>[
   ];
 }
 
-/** The export file's text (with the byte-order mark). */
-export function breakdownCsv(by: BreakdownKey, lines: readonly BreakdownLine[]): string {
-  return toCsv(breakdownCsvColumns(by), [...lines]);
+/** The export file's text (with the byte-order mark); commission and profit only with `showMoney`. */
+export function breakdownCsv(by: BreakdownKey, lines: readonly BreakdownLine[], showMoney = false): string {
+  return toCsv(breakdownCsvColumns(by, showMoney), [...lines]);
 }

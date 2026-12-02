@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { RoomScope } from "@/components/shell/room-scope";
 import type { ComboOption } from "@/components/ui/combobox";
 import { saveLoad } from "@/lib/actions/loads";
@@ -8,22 +8,52 @@ import { estimateEmptyMiles, estimateLoadedMiles } from "@/lib/loads/miles";
 import { placeOption } from "@/lib/loads/pickers";
 import type { LoadDetail, LoadFormOptions } from "@/lib/loads/types";
 import type { FormState } from "@/lib/masterdata/form";
+import { readRateConfirmation } from "@/lib/actions/rate-con";
+import type { LoadDraft } from "@/lib/loads/draft";
 import { LoadForm } from "./load-form";
 import { dateTimeValue, setDateTime } from "@/components/ui/date-time-field.testing";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 vi.mock("@/lib/actions/loads", () => ({ saveLoad: vi.fn() }));
+vi.mock("@/lib/actions/rate-con", () => ({ readRateConfirmation: vi.fn() }));
 vi.mock("@/lib/actions/load-pickers", async () => {
   const f = await import("@/lib/loads/form-model.fixtures");
   const p = await import("@/lib/loads/pickers");
   const places = [f.GRV, f.PDX, f.DEN].map(p.placeOption);
   const customers: ComboOption[] = [p.customerOption({ id: "C-ACME", name: "Acme Freight", mc_number: "411122" }), p.customerOption({ id: "C-TQL", name: "TQL", mc_number: null })];
   const match = (list: ComboOption[], q: string) => list.filter((o) => `${o.label} ${o.detail ?? ""}`.toLowerCase().includes(q.toLowerCase()));
+  // 0044: one Apple suggestion (an address in Texas, a two-zone state), resolved by placeFromSuggestion.
+  const apple: ComboOption = { value: "apple:/v1/search?q=lone", label: "500 Lone Star Rd", detail: "Amarillo, TX 79101", group: "Addresses from Apple Maps" };
+  const AMA = { id: "AMA", name: "500 Lone Star Rd, Amarillo, TX", city: "Amarillo", state: "TX", zip: "79101", timezone: "America/Chicago", lat: 35.2, lng: -101.8, is_banned: false };
   return {
-    searchLoadPlaces: vi.fn(async (q: string) => match(places, q)),
+    searchLoadPlaces: vi.fn(async (q: string) => [...match(places, q), ...(q.includes("lone") ? [apple] : [])]),
     searchLoadCustomers: vi.fn(async (q: string) => match(customers, q)),
+    placeFromSuggestion: vi.fn(async () => p.placeOption(AMA)),
   };
 });
+
+// The server's route estimate (0044), faked with the straight-line functions over the fixture places
+// so the expected miles stay computable here; no Apple call is ever made in a test.
+vi.mock("@/lib/actions/load-route", async () => {
+  const f = await import("@/lib/loads/form-model.fixtures");
+  const m = await import("@/lib/loads/miles");
+  const byId: Record<string, { lat: number | null; lng: number | null }> = { GRV: f.GRV, PDX: f.PDX, DEN: f.DEN };
+  return {
+    estimateLoadRoute: vi.fn(async ({ stops, truck_id }: { stops: { place_id: string; stop_type: string }[]; truck_id: string | null }) => {
+      const ps = stops.map((s) => byId[s.place_id] ?? { lat: null, lng: null });
+      const pickup = stops.findIndex((s) => s.stop_type === "pickup");
+      const lastDrop = f.fixtureOptions().trucks.find((t) => t.id === truck_id)?.last_drop ?? null;
+      return { loaded_mi: m.estimateLoadedMiles(ps).miles, empty_mi: pickup === -1 ? null : m.estimateEmptyMiles(lastDrop, ps[pickup]), legs: [] };
+    }),
+  };
+});
+
+/** Lets the estimate's pause (ESTIMATE_DEBOUNCE_MS) pass and its answer land. */
+async function settle() {
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 650));
+  });
+}
 
 beforeAll(() => {
   HTMLDialogElement.prototype.showModal = function () {
@@ -63,10 +93,10 @@ afterEach(() => {
 
 const o = fixtureOptions();
 
-function renderForm(d: LoadDetail | null = null, opts: { options?: LoadFormOptions; dispatcher?: string | null } = {}) {
+function renderForm(d: LoadDetail | null = null, opts: { options?: LoadFormOptions; dispatcher?: string | null; canEditPlaces?: boolean } = {}) {
   const utils = render(
     <RoomScope roomId="R-1">
-      <LoadForm options={opts.options ?? o} detail={d} places={[]} defaultDispatcherId={opts.dispatcher === undefined ? "M-1" : opts.dispatcher} closeHref="/loads" returnTo="/loads?tab=all" />
+      <LoadForm options={opts.options ?? o} detail={d} places={[]} defaultDispatcherId={opts.dispatcher === undefined ? "M-1" : opts.dispatcher} closeHref="/loads" returnTo="/loads?tab=all" canEditPlaces={opts.canEditPlaces ?? false} />
     </RoomScope>,
   );
   const form = () => utils.container.ownerDocument.querySelector("form") as HTMLFormElement;
@@ -120,6 +150,7 @@ async function fillTwoStops() {
   fireEvent.change(byId("charges.1.kind"), { target: { value: "fuel_surcharge" } });
   typeIn(byId("charges.1.amount"), "412.50");
   typeIn(byId("charges.1.description"), "FSC");
+  await settle();
   return r;
 }
 
@@ -134,12 +165,14 @@ const TWO_STOPS = {
   sales_rep_member_id: "",
   "stops.0.stop_type": "pickup",
   "stops.0.place_id": "GRV",
+  "stops.0.fcfs": "0",
   "stops.0.start_local": "2026-11-16T07:00",
   "stops.0.end_local": "2026-11-16T14:00",
   "stops.0.reference": "PU-1",
   "stops.0.notes": "",
   "stops.1.stop_type": "delivery",
   "stops.1.place_id": "PDX",
+  "stops.1.fcfs": "0",
   "stops.1.start_local": "2026-11-18T08:00",
   "stops.1.end_local": "",
   "stops.1.reference": "",
@@ -181,6 +214,7 @@ describe("LoadForm posts", () => {
     typeIn(byId("stops.2.start_local"), "2026-11-17T09:00");
     fireEvent.click(screen.getByRole("button", { name: "Move stop 3 up" }));
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Move stop 2 up" }));
+    await settle();
     fireEvent.click(screen.getByRole("button", { name: "Remove charge 1" }));
     expect(document.activeElement).toBe(byId("charges.0.kind"));
     await submit(form());
@@ -190,12 +224,14 @@ describe("LoadForm posts", () => {
       ...rest,
       "stops.1.stop_type": "delivery",
       "stops.1.place_id": "DEN",
+      "stops.1.fcfs": "0",
       "stops.1.start_local": "2026-11-17T09:00",
       "stops.1.end_local": "",
       "stops.1.reference": "",
       "stops.1.notes": "",
       "stops.2.stop_type": "delivery",
       "stops.2.place_id": "PDX",
+      "stops.2.fcfs": "0",
       "stops.2.start_local": "2026-11-18T08:00",
       "stops.2.end_local": "",
       "stops.2.reference": "",
@@ -335,7 +371,7 @@ describe("LoadForm after a failed save", () => {
     expect(byId("loaded_mi").value).toBe("");
     fireEvent.blur(byId("loaded_mi"));
     expect(byId("loaded_mi").value).toBe(loaded(GRV, PDX));
-    expect(document.getElementById("loaded_mi-hint")).toHaveTextContent("Estimate: straight line × 1.2");
+    expect(document.getElementById("loaded_mi-hint")).toHaveTextContent("Estimate from the route");
   });
 
   it("shows row errors on their fields, list errors above the editor, and the rest as the form's error", async () => {
@@ -417,6 +453,20 @@ describe("LoadForm buttons", () => {
     expect(dateTimeValue(screen.getByLabelText("Window start (Pacific time)"))).toBe("2026-11-16T07:00");
     expect(byId("stops.1.place_id").value).toBe(placeOption(PDX).label);
     expect(screen.getByText("$6,912.50")).toBeInTheDocument();
+  });
+
+  it("a stop switched to FCFS posts the flag and names its times Opens and Closes (group 3, point 5)", () => {
+    renderForm(detail);
+    const second = within(screen.getByRole("radiogroup", { name: "Stop 2 timing" }));
+    expect((second.getByRole("radio", { name: "Appointment" }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(second.getByRole("radio", { name: "FCFS" }));
+    expect(screen.getByLabelText("Opens (Pacific time)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Closes, optional (Pacific time)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Window start (Eastern time)")).toBeInTheDocument();
+    const form = byId("stops.1.start_local").closest("form") as HTMLFormElement;
+    const fd = new FormData(form);
+    expect(fd.get("stops.1.fcfs")).toBe("1");
+    expect(fd.get("stops.0.fcfs")).toBe("0");
   });
 });
 
@@ -512,6 +562,8 @@ describe("fix round 1", () => {
     const d = { ...detail, load: loadRow({ truck_id: "T1031", driver_id: "D-101", empty_mi: null, empty_mi_estimated: false }) };
     renderForm(d);
     await pickAsync("stops.0.place_id", "high plains", /High Plains Market/);
+    expect(document.getElementById("empty_mi-hint")).toHaveTextContent("Calculating…");
+    await settle();
     expect(byId("empty_mi").value).toBe(String(estimateEmptyMiles(CHI, DEN)));
   });
 
@@ -527,6 +579,7 @@ describe("fix round 1", () => {
   it("ruling 3: an emptied field without an estimate posts empty", async () => {
     const { form } = await fillTwoStops();
     pickFixed("truck_id", "1032", /1032/);
+    await settle();
     typeIn(byId("empty_mi"), "40");
     typeIn(byId("empty_mi"), "");
     await submit(form());
@@ -684,5 +737,146 @@ describe("fix wave E: the load form's dialog", () => {
     typeIn(byId("charges.0.amount"), "1,000");
     expect(screen.queryByText(errorMessage("out_of_range"))).toBeNull();
     expect(screen.getByText(/^Total/)).toHaveTextContent("Total $1,000.00");
+  });
+});
+
+describe("LoadForm route estimate (0044)", () => {
+  it("only the latest answer counts, and a failed estimate says so", async () => {
+    const { estimateLoadRoute } = await import("@/lib/actions/load-route");
+    const est = vi.mocked(estimateLoadRoute);
+    await fillTwoStops();
+    const calls = est.mock.calls.length;
+    // Two quick route changes inside the pause ask once.
+    pickFixed("truck_id", "1032", /1032/);
+    pickFixed("truck_id", "1031", /1031/);
+    await settle();
+    expect(est.mock.calls.length).toBe(calls + 1);
+    est.mockRejectedValueOnce(new Error("estimate_failed"));
+    pickFixed("truck_id", "1032", /1032/);
+    await settle();
+    expect(document.getElementById("empty_mi-hint")).toHaveTextContent("Could not estimate miles");
+    expect(byId("loaded_mi").value).toBe(loaded(GRV, PDX));
+  });
+});
+
+describe("LoadForm, Show route (0044)", () => {
+  it("draws the route of the stops on request, and hides it when the stops change", async () => {
+    await fillTwoStops();
+    await settle();
+    expect(screen.queryByTestId("route-map")).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Show route" }));
+    });
+    expect(screen.getByTestId("route-map")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "1 P: Prairie Foods DC" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "2 D: Cascade Cold Storage" })).toBeInTheDocument();
+    pickFixed("truck_id", "1032", /1032/);
+    expect(screen.queryByTestId("route-map")).toBeNull();
+    expect(screen.getByRole("button", { name: "Show route" })).toBeInTheDocument();
+  });
+});
+
+describe("LoadForm, a place from an Apple suggestion (0044)", () => {
+  it("adds the address as the stop's place, then offers to change a two-zone state's zone", async () => {
+    const { placeFromSuggestion } = await import("@/lib/actions/load-pickers");
+    renderForm(null, { canEditPlaces: true });
+    await pickAsync("stops.0.place_id", "lone", /500 Lone Star Rd/);
+    expect(placeFromSuggestion).toHaveBeenCalledWith("/v1/search?q=lone", "R-1");
+    expect(await screen.findByDisplayValue("500 Lone Star Rd, Amarillo, TX")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Change" })).toHaveAttribute("href", "/places?edit=AMA");
+    // Opened beside the form: following it in place would drop the unsaved load (final review 8).
+    expect(screen.getByRole("link", { name: "Change" })).toHaveAttribute("target", "_blank");
+  });
+
+  it("without places rights the zone note has no link; a failure keeps the old place and says so", async () => {
+    const { placeFromSuggestion } = await import("@/lib/actions/load-pickers");
+    renderForm();
+    await pickAsync("stops.0.place_id", "prairie", /Prairie Foods DC/);
+    vi.mocked(placeFromSuggestion).mockRejectedValueOnce(new Error("address_not_found"));
+    await pickAsync("stops.0.place_id", "lone", /500 Lone Star Rd/);
+    expect(await screen.findByText("Could not add this address")).toBeInTheDocument();
+    expect(byId("stops.0.place_id")).toHaveValue("Prairie Foods DC");
+    vi.mocked(placeFromSuggestion).mockClear();
+    await pickAsync("stops.0.place_id", "lone", /500 Lone Star Rd/);
+    expect(await screen.findByDisplayValue("500 Lone Star Rd, Amarillo, TX")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Change" })).toBeNull();
+    expect(screen.getByText(/Central time; part of TX uses another zone/)).toBeInTheDocument();
+  });
+});
+
+describe("fill from a rate confirmation (Task 8)", () => {
+  const read = vi.mocked(readRateConfirmation);
+  const RC_DRAFT: LoadDraft = {
+    customer: { id: "C-ACME", name: "Acme Freight" },
+    values: { customer_ref: "RC-77", commodity: "Paper rolls" },
+    charges: [{ kind: "linehaul", amount: "2,500.00", description: "" }],
+    stops: [
+      { stop_type: "pickup", place: GRV, fcfs: false, start_local: "2026-12-07T08:00", end_local: "", reference: "PU-1", notes: "", address_query: "" },
+      { stop_type: "delivery", place: null, fcfs: false, start_local: "", end_local: "", reference: "", notes: "", address_query: "12 Main St, Joliet, IL 60431" },
+    ],
+    source: { kind: "rate_con", fileName: "rc-1234.pdf", problems: ["Weight not read", "Place of stop 2 not found. Pick it from the address search"] },
+  };
+  const pdf = () => new File([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d])], "rc-1234.pdf", { type: "application/pdf" });
+  const renderRc = (d: LoadDetail | null = null, rateCon = true) =>
+    render(
+      <RoomScope roomId="R-1">
+        <LoadForm options={o} detail={d} places={[]} defaultDispatcherId="M-1" closeHref="/loads" returnTo="/loads?tab=all" rateCon={rateCon} />
+      </RoomScope>,
+    );
+  const fileInput = () => document.querySelector<HTMLInputElement>('input[type="file"][data-rate-con-file]')!;
+  async function choose(file: File) {
+    await act(async () => {
+      fireEvent.change(fileInput(), { target: { files: [file] } });
+    });
+  }
+
+  beforeEach(() => read.mockReset());
+
+  it("is offered on a new load with the key set, not on an edit or without the key", () => {
+    renderRc();
+    expect(screen.getByRole("button", { name: "Fill from rate confirmation" })).toBeInTheDocument();
+    expect(fileInput().name).toBe("");
+    cleanup();
+    renderRc(null, false);
+    expect(screen.queryByRole("button", { name: "Fill from rate confirmation" })).toBeNull();
+    cleanup();
+    renderRc(detail);
+    expect(screen.queryByRole("button", { name: "Fill from rate confirmation" })).toBeNull();
+  });
+
+  it("fills the form from the draft, lists what was not read and posts the file with the save", async () => {
+    read.mockResolvedValue({ draft: RC_DRAFT });
+    renderRc();
+    await choose(pdf());
+    const sent = read.mock.calls[0][0];
+    expect((sent.get("file") as File).name).toBe("rc-1234.pdf");
+    expect(sent.get("room_id")).toBe("R-1");
+    expect(screen.getByText("Filled from rc-1234.pdf. Check every field before saving")).toBeInTheDocument();
+    expect(screen.getByText("Weight not read")).toBeInTheDocument();
+    expect(screen.getByText("Place of stop 2 not found. Pick it from the address search")).toBeInTheDocument();
+    expect(byId("customer_id").value).toBe("Acme Freight");
+    expect(byId("customer_ref").value).toBe("RC-77");
+    expect(byId("stops.1.place_id").value).toBe("12 Main St, Joliet, IL 60431");
+    await pickAsync("stops.1.place_id", "Portland", /Cascade/);
+    await submit(document.querySelector("form") as HTMLFormElement);
+    const form = save.mock.calls[0][1];
+    expect((form.get("rate_con_file") as File).name).toBe("rc-1234.pdf");
+  });
+
+  it("an error shows on the form and keeps what was typed", async () => {
+    read.mockResolvedValue({ error: "rate_con_limit" });
+    renderRc();
+    typeIn(byId("commodity"), "Steel coils");
+    await choose(pdf());
+    expect(screen.getByText(errorMessage("rate_con_limit"))).toBeInTheDocument();
+    expect(byId("commodity").value).toBe("Steel coils");
+    expect(screen.getByRole("button", { name: "Fill from rate confirmation" })).not.toBeDisabled();
+  });
+
+  it("a file refused by the server shows its message", async () => {
+    read.mockResolvedValue({ fieldErrors: { file: "rate_con_too_large" } });
+    renderRc();
+    await choose(pdf());
+    expect(screen.getByText(errorMessage("rate_con_too_large"))).toBeInTheDocument();
   });
 });

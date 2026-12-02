@@ -20,6 +20,11 @@ export const ACCOUNTING_ERROR_CODES = [
   "invalid_input",
   "reason_required",
   "reason_too_long",
+  // The Factored mark (0047).
+  "invoice_factored",
+  "not_factored",
+  "factored_date_invalid",
+  "factor_amounts_invalid",
   "invalid_transition",
   // Company rules (2026-11-16): the first paper invoice_create still needs (invoice_papers_missing).
   "rate_confirmation_missing",
@@ -48,7 +53,7 @@ export function accountingErrorCode(err: { code?: string; message: string }): Ac
 }
 
 /** Form fields an accounting error may name in DETAIL. */
-const FIELDS = new Set(["payment_method", "payment_reference"]);
+const FIELDS = new Set(["payment_method", "payment_reference", "factor_name"]);
 
 /** The form field an accounting error names (its DETAIL), or null. */
 export function accountingErrorField(err: { details?: string | null }): string | null {

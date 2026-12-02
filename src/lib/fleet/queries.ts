@@ -5,7 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { readAll } from "@/lib/supabase/paged";
 import { roomYardOptions } from "@/lib/zones/queries";
 import type { FleetOption } from "@/types/database";
-import type { FleetOptionKind, FleetPickOption } from "./options";
+import type { FleetListLayout, FleetOptionKind, FleetPickOption } from "./options";
 
 // Reads of the room's own trailer types and ownership names (0032), as the
 // signed-in user: members who see trucks or trailers, and room admins, read
@@ -24,6 +24,21 @@ export async function listFleetOptions(organizationId: string, kind?: FleetOptio
   return [...rows.filter((r) => r.archived_at === null), ...rows.filter((r) => r.archived_at !== null)];
 }
 
+/** The room's order and hidden built-in names of one list (0045), by position then entry. */
+export async function listFleetLayout(organizationId: string, kind: FleetOptionKind): Promise<FleetListLayout> {
+  const supabase = await createClient();
+  return readAll<{ entry: string; position: number; hidden: boolean }>((from, to) =>
+    supabase
+      .from("fleet_list_entries")
+      .select("entry, position, hidden")
+      .eq("organization_id", organizationId)
+      .eq("kind", kind)
+      .order("position")
+      .order("entry")
+      .range(from, to) as unknown as PromiseLike<{ data: { entry: string; position: number; hidden: boolean }[] | null; error: { message: string } | null }>,
+  );
+}
+
 /**
  * Both lists of the room in one read, as the trailer pickers and filters need them, and the
  * room's live yards (0041) read alongside for a session with Places view in this room (`homeYard`:
@@ -31,12 +46,17 @@ export async function listFleetOptions(organizationId: string, kind?: FleetOptio
  * RLS would show a platform admin the places of a room with Places switched off, which the
  * room's own members do not see (hasModuleAccess).
  */
-export async function roomFleetPickOptions(organizationId: string): Promise<{ trailerTypes: FleetPickOption[]; ownership: FleetPickOption[]; yards: FleetPickOption[]; homeYard: boolean }> {
+export async function roomFleetPickOptions(organizationId: string): Promise<{ trailerTypes: FleetPickOption[]; ownership: FleetPickOption[]; trailerTypeLayout: FleetListLayout; ownershipLayout: FleetListLayout; yards: FleetPickOption[]; homeYard: boolean }> {
   const s = await getSessionContext();
   const homeYard = s !== null && s.organization?.id === organizationId && hasModuleAccess(s, "places");
-  const [all, yards] = await Promise.all([listFleetOptions(organizationId), homeYard ? roomYardOptions(organizationId) : []]);
+  const [all, yards, trailerTypeLayout, ownershipLayout] = await Promise.all([
+    listFleetOptions(organizationId),
+    homeYard ? roomYardOptions(organizationId) : [],
+    listFleetLayout(organizationId, "trailer_type"),
+    listFleetLayout(organizationId, "ownership"),
+  ]);
   const pick = (kind: FleetOptionKind) => all.filter((o) => o.kind === kind).map((o) => ({ id: o.id, label: o.label, archived: o.archived_at !== null }));
-  return { trailerTypes: pick("trailer_type"), ownership: pick("ownership"), yards, homeYard };
+  return { trailerTypes: pick("trailer_type"), ownership: pick("ownership"), trailerTypeLayout, ownershipLayout, yards, homeYard };
 }
 
 /** The pickers' and filters' view of the room's options of `kind`. */

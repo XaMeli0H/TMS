@@ -72,3 +72,6 @@ export function timezoneForState(state: string): string | null {
   const code = state.trim().toUpperCase();
   return Object.hasOwn(STATE_TZ, code) ? STATE_TZ[code] : null;
 }
+
+/** States with places in a second zone (the notes in STATE_TZ): the form offers to change a place's zone there. */
+export const TWO_ZONE_STATES: ReadonlySet<string> = new Set(["AK", "AZ", "FL", "ID", "IN", "KS", "KY", "MI", "NE", "NV", "ND", "OR", "SD", "TN", "TX"]);

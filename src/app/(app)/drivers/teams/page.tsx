@@ -21,6 +21,7 @@ export default async function TeamsPage({ searchParams }: { searchParams: Promis
       columns={teamColumns}
       searchParams={await searchParams}
       empty={{ title: "No teams yet", body: "Group drivers into teams, each with a manager." }}
+      recordLabel={(t) => t.name}
       renderDetail={renderTeamDetail}
       renderForm={renderTeamForm}
       extraAction={

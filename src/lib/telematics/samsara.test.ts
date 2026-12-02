@@ -1277,3 +1277,28 @@ describe("Samsara driver: camera stills", () => {
     expect((await caught(other.d.listVehicles())).kind).toBe("bad_response");
   });
 });
+
+describe("Samsara driver: odometer history (0044)", () => {
+  const HISTORY = "/fleet/vehicles/stats/history";
+
+  it("reads the history fixture into the asked vehicle's readings in miles, dropping unreadable ones", async () => {
+    const { d, urls } = harness({ [HISTORY]: [json(fx("stats-history-odometer"))] });
+    const got = await d.getOdometerHistory!({ vehicleId: "281474977000001", start: "2026-11-20T07:00:00.000Z", end: "2026-11-20T17:30:00.000Z" });
+    expect(got).toEqual([
+      { at: "2026-11-20T08:00:00.000Z", miles: 100000, source: "obd" },
+      { at: "2026-11-20T16:00:00.000Z", miles: 100500, source: "obd" },
+      { at: "2026-11-20T08:01:00.000Z", miles: 99978.6, source: "gps" },
+    ]);
+    const u = urls().find((x) => x.pathname === HISTORY)!;
+    expect(u.searchParams.get("vehicleIds")).toBe("281474977000001");
+    expect(u.searchParams.get("types")).toBe("obdOdometerMeters,gpsOdometerMeters");
+    expect(u.searchParams.get("startTime")).toBe("2026-11-20T07:00:00.000Z");
+    expect(u.searchParams.get("endTime")).toBe("2026-11-20T17:30:00.000Z");
+  });
+
+  it("a vehicle id with a comma asks nothing", async () => {
+    const { d, urls } = harness({});
+    expect(await d.getOdometerHistory!({ vehicleId: "1,2", start: "2026-11-20T07:00:00Z", end: "2026-11-20T08:00:00Z" })).toEqual([]);
+    expect(urls()).toEqual([]);
+  });
+});

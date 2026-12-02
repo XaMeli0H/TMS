@@ -54,6 +54,8 @@ describe("getPlannerData", () => {
       const select = String(c.steps.find(([m]) => m === "select")![1][0]);
       expect(select).not.toContain("*");
       expect(select.split(", ")).toContain("trip_end");
+      // The board writes "FCFS" from these two (0046).
+      expect(select.split(", ")).toEqual(expect.arrayContaining(["first_pickup_fcfs", "last_delivery_fcfs"]));
     }
   });
 

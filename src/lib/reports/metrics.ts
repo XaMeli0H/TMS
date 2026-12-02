@@ -51,6 +51,8 @@ export type Indicators = {
   perMile: number | null;
   average: number | null;
   onTime: number | null;
+  /** 0047: gross per truck with a delivered load. */
+  perTruck: number | null;
 };
 
 /**
@@ -75,6 +77,7 @@ export function indicators(s: ReportSummaryRow): Indicators {
     perMile: perMileCents(s.miles_revenue_cents, s.loaded_tenths),
     average: divRound(s.revenue_cents, s.loads),
     onTime: shareTenths(s.on_time, s.on_time_known),
+    perTruck: divRound(s.revenue_cents, s.trucks ?? 0),
   };
 }
 
@@ -148,6 +151,13 @@ export function tiles(cur: ReportSummaryRow, prev: ReportSummaryRow): Tile[] {
     },
     { key: "average", label: "Average per load", value: a.average === null ? "—" : money(a.average), change: relativeChange(a.average, b.average) },
     {
+      key: "perTruck",
+      label: "Average per truck",
+      value: a.perTruck === null ? "—" : money(a.perTruck),
+      change: relativeChange(a.perTruck, b.perTruck),
+      ...(cur.trucks ? { note: `${plural(cur.trucks, "truck", "trucks")} with a delivered load` } : {}),
+    },
+    {
       key: "onTime",
       label: "On-time delivery",
       value: formatShare(a.onTime),
@@ -162,4 +172,9 @@ export function tiles(cur: ReportSummaryRow, prev: ReportSummaryRow): Tile[] {
 export function cancelledLine(s: ReportSummaryRow): string | null {
   if (s.cancelled_loads === 0) return null;
   return `${COUNT.format(s.cancelled_loads)} · ${formatCents(s.cancelled_cents, { cents: "if_any" })}`;
+}
+
+/** "$250": the TONU of cancelled loads inside the revenue (0047), which the Delivered tab does not have; null without any. */
+export function tonuLine(s: ReportSummaryRow): string | null {
+  return s.tonu_cents ? formatCents(s.tonu_cents, { cents: "if_any" }) : null;
 }

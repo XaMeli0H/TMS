@@ -2,7 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import { RoomScope } from "@/components/shell/room-scope";
 import type { BillingStatus, LoadInvoiceSummary, LoadStatus } from "@/types/database";
 
-vi.mock("@/lib/actions/accounting", () => ({ createInvoice: vi.fn(), markInvoicePaid: vi.fn(), voidInvoice: vi.fn() }));
+vi.mock("@/lib/actions/accounting", () => ({ createInvoice: vi.fn(), markInvoicePaid: vi.fn(), voidInvoice: vi.fn(), factorInvoice: vi.fn(), unfactorInvoice: vi.fn() }));
 
 import { LoadBilling } from "./load-billing";
 

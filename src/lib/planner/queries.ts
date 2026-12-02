@@ -18,7 +18,7 @@ import { WEEK_DAYS } from "./week";
 const DRIVER_COLUMNS =
   "driver_id, organization_id, driver_number, driver_name, driver_status, truck_id, truck_unit, driver_cdl_expires_on, driver_medical_card_expires_on, dispatcher_member_id, dispatcher_name, co_seat_driver_name, trailer_id, trailer_unit, equipment_type, next_available_city, next_available_state, next_available_at";
 const LOAD_COLUMNS =
-  "id, organization_id, load_number, customer_ref, status, driver_id, customer_name, first_pickup_city, first_pickup_state, first_pickup_at, first_pickup_end, first_pickup_tz, last_delivery_city, last_delivery_state, last_delivery_at, last_delivery_end, trip_start, trip_end, co_driver_id, co_driver_name";
+  "id, organization_id, load_number, customer_ref, status, driver_id, customer_name, first_pickup_city, first_pickup_state, first_pickup_at, first_pickup_end, first_pickup_tz, last_delivery_city, last_delivery_state, last_delivery_at, last_delivery_end, trip_start, trip_end, co_driver_id, co_driver_name, first_pickup_fcfs, last_delivery_fcfs";
 
 /** A driver row of the board with its 0042 details. */
 export type PlannerBoardDriver = PlannerDriverRow & PlannerDriverDetails;

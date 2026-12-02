@@ -1,12 +1,13 @@
 import type { ReactNode } from "react";
 import { crewLabel } from "@/lib/dispatchers/defaults";
 import { StatusLabel, statusText } from "@/components/masterdata/status-label";
-import { formatCsvDateTime, formatDayTime, formatWindow } from "@/lib/format/datetime";
+import { formatCsvDateTime, formatDayTime } from "@/lib/format/datetime";
+import { fcfsText, formatStopWindow } from "@/lib/loads/fcfs";
 import { formatMiles } from "@/lib/format/distance";
 import { POD_STATE_LABELS } from "@/lib/documents/pod";
 import { formatCents } from "@/lib/format/money";
 import type { ColumnDef } from "@/lib/grid/types";
-import { loadRatePerMile } from "@/lib/loads/money";
+import { loadRatePerMile, loadRpm, type Rpm } from "@/lib/loads/money";
 import { BILLING_STATUSES, LOAD_STATUSES, LOAD_TYPES } from "@/lib/loads/model";
 import { memberReferenceName } from "@/lib/masterdata/references";
 import type { LoadListGridRow } from "@/lib/loads/list";
@@ -87,6 +88,19 @@ const dispatcherText = (l: LoadListGridRow) => memberReferenceName(l.dispatcher_
 const typeText = (l: LoadListGridRow) => LOAD_TYPES.find((t) => t.value === l.load_type)?.label ?? l.load_type;
 const podText = (l: LoadListGridRow) => POD_STATE_LABELS[l.pod_state] ?? "";
 
+/** The row's miles for the optional route-miles columns (spec 2026-12-01): actual where known, else planned. */
+const rpmOf = (l: LoadListGridRow): Rpm =>
+  loadRpm({ rate_cents: l.rate_basis_cents, loaded_mi: l.loaded_mi, empty_mi: l.empty_mi, actual_loaded_mi: l.actual_loaded_mi ?? null, actual_empty_mi: l.actual_empty_mi ?? null });
+const est = <span className="text-muted"> est.</span>;
+/** "950 + 50 = 1,000 mi", "950 + — mi" with a part unknown, or "" with none. */
+function actualText(l: LoadListGridRow): string {
+  const a = l.actual_loaded_mi ?? null;
+  const b = l.actual_empty_mi ?? null;
+  if (a === null && b === null) return "";
+  const part = (v: number | null) => (v === null ? "—" : formatMiles(v));
+  return a !== null && b !== null ? `${part(a)} + ${part(b)} = ${formatMiles(Math.round((a + b) * 10) / 10)} mi` : `${part(a)} + ${part(b)} mi`;
+}
+
 /**
  * Columns of /loads and its export, in order; sortable keys match LOAD_LIST.sort.
  * Pickup and Delivery are shown in each place's own zone. This is the Phase 3
@@ -129,7 +143,7 @@ export function loadColumns(extensions: readonly LoadColumnExtension[] = []): Co
       // The card's route line is the Delivery column's; here the pickup time.
       phone: "tertiary",
       phoneCell: (l) => (l.first_pickup_at && l.first_pickup_tz ? formatDayTime(l.first_pickup_at, l.first_pickup_tz) : null),
-      cell: (l) => (pickupPlace(l) || l.first_pickup_at ? <Lines main={pickupPlace(l) || dash} wrap sub={l.first_pickup_at && l.first_pickup_tz ? <TimeText text={formatDayTime(l.first_pickup_at, l.first_pickup_tz)} /> : null} /> : dash),
+      cell: (l) => (pickupPlace(l) || l.first_pickup_at ? <Lines main={pickupPlace(l) || dash} wrap sub={l.first_pickup_at && l.first_pickup_tz ? <TimeText text={fcfsText(l.first_pickup_fcfs, formatDayTime(l.first_pickup_at, l.first_pickup_tz))} /> : null} /> : dash),
       csv: pickupCsv,
     },
     {
@@ -141,7 +155,7 @@ export function loadColumns(extensions: readonly LoadColumnExtension[] = []): Co
       phoneCell: (l) => (pickupPlace(l) || deliveryPlace(l) ? `${pickupPlace(l) || "—"} → ${deliveryPlace(l) || "—"}` : null),
       cell: (l) =>
         deliveryPlace(l) || l.last_delivery_at ? (
-          <Lines main={deliveryPlace(l) || dash} wrap sub={l.last_delivery_at && l.last_delivery_tz ? <TimeText text={formatWindow(l.last_delivery_at, l.last_delivery_end, l.last_delivery_tz)} /> : null} />
+          <Lines main={deliveryPlace(l) || dash} wrap sub={l.last_delivery_at && l.last_delivery_tz ? <TimeText text={formatStopWindow(l.last_delivery_at, l.last_delivery_end, l.last_delivery_tz, l.last_delivery_fcfs === true)} /> : null} />
         ) : (
           dash
         ),
@@ -156,7 +170,7 @@ export function loadColumns(extensions: readonly LoadColumnExtension[] = []): Co
       sortable: true,
       phone: "primary",
       phoneCell: (l) => <span className="font-semibold">{formatCents(l.total_cents, { cents: "if_any" })}</span>,
-      cell: (l) => <Lines main={formatCents(l.total_cents, { cents: "if_any" })} sub={loadRatePerMile(l)} />,
+      cell: (l) => <Lines main={formatCents(l.total_cents, { cents: "if_any" })} sub={loadRatePerMile({ rate_cents: l.rate_basis_cents, loaded_mi: l.loaded_mi })} />,
       // The CSV has linehaul and total apart, exact (exploratory fix A2-4).
       csvColumns: [
         { header: "Linehaul", csv: (l) => dollarsCsv(l.linehaul_cents) },
@@ -190,10 +204,37 @@ export function loadColumns(extensions: readonly LoadColumnExtension[] = []): Co
         ),
       csv: (l) => (l.loaded_mi === null ? "" : String(l.loaded_mi)),
     },
+    {
+      key: "total_mi",
+      header: "Total mi",
+      width: 110,
+      align: "right",
+      defaultHidden: true,
+      cell: (l) => {
+        const r = rpmOf(l);
+        return r.totalMi === null ? dash : <>{formatMiles(r.totalMi)} mi{r.totalActual ? null : est}</>;
+      },
+      csv: (l) => (rpmOf(l).totalMi === null ? "" : String(rpmOf(l).totalMi)),
+    },
+    {
+      key: "rpm_all",
+      header: "All-mile RPM",
+      width: 120,
+      align: "right",
+      defaultHidden: true,
+      cell: (l) => {
+        const r = rpmOf(l);
+        return r.allMile === null ? dash : <>{r.allMile}{r.allMileActual ? null : est}</>;
+      },
+      csv: (l) => rpmOf(l).allMile ?? "",
+    },
+    { key: "actual_mi", header: "Actual mi", width: 150, align: "right", defaultHidden: true, cell: (l) => actualText(l) || dash, csv: actualText },
     { key: "type", header: "Type", width: 90, defaultHidden: true, cell: typeText, csv: typeText },
     // Phase 4: the POD at a glance (load_list.pod_state). Hidden by default on every tab: the grid's
     // defaults are per table, not per tab, so Delivered and Needs billing cannot show it by default alone.
     { key: "docs", header: "Docs", width: 96, defaultHidden: true, cell: (l) => <span className={l.pod_state === "accepted" ? undefined : "text-muted"}>{podText(l)}</span>, csv: podText },
+    // 0046: the load's trip, if any (the card links to its panel).
+    { key: "trip", header: "Trip", width: 120, defaultHidden: true, cell: (l) => l.trip_number ?? dash, csv: (l) => l.trip_number ?? "" },
   ];
   for (const ext of extensions) {
     const at = columns.findIndex((c) => c.key === ext.after);

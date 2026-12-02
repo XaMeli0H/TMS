@@ -1,5 +1,5 @@
 import type { ReportSummaryRow } from "@/types/database";
-import { cancelledLine, divRound, emptyShareTenths, formatShare, indicators, perMileCents, pointChange, relativeChange, shareTenths, tiles } from "./metrics";
+import { cancelledLine, tonuLine, divRound, emptyShareTenths, formatShare, indicators, perMileCents, pointChange, relativeChange, shareTenths, tiles } from "./metrics";
 
 const summary = (over: Partial<ReportSummaryRow> = {}): ReportSummaryRow => ({
   loads: 12,
@@ -50,7 +50,10 @@ describe("integer ratios", () => {
       perMile: 329,
       average: 180_583, // $21,670.00 / 12 = $1,805.833… → $1,805.83
       onTime: 917,
+      perTruck: null,
     });
+    expect(indicators(summary({ trucks: 4 })).perTruck).toBe(541_750); // $21,670.00 / 4
+    expect(indicators(summary({ trucks: 0 })).perTruck).toBeNull();
     expect(indicators(summary({ empty_known: 0, empty_tenths: 0 })).emptyShare).toBeNull();
     expect(indicators(summary({ loads: 0, revenue_cents: 0, loaded_tenths: 0, miles_revenue_cents: 0, empty_tenths: 0, empty_base_loaded_tenths: 0, on_time: 0, on_time_known: 0 }))).toMatchObject({
       emptyShare: null,
@@ -88,6 +91,7 @@ describe("tiles", () => {
       ["Empty miles", "15.4%", "0.0 pts"],
       ["Revenue per loaded mile", "$3.29", "0.0%"],
       ["Average per load", "$1,805.83", "−9.7%"],
+      ["Average per truck", "—", null],
       ["On-time delivery", "91.7%", "0.0 pts"],
     ]);
     expect(t.every((x) => x.note === undefined)).toBe(true);
@@ -144,5 +148,19 @@ describe("the empty-mile share over every delivered load (owner decision 2026-11
     const s = summaryOf([{ loaded: 1000, empty: 100 }]);
     expect(tiles(s, s).find((t) => t.key === "emptyShare")!.note).toBeUndefined();
     expect(emptyShareTenths(s)).toBe(91);
+  });
+});
+
+describe("0047", () => {
+  it("has a tile for the average gross per truck, a dash without trucks", () => {
+    const of = (over: Partial<ReportSummaryRow>) => tiles(summary(over), summary({ trucks: 2 })).find((t) => t.key === "perTruck")!;
+    expect(of({ trucks: 4 })).toMatchObject({ label: "Average per truck", value: "$5,417.50", note: "4 trucks with a delivered load" });
+    expect(of({ trucks: 0 }).value).toBe("—");
+  });
+
+  it("says how much of the revenue is TONU; nothing without any", () => {
+    expect(tonuLine(summary({ tonu_cents: 25_000 }))).toBe("$250");
+    expect(tonuLine(summary({ tonu_cents: 0 }))).toBeNull();
+    expect(tonuLine(summary())).toBeNull();
   });
 });

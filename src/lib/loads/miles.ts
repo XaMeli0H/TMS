@@ -33,3 +33,8 @@ export function estimateEmptyMiles(from: Coord | null, firstPickup: Coord): numb
   const miles = round1(greatCircleMiles(from, firstPickup) * ROAD_FACTOR);
   return miles > MAX_ESTIMATED_MI ? null : miles;
 }
+
+/** One leg's straight estimate: great circle × ROAD_FACTOR, rounded to 0.1 (the fallback when Apple has no road answer). */
+export function straightLegMiles(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
+  return round1(greatCircleMiles(a, b) * ROAD_FACTOR);
+}

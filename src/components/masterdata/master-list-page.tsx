@@ -8,11 +8,13 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import { todayIn } from "@/lib/format/datetime";
-import { loadTablePrefs } from "@/lib/grid/prefs";
+import { loadTablePrefs, loadTableSettings } from "@/lib/grid/prefs";
 import { gridHref, parseGridState } from "@/lib/grid/url-state";
 import type { FilterDef } from "@/lib/grid/types";
 import { exportHref, gridSchemaFor, planList, resolveColumns, type ColumnsFor, type ListSpec } from "@/lib/masterdata/list";
-import { runList, tabCounts } from "@/lib/masterdata/run-list";
+import { readListRecord, runList, tabCounts } from "@/lib/masterdata/run-list";
+import { movedTarget } from "@/lib/masterdata/form";
+import { MovedNote } from "./moved-note";
 import type { ModuleKey } from "@/lib/rights/modules";
 import { isUuid } from "@/lib/shell/choices";
 import { withParams } from "@/lib/shell/params";
@@ -73,6 +75,8 @@ export async function MasterListPage<Row extends { id: string }>(p: {
   phoneRow?: ReactNode;
   /** Row checkboxes and a bulk bar (DataGrid `selection`), drawn only with the module's edit right. */
   selection?: { label: (row: Row) => string; bar: ReactNode };
+  /** The record's name in the moved note ("Truck 038"), read from a row of `spec.select`. */
+  recordLabel: (row: Row) => string;
 }): Promise<ReactNode> {
   const session = await requireModule(p.module, "view");
   const canEdit = hasModuleAccess(session, p.module, "edit");
@@ -84,8 +88,9 @@ export async function MasterListPage<Row extends { id: string }>(p: {
   const state = parseGridState(p.searchParams, schema);
   const href = (patch: Record<string, string | null>) => withParams(p.pathname, p.searchParams, patch);
 
+  const settings = await loadTableSettings(p.tableKey);
   const [{ rows, total, page }, counts, prefs] = await Promise.all([
-    runList<Row>(organizationId, planList(p.spec, state, { tz }), { page: state.page }),
+    runList<Row>(organizationId, planList(p.spec, state, { tz }), { page: state.page, size: settings.pageSize }),
     tabCounts(organizationId, p.spec),
     loadTablePrefs(p.tableKey),
   ]);
@@ -113,6 +118,19 @@ export async function MasterListPage<Row extends { id: string }>(p: {
     ? ((await p.renderDetail(state.id, { organizationId, canEdit, tz, displayTz: session.displayTimezone, today, closeHref: closeDetail, searchParams: p.searchParams, href })) ?? <MissingRecordPanel key="missing" closeHref={closeDetail} />)
     : null;
 
+  // An edit that took the record off this tab (savedRecordHref): name it, with a link to its new tab.
+  const moved = movedTarget(p.spec, p.searchParams);
+  const movedRow = moved ? await readListRecord<Row>(organizationId, p.spec, moved.id) : null;
+  const movedNote =
+    moved && movedRow ? (
+      <MovedNote
+        label={p.recordLabel(movedRow)}
+        toLabel={p.spec.tabs[moved.to].label}
+        href={href({ moved: null, to: null, tab: moved.to === p.spec.defaultTab ? null : moved.to, page: null, id: moved.id })}
+        closeHref={href({ moved: null, to: null })}
+      />
+    ) : null;
+
   const editId = first(p.searchParams.edit);
   const mode = !canEdit ? null : first(p.searchParams.new) === "1" ? ({ kind: "new" } as const) : isUuid(editId) ? ({ kind: "edit", id: editId } as const) : null;
   const form = mode ? await p.renderForm(mode, { organizationId, closeHref: href({ new: null, edit: null }), today, searchParams: p.searchParams }) : null;
@@ -131,6 +149,7 @@ export async function MasterListPage<Row extends { id: string }>(p: {
         }
         phoneRow={p.phoneRow}
       />
+      {movedNote}
       <div className="flex min-h-0 flex-1">
         <DataGrid
           tableKey={p.tableKey}
@@ -138,12 +157,13 @@ export async function MasterListPage<Row extends { id: string }>(p: {
           searchParams={p.searchParams}
           schema={schema}
           state={{ ...state, page }}
-          columns={resolveColumns(p.columns, { today, tz })}
+          columns={resolveColumns(p.columns, { today, tz, canEdit })}
           rows={rows}
           total={total}
           tabs={Object.entries(p.spec.tabs).map(([key, t]) => ({ key, label: t.label, count: counts[key] }))}
           filters={filters}
           prefs={prefs}
+          pageSize={settings.pageSize}
           empty={empty}
           exportHref={exportHref(p.pathname, schema, state)}
           selection={canEdit ? p.selection : undefined}

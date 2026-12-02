@@ -1,6 +1,6 @@
 {
   "name": "tms",
-  "version": "0.1.0",
+  "version": "3.0.0",
   "private": true,
   "engines": {
     "node": ">=22.18"
@@ -25,6 +25,7 @@
     "qa": "npm run lint && npm run typecheck && npm run test && npm run build && npm run qa:rls && npm run e2e"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.119.0",
     "exceljs": "^4.4.0",

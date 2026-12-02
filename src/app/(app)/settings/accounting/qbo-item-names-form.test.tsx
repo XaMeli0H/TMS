@@ -26,11 +26,11 @@ describe("Settings → Accounting: QuickBooks item names", () => {
   it("one field per line kind with its default as the placeholder; posts the names with the row's version and the room", async () => {
     show();
     const form = screen.getByRole("form", { name: "QuickBooks item names" });
-    expect(form.querySelectorAll("input[name^='qbo_item_']")).toHaveLength(6);
+    expect(form.querySelectorAll("input[name^='qbo_item_']")).toHaveLength(13);
     expect(screen.getByLabelText("Linehaul")).toHaveValue("Freight income");
     expect(screen.getByLabelText("Fuel surcharge")).toHaveValue("");
     expect(screen.getByLabelText("Fuel surcharge")).toHaveAttribute("placeholder", "Fuel surcharge");
-    for (const label of ["Detention", "Lumper", "Storage", "Misc"]) expect(screen.getByLabelText(label)).toHaveAttribute("placeholder", label);
+    for (const label of ["Detention", "Lumper", "Storage", "Layover", "TONU", "Extra stop", "Extra mileage", "Tarping", "Driver assist", "Permit", "Misc"]) expect(screen.getByLabelText(label)).toHaveAttribute("placeholder", label);
     fireEvent.change(screen.getByLabelText("Misc"), { target: { value: "Accessorial" } });
     await submit();
     const posted = Object.fromEntries(vi.mocked(saveQboItemNames).mock.calls.at(-1)![1] as FormData);

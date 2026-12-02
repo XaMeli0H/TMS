@@ -80,12 +80,8 @@ async function pick(scope: Locator, label: string, typed: string, option: string
 /** "YYYY-MM-DD" plus `n` days. */
 const plusDays = (day: string, n: number) => new Date(Date.parse(`${day}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
-/**
- * Creates a load as the dispatcher (TQL, Columbus to Portland, linehaul
- * $2,150, driver Andre Whitlock with his truck: assigned at once) and walks it
- * to Delivered with the card's quick steps. Returns its load number.
- */
-async function deliveredLoad(page: Page, ref: string): Promise<string> {
+/** Creates a load as the dispatcher (TQL, Columbus to Portland, linehaul $2,150), with `driver` assigned at once. */
+async function newLoad(page: Page, ref: string, driver?: { search: string; name: string }): Promise<void> {
   await page.goto("/loads");
   await page.getByRole("link", { name: "New load" }).click();
   const dialog = page.getByRole("dialog", { name: "New load" });
@@ -99,10 +95,18 @@ async function deliveredLoad(page: Page, ref: string): Promise<string> {
   const delivery = dialog.getByRole("group", { name: /^Stop 2 of 2/ });
   await pick(delivery, "Place", "portland", "Columbia River Lumber");
   await fillDateTime(delivery.getByLabel("Window start (Pacific time)"), `${plusDays(todayIn("America/Los_Angeles"), 3)}T08:00`);
-  await pick(dialog, "Driver", "Whitlock", "Andre Whitlock");
+  if (driver) await pick(dialog, "Driver", driver.search, driver.name);
   await dialog.getByLabel("Amount ($)").first().fill("2,150");
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect(dialog).toHaveCount(0);
+}
+
+/**
+ * A new load with driver Andre Whitlock and his truck, walked to Delivered
+ * with the card's quick steps. Returns its load number.
+ */
+async function deliveredLoad(page: Page, ref: string): Promise<string> {
+  await newLoad(page, ref, { search: "Whitlock", name: "Andre Whitlock" });
   await expect(cardHeading(page)).toContainText("Assigned");
   const number = /\d{4}-\d{5,}/.exec(await cardHeading(page).innerText())![0];
   // Groveport to Portland in seconds: the arrival asks to confirm the time (decision 12); pressStep confirms now.
@@ -247,7 +251,8 @@ test("a void with a reason sends the load back to Ready to bill, and the reissue
   await signIn(page, "billing");
   let found = await accountingRows(page, "billed", REISSUE_LOAD);
   await expect(found).toHaveCount(1);
-  const before = (await found.locator("td").first().innerText()).trim();
+  // The first cell also holds the tick box for bulk marks, so only its number is read.
+  const before = /INV-\d{4}-\d{5,}(?:-\d+)?/.exec(await found.locator("td").first().innerText())?.[0] ?? "";
   const m = /^(INV-\d{4}-\d{5,})(?:-(\d+))?$/.exec(before);
   expect(m, `an invoice number: "${before}"`).not.toBeNull();
   const next = `${m![1]}-${Number(m![2] ?? 1) + 1}`;
@@ -281,7 +286,7 @@ test("a void with a reason sends the load back to Ready to bill, and the reissue
 
   found = await accountingRows(page, "billed", REISSUE_LOAD);
   await expect(found).toHaveCount(1);
-  await expect(found.locator("td").first()).toHaveText(next);
+  await expect(found.locator("td").first()).toHaveText(new RegExp(`${next}$`));
   // The card shows the new invoice and the voided one.
   await openLoad(page, REISSUE_LOAD);
   await expect(cardHeading(page)).toContainText("Billed");
@@ -338,6 +343,72 @@ test("Export for QuickBooks: the file of a billed invoice, its In QuickBooks fil
   await page.goto(`/accounting?tab=billed&q=${encodeURIComponent(REF)}`);
   await expect(rows(page)).toHaveCount(1);
   await expect(rows(page).first()).toContainText("In QuickBooks file");
+  health.expectClean();
+});
+
+test("a cancelled load is billed for its TONU with the rate confirmation alone; the invoice is marked factored, downloaded for the factor and unmarked", async ({ page, browser }) => {
+  test.setTimeout(180_000);
+  const ref = unique("e2e-tonu").toUpperCase();
+  const dispatch = await signedInPage(browser, "dispatch");
+  await newLoad(dispatch, ref);
+  await expect(cardHeading(dispatch)).toContainText("Booked");
+  const number = /\d{4}-\d{5,}/.exec(await cardHeading(dispatch).innerText())![0];
+  await card(dispatch).getByRole("link", { name: "Cancel load", exact: true }).click();
+  const cancel = dispatch.getByRole("dialog", { name: `Cancel load ${number}` });
+  await cancel.getByLabel("Reason").fill("Broker cancelled");
+  await cancel.getByRole("button", { name: "Cancel load" }).click();
+  await expect(cardHeading(dispatch)).toContainText("Cancelled");
+  // TONU is the only kind a cancelled load takes; a pending one bills nothing yet.
+  await card(dispatch).getByRole("button", { name: "Add pending charge" }).click();
+  const add = card(dispatch).getByRole("form", { name: "Add pending charge" });
+  await expect(add.getByLabel("Kind").locator("option")).toHaveText(["TONU"]);
+  await add.getByLabel("Amount ($)").fill("250");
+  await add.getByRole("button", { name: "Add", exact: true }).click();
+  await card(dispatch).getByRole("button", { name: "Approve TONU $250.00" }).click();
+  await expect(card(dispatch).getByRole("button", { name: "Approve TONU $250.00" })).toHaveCount(0);
+  const upload = card(dispatch).getByRole("form", { name: "Upload a document" });
+  const file = `${unique("rate-con")}.pdf`;
+  await upload.getByLabel("Kind").selectOption({ label: "Rate confirmation" });
+  await upload.getByLabel("File").setInputFiles({ name: file, mimeType: "application/pdf", buffer: Buffer.from(buildPdf(`Rate confirmation ${number}`)) });
+  await upload.getByRole("button", { name: "Upload" }).click();
+  await expect(upload.getByText(`Uploaded ${file}`)).toBeVisible();
+  await dispatch.context().close();
+
+  const health = watchPage(page);
+  await signIn(page, "billing");
+  const ready = await accountingRows(page, "ready", ref);
+  await expect(ready).toHaveCount(1);
+  await expect(ready).toContainText("$250.00");
+  await openLoad(page, ref);
+  await billing(page).getByRole("button", { name: "Create invoice" }).click();
+  await billing(page).getByRole("form", { name: `Create invoice for ${number}` }).getByRole("button", { name: "Create invoice" }).click();
+  const invoice = `INV-${number}`;
+  await expect(billing(page).getByRole("link", { name: invoice })).toBeVisible();
+
+  const row = await accountingRows(page, "billed", ref);
+  await expect(row).toContainText("$250.00");
+  await row.getByRole("button", { name: "Mark factored" }).click();
+  const factor = page.getByRole("form", { name: `Mark ${invoice} factored` });
+  await factor.getByLabel("Factoring company").fill("Example Factoring Co");
+  await factor.getByLabel("Fee ($)").fill("7.50");
+  await factor.getByLabel("Advance ($)").fill("242.50");
+  await factor.getByRole("button", { name: "Mark factored" }).click();
+  await expect(factor).toHaveCount(0);
+  await expect(row).toContainText("Example Factoring Co · fee $7.50");
+
+  await row.getByRole("checkbox", { name: `Choose ${invoice}` }).check();
+  const download = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Download for factoring (1)" }).click();
+  const csv = parseCsv(readFileSync(await (await download).path(), "utf8"));
+  expect(csv[0]).toEqual(["invoice_number", "invoice_date", "due_date", "customer", "mc_number", "load_number", "reference", "amount", "fee", "advance"]);
+  expect(csv.slice(1).map((r) => [r[0], r[5], r[6], r[7], r[8], r[9]])).toEqual([[invoice, number, ref, "250.00", "7.50", "242.50"]]);
+
+  await row.getByRole("button", { name: "Remove mark" }).click();
+  const remove = page.getByRole("form", { name: `Remove the factored mark of ${invoice}` });
+  await remove.getByLabel("Reason").fill("Sent by mistake");
+  await remove.getByRole("button", { name: "Remove mark" }).click();
+  await expect(remove).toHaveCount(0);
+  await expect(row).not.toContainText("Example Factoring Co");
   health.expectClean();
 });
 

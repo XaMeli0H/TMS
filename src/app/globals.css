@@ -231,6 +231,9 @@
 /* The printable invoice (Phase 5): US Letter with half-inch margins; the page draws its own light surface. */
 @media print {
   @page { size: letter; margin: 0.5in; }
+  /* The printable report (0047) has more columns than a portrait page holds. */
+  @page landscape { size: letter landscape; margin: 0.4in; }
+  .print-landscape { page: landscape; }
   html, body { background: transparent; }
 }
 

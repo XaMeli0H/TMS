@@ -59,7 +59,7 @@ vi.mock("@/lib/supabase/server", () => ({
 }));
 
 import { ActionError } from "./action-error";
-import { createInvoice, markInvoicePaid, markInvoicesInQboFile, saveAccountingSettings, saveQboItemNames, voidInvoice } from "./accounting";
+import { createInvoice, factorInvoice, markInvoicePaid, markInvoicesInQboFile, saveAccountingSettings, saveQboItemNames, unfactorInvoice, voidInvoice } from "./accounting";
 
 const form = (fields: Record<string, string>) => {
   const f = new FormData();
@@ -205,10 +205,47 @@ describe("voidInvoice", () => {
   });
 });
 
+describe("factorInvoice and unfactorInvoice", () => {
+  const factor = (over: Record<string, string> = {}) => form({ id: INVOICE, updated_at: UPDATED, factored_on: "2026-11-15", factor_name: " Demo Factor ", fee: "75.02", advance: "2,425.48", ...over });
+
+  it("asks for accounting edit first", async () => {
+    assertError = new ActionError("forbidden");
+    await expect(factorInvoice({}, factor())).rejects.toMatchObject({ code: "forbidden" });
+    await expect(unfactorInvoice({}, form({ id: INVOICE, updated_at: UPDATED, reason: "x" }))).rejects.toMatchObject({ code: "forbidden" });
+    expect(guard).toHaveBeenCalledWith("accounting", "edit");
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("field errors before any call", async () => {
+    expect(await factorInvoice({}, factor({ factored_on: "", factor_name: " ", fee: "abc", advance: "" }))).toMatchObject({
+      fieldErrors: { factored_on: "required", factor_name: "required", fee: "invalid_money", advance: "invalid_money" },
+    });
+    expect(await unfactorInvoice({}, form({ id: INVOICE, updated_at: UPDATED, reason: " " }))).toMatchObject({ fieldErrors: { reason: "reason_required" } });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("marks in the session's room in cents and audits it; amounts over the total land under the fee", async () => {
+    tableResults.invoice_list = [head];
+    expect(await factorInvoice({}, factor())).toEqual({});
+    expect(rpc).toHaveBeenCalledWith("invoice_factor", { p_org: ROOM, p_invoice_id: INVOICE, p_expected_updated_at: UPDATED, p_on: "2026-11-15", p_name: "Demo Factor", p_fee_cents: 7_502, p_advance_cents: 242_548 });
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ action: "factor", payload: expect.objectContaining({ load_id: LOAD, factor_name: "Demo Factor", factor_fee_cents: 7_502 }) }));
+    tableResults.invoice_list = [head];
+    rpcResult = { data: null, error: { code: "P0001", message: "factor_amounts_invalid" } };
+    expect(await factorInvoice({}, factor())).toMatchObject({ fieldErrors: { fee: "factor_amounts_invalid" } });
+  });
+
+  it("removes the mark and audits the reason", async () => {
+    tableResults.invoice_list = [head];
+    expect(await unfactorInvoice({}, form({ id: INVOICE, updated_at: UPDATED, reason: " Bought back " }))).toEqual({});
+    expect(rpc).toHaveBeenCalledWith("invoice_unfactor", { p_org: ROOM, p_invoice_id: INVOICE, p_expected_updated_at: UPDATED, p_reason: "Bought back" });
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ action: "unfactor", payload: expect.objectContaining({ reason: "Bought back" }) }));
+  });
+});
+
 describe("saveAccountingSettings", () => {
   const settings = (over: Record<string, string> = {}) =>
     form({ carrier_details: "Demo Carrier LLC", remit_to: "PO Box 1", invoice_footer: "", default_payment_terms_days: "30", updated_at: "", ...over });
-  const stored = { id: SETTINGS, updated_at: UPDATED, carrier_details: "Demo Carrier LLC", remit_to: null, invoice_footer: null, default_payment_terms_days: 30 };
+  const stored = { id: SETTINGS, updated_at: UPDATED, carrier_details: "Demo Carrier LLC", remit_to: null, invoice_footer: null, default_payment_terms_days: 30, factor_name: null, factor_fee_percent: null };
 
   it("asks for admin edit first", async () => {
     assertError = new ActionError("forbidden");
@@ -220,7 +257,7 @@ describe("saveAccountingSettings", () => {
     tableResults.accounting_settings = [{ data: null, error: null }, { data: { id: SETTINGS }, error: null }];
     expect(await saveAccountingSettings({}, settings())).toEqual({});
     expect(calls.find(([t, m]) => t === "accounting_settings" && m === "insert")?.[2][0]).toEqual({
-      organization_id: ROOM, carrier_details: "Demo Carrier LLC", remit_to: "PO Box 1", invoice_footer: null, default_payment_terms_days: 30,
+      organization_id: ROOM, carrier_details: "Demo Carrier LLC", remit_to: "PO Box 1", invoice_footer: null, default_payment_terms_days: 30, factor_name: null, factor_fee_percent: null,
     });
     expect(audit).toHaveBeenCalledWith({
       organizationId: ROOM, entityType: "accounting_settings", entityId: SETTINGS, action: "update",

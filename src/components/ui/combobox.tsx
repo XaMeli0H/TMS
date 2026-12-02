@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useId, useInsertionEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useInsertionEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { filterOptions, normalizePickerQuery, PICKER_LIMIT, PICKER_MIN_CHARS } from "@/lib/loads/pickers";
 import { cx } from "./cx";
 import { Field } from "./field";
@@ -23,6 +23,10 @@ export interface ComboOption {
   blocked?: string;
   warning?: string;
   data?: unknown;
+  /** A heading shown once, before the first option of each new group (0044: "Addresses from Apple Maps"). */
+  group?: string;
+  /** Choosing it puts `label` into the input and searches again instead of selecting (an area that narrows the search). */
+  refine?: boolean;
 }
 
 /** True when `o` may be chosen: not blocked, or already the value. */
@@ -58,6 +62,12 @@ type ComboProps = {
    * has said the room has none. Without it the list says "No matches" as before.
    */
   empty?: ComboEmpty;
+  /**
+   * Text an empty field starts with, as if typed (a rate confirmation's
+   * address, Task 8): opening the list searches it; nothing is posted until
+   * an option is picked. Ignored when `value` is set.
+   */
+  initialText?: string;
 } & ComboSource;
 
 /** The sentence of `e`, for the live region. */
@@ -161,11 +171,12 @@ function ComboControl(
   const optionId = (i: number) => `${uid}-opt-${i}`;
 
   const [selected, setSelected] = useState<ComboOption | null>(value);
-  const [text, setText] = useState(value?.label ?? "");
+  const startText = value ? value.label : (props.initialText ?? "");
+  const [text, setText] = useState(startText);
   // The text the list is filtered by: follows `text` except during IME composition.
-  const [query, setQuery] = useState(value?.label ?? "");
+  const [query, setQuery] = useState(startText);
   // True once the user has typed since the last selection: an untouched field lists everything.
-  const [typed, setTyped] = useState(false);
+  const [typed, setTyped] = useState(!value && startText !== "");
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const [results, setResults] = useState<ComboOption[]>([]);
@@ -249,7 +260,9 @@ function ComboControl(
         p.then(
           (rows) => {
             if (mine !== seq.current) return;
-            setResults((Array.isArray(rows) ? rows : []).slice(0, PICKER_LIMIT));
+            // The cap holds for the room's own rows; grouped suggestions (0044) come after them, capped by their source.
+            const all = Array.isArray(rows) ? rows : [];
+            setResults([...all.filter((r) => !r.group).slice(0, PICKER_LIMIT), ...all.filter((r) => r.group)]);
             setPhase("done");
           },
           () => {
@@ -298,6 +311,20 @@ function ComboControl(
     if (changed) onChange?.(o);
   };
 
+  /** A refine option (0044): its text goes into the field (a space after it, to go on typing) and is searched again; the value stays. */
+  const refine = (o: ComboOption) => {
+    const t = `${o.label} `;
+    setText(t);
+    setQuery(t);
+    setTyped(true);
+    setActive(-1);
+    live.current = { ...live.current, text: t };
+    schedule(t);
+    inputRef.current?.focus();
+  };
+  /** An option was taken (click or Enter): a refine option searches, any other is chosen. */
+  const take = (o: ComboOption) => (o.refine ? refine(o) : choose(o));
+
   const restoreText = () => {
     setText(selected?.label ?? "");
     setQuery(selected?.label ?? "");
@@ -320,7 +347,7 @@ function ComboControl(
       lastQuery.current = null;
       setPhase("short");
       setResults([]);
-    }
+    } else if (isAsync && lastQuery.current === null) schedule(query);
   };
 
   // React resets a form after its action runs: go back to the value prop, like an uncontrolled field to its default.
@@ -456,7 +483,7 @@ function ComboControl(
         e.preventDefault();
         if (open && active >= 0 && active < n) {
           // A blocked option is not chosen; the list stays open on it (its reason is on screen).
-          if (choosable(shown[active], selected)) choose(shown[active]);
+          if (choosable(shown[active], selected)) take(shown[active]);
         } else settle();
         return;
       }
@@ -491,7 +518,7 @@ function ComboControl(
     else if (phase === "error") message = "Could not search. Try again.";
     else if (shown.length === 0) message = "No matches";
   } else if (shown.length === 0) message = "No matches";
-  const capped = shown.length >= PICKER_LIMIT;
+  const capped = shown.filter((o) => !o.group).length >= PICKER_LIMIT;
   const announcement = !open ? "" : (message ?? (shown.length === 1 ? "1 result" : `${shown.length} results${capped ? ", type more to narrow" : ""}`));
 
   return (
@@ -568,9 +595,15 @@ function ComboControl(
           {/* Options exist only while the list is open: a closed picker keeps no hidden rows in the page. */}
           {(open ? shown : []).map((o, i) => {
             const off = !choosable(o, selected);
+            const heading = o.group && o.group !== shown[i - 1]?.group ? o.group : null;
             return (
+            <Fragment key={o.value}>
+            {heading ? (
+              <li role="presentation" className="mt-1 border-t border-line2 px-2.5 pb-0.5 pt-1.5 text-secondary font-[550] text-muted">
+                {heading}
+              </li>
+            ) : null}
             <li
-              key={o.value}
               id={optionId(i)}
               role="option"
               aria-selected={o.value === selected?.value}
@@ -580,7 +613,7 @@ function ComboControl(
                 if (i !== active) setActive(i);
               }}
               onClick={() => {
-                if (!off) choose(o);
+                if (!off) take(o);
               }}
             >
               <span className="min-w-0 flex-1">
@@ -592,6 +625,7 @@ function ComboControl(
               </span>
               {o.value === selected?.value ? <Icon name="check" className="shrink-0 text-muted" /> : null}
             </li>
+            </Fragment>
             );
           })}
         </ul>

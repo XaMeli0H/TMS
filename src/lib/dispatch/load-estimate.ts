@@ -40,6 +40,8 @@ export function estimateStopInput(s: LoadStopView) {
     appointment_start: s.appointment_start,
     appointment_end: s.appointment_end,
     arrived_at: s.arrived_at,
+    fcfs: s.fcfs === true,
+    timezone: s.place_timezone,
   };
 }
 

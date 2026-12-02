@@ -328,7 +328,7 @@ export function buildLiveSeed(now: Date): { loads: PlannedLoad[]; world: SimWorl
         loaded_mi: loadedMi,
         empty_mi: null,
         notes: null,
-        stops: stops.map((s) => ({ id: null, stop_type: s.type, place_id: s.place, appointment_start: s.start, appointment_end: s.end, reference: null, notes: null })),
+        stops: stops.map((s) => ({ id: null, stop_type: s.type, place_id: s.place, appointment_start: s.start, appointment_end: s.end, fcfs: false, reference: null, notes: null })),
         charges: charges.map((c) => ({ id: null, kind: c.kind, amount_cents: c.cents, description: c.description })),
       },
     };

@@ -45,7 +45,7 @@ export async function recordPlatformAuditEvent(e: {
 export async function recordPlatformOnlyAuditEvent(e: {
   organizationId: string;
   entityType: string;
-  entityId: string;
+  entityId: string | null;
   action: string;
   payload?: Record<string, unknown>;
 }): Promise<void> {

@@ -38,6 +38,7 @@ const row = {
   last_delivery_tz: "America/Los_Angeles",
   total_cents: 650000,
   linehaul_cents: 650000,
+  rate_basis_cents: 650000,
   fuel_surcharge_cents: 0,
   loaded_mi: 2402,
   loaded_mi_estimated: false,
@@ -58,9 +59,16 @@ describe("loadColumns", () => {
 
   it("shows the mockup's columns minus ETA; the rest are hidden by default", () => {
     expect(loadColumns().filter((c) => !c.defaultHidden).map((c) => c.key)).toEqual(["load", "status", "customer", "driver", "pickup", "delivery", "rate"]);
-    expect(loadColumns().filter((c) => c.defaultHidden).map((c) => c.key)).toEqual(["reference", "billing", "trailer", "dispatcher", "miles", "type", "docs"]);
+    expect(loadColumns().filter((c) => c.defaultHidden).map((c) => c.key)).toEqual(["reference", "billing", "trailer", "dispatcher", "miles", "total_mi", "rpm_all", "actual_mi", "type", "docs", "trip"]);
     expect(loadColumns().filter((c) => c.hideable === false).map((c) => c.key)).toEqual(["load", "status"]);
     expect(loadColumns().every((c) => typeof c.csv === "function" || (c.csvColumns?.length ?? 0) > 0)).toBe(true);
+  });
+
+  it("0046: the Trip column shows the trip number (empty outside a trip)", () => {
+    const trip = loadColumns().find((c) => c.key === "trip")!;
+    expect(trip.header).toBe("Trip");
+    expect(trip.csv!({ ...row, trip_id: "t1", trip_number: "T-2612-00004" } as LoadListRow)).toBe("T-2612-00004");
+    expect(trip.csv!({ ...row, trip_id: null, trip_number: null } as LoadListRow)).toBe("");
   });
 
   it("the CSV has Driver, Truck and Trailer apart, and Linehaul and Total apart; the grid is unchanged (exploratory fix A2-4)", () => {
@@ -96,6 +104,12 @@ describe("loadColumns", () => {
     expect(text(col("delivery"), row)).toBe("Portland, ORMon 11/23 7:00 AM–2:00 PM");
     expect(col("pickup").csv!(row)).toBe("Groveport, OH · 2026-11-18 14:00 -05:00");
     expect(col("delivery").csv!(row)).toBe("Portland, OR · 2026-11-23 07:00 -08:00 – 2026-11-23 14:00 -08:00");
+  });
+
+  it("an FCFS pickup or delivery reads FCFS before its hours (group 3, point 5)", () => {
+    const fcfs = { ...row, first_pickup_fcfs: true, last_delivery_fcfs: true };
+    expect(text(col("pickup"), fcfs)).toBe("Groveport, OHFCFS Wed 11/18 2:00 PM");
+    expect(text(col("delivery"), fcfs)).toBe("Portland, ORFCFS Mon 11/23 7:00 AM–2:00 PM");
   });
 
   it("a load of another year shows its year; the CSV always carries the date, time and offset", () => {
@@ -169,8 +183,8 @@ describe("loadColumns", () => {
     expect(csvOf(loadColumns(), { ...row, total_cents: -90050 })).toMatchObject({ Total: "-900.50" });
   });
 
-  it("keeps detention out of the rate per mile", () => {
-    const r = { ...row, total_cents: 675000, linehaul_cents: 650000, fuel_surcharge_cents: 0, loaded_mi: 2402 };
+  it("keeps lumper out of the rate per mile", () => {
+    const r = { ...row, total_cents: 675000, linehaul_cents: 650000, rate_basis_cents: 650000 /* 25000 lumper */, loaded_mi: 2402 };
     expect(text(col("rate"), r)).toBe("$6,750$2.71/mi");
   });
 
@@ -188,6 +202,24 @@ describe("loadColumns", () => {
     expect(text(col("miles"), { ...row, loaded_mi: 2402.4, loaded_mi_estimated: true })).toBe("2,402 mi est.");
     expect(col("miles").csv!({ ...row, loaded_mi: 2402.4 })).toBe("2402.4");
     expect(text(col("pickup"), { ...row, first_pickup_at: null, first_pickup_city: null, first_pickup_state: null, first_pickup_tz: null })).toBe("—");
+  });
+
+  it("Total mi, All-mile RPM and Actual mi (spec 2026-12-01): hidden by default, from the row's own miles", () => {
+    for (const k of ["total_mi", "rpm_all", "actual_mi"]) expect(col(k).defaultHidden).toBe(true);
+    // Rate $2,000 (linehaul 1,900 + fuel 100); actual loaded 950, planned empty 50: total 1,000 mi, not all actual.
+    const r = { ...row, linehaul_cents: 190000, rate_basis_cents: 200000, loaded_mi: 900, empty_mi: 50, actual_loaded_mi: 950, actual_empty_mi: null } as LoadListRow;
+    expect(text(col("total_mi"), r)).toBe("1,000 mi est.");
+    expect(text(col("rpm_all"), r)).toBe("$2.00/mi est.");
+    expect(text(col("actual_mi"), r)).toBe("950 + — mi");
+    expect(col("rpm_all").csv!(r)).toBe("$2.00/mi");
+    const both = { ...r, actual_empty_mi: 50 } as LoadListRow;
+    expect(text(col("total_mi"), both)).toBe("1,000 mi");
+    expect(text(col("actual_mi"), both)).toBe("950 + 50 = 1,000 mi");
+    const none = { ...row, loaded_mi: null, empty_mi: null, actual_loaded_mi: null, actual_empty_mi: null } as LoadListRow;
+    expect(text(col("total_mi"), none)).toBe("—");
+    expect(text(col("rpm_all"), none)).toBe("—");
+    expect(text(col("actual_mi"), none)).toBe("—");
+    expect(col("actual_mi").csv!(none)).toBe("");
   });
 
   it("cells contain no links of their own", () => {

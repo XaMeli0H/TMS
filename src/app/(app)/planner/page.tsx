@@ -14,6 +14,7 @@ import { cardLiveInfo } from "@/lib/dispatch/live-queries";
 import { listDispatcherOptions } from "@/lib/dispatchers/queries";
 import { todayIn } from "@/lib/format/datetime";
 import { accountingSwitchedOff, billingSwitchedOff } from "@/lib/loads/card";
+import { getLoadProfit } from "@/lib/profit/queries";
 import { getLoadDetail, getLoadFormOptions } from "@/lib/loads/queries";
 import { currentStopIndex } from "@/lib/loads/status-machine";
 import { ASSIGN_DRIVER_PARAM, LOAD_DIALOG_PARAMS } from "@/lib/loads/urls";
@@ -128,6 +129,7 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
   if (openId) {
     const detail = await getLoadDetail(organizationId, openId);
     if (detail) {
+      const profit = (await getLoadProfit(s, [detail.load.id]))?.[0] ?? null;
       // A failed telematics read leaves the card without its live additions (logged), as on /loads.
       const live = await cardLiveInfo(organizationId, detail.load, detail.stops, now);
       const at = currentStopIndex(detail.stops);
@@ -140,6 +142,7 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
           displayTz={s.displayTimezone}
           pathname={PATHNAME}
           searchParams={sp}
+          profit={profit}
           slots={live ? liveCardSlots(live, current?.place_timezone ?? s.timezone, current?.id ?? null, s.displayTimezone, now) : undefined}
         />
       );

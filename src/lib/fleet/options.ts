@@ -74,18 +74,36 @@ export function parseFleetOptionLabel(raw: string, kind: FleetOptionKind): { val
 /** A room's option as the pickers need it. */
 export type FleetPickOption = { id: string; label: string; archived: boolean };
 
+/** A room's place for one name of a list (0045): `entry` is a preset value or `optionChoice(id)`. */
+export type FleetListLayout = { entry: string; position: number; hidden: boolean }[];
+
 /**
- * The picker's entries: the presets, then the room's live options of the
- * kind (by label), then the unit's current option when it was archived
- * since, so an edit does not drop it.
+ * `items` ordered by the room's layout: the ones with a row by position, then the others in their
+ * own order (a name without a row keeps today's place, after the placed ones).
+ */
+export function orderByLayout<T extends { value: string }>(items: readonly T[], layout: FleetListLayout): T[] {
+  const pos = new Map(layout.map((l) => [l.entry, l.position]));
+  const placed = items.filter((i) => pos.has(i.value)).sort((a, b) => pos.get(a.value)! - pos.get(b.value)!);
+  return [...placed, ...items.filter((i) => !pos.has(i.value))];
+}
+
+/**
+ * The picker's entries: the presets, then the room's live options of the kind (by label), in the
+ * room's order (`layout`); presets the room hid are left out; then the unit's current option when
+ * it was archived since, so an edit does not drop it. The unit's current preset (`currentValue`)
+ * stays even when hidden, marked "(hidden)", so a save keeps it.
  */
 export function pickerEntries(
   presets: readonly { value: string; label: string }[],
   options: readonly FleetPickOption[],
   current: { id: string; label: string } | null,
+  layout: FleetListLayout = [],
+  currentValue: string | null = null,
 ): { value: string; label: string }[] {
-  const out = presets.map((p) => ({ value: p.value, label: p.label }));
-  for (const o of options) if (!o.archived) out.push({ value: optionChoice(o.id), label: o.label });
+  const hidden = new Set(layout.filter((l) => l.hidden && !l.entry.startsWith(OPTION_PREFIX)).map((l) => l.entry));
+  const all = presets.map((p) => ({ value: p.value, label: p.label }));
+  for (const o of options) if (!o.archived) all.push({ value: optionChoice(o.id), label: o.label });
+  const out = orderByLayout(all, layout).flatMap((e) => (hidden.has(e.value) ? (e.value === currentValue ? [{ value: e.value, label: `${e.label} (hidden)` }] : []) : [e]));
   if (current && !out.some((o) => o.value === optionChoice(current.id))) out.push({ value: optionChoice(current.id), label: `${current.label} (archived)` });
   return out;
 }

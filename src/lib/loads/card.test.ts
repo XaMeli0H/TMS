@@ -276,3 +276,13 @@ describe("A1 fix round 1, ruling 5: the billed lock line follows who can reset",
     for (const bill of [true, false]) expect(billingNote({ status: "delivered", billing_status: "paid" }, can(bill))).toBe("Paid: charges, stops and crew are locked.");
   });
 });
+
+describe("cardOffers: Duplicate (group 3, point 3)", () => {
+  it("is offered with loads edit on any load, the closed and imported ones too", () => {
+    for (const d of [load(), load({ status: "cancelled" }), load({ status: "delivered", billing_status: "paid" }), load({ imported_at: "2026-10-01T00:00:00Z" })]) {
+      expect(cardOffers(d, EDIT).duplicate).toBe(true);
+      expect(cardOffers(d, BILL).duplicate).toBe(false);
+      expect(cardOffers(d, VIEW).duplicate).toBe(false);
+    }
+  });
+});

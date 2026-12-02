@@ -29,6 +29,15 @@ function cents(text: string): number {
   return Number(m![1].replace(/,/g, "")) * 100 + Number(m![2] ?? "0");
 }
 
+/** The TONU of cancelled loads inside the revenue (0047), which the Delivered tab does not have; 0 without any. */
+async function tonuCents(page: Page): Promise<number> {
+  const line = page.getByText(/^Revenue includes TONU of cancelled loads: /);
+  return (await line.count()) === 0 ? 0 : cents((await line.innerText()).replace(/^.*: /, ""));
+}
+
+/** The report's sums as the Delivered tab has them: revenue without the TONU, in cents. */
+const withoutTonu = (s: Sums, tonu: number) => ({ ...s, revenue: cents(s.revenue) - tonu });
+
 /** The report's four summed indicators, as shown. */
 async function reportSums(page: Page): Promise<Sums> {
   return {
@@ -96,6 +105,9 @@ test("the owner's indicators for a period are the Delivered tab's sums for the s
   await expect(page).toHaveURL(/\/reports\?period=last_90$/);
   await expect(page.getByRole("heading", { level: 2, name: rangeLabel(last90) })).toBeVisible();
   const shown = await reportSums(page);
+  const tonu = await tonuCents(page);
+  // The seed's cancelled load with a TONU.
+  expect(tonu).toBeGreaterThanOrEqual(25_000);
   expect(Number(shown.loads)).toBeGreaterThanOrEqual(10);
   // The chart's table carries the same numbers: its buckets add up to the indicators.
   const trend = page.getByRole("table", { name: "Revenue by week" });
@@ -112,15 +124,16 @@ test("the owner's indicators for a period are the Delivered tab's sums for the s
 
   // "Open these loads" is the Delivered tab of the same days, and its sums are the report's.
   await expect(page.getByRole("link", { name: "Open these loads" })).toHaveAttribute("href", `/loads?tab=delivered&f.delivered=${last90.from}..${last90.to}`);
-  expect(await deliveredSums(page, last90)).toEqual(shown);
+  expect(withoutTonu(await deliveredSums(page, last90), 0)).toEqual(withoutTonu(shown, tonu));
 
   // A customer's row leads to its loads of the period, and they are the row's.
-  const top = customers[0];
+  // Never Schneider's: its revenue has the seed's TONU, nor another row a spec gave one (the numbers of TQL: E2E loads).
+  const top = customers.find((c) => c.href && c.name !== "Schneider" && c.name !== "TQL")!;
   expect(top.href).toMatch(new RegExp(`^/loads\\?tab=delivered&f\\.customer=[0-9a-f-]{36}&f\\.delivered=${last90.from}\\.\\.${last90.to}$`));
   const ofTop = await deliveredSums(page, last90, top.href!.replace(/^.*?(&f\.customer=[^&]+).*$/, "$1"));
   expect([Number(ofTop.loads), cents(ofTop.revenue)]).toEqual([top.loads, top.revenue]);
   await openReports(page, "?period=last_90");
-  await breakdownRows(page).first().getByRole("link").click();
+  await breakdownRows(page).getByRole("link", { name: top.name, exact: true }).click();
   await page.waitForURL((u) => u.pathname + u.search === top.href);
   await expect(listFooter(page)).toContainText(`${top.loads} ${top.loads === 1 ? "load" : "loads"} · `);
 
@@ -128,10 +141,15 @@ test("the owner's indicators for a period are the Delivered tab's sums for the s
   await openReports(page, "?period=last_90&by=dispatchers");
   const dispatchers = await breakdown(page);
   expect(dispatchers.reduce((a, r) => a + r.revenue, 0)).toBe(cents(shown.revenue));
+  let left = 0;
   for (const d of dispatchers.filter((x) => x.href)) {
     const sums = await deliveredSums(page, last90, d.href!.replace(/^.*?(&f\.dispatcher=[^&]+).*$/, "$1"));
-    expect([Number(sums.loads), cents(sums.revenue)], d.name).toEqual([d.loads, d.revenue]);
+    expect(Number(sums.loads), d.name).toBe(d.loads);
+    left += d.revenue - cents(sums.revenue);
+    expect(d.revenue, d.name).toBeGreaterThanOrEqual(cents(sums.revenue));
   }
+  // What the rows have above their delivered loads is the TONU of the rows with a link.
+  expect(left).toBeLessThanOrEqual(tonu);
 
   // A custom range through the form: the last 7 days, read the right way round when entered backwards.
   await openReports(page, "");
@@ -146,7 +164,8 @@ test("the owner's indicators for a period are the Delivered tab's sums for the s
   await expect(page.getByRole("heading", { level: 2, name: "Revenue by day" })).toBeVisible();
   const weekShown = await reportSums(page);
   expect(Number(weekShown.loads)).toBeGreaterThan(0);
-  expect(await deliveredSums(page, week)).toEqual(weekShown);
+  const weekTonu = await tonuCents(page);
+  expect(withoutTonu(await deliveredSums(page, week), 0)).toEqual(withoutTonu(weekShown, weekTonu));
 
   problems.expectClean();
 });
@@ -164,7 +183,7 @@ test("the breakdown's export is the table, in the table's order", async ({ page 
   const last90 = presetPeriod("last_90", today);
   expect(file.suggestedFilename()).toBe(`report-drivers-${last90.from}-to-${last90.to}.csv`);
   const csv = parseCsv(readFileSync(await file.path(), "utf8")).filter((r) => r.length > 1);
-  expect(csv[0]).toEqual(["Driver", "Loads", "Revenue", "Revenue share %", "Loaded miles", "Revenue per loaded mile", "On-time loads", "Loads with arrival and window", "On-time %"]);
+  expect(csv[0]).toEqual(["Driver", "Loads", "Revenue", "Revenue share %", "Loaded miles", "Revenue per loaded mile", "On-time loads", "Loads with arrival and window", "On-time %", "Empty miles", "Loads with empty miles", "Total miles", "Deadhead %", "Revenue per mile"]);
   expect(csv.slice(1).map((r) => [r[0], Number(r[1]), Math.round(Number(r[2]) * 100)])).toEqual(rows.map((r) => [r.name, r.loads, r.revenue]));
   const shares = csv.slice(1).reduce((a, r) => a + Number(r[3]) * 10, 0);
   expect(Math.abs(shares - 1000)).toBeLessThanOrEqual(csv.length); // tenths of a percent, each rounded
@@ -241,7 +260,45 @@ test("another room's loads never reach the numbers: each owner sees exactly thei
   await signIn(page, "owner");
   await openReports(page, "?period=last_90");
   const shown = await reportSums(page);
+  const tonu = await tonuCents(page);
   const names = (await breakdown(page)).map((r) => r.name);
   expect(names).not.toContain("Kestrel Lane Brokerage");
-  expect(await deliveredSums(page, last90)).toEqual(shown);
+  expect(withoutTonu(await deliveredSums(page, last90), 0)).toEqual(withoutTonu(shown, tonu));
+});
+
+test("Dispatchers: the comparison with commission and estimated profit, the trend by month, and the printable page with the same totals", async ({ page, browser }) => {
+  const problems = watchPage(page);
+  await signIn(page, "owner");
+  await openReports(page, "?period=last_90&by=dispatchers");
+  const table = page.getByRole("table", { name: "Dispatchers" });
+  const heads = (await table.getByRole("columnheader").allInnerTexts()).map((t) => t.replace(/[↑↓]/g, "").trim().toUpperCase());
+  expect(heads).toEqual(expect.arrayContaining(["EMPTY MI", "TOTAL MI", "DEADHEAD", "ALL-MILE RPM", "AVERAGE PER LOAD", "PENDING CHARGES", "COMMISSION", "ESTIMATED PROFIT"]));
+  // The seed's commission terms: somebody earned one.
+  const at = heads.indexOf("COMMISSION") - 1; // the name is a row header, not a cell
+  const total = (await page.locator("tfoot").getByRole("cell").allInnerTexts()).map((t) => t.trim());
+  expect(cents(total[at])).toBeGreaterThan(0);
+
+  await page.getByRole("navigation", { name: "Trend" }).getByRole("link", { name: "Month" }).click();
+  await expect(page).toHaveURL(/[?&]trend=month/);
+  await expect(page.getByRole("heading", { level: 2, name: "Revenue by month" })).toBeVisible();
+
+  await page.getByRole("link", { name: "Print", exact: true }).click();
+  await expect(page).toHaveURL(/\/reports\/print\?/);
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("Report");
+  await expect(page.getByRole("navigation", { name: "Main" })).toHaveCount(0);
+  const printed = page.getByRole("table", { name: "Dispatchers" }).getByRole("row", { name: /^Total/ });
+  expect((await printed.getByRole("cell").allInnerTexts()).map((t) => t.trim())).toEqual(total);
+  await expect(page.getByRole("table", { name: "Revenue by month" })).toBeVisible();
+  await page.emulateMedia({ media: "print" });
+  await expect(page.getByRole("button", { name: "Print" })).toBeHidden();
+  await page.emulateMedia({ media: "screen" });
+  await page.getByRole("link", { name: "Back to reports" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Reports" })).toBeVisible();
+  problems.expectClean();
+
+  // Reports without the right to pay would not show the money; billing (no Reports at all) has no print page either.
+  const billing = await (await browser.newContext()).newPage();
+  await signIn(billing, "billing");
+  await expectRefused(billing, "/reports/print", { redirectTo: HOMES.billing });
+  await billing.context().close();
 });

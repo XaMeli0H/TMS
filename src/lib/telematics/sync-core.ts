@@ -22,6 +22,7 @@ import { readAll } from "@/lib/supabase/paged";
 import { autoImportDue, claimAutoImport, failAutoImport, runAutoImport, type AutoImportResult, type ImportTruck } from "./auto-import";
 import { deadlineIn, ROOM_HEADROOM_MS, SYNC_BUDGET_MS, type Deadline } from "./budget";
 import { createDriver } from "./driver";
+import { fillRecentActualMiles } from "./odometer";
 import { errorCodeOf, TelematicsError } from "./errors";
 import { matchTrucks } from "./match";
 import { matchTrailers, type TrailerMatch } from "./trailer-match";
@@ -476,6 +477,15 @@ export async function runSweep(admin: SupabaseClient, opts: SyncOptions = {}): P
     } catch {
       // runRoomSync does not throw; this keeps the sweep going if that ever changes.
       results.push({ organizationId: id, ok: false, positions: 0, clocks: 0, code: "internal" });
+    }
+  }
+  // 0044: actual miles of recently delivered loads the step's own fill missed.
+  // Last and best-effort: it never takes time from a room or fails the sweep.
+  if (deadline.remainingMs() >= ROOM_HEADROOM_MS) {
+    try {
+      await fillRecentActualMiles(admin, ids, { now: () => now().getTime(), deadline, fetch: opts.fetch });
+    } catch {
+      // The next sweep tries again.
     }
   }
   return results;

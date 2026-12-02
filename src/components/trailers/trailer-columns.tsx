@@ -1,8 +1,10 @@
 import { expiryAlert, ExpiryValue, NO_EXPIRY_TEXT } from "@/components/masterdata/expiry-value";
-import { StatusLabel, statusText } from "@/components/masterdata/status-label";
+import { statusText } from "@/components/masterdata/status-label";
 import type { ColumnDef } from "@/lib/grid/types";
 import { UNIT_COLUMN_WIDTH } from "@/lib/grid/unit-column";
 import type { ListContext } from "@/lib/masterdata/list";
+import { StatusCell } from "@/components/masterdata/status-menu";
+import { TRAILER_LIST } from "@/lib/trailers/list";
 import { equipmentTypeText, homeYardText, TRAILER_STATUSES } from "@/lib/trailers/model";
 import { ownershipText } from "@/lib/trucks/model";
 import type { TrailerListRow as Trailer } from "@/types/database";
@@ -17,7 +19,7 @@ const homeYardCell = (t: Trailer) => (t.home_place ? homeYardText(t.home_place) 
  * `homeYard` (0041): the Home yard column, for members with Places view (the yard's name is a place),
  * marked as the form marks a yard archived since or no longer a yard.
  */
-export function trailerColumns({ today }: ListContext, opts: { homeYard?: boolean } = {}): ColumnDef<Trailer>[] {
+export function trailerColumns({ today, canEdit }: ListContext, opts: { homeYard?: boolean } = {}): ColumnDef<Trailer>[] {
   return [
     // Room for a 12-character unit number before it is cut; the full number is the cell's tooltip (FL-17).
     {
@@ -35,7 +37,7 @@ export function trailerColumns({ today }: ListContext, opts: { homeYard?: boolea
       csv: (t) => t.unit_number,
     },
     // Phone card (docs/mobile.md): "27725 ● Active" / "Dry van · 53 ft · plate" / an expiry that needs attention.
-    { key: "status", header: "Status", width: 150, sortable: true, phone: "primary", cell: (t) => <StatusLabel value={t.status} options={TRAILER_STATUSES} />, csv: (t) => statusText(t.status, TRAILER_STATUSES) },
+    { key: "status", header: "Status", width: 150, sortable: true, phone: "primary", cell: (t) => <StatusCell entity="trailers" id={t.id} updatedAt={t.updated_at} value={t.status} options={TRAILER_STATUSES} defaultTab={TRAILER_LIST.defaultTab} canEdit={canEdit} />, csv: (t) => statusText(t.status, TRAILER_STATUSES) },
     { key: "type", header: "Type", width: 100, sortable: true, phone: "secondary", cell: typeText, csv: typeText },
     {
       key: "length",

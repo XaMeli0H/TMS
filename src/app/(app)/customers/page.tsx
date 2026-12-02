@@ -20,6 +20,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
       filters={CUSTOMER_FILTERS}
       searchParams={await searchParams}
       empty={{ title: "No customers yet", body: "Add the brokers and shippers you haul for to book loads for them." }}
+      recordLabel={(r) => r.name}
       renderDetail={renderCustomerDetail}
       renderForm={renderCustomerForm}
     />

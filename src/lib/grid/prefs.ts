@@ -1,6 +1,7 @@
 import "server-only";
 import { getSessionContext } from "@/lib/auth/session";
 import { createClient } from "@/lib/supabase/server";
+import { PAGE_SIZE, parsePageSize, type PageSize } from "./query";
 import type { ColumnDef, ColumnPrefs } from "./types";
 
 // Per-user column preferences (order, hidden, widths), stored in user_table_prefs.columns.
@@ -91,4 +92,35 @@ export async function loadTablePrefs(tableKey: string): Promise<ColumnPrefs | nu
     return null;
   }
   return data ? parseColumnPrefs(data.columns) : null;
+}
+
+/** A user's per-list settings besides the columns (spec 2026-12-01, B3): page size, loose trailers shown. */
+export type TableSettings = { pageSize: PageSize; showTrailers: boolean };
+export const DEFAULT_TABLE_SETTINGS: TableSettings = { pageSize: PAGE_SIZE, showTrailers: true };
+
+/** Validates a stored or posted settings value; each unknown field takes its default. */
+export function parseTableSettings(v: unknown): TableSettings {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return { ...DEFAULT_TABLE_SETTINGS };
+  const o = v as Record<string, unknown>;
+  return { pageSize: parsePageSize(o.pageSize), showTrailers: typeof o.showTrailers === "boolean" ? o.showTrailers : true };
+}
+
+/** The user's settings for a table in the active room; the defaults without a room, a row or on a read error. */
+export async function loadTableSettings(tableKey: string): Promise<TableSettings> {
+  if (!isTableKey(tableKey)) return { ...DEFAULT_TABLE_SETTINGS };
+  const s = await getSessionContext();
+  if (!s?.organization) return { ...DEFAULT_TABLE_SETTINGS };
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("user_table_prefs")
+    .select("settings")
+    .eq("user_id", s.userId)
+    .eq("organization_id", s.organization.id)
+    .eq("table_key", tableKey)
+    .maybeSingle();
+  if (error) {
+    console.error("[grid] settings load failed:", error.message);
+    return { ...DEFAULT_TABLE_SETTINGS };
+  }
+  return parseTableSettings(data?.settings);
 }

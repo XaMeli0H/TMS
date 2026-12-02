@@ -1,5 +1,5 @@
 import { activeFirst, busyNote, complianceExpiredNote, customerOption, driverOption, expiredNote, filterOptions, loadStatusWords, normalizePickerQuery, PICKER_LIMIT, pickerEmpties, placeOption, statusNote, unitOption } from "./pickers";
-import type { PlaceOption } from "./types";
+import type { LoadFormOptions, PlaceOption } from "./types";
 
 const dock: PlaceOption = {
   id: "p1",
@@ -319,5 +319,24 @@ describe("unitOption: an open repair", () => {
     // Blocked: no warning; the repair stays a mark after the rest.
     expect(unitOption({ id: "1", unit_number: "1041", holder_name: null, status: "out_of_service", in_repair: true })).toMatchObject({ label: "1041 · in repair", blocked: "Can't assign: out of service" });
     expect(unitOption({ id: "1", unit_number: "1036", holder_name: null, in_repair: false }).label).toBe("1036");
+  });
+});
+
+describe("withoutBusyOn (trips, 0046)", () => {
+  it("a load of the same trip does not make a driver, truck or trailer busy; other loads still do", async () => {
+    const { withoutBusyOn } = await import("./pickers");
+    const mate = { id: "L2", load_number: "2612-00002", status: "assigned" as const };
+    const other = { id: "L9", load_number: "2612-00009", status: "loaded" as const };
+    const options: LoadFormOptions = {
+      drivers: [{ id: "d1", name: "Ann Lee", driver_number: "D1", truck_id: null, trailer_id: null, busy: [mate, other] }],
+      trucks: [{ id: "t1", unit_number: "1031", holder_name: null, last_drop: null, busy: [mate] }],
+      trailers: [{ id: "r1", unit_number: "5301", holder_name: null }],
+      members: [],
+    };
+    const out = withoutBusyOn(options, ["L1", "L2"]);
+    expect(out.drivers[0].busy).toEqual([other]);
+    expect(out.trucks[0].busy).toEqual([]);
+    expect(out.trailers[0].busy).toBeUndefined();
+    expect(withoutBusyOn(options, [])).toBe(options);
   });
 });

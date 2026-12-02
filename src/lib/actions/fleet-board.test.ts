@@ -1,0 +1,172 @@
+// The board's edit mode (Status board, Task 7): the eye and the order, behind the trucks edit guard.
+const ROOM = "11111111-1111-4111-8111-111111111111";
+const TRUCK = "77777777-7777-4777-8777-777777777777";
+
+const order: string[] = [];
+const upserts: { table: string; row: unknown; opts: unknown }[] = [];
+const updates: { table: string; patch: Record<string, unknown>; eqs: Record<string, unknown> }[] = [];
+const inserts: { table: string; row: unknown }[] = [];
+let updateRows: { id: string }[][] = [];
+let insertError: { code: string; message: string } | null = null;
+const rpcs: { fn: string; args: unknown }[] = [];
+let truckRows: { id: string }[] = [];
+let rpcError: { code: string; message: string } | null = null;
+const audit = vi.fn();
+const revalidate = vi.fn();
+
+function builder(table: string) {
+  const b: Record<string, unknown> = {};
+  let id: unknown = null;
+  let patch: Record<string, unknown> | null = null;
+  const eqs: Record<string, unknown> = {};
+  let insertRow: unknown = null;
+  for (const m of ["select", "eq", "maybeSingle"]) {
+    b[m] = (...a: unknown[]) => {
+      if (m === "eq") {
+        eqs[a[0] as string] = a[1];
+        if (a[0] === "id") id = a[1];
+      }
+      return b;
+    };
+  }
+  b.update = (p: Record<string, unknown>) => {
+    patch = p;
+    return b;
+  };
+  b.insert = (row: unknown) => {
+    insertRow = row;
+    order.push("insert");
+    inserts.push({ table, row });
+    return b;
+  };
+  b.upsert = (row: unknown, opts: unknown) => {
+    order.push("upsert");
+    upserts.push({ table, row, opts });
+    return Promise.resolve({ error: null });
+  };
+  b.then = (ok: (r: unknown) => unknown) => {
+    if (insertRow) return Promise.resolve({ data: null, error: insertError }).then(ok);
+    if (patch) {
+      order.push("update");
+      updates.push({ table, patch, eqs });
+      return Promise.resolve({ data: updateRows.shift() ?? [], error: null }).then(ok);
+    }
+    order.push(`read:${table}`);
+    return Promise.resolve({ data: truckRows.find((r) => r.id === id) ?? null, error: null }).then(ok);
+  };
+  return b;
+}
+
+vi.mock("next/cache", () => ({ revalidatePath: (p: string) => revalidate(p) }));
+vi.mock("@/lib/auth/guards", () => ({
+  assertModule: async (...a: unknown[]) => {
+    order.push(`guard:${a.join(":")}`);
+    return { userId: "u1", organization: { id: ROOM } };
+  },
+}));
+vi.mock("@/lib/audit/log", () => ({ recordAuditEvent: (e: unknown) => audit(e) }));
+vi.mock("@/lib/supabase/server", () => ({
+  createClient: async () => ({
+    from: (t: string) => builder(t),
+    rpc: (fn: string, args: unknown) => {
+      order.push("rpc");
+      rpcs.push({ fn, args });
+      return Promise.resolve({ error: rpcError });
+    },
+  }),
+}));
+
+import { ActionError } from "./action-error";
+import { moveBoardUnit, setBoardHidden } from "./fleet-board";
+
+beforeEach(() => {
+  order.length = 0;
+  upserts.length = 0;
+  updates.length = 0;
+  inserts.length = 0;
+  updateRows = [[{ id: "L1" }]];
+  insertError = null;
+  rpcs.length = 0;
+  audit.mockReset();
+  revalidate.mockReset();
+  truckRows = [{ id: TRUCK }];
+  rpcError = null;
+});
+
+describe("setBoardHidden", () => {
+  it("runs the guard before any read, updates the hand choice with allowed columns only and audits it", async () => {
+    await setBoardHidden(ROOM, TRUCK, true);
+    expect(order[0]).toBe("guard:trucks:edit");
+    expect(order.indexOf("read:trucks")).toBeLessThan(order.indexOf("update"));
+    expect(upserts).toEqual([]);
+    expect(updates).toEqual([{ table: "fleet_board_layout", patch: { hidden: true }, eqs: { organization_id: ROOM, truck_id: TRUCK } }]);
+    expect(inserts).toEqual([]);
+    expect(audit).toHaveBeenCalledWith({ organizationId: ROOM, entityType: "truck", entityId: TRUCK, action: "board_visibility", payload: { hidden: true } });
+    expect(revalidate).toHaveBeenCalledWith("/fleet");
+  });
+
+  it("inserts the row when there is none yet (never an upsert: the column grants allow updating only hidden and position)", async () => {
+    updateRows = [[]];
+    await setBoardHidden(ROOM, TRUCK, null);
+    expect(upserts).toEqual([]);
+    expect(inserts).toEqual([{ table: "fleet_board_layout", row: { organization_id: ROOM, truck_id: TRUCK, hidden: null } }]);
+  });
+
+  it("after a lost insert race (23505) updates once more and requires one row", async () => {
+    updateRows = [[], [{ id: "L1" }]];
+    insertError = { code: "23505", message: "dup" };
+    await setBoardHidden(ROOM, TRUCK, false);
+    expect(updates).toHaveLength(2);
+    updateRows = [[], []];
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(setBoardHidden(ROOM, TRUCK, false)).rejects.toMatchObject({ code: "save_failed" });
+    insertError = { code: "XX000", message: "x" };
+    updateRows = [[]];
+    await expect(setBoardHidden(ROOM, TRUCK, false)).rejects.toMatchObject({ code: "save_failed" });
+  });
+
+  it("refuses a truck of another room with not_found and no write", async () => {
+    truckRows = [];
+    await expect(setBoardHidden(ROOM, TRUCK, true)).rejects.toMatchObject({ code: "not_found" });
+    expect(updates).toEqual([]);
+    expect(inserts).toEqual([]);
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("refuses crafted input", async () => {
+    await expect(setBoardHidden(ROOM, "nope", true)).rejects.toBeInstanceOf(ActionError);
+    await expect(setBoardHidden(ROOM, TRUCK, "yes" as unknown as boolean)).rejects.toMatchObject({ code: "invalid_input" });
+    expect(updates).toEqual([]);
+  });
+});
+
+describe("moveBoardUnit", () => {
+  it("refuses a bad direction without calling the database", async () => {
+    await expect(moveBoardUnit(ROOM, TRUCK, "sideways" as unknown as "up")).rejects.toMatchObject({ code: "invalid_input" });
+    expect(rpcs).toEqual([]);
+  });
+
+  it("calls the renumbering function, audits and revalidates", async () => {
+    await moveBoardUnit(ROOM, TRUCK, "top");
+    expect(order[0]).toBe("guard:trucks:edit");
+    expect(rpcs).toEqual([{ fn: "move_fleet_board_unit", args: { p_truck: TRUCK, p_to: "top" } }]);
+    expect(audit).toHaveBeenCalledWith({ organizationId: ROOM, entityType: "truck", entityId: TRUCK, action: "board_order", payload: { to: "top" } });
+    expect(revalidate).toHaveBeenCalledWith("/fleet");
+  });
+
+  it("refuses a truck of another room with not_found and does not call the rpc", async () => {
+    truckRows = [];
+    await expect(moveBoardUnit(ROOM, TRUCK, "up")).rejects.toMatchObject({ code: "not_found" });
+    expect(rpcs).toEqual([]);
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("maps P0002 to not_found and anything else to save_failed", async () => {
+    rpcError = { code: "P0002", message: "x" };
+    await expect(moveBoardUnit(ROOM, TRUCK, "up")).rejects.toMatchObject({ code: "not_found" });
+    rpcError = { code: "XX000", message: "x" };
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(moveBoardUnit(ROOM, TRUCK, "up")).rejects.toMatchObject({ code: "save_failed" });
+    expect(audit).not.toHaveBeenCalled();
+  });
+});

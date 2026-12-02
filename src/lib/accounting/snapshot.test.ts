@@ -80,3 +80,19 @@ describe("invoice snapshot", () => {
     expect(s).toMatchObject({ pickup_city: null, pickup_on: null, delivery_city: null, delivery_on: null, total_cents: 0, lines: [] });
   });
 });
+
+describe("a TONU invoice", () => {
+  it("keeps only the TONU lines, numbered from 1", () => {
+    const s = buildInvoiceSnapshot(
+      input({
+        tonu: true,
+        charges: [
+          { sequence: 1, kind: "linehaul", description: "Flat rate", amount_cents: 250_000 },
+          { sequence: 2, kind: "tonu", description: "Truck not used", amount_cents: 15_000 },
+        ],
+      }),
+    );
+    expect(s.lines).toEqual([{ sequence: 1, kind: "tonu", description: "Truck not used", amount_cents: 15_000 }]);
+    expect(s.total_cents).toBe(15_000);
+  });
+});

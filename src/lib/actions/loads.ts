@@ -3,6 +3,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { after } from "next/server";
 import { ActionError } from "@/lib/actions/action-error";
 import { assertModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
@@ -15,16 +16,20 @@ import { billingResettable } from "@/lib/loads/billing";
 import { accountingSwitchedOff } from "@/lib/loads/card";
 import { loadErrorCode, loadFailure } from "@/lib/loads/db-errors";
 import { parseLoadForm, rowIndexes } from "@/lib/loads/form";
-import { estimateEmptyMiles, estimateLoadedMiles } from "@/lib/loads/miles";
 import { BILLING_STATUSES, defaultEquipment, MAX_STOPS } from "@/lib/loads/model";
 import { getLoadFormOptions, getPlacesById } from "@/lib/loads/queries";
+import { plannedMiles, routeStops } from "@/lib/loads/route";
+import { routeFor } from "@/lib/loads/route-server";
 import { isIsoInstant, parseTooFast, validateStopEdit } from "@/lib/loads/status-machine";
 import type { LoadFormOptions, PlaceOption } from "@/lib/loads/types";
-import { afterActionHref } from "@/lib/loads/urls";
+import { afterActionHref, type LoadNotice } from "@/lib/loads/urls";
 import { validateCrew, type LoadInput } from "@/lib/loads/validate";
 import { formValues, type FormState } from "@/lib/masterdata/form";
 import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
+import { syncTripCrew, takeOutOfTrip } from "@/lib/trips/recalc";
+import { storeOfficeDocument } from "@/lib/documents/storage";
+import { fillActualMilesAfterDelivery } from "@/lib/telematics/actual-after-delivery";
 import type { BillingStatus, LoadStatus, PodState, StopType } from "@/types/database";
 
 // Writes of loads. The rules live in the database (migration 0008, section 9:
@@ -78,8 +83,10 @@ type Current = {
   updated_at: string;
   /** The time zone of the current stop's place (the first stop not departed); null without one. */
   current_stop_tz: string | null;
+  /** The trip the load is in (0046), or null. */
+  trip_id: string | null;
 };
-const CURRENT = "id, status, billing_status, driver_id, truck_id, delivered_at, updated_at, current_stop_tz";
+const CURRENT = "id, status, billing_status, driver_id, truck_id, delivered_at, updated_at, current_stop_tz, trip_id";
 const currentLoad = (supabase: SupabaseClient, organizationId: string, id: string) =>
   readOne<Current>("load read", supabase.from("load_list").select(CURRENT).eq("organization_id", organizationId).eq("id", id).maybeSingle());
 
@@ -146,7 +153,7 @@ function noteField(form: FormData): { note: string } | { error: string } {
 // ── Create and edit ────────────────────────────────────────────────────────
 
 /** The stop list of `id` as stored, for validateStopEdit and the audit. */
-type StoredStop = { id: string; stop_type: StopType; place_id: string; arrived_at: string | null; departed_at: string | null; appointment_start: string; appointment_end: string | null; reference: string | null; notes: string | null };
+type StoredStop = { id: string; stop_type: StopType; place_id: string; arrived_at: string | null; departed_at: string | null; appointment_start: string; appointment_end: string | null; fcfs: boolean; reference: string | null; notes: string | null };
 type StoredCharge = { id: string; kind: string; amount_cents: number; description: string | null };
 const LOAD_FIELDS = [
   "customer_id", "customer_ref", "load_type", "dispatcher_member_id", "sales_rep_member_id", "driver_id", "co_driver_id", "truck_id", "trailer_id",
@@ -189,6 +196,18 @@ export async function saveLoad(_prev: FormState, form: FormData): Promise<FormSt
     return posted === undefined ? "stops" : `stops.${posted}.${m[2]}`;
   };
 
+  /** The form's touched flag ("1" typed, "" untouched); a post without one (no script) counts a value as typed. */
+  const touchedOf = (key: "loaded_mi" | "empty_mi", posted: number | null) => {
+    const flag = form.get(`${key}_touched`);
+    return typeof flag === "string" ? flag === "1" : posted !== null;
+  };
+  /** Miles stay as stored once the load is delivered or cancelled, or billing has started. */
+  const frozenOf = (b: { load: Record<string, unknown> } | null) =>
+    b !== null && (b.load.status === "delivered" || b.load.status === "cancelled" || (b.load.billing_status !== undefined && b.load.billing_status !== "not_ready"));
+
+  /** The trip of the edited load (0046): its miles are the trip's shares, recomputed after the save. */
+  const tripOf = (b: { load: Record<string, unknown> } | null): string | null => (b !== null && typeof b.load.trip_id === "string" ? b.load.trip_id : null);
+
   const supabase = await createClient();
   let before: { load: Current & Record<string, unknown>; stops: StoredStop[]; charges: StoredCharge[] } | null = null;
   let options: LoadFormOptions | null = null;
@@ -199,7 +218,7 @@ export async function saveLoad(_prev: FormState, form: FormData): Promise<FormSt
       if (load.updated_at !== t.updatedAt) return { error: "stale_record", values };
       const stops = await readOne<StoredStop[]>(
         "stops read",
-        supabase.from("load_stops").select("id, stop_type, place_id, arrived_at, departed_at, appointment_start, appointment_end, reference, notes").eq("organization_id", organizationId).eq("load_id", t.id).order("sequence").limit(100),
+        supabase.from("load_stops").select("id, stop_type, place_id, arrived_at, departed_at, appointment_start, appointment_end, fcfs, reference, notes").eq("organization_id", organizationId).eq("load_id", t.id).order("sequence").limit(100),
       );
       const charges = await readOne<StoredCharge[]>(
         "charges read",
@@ -208,7 +227,7 @@ export async function saveLoad(_prev: FormState, form: FormData): Promise<FormSt
       before = { load, stops: stops ?? [], charges: charges ?? [] };
     }
     // On an edit the truck's last drop leaves out this load, as the edit dialog's options do.
-    if (v.empty_mi !== null && v.truck_id !== null) options = await getLoadFormOptions(organizationId, t?.id ?? null);
+    if (!frozenOf(before) && !tripOf(before) && !touchedOf("empty_mi", v.empty_mi) && v.truck_id !== null) options = await getLoadFormOptions(organizationId, t?.id ?? null);
   } catch {
     return { error: "save_failed", values };
   }
@@ -240,12 +259,29 @@ export async function saveLoad(_prev: FormState, form: FormData): Promise<FormSt
     });
   }
 
-  // Estimates: the form fills the miles from coordinates; a typed value is not an estimate.
-  const coords = v.stops.map((st) => placeById.get(st.place_id) ?? { lat: null, lng: null });
-  const loadedEstimate = estimateLoadedMiles(coords).miles;
-  const firstPickup = v.stops.findIndex((st) => st.stop_type === "pickup");
-  const lastDrop = options?.trucks.find((x) => x.id === v.truck_id)?.last_drop ?? null;
-  const emptyEstimate = firstPickup === -1 ? null : estimateEmptyMiles(lastDrop, coords[firstPickup]);
+  // Planned miles (0044): a field the user typed keeps the typed number (not an estimate); an
+  // untouched one is recomputed here from road legs (Apple, cached; straight-line fallback
+  // within the budget), whatever number was posted. A delivered or cancelled load, or one
+  // whose billing has started, keeps its stored miles for an untouched field: pay and invoices were figured on them.
+  // A trip load keeps its stored miles whatever was posted: recalcTrip writes its share after the save.
+  const tripId = tripOf(before);
+  const frozen = frozenOf(before) || tripId !== null;
+  const loadedTouched = touchedOf("loaded_mi", v.loaded_mi);
+  const emptyTouched = touchedOf("empty_mi", v.empty_mi);
+  let planned: { loaded_mi: number | null; empty_mi: number | null } = { loaded_mi: null, empty_mi: null };
+  if (!frozen && (!loadedTouched || !emptyTouched)) {
+    const stops = routeStops(v.stops, placeById);
+    const lastDrop = emptyTouched ? null : (options?.trucks.find((x) => x.id === v.truck_id)?.last_drop ?? null);
+    planned = plannedMiles(await routeFor(supabase, organizationId, stops, lastDrop), stops);
+  }
+  const miles = (key: "loaded_mi" | "empty_mi", touched: boolean, posted: number | null): [number | null, boolean] => {
+    // A typed number is taken even then (a fix before payroll); a billed load's guard refuses a change visibly.
+    if (touched && tripId === null) return [posted, false];
+    if (frozen && before) return [(before.load[key] as number | null) ?? null, before.load[`${key}_estimated`] === true];
+    return [planned[key], planned[key] !== null];
+  };
+  const [loadedMi, loadedEstimated] = miles("loaded_mi", loadedTouched, v.loaded_mi);
+  const [emptyMi, emptyEstimated] = miles("empty_mi", emptyTouched, v.empty_mi);
   const dispatcher = v.dispatcher_member_id ?? (before ? null : (s.member?.id ?? null));
   const load = {
     customer_id: v.customer_id,
@@ -259,10 +295,10 @@ export async function saveLoad(_prev: FormState, form: FormData): Promise<FormSt
     trailer_id: v.trailer_id,
     commodity: v.commodity,
     weight_lb: v.weight_lb,
-    loaded_mi: v.loaded_mi,
-    empty_mi: v.empty_mi,
-    loaded_mi_estimated: v.loaded_mi !== null && loadedEstimate !== null && v.loaded_mi === loadedEstimate,
-    empty_mi_estimated: v.empty_mi !== null && emptyEstimate !== null && v.empty_mi === emptyEstimate,
+    loaded_mi: loadedMi,
+    empty_mi: emptyMi,
+    loaded_mi_estimated: loadedEstimated,
+    empty_mi_estimated: emptyEstimated,
     notes: v.notes,
   };
 
@@ -290,8 +326,40 @@ export async function saveLoad(_prev: FormState, form: FormData): Promise<FormSt
     failed = await audited(supabase, organizationId, loadId, "create", { load_number: (row as { load_number?: string } | null)?.load_number ?? null }, values);
   }
   if (failed) return failed;
+  // A trip load: a new crew goes to the trip's other open loads (a closed load's crew stays its
+  // own), and the trip's miles follow changed stops.
+  let notice: LoadNotice | undefined;
+  if (tripId !== null && before) {
+    const was = before;
+    const open = was.load.status !== "delivered" && was.load.status !== "cancelled";
+    const crew = open && (["driver_id", "co_driver_id", "truck_id", "trailer_id"] as const).some((k) => (was.load[k] ?? null) !== load[k]);
+    const stops = was.stops.length !== v.stops.length || v.stops.some((st, i) => st.id !== was.stops[i].id || st.place_id !== was.stops[i].place_id || st.stop_type !== was.stops[i].stop_type);
+    notice = await syncTripCrew(supabase, organizationId, tripId, { driver_id: load.driver_id, co_driver_id: load.co_driver_id, truck_id: load.truck_id, trailer_id: load.trailer_id }, { crew, stops });
+  }
+  // The rate confirmation the form was filled from (Task 8), on a new load only. The load stands either way.
+  if (!before) notice = await attachRateCon(organizationId, s.userId, loadId, form.get("rate_con_file"));
   revalidate(form.get("returnTo"));
-  redirect(afterActionHref(form.get("returnTo"), loadId));
+  redirect(afterActionHref(form.get("returnTo"), loadId, notice));
+}
+
+/**
+ * Files `value` (the hidden rate_con_file input) on the new load as its rate
+ * confirmation and audits the document; undefined when there was no file or
+ * it was filed, else the notice for the card.
+ */
+async function attachRateCon(organizationId: string, userId: string, loadId: string, value: FormDataEntryValue | null): Promise<LoadNotice | undefined> {
+  if (!(value instanceof File) || value.size === 0) return undefined;
+  const stored = await storeOfficeDocument(organizationId, userId, loadId, "rate_confirmation", value);
+  if ("error" in stored) {
+    console.error(`[loads] load ${loadId}: rate confirmation not attached:`, stored.error);
+    return "rate_con_not_attached";
+  }
+  try {
+    await recordAuditEvent({ organizationId, entityType: "load_document", entityId: stored.id, action: "create", payload: { load_id: loadId, kind: "rate_confirmation", source: "rate_con" } });
+  } catch (e) {
+    console.error(`[loads] document ${stored.id}: filed but not audited:`, e instanceof Error ? e.message : e);
+  }
+  return undefined;
 }
 
 // ── Crew ───────────────────────────────────────────────────────────────────
@@ -331,9 +399,9 @@ export async function assignLoad(_prev: FormState, form: FormData): Promise<Form
   // before; only the audit row depends on the read: when the function wrote the crew the load
   // already had at the posted version, nothing changed and no row is written (polish A, item 8,
   // fix round 1). A failed read or a read at another version keeps the audit row.
-  let had: { driver_id: string | null; co_driver_id: string | null; truck_id: string | null; trailer_id: string | null; updated_at: string } | null = null;
+  let had: { driver_id: string | null; co_driver_id: string | null; truck_id: string | null; trailer_id: string | null; updated_at: string; trip_id: string | null; status: LoadStatus } | null = null;
   try {
-    had = await readOne("load read", supabase.from("load_list").select("driver_id, co_driver_id, truck_id, trailer_id, updated_at").eq("organization_id", organizationId).eq("id", t.id).maybeSingle());
+    had = await readOne("load read", supabase.from("load_list").select("driver_id, co_driver_id, truck_id, trailer_id, updated_at, trip_id, status").eq("organization_id", organizationId).eq("id", t.id).maybeSingle());
   } catch {
     had = null;
   }
@@ -353,8 +421,14 @@ export async function assignLoad(_prev: FormState, form: FormData): Promise<Form
   const before = had !== null && had.updated_at === t.updatedAt ? { before: { driver_id: had.driver_id, co_driver_id: had.co_driver_id, truck_id: had.truck_id, trailer_id: had.trailer_id } } : {};
   const failed = unchanged ? null : await audited(supabase, organizationId, t.id, "assign", { driver_id: chosen.driver_id, co_driver_id: chosen.co_driver_id, truck_id: units.truck_id, trailer_id: units.trailer_id, ...before }, values);
   if (failed) return failed;
+  // A trip load's crew is the trip's: its other open loads get it too (a closed load's crew stays its own).
+  const open = had !== null && had.status !== "delivered" && had.status !== "cancelled";
+  const notice =
+    had?.trip_id && open && !unchanged
+      ? await syncTripCrew(supabase, organizationId, had.trip_id, { driver_id: chosen.driver_id, co_driver_id: chosen.co_driver_id, truck_id: units.truck_id, trailer_id: units.trailer_id }, { crew: true, stops: false })
+      : undefined;
   revalidate(form.get("returnTo"));
-  redirect(afterActionHref(form.get("returnTo"), t.id));
+  redirect(afterActionHref(form.get("returnTo"), t.id, notice));
 }
 
 // ── Status ─────────────────────────────────────────────────────────────────
@@ -431,6 +505,8 @@ export async function advanceLoad(_prev: FormState, form: FormData): Promise<For
   }
   const failed = await audited(supabase, organizationId, t.id, "advance", { from: cur.status, to: data as LoadStatus, note: null }, values);
   if (failed) return failed;
+  // 0044: the actual miles from the odometer, after the response (a system write, no audit row).
+  if (data === "delivered") after(() => fillActualMilesAfterDelivery(organizationId, t.id));
   revalidate(form.get("returnTo"));
   redirect(afterActionHref(form.get("returnTo"), t.id));
 }
@@ -520,6 +596,83 @@ export async function cancelLoad(_prev: FormState, form: FormData): Promise<Form
   }
   const failed = await audited(supabase, organizationId, t.id, "cancel", { from: cur.status, to: "cancelled", note: n.note }, values);
   if (failed) return failed;
+  // A cancelled load leaves its trip (0046); the cancellation stands even if that fails.
+  if (cur.trip_id) await leaveTripAfterCancel(supabase, organizationId, cur.trip_id, t.id);
+  revalidate(form.get("returnTo"));
+  redirect(afterActionHref(form.get("returnTo"), t.id));
+}
+
+/** Takes a cancelled load out of trip `tripId` and audits it (trip remove_load, and end); failures are logged. */
+async function leaveTripAfterCancel(supabase: SupabaseClient, organizationId: string, tripId: string, loadId: string): Promise<void> {
+  const out = await takeOutOfTrip(supabase, organizationId, tripId, loadId);
+  if ("error" in out) {
+    console.error(`[loads] load ${loadId}: cancelled, still in trip ${tripId}:`, out.error);
+    return;
+  }
+  try {
+    await recordAuditEvent({ organizationId, entityType: "trip", entityId: tripId, action: "remove_load", payload: { load_id: loadId, reason: "cancelled" } });
+    if (out.ended) await recordAuditEvent({ organizationId, entityType: "trip", entityId: tripId, action: "end", payload: { load_ids: [loadId, ...out.remaining] } });
+  } catch (e) {
+    console.error(`[loads] trip ${tripId}: load ${loadId} left but not audited:`, e instanceof Error ? e.message : e);
+  }
+}
+
+// ── Actual miles (0044) ────────────────────────────────────────────────────
+
+const ACTUAL_FIELDS = ["actual_loaded_mi", "actual_empty_mi"] as const;
+/** loads.actual_*_mi check: 0 to 10000, one decimal. */
+const ACTUAL_MAX = 10_000;
+
+/** An actual miles field: null when empty, the number, or "invalid". */
+function actualField(form: FormData, name: string): number | null | "invalid" {
+  const raw = form.get(name);
+  const v = typeof raw === "string" ? raw.trim().replace(/,/g, "") : "";
+  if (v === "") return null;
+  if (!/^\d{1,5}(\.\d)?$/.test(v)) return "invalid";
+  const n = Number(v);
+  return n <= ACTUAL_MAX ? n : "invalid";
+}
+
+/**
+ * The typed actual miles (spec 2026-12-01, decision 359): any value makes them
+ * manual, which the odometer never overwrites; both empty returns the load to
+ * the odometer and, when it is delivered, asks it again after the response.
+ * actual_mi_checked_at is the sweep's own column (no client grant): the fill
+ * stamps it. Audited as load actual_miles.
+ */
+export async function setActualMiles(_prev: FormState, form: FormData): Promise<FormState> {
+  const s = await assertModule("loads", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed" };
+  const values = formValues(form);
+  const t = target(form);
+  if (!t) return { error: "invalid_input", values };
+  const loaded = actualField(form, "actual_loaded_mi");
+  const empty = actualField(form, "actual_empty_mi");
+  if (loaded === "invalid" || empty === "invalid") {
+    const fieldErrors: Record<string, string> = {};
+    if (loaded === "invalid") fieldErrors.actual_loaded_mi = "invalid";
+    if (empty === "invalid") fieldErrors.actual_empty_mi = "invalid";
+    return { fieldErrors, values };
+  }
+  const organizationId = s.organization.id;
+  const supabase = await createClient();
+  let cur: Current | null;
+  try {
+    cur = await currentLoad(supabase, organizationId, t.id);
+  } catch {
+    return { error: "save_failed", values };
+  }
+  if (!cur) return { error: "not_found", values };
+  if (cur.updated_at !== t.updatedAt) return { error: "stale_record", values };
+
+  const manual = loaded !== null || empty !== null;
+  const patch = { actual_loaded_mi: loaded, actual_empty_mi: empty, actual_mi_manual: manual };
+  const { data, error } = await supabase.from("loads").update(patch).eq("organization_id", organizationId).eq("id", t.id).eq("updated_at", t.updatedAt).select("id");
+  if (error) return dbFailure(error, values, "actual miles", ACTUAL_FIELDS);
+  if (!Array.isArray(data) || data.length !== 1) return { error: "stale_record", values };
+  const failed = await audited(supabase, organizationId, t.id, "actual_miles", patch, values);
+  if (failed) return failed;
+  if (!manual && cur.status === "delivered") after(() => fillActualMilesAfterDelivery(organizationId, t.id));
   revalidate(form.get("returnTo"));
   redirect(afterActionHref(form.get("returnTo"), t.id));
 }

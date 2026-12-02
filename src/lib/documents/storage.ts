@@ -1,8 +1,9 @@
 import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { LoadDocumentKind, LoadDocumentMime, UploadLinkResolved } from "@/types/database";
-import { SNIFF_BYTES } from "./file-check";
-import { isDocumentPathFor } from "./paths";
+import { checkFile, SNIFF_BYTES } from "./file-check";
+import { documentPath, isDocumentPathFor } from "./paths";
+import { planFile } from "./upload-plan";
 import { readHead } from "./read-head";
 
 // The service-key side of an office upload (Phase 4 review, ruling 1). No
@@ -134,6 +135,35 @@ export async function fileDocument(
   });
   if (error) return { error };
   return { id: data as string };
+}
+
+/**
+ * Uploads a file the browser already sent to the server (the rate
+ * confirmation kept from the reading, Task 8) into the room's load and files
+ * it as `kind` on behalf of `userId`. The caller's own guard comes first.
+ * The bytes are judged here, as confirmDocumentUpload judges a stored object;
+ * a failed filing removes the object. Codes: a file check code, upload_failed,
+ * file_failed.
+ */
+export async function storeOfficeDocument(organizationId: string, userId: string, loadId: string, kind: LoadDocumentKind, file: File): Promise<{ id: string } | { error: string }> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const plan = planFile({ name: file.name, size: bytes.byteLength });
+  if (!plan.ok) return { error: plan.code };
+  const checked = checkFile({ name: plan.name, size: bytes.byteLength, head: bytes.subarray(0, SNIFF_BYTES) });
+  if (!checked.ok) return { error: checked.code };
+  const path = documentPath(organizationId, loadId, crypto.randomUUID(), checked.ext);
+  const { error } = await createAdminClient().storage.from("load-documents").upload(path, bytes, { contentType: checked.mime, upsert: false });
+  if (error) {
+    logFailure("server upload", error);
+    return { error: "upload_failed" };
+  }
+  const filed = await fileDocument(organizationId, userId, { loadId, kind, path, name: plan.name, size: bytes.byteLength, mime: checked.mime });
+  if ("error" in filed) {
+    logFailure("server filing", filed.error);
+    await removeUnfiledObject(organizationId, loadId, path);
+    return { error: "file_failed" };
+  }
+  return filed;
 }
 
 // ── The driver upload link (Phase 4, task 5): the path without a session ──

@@ -13,6 +13,8 @@ export interface StopInput {
   /** ISO instant (read from the place's zone by parseLoadForm). */
   appointment_start: string;
   appointment_end: string | null;
+  /** First come, first served (0046): the window is opening hours, not an appointment. */
+  fcfs: boolean;
   reference: string | null;
   notes: string | null;
 }

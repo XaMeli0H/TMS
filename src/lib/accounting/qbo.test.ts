@@ -127,8 +127,8 @@ describe("QuickBooks file: split into files", () => {
 
 describe("QuickBooks item names", () => {
   it("one default per line kind, the kinds' own labels", () => {
-    expect(QBO_LINE_KINDS).toEqual(["linehaul", "fuel_surcharge", "detention", "lumper", "storage", "misc"]);
-    expect(QBO_DEFAULT_ITEM_NAMES).toEqual({ linehaul: "Linehaul", fuel_surcharge: "Fuel surcharge", detention: "Detention", lumper: "Lumper", storage: "Storage", misc: "Misc" });
+    expect(QBO_LINE_KINDS).toEqual(["linehaul", "fuel_surcharge", "detention", "lumper", "storage", "layover", "tonu", "extra_stop", "extra_mileage", "tarping", "driver_assist", "permit", "misc"]);
+    expect(QBO_DEFAULT_ITEM_NAMES).toEqual({ linehaul: "Linehaul", fuel_surcharge: "Fuel surcharge", detention: "Detention", lumper: "Lumper", storage: "Storage", layover: "Layover", tonu: "TONU", extra_stop: "Extra stop", extra_mileage: "Extra mileage", tarping: "Tarping", driver_assist: "Driver assist", permit: "Permit", misc: "Misc" });
     expect(qboItemNames(null)).toEqual(QBO_DEFAULT_ITEM_NAMES);
     expect(qboItemNames({ misc: " Accessorial ", other: "x", lumper: 5 })).toEqual({ ...QBO_DEFAULT_ITEM_NAMES, misc: "Accessorial" });
   });

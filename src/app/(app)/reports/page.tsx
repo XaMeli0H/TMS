@@ -7,14 +7,15 @@ import { hasModuleAccess } from "@/lib/auth/module-access";
 import { todayIn } from "@/lib/format/datetime";
 import { tiles } from "@/lib/reports/metrics";
 import { bucketFor, trendBuckets } from "@/lib/reports/period";
-import { getReportBreakdown, getReportSummary, getReportTruckCosts, getReportTrend } from "@/lib/reports/queries";
-import { breakdownLines, breakdownOf, withTruckCosts, parseReportsState, resolvePeriod, sortLines } from "@/lib/reports/screen";
+import { loadBreakdown } from "@/lib/reports/load";
+import { getReportSummary, getReportTrend } from "@/lib/reports/queries";
+import { parseReportsState, resolvePeriod } from "@/lib/reports/screen";
 
 export const metadata: Metadata = { title: "Reports · TMS" };
 
 /**
  * Reports (Phase 6): the active room's delivered loads of a period — the
- * indicators against the previous period, revenue by day or week, and the
+ * indicators against the previous period, revenue by day, week, month or year, and the
  * breakdown by customer, driver, dispatcher or truck (with each truck's fuel,
  * tolls, repairs and net). Guarded at reports view;
  * the period's days are the room's (todayIn of its zone). The database sums,
@@ -25,18 +26,12 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const state = parseReportsState(await searchParams);
   const organizationId = session.organization.id;
   const period = resolvePeriod(state, todayIn(session.timezone));
-  const bucket = bucketFor(period);
-  const trucks = state.by === "trucks";
-  const [summary, previous, trendRows, rows, costs] = await Promise.all([
-    getReportSummary(organizationId, period),
+  const bucket = state.trend ?? bucketFor(period);
+  const [{ summary, lines, showMoney }, previous, trendRows] = await Promise.all([
+    loadBreakdown(session, state, period),
     getReportSummary(organizationId, period.previous),
     getReportTrend(organizationId, period, bucket),
-    getReportBreakdown(organizationId, period, breakdownOf(state.by).by),
-    trucks ? getReportTruckCosts(organizationId, period) : Promise.resolve([]),
   ]);
-  const plain = breakdownLines(rows, state.by, summary.revenue_cents);
-  // Truck expenses (Phase 11): the Trucks tab adds fuel, tolls, repairs and net per truck.
-  const lines = trucks ? withTruckCosts(plain, costs, summary.revenue_cents) : plain;
   return (
     <>
       <TopBar title="Reports" />
@@ -47,7 +42,9 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
         summary={summary}
         tiles={tiles(summary, previous)}
         trend={trendBuckets(period, bucket, trendRows)}
-        lines={sortLines(lines, state.sort)}
+        bucket={bucket}
+        lines={lines}
+        showMoney={showMoney}
         canLoads={hasModuleAccess(session, "loads", "view")}
       />
     </>

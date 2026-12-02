@@ -6,7 +6,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Tabs } from "@/components/ui/tabs";
 import { phoneRoles } from "@/lib/grid/phone";
 import { isHidden, orderColumns } from "@/lib/grid/prefs";
-import { lastPage } from "@/lib/grid/query";
+import { lastPage, type PageSize } from "@/lib/grid/query";
 import { emptyFilters, gridHref, hasActiveFilters } from "@/lib/grid/url-state";
 import type { ColumnDef, ColumnPrefs, FilterDef, GridSchema, GridState, GridTabDef } from "@/lib/grid/types";
 import { GridColumnsMenu, type ColumnChoice } from "./grid-columns-menu";
@@ -55,11 +55,15 @@ export function DataGrid<Row extends { id: string }>(p: {
    * are checked. Not drawn on a phone. `onSelectionChange` only from a client caller.
    */
   selection?: { label: (row: Row) => string; bar: ReactNode; onSelectionChange?: (ids: string[]) => void };
+  /** The user's page size for this list (spec 2026-12-01, B3); the caller ran its query with the same size. */
+  pageSize?: PageSize;
 }) {
   const { pathname, schema, state, rows, total, prefs } = p;
   const ordered = orderColumns(p.columns, prefs);
   const visible = ordered.filter((c) => !isHidden(c, prefs));
-  const last = lastPage(total);
+  // The row link wraps the first column that allows it (the Fleet board's edit buttons opt out).
+  const linkAt = visible.findIndex((c) => c.link !== false);
+  const last = lastPage(total, p.pageSize);
   const filtered = hasActiveFilters(state);
   const roles = phoneRoles(visible);
   const hasSecondary = visible.some((c) => roles[c.key] === "secondary");
@@ -145,7 +149,7 @@ export function DataGrid<Row extends { id: string }>(p: {
                           selected && i === 0 && "shadow-[inset_2px_0_0_var(--selbar)]",
                         )}
                       >
-                        {i === 0 ? (
+                        {i === linkAt ? (
                           <Link href={href} scroll={false} className="block overflow-hidden text-ellipsis">
                             {shown}
                           </Link>
@@ -200,7 +204,7 @@ export function DataGrid<Row extends { id: string }>(p: {
       </GridFilters>
       {sel ? <SelectionBar>{sel.bar}</SelectionBar> : null}
       {body}
-      <GridPagination pathname={pathname} schema={schema} state={state} total={total} rowCount={rows.length}>
+      <GridPagination pathname={pathname} schema={schema} state={state} total={total} rowCount={rows.length} pageSize={p.pageSize} tableKey={p.tableKey}>
         {p.footer}
       </GridPagination>
     </div>

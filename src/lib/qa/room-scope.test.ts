@@ -128,6 +128,8 @@ const ROOM_TABLES = new Set<string>([
   "fuel_card_lines",
   "unit_expense_list",
   // ── end Truck expenses ──
+  // ── Route miles (0044): the road legs cache of the route map and the planned miles ──
+  "route_legs",
   // ── Imports (Phase 12) ──
   "import_runs",
   "import_row_snapshots",
@@ -142,11 +144,23 @@ const ROOM_TABLES = new Set<string>([
   "room_files",
   "room_file_list",
   // ── end Room files ──
+  // ── Status, board and lists (0045) ──
+  "fleet_board_layout",
+  "fleet_list_entries",
   // ── Fleet board (0040) ──
   "fleet_board",
   "fleet_unattached_trailers",
   "fleet_assignment_history",
   // ── end Fleet board ──
+  // ── Trips and rate confirmations (0046) ──
+  "trip_number_counters",
+  "trips",
+  "trip_stop_order",
+  // ── Charges, profit and reports (0047) ──
+  "load_pending_charges",
+  "dispatcher_commission_terms",
+  "rate_con_reads",
+  // ── end Trips ──
 ]);
 
 /** Database functions that act in one room: their room argument (p_org or p_organization_id) must be passed. Each module adds its own. */
@@ -304,12 +318,42 @@ const ROOM_FUNCTIONS = new Set<string>([
   "room_file_object_release",
   "room_file_objects_sweep",
   // ── end Room files ──
+  // ── Route miles (0044): a place from an Apple suggestion (checks loads edit in p_org) ──
+  "create_place_from_suggestion",
+  // ── end Route miles ──
   // ── Dispatchers (0042 §4): reassigning, the summary, the member name helper (definer-only) ──
   "member_display_name",
   "reassign_drivers_dispatcher",
   "reassign_loads_dispatcher",
   "dispatcher_summary",
   "dispatcher_options",
+  // ── Charges, profit and reports (0047): each checks its module rights in p_org; the helpers are definer-only ──
+  "lock_load_for_pending",
+  "pending_charge_add",
+  "pending_charge_decide",
+  "invoice_factor",
+  "invoice_unfactor",
+  "commission_terms_add",
+  "load_commission_cents",
+  "load_driver_pay",
+  "truck_cost_window",
+  "load_profit_rows",
+  "load_profit",
+  "report_tonu",
+  "report_dispatcher_money",
+  // ── Trips (0046): the trip functions check loads edit in p_org; the helpers are definer-only ──
+  "next_trip_number",
+  "require_trip_edit",
+  "lock_trip",
+  "trip_copy_crew",
+  "trip_write_default_order",
+  "create_trip",
+  "add_to_trip",
+  "leave_trip",
+  "save_trip_plan",
+  "assign_trip_crew",
+  "trip_last_drop",
+  // ── end Trips ──
 ]);
 /** The parameter names a room function takes its room by. */
 const ROOM_PARAMS = new Set(["p_org", "p_organization_id"]);
@@ -318,6 +362,9 @@ const ROOM_PARAMS = new Set(["p_org", "p_organization_id"]);
 const FILE_EXEMPT: Record<string, Record<string, string>> = {
   "src/lib/auth/session.ts": {
     organization_members: "the session loader reads the user's OWN memberships in every room (by user_id) to choose the active room; nothing else reads the table without the room",
+  },
+  "src/lib/platform/rate-con-usage.ts": {
+    rate_con_reads: "the platform settings page sums every room's rate confirmation reads per room (requirePlatform first, service client); a platform-wide usage table, not one room's screen",
   },
   "src/lib/platform/password-reset.ts": {
     organization_members:

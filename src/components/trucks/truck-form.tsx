@@ -8,7 +8,7 @@ import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { saveTruck } from "@/lib/actions/trucks";
 import { US_STATES } from "@/lib/format/us";
-import { choiceOf, pickerEntries, type FleetPickOption } from "@/lib/fleet/options";
+import { choiceOf, pickerEntries, type FleetListLayout, type FleetPickOption } from "@/lib/fleet/options";
 import { MAC_INPUT_MAX, truckFormSchema, VIN_INPUT_MAX } from "@/lib/trucks/form";
 import { OWNERSHIP_OPTIONS, TRUCK_FIELDS, TRUCK_STATUSES } from "@/lib/trucks/model";
 import type { TruckListRow } from "@/types/database";
@@ -18,9 +18,9 @@ import { DateField } from "@/components/ui/date-field";
  * Create (`row` null) or edit a truck. Fields in spec order; the server validates (parseTruckForm).
  * `ownership`: the room's own names (0032), offered after the presets; the truck's own archived one stays offered.
  */
-export function TruckForm({ row, closeHref, maxYear, ownership }: { row: TruckListRow | null; closeHref: string; maxYear: number; ownership: readonly FleetPickOption[] }) {
+export function TruckForm({ row, closeHref, maxYear, ownership, ownershipLayout }: { row: TruckListRow | null; closeHref: string; maxYear: number; ownership: readonly FleetPickOption[]; ownershipLayout?: FleetListLayout }) {
   const current = row?.ownership === "custom" && row.ownership_option_id ? { id: row.ownership_option_id, label: row.ownership_option?.label ?? "Unnamed" } : null;
-  const ownershipEntries = pickerEntries(OWNERSHIP_OPTIONS, ownership, current);
+  const ownershipEntries = pickerEntries(OWNERSHIP_OPTIONS, ownership, current, ownershipLayout, row?.ownership ?? null);
   // The picker's value names the room's option as "option:<id>".
   const shown = row ? { ...row, ownership: choiceOf(row.ownership, row.ownership_option_id) } : { status: "active", ownership: "owned" };
   return (

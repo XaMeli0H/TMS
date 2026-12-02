@@ -4,20 +4,29 @@ The owner forwarded this list from a colleague. It was re-sent and saved here on
 
 The status comes from a quick read of the code and migrations, not a full audit. Status words:
 - **Done**: the point is in production.
+- **Built**: the point is finished and checked, but not released yet.
 - **Partly**: some items are in production, and the items still missing are listed.
 - **Not started**: nothing is built yet.
 
 ## Order and open decisions (updated 2026-12-01)
 
-Order: decision 329, all points in turn, from point 2 up to point 14. Points 15 to 18 were added on 2026-12-01; point 15 goes after point 14 (decision 352), point 16 after point 15 (decision 353); the place of 17 and 18 is not decided yet.
+Order: decision 358 replaces the order by number (329) and the end-of-queue places of 15 and 16 (352, 353). The points go in groups of related work, each with its own design, plan and release:
+1. 2 + 4: addresses, the route map, road miles and RPM (one set of Apple calls). Built 2026-12-01 (migration 0044), `npm run qa` green; not released yet.
+2. 17 + 18 + 15: status in the row, the Fleet board, hiding and order in the fleet lists. Built 2026-12-01 (migration 0045), `npm run qa` green 2026-12-02; not released yet.
+3. 3 + 5: the load form (search, duplicate, FCFS, rate confirmation) and partial loads in one trip. Built 2026-12-02 (migration 0046), checks green 2026-12-02; not released yet.
+4. 8 + 12 + 7: charges, accounting, then reports (they use 4 and 8). Built 2026-12-02 (migration 0047), checks green 2026-12-02; not released yet.
+5. 10 + 14 + 13: documents, folders, the load's comment thread.
+6. 9 + 11: brokers, then notifications.
+7. 6 + 16: the dispatch board and the live unit card with Samsara.
 
-Open decisions in "Decisions" (the owner answers them there):
-- 357: where points 17 and 18 go in the queue.
+Open decisions: none on 2026-12-02.
+
+Decided 2026-12-02: the rate confirmation is read by the Claude API (Haiku), paid per document; the fields fill a draft that the dispatcher checks and saves (decision 381). A trip of several loads has one shared order of stops over all its loads; planned miles, the driver's route and the trip's RPM follow that order (decision 382).
 
 Points 15 to 18 in short, so that none is lost:
 - 15. Settings › Fleet lists: hide built-in names, drag to set the order.
 - 16. Live map unit card: a bigger photo, "Open Samsara", "Request video" (Samsara video library), "Request new photo" if the Samsara API allows it.
-- 17. Lists jump to another tab after a status change (all master data lists); a faster status change.
+- 17. Lists jump to another tab after a status change (all master data lists); a status menu in the row; on Trucks and Trailers a status for several selected units at once.
 - 18. Fleet board: hidden units and a tab for them, an Edit mode with an eye and a manual order, 50/100/150/all rows a page (for every list), loose trailers as a tab and a show/hide button for their section.
 
 ## 1. Dispatcher & driver management (Done)
@@ -31,7 +40,7 @@ Points 15 to 18 in short, so that none is lost:
 
 Status: released 2026-11-30 (migration 0042, spec `docs/superpowers/specs/2026-11-30-dispatchers-design.md`).
 
-## 2. Location and maps when adding a load (Partly)
+## 2. Location and maps when adding a load (Built)
 
 - Maps for accurate location and address search.
 - Search by ZIP, city, state or full address.
@@ -53,9 +62,13 @@ Decided (2026-12-01, brainstorming in progress):
 - 350: the route follows Apple's roads; a leg Apple does not answer is a dashed straight line; without Apple keys (MapLibre) straight lines.
 - My calls, to confirm in the design: a new place is named by Apple's name, else "street, city, ST"; its time zone comes from the state, and in a two-zone state the stop shows the zone with a "Change" link.
 - 351: the Apple calls (suggestions, address coordinates, road route) go through our server (Apple Maps Server API), as the live ETA does: the key stays on the server, one daily budget, a cache; any map draws the line.
-- Next steps: the full design in `docs/superpowers/specs/`, a builder check, the owner's approval, then the plan. The code starts from commit b3eb644 (date field) on `feat/date-field`.
+- 361: a city or ZIP suggestion only narrows the search; a place is created only from an exact address or a business.
+- 362: a member with loads edit rights can create a place from a suggestion without places rights.
+- Built together with point 4 (group 1, decision 358). Design: `docs/superpowers/specs/2026-12-01-addresses-route-miles-design.md` (written 2026-12-01; next: builder check, the owner's approval, then the plan). The code starts from commit b3eb644 (date field) on `feat/date-field`.
 
-## 3. Load creation and search (Partly)
+Status: built 2026-12-01, not released (migration 0044, spec `docs/superpowers/specs/2026-12-01-addresses-route-miles-design.md`; decisions 359–364).
+
+## 3. Load creation and search (Built)
 
 - The broker's load number on every load.
 - A unique internal load ID, generated automatically.
@@ -79,7 +92,9 @@ Missing:
 - filling the load from the rate confirmation;
 - combining loads in one trip (point 5).
 
-## 4. Automatic mileage and RPM (Partly)
+Status: built 2026-12-02, not released (migration 0046, spec `docs/superpowers/specs/2026-12-02-loads-trips-rate-con-design.md`; decisions 381–383). Search by dispatcher; "Duplicate" copies a load with its stops and without their dates; a stop can be FCFS (opening time and optional closing time); "Fill from rate confirmation" reads a PDF or photo through the Claude API into a draft the dispatcher checks and saves (a platform admin sets the key on Platform › Settings; 100 reads per room a day).
+
+## 4. Automatic mileage and RPM (Built)
 
 - Empty and loaded miles from maps or truck routing.
 - Estimated and actual miles shown separately, with manual actual miles.
@@ -92,7 +107,7 @@ Formulas:
 - All-mile RPM = total gross ÷ total miles.
 
 What exists:
-- Loaded and empty miles, with an "estimated" flag, from Apple Maps or typed by hand.
+- Loaded and empty miles, with an "estimated" flag: a straight line between the places × 1.2, or typed by hand (Apple only gives the ETA on /live).
 - Rate per mile on loaded miles: (linehaul + fuel surcharge) ÷ loaded miles.
 
 Missing:
@@ -101,12 +116,22 @@ Missing:
 - estimated and actual miles as two separate values;
 - automatic recalculation when a stop changes (to check).
 
-## 5. Partial loads and consolidated trips (Not started)
+Decided (2026-12-01, group 1 with point 2):
+- 359: actual miles come from the Samsara odometer at the stops' times (departure from the first pickup, arrival at the last delivery; empty miles from the truck's previous delivery), and a dispatcher can type or correct them; a typed value is never overwritten.
+- 360: driver pay per mile stays on the planned miles (`loaded_mi`, `empty_mi`), as today; actual miles are for RPM and reports only.
+- My calls, to confirm in the design: planned miles become Apple road miles (a leg without an answer falls back to the straight line × 1.2); both RPMs use the actual miles when they are complete, else the planned ones, and say which; total miles, all-mile RPM and actual miles are optional columns in the loads list.
+- Design: the same file as point 2.
+
+Status: built 2026-12-01, not released (migration 0044, spec `docs/superpowers/specs/2026-12-01-addresses-route-miles-design.md`; decisions 359–364).
+
+## 5. Partial loads and consolidated trips (Built)
 
 - Several partials on one truck and trip, each with its own number, broker, rate confirmation and stops.
 - Combined gross and trip mileage over all stops.
 - Combined RPM without double-counting miles.
 - Revenue per load and per trip.
+
+Status: built 2026-12-02, not released (migration 0046, same spec). Select 2 to 5 loads with the same driver and truck on Loads and choose "Combine in trip". The trip panel keeps one order of stops over all its loads (Move up, Move down), the trip's gross, loaded and empty miles and RPM, and each load's share of the miles, split by its own route so no mile is counted twice. Loads can be added to or removed from the trip; actual miles from Samsara are split the same way when the last load is delivered.
 
 ## 6. Dispatch board (Partly)
 
@@ -138,7 +163,7 @@ Missing:
 - the current location in the board row;
 - one colour scheme for all statuses.
 
-## 7. Revenue and performance reports (Partly)
+## 7. Revenue and performance reports (Built)
 
 - Gross by day, week, month and year.
 - Gross per driver, truck and dispatcher.
@@ -163,7 +188,9 @@ Missing:
 
 The other items are to check against the reports screen.
 
-## 8. Additional charges and accessorials (Partly)
+Status: built 2026-12-02, not released (migration 0047, spec `docs/superpowers/specs/2026-12-02-charges-profit-reports-design.md`; decisions 391–397). PDF is the printable page (Save as PDF in the print window).
+
+## 8. Additional charges and accessorials (Built)
 
 - Detention.
 - Layover.
@@ -182,6 +209,8 @@ What exists: load charges of kind linehaul, fuel surcharge, detention, lumper, s
 Missing:
 - layover, TONU, extra stop, extra mileage, tarping, driver assist and permit as their own kinds;
 - pending and approved status for a charge.
+
+Status: built 2026-12-02, not released (migration 0047, spec `docs/superpowers/specs/2026-12-02-charges-profit-reports-design.md`; decisions 391–397).
 
 ## 9. Broker and customer database (Partly)
 
@@ -229,7 +258,7 @@ Missing:
 - Driver availability.
 - Expiring trip permits.
 
-## 12. Accounting and load settlement (Partly)
+## 12. Accounting and load settlement (Built)
 
 - Invoiced, paid, unpaid and factored loads.
 - Driver pay.
@@ -251,6 +280,8 @@ Missing:
 - factored status (to check);
 - trip profit;
 - factoring integration.
+
+Status: built 2026-12-02, not released (migration 0047, spec `docs/superpowers/specs/2026-12-02-charges-profit-reports-design.md`; decisions 391–397). Factoring is a mark with the company, fee and advance, and a CSV file for the factor; there is no direct connection to a factoring system.
 
 ## 13. User access and system (Partly)
 
@@ -296,9 +327,9 @@ Missing:
 - a custom folder order;
 - pinning a file in a folder to a driver, a truck or a load.
 
-## 15. Fleet lists: hide built-in names and set the order (Not started)
+## 15. Fleet lists: hide built-in names and set the order (Built)
 
-Queue: after point 14 (decision 352).
+Queue: group 2 with 17 and 18 (decision 358).
 
 Added on 2026-12-01: a follow-up from a colleague, with a screenshot of Settings › Fleet lists.
 
@@ -313,9 +344,11 @@ Missing:
 - hiding a built-in name for the room;
 - a custom order of all names in a list.
 
+Status: built 2026-12-01 (migration 0045, spec `docs/superpowers/specs/2026-12-01-status-board-fleet-lists-design.md`; decisions 354, 355, 370, 371); not released yet.
+
 ## 16. Live map unit card: bigger photo and Samsara buttons (Not started)
 
-Queue: after point 15 (decision 353).
+Queue: group 7 with 6 (decision 358).
 
 Added on 2026-12-01: a follow-up from a colleague, with a screenshot of the truck card on the live map.
 
@@ -334,7 +367,7 @@ Missing:
 - links to Samsara (the video library link carries the company's Samsara org id: it comes from settings, not from code);
 - a request for a new photo (to check what the Samsara API allows). In Samsara itself the camera view has a camera button next to "View Live Stream" that takes a new photo; that is the model.
 
-## 17. Changing a status jumps to another tab (Not started)
+## 17. Changing a status jumps to another tab (Built)
 
 Added on 2026-12-01: reported by the owner while changing the status of 20 trucks.
 
@@ -347,9 +380,13 @@ Missing:
 - staying on the current tab after an edit;
 - a faster way to change a status (in the row, or for several rows at once).
 
-Decided (354): stay on the current tab after an edit (the row leaves the tab, a short note "Truck 038 moved to Inactive" with a link), plus a status menu right in the list row, without the form. In every master data list that uses `savedRecordHref`. A status for several rows at once is not in scope for now.
+Decided (354): stay on the current tab after an edit (the row leaves the tab, a short note "Truck 038 moved to Inactive" with a link), plus a status menu right in the list row, without the form. In every master data list that uses `savedRecordHref`. A status for several rows at once was left out by 354.
 
-## 18. Fleet board: hide units, own order, more rows per page (Not started)
+Added later on 2026-12-01 by the owner: on Trucks and on Trailers, select several units (for example five active ones) and set one status for all of them (Inactive, In service and so on). This is now in scope of point 17 (group 2). Other lists keep the status in the row only, until asked.
+
+Status: built 2026-12-01 (migration 0045, spec `docs/superpowers/specs/2026-12-01-status-board-fleet-lists-design.md`; decisions 354, 355, 370, 371); not released yet.
+
+## 18. Fleet board: hide units, own order, more rows per page (Built)
 
 Added on 2026-12-01: reported by the owner, with screenshots of /fleet.
 
@@ -369,3 +406,5 @@ Missing:
 - a tab for loose trailers and a show/hide button for their section.
 
 Decided (355): both the status and an eye. Inactive and For sale go to a "Hidden" tab by default; in the Edit mode the eye brings any unit back to the board or hides an active one, and the hand choice wins over the status. My calls: the page size choice is for every list, not only Fleet; the show/hide choice for the loose trailers is remembered per user.
+
+Status: built 2026-12-01 (migration 0045, spec `docs/superpowers/specs/2026-12-01-status-board-fleet-lists-design.md`; decisions 354, 355, 370, 371); not released yet.
