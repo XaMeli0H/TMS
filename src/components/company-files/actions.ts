@@ -1,0 +1,46 @@
+import {
+  archiveAccountingCategory,
+  archiveAccountingFile,
+  archiveSafetyCategory,
+  archiveSafetyFile,
+  confirmAccountingUpload,
+  confirmSafetyUpload,
+  moveAccountingCategory,
+  moveAccountingFile,
+  moveAccountingFolder,
+  moveSafetyCategory,
+  moveSafetyFile,
+  moveSafetyFolder,
+  saveAccountingCategory,
+  saveSafetyCategory,
+  startAccountingUpload,
+  startSafetyUpload,
+  updateAccountingFile,
+  updateSafetyFile,
+} from "@/lib/actions/company-files";
+
+/** The actions of a folder's module (src/lib/actions/company-files.ts). */
+export const FILE_ACTIONS = {
+  safety: {
+    start: startSafetyUpload,
+    confirm: confirmSafetyUpload,
+    update: updateSafetyFile,
+    move: moveSafetyFile,
+    archive: archiveSafetyFile,
+    saveCategory: saveSafetyCategory,
+    archiveCategory: archiveSafetyCategory,
+    moveCategory: moveSafetyCategory,
+    moveFolder: moveSafetyFolder,
+  },
+  accounting: {
+    start: startAccountingUpload,
+    confirm: confirmAccountingUpload,
+    update: updateAccountingFile,
+    move: moveAccountingFile,
+    archive: archiveAccountingFile,
+    saveCategory: saveAccountingCategory,
+    archiveCategory: archiveAccountingCategory,
+    moveCategory: moveAccountingCategory,
+    moveFolder: moveAccountingFolder,
+  },
+} as const;

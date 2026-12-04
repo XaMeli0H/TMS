@@ -4,7 +4,8 @@
 // missing as rate_confirmation_missing, bol_missing or pod_missing; no
 // override). A paper counts by the rule of pod_state (src/lib/documents/pod.ts):
 // a live (not archived) file that is accepted or still pending; a rejected or
-// archived one does not. Pure.
+// archived one does not. A revised rate confirmation counts as the rate
+// confirmation (0048). Pure.
 import type { LoadDocumentKind, LoadDocumentReviewStatus } from "@/types/database";
 
 /** The papers in the order the database checks them. */
@@ -28,7 +29,7 @@ export function paperMissingCode(p: InvoicePaper): `${InvoicePaper}_missing` {
 
 /** The papers of `papers` missing from a load's documents, in INVOICE_PAPERS order (the database's rule). */
 export function papersMissing(docs: readonly { kind: string; review_status: LoadDocumentReviewStatus; archived_at: string | null }[], papers: readonly InvoicePaper[] = INVOICE_PAPERS): InvoicePaper[] {
-  return papers.filter((k) => !docs.some((d) => d.kind === k && d.archived_at === null && (d.review_status === "accepted" || d.review_status === "pending")));
+  return papers.filter((k) => !docs.some((d) => (d.kind === k || (k === "rate_confirmation" && d.kind === "revised_rate_confirmation")) && d.archived_at === null && (d.review_status === "accepted" || d.review_status === "pending")));
 }
 
 /** accounting_ready_list.documents_missing read defensively: the known papers, in their order; [] for anything else. */

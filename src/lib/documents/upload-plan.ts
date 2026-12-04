@@ -14,6 +14,7 @@
 import { isDocumentKind } from "./kinds";
 import { checkFile, fileExtension, FILE_TYPES, MAX_FILE_BYTES, type FileCheck, type FileType, type StoredExtension } from "./file-check";
 import { parseDocumentPath } from "./paths";
+import { companyFileExt } from "@/lib/company-files/paths";
 import { parseRoomFilePath } from "./room-file-paths";
 import type { LoadDocumentKind, LoadDocumentMime } from "@/types/database";
 
@@ -75,10 +76,10 @@ export function planFile(input: { name: unknown; size: unknown }): FilePlan {
 export function judgeStoredObject(input: { name: string; path: string; size: number; contentType: string | null; head: Uint8Array }): FileCheck {
   const checked = checkFile({ name: input.name, size: input.size, head: input.head });
   if (!checked.ok) return checked;
-  const parts = parseDocumentPath(input.path) ?? parseRoomFilePath(input.path);
-  if (!parts) return { ok: false, code: "invalid_input" };
+  const ext = (parseDocumentPath(input.path) ?? parseRoomFilePath(input.path))?.ext ?? companyFileExt(input.path);
+  if (!ext) return { ok: false, code: "invalid_input" };
   const recorded = (input.contentType ?? "").split(";")[0].trim().toLowerCase();
-  if (parts.ext !== checked.ext || recorded !== checked.mime) return { ok: false, code: "file_type_mismatch" };
+  if (ext !== checked.ext || recorded !== checked.mime) return { ok: false, code: "file_type_mismatch" };
   return checked;
 }
 

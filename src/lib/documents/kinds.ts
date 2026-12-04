@@ -1,19 +1,21 @@
 // Document kinds, review states and sources with their English labels
-// (Phase 4). The values are those of load_documents' checks (migration 0008).
+// (Phase 4). The values are those of load_documents' checks (migrations 0008 and 0048).
 // Pure: importable from client components.
 import type { LoadDocumentKind, LoadDocumentReviewStatus, LoadDocumentSource } from "@/types/database";
 
 /** Every kind, in the office upload menu's order. */
-export const DOCUMENT_KINDS = ["rate_confirmation", "bol", "pod", "lumper_receipt", "other"] as const satisfies readonly LoadDocumentKind[];
+export const DOCUMENT_KINDS = ["rate_confirmation", "revised_rate_confirmation", "bol", "pod", "lumper_receipt", "permit", "other"] as const satisfies readonly LoadDocumentKind[];
 
 /** What a driver may pick on the upload link page (upload_link_add_document refuses the rest). */
-export const DRIVER_DOCUMENT_KINDS = ["bol", "pod", "lumper_receipt", "other"] as const satisfies readonly LoadDocumentKind[];
+export const DRIVER_DOCUMENT_KINDS = ["bol", "pod", "lumper_receipt", "permit", "other"] as const satisfies readonly LoadDocumentKind[];
 
 export const KIND_LABELS: Record<LoadDocumentKind, string> = {
   rate_confirmation: "Rate confirmation",
+  revised_rate_confirmation: "Revised rate confirmation",
   bol: "BOL",
   pod: "POD",
   lumper_receipt: "Lumper receipt",
+  permit: "Permit",
   other: "Other",
 };
 

@@ -59,6 +59,10 @@ export const OWNER_RIGHTS_VIEWS = {
   // ── Room files (0035) ──
   room_file_list: { reason: "a file's reader sees who uploaded it (a current or former member of the file's room by name, else Platform support) without the loads or admin right room_actor_name asks; gated per owner type exactly as room_files' policy: module_org_ids('trucks'), ('trailers') or ('safety'), member_org_ids() for the company", qaCase: "roomFilesCase" },
   // ── end Room files ──
+  // ── Company files and load comments (0048) ──
+  company_file_list: { reason: "a folder's reader sees the uploader's name, and the linked record's label only with that record's own view right; the table has no client grant; gated on company_folder_org_ids(folder_key): the folder's module in a live room with the module on", qaCase: "companyFilesCase" },
+  load_comment_list: { reason: "a loads viewer sees the author's name (a current or former member) and no text of a removed comment; the table has no client grant; gated on module_org_ids('loads')", qaCase: "loadCommentsCase" },
+  // ── end Company files and load comments ──
 };
 
 export const CASES = [
@@ -329,6 +333,13 @@ export const CASES = [
   // `module: null`: the case sets member A's rights itself (accounting view or edit; none).
   { table: "fuel_card_lines", module: null, custom: fuelCardCase, sweep: true },
   // ── end Fuel card ──
+  // ── Company files and load comments (0048): last, files after categories, so sweep() (reverse order) empties files before the
+  // categories, drivers, trucks, trailers and loads they name. `module: null`: the cases set member A's rights themselves.
+  { table: "company_folders", module: null, custom: companyFoldersCase, sweep: true },
+  { table: "company_file_categories", module: null, custom: companyCategoriesCase, sweep: true },
+  { table: "company_files", module: null, custom: companyFilesCase, sweep: true },
+  { table: "load_comments", module: null, custom: loadCommentsCase, sweep: true },
+  // ── end Company files and load comments ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -10670,6 +10681,271 @@ async function roomFilesCase(ctx) {
   }
 }
 // ── end 0035 ──
+
+// ── Company files and load comments (0048) ──
+// A folder belongs to Safety or Accounting: its right decides the row in
+// company_file_list, the object in the bucket and every writer. The tables
+// company_files and load_comments have no client grant at all.
+
+const COMPANY_BUCKET = "company-files";
+const companyStamp = async (ctx, table, id) => loadMust(await ctx.svc.from(table).select("updated_at").eq("id", id).single(), `${table} stamp`).updated_at;
+/** Puts a small PDF at <org>/<uuid>.pdf with the service key and files it as `actor`; the RPC's answer and the path. */
+async function companyAdd(ctx, made, actor, org, folder, extra = {}, db = ctx.svc) {
+  const path = `${org}/${randomUUID()}.pdf`;
+  const blob = docPdf();
+  const r = await ctx.svc.storage.from(COMPANY_BUCKET).upload(path, blob, { contentType: "application/pdf" });
+  if (r.error) throw new Error(`svc upload ${path}: ${r.error.message}`);
+  made.push(path);
+  const res = await db.rpc("company_file_add", {
+    p_org: org, p_actor: actor, p_folder: folder, p_category: null, p_name: "qa.pdf", p_note: null, p_document_date: null, p_expires_on: null,
+    p_link_type: null, p_link_id: null, p_file_path: path, p_size_bytes: blob.size, p_mime: "application/pdf", ...extra,
+  });
+  return { res, path };
+}
+
+async function companyFoldersCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none } = ctx.expect;
+  const T = "company_folders";
+  const move = (db, org, folder, dir) => db.rpc("company_folder_move", { p_org: org, p_folder: folder, p_direction: dir });
+  try {
+    await check("company folders: an editor of the folder's module orders it; a viewer, the other module and another room may not; readers see their module's order only", async () => {
+      await setMemberAAccess(ctx, { safety: "edit" });
+      if (docOk(await move(u.memberA.db, A, "accidents", "up"), "move") !== true) throw new Error("not moved");
+      docRefused(await move(u.memberA.db, A, "factoring", "up"), "not_found");
+      docRefused(await move(u.ownerB.db, A, "accidents", "up"), "not_found");
+      if (loadMust(await u.memberA.db.from(T).select("id").eq("organization_id", A), "safety reads").length === 0) throw new Error("no order");
+      await setMemberAAccess(ctx, { safety: "view" });
+      docRefused(await move(u.memberA.db, A, "accidents", "down"), "forbidden");
+      await setMemberAAccess(ctx, { accounting: "view" });
+      rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 0);
+      rows(await u.ownerB.db.from(T).select("id").eq("organization_id", A), 0);
+      none(await anon.from(T).select("id"));
+      for (const db of [u.ownerA.db, u.platform.db]) {
+        denied(await db.from(T).insert({ organization_id: A, folder_key: "ifta", position: 1 }));
+        denied(await db.from(T).update({ position: 9 }).eq("organization_id", A));
+        denied(await db.from(T).delete().eq("organization_id", A));
+      }
+      denied(await move(anon, A, "accidents", "up"));
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    await svc.from(T).delete().in("organization_id", [A, B]);
+  }
+}
+
+async function companyCategoriesCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none } = ctx.expect;
+  const T = "company_file_categories";
+  const made = [];
+  const save = (db, org, folder, name, id = null, stamp = null) =>
+    db.rpc("company_category_save", { p_org: org, p_folder: folder, p_category: id, p_expected_updated_at: stamp, p_name: name });
+  try {
+    await check("company categories: the folder's editor adds one; a repeated name, a viewer, the other module and another room are refused; no client writes the table", async () => {
+      await setMemberAAccess(ctx, { safety: "edit" });
+      const id = docOk(await save(u.memberA.db, A, "accidents", "Claims"), "add");
+      docRefused(await save(u.memberA.db, A, "accidents", "claims"), "name_taken");
+      docRefused(await save(u.memberA.db, A, "factoring", "Claims"), "not_found");
+      docRefused(await save(u.ownerB.db, A, "accidents", "Other"), "not_found");
+      rows(await u.memberA.db.from(T).select("id").eq("id", id), 1);
+      rows(await u.ownerB.db.from(T).select("id").eq("id", id), 0);
+      none(await anon.from(T).select("id"));
+      await setMemberAAccess(ctx, { safety: "view" });
+      docRefused(await save(u.memberA.db, A, "accidents", "More"), "forbidden");
+      await setMemberAAccess(ctx, { accounting: "view" });
+      rows(await u.memberA.db.from(T).select("id").eq("id", id), 0);
+      denied(await u.ownerA.db.from(T).insert({ organization_id: A, folder_key: "ifta", name: "x", position: 1 }));
+      denied(await u.ownerA.db.from(T).update({ name: "x" }).eq("id", id));
+      denied(await u.ownerA.db.from(T).delete().eq("id", id));
+    });
+    await check("category not empty: a category with a live file is not archived; an empty one is", async () => {
+      const id = docOk(await save(u.ownerA.db, A, "ifta", "Q1"), "add");
+      const f = docOk((await companyAdd(ctx, made, u.ownerA.id, A, "ifta", { p_category: id })).res, "file");
+      docRefused((await companyAdd(ctx, made, u.ownerA.id, A, "accidents", { p_category: id })).res, "invalid_choice");
+      const archive = async () => u.ownerA.db.rpc("company_category_archive", { p_org: A, p_category: id, p_expected_updated_at: await companyStamp(ctx, T, id) });
+      docRefused(await archive(), "category_not_empty");
+      docOk(await u.ownerA.db.rpc("company_file_archive", { p_org: A, p_file: f, p_expected_updated_at: await companyStamp(ctx, "company_files", f) }), "archive the file");
+      docOk(await archive(), "archive the category");
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    await svc.from("company_files").delete().in("organization_id", [A, B]);
+    await svc.from(T).delete().in("organization_id", [A, B]);
+    if (made.length) await svc.storage.from(COMPANY_BUCKET).remove(made);
+  }
+}
+
+async function companyFilesCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none } = ctx.expect;
+  await loadFixtures(ctx);
+  const T = "company_files";
+  const V = "company_file_list";
+  const made = [];
+  const st = (db) => db.storage.from(COMPANY_BUCKET);
+  const refused = (res) => {
+    if (!res.error) throw new Error(`expected a refusal, got ${JSON.stringify(res.data)}`);
+    const status = Number(res.error.status ?? res.error.statusCode);
+    if (!(status >= 400 && status < 500)) throw new Error(`expected a 4xx refusal, got ${status} ${res.error.message}`);
+  };
+  const add = async (actor, org, folder, extra) => {
+    const r = await companyAdd(ctx, made, actor, org, folder, extra);
+    return { id: docOk(r.res, `add to ${folder}`), path: r.path };
+  };
+  const sees = async (db, f, yes) => {
+    rows(await db.from(V).select("id").eq("id", f.id), yes ? 1 : 0);
+    const signed = await st(db).createSignedUrl(f.path, 60);
+    if (yes && (signed.error || !signed.data?.signedUrl)) throw new Error(`not signed: ${signed.error?.message}`);
+    if (!yes) refused(signed);
+  };
+  const move = async (db, f, folder, confirm) =>
+    db.rpc("company_file_move", { p_org: A, p_file: f.id, p_expected_updated_at: await companyStamp(ctx, T, f.id), p_folder: folder, p_category: null, p_confirm: confirm });
+  const org = loadMust(await svc.from("organizations").select("enabled_modules").eq("id", A).single(), "modules").enabled_modules;
+  try {
+    const safety = await add(u.ownerA.id, A, "accidents");
+    const money = await add(u.ownerA.id, A, "factoring");
+    const inB = await add(u.ownerB.id, B, "accidents");
+    await check("folder rights: Safety reads Safety's files and objects only, Accounting its own only, a member with neither none; the audit of the other group is not writable", async () => {
+      for (const [access, s, m] of [[{ safety: "view" }, true, false], [{ accounting: "view" }, false, true], [{ loads: "edit" }, false, false]]) {
+        await setMemberAAccess(ctx, access);
+        await sees(u.memberA.db, safety, s);
+        await sees(u.memberA.db, money, m);
+      }
+      await setMemberAAccess(ctx, { safety: "edit" });
+      denied(await u.memberA.db.rpc("record_audit_event", { p_org: A, p_entity_type: "company_file_accounting", p_entity_id: money.id, p_action: "update", p_payload: {} }));
+      docRefused((await companyAdd(ctx, made, u.memberA.id, A, "factoring")).res, "not_found");
+      await setMemberAAccess(ctx, { safety: "view" });
+      docRefused((await companyAdd(ctx, made, u.memberA.id, A, "accidents")).res, "forbidden");
+    });
+    await check("company files: other room: owner B reads, signs, changes and files nothing of A; anon reads nothing", async () => {
+      await sees(u.ownerB.db, safety, false);
+      rows(await u.ownerB.db.from(V).select("id").eq("organization_id", A), 0);
+      await sees(u.ownerB.db, inB, true);
+      docRefused(await u.ownerB.db.rpc("company_file_archive", { p_org: A, p_file: safety.id, p_expected_updated_at: await companyStamp(ctx, T, safety.id) }), "not_found");
+      docRefused(await u.ownerB.db.rpc("company_file_archive", { p_org: B, p_file: safety.id, p_expected_updated_at: await companyStamp(ctx, T, safety.id) }), "not_found");
+      docRefused((await companyAdd(ctx, made, u.ownerB.id, A, "accidents")).res, "not_found");
+      none(await anon.from(V).select("id"));
+      refused(await st(anon).createSignedUrl(safety.path, 60));
+      if ((await u.ownerB.db.rpc("company_files_usage", { p_org: A })).data !== null) throw new Error("usage of another room");
+    });
+    await check("company files: no client reads or writes the table, files, releases, sweeps or uploads", async () => {
+      for (const db of [u.ownerA.db, u.platform.db]) {
+        denied(await db.from(T).select("id"));
+        denied(await db.from(T).insert({ organization_id: A, folder_key: "ifta", name: "x", file_path: "x", size_bytes: 1, mime: "application/pdf" }));
+        denied(await db.from(T).update({ name: "x" }).eq("id", safety.id));
+        denied(await db.from(T).delete().eq("id", safety.id));
+        denied((await companyAdd(ctx, made, u.ownerA.id, A, "ifta", {}, db)).res);
+        denied(await db.rpc("company_file_object_release", { p_org: A, p_path: safety.path }));
+        denied(await db.rpc("company_file_objects_sweep", { p_org: A, p_limit: 20 }));
+        refused(await st(db).upload(`${A}/${randomUUID()}.pdf`, docPdf(), { contentType: "application/pdf" }));
+        refused(await st(db).createSignedUploadUrl(`${A}/${randomUUID()}.pdf`));
+      }
+    });
+    await check("moved file: between the groups needs both rights and a confirmation; the old readers lose the row and the object at once", async () => {
+      await setMemberAAccess(ctx, { safety: "edit" });
+      docRefused(await move(u.memberA.db, safety, "accounting", true), "not_found");
+      docRefused(await move(u.ownerA.db, safety, "accounting", false), "confirm_required");
+      docOk(await move(u.ownerA.db, safety, "accounting", true), "move");
+      await sees(u.memberA.db, safety, false);
+      await setMemberAAccess(ctx, { accounting: "view" });
+      await sees(u.memberA.db, safety, true);
+      docOk(await move(u.ownerA.db, safety, "ifta", true), "move back");
+      await sees(u.memberA.db, safety, false);
+    });
+    await check("hidden link: a reader without loads view gets no link; an editor without it neither sets nor clears one", async () => {
+      const f = await add(u.ownerA.id, A, "accidents", { p_link_type: "load", p_link_id: loadFx[A].load });
+      const link = async (db) => loadMust(await db.from(V).select("link_type, link_id, link_label").eq("id", f.id).single(), "link");
+      await setMemberAAccess(ctx, { safety: "edit" });
+      const hidden = await link(u.memberA.db);
+      if (hidden.link_type !== null || hidden.link_id !== null || hidden.link_label !== null) throw new Error(JSON.stringify(hidden));
+      rows(await u.memberA.db.from(V).select("id").eq("link_id", loadFx[A].load), 0);
+      docRefused((await companyAdd(ctx, made, u.memberA.id, A, "accidents", { p_link_type: "load", p_link_id: loadFx[A].load })).res, "invalid_choice");
+      docRefused((await companyAdd(ctx, made, u.ownerA.id, A, "accidents", { p_link_type: "truck", p_link_id: loadFx[B].truck })).res, "invalid_choice");
+      docOk(await u.memberA.db.rpc("company_file_update", {
+        p_org: A, p_file: f.id, p_expected_updated_at: await companyStamp(ctx, T, f.id), p_name: "renamed.pdf", p_note: null, p_document_date: null, p_expires_on: null, p_link_type: null, p_link_id: null,
+      }), "rename");
+      const kept = await link(u.ownerA.db);
+      if (kept.link_id !== loadFx[A].load || !kept.link_label) throw new Error(JSON.stringify(kept));
+      await setMemberAAccess(ctx, { safety: "edit", trucks: "view" });
+      docRefused(await u.memberA.db.rpc("company_file_update", {
+        p_org: A, p_file: f.id, p_expected_updated_at: await companyStamp(ctx, T, f.id), p_name: "renamed.pdf", p_note: null, p_document_date: null, p_expires_on: null, p_link_type: "truck", p_link_id: loadFx[A].truck,
+      }), "forbidden");
+      if ((await link(u.ownerA.db)).link_id !== loadFx[A].load) throw new Error("the hidden link was replaced");
+    });
+    await check("module off: a room without Accounting has no Accounting folder, not even for the owner or the platform admin", async () => {
+      loadMust(await svc.from("organizations").update({ enabled_modules: org.filter((m) => m !== "accounting") }).eq("id", A).select("id").single(), "module off");
+      for (const db of [u.ownerA.db, u.platform.db]) await sees(db, money, false);
+      docRefused((await companyAdd(ctx, made, u.platform.id, A, "factoring")).res, "not_found");
+    });
+  } finally {
+    await svc.from("organizations").update({ enabled_modules: org }).eq("id", A);
+    await setMemberAAccess(ctx, {});
+    await svc.from(T).delete().in("organization_id", [A, B]);
+    if (made.length) await st(svc).remove(made);
+  }
+}
+
+async function loadCommentsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none } = ctx.expect;
+  await loadFixtures(ctx);
+  const T = "load_comments";
+  const V = "load_comment_list";
+  const load = loadFx[A].load;
+  const docs = [];
+  const add = (db, body, org = A) => db.rpc("load_comment_add", { p_org: org, p_load: load, p_body: body });
+  const edit = async (db, id) => db.rpc("load_comment_edit", { p_org: A, p_comment: id, p_expected_updated_at: await companyStamp(ctx, T, id), p_body: "Changed" });
+  const remove = (db, id, org = A) => db.rpc("load_comment_remove", { p_org: org, p_comment: id });
+  try {
+    await check("load comments: loads edit writes, loads view reads with the author's name; no right, another room and anon get nothing; no client touches the table", async () => {
+      await setMemberAAccess(ctx, { loads: "edit" });
+      const id = docOk(await add(u.memberA.db, "Gate code changed"), "add");
+      docRefused(await edit(u.ownerA.db, id), "forbidden");
+      docOk(await edit(u.memberA.db, id), "edit");
+      await setMemberAAccess(ctx, { loads: "view" });
+      const r = loadMust(await u.memberA.db.from(V).select("body, author_name, edited_at").eq("id", id).single(), "read");
+      if (r.body !== "Changed" || !r.author_name || !r.edited_at) throw new Error(JSON.stringify(r));
+      docRefused(await add(u.memberA.db, "x"), "forbidden");
+      await setMemberAAccess(ctx, { safety: "edit" });
+      rows(await u.memberA.db.from(V).select("id").eq("id", id), 0);
+      docRefused(await add(u.memberA.db, "x"), "not_found");
+      rows(await u.ownerB.db.from(V).select("id").eq("id", id), 0);
+      docRefused(await add(u.ownerB.db, "x"), "not_found");
+      docRefused(await add(u.ownerB.db, "x", B), "not_found");
+      docRefused(await remove(u.ownerB.db, id), "not_found");
+      none(await anon.from(V).select("id"));
+      for (const db of [u.ownerA.db, u.platform.db]) {
+        denied(await db.from(T).select("id"));
+        denied(await db.from(T).insert({ organization_id: A, load_id: load, body: "x" }));
+        denied(await db.from(T).update({ body: "x" }).eq("id", id));
+        denied(await db.from(T).delete().eq("id", id));
+      }
+    });
+    await check("comment window: after 15 minutes the author may neither edit nor remove; a room admin may remove, and the text is gone", async () => {
+      await setMemberAAccess(ctx, { loads: "edit" });
+      const id = docOk(await add(u.memberA.db, "Old words"), "add");
+      catalogSql(`update public.load_comments set created_at = now() - interval '16 minutes' where id = '${id}'`);
+      docRefused(await edit(u.memberA.db, id), "comment_locked");
+      docRefused(await remove(u.memberA.db, id), "comment_locked");
+      docOk(await remove(u.adminA.db, id), "admin removes");
+      const r = loadMust(await u.memberA.db.from(V).select("body, archived_at").eq("id", id).single(), "read");
+      if (r.body !== null || !r.archived_at) throw new Error(JSON.stringify(r));
+    });
+    await check("permit by driver: the link takes a permit; revised by driver refused: the revised rate confirmation is the office's", async () => {
+      const id = await ltNew(ctx);
+      const link = await docIssue(ctx, id);
+      docRefused(await linkAdd(svc, link.hash, await docObject(ctx, docs, A, id), { p_kind: "revised_rate_confirmation" }), "invalid_choice");
+      docOk(await linkAdd(svc, link.hash, await docObject(ctx, docs, A, id), { p_kind: "permit" }), "permit");
+      docOk(await docAdd(ctx, u.ownerA, A, id, await docObject(ctx, docs, A, id), { p_kind: "revised_rate_confirmation" }), "revised");
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    await svc.from(T).delete().in("organization_id", [A, B]);
+    if (docs.length) await svc.storage.from(DOC_BUCKET).remove(docs);
+  }
+}
+// ── end 0048 ──
 
 // ── Fuel card (0043): fuel_card_lines and its three functions ──
 // Read with accounting view in the room only; no client writes the table;

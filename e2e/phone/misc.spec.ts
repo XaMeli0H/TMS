@@ -7,7 +7,7 @@
 // at the end), an invited member, and a room with one module switched off.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { todayIn } from "../../src/lib/format/datetime";
-import { fillDateTime, menuItemsFor, signIn, standingOf, unique, uniqueEmail, type Who } from "../helpers";
+import { fillDateTime, menuItemName, menuItemsFor, signIn, standingOf, unique, uniqueEmail, type Who } from "../helpers";
 
 const TZ = "America/Chicago";
 const rows = (page: Page) => page.locator("tr[data-row]");
@@ -331,7 +331,7 @@ for (const who of ["owner", "dispatch", "accounting", "platform"] as const satis
     const labels = menuItemsFor(standingOf(who));
     expect(labels.length).toBeGreaterThan(0);
     const hrefs: string[] = [];
-    for (const label of labels) hrefs.push((await menu.getByRole("link", { name: label, exact: true }).getAttribute("href"))!);
+    for (const label of labels) hrefs.push((await menu.getByRole("link", { name: menuItemName(label) }).getAttribute("href"))!);
     for (const href of ["/menu", ...hrefs]) {
       await page.goto(href);
       await expect(page.locator("main")).toBeVisible();

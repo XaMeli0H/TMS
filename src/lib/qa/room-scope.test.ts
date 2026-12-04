@@ -144,6 +144,14 @@ const ROOM_TABLES = new Set<string>([
   "room_files",
   "room_file_list",
   // ── end Room files ──
+  // ── Company files and load comments (0048) ──
+  "company_folders",
+  "company_file_categories",
+  "company_files",
+  "company_file_list",
+  "load_comments",
+  "load_comment_list",
+  // ── end Company files and load comments ──
   // ── Status, board and lists (0045) ──
   "fleet_board_layout",
   "fleet_list_entries",
@@ -318,6 +326,28 @@ const ROOM_FUNCTIONS = new Set<string>([
   "room_file_object_release",
   "room_file_objects_sweep",
   // ── end Room files ──
+  // ── Company files and load comments (0048): each checks the folder's or the load's right in p_org; the helpers are definer-only ──
+  "company_actor_level",
+  "company_folder_require_edit",
+  "company_category_lock",
+  "company_link_check",
+  "company_file_add",
+  "company_file_lock",
+  "company_file_update",
+  "company_file_move",
+  "company_file_archive",
+  "company_category_save",
+  "company_category_archive",
+  "company_folder_move",
+  "company_category_move",
+  "company_files_usage",
+  "company_file_object_release",
+  "company_file_objects_sweep",
+  "load_comment_load",
+  "load_comment_add",
+  "load_comment_edit",
+  "load_comment_remove",
+  // ── end Company files and load comments ──
   // ── Route miles (0044): a place from an Apple suggestion (checks loads edit in p_org) ──
   "create_place_from_suggestion",
   // ── end Route miles ──

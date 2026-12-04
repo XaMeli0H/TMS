@@ -15,6 +15,7 @@ let failTables: string[] = [];
 let tableRows: Record<string, unknown[]> = {};
 
 let enabledModules = ["loads", "dispatch", "accounting"];
+vi.mock("@/components/loads/load-card-extras", () => ({ loadCardExtras: async () => ({ companyFiles: null, comments: null }) }));
 vi.mock("@/lib/auth/guards", () => ({
   requireModule: vi.fn(async () => ({
     organization: { id: "ORG", enabled_modules: enabledModules },

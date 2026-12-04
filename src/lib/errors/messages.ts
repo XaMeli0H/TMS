@@ -257,6 +257,15 @@ const MESSAGES: Record<string, string> = {
   document_file_missing: "The upload did not finish. Try again.",
   review_note_too_long: "Keep the reason under 500 characters.",
   // reason_required, billing_started, load_cancelled, stale_record, conflict: defined above.
+  // ── Company files and load comments (0048) ──
+  confirm_required: "Confirm the move. Other people will see this file.",
+  category_not_empty: "Move or remove the files in this category first.",
+  name_taken: "This folder already has a category with this name.",
+  comment_locked: "This comment can no longer be changed.",
+  load_archived: "This load is archived. Restore it to write comments.",
+  category_name_too_long: "Keep the name under 60 characters.",
+  comment_too_long: "Keep the comment under 2000 characters.",
+  // ── end Company files and load comments ──
   // ── end Phase 4 Tasks 1–2 ──
   // ── Phase 4 Tasks 3–4: office uploads ──
   file_name_too_long: "Rename the file to under 255 characters.",

@@ -3,13 +3,13 @@ import { roomChoices } from "@/components/shell/app-shell";
 import { PhoneMenu } from "@/components/shell/phone-menu";
 import { TopBar } from "@/components/shell/top-bar";
 import { requireSession } from "@/lib/auth/guards";
-import { navFor } from "@/lib/shell/nav";
+import { navWithCounts } from "@/lib/shell/nav-counts";
 
 export const metadata: Metadata = { title: "Menu · TMS" };
 
 /**
  * The phone's Menu (the tab bar's last item, docs/mobile.md): everything the sidebar holds, for the
- * session's rights (navFor), plus the room switcher, the theme, Install app and Sign out. Reads no
+ * session's rights (navWithCounts), plus the room switcher, the theme, Install app and Sign out. Reads no
  * room data beyond the shell's own lists, so a session is the only guard it needs.
  */
 export default async function MenuPage() {
@@ -20,7 +20,7 @@ export default async function MenuPage() {
     <>
       <TopBar title="Menu" />
       <PhoneMenu
-        groups={navFor(session)}
+        groups={await navWithCounts(session)}
         user={{ name: session.profile.full_name || session.email, email: session.email }}
         room={room}
         rooms={rooms}

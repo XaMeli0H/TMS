@@ -11,11 +11,11 @@ The status comes from a quick read of the code and migrations, not a full audit.
 ## Order and open decisions (updated 2026-12-01)
 
 Order: decision 358 replaces the order by number (329) and the end-of-queue places of 15 and 16 (352, 353). The points go in groups of related work, each with its own design, plan and release:
-1. 2 + 4: addresses, the route map, road miles and RPM (one set of Apple calls). Built 2026-12-01 (migration 0044), `npm run qa` green; not released yet.
-2. 17 + 18 + 15: status in the row, the Fleet board, hiding and order in the fleet lists. Built 2026-12-01 (migration 0045), `npm run qa` green 2026-12-02; not released yet.
-3. 3 + 5: the load form (search, duplicate, FCFS, rate confirmation) and partial loads in one trip. Built 2026-12-02 (migration 0046), checks green 2026-12-02; not released yet.
-4. 8 + 12 + 7: charges, accounting, then reports (they use 4 and 8). Built 2026-12-02 (migration 0047), checks green 2026-12-02; not released yet.
-5. 10 + 14 + 13: documents, folders, the load's comment thread.
+1. 2 + 4: addresses, the route map, road miles and RPM (one set of Apple calls). Built 2026-12-01 (migration 0044), `npm run qa` green; released 2026-12-02 (version 3.0).
+2. 17 + 18 + 15: status in the row, the Fleet board, hiding and order in the fleet lists. Built 2026-12-01 (migration 0045), `npm run qa` green 2026-12-02; released 2026-12-02 (version 3.0).
+3. 3 + 5: the load form (search, duplicate, FCFS, rate confirmation) and partial loads in one trip. Built 2026-12-02 (migration 0046), checks green 2026-12-02; released 2026-12-02 (version 3.0).
+4. 8 + 12 + 7: charges, accounting, then reports (they use 4 and 8). Built 2026-12-02 (migration 0047), checks green 2026-12-02; released 2026-12-02 (version 3.0).
+5. 10 + 14 + 13: documents, folders, the load's comment thread. Built 2026-12-03 (migration 0048); e2e, qa:rls and unit tests green 2026-12-04; not released yet.
 6. 9 + 11: brokers, then notifications.
 7. 6 + 16: the dispatch board and the live unit card with Samsara.
 
@@ -40,7 +40,7 @@ Points 15 to 18 in short, so that none is lost:
 
 Status: released 2026-11-30 (migration 0042, spec `docs/superpowers/specs/2026-11-30-dispatchers-design.md`).
 
-## 2. Location and maps when adding a load (Built)
+## 2. Location and maps when adding a load (Done)
 
 - Maps for accurate location and address search.
 - Search by ZIP, city, state or full address.
@@ -66,9 +66,9 @@ Decided (2026-12-01, brainstorming in progress):
 - 362: a member with loads edit rights can create a place from a suggestion without places rights.
 - Built together with point 4 (group 1, decision 358). Design: `docs/superpowers/specs/2026-12-01-addresses-route-miles-design.md` (written 2026-12-01; next: builder check, the owner's approval, then the plan). The code starts from commit b3eb644 (date field) on `feat/date-field`.
 
-Status: built 2026-12-01, not released (migration 0044, spec `docs/superpowers/specs/2026-12-01-addresses-route-miles-design.md`; decisions 359–364).
+Status: built 2026-12-01, released 2026-12-02 in version 3.0 (migration 0044, spec `docs/superpowers/specs/2026-12-01-addresses-route-miles-design.md`; decisions 359–364).
 
-## 3. Load creation and search (Built)
+## 3. Load creation and search (Done)
 
 - The broker's load number on every load.
 - A unique internal load ID, generated automatically.
@@ -92,9 +92,9 @@ Missing:
 - filling the load from the rate confirmation;
 - combining loads in one trip (point 5).
 
-Status: built 2026-12-02, not released (migration 0046, spec `docs/superpowers/specs/2026-12-02-loads-trips-rate-con-design.md`; decisions 381–383). Search by dispatcher; "Duplicate" copies a load with its stops and without their dates; a stop can be FCFS (opening time and optional closing time); "Fill from rate confirmation" reads a PDF or photo through the Claude API into a draft the dispatcher checks and saves (a platform admin sets the key on Platform › Settings; 100 reads per room a day).
+Status: built 2026-12-02, released 2026-12-02 in version 3.0 (migration 0046, spec `docs/superpowers/specs/2026-12-02-loads-trips-rate-con-design.md`; decisions 381–383). Search by dispatcher; "Duplicate" copies a load with its stops and without their dates; a stop can be FCFS (opening time and optional closing time); "Fill from rate confirmation" reads a PDF or photo through the Claude API into a draft the dispatcher checks and saves (a platform admin sets the key on Platform › Settings; 100 reads per room a day).
 
-## 4. Automatic mileage and RPM (Built)
+## 4. Automatic mileage and RPM (Done)
 
 - Empty and loaded miles from maps or truck routing.
 - Estimated and actual miles shown separately, with manual actual miles.
@@ -122,16 +122,16 @@ Decided (2026-12-01, group 1 with point 2):
 - My calls, to confirm in the design: planned miles become Apple road miles (a leg without an answer falls back to the straight line × 1.2); both RPMs use the actual miles when they are complete, else the planned ones, and say which; total miles, all-mile RPM and actual miles are optional columns in the loads list.
 - Design: the same file as point 2.
 
-Status: built 2026-12-01, not released (migration 0044, spec `docs/superpowers/specs/2026-12-01-addresses-route-miles-design.md`; decisions 359–364).
+Status: built 2026-12-01, released 2026-12-02 in version 3.0 (migration 0044, spec `docs/superpowers/specs/2026-12-01-addresses-route-miles-design.md`; decisions 359–364).
 
-## 5. Partial loads and consolidated trips (Built)
+## 5. Partial loads and consolidated trips (Done)
 
 - Several partials on one truck and trip, each with its own number, broker, rate confirmation and stops.
 - Combined gross and trip mileage over all stops.
 - Combined RPM without double-counting miles.
 - Revenue per load and per trip.
 
-Status: built 2026-12-02, not released (migration 0046, same spec). Select 2 to 5 loads with the same driver and truck on Loads and choose "Combine in trip". The trip panel keeps one order of stops over all its loads (Move up, Move down), the trip's gross, loaded and empty miles and RPM, and each load's share of the miles, split by its own route so no mile is counted twice. Loads can be added to or removed from the trip; actual miles from Samsara are split the same way when the last load is delivered.
+Status: built 2026-12-02, released 2026-12-02 in version 3.0 (migration 0046, same spec). Select 2 to 5 loads with the same driver and truck on Loads and choose "Combine in trip". The trip panel keeps one order of stops over all its loads (Move up, Move down), the trip's gross, loaded and empty miles and RPM, and each load's share of the miles, split by its own route so no mile is counted twice. Loads can be added to or removed from the trip; actual miles from Samsara are split the same way when the last load is delivered.
 
 ## 6. Dispatch board (Partly)
 
@@ -163,7 +163,7 @@ Missing:
 - the current location in the board row;
 - one colour scheme for all statuses.
 
-## 7. Revenue and performance reports (Built)
+## 7. Revenue and performance reports (Done)
 
 - Gross by day, week, month and year.
 - Gross per driver, truck and dispatcher.
@@ -188,9 +188,9 @@ Missing:
 
 The other items are to check against the reports screen.
 
-Status: built 2026-12-02, not released (migration 0047, spec `docs/superpowers/specs/2026-12-02-charges-profit-reports-design.md`; decisions 391–397). PDF is the printable page (Save as PDF in the print window).
+Status: built 2026-12-02, released 2026-12-02 in version 3.0 (migration 0047, spec `docs/superpowers/specs/2026-12-02-charges-profit-reports-design.md`; decisions 391–397). PDF is the printable page (Save as PDF in the print window).
 
-## 8. Additional charges and accessorials (Built)
+## 8. Additional charges and accessorials (Done)
 
 - Detention.
 - Layover.
@@ -210,7 +210,7 @@ Missing:
 - layover, TONU, extra stop, extra mileage, tarping, driver assist and permit as their own kinds;
 - pending and approved status for a charge.
 
-Status: built 2026-12-02, not released (migration 0047, spec `docs/superpowers/specs/2026-12-02-charges-profit-reports-design.md`; decisions 391–397).
+Status: built 2026-12-02, released 2026-12-02 in version 3.0 (migration 0047, spec `docs/superpowers/specs/2026-12-02-charges-profit-reports-design.md`; decisions 391–397).
 
 ## 9. Broker and customer database (Partly)
 
@@ -231,7 +231,7 @@ Missing:
 - average rate;
 - a warning when a problem broker is picked on a load (to check).
 
-## 10. Document management (Partly)
+## 10. Document management (Built)
 
 - Store rate confirmations, BOLs, PODs, permits, receipts and revised rate confirmations.
 - Organise documents by load.
@@ -245,9 +245,9 @@ What exists:
 - Upload links for drivers' phones.
 - A check for a missing POD at delivery.
 
-Missing:
+Built in group 5:
 - the kinds permit and revised rate confirmation;
-- a notice to accounting when all documents are in.
+- the Accounting tab Papers complete and its number in the menu.
 
 ## 11. Notifications and reminders (Not started)
 
@@ -258,7 +258,7 @@ Missing:
 - Driver availability.
 - Expiring trip permits.
 
-## 12. Accounting and load settlement (Built)
+## 12. Accounting and load settlement (Done)
 
 - Invoiced, paid, unpaid and factored loads.
 - Driver pay.
@@ -281,7 +281,7 @@ Missing:
 - trip profit;
 - factoring integration.
 
-Status: built 2026-12-02, not released (migration 0047, spec `docs/superpowers/specs/2026-12-02-charges-profit-reports-design.md`; decisions 391–397). Factoring is a mark with the company, fee and advance, and a CSV file for the factor; there is no direct connection to a factoring system.
+Status: built 2026-12-02, released 2026-12-02 in version 3.0 (migration 0047, spec `docs/superpowers/specs/2026-12-02-charges-profit-reports-design.md`; decisions 391–397). Factoring is a mark with the company, fee and advance, and a CSV file for the factor; there is no direct connection to a factoring system.
 
 ## 13. User access and system (Partly)
 
@@ -298,9 +298,11 @@ What exists:
 - Load notes.
 - Phone layouts.
 
-Missing: a communication history (a thread of comments) on a load.
+Built in group 5: a thread of comments on a load.
 
-## 14. Safety and company files in folders (Not started)
+Missing: a custom dashboard. It was not in any group's design so far.
+
+## 14. Safety and company files in folders (Built)
 
 Added on 2026-12-01: the owner forwarded a follow-up from the safety side.
 
@@ -321,13 +323,15 @@ What exists:
 - Room files (migration 0035): files attached to a driver, a truck or another record, each with a fixed kind from a set list (`src/lib/documents/room-file-kinds.ts`).
 - Load documents with their own kinds (point 10).
 
-Missing:
+Built in group 5:
 - folders across the company;
 - categories that users create;
 - a custom folder order;
 - pinning a file in a folder to a driver, a truck or a load.
 
-## 15. Fleet lists: hide built-in names and set the order (Built)
+Decided 2026-12-02: company audit folders are seen by Safety rights, accounting and factoring folders by Accounting rights, owners and admins see all; the rule covers only the new folders (decision 406). A new Files section; existing files stay where they are (decision 411). Design: `docs/superpowers/specs/2026-12-02-files-documents-comments-design.md`.
+
+## 15. Fleet lists: hide built-in names and set the order (Done)
 
 Queue: group 2 with 17 and 18 (decision 358).
 
@@ -344,7 +348,7 @@ Missing:
 - hiding a built-in name for the room;
 - a custom order of all names in a list.
 
-Status: built 2026-12-01 (migration 0045, spec `docs/superpowers/specs/2026-12-01-status-board-fleet-lists-design.md`; decisions 354, 355, 370, 371); not released yet.
+Status: built 2026-12-01 (migration 0045, spec `docs/superpowers/specs/2026-12-01-status-board-fleet-lists-design.md`; decisions 354, 355, 370, 371); released 2026-12-02 in version 3.0.
 
 ## 16. Live map unit card: bigger photo and Samsara buttons (Not started)
 
@@ -367,7 +371,7 @@ Missing:
 - links to Samsara (the video library link carries the company's Samsara org id: it comes from settings, not from code);
 - a request for a new photo (to check what the Samsara API allows). In Samsara itself the camera view has a camera button next to "View Live Stream" that takes a new photo; that is the model.
 
-## 17. Changing a status jumps to another tab (Built)
+## 17. Changing a status jumps to another tab (Done)
 
 Added on 2026-12-01: reported by the owner while changing the status of 20 trucks.
 
@@ -384,9 +388,9 @@ Decided (354): stay on the current tab after an edit (the row leaves the tab, a 
 
 Added later on 2026-12-01 by the owner: on Trucks and on Trailers, select several units (for example five active ones) and set one status for all of them (Inactive, In service and so on). This is now in scope of point 17 (group 2). Other lists keep the status in the row only, until asked.
 
-Status: built 2026-12-01 (migration 0045, spec `docs/superpowers/specs/2026-12-01-status-board-fleet-lists-design.md`; decisions 354, 355, 370, 371); not released yet.
+Status: built 2026-12-01 (migration 0045, spec `docs/superpowers/specs/2026-12-01-status-board-fleet-lists-design.md`; decisions 354, 355, 370, 371); released 2026-12-02 in version 3.0.
 
-## 18. Fleet board: hide units, own order, more rows per page (Built)
+## 18. Fleet board: hide units, own order, more rows per page (Done)
 
 Added on 2026-12-01: reported by the owner, with screenshots of /fleet.
 
@@ -407,4 +411,4 @@ Missing:
 
 Decided (355): both the status and an eye. Inactive and For sale go to a "Hidden" tab by default; in the Edit mode the eye brings any unit back to the board or hides an active one, and the hand choice wins over the status. My calls: the page size choice is for every list, not only Fleet; the show/hide choice for the loose trailers is remembered per user.
 
-Status: built 2026-12-01 (migration 0045, spec `docs/superpowers/specs/2026-12-01-status-board-fleet-lists-design.md`; decisions 354, 355, 370, 371); not released yet.
+Status: built 2026-12-01 (migration 0045, spec `docs/superpowers/specs/2026-12-01-status-board-fleet-lists-design.md`; decisions 354, 355, 370, 371); released 2026-12-02 in version 3.0.

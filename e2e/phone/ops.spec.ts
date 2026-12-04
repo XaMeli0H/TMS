@@ -58,6 +58,8 @@ async function settled(sheet: Locator, px?: number): Promise<void> {
 const card = (page: Page) => page.locator("aside[data-detail-view]");
 
 test("phone: the live map's list is a sheet over the map; a load is shown on the map and opened full screen", async ({ page }) => {
+  // An empty map style instead of the tile server's: the test needs no network.
+  await page.route("https://tiles.openfreemap.org/**", (r) => r.fulfill({ json: { version: 8, sources: {}, layers: [] } }));
   const watch = watchPage(page);
   await signIn(page, "dispatch");
   await page.goto("/live");

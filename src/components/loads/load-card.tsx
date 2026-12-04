@@ -103,7 +103,9 @@ export function LoadCard(p: {
   detail: LoadDetail;
   can: { edit: boolean; bill: boolean; accountingView?: boolean; billingOff?: boolean; accountingOff?: boolean }; tz: string; displayTz?: string; pathname: string; searchParams: SearchParams; slots?: LoadCardSlots;
   /** 0047: the estimated profit (getLoadProfit); null without the rights to see it. */
-  profit?: LoadProfitRow | null }): ReactNode {
+  profit?: LoadProfitRow | null;
+  /** 0048: the load's company files and comments, read by the page (load-card-extras.tsx). */
+  extras?: { companyFiles: ReactNode; comments: ReactNode } }): ReactNode {
   const { detail, can, tz, pathname, searchParams, slots } = p;
   const displayTz = p.displayTz ?? tz;
   const l = detail.load;
@@ -223,6 +225,8 @@ export function LoadCard(p: {
       {imported ? null : (
         <LoadDocuments load={l} documents={detail.documents ?? []} uploadLink={detail.uploadLink ?? null} can={{ edit: can.edit, review: can.bill }} tz={displayTz} returnTo={returnTo} zoneLabels={zoneLabels} />
       )}
+      {p.extras?.companyFiles}
+      {p.extras?.comments}
       <LoadHistory events={detail.events} stops={detail.stops} tz={displayTz} zoneLabels={zoneLabels} />
       <AuditFeed organizationId={l.organization_id} entityType="load" entityId={l.id} tz={displayTz} zoneLabels={zoneLabels} />
     </DetailPanel>

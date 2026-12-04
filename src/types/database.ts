@@ -327,7 +327,8 @@ export type PendingChargeKind = Exclude<ChargeKind, "linehaul" | "fuel_surcharge
 export type PendingChargeStatus = "pending" | "approved" | "rejected";
 export type LoadEventField = "status" | "billing_status";
 export type LoadEventSource = "manual" | "telematics";
-export type LoadDocumentKind = "rate_confirmation" | "bol" | "pod" | "lumper_receipt" | "other";
+/** revised_rate_confirmation and permit since 0048. */
+export type LoadDocumentKind = "rate_confirmation" | "revised_rate_confirmation" | "bol" | "pod" | "lumper_receipt" | "permit" | "other";
 export type LoadDocumentReviewStatus = "pending" | "accepted" | "rejected";
 export type LoadDocumentSource = "office" | "driver_link";
 export type LoadDocumentMime = "application/pdf" | "image/jpeg" | "image/png" | "image/heic" | "image/tiff";
@@ -1255,6 +1256,68 @@ export type RoomFile = {
 /** A row of the view room_file_list (0035): the file and its uploader's name in the room. */
 export type RoomFileListRow = RoomFile & { uploaded_by_name: string | null };
 // ── end Room files ──
+
+// ── Company files and load comments (migration 0048) ──
+export type CompanyFolderKey =
+  | "company_documentation"
+  | "accidents"
+  | "driver_qualification"
+  | "hours_of_service"
+  | "vehicle_maintenance"
+  | "drug_alcohol"
+  | "ifta"
+  | "accounting"
+  | "factoring";
+export type CompanyFolderModule = "safety" | "accounting";
+export type CompanyFileLinkType = "driver" | "truck" | "trailer" | "load";
+export type CompanyFileCategory = {
+  id: string;
+  organization_id: string;
+  folder_key: CompanyFolderKey;
+  name: string;
+  position: number;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+/** A row of the view company_file_list. The link is null for a reader without view of the linked record. */
+export type CompanyFileListRow = {
+  id: string;
+  organization_id: string;
+  folder_key: CompanyFolderKey;
+  category_id: string | null;
+  category_name: string | null;
+  name: string;
+  note: string | null;
+  document_date: string | null;
+  expires_on: string | null;
+  link_type: CompanyFileLinkType | null;
+  link_id: string | null;
+  link_label: string | null;
+  /** <organization_id>/<uuid>.<ext> in the company-files bucket. */
+  file_path: string;
+  size_bytes: number;
+  mime: LoadDocumentMime;
+  uploaded_by: string | null;
+  uploaded_by_name: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+/** A row of the view load_comment_list: a removed comment has no body. */
+export type LoadCommentListRow = {
+  id: string;
+  organization_id: string;
+  load_id: string;
+  body: string | null;
+  author_id: string | null;
+  author_name: string | null;
+  edited_at: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+// ── end Company files and load comments ──
 // ── end Safety ──
 
 // ── Phase 8 Task 1: maintenance, repair orders (migration 0013) ──

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Fragment, type ReactNode } from "react";
 import { ArchiveControl } from "@/components/masterdata/archive-control";
+import { RecordFiles } from "@/components/company-files/record-files";
 import { AuditFeed } from "@/components/masterdata/audit-feed";
 import { DetailSection, KeyValues } from "@/components/masterdata/detail-blocks";
 import { ExpiryValue } from "@/components/masterdata/expiry-value";
@@ -21,6 +22,7 @@ import type { DriverListRow } from "@/types/database";
 import { AssignDialog } from "@/components/equipment/assign-dialog";
 import { DriverEquipmentSections } from "@/components/equipment/equipment-section";
 import { requireModule } from "@/lib/auth/guards";
+import type { SessionContext } from "@/lib/auth/session";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import { isAssetType } from "@/lib/equipment/assignments";
 import { listAssignableAssets } from "@/lib/equipment/queries";
@@ -85,6 +87,11 @@ function driverSections(d: DriverListRow, c: DetailCtx, equipment: EquipmentRigh
       node: <SafetyPapers owner={{ type: "driver", id: d.id, name: driverName(d) }} c={c} archived={d.archived_at !== null} />,
     },
     {
+      // 0048: files of the Files section linked to the driver.
+      key: "company-files",
+      node: <RecordFiles session={equipment.session} link={{ type: "driver", id: d.id }} />,
+    },
+    {
       key: "employment",
       node: (
         <DetailSection title="Employment">
@@ -137,6 +144,7 @@ function driverSections(d: DriverListRow, c: DetailCtx, equipment: EquipmentRigh
 
 /** Who may assign and release here: drivers:edit (not the page's canEdit alone), plus view of the unit's module to pick it; never for a terminated or archived driver. */
 interface EquipmentRights {
+  session: SessionContext;
   canRelease: boolean;
   canAssign: (type: AssetType) => boolean;
 }
@@ -146,6 +154,7 @@ async function equipmentRights(d: DriverListRow): Promise<EquipmentRights> {
   const edit = hasModuleAccess(s, "drivers", "edit");
   const active = d.archived_at === null && d.status !== "terminated";
   return {
+    session: s,
     canRelease: edit,
     canAssign: (type) => edit && active && hasModuleAccess(s, type === "truck" ? "trucks" : "trailers", "view"),
   };

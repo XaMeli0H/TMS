@@ -9,7 +9,7 @@ import { AccountingScreen, totalsText, type AccountingData } from "./accounting-
 const ROOM = "99999999-9999-4999-8999-999999999999";
 const TZ = "America/Chicago";
 const TODAY = "2026-11-15";
-const COUNTS = { ready: 2, billed: 3, paid: 4, void: 1 };
+const COUNTS = { ready: 2, papers: 1, billed: 3, paid: 4, void: 1 };
 const NO_TOTALS = { count: 0, total_cents: 0, overdue_count: 0, overdue_cents: 0 };
 
 const ready = (over: Partial<AccountingReadyRow> = {}): AccountingReadyRow => ({
@@ -80,11 +80,26 @@ function show(data: AccountingData, opts: { q?: string; edit?: boolean; loads?: 
 const page = { total: 1, page: 1, pageSize: 50 };
 
 describe("AccountingScreen", () => {
-  it("has the four tabs with their counts, Ready to bill first, and Expenses last", () => {
+  it("Papers complete lists loads like Ready to bill, keeps its tab in a search, and has no export", () => {
+    const { container } = show({ tab: "papers", rows: [ready({ documents_missing: [], pod_state: "accepted" })], ...page });
+    expect(screen.getByRole("link", { name: /^Papers complete/ })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByText("2611-00012")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Create invoice/ })).toBeInTheDocument();
+    expect(container.querySelector('input[name="tab"]')).toHaveValue("papers");
+    expect(screen.queryByRole("link", { name: "Export" })).toBeNull();
+    expect(totalsText("papers", { ...NO_TOTALS, count: 1, total_cents: 100 })).toBe("1 load · $1.00 to invoice");
+  });
+
+  it("Papers complete says so when empty", () => {
+    show({ tab: "papers", rows: [], total: 0, page: 1, pageSize: 50 });
+    expect(screen.getByText("No loads with all papers")).toBeInTheDocument();
+  });
+
+  it("has the five tabs with their counts, Ready to bill first, and Expenses last", () => {
     show({ tab: "ready", rows: [ready()], ...page });
     const tabs = within(screen.getByRole("navigation", { name: "Views" })).getAllByRole("link");
-    expect(tabs.map((t) => t.textContent)).toEqual(["Ready to bill2", "Billed3", "Paid4", "Void1", "Expenses"]);
-    expect(tabs[1]).toHaveAttribute("href", "/accounting?tab=billed");
+    expect(tabs.map((t) => t.textContent)).toEqual(["Ready to bill2", "Papers complete1", "Billed3", "Paid4", "Void1", "Expenses"]);
+    expect(tabs[2]).toHaveAttribute("href", "/accounting?tab=billed");
     expect(tabs[0]).toHaveAttribute("aria-current", "page");
   });
 

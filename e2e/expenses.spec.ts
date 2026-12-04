@@ -65,7 +65,7 @@ test("an expense added on the Expenses tab is in the list and in its totals, is 
   // From Accounting: the Expenses tab, after Void.
   await page.goto("/accounting");
   const views = page.getByRole("navigation", { name: "Views" });
-  await expect(views.getByRole("link")).toHaveText([/^Ready to bill/, /^Billed/, /^Paid/, /^Void/, "Expenses"]);
+  await expect(views.getByRole("link")).toHaveText([/^Ready to bill/, /^Papers complete/, /^Billed/, /^Paid/, /^Void/, "Expenses"]);
   await views.getByRole("link", { name: "Expenses" }).click();
   await expect(page).toHaveURL(/\/accounting\/expenses$/);
   expect(await rows(page).count()).toBeGreaterThan(0);

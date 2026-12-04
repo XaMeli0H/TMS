@@ -71,6 +71,11 @@ export function menuItemsFor(x: Standing): string[] {
   return navFor(sessionOf(x)).flatMap((g) => g.items.map((i) => i.label));
 }
 
+/** A menu link by its label; an item may carry a number after it (Accounting: loads with all papers). */
+export function menuItemName(label: string): RegExp {
+  return new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\d*$`);
+}
+
 /** The phone tab bar's destinations (phoneTabs over navFor) for that standing, before "Menu". */
 export function phoneTabsFor(x: Standing): string[] {
   return phoneTabs(navFor(sessionOf(x))).map((i) => i.label);

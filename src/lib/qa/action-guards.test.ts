@@ -57,6 +57,7 @@ const ROOM_CHECK_EXEMPT: Record<string, string> = {
   "src/lib/actions/load-pickers.ts:searchLoadCustomers":
     "read-only search of the session's room for a picker; a stale tab sees options of the room it may read now, and saving any of them is refused by saveLoad's own room check",
   "src/lib/actions/load-pickers.ts:searchLoadPlaces": "read-only search, as searchLoadCustomers",
+  "src/lib/actions/company-files.ts:searchFileLinks": "read-only search of the session's room for a picker, as searchLoadCustomers; saving any choice is refused by the save's own room check",
   "src/lib/actions/places.ts:findPlaceCoordinates": "looks up the posted address with the geocoder; reads and writes no room data",
   "src/lib/actions/load-route.ts:estimateLoadRoute":
     "read-only miles estimate for the open form, from the session's room; saveLoad recomputes the miles under its own room check",
@@ -110,6 +111,9 @@ const ALLOW_UNAUDITED: Record<string, string> = {
   "src/lib/actions/room-files.ts:startTrailerFileUpload": "writes no row: signs a one-time upload URL; the file exists, and is audited, only when confirmTrailerFileUpload files it",
   "src/lib/actions/room-files.ts:startAccidentFileUpload": "writes no row: signs a one-time upload URL; the file exists, and is audited, only when confirmAccidentFileUpload files it",
   "src/lib/actions/room-files.ts:startCompanyFileUpload": "writes no row: signs a one-time upload URL; the file exists, and is audited, only when confirmCompanyFileUpload files it",
+  "src/lib/actions/company-files.ts:startSafetyUpload": "writes no row: signs a one-time upload URL; the file exists, and is audited, only when confirmSafetyUpload files it",
+  "src/lib/actions/company-files.ts:startAccountingUpload": "writes no row: signs a one-time upload URL; the file exists, and is audited, only when confirmAccountingUpload files it",
+  "src/lib/actions/company-files.ts:searchFileLinks": "read-only search",
   "src/lib/actions/documents.ts:startDocumentUpload": "writes no row: signs a one-time upload URL; the document exists, and is audited, only when confirmDocumentUpload files it",
   "src/lib/actions/imports.ts:startImportUpload": "changes no record: opens the upload's journal row (import_runs) and signs a one-time upload URL; an import is audited when applied (import.applied)",
   "src/lib/actions/imports.ts:previewImport": "changes no record: reads the file and the room's records and returns the plan; only the journal row learns the section and row count",

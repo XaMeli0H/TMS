@@ -7,7 +7,7 @@ import type { AccountingReadyRow, AccountingSettings, InvoiceLine, InvoiceListRo
 import type { InvoiceCsvRow } from "./csv";
 import type { FactorCsvRow } from "./factor-csv";
 import type { QboInvoice, QboLine } from "./qbo";
-import { ACCOUNTING_PAGE_SIZE, ACCOUNTING_TABS, TAB_STATUS, type AccountingTab } from "./model";
+import { ACCOUNTING_PAGE_SIZE, ACCOUNTING_TABS, TAB_STATUS, type AccountingTab, isLoadsTab, type InvoiceTab } from "./model";
 import { tabTotals, type TabTotals } from "./totals";
 
 // Reads of the accounting screens (Phase 5), as the signed-in user: the
@@ -31,13 +31,17 @@ const READY_SEARCH = ["load_number", "customer_name", "customer_ref"] as const;
 
 export type AccountingPage<Row> = { rows: Row[]; total: number; page: number; pageSize: number };
 
-/** One page of the Ready to bill tab: delivered loads in ready_to_bill, the longest waiting first. */
-export async function getReadyToBill(organizationId: string, opts: { q?: string; page?: number } = {}): Promise<AccountingPage<AccountingReadyRow>> {
+/** An empty text[] in PostgREST: the load misses no paper. */
+const NO_PAPERS_MISSING = "{}";
+
+/** One page of the Ready to bill tab: delivered loads in ready_to_bill, the longest waiting first; `papersComplete`: only those missing no paper. */
+export async function getReadyToBill(organizationId: string, opts: { q?: string; page?: number; papersComplete?: boolean } = {}): Promise<AccountingPage<AccountingReadyRow>> {
   const supabase = await createClient();
   const or = searchOr(opts.q ?? "", READY_SEARCH);
   const r = await readPage(opts.page ?? 1, ACCOUNTING_PAGE_SIZE, (from, to) => {
     let query = supabase.from("accounting_ready_list").select("*", { count: "exact" }).eq("organization_id", organizationId);
     if (or) query = query.or(or);
+    if (opts.papersComplete) query = query.eq("documents_missing", NO_PAPERS_MISSING);
     return query.order("delivered_at", { ascending: true }).order("id", { ascending: true }).range(from, to);
   });
   if (r.error) fail("ready to bill read", r.error);
@@ -45,7 +49,7 @@ export async function getReadyToBill(organizationId: string, opts: { q?: string;
 }
 
 /** One page of an invoice tab (Billed: issued; Paid; Void), the newest invoice first. */
-export async function getInvoices(organizationId: string, tab: Exclude<AccountingTab, "ready">, opts: { q?: string; page?: number; notExported?: boolean; factored?: "yes" | "no" | null } = {}): Promise<AccountingPage<InvoiceListRow>> {
+export async function getInvoices(organizationId: string, tab: InvoiceTab, opts: { q?: string; page?: number; notExported?: boolean; factored?: "yes" | "no" | null } = {}): Promise<AccountingPage<InvoiceListRow>> {
   const supabase = await createClient();
   const or = searchOr(opts.q ?? "", INVOICE_SEARCH);
   const r = await readPage(opts.page ?? 1, ACCOUNTING_PAGE_SIZE, (from, to) => {
@@ -59,11 +63,27 @@ export async function getInvoices(organizationId: string, tab: Exclude<Accountin
   return { rows: r.rows as InvoiceListRow[], total: r.total, page: r.page, pageSize: ACCOUNTING_PAGE_SIZE };
 }
 
+/** Loads ready to bill that miss no paper: the tab's count and the menu's number. */
+export async function getPapersCompleteCount(organizationId: string): Promise<number> {
+  const supabase = await createClient();
+  const { count, error } = await supabase
+    .from("accounting_ready_list")
+    .select("id", { count: "exact", head: true })
+    .eq("organization_id", organizationId)
+    .eq("documents_missing", NO_PAPERS_MISSING);
+  if (error) fail("papers count", error);
+  return count ?? 0;
+}
+
 /** How many rows each tab holds (the tab labels), without a search. */
 export async function getAccountingTabCounts(organizationId: string): Promise<Record<AccountingTab, number>> {
   const supabase = await createClient();
   const out = {} as Record<AccountingTab, number>;
   for (const { key } of ACCOUNTING_TABS) {
+    if (key === "papers") {
+      out[key] = await getPapersCompleteCount(organizationId);
+      continue;
+    }
     const { count, error } =
       key === "ready"
         ? await supabase.from("accounting_ready_list").select("id", { count: "exact", head: true }).eq("organization_id", organizationId)
@@ -81,11 +101,12 @@ export async function getAccountingTabCounts(organizationId: string): Promise<Re
  */
 export async function getAccountingTotals(organizationId: string, tab: AccountingTab, today: string, opts: { q?: string; notExported?: boolean; factored?: "yes" | "no" | null } = {}): Promise<TabTotals> {
   const supabase = await createClient();
-  if (tab === "ready") {
+  if (isLoadsTab(tab)) {
     const or = searchOr(opts.q ?? "", READY_SEARCH);
     const rows = await readAll<{ total_cents: number }>((from, to) => {
       let q = supabase.from("accounting_ready_list").select("id, total_cents").eq("organization_id", organizationId);
       if (or) q = q.or(or);
+      if (tab === "papers") q = q.eq("documents_missing", NO_PAPERS_MISSING);
       return q.order("id", { ascending: true }).range(from, to);
     }).catch((e: unknown) => fail("ready totals read", { message: e instanceof Error ? e.message : String(e) }));
     return tabTotals(rows, today);
@@ -104,7 +125,7 @@ export async function getAccountingTotals(organizationId: string, tab: Accountin
 const CSV_COLUMNS = "id, invoice_number, customer_name, load_number, customer_ref, issued_on, due_on, total_cents, status, paid_on, paid_cents, payment_method, payment_reference";
 
 /** Every invoice of an invoice tab with its search, for the CSV export, in the tab's order. */
-export async function getInvoicesForExport(organizationId: string, tab: Exclude<AccountingTab, "ready">, opts: { q?: string; notExported?: boolean; factored?: "yes" | "no" | null } = {}): Promise<InvoiceCsvRow[]> {
+export async function getInvoicesForExport(organizationId: string, tab: InvoiceTab, opts: { q?: string; notExported?: boolean; factored?: "yes" | "no" | null } = {}): Promise<InvoiceCsvRow[]> {
   const supabase = await createClient();
   const or = searchOr(opts.q ?? "", INVOICE_SEARCH);
   return readAll<InvoiceCsvRow>((from, to) => {
@@ -145,7 +166,7 @@ const QBO_COLUMNS = "id, invoice_number, status, customer_name, customer_ref, lo
  * only those never put into a QuickBooks file), for the QuickBooks file, in
  * the tab's order, read page by page.
  */
-export async function getQboExportInvoices(organizationId: string, tab: Exclude<AccountingTab, "ready">, opts: { q?: string; notExported?: boolean; factored?: "yes" | "no" | null } = {}): Promise<QboInvoice[]> {
+export async function getQboExportInvoices(organizationId: string, tab: InvoiceTab, opts: { q?: string; notExported?: boolean; factored?: "yes" | "no" | null } = {}): Promise<QboInvoice[]> {
   const supabase = await createClient();
   const or = searchOr(opts.q ?? "", INVOICE_SEARCH);
   return readAll<QboInvoice>((from, to) => {

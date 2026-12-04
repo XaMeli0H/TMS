@@ -20,9 +20,10 @@ export const invoiceStatusLabel = (s: InvoiceStatus): string => INVOICE_STATUSES
 export const paymentMethodLabel = (m: PaymentMethod): string => PAYMENT_METHODS.find((x) => x.value === m)?.label ?? m;
 export const isPaymentMethod = (v: unknown): v is PaymentMethod => typeof v === "string" && PAYMENT_METHODS.some((m) => m.value === v);
 
-/** The Accounting screen's tabs: the loads waiting for an invoice, then invoices by state. */
+/** The Accounting screen's tabs: the loads waiting for an invoice, those of them with every paper, then invoices by state. */
 export const ACCOUNTING_TABS = [
   { key: "ready", label: "Ready to bill" },
+  { key: "papers", label: "Papers complete" },
   { key: "billed", label: "Billed" },
   { key: "paid", label: "Paid" },
   { key: "void", label: "Void" },
@@ -31,8 +32,13 @@ export type AccountingTab = (typeof ACCOUNTING_TABS)[number]["key"];
 export const DEFAULT_ACCOUNTING_TAB: AccountingTab = "ready";
 export const isAccountingTab = (v: unknown): v is AccountingTab => typeof v === "string" && ACCOUNTING_TABS.some((t) => t.key === v);
 
+/** The tabs that list loads; the others list invoices. */
+export type LoadsTab = "ready" | "papers";
+export type InvoiceTab = Exclude<AccountingTab, LoadsTab>;
+export const isLoadsTab = (tab: AccountingTab): tab is LoadsTab => tab === "ready" || tab === "papers";
+
 /** The invoice state each invoice tab lists (Billed: issued and not paid yet). */
-export const TAB_STATUS: Record<Exclude<AccountingTab, "ready">, InvoiceStatus> = { billed: "issued", paid: "paid", void: "void" };
+export const TAB_STATUS: Record<InvoiceTab, InvoiceStatus> = { billed: "issued", paid: "paid", void: "void" };
 
 /** Payment terms when neither the customer nor the room's settings give any. */
 export const DEFAULT_TERMS_DAYS = 30;

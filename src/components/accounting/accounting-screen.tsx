@@ -9,7 +9,7 @@ import { FIELD_CLASS } from "@/components/ui/input";
 import { Pill } from "@/components/ui/pill";
 import { Tabs } from "@/components/ui/tabs";
 import { daysOverdue, invoiceAgeDays, isOverdue } from "@/lib/accounting/dates";
-import { ACCOUNTING_TABS, paymentMethodLabel, type AccountingTab } from "@/lib/accounting/model";
+import { ACCOUNTING_TABS, isLoadsTab, paymentMethodLabel, type AccountingTab, type InvoiceTab, type LoadsTab } from "@/lib/accounting/model";
 import { INVOICE_PAPERS, missingFromRow, PAPER_WORDS, TONU_PAPERS } from "@/lib/accounting/papers";
 import { qboExportState } from "@/lib/accounting/qbo";
 import { invoiceOffers } from "@/lib/accounting/rules";
@@ -59,8 +59,9 @@ const FACTOR_FILTERS = [
 ] as const;
 
 export type AccountingData =
-  | { tab: "ready"; rows: AccountingReadyRow[]; total: number; page: number; pageSize: number }
-  | { tab: Exclude<AccountingTab, "ready">; rows: InvoiceListRow[]; total: number; page: number; pageSize: number };
+  | { tab: LoadsTab; rows: AccountingReadyRow[]; total: number; page: number; pageSize: number }
+  | { tab: InvoiceTab; rows: InvoiceListRow[]; total: number; page: number; pageSize: number };
+const isLoadsData = (d: AccountingData): d is Extract<AccountingData, { tab: LoadsTab }> => isLoadsTab(d.tab);
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const place = (city: string | null, state: string | null) => (city ? [city, state].filter(Boolean).join(", ") : "—");
@@ -68,7 +69,7 @@ const place = (city: string | null, state: string | null) => (city ? [city, stat
 /** The totals line of a tab ("3 invoices · $9,000.00 open · 1 overdue · $2,000.00"). */
 export function totalsText(tab: AccountingTab, t: TabTotals): string {
   const sum = formatCents(t.total_cents);
-  if (tab === "ready") return `${plural(t.count, "load", "loads")} · ${sum} to invoice`;
+  if (isLoadsTab(tab)) return `${plural(t.count, "load", "loads")} · ${sum} to invoice`;
   const head = `${plural(t.count, "invoice", "invoices")} · ${sum}`;
   if (tab === "billed") return `${head} open${t.overdue_count > 0 ? ` · ${t.overdue_count} overdue · ${formatCents(t.overdue_cents)}` : ""}`;
   if (tab === "paid") return `${head} paid`;
@@ -77,6 +78,7 @@ export function totalsText(tab: AccountingTab, t: TabTotals): string {
 
 const EMPTY: Record<AccountingTab, { title: string; body: string }> = {
   ready: { title: "Nothing to invoice", body: "Delivered loads moved to Ready to bill wait here for their invoice." },
+  papers: { title: "No loads with all papers", body: "Loads ready to bill with every required document show here." },
   billed: { title: "No open invoices", body: "Invoices that are issued and not paid yet are listed here." },
   paid: { title: "No paid invoices", body: "Invoices marked paid are listed here." },
   void: { title: "No void invoices", body: "Voided invoices are kept here with their reason." },
@@ -234,7 +236,7 @@ function ReadyTable({ rows, can, today, tz }: { rows: AccountingReadyRow[]; can:
   );
 }
 
-function InvoiceTable({ tab, rows, can, today, tz, factor }: { factor?: FactorDefaults; tab: Exclude<AccountingTab, "ready">; rows: InvoiceListRow[]; can: { edit: boolean; loads: boolean }; today: string; tz: string }) {
+function InvoiceTable({ tab, rows, can, today, tz, factor }: { factor?: FactorDefaults; tab: InvoiceTab; rows: InvoiceListRow[]; can: { edit: boolean; loads: boolean }; today: string; tz: string }) {
   const heads: { label: string; right?: boolean; at?: string }[] = [
     { label: "Invoice" },
     { label: "Customer" },
@@ -415,7 +417,7 @@ export function AccountingScreen(p: {
   } else {
     body = (
       <div className="min-h-0 min-w-0 flex-1 overflow-auto max-md:flex-none max-md:overflow-visible">
-        {data.tab === "ready" ? <ReadyTable rows={data.rows} can={can} today={today} tz={tz} /> : <InvoiceTable tab={data.tab} rows={data.rows} can={can} today={today} tz={tz} factor={p.factor} />}
+        {isLoadsData(data) ? <ReadyTable rows={data.rows} can={can} today={today} tz={tz} /> : <InvoiceTable tab={data.tab} rows={data.rows} can={can} today={today} tz={tz} factor={p.factor} />}
       </div>
     );
   }

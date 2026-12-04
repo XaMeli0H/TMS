@@ -2,7 +2,7 @@
 // Plain ESM: used by backup-storage.mjs, restore-storage.mjs and the workflow.
 
 /** Buckets copied every night. */
-export const BACKUP_BUCKETS = Object.freeze(["load-documents", "room-files"]);
+export const BACKUP_BUCKETS = Object.freeze(["load-documents", "room-files", "company-files"]);
 /** Buckets deliberately left out (the import files are throwaway uploads). */
 export const NOT_BACKED_UP_BUCKETS = Object.freeze(["imports"]);
 

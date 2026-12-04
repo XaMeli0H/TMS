@@ -6,6 +6,7 @@ import { DataGrid } from "@/components/grid/data-grid";
 import { liveCardSlots } from "@/components/live/card-slots";
 import { etaExtension } from "@/components/loads/eta-column";
 import { LoadCard } from "@/components/loads/load-card";
+import { loadCardExtras } from "@/components/loads/load-card-extras";
 import { LoadDialogs } from "@/components/loads/load-dialogs";
 import { LoadFooter } from "@/components/loads/load-footer";
 import { LoadNotFound } from "@/components/loads/load-not-found";
@@ -116,6 +117,7 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
         searchParams={sp}
         profit={profit}
         slots={live ? liveCardSlots(live, current?.place_timezone ?? session.timezone, current?.id ?? null, session.displayTimezone, now) : undefined}
+        extras={await loadCardExtras(session, detail.load, now)}
       />
     ) : (
       <LoadNotFound pathname={PATHNAME} searchParams={sp} />

@@ -93,7 +93,7 @@ const EXTRA_PURE = [
   "src/lib/trips/view.ts",
 ];
 /** Files of src/lib/loads that are server-only by design. */
-const LOADS_SERVER_ONLY = new Set(["queries.ts", "totals.ts", "route-server.ts", "rate-con-context.ts"]);
+const LOADS_SERVER_ONLY = new Set(["queries.ts", "totals.ts", "route-server.ts", "rate-con-context.ts", "comment-queries.ts"]);
 const SERVER_PACKAGES = new Set(["server-only", "next/headers", "next/cache"]);
 
 type Read = (path: string) => string | null;

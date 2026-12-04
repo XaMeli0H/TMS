@@ -51,9 +51,9 @@ async function send() {
 }
 
 describe("DriverUploadForm", () => {
-  it("offers the four driver kinds and a multi-file input with the allowed types", () => {
+  it("offers the five driver kinds and a multi-file input with the allowed types", () => {
     render(<DriverUploadForm token={TOKEN} />);
-    expect(screen.getAllByRole("radio").map((r) => (r as HTMLInputElement).value)).toEqual(["bol", "pod", "lumper_receipt", "other"]);
+    expect(screen.getAllByRole("radio").map((r) => (r as HTMLInputElement).value)).toEqual(["bol", "pod", "lumper_receipt", "permit", "other"]);
     const input = screen.getByLabelText("Files") as HTMLInputElement;
     expect(input.multiple).toBe(true);
     expect(input.accept).toContain("image/jpeg");

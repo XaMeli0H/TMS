@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
 import { liveCardSlots } from "@/components/live/card-slots";
 import { LoadCard } from "@/components/loads/load-card";
+import { loadCardExtras } from "@/components/loads/load-card-extras";
 import { LoadDialogs } from "@/components/loads/load-dialogs";
 import { LoadNotFound } from "@/components/loads/load-not-found";
 import { PlannerScreen, type PlannerAssign, type PlannerPhone } from "@/components/planner/planner-screen";
@@ -144,6 +145,7 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
           searchParams={sp}
           profit={profit}
           slots={live ? liveCardSlots(live, current?.place_timezone ?? s.timezone, current?.id ?? null, s.displayTimezone, now) : undefined}
+          extras={await loadCardExtras(s, detail.load, now)}
         />
       );
     } else {

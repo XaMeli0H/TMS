@@ -5,6 +5,7 @@ import { render, screen } from "@testing-library/react";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { enRouteDetail } from "@/lib/loads/form-model.fixtures";
 
+vi.mock("@/components/loads/load-card-extras", () => ({ loadCardExtras: async () => ({ companyFiles: null, comments: null }) }));
 vi.mock("@/lib/auth/guards", () => ({
   requireModule: vi.fn(async () => ({ organization: { id: "ORG", enabled_modules: ["loads", "accounting"] }, timezone: "America/Chicago", displayTimezone: "America/Chicago", userId: "u1", isPlatformAdmin: false, member: { id: "m1" } })),
 }));

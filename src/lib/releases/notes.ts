@@ -20,6 +20,20 @@ export interface Release {
 /** Newest first. Edit on each release; src/lib/releases/notes.test.ts checks the list. */
 export const RELEASES: readonly Release[] = [
   {
+    id: "2026-12-04.1",
+    date: "2026-12-04",
+    title: "Version 3.1",
+    items: [
+      "Files is a new section for company papers, sorted into folders.",
+      "Safety and accounting rights decide which folders a person sees.",
+      "Add your own categories to a folder and put folders and categories in your own order.",
+      "Link a company file to a driver, truck, trailer or load, and it also shows on that card.",
+      "Write comments on a load card.",
+      "Load documents have two more kinds: permit and revised rate confirmation.",
+      "Accounting has a new tab for loads with complete papers; the menu shows how many there are.",
+    ],
+  },
+  {
     id: "2026-12-02.1",
     date: "2026-12-02",
     title: "Version 3.0",

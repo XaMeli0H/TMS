@@ -26,6 +26,11 @@ describe("the Accounting screen's URL state", () => {
     expect(accountingExportHref({ tab: "paid", q: "a&b", page: 4 })).toBe("/accounting/export?tab=paid&q=a%26b");
     expect(accountingExportHref({ tab: "void", q: "", page: 1 })).toBe("/accounting/export?tab=void");
     expect(accountingExportHref({ tab: "ready", q: "", page: 1 })).toBeNull();
+    // Papers complete lists loads too.
+    expect(parseAccountingState({ tab: "papers" }).tab).toBe("papers");
+    expect(accountingHref({ tab: "papers", q: "", page: 1 })).toBe("/accounting?tab=papers");
+    expect(accountingExportHref({ tab: "papers", q: "", page: 1 })).toBeNull();
+    expect(qboExportHref({ tab: "papers", q: "", page: 1 }, { includeExported: false, part: 1 })).toBeNull();
   });
 
   it("the Billed tab's Not exported yet filter: read on Billed only, kept in links, dropped on other tabs", () => {

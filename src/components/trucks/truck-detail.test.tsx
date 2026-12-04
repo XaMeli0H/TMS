@@ -7,6 +7,7 @@ vi.mock("@/lib/auth/guards", () => ({ requireModule: vi.fn(async () => ({})) }))
 vi.mock("@/lib/auth/module-access", () => ({ hasModuleAccess: () => false }));
 vi.mock("@/lib/fleet/queries", () => ({ fleetPickOptions: vi.fn(), listFleetLayout: vi.fn(async () => []) }));
 vi.mock("@/components/files/files-section", () => ({ FilesSection: () => null }));
+vi.mock("@/components/company-files/record-files", () => ({ RecordFiles: () => null }));
 vi.mock("@/components/masterdata/audit-feed", () => ({ AuditFeed: () => null }));
 vi.mock("@/components/masterdata/archive-control", () => ({ ArchiveControl: () => null }));
 vi.mock("@/components/equipment/equipment-section", () => ({ UnitDriverSections: () => null }));

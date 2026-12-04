@@ -462,7 +462,7 @@ test("accounting (view only) sees the screen and the invoices without any action
   await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Accounting" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Accounting" })).toBeVisible();
   const tabs = page.getByRole("navigation", { name: "Views" }).getByRole("link");
-  await expect(tabs).toHaveText([/^Ready to bill\d+$/, /^Billed\d+$/, /^Paid\d+$/, /^Void\d+$/, "Expenses"]);
+  await expect(tabs).toHaveText([/^Ready to bill\d+$/, /^Papers complete\d+$/, /^Billed\d+$/, /^Paid\d+$/, /^Void\d+$/, "Expenses"]);
   await expect(rows(page).first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Create invoice" })).toHaveCount(0);
   // QA MON-1: a page past the end shows the last page, never an error.
@@ -478,7 +478,7 @@ test("accounting (view only) sees the screen and the invoices without any action
   await expect(page.getByRole("searchbox", { name: "Search by invoice, load, customer or reference" })).toHaveValue("");
   await expect(page.getByText(/^Search: /)).toHaveCount(0);
   // QA MON-9: at 1024 and 1280 px the amount and the actions stay on screen, on every tab.
-  for (const tab of ["ready", "billed", "paid", "void"]) {
+  for (const tab of ["ready", "papers", "billed", "paid", "void"]) {
     await page.goto(`/accounting?tab=${tab}`);
     for (const width of [1024, 1280]) {
       await page.setViewportSize({ width, height: 800 });

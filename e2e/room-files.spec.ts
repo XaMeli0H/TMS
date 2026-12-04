@@ -18,7 +18,7 @@ const TZ = "America/Chicago"; // Demo Carrier's zone
 const TRUCK = "1031";
 const rows = (page: Page) => page.locator("tr[data-row]");
 const panel = (page: Page) => page.getByRole("complementary");
-const filesOf = (scope: ReturnType<typeof panel>) => scope.locator("section").filter({ has: scope.page().getByRole("heading", { level: 3, name: "Files" }) });
+const filesOf = (scope: ReturnType<typeof panel>) => scope.locator("section").filter({ has: scope.page().getByRole("heading", { level: 3, name: "Files", exact: true }) });
 
 const SEEDED_TRUCK_FILE = DEMO_ROOM_FILES.find((f) => f.owner.type === "truck")!;
 const SEEDED_COMPANY_FILE = DEMO_ROOM_FILES.find((f) => f.owner.type === "company")!;
@@ -122,7 +122,7 @@ test("a member without the admin right sees the company's files and cannot chang
   const health = watchPage(page);
   await signIn(page, "dispatch"); // no admin right
   await page.goto("/settings/company");
-  const files = page.locator("section").filter({ has: page.getByRole("heading", { level: 3, name: "Files" }) });
+  const files = page.locator("section").filter({ has: page.getByRole("heading", { level: 3, name: "Files", exact: true }) });
   const item = files.getByRole("listitem").filter({ hasText: SEEDED_COMPANY_FILE.name });
   await expect(item).toContainText("Insurance certificate");
   await expect(item.getByRole("link", { name: `View ${SEEDED_COMPANY_FILE.name}`, exact: true })).toBeVisible();
@@ -135,7 +135,7 @@ test("a member without the admin right sees the company's files and cannot chang
   const owner = await (await page.context().browser()!.newContext()).newPage();
   await signIn(owner, "owner");
   await owner.goto("/settings/company");
-  const ownerFiles = owner.locator("section").filter({ has: owner.getByRole("heading", { level: 3, name: "Files" }) });
+  const ownerFiles = owner.locator("section").filter({ has: owner.getByRole("heading", { level: 3, name: "Files", exact: true }) });
   await expect(ownerFiles.getByRole("listitem").filter({ hasText: SEEDED_COMPANY_FILE.name }).getByRole("button", { name: `Remove ${SEEDED_COMPANY_FILE.name}`, exact: true })).toBeVisible();
   await expect(ownerFiles.getByRole("form", { name: "Upload a file" })).toBeVisible();
   health.expectClean();

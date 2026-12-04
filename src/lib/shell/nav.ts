@@ -1,4 +1,5 @@
 // Sidebar menu of a session (spec 5.3, 5.7). Pure, safe to import from client components.
+import { canSeeFiles } from "@/lib/company-files/access";
 import { canSeeDocumentQueue } from "@/lib/documents/queue-access";
 import type { IconName } from "@/components/ui/icon";
 import { hasModuleAccess } from "@/lib/auth/module-access";
@@ -8,7 +9,7 @@ import { MODULES, type ModuleDef, type ModuleKey } from "@/lib/rights/modules";
 import { parseNavMode } from "./choices";
 
 export interface NavItem {
-  key: ModuleKey | "platform" | "platform-settings" | "settings" | "documents" | "planner" | "import" | "fleet";
+  key: ModuleKey | "platform" | "platform-settings" | "settings" | "documents" | "planner" | "import" | "fleet" | "files";
   label: string;
   href: string;
   icon: IconName;
@@ -38,6 +39,9 @@ const PLANNER_ITEM: NavItem = { key: "planner", label: "Planner", href: "/planne
 /** The Fleet board (feedback item 9): first in the Fleet group, for whoever sees trucks (its page asks the same right). */
 const FLEET_ITEM: NavItem = { key: "fleet", label: "Fleet", href: "/fleet", icon: "users" };
 
+/** Files (group 5): last in Back office, for whoever may view Safety or Accounting (canSeeFiles; its page asks the same). */
+const FILES_ITEM: NavItem = { key: "files", label: "Files", href: "/files", icon: "doc" };
+
 /** Phase 12: Import, in the Settings group after Settings, for a session that may import at least one section (edit on trucks, trailers, drivers, customers, places, or loads for the load history). */
 const IMPORT_ITEM: NavItem = { key: "import", label: "Import", href: "/import", icon: "upload" };
 
@@ -66,6 +70,7 @@ export function navFor(s: SessionContext, modules: readonly ModuleDef[] = MODULE
         return m.key === "loads" && canSeeDocumentQueue(s) ? [item, DOCUMENTS_ITEM] : [item];
       });
     if (g.key === "fleet" && items.some((i) => i.key === "trucks")) items.unshift(FLEET_ITEM);
+    if (g.key === "backOffice" && canSeeFiles(s)) items.push(FILES_ITEM);
     if (items.length > 0) groups.push({ key: g.key, label: g.label, items });
   }
   if (s.isPlatformAdmin) {

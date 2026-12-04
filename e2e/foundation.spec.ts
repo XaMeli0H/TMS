@@ -100,7 +100,7 @@ test.describe("an ordinary employee (the dispatcher)", () => {
     await expect(page.getByLabel("Company name")).toHaveValue("Demo Carrier");
     await expect(page.getByLabel("Company name")).toBeDisabled();
     await expect(page.getByRole("button", { name: "Save" })).toHaveCount(0);
-    const files = page.locator("section").filter({ has: page.getByRole("heading", { level: 3, name: "Files" }) });
+    const files = page.locator("section").filter({ has: page.getByRole("heading", { level: 3, name: "Files", exact: true }) });
     await expect(files.getByRole("listitem").filter({ hasText: "Demo Carrier insurance certificate.pdf" })).toBeVisible();
     await expect(files.getByRole("button", { name: "Remove" })).toHaveCount(0);
     await expect(files.getByRole("form", { name: "Upload a file" })).toHaveCount(0);

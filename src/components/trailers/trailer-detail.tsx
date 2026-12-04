@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { ArchiveControl } from "@/components/masterdata/archive-control";
 import { AuditFeed } from "@/components/masterdata/audit-feed";
 import { DetailSection, KeyValues } from "@/components/masterdata/detail-blocks";
+import { RecordFiles } from "@/components/company-files/record-files";
 import { FilesSection } from "@/components/files/files-section";
 import { ExpiryValue } from "@/components/masterdata/expiry-value";
 import type { DetailCtx, FormCtx } from "@/components/masterdata/master-list-page";
@@ -96,6 +97,7 @@ export async function renderTrailerDetail(id: string, c: DetailCtx): Promise<Rea
         />
       </DetailSection>
       <FilesSection organizationId={c.organizationId} owner={{ type: "trailer", id: t.id }} canEdit={c.canEdit && !archived} tz={c.displayTz} returnTo={c.href({})} />
+      <RecordFiles session={s} link={{ type: "trailer", id: t.id }} />
       {/* Safety (Phase 7): the trailer's Safety papers and their dialog. */}
       <SafetyPapers owner={{ type: "trailer", id: t.id, name: t.unit_number }} c={c} archived={archived} />
       <UnitDriverSections

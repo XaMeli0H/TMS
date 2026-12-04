@@ -297,6 +297,10 @@ const ACTION_LINES = new Map<string, string>([
   ["organization.updated", "Changed company settings"],
   ["test", "Tested the connection"],
   ["sync", "Synced with the provider"],
+  // Load comments (0048); the text is never in the audit log.
+  ["comment_add", "Added a comment"],
+  ["comment_edit", "Edited a comment"],
+  ["comment_remove", "Removed a comment"],
 ]);
 
 // ── Where a change came from (FL-3) ──

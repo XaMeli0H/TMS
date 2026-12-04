@@ -5,6 +5,7 @@ import { liveCardSlots } from "@/components/live/card-slots";
 import { LiveScreen } from "@/components/live/live-screen";
 import { UnitCard } from "@/components/live/unit-card";
 import { cardShowsZones, LoadCard } from "@/components/loads/load-card";
+import { loadCardExtras } from "@/components/loads/load-card-extras";
 import { LoadDialogs } from "@/components/loads/load-dialogs";
 import { LoadNotFound } from "@/components/loads/load-not-found";
 import { TopBar } from "@/components/shell/top-bar";
@@ -111,6 +112,7 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
           searchParams={sp}
           profit={profit}
           slots={slots}
+          extras={await loadCardExtras(s, detail.load, now)}
         />
       );
     } else {

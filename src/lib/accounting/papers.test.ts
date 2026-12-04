@@ -41,3 +41,16 @@ describe("the view's column and the words", () => {
     }
   });
 });
+
+describe("a revised rate confirmation (0048)", () => {
+  const doc = (kind: string, review_status: "pending" | "accepted" | "rejected", archived_at: string | null = null) => ({ kind, review_status, archived_at });
+  it("counts as the rate confirmation while accepted or pending", () => {
+    expect(papersMissing([doc("revised_rate_confirmation", "pending")])).toEqual(["bol", "pod"]);
+    expect(papersMissing([doc("revised_rate_confirmation", "accepted")], ["rate_confirmation"])).toEqual([]);
+  });
+  it("revised rejected or archived does not count, the first one still does", () => {
+    expect(papersMissing([doc("revised_rate_confirmation", "rejected")], ["rate_confirmation"])).toEqual(["rate_confirmation"]);
+    expect(papersMissing([doc("revised_rate_confirmation", "accepted", "2026-12-01T00:00:00Z")], ["rate_confirmation"])).toEqual(["rate_confirmation"]);
+    expect(papersMissing([doc("revised_rate_confirmation", "rejected"), doc("rate_confirmation", "accepted")], ["rate_confirmation"])).toEqual([]);
+  });
+});

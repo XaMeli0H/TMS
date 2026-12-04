@@ -3,7 +3,7 @@
 // closed with Back, the New load sheet with its Save in reach, and no sideways scrolling on the
 // main pages. Reads only; creates nothing.
 import { expect, test, type Page } from "@playwright/test";
-import { menuItemsFor, phoneTabsFor, signIn, standingOf, type Who } from "../helpers";
+import { menuItemName, menuItemsFor, phoneTabsFor, signIn, standingOf, type Who } from "../helpers";
 
 /** The tab bar: the <nav> named Main that is visible on a phone (the sidebar's is not displayed). */
 const tabBar = (page: Page) => page.getByRole("navigation", { name: "Main" });
@@ -38,7 +38,7 @@ for (const who of ["owner", "dispatch", "accounting"] as const satisfies readonl
     await expect(page).toHaveURL(/\/menu$/);
     await expect(tabBar(page).getByRole("link", { name: "Menu" })).toHaveAttribute("aria-current", "page");
     const menu = page.getByRole("navigation", { name: "Menu" });
-    for (const label of menuItemsFor(standingOf(who))) await expect(menu.getByRole("link", { name: label, exact: true })).toBeVisible();
+    for (const label of menuItemsFor(standingOf(who))) await expect(menu.getByRole("link", { name: menuItemName(label) })).toBeVisible();
     await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
     await expect(page.getByRole("button", { name: /^(Dark|Light) theme$/ })).toBeVisible();
   });

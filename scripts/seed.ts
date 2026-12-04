@@ -3,6 +3,7 @@
 // Later phases add their step below (master data, loads, telematics), taking
 // the results of the steps before it. See supabase/seed/README.md.
 import { openLocalSeed } from "./seed-steps/context";
+import { seedCompanyFilesStep } from "./seed-steps/company-files";
 import { seedDocumentsStep, seedHistoryPapersStep, seedRoomFilesStep } from "./seed-steps/documents";
 import { seedExpensesStep } from "./seed-steps/expenses"; // Truck expenses (Phase 11)
 import { seedFuelCardStep } from "./seed-steps/fuel-card"; // Fuel card import (0043)
@@ -32,6 +33,7 @@ async function main() {
   await seedBoardLayoutStep(seed, foundation); // Board layout and Fleet lists (0045)
   await seedDocumentsStep(seed, foundation, loads);
   await seedRoomFilesStep(seed, foundation);
+  await seedCompanyFilesStep(seed, foundation); // Files section and load comments (0048)
   // The history's papers (rate confirmation, BOL, POD), which its invoices need (company rules).
   await seedHistoryPapersStep(seed, foundation, loads);
   await seedInvoicesStep(seed, foundation, loads);

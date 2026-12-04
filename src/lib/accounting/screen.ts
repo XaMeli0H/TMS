@@ -2,7 +2,7 @@
 // search, the Factored filter (0047), the Billed tab's "Not exported yet" filter (QuickBooks file, 0022)
 // and the page, read from the query and written back into links. Pure.
 import { sanitizeSearch } from "@/lib/grid/search";
-import { DEFAULT_ACCOUNTING_TAB, isAccountingTab, type AccountingTab } from "./model";
+import { DEFAULT_ACCOUNTING_TAB, isAccountingTab, isLoadsTab, type AccountingTab } from "./model";
 
 export const ACCOUNTING_PATH = "/accounting";
 /** The search box's limit; a longer query is cut. */
@@ -49,7 +49,7 @@ export function accountingHref(s: AccountingState, patch: Partial<AccountingStat
 
 /** The CSV of the tab with its search (every page), or null on Ready to bill, which lists loads, not invoices. */
 export function accountingExportHref(s: AccountingState): string | null {
-  if (s.tab === "ready") return null;
+  if (isLoadsTab(s.tab)) return null;
   return `${ACCOUNTING_PATH}/export${query(s, false)}`;
 }
 

@@ -1,7 +1,7 @@
 import "server-only";
 import type { ReactNode } from "react";
 import type { SessionContext } from "@/lib/auth/session";
-import { navFor } from "@/lib/shell/nav";
+import { navWithCounts } from "@/lib/shell/nav-counts";
 import { createClient } from "@/lib/supabase/server";
 import type { RoomChoice } from "./room-switcher";
 import { Sidebar } from "./sidebar";
@@ -35,7 +35,7 @@ export async function roomChoices(s: SessionContext): Promise<RoomChoice[]> {
  */
 export async function AppShell({ session, navMode, navCookie, children }: { session: SessionContext; navMode: "full" | "rail"; navCookie?: string | null; children: ReactNode }) {
   const rooms = await roomChoices(session);
-  const groups = navFor(session);
+  const groups = await navWithCounts(session);
   const room = session.organization ? { id: session.organization.id, name: session.organization.name } : null;
   // relative + overflow-hidden: visually hidden labels (sr-only is absolutely positioned) deep in a long scrolling
   // table would otherwise be laid out against the page and let the whole document scroll past the shell.

@@ -90,7 +90,7 @@ jobs:
           mkdir -p backup
           docker run --rm postgres:17 \
             psql "$CLOUD_DB_URL" -v ON_ERROR_STOP=1 -At -F "$(printf '\t')" -c \
-            "select bucket_id, name, coalesce(metadata->>'size', ''), coalesce(metadata->>'mimetype', '') from storage.objects where bucket_id in ('load-documents', 'room-files') order by bucket_id, name" \
+            "select bucket_id, name, coalesce(metadata->>'size', ''), coalesce(metadata->>'mimetype', '') from storage.objects where bucket_id in ('load-documents', 'room-files', 'company-files') order by bucket_id, name" \
             > backup/manifest.tsv
           SUPABASE_URL="$(node -e 'import("./scripts/storage-backup-lib.mjs").then((m) => process.stdout.write(m.projectUrl(process.env)))')" \
           SUPABASE_SERVICE_ROLE_KEY="$CLOUD_SERVICE_ROLE_KEY" \

@@ -112,6 +112,14 @@ describe("navFor", () => {
     expect(activeNavKey(navFor(session(), CATALOGUE), "/trucks")).toBe("trucks");
   });
 
+  it("puts Files in Back office for whoever may view Safety or Accounting, and only them", () => {
+    const files = (access: ModuleAccess) =>
+      navFor(session({ organization: org(["loads", "safety", "accounting"]), member: member(access) })).find((g) => g.key === "backOffice")?.items.map((i) => i.key) ?? [];
+    expect(files({ safety: "view" })).toEqual(["safety", "files"]);
+    expect(files({ accounting: "view" })).toEqual(["accounting", "files"]);
+    expect(files({ loads: "edit" })).toEqual([]);
+  });
+
   it("puts Planner right under Live map, for exactly the people who see Live map (Phase 9)", () => {
     const built = CATALOGUE.map((m) => (m.key === "dispatch" ? { ...m, built: true } : m));
     const groups = navFor(session(), built);
