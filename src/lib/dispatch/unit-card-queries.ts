@@ -9,10 +9,10 @@ import { MOVING_MPH, PAIR_MAX_AGE_MIN } from "./trailer-pairing";
 // already carries (plate, unit, status, driver's name, fix, clock, the active
 // load) is not read again; this adds only what the view has not, and only for
 // the modules the reader may view: the truck's make, model and year (trucks),
-// the driver's phone (drivers), the driver's open trailer assignment and that
+// the driver's phone (drivers), the truck's open trailer hook and that
 // trailer and its last point (trailers), and, for a truck that is fresh and
 // moving, the room's other moving trailers near it (trailers). Two round trips
-// at most: the truck, the driver, the assignment, the truck's position and its
+// at most: the truck, the driver, the hook, the truck's position and its
 // camera still together, then the trailer and the two trailer-point reads. A
 // still of another provider vehicle than the position's (the truck was linked
 // to another vehicle since) is left out. A failed read throws (the page's
@@ -43,13 +43,13 @@ export interface UnitCardExtras {
   truck: UnitTruck | null;
   /** Null without drivers:view, or without a driver. */
   driver: UnitDriver | null;
-  /** Null without trailers:view, without a driver, or when the driver holds no trailer. */
+  /** Null without trailers:view, or when the truck has no open hook. */
   trailer: UnitTrailer | null;
   /** Null until the sync has written a position row for the truck. */
   vitals: UnitVitals | null;
   /** The truck's last road camera still (kind, time, link expiry); null until the sync has stored one, or when it is another vehicle's than the truck's position (a re-link). The picture itself comes from /live/still/<truck>. */
   still: UnitStill | null;
-  /** The assigned trailer's last point (trailers:view); null without one. */
+  /** The hooked trailer's last point (trailers:view); null without one. */
   trailerFix: UnitTrailerPoint | null;
   /** Live trailers of the room moving (MOVING_MPH or more) near the truck, points of the last PAIR_MAX_AGE_MIN minutes, newest first; empty unless the truck itself has a fresh moving position (trailers:view). */
   nearbyTrailers: NearbyTrailer[];
@@ -77,30 +77,18 @@ function check<T>(what: string, r: { data: T | null; error: { message: string } 
 export async function getUnitCardExtras(organizationId: string, unit: { truckId: string; driverId: string | null }, can: UnitCardAccess): Promise<UnitCardExtras> {
   const db = await createClient();
   const none = Promise.resolve({ data: null, error: null });
-  const [truck, driver, assignment, vitals, still, request, telematics] = await Promise.all([
+  const [truck, driver, hook, vitals, still, request, telematics] = await Promise.all([
     can.trucks ? db.from("trucks").select("id, make, model, year, plate_state").eq("organization_id", organizationId).eq("id", unit.truckId).maybeSingle() : none,
     can.drivers && unit.driverId ? db.from("drivers").select("id, first_name, last_name, phone").eq("organization_id", organizationId).eq("id", unit.driverId).maybeSingle() : none,
-    // The driver's open trailer assignment (at most one: the periods do not overlap); RLS lets a trailers viewer read it.
-    can.trailers && unit.driverId
-      ? db
-          .from("equipment_assignments")
-          .select("trailer_id")
-          .eq("organization_id", organizationId)
-          .eq("driver_id", unit.driverId)
-          .eq("asset_type", "trailer")
-          .is("ended_at", null)
-          .order("started_at", { ascending: false })
-          .order("id", { ascending: false })
-          .limit(1)
-          .maybeSingle()
-      : none,
+    // The truck's open hook (at most one: a unique index); a truck without a driver still has its trailer. RLS lets a trailers viewer read it.
+    can.trailers ? db.from("truck_trailer_hooks").select("trailer_id").eq("organization_id", organizationId).eq("truck_id", unit.truckId).is("ended_at", null).maybeSingle() : none,
     db.from("truck_positions").select("fuel_percent, fuel_at, engine_state, engine_at, lat, lng, speed_mph, located_at, external_vehicle_id").eq("organization_id", organizationId).eq("truck_id", unit.truckId).maybeSingle(),
     db.from("truck_camera_stills").select("kind, taken_at, url_expires_at, external_vehicle_id").eq("organization_id", organizationId).eq("truck_id", unit.truckId).maybeSingle(),
     db.from("truck_photo_requests").select("requested_at").eq("organization_id", organizationId).eq("truck_id", unit.truckId).is("fulfilled_at", null).maybeSingle(),
     unitCardTelematics(organizationId, unit.truckId),
   ]);
   const openRequest = check("photo request", request) as { requested_at: string } | null;
-  const trailerId = (check("assignment", assignment) as { trailer_id: string | null } | null)?.trailer_id ?? null;
+  const trailerId = (check("hook", hook) as { trailer_id: string | null } | null)?.trailer_id ?? null;
   const position = check("vitals", vitals) as (UnitVitals & { lat: number | null; lng: number | null; speed_mph: number | null; located_at: string | null; external_vehicle_id: string | null }) | null;
   const stillRow = check("camera still", still) as (UnitStill & { external_vehicle_id: string | null }) | null;
   // A re-linked truck must not show the previous vehicle's picture: the still counts only when it is of the

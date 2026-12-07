@@ -4,8 +4,9 @@
 // (its updated_at is no longer the one the import left) is not touched and is
 // named, and so is one archived since (a filled record) or already archived
 // (a created one). A created record that is in use now (a driver holds the
-// unit, a load or a stop names it: what the Archive button would refuse or
-// silently release) is not archived either and is named "in use now" (FL-11).
+// unit, a truck has the trailer hooked, a load or a stop names it: what the
+// Archive button would refuse or silently release) is not archived either and
+// is named "in use now" (FL-11).
 
 /** The days an import can be undone (the design: 30). */
 export const UNDO_DAYS = 30;

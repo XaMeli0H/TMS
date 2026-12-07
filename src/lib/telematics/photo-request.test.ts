@@ -123,6 +123,7 @@ describe("requestTruckPhoto", () => {
     t.trucks[0] = { ...t.trucks[0], unit_number: "101", vin: null };
     t.drivers = [];
     t.equipment_assignments = [];
+    t.truck_trailer_hooks = [];
     t.trailers = [];
     t.loads = [];
     const d = db(t);

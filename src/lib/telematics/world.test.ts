@@ -46,12 +46,16 @@ function room(org: string, p: string): Record<string, Row[]> {
     ],
     equipment_assignments: [
       { id: `${p}-a1`, organization_id: org, driver_id: `${p}-d1`, asset_type: "truck", truck_id: `${p}-t1`, trailer_id: null, ended_at: null },
-      // Ended, and a trailer: neither gives d2 a truck.
+      // Ended: it gives d2 no truck.
       { id: `${p}-a2`, organization_id: org, driver_id: `${p}-d2`, asset_type: "truck", truck_id: `${p}-t2`, trailer_id: null, ended_at: "2026-11-01T00:00:00Z" },
-      { id: `${p}-a3`, organization_id: org, driver_id: `${p}-d2`, asset_type: "trailer", truck_id: null, trailer_id: `${p}-r1`, ended_at: null },
-      // Ended, and an archived trailer: neither holds one.
-      { id: `${p}-a4`, organization_id: org, driver_id: `${p}-d1`, asset_type: "trailer", truck_id: null, trailer_id: `${p}-r2`, ended_at: "2026-11-01T00:00:00Z" },
-      { id: `${p}-a5`, organization_id: org, driver_id: `${p}-d1`, asset_type: "trailer", truck_id: null, trailer_id: `${p}-r9`, ended_at: null },
+    ],
+    truck_trailer_hooks: [
+      // Open, on a truck that has no driver: the trailer still has its truck.
+      { id: `${p}-h1`, organization_id: org, truck_id: `${p}-t2`, trailer_id: `${p}-r1`, ended_at: null },
+      // Ended: r2 is held by nobody.
+      { id: `${p}-h2`, organization_id: org, truck_id: `${p}-t1`, trailer_id: `${p}-r2`, ended_at: "2026-11-01T00:00:00Z" },
+      // Open, but an archived trailer: not in the world.
+      { id: `${p}-h3`, organization_id: org, truck_id: `${p}-t1`, trailer_id: `${p}-r9`, ended_at: null },
     ],
     trailers: [
       { id: `${p}-r2`, organization_id: org, unit_number: "27722", status: "active", archived_at: null },
@@ -146,27 +150,31 @@ describe("loadSimWorld", () => {
     expect(world.odometerBaseMi).toEqual({ "aa-t1": 370.5, "aa-t2": 85 });
   });
 
-  it("reads the room's live trailers and who holds each one (open trailer assignment, then the driver's truck)", async () => {
+  it("reads the room's live trailers and who holds each one (the open hook's truck, driver or not)", async () => {
     const d = fakeAdmin({ tables: both() });
     const world = await loadSimWorld(d.client, A);
-    // d2 holds r1 but has no open truck assignment (ended): no holder truck. r2's assignment ended.
+    // r1 hangs on t2, which has no driver: still held by t2. r2's hook ended.
     expect(world.trailers).toEqual([
-      { id: "aa-r1", unit_number: "27721", status: "needs_repair", holderTruckId: null },
+      { id: "aa-r1", unit_number: "27721", status: "needs_repair", holderTruckId: "aa-t2" },
       { id: "aa-r2", unit_number: "27722", status: "active", holderTruckId: null },
     ]);
     const q = d.queries.find((x) => x.table === "trailers")!;
     expect(boundTo(q, A)).toBe(true);
     expect(q.ops.some((o) => o.name === "is" && o.args[0] === "archived_at")).toBe(true);
-    const asg = d.queries.filter((x) => x.table === "equipment_assignments" && x.ops.some((o) => o.name === "eq" && o.args[1] === "trailer"));
-    expect(asg).toHaveLength(1);
-    expect(boundTo(asg[0], A)).toBe(true);
-    expect(asg[0].ops.some((o) => o.name === "is" && o.args[0] === "ended_at")).toBe(true);
+    const hooks = d.queries.filter((x) => x.table === "truck_trailer_hooks");
+    expect(hooks).toHaveLength(1);
+    expect(boundTo(hooks[0], A)).toBe(true);
+    expect(hooks[0].ops.some((o) => o.name === "is" && o.args[0] === "ended_at")).toBe(true);
+    expect(hooks[0].ops.filter((o) => o.name === "order").map((o) => o.args[0])).toEqual(["id"]);
+    expect(d.queries.some((x) => x.table === "equipment_assignments" && x.ops.some((o) => o.name === "eq" && o.args[1] === "trailer"))).toBe(false);
     expect(JSON.stringify(world)).not.toContain("bb-");
   });
 
-  it("a trailer's holder truck follows its driver's open truck assignment", async () => {
+  it("a trailer's holder truck is its open hook's truck", async () => {
     const t = room(A, "aa");
-    t.equipment_assignments.push({ id: "aa-a6", organization_id: A, driver_id: "aa-d1", asset_type: "trailer", truck_id: null, trailer_id: "aa-r2", ended_at: null });
+    // One open hook per truck: the truck's hook on the archived r9 goes first.
+    t.truck_trailer_hooks = t.truck_trailer_hooks.filter((h) => h.id !== "aa-h3");
+    t.truck_trailer_hooks.push({ id: "aa-h6", organization_id: A, truck_id: "aa-t1", trailer_id: "aa-r2", ended_at: null });
     const world = await loadSimWorld(fakeAdmin({ tables: t }).client, A);
     expect(world.trailers!.find((x) => x.id === "aa-r2")!.holderTruckId).toBe("aa-t1");
   });

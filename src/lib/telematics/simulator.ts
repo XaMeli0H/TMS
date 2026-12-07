@@ -76,8 +76,8 @@ export interface SimWorld {
   /** truckId → miles accumulated on earlier loads (absent, non-finite or negative → 0). */
   odometerBaseMi?: Record<string, number>;
   /**
-   * The room's live trailers; holderTruckId is the truck of the driver holding the trailer
-   * (the driver's open trailer assignment, then that driver's open truck assignment).
+   * The room's live trailers; holderTruckId is the truck of the trailer's open hook
+   * (with or without a driver on that truck).
    * Absent: no trailers (hand-built worlds).
    */
   trailers?: { id: string; unit_number: string; status: string; holderTruckId: string | null }[];

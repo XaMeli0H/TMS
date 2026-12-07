@@ -165,13 +165,16 @@ export async function finishImportUndo(organizationId: string, runId: string, re
 // ── Records in use (undo, FL-11) ──
 
 /** The tables that use a record of each section and the column that names it. */
-const USES: Record<MasterSection, { table: "equipment_assignments" | "loads" | "load_stops"; column: string }[]> = {
+type UseTable = "equipment_assignments" | "truck_trailer_hooks" | "loads" | "load_stops";
+const USES: Record<MasterSection, { table: UseTable; column: string }[]> = {
   trucks: [
     { table: "equipment_assignments", column: "truck_id" },
+    { table: "truck_trailer_hooks", column: "truck_id" },
     { table: "loads", column: "truck_id" },
   ],
   trailers: [
     { table: "equipment_assignments", column: "trailer_id" },
+    { table: "truck_trailer_hooks", column: "trailer_id" },
     { table: "loads", column: "trailer_id" },
   ],
   drivers: [
@@ -182,20 +185,21 @@ const USES: Record<MasterSection, { table: "equipment_assignments" | "loads" | "
   places: [{ table: "load_stops", column: "place_id" }],
 };
 
-/** One page of the rows of `table` in the room that name one of `ids` in `column` and are in use (open assignment, live load, any stop). */
-function usesPage(organizationId: string, table: "equipment_assignments" | "loads" | "load_stops", column: string, ids: string[], from: number) {
+/** One page of the rows of `table` in the room that name one of `ids` in `column` and are in use (open assignment, open hook, live load, any stop). */
+function usesPage(organizationId: string, table: UseTable, column: string, ids: string[], from: number) {
   const admin = createAdminClient();
   const select = `id, ${column}`;
   if (table === "equipment_assignments")
     return admin.from("equipment_assignments").select(select).eq("organization_id", organizationId).in(column, ids).is("ended_at", null).order("id").range(from, from + 999);
+  if (table === "truck_trailer_hooks") return admin.from("truck_trailer_hooks").select(select).eq("organization_id", organizationId).in(column, ids).is("ended_at", null).order("id").range(from, from + 999);
   if (table === "loads") return admin.from("loads").select(select).eq("organization_id", organizationId).in(column, ids).is("archived_at", null).order("id").range(from, from + 999);
   return admin.from("load_stops").select(select).eq("organization_id", organizationId).in(column, ids).order("id").range(from, from + 999);
 }
 
 /**
  * Which of `ids` (records of `section` in the room) are in use now: an open
- * equipment assignment names the driver, truck or trailer (archiving would
- * end it without asking), or a live load (any status) or a load's stop names
+ * equipment assignment names the driver, truck or trailer, or an open trailer
+ * hook names the truck or trailer (archiving would end it without asking), or a live load (any status) or a load's stop names
  * the record. Read with the service key, so a person
  * who cannot see loads still gets the right answer. Throws on a failed read:
  * an undo must not archive what it could not check.

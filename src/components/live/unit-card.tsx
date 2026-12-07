@@ -123,7 +123,7 @@ function LoadBlock({
  * load card's slot: the truck (plate, unit, status, make, model and year),
  * where it is (location, speed and heading, moving or stopped or no signal,
  * the fix's age, Google Maps, the coordinates), its driver (name, phone, duty
- * status and hours), its trailer (the driver's open trailer assignment), its
+ * status and hours), its trailer (the truck's open trailer hook), its
  * load (under way, else the next planned one, else "No load" with Find a
  * load), its last road camera still (Camera, last, so that on a phone the
  * driver and the trailer come first), then Open truck, Create place here and

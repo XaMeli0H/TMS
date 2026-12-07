@@ -87,6 +87,7 @@ function roomRows(org: string, provider: "samsara" | "simulator", extra: { curso
     ],
     trailer_positions: [] as Row[],
     equipment_assignments: [{ id: `${p}-a1`, organization_id: org, driver_id: `${p}-d2`, asset_type: "truck", truck_id: `${p}-t1`, ended_at: null }],
+    truck_trailer_hooks: [] as Row[],
     loads: [] as Row[],
     load_stops: [] as Row[],
     truck_photo_requests: [] as Row[],

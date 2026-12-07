@@ -1,7 +1,7 @@
 // The unit card's own reads: bound to the room, only for the modules the
 // reader may view, two round trips at most, a failed read throws.
 /** `order`: each `.order(column, { ascending })` call, the direction as given (undefined when left out). */
-type Call = { table: string; eq: [string, unknown][]; select?: string; at: number; ranged?: boolean; order: [string, boolean | undefined][]; filters: [string, string, unknown][]; limit?: number };
+type Call = { table: string; eq: [string, unknown][]; select?: string; at: number; ranged?: boolean; order: [string, boolean | undefined][]; filters: [string, string, unknown][]; limit?: number; single?: boolean };
 const calls: Call[] = [];
 let round = 0;
 let failTable: string | null = null;
@@ -11,7 +11,10 @@ function builder(table: string) {
   const call: Call = { table, eq: [], at: round, order: [], filters: [] };
   calls.push(call);
   const b: Record<string, unknown> = {};
-  b.maybeSingle = () => b;
+  b.maybeSingle = () => {
+    call.single = true;
+    return b;
+  };
   b.limit = (n: number) => {
     call.limit = n;
     return b;
@@ -70,11 +73,11 @@ beforeEach(() => {
   calls.length = 0;
   round = 0;
   failTable = null;
-  data = { trucks: truck, truck_positions: position, trailer_positions: point, "trailer_positions:nearby": [nearbyRow], drivers: driver, equipment_assignments: { trailer_id: "R1" }, trailers: trailer, truck_camera_stills: stillRow };
+  data = { trucks: truck, truck_positions: position, trailer_positions: point, "trailer_positions:nearby": [nearbyRow], drivers: driver, truck_trailer_hooks: { trailer_id: "R1" }, trailers: trailer, truck_camera_stills: stillRow };
 });
 
 describe("getUnitCardExtras", () => {
-  it("reads the truck, the driver, the open trailer assignment and the trailer, each in the room", async () => {
+  it("reads the truck, the driver, the truck's open trailer hook and the trailer, each in the room", async () => {
     const r = await getUnitCardExtras(ROOM, { truckId: "T1", driverId: "D1" }, ALL);
     expect(r).toEqual({
       truck,
@@ -88,18 +91,19 @@ describe("getUnitCardExtras", () => {
       canRequestPhoto: true,
       photoRequest: null,
     });
-    expect(calls.map((c) => c.table)).toEqual(["trucks", "drivers", "equipment_assignments", "truck_positions", "truck_camera_stills", "truck_photo_requests", "trailers", "trailer_positions", "trailer_positions"]);
+    expect(calls.map((c) => c.table)).toEqual(["trucks", "drivers", "truck_trailer_hooks", "truck_positions", "truck_camera_stills", "truck_photo_requests", "trailers", "trailer_positions", "trailer_positions"]);
     expect(telematics).toHaveBeenCalledWith(ROOM, "T1");
     for (const c of calls) expect(c.eq).toContainEqual(["organization_id", ROOM]);
-    const assignment = calls.find((c) => c.table === "equipment_assignments")!;
-    expect(assignment.eq).toEqual([
+    const hook = calls.find((c) => c.table === "truck_trailer_hooks")!;
+    expect(hook.select).toBe("trailer_id");
+    // One row (the open hook), not a list.
+    expect(hook.single).toBe(true);
+    expect(hook.eq).toEqual([
       ["organization_id", ROOM],
-      ["driver_id", "D1"],
-      ["asset_type", "trailer"],
+      ["truck_id", "T1"],
     ]);
-    // Only the open assignment, the latest one first.
-    expect(assignment.filters).toEqual([["is", "ended_at", null]]);
-    expect(assignment.limit).toBe(1);
+    // Only the open hook.
+    expect(hook.filters).toEqual([["is", "ended_at", null]]);
     expect(calls.find((c) => c.table === "trailers")!.eq).toContainEqual(["id", "R1"]);
     // The room's own trailer type comes with the trailer (0032).
     expect(calls.find((c) => c.table === "trailers")!.select).toContain("equipment_type_option:fleet_options!trailers_equipment_type_option_fk(label)");
@@ -111,11 +115,8 @@ describe("getUnitCardExtras", () => {
       ["trucks", []],
       ["drivers", []],
       [
-        "equipment_assignments",
-        [
-          ["started_at", false],
-          ["id", false],
-        ],
+        "truck_trailer_hooks",
+        [],
       ],
       ["truck_positions", []],
       ["truck_camera_stills", []],
@@ -187,7 +188,7 @@ describe("getUnitCardExtras", () => {
 
   it("the first five reads go out together, the trailer reads after them (two round trips)", async () => {
     await getUnitCardExtras(ROOM, { truckId: "T1", driverId: "D1" }, ALL);
-    expect(calls.filter((c) => c.at === 0).map((c) => c.table)).toEqual(["trucks", "drivers", "equipment_assignments", "truck_positions", "truck_camera_stills", "truck_photo_requests"]);
+    expect(calls.filter((c) => c.at === 0).map((c) => c.table)).toEqual(["trucks", "drivers", "truck_trailer_hooks", "truck_positions", "truck_camera_stills", "truck_photo_requests"]);
     expect(calls.find((c) => c.table === "trailers")!.at).toBeGreaterThan(0);
   });
 
@@ -197,16 +198,30 @@ describe("getUnitCardExtras", () => {
     expect(calls.map((c) => c.table)).toEqual(["truck_positions", "truck_camera_stills", "truck_photo_requests"]);
   });
 
-  it("without a driver: no driver, no trailer read", async () => {
+  it("a truck without a driver still gets its trailer from the hook", async () => {
     const r = await getUnitCardExtras(ROOM, { truckId: "T1", driverId: null }, ALL);
-    expect(r).toEqual({ truck, driver: null, trailer: null, vitals, still, trailerFix: null, nearbyTrailers: [nearby0], ...TELEMATICS });
-    expect(calls.map((c) => c.table)).toEqual(["trucks", "truck_positions", "truck_camera_stills", "truck_photo_requests", "trailer_positions"]);
+    expect(r).toEqual({ truck, driver: null, trailer, vitals, still, trailerFix: point, nearbyTrailers: [nearby0], ...TELEMATICS });
+    expect(calls.map((c) => c.table)).toEqual(["trucks", "truck_trailer_hooks", "truck_positions", "truck_camera_stills", "truck_photo_requests", "trailers", "trailer_positions", "trailer_positions"]);
+    const hook = calls.find((c) => c.table === "truck_trailer_hooks")!;
+    expect(hook.eq).toEqual([
+      ["organization_id", ROOM],
+      ["truck_id", "T1"],
+    ]);
+    expect(hook.filters).toEqual([["is", "ended_at", null]]);
+    expect(hook.single).toBe(true);
   });
 
-  it("a driver without an open trailer assignment: no trailer read", async () => {
-    data.equipment_assignments = null;
+  it("a truck without an open hook: no trailer read", async () => {
+    data.truck_trailer_hooks = null;
     const r = await getUnitCardExtras(ROOM, { truckId: "T1", driverId: "D1" }, ALL);
     expect(r.trailer).toBeNull();
+    expect(calls.map((c) => c.table)).not.toContain("trailers");
+  });
+
+  it("without trailers access there is no hook read and the trailer is null", async () => {
+    const r = await getUnitCardExtras(ROOM, { truckId: "T1", driverId: null }, { ...ALL, trailers: false });
+    expect(r.trailer).toBeNull();
+    expect(calls.map((c) => c.table)).not.toContain("truck_trailer_hooks");
     expect(calls.map((c) => c.table)).not.toContain("trailers");
   });
 
@@ -264,6 +279,8 @@ describe("getUnitCardExtras", () => {
     await expect(getUnitCardExtras(ROOM, { truckId: "T1", driverId: "D1" }, ALL)).rejects.toThrow("unit card driver read failed");
     failTable = "truck_positions";
     await expect(getUnitCardExtras(ROOM, { truckId: "T1", driverId: "D1" }, ALL)).rejects.toThrow("unit card vitals read failed");
+    failTable = "truck_trailer_hooks";
+    await expect(getUnitCardExtras(ROOM, { truckId: "T1", driverId: "D1" }, ALL)).rejects.toThrow("unit card hook read failed");
     failTable = "trailers";
     await expect(getUnitCardExtras(ROOM, { truckId: "T1", driverId: "D1" }, ALL)).rejects.toThrow("unit card trailer read failed");
     log.mockRestore();
