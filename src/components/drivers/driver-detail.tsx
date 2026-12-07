@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { Fragment, type ReactNode } from "react";
+import type { ReactNode } from "react";
+import { CardSections } from "@/components/masterdata/card-sections";
 import { ArchiveControl } from "@/components/masterdata/archive-control";
 import { RecordFiles } from "@/components/company-files/record-files";
 import { AuditFeed } from "@/components/masterdata/audit-feed";
@@ -24,6 +25,8 @@ import { DriverEquipmentSections } from "@/components/equipment/equipment-sectio
 import { requireModule } from "@/lib/auth/guards";
 import type { SessionContext } from "@/lib/auth/session";
 import { hasModuleAccess } from "@/lib/auth/module-access";
+import { CARD_KEYS, type CardBlock } from "@/lib/cards/sections";
+import { loadTablePrefs, loadTableSettings } from "@/lib/grid/prefs";
 import { isAssetType } from "@/lib/equipment/assignments";
 import { listAssignableAssets } from "@/lib/equipment/queries";
 import type { AssetType } from "@/types/database";
@@ -50,11 +53,12 @@ const day = (v: string | null) => dash(v ? formatDate(v) : null);
  * The panel's sections, in order. Each is its own entry, so a later section
  * (Task 4: the current truck and trailer) is one more entry here.
  */
-function driverSections(d: DriverListRow, c: DetailCtx, equipment: EquipmentRights): { key: string; node: ReactNode }[] {
+function driverSections(d: DriverListRow, c: DetailCtx, equipment: EquipmentRights): CardBlock[] {
   const home = [d.home_city, d.home_state].filter(Boolean).join(", ");
   return [
     {
       key: "contact",
+      title: "Contact",
       node: (
         <DetailSection title="Contact">
           <KeyValues
@@ -69,6 +73,7 @@ function driverSections(d: DriverListRow, c: DetailCtx, equipment: EquipmentRigh
     },
     {
       key: "license",
+      title: "License and medical",
       node: (
         <DetailSection title="License and medical">
           <KeyValues
@@ -84,15 +89,18 @@ function driverSections(d: DriverListRow, c: DetailCtx, equipment: EquipmentRigh
     {
       // Safety (Phase 7): the driver's Safety papers and their dialog.
       key: "safety-papers",
+      title: "Safety papers",
       node: <SafetyPapers owner={{ type: "driver", id: d.id, name: driverName(d) }} c={c} archived={d.archived_at !== null} />,
     },
     {
       // 0048: files of the Files section linked to the driver.
       key: "company-files",
+      title: "Company files",
       node: <RecordFiles session={equipment.session} link={{ type: "driver", id: d.id }} />,
     },
     {
       key: "employment",
+      title: "Employment",
       node: (
         <DetailSection title="Employment">
           <KeyValues
@@ -112,11 +120,13 @@ function driverSections(d: DriverListRow, c: DetailCtx, equipment: EquipmentRigh
     {
       // Payroll (Phase 10): the driver's pay terms, waiting amounts, escrow balance and latest settlements, and their dialogs.
       key: "pay",
+      title: "Pay",
       node: <DriverPay driver={{ id: d.id, name: driverName(d) }} c={c} archived={d.archived_at !== null} />,
     },
     {
       // Task 4: the current truck and trailer, and the closed assignments.
       key: "equipment",
+      title: "Equipment",
       node: (
         <DriverEquipmentSections
           organizationId={c.organizationId}
@@ -129,6 +139,7 @@ function driverSections(d: DriverListRow, c: DetailCtx, equipment: EquipmentRigh
     },
     {
       key: "notes",
+      title: "Notes",
       node: d.notes ? (
         <DetailSection title="Notes">
           <p className="m-0 whitespace-pre-wrap break-words text-text2">{d.notes}</p>
@@ -137,6 +148,7 @@ function driverSections(d: DriverListRow, c: DetailCtx, equipment: EquipmentRigh
     },
     {
       key: "changes",
+      title: "Changes",
       node: <AuditFeed organizationId={c.organizationId} entityType={DRIVERS_TABLE.entityType} entityId={d.id} tz={c.displayTz} fields={DRIVER_FIELDS} />,
     },
   ];
@@ -172,7 +184,7 @@ async function assignDialog(d: DriverListRow, c: DetailCtx, equipment: Equipment
 
 /** The driver's DetailPanel for `?id=`: Contact, License and medical, Employment, Equipment, Equipment history, Notes, Changes. */
 export async function renderDriverDetail(id: string, c: DetailCtx): Promise<ReactNode> {
-  const d = await loadDriver(id, c.organizationId);
+  const [d, prefs, settings] = await Promise.all([loadDriver(id, c.organizationId), loadTablePrefs(CARD_KEYS.driver), loadTableSettings(CARD_KEYS.driver)]);
   if (!d) return null;
   const archived = d.archived_at !== null;
   const equipment = await equipmentRights(d);
@@ -202,9 +214,7 @@ export async function renderDriverDetail(id: string, c: DetailCtx): Promise<Reac
         }
       >
         <p className="m-0 text-text2">{[d.driver_number, driverTypeText(d.driver_type)].join(" · ")}</p>
-        {driverSections(d, c, equipment).map((s) => (
-          <Fragment key={s.key}>{s.node}</Fragment>
-        ))}
+        <CardSections cardKey={CARD_KEYS.driver} blocks={driverSections(d, c, equipment)} prefs={prefs} collapsed={settings.collapsed} />
       </DetailPanel>
       {dialog}
     </>

@@ -1782,6 +1782,39 @@ export type FleetBoardRow = {
   board_hidden_by_hand: boolean;
   /** 0045: the room's board order; null until the first move. */
   board_position: number | null;
+  /** 0053: the truck's live tags' ids, by name. */
+  tag_ids: string[];
+  /** 0053: the truck's live tags, by name. */
+  tags: FleetBoardTag[];
+};
+
+// ── Fleet tags (migration 0053) ──
+/** A tag's palette colour (truck_tags.color); src/lib/fleet/tags.ts maps each to a colour token. */
+export type TruckTagColor = "blue" | "teal" | "green" | "yellow" | "orange" | "red" | "pink" | "violet" | "gray";
+
+/** A tag as fleet_board.tags carries it. */
+export type FleetBoardTag = { id: string; name: string; color: TruckTagColor };
+
+/** A row of truck_tags (0053): the room's own tag. A live name is unique in the room whatever its case. */
+export type TruckTag = {
+  id: string;
+  organization_id: string;
+  name: string;
+  color: TruckTagColor;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** A row of truck_tag_links (0053): a tag on a truck; a removed tag is an archived link. */
+export type TruckTagLink = {
+  id: string;
+  organization_id: string;
+  truck_id: string;
+  tag_id: string;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
 };
 
 /** A row of fleet_board_layout (0045): the room's hand choice and order of one truck on the board. */

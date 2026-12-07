@@ -25,6 +25,7 @@ interface Query extends PromiseLike<{ data: unknown[] | null; error: PgError | n
   is(column: string, value: null): Query;
   not(column: string, op: string, value: null): Query;
   in(column: string, values: string[]): Query;
+  overlaps(column: string, values: string[]): Query;
   gte(column: string, value: string): Query;
   lt(column: string, value: string): Query;
   or(filters: string): Query;
@@ -44,11 +45,12 @@ async function roomSelect(organizationId: string): Promise<RoomSelect> {
   return (source, columns, opts) => (supabase.from(source).select(columns, opts) as unknown as Query).eq("organization_id", organizationId);
 }
 
-function narrow(q: Query, p: Pick<ListPlan, "archived" | "eq" | "isNull"> & Partial<Pick<ListPlan, "in" | "or" | "anyOf" | "range">>): Query {
+function narrow(q: Query, p: Pick<ListPlan, "archived" | "eq" | "isNull"> & Partial<Pick<ListPlan, "in" | "overlaps" | "or" | "anyOf" | "range">>): Query {
   let r = p.archived ? q.not("archived_at", "is", null) : q.is("archived_at", null);
   for (const [c, v] of p.eq) r = r.eq(c, v);
   for (const c of p.isNull) r = r.is(c, null);
   for (const [c, v] of p.in ?? []) r = r.in(c, v);
+  for (const [c, v] of p.overlaps ?? []) r = r.overlaps(c, v);
   for (const [c, { gte, lt }] of p.range ?? []) {
     if (gte !== undefined) r = r.gte(c, gte);
     if (lt !== undefined) r = r.lt(c, lt);

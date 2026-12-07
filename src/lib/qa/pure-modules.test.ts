@@ -20,6 +20,8 @@ const EXTRA_PURE = [
   "src/lib/masterdata/pg-errors.ts",
   "src/lib/masterdata/diff.ts",
   "src/lib/masterdata/types.ts",
+  // Card sections per person: the client CardSections imports it.
+  "src/lib/cards/sections.ts",
   // Phase 3 Task 5: the seed (tsx) runs the sync with its own service client.
   "src/lib/telematics/sync-core.ts",
   "src/lib/telematics/secret-store.ts",
@@ -91,6 +93,8 @@ const EXTRA_PURE = [
   "src/lib/trips/plan.ts",
   "src/lib/trips/types.ts",
   "src/lib/trips/view.ts",
+  // The grid's column layout (0053): its client header and columns menu import it; prefs.ts is server only.
+  "src/lib/grid/layout.ts",
 ];
 /** Files of src/lib/loads that are server-only by design. */
 const LOADS_SERVER_ONLY = new Set(["queries.ts", "totals.ts", "route-server.ts", "rate-con-context.ts", "comment-queries.ts"]);
@@ -171,6 +175,68 @@ function pureModules(dir = "src/lib", out: string[] = []): string[] {
   return out;
 }
 
+/** The directive prologue of a module ("use client", "use server"), comments allowed before it. */
+function prologue(file: string, text: string): Set<string> {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const out = new Set<string>();
+  for (const st of sf.statements) {
+    if (!ts.isExpressionStatement(st) || !ts.isStringLiteral(st.expression)) break;
+    out.add(st.expression.text);
+  }
+  return out;
+}
+
+// Rule 3: a "use client" module goes into the browser bundle with everything its value
+// imports reach, so none of that may be server-only (next build fails on it). A "use server"
+// module is only a reference there and is not followed; type-only imports are erased.
+function clientViolations(files: string[], read: Read): string[] {
+  const out: string[] = [];
+  const parent = new Map<string, string | null>();
+  const queue: string[] = [];
+  for (const f of files) {
+    const text = read(f);
+    if (text !== null && prologue(f, text).has("use client")) {
+      parent.set(f, null);
+      queue.push(f);
+    }
+  }
+  const chain = (f: string): string => {
+    const path: string[] = [];
+    for (let c: string | null = f; c !== null; c = parent.get(c) ?? null) path.unshift(c);
+    return path.join(" → ");
+  };
+  while (queue.length > 0) {
+    const file = queue.shift()!;
+    for (const e of imports(file, read(file)!)) {
+      if (e.typeOnly) continue;
+      if (SERVER_PACKAGES.has(e.spec)) {
+        out.push(`${chain(file)} → ${e.spec}`);
+        continue;
+      }
+      const r = resolve(e.spec, file, read);
+      if (r === null || parent.has(r)) continue;
+      const text = read(r)!;
+      if (prologue(r, text).has("use server")) continue;
+      if (isServerOnly(text)) {
+        out.push(`${chain(file)} → ${r}`);
+        continue;
+      }
+      parent.set(r, file);
+      queue.push(r);
+    }
+  }
+  return [...new Set(out)];
+}
+
+function sourceFiles(dir = "src", out: string[] = []): string[] {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, e.name).split("\\").join("/");
+    if (e.isDirectory()) sourceFiles(full, out);
+    else if (/\.tsx?$/.test(e.name) && !/\.(test|spec)\.tsx?$/.test(e.name) && !e.name.endsWith(".d.ts")) out.push(full);
+  }
+  return out;
+}
+
 const disk: Read = (p) => (existsSync(p) ? readFileSync(p, "utf8") : null);
 
 describe("the scanner itself (non-vacuity)", () => {
@@ -209,5 +275,34 @@ describe("pure modules", () => {
     expect(entries).not.toContain("src/lib/loads/queries.ts");
     const bad = entries.flatMap((f) => purityViolations(f, disk));
     expect(bad, "Move the type into a pure file (e.g. src/lib/masterdata/types.ts).").toEqual([]);
+  });
+});
+
+describe("client components: the scanner itself (non-vacuity)", () => {
+  const files: Record<string, string> = {
+    "src/c/widget.tsx": '"use client";\nimport { w } from "@/lib/y/helper";\nexport const W = w;\n',
+    "src/lib/y/helper.ts": 'import { LIMIT } from "./server";\nexport const w = LIMIT;\n',
+    "src/lib/y/server.ts": 'import "server-only";\nexport const LIMIT = 1;\n',
+    "src/c/form.tsx": '// a comment first\n"use client";\nimport { save } from "@/lib/y/actions";\nimport type { T } from "@/lib/y/types-server";\nexport const F = (t: T) => save(t);\n',
+    "src/lib/y/actions.ts": '"use server";\nimport { LIMIT } from "./server";\nexport async function save(n: number) { return LIMIT + n; }\n',
+    "src/lib/y/types-server.ts": 'import "server-only";\nexport type T = number;\n',
+    "src/c/page.tsx": 'import { LIMIT } from "@/lib/y/server";\nexport const P = LIMIT;\n',
+    "src/c/cookie.tsx": '"use client";\nimport { cookies } from "next/headers";\nexport const C = cookies;\n',
+  };
+  const read: Read = (p) => files[p] ?? null;
+
+  it("flags a server-only module reached through a pure one, and next/headers; skips actions, type imports and server components", () => {
+    expect(clientViolations(Object.keys(files), read).sort()).toEqual([
+      "src/c/cookie.tsx → next/headers",
+      "src/c/widget.tsx → src/lib/y/helper.ts → src/lib/y/server.ts",
+    ]);
+  });
+});
+
+describe("client components", () => {
+  it('no "use client" module reaches a server-only one', () => {
+    const files = sourceFiles();
+    expect(files).toEqual(expect.arrayContaining(["src/components/grid/layout-header.tsx", "src/lib/grid/prefs.ts"]));
+    expect(clientViolations(files, disk), "A client component bundles what it imports: move the shared part into a pure file.").toEqual([]);
   });
 });

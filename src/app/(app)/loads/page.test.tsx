@@ -18,7 +18,7 @@ vi.mock("@/lib/loads/queries", () => ({
   getPickerStock: vi.fn(async () => ({ customers: true, places: true })),
 }));
 vi.mock("@/lib/masterdata/run-list", () => ({ runList: vi.fn(async () => ({ rows: [], total: 0, page: 1 })), tabCounts: vi.fn(async () => ({})) }));
-vi.mock("@/lib/grid/prefs", async (orig) => ({ ...(await orig<typeof import("@/lib/grid/prefs")>()), loadTablePrefs: vi.fn(async () => null), loadTableSettings: vi.fn(async () => ({ pageSize: 50, showTrailers: true })) }));
+vi.mock("@/lib/grid/prefs", async (orig) => ({ ...(await orig<typeof import("@/lib/grid/prefs")>()), loadTablePrefs: vi.fn(async () => null), loadTableSettings: vi.fn(async () => ({ pageSize: 50 })) }));
 vi.mock("@/lib/loads/totals", () => ({ loadListTotals: vi.fn() }));
 // Dispatchers Task 6: the "Change dispatcher" picker's options (not what this test is about).
 vi.mock("@/lib/dispatchers/queries", () => ({ listDispatcherOptions: vi.fn(async () => []) }));

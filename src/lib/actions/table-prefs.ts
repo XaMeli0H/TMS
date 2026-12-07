@@ -2,7 +2,7 @@
 
 import { ActionError } from "@/lib/actions/action-error";
 import { requireSession } from "@/lib/auth/guards";
-import { isTableKey, parseColumnPrefs, parseTableSettings, type TableSettings } from "@/lib/grid/prefs";
+import { isTableKey, parseCollapsed, parseColumnPrefs, parseTableSettings, type TableSettings } from "@/lib/grid/prefs";
 import { parsePageSize } from "@/lib/grid/query";
 import type { ColumnPrefs } from "@/lib/grid/types";
 import { createClient } from "@/lib/supabase/server";
@@ -39,7 +39,7 @@ export async function saveTablePrefs(tableKey: string, prefs: ColumnPrefs): Prom
 }
 
 /**
- * Saves the caller's page size or loose-trailers toggle for one table in the
+ * Saves the caller's page size and collapsed card sections for one table in the
  * active room (spec 2026-12-01, B3), merged into the row's stored settings. A
  * personal preference: requireSession, no audit. Without a row it inserts one
  * with no column prefs (`columns: []`, read as "no prefs").
@@ -48,7 +48,8 @@ export async function saveTableSettings(tableKey: string, patch: Partial<TableSe
   const s = await requireSession();
   if (!isTableKey(tableKey) || typeof patch !== "object" || patch === null) throw new ActionError("invalid_input");
   if (patch.pageSize !== undefined && parsePageSize(patch.pageSize) !== patch.pageSize) throw new ActionError("invalid_input");
-  if (patch.showTrailers !== undefined && typeof patch.showTrailers !== "boolean") throw new ActionError("invalid_input");
+  const collapsed = patch.collapsed === undefined ? undefined : parseCollapsed(patch.collapsed);
+  if (collapsed === null) throw new ActionError("invalid_input");
   if (!s.organization) return { ok: true };
 
   const supabase = await createClient();
@@ -59,7 +60,7 @@ export async function saveTableSettings(tableKey: string, patch: Partial<TableSe
       console.error("[grid] settings read failed:", cur.error.message);
       return { ok: false };
     }
-    const next = { ...parseTableSettings(cur.data?.settings), ...(patch.pageSize !== undefined ? { pageSize: patch.pageSize } : {}), ...(patch.showTrailers !== undefined ? { showTrailers: patch.showTrailers } : {}) };
+    const next = { ...parseTableSettings(cur.data?.settings), ...(patch.pageSize !== undefined ? { pageSize: patch.pageSize } : {}), ...(collapsed !== undefined ? { collapsed } : {}) };
     if (cur.data) {
       const upd = await supabase.from("user_table_prefs").update({ settings: next }).match(where).select("id");
       if (upd.error) {

@@ -1,7 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import type { DetailCtx } from "@/components/masterdata/master-list-page";
 
 vi.mock("server-only", () => ({}));
+const prefsMock = vi.hoisted(() => ({ prefs: null as null | { order: string[]; hidden: string[]; widths: Record<string, number> } }));
+vi.mock("@/lib/grid/prefs", () => ({ loadTablePrefs: async () => prefsMock.prefs, loadTableSettings: async () => ({ pageSize: 50, collapsed: [] }) }));
+vi.mock("@/lib/actions/table-prefs", () => ({ saveTablePrefs: vi.fn(), saveTableSettings: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("@/lib/actions/trucks", () => ({ setTruckArchived: vi.fn() }));
 vi.mock("@/lib/auth/guards", () => ({ requireModule: vi.fn(async () => ({})) }));
 vi.mock("@/lib/auth/module-access", () => ({ hasModuleAccess: () => false }));
@@ -10,7 +14,7 @@ vi.mock("@/components/files/files-section", () => ({ FilesSection: () => null })
 vi.mock("@/components/company-files/record-files", () => ({ RecordFiles: () => null }));
 vi.mock("@/components/masterdata/audit-feed", () => ({ AuditFeed: () => null }));
 vi.mock("@/components/masterdata/archive-control", () => ({ ArchiveControl: () => null }));
-vi.mock("@/components/equipment/equipment-section", () => ({ UnitDriverSections: () => null }));
+vi.mock("@/components/equipment/equipment-section", () => ({ UnitDriverSections: () => <h3>Drivers</h3> }));
 vi.mock("@/components/maintenance/unit-maintenance", () => ({ UnitMaintenance: () => null }));
 vi.mock("@/components/accounting/truck-expenses", () => ({ TruckExpenses: () => null }));
 vi.mock("@/components/safety/compliance-section", () => ({ SafetyPapers: () => null }));
@@ -44,6 +48,21 @@ describe("truck card: Safety notes", () => {
       expect(container.querySelector("[data-truck-safety-notes]")).toBeNull();
       expect(screen.queryByRole("heading", { name: "Notes" })).toBeNull();
       unmount();
+    }
+  });
+});
+
+describe("truck card: sections per person", () => {
+  it("follows the saved order and leaves a hidden section out", async () => {
+    prefsMock.prefs = { order: ["drivers", "details"], hidden: ["notes"], widths: {} };
+    try {
+      row = truck({ notes: "Some note" });
+      const { container } = render(<>{await renderTruckDetail("t1", c)}</>);
+      const titles = within(container).getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
+      expect(titles.slice(0, 2)).toEqual(["Drivers", "Details"]);
+      expect(titles).not.toContain("Notes");
+    } finally {
+      prefsMock.prefs = null;
     }
   });
 });

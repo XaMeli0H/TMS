@@ -3,11 +3,11 @@
 // truck's tasks and the phone number's look. Pure, shared by the pages and the CSV exports.
 import type { FilterDef, GridState } from "@/lib/grid/types";
 import type { ListSpec } from "@/lib/masterdata/list";
-import type { FleetBoardRow, FleetPaperKind, FleetUnattachedTrailerRow } from "@/types/database";
+import type { FleetBoardRow, FleetPaperKind } from "@/types/database";
 
 /** The views are read by their columns: the list plan names them, never `*`. */
 const BOARD_COLUMNS =
-  "id, organization_id, unit_number, plate_number, plate_state, status, ownership, ownership_label, vendor, notes, safety_notes, archived_at, has_driver, is_owner_operator, driver_id, driver_name, driver_phone, driver_type, trailer_id, trailer_unit, trailer_plate, trailer_equipment_type, trailer_type_label, trailer_ownership, trailer_ownership_label, open_repairs, papers_due, board_hidden, board_hidden_by_hand, board_position";
+  "id, organization_id, unit_number, plate_number, plate_state, status, ownership, ownership_label, vendor, notes, safety_notes, archived_at, has_driver, is_owner_operator, driver_id, driver_name, driver_phone, driver_type, trailer_id, trailer_unit, trailer_plate, trailer_equipment_type, trailer_type_label, trailer_ownership, trailer_ownership_label, open_repairs, papers_due, board_hidden, board_hidden_by_hand, board_position, tag_ids, tags";
 
 /**
  * One row per live truck. The tabs are equalities on two columns the view computes:
@@ -33,7 +33,7 @@ export const FLEET_BOARD_LIST: ListSpec = {
   sort: { order: "board_position", truck: "unit_number", status: "status", ownership: "ownership", owner: "vendor", driver: "driver_name", trailer: "trailer_unit" },
   nullsLast: { order: { thenBy: "unit_number" } },
   defaultSort: { key: "order", dir: "asc" },
-  filters: {},
+  filters: { tag: { column: "tag_ids", overlaps: true } },
 };
 
 /** The board's own order (the room's positions, then unit): no column sort is asked for. */
@@ -53,10 +53,7 @@ export function showsOrderControls(state: GridState): boolean {
   return isBoardOrder(state) && (state.tab === null || state.tab === "all") && state.q.trim() === "" && !hasFilters(state);
 }
 
-/** Rows of the "Trailers not on a truck" block; a longer list says how many more there are. */
-export const TRAILERS_BLOCK_CAP = 200;
-
-/** Live trailers not on a truck (no open assignment, or held by a driver without a truck), under the board. */
+/** Live trailers not on a truck (no open assignment, or held by a driver without a truck): the Fleet trailers tab. */
 export const FLEET_TRAILERS_LIST: ListSpec = {
   source: "fleet_unattached_trailers",
   select: "id, organization_id, unit_number, status, plate_number, plate_state, equipment_type, type_label, ownership, ownership_label, driver_id, driver_name, archived_at, home_place_id, home_yard_name",
@@ -122,27 +119,4 @@ export function historyListFor(rights: FleetRights): ListSpec {
 /** The Unit filter of the history: the trailer choice only for a session that may see trailers. */
 export function historyFiltersFor(rights: FleetRights): FilterDef[] {
   return rights.trailers ? FLEET_HISTORY_FILTERS : [];
-}
-
-const NO_YARD = "No home yard";
-
-/**
- * The loose trailers grouped by home yard: yards by name, "No home yard" last, rows in input order.
- * A row with a yard id but no readable name (no Places view) joins "No home yard".
- */
-export function trailerYardGroups(rows: readonly FleetUnattachedTrailerRow[]): { key: string; label: string; rows: FleetUnattachedTrailerRow[] }[] {
-  const yards = new Map<string, { key: string; label: string; rows: FleetUnattachedTrailerRow[] }>();
-  const none: FleetUnattachedTrailerRow[] = [];
-  for (const row of rows) {
-    if (!row.home_place_id || !row.home_yard_name) {
-      none.push(row);
-      continue;
-    }
-    const group = yards.get(row.home_place_id) ?? { key: row.home_place_id, label: row.home_yard_name, rows: [] };
-    group.rows.push(row);
-    yards.set(row.home_place_id, group);
-  }
-  const groups = [...yards.values()].sort((a, b) => a.label.localeCompare(b.label, "en-US"));
-  if (none.length > 0) groups.push({ key: "none", label: NO_YARD, rows: none });
-  return groups;
 }

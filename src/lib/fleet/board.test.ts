@@ -1,7 +1,6 @@
 import { gridSchemaFor, planList } from "@/lib/masterdata/list";
 import { parseGridState } from "@/lib/grid/url-state";
-import { FLEET_BOARD_LIST, isBoardOrder, showsOrderControls, FLEET_HISTORY_FILTERS, FLEET_HISTORY_LIST, historyFiltersFor, historyListFor, tasksText, TRAILERS_BLOCK_CAP, trailerYardGroups } from "./board";
-import type { FleetUnattachedTrailerRow } from "@/types/database";
+import { FLEET_BOARD_LIST, isBoardOrder, showsOrderControls, FLEET_HISTORY_FILTERS, FLEET_HISTORY_LIST, historyFiltersFor, historyListFor, tasksText } from "./board";
 
 const boardPlan = (q: Record<string, string> = {}) => planList(FLEET_BOARD_LIST, parseGridState(q, gridSchemaFor(FLEET_BOARD_LIST, [])));
 
@@ -85,12 +84,6 @@ describe("FLEET_HISTORY_LIST", () => {
   });
 });
 
-describe("the trailers block", () => {
-  it("is capped at 200 rows", () => {
-    expect(TRAILERS_BLOCK_CAP).toBe(200);
-  });
-});
-
 describe("history for a session without trailers view", () => {
   it("reads truck periods only and offers no Unit filter", () => {
     const rights = { drivers: true, trailers: false };
@@ -100,48 +93,5 @@ describe("history for a session without trailers view", () => {
     expect(historyFiltersFor(rights)).toEqual([]);
     expect(planList(FLEET_HISTORY_LIST, parseGridState({}, gridSchemaFor(FLEET_HISTORY_LIST, FLEET_HISTORY_FILTERS))).eq).toEqual([]);
     expect(historyListFor({ drivers: true, trailers: true })).toBe(FLEET_HISTORY_LIST);
-  });
-});
-
-const trailer = (unit: string, placeId: string | null, yard: string | null): FleetUnattachedTrailerRow => ({
-  id: `id-${unit}`,
-  organization_id: "o1",
-  unit_number: unit,
-  status: "active",
-  plate_number: null,
-  plate_state: null,
-  equipment_type: "dry_van",
-  type_label: null,
-  ownership: "owned",
-  ownership_label: null,
-  driver_id: null,
-  driver_name: null,
-  archived_at: null,
-  home_place_id: placeId,
-  home_yard_name: yard,
-});
-
-describe("trailerYardGroups", () => {
-  it("groups by yard, ordered by name, with loose trailers last and unit order kept", () => {
-    const groups = trailerYardGroups([
-      trailer("T-1", null, null),
-      trailer("T-2", "pb", "Yard B"),
-      trailer("T-3", "pa", "Yard A"),
-      trailer("T-4", "pb", "Yard B"),
-      trailer("T-5", null, null),
-    ]);
-    expect(groups.map((g) => [g.key, g.label, g.rows.map((r) => r.unit_number)])).toEqual([
-      ["pa", "Yard A", ["T-3"]],
-      ["pb", "Yard B", ["T-2", "T-4"]],
-      ["none", "No home yard", ["T-1", "T-5"]],
-    ]);
-  });
-  it("puts an unreadable yard (id without a name) into No home yard", () => {
-    const groups = trailerYardGroups([trailer("T-1", "px", null), trailer("T-2", null, null)]);
-    expect(groups.map((g) => g.key)).toEqual(["none"]);
-    expect(groups[0].rows).toHaveLength(2);
-  });
-  it("is empty for no rows", () => {
-    expect(trailerYardGroups([])).toEqual([]);
   });
 });

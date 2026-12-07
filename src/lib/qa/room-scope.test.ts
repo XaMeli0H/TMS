@@ -155,6 +155,9 @@ const ROOM_TABLES = new Set<string>([
   // ── Status, board and lists (0045) ──
   "fleet_board_layout",
   "fleet_list_entries",
+  // ── Fleet tags (0053) ──
+  "truck_tags",
+  "truck_tag_links",
   // ── Fleet board (0040) ──
   "fleet_board",
   "fleet_unattached_trailers",

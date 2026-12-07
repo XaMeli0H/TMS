@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { defineConfig, devices } from "@playwright/test";
 import { ARMED_DIR, BLOCK_PRELOAD, BLOCKED_LOG } from "./e2e/support/blocked";
 
@@ -40,7 +42,13 @@ const stackEnv = Object.fromEntries(
 // counts the refusals in BLOCKED_LOG (e2e/support/block-external.mjs). It
 // applies to the build and the server alike; a test that makes the app try a
 // provider asserts the refusal was counted, so removing the block fails it.
-const nodeOptions = [process.env.NODE_OPTIONS, `--import=${BLOCK_PRELOAD}`].filter(Boolean).join(" ");
+// A second preload copies the server's stderr to SERVER_LOG
+// (e2e/support/server-log.mjs): a page that fails on the server shows only
+// "Something went wrong" in the browser, and the server's error line is what
+// says why.
+const SERVER_LOG = resolve(__dirname, "test-results", "server.log");
+const SERVER_LOG_PRELOAD = pathToFileURL(resolve(__dirname, "e2e", "support", "server-log.mjs")).href;
+const nodeOptions = [process.env.NODE_OPTIONS, `--import=${BLOCK_PRELOAD}`, `--import=${SERVER_LOG_PRELOAD}`].filter(Boolean).join(" ");
 
 // The block proves itself before any test runs (e2e/support/global-setup.ts):
 // the preload writes a marker named after this nonce, which is made fresh for
@@ -82,6 +90,7 @@ export default defineConfig({
       NEXT_PUBLIC_SITE_URL: baseURL,
       NODE_OPTIONS: nodeOptions,
       E2E_BLOCKED_LOG: BLOCKED_LOG,
+      E2E_SERVER_LOG: SERVER_LOG,
       E2E_RUN_NONCE: process.env.E2E_RUN_NONCE!,
       E2E_ARMED_DIR: ARMED_DIR,
       NEXT_TELEMETRY_DISABLED: "1",

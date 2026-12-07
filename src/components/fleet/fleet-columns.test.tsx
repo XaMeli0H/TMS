@@ -2,6 +2,10 @@ import { render } from "@testing-library/react";
 import type { FleetBoardRow } from "@/types/database";
 import { fleetColumns, historyColumns } from "./fleet-columns";
 
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+vi.mock("@/components/shell/room-scope", () => ({ useRoomId: () => "room-1" }));
+vi.mock("@/lib/actions/fleet-tags", () => ({ setTruckTags: vi.fn(), createTruckTag: vi.fn() }));
+
 const row: FleetBoardRow = {
   id: "t1",
   organization_id: "o1",
@@ -33,15 +37,17 @@ const row: FleetBoardRow = {
   board_hidden: false,
   board_hidden_by_hand: false,
   board_position: null,
+  tag_ids: [],
+  tags: [],
 };
 
 const keys = (r: { drivers: boolean; trailers: boolean }) => fleetColumns(r).map((c) => c.key);
 
 describe("fleetColumns", () => {
   it("offers driver columns only with drivers view and trailer columns only with trailers view", () => {
-    expect(keys({ drivers: true, trailers: true })).toEqual(["truck", "status", "ownership", "owner", "driver", "phone", "driver_type", "trailer", "trailer_ownership", "trailer_plate", "tasks", "notes", "safety_notes"]);
-    expect(keys({ drivers: false, trailers: true })).toEqual(["truck", "status", "ownership", "owner", "trailer", "trailer_ownership", "trailer_plate", "tasks", "notes", "safety_notes"]);
-    expect(keys({ drivers: true, trailers: false })).toEqual(["truck", "status", "ownership", "owner", "driver", "phone", "driver_type", "tasks", "notes", "safety_notes"]);
+    expect(keys({ drivers: true, trailers: true })).toEqual(["truck", "tags", "status", "ownership", "owner", "driver", "phone", "driver_type", "trailer", "trailer_ownership", "trailer_plate", "tasks", "notes", "safety_notes"]);
+    expect(keys({ drivers: false, trailers: true })).toEqual(["truck", "tags", "status", "ownership", "owner", "trailer", "trailer_ownership", "trailer_plate", "tasks", "notes", "safety_notes"]);
+    expect(keys({ drivers: true, trailers: false })).toEqual(["truck", "tags", "status", "ownership", "owner", "driver", "phone", "driver_type", "tasks", "notes", "safety_notes"]);
   });
   it("adds the board controls as the first column only in edit mode", () => {
     const r = { drivers: false, trailers: false };
@@ -49,6 +55,25 @@ describe("fleetColumns", () => {
     expect(fleetColumns(r, { edit: true, boardOrder: true })[0].key).toBe("board_edit");
     // A button inside the row link would follow the link and drop the save (e2e fleet.spec.ts:73).
     expect(fleetColumns(r, { edit: true, boardOrder: true })[0].link).toBe(false);
+  });
+  it("offers a hideable Tags column after Truck that shows the chips, and exports the names", () => {
+    const cols = fleetColumns({ drivers: false, trailers: false });
+    const tags = cols.find((c) => c.key === "tags")!;
+    expect(cols.indexOf(tags)).toBe(1);
+    expect(tags.hideable).not.toBe(false);
+    const withTags = { ...row, tag_ids: ["g1", "g2"], tags: [{ id: "g1", name: "Reefer", color: "blue" as const }, { id: "g2", name: "Local", color: "red" as const }] };
+    expect(render(<>{tags.cell(withTags)}</>).container.textContent).toBe("ReeferLocal");
+    expect(tags.csv!(withTags)).toBe("Reefer, Local");
+    expect(render(<>{tags.cell(row)}</>).container.textContent).toBe("");
+  });
+  it("adds a tag picker button to the Tags cell only in edit mode", () => {
+    const all = [{ id: "g1", name: "Reefer", color: "blue" as const }];
+    const r = { drivers: false, trailers: false };
+    const plain = fleetColumns(r, { tags: all }).find((c) => c.key === "tags")!;
+    expect(render(<>{plain.cell(row)}</>).container.querySelector("button")).toBeNull();
+    const edit = fleetColumns(r, { edit: true, tags: all }).find((c) => c.key === "tags")!;
+    expect(edit.link).toBe(false);
+    expect(render(<>{edit.cell(row)}</>).container.querySelector("button")).not.toBeNull();
   });
   it("links the driver, the phone and the trailer", () => {
     const cols = fleetColumns({ drivers: true, trailers: true });

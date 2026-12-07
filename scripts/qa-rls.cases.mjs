@@ -147,6 +147,11 @@ export const CASES = [
   { table: "fleet_board_layout", module: null, custom: boardLayoutCase },
   { table: "fleet_list_entries", module: null, custom: fleetListEntriesCase },
   // ── end Status, board and lists ──
+  // ── Fleet tags (0053): tags, links, the board's tags and the locked placement. Removes its own rows in its `finally`.
+  { table: "truck_tags", module: null, custom: truckTagsCase },
+  // truck_tag_links is checked inside truckTagsCase (one set of fixtures).
+  { table: "truck_tag_links", module: null, custom: async () => {} },
+  // ── end Fleet tags ──
   // ── Phase 1 Task 1: trucks ──
   { table: "trucks", module: "trucks", insertRow: truckRow, patch: { notes: "qa" } },
   { table: "trucks", module: "trucks", custom: trucksUnitNumberCase },
@@ -8133,6 +8138,106 @@ async function boardLayoutCase(ctx) {
     await svc.from("user_table_prefs").delete().like("table_key", "qa-0045%");
     if (made.length) await svc.from(T).delete().in("truck_id", made);
     await svc.from(T).delete().eq("organization_id", A);
+    if (made.length) await svc.from("trucks").delete().in("id", made);
+  }
+}
+
+// Fleet tags (0053): truck_tags and truck_tag_links are read by trucks viewers and written by
+// trucks editors of their room, never deleted; fleet_board carries the live tags; place_fleet_board_unit
+// takes the room's board lock, so two people dropping trucks at once land in turn.
+async function truckTagsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, count, none } = ctx.expect;
+  const made = [];
+  const must = (r, what) => loadMust(r, what);
+  const board = async (db) =>
+    must(await db.from("fleet_board").select("id, board_position, board_hidden").eq("organization_id", A).eq("board_hidden", false).order("board_position", { ascending: true, nullsFirst: false }).order("unit_number").order("id"), "board");
+  try {
+    for (const n of ["A", "B", "C", "D", "E"]) made.push(must(await svc.from("trucks").insert({ organization_id: A, unit_number: `QA0053${n}` }).select("id").single(), "truck").id);
+    const hiddenTruck = must(await svc.from("trucks").insert({ organization_id: A, unit_number: "QA0053H", status: "inactive" }).select("id").single(), "inactive truck").id;
+    const b1 = must(await svc.from("trucks").insert({ organization_id: B, unit_number: "QA0053B" }).select("id").single(), "truck B").id;
+    made.push(hiddenTruck, b1);
+    const [t1, t2, t3, t4] = made;
+    let tagA;
+
+    await check("truck_tags: an owner creates a tag; a live name is unique whatever its case; an archived one frees it", async () => {
+      tagA = must(await u.ownerA.db.from("truck_tags").insert({ organization_id: A, name: "QA team", color: "blue" }).select("id").single(), "tag").id;
+      denied(await u.ownerA.db.from("truck_tags").insert({ organization_id: A, name: "qa TEAM", color: "red" }), ["23505"]);
+      const old = must(await u.ownerA.db.from("truck_tags").insert({ organization_id: A, name: "QA old", color: "gray" }).select("id").single(), "old tag").id;
+      count(await u.ownerA.db.from("truck_tags").update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", old), 1);
+      must(await u.ownerA.db.from("truck_tags").insert({ organization_id: A, name: "QA OLD", color: "violet" }).select("id").single(), "name again");
+    });
+    await check("truck_tags: a colour off the palette, a 25-character name or a padded name is refused (23514)", async () => {
+      denied(await u.ownerA.db.from("truck_tags").insert({ organization_id: A, name: "QA bad", color: "#ff0000" }), ["23514"]);
+      denied(await u.ownerA.db.from("truck_tags").insert({ organization_id: A, name: "Q".repeat(25), color: "blue" }), ["23514"]);
+      denied(await u.ownerA.db.from("truck_tags").insert({ organization_id: A, name: " QA pad", color: "blue" }), ["23514"]);
+    });
+    await check("truck_tags: a trucks viewer reads and cannot write; room B's owner, a loads-only member and anon read none and write none; nobody deletes", async () => {
+      await setMemberAAccess(ctx, { trucks: "view" });
+      rows(await u.memberA.db.from("truck_tags").select("id").eq("organization_id", A).eq("id", tagA), 1);
+      denied(await u.memberA.db.from("truck_tags").insert({ organization_id: A, name: "QA viewer", color: "blue" }));
+      count(await u.memberA.db.from("truck_tags").update({ name: "QA renamed" }, { count: "exact" }).eq("id", tagA), 0);
+      denied(await u.memberA.db.from("truck_tag_links").insert({ organization_id: A, truck_id: t1, tag_id: tagA }));
+      await setMemberAAccess(ctx, { loads: "edit" });
+      rows(await u.memberA.db.from("truck_tags").select("id").eq("organization_id", A), 0);
+      rows(await u.ownerB.db.from("truck_tags").select("id").eq("organization_id", A), 0);
+      rows(await u.ownerB.db.from("truck_tag_links").select("id").eq("organization_id", A), 0);
+      denied(await u.ownerB.db.from("truck_tags").insert({ organization_id: A, name: "QA intruder", color: "blue" }));
+      none(await anon.from("truck_tags").select("id"));
+      denied(await u.ownerA.db.from("truck_tags").delete().eq("id", tagA));
+      denied(await u.ownerA.db.from("truck_tags").update({ organization_id: B }).eq("id", tagA));
+    });
+    await check("truck_tag_links: an owner tags a truck; the board shows the live tag only; another room's tag or truck cannot be linked (23503)", async () => {
+      const link = must(await u.ownerA.db.from("truck_tag_links").insert({ organization_id: A, truck_id: t1, tag_id: tagA }).select("id").single(), "link").id;
+      const r = must(await u.ownerA.db.from("fleet_board").select("tag_ids, tags").eq("organization_id", A).eq("id", t1).single(), "row");
+      if (JSON.stringify(r.tag_ids) !== JSON.stringify([tagA]) || r.tags[0]?.name !== "QA team" || r.tags[0]?.color !== "blue") throw new Error(JSON.stringify(r));
+      const tagB = must(await u.ownerB.db.from("truck_tags").insert({ organization_id: B, name: "QA B", color: "teal" }).select("id").single(), "tag B").id;
+      denied(await u.ownerB.db.from("truck_tag_links").insert({ organization_id: B, truck_id: t1, tag_id: tagB }), ["23503", "42501"]);
+      denied(await u.ownerA.db.from("truck_tag_links").insert({ organization_id: A, truck_id: t1, tag_id: tagB }), ["23503", "42501"]);
+      denied(await u.ownerA.db.from("truck_tag_links").insert({ organization_id: A, truck_id: b1, tag_id: tagA }), ["23503", "42501"]);
+      denied(await u.ownerA.db.from("truck_tag_links").delete().eq("id", link));
+      count(await u.ownerA.db.from("truck_tag_links").update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", link), 1);
+      const gone = must(await u.ownerA.db.from("fleet_board").select("tag_ids, tags").eq("organization_id", A).eq("id", t1).single(), "row");
+      if (gone.tag_ids.length !== 0 || gone.tags.length !== 0) throw new Error(JSON.stringify(gone));
+      count(await u.ownerA.db.from("truck_tag_links").update({ archived_at: null }, { count: "exact" }).eq("id", link), 1);
+      count(await u.ownerA.db.from("truck_tags").update({ archived_at: new Date().toISOString() }, { count: "exact" }).eq("id", tagA), 1);
+      const archived = must(await u.ownerA.db.from("fleet_board").select("tag_ids").eq("organization_id", A).eq("id", t1).single(), "row");
+      if (archived.tag_ids.length !== 0) throw new Error(JSON.stringify(archived));
+    });
+    await check("place_fleet_board_unit: a trucks editor drops a truck after another; a hidden truck or target is 22023; room B's truck is P0002; a viewer is refused", async () => {
+      await setMemberAAccess(ctx, { trucks: "edit" });
+      must(await u.memberA.db.rpc("place_fleet_board_unit", { p_truck: t3, p_target: t1, p_after: true }), "place");
+      const ids = (await board(u.memberA.db)).map((r) => r.id);
+      if (ids[ids.indexOf(t1) + 1] !== t3) throw new Error(`t3 is not after t1: ${ids.indexOf(t1)} ${ids.indexOf(t3)}`);
+      denied(await u.memberA.db.rpc("place_fleet_board_unit", { p_truck: t2, p_target: hiddenTruck, p_after: false }), ["22023"]);
+      denied(await u.memberA.db.rpc("place_fleet_board_unit", { p_truck: hiddenTruck, p_target: t2, p_after: false }), ["22023"]);
+      denied(await u.memberA.db.rpc("place_fleet_board_unit", { p_truck: t2, p_target: b1, p_after: false }), ["P0002"]);
+      denied(await u.ownerB.db.rpc("place_fleet_board_unit", { p_truck: t2, p_target: t1, p_after: false }), ["P0002"]);
+      await setMemberAAccess(ctx, { trucks: "view" });
+      denied(await u.memberA.db.rpc("place_fleet_board_unit", { p_truck: t2, p_target: t1, p_after: false }), ["42501"]);
+    });
+    await check("place_fleet_board_unit: two editors dropping at once, 10 rounds — both drops land; the order stays a permutation of the visible trucks", async () => {
+      await setMemberAAccess(ctx, { trucks: "edit" });
+      for (let round = 0; round < 10; round++) {
+        const [x, after1, y, after2] = round % 2 ? [t1, t2, t3, t4] : [t4, t3, t2, t1];
+        const [r1, r2] = await Promise.all([
+          u.ownerA.db.rpc("place_fleet_board_unit", { p_truck: x, p_target: after1, p_after: true }),
+          u.memberA.db.rpc("place_fleet_board_unit", { p_truck: y, p_target: after2, p_after: true }),
+        ]);
+        must(r1, "drop 1");
+        must(r2, "drop 2");
+        const order = await board(u.ownerA.db);
+        const pos = order.map((r) => r.board_position);
+        if (pos.some((p) => p === null) || new Set(pos).size !== pos.length) throw new Error(`round ${round}: positions ${JSON.stringify(pos)}`);
+        const ids = order.map((r) => r.id);
+        if (ids[ids.indexOf(after1) + 1] !== x || ids[ids.indexOf(after2) + 1] !== y) throw new Error(`round ${round}: a drop was lost`);
+      }
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    if (made.length) await svc.from("truck_tag_links").delete().in("truck_id", made);
+    await svc.from("truck_tags").delete().in("organization_id", [A, B]).like("name", "QA%");
+    await svc.from("fleet_board_layout").delete().eq("organization_id", A);
     if (made.length) await svc.from("trucks").delete().in("id", made);
   }
 }

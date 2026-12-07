@@ -1,7 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import type { DetailCtx } from "@/components/masterdata/master-list-page";
 
 vi.mock("server-only", () => ({}));
+const prefsMock = vi.hoisted(() => ({ prefs: null as null | { order: string[]; hidden: string[]; widths: Record<string, number> } }));
+vi.mock("@/lib/grid/prefs", () => ({ loadTablePrefs: async () => prefsMock.prefs, loadTableSettings: async () => ({ pageSize: 50, collapsed: [] }) }));
+vi.mock("@/lib/actions/table-prefs", () => ({ saveTablePrefs: vi.fn(), saveTableSettings: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("@/lib/actions/trailers", () => ({ setTrailerArchived: vi.fn() }));
 vi.mock("@/lib/auth/guards", () => ({ requireModule: vi.fn(async () => ({})) }));
 let placesView = true;
@@ -11,7 +15,7 @@ vi.mock("@/components/files/files-section", () => ({ FilesSection: () => null })
 vi.mock("@/components/company-files/record-files", () => ({ RecordFiles: () => null }));
 vi.mock("@/components/masterdata/audit-feed", () => ({ AuditFeed: () => null }));
 vi.mock("@/components/masterdata/archive-control", () => ({ ArchiveControl: () => null }));
-vi.mock("@/components/equipment/equipment-section", () => ({ UnitDriverSections: () => null }));
+vi.mock("@/components/equipment/equipment-section", () => ({ UnitDriverSections: () => <h3>Drivers</h3> }));
 vi.mock("@/components/maintenance/unit-maintenance", () => ({ UnitMaintenance: () => null }));
 vi.mock("@/components/safety/compliance-section", () => ({ SafetyPapers: () => null }));
 vi.mock("./trailer-form", () => ({ TrailerForm: () => null }));
@@ -57,5 +61,20 @@ describe("trailer card: Home yard", () => {
     row = trailer({});
     render(<>{await renderTrailerDetail("r1", c)}</>);
     expect(valueOf("Home yard")).toHaveTextContent("—");
+  });
+});
+
+describe("trailer card: sections per person", () => {
+  it("follows the saved order and leaves a hidden section out", async () => {
+    prefsMock.prefs = { order: ["drivers", "details"], hidden: ["notes"], widths: {} };
+    try {
+      row = trailer({ notes: "Some note" });
+      const { container } = render(<>{await renderTrailerDetail("r1", c)}</>);
+      const titles = within(container).getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
+      expect(titles.slice(0, 2)).toEqual(["Drivers", "Details"]);
+      expect(titles).not.toContain("Notes");
+    } finally {
+      prefsMock.prefs = null;
+    }
   });
 });

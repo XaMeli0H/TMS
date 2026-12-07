@@ -68,18 +68,30 @@ describe("saveTableSettings", () => {
   });
 
   it("merges the patch into the stored settings", async () => {
-    db.row = { settings: { showTrailers: false } };
+    db.row = { settings: { pageSize: 25 } };
     expect(await saveTableSettings("trucks", { pageSize: 100 })).toEqual({ ok: true });
-    expect(db.updates.at(-1)).toEqual({ settings: { pageSize: 100, showTrailers: false } });
+    expect(db.updates.at(-1)).toEqual({ settings: { pageSize: 100, collapsed: [] } });
   });
 
   it("inserts a row with empty columns when there is none", async () => {
-    expect(await saveTableSettings("fleet", { showTrailers: false })).toEqual({ ok: true });
-    expect(db.inserts[0]).toMatchObject({ user_id: "u1", organization_id: "o1", table_key: "fleet", columns: [], settings: { pageSize: 50, showTrailers: false } });
+    expect(await saveTableSettings("fleet", { pageSize: 100 })).toEqual({ ok: true });
+    expect(db.inserts[0]).toMatchObject({ user_id: "u1", organization_id: "o1", table_key: "fleet", columns: [], settings: { pageSize: 100, collapsed: [] } });
   });
 
   it("refuses a bad table key or page size", async () => {
     await expect(saveTableSettings("Bad Key", { pageSize: 100 })).rejects.toThrow();
     await expect(saveTableSettings("trucks", { pageSize: 7 as unknown as 50 })).rejects.toThrow();
+  });
+
+  it("saves a collapsed list and keeps the page size", async () => {
+    db.row = { settings: { pageSize: 100 } };
+    expect(await saveTableSettings("card-truck", { collapsed: ["details"] })).toEqual({ ok: true });
+    expect(db.updates.at(-1)).toEqual({ settings: { pageSize: 100, collapsed: ["details"] } });
+  });
+
+  it("refuses a 51-element or non-string collapsed list", async () => {
+    await expect(saveTableSettings("card-truck", { collapsed: Array.from({ length: 51 }, (_, i) => `k${i}`) })).rejects.toThrow("invalid_input");
+    await expect(saveTableSettings("card-truck", { collapsed: [1] as unknown as string[] })).rejects.toThrow("invalid_input");
+    await expect(saveTableSettings("card-truck", { collapsed: "x" as unknown as string[] })).rejects.toThrow("invalid_input");
   });
 });

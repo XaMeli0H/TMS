@@ -8,8 +8,6 @@ import { assertRoom } from "@/lib/auth/room";
 import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
 
-const MOVES = ["up", "down", "top"] as const;
-
 /**
  * The eye of the board's edit mode: hides a truck from the working tabs, shows it, or (null) goes back to
  * following its status. A hand choice is a row of fleet_board_layout; "follow the status" keeps the row with
@@ -53,26 +51,20 @@ export async function setBoardHidden(roomId: string, truckId: string, hidden: bo
   revalidatePath("/fleet");
 }
 
-/** One step of the board's order: a truck up, down or to the top; the database renumbers the room's positions. */
-export async function moveBoardUnit(roomId: string, truckId: string, to: "up" | "down" | "top"): Promise<void> {
+/** Drops a truck before or after another on the board; the database takes the room's board lock and renumbers. */
+export async function placeBoardUnit(roomId: string, truckId: string, targetId: string, after: boolean): Promise<void> {
   const s = await assertModule("trucks", "edit");
   assertRoom(s, roomId);
-  if (!isUuid(truckId) || !MOVES.includes(to)) throw new ActionError("invalid_input");
-  const organizationId = s.organization.id;
+  if (!isUuid(truckId) || !isUuid(targetId) || typeof after !== "boolean") throw new ActionError("invalid_input");
   const supabase = await createClient();
-  const { data: truck, error: readError } = await supabase.from("trucks").select("id").eq("id", truckId).eq("organization_id", organizationId).maybeSingle();
-  if (readError) {
-    console.error("[fleet-board] truck read failed:", readError.code, readError.message);
-    throw new ActionError("save_failed");
-  }
-  if (!truck) throw new ActionError("not_found");
-  const { error } = await supabase.rpc("move_fleet_board_unit", { p_truck: truckId, p_to: to });
+  const { error } = await supabase.rpc("place_fleet_board_unit", { p_truck: truckId, p_target: targetId, p_after: after });
   if (error) {
     if (error.code === "P0002") throw new ActionError("not_found");
     if (error.code === "22023") throw new ActionError("invalid_input");
-    console.error("[fleet-board] move failed:", error.code, error.message);
+    if (error.code === "42501") throw new ActionError("forbidden");
+    console.error("[fleet-board] place failed:", error.code, error.message);
     throw new ActionError("save_failed");
   }
-  await recordAuditEvent({ organizationId: s.organization.id, entityType: "truck", entityId: truckId, action: "board_order", payload: { to } });
+  await recordAuditEvent({ organizationId: s.organization.id, entityType: "truck", entityId: truckId, action: "board_order", payload: { target: targetId, after } });
   revalidatePath("/fleet");
 }

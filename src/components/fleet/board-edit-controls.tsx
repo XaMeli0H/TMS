@@ -4,16 +4,19 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { useRoomId } from "@/components/shell/room-scope";
 import { errorCode } from "@/lib/actions/action-error";
-import { moveBoardUnit, setBoardHidden } from "@/lib/actions/fleet-board";
+import { RowDragHandle } from "@/components/grid/sortable-rows";
+import { setBoardHidden } from "@/lib/actions/fleet-board";
 import { errorMessage } from "@/lib/errors/messages";
 
 interface Props {
   id: string;
+  /** The truck's unit number, named by the drag handle. */
+  label?: string;
   /** The row is off the working tabs (by hand or by its status). */
   hidden: boolean;
   /** Someone chose hide or show by hand for this truck. */
   byHand: boolean;
-  /** The order buttons are offered only under the board's own order, never under a column sort. */
+  /** The drag handle is offered only under the board's own order, never under a column sort. */
   boardOrder: boolean;
 }
 
@@ -30,10 +33,10 @@ function Eye({ off }: { off: boolean }) {
 }
 
 /**
- * The first cell of a board row in edit mode: the eye, the order buttons and "Follow status". Each click saves at
+ * The first cell of a board row in edit mode: the drag handle, the eye and "Follow status". Each click saves at
  * once and refreshes the board; a refusal shows next to the row.
  */
-export function BoardEditControls({ id, hidden, byHand, boardOrder }: Props) {
+export function BoardEditControls({ id, label, hidden, byHand, boardOrder }: Props) {
   const router = useRouter();
   const roomId = useRoomId();
   const [error, setError] = useState<string | null>(null);
@@ -54,6 +57,7 @@ export function BoardEditControls({ id, hidden, byHand, boardOrder }: Props) {
 
   return (
     <span className="relative inline-flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
+      {boardOrder ? <RowDragHandle id={id} label={label ?? id} /> : null}
       <button type="button" className={btn} disabled={pending} aria-pressed={hidden} aria-label={hidden ? "Show on board" : "Hide from board"} onClick={() => run(() => setBoardHidden(roomId, id, !hidden))}>
         <Eye off={hidden} />
       </button>
@@ -61,19 +65,6 @@ export function BoardEditControls({ id, hidden, byHand, boardOrder }: Props) {
         <button type="button" className={btn} disabled={pending} onClick={() => run(() => setBoardHidden(roomId, id, null))}>
           <span className="text-xs">Follow status</span>
         </button>
-      ) : null}
-      {boardOrder ? (
-        <>
-          <button type="button" className={btn} disabled={pending} aria-label="Move up" onClick={() => run(() => moveBoardUnit(roomId, id, "up"))}>
-            <span aria-hidden="true">↑</span>
-          </button>
-          <button type="button" className={btn} disabled={pending} aria-label="Move down" onClick={() => run(() => moveBoardUnit(roomId, id, "down"))}>
-            <span aria-hidden="true">↓</span>
-          </button>
-          <button type="button" className={btn} disabled={pending} aria-label="Move to top" onClick={() => run(() => moveBoardUnit(roomId, id, "top"))}>
-            <span aria-hidden="true">⤒</span>
-          </button>
-        </>
       ) : null}
       {error ? (
         <span role="alert" className="absolute left-0 top-full z-20 mt-1 w-64 rounded-md border border-line bg-raised px-3 py-2 text-sm text-bad shadow-lg">

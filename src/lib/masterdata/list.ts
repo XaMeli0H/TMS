@@ -54,9 +54,10 @@ export interface ListSpec {
    * `optionColumn` (0032, fleet lists): the filter's uuid values are the
    * room's own names, kept in that column; the other values are presets of
    * `column`. Both kinds picked together match either.
+   * `overlaps` (0053): the column is an array and any value picked must be in it (`.overlaps`, not `.in`).
    * `positive` (0047): any value picked keeps the rows whose whole-number column is above 0.
    */
-  filters: Record<string, { column: string; optionColumn?: string; positive?: true }>;
+  filters: Record<string, { column: string; optionColumn?: string; positive?: true; overlaps?: true }>;
 }
 
 export interface ListPlan {
@@ -65,6 +66,8 @@ export interface ListPlan {
   archived: boolean;
   eq: [string, string | boolean][];
   in: [string, string[]][];
+  /** Array-column filters (`column && values`, the board's tags): a row matches when its array shares a value; [] when none. */
+  overlaps: [string, string[]][];
   isNull: string[];
   or: string | null;
   /** Further or() expressions, each one ANDed with the rest (a filter of presets and the room's own names); [] when none. */
@@ -143,6 +146,7 @@ function startOfDay(date: string, tz: string): string {
 export function planList(spec: ListSpec, state: GridState, opts: { tz?: string } = {}): ListPlan {
   const tab = (state.tab !== null && Object.hasOwn(spec.tabs, state.tab) ? spec.tabs[state.tab] : undefined) ?? spec.tabs[spec.defaultTab];
   const inList: [string, string[]][] = Object.entries(tab.in ?? {}).map(([c, v]) => [c, [...v]]);
+  const overlaps: [string, string[]][] = [];
   const range: ListPlan["range"] = [];
   const anyOf: string[] = [];
   for (const [key, f] of Object.entries(spec.filters)) {
@@ -155,7 +159,7 @@ export function planList(spec: ListSpec, state: GridState, opts: { tz?: string }
       if (ids.length === 0) inList.push([f.column, presets]);
       else if (presets.length === 0) inList.push([f.optionColumn, ids]);
       else anyOf.push(`${f.column}.in.(${presets.join(",")}),${f.optionColumn}.in.(${ids.join(",")})`);
-    } else if (values?.length) inList.push([f.column, [...values]]);
+    } else if (values?.length) (f.overlaps ? overlaps : inList).push([f.column, [...values]]);
     const dates = Object.hasOwn(state.filters.dates, key) ? state.filters.dates[key] : undefined;
     if (dates && (dates.from !== null || dates.to !== null)) {
       if (!opts.tz) throw new RangeError(`planList: date filter "${key}" needs the room's time zone`);
@@ -176,6 +180,7 @@ export function planList(spec: ListSpec, state: GridState, opts: { tz?: string }
     archived: tab.archived,
     eq: Object.entries(tab.eq ?? {}),
     in: inList,
+    overlaps,
     isNull: [...(tab.isNull ?? [])],
     or: searchWithAlso(spec, state.q),
     anyOf,

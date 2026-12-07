@@ -11,10 +11,12 @@ import { emptyFilters, gridHref, hasActiveFilters } from "@/lib/grid/url-state";
 import type { ColumnDef, ColumnPrefs, FilterDef, GridSchema, GridState, GridTabDef } from "@/lib/grid/types";
 import { GridColumnsMenu, type ColumnChoice } from "./grid-columns-menu";
 import { GridFilters } from "./grid-filters";
-import { GridHeader } from "./grid-header";
+import { GridHeader, nextSort } from "./grid-header";
 import { GridKeyboard } from "./grid-keyboard";
+import { LayoutHeader } from "./layout-header";
 import { GridPagination } from "./grid-pagination";
 import { GridSelection, PageCheck, RowCheck, SelectionBar } from "./grid-selection";
+import { SortableRows } from "./sortable-rows";
 
 const choice = <Row,>(c: ColumnDef<Row>, visible: boolean): ColumnChoice => ({ key: c.key, header: c.header, hideable: c.hideable !== false, pinned: c.pinned, visible });
 
@@ -57,6 +59,10 @@ export function DataGrid<Row extends { id: string }>(p: {
   selection?: { label: (row: Row) => string; bar: ReactNode; onSelectionChange?: (ids: string[]) => void };
   /** The user's page size for this list (spec 2026-12-01, B3); the caller ran its query with the same size. */
   pageSize?: PageSize;
+  /** Rows can be dragged to a new place (the Fleet board's edit mode, in the board's own order): the rows' first cells hold RowDragHandle, the drop goes to placeBoardUnit in this room. */
+  sortableRows?: { roomId: string };
+  /** The header cells can be dragged and resized (the Fleet board's edit mode); each change is saved as the user's column prefs. */
+  layoutEdit?: boolean;
 }) {
   const { pathname, schema, state, rows, total, prefs } = p;
   const ordered = orderColumns(p.columns, prefs);
@@ -71,6 +77,7 @@ export function DataGrid<Row extends { id: string }>(p: {
   const sel = p.selection;
   const rowIds = rows.map((r) => r.id);
 
+  let bodyRows: ReactNode = null;
   let body: ReactNode;
   if (total === 0) {
     body = filtered ? (
@@ -99,6 +106,57 @@ export function DataGrid<Row extends { id: string }>(p: {
       />
     );
   } else {
+    bodyRows = rows.map((row) => {
+      const selected = row.id === state.id;
+      const href = p.rowHref ? p.rowHref(row) : gridHref(pathname, schema, state, { id: row.id });
+      return (
+        <tr key={row.id} data-row="" data-row-id={row.id} aria-selected={selected} tabIndex={-1} className="cursor-pointer focus-visible:[outline-offset:-2px]">
+          {sel ? (
+            <td data-phone="hidden" className={cx("border-b border-line2 py-2 pl-[18px] align-top", selected && "bg-sel")}>
+              <RowCheck id={row.id} label={sel.label(row)} order={rowIds} />
+            </td>
+          ) : null}
+          {visible.map((c, i) => {
+            const content = c.cell(row);
+            // A shorter phone version beside the desktop one; each is display:none on the other side (no box on a desktop).
+            // A phoneCell with nothing to say for this row leaves the card without the column.
+            const phone = c.phoneCell ? c.phoneCell(row) : undefined;
+            const role = c.phoneCell && (phone === null || phone === "" || phone === false) ? "hidden" : roles[c.key];
+            const shown = c.phoneCell ? (
+              <>
+                <span className="contents max-md:hidden">{content}</span>
+                <span className="hidden max-md:inline">{phone}</span>
+              </>
+            ) : (
+              content
+            );
+            return (
+              <td
+                key={c.key}
+                data-phone={role}
+                data-align={c.align === "right" ? "right" : undefined}
+                // Plain text is cut to one line: the full text is the cell's tooltip (fix wave 1115, item 6).
+                title={typeof content === "string" && content !== "" ? content : undefined}
+                className={cx(
+                  "overflow-hidden text-ellipsis whitespace-nowrap border-b border-line2 px-2 py-2 align-top first:pl-[18px] last:pr-[18px]",
+                  c.align === "right" && "text-right",
+                  selected && "bg-sel",
+                  selected && i === 0 && "shadow-[inset_2px_0_0_var(--selbar)]",
+                )}
+              >
+                {i === linkAt ? (
+                  <Link href={href} scroll={false} className="block overflow-hidden text-ellipsis">
+                    {shown}
+                  </Link>
+                ) : (
+                  shown
+                )}
+              </td>
+            );
+          })}
+        </tr>
+      );
+    });
     body = (
       <GridKeyboard className="min-h-0 flex-1 overflow-auto">
         {/* The card's line breaks are the row's ::before / ::after (globals.css): none, one or both by the roles in use. */}
@@ -109,60 +167,30 @@ export function DataGrid<Row extends { id: string }>(p: {
               <col key={c.key} style={c.width ? { width: c.width } : undefined} />
             ))}
           </colgroup>
-          <GridHeader pathname={pathname} schema={schema} state={state} columns={visible} lead={sel ? <PageCheck ids={rowIds} /> : undefined} />
-          <tbody>
-            {rows.map((row) => {
-              const selected = row.id === state.id;
-              const href = p.rowHref ? p.rowHref(row) : gridHref(pathname, schema, state, { id: row.id });
-              return (
-                <tr key={row.id} data-row="" data-row-id={row.id} aria-selected={selected} tabIndex={-1} className="cursor-pointer focus-visible:[outline-offset:-2px]">
-                  {sel ? (
-                    <td data-phone="hidden" className={cx("border-b border-line2 py-2 pl-[18px] align-top", selected && "bg-sel")}>
-                      <RowCheck id={row.id} label={sel.label(row)} order={rowIds} />
-                    </td>
-                  ) : null}
-                  {visible.map((c, i) => {
-                    const content = c.cell(row);
-                    // A shorter phone version beside the desktop one; each is display:none on the other side (no box on a desktop).
-                    // A phoneCell with nothing to say for this row leaves the card without the column.
-                    const phone = c.phoneCell ? c.phoneCell(row) : undefined;
-                    const role = c.phoneCell && (phone === null || phone === "" || phone === false) ? "hidden" : roles[c.key];
-                    const shown = c.phoneCell ? (
-                      <>
-                        <span className="contents max-md:hidden">{content}</span>
-                        <span className="hidden max-md:inline">{phone}</span>
-                      </>
-                    ) : (
-                      content
-                    );
-                    return (
-                      <td
-                        key={c.key}
-                        data-phone={role}
-                        data-align={c.align === "right" ? "right" : undefined}
-                        // Plain text is cut to one line: the full text is the cell's tooltip (fix wave 1115, item 6).
-                        title={typeof content === "string" && content !== "" ? content : undefined}
-                        className={cx(
-                          "overflow-hidden text-ellipsis whitespace-nowrap border-b border-line2 px-2 py-2 align-top first:pl-[18px] last:pr-[18px]",
-                          c.align === "right" && "text-right",
-                          selected && "bg-sel",
-                          selected && i === 0 && "shadow-[inset_2px_0_0_var(--selbar)]",
-                        )}
-                      >
-                        {i === linkAt ? (
-                          <Link href={href} scroll={false} className="block overflow-hidden text-ellipsis">
-                            {shown}
-                          </Link>
-                        ) : (
-                          shown
-                        )}
-                      </td>
-                    );
-                  })}
-                </tr>
-              );
-            })}
-          </tbody>
+          {p.layoutEdit ? (
+            <LayoutHeader
+              tableKey={p.tableKey}
+              columns={visible.map((c) => {
+                const sorted = state.sort?.key === c.key ? state.sort.dir : null;
+                return {
+                  key: c.key,
+                  header: c.header,
+                  align: c.align === "right" ? "right" : undefined,
+                  pinned: c.pinned,
+                  sortHref: c.sortable ? gridHref(pathname, schema, state, { sort: nextSort(state.sort, c.key) }) : undefined,
+                  sorted,
+                  width: c.width,
+                };
+              })}
+              fullOrder={ordered.map((c) => c.key)}
+              hidden={ordered.filter((c) => isHidden(c, prefs)).map((c) => c.key)}
+              widths={prefs?.widths ?? {}}
+              lead={sel ? <PageCheck ids={rowIds} /> : undefined}
+            />
+          ) : (
+            <GridHeader pathname={pathname} schema={schema} state={state} columns={visible} lead={sel ? <PageCheck ids={rowIds} /> : undefined} />
+          )}
+          {p.sortableRows ? <SortableRows ids={rowIds} roomId={p.sortableRows.roomId}>{bodyRows}</SortableRows> : <tbody>{bodyRows}</tbody>}
         </table>
       </GridKeyboard>
     );

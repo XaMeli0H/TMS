@@ -46,6 +46,8 @@ const MESSAGES: Record<string, string> = {
   self_rights: "You can't change your own rights.",
   link_expired: "This link has expired. Ask your admin for a new one.",
   save_failed: "We could not save that. Try again.",
+  // Fleet tags (0053): a live tag name is unique in the room, whatever its case.
+  tag_name_taken: "A tag with this name already exists",
   // The status menu of a driver row: the form asks for the date next to the status.
   terminated_on_required: "Enter the termination date in the driver form first.",
   // Team and company settings (Task 7).

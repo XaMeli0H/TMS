@@ -1,9 +1,12 @@
 import Link from "next/link";
 import { BoardEditControls } from "@/components/fleet/board-edit-controls";
+import { TagChips } from "@/components/fleet/tag-chips";
+import { TagPicker } from "@/components/fleet/tag-picker";
 import { StatusLabel, statusText } from "@/components/masterdata/status-label";
 import { driverTypeText } from "@/lib/drivers/model";
 import { formatCsvDateTime, formatDateTime } from "@/lib/format/datetime";
 import { formatUsPhone } from "@/lib/format/us";
+import { tagsText, type TagColor } from "@/lib/fleet/tags";
 import { tasksText, type FleetRights } from "@/lib/fleet/board";
 import { assetTypeLabel } from "@/lib/equipment/assignments";
 import type { ColumnDef } from "@/lib/grid/types";
@@ -24,8 +27,9 @@ const link = "text-text underline-offset-2 hover:underline";
  * offered at all (the view returns no such data anyway): driver columns need drivers view,
  * trailer columns trailers view. Sortable keys match FLEET_BOARD_LIST.sort. In edit mode a first
  * column holds the eye and the order buttons (`boardOrder`: no column sort is on, so the arrows are offered).
+ * The Tags column shows the truck's tags; in edit mode (`tags`: the room's live tags) its cell also holds the picker.
  */
-export function fleetColumns(rights: FleetRights, opts: { edit?: boolean; boardOrder?: boolean } = {}): ColumnDef<FleetBoardRow>[] {
+export function fleetColumns(rights: FleetRights, opts: { edit?: boolean; boardOrder?: boolean; tags?: { id: string; name: string; color: TagColor }[] } = {}): ColumnDef<FleetBoardRow>[] {
   const cols: ColumnDef<FleetBoardRow>[] = [];
   if (opts.edit) {
     cols.push({
@@ -36,7 +40,7 @@ export function fleetColumns(rights: FleetRights, opts: { edit?: boolean; boardO
       hideable: false,
       pinned: true,
       phone: "primary",
-      cell: (r) => <BoardEditControls id={r.id} hidden={r.board_hidden} byHand={r.board_hidden_by_hand} boardOrder={opts.boardOrder === true} />,
+      cell: (r) => <BoardEditControls id={r.id} label={r.unit_number} hidden={r.board_hidden} byHand={r.board_hidden_by_hand} boardOrder={opts.boardOrder === true} />,
       csv: () => "",
     });
   }
@@ -59,6 +63,20 @@ export function fleetColumns(rights: FleetRights, opts: { edit?: boolean; boardO
         { header: "Truck", csv: (r) => r.unit_number },
         { header: "Plate", csv: (r) => plateText(r.plate_number, r.plate_state) },
       ],
+    },
+    {
+      key: "tags",
+      header: "Tags",
+      width: 200,
+      phone: "secondary",
+      ...(opts.edit ? { link: false as const } : {}),
+      cell: (r) => (
+        <span className="inline-flex flex-wrap items-center gap-1">
+          <TagChips tags={r.tags} />
+          {opts.edit ? <TagPicker truckId={r.id} unit={r.unit_number} tags={opts.tags ?? []} selected={r.tag_ids} /> : null}
+        </span>
+      ),
+      csv: (r) => tagsText(r.tags),
     },
     { key: "status", header: "Status", width: 150, sortable: true, phone: "primary", cell: (r) => <StatusLabel value={r.status} options={TRUCK_STATUSES} />, csv: (r) => statusText(r.status, TRUCK_STATUSES) },
     { key: "ownership", header: "Ownership", width: 130, sortable: true, phone: "hidden", cell: (r) => ownershipText(r.ownership, r.ownership_label), csv: (r) => ownershipText(r.ownership, r.ownership_label) },

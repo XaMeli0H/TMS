@@ -77,7 +77,7 @@ vi.mock("@/lib/supabase/server", () => ({
 }));
 
 import { ActionError } from "./action-error";
-import { moveBoardUnit, setBoardHidden } from "./fleet-board";
+import { placeBoardUnit, setBoardHidden } from "./fleet-board";
 
 beforeEach(() => {
   order.length = 0;
@@ -140,33 +140,31 @@ describe("setBoardHidden", () => {
   });
 });
 
-describe("moveBoardUnit", () => {
-  it("refuses a bad direction without calling the database", async () => {
-    await expect(moveBoardUnit(ROOM, TRUCK, "sideways" as unknown as "up")).rejects.toMatchObject({ code: "invalid_input" });
-    expect(rpcs).toEqual([]);
-  });
+describe("placeBoardUnit", () => {
+  const TARGET = "88888888-8888-4888-8888-888888888888";
 
-  it("calls the renumbering function, audits and revalidates", async () => {
-    await moveBoardUnit(ROOM, TRUCK, "top");
+  it("runs the guard first, calls the locked placement function, audits once and revalidates", async () => {
+    await placeBoardUnit(ROOM, TRUCK, TARGET, true);
     expect(order[0]).toBe("guard:trucks:edit");
-    expect(rpcs).toEqual([{ fn: "move_fleet_board_unit", args: { p_truck: TRUCK, p_to: "top" } }]);
-    expect(audit).toHaveBeenCalledWith({ organizationId: ROOM, entityType: "truck", entityId: TRUCK, action: "board_order", payload: { to: "top" } });
+    expect(rpcs).toEqual([{ fn: "place_fleet_board_unit", args: { p_truck: TRUCK, p_target: TARGET, p_after: true } }]);
+    expect(audit).toHaveBeenCalledTimes(1);
+    expect(audit).toHaveBeenCalledWith({ organizationId: ROOM, entityType: "truck", entityId: TRUCK, action: "board_order", payload: { target: TARGET, after: true } });
     expect(revalidate).toHaveBeenCalledWith("/fleet");
   });
 
-  it("refuses a truck of another room with not_found and does not call the rpc", async () => {
-    truckRows = [];
-    await expect(moveBoardUnit(ROOM, TRUCK, "up")).rejects.toMatchObject({ code: "not_found" });
+  it("refuses crafted input without calling the database", async () => {
+    await expect(placeBoardUnit(ROOM, "nope", TARGET, true)).rejects.toMatchObject({ code: "invalid_input" });
+    await expect(placeBoardUnit(ROOM, TRUCK, "nope", true)).rejects.toMatchObject({ code: "invalid_input" });
+    await expect(placeBoardUnit(ROOM, TRUCK, TARGET, "yes" as unknown as boolean)).rejects.toMatchObject({ code: "invalid_input" });
     expect(rpcs).toEqual([]);
-    expect(audit).not.toHaveBeenCalled();
   });
 
-  it("maps P0002 to not_found and anything else to save_failed", async () => {
-    rpcError = { code: "P0002", message: "x" };
-    await expect(moveBoardUnit(ROOM, TRUCK, "up")).rejects.toMatchObject({ code: "not_found" });
-    rpcError = { code: "XX000", message: "x" };
+  it("maps P0002, 22023 and 42501 and treats anything else as save_failed, with no audit", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    await expect(moveBoardUnit(ROOM, TRUCK, "up")).rejects.toMatchObject({ code: "save_failed" });
+    for (const [code, want] of [["P0002", "not_found"], ["22023", "invalid_input"], ["42501", "forbidden"], ["XX000", "save_failed"]] as const) {
+      rpcError = { code, message: "x" };
+      await expect(placeBoardUnit(ROOM, TRUCK, TARGET, false)).rejects.toMatchObject({ code: want });
+    }
     expect(audit).not.toHaveBeenCalled();
   });
 });

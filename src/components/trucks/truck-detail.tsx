@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { CardSections } from "@/components/masterdata/card-sections";
 import { ArchiveControl } from "@/components/masterdata/archive-control";
 import { AuditFeed } from "@/components/masterdata/audit-feed";
 import { DetailSection, KeyValues } from "@/components/masterdata/detail-blocks";
@@ -17,6 +18,8 @@ import { setTruckArchived } from "@/lib/actions/trucks";
 import { formatMiles } from "@/lib/format/distance";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
+import { CARD_KEYS, type CardBlock } from "@/lib/cards/sections";
+import { loadTablePrefs, loadTableSettings } from "@/lib/grid/prefs";
 import { createClient } from "@/lib/supabase/server";
 import { TRUCK_LIST } from "@/lib/trucks/list";
 import { fleetPickOptions, listFleetLayout } from "@/lib/fleet/queries";
@@ -41,12 +44,93 @@ const dash = (v: ReactNode) => (v === null || v === undefined || v === "" ? <spa
 
 /** The truck's DetailPanel for `?id=`. */
 export async function renderTruckDetail(id: string, c: DetailCtx): Promise<ReactNode> {
-  const t = await loadTruck(id, c.organizationId);
+  const [t, prefs, settings] = await Promise.all([loadTruck(id, c.organizationId), loadTablePrefs(CARD_KEYS.truck), loadTableSettings(CARD_KEYS.truck)]);
   if (!t) return null;
   // Assign and Release belong to the drivers module: Release shows with drivers:edit, not this page's canEdit.
   const s = await requireModule("trucks", "view");
   const archived = t.archived_at !== null;
   const subtitle = [t.year, t.make, t.model].filter(Boolean).join(" ");
+  const blocks: CardBlock[] = [
+    { key: "details", title: "Details", node: (
+        <DetailSection title="Details">
+          <KeyValues
+            rows={[
+              { label: TRUCK_FIELDS.status.label, value: <StatusLabel value={t.status} options={TRUCK_STATUSES} /> },
+              { label: TRUCK_FIELDS.vin.label, value: dash(t.vin) },
+              { label: "Plate", value: dash([t.plate_number, t.plate_state].filter(Boolean).join(" ")) },
+              { label: TRUCK_FIELDS.ownership.label, value: ownershipText(t.ownership, t.ownership_option?.label) },
+              { label: TRUCK_FIELDS.vendor.label, value: dash(t.vendor) },
+              { label: TRUCK_FIELDS.odometer_mi.label, value: dash(t.odometer_mi === null ? null : `${formatMiles(t.odometer_mi)} mi`) },
+              { label: TRUCK_FIELDS.external_vehicle_id.label, value: dash(t.external_vehicle_id) },
+              { label: TRUCK_FIELDS.eld_mac_address.label, value: dash(t.eld_mac_address) },
+              { label: TRUCK_FIELDS.toll_device_number.label, value: dash(t.toll_device_number) },
+            ]}
+          />
+        </DetailSection>
+    ) },
+    { key: "compliance", title: "Compliance", node: (
+        <DetailSection title="Compliance">
+          <KeyValues
+            rows={[
+              { label: "Annual inspection", value: <ExpiryValue date={t.annual_inspection_expires_on} today={c.today} /> },
+              { label: "Registration", value: <ExpiryValue date={t.registration_expires_on} today={c.today} noExpiry={t.registration_no_expiry} /> },
+            ]}
+          />
+        </DetailSection>
+    ) },
+    { key: "files", title: "Files", node: (
+        <FilesSection organizationId={c.organizationId} owner={{ type: "truck", id: t.id }} canEdit={c.canEdit && !archived} tz={c.displayTz} returnTo={c.href({})} />
+    ) },
+    { key: "company-files", title: "Company files", node: (
+        <RecordFiles session={s} link={{ type: "truck", id: t.id }} />
+    ) },
+    { key: "safety", title: "Safety papers", node: (
+        <SafetyPapers owner={{ type: "truck", id: t.id, name: t.unit_number }} c={c} archived={archived} />
+    ) },
+    { key: "drivers", title: "Drivers", node: (
+        <UnitDriverSections
+          organizationId={c.organizationId}
+          type="truck"
+          unitId={t.id}
+          tz={c.tz}
+          canRelease={hasModuleAccess(s, "drivers", "edit")}
+          canOpenDrivers={hasModuleAccess(s, "drivers", "view")}
+        />
+    ) },
+    { key: "maintenance", title: "Maintenance", node: (
+        <UnitMaintenance
+          organizationId={c.organizationId}
+          type="truck"
+          unitId={t.id}
+          today={c.today}
+          canView={hasModuleAccess(s, "maintenance", "view")}
+          canEdit={hasModuleAccess(s, "maintenance", "edit")}
+          archived={archived}
+        />
+    ) },
+    { key: "expenses", title: "Expenses", node: (
+        <TruckExpenses organizationId={c.organizationId} truckId={t.id} today={c.today} canView={hasModuleAccess(s, "accounting", "view")} />
+    ) },
+    { key: "safety-notes", title: "Safety notes", node:
+        t.safety_notes ? (
+          <DetailSection title={TRUCK_FIELDS.safety_notes.label}>
+            <p data-truck-safety-notes className="m-0 whitespace-pre-wrap break-words text-text2">
+              {t.safety_notes}
+            </p>
+          </DetailSection>
+        ) : null,
+    },
+    { key: "notes", title: "Notes", node:
+        t.notes ? (
+          <DetailSection title="Notes">
+            <p className="m-0 whitespace-pre-wrap break-words text-text2">{t.notes}</p>
+          </DetailSection>
+        ) : null,
+    },
+    { key: "changes", title: "Changes", node: (
+        <AuditFeed organizationId={c.organizationId} entityType={TRUCKS_TABLE.entityType} entityId={t.id} tz={c.displayTz} fields={TRUCK_FIELDS} />
+    ) },
+  ];
   return (
     <DetailPanel
       key={t.id}
@@ -73,67 +157,7 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
       }
     >
       {subtitle ? <p className="m-0 text-text2">{subtitle}</p> : null}
-      <DetailSection title="Details">
-        <KeyValues
-          rows={[
-            { label: TRUCK_FIELDS.status.label, value: <StatusLabel value={t.status} options={TRUCK_STATUSES} /> },
-            { label: TRUCK_FIELDS.vin.label, value: dash(t.vin) },
-            { label: "Plate", value: dash([t.plate_number, t.plate_state].filter(Boolean).join(" ")) },
-            { label: TRUCK_FIELDS.ownership.label, value: ownershipText(t.ownership, t.ownership_option?.label) },
-            { label: TRUCK_FIELDS.vendor.label, value: dash(t.vendor) },
-            { label: TRUCK_FIELDS.odometer_mi.label, value: dash(t.odometer_mi === null ? null : `${formatMiles(t.odometer_mi)} mi`) },
-            { label: TRUCK_FIELDS.external_vehicle_id.label, value: dash(t.external_vehicle_id) },
-            { label: TRUCK_FIELDS.eld_mac_address.label, value: dash(t.eld_mac_address) },
-            { label: TRUCK_FIELDS.toll_device_number.label, value: dash(t.toll_device_number) },
-          ]}
-        />
-      </DetailSection>
-      <DetailSection title="Compliance">
-        <KeyValues
-          rows={[
-            { label: "Annual inspection", value: <ExpiryValue date={t.annual_inspection_expires_on} today={c.today} /> },
-            { label: "Registration", value: <ExpiryValue date={t.registration_expires_on} today={c.today} noExpiry={t.registration_no_expiry} /> },
-          ]}
-        />
-      </DetailSection>
-      <FilesSection organizationId={c.organizationId} owner={{ type: "truck", id: t.id }} canEdit={c.canEdit && !archived} tz={c.displayTz} returnTo={c.href({})} />
-      <RecordFiles session={s} link={{ type: "truck", id: t.id }} />
-      {/* Safety (Phase 7): the truck's Safety papers and their dialog. */}
-      <SafetyPapers owner={{ type: "truck", id: t.id, name: t.unit_number }} c={c} archived={archived} />
-      <UnitDriverSections
-        organizationId={c.organizationId}
-        type="truck"
-        unitId={t.id}
-        tz={c.tz}
-        canRelease={hasModuleAccess(s, "drivers", "edit")}
-        canOpenDrivers={hasModuleAccess(s, "drivers", "view")}
-      />
-      {/* Maintenance (Phase 8): open and recent repair orders, the 12 months' cost, Report a problem. */}
-      <UnitMaintenance
-        organizationId={c.organizationId}
-        type="truck"
-        unitId={t.id}
-        today={c.today}
-        canView={hasModuleAccess(s, "maintenance", "view")}
-        canEdit={hasModuleAccess(s, "maintenance", "edit")}
-        archived={archived}
-      />
-      {/* Truck expenses (Phase 11): the last 90 days by kind, for accounting viewers. */}
-      <TruckExpenses organizationId={c.organizationId} truckId={t.id} today={c.today} canView={hasModuleAccess(s, "accounting", "view")} />
-      {/* Shown only when there are some, like Notes. */}
-      {t.safety_notes ? (
-        <DetailSection title={TRUCK_FIELDS.safety_notes.label}>
-          <p data-truck-safety-notes className="m-0 whitespace-pre-wrap break-words text-text2">
-            {t.safety_notes}
-          </p>
-        </DetailSection>
-      ) : null}
-      {t.notes ? (
-        <DetailSection title="Notes">
-          <p className="m-0 whitespace-pre-wrap break-words text-text2">{t.notes}</p>
-        </DetailSection>
-      ) : null}
-      <AuditFeed organizationId={c.organizationId} entityType={TRUCKS_TABLE.entityType} entityId={t.id} tz={c.displayTz} fields={TRUCK_FIELDS} />
+      <CardSections cardKey={CARD_KEYS.truck} blocks={blocks} prefs={prefs} collapsed={settings.collapsed} />
     </DetailPanel>
   );
 }

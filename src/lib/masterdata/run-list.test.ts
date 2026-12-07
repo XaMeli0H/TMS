@@ -19,7 +19,7 @@ function recordingClient(answer: (calls: Call[]) => Result) {
       const calls: Call[] = [["from", table]];
       queries.push(calls);
       const b: Record<string, unknown> = {};
-      for (const m of ["select", "eq", "in", "is", "not", "or", "order", "range", "gte", "lt"]) {
+      for (const m of ["select", "eq", "in", "overlaps", "is", "not", "or", "order", "range", "gte", "lt"]) {
         b[m] = (...args: unknown[]) => {
           calls.push([m, ...args]);
           return b;
@@ -41,6 +41,7 @@ const PLAN: ListPlan = {
   archived: false,
   eq: [["status", "active"]],
   in: [],
+  overlaps: [],
   isNull: [],
   or: null,
   anyOf: [],
@@ -90,6 +91,20 @@ function postgrest(totalAt: () => number) {
     return { data: Array.from({ length: n }, (_, i) => ({ id: `r${from + i}` })), count: total };
   };
 }
+
+describe("an overlaps filter (the board's tags) is applied to every query", () => {
+  it("rows, count and export queries call .overlaps and stay room-bound", async () => {
+    const queries = recordingClient((calls) => (isPage(calls) ? { data: [{ id: "a" }], count: 1 } : { count: 1 }));
+    const plan: ListPlan = { ...PLAN, overlaps: [["tag_ids", ["t1", "t2"]]] };
+    await runList(ORG, plan, { page: 1 });
+    await runList(ORG, plan, "all");
+    expect(queries.length).toBeGreaterThanOrEqual(3);
+    for (const q of queries) {
+      expect(roomBound(q), JSON.stringify(q)).toBe(true);
+      expect(q).toContainEqual(["overlaps", "tag_ids", ["t1", "t2"]]);
+    }
+  });
+});
 
 // ── Phase 2 Task 2: date ranges and "in" tabs are room-bound too ──
 describe("date ranges and in-tabs stay bound to the active room (Phase 2)", () => {

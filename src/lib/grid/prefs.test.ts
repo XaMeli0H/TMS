@@ -72,15 +72,25 @@ describe("a pinned column", () => {
 });
 
 describe("parseTableSettings (spec 2026-12-01, B3)", () => {
-  it("keeps a valid page size and the trailers toggle", async () => {
+  it("keeps a valid page size and drops the retired trailers toggle", async () => {
     const { parseTableSettings } = await import("./prefs");
-    expect(parseTableSettings({ pageSize: 150, showTrailers: false })).toEqual({ pageSize: 150, showTrailers: false });
+    expect(parseTableSettings({ pageSize: 150, showTrailers: false })).toEqual({ pageSize: 150, collapsed: [] });
   });
 
-  it("falls back to 50 rows and trailers shown", async () => {
+  it("falls back to 50 rows", async () => {
     const { parseTableSettings } = await import("./prefs");
-    expect(parseTableSettings({ pageSize: 3 })).toEqual({ pageSize: 50, showTrailers: true });
-    expect(parseTableSettings(null)).toEqual({ pageSize: 50, showTrailers: true });
-    expect(parseTableSettings([])).toEqual({ pageSize: 50, showTrailers: true });
+    expect(parseTableSettings({ pageSize: 3 })).toEqual({ pageSize: 50, collapsed: [] });
+    expect(parseTableSettings(null)).toEqual({ pageSize: 50, collapsed: [] });
+    expect(parseTableSettings([])).toEqual({ pageSize: 50, collapsed: [] });
+  });
+
+  it("keeps a valid collapsed list and drops a bad one", async () => {
+    const { parseTableSettings } = await import("./prefs");
+    expect(parseTableSettings({ collapsed: ["details", "notes"] }).collapsed).toEqual(["details", "notes"]);
+    expect(parseTableSettings({ collapsed: [1] }).collapsed).toEqual([]);
+    expect(parseTableSettings({ collapsed: [""] }).collapsed).toEqual([]);
+    expect(parseTableSettings({ collapsed: ["x".repeat(65)] }).collapsed).toEqual([]);
+    expect(parseTableSettings({ collapsed: Array.from({ length: 51 }, (_, i) => `k${i}`) }).collapsed).toEqual([]);
+    expect(parseTableSettings({ collapsed: "details" }).collapsed).toEqual([]);
   });
 });

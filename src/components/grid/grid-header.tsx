@@ -6,7 +6,7 @@ import { gridHref } from "@/lib/grid/url-state";
 import type { ColumnDef, GridSchema, GridState } from "@/lib/grid/types";
 
 /** ascending, then descending, then the screen's default order. */
-function nextSort(current: GridState["sort"], key: string): GridState["sort"] {
+export function nextSort(current: GridState["sort"], key: string): GridState["sort"] {
   if (current?.key !== key) return { key, dir: "asc" };
   return current.dir === "asc" ? { key, dir: "desc" } : null;
 }

@@ -1,6 +1,6 @@
 // Zones end to end (feedback item 3): a place can be a Yard, Shop or Restricted
-// zone; a trailer has a home yard; the fleet board groups yardless trailers by
-// yard; the Live "All trucks" list says when a truck is inside a zone.
+// zone; a trailer has a home yard, shown in the trailers list and on the Fleet
+// trailers tab; the Live "All trucks" list says when a truck is inside a zone.
 //
 // Everything a test creates is archived in afterAll, so a 5000 m yard never
 // lingers around a live truck for other specs. Map tiles are refused (the
@@ -111,7 +111,7 @@ test.describe("zones", () => {
     await expect(rows(page).filter({ hasText: name })).toHaveCount(1);
   });
 
-  test("a trailer's home yard shows in the list and groups the fleet board", async ({ page }) => {
+  test("a trailer's home yard shows in the list and on the Fleet trailers tab", async ({ page }) => {
     await signIn(page, "owner");
     const yard = await createZone(page, "Yard", { lat: "41.52", lng: "-88.08" });
 
@@ -127,10 +127,10 @@ test.describe("zones", () => {
     await page.goto(`/trailers?tab=all&q=${encodeURIComponent(unit)}`);
     await expect(rows(page).filter({ hasText: unit })).toContainText(yard);
 
-    await page.goto("/fleet");
-    const section = page.locator('section[aria-labelledby="fleet-unattached"]');
-    await expect(section.getByText(`${yard} · 1`, { exact: true })).toBeVisible();
-    await expect(section.getByText(unit, { exact: true }).first()).toBeVisible();
+    // The yard-grouped block under the board is retired (Fleet layout, 2026-12-07): the trailers tab
+    // lists the loose trailers with their Yard column. The tab has no search; the seed leaves few loose trailers.
+    await page.goto("/fleet?tab=trailers");
+    await expect(rows(page).filter({ hasText: unit })).toContainText(yard);
   });
 
   test("a truck inside a zone says so in the All trucks list", async ({ page }) => {

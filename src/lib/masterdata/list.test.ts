@@ -15,6 +15,7 @@ describe("list plans (also the CSV export of a filtered list)", () => {
       archived: false,
       eq: [["status", "needs_repair"]],
       in: [["ownership", ["owned"]]],
+      overlaps: [],
       isNull: [],
       or: 'unit_number.ilike."%10,4)%",vin.ilike."%10,4)%",plate_number.ilike."%10,4)%",make.ilike."%10,4)%",model.ilike."%10,4)%",vendor.ilike."%10,4)%",eld_mac_address.ilike."%10,4)%",toll_device_number.ilike."%10,4)%"',
       anyOf: [],
