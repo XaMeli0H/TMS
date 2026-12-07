@@ -7,6 +7,7 @@ import { countLinkStart, fileDriverDocument, readStoredObject, removeUnfiledObje
 import { hashUploadToken, isWellFormedToken } from "./token";
 import { reserveUploadAttempt } from "./upload-limit";
 import { judgeStoredObject, planUpload } from "./upload-plan";
+import { notifyAfterAction } from "@/lib/notifications/server";
 import type { UploadLinkResolved } from "@/types/database";
 
 // The driver upload link's server logic (Phase 4, task 5), shared by the page
@@ -49,6 +50,8 @@ export type DriverDeps = {
   remove: typeof removeUnfiledObject;
   file: typeof fileDriverDocument;
   newFileId: () => string;
+  /** The notices a filed document causes (best effort, never throws); absent in tests that do not care. */
+  notify?: (org: string, loadId: string) => Promise<void>;
 };
 
 const REAL: DriverDeps = {
@@ -61,6 +64,7 @@ const REAL: DriverDeps = {
   remove: removeUnfiledObject,
   file: fileDriverDocument,
   newFileId: randomUUID,
+  notify: (org, loadId) => notifyAfterAction(org, ["papers_complete"], { type: "load", id: loadId }),
 };
 
 export const refusal = (code: DriverCode): DriverAnswer => ({ status: driverStatus(code), body: { error: code } });
@@ -155,5 +159,6 @@ export async function driverConfirm(token: string, ip: string, body: unknown, de
     // A path a document already names keeps its object (conflict); anything else leaves an unfiled one.
     return db === "conflict" ? refusal(driverCodeForDb(db)) : refuse(driverCodeForDb(db));
   }
+  await deps.notify?.(org, load);
   return { status: 200, body: { received: true } };
 }

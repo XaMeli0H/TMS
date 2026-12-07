@@ -19,12 +19,13 @@ import { getLoadProfit } from "@/lib/profit/queries";
 import { getLoadDetail, getLoadFormOptions } from "@/lib/loads/queries";
 import { currentStopIndex } from "@/lib/loads/status-machine";
 import { ASSIGN_DRIVER_PARAM, LOAD_DIALOG_PARAMS } from "@/lib/loads/urls";
-import { ASSIGNING_PARAM, readAssigning, unitBlocks } from "@/lib/planner/assigning";
+import { ASSIGNING_PARAM, homeBlocks, readAssigning, unitBlocks } from "@/lib/planner/assigning";
+import { tripDays } from "@/lib/planner/home-time";
 import { buildBoard } from "@/lib/planner/board";
 import { dayOfInstant, plannerDay, plannerView, PLANNER_VIEWS, type PlannerView } from "@/lib/planner/day";
 import { applyBoardFilters, boardTitle, parseBoardFilters } from "@/lib/planner/filters";
 import { tripSpan } from "@/lib/planner/span";
-import { getDispatcherSummary, getPlannerData } from "@/lib/planner/queries";
+import { getDispatcherSummary, getHomePeriods, getPlannerData, getPlannerHomeData } from "@/lib/planner/queries";
 import { plannerWeek } from "@/lib/planner/week";
 import { withParams } from "@/lib/shell/params";
 
@@ -73,13 +74,17 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
   const organizationId = s.organization.id;
   const now = new Date();
   const week = plannerWeek(first(sp.week), todayIn(s.timezone, now), s.timezone);
-  const [data, members] = await Promise.all([getPlannerData(organizationId, week.boundaries), listDispatcherOptions(organizationId)]);
+  const [data, members, home] = await Promise.all([
+    getPlannerData(organizationId, week.boundaries),
+    listDispatcherOptions(organizationId),
+    getPlannerHomeData(organizationId, week.days[0], week.days[week.days.length - 1]),
+  ]);
   // Dispatchers Task 7 (decision 264): everyone sees every driver; "My board" is only the default for a member who dispatches someone.
   const meMemberId = s.member?.id ?? "";
   const filters = parseBoardFilters(sp, meMemberId !== "" && data.drivers.some((d) => d.dispatcher_member_id === meMemberId));
   const drivers = applyBoardFilters(data.drivers, filters, meMemberId, s.timezone);
   const summary = filters.dispatcher === "all" ? await getDispatcherSummary(organizationId) : null;
-  const board = buildBoard({ drivers, loads: data.loads, boundaries: week.boundaries, tz: s.timezone, now });
+  const board = buildBoard({ drivers, loads: data.loads, states: home.states, homes: home.homes, boundaries: week.boundaries, tz: s.timezone, now });
   const canEdit = hasModuleAccess(s, "loads", "edit");
   const { assigning, drop, missing } = readAssigning({ value: first(sp[ASSIGNING_PARAM]), canEdit, board, loads: data.loads });
   if (drop) redirect(withParams(PATHNAME, sp, { [ASSIGNING_PARAM]: null }));
@@ -97,6 +102,16 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
       unitBlockedFor = unitBlocks(await getLoadFormOptions(organizationId, assigning.loadId));
     } catch (e) {
       console.error("[planner] unit papers read failed:", e instanceof Error ? e.message : e);
+    }
+    // Home time on the load's own trip days (0051), read for those days even when the trip leaves the week.
+    const placed = data.loads.find((l) => l.id === assigning.loadId);
+    const days = placed ? tripDays(placed, s.timezone) : null;
+    if (placed && days) {
+      try {
+        unitBlockedFor = { ...homeBlocks(await getHomePeriods(organizationId, days.from, days.to), placed, s.timezone), ...unitBlockedFor };
+      } catch (e) {
+        console.error("[planner] home time read failed:", e instanceof Error ? e.message : e);
+      }
     }
   }
 
@@ -197,6 +212,7 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
           searchParams: sp,
         }}
         summary={summary}
+        canEditHome={hasModuleAccess(s, "dispatch", "edit")}
       />
       <LoadDialogs session={s} pathname={PATHNAME} searchParams={sp} />
     </>

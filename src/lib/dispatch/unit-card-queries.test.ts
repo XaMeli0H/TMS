@@ -46,11 +46,14 @@ function builder(table: string) {
 }
 
 vi.mock("@/lib/supabase/server", () => ({ createClient: async () => ({ from: (t: string) => builder(t) }) }));
+const telematics = vi.fn(async () => ({ samsara: { webUrl: "https://cloud.samsara.com", videoLibraryUrl: null }, canRequestPhoto: true }));
+vi.mock("@/lib/telematics/unit-card-links", () => ({ unitCardTelematics: (...a: unknown[]) => telematics(...(a as [])) }));
 
 import { getUnitCardExtras } from "./unit-card-queries";
 
 const ROOM = "11111111-1111-4111-8111-111111111111";
 const ALL = { trucks: true, drivers: true, trailers: true };
+const TELEMATICS = { samsara: { webUrl: "https://cloud.samsara.com", videoLibraryUrl: null }, canRequestPhoto: true, photoRequest: null };
 const truck = { id: "T1", make: "Freightliner", model: "Cascadia", year: 2022, plate_state: "IL" };
 const driver = { id: "D1", first_name: "Marcus", last_name: "Hill", phone: "(312) 555-0101" };
 const vitals = { fuel_percent: 62, fuel_at: "2026-11-16T19:55:00Z", engine_state: "idle", engine_at: "2026-11-16T19:40:00Z" };
@@ -73,8 +76,20 @@ beforeEach(() => {
 describe("getUnitCardExtras", () => {
   it("reads the truck, the driver, the open trailer assignment and the trailer, each in the room", async () => {
     const r = await getUnitCardExtras(ROOM, { truckId: "T1", driverId: "D1" }, ALL);
-    expect(r).toEqual({ truck, driver, trailer, vitals, still, trailerFix: point, nearbyTrailers: [{ trailer_id: "R2", unit_number: "27845", ...point }] });
-    expect(calls.map((c) => c.table)).toEqual(["trucks", "drivers", "equipment_assignments", "truck_positions", "truck_camera_stills", "trailers", "trailer_positions", "trailer_positions"]);
+    expect(r).toEqual({
+      truck,
+      driver,
+      trailer,
+      vitals,
+      still,
+      trailerFix: point,
+      nearbyTrailers: [{ trailer_id: "R2", unit_number: "27845", ...point }],
+      samsara: { webUrl: "https://cloud.samsara.com", videoLibraryUrl: null },
+      canRequestPhoto: true,
+      photoRequest: null,
+    });
+    expect(calls.map((c) => c.table)).toEqual(["trucks", "drivers", "equipment_assignments", "truck_positions", "truck_camera_stills", "truck_photo_requests", "trailers", "trailer_positions", "trailer_positions"]);
+    expect(telematics).toHaveBeenCalledWith(ROOM, "T1");
     for (const c of calls) expect(c.eq).toContainEqual(["organization_id", ROOM]);
     const assignment = calls.find((c) => c.table === "equipment_assignments")!;
     expect(assignment.eq).toEqual([
@@ -104,6 +119,7 @@ describe("getUnitCardExtras", () => {
       ],
       ["truck_positions", []],
       ["truck_camera_stills", []],
+      ["truck_photo_requests", []],
       ["trailers", []],
       ["trailer_positions", []],
       [
@@ -151,6 +167,19 @@ describe("getUnitCardExtras", () => {
     expect((await getUnitCardExtras(ROOM, { truckId: "T1", driverId: "D1" }, ALL)).still).toEqual(still);
   });
 
+  it("reads the truck's open photo request in the room (0052); none is null", async () => {
+    data.truck_photo_requests = { requested_at: "2026-12-06T15:00:00Z" };
+    const r = await getUnitCardExtras(ROOM, { truckId: "T1", driverId: "D1" }, ALL);
+    expect(r.photoRequest).toEqual({ requestedAt: "2026-12-06T15:00:00Z" });
+    const c = calls.find((x) => x.table === "truck_photo_requests")!;
+    expect(c.select).toBe("requested_at");
+    expect(c.eq).toEqual([
+      ["organization_id", ROOM],
+      ["truck_id", "T1"],
+    ]);
+    expect(c.filters).toEqual([["is", "fulfilled_at", null]]);
+  });
+
   it("no position row yet: vitals null", async () => {
     data.truck_positions = null;
     expect((await getUnitCardExtras(ROOM, { truckId: "T1", driverId: null }, ALL)).vitals).toBeNull();
@@ -158,20 +187,20 @@ describe("getUnitCardExtras", () => {
 
   it("the first five reads go out together, the trailer reads after them (two round trips)", async () => {
     await getUnitCardExtras(ROOM, { truckId: "T1", driverId: "D1" }, ALL);
-    expect(calls.filter((c) => c.at === 0).map((c) => c.table)).toEqual(["trucks", "drivers", "equipment_assignments", "truck_positions", "truck_camera_stills"]);
+    expect(calls.filter((c) => c.at === 0).map((c) => c.table)).toEqual(["trucks", "drivers", "equipment_assignments", "truck_positions", "truck_camera_stills", "truck_photo_requests"]);
     expect(calls.find((c) => c.table === "trailers")!.at).toBeGreaterThan(0);
   });
 
   it("reads nothing a module the reader cannot view would need (the vitals need none)", async () => {
     const r = await getUnitCardExtras(ROOM, { truckId: "T1", driverId: "D1" }, { trucks: false, drivers: false, trailers: false });
-    expect(r).toEqual({ truck: null, driver: null, trailer: null, vitals, still, trailerFix: null, nearbyTrailers: [] });
-    expect(calls.map((c) => c.table)).toEqual(["truck_positions", "truck_camera_stills"]);
+    expect(r).toEqual({ truck: null, driver: null, trailer: null, vitals, still, trailerFix: null, nearbyTrailers: [], ...TELEMATICS });
+    expect(calls.map((c) => c.table)).toEqual(["truck_positions", "truck_camera_stills", "truck_photo_requests"]);
   });
 
   it("without a driver: no driver, no trailer read", async () => {
     const r = await getUnitCardExtras(ROOM, { truckId: "T1", driverId: null }, ALL);
-    expect(r).toEqual({ truck, driver: null, trailer: null, vitals, still, trailerFix: null, nearbyTrailers: [nearby0] });
-    expect(calls.map((c) => c.table)).toEqual(["trucks", "truck_positions", "truck_camera_stills", "trailer_positions"]);
+    expect(r).toEqual({ truck, driver: null, trailer: null, vitals, still, trailerFix: null, nearbyTrailers: [nearby0], ...TELEMATICS });
+    expect(calls.map((c) => c.table)).toEqual(["trucks", "truck_positions", "truck_camera_stills", "truck_photo_requests", "trailer_positions"]);
   });
 
   it("a driver without an open trailer assignment: no trailer read", async () => {

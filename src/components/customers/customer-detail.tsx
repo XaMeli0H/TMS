@@ -10,10 +10,13 @@ import { buttonClass } from "@/components/ui/button";
 import { Pill } from "@/components/ui/pill";
 import { setCustomerArchived } from "@/lib/actions/customers";
 import { CUSTOMER_LIST } from "@/lib/customers/list";
-import { CUSTOMER_FIELDS, CUSTOMER_STATUSES, CUSTOMERS_TABLE, paymentTermsText } from "@/lib/customers/model";
+import { CREDIT_STATUSES, CUSTOMER_FIELDS, CUSTOMER_STATUSES, CUSTOMERS_TABLE, paymentTermsText } from "@/lib/customers/model";
+import { customerRisk } from "@/lib/customers/risk";
+import { customerStatsRows } from "@/lib/customers/stats";
+import { formatCents } from "@/lib/format/money";
 import { formatUsPhone } from "@/lib/format/us";
 import { createClient } from "@/lib/supabase/server";
-import type { Customer } from "@/types/database";
+import type { Customer, CustomerStatsRow } from "@/types/database";
 import { CustomerForm } from "./customer-form";
 
 /** One customer of the active room (RLS permitting), or null: a customer of another room is not found. */
@@ -27,12 +30,29 @@ async function loadCustomer(id: string, organizationId: string): Promise<Custome
   return (data as unknown as Customer | null) ?? null;
 }
 
+/** Load count, gross, rates, days to pay and the open amount for 90 days and all time; null when the read fails (the card still opens). */
+async function loadStats(id: string, organizationId: string): Promise<CustomerStatsRow[] | null> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("customer_stats", { p_org: organizationId, p_customer: id });
+  if (error) {
+    console.error("[customers] stats failed:", error.message);
+    return null;
+  }
+  return (data ?? []) as CustomerStatsRow[];
+}
+
+const TH = "border-b border-line px-2 py-1.5 text-left text-label font-normal uppercase tracking-[.07em] text-muted";
+const TD = "border-b border-line2 px-2 py-1.5 align-top";
+
 const dash = (v: ReactNode) => (v === null || v === undefined || v === "" ? <span className="text-muted">—</span> : v);
 
 /** The customer's DetailPanel for `?id=`. */
 export async function renderCustomerDetail(id: string, c: DetailCtx): Promise<ReactNode> {
-  const r = await loadCustomer(id, c.organizationId);
+  const [r, stats] = await Promise.all([loadCustomer(id, c.organizationId), loadStats(id, c.organizationId)]);
   if (!r) return null;
+  const all = stats?.find((x) => x.period === "all");
+  const risk = customerRisk(r, all ? all.open_cents : null);
+  const lines = customerStatsRows(stats ?? []);
   const archived = r.archived_at !== null;
   const subtitle = [r.mc_number ? `MC ${r.mc_number}` : null, r.dot_number ? `DOT ${r.dot_number}` : null].filter(Boolean).join(" · ");
   const cityLine = [[r.city, r.state].filter(Boolean).join(", "), r.zip].filter(Boolean).join(" ");
@@ -61,6 +81,15 @@ export async function renderCustomerDetail(id: string, c: DetailCtx): Promise<Re
       }
     >
       {subtitle ? <p className="m-0 text-text2">{subtitle}</p> : null}
+      {risk.length > 0 ? (
+        <div role="note" className="flex flex-wrap gap-1.5">
+          {risk.map((line) => (
+            <Pill key={line} tone="bad">
+              {line}
+            </Pill>
+          ))}
+        </div>
+      ) : null}
       <DetailSection title="Contact">
         <KeyValues
           rows={[
@@ -78,6 +107,42 @@ export async function renderCustomerDetail(id: string, c: DetailCtx): Promise<Re
             { label: "Terms", value: paymentTermsText(r.payment_terms_days) },
           ]}
         />
+      </DetailSection>
+      <DetailSection title="Credit and rating">
+        <KeyValues
+          rows={[
+            { label: CUSTOMER_FIELDS.credit_status.label, value: <StatusLabel value={r.credit_status} options={CREDIT_STATUSES} /> },
+            { label: CUSTOMER_FIELDS.factoring_status.label, value: <StatusLabel value={r.factoring_status} options={CREDIT_STATUSES} /> },
+            { label: CUSTOMER_FIELDS.credit_limit_cents.label, value: dash(r.credit_limit_cents === null ? null : formatCents(r.credit_limit_cents)) },
+            { label: CUSTOMER_FIELDS.rating.label, value: dash(r.rating === null ? null : `${r.rating} of 5`) },
+          ]}
+        />
+      </DetailSection>
+      <DetailSection title="Loads">
+        {lines.length > 0 ? (
+          <table className="w-full border-collapse text-text">
+            <thead>
+              <tr>
+                <th className={TH}>
+                  <span className="sr-only">Figure</span>
+                </th>
+                <th className={`${TH} text-right`}>Last 90 days</th>
+                <th className={`${TH} text-right`}>All time</th>
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map((l) => (
+                <tr key={l.label}>
+                  <td className={`${TD} text-text2`}>{l.label}</td>
+                  <td className={`${TD} text-right tabular-nums`}>{l.d90}</td>
+                  <td className={`${TD} text-right tabular-nums`}>{l.all}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          <p className="m-0 text-muted">{stats === null ? "Load figures are not available right now" : "No delivered loads yet"}</p>
+        )}
       </DetailSection>
       <DetailSection title="Address">
         {hasAddress ? (

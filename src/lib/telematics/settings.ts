@@ -29,7 +29,19 @@ export type Region = (typeof REGIONS)[number]["value"];
 const TOKEN_RE = /^[\x21-\x7e]+$/;
 const TOKEN_MAX = 512;
 
-export type ConnectionInput = { provider: TelematicsProvider; baseUrl: string | null; isEnabled: boolean; autoImport: boolean; token: string | null };
+/** The room's Samsara Video Library link (0052's check): a Samsara cloud page, at most 500 characters. */
+const VIDEO_LIBRARY_RE = /^https:\/\/cloud(\.eu|\.ca)?\.samsara\.com\//;
+const VIDEO_LIBRARY_MAX = 500;
+
+export type ConnectionInput = {
+  provider: TelematicsProvider;
+  baseUrl: string | null;
+  isEnabled: boolean;
+  autoImport: boolean;
+  token: string | null;
+  /** The unit card's "Request video" opens it; null hides the button. */
+  videoLibraryUrl: string | null;
+};
 
 function raw(input: FormData | Record<string, string>, key: string): string {
   const v = input instanceof FormData ? input.get(key) : Object.hasOwn(input, key) ? input[key] : undefined;
@@ -41,7 +53,8 @@ function raw(input: FormData | Record<string, string>, key: string): string {
  * `https://<host>`), Enabled, "Add new vehicles automatically" and the token.
  * The token is trimmed; empty means "keep the saved one" (null). For the
  * simulator, region and token are ignored and the automatic import is off
- * (its vehicles are the room's own trucks).
+ * (its vehicles are the room's own trucks). The Video Library link is trimmed,
+ * empty is none, and it is Samsara only.
  */
 export function parseConnectionForm(
   input: FormData | Record<string, string>,
@@ -55,7 +68,11 @@ export function parseConnectionForm(
 
   let baseUrl: string | null = null;
   let token: string | null = null;
+  let videoLibraryUrl: string | null = null;
   if (provider !== "simulator") {
+    const v = raw(input, "video_library_url").trim();
+    if (v !== "" && (v.length > VIDEO_LIBRARY_MAX || !VIDEO_LIBRARY_RE.test(v))) fieldErrors.video_library_url = "invalid_video_library_url";
+    else videoLibraryUrl = v === "" ? null : v;
     const region = REGIONS.find((r) => r.value === raw(input, "region"));
     if (!region) fieldErrors.region = "invalid_region";
     else baseUrl = `https://${region.host}`;
@@ -64,7 +81,7 @@ export function parseConnectionForm(
     else token = t === "" ? null : t;
   }
   if (Object.keys(fieldErrors).length > 0 || !provider) return { ok: false, fieldErrors };
-  return { ok: true, value: { provider, baseUrl, isEnabled, autoImport, token } };
+  return { ok: true, value: { provider, baseUrl, isEnabled, autoImport, token, videoLibraryUrl } };
 }
 
 /**

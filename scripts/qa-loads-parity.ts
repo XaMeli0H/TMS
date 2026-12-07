@@ -30,6 +30,7 @@ import { createInvoiceProblem } from "../src/lib/accounting/rules";
 import { buildInvoiceSnapshot, type SnapshotInput } from "../src/lib/accounting/snapshot";
 import { podState } from "../src/lib/documents/pod";
 import { todayIn } from "../src/lib/format/datetime";
+import { tripDays } from "../src/lib/planner/home-time";
 import { canChangeBilling } from "../src/lib/loads/billing";
 import { unitRefusal } from "../src/lib/loads/assign-rules";
 import {
@@ -739,6 +740,43 @@ async function main(db: SupabaseClient, org: string, fx: { customer: string; p: 
   const free = await newLoad(PPDD, false);
   await edit("booked: reordered freely", free, (s) => [keep(s[1]), keep(s[0]), keep(s[3]), keep(s[2])]);
   await edit("booked: an id twice", free, (s) => [keep(s[0]), keep(s[0]), keep(s[3])]);
+
+  // 7. Trip days (0051, colleague point 6): load_trip_days against the planner's tripDays on the same
+  // load's planner_load_list row, in the room's zone (multi-stop, a span across midnight; every stop has an
+  // appointment_start, so a load without dates cannot exist). The view answers only a member (module_org_ids), so it is read as the user. The board marks and offers what the server refuses only while these agree.
+  scenarios++;
+  const zone = (must(await svc.from("organizations").select("timezone").eq("id", org).single(), "room zone") as { timezone: string }).timezone;
+  type TimedStop = { type: StopType; place: string; start: string; end?: string | null };
+  const timed = async (stops: TimedStop[]) =>
+    must(
+      await db.rpc("save_load", {
+        p_org: org, p_load_id: null, p_expected_updated_at: null, p_load: { customer_id: fx.customer, load_type: "spot" },
+        p_stops: stops.map((x) => ({ id: null, stop_type: x.type, place_id: x.place, appointment_start: x.start, appointment_end: x.end ?? null, reference: null, notes: null })),
+        p_charges: [],
+      }),
+      "save_load (trip days)",
+    ) as string;
+  const tripDaysCase = async (label: string, stops: TimedStop[]) => {
+    const id = await timed(stops);
+    const raw = must(await svc.rpc("load_trip_days", { p_org: org, p_load: id }), `load_trip_days ${label}`) as unknown;
+    const sql = (Array.isArray(raw) ? raw[0] : raw) as { first_day: string | null; last_day: string | null } | undefined;
+    const row = must(await db.from("planner_load_list").select("trip_start, trip_end").eq("organization_id", org).eq("id", id).single(), `planner row ${label}`) as { trip_start: string | null; trip_end: string | null };
+    const ts = tripDays(row, zone);
+    comparisons++;
+    const a = JSON.stringify(ts === null ? null : [ts.from, ts.to]);
+    const b = JSON.stringify(sql?.first_day == null && sql?.last_day == null ? null : [sql?.first_day ?? null, sql?.last_day ?? null]);
+    if (a !== b) differences.push(`trip days "${label}": TypeScript ${a}, SQL ${b}`);
+  };
+  await tripDaysCase("multi-stop", [
+    { type: "pickup", place: fx.p[0], start: "2030-01-01T15:00:00Z" },
+    { type: "pickup", place: fx.p[1], start: "2030-01-01T18:00:00Z" },
+    { type: "delivery", place: fx.d[0], start: "2030-01-03T16:00:00Z" },
+    { type: "delivery", place: fx.d[1], start: "2030-01-04T20:00:00Z", end: "2030-01-05T03:00:00Z" },
+  ]);
+  await tripDaysCase("a span across midnight", [
+    { type: "pickup", place: fx.p[0], start: "2030-01-01T14:00:00Z" },
+    { type: "delivery", place: fx.d[0], start: "2030-01-02T05:30:00Z" },
+  ]);
 }
 
 let exitCode = 0;

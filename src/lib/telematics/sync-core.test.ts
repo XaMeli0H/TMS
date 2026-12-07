@@ -89,6 +89,7 @@ function roomRows(org: string, provider: "samsara" | "simulator", extra: { curso
     equipment_assignments: [{ id: `${p}-a1`, organization_id: org, driver_id: `${p}-d2`, asset_type: "truck", truck_id: `${p}-t1`, ended_at: null }],
     loads: [] as Row[],
     load_stops: [] as Row[],
+    truck_photo_requests: [] as Row[],
   };
 }
 
@@ -103,6 +104,7 @@ function db(tables: Record<string, Row[]>, override: (fn: string, args: Record<s
   return fakeAdmin({
     tables,
     deletable: ["trailer_positions"],
+    updatable: ["truck_photo_requests"],
     rpc: (fn, args) => {
       const o = override(fn, args);
       if (o) return o;
@@ -248,7 +250,7 @@ describe("runRoomSync", () => {
       expect(boundTo(q, A), `${q.table} ${JSON.stringify(q.ops)}`).toBe(true);
       expect(q.ops.map((o) => o.name)).not.toEqual(expect.arrayContaining(["insert"]));
     }
-    expect(new Set(d.queries.map((q) => q.table))).toEqual(new Set(["telematics_connections", "trucks", "drivers", "equipment_assignments", "loads"]));
+    expect(new Set(d.queries.map((q) => q.table))).toEqual(new Set(["telematics_connections", "trucks", "drivers", "equipment_assignments", "loads", "truck_photo_requests"]));
     const writes = new Set(d.rpcs.map((c) => c.fn).filter((fn) => fn !== "get_room_secret"));
     expect(writes).toEqual(new Set(["claim_telematics_sync", "upsert_truck_positions", "upsert_driver_hos", "upsert_truck_vitals", "finish_telematics_sync"]));
     for (const c of d.rpcs) expect(c.args.p_org).toBe(A);
@@ -1227,6 +1229,35 @@ describe("runRoomSync: camera stills (best effort)", () => {
     expect(call.deadline).toBe(deadline);
     const media = f.seen.find((s) => s.url.includes(MEDIA_PATH))!;
     expect(new URL(media.url).searchParams.get("vehicleIds")).toBe("v1");
+  });
+
+  it("an open photo request (0052): its time goes to the read, and a requested still closes it; another room's stays", async () => {
+    const tables = merge(roomRows(A, "samsara"), { truck_photo_requests: [] });
+    tables.truck_photo_requests.push(
+      { id: "pr1", organization_id: A, truck_id: "aa-t1", external_vehicle_id: "v1", requested_at: "2026-11-14T14:50:00Z", fulfilled_at: null },
+      { id: "pr2", organization_id: B, truck_id: "bb-t1", external_vehicle_id: "v1", requested_at: "2026-11-14T14:50:00Z", fulfilled_at: null },
+    );
+    const d = db(tables);
+    const asked = () => media([still({ triggerReason: "api", startTime: "2026-11-14T14:52:00Z", urlInfo: { url: "https://example.invalid/still/asked.jpg", urlExpiryTime: "2026-11-15T02:30:00Z" } })]);
+    const r = await runRoomSync(d.client, A, { now, fetch: fakeFetch(route(asked)).fetch });
+    expect(r).toMatchObject({ ok: true, stills: 1 });
+    const call = hook.calls.find((c) => c.method === "getCameraStills")!.opts as { requestedSince?: Record<string, string> };
+    expect(call.requestedSince).toEqual({ v1: "2026-11-14T14:50:00Z" });
+    expect(d.calls("upsert_truck_camera_stills")[0].p_rows).toEqual([expect.objectContaining({ kind: "requested", truck_id: "aa-t1" })]);
+    expect(tables.truck_photo_requests.find((x) => x.id === "pr1")!.fulfilled_at).toBe(NOW.toISOString());
+    expect(tables.truck_photo_requests.find((x) => x.id === "pr2")!.fulfilled_at).toBeNull();
+  });
+
+  it("an open request with only a trip still stays open, and no request sends no requestedSince", async () => {
+    const tables = roomRows(A, "samsara");
+    tables.truck_photo_requests.push({ id: "pr1", organization_id: A, truck_id: "aa-t1", external_vehicle_id: "v1", requested_at: "2026-11-14T14:50:00Z", fulfilled_at: null });
+    const d = db(tables);
+    await runRoomSync(d.client, A, { now, fetch: fakeFetch(route()).fetch });
+    expect(tables.truck_photo_requests[0].fulfilled_at).toBeNull();
+    hook.calls = [];
+    await runRoomSync(db(roomRows(A, "samsara")).client, A, { now, fetch: fakeFetch(route()).fetch });
+    const call = hook.calls.find((c) => c.method === "getCameraStills")!.opts as { requestedSince?: Record<string, string> };
+    expect(call.requestedSince).toBeUndefined();
   });
 
   it("makes no call and writes nothing when no vehicle is linked", async () => {

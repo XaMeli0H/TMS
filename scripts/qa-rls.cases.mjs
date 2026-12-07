@@ -57,12 +57,18 @@ export const OWNER_RIGHTS_VIEWS = {
   unit_expense_list: { reason: "an accounting viewer sees each expense's truck number, driver name and load number without the trucks, drivers or loads right; gated on module_org_ids('accounting')", qaCase: "expensesCase" },
   // ── end Truck expenses ──
   // ── Room files (0035) ──
+  // ── Home time (0051) ──
+  driver_board_state: { reason: "the planner board computes each driver's status from the truck, its repair, its live loads, home time and the last position without the drivers, trucks, maintenance or loads right; gated on module_org_ids('dispatch'), the load columns null without module_org_ids('loads')", qaCase: "homeTimeCase" },
+  // ── end Home time ──
   room_file_list: { reason: "a file's reader sees who uploaded it (a current or former member of the file's room by name, else Platform support) without the loads or admin right room_actor_name asks; gated per owner type exactly as room_files' policy: module_org_ids('trucks'), ('trailers') or ('safety'), member_org_ids() for the company", qaCase: "roomFilesCase" },
   // ── end Room files ──
   // ── Company files and load comments (0048) ──
   company_file_list: { reason: "a folder's reader sees the uploader's name, and the linked record's label only with that record's own view right; the table has no client grant; gated on company_folder_org_ids(folder_key): the folder's module in a live room with the module on", qaCase: "companyFilesCase" },
   load_comment_list: { reason: "a loads viewer sees the author's name (a current or former member) and no text of a removed comment; the table has no client grant; gated on module_org_ids('loads')", qaCase: "loadCommentsCase" },
   // ── end Company files and load comments ──
+  // ── Brokers and notifications (0049) ──
+  notification_inbox: { reason: "a member reads their own notices only while they still hold the notice's module right (and, for a dispatcher notice, are the load's dispatcher); the table has no client grant; gated on notification_visible", qaCase: "notificationsCase" },
+  // ── end Brokers and notifications ──
 };
 
 export const CASES = [
@@ -340,6 +346,18 @@ export const CASES = [
   { table: "company_files", module: null, custom: companyFilesCase, sweep: true },
   { table: "load_comments", module: null, custom: loadCommentsCase, sweep: true },
   // ── end Company files and load comments ──
+  // ── Brokers and notifications (0049). `module: null`: the case sets member A's rights itself. ──
+  { table: "notifications", module: null, custom: notificationsCase, sweep: true },
+  { table: "notification_runs", module: null, custom: notificationRunsCase, sweep: true },
+  { table: "customers (broker fields, 0049)", module: null, custom: brokerFieldsCase },
+  // ── end Brokers and notifications ──
+  // ── Home time (0051): last, so sweep() (reverse order) empties the periods before the drivers they name.
+  // `module: null`: the case sets member A's rights itself (dispatch view; loads only).
+  { table: "driver_home_time", module: null, custom: homeTimeCase, sweep: true },
+  // ── end Home time ──
+  // ── Photo requests (0052). `module: null`: the case sets member A's rights itself. ──
+  { table: "truck_photo_requests", module: null, custom: photoRequestsCase, sweep: true },
+  // ── end Photo requests ──
 ];
 
 async function memberRow(ctx, orgId, userId) {
@@ -4030,6 +4048,7 @@ async function equipmentPeriodConstraintsCase(ctx) {
 // travel in the error message (P0001), as for the equipment functions.
 
 const LOAD_STABLE = new Set([
+  "driver_home_time", // 0051: the driver or co-driver is on home time on a trip day
   "stale_record", "not_found", "forbidden", "load_cancelled", "stop_locked", "stops_invalid", "charges_locked", "crew_required",
   "driver_inactive", "asset_archived", "note_required", "no_next_step", "no_previous_step", "billing_started", "not_cancellable",
   "not_delivered", "invalid_transition", "invalid_money", "time_in_future", "time_before_previous", "invalid_choice", "invalid_input",
@@ -4435,7 +4454,8 @@ async function loadWorkflowCase(ctx) {
 }
 
 // Fix round 1, ruling 8 (asked for by the product stream):
-//   * search_load_customers returns each customer's status (do-not-use stays excluded);
+//   * search_load_customers returns each customer's status and, since 0049, the risk
+//     fields (credit, factoring, rating, limit, open amount); do-not-use stays excluded;
 //   * load_list carries truck_status and trailer_status;
 //   * archiving a driver, truck or trailer that a booked or active load names is
 //     refused by the database for every client (<kind>_on_active_load, the load
@@ -4467,7 +4487,7 @@ async function crewOnLoadCase(ctx) {
       const r = ltOk(await u.memberA.db.rpc("search_load_customers", { p_org: A, p_q: "zed" }));
       const got = r.map((c) => `${c.name}:${c.status}`).join(", ");
       if (got !== "Zed Idle Co:inactive, Zed Live Co:active, Zed Prospect Co:prospect") throw new Error(got);
-      if (Object.keys(r[0]).sort().join(",") !== "id,mc_number,name,status") throw new Error(`keys ${Object.keys(r[0])}`);
+      if (Object.keys(r[0]).sort().join(",") !== "credit_limit_cents,credit_status,factoring_status,id,mc_number,name,open_cents,rating,status") throw new Error(`keys ${Object.keys(r[0])}`);
     } finally {
       await setMemberAAccess(ctx, {});
       void access;
@@ -11353,3 +11373,360 @@ async function chargesProfitCase(ctx) {
   }
 }
 // ── end Charges, profit and reports ──
+
+// ── Brokers and notifications (0049) ──
+async function brokerFieldsCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const { denied } = ctx.expect;
+  await loadFixtures(ctx);
+  const customer = loadFx[A].customer;
+  const stats = (db, org = A, c = customer) => db.rpc("customer_stats", { p_org: org, p_customer: c });
+  try {
+    await check("rating range: 1 to 5 or empty; credit and factoring take the four states only", async () => {
+      for (const bad of [{ rating: 0 }, { rating: 6 }, { credit_status: "maybe" }, { factoring_status: "" }, { credit_limit_cents: -1 }]) {
+        const r = await svc.from("customers").update(bad).eq("id", customer).select("id");
+        if (!r.error) throw new Error(`accepted ${JSON.stringify(bad)}`);
+      }
+      loadMust(await svc.from("customers").update({ rating: 5, credit_status: "approved", factoring_status: "declined", credit_limit_cents: 100000 }).eq("id", customer).select("id").single(), "good");
+      loadMust(await svc.from("customers").update({ rating: null }).eq("id", customer).select("id").single(), "unrated");
+    });
+    await check("stats needs customers view: customers or loads view reads the numbers; no right, another room and anon are refused", async () => {
+      await setMemberAAccess(ctx, { customers: "view" });
+      const rows = docOk(await stats(u.memberA.db), "customers view");
+      if (rows.length !== 2 || rows[0].period !== "90d" || rows[1].period !== "all") throw new Error(JSON.stringify(rows));
+      await setMemberAAccess(ctx, { loads: "view" });
+      docOk(await stats(u.memberA.db), "loads view");
+      await setMemberAAccess(ctx, { safety: "edit" });
+      docRefused(await stats(u.memberA.db), "forbidden");
+      docRefused(await stats(u.ownerB.db), "forbidden");
+      docRefused(await stats(u.ownerB.db, B), "not_found");
+      denied(await stats(ctx.anon));
+    });
+    await check("permit expiry only for permit: loads edit sets it on a permit; any other kind, a viewer and another room are refused", async () => {
+      const load = loadFx[A].load;
+      const doc = async (kind) => loadMust(await svc.from("load_documents").insert({ organization_id: A, load_id: load, kind, file_path: `${A}/${load}/${randomUUID()}.pdf`, original_name: "x.pdf", size_bytes: 1, mime: "application/pdf" }).select("id").single(), kind).id;
+      const permit = await doc("permit");
+      const bol = await doc("bol");
+      const set = (db, id, org = A) => db.rpc("load_document_set_expiry", { p_org: org, p_document_id: id, p_expires_on: "2034-01-31" });
+      await setMemberAAccess(ctx, { loads: "edit" });
+      docOk(await set(u.memberA.db, permit), "permit");
+      docRefused(await set(u.memberA.db, bol), "invalid_choice");
+      if (!(await svc.from("load_documents").update({ expires_on: "2034-01-31" }).eq("id", bol).select("id")).error) throw new Error("bol took an expiry");
+      await setMemberAAccess(ctx, { loads: "view" });
+      docRefused(await set(u.memberA.db, permit), "forbidden");
+      docRefused(await set(u.ownerB.db, permit, B), "not_found");
+      docRefused(await set(u.ownerB.db, permit), "forbidden");
+      await svc.from("load_documents").delete().in("id", [permit, bol]);
+    });
+  } finally {
+    await svc.from("customers").update({ rating: null, credit_status: "unknown", factoring_status: "unknown", credit_limit_cents: null }).eq("id", customer);
+    await setMemberAAccess(ctx, {});
+  }
+}
+
+async function notificationsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none } = ctx.expect;
+  await loadFixtures(ctx);
+  const T = "notifications";
+  const V = "notification_inbox";
+  const load = loadFx[A].load;
+  const notice = async (user, extra = {}) =>
+    loadMust(await svc.from(T).insert({
+      organization_id: A, user_id: user, kind: "pod_missing", module: "accounting", audience: "module", entity_type: "load", entity_id: load,
+      load_id: load, title: "POD missing", href: `/loads/${load}`, dedupe_key: `pod:${randomUUID()}`, due_at: new Date().toISOString(), ...extra,
+    }).select("id").single(), "notice").id;
+  try {
+    await check("own notices only: a member reads their own rows through the inbox; nobody reads another's; no client touches the table", async () => {
+      await setMemberAAccess(ctx, { accounting: "view" });
+      const mine = await notice(u.memberA.id);
+      const owners = await notice(u.ownerA.id);
+      rows(await u.memberA.db.from(V).select("id").eq("id", mine), 1);
+      rows(await u.memberA.db.from(V).select("id").eq("id", owners), 0);
+      rows(await u.ownerA.db.from(V).select("id").eq("id", mine), 0);
+      rows(await u.platform.db.from(V).select("id").eq("id", mine), 0);
+      none(await anon.from(V).select("id"));
+      denied(await u.memberA.db.rpc("notification_visible", { p_org: A, p_user: u.ownerA.id, p_module: "accounting", p_audience: "module", p_load: null }));
+      for (const db of [u.ownerA.db, u.platform.db]) {
+        denied(await db.from(T).select("id"));
+        denied(await db.from(T).insert({ organization_id: A, user_id: u.ownerA.id }));
+        denied(await db.from(T).update({ read_at: new Date().toISOString() }).eq("id", owners));
+        denied(await db.from(T).delete().eq("id", owners));
+      }
+      if (docOk(await u.ownerA.db.rpc("notification_mark_read", { p_ids: [mine] }), "mark") !== 0) throw new Error("marked another's row");
+      if (docOk(await u.memberA.db.rpc("notification_mark_read", { p_ids: [mine] }), "mark") !== 1) throw new Error("own row not marked");
+      if (docOk(await u.ownerA.db.rpc("notification_mark_all_read", { p_org: A }), "mark all") !== 1) throw new Error("owner's own row not marked");
+    });
+    await check("rights at read: a member who loses the module stops seeing the row; a dispatcher notice shows only to the load's dispatcher now", async () => {
+      await setMemberAAccess(ctx, { accounting: "view" });
+      const id = await notice(u.memberA.id);
+      rows(await u.memberA.db.from(V).select("id").eq("id", id), 1);
+      await setMemberAAccess(ctx, { loads: "edit" });
+      rows(await u.memberA.db.from(V).select("id").eq("id", id), 0);
+      await setMemberAAccess(ctx, { loads: "view", dispatch: "view" });
+      const late = await notice(u.memberA.id, { kind: "late_risk", module: "loads", audience: "dispatcher", dedupe_key: `late:${randomUUID()}` });
+      rows(await u.memberA.db.from(V).select("id").eq("id", late), 0);
+      const member = loadMust(await svc.from("organization_members").select("id").eq("organization_id", A).eq("user_id", u.memberA.id).single(), "member").id;
+      await svc.from("loads").update({ dispatcher_member_id: member }).eq("id", load);
+      rows(await u.memberA.db.from(V).select("id").eq("id", late), 1);
+      await svc.from("loads").update({ dispatcher_member_id: null }).eq("id", load);
+      await setMemberAAccess(ctx, { loads: "view", dispatch: "edit" });
+      rows(await u.memberA.db.from(V).select("id").eq("id", late), 1);
+    });
+    await check("other room: a row of room A for a member of room B only (made up) is not shown when they are not a member of A", async () => {
+      const id = await notice(u.ownerB.id);
+      rows(await u.ownerB.db.from(V).select("id").eq("id", id), 0);
+      const bLoad = loadFx[B].load;
+      const own = loadMust(await svc.from(T).insert({
+        organization_id: B, user_id: u.ownerB.id, kind: "pod_missing", module: "loads", audience: "module", entity_type: "load", entity_id: bLoad,
+        title: "POD missing", href: `/loads/${bLoad}`, dedupe_key: `pod:${randomUUID()}`, due_at: new Date().toISOString(),
+      }).select("id").single(), "B notice").id;
+      rows(await u.ownerB.db.from(V).select("id").eq("id", own), 1);
+      if (docOk(await u.ownerB.db.rpc("notification_mark_all_read", { p_org: A }), "mark all A") !== 0) throw new Error("marked across rooms");
+    });
+    await check("subscription own only: a device saves for its user; another user sees nothing of it and never its keys", async () => {
+      const endpoint = `https://push.example.test/${randomUUID()}`;
+      docOk(await u.memberA.db.rpc("push_subscription_save", { p_endpoint: endpoint, p_p256dh: "k", p_auth: "a", p_user_agent: "QA" }), "save");
+      rows(await u.memberA.db.from("push_subscriptions").select("id").eq("endpoint", endpoint), 1);
+      rows(await u.ownerA.db.from("push_subscriptions").select("id").eq("endpoint", endpoint), 0);
+      denied(await u.memberA.db.from("push_subscriptions").select("auth").eq("endpoint", endpoint));
+      denied(await u.memberA.db.from("push_subscriptions").update({ user_id: u.ownerA.id }).eq("endpoint", endpoint));
+      none(await anon.from("push_subscriptions").select("id"));
+      docRefused(await u.memberA.db.rpc("notification_settings_save", { p_muted_kinds: ["nope"], p_push_enabled: true }), "invalid_choice");
+      docOk(await u.memberA.db.rpc("notification_settings_save", { p_muted_kinds: ["late_risk"], p_push_enabled: true }), "settings");
+      rows(await u.memberA.db.from("notification_settings").select("id"), 1);
+      rows(await u.ownerA.db.from("notification_settings").select("id").eq("user_id", u.memberA.id), 0);
+      docOk(await u.memberA.db.rpc("push_subscription_remove", { p_endpoint: endpoint }), "remove");
+      await svc.from("push_subscriptions").delete().eq("endpoint", endpoint);
+      await svc.from("notification_settings").delete().eq("user_id", u.memberA.id);
+    });
+  } finally {
+    await svc.from("loads").update({ dispatcher_member_id: null }).eq("id", load);
+    await setMemberAAccess(ctx, {});
+    await svc.from(T).delete().in("organization_id", [A, B]);
+  }
+}
+
+async function notificationRunsCase(ctx) {
+  const { svc, A, B, u, check } = ctx;
+  const { denied } = ctx.expect;
+  try {
+    await check("sweep claim: service role only; the first claim is the first run, a second claim within 55 s is refused, done ends the first run", async () => {
+      await svc.from("notification_runs").delete().in("organization_id", [A, B]);
+      denied(await u.ownerA.db.rpc("claim_notification_sweep", { p_org: A }));
+      denied(await u.ownerA.db.from("notification_runs").select("id"));
+      const first = loadMust(await svc.rpc("claim_notification_sweep", { p_org: A }), "claim")[0];
+      if (!first.claimed || !first.first_run) throw new Error(JSON.stringify(first));
+      const again = loadMust(await svc.rpc("claim_notification_sweep", { p_org: A }), "again")[0];
+      if (again.claimed) throw new Error("claimed twice");
+      loadMust(await svc.rpc("notification_run_done", { p_org: A }), "done");
+      const next = loadMust(await svc.rpc("claim_notification_sweep", { p_org: A }), "next")[0];
+      if (!next.claimed || next.first_run) throw new Error(JSON.stringify(next));
+    });
+  } finally {
+    await svc.from("notification_runs").delete().in("organization_id", [A, B]);
+  }
+}
+// ── end Brokers and notifications ──
+
+// ── Home time (0051): the periods, the refusal at commit, the board state ──
+// Trip days and home days are calendar days in the room's zone (America/Chicago for the fixtures' room),
+// both ends included. Decision 466: re-dating a load already assigned is saved, not refused.
+async function homeTimeCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const fx = await ltFixtures(ctx);
+  const db = u.ownerA.db;
+  const T = "driver_home_time";
+  const n = ++ltSeq;
+  const driver = async (org, tag) =>
+    loadMust(await svc.from("drivers").insert({ organization_id: org, driver_number: `QA-HT${n}${tag.toUpperCase()}`, first_name: "Hal", last_name: `Home ${n}${tag}`, status: "active" }).select("id").single(), "driver").id;
+  const dMain = await driver(A, "a");
+  const dCo = await driver(A, "b");
+  const dFree = await driver(A, "c");
+  const dB = await driver(B, "x");
+  const save = (who, p, org = A) =>
+    who.rpc("save_driver_home_time", { p_org: org, p_id: p.id ?? null, p_driver: p.driver, p_starts: p.starts, p_ends: p.ends, p_note: p.note ?? null });
+  // Trip May 2 – May 4, 2030: pickup 09:00 CDT May 2, delivery 09:00 CDT May 4.
+  const trip = (pi = 1) => [ltStop("pickup", fx.pickups[pi], 24 + 14), ltStop("delivery", fx.deliveries[pi], 72 + 14)];
+  const bare = () => ltNew(ctx, { crew: false, stops: trip() });
+  const refusedWith = (res, code, detail) => {
+    ltRefused(res, code);
+    if (detail !== undefined && res.error.details !== detail) throw new Error(`detail ${JSON.stringify(res.error.details)}, want ${detail}`);
+  };
+  const loads = [];
+  const periods = [];
+  try {
+    let home = null;
+    await check("owner A saves a period; owner B, anon and a member without dispatch read none of it", async () => {
+      home = ltOk(await save(db, { driver: dMain, starts: "2030-05-04", ends: "2030-05-06", note: "Family" }), "save");
+      periods.push(home);
+      const mine = ltOk(await db.from(T).select("id, starts_on, ends_on, note").eq("organization_id", A).eq("id", home));
+      if (mine.length !== 1 || mine[0].starts_on !== "2030-05-04" || mine[0].ends_on !== "2030-05-06" || mine[0].note !== "Family") throw new Error(JSON.stringify(mine));
+      if (ltOk(await u.ownerB.db.from(T).select("id").eq("id", home)).length) throw new Error("owner B reads it");
+      const a = await anon.from(T).select("id").eq("id", home);
+      if (!a.error && a.data.length) throw new Error("anon reads it");
+      await setMemberAAccess(ctx, { loads: "view" });
+      if (ltOk(await u.memberA.db.from(T).select("id").eq("organization_id", A).eq("id", home)).length) throw new Error("member without dispatch reads it");
+      if (ltOk(await u.memberA.db.from("driver_board_state").select("driver_id").eq("organization_id", A).eq("driver_id", dMain)).length) throw new Error("member without dispatch reads the board");
+    });
+    await check("owner B and anon read no board row of room A; owner A reads one per active driver", async () => {
+      if (ltOk(await u.ownerB.db.from("driver_board_state").select("driver_id").eq("driver_id", dMain)).length) throw new Error("owner B reads the board");
+      const a = await anon.from("driver_board_state").select("driver_id").eq("driver_id", dMain);
+      if (!a.error && a.data.length) throw new Error("anon reads the board");
+      const rows = ltOk(await db.from("driver_board_state").select("*").eq("organization_id", A).eq("driver_id", dMain));
+      if (rows.length !== 1 || rows[0].home_starts_on !== null || rows[0].current_load_id !== null) throw new Error(JSON.stringify(rows));
+    });
+    await check("nobody writes the table directly; a dispatch viewer reads but cannot save; another room's driver is invalid_choice", async () => {
+      const ins = await db.from(T).insert({ organization_id: A, driver_id: dFree, starts_on: "2030-06-01", ends_on: "2030-06-02" }).select("id");
+      if (!ins.error && ins.data.length) throw new Error("direct insert passed");
+      const upd = await db.from(T).update({ ends_on: "2030-05-07" }).eq("id", home).select("id");
+      if (!upd.error && upd.data.length) throw new Error("direct update passed");
+      await setMemberAAccess(ctx, { dispatch: "view" });
+      if (ltOk(await u.memberA.db.from(T).select("id").eq("organization_id", A).eq("id", home)).length !== 1) throw new Error("dispatch viewer cannot read");
+      const r = await save(u.memberA.db, { driver: dFree, starts: "2030-06-01", ends: "2030-06-02" });
+      if (r.error?.message !== "forbidden") throw new Error(JSON.stringify(r));
+      const rb = await save(u.ownerB.db, { driver: dFree, starts: "2030-06-01", ends: "2030-06-02" });
+      if (rb.error?.message !== "forbidden") throw new Error(JSON.stringify(rb));
+      refusedWith(await save(db, { driver: dB, starts: "2030-06-01", ends: "2030-06-02" }), "invalid_choice", "driver_id");
+      refusedWith(await save(db, { driver: dFree, starts: "2030-06-03", ends: "2030-06-02" }), "invalid_input", "ends_on");
+      refusedWith(await save(db, { driver: dFree, starts: "2030-06-01", ends: "2030-09-01" }), "invalid_input", "ends_on");
+    });
+    await check("a period meeting another only at its edge is home_time_overlap; editing a period over itself is not", async () => {
+      refusedWith(await save(db, { driver: dMain, starts: "2030-05-06", ends: "2030-05-08" }), "home_time_overlap", "2030-05-04..2030-05-06");
+      ltOk(await save(db, { id: home, driver: dMain, starts: "2030-05-04", ends: "2030-05-06", note: "Family trip" }), "edit over itself");
+    });
+    let l1 = null;
+    await check("assigning a driver whose home starts on the trip's last day fails at commit with driver_home_time", async () => {
+      l1 = await bare();
+      loads.push(l1);
+      refusedWith(await ltAssign(ctx, l1, dMain, fx.trucks[0], null), "driver_home_time", "2030-05-04..2030-05-06");
+      if ((await ltRow(ctx, l1)).driver_id !== null) throw new Error("driver kept after the refusal");
+    });
+    await check("the same driver on the co-driver seat fails the same way", async () => {
+      const { updated_at } = await ltRow(ctx, l1);
+      const r = await db.rpc("assign_load", { p_org: A, p_load_id: l1, p_expected_updated_at: updated_at, p_driver_id: dFree, p_truck_id: fx.trucks[0], p_trailer_id: null, p_co_driver_id: dMain });
+      refusedWith(r, "driver_home_time", "2030-05-04..2030-05-06");
+    });
+    await check("save_load with the driver on a home day fails too", async () => {
+      const r = await ltSave(db, A, null, null, { customer_id: fx.customer, load_type: "spot", driver_id: dMain, truck_id: fx.trucks[0] }, trip());
+      refusedWith(r, "driver_home_time");
+    });
+    let l2 = null;
+    await check("a delivery at 23:30 Chicago the day before home time is that day, not the next (UTC): assigned", async () => {
+      const stops = [ltStop("pickup", fx.pickups[2], 24 + 14), { ...ltStop("delivery", fx.deliveries[2], 0), appointment_start: "2030-05-04T04:30:00.000Z" }];
+      l2 = await ltNew(ctx, { crew: false, stops });
+      loads.push(l2);
+      ltOk(await ltAssign(ctx, l2, dMain, fx.trucks[0], null), "assign before home");
+      if ((await ltRow(ctx, l2)).driver_id !== dMain) throw new Error("not assigned");
+    });
+    await check("re-dating that assigned load into the home days is saved (466), and the board names it", async () => {
+      const row = await ltRow(ctx, l2);
+      const old = await ltStops(ctx, l2);
+      const stops = [
+        { ...ltStop("pickup", fx.pickups[2], 96 + 14, old[0].id) },
+        { ...ltStop("delivery", fx.deliveries[2], 120 + 14, old[1].id) },
+      ];
+      ltOk(await ltSave(db, A, l2, row.updated_at, { customer_id: fx.customer, load_type: "spot", driver_id: dMain, truck_id: fx.trucks[0] }, stops), "re-date");
+      const b = ltOk(await db.from("driver_board_state").select("current_load_id, current_load_status").eq("organization_id", A).eq("driver_id", dMain));
+      if (b.length !== 1 || b[0].current_load_id !== l2 || b[0].current_load_status !== "assigned") throw new Error(JSON.stringify(b));
+    });
+    await check("that period, now in conflict (load on May 5-6), takes a note-only edit and a shortening; a day added under the load is refused", async () => {
+      const { load_number } = await ltRow(ctx, l2);
+      ltOk(await save(db, { id: home, driver: dMain, starts: "2030-05-04", ends: "2030-05-06", note: "Family visit" }), "note only");
+      ltOk(await save(db, { id: home, driver: dMain, starts: "2030-05-04", ends: "2030-05-05" }), "shortened, still over May 5");
+      refusedWith(await save(db, { id: home, driver: dMain, starts: "2030-05-04", ends: "2030-05-06" }), "home_time_load_conflict", load_number);
+      ltOk(await save(db, { id: home, driver: dMain, starts: "2030-05-03", ends: "2030-05-05" }), "May 3 added, no load on it");
+    });
+    await check("a period over an assigned load's days is home_time_load_conflict with the load number", async () => {
+      const l3 = await bare();
+      loads.push(l3);
+      ltOk(await ltAssign(ctx, l3, dCo, fx.trucks[1], null), "assign co");
+      const { load_number } = await ltRow(ctx, l3);
+      refusedWith(await save(db, { driver: dCo, starts: "2030-05-04", ends: "2030-05-05" }), "home_time_load_conflict", load_number);
+      ltOk(await save(db, { driver: dCo, starts: "2030-05-05", ends: "2030-05-05" }), "the day after the trip");
+      periods.push(ltOk(await db.from(T).select("id").eq("organization_id", A).eq("driver_id", dCo))[0].id);
+    });
+    await check("a period of today shows on the board; an archived period blocks nothing", async () => {
+      const { timezone } = loadMust(await svc.from("organizations").select("timezone").eq("id", A).single(), "room");
+      const today = new Intl.DateTimeFormat("en-CA", { timeZone: timezone }).format(new Date());
+      const now = ltOk(await save(db, { driver: dFree, starts: today, ends: today }), "today");
+      periods.push(now);
+      const b = ltOk(await db.from("driver_board_state").select("home_starts_on, home_ends_on").eq("organization_id", A).eq("driver_id", dFree));
+      if (b[0]?.home_starts_on !== today || b[0]?.home_ends_on !== today) throw new Error(JSON.stringify(b));
+      ltOk(await db.rpc("archive_driver_home_time", { p_org: A, p_id: home }), "archive");
+      ltOk(await ltAssign(ctx, l1, dMain, fx.trucks[0], null), "assign after archive");
+      const r = await u.ownerB.db.rpc("archive_driver_home_time", { p_org: A, p_id: now });
+      if (r.error?.message !== "forbidden") throw new Error(JSON.stringify(r));
+    });
+  } finally {
+    await setMemberAAccess(ctx, {});
+    if (periods.length) await svc.from(T).update({ archived_at: new Date().toISOString() }).in("id", periods).is("archived_at", null);
+    for (const id of loads) await ltCancel(ctx, id);
+  }
+}
+
+// ── 0052: photo requests of the live map's unit card (truck_photo_requests), the still kind
+// `requested` and the video library link. Written by the service key only (src/lib/telematics/).
+async function photoRequestsCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, rows, none, equals } = ctx.expect;
+  const P = "truck_photo_requests";
+  const truck = await tmFixture.truck(svc, A);
+  const truckB = await tmFixture.truck(svc, B);
+  await tmConnection(svc, A, true);
+  const ask = (org, truckId, extra = {}) =>
+    svc.from(P).insert({ organization_id: org, truck_id: truckId, external_vehicle_id: "v1", retrieval_id: `r-${++tmSeq}`, ...extra }).select("id").single();
+  const ids = [];
+  try {
+    await check("the service key stores a request; a second open one for the truck is refused (23505); after it is fulfilled a new one is taken", async () => {
+      ids.push(tmMust(await ask(A, truck.id), "request").id);
+      denied(await ask(A, truck.id), ["23505"]);
+      tmMust(await svc.from(P).update({ fulfilled_at: new Date().toISOString() }).eq("id", ids[0]).select("id").single(), "fulfil");
+      ids.push(tmMust(await ask(A, truck.id), "second request").id);
+    });
+    await check("a request naming room B's truck in room A is refused (23503); bad ids are refused (23514)", async () => {
+      denied(await ask(A, truckB.id), ["23503"]);
+      denied(await ask(A, truck.id, { external_vehicle_id: "" }), ["23514"]);
+      denied(await ask(A, truck.id, { retrieval_id: "r".repeat(201) }), ["23514"]);
+    });
+    await check("owner A and viewer A read the requests; member A without dispatch reads 0; with dispatch view, 2", async () => {
+      rows(await u.ownerA.db.from(P).select("id").eq("organization_id", A).eq("truck_id", truck.id), 2);
+      rows(await u.viewerA.db.from(P).select("id").eq("organization_id", A).eq("truck_id", truck.id), 2);
+      rows(await u.memberA.db.from(P).select("id").eq("organization_id", A), 0);
+      try {
+        await setMemberAAccess(ctx, { dispatch: "view" });
+        rows(await u.memberA.db.from(P).select("id").eq("organization_id", A).eq("truck_id", truck.id), 2);
+      } finally {
+        await setMemberAAccess(ctx, {});
+      }
+    });
+    await check("owner B reads 0 of A's requests, with or without the room filter; anon reads nothing", async () => {
+      rows(await u.ownerB.db.from(P).select("id").eq("organization_id", A), 0);
+      rows(await u.ownerB.db.from(P).select("id").eq("truck_id", truck.id), 0);
+      none(await anon.from(P).select("id"));
+    });
+    await check("no client writes requests: owner A and the platform admin insert, update, delete → 42501", async () => {
+      for (const db of [u.ownerA.db, u.platform.db]) {
+        denied(await db.from(P).insert({ organization_id: A, truck_id: truck.id, external_vehicle_id: "v1", retrieval_id: "r-client" }));
+        denied(await db.from(P).update({ fulfilled_at: new Date().toISOString() }).eq("truck_id", truck.id));
+        denied(await db.from(P).delete().eq("truck_id", truck.id));
+      }
+    });
+    await check("the service key cannot move a request to room B (42501)", async () => denied(await svc.from(P).update({ organization_id: B }).eq("id", ids[1])));
+    await check("a still of kind requested is written by the service key (0052 widens 0037's kinds)", async () => {
+      const at = new Date(Date.now() - 60_000).toISOString();
+      equals(await upStills(svc, A, [tmStill(truck.id, at, { kind: "requested" })]), 1);
+      const r = tmMust(await svc.from("truck_camera_stills").select("kind").eq("truck_id", truck.id).single(), "still");
+      if (r.kind !== "requested") throw new Error(JSON.stringify(r));
+    });
+    await check("the video library link: owner A saves a Samsara cloud link (EU too) and clears it; any other address is refused (23514)", async () => {
+      const set = (v) => u.ownerA.db.from("telematics_connections").update({ video_library_url: v }).eq("organization_id", A).select("id");
+      rows(await set("https://cloud.samsara.com/o/1/fleet/video_library"), 1);
+      rows(await set("https://cloud.eu.samsara.com/o/1/fleet/video_library"), 1);
+      for (const bad of ["https://evil.example/samsara.com/", "http://cloud.samsara.com/x", "https://cloud.samsara.com.evil.example/", "https://cloud.samsara.com/" + "a".repeat(500)]) denied(await set(bad), ["23514"]);
+      rows(await set(null), 1);
+    });
+  } finally {
+    await svc.from(P).update({ fulfilled_at: new Date().toISOString() }).eq("organization_id", A).is("fulfilled_at", null);
+  }
+}

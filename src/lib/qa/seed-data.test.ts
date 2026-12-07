@@ -23,7 +23,7 @@ const SOME_ID = "00000000-0000-4000-8000-000000000001";
 
 describe("demo master data", () => {
   it("has the planned number of rows", () => {
-    expect([d.trucks.length, d.trailers.length, d.teams.length, d.drivers.length, d.customers.length, d.places.length]).toEqual([14, 16, 2, 14, 12, 28]);
+    expect([d.trucks.length, d.trailers.length, d.teams.length, d.drivers.length, d.customers.length, d.places.length]).toEqual([14, 16, 2, 14, 13, 28]);
     expect(OTHER_ROOM_MASTER_DATA.trucks.map((t) => t.unit_number)).toEqual(["1041", "1042"]);
     expect(OTHER_ROOM_MASTER_DATA.drivers).toHaveLength(1);
   });
@@ -183,7 +183,7 @@ describe("demo master data", () => {
     expect(count(d.trucks)).toEqual({ active: 10, needs_repair: 1, out_of_service: 1, on_hold: 1, for_sale: 1 });
     expect(count(d.trailers)).toEqual({ active: 13, needs_repair: 1, inactive: 1, for_sale: 1 });
     expect(count(d.drivers.map((x) => x.fields))).toEqual({ active: 11, pre_hire: 1, suspended: 1, terminated: 1 });
-    expect(count(d.customers)).toEqual({ active: 9, prospect: 1, inactive: 1, do_not_use: 1 });
+    expect(count(d.customers)).toEqual({ active: 10, prospect: 1, inactive: 1, do_not_use: 1 });
   });
 
   it("0032: the demo room's own names are used, a truck has no expiration date, an ELD and a toll device", () => {
@@ -222,6 +222,11 @@ describe("demo master data", () => {
     const streets = [...d.places, ...OTHER_ROOM_MASTER_DATA.places].map((p) => p.address_line1);
     expect(new Set(streets).size).toBe(streets.length);
     expect(d.places.find((p) => p.is_banned === "on")?.address_line1).toBe("180 Nowhere Dock Rd");
+  });
+
+  it("has one active broker with declined credit and rating 1, with an invented name (point 9's warning)", () => {
+    const risky = d.customers.filter((c) => c.credit_status === "declined");
+    expect(risky.map((c) => [c.name, c.status, c.rating])).toEqual([["Redline Freight Partners", "active", "1"]]);
   });
 
   it("uses only reserved phone numbers and test or local e-mail domains", () => {

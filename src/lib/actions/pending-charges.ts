@@ -11,6 +11,7 @@ import { TEXT_LIMITS } from "@/lib/loads/validate";
 import { formValues, type FormState } from "@/lib/masterdata/form";
 import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
+import { notifyAfterAction } from "@/lib/notifications/server";
 
 // Pending charges (0047). The rules live in pending_charge_add and
 // pending_charge_decide; these actions guard, read the form, call the function
@@ -64,6 +65,7 @@ export async function addPendingCharge(_prev: FormState, form: FormData): Promis
   const { error } = await supabase.rpc("pending_charge_add", { p_org: s.organization.id, p_load_id: loadId, p_kind: kind, p_amount_cents: cents, p_description: description || null });
   if (error) return { error: refusal(error, "pending charge add", "pending_too_many"), values };
   const recorded = await audit(s.organization.id, loadId, "pending_add", { kind, amount_cents: cents });
+  await notifyAfterAction(s.organization.id, ["pending_charge_added"], { type: "load", id: loadId });
   revalidatePath("/loads");
   // No values: the row is saved, and posting the form again would add it twice.
   return recorded ? {} : { error: "audit_failed", values: {} };

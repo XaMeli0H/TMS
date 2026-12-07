@@ -45,6 +45,7 @@ export default async function TelematicsPage() {
                 region={regionOfBaseUrl(connection?.config?.baseUrl)}
                 isEnabled={connection?.is_enabled ?? false}
                 autoImport={connection?.auto_import ?? false}
+                videoLibraryUrl={connection?.video_library_url ?? null}
                 autoImportStatus={connection ? autoImportStatus(connection, now, s.displayTimezone) : null}
                 version={connectionVersion(org, connection)}
                 hasToken={hasToken}

@@ -2,7 +2,7 @@
 // opens on one day of the same board: each driver with what he does that day, the week matrix and
 // the unassigned loads one tap away. The view and the day live in the URL (`?view=week|unassigned`,
 // `?day=YYYY-MM-DD`) beside `week`. Only a reading of buildBoard's board: no new rules. Pure.
-import type { PlannerBar, PlannerBoard, PlannerChip, PlannerRow } from "./board";
+import type { PlannerBar, PlannerBoard, PlannerChip, PlannerHomeBar, PlannerRow } from "./board";
 import type { Span } from "./span";
 import { WEEK_DAYS, type PlannerWeek } from "./week";
 
@@ -47,7 +47,9 @@ export interface DayRow {
   bars: PlannerBar[];
   /** His loads without dates: they belong to no day, so every day lists them. */
   undated: PlannerChip[];
-  /** Nothing on that day and no undated load. */
+  /** Colleague point 6: the driver's home period on that day (read only here), or null. */
+  home: PlannerHomeBar | null;
+  /** Nothing on that day, no undated load and no home time. */
   free: boolean;
 }
 
@@ -55,7 +57,8 @@ export interface DayRow {
 export function dayAgenda(board: Pick<PlannerBoard, "rows">, i: number, boundaries: readonly number[]): DayRow[] {
   return board.rows.map((row) => {
     const bars = row.bars.filter((b) => onDay({ start: b.start, end: b.end }, i, boundaries));
-    return { row, bars, undated: row.undated, free: bars.length === 0 && row.undated.length === 0 };
+    const home = row.homeBars.find((h) => h.from <= i && i < h.to) ?? null;
+    return { row, bars, undated: row.undated, home, free: bars.length === 0 && row.undated.length === 0 && home === null };
   });
 }
 

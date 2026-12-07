@@ -7,6 +7,9 @@ import type { PlannerDriverRow, PlannerLoadRow } from "@/types/database";
 import { PlannerScreen, type PlannerAssign, type PlannerPhone } from "./planner-screen";
 
 const replace = vi.fn();
+const saveHomeTime = vi.fn(async () => ({}));
+const archiveHomeTime = vi.fn(async () => ({ ok: true }));
+vi.mock("@/lib/actions/home-time", () => ({ saveHomeTime: (...a: unknown[]) => saveHomeTime(...(a as [])), archiveHomeTime: (...a: unknown[]) => archiveHomeTime(...(a as [])) }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace }) }));
 
 vi.mock("next/link", () => ({
@@ -111,10 +114,10 @@ describe("PlannerScreen", () => {
     expect(days[2]).toHaveAttribute("aria-current", "date");
   });
 
-  it("fix wave 1115, item 10: a legend of the bar tones in the loads list's status names; day lines in the line token", () => {
+  it("fix wave 1115, item 10: (colleague point 6) a legend of the ten driver statuses; day lines in the line token", () => {
     show();
     const legend = within(screen.getByRole("list", { name: "Bar colors" })).getAllByRole("listitem");
-    expect(legend.map((l) => l.textContent)).toEqual(["Assigned, en route to shipper", "At shipper", "Loaded, en route to receiver", "At receiver", "Delivered"]);
+    expect(legend.map((l) => l.textContent)).toEqual(["Available", "Booked", "Dispatched", "At pickup", "Loaded", "In transit", "At delivery", "Delivered", "Out of service", "Home time"]);
     const days = within(screen.getByRole("list", { name: "Days" })).getAllByRole("listitem");
     for (const d of days) expect(d).toHaveClass("border-line");
   });
@@ -218,6 +221,15 @@ describe("PlannerScreen", () => {
     expect(screen.queryByRole("link", { name: /to Curtis Pell/ })).toBeNull();
     expect(screen.getByText("Can't assign: truck 1031 inspection expired")).toHaveClass("text-bad");
     expect(document.querySelectorAll("[data-planner-assign-here]")).toHaveLength(1);
+  });
+
+  it("a driver whose truck is in repair keeps Assign here, with the repair warning beside it (decision 481)", () => {
+    const repair = buildBoard({ drivers: DRIVERS, loads: [], states: [{ driver_id: "2", truck_id: "t2", truck_status: null, truck_in_repair: true, current_load_id: null, current_load_status: null, last_delivered_at: null, home_starts_on: null, home_ends_on: null, location_label: null, located_at: null }], boundaries: WEEK.boundaries, tz: TZ, now: NOW });
+    show(null, placing(), repair);
+    // placing() marks Curtis busy over the trip: both pills, the repair one after Busy.
+    const link = screen.getByRole("link", { name: "Assign 2611-00005 to Curtis Pell, busy at that time, truck in repair" });
+    expect(link).toHaveTextContent("Assign hereBusyIn repair");
+    expect(screen.getByRole("link", { name: "Assign 2611-00005 to Angela Ruiz" })).toHaveTextContent(/^Assign here$/);
   });
 
   it("an assigning id that names no load of the week: a notice with Close instead of silence (OPS-8)", () => {
@@ -422,5 +434,74 @@ describe("PlannerScreen, empty filtered board (dispatchers Task 7)", () => {
     );
     expect(screen.getByText("No drivers match these filters.")).toBeTruthy();
     expect(screen.queryByText(/No drivers yet/)).toBeNull();
+  });
+});
+
+describe("PlannerScreen, driver status and home time (colleague point 6)", () => {
+  beforeAll(() => {
+    HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
+      this.setAttribute("open", "");
+    };
+    HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) {
+      this.removeAttribute("open");
+    };
+  });
+  const homeBoard = buildBoard({
+    drivers: DRIVERS,
+    loads: [load("1", { driver_id: "1", trip_start: at(2, 8), trip_end: at(2, 14) })],
+    states: [
+      { driver_id: "1", truck_id: null, truck_status: null, truck_in_repair: false, current_load_id: null, current_load_status: "loaded", last_delivered_at: null, home_starts_on: null, home_ends_on: null, location_label: "Joliet, IL", located_at: "2026-11-18T14:48:00Z" },
+    ],
+    homes: [{ id: "h1", driver_id: "1", starts_on: "2026-11-18", ends_on: "2026-11-19", note: "Family" }],
+    boundaries: WEEK.boundaries,
+    tz: TZ,
+    now: NOW,
+  });
+  const showHome = (canEditHome: boolean) =>
+    render(<PlannerScreen board={homeBoard} week={WEEK} weekHrefs={{ prev: "/a", current: "/b", next: "/c" }} hrefFor={hrefFor} selectedId={null} card={null} canEditHome={canEditHome} />);
+  const row = (n: string) => document.querySelector(`[data-planner-row="${n}"]`) as HTMLElement;
+
+  it("the row header shows the status chip and where the truck is", () => {
+    showHome(false);
+    expect(within(row("D-1")).getByText("Loaded")).toBeTruthy();
+    expect(within(row("D-1")).getByText("Joliet, IL · 12 min")).toBeTruthy();
+    expect(within(row("D-2")).getByText("Available")).toBeTruthy();
+    expect(within(row("D-2")).getByText("No location")).toBeTruthy();
+  });
+
+  it("draws the home bar; a load on those days is a conflict on both", () => {
+    showHome(false);
+    const bar = within(row("D-1")).getByLabelText(/^Home time 11\/18–11\/19/);
+    expect(bar.getAttribute("aria-label")).toMatch(/conflicts with a load$/);
+    expect(bar.hasAttribute("data-conflict")).toBe(true);
+    const load1 = within(row("D-1")).getByRole("link", { name: /conflicts with home time$/ });
+    expect(load1.hasAttribute("data-conflict")).toBe(true);
+  });
+
+  it("only an editor of dispatch gets Add home time; a viewer's home bar opens nothing", () => {
+    showHome(false);
+    expect(screen.queryByRole("button", { name: /Add home time/ })).toBeNull();
+    expect(within(row("D-1")).queryByRole("button", { name: /^Home time/ })).toBeNull();
+  });
+
+  it("Add home time opens the form with From, To and Note for that driver", () => {
+    showHome(true);
+    fireEvent.click(within(row("D-2")).getByRole("button", { name: "Add home time for Curtis Pell" }));
+    const dialog = screen.getByRole("dialog", { name: "Home time · Curtis Pell" });
+    expect(within(dialog).getByLabelText("From")).toBeTruthy();
+    expect(within(dialog).getByLabelText("To")).toBeTruthy();
+    expect(within(dialog).getByLabelText("Note")).toBeTruthy();
+    expect((dialog.querySelector('input[name="driver_id"]') as HTMLInputElement).value).toBe("2");
+    expect(within(dialog).queryByRole("button", { name: "Archive" })).toBeNull();
+  });
+
+  it("a home bar opens its period for editing, with Archive", async () => {
+    showHome(true);
+    fireEvent.click(within(row("D-1")).getByRole("button", { name: /^Home time 11\/18–11\/19/ }));
+    const dialog = screen.getByRole("dialog", { name: "Home time · Angela Ruiz" });
+    expect((dialog.querySelector('input[name="id"]') as HTMLInputElement).value).toBe("h1");
+    expect((within(dialog).getByLabelText("Note") as HTMLTextAreaElement).value).toBe("Family");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Archive" }));
+    await vi.waitFor(() => expect(archiveHomeTime).toHaveBeenCalledWith("", "h1"));
   });
 });

@@ -3,7 +3,11 @@ import { ReleaseList } from "@/components/releases/release-list";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { signOut } from "@/lib/actions/auth";
 import { requireSession } from "@/lib/auth/guards";
+import { NOTIFICATION_KINDS } from "@/lib/notifications/kinds";
+import { vapidPublicKey } from "@/lib/notifications/push";
 import { RELEASES } from "@/lib/releases/notes";
+import { createClient } from "@/lib/supabase/server";
+import { PushSettings } from "@/components/notifications/push-settings";
 import { timezoneMenuModel } from "@/lib/shell/timezone";
 import { PasswordForm, ProfileForm, ThemePicker, TimezonePicker } from "./profile-controls";
 
@@ -18,9 +22,19 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
+/** The caller's own notice switches (0049 notification_settings); none saved yet reads as the defaults. */
+async function mySettings(userId: string): Promise<{ muted: string[]; pushEnabled: boolean }> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.from("notification_settings").select("muted_kinds, push_enabled").eq("user_id", userId).maybeSingle();
+  if (error) console.error("[profile] notice settings read failed:", error.code ?? "db");
+  const row = data as { muted_kinds: string[] | null; push_enabled: boolean } | null;
+  return { muted: row?.muted_kinds ?? [], pushEnabled: row?.push_enabled === true };
+}
+
 /** The user's own settings; the landing page until modules exist. The top bar comes from the settings layout. */
 export default async function ProfilePage() {
   const s = await requireSession();
+  const notices = await mySettings(s.userId);
   return (
     <div className="min-h-0 flex-1 overflow-auto px-[18px] py-2">
       <div className="flex max-w-[480px] flex-col">
@@ -36,6 +50,14 @@ export default async function ProfilePage() {
         </Section>
         <Section title="Theme">
           <ThemePicker value={s.profile.theme} />
+        </Section>
+        <Section title="Notifications">
+          <PushSettings
+            publicKey={vapidPublicKey()}
+            muted={notices.muted}
+            pushEnabled={notices.pushEnabled}
+            kinds={Object.entries(NOTIFICATION_KINDS).map(([kind, d]) => ({ kind, label: d.label }))}
+          />
         </Section>
         <Section title="Session">
           <form action={signOut}>

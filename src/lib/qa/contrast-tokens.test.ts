@@ -53,8 +53,9 @@ const DEVIATIONS: Record<string, Tokens> = { light: { muted: "#6a6a73" }, dark: 
 // `.hos div` is panel/line in light and raised/transparent in dark.
 const ADDITIONS: Record<string, Tokens> = {
   // Zone colours (zones feature): the blue, teal and red dot colours of each block.
-  light: { tile: "var(--panel)", "tile-line": "var(--line)", "zone-yard": "#2563eb", "zone-shop": "#0d9488", "zone-restricted": "#dc2626" },
-  dark: { tile: "var(--raised)", "tile-line": "transparent", "zone-yard": "#60a5fa", "zone-shop": "#2dd4bf", "zone-restricted": "#f87171" },
+  // Driver status colours (colleague point 6): the dispatched, loaded and at-delivery dots.
+  light: { tile: "var(--panel)", "tile-line": "var(--line)", "zone-yard": "#2563eb", "zone-shop": "#0d9488", "zone-restricted": "#dc2626", "d-violet": "#7c3aed", "d-orange": "#ea580c", "d-pink": "#db2777" },
+  dark: { tile: "var(--raised)", "tile-line": "transparent", "zone-yard": "#60a5fa", "zone-shop": "#2dd4bf", "zone-restricted": "#f87171", "d-violet": "#a78bfa", "d-orange": "#fb923c", "d-pink": "#f472b6" },
 };
 
 describe("the checker itself (non-vacuity)", () => {

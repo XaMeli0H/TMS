@@ -134,12 +134,20 @@ const local = (ms: number, tz: string) => utcToZonedLocal(new Date(ms).toISOStri
  * days ahead 07:00–14:00, the Portland place four days ahead, linehaul
  * $6,500, and the driver when given. Returns the new card's load number.
  */
-async function createLoad(page: Page, ref: string, opts: { driver?: { search: string; name: string } } = {}): Promise<string> {
+async function createLoad(
+  page: Page,
+  ref: string,
+  opts: { driver?: { search: string; name: string }; customer?: { search: string; name: string; warnings: string[] } } = {},
+): Promise<string> {
   await page.goto("/loads");
   await page.getByRole("link", { name: "New load" }).click();
   const dialog = page.getByRole("dialog", { name: "New load" });
   await expect(dialog).toBeVisible();
-  await pick(dialog, "Customer", "tq", "TQL");
+  await pick(dialog, "Customer", opts.customer?.search ?? "tq", opts.customer?.name ?? "TQL");
+  // 0049: a risky customer's lines show under the field; they warn and never block.
+  const warnings = dialog.getByRole("note", { name: "Customer warnings" }).getByRole("listitem");
+  if (opts.customer) await expect(warnings).toHaveText(opts.customer.warnings);
+  else await expect(warnings).toHaveCount(0);
   // The load's own Reference comes first; each stop has one too.
   await dialog.getByRole("textbox", { name: "Reference", exact: true }).first().fill(ref);
 
@@ -664,6 +672,16 @@ test.describe("the dispatcher (edit on loads)", () => {
 
 /** A day and time as every screen shows one: "Tue 11/17 9:00 AM", with the year outside the current one ("Tue 11/17/25 9:00 AM"). */
 const DAY_TIME = String.raw`(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2}\/\d{1,2}(?:\/\d{2})? \d{1,2}:\d{2} [AP]M`;
+
+test("point 9 (0049): picking a broker with declined credit and a rating of 1 warns on the new load, and the load still saves", async ({ page }) => {
+  test.setTimeout(120_000);
+  await signIn(page, "dispatch");
+  const ref = unique("e2e-risk").toUpperCase();
+  const number = await createLoad(page, ref, { customer: { search: "redline", name: "Redline Freight Partners", warnings: ["Credit declined", "Rated 1 of 5"] } });
+  expect(number).toMatch(/^\d{4}-\d{5}$/);
+  // The warning never blocks: the saved card names the risky broker.
+  await expect(card(page).getByText("Redline Freight Partners").first()).toBeVisible();
+});
 
 test("a time is never shown without its date: the list's pickups, a card's stops and its status history", async ({ page }) => {
   await signIn(page, "dispatch");

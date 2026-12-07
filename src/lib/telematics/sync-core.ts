@@ -49,6 +49,8 @@ const UPSERT_CHUNK = 1000;
 const DROP_CHUNK = 100;
 /** The vitals, trailer and camera still steps start only with at least this much of the deadline left (the run still has to finish). */
 const VITALS_MIN_REMAINING_MS = 3_000;
+/** Open photo requests read per run: one per truck at most (0052 partial unique index). */
+const PHOTO_REQUESTS_MAX = 1000;
 
 /**
  * What a room's run ended with: a provider or sync error code, or
@@ -223,6 +225,36 @@ function finishedCode(outcome: "done" | "stale" | "failed", code: TelematicsErro
  * trailer points → write → camera stills → write → finish. The vitals, trailer and still steps are best effort: whatever fails in them is reported as
  * a code in `vitalsSkipped` / `trailersSkipped` / `stillsSkipped` and never fails the run. Never throws; whatever fails after the claim, the claim is released by finish.
  */
+/** The open photo requests of the matched trucks, by vehicle id: the time each was asked. Undefined when none. */
+async function openPhotoRequests(admin: SupabaseClient, org: string, matched: readonly { truckId: string; externalId: string }[]): Promise<Record<string, string> | undefined> {
+  const { data, error } = await admin
+    .from("truck_photo_requests")
+    .select("truck_id, requested_at")
+    .eq("organization_id", org)
+    .is("fulfilled_at", null)
+    .order("requested_at")
+    .limit(PHOTO_REQUESTS_MAX);
+  if (error) throw new SyncStepError("photo_requests");
+  const vehicleOf = new Map(matched.map((m) => [m.truckId, m.externalId]));
+  const out: Record<string, string> = {};
+  for (const r of (data ?? []) as { truck_id: string; requested_at: string }[]) {
+    const v = vehicleOf.get(r.truck_id);
+    if (v !== undefined) out[v] = r.requested_at;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** Closes the open requests of the trucks that got a requested still in this run. */
+async function fulfilPhotoRequests(admin: SupabaseClient, org: string, truckIds: readonly string[], at: Date): Promise<void> {
+  const { error } = await admin
+    .from("truck_photo_requests")
+    .update({ fulfilled_at: at.toISOString() })
+    .eq("organization_id", org)
+    .in("truck_id", [...truckIds])
+    .is("fulfilled_at", null);
+  if (error) throw new SyncStepError("photo_requests");
+}
+
 export async function runRoomSync(
   admin: SupabaseClient,
   organizationId: string,
@@ -420,11 +452,16 @@ export async function runRoomSync(
       } else {
         try {
           const vehicleIds = [...new Set(matched.map((m) => m.externalId))];
-          const read = vehicleIds.length > 0 ? await driver.getCameraStills({ vehicleIds, deadline }) : [];
+          // Open photo requests (0052) of the linked trucks: their time tells the read which new
+          // images were asked for; a requested still written now closes its truck's request.
+          const requestedSince = vehicleIds.length > 0 ? await openPhotoRequests(admin, org, matched) : undefined;
+          const read = vehicleIds.length > 0 ? await driver.getCameraStills({ vehicleIds, deadline, ...(requestedSince ? { requestedSince } : {}) }) : [];
           if (read.length > 0) {
             const plannedStills = stillRows(read, matched, now());
             result.rejectedStills = plannedStills.rejected;
             result.stills = await rpcCount(admin, "upsert_truck_camera_stills", org, plannedStills.rows);
+            const answered = plannedStills.rows.filter((r) => r.kind === "requested").map((r) => r.truck_id);
+            if (requestedSince && answered.length > 0) await fulfilPhotoRequests(admin, org, answered, now());
           }
         } catch (e) {
           result.stillsSkipped = e instanceof TelematicsIncomplete ? "budget" : errorCodeOf(e);

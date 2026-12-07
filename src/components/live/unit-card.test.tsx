@@ -1,14 +1,36 @@
 // The live map's unit card (spec 2026-11-29, phase A): what it shows of a
 // truck, its driver, trailer and load, and what the reader's modules leave out.
 import "@testing-library/jest-dom/vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { StopEstimate } from "@/lib/dispatch/eta";
 import type { TruckListItem } from "@/lib/dispatch/live-model";
 import type { UnitCardExtras } from "@/lib/dispatch/unit-card-queries";
 import type { LiveTruckRow, LoadListRow, LoadStopView } from "@/types/database";
 import { FIND_LOAD_HREF, UnitCard, type UnitCardCan } from "./unit-card";
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), back: vi.fn() }), usePathname: () => "/live", useSearchParams: () => new URLSearchParams("layer=all&truck=T1") }));
+const refresh = vi.fn();
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), back: vi.fn(), refresh }), usePathname: () => "/live", useSearchParams: () => new URLSearchParams("layer=all&truck=T1") }));
+const requestPhoto = vi.fn();
+const refreshPhoto = vi.fn();
+vi.mock("@/lib/actions/truck-photo", () => ({
+  requestTruckPhotoAction: (...a: unknown[]) => requestPhoto(...a),
+  refreshTruckPhotoAction: (...a: unknown[]) => refreshPhoto(...a),
+}));
+
+beforeAll(() => {
+  // jsdom has no <dialog> methods.
+  HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
+    this.setAttribute("open", "");
+  };
+  HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) {
+    this.removeAttribute("open");
+  };
+});
+beforeEach(() => {
+  refresh.mockClear();
+  requestPhoto.mockReset();
+  refreshPhoto.mockReset();
+});
 
 const NOW = new Date("2026-11-16T20:00:00Z"); // Mon 14:00 in Chicago
 const TZ = "America/Chicago";
@@ -60,6 +82,9 @@ const extras: UnitCardExtras = {
   still: null,
   trailerFix: null,
   nearbyTrailers: [],
+  samsara: null,
+  canRequestPhoto: false,
+  photoRequest: null,
 };
 
 const load = (id: string, o: Partial<LoadListRow> = {}) =>
@@ -96,10 +121,14 @@ const estimate: StopEstimate = {
   positionAgeMin: 5,
 };
 
-const ALL: UnitCardCan = { trucks: true, drivers: true, trailers: true, placesEdit: true, maintenanceEdit: true };
+const ALL: UnitCardCan = { trucks: true, drivers: true, trailers: true, placesEdit: true, maintenanceEdit: true, dispatchEdit: true };
 
 function show(o: Partial<Parameters<typeof UnitCard>[0]> = {}) {
-  return render(
+  return render(card(o));
+}
+
+function card(o: Partial<Parameters<typeof UnitCard>[0]> = {}) {
+  return (
     <UnitCard
       truck={truck}
       item={item}
@@ -114,7 +143,7 @@ function show(o: Partial<Parameters<typeof UnitCard>[0]> = {}) {
       now={NOW}
       closeHref="/live?layer=all"
       {...o}
-    />,
+    />
   );
 }
 
@@ -141,7 +170,7 @@ describe("UnitCard", () => {
       expect(within(section("Where")).queryByText(/^Road camera/)).toBeNull();
     });
 
-    it("the image has the fixed size, the alt text and an address carrying the picture's time; its link opens a new tab", () => {
+    it("the image has the fixed size, the alt text and an address carrying the picture's time; it opens the full picture in a dialog (Esc closes)", () => {
       show({ extras: { ...extras, still: still() } });
       const img = within(camera()).getByRole("img", { name: "Road camera still" });
       expect(img).toHaveAttribute("width", "160");
@@ -152,10 +181,17 @@ describe("UnitCard", () => {
       const src = new URL(img.getAttribute("src")!, document.baseURI);
       expect(src.pathname).toBe("/live/still/T1");
       expect(src.searchParams.get("t")).toBe("2026-11-16T17:55:00Z");
-      const a = img.closest("a")!;
-      expect(a).toHaveAttribute("target", "_blank");
-      expect(a).toHaveAttribute("rel", "noopener noreferrer");
-      expect(decodeURIComponent(a.getAttribute("href")!)).toBe(decodeURIComponent(href));
+      fireEvent.click(within(camera()).getByRole("button", { name: "Show the road camera still full size" }));
+      const dialog = screen.getByRole("dialog", { name: "Road camera" });
+      const full = within(dialog).getByRole("img", { name: "Road camera still, full size" });
+      expect(new URL(full.getAttribute("src")!, document.baseURI).pathname).toBe("/live/still/T1");
+      expect(within(dialog).getByText("Road camera · trip end · 2 h ago")).toBeInTheDocument();
+      const tab = within(dialog).getByRole("link", { name: "Open in a new tab" });
+      expect(tab).toHaveAttribute("target", "_blank");
+      expect(tab).toHaveAttribute("rel", "noopener noreferrer");
+      expect(decodeURIComponent(tab.getAttribute("href")!)).toBe(decodeURIComponent(href));
+      fireEvent(dialog, new Event("cancel", { cancelable: true }));
+      expect(dialog).not.toHaveAttribute("open");
     });
 
     it("shows nothing, not even the Camera heading, without a still or once its link has expired", () => {
@@ -193,6 +229,149 @@ describe("UnitCard", () => {
         />,
       );
       expect(within(camera()).getByText("Road camera · trip end · 45 min ago")).toBeInTheDocument();
+    });
+  });
+
+  describe("Samsara links and Request new photo (point 16)", () => {
+    const SAM = { webUrl: "https://cloud.samsara.com", videoLibraryUrl: "https://cloud.samsara.com/o/1/fleet/video_library" };
+    const at = (minAgo: number) => new Date(NOW.getTime() - minAgo * 60000).toISOString();
+
+    it("Open Samsara opens the web app in a new tab; Request video only with a saved link", () => {
+      const a = show({ extras: { ...extras, samsara: SAM } });
+      const open = screen.getByRole("link", { name: "Open Samsara" });
+      expect(open).toHaveAttribute("href", "https://cloud.samsara.com");
+      expect(open).toHaveAttribute("target", "_blank");
+      expect(open).toHaveAttribute("rel", "noopener noreferrer");
+      const video = screen.getByRole("link", { name: "Request video" });
+      expect(video).toHaveAttribute("href", SAM.videoLibraryUrl);
+      expect(video).toHaveAttribute("target", "_blank");
+      expect(video).toHaveAttribute("rel", "noopener noreferrer");
+      a.unmount();
+      show({ extras: { ...extras, samsara: { ...SAM, videoLibraryUrl: null } } });
+      expect(screen.getByRole("link", { name: "Open Samsara" })).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Request video" })).toBeNull();
+    });
+
+    it("neither link for the simulator (no Samsara)", () => {
+      show({ extras: { ...extras, samsara: null, canRequestPhoto: true } });
+      expect(screen.queryByRole("link", { name: "Open Samsara" })).toBeNull();
+      expect(screen.queryByRole("link", { name: "Request video" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Request new photo" })).toBeEnabled();
+    });
+
+    it("Request new photo needs dispatch edit and a truck that can take one", () => {
+      const a = show({ can: { ...ALL, dispatchEdit: false }, extras: { ...extras, canRequestPhoto: true } });
+      expect(screen.queryByRole("button", { name: "Request new photo" })).toBeNull();
+      a.unmount();
+      show({ extras: { ...extras, canRequestPhoto: false } });
+      expect(screen.queryByRole("button", { name: "Request new photo" })).toBeNull();
+    });
+
+    it("asks for a photo, then shows it as requested with the button disabled", async () => {
+      requestPhoto.mockResolvedValue({ ok: true });
+      refreshPhoto.mockResolvedValue({ state: "pending" });
+      show({ extras: { ...extras, canRequestPhoto: true } });
+      fireEvent.click(screen.getByRole("button", { name: "Request new photo" }));
+      expect(await screen.findByText(/^Photo requested/)).toBeInTheDocument();
+      expect(requestPhoto).toHaveBeenCalledWith("", "T1");
+      expect(screen.getByRole("button", { name: "Request new photo" })).toBeDisabled();
+      expect(refresh).toHaveBeenCalled();
+    });
+
+    it("once the photo is in, the card no longer says requested and the button is offered again", async () => {
+      requestPhoto.mockResolvedValue({ ok: true });
+      refreshPhoto.mockResolvedValue({ state: "pending" });
+      const withRequest = (photoRequest: { requestedAt: string } | null) => ({ extras: { ...extras, canRequestPhoto: true, photoRequest } });
+      const a = show(withRequest(null));
+      fireEvent.click(screen.getByRole("button", { name: "Request new photo" }));
+      expect(await screen.findByText(/^Photo requested/)).toBeInTheDocument();
+      // The refresh brings the open request, then (fulfilled) no open request at all.
+      a.rerender(card(withRequest({ requestedAt: at(0) })));
+      expect(screen.getByText(/^Photo requested/)).toBeInTheDocument();
+      a.rerender(card(withRequest(null)));
+      expect(screen.queryByText(/^Photo requested/)).toBeNull();
+      expect(screen.getByRole("button", { name: "Request new photo" })).toBeEnabled();
+    });
+
+    it("a refused request shows its message", async () => {
+      requestPhoto.mockResolvedValue({ ok: false, error: "photo_no_permission" });
+      show({ extras: { ...extras, canRequestPhoto: true } });
+      fireEvent.click(screen.getByRole("button", { name: "Request new photo" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Your Samsara token can't request photos. Add the Write Media Retrieval permission in Samsara.");
+      await waitFor(() => expect(screen.getByRole("button", { name: "Request new photo" })).toBeEnabled());
+    });
+
+    it("an open request shows its age and disables the button; after 30 minutes it says the truck may be offline", () => {
+      refreshPhoto.mockResolvedValue({ state: "pending" });
+      const a = show({ extras: { ...extras, canRequestPhoto: true, photoRequest: { requestedAt: at(2) } } });
+      expect(screen.getByText("Photo requested · 2 min")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Request new photo" })).toBeDisabled();
+      a.unmount();
+      show({ extras: { ...extras, canRequestPhoto: true, photoRequest: { requestedAt: at(31) } } });
+      expect(screen.getByText("No photo yet. The truck may be offline.")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Request new photo" })).toBeEnabled();
+    });
+
+    it("a viewer sees the open request without the button", () => {
+      show({ can: { ...ALL, dispatchEdit: false }, extras: { ...extras, canRequestPhoto: true, photoRequest: { requestedAt: at(2) } } });
+      expect(screen.getByText("Photo requested · 2 min")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Request new photo" })).toBeNull();
+    });
+
+    describe("polling while the card is open", () => {
+      beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
+        vi.setSystemTime(NOW);
+      });
+      afterEach(() => vi.useRealTimers());
+
+      it("checks every 20 s, for at most 10 minutes", async () => {
+        refreshPhoto.mockResolvedValue({ state: "pending" });
+        show({ extras: { ...extras, canRequestPhoto: true, photoRequest: { requestedAt: at(1) } } });
+        expect(refreshPhoto).not.toHaveBeenCalled();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(20_000);
+        });
+        expect(refreshPhoto).toHaveBeenCalledTimes(1);
+        expect(refreshPhoto).toHaveBeenCalledWith("", "T1");
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(20 * 60_000);
+        });
+        expect(refreshPhoto).toHaveBeenCalledTimes(30);
+      });
+
+      it("stops and reloads the card once the photo is in", async () => {
+        refreshPhoto.mockResolvedValue({ state: "fulfilled" });
+        show({ extras: { ...extras, canRequestPhoto: true, photoRequest: { requestedAt: at(1) } } });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60_000);
+        });
+        expect(refreshPhoto).toHaveBeenCalledTimes(1);
+        expect(refresh).toHaveBeenCalledTimes(1);
+      });
+
+      it("a request made here and fulfilled before the card's reload stops saying requested", async () => {
+        requestPhoto.mockResolvedValue({ ok: true });
+        refreshPhoto.mockResolvedValue({ state: "fulfilled" });
+        show({ extras: { ...extras, canRequestPhoto: true, photoRequest: null } });
+        await act(async () => {
+          fireEvent.click(screen.getByRole("button", { name: "Request new photo" }));
+        });
+        expect(screen.getByText(/^Photo requested/)).toBeInTheDocument();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(20_000);
+        });
+        expect(screen.queryByText(/^Photo requested/)).toBeNull();
+        expect(screen.getByRole("button", { name: "Request new photo" })).toBeEnabled();
+      });
+
+      it("a viewer's card does not poll", async () => {
+        show({ can: { ...ALL, dispatchEdit: false }, extras: { ...extras, canRequestPhoto: true, photoRequest: { requestedAt: at(1) } } });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60_000);
+        });
+        expect(refreshPhoto).not.toHaveBeenCalled();
+      });
     });
   });
 
@@ -423,7 +602,7 @@ describe("UnitCard", () => {
   });
 
   it("leaves out what the reader's modules do not allow", () => {
-    show({ can: { trucks: false, drivers: false, trailers: false, placesEdit: false, maintenanceEdit: false }, extras: { truck: null, driver: null, trailer: null, vitals: null, still: null, trailerFix: null, nearbyTrailers: [] } });
+    show({ can: { trucks: false, drivers: false, trailers: false, placesEdit: false, maintenanceEdit: false, dispatchEdit: false }, extras: { truck: null, driver: null, trailer: null, vitals: null, still: null, trailerFix: null, nearbyTrailers: [], samsara: null, canRequestPhoto: false, photoRequest: null } });
     expect(screen.queryByRole("link", { name: "Open truck" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Create place here" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Report a problem" })).toBeNull();

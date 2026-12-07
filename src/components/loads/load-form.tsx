@@ -197,6 +197,8 @@ function Fields({
   const f = formHelpers(state, row, LOAD_FIELDS);
   // 0042: the dispatcher is held here so a picked driver can fill it while it is empty (with the driver's own, when offered).
   const [dispatcher, setDispatcher] = useState(() => pick(dispatchers, f.value("dispatcher_member_id")));
+  // 0049: the picked customer's risk lines (customerRisk), shown under the field; it warns and never blocks.
+  const [customerRisk, setCustomerRisk] = useState<string[]>([]);
   const pickDriver = (driverId: string) => {
     update((m) => withDriver(m, driverId, options));
     if (dispatcher) return;
@@ -228,9 +230,20 @@ function Fields({
         empty={empties?.customer}
         placeholder="Search by name or MC"
         error={f.error("customer_id")}
-        onChange={(o) => update((m) => ({ ...m, customer: o ? { id: o.value, name: o.label } : null }))}
+        onChange={(o) => {
+          update((m) => ({ ...m, customer: o ? { id: o.value, name: o.label } : null }));
+          const risk = (o?.data as { risk?: string[] } | undefined)?.risk;
+          setCustomerRisk(Array.isArray(risk) ? risk : []);
+        }}
       />
       {field("customer_ref", "Reference", <Input name="customer_ref" defaultValue={f.value("customer_ref")} maxLength={100} autoComplete="off" />)}
+      {customerRisk.length > 0 ? (
+        <ul role="note" aria-label="Customer warnings" className="col-span-2 m-0 list-none p-0 text-secondary text-warn">
+          {customerRisk.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      ) : null}
       <div className="col-span-2 grid grid-cols-3 gap-x-4">
         {field(
           "load_type",

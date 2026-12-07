@@ -3,17 +3,18 @@ import type { CSSProperties, ReactNode } from "react";
 import { cx } from "@/components/ui/cx";
 import { Icon } from "@/components/ui/icon";
 import { Pill } from "@/components/ui/pill";
-import { StatusDot } from "@/components/ui/status-dot";
+import { StatusDot, type StatusTone } from "@/components/ui/status-dot";
 import { ASSIGNING_MISSING_TEXT, type AssigningState } from "@/lib/planner/assigning";
 import { BOARD_MIN_PX, MIN_BAR_PX, NAME_COL_PX } from "@/lib/planner/bar-face";
 import { dayAgenda, freeOnDay, PLANNER_VIEWS, type DayRow, type PlannerView } from "@/lib/planner/day";
-import type { BarTone, PlannerBar, PlannerBoard, PlannerRow, UnassignedLoad } from "@/lib/planner/board";
+import type { PlannerBar, PlannerBoard, PlannerRow, UnassignedLoad } from "@/lib/planner/board";
 import { plannerLegend } from "@/lib/planner/legend";
 import { dayHeading, WEEK_DAYS, type PlannerWeek } from "@/lib/planner/week";
 import type { DispatcherSummaryRow } from "@/lib/dispatchers/types";
 import { AssigningEscape } from "./assigning-escape";
 import { BoardFilterForm, type PlannerFilterBar } from "./board-filters";
 import { DispatcherSummary } from "./dispatcher-summary";
+import { AddHomeTime, HOME_BAR, HomeBar } from "./home-time-dialog";
 
 /** Height of one lane of bars and the padding above and below a row's lanes, in px. */
 const LANE_PX = 34;
@@ -22,12 +23,16 @@ const ROW_PAD_PX = 8;
 const NAME_COL: CSSProperties = { gridTemplateColumns: `${NAME_COL_PX}px minmax(0,1fr)` };
 
 /** The loads list's status tones, as a bar: a tinted fill with the tone's edge. */
-const BAR_TONE: Record<BarTone, string> = {
+const BAR_TONE: Record<StatusTone, string> = {
   idle: "border-d-idle bg-[color-mix(in_srgb,var(--d-idle)_16%,var(--raised))]",
   blue: "border-d-blue bg-[color-mix(in_srgb,var(--d-blue)_14%,var(--raised))]",
   warn: "border-d-warn bg-[color-mix(in_srgb,var(--d-warn)_14%,var(--raised))]",
   ok: "border-d-ok bg-[color-mix(in_srgb,var(--d-ok)_14%,var(--raised))]",
   teal: "border-d-teal bg-[color-mix(in_srgb,var(--d-teal)_14%,var(--raised))]",
+  violet: "border-d-violet bg-[color-mix(in_srgb,var(--d-violet)_14%,var(--raised))]",
+  orange: "border-d-orange bg-[color-mix(in_srgb,var(--d-orange)_14%,var(--raised))]",
+  pink: "border-d-pink bg-[color-mix(in_srgb,var(--d-pink)_14%,var(--raised))]",
+  bad: "border-d-bad bg-[color-mix(in_srgb,var(--d-bad)_14%,var(--raised))]",
 };
 /** Delivered loads: quieter than the work ahead. */
 const MUTED = "border-line bg-hover text-muted";
@@ -99,6 +104,8 @@ export function PlannerScreen(p: {
   filters?: PlannerFilterBar | null;
   /** The dispatchers' strip, drawn only with the "all" dispatcher filter. */
   summary?: DispatcherSummaryRow[] | null;
+  /** Colleague point 6: dispatch edit may add, change and archive home time. */
+  canEditHome?: boolean;
 }): ReactNode {
   const { board, week } = p;
   const assign = p.assign ?? null;
@@ -147,7 +154,7 @@ export function PlannerScreen(p: {
           </div>
         ) : null}
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_280px] gap-3 max-md:grid-cols-[minmax(0,1fr)] max-md:grid-rows-[minmax(0,1fr)]">
-          <Board board={board} week={week} hrefFor={p.hrefFor} selectedId={p.selectedId} placing={placing} hiddenOnPhone={view !== null && view !== "week"} emptyText={emptyText} />
+          <Board board={board} week={week} hrefFor={p.hrefFor} selectedId={p.selectedId} placing={placing} canEditHome={!!p.canEditHome} hiddenOnPhone={view !== null && view !== "week"} emptyText={emptyText} />
           <Unassigned
             loads={board.unassigned}
             hrefFor={p.hrefFor}
@@ -203,6 +210,7 @@ function Board({
   hrefFor,
   selectedId,
   placing,
+  canEditHome = false,
   hiddenOnPhone = false,
   emptyText = NO_DRIVERS,
 }: {
@@ -211,6 +219,7 @@ function Board({
   hrefFor: Record<string, string>;
   selectedId: string | null;
   placing: Placing;
+  canEditHome?: boolean;
   emptyText?: string;
   hiddenOnPhone?: boolean;
 }): ReactNode {
@@ -240,7 +249,7 @@ function Board({
           ) : (
             <ul aria-label="Drivers" className="m-0 list-none p-0">
               {board.rows.map((r) => (
-                <DriverRow key={r.driverId} row={r} todayIndex={week.todayIndex} hrefFor={hrefFor} selectedId={selectedId} placing={placing} />
+                <DriverRow key={r.driverId} row={r} todayIndex={week.todayIndex} hrefFor={hrefFor} selectedId={selectedId} placing={placing} canEditHome={canEditHome} />
               ))}
             </ul>
           )}
@@ -265,7 +274,36 @@ function RowDetails({ row }: { row: PlannerRow }): ReactNode {
   ));
 }
 
-function DriverRow({ row, todayIndex, hrefFor, selectedId, placing }: { row: PlannerRow; todayIndex: number | null; hrefFor: Record<string, string>; selectedId: string | null; placing: Placing }): ReactNode {
+/** Colleague point 6: the driver's status today as a chip, and where the truck was last seen. */
+function RowStatus({ row }: { row: PlannerRow }): ReactNode {
+  return (
+    <>
+      <span data-planner-status={row.status} className="flex items-center gap-1.5 text-secondary">
+        <StatusDot tone={row.statusTone} />
+        <span>{row.statusLabel}</span>
+      </span>
+      <span className="truncate text-secondary text-muted" title={row.location}>
+        {row.location}
+      </span>
+    </>
+  );
+}
+
+function DriverRow({
+  row,
+  todayIndex,
+  hrefFor,
+  selectedId,
+  placing,
+  canEditHome,
+}: {
+  row: PlannerRow;
+  todayIndex: number | null;
+  hrefFor: Record<string, string>;
+  selectedId: string | null;
+  placing: Placing;
+  canEditHome: boolean;
+}): ReactNode {
   const here = placing ? placing.hereHrefFor[row.driverId] : undefined;
   const busy = !!placing && placing.state.busyDriverIds.includes(row.driverId);
   const blocked = row.assignBlocked ?? placing?.unitBlockedFor?.[row.driverId] ?? null;
@@ -273,6 +311,7 @@ function DriverRow({ row, todayIndex, hrefFor, selectedId, placing }: { row: Pla
     <li data-planner-row={row.driverNumber} className={cx("grid border-b border-line2", PHONE_NAME_COL)} style={NAME_COL}>
       <div className={cx("flex min-w-0 flex-col justify-center gap-0.5 border-r border-line2 px-3 py-2", PHONE_STICKY)}>
         <span className="truncate font-semibold">{row.name}</span>
+        <RowStatus row={row} />
         {placing && blocked ? (
           // Company rules: the server would refuse this driver or his own unit; say why instead of offering Assign here.
           <span data-planner-assign-blocked className="text-secondary text-bad [overflow-wrap:anywhere]">
@@ -283,11 +322,12 @@ function DriverRow({ row, todayIndex, hrefFor, selectedId, placing }: { row: Pla
             data-planner-assign-here
             href={here}
             scroll={false}
-            aria-label={`Assign ${placing.state.loadNumber} to ${row.name}${busy ? ", busy at that time" : ""}`}
+            aria-label={`Assign ${placing.state.loadNumber} to ${row.name}${busy ? ", busy at that time" : ""}${row.assignWarning ? `, ${row.assignWarning.toLowerCase()}` : ""}`}
             className={cx(SMALL_LINK, "flex w-fit items-center gap-1.5 max-md:min-h-11")}
           >
             Assign here
             {busy ? <Pill tone="warn">Busy</Pill> : null}
+            {row.assignWarning ? <Pill tone="warn">In repair</Pill> : null}
           </Link>
         ) : null}
         <span className="truncate text-secondary text-muted">
@@ -295,6 +335,7 @@ function DriverRow({ row, todayIndex, hrefFor, selectedId, placing }: { row: Pla
           {row.free ? " · Free this week" : ""}
         </span>
         <RowDetails row={row} />
+        {canEditHome && !placing ? <AddHomeTime driverId={row.driverId} driverName={row.name} /> : null}
         {row.undated.length > 0 ? (
           <span className="text-secondary">
             <span className="text-muted">No dates: </span>
@@ -315,6 +356,17 @@ function DriverRow({ row, todayIndex, hrefFor, selectedId, placing }: { row: Pla
             <div key={i} className={cx("border-l border-line", i === todayIndex && "bg-sel")} />
           ))}
         </div>
+        {row.homeBars.map((h) => (
+          // Behind the loads: a whole-day band the row's height.
+          <HomeBar
+            key={h.id}
+            bar={h}
+            driverId={row.driverId}
+            driverName={row.name}
+            canEdit={canEditHome}
+            style={{ left: `calc(${pct(h.from)}% + 1px)`, width: `calc(${pct(h.to - h.from)}% - 2px)`, top: 2, bottom: 2 }}
+          />
+        ))}
         {row.bars.map((b) => (
           <Bar key={b.loadId} bar={b} href={hrefFor[b.loadId] ?? "#"} selected={b.loadId === selectedId} />
         ))}
@@ -331,6 +383,7 @@ function Bar({ bar, href, selected }: { bar: PlannerBar; href: string; selected:
       data-lane={bar.lane}
       data-continues={bar.before && bar.after ? "both" : bar.before ? "before" : bar.after ? "after" : undefined}
       data-face={face.mode}
+      data-conflict={bar.conflict ? "" : undefined}
       href={href}
       scroll={false}
       aria-label={bar.label}
@@ -342,7 +395,7 @@ function Bar({ bar, href, selected }: { bar: PlannerBar; href: string; selected:
         bar.muted ? MUTED : cx(BAR_TONE[bar.tone], "text-text"),
         bar.before && "rounded-l-none",
         bar.after && "rounded-r-none",
-        selected && "ring-2 ring-selbar",
+        selected ? "ring-2 ring-selbar" : bar.conflict && "ring-2 ring-d-bad",
       )}
       style={{ left: `calc(${pct(bar.from)}% + 2px)`, width: `calc(${pct(bar.to - bar.from)}% - 4px)`, minWidth: MIN_BAR_PX, top: ROW_PAD_PX + bar.lane * LANE_PX }}
     >
@@ -549,6 +602,13 @@ function DayDriver({ d, hrefFor, selectedId, placing }: { d: DayRow; hrefFor: Re
         <span className="min-w-0 flex-1 truncate font-semibold">{row.name}</span>
         <span className="num flex-none text-secondary text-muted">{row.truckUnit ? `Truck ${row.truckUnit}` : "No truck"}</span>
       </div>
+      <RowStatus row={row} />
+      {d.home ? (
+        <span data-planner-day-home data-conflict={d.home.conflict ? "" : undefined} className={cx(HOME_BAR, "py-1.5 text-secondary", d.home.conflict && "ring-2 ring-d-bad")}>
+          {d.home.label}
+          {d.home.note ? ` · ${d.home.note}` : ""}
+        </span>
+      ) : null}
       {placing && blocked ? (
         <span data-planner-day-blocked className="text-secondary text-bad [overflow-wrap:anywhere]">
           {blocked}
@@ -558,11 +618,12 @@ function DayDriver({ d, hrefFor, selectedId, placing }: { d: DayRow; hrefFor: Re
           data-planner-day-assign
           href={here}
           scroll={false}
-          aria-label={`Assign ${placing.state.loadNumber} to ${row.name}${busy ? ", busy at that time" : ""}`}
+          aria-label={`Assign ${placing.state.loadNumber} to ${row.name}${busy ? ", busy at that time" : ""}${row.assignWarning ? `, ${row.assignWarning.toLowerCase()}` : ""}`}
           className={cx(SMALL_LINK, "flex min-h-11 w-fit items-center gap-1.5 px-3.5")}
         >
           Assign here
           {busy ? <Pill tone="warn">Busy</Pill> : null}
+          {row.assignWarning ? <Pill tone="warn">In repair</Pill> : null}
         </Link>
       ) : null}
       {d.bars.map((b) => (

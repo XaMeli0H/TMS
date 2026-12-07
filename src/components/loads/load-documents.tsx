@@ -6,7 +6,7 @@ import { KIND_LABELS, SOURCE_LABELS } from "@/lib/documents/kinds";
 import { formatFileSize } from "@/lib/documents/upload-plan";
 import { formatDayTime } from "@/lib/format/datetime";
 import type { BillingStatus, LoadDocumentView, LoadStatus, LoadUploadLink } from "@/types/database";
-import { DocumentActions, DocumentUpload } from "./document-forms";
+import { DocumentActions, DocumentUpload, PermitExpiry } from "./document-forms";
 import { DriverLinkControls } from "./driver-link";
 
 /** The address that opens a document in a new tab (a 60-second signed link behind the room check). */
@@ -81,6 +81,9 @@ export function LoadDocuments(p: {
                     <StatusLabel value={d.review_status} options={REVIEW_STATUS_OPTIONS} />
                   </span>
                 </div>
+                {d.kind === "permit" ? (
+                  <PermitExpiry key={`${d.id}:${d.updated_at}`} doc={{ id: d.id, updated_at: d.updated_at, expires_on: d.expires_on }} canEdit={can.edit && !d.archived_at && !load.archived_at} returnTo={returnTo} />
+                ) : null}
                 {d.review_status === "rejected" && d.review_note ? <p className="m-0 break-words text-secondary text-text2">Reason: {d.review_note}</p> : null}
                 <div className="flex flex-wrap items-center gap-1.5">
                   <a href={documentViewHref(d.id)} target="_blank" rel="noopener noreferrer" className={buttonClass("secondary", "sm")}>

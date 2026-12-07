@@ -60,6 +60,10 @@ const ODOMETER_TYPES = "obdOdometerMeters,gpsOdometerMeters";
 /** Beta endpoint; the probe of 2026-11-29 found gps with the same fields as a vehicle's. */
 const TRAILER_STATS_PATH = "/beta/fleet/trailers/stats";
 const CAMERA_MEDIA_PATH = "/cameras/media";
+/** 0052: the media retrieval a "Request new photo" posts. */
+const CAMERA_RETRIEVAL_PATH = "/cameras/media/retrieval";
+/** 0052: a requested image may be stamped a little before the request (the camera's clock, the rounding of `at`). */
+const REQUEST_SLACK_MS = 60_000;
 /** The media call takes at most 20 vehicle ids and a window of at most one day. */
 const CAMERA_BATCH = 20;
 const CAMERA_WINDOW_MS = 23 * 3_600_000;
@@ -322,15 +326,19 @@ export function createSamsaraDriver(
   /** Whether a request sent now gets the deadline's remainder as its timeout (less than the per-request one). */
   const boundBy = (deadline?: Deadline) => deadline !== undefined && deadline.remainingMs() < TELEMATICS_FETCH_TIMEOUT_MS;
 
-  async function send(href: string, deadline?: Deadline): Promise<{ res: Response; bound: boolean }> {
+  async function send(href: string, deadline?: Deadline, body?: unknown): Promise<{ res: Response; bound: boolean }> {
     const timeoutMs = deadline
       ? Math.max(1, Math.min(TELEMATICS_FETCH_TIMEOUT_MS, deadline.remainingMs()))
       : TELEMATICS_FETCH_TIMEOUT_MS;
     const bound = boundBy(deadline);
     try {
       const res = await fetchFn(href, {
-        method: "GET",
-        headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+        method: body === undefined ? "GET" : "POST",
+        headers:
+          body === undefined
+            ? { Authorization: `Bearer ${token}`, Accept: "application/json" }
+            : { Authorization: `Bearer ${token}`, Accept: "application/json", "Content-Type": "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         redirect: "error",
         cache: "no-store",
         signal: AbortSignal.timeout(timeoutMs),
@@ -344,11 +352,15 @@ export function createSamsaraDriver(
     }
   }
 
-  /** One GET with the error mapping and at most one wait on 429. Returns the parsed JSON body. */
+  /**
+   * One GET (or, with `post`, one POST of that JSON body) with the error mapping and at most one
+   * wait on 429; a POST is never sent twice (a 429 is rate_limited at once). Returns the parsed JSON body.
+   */
   async function request(
     path: string,
     params: Params,
     deadline?: Deadline,
+    post?: unknown,
   ): Promise<{ body: unknown; date: string | null }> {
     const url = new URL(path, base);
     // An array is a repeated parameter (a=1&a=2), the only form Samsara's list filters accept.
@@ -358,7 +370,11 @@ export function createSamsaraDriver(
     }
     if (url.origin !== base) throw new TelematicsError("bad_response");
 
-    let { res, bound } = await send(url.href, deadline);
+    let { res, bound } = await send(url.href, deadline, post);
+    if (res.status === 429 && post !== undefined) {
+      discard(res);
+      throw new TelematicsError("rate_limited", { status: 429, retryAfterSec: parseRetryAfter(res.headers.get("retry-after"), now()) ?? undefined });
+    }
     if (res.status === 429) {
       const said = parseRetryAfter(res.headers.get("retry-after"), now());
       const waitSec = said ?? DEFAULT_RETRY_AFTER_SEC;
@@ -662,7 +678,7 @@ export function createSamsaraDriver(
    * (anything else, a driver-facing still above all, is dropped here). Vehicles
    * go in batches of 20; a batch cut short throws TelematicsIncomplete.
    */
-  async function getCameraStills(opts: { vehicleIds: readonly string[]; deadline?: Deadline }): Promise<TelematicsCameraStill[]> {
+  async function getCameraStills(opts: { vehicleIds: readonly string[]; requestedSince?: Readonly<Record<string, string>>; deadline?: Deadline }): Promise<TelematicsCameraStill[]> {
     const deadline = budget(opts.deadline);
     const ids = [...new Set(opts.vehicleIds.filter((id) => id !== "" && !id.includes(",")))];
     const endMs = now().getTime();
@@ -671,14 +687,25 @@ export function createSamsaraDriver(
     const byId = new Map<string, { at: number; still: TelematicsCameraStill }>();
     for (let i = 0; i < ids.length; i += CAMERA_BATCH) {
       const batch = new Set(ids.slice(i, i + CAMERA_BATCH));
-      await walkAll(CAMERA_MEDIA_PATH, { vehicleIds: [...batch].join(","), startTime, endTime, ...CAMERA_FILTERS }, deadline, (page) => {
+      // 0052: a vehicle with an open photo request takes a road-facing image of any trigger taken
+      // from its request's time minus REQUEST_SLACK_MS on, as "requested"; such a batch asks for every trigger.
+      const since = new Map<string, number>();
+      for (const id of batch) {
+        const t = timeOf(opts.requestedSince?.[id]);
+        if (t !== null) since.set(id, t - REQUEST_SLACK_MS);
+      }
+      const filters = since.size > 0 ? { inputs: CAMERA_FILTERS.inputs, mediaTypes: CAMERA_FILTERS.mediaTypes } : CAMERA_FILTERS;
+      await walkAll(CAMERA_MEDIA_PATH, { vehicleIds: [...batch].join(","), startTime, endTime, ...filters }, deadline, (page) => {
         for (const raw of page.data) {
           const m = obj(raw);
           const externalId = idOf(m.vehicleId);
-          const kind = typeof m.triggerReason === "string" && Object.hasOwn(STILL_KIND, m.triggerReason) ? STILL_KIND[m.triggerReason] : null;
-          if (externalId === null || !batch.has(externalId) || kind === null) continue;
+          if (externalId === null || !batch.has(externalId)) continue;
           if (m.input !== "dashcamRoadFacing" || m.mediaType !== "image") continue;
           const at = timeOf(m.startTime);
+          const trip = typeof m.triggerReason === "string" && Object.hasOwn(STILL_KIND, m.triggerReason) ? STILL_KIND[m.triggerReason] : null;
+          const from = since.get(externalId);
+          const kind = from !== undefined && at !== null && at >= from ? "requested" : trip;
+          if (kind === null) continue;
           const urlInfo = obj(m.urlInfo);
           const url = str(urlInfo.url);
           const expires = timeOf(urlInfo.urlExpiryTime);
@@ -690,6 +717,19 @@ export function createSamsaraDriver(
       }, MEDIA_ITEMS);
     }
     return [...byId.values()].map((v) => v.still);
+  }
+
+  /** 0052: asks the camera for one road-facing image at `at`; the image arrives later through getCameraStills. */
+  async function requestCameraStill(opts: { vehicleId: string; at: string; deadline?: Deadline }): Promise<{ retrievalId: string }> {
+    const { body } = await request(
+      CAMERA_RETRIEVAL_PATH,
+      {},
+      budget(opts.deadline),
+      { vehicleId: opts.vehicleId, startTime: opts.at, endTime: opts.at, inputs: ["dashcamRoadFacing"], mediaType: "image" },
+    );
+    const id = str(obj(obj(body).data).retrievalId);
+    if (id === null || id.length > 200) throw new TelematicsError("bad_response");
+    return { retrievalId: id };
   }
 
   /** The vehicle's odometer readings in the window, OBD and GPS, in miles (unreadable times and values dropped). */
@@ -746,5 +786,5 @@ export function createSamsaraDriver(
     return { vehicles, gps, hos };
   }
 
-  return { listVehicles, getPositions, getHosClocks, getVitals, listTrailers, getTrailerPositions, getCameraStills, getOdometerHistory, checkCapabilities };
+  return { listVehicles, getPositions, getHosClocks, getVitals, listTrailers, getTrailerPositions, getCameraStills, requestCameraStill, getOdometerHistory, checkCapabilities };
 }

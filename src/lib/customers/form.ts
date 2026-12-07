@@ -1,6 +1,10 @@
 // The customer form's server-side schema. Pure.
 import { parseForm, type FieldSpec, type ParseResult } from "@/lib/masterdata/form";
-import { CUSTOMER_STATUSES } from "./model";
+import { parseDollarsToCents } from "@/lib/format/money";
+import { CREDIT_STATUSES, CUSTOMER_STATUSES } from "./model";
+
+/** The database bound of credit_limit_cents: $1,000,000,000.00. */
+export const MAX_CREDIT_LIMIT_CENTS = 100_000_000_000;
 
 /** Payment terms when the field is left empty (Net 30). */
 export const DEFAULT_PAYMENT_TERMS_DAYS = 30;
@@ -37,6 +41,9 @@ export const CUSTOMER_FORM_SCHEMA = {
   zip: { kind: "zip" },
   payment_terms_days: { kind: "int", min: 0, max: 180 },
   notes: { kind: "text", max: 2000 },
+  credit_status: { kind: "enum", values: CREDIT_STATUSES.map((s) => s.value) },
+  factoring_status: { kind: "enum", values: CREDIT_STATUSES.map((s) => s.value) },
+  rating: { kind: "int", min: 1, max: 5 },
 } satisfies Record<string, FieldSpec>;
 
 /** Parses a posted customer: MC and DOT numbers as digits, empty payment terms as Net 30. */
@@ -61,7 +68,19 @@ export function parseCustomerForm(input: FormData | Record<string, string>): Par
     else if (value) value[key] = digits;
   }
 
+  // The credit limit is typed in dollars and stored in cents.
+  const limitRaw = input instanceof FormData ? input.get("credit_limit_cents") : Object.hasOwn(input, "credit_limit_cents") ? input.credit_limit_cents : undefined;
+  const limit = typeof limitRaw === "string" ? limitRaw.trim() : "";
+  let limitCents: number | null = null;
+  if (limit !== "") {
+    const cents = parseDollarsToCents(limit);
+    if (cents === null) fieldErrors.credit_limit_cents = "invalid_money";
+    else if (cents > MAX_CREDIT_LIMIT_CENTS) fieldErrors.credit_limit_cents = "out_of_range";
+    else limitCents = cents;
+  }
+
   if (Object.keys(fieldErrors).length > 0 || !value) return { ok: false, fieldErrors };
   if (value.payment_terms_days === null) value.payment_terms_days = DEFAULT_PAYMENT_TERMS_DAYS;
-  return { ok: true, value };
+  for (const key of ["credit_status", "factoring_status"] as const) if (value[key] === null) value[key] = "unknown";
+  return { ok: true, value: { ...value, credit_limit_cents: limitCents } };
 }

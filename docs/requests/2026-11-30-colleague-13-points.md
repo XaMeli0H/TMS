@@ -15,9 +15,9 @@ Order: decision 358 replaces the order by number (329) and the end-of-queue plac
 2. 17 + 18 + 15: status in the row, the Fleet board, hiding and order in the fleet lists. Built 2026-12-01 (migration 0045), `npm run qa` green 2026-12-02; released 2026-12-02 (version 3.0).
 3. 3 + 5: the load form (search, duplicate, FCFS, rate confirmation) and partial loads in one trip. Built 2026-12-02 (migration 0046), checks green 2026-12-02; released 2026-12-02 (version 3.0).
 4. 8 + 12 + 7: charges, accounting, then reports (they use 4 and 8). Built 2026-12-02 (migration 0047), checks green 2026-12-02; released 2026-12-02 (version 3.0).
-5. 10 + 14 + 13: documents, folders, the load's comment thread. Built 2026-12-03 (migration 0048); e2e, qa:rls and unit tests green 2026-12-04; not released yet.
-6. 9 + 11: brokers, then notifications.
-7. 6 + 16: the dispatch board and the live unit card with Samsara.
+5. 10 + 14 + 13: documents, folders, the load's comment thread. Built 2026-12-03 (migration 0048); e2e, qa:rls and unit tests green 2026-12-04; released 2026-12-04 (version 3.1).
+6. 9 + 11: brokers, then notifications. Built 2026-12-04 (migration 0049); migration 0050 for the permit expiry in the documents view; lint, typecheck, unit tests and build green, qa:rls green and e2e 173/174 on 2026-12-06 (one local Supabase glitch, accepted by the owner, decision 452); not released yet (version 3.2).
+7. 6 + 16: the dispatch board and the live unit card with Samsara. Built 2026-12-07 (migrations 0051 home time and driver board state, 0052 photo requests and the video library link); unit tests, lint and typecheck green; qa:rls and e2e to run; not released yet (version 3.2).
 
 Open decisions: none on 2026-12-02.
 
@@ -133,7 +133,7 @@ Status: built 2026-12-01, released 2026-12-02 in version 3.0 (migration 0044, sp
 
 Status: built 2026-12-02, released 2026-12-02 in version 3.0 (migration 0046, same spec). Select 2 to 5 loads with the same driver and truck on Loads and choose "Combine in trip". The trip panel keeps one order of stops over all its loads (Move up, Move down), the trip's gross, loaded and empty miles and RPM, and each load's share of the miles, split by its own route so no mile is counted twice. Loads can be added to or removed from the trip; actual miles from Samsara are split the same way when the last load is delivered.
 
-## 6. Dispatch board (Partly)
+## 6. Dispatch board (Done, not released)
 
 - A real-time board of all trucks and their status.
 - Colour-coded statuses:
@@ -158,10 +158,10 @@ What exists:
 - All four filters, released 2026-11-30.
 - The live map, which shows the truck's location.
 
-Missing:
-- driver statuses Available, Out of service and Home time;
+Built 2026-12-07 (group 7, migration 0051):
+- driver statuses Available, Out of service and Home time in the board row, with one colour scheme for all ten statuses and a legend;
 - the current location in the board row;
-- one colour scheme for all statuses.
+- home time as dated periods (decision 453): "Add home time" in a driver's row, a grey band on those days, Archive to free the days; a driver at home is not offered a load on those days, and a load that lands on home days later is marked as a conflict, not refused (decision 466).
 
 ## 7. Revenue and performance reports (Done)
 
@@ -212,7 +212,7 @@ Missing:
 
 Status: built 2026-12-02, released 2026-12-02 in version 3.0 (migration 0047, spec `docs/superpowers/specs/2026-12-02-charges-profit-reports-design.md`; decisions 391–397).
 
-## 9. Broker and customer database (Partly)
+## 9. Broker and customer database (Done)
 
 - Name, MC number, contacts and email.
 - Credit and factoring approval status.
@@ -225,13 +225,13 @@ What exists:
 - Customers with MC and DOT numbers, contact, email, billing email, payment terms and notes.
 - Status "Do not use".
 
-Missing:
-- credit and factoring approval;
-- a rating;
-- average rate;
-- a warning when a problem broker is picked on a load (to check).
+Built in group 6 (2026-12-04, migration 0049):
+- credit and factoring approval (not checked, pending, approved, declined) and a credit limit;
+- an internal rating from 1 to 5;
+- on the broker card, for the last 90 days and all time: loads, gross, average per load, rate per loaded mile and per mile over all miles, days to pay, open balance;
+- warning lines under the customer field of a load: do not use, credit or factoring declined, rated 1, open balance over the limit. They warn and never block.
 
-## 10. Document management (Built)
+## 10. Document management (Done)
 
 - Store rate confirmations, BOLs, PODs, permits, receipts and revised rate confirmations.
 - Organise documents by load.
@@ -249,7 +249,9 @@ Built in group 5:
 - the kinds permit and revised rate confirmation;
 - the Accounting tab Papers complete and its number in the menu.
 
-## 11. Notifications and reminders (Not started)
+Built in group 6: accounting gets a notice in the bell (and a push, if turned on) as soon as the last paper of a Ready to bill load is in; the dispatcher gets one for a missing rate confirmation. A permit has an expiry date and a reminder before it.
+
+## 11. Notifications and reminders (Done)
 
 - Upcoming appointments.
 - Possible late pickup or delivery.
@@ -257,6 +259,12 @@ Built in group 5:
 - Pending accessorial approvals.
 - Driver availability.
 - Expiring trip permits.
+
+Built in group 6 (2026-12-04, migration 0049): a bell in the top bar with the unread count and a Needs attention page; Web Push on phones and computers that turn it on (on iPhone after adding TMS to the home screen), with a switch per kind in Settings › Profile. A push carries a title and a short line only (a load number, a city), never amounts or names. Kinds and who gets them:
+- appointment soon (window opens within 2 hours), late risk (12 hours ahead, from the truck's position and road time), rate confirmation missing (1 hour after booking), driver available soon (load ends within 2 hours): the load's dispatcher;
+- POD missing (24 hours after delivery), all papers in (at once), pending charge added (at once) and still waiting after 24 hours: accounting, and the dispatcher for charges;
+- files and permits expiring: safety.
+A sweep runs every minute (pg_cron, `supabase/cloud/schedule-notifications.sql`); notices caused by an action go out at once. A notice that is no longer true leaves the bell by itself.
 
 ## 12. Accounting and load settlement (Done)
 
@@ -302,7 +310,7 @@ Built in group 5: a thread of comments on a load.
 
 Missing: a custom dashboard. It was not in any group's design so far.
 
-## 14. Safety and company files in folders (Built)
+## 14. Safety and company files in folders (Done)
 
 Added on 2026-12-01: the owner forwarded a follow-up from the safety side.
 
@@ -350,7 +358,7 @@ Missing:
 
 Status: built 2026-12-01 (migration 0045, spec `docs/superpowers/specs/2026-12-01-status-board-fleet-lists-design.md`; decisions 354, 355, 370, 371); released 2026-12-02 in version 3.0.
 
-## 16. Live map unit card: bigger photo and Samsara buttons (Not started)
+## 16. Live map unit card: bigger photo and Samsara buttons (Done, not released)
 
 Queue: group 7 with 6 (decision 358).
 
@@ -370,6 +378,13 @@ Missing:
 - a larger photo (for example, open it full size on a click);
 - links to Samsara (the video library link carries the company's Samsara org id: it comes from settings, not from code);
 - a request for a new photo (to check what the Samsara API allows). In Samsara itself the camera view has a camera button next to "View Live Stream" that takes a new photo; that is the model.
+
+Built 2026-12-07 (group 7, migration 0052):
+- a click on the camera still opens it full size in a dialog (with "Open in a new tab");
+- "Open Samsara" opens the Samsara web app of the room's region;
+- "Request video" opens the room's Video Library link, pasted by an admin in Settings › Telematics (decision 456); without a link the button is hidden;
+- "Request new photo" (decision 454) asks Samsara's media retrieval for a road-facing image now; the card shows "Photo requested · N min", checks every 20 seconds for up to 10 minutes, and after 30 minutes says the truck may be offline. The Samsara token needs the Write Media Retrieval permission. Needs dispatch edit rights.
+- On the simulator the two Samsara links are hidden and "Request new photo" answers with the demo picture.
 
 ## 17. Changing a status jumps to another tab (Done)
 

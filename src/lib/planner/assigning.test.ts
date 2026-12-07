@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PlannerDriverRow, PlannerLoadRow } from "@/types/database";
-import { busyDrivers, readAssigning, spansOverlap, unitBlocks } from "./assigning";
+import { busyDrivers, homeBlocks, readAssigning, spansOverlap, unitBlocks } from "./assigning";
 import { buildBoard } from "./board";
 import { plannerWeek } from "./week";
 
@@ -128,5 +128,28 @@ describe("unitBlocks (QA ops, OPS-1)", () => {
       d1: "Can't assign: truck 1031 inspection expired",
       d2: "Can't assign: trailer 53-07 registration expired",
     });
+  });
+});
+
+describe("homeBlocks (colleague point 6): home time on the placed load's own days", () => {
+  const TZ_CHI = "America/Chicago";
+  const home = (driver_id: string, starts_on: string, ends_on: string) => ({ id: `h-${driver_id}`, driver_id, starts_on, ends_on, note: null });
+  // Thu 12/17 06:00 to Fri 12/18 08:00 Chicago.
+  const trip = { trip_start: "2026-12-17T12:00:00Z", trip_end: "2026-12-18T14:00:00Z" };
+
+  it("refuses a driver whose period meets a trip day, both ends included; a driver home on other days is offered", () => {
+    expect(homeBlocks([home("a", "2026-12-18", "2026-12-20"), home("b", "2026-12-07", "2026-12-08"), home("c", "2026-12-10", "2026-12-17")], trip, TZ_CHI)).toEqual({
+      a: "Can't assign: on home time",
+      c: "Can't assign: on home time",
+    });
+  });
+
+  it("counts a delivery at 23:30 Chicago as that Chicago day, not the next UTC day", () => {
+    const late = { trip_start: "2026-12-09T14:00:00Z", trip_end: "2026-12-10T05:30:00Z" }; // ends 12/09 23:30 Chicago
+    expect(homeBlocks([home("a", "2026-12-10", "2026-12-11")], late, TZ_CHI)).toEqual({});
+  });
+
+  it("a load without dates refuses nobody", () => {
+    expect(homeBlocks([home("a", "2026-12-01", "2026-12-31")], { trip_start: null, trip_end: null }, TZ_CHI)).toEqual({});
   });
 });

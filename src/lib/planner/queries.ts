@@ -3,6 +3,8 @@ import { readAll } from "@/lib/supabase/paged";
 import { createClient } from "@/lib/supabase/server";
 import type { DispatcherSummaryRow } from "@/lib/dispatchers/types";
 import type { PlannerDriverDetails, PlannerDriverRow, PlannerLoadRow } from "@/types/database";
+import type { PlannerHomeRow } from "./board";
+import type { DriverBoardState } from "./driver-status";
 import { WEEK_DAYS } from "./week";
 
 // Reads of the Planner board (Phase 9), as the signed-in user: the two lean
@@ -74,4 +76,44 @@ export async function getDispatcherSummary(organizationId: string): Promise<Disp
     throw new Error("dispatcher summary failed");
   }
   return (data ?? []) as DispatcherSummaryRow[];
+}
+
+const STATE_COLUMNS =
+  "driver_id, truck_id, truck_status, truck_in_repair, current_load_id, current_load_status, last_delivered_at, home_starts_on, home_ends_on, location_label, located_at";
+
+/**
+ * Colleague point 6: each driver's state today (driver_board_state, 0051) and
+ * the live home periods that touch the week `firstDay`..`lastDay` ("YYYY-MM-DD").
+ * Both name the active room and are paged with a total order. A failed read throws.
+ */
+export async function getPlannerHomeData(organizationId: string, firstDay: string, lastDay: string): Promise<{ states: DriverBoardState[]; homes: PlannerHomeRow[] }> {
+  const db = await createClient();
+  const [states, homes] = await Promise.all([
+    rethrow(
+      "driver states read",
+      readAll<DriverBoardState>((from, to) => db.from("driver_board_state").select(STATE_COLUMNS).eq("organization_id", organizationId).order("driver_id").range(from, to)),
+    ),
+    getHomePeriods(organizationId, firstDay, lastDay),
+  ]);
+  return { states, homes };
+}
+
+/** The room's live home periods that touch firstDay..lastDay (both ends included), by start day. */
+export async function getHomePeriods(organizationId: string, firstDay: string, lastDay: string): Promise<PlannerHomeRow[]> {
+  const db = await createClient();
+  return rethrow(
+    "home time read",
+    readAll<PlannerHomeRow>((from, to) =>
+      db
+        .from("driver_home_time")
+        .select("id, driver_id, starts_on, ends_on, note")
+        .eq("organization_id", organizationId)
+        .is("archived_at", null)
+        .lte("starts_on", lastDay)
+        .gte("ends_on", firstDay)
+        .order("starts_on")
+        .order("id")
+        .range(from, to),
+    ),
+  );
 }

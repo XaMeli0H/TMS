@@ -340,3 +340,17 @@ describe("withoutBusyOn (trips, 0046)", () => {
     expect(withoutBusyOn(options, [])).toBe(options);
   });
 });
+
+describe("customerOption: risk lines (0049)", () => {
+  it("carries the warning lines and shows the first in the list", () => {
+    const o = customerOption({ id: "c", name: "TQL", mc_number: null, status: "active", credit_status: "declined", factoring_status: "unknown", rating: 1, credit_limit_cents: null, open_cents: 0 });
+    expect(o.warning).toBe("Credit declined · Rated 1 of 5");
+    expect(o.data).toEqual({ risk: ["Credit declined", "Rated 1 of 5"] });
+  });
+  it("carries nothing for a broker in good standing or without the fields", () => {
+    const o = customerOption({ id: "c", name: "TQL", mc_number: null, status: "active", credit_status: "approved", factoring_status: "approved", rating: 5, credit_limit_cents: 100000, open_cents: 100000 });
+    expect(o.warning).toBeUndefined();
+    expect(o.data).toBeUndefined();
+    expect(customerOption({ id: "c", name: "TQL", mc_number: null })).toEqual({ value: "c", label: "TQL" });
+  });
+});

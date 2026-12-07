@@ -9,7 +9,7 @@ import { HISTORY_LOADS } from "../../../scripts/seed-data/history";
 import { DEMO_LOADS, planRoom, type SeedFleet } from "../../../scripts/seed-data/loads";
 import { LIVE_LOADS } from "../../../scripts/seed-data/live";
 import { assignmentPeriods, DEMO_MASTER_DATA, type SeedMasterData } from "../../../scripts/seed-data/master-data";
-import { daysToNextMonday, plannerLoads } from "../../../scripts/seed-data/planner";
+import { daysToNextMonday, plannerHomeTime, plannerLoads } from "../../../scripts/seed-data/planner";
 import { loadsForRoom } from "../../../scripts/seed-steps/loads";
 import { zonedTimeToUtc } from "@/lib/format/datetime";
 import { validateLoadInput } from "@/lib/loads/validate";
@@ -160,5 +160,36 @@ describe.each(MOMENTS)("the planner's week planned on $today at $now", ({ today,
     // The week after: only the end of the load across the boundary, from the week before.
     const after = buildBoard({ drivers, loads, boundaries: plannerWeek(next.next, today, TZ).boundaries, tz: TZ, now });
     expect(after.rows.find((r) => r.driverNumber === "D-105")!.bars.find((b) => b.loadId === "PLN-50103")).toMatchObject({ before: true, after: false, from: 0 });
+  });
+});
+
+describe("the planner's demo home time (0051, colleague point 6)", () => {
+  const WEEK = ["2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19", "2026-11-20", "2026-11-21", "2026-11-22"];
+
+  it.each(WEEK)("on %s: two of the live demo's drivers, inside next week, never on a day of one of their seeded loads", (today) => {
+    const M = daysToNextMonday(today);
+    const homes = plannerHomeTime(today);
+    expect(homes.map((h) => h.driver)).toEqual(["D-113", "D-114"]);
+    for (const h of homes) {
+      expect(h.startDay).toBeGreaterThanOrEqual(M);
+      expect(h.endDay).toBeLessThanOrEqual(M + 6);
+      expect(h.endDay).toBeGreaterThanOrEqual(h.startDay);
+      // The live loads (on the road now) deliver within two days; home time starts later.
+      expect(h.startDay).toBeGreaterThan(2);
+      const theirs = loadsForRoom("demo", today).filter((l) => l.driver === h.driver);
+      for (const l of theirs) {
+        const days = l.stops.map((x) => x.day);
+        expect(Math.max(...days) < h.startDay || Math.min(...days) > h.endDay, `${l.ref} of ${h.driver}`).toBe(true);
+      }
+    }
+  });
+
+  it("D-113 is home on the days of PLN-50105 (no driver yet), so the board refuses them for it", () => {
+    const today = "2026-11-18";
+    const load = plannerLoads(today).find((l) => l.ref === "PLN-50105")!;
+    const d113 = plannerHomeTime(today).find((h) => h.driver === "D-113")!;
+    const days = load.stops.map((x) => x.day);
+    expect(Math.min(...days)).toBeLessThanOrEqual(d113.endDay);
+    expect(Math.max(...days)).toBeGreaterThanOrEqual(d113.startDay);
   });
 });

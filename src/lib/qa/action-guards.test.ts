@@ -72,6 +72,8 @@ const NON_ROOM_FILES: Record<string, string> = {
   "src/lib/actions/auth.ts": "authentication; its one guarded action, changePassword, is the user's own password (a personal setting under requireSession, may run without a room)",
   "src/lib/actions/shell.ts": "personal settings (AGENTS.md): theme, menu mode, active room, own name, own time zone, release notes read; requireSession, may run without a room",
   "src/lib/actions/table-prefs.ts": "the user's own column layout; requireSession, a personal preference kept per room",
+  "src/lib/actions/push.ts": "the user's own push devices and notification switches; requireSession, not room data",
+  "src/lib/actions/notifications.ts": "the user's own read marks on their own notices; requireSession, the 0049 functions touch only the caller's rows",
   "src/lib/actions/platform-rooms.ts": "the platform's own actions behind requirePlatform; each names the room it acts on",
   "src/lib/actions/platform-settings.ts": "the platform-wide Anthropic key behind requirePlatform; no room's data (the audit row only goes to the admin's active room)",
   "src/lib/actions/platform-links.ts": "the platform's one-time links (Send again, Show link) behind requirePlatform; each names the room and member it acts on",
@@ -81,6 +83,7 @@ const NON_ROOM_FILES: Record<string, string> = {
 
 /** Exports that change nothing in a room (or nothing at all), each with why it is not audited. */
 const ALLOW_UNAUDITED: Record<string, string> = {
+  "src/lib/actions/truck-photo.ts:refreshTruckPhotoAction": "the unit card's check of a photo already asked for (and audited as truck.photo_requested); it stores only the provider's answer to that request, as the sync does",
   "src/lib/actions/rate-con.ts:readRateConfirmation": "returns a draft for the open new-load form and changes no record; every read is logged in rate_con_reads instead (src/lib/documents/rate-con.ts)",
   "src/lib/actions/load-route.ts:estimateLoadRoute": "a miles estimate for the open form; it only fills the shared road-leg cache (route_legs), no record the user changed",
   "src/lib/actions/auth.ts:signIn": "authentication, not room data",
@@ -99,6 +102,12 @@ const ALLOW_UNAUDITED: Record<string, string> = {
   "src/lib/actions/shell.ts:markReleasesRead": "personal setting (AGENTS.md): the release notes the user marked as read",
   "src/lib/actions/table-prefs.ts:saveTablePrefs": "personal setting: the user's own column layout",
   "src/lib/actions/table-prefs.ts:saveTableSettings": "personal setting: the user's own page size and loose-trailers toggle",
+  "src/lib/actions/push.ts:savePushSubscription": "personal setting: the user's own push device",
+  "src/lib/actions/push.ts:removePushSubscription": "personal setting: the user's own push device",
+  "src/lib/actions/push.ts:sendTestPush": "personal: a test push to the user's own devices, writes no data",
+  "src/lib/actions/push.ts:saveNotificationSettings": "personal setting: the user's own notification switches",
+  "src/lib/actions/notifications.ts:markNotificationsRead": "personal: the user's own read marks",
+  "src/lib/actions/notifications.ts:markAllNotificationsRead": "personal: the user's own read marks in the active room",
   "src/lib/actions/load-pickers.ts:searchLoadCustomers": "read-only search",
   "src/lib/actions/load-pickers.ts:searchLoadPlaces": "read-only search",
   "src/lib/actions/places.ts:findPlaceCoordinates": "writes nothing: returns coordinates to the form",

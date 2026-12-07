@@ -293,7 +293,7 @@ describe("saveTelematicsConnection", () => {
     expect(putRoomToken).toHaveBeenCalledWith(ROOM, TOKEN);
     const audit = recordAuditEvent.mock.calls[0][0] as { payload: Record<string, unknown> };
     expect(audit).toMatchObject({ organizationId: ROOM, entityType: "telematics_connection", entityId: CONN, action: "update" });
-    expect(audit.payload).toEqual({ provider: "samsara", is_enabled: true, auto_import: false, base_url: "https://api.samsara.com", token_changed: true });
+    expect(audit.payload).toEqual({ provider: "samsara", is_enabled: true, auto_import: false, base_url: "https://api.samsara.com", video_library_url: null, token_changed: true });
     expect(JSON.stringify(audit)).not.toContain(TOKEN);
     expect(everything([failed, ok])).not.toContain(TOKEN);
     expect(everything([failed, ok])).not.toContain("tok-");
@@ -409,6 +409,24 @@ describe("saveTelematicsConnection", () => {
     expect(recordAuditEvent.mock.calls[0][0]).toMatchObject({ payload: { is_enabled: false, token_changed: false } });
   });
 
+  it("saves, changes and clears the Video Library link as a guarded change, audited, without a reset (0052)", async () => {
+    const link = "https://cloud.samsara.com/o/1/fleet/video_library";
+    const set = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", is_enabled: "on", video_library_url: link, version: VER }));
+    expect(set.error).toBeUndefined();
+    expect(db.telematics_connections[0]).toMatchObject({ video_library_url: link });
+    expect(order).toEqual(["update:telematics_connections", "audit"]);
+    expect(resetSyncState).not.toHaveBeenCalled();
+    expect(recordAuditEvent.mock.calls[0][0]).toMatchObject({ payload: { video_library_url: link, token_changed: false } });
+    const same = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", is_enabled: "on", video_library_url: link, version: VER }));
+    expect(same.saved).toBeDefined();
+    expect(order).toEqual(["update:telematics_connections", "audit"]);
+    const cleared = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", is_enabled: "on", version: VER }));
+    expect(cleared.error).toBeUndefined();
+    expect(db.telematics_connections[0]).toMatchObject({ video_library_url: null });
+    const bad = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", is_enabled: "on", video_library_url: "https://evil.example/samsara.com/", version: VER }));
+    expect(bad.fieldErrors).toEqual({ video_library_url: "invalid_video_library_url" });
+  });
+
   it("switches Add new vehicles automatically on and off as a guarded connection change, audited, without a reset", async () => {
     const on = await saveTelematicsConnection({}, form({ provider: "samsara", region: "us", is_enabled: "on", auto_import: "on", version: VER }));
     expect(on.error).toBeUndefined();
@@ -431,7 +449,7 @@ describe("saveTelematicsConnection", () => {
     expect(order).toEqual(["insert:telematics_connections", "token", "clear", "reset", "audit"]);
     const inserted = db.telematics_connections.find((r) => r.id === CONN);
     expect(inserted).toMatchObject({ organization_id: ROOM, provider: "samsara", config: { baseUrl: "https://api.samsara.com" }, is_enabled: true });
-    expect(Object.keys(inserted ?? {}).sort()).toEqual(["auto_import", "config", "created_at", "id", "is_enabled", "organization_id", "provider", "updated_at"]);
+    expect(Object.keys(inserted ?? {}).sort()).toEqual(["auto_import", "config", "created_at", "id", "is_enabled", "organization_id", "provider", "updated_at", "video_library_url"]);
     expect(recordAuditEvent.mock.calls[0][0]).toMatchObject({ action: "create", organizationId: ROOM });
     expect(putRoomToken).toHaveBeenCalledWith(ROOM, TOKEN);
   });

@@ -31,7 +31,7 @@ describe("the brief's cases", () => {
   it("parses, keeps the token out of the values and words capabilities, ambiguity and status", () => {
     expect(parseConnectionForm({ provider: "samsara", region: "eu", token: "  abc123  ", is_enabled: "on" })).toEqual({
       ok: true,
-      value: { provider: "samsara", baseUrl: "https://api.eu.samsara.com", isEnabled: true, autoImport: false, token: "abc123" },
+      value: { provider: "samsara", baseUrl: "https://api.eu.samsara.com", isEnabled: true, autoImport: false, token: "abc123", videoLibraryUrl: null },
     });
     expect(parseConnectionForm({ provider: "samsara", region: "us", token: "" })).toMatchObject({ ok: true, value: { token: null, isEnabled: false } });
     expect(parseConnectionForm({ provider: "geotab", region: "mars", token: "a b" })).toEqual({
@@ -68,7 +68,7 @@ describe("parseConnectionForm", () => {
     expect(base("eu")).toBe("https://api.eu.samsara.com");
     expect(parseConnectionForm({ provider: "simulator", region: "mars", token: "x y" })).toEqual({
       ok: true,
-      value: { provider: "simulator", baseUrl: null, isEnabled: false, autoImport: false, token: null },
+      value: { provider: "simulator", baseUrl: null, isEnabled: false, autoImport: false, token: null, videoLibraryUrl: null },
     });
   });
 
@@ -96,7 +96,28 @@ describe("parseConnectionForm", () => {
     fd.set("provider", "samsara");
     fd.set("region", "ca");
     fd.set("is_enabled", "true");
-    expect(parseConnectionForm(fd)).toEqual({ ok: true, value: { provider: "samsara", baseUrl: "https://api.ca.samsara.com", isEnabled: true, autoImport: false, token: null } });
+    expect(parseConnectionForm(fd)).toEqual({ ok: true, value: { provider: "samsara", baseUrl: "https://api.ca.samsara.com", isEnabled: true, autoImport: false, token: null, videoLibraryUrl: null } });
+  });
+});
+
+describe("the video library link (0052)", () => {
+  const parse = (video_library_url: string, provider = "samsara") => parseConnectionForm({ provider, region: "us", video_library_url });
+  it("keeps a Samsara cloud link (US, EU, Canada), trimmed; empty is no link", () => {
+    expect(parse("  https://cloud.eu.samsara.com/o/123/fleet/video_library  ")).toMatchObject({ ok: true, value: { videoLibraryUrl: "https://cloud.eu.samsara.com/o/123/fleet/video_library" } });
+    expect(parse("https://cloud.samsara.com/o/1/fleet/video_library")).toMatchObject({ ok: true, value: { videoLibraryUrl: "https://cloud.samsara.com/o/1/fleet/video_library" } });
+    expect(parse("https://cloud.ca.samsara.com/o/1/x")).toMatchObject({ ok: true });
+    expect(parse("   ")).toMatchObject({ ok: true, value: { videoLibraryUrl: null } });
+  });
+  it("refuses any other address, plain http and links over 500 characters", () => {
+    for (const bad of ["https://evil.example/samsara.com/", "http://cloud.samsara.com/x", "https://cloud.samsara.com.evil.example/", "https://cloud.samsara.com/" + "a".repeat(475)]) {
+      expect(parse(bad)).toEqual({ ok: false, fieldErrors: { video_library_url: "invalid_video_library_url" } });
+    }
+  });
+  it("has no link for the simulator", () => {
+    expect(parse("https://cloud.samsara.com/x", "simulator")).toMatchObject({ ok: true, value: { videoLibraryUrl: null } });
+  });
+  it("words the refusal", () => {
+    expect(errorMessage("invalid_video_library_url")).toBe("Paste the Video Library link from cloud.samsara.com.");
   });
 });
 

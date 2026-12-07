@@ -1,5 +1,6 @@
 import "server-only";
 import { createClient } from "@/lib/supabase/server";
+import { unitCardTelematics } from "@/lib/telematics/unit-card-links";
 import type { Driver, Trailer, TrailerPosition, Truck, TruckCameraStill, TruckPosition } from "@/types/database";
 import { MOVING_MPH, PAIR_MAX_AGE_MIN } from "./trailer-pairing";
 
@@ -52,6 +53,12 @@ export interface UnitCardExtras {
   trailerFix: UnitTrailerPoint | null;
   /** Live trailers of the room moving (MOVING_MPH or more) near the truck, points of the last PAIR_MAX_AGE_MIN minutes, newest first; empty unless the truck itself has a fresh moving position (trailers:view). */
   nearbyTrailers: NearbyTrailer[];
+  /** Samsara's web app and the room's Video Library link; null unless the room's provider is Samsara (0052). */
+  samsara: { webUrl: string; videoLibraryUrl: string | null } | null;
+  /** Whether "Request new photo" can work: the connection is on and the truck is linked to a vehicle. */
+  canRequestPhoto: boolean;
+  /** The truck's open photo request (at most one: 0052's unique index), or null. */
+  photoRequest: { requestedAt: string } | null;
 }
 
 /** Which of the card's extra reads the reader may make (hasModuleAccess at view). */
@@ -70,7 +77,7 @@ function check<T>(what: string, r: { data: T | null; error: { message: string } 
 export async function getUnitCardExtras(organizationId: string, unit: { truckId: string; driverId: string | null }, can: UnitCardAccess): Promise<UnitCardExtras> {
   const db = await createClient();
   const none = Promise.resolve({ data: null, error: null });
-  const [truck, driver, assignment, vitals, still] = await Promise.all([
+  const [truck, driver, assignment, vitals, still, request, telematics] = await Promise.all([
     can.trucks ? db.from("trucks").select("id, make, model, year, plate_state").eq("organization_id", organizationId).eq("id", unit.truckId).maybeSingle() : none,
     can.drivers && unit.driverId ? db.from("drivers").select("id, first_name, last_name, phone").eq("organization_id", organizationId).eq("id", unit.driverId).maybeSingle() : none,
     // The driver's open trailer assignment (at most one: the periods do not overlap); RLS lets a trailers viewer read it.
@@ -89,7 +96,10 @@ export async function getUnitCardExtras(organizationId: string, unit: { truckId:
       : none,
     db.from("truck_positions").select("fuel_percent, fuel_at, engine_state, engine_at, lat, lng, speed_mph, located_at, external_vehicle_id").eq("organization_id", organizationId).eq("truck_id", unit.truckId).maybeSingle(),
     db.from("truck_camera_stills").select("kind, taken_at, url_expires_at, external_vehicle_id").eq("organization_id", organizationId).eq("truck_id", unit.truckId).maybeSingle(),
+    db.from("truck_photo_requests").select("requested_at").eq("organization_id", organizationId).eq("truck_id", unit.truckId).is("fulfilled_at", null).maybeSingle(),
+    unitCardTelematics(organizationId, unit.truckId),
   ]);
+  const openRequest = check("photo request", request) as { requested_at: string } | null;
   const trailerId = (check("assignment", assignment) as { trailer_id: string | null } | null)?.trailer_id ?? null;
   const position = check("vitals", vitals) as (UnitVitals & { lat: number | null; lng: number | null; speed_mph: number | null; located_at: string | null; external_vehicle_id: string | null }) | null;
   const stillRow = check("camera still", still) as (UnitStill & { external_vehicle_id: string | null }) | null;
@@ -131,6 +141,9 @@ export async function getUnitCardExtras(organizationId: string, unit: { truckId:
     driver: check("driver", driver) as UnitDriver | null,
     trailer: (check("trailer", trailer) as unknown as UnitTrailer | null) ?? null,
     still: ownStill,
+    samsara: telematics.samsara,
+    canRequestPhoto: telematics.canRequestPhoto,
+    photoRequest: openRequest ? { requestedAt: openRequest.requested_at } : null,
     vitals: position ? { fuel_percent: position.fuel_percent, fuel_at: position.fuel_at, engine_state: position.engine_state, engine_at: position.engine_at } : null,
     trailerFix: point ? { ...point, lat: Number(point.lat), lng: Number(point.lng), speed_mph: point.speed_mph === null ? null : Number(point.speed_mph), heading_deg: point.heading_deg } : null,
     nearbyTrailers,

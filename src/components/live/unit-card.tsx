@@ -25,7 +25,7 @@ import { zoneLine } from "@/lib/zones/model";
 import type { MapZone } from "@/lib/zones/model";
 import { TRUCK_STATUSES } from "@/lib/trucks/model";
 import type { EngineState, LiveTruckRow, LoadListRow, LoadStopView } from "@/types/database";
-import { CameraStill } from "./camera-still";
+import { CameraPanel } from "./camera-still";
 import { CopyCoordinates } from "./copy-coordinates";
 import { EtaLine } from "./eta-line";
 import { HosTiles } from "./hos-tiles";
@@ -52,9 +52,11 @@ export interface UnitCardCan {
   placesEdit: boolean;
   /** maintenance:edit: Report a problem. */
   maintenanceEdit: boolean;
+  /** dispatch:edit: Request new photo. */
+  dispatchEdit: boolean;
 }
 
-const STILL_KIND = { trip_start: "trip start", trip_end: "trip end" } as const;
+const STILL_KIND = { trip_start: "trip start", trip_end: "trip end", requested: "on request" } as const;
 
 /** The road camera still's address and caption, or null without one or once its link has expired. */
 function stillView(still: UnitCardExtras["still"], truckId: string, now: Date, tz: string) {
@@ -377,7 +379,15 @@ export function UnitCard(p: {
         )}
       </DetailSection>
 
-      {road ? <CameraStill href={road.href} caption={road.caption} /> : null}
+      <CameraPanel
+        truckId={t.truck_id}
+        still={road}
+        samsara={extras.samsara}
+        canRequest={p.can.dispatchEdit && extras.canRequestPhoto}
+        dispatchEdit={p.can.dispatchEdit}
+        requestedAt={extras.photoRequest?.requestedAt ?? null}
+        nowMs={now.getTime()}
+      />
     </DetailPanel>
   );
 }

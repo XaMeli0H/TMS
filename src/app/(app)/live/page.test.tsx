@@ -225,7 +225,7 @@ describe("LivePage: the unit card", () => {
     expect(card).not.toBeNull();
     const props = card!.props as { closeHref: string; can: Record<string, boolean>; extras: { truck: unknown }; loadHrefFor: (id: string) => string };
     expect(props.closeHref).toBe("/live?layer=all&map=satellite");
-    expect(props.can).toEqual({ trucks: true, drivers: true, trailers: true, placesEdit: true, maintenanceEdit: true });
+    expect(props.can).toEqual({ trucks: true, drivers: true, trailers: true, placesEdit: true, maintenanceEdit: true, dispatchEdit: true });
     expect(props.extras.truck).toEqual({ id: "T1", make: "Freightliner", model: "Cascadia", year: 2022, plate_state: "IL" });
     expect(props.loadHrefFor("L9")).toBe("/live?layer=all&truck=T1&map=satellite&id=L9");
     expect((find(tree, LiveScreen)!.props as { selectedTruckId: string | null }).selectedTruckId).toBe("T1");

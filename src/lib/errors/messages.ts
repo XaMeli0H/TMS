@@ -90,6 +90,7 @@ const MESSAGES: Record<string, string> = {
   invalid_zip: "Use a 5-digit ZIP or ZIP+4.",
   invalid_vin: "A VIN has 17 letters and digits, without I, O or Q.",
   invalid_date: "Enter a real date.",
+  permit_expiry_not_saved: "The permit was uploaded, but its expiry was not saved. Set it on the permit.",
   out_of_range: "Out of range.",
   duplicate: "Already used by another record in your company.",
   restore_duplicate: "Another active record already uses this number. Change or archive it first, then restore.",
@@ -140,6 +141,12 @@ const MESSAGES: Record<string, string> = {
   billing_started: "Billing has started for this load. Ask accounting to reset it first.",
   // Load history (0031): a client write to an imported load other than its notes.
   imported_load_locked: "This load was imported from your previous system and cannot be changed.",
+  // Home time (colleague point 6, migration 0051).
+  driver_home_time: "This driver is on home time during the trip.",
+  home_time_overlap: "This driver already has home time on these days.",
+  home_time_load_conflict: "This driver has a load on these days. Move or reassign it first.",
+  home_time_order: "The last day can't be before the first day.",
+  home_time_too_long: "Keep home time to 90 days or less.",
   // 0031: a city place of imported history, archived for good.
   imported_place_locked: "This place was made by the load history import and stays archived.",
   // 0031: undo of an upload whose apply is still writing.
@@ -177,6 +184,12 @@ const MESSAGES: Record<string, string> = {
   // ── Phase 3 Task 5: telematics sync (stored as last_error, built from the code, never from a provider) ──
   telematics_auth: "Samsara did not accept the token. Create a new read-only API token and paste it here.",
   telematics_licence: "Samsara data is not licensed, or the token lacks access.",
+  invalid_video_library_url: "Paste the Video Library link from cloud.samsara.com.",
+  photo_no_permission: "Your Samsara token can't request photos. Add the Write Media Retrieval permission in Samsara.",
+  photo_already_requested: "A photo is already requested for this truck.",
+  photo_not_linked: "This truck is not linked to a Samsara vehicle.",
+  photo_unavailable: "Samsara is not answering. Try again in a minute.",
+  photo_rate_limited: "Samsara is limiting requests. Try again in a minute.",
   telematics_rate_limited: "Samsara asked us to slow down. The next sync waits and tries again.",
   telematics_unavailable: "Samsara is not answering. The next sync will try again.",
   telematics_bad_response: "Samsara sent an answer we could not read.",
@@ -442,12 +455,21 @@ const MESSAGES: Record<string, string> = {
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
+/** "12/10–12/14", one day "12/10" (the Planner's home bar text, home-time.ts). */
+function shortDays(from: string, to: string): string {
+  const md = (d: string) => `${d.slice(5, 7)}/${d.slice(8, 10)}`;
+  return from === to ? md(from) : `${md(from)}–${md(to)}`;
+}
+
 /**
  * Codes that carry values for their sentence, written by `withValues`:
  * "escrow_refund_over:5000" (cents), "date_window:2025-11-17:2027-01-19".
  */
 const WITH_VALUES: Record<string, (values: string[]) => string | null> = {
   escrow_refund_over: ([cents]) => (/^\d+$/.test(cents ?? "") ? `The escrow balance is ${formatCents(Number(cents))}. A refund can't be more than that.` : null),
+  // Home time (0051): the load on the asked days, and the period they overlap.
+  home_time_load_conflict: ([n]) => (/^[A-Za-z0-9-]{1,30}$/.test(n ?? "") ? `Driver has load ${n} on these days. Move or reassign it first.` : null),
+  home_time_overlap: ([from, to]) => (DAY.test(from ?? "") && DAY.test(to ?? "") ? `This driver already has home time ${shortDays(from, to)}.` : null),
   date_window: ([from, to]) => (DAY.test(from ?? "") && DAY.test(to ?? "") ? `Enter a date from ${formatDate(from)} to ${formatDate(to)}.` : null),
 };
 /** A code with the values its sentence names: withValues("escrow_refund_over", 5000) → "escrow_refund_over:5000". */

@@ -1,37 +1,170 @@
 "use client";
 
 import Image from "next/image";
-import { useState, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useState, useTransition, type ReactNode } from "react";
 import { DetailSection } from "@/components/masterdata/detail-blocks";
+import { useRoomId } from "@/components/shell/room-scope";
+import { Button, buttonClass } from "@/components/ui/button";
+import { errorCode } from "@/lib/actions/action-error";
+import { refreshTruckPhotoAction, requestTruckPhotoAction } from "@/lib/actions/truck-photo";
+import { errorMessage } from "@/lib/errors/messages";
+import { StillDialog } from "./still-dialog";
+
+/** After this long without a photo the request reads as stale and may be asked again. */
+const STALE_MIN = 30;
+/** While the card is open and a request waits, the card checks this often, for at most POLL_FOR_MS. */
+const POLL_EVERY_MS = 20_000;
+const POLL_FOR_MS = 10 * 60_000;
+
+export interface CameraPanelProps {
+  truckId: string;
+  /** The still's address and caption, or null without a usable one. */
+  still: { href: string; caption: string } | null;
+  /** Samsara's web app and the room's saved Video Library link; null for the simulator. */
+  samsara: { webUrl: string | null; videoLibraryUrl: string | null } | null;
+  /** dispatch:edit and a truck whose camera can take a request. */
+  canRequest: boolean;
+  /** dispatch:edit: the card checks a waiting request; a viewer only sees it. */
+  dispatchEdit: boolean;
+  /** The truck's open request, read with the card. */
+  requestedAt: string | null;
+  /** The server's "now" the card was drawn at. */
+  nowMs: number;
+}
 
 /**
- * The unit card's "Camera" section: the truck's last road camera still as a
- * 160×90 thumbnail that opens the picture in a new tab, with its caption. A
- * picture the image route refuses (its 404) or the browser cannot show hides
- * the whole section, heading and caption included, never a broken image. The
- * refusal is remembered for this address only: a newer still (its address
- * carries the still's time) is tried again.
+ * The unit card's "Camera" section (colleague point 16): the last road camera still as a
+ * 160×90 thumbnail that opens it full size, "Open Samsara" and "Request video" links, and
+ * "Request new photo". A picture the image route refuses (its 404) or the browser cannot
+ * show drops the thumbnail, never a broken image; the refusal is remembered for this address
+ * only (a newer still's address carries its time). Without anything to show, no section.
  */
-export function CameraStill({ href, caption }: { href: string; caption: string }): ReactNode {
+export function CameraPanel(p: CameraPanelProps): ReactNode {
+  const router = useRouter();
+  const roomId = useRoomId();
   const [failed, setFailed] = useState<string | null>(null);
-  if (failed === href) return null;
+  const [open, setOpen] = useState(false);
+  // What this card asked for itself, until the server's reading (it was drawn with `base`) moves on.
+  const [local, setLocal] = useState<{ at: string; base: string | null } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, start] = useTransition();
+  // The card's clock: the server's "now" moved on by the time spent on the page.
+  const [openedAt] = useState(() => Date.now());
+  const [clientNow, setClientNow] = useState<number | null>(null);
+  const nowMs = p.nowMs + (clientNow === null ? 0 : Math.max(0, clientNow - openedAt));
+
+  // Once the server's reading moves on from `base`, it is the truth (the request shows up, or the photo
+  // came in and no request is open), so this card's own record is dropped.
+  if (local && local.base !== p.requestedAt) setLocal(null);
+  const requestedAt = local && local.base === p.requestedAt ? local.at : p.requestedAt;
+  const ageMin = requestedAt ? Math.max(0, Math.floor((nowMs - Date.parse(requestedAt)) / 60000)) : null;
+  const waiting = ageMin !== null && ageMin < STALE_MIN;
+  const stale = ageMin !== null && !waiting;
+
+  // While a request waits, keep its age current.
+  useEffect(() => {
+    if (!waiting) return;
+    const id = setInterval(() => setClientNow(Date.now()), 60_000);
+    return () => clearInterval(id);
+  }, [waiting]);
+
+  // While a request waits, ask every 20 s whether the photo is in, for at most 10 minutes.
+  const polling = waiting && p.dispatchEdit;
+  useEffect(() => {
+    if (!polling) return;
+    let stopped = false;
+    let calls = 0;
+    const id = setInterval(async () => {
+      calls += 1;
+      if (calls >= POLL_FOR_MS / POLL_EVERY_MS) clearInterval(id);
+      try {
+        const r = await refreshTruckPhotoAction(roomId, p.truckId);
+        if (stopped) return;
+        if (r.state !== "pending") clearInterval(id);
+        if (r.state === "fulfilled") {
+          setLocal(null);
+          router.refresh();
+        }
+      } catch {
+        // A failed check is tried again on the next beat.
+      }
+    }, POLL_EVERY_MS);
+    return () => {
+      stopped = true;
+      clearInterval(id);
+    };
+  }, [polling, requestedAt, roomId, p.truckId, router]);
+
+  const still = p.still && failed !== p.still.href ? p.still : null;
+  const links = p.samsara;
+  if (!still && !links && !p.canRequest && ageMin === null) return null;
+
+  function request() {
+    setError(null);
+    start(async () => {
+      try {
+        const r = await requestTruckPhotoAction(roomId, p.truckId);
+        if (!r.ok) {
+          setError(errorMessage(r.error));
+          return;
+        }
+        setLocal({ at: new Date(nowMs).toISOString(), base: p.requestedAt });
+        router.refresh();
+      } catch (e) {
+        setError(errorMessage(errorCode(e)));
+      }
+    });
+  }
+
   return (
     <DetailSection title="Camera">
-      <div data-unit-still className="flex flex-col gap-1">
-        <a href={href} target="_blank" rel="noopener noreferrer" className="block w-fit">
-          {/* unoptimized: the image optimizer must never fetch the guarded route. */}
-          <Image
-            src={href}
-            alt="Road camera still"
-            width={160}
-            height={90}
-            loading="eager"
-            unoptimized
-            onError={() => setFailed(href)}
-            className="block h-[90px] w-[160px] rounded-md border border-line object-cover"
-          />
-        </a>
-        <span className="num text-secondary text-muted">{caption}</span>
+      <div data-unit-still className="flex flex-col gap-2">
+        {still ? (
+          <>
+            <button type="button" aria-label="Show the road camera still full size" onClick={() => setOpen(true)} className="block w-fit cursor-zoom-in rounded-md">
+              {/* unoptimized: the image optimizer must never fetch the guarded route. */}
+              <Image
+                src={still.href}
+                alt="Road camera still"
+                width={160}
+                height={90}
+                loading="eager"
+                unoptimized
+                onError={() => setFailed(still.href)}
+                className="block h-[90px] w-[160px] rounded-md border border-line object-cover"
+              />
+            </button>
+            <span className="num text-secondary text-muted">{still.caption}</span>
+            <StillDialog open={open} href={still.href} caption={still.caption} onClose={() => setOpen(false)} />
+          </>
+        ) : null}
+        {links || p.canRequest ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {links?.webUrl ? (
+              <a href={links.webUrl} target="_blank" rel="noopener noreferrer" className={buttonClass("secondary", "sm")}>
+                Open Samsara
+              </a>
+            ) : null}
+            {links?.videoLibraryUrl ? (
+              <a href={links.videoLibraryUrl} target="_blank" rel="noopener noreferrer" className={buttonClass("secondary", "sm")}>
+                Request video
+              </a>
+            ) : null}
+            {p.canRequest ? (
+              <Button variant="secondary" size="sm" disabled={pending || waiting} onClick={request}>
+                Request new photo
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+        {waiting ? <span className="num text-secondary text-muted">{`Photo requested · ${ageMin} min`}</span> : null}
+        {stale ? <span className="text-secondary text-warn">No photo yet. The truck may be offline.</span> : null}
+        {error ? (
+          <p role="alert" className="m-0 text-secondary font-semibold text-bad">
+            {error}
+          </p>
+        ) : null}
       </div>
     </DetailSection>
   );

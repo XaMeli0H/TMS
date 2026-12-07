@@ -169,6 +169,17 @@ const ROOM_TABLES = new Set<string>([
   "dispatcher_commission_terms",
   "rate_con_reads",
   // ── end Trips ──
+  // ── Brokers and notifications (0049) ──
+  "notifications",
+  "notification_inbox",
+  // ── end Brokers and notifications ──
+  // ── Home time (0051) ──
+  "driver_home_time",
+  "driver_board_state",
+  // ── end Home time ──
+  // ── Photo requests (0052) ──
+  "truck_photo_requests",
+  // ── end Photo requests ──
 ]);
 
 /** Database functions that act in one room: their room argument (p_org or p_organization_id) must be passed. Each module adds its own. */
@@ -384,6 +395,21 @@ const ROOM_FUNCTIONS = new Set<string>([
   "assign_trip_crew",
   "trip_last_drop",
   // ── end Trips ──
+  // ── Brokers and notifications (0049) ──
+  "customer_stats",
+  "load_document_set_expiry",
+  "notification_visible",
+  "notification_visible_to_me",
+  "notification_mark_all_read",
+  "claim_notification_sweep",
+  "notification_run_done",
+  // ── end Brokers and notifications ──
+  // ── Home time (0051) ──
+  "load_trip_days",
+  "driver_home_time_on",
+  "save_driver_home_time",
+  "archive_driver_home_time",
+  // ── end Home time ──
 ]);
 /** The parameter names a room function takes its room by. */
 const ROOM_PARAMS = new Set(["p_org", "p_organization_id"]);
@@ -395,6 +421,10 @@ const FILE_EXEMPT: Record<string, Record<string, string>> = {
   },
   "src/lib/platform/rate-con-usage.ts": {
     rate_con_reads: "the platform settings page sums every room's rate confirmation reads per room (requirePlatform first, service client); a platform-wide usage table, not one room's screen",
+  },
+  "src/app/(app)/notifications/[id]/route.ts": {
+    notification_inbox:
+      "opening a notice from a push: the caller's OWN row (the view filters by user and right) may belong to another of their rooms; the route switches to that room only for an active member (openTarget)",
   },
   "src/lib/platform/password-reset.ts": {
     organization_members:
@@ -819,6 +849,8 @@ const ROOM_EXEMPT: Record<string, string> = {
     "service key only (no grants to signed-in users); read by claim id, email or link hash inside the invite flow in src/lib/platform/ and the 0001c functions, never listed per room",
   platform_audit_log:
     "service key only (0029: no grants to signed-in users); only ever inserted (src/lib/platform/audit.ts recordPlatformOnlyAuditEvent), never read by the app",
+  notification_runs:
+    "service key only (0049: no grants to signed-in users); touched only through claim_notification_sweep and notification_run_done, which take the room",
 };
 
 const MIGRATIONS = "supabase/migrations";

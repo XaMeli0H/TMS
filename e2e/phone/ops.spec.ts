@@ -7,6 +7,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { buildPdf, buildPng } from "../../scripts/seed-data/documents";
 import { addDays } from "../../scripts/seed-data/master-data";
+import { daysToNextMonday } from "../../scripts/seed-data/planner";
 import { todayIn } from "../../src/lib/format/datetime";
 import { fillDateTime, signIn, unique, watchPage } from "../helpers";
 
@@ -145,7 +146,9 @@ test("phone: the live map's list is a sheet over the map; a load is shown on the
 test("phone: the planner opens on a day; Week scrolls inside its box; assigning shows Assign here and the refusals", async ({ page }) => {
   const watch = watchPage(page);
   await signIn(page, "dispatch");
-  await page.goto("/planner");
+  // The seed's unassigned loads are in the next week (scripts/seed-data/planner.ts); on a Sunday this week has none.
+  const today = todayIn("America/Chicago");
+  await page.goto(`/planner?week=${addDays(today, daysToNextMonday(today))}`);
   const views = page.getByRole("navigation", { name: "Planner view" });
   await expect(views.getByRole("link", { name: "Day" })).toHaveAttribute("aria-current", "true");
   const day = page.locator("[data-planner-day]");
@@ -195,6 +198,8 @@ test("phone: the planner opens on a day; Week scrolls inside its box; assigning 
   const here = day.locator("[data-planner-day-assign]").first();
   await expect(here).toBeVisible();
   await expect(here).toHaveAccessibleName(/^Assign \d{4}-\d{5} to .+/);
+  // A row of the day's list (status and location lines since point 6 make rows taller): it is scrolled to first.
+  await here.scrollIntoViewIfNeeded();
   await expectTouchTarget(page, here, "Assign here");
   await expect(day.locator("[data-planner-day-blocked]").first()).toHaveText(/^Can't assign: /);
   // Assign here opens the load's own crew dialog with that driver; closing it changes nothing.

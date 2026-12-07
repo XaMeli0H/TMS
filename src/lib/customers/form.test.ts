@@ -51,3 +51,23 @@ describe("CUSTOMER_LIST", () => {
     expect(Object.keys(CUSTOMER_LIST.tabs)).toEqual(["active", "prospect", "inactive", "do_not_use", "all", "archived"]);
   });
 });
+
+describe("parseCustomerForm: credit and rating (0049)", () => {
+  const ok = { name: "Northline Freight", status: "active" };
+  it("defaults credit and factoring to not checked, limit and rating to none", () => {
+    expect(parseCustomerForm(ok)).toMatchObject({ ok: true, value: { credit_status: "unknown", factoring_status: "unknown", credit_limit_cents: null, rating: null } });
+  });
+  it("reads the limit in dollars and the rating 1 to 5", () => {
+    expect(parseCustomerForm({ ...ok, credit_status: "approved", factoring_status: "declined", credit_limit_cents: "$25,000.50", rating: "4" })).toMatchObject({
+      ok: true,
+      value: { credit_status: "approved", factoring_status: "declined", credit_limit_cents: 2500050, rating: 4 },
+    });
+  });
+  it("refuses a bad limit, a rating out of range and an unknown state", () => {
+    expect(parseCustomerForm({ ...ok, credit_status: "maybe", credit_limit_cents: "12.345", rating: "6" })).toMatchObject({
+      ok: false,
+      fieldErrors: { credit_status: "invalid", credit_limit_cents: "invalid_money", rating: "out_of_range" },
+    });
+    expect(parseCustomerForm({ ...ok, credit_limit_cents: "1000000001" })).toMatchObject({ ok: false, fieldErrors: { credit_limit_cents: "out_of_range" } });
+  });
+});

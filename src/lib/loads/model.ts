@@ -6,12 +6,13 @@ import type { BillingStatus, ChargeKind, LoadStatus, LoadType } from "@/types/da
 /** Where the load physically is, in the order of spec 5.6. */
 export const LOAD_STATUSES = [
   { value: "booked", label: "Booked", tone: "idle" },
+  // The same tones as the Planner's driver statuses (colleague point 6, driver-status.ts): one scheme everywhere.
   { value: "assigned", label: "Assigned", tone: "blue" },
-  { value: "en_route_to_shipper", label: "En route to shipper", tone: "blue" },
+  { value: "en_route_to_shipper", label: "En route to shipper", tone: "violet" },
   { value: "at_shipper", label: "At shipper", tone: "warn" },
-  { value: "loaded", label: "Loaded", tone: "ok" },
-  { value: "en_route_to_receiver", label: "En route to receiver", tone: "ok" },
-  { value: "at_receiver", label: "At receiver", tone: "teal" },
+  { value: "loaded", label: "Loaded", tone: "orange" },
+  { value: "en_route_to_receiver", label: "En route to receiver", tone: "teal" },
+  { value: "at_receiver", label: "At receiver", tone: "pink" },
   { value: "delivered", label: "Delivered", tone: "ok" },
   { value: "cancelled", label: "Cancelled", tone: "idle" },
 ] as const satisfies readonly StatusOption<LoadStatus>[];

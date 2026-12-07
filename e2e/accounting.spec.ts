@@ -540,3 +540,67 @@ test("another room's owner cannot open a Demo Carrier invoice and sees only thei
     await expect(rows(page)).toHaveCount(0);
   }
 });
+
+/** The top bar's unread count, read from the bell's label ("Notifications" or "Notifications, N unread"). */
+async function bellCount(page: Page): Promise<number> {
+  const bell = page.getByRole("link", { name: /^Notifications(, \d+ unread)?$/ });
+  await expect(bell).toBeVisible();
+  const m = /, (\d+) unread$/.exec((await bell.getAttribute("aria-label")) ?? "");
+  return m ? Number(m[1]) : 0;
+}
+
+test("notices (0049): the last missing paper raises the accounting bell at once; the notice opens the load; Mark all read clears it", async ({ page, browser }) => {
+  test.setTimeout(240_000);
+  const ref = unique("e2e-note").toUpperCase();
+
+  // The dispatcher delivers a load and uploads two of the three papers.
+  const dispatch = await signedInPage(browser, "dispatch");
+  const number = await deliveredLoad(dispatch, ref);
+  const form = card(dispatch).getByRole("form", { name: "Upload a document" });
+  const upload = async (kind: string) => {
+    const name = `${unique(kind.toLowerCase().replace(/\s+/g, "-"))}.pdf`;
+    await form.getByLabel("Kind").selectOption({ label: kind });
+    await form.getByLabel("File").setInputFiles({ name, mimeType: "application/pdf", buffer: Buffer.from(buildPdf(`${kind} ${number}`)) });
+    await form.getByRole("button", { name: "Upload" }).click();
+    await expect(form.getByText(`Uploaded ${name}`)).toBeVisible();
+  };
+  await upload("Rate confirmation");
+  await upload("BOL");
+
+  // Billing moves it to Ready to bill with the override (no POD yet).
+  const billingPage = await signedInPage(browser, "billing");
+  await openLoad(billingPage, ref);
+  const dialog = await moveBilling(billingPage, "Ready to bill");
+  // The same steps as the override test above: each refusal redraws the form, so wait for it before typing.
+  await expect(alertWith(dialog, POD_REQUIRED)).toBeVisible();
+  await dialog.getByLabel("Bill without an accepted POD").check();
+  await dialog.getByRole("button", { name: "Change billing" }).click();
+  await expect(dialog.getByText("Add a note.")).toBeVisible();
+  await dialog.getByLabel("Note (required)").fill("Receiver confirmed delivery by phone");
+  await dialog.getByRole("button", { name: "Change billing" }).click();
+  await expect(dialog).toHaveCount(0);
+  await billingPage.context().close();
+
+  const health = watchPage(page);
+  await signIn(page, "accounting");
+  const before = await bellCount(page);
+
+  // The last paper: the notice is written at once, not on the next sweep.
+  await upload("POD");
+  await dispatch.context().close();
+  await page.reload();
+  expect(await bellCount(page)).toBe(before + 1);
+
+  // Mark all read: the bell has no count, and the notice stays in the list.
+  await page.getByRole("link", { name: /^Notifications/ }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Needs attention" })).toBeVisible();
+  await page.getByRole("button", { name: "Mark all read" }).click();
+  await expect(page.getByRole("link", { name: "Notifications", exact: true })).toBeVisible();
+  expect(await bellCount(page)).toBe(0);
+
+  // The notice opens the load's card.
+  await page.getByRole("link", { name: new RegExp(`Load ${number} is ready to bill`) }).click();
+  await expect(page).toHaveURL(/\/loads\?id=[0-9a-f-]{36}/);
+  await expect(cardHeading(page)).toContainText(number);
+  health.expectClean();
+});

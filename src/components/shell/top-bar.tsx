@@ -7,7 +7,9 @@ import { Icon } from "@/components/ui/icon";
 import { Pill } from "@/components/ui/pill";
 import { getSessionContext } from "@/lib/auth/session";
 import { isPlatformView } from "@/lib/shell/nav";
+import { unreadCount } from "@/lib/notifications/inbox";
 import { timezoneMenuModel } from "@/lib/shell/timezone";
+import { BellLink } from "@/components/notifications/bell";
 import { TimezoneMenu } from "./timezone-menu";
 
 const TONE = { bad: "text-bad", warn: "text-warn" } as const;
@@ -37,6 +39,7 @@ export async function TopBar({
   phoneRow?: ReactNode;
 }) {
   const session = await getSessionContext();
+  const unread = session?.organization ? await bellCount(session.organization.id) : null;
   // Phone (docs/mobile.md): the title truncates, the KPIs move to a strip of their own under it, the
   // action and the zone stay at the right; clear of the notch. On a desktop the wrappers are
   // display:contents and the bar is as it was.
@@ -66,12 +69,23 @@ export async function TopBar({
       {action || session ? (
         <div className="ml-auto flex items-center gap-3 max-md:gap-1">
           {action}
+          {unread !== null ? <BellLink count={unread} /> : null}
           {session ? <TimezoneMenu model={timezoneMenuModel(session.profile.timezone, session.timezone)} /> : null}
         </div>
       ) : null}
       {phoneRow ? <div className="hidden max-md:order-last max-md:flex max-md:w-full max-md:pb-2">{phoneRow}</div> : null}
     </header>
   );
+}
+
+/** The bell's number; a failed count shows the bell without one rather than taking the page down. */
+async function bellCount(org: string): Promise<number> {
+  try {
+    return await unreadCount(org);
+  } catch (e) {
+    console.error("[shell] notice count failed:", e instanceof Error ? e.message : String(e));
+    return 0;
+  }
 }
 
 /**

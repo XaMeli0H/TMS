@@ -77,6 +77,7 @@ function evaluate(rows: Row[], ops: Op[]): Answer {
       case "select":
       case "delete":
       case "update":
+      case "insert":
         break;
       default:
         throw new Error(`fake: unsupported .${name}()`);
@@ -134,6 +135,8 @@ export function fakeAdmin(opts: {
   deleteError?: string[];
   /** Tables `.update()` may write: the patch lands on the rows the filters select, which are the answer. */
   updatable?: string[];
+  /** Tables `.insert()` may write: the row is added and is the answer. */
+  insertable?: string[];
   rpc?: (fn: string, args: Record<string, unknown>) => Answer | Promise<Answer>;
 }): FakeAdmin {
   const queries: RecordedQuery[] = [];
@@ -149,6 +152,11 @@ export function fakeAdmin(opts: {
           const hit = evaluate(rows, q.ops.filter((o) => o.name !== "update")).data as Row[];
           for (const r of hit) Object.assign(r, write.args[0] as Row);
           return { data: hit, error: null };
+        }
+        if (write?.name === "insert" && opts.insertable?.includes(table)) {
+          const row = { ...(write.args[0] as Row) };
+          (opts.tables![table] ??= []).push(row);
+          return { data: q.ops.some((o) => o.name === "single" || o.name === "maybeSingle") ? row : [row], error: null };
         }
         if (write && !(write.name === "delete" && opts.deletable?.includes(table))) throw new Error(`fake: the sync must not ${write.name} ${table}`);
         const rows = opts.tables?.[table];

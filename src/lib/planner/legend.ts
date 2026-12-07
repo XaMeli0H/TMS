@@ -1,25 +1,13 @@
-// The Planner's legend (fix wave 1115, item 10a): what each bar tone means, in
-// the loads list's own status names. A bar takes its status's tone from
-// LOAD_STATUSES (board.ts); delivered loads are drawn muted. Booked loads have
-// no driver and cancelled ones are not read, so neither is on the board. Pure.
-import { LOAD_STATUSES } from "@/lib/loads/model";
-import type { LoadStatus } from "@/types/database";
-import type { BarTone } from "./board";
+// The Planner's legend (colleague point 6): the ten driver statuses in the
+// spec's order, with the tone each one is drawn in (driver-status.ts). The
+// load bars use the same tones (LOAD_STATUSES), so one legend explains both
+// the row chips and the bars; delivered loads are drawn muted. Pure.
+import type { StatusTone } from "@/components/ui/status-dot";
+import { DRIVER_BOARD_STATUSES } from "./driver-status";
 
-/** The statuses a board bar can have, in the loads list's order. */
-const ON_BOARD: readonly LoadStatus[] = ["assigned", "en_route_to_shipper", "at_shipper", "loaded", "en_route_to_receiver", "at_receiver", "delivered"];
+export type LegendItem = { tone: StatusTone | "muted"; label: string };
 
-export type LegendItem = { tone: BarTone | "muted"; label: string };
-
-/** One entry per bar tone, in status order: "Assigned, en route to shipper", "At shipper", … "Delivered" (muted). */
+/** "Available", "Booked", … "Home time"; Delivered is the muted bar. */
 export function plannerLegend(): LegendItem[] {
-  const out: LegendItem[] = [];
-  for (const value of ON_BOARD) {
-    const s = LOAD_STATUSES.find((x) => x.value === value)!;
-    const tone = value === "delivered" ? "muted" : s.tone;
-    const same = out.find((i) => i.tone === tone);
-    if (same) same.label = `${same.label}, ${s.label.charAt(0).toLowerCase()}${s.label.slice(1)}`;
-    else out.push({ tone, label: s.label });
-  }
-  return out;
+  return DRIVER_BOARD_STATUSES.map((s) => ({ tone: s.value === "delivered" ? "muted" : s.tone, label: s.label }));
 }

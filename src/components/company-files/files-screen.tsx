@@ -43,9 +43,13 @@ export function FilesScreen(p: FilesScreenProps) {
   return (
     <div className="flex min-h-0 flex-1 max-md:flex-col max-md:overflow-y-auto">
       <nav aria-label="Folders" className="flex w-[260px] flex-none flex-col gap-0.5 overflow-y-auto border-r border-line p-3 max-md:w-auto max-md:overflow-visible max-md:border-r-0 max-md:border-b">
-        <Link href={filesHref({ ...view, folder: null, category: null, page: 1 })} aria-current={view.folder === null ? "page" : undefined} className={cx(ITEM, view.folder === null && "bg-hover font-semibold text-text")}>
-          All files
-        </Link>
+        {/* Wrapped in a row like every folder: ITEM's flex-1 is meant to fill the row's width, and
+            as a direct child of this column it would stretch the link over the whole height. */}
+        <div className="flex items-center">
+          <Link href={filesHref({ ...view, folder: null, category: null, page: 1 })} aria-current={view.folder === null ? "page" : undefined} className={cx(ITEM, view.folder === null && "bg-hover font-semibold text-text")}>
+            All files
+          </Link>
+        </div>
         {folders.map((key) => {
           const group = folders.filter((k) => folderModule(k) === folderModule(key));
           const cats = categories.filter((c) => c.folder_key === key);

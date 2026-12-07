@@ -26,6 +26,8 @@ const ALLOWED: RegExp[] = [
   /^src\/lib\/telematics\//,
   // Phase 4: signed upload URLs, the stored object's check and document_add (service role only, ruling 1).
   /^src\/lib\/documents\//,
+  // 0049 (decision 437): notifyNow and the minute sweep write notices for other members and have no session.
+  /^src\/lib\/notifications\//,
   /^scripts\//,
 ];
 
@@ -178,6 +180,8 @@ describe("the parser itself (non-vacuity)", () => {
     expect(ok("src/lib/actions/team-extra.ts")).toBe(false);
     expect(ok("src/lib/documents/storage.ts")).toBe(true);
     expect(ok("src/lib/actions/documents.ts")).toBe(false);
+    expect(ok("src/lib/notifications/store.ts")).toBe(true);
+    expect(ok("src/lib/actions/notifications.ts")).toBe(false);
   });
 });
 

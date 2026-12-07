@@ -100,7 +100,8 @@ export interface TelematicsTrailerPosition {
 /** A road-facing camera still of a vehicle (the provider's time and short-lived link). externalId is the provider's vehicle id. */
 export interface TelematicsCameraStill {
   externalId: string;
-  kind: "trip_start" | "trip_end";
+  /** "requested": taken because of "Request new photo" (0052). */
+  kind: "trip_start" | "trip_end" | "requested";
   /** ISO time the still was taken. */
   takenAt: string;
   /** The provider's link: a secret of the server, never shown to a client. */
@@ -148,7 +149,13 @@ export interface TelematicsDriver {
   /** Latest GPS point of each trailer; throws TelematicsIncomplete when the read stopped early. Absent when the provider has no trailer positions. */
   getTrailerPositions?(opts?: { deadline?: Deadline }): Promise<TelematicsTrailerPosition[]>;
   /** The latest kept road-facing still of each given vehicle (last 23 hours). Absent when the provider has no camera stills. Throws TelematicsIncomplete when the read stopped early. */
-  getCameraStills?(opts: { vehicleIds: readonly string[]; deadline?: Deadline }): Promise<TelematicsCameraStill[]>;
+  getCameraStills?(opts: { vehicleIds: readonly string[]; requestedSince?: Readonly<Record<string, string>>; deadline?: Deadline }): Promise<TelematicsCameraStill[]>;
+  /**
+   * 0052: asks the vehicle's road-facing camera for one image at `at` (ISO). The image comes back later
+   * from getCameraStills as kind "requested" when `requestedSince` names the vehicle with that time.
+   * Absent when the provider cannot. A token without the camera scope throws "licence".
+   */
+  requestCameraStill?(opts: { vehicleId: string; at: string; deadline?: Deadline }): Promise<{ retrievalId: string }>;
   /** 0044: the vehicle's odometer readings between `start` and `end` (ISO), OBD and GPS, in miles. Absent when the provider has no odometer history. Throws TelematicsIncomplete when the read stopped early. */
   getOdometerHistory?(opts: { vehicleId: string; start: string; end: string; deadline?: Deadline }): Promise<OdometerReading[]>;
   checkCapabilities(opts?: { deadline?: Deadline }): Promise<CapabilityReport>;

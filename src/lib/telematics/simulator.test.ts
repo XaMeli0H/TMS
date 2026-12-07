@@ -887,6 +887,27 @@ describe("simulated camera stills (phase D)", () => {
     expect(p2.s.kind).toBe("trip_end");
   });
 
+  it("a photo request: the driver answers a retrieval id, and the next read with the request's time adds a requested still taken after it", async () => {
+    const asked = "2026-11-29T11:58:30.000Z";
+    const first = createSimulatorDriver(w, () => now);
+    const { retrievalId } = await first.requestCameraStill!({ vehicleId: "sim-t2", at: asked });
+    expect(retrievalId).toMatch(/^sim-[0-9a-f-]{36}$/);
+    const stills = await createSimulatorDriver(w, () => now).getCameraStills!({ vehicleIds: ids, requestedSince: { "sim-t2": asked } });
+    const requested = stills.filter((s) => s.kind === "requested");
+    expect(requested).toHaveLength(1);
+    expect(requested[0]).toMatchObject({ externalId: "sim-t2", takenAt: now.toISOString() });
+    expect(Date.parse(requested[0].takenAt)).toBeGreaterThanOrEqual(Date.parse(asked));
+    // the trip still stays, and a truck without a request gets none
+    expect(stills.filter((s) => s.externalId === "sim-t2")).toHaveLength(2);
+    expect(stills.filter((s) => s.externalId === "sim-t1").map((s) => s.kind)).toEqual(["trip_start"]);
+  });
+
+  it("a request for a truck with no position, or one asked after the clock, adds no still", async () => {
+    const later = new Date(now.getTime() + 60_000).toISOString();
+    const stills = await createSimulatorDriver(w, () => now).getCameraStills!({ vehicleIds: ids, requestedSince: { "sim-t3": now.toISOString(), "sim-t2": later } });
+    expect(stills.some((s) => s.kind === "requested")).toBe(false);
+  });
+
   it("the same truck's still is the same age at every run: at now and three hours later", () => {
     const later = new Date(now.getTime() + 3 * 3_600_000);
     const ages = (at: Date) => Object.fromEntries(simulateFleet(w, at).cameraStills.map((s) => [s.externalId, (at.getTime() - Date.parse(s.takenAt)) / 60_000]));

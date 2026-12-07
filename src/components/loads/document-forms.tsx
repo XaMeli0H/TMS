@@ -3,17 +3,19 @@
 import { useRef, useState, type KeyboardEvent } from "react";
 import { RoomIdField } from "@/components/shell/room-scope";
 import { Button } from "@/components/ui/button";
+import { DateField } from "@/components/ui/date-field";
 import { PhoneFilePicker } from "@/components/ui/phone-file-picker";
 import { Field } from "@/components/ui/field";
 import { Select } from "@/components/ui/select";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { Textarea } from "@/components/ui/textarea";
 import { useFormAction } from "@/components/ui/use-form-action";
-import { archiveDocument, confirmDocumentUpload, reviewDocument, startDocumentUpload } from "@/lib/actions/documents";
+import { archiveDocument, confirmDocumentUpload, reviewDocument, setDocumentExpiry, startDocumentUpload } from "@/lib/actions/documents";
 import type { DocumentOffers } from "@/lib/documents/card";
 import { ACCEPT_ATTRIBUTE } from "@/lib/documents/file-check";
 import { DOCUMENT_KINDS, KIND_LABELS } from "@/lib/documents/kinds";
 import { FORM_STATE_REFUSAL } from "@/lib/forms/refusal";
+import { isoToDateText } from "@/lib/format/date-text";
 import type { FormState } from "@/lib/masterdata/form";
 import { fieldError, FormAlert } from "./form-state";
 import { putFile } from "./upload-put";
@@ -47,20 +49,24 @@ export function DocumentUpload({ loadId, returnTo }: { loadId: string; returnTo:
 
   async function upload(_prev: FormState, form: FormData): Promise<FormState> {
     setUploaded(null);
+    // What a refused form shows again: the kind and, for a permit, the typed expiry.
+    const kept: Record<string, string> = kind === "permit" ? { kind, expires_on: String(form.get("expires_on") ?? "") } : { kind };
     const file = fileInput.current?.files?.[0] ?? null;
-    if (!file || file.name === "") return { fieldErrors: { file: "required" }, values: { kind } };
+    if (!file || file.name === "") return { fieldErrors: { file: "required" }, values: kept };
     const meta = new FormData();
     for (const k of ["room_id", "load_id", "kind", "returnTo"]) meta.set(k, String(form.get(k) ?? ""));
+    // A permit's expiry (0049) rides along with both calls; other kinds have none.
+    if (kind === "permit") meta.set("expires_on", String(form.get("expires_on") ?? ""));
     meta.set("name", file.name);
     meta.set("size", String(file.size));
 
     const started = await startDocumentUpload(meta);
-    if (!started.ticket) return { error: started.error, fieldErrors: started.fieldErrors, values: { kind } };
+    if (!started.ticket) return { error: started.error, fieldErrors: started.fieldErrors, values: kept };
     setProgress(0);
     let done: FormState;
     try {
       const put = await putFile(started.ticket.signedUrl, file, started.ticket.contentType, setProgress);
-      if (!put) return { error: "upload_failed", values: { kind } };
+      if (!put) return { error: "upload_failed", values: kept };
       const confirm = new FormData();
       for (const [k, v] of meta) confirm.set(k, v);
       confirm.set("path", started.ticket.path);
@@ -68,10 +74,12 @@ export function DocumentUpload({ loadId, returnTo }: { loadId: string; returnTo:
     } finally {
       setProgress(null);
     }
-    if (done.error || done.fieldErrors) return { ...done, values: { kind } };
+    // A permit filed without its date is uploaded: the form clears and says so, with the warning.
+    const filedWithoutDate = done.error === "permit_expiry_not_saved";
+    if ((done.error || done.fieldErrors) && !filedWithoutDate) return { ...done, values: kept };
     setUploaded(file.name);
     setKind("");
-    return EMPTY;
+    return filedWithoutDate ? { error: done.error } : EMPTY;
   }
 
   const [state, formAction, pending] = useFormAction(upload, EMPTY, FORM_STATE_REFUSAL);
@@ -90,6 +98,11 @@ export function DocumentUpload({ loadId, returnTo }: { loadId: string; returnTo:
           ))}
         </Select>
       </Field>
+      {kind === "permit" ? (
+        <Field label="Expires" name="document-expires" error={fieldError(state, "expires_on")} hint="Optional">
+          <DateField id="document-expires" name="expires_on" defaultValue={state.values?.expires_on ?? ""} />
+        </Field>
+      ) : null}
       <Field label="File" name="document-file" error={fieldError(state, "file")} hint="PDF, JPEG, PNG, HEIC or TIFF, up to 25 MB">
         <input
           ref={fileInput}
@@ -109,7 +122,7 @@ export function DocumentUpload({ loadId, returnTo }: { loadId: string; returnTo:
           <span className="num whitespace-nowrap text-secondary text-muted">{progress < 100 ? `Uploading ${progress}%` : "Checking the file"}</span>
         </div>
       ) : null}
-      <FormAlert state={state} fields={["kind", "file"]} />
+      <FormAlert state={state} fields={["kind", "file", "expires_on"]} />
       {uploaded && !pending ? (
         <p role="status" className="m-0 break-words text-secondary text-muted">
           Uploaded {uploaded}
@@ -223,5 +236,61 @@ export function DocumentActions({ doc, offers, returnTo }: { doc: { id: string; 
         ) : null}
       </div>
     </>
+  );
+}
+
+/**
+ * A permit's expiry on its row (0049): "Expires MM/DD/YYYY" or "No expiry
+ * date", and for loads editors a small form to set, change or clear it.
+ * Rendered keyed by the document's version, so a saved date closes the form.
+ */
+export function PermitExpiry({ doc, canEdit, returnTo }: { doc: { id: string; updated_at: string; expires_on: string | null }; canEdit: boolean; returnTo: string }) {
+  const [open, setOpen] = useState(false);
+  const [state, action] = useFormAction(setDocumentExpiry, EMPTY, FORM_STATE_REFUSAL);
+  const opener = useRef<HTMLButtonElement>(null);
+  const fieldId = `document-expires-${doc.id}`;
+  const close = () => {
+    setOpen(false);
+    opener.current?.focus();
+  };
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="num text-secondary text-text2">{doc.expires_on ? `Expires ${isoToDateText(doc.expires_on)}` : "No expiry date"}</span>
+        {canEdit ? (
+          <Button ref={opener} size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {doc.expires_on ? "Change expiry" : "Set expiry"}
+          </Button>
+        ) : null}
+      </div>
+      {open ? (
+        <form
+          action={action}
+          onKeyDown={(e: KeyboardEvent<HTMLFormElement>) => {
+            if (e.key !== "Escape") return;
+            e.preventDefault();
+            e.stopPropagation();
+            close();
+          }}
+          className="flex flex-col gap-2"
+          aria-label="Permit expiry"
+        >
+          <input type="hidden" name="id" value={doc.id} />
+          <Common returnTo={returnTo} />
+          <Field label="Expires" name={fieldId} error={fieldError(state, "expires_on")} hint="Leave empty to clear">
+            <DateField id={fieldId} name="expires_on" defaultValue={state.values?.expires_on ?? doc.expires_on ?? ""} />
+          </Field>
+          <FormAlert state={state} fields={["expires_on"]} />
+          <div className="flex gap-1.5 max-md:[&>*]:flex-1">
+            <SubmitButton variant="secondary" size="sm">
+              Save expiry
+            </SubmitButton>
+            <Button size="sm" variant="ghost" onClick={close}>
+              Cancel
+            </Button>
+          </div>
+        </form>
+      ) : null}
+    </div>
   );
 }

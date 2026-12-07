@@ -46,7 +46,9 @@ export type LoadErrorCode =
   // Decision 12 (0027): an arrival faster than the leg allows, not confirmed.
   | "step_too_fast"
   // Load history (0031): an imported load is read-only but for its notes.
-  | "imported_load_locked";
+  | "imported_load_locked"
+  // Home time (0051): at commit, the driver or co-driver is on home time on a trip day (DETAIL the period).
+  | "driver_home_time";
 
 const RAISED: ReadonlySet<string> = new Set<LoadErrorCode>([
   "stale_record", "not_found", "forbidden", "load_cancelled", "stop_locked", "stops_invalid", "charges_locked", "crew_required",
@@ -55,6 +57,7 @@ const RAISED: ReadonlySet<string> = new Set<LoadErrorCode>([
   "pod_required", "invoice_required",
   "driver_not_active", "driver_cdl_expired", "driver_medical_card_expired", "unit_inspection_expired", "unit_registration_expired", "place_banned",
   "unit_out_of_service", "unit_for_sale", "unit_inactive", "step_too_fast", "imported_load_locked",
+  "driver_home_time",
 ]);
 
 export function loadErrorCode(err: { code?: string; message: string }): LoadErrorCode | null {

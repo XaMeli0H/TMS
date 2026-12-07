@@ -266,6 +266,38 @@ test.describe("the dispatcher (dispatch and loads, an ordinary employee)", () =>
     expect(picture.headers()["content-type"]).toContain("image/png");
   });
 
+  test("the road camera still opens full size; Request new photo asks the simulator, and the card picks the photo up (point 16)", async ({ page }) => {
+    // 1036 is on no other camera check. The simulator answers a request on the card's next check (every 20 s):
+    // the request is closed then, so a rerun asks again.
+    test.setTimeout(90_000);
+    await signIn(page, "dispatch");
+    await page.goto("/live?layer=all");
+    const href = await page.locator("a[data-free-truck]").filter({ hasText: "P1036TM" }).first().getAttribute("href");
+    await page.goto(href!);
+    const card = page.getByRole("complementary");
+    const camera = card.locator("section").filter({ has: page.getByRole("heading", { level: 3, name: "Camera" }) });
+
+    // The thumbnail opens the picture over the card; Escape closes it. No Samsara links on the simulator.
+    await camera.getByRole("button", { name: "Show the road camera still full size" }).click();
+    const dialog = page.getByRole("dialog", { name: "Road camera" });
+    await expect(dialog.getByRole("img", { name: "Road camera still, full size" })).toBeVisible();
+    await expect(dialog.getByRole("link", { name: "Open in a new tab" })).toHaveAttribute("target", "_blank");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(camera.getByRole("link", { name: "Open Samsara" })).toHaveCount(0);
+    await expect(camera.getByRole("link", { name: "Request video" })).toHaveCount(0);
+
+    const ask = camera.getByRole("button", { name: "Request new photo" });
+    await expect(ask).toBeEnabled();
+    await ask.click();
+    await expect(camera.getByText(/^Photo requested · \d+ min$/)).toBeVisible();
+    await expect(ask).toBeDisabled();
+    // The card's check fulfils it: the new still is the requested one, and the button is back.
+    await expect(camera.getByText(/^Road camera · on request · /)).toBeVisible({ timeout: 60_000 });
+    await expect(camera.getByText(/^Photo requested/)).toHaveCount(0);
+    await expect(ask).toBeEnabled();
+  });
+
   test("the loads list's Active tab carries the ETA buffer with the miles left", async ({ page }) => {
     await signIn(page, "dispatch");
     await page.goto(`/loads?tab=active&q=${encodeURIComponent("LIVE-RISK")}`);

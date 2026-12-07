@@ -20,6 +20,22 @@ export interface Release {
 /** Newest first. Edit on each release; src/lib/releases/notes.test.ts checks the list. */
 export const RELEASES: readonly Release[] = [
   {
+    id: "2026-12-04.2",
+    date: "2026-12-04",
+    title: "Version 3.2",
+    items: [
+      "A broker card shows credit and factoring approval, a rating from 1 to 5, and the average rate per mile.",
+      "Picking a broker with declined credit, a low rating or an open balance over its limit shows a warning on the load.",
+      "The bell in the top bar shows what needs attention: appointments, late risk, missing papers, pending charges and expiring files.",
+      "Turn on push notices for this device in Settings and choose which kinds you get.",
+      "The Planner shows each driver as available, out of service or at home, with one set of colours for every status.",
+      "Add a driver's home time on the Planner; a load that lands on those days is marked as a conflict.",
+      "On the Live map, click the camera photo to see it full size.",
+      "The truck card opens Samsara and its video library, and can ask the truck's camera for a new photo.",
+      "Paste your Samsara video library link in Settings › Telematics, and the truck card gets a button that opens it.",
+    ],
+  },
+  {
     id: "2026-12-04.1",
     date: "2026-12-04",
     title: "Version 3.1",

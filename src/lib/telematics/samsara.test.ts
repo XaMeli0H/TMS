@@ -1302,3 +1302,61 @@ describe("Samsara driver: odometer history (0044)", () => {
     expect(urls()).toEqual([]);
   });
 });
+
+describe("Samsara driver: requested camera stills (0052, colleague point 16)", () => {
+  const MEDIA = "/cameras/media";
+  const RETRIEVAL = "/cameras/media/retrieval";
+  const NOW5 = () => new Date("2026-11-14T15:05:00Z");
+  const media = (o: Record<string, unknown> = {}) => ({
+    vehicleId: "v1",
+    input: "dashcamRoadFacing",
+    mediaType: "image",
+    triggerReason: "api",
+    startTime: "2026-11-14T15:00:00Z",
+    urlInfo: { url: "https://example.invalid/still/r.jpg", urlExpiryTime: "2026-11-15T03:00:00Z" },
+    ...o,
+  });
+  const onePage = (data: unknown[]) => json({ data: { media: data }, pagination: { endCursor: "", hasNextPage: false } });
+
+  it("posts the retrieval of one road-facing image at the given time and returns its id", async () => {
+    const { d, calls } = harness({ [RETRIEVAL]: [json({ data: { retrievalId: "r-123" } })] }, { now: NOW5 });
+    expect(await d.requestCameraStill!({ vehicleId: "v1", at: "2026-11-14T15:04:00.000Z" })).toEqual({ retrievalId: "r-123" });
+    expect(calls[0].url.pathname).toBe(RETRIEVAL);
+    expect(calls[0].init.method).toBe("POST");
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({
+      vehicleId: "v1",
+      startTime: "2026-11-14T15:04:00.000Z",
+      endTime: "2026-11-14T15:04:00.000Z",
+      inputs: ["dashcamRoadFacing"],
+      mediaType: "image",
+    });
+    expect((calls[0].init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it("a token without the camera write scope is licence (403, or 401 naming the scope); no id is bad_response", async () => {
+    const at = "2026-11-14T15:04:00.000Z";
+    expect((await caught(harness({ [RETRIEVAL]: [json({ message: "forbidden" }, 403)] }).d.requestCameraStill!({ vehicleId: "v1", at }))).kind).toBe("licence");
+    expect((await caught(harness({ [RETRIEVAL]: [json({ message: "invalid token" }, 401)] }).d.requestCameraStill!({ vehicleId: "v1", at }))).kind).toBe("auth");
+    expect((await caught(harness({ [RETRIEVAL]: [json({ data: {} })] }).d.requestCameraStill!({ vehicleId: "v1", at }))).kind).toBe("bad_response");
+    expect((await caught(harness({ [RETRIEVAL]: [json({}, 429)] }).d.requestCameraStill!({ vehicleId: "v1", at }))).kind).toBe("rate_limited");
+  });
+
+  it("keeps a road-facing image of any trigger as requested only from the request's time minus 60 s", async () => {
+    const { d, urls } = harness(
+      {
+        [MEDIA]: [
+          onePage([
+            media({ vehicleId: "v1", startTime: "2026-11-14T14:58:59Z" }),
+            media({ vehicleId: "v2", startTime: "2026-11-14T14:59:30Z", urlInfo: { url: "https://example.invalid/still/v2.jpg", urlExpiryTime: "2026-11-15T03:00:00Z" } }),
+            media({ vehicleId: "v3", startTime: "2026-11-14T15:01:00Z" }),
+          ]),
+        ],
+      },
+      { now: NOW5 },
+    );
+    const got = await d.getCameraStills!({ vehicleIds: ["v1", "v2", "v3"], requestedSince: { v1: "2026-11-14T15:00:00Z", v2: "2026-11-14T15:00:00Z" } });
+    expect(got).toEqual([{ externalId: "v2", kind: "requested", takenAt: "2026-11-14T14:59:30.000Z", url: "https://example.invalid/still/v2.jpg", urlExpiresAt: "2026-11-15T03:00:00.000Z" }]);
+    // A batch with a request asks for every trigger; the trip filters are applied here.
+    expect(urls()[0].search).not.toContain("triggerReasons");
+  });
+});

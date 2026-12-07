@@ -257,10 +257,18 @@ export type Customer = {
   zip: string | null;
   payment_terms_days: number;
   notes: string | null;
+  /** 0049: credit check and the factor's approval of this customer's invoices. */
+  credit_status: CreditStatus;
+  factoring_status: CreditStatus;
+  /** Null: no limit set. */
+  credit_limit_cents: number | null;
+  /** Internal rating 1..5; null: not rated. */
+  rating: number | null;
   archived_at: string | null;
   created_at: string;
   updated_at: string;
 };
+export type CreditStatus = "unknown" | "approved" | "pending" | "declined";
 // ── end Phase 1 Task 5 ──
 
 // ── Phase 1 Task 6: places (migration 0007) ──
@@ -488,6 +496,8 @@ export type LoadDocument = {
   reviewed_at: string | null;
   /** Null for driver_link uploads. */
   uploaded_by: string | null;
+  /** 0049: permits only; null otherwise. */
+  expires_on: string | null;
   archived_at: string | null;
   created_at: string;
   updated_at: string;
@@ -714,6 +724,8 @@ export type TelematicsConnection = {
   auto_import_added: number | null;
   /** Why the last automatic check failed, or null. */
   auto_import_error_code: TelematicsErrorCode | null;
+  /** The room's Samsara Video Library page (0052), or null: the unit card's "Request video" opens it. */
+  video_library_url: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -822,7 +834,7 @@ export type TrailerPositionInput = Pick<
 >;
 
 /** Kind of a camera still: taken at the start or at the end of a trip. */
-export type TruckCameraStillKind = "trip_start" | "trip_end";
+export type TruckCameraStillKind = "trip_start" | "trip_end" | "requested";
 
 /**
  * The last road-facing camera still of a truck, as clients see the table (migration 0037).
@@ -1857,3 +1869,93 @@ export type RateConRead = {
   updated_at: string;
 };
 // ── end Trips ──
+
+// ── Brokers and notifications (migration 0049) ──
+export type NotificationKind =
+  | "appointment_soon"
+  | "late_risk"
+  | "rate_con_missing"
+  | "pod_missing"
+  | "papers_complete"
+  | "pending_charge_added"
+  | "pending_charge_waiting"
+  | "driver_available"
+  | "file_expiring";
+export type NotificationModule = "loads" | "dispatch" | "accounting" | "safety";
+export type NotificationAudience = "dispatcher" | "module";
+export type NotificationEntityType = "load" | "company_file" | "compliance_item" | "driver" | "load_document";
+
+/** A row of public.notifications (server only: the service role writes and reads it). */
+export type NotificationRow = {
+  id: string;
+  organization_id: string;
+  user_id: string;
+  kind: NotificationKind;
+  module: NotificationModule;
+  audience: NotificationAudience;
+  entity_type: NotificationEntityType;
+  entity_id: string;
+  load_id: string | null;
+  title: string;
+  body: string;
+  href: string;
+  dedupe_key: string;
+  due_at: string;
+  read_at: string | null;
+  pushed_at: string | null;
+  resolved_at: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** A row of public.notification_inbox: the caller's own notices they may still read. */
+export type NotificationInboxRow = Pick<NotificationRow, "id" | "organization_id" | "kind" | "entity_type" | "entity_id" | "load_id" | "title" | "body" | "href" | "due_at" | "read_at" | "resolved_at" | "created_at">;
+
+export type CustomerStatsRow = {
+  period: "90d" | "all";
+  loads: number;
+  gross_cents: number;
+  loaded_tenths: number;
+  all_tenths: number;
+  avg_days_to_pay: number | null;
+  open_cents: number;
+};
+
+export type NotificationSettings = { muted_kinds: NotificationKind[]; push_enabled: boolean };
+// ── end Brokers and notifications ──
+
+// ── Home time (0051) ──
+/** A row of public.driver_home_time: a driver's home period, calendar days in the room's zone, both ends included. Written only through save_driver_home_time and archive_driver_home_time. */
+export type DriverHomeTimeRow = {
+  id: string;
+  organization_id: string;
+  driver_id: string;
+  starts_on: string;
+  ends_on: string;
+  note: string | null;
+  created_by: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** A row of the view driver_board_state: the facts the planner's driver status is computed from. The load columns are null without loads:view. */
+export type DriverBoardStateRow = {
+  driver_id: string;
+  organization_id: string;
+  truck_id: string | null;
+  truck_status: TruckStatus | null;
+  truck_in_repair: boolean;
+  current_load_id: string | null;
+  current_load_status: LoadStatus | null;
+  last_delivered_at: string | null;
+  home_starts_on: string | null;
+  home_ends_on: string | null;
+  location_label: string | null;
+  located_at: string | null;
+};
+
+/** Arguments of save_driver_home_time (p_id null creates a period); returns the period's id. */
+export type SaveDriverHomeTimeArgs = { p_org: string; p_id: string | null; p_driver: string; p_starts: string; p_ends: string; p_note: string | null };
+// ── end Home time ──

@@ -31,7 +31,9 @@ export type AssignRefusal =
   | "unit_out_of_service"
   | "unit_for_sale"
   | "unit_inactive"
-  | "place_banned";
+  | "place_banned"
+  // 0051: the driver or co-driver is on home time on a trip day (home-time.ts; decided by trip days, not by the driver row).
+  | "driver_home_time";
 
 /** Every refusal code, for the error plumbing (db-errors.ts). */
 export const ASSIGN_REFUSALS: readonly AssignRefusal[] = [
@@ -45,6 +47,7 @@ export const ASSIGN_REFUSALS: readonly AssignRefusal[] = [
   "unit_for_sale",
   "unit_inactive",
   "place_banned",
+  "driver_home_time",
 ];
 
 export interface Refusal {
@@ -64,6 +67,7 @@ const REASONS: Record<AssignRefusal, string> = {
   unit_for_sale: "for sale",
   unit_inactive: "inactive",
   place_banned: "banned",
+  driver_home_time: "on home time",
 };
 
 const refusal = (code: AssignRefusal): Refusal => ({ code, reason: REASONS[code] });

@@ -69,7 +69,7 @@ vi.mock("@/lib/documents/storage", () => ({
 }));
 
 import { ActionError } from "./action-error";
-import { archiveDocument, confirmDocumentUpload, reviewDocument, startDocumentUpload } from "./documents";
+import { archiveDocument, confirmDocumentUpload, reviewDocument, setDocumentExpiry, startDocumentUpload } from "./documents";
 
 const form = (fields: Record<string, string>) => {
   const f = new FormData();
@@ -277,5 +277,59 @@ describe("archiveDocument", () => {
     rpcResult = { data: null, error: { code: "P0001", message: "billing_started" } };
     expect(await archiveDocument({}, form({ id: DOC, updated_at: UPDATED }))).toMatchObject({ error: "billing_started" });
     expect(audit).not.toHaveBeenCalled();
+  });
+});
+
+describe("permit expiry (0049)", () => {
+  const confirm = (extra: Record<string, string> = {}) => confirmDocumentUpload(form({ load_id: LOAD, kind: "permit", name: "permit.pdf", path: PATH, ...extra }));
+
+  it("an uploaded permit with a date: filed, its expiry set and named in the audit", async () => {
+    expect(await confirm({ expires_on: "2027-03-31" })).toEqual({});
+    expect(rpc).toHaveBeenCalledWith("load_document_set_expiry", { p_org: ROOM, p_document_id: DOC, p_expires_on: "2027-03-31" });
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ entityType: "load_document", action: "create", payload: { load_id: LOAD, kind: "permit", source: "office", expires_on: "2027-03-31" } }));
+  });
+
+  it("a permit filed but its date refused: permit_expiry_not_saved, not a failed upload (no second upload)", async () => {
+    rpcResult = { data: null, error: { code: "P0001", message: "boom" } };
+    expect(await confirm({ expires_on: "2027-03-31" })).toEqual({ error: "permit_expiry_not_saved" });
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ action: "create", payload: { load_id: LOAD, kind: "permit", source: "office" } }));
+    expect(removeUnfiled).not.toHaveBeenCalled();
+  });
+
+  it("no date, or a date on another kind: no expiry call", async () => {
+    expect(await confirm()).toEqual({});
+    expect(await confirmDocumentUpload(form({ load_id: LOAD, kind: "pod", name: "pod.pdf", path: PATH, expires_on: "2027-03-31" }))).toEqual({});
+    expect(rpc).not.toHaveBeenCalledWith("load_document_set_expiry", expect.anything());
+  });
+
+  it("a malformed date is a field error before anything is signed", async () => {
+    expect(await startDocumentUpload(form({ load_id: LOAD, kind: "permit", name: "p.pdf", size: "10", expires_on: "03/31/2027" }))).toEqual({ fieldErrors: { expires_on: "invalid_date" } });
+    expect(sign).not.toHaveBeenCalled();
+  });
+
+  it("setDocumentExpiry: sets or clears a live permit's date and audits the load", async () => {
+    tableResults.load_document_list = [{ data: { load_id: LOAD, kind: "permit" }, error: null }, { data: { load_id: LOAD, kind: "permit" }, error: null }];
+    expect(await setDocumentExpiry({}, form({ id: DOC, expires_on: "2027-01-15" }))).toEqual({});
+    expect(rpc).toHaveBeenCalledWith("load_document_set_expiry", { p_org: ROOM, p_document_id: DOC, p_expires_on: "2027-01-15" });
+    expect(audit).toHaveBeenCalledWith({ organizationId: ROOM, entityType: "load", entityId: LOAD, action: "update", payload: { document_id: DOC, permit_expires_on: "2027-01-15" } });
+    expect(eqCalls).toContainEqual(["load_document_list", "organization_id", ROOM]);
+    expect(await setDocumentExpiry({}, form({ id: DOC, expires_on: "" }))).toEqual({});
+    expect(rpc).toHaveBeenLastCalledWith("load_document_set_expiry", { p_org: ROOM, p_document_id: DOC, p_expires_on: null });
+  });
+
+  it("setDocumentExpiry refuses a bad date, a missing document and another kind without calling the database", async () => {
+    expect(await setDocumentExpiry({}, form({ id: DOC, expires_on: "2027-02-30" }))).toMatchObject({ fieldErrors: { expires_on: "invalid_date" } });
+    tableResults.load_document_list = [{ data: null, error: null }, { data: { load_id: LOAD, kind: "pod" }, error: null }];
+    expect(await setDocumentExpiry({}, form({ id: DOC, expires_on: "2027-01-15" }))).toMatchObject({ error: "not_found" });
+    expect(await setDocumentExpiry({}, form({ id: DOC, expires_on: "2027-01-15" }))).toMatchObject({ error: "invalid_input" });
+    expect(rpc).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("setDocumentExpiry: the guard runs first; another room's form is refused", async () => {
+    assertError = new ActionError("forbidden");
+    await expect(setDocumentExpiry({}, form({ id: DOC, expires_on: "" }))).rejects.toThrow(ActionError);
+    assertError = null;
+    expect(await setDocumentExpiry({}, form({ room_id: OTHER_ROOM, id: DOC, expires_on: "" }))).toEqual({ error: "room_changed" });
   });
 });

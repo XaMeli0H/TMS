@@ -18,7 +18,8 @@ it("routes every db:* script through the Supabase launcher", () => {
   const pkg = JSON.parse(readFileSync("package.json", "utf8"));
   const dbScripts = Object.entries(pkg.scripts).filter(([name]) => name.startsWith("db:"));
   expect(dbScripts.length).toBeGreaterThan(0);
-  for (const [, cmd] of dbScripts) expect(cmd).toContain("scripts/supabase.mjs");
+  // db:ensure (scripts/ensure-stack.mjs) only checks Docker and then runs `npm run db:start`.
+  for (const [, cmd] of dbScripts) expect(cmd).toMatch(/scripts\/(supabase|ensure-stack)\.mjs/);
 });
 // Final review A, Minor 2: no env file but the empty example can be committed.
 it("ignores every env file except .env.example", () => {

@@ -6,7 +6,8 @@
 import { ownUnitBlocked } from "@/lib/loads/assign-rules";
 import type { LoadFormOptions } from "@/lib/loads/types";
 import type { PlannerLoadRow } from "@/types/database";
-import { BOARD_STATUSES, type PlannerBoard } from "./board";
+import { BOARD_STATUSES, type PlannerBoard, type PlannerHomeRow } from "./board";
+import { homeTimeRefusal, tripDays } from "./home-time";
 import { tripSpan, type Span } from "./span";
 
 /** The URL key of the assigning state (`assign` is the card's dialog). */
@@ -91,6 +92,22 @@ export function unitBlocks(options: Pick<LoadFormOptions, "drivers" | "trucks" |
   for (const d of options.drivers) {
     const why = ownUnitBlocked(d, options);
     if (why !== null) out[d.id] = why;
+  }
+  return out;
+}
+
+/**
+ * The drivers the server would refuse for home time on the placed load's own trip days (0051; both ends
+ * count, days in the room's zone), as the row's note. A driver home today but free on those days is offered.
+ */
+export function homeBlocks(homes: readonly PlannerHomeRow[], load: { trip_start: string | null; trip_end: string | null }, tz: string): Record<string, string> {
+  const days = tripDays(load, tz);
+  const byDriver = new Map<string, PlannerHomeRow[]>();
+  for (const h of homes) byDriver.set(h.driver_id, [...(byDriver.get(h.driver_id) ?? []), h]);
+  const out: Record<string, string> = {};
+  for (const [driverId, periods] of byDriver) {
+    const refusal = homeTimeRefusal(periods, days);
+    if (refusal) out[driverId] = `Can't assign: ${refusal.reason}`;
   }
   return out;
 }

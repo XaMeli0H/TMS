@@ -5,7 +5,7 @@ const PUBLIC_PREFIXES = ["/login", "/auth"];
  * trailing slash), in production too: the telematics cron route carries no
  * session and checks its own shared secret.
  */
-const PUBLIC_EXACT = new Set(["/api/telematics/sync"]);
+const PUBLIC_EXACT = new Set(["/api/telematics/sync", "/api/notifications/sweep"]);
 const DEV_PREFIX = "/dev";
 /**
  * The driver upload link (Phase 4, task 5): its page /u/<token> and its two

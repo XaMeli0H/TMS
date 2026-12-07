@@ -129,6 +129,7 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
         drivers: hasModuleAccess(s, "drivers", "view"),
         trailers: hasModuleAccess(s, "trailers", "view"),
         placesEdit: hasModuleAccess(s, "places", "edit"),
+        dispatchEdit: hasModuleAccess(s, "dispatch", "edit"),
         maintenanceEdit: hasModuleAccess(s, "maintenance", "edit"),
       };
       const extras = await getUnitCardExtras(organizationId, { truckId: truckRow.truck_id, driverId: truckRow.driver_id }, can);

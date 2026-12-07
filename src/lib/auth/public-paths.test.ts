@@ -42,6 +42,9 @@ describe("isPublicPath", () => {
       expect(isPublicPath("/api/telematics/sync/x", env)).toBe(false);
       expect(isPublicPath("/api/telematics/sync/", env)).toBe(false);
       expect(isPublicPath("/api/telematics/syncx", env)).toBe(false);
+      expect(isPublicPath("/api/notifications/sweep", env)).toBe(true);
+      expect(isPublicPath("/api/notifications/sweep/x", env)).toBe(false);
+      expect(isPublicPath("/api/notifications", env)).toBe(false);
       expect(isPublicPath("/api/telematics", env)).toBe(false);
       expect(isPublicPath("/api/telematics/other", env)).toBe(false);
       expect(isPublicPath("/api/TELEMATICS/sync", env)).toBe(false);

@@ -31,6 +31,7 @@ const row = (over: Partial<QueueRow> = {}): QueueRow => ({
   reviewed_by: null,
   reviewed_at: null,
   uploaded_by: "u1",
+  expires_on: null,
   archived_at: null,
   created_at: "2026-11-14T21:54:00Z",
   updated_at: "2026-11-14T21:54:00.123Z",

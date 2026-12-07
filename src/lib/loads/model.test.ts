@@ -5,11 +5,11 @@ describe("load model", () => {
     expect(LOAD_STATUSES.map((s) => [s.value, s.label, s.tone])).toEqual([
       ["booked", "Booked", "idle"],
       ["assigned", "Assigned", "blue"],
-      ["en_route_to_shipper", "En route to shipper", "blue"],
+      ["en_route_to_shipper", "En route to shipper", "violet"],
       ["at_shipper", "At shipper", "warn"],
-      ["loaded", "Loaded", "ok"],
-      ["en_route_to_receiver", "En route to receiver", "ok"],
-      ["at_receiver", "At receiver", "teal"],
+      ["loaded", "Loaded", "orange"],
+      ["en_route_to_receiver", "En route to receiver", "teal"],
+      ["at_receiver", "At receiver", "pink"],
       ["delivered", "Delivered", "ok"],
       ["cancelled", "Cancelled", "idle"],
     ]);

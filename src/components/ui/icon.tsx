@@ -1,7 +1,7 @@
 export type IconName =
   | "box" | "cal" | "pin" | "user" | "truck" | "trailer" | "building" | "flag" | "dollar" | "wallet" | "shield" | "wrench" | "chart" | "search" | "doc"
   | "chevron-left" | "chevron-right" | "chevron-down" | "x" | "plus" | "check" | "sun" | "moon" | "more" | "settings" | "users" | "logout" | "sidebar" | "upload"
-  | "menu" | "arrow-left" | "filter" | "download" | "camera";
+  | "menu" | "arrow-left" | "filter" | "download" | "camera" | "bell";
 
 // The first 16 are the paths of the approved mockup's <symbol> set (16x16 grid).
 const PATHS: Record<IconName, React.ReactNode> = {
@@ -104,6 +104,7 @@ const PATHS: Record<IconName, React.ReactNode> = {
   "arrow-left": <path d="M13 8H3M7 3.5L2.5 8 7 12.5" />,
   filter: <path d="M2 4h12M4.5 8h7M7 12h2" />,
   download: <path d="M8 2.5v8M5 7.5l3 3 3-3M2.5 10v3.5h11V10" />,
+  bell: <path d="M4 11V7a4 4 0 0 1 8 0v4l1.5 1.5h-11zM6.5 14h3" />,
 };
 
 export function Icon({ name, className }: { name: IconName; className?: string }) {

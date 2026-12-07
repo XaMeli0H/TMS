@@ -8,6 +8,7 @@ vi.mock("@/lib/actions/documents", () => ({
   confirmDocumentUpload: vi.fn(),
   reviewDocument: vi.fn(async () => ({})),
   archiveDocument: vi.fn(async () => ({})),
+  setDocumentExpiry: vi.fn(async () => ({})),
 }));
 let progressSteps: number[] = [];
 let putOk = true;
@@ -24,7 +25,7 @@ vi.mock("./upload-put", () => ({
   }),
 }));
 
-import { archiveDocument, confirmDocumentUpload, reviewDocument, startDocumentUpload } from "@/lib/actions/documents";
+import { archiveDocument, confirmDocumentUpload, reviewDocument, setDocumentExpiry, startDocumentUpload } from "@/lib/actions/documents";
 import { issueUploadLink, revokeUploadLink } from "@/lib/actions/upload-links";
 import { LoadDocuments } from "./load-documents";
 
@@ -48,6 +49,7 @@ const doc = (over: Partial<LoadDocumentView> = {}): LoadDocumentView => ({
   reviewed_by: null,
   reviewed_at: null,
   uploaded_by: "u1",
+  expires_on: null,
   archived_at: null,
   created_at: "2026-11-14T21:54:00Z",
   updated_at: "2026-11-14T21:54:00.123Z",
@@ -82,6 +84,7 @@ beforeEach(() => {
   vi.mocked(confirmDocumentUpload).mockReset().mockResolvedValue({});
   vi.mocked(reviewDocument).mockReset().mockResolvedValue({});
   vi.mocked(archiveDocument).mockReset().mockResolvedValue({});
+  vi.mocked(setDocumentExpiry).mockReset().mockResolvedValue({});
 });
 afterEach(() => {
   cleanup();
@@ -390,5 +393,61 @@ describe("LoadDocuments: the driver upload link (Phase 4, task 5)", () => {
     });
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.queryByDisplayValue(/\/u\//)).toBeNull();
+  });
+});
+
+describe("LoadDocuments: permit expiry (0049)", () => {
+  const permit = (over: Partial<LoadDocumentView> = {}) => doc({ kind: "permit", original_name: "permit-tx.pdf", ...over });
+
+  it("a permit row says when it expires; other kinds say nothing about it", () => {
+    show({ documents: [permit({ expires_on: "2027-03-31" }), doc({ id: "88888888-8888-4888-8888-888888888888" })] });
+    const [p, pod] = screen.getAllByRole("listitem");
+    expect(p.textContent).toContain("Expires 03/31/2027");
+    expect(pod.textContent).not.toContain("Expires");
+    expect(within(pod).queryByRole("button", { name: /expiry/i })).toBeNull();
+  });
+
+  it("an editor sets the date on the row; the form posts the document, the date and the room", async () => {
+    show({ documents: [permit()] });
+    const item = screen.getByRole("listitem");
+    expect(item.textContent).toContain("No expiry date");
+    fireEvent.click(within(item).getByRole("button", { name: "Set expiry" }));
+    fireEvent.change(screen.getByLabelText("Expires"), { target: { value: "01/15/2027" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save expiry" })));
+    const sent = Object.fromEntries(vi.mocked(setDocumentExpiry).mock.calls[0][1] as FormData);
+    expect(sent).toMatchObject({ id: permit().id, expires_on: "2027-01-15", room_id: ROOM });
+  });
+
+  it("a viewer sees the date but cannot change it", () => {
+    show({ documents: [permit({ expires_on: "2027-03-31" })], edit: false, review: false });
+    expect(screen.getByRole("listitem").textContent).toContain("Expires 03/31/2027");
+    expect(screen.queryByRole("button", { name: /expiry/i })).toBeNull();
+  });
+
+  it("upload: the date field shows only for a permit and goes to both calls", async () => {
+    show({ documents: [] });
+    expect(screen.queryByLabelText("Expires")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "permit" } });
+    fireEvent.change(screen.getByLabelText("Expires"), { target: { value: "03/31/2027" } });
+    fireEvent.change(screen.getByLabelText("File"), { target: { files: [new File([new Uint8Array(10)], "permit.pdf", { type: "application/pdf" })] } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Upload" })));
+    expect(Object.fromEntries(vi.mocked(startDocumentUpload).mock.calls[0][0])).toMatchObject({ kind: "permit", expires_on: "2027-03-31" });
+    expect(Object.fromEntries(vi.mocked(confirmDocumentUpload).mock.calls[0][0])).toMatchObject({ kind: "permit", expires_on: "2027-03-31" });
+  });
+
+  it("a refused upload keeps the typed date; a permit filed without its date counts as uploaded and says so", async () => {
+    show({ documents: [] });
+    fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "permit" } });
+    fireEvent.change(screen.getByLabelText("Expires"), { target: { value: "03/31/2027" } });
+    const file = () => fireEvent.change(screen.getByLabelText("File"), { target: { files: [new File([new Uint8Array(10)], "permit.pdf", { type: "application/pdf" })] } });
+    file();
+    vi.mocked(startDocumentUpload).mockResolvedValueOnce({ fieldErrors: { file: "file_too_large" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Upload" })));
+    expect((screen.getByLabelText("Expires") as HTMLInputElement).value).toBe("03/31/2027");
+    vi.mocked(confirmDocumentUpload).mockResolvedValueOnce({ error: "permit_expiry_not_saved" });
+    file();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Upload" })));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Uploaded permit.pdf"));
+    expect(screen.getByRole("alert").textContent).toContain("expiry was not saved");
   });
 });

@@ -453,4 +453,9 @@ describe("stillRows", () => {
     expect(rows([old, S()]).rows).toEqual([expect.objectContaining({ kind: "trip_end" })]);
     expect(rows([S({ url: "https://example.invalid/1.jpg" }), S({ url: "https://example.invalid/2.jpg" })]).rows).toEqual([expect.objectContaining({ url: "https://example.invalid/2.jpg" })]);
   });
+
+  it("keeps a requested still (0052) like a trip still, and it wins when it is the latest", () => {
+    const asked = S({ kind: "requested", takenAt: "2026-11-14T14:40:00Z", url: "https://example.invalid/asked.jpg" });
+    expect(rows([S(), asked]).rows).toEqual([expect.objectContaining({ kind: "requested", taken_at: "2026-11-14T14:40:00.000Z" })]);
+  });
 });

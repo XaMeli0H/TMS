@@ -3,6 +3,7 @@
 // server→client boundary.
 import type { ComboEmpty, ComboOption } from "@/components/ui/combobox";
 import { CUSTOMER_STATUSES } from "@/lib/customers/model";
+import { customerRisk, type CustomerRiskInput } from "@/lib/customers/risk";
 import { DRIVER_STATUSES } from "@/lib/drivers/model";
 import { TRAILER_STATUSES } from "@/lib/trailers/model";
 import { TRUCK_STATUSES } from "@/lib/trucks/model";
@@ -140,9 +141,16 @@ export function activeFirst<T extends object>(rows: readonly T[]): T[] {
   return [...rows.filter(active), ...rows.filter((r) => !active(r))];
 }
 
-export function customerOption(c: { id: string; name: string; mc_number: string | null; status?: string }): ComboOption {
+export function customerOption(c: { id: string; name: string; mc_number: string | null; status?: string } & Partial<Omit<CustomerRiskInput, "status"> & { open_cents: number }>): ComboOption {
   const label = marked(c.name, statusNote("customer", statusOf(c)));
-  return c.mc_number ? { value: c.id, label, detail: `MC ${c.mc_number}` } : { value: c.id, label };
+  const o: ComboOption = c.mc_number ? { value: c.id, label, detail: `MC ${c.mc_number}` } : { value: c.id, label };
+  // 0049: the risk lines travel with the option; the form shows them under the field once picked (warn, never block).
+  if (c.credit_status === undefined || c.factoring_status === undefined) return o;
+  const risk = customerRisk(
+    { status: c.status ?? "active", credit_status: c.credit_status, factoring_status: c.factoring_status, rating: c.rating ?? null, credit_limit_cents: c.credit_limit_cents ?? null },
+    c.open_cents ?? null,
+  );
+  return risk.length > 0 ? { ...o, warning: risk.join(" · "), data: { risk } } : o;
 }
 
 /** The refusal that blocks an option: `r`, unless the option is `keep` (the load's own, never judged). */

@@ -412,10 +412,20 @@ export function createSimulatorDriver(world: SimWorld, now: () => Date): Telemat
     getVitals: async () => fleet().vitals,
     listTrailers: async () => fleet().trailers,
     getTrailerPositions: async () => fleet().trailerPositions,
-    getCameraStills: async ({ vehicleIds }) => {
+    getCameraStills: async ({ vehicleIds, requestedSince }) => {
       const asked = new Set(vehicleIds);
-      return fleet().cameraStills.filter((c) => asked.has(c.externalId));
+      const stills = fleet().cameraStills.filter((c) => asked.has(c.externalId));
+      // A photo request is answered on the next read: a still taken now (whole seconds), for an asked truck that
+      // has a position and whose request is not later than the clock. The trip still stays beside it.
+      const takenMs = Math.floor((instant ??= now()).getTime() / 1000) * 1000;
+      const requested: TelematicsCameraStill[] = stills.flatMap((c) => {
+        const since = requestedSince?.[c.externalId];
+        if (!since || !(Date.parse(since) <= takenMs)) return [];
+        return [{ ...c, kind: "requested", takenAt: new Date(takenMs).toISOString() }];
+      });
+      return [...stills, ...requested];
     },
+    requestCameraStill: async () => ({ retrievalId: `sim-${crypto.randomUUID()}` }),
     checkCapabilities: async () => ({ vehicles: world.trucks.length, gps: "available", hos: "available" }),
   };
 }

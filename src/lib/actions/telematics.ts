@@ -4,7 +4,7 @@
 // "edit") before it reads the form; the room is always the session's.
 //
 // The connection row is written with the user's client in the columns clients
-// may write (provider, config, is_enabled, auto_import; organization_id on insert). The
+// may write (provider, config, is_enabled, auto_import, video_library_url; organization_id on insert). The
 // token goes to Vault through putRoomToken, and the sync state is cleared
 // through resetSyncState (both service-only, in src/lib/telematics/). Order:
 // row first (optimistically locked on what the form showed, see writeExisting),
@@ -41,6 +41,7 @@ type ConnectionRow = {
   config: { baseUrl?: string } | null;
   is_enabled: boolean;
   auto_import: boolean;
+  video_library_url: string | null;
   updated_at: string;
 };
 
@@ -132,7 +133,7 @@ async function writeExisting(
 async function readConnection(supabase: Awaited<ReturnType<typeof createClient>>, org: string): Promise<{ ok: true; row: ConnectionRow | null } | { ok: false }> {
   const { data, error } = await supabase
     .from("telematics_connections")
-    .select("id, provider, config, is_enabled, auto_import, updated_at")
+    .select("id, provider, config, is_enabled, auto_import, video_library_url, updated_at")
     .eq("organization_id", org)
     .maybeSingle<ConnectionRow>();
   return error ? { ok: false } : { ok: true, row: data ?? null };
@@ -155,7 +156,7 @@ export async function saveTelematicsConnection(_prev: FormState, form: FormData)
   if (typeof posted !== "string") return { error: "invalid_input", values };
 
   const org = s.organization.id;
-  const { provider, baseUrl, isEnabled, autoImport, token } = parsed.value;
+  const { provider, baseUrl, isEnabled, autoImport, token, videoLibraryUrl } = parsed.value;
   const config = baseUrl === null ? {} : { baseUrl };
 
   // Samsara on needs a token: one typed now or one already saved (fix wave C-5). Off, it may wait for one.
@@ -191,7 +192,7 @@ export async function saveTelematicsConnection(_prev: FormState, form: FormData)
     if (posted !== connectionVersion(org, null)) return { error: "stale_record", values };
     const { data, error } = await supabase
       .from("telematics_connections")
-      .insert({ organization_id: org, provider, config, is_enabled: isEnabled, auto_import: autoImport })
+      .insert({ organization_id: org, provider, config, is_enabled: isEnabled, auto_import: autoImport, video_library_url: videoLibraryUrl })
       .select("id, updated_at")
       .single<Written>();
     if (error || !data) return { error: error?.code === "23505" ? "stale_record" : error?.code === "42501" ? "forbidden" : "save_failed", values };
@@ -200,9 +201,17 @@ export async function saveTelematicsConnection(_prev: FormState, form: FormData)
   } else {
     if (posted !== connectionVersion(org, current)) return { error: "stale_record", values };
     const unchanged =
-      current.provider === provider && (current.config?.baseUrl ?? "") === (baseUrl ?? "") && current.is_enabled === isEnabled && current.auto_import === autoImport;
+      current.provider === provider && (current.config?.baseUrl ?? "") === (baseUrl ?? "") && current.is_enabled === isEnabled &&
+      current.auto_import === autoImport &&
+      (current.video_library_url ?? null) === videoLibraryUrl;
     if (unchanged && token === null) return { saved: { id: current.id, updatedAt: current.updated_at } };
-    const w = await writeExisting(supabase, org, posted, current, { provider, config, is_enabled: isEnabled, auto_import: autoImport });
+    const w = await writeExisting(supabase, org, posted, current, {
+      provider,
+      config,
+      is_enabled: isEnabled,
+      auto_import: autoImport,
+      video_library_url: videoLibraryUrl,
+    });
     if (w.kind === "stale") return { error: "stale_record", values };
     if (w.kind === "failed") return { error: w.code, values };
     row = w.row;
@@ -237,6 +246,7 @@ export async function saveTelematicsConnection(_prev: FormState, form: FormData)
     is_enabled: isEnabled,
     auto_import: autoImport,
     base_url: baseUrl,
+    video_library_url: videoLibraryUrl,
     token_changed: token !== null && !tokenFailed,
   });
   if (tokenFailed) return { error: "telematics_token_save_failed", saved, values };

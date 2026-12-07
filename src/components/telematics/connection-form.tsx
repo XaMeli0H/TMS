@@ -45,6 +45,8 @@ export interface ConnectionFormProps {
   isEnabled: boolean;
   /** "Add new vehicles automatically" as saved. */
   autoImport?: boolean;
+  /** The saved Samsara Video Library link, or null. */
+  videoLibraryUrl?: string | null;
   /** The line under it while it is saved on (autoImportStatus), or null. */
   autoImportStatus?: { tone: "ok" | "bad" | "idle"; text: string } | null;
   /** connectionVersion of the room and the row the page showed. */
@@ -61,7 +63,17 @@ export interface ConnectionFormProps {
  * keeps the saved token. The automatic import's checkbox is shown only to
  * those who can edit; its status line to everyone while it is on.
  */
-export function ConnectionForm({ provider, region, isEnabled, autoImport = false, autoImportStatus = null, version, hasToken, canEdit }: ConnectionFormProps) {
+export function ConnectionForm({
+  provider,
+  region,
+  isEnabled,
+  autoImport = false,
+  autoImportStatus = null,
+  videoLibraryUrl = null,
+  version,
+  hasToken,
+  canEdit,
+}: ConnectionFormProps) {
   const [state, action, pending] = useFormAction(save, undefined, numberedRefusal<State>());
   const [removeState, removeAction] = useFormAction(removeToken, undefined, numberedRefusal<State>());
   const [prov, setProv] = useState<TelematicsProvider>(provider ?? "samsara");
@@ -79,11 +91,19 @@ export function ConnectionForm({ provider, region, isEnabled, autoImport = false
     setShownAuto(autoImport);
     setAuto(autoImport);
   }
+  const [video, setVideo] = useState(videoLibraryUrl ?? "");
+  const [shownVideo, setShownVideo] = useState(videoLibraryUrl);
+  if (shownVideo !== videoLibraryUrl) {
+    setShownVideo(videoLibraryUrl);
+    setVideo(videoLibraryUrl ?? "");
+  }
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [tokenTyped, setTokenTyped] = useState(false);
   // Unsaved changes: what the form shows differs from what the page was given (the saved row), or a token is typed.
   useReportDraft(
-    prov !== (provider ?? "samsara") || (prov === "samsara" && reg !== region) || enabled !== isEnabled || (prov === "samsara" && auto !== autoImport) || tokenTyped,
+    prov !== (provider ?? "samsara") || (prov === "samsara" && reg !== region) || enabled !== isEnabled || (prov === "samsara" && auto !== autoImport) ||
+      (prov === "samsara" && video.trim() !== (videoLibraryUrl ?? "")) ||
+      tokenTyped,
   );
   const fe = state?.fieldErrors ?? {};
   const general = state?.error ? errorMessage(state.error) : undefined;
@@ -172,6 +192,24 @@ export function ConnectionForm({ provider, region, isEnabled, autoImport = false
             ) : (
               <p className="m-0 text-secondary text-warn">Could not check whether a token is saved.</p>
             )}
+            <Field
+              label="Video library link"
+              name="video_library_url"
+              hint="Optional. Open Video Library in Samsara and copy the address. The unit card's Request video opens it."
+              error={fe.video_library_url ? errorMessage(fe.video_library_url) : undefined}
+            >
+              <Input
+                type="url"
+                name="video_library_url"
+                inputMode="url"
+                spellCheck={false}
+                maxLength={500}
+                placeholder="https://cloud.samsara.com/..."
+                value={video}
+                onChange={(e) => setVideo(e.target.value)}
+                disabled={readOnly}
+              />
+            </Field>
           </>
         ) : (
           <p className="m-0 text-secondary text-muted">The simulator moves your own trucks along their loads. It needs no token and calls no outside service.</p>

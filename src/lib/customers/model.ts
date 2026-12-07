@@ -14,6 +14,14 @@ export const CUSTOMER_STATUSES = [
 
 export type CustomerStatus = (typeof CUSTOMER_STATUSES)[number]["value"];
 
+/** 0049: the credit check and the factor's approval share these states; "unknown" is the default. */
+export const CREDIT_STATUSES = [
+  { value: "unknown", label: "Not checked", tone: "idle" },
+  { value: "approved", label: "Approved", tone: "ok" },
+  { value: "pending", label: "Pending", tone: "blue" },
+  { value: "declined", label: "Declined", tone: "bad" },
+] as const satisfies readonly StatusOption[];
+
 export const CUSTOMERS_TABLE: EntityTable = {
   table: "customers",
   entityType: "customer",
@@ -43,4 +51,8 @@ export const CUSTOMER_FIELDS = {
   zip: { label: "ZIP" },
   payment_terms_days: { label: "Payment terms" },
   notes: { label: "Notes" },
+  credit_status: { label: "Credit", options: CREDIT_STATUSES },
+  factoring_status: { label: "Factoring approval", options: CREDIT_STATUSES },
+  credit_limit_cents: { label: "Credit limit" },
+  rating: { label: "Rating" },
 } satisfies Record<keyof Omit<Customer, "id" | "organization_id" | "archived_at" | "created_at" | "updated_at">, FieldLabel>;

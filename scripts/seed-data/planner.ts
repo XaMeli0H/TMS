@@ -62,3 +62,24 @@ export function plannerLoads(today: string): SeedLoad[] {
       stops: [pu("Northwoods Paper Mill", M + 4, "07:00", "10:00"), del("Motor City Parts Depot", M + 5, "05:00", "08:00")], charges: [lh("1,150.00"), fsc("140.00")] },
   ];
 }
+
+/** A driver's home time on the Planner (0051, colleague point 6), days counted from the room's today. */
+export interface SeedHomeTime {
+  driver: string;
+  startDay: number;
+  endDay: number;
+  note: string | null;
+}
+
+/**
+ * The Planner's home time: two of the live demo's drivers (D-113, D-114) are home late next week,
+ * after their live loads are long delivered and on days without a load of theirs. D-113's days
+ * hold PLN-50105 (no driver yet), so the board says "Can't assign: on home time" on that row.
+ */
+export function plannerHomeTime(today: string): SeedHomeTime[] {
+  const M = daysToNextMonday(today);
+  return [
+    { driver: "D-113", startDay: M + 3, endDay: M + 4, note: "Family visit" },
+    { driver: "D-114", startDay: M + 5, endDay: M + 6, note: null },
+  ];
+}

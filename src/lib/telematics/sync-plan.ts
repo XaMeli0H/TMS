@@ -328,7 +328,7 @@ export function stillRows(
       expires === null ||
       external === null ||
       !linkOk ||
-      (s.kind !== "trip_start" && s.kind !== "trip_end") ||
+      (s.kind !== "trip_start" && s.kind !== "trip_end" && s.kind !== "requested") ||
       expires <= at ||
       expires > nowMs + MAX_STILL_AHEAD_MS
     ) {

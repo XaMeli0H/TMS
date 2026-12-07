@@ -8,7 +8,10 @@ import { driverRefusal, expiredDriverPapers } from "@/lib/loads/assign-rules";
 import { LOAD_STATUSES } from "@/lib/loads/model";
 import { equipmentTypeText } from "@/lib/trailers/model";
 import type { LoadStatus, PlannerDriverDetails, PlannerDriverRow, PlannerLoadRow } from "@/types/database";
+import type { StatusTone } from "@/components/ui/status-dot";
 import { barFace, type BarFace } from "./bar-face";
+import { driverBoardStatus, driverBoardStatusInfo, locationText, type DriverBoardState, type DriverBoardStatus } from "./driver-status";
+import { homeTimeOn, homeTimeText, overlaps, tripDays, type DayRange } from "./home-time";
 import { packLanes } from "./lanes";
 import { inWeek, placeOnWeek, tripSpan, type Span } from "./span";
 
@@ -42,7 +45,28 @@ export interface PlannerBar {
   before: boolean;
   after: boolean;
   lane: number;
+  /** Colleague point 6: the trip's days touch one of the driver's home periods (decision 466: marked, not refused). */
+  conflict: boolean;
 }
+
+/** A home time period of the driver on the week (0051), drawn behind the loads. */
+export interface PlannerHomeBar {
+  id: string;
+  startsOn: string;
+  endsOn: string;
+  note: string | null;
+  /** Whole days: Monday is 0, and `to` is the day after the last one. */
+  from: number;
+  to: number;
+  before: boolean;
+  after: boolean;
+  /** "Home time 12/10–12/14", ", conflicts with a load" when a trip of the driver touches it. */
+  label: string;
+  conflict: boolean;
+}
+
+/** A row of driver_home_time as the board reads it. */
+export type PlannerHomeRow = { id: string; driver_id: string; starts_on: string; ends_on: string; note: string | null };
 
 /** A load of a driver without any date (no stops): listed under "No dates" at the row's start. */
 export interface PlannerChip {
@@ -68,6 +92,8 @@ export interface PlannerRow {
    * offers no "Assign here" on such a row.
    */
   assignBlocked: string | null;
+  /** Decisions 11 and 481: an open repair of the driver's truck only warns; shown beside "Assign here" ("Truck in repair"), or null. */
+  assignWarning: string | null;
   /** Dispatchers Task 7 (0042): the other seat of the truck, the trailer and its type, the dispatcher. */
   coDriverName: string | null;
   trailerUnit: string | null;
@@ -75,6 +101,13 @@ export interface PlannerRow {
   dispatcherName: string | null;
   /** "Available Dallas, TX · Thu 12/3 14:00"; "Available now · Tulsa, OK" when that time has come; null without the details. */
   available: string | null;
+  /** Colleague point 6: the driver's status today (driver-status.ts), its chip and where the truck is. */
+  status: DriverBoardStatus;
+  statusLabel: string;
+  statusTone: StatusTone;
+  /** "Joliet, IL · 12 min", or "No location". */
+  location: string;
+  homeBars: PlannerHomeBar[];
 }
 
 export interface UnassignedLoad {
@@ -143,9 +176,43 @@ function availableText(d: Partial<PlannerDriverDetails>, tz: string, now: Date):
   return where ? `Available ${where} · ${when}` : `Available ${when}`;
 }
 
-export function buildBoard(i: { drivers: readonly (PlannerDriverRow & Partial<PlannerDriverDetails>)[]; loads: readonly PlannerLoadRow[]; boundaries: readonly number[]; tz: string; now: Date }): PlannerBoard {
+/** The week's days as dates in `tz`: Monday … Sunday. */
+function weekDays(boundaries: readonly number[], tz: string): string[] {
+  return boundaries.slice(0, 7).map((b) => todayIn(tz, new Date(b)));
+}
+
+/** A home period on the week as whole-day columns, or null when it is not on the week. */
+function placeHome(h: PlannerHomeRow, days: readonly string[]): Pick<PlannerHomeBar, "from" | "to" | "before" | "after"> | null {
+  const first = days[0];
+  const last = days[days.length - 1];
+  if (h.ends_on < first || h.starts_on > last) return null;
+  const from = h.starts_on < first ? 0 : days.indexOf(h.starts_on);
+  const to = h.ends_on > last ? days.length : days.indexOf(h.ends_on) + 1;
+  return { from, to, before: h.starts_on < first, after: h.ends_on > last };
+}
+
+const NO_STATE: Omit<DriverBoardState, "driver_id"> = {
+  truck_id: null, truck_status: null, truck_in_repair: false, current_load_id: null, current_load_status: null,
+  last_delivered_at: null, home_starts_on: null, home_ends_on: null, location_label: null, located_at: null,
+};
+
+export function buildBoard(i: {
+  drivers: readonly (PlannerDriverRow & Partial<PlannerDriverDetails>)[];
+  loads: readonly PlannerLoadRow[];
+  /** Colleague point 6: driver_board_state of the room, and its home periods that touch the week. */
+  states?: readonly DriverBoardState[];
+  homes?: readonly PlannerHomeRow[];
+  boundaries: readonly number[];
+  tz: string;
+  now: Date;
+}): PlannerBoard {
   const { boundaries, tz, now } = i;
+  const homesOf = new Map<string, PlannerHomeRow[]>();
+  for (const h of i.homes ?? []) homesOf.set(h.driver_id, [...(homesOf.get(h.driver_id) ?? []), h]);
+  const stateOf = new Map((i.states ?? []).map((st) => [st.driver_id, st]));
   const bars = new Map<string, Omit<PlannerBar, "lane">[]>();
+  /** Each driver's trip days on the board, for the home bars' conflict. */
+  const tripsOf = new Map<string, DayRange[]>();
   const chips = new Map<string, PlannerChip[]>();
   const pool: { load: PlannerLoadRow; span: Span | null }[] = [];
 
@@ -172,6 +239,9 @@ export function buildBoard(i: { drivers: readonly (PlannerDriverRow & Partial<Pl
     if (!at) continue;
     const dates = spanText(span, tz, now);
     const beyond = [at.before ? "continues from the week before" : null, at.after ? "continues into the next week" : null].filter(Boolean);
+    const days = load.status === "delivered" ? null : tripDays(load, tz);
+    const conflict = days !== null && crew.some((id) => homeTimeOn(homesOf.get(id) ?? [], days) !== null);
+    if (days) for (const id of crew) tripsOf.set(id, [...(tripsOf.get(id) ?? []), days]);
     const bar = {
       loadId: load.id,
       loadNumber: load.load_number,
@@ -181,16 +251,18 @@ export function buildBoard(i: { drivers: readonly (PlannerDriverRow & Partial<Pl
       muted: load.status === "delivered",
       route,
       dates,
-      label: [load.load_number, route, dates, st.label, ...beyond].join(", "),
+      label: [load.load_number, route, dates, st.label, ...beyond, ...(conflict ? ["conflicts with home time"] : [])].join(", "),
       face: barFace(load.load_number, at.to - at.from, Number(at.before) + Number(at.after)),
       start: span.start,
       end: span.end,
       ...at,
+      conflict,
     };
     for (const id of crew) bars.set(id, [...(bars.get(id) ?? []), bar]);
   }
 
   const today = todayIn(tz, now);
+  const days = weekDays(boundaries, tz);
   const rows = [...i.drivers]
     .sort((a, b) => a.driver_name.localeCompare(b.driver_name, "en") || a.driver_number.localeCompare(b.driver_number, "en", { numeric: true }))
     .map((d): PlannerRow => {
@@ -200,6 +272,22 @@ export function buildBoard(i: { drivers: readonly (PlannerDriverRow & Partial<Pl
         status: d.driver_status,
         expired: expiredDriverPapers({ cdl_expires_on: d.driver_cdl_expires_on, medical_card_expires_on: d.driver_medical_card_expires_on }, today),
       });
+      const st = { driver_id: d.driver_id, ...NO_STATE, ...stateOf.get(d.driver_id) };
+      const status = driverBoardStatus(st, today, tz);
+      const info = driverBoardStatusInfo(status);
+      const trips = tripsOf.get(d.driver_id) ?? [];
+      const homeBars = (homesOf.get(d.driver_id) ?? [])
+        .map((h): PlannerHomeBar | null => {
+          const place = placeHome(h, days);
+          if (!place) return null;
+          const conflict = trips.some((t) => overlaps(t, { from: h.starts_on, to: h.ends_on }));
+          const label = `Home time ${homeTimeText(h)}${conflict ? ", conflicts with a load" : ""}`;
+          return { id: h.id, startsOn: h.starts_on, endsOn: h.ends_on, note: h.note, ...place, label, conflict };
+        })
+        .filter((h): h is PlannerHomeBar => h !== null)
+        .sort((a, b) => a.from - b.from);
+      // Home time refuses on the placed load's own days (homeBlocks), never from today's status.
+      const blocked = refusal?.reason ?? null;
       return {
         driverId: d.driver_id,
         driverNumber: d.driver_number,
@@ -209,13 +297,19 @@ export function buildBoard(i: { drivers: readonly (PlannerDriverRow & Partial<Pl
         lanes: Math.max(1, packed.lanes),
         undated,
         free: packed.items.length === 0 && undated.length === 0,
-        assignBlocked: refusal ? `Can't assign: ${refusal.reason}` : null,
+        assignBlocked: blocked ? `Can't assign: ${blocked}` : null,
+        assignWarning: st.truck_in_repair ? "Truck in repair" : null,
         coDriverName: d.co_seat_driver_name ?? null,
         trailerUnit: d.trailer_unit ?? null,
         // A room's own type ("custom", 0032) has no label in the view: the trailer unit alone.
         equipment: d.equipment_type && d.equipment_type !== "custom" ? equipmentTypeText(d.equipment_type) : null,
         dispatcherName: d.dispatcher_name ?? null,
         available: availableText(d, tz, now),
+        status,
+        statusLabel: info.label,
+        statusTone: info.tone,
+        location: locationText(st, now, tz),
+        homeBars,
       };
     });
 

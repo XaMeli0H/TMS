@@ -95,7 +95,7 @@ describe("buildBoard", () => {
   it("draws a bar with its number, route, dates, tone and accessible name", () => {
     const l = load({ driver_id: "1", status: "en_route_to_receiver", trip: [at(0, 6), at(1, 18)] });
     const [bar] = board([driver("1", "Angela Ruiz")], [l]).rows[0].bars;
-    expect(bar).toMatchObject({ loadId: l.id, loadNumber: l.load_number, statusLabel: "En route to receiver", tone: "ok", muted: false, from: 0.25, to: 1.75, lane: 0, before: false, after: false });
+    expect(bar).toMatchObject({ loadId: l.id, loadNumber: l.load_number, statusLabel: "En route to receiver", tone: "teal", muted: false, from: 0.25, to: 1.75, lane: 0, before: false, after: false });
     expect(bar.route).toBe("Chicago, IL → Columbus, OH");
     expect(bar.dates).toBe("Mon 11/16 6:00 AM – Tue 11/17 6:00 PM");
     expect(bar.label).toBe(`${l.load_number}, Chicago, IL → Columbus, OH, Mon 11/16 6:00 AM – Tue 11/17 6:00 PM, En route to receiver`);
@@ -200,5 +200,64 @@ describe("buildBoard, team loads and row details (dispatchers Task 7)", () => {
     expect(b.rows[0]).toMatchObject({ coDriverName: "Bo Ortiz", trailerUnit: "5301", equipment: "Reefer", dispatcherName: "Lee Park", available: "Available Dallas, TX · Thu 12/3 2:00 PM" });
     // At or before now: no time.
     expect(b.rows[1]).toMatchObject({ coDriverName: null, trailerUnit: null, equipment: null, dispatcherName: null, available: "Available now · Tulsa, OK" });
+  });
+});
+
+describe("buildBoard: home time and driver status (colleague point 6)", () => {
+  const home = (driver_id: string, starts_on: string, ends_on: string) => ({ id: `h-${driver_id}-${starts_on}`, driver_id, starts_on, ends_on, note: null });
+  const state = (driver_id: string, over: Record<string, unknown> = {}) => ({
+    driver_id, truck_id: null, truck_status: null, truck_in_repair: false, current_load_id: null, current_load_status: null,
+    last_delivered_at: null, home_starts_on: null, home_ends_on: null, location_label: null, located_at: null, ...over,
+  });
+
+  it("places a home bar on its days, Wednesday to Friday", () => {
+    const b = buildBoard({ drivers: [driver("1", "Ann")], loads: [], homes: [home("1", "2026-11-18", "2026-11-20")], boundaries: WEEK.boundaries, tz: TZ, now: NOW });
+    expect(b.rows[0].homeBars).toEqual([
+      { id: "h-1-2026-11-18", startsOn: "2026-11-18", endsOn: "2026-11-20", note: null, from: 2, to: 5, before: false, after: false, label: "Home time 11/18–11/20", conflict: false },
+    ]);
+  });
+
+  it("clips a period beyond the week and leaves out one outside it", () => {
+    const b = buildBoard({ drivers: [driver("1", "Ann")], loads: [], homes: [home("1", "2026-11-13", "2026-11-16"), home("1", "2026-11-24", "2026-11-25")], boundaries: WEEK.boundaries, tz: TZ, now: NOW });
+    expect(b.rows[0].homeBars).toHaveLength(1);
+    expect(b.rows[0].homeBars[0]).toMatchObject({ from: 0, to: 1, before: true, after: false });
+  });
+
+  it("marks a load on home days and the period as conflicts", () => {
+    const l = load({ driver_id: "1", trip: [at(1, 8), at(2, 14)] });
+    const b = buildBoard({ drivers: [driver("1", "Ann")], loads: [l], homes: [home("1", "2026-11-18", "2026-11-20")], boundaries: WEEK.boundaries, tz: TZ, now: NOW });
+    expect(b.rows[0].bars[0].conflict).toBe(true);
+    expect(b.rows[0].bars[0].label).toMatch(/, conflicts with home time$/);
+    expect(b.rows[0].homeBars[0].conflict).toBe(true);
+    expect(b.rows[0].homeBars[0].label).toBe("Home time 11/18–11/20, conflicts with a load");
+  });
+
+  it("a load the day before is no conflict", () => {
+    const l = load({ driver_id: "1", trip: [at(0, 8), at(1, 14)] });
+    const b = buildBoard({ drivers: [driver("1", "Ann")], loads: [l], homes: [home("1", "2026-11-18", "2026-11-20")], boundaries: WEEK.boundaries, tz: TZ, now: NOW });
+    expect(b.rows[0].bars[0].conflict).toBe(false);
+    expect(b.rows[0].homeBars[0].conflict).toBe(false);
+  });
+
+  it("reads the row's status and location from its state; home today is a status, not a refusal (the load's own days decide)", () => {
+    const b = buildBoard({
+      drivers: [driver("1", "Ann"), driver("2", "Bob")],
+      loads: [],
+      states: [state("1", { home_starts_on: "2026-11-18", home_ends_on: "2026-11-19" }), state("2", { current_load_status: "loaded", location_label: "Joliet, IL", located_at: "2026-11-18T14:48:00Z" })],
+      boundaries: WEEK.boundaries, tz: TZ, now: NOW,
+    });
+    expect(b.rows[0]).toMatchObject({ status: "home_time", statusLabel: "Home time", statusTone: "idle", location: "No location", assignBlocked: null });
+    expect(b.rows[1]).toMatchObject({ status: "loaded", statusLabel: "Loaded", statusTone: "orange", location: "Joliet, IL · 12 min", assignBlocked: null });
+  });
+
+  it("a truck in repair is Out of service and only warns (decisions 11, 481): Assign here stays, with the warning", () => {
+    const b = buildBoard({ drivers: [driver("1", "Ann"), driver("2", "Bob")], loads: [], states: [state("1", { truck_id: "t1", truck_in_repair: true }), state("2")], boundaries: WEEK.boundaries, tz: TZ, now: NOW });
+    expect(b.rows[0]).toMatchObject({ status: "out_of_service", assignBlocked: null, assignWarning: "Truck in repair" });
+    expect(b.rows[1]).toMatchObject({ assignWarning: null });
+  });
+
+  it("a driver without a state row is available with no location", () => {
+    const b = board([driver("1", "Ann")], []);
+    expect(b.rows[0]).toMatchObject({ status: "available", statusLabel: "Available", location: "No location", homeBars: [] });
   });
 });

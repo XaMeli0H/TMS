@@ -1,7 +1,7 @@
-import { statusText } from "@/components/masterdata/status-label";
+import { StatusLabel, statusText } from "@/components/masterdata/status-label";
 import { StatusCell } from "@/components/masterdata/status-menu";
 import { CUSTOMER_LIST } from "@/lib/customers/list";
-import { CUSTOMER_STATUSES, paymentTermsText } from "@/lib/customers/model";
+import { CREDIT_STATUSES, CUSTOMER_STATUSES, paymentTermsText } from "@/lib/customers/model";
 import { formatUsPhone } from "@/lib/format/us";
 import type { ColumnDef } from "@/lib/grid/types";
 import type { ListContext } from "@/lib/masterdata/list";
@@ -21,6 +21,8 @@ export function customerColumns({ canEdit }: ListContext = { today: "", tz: "" }
     { key: "email", header: "Email", width: 200, cell: (c) => c.email ?? "", csv: (c) => c.email ?? "" },
     { key: "city", header: "City", width: 130, sortable: true, phone: "secondary", phoneCell: (c) => [c.city, c.state].filter(Boolean).join(", ") || null, cell: (c) => c.city ?? "", csv: (c) => c.city ?? "" },
     { key: "state", header: "State", width: 64, cell: (c) => c.state ?? "", csv: (c) => c.state ?? "" },
+    { key: "rating", header: "Rating", width: 80, sortable: true, cell: (c) => (c.rating === null ? "" : `${c.rating} of 5`), csv: (c) => (c.rating === null ? "" : String(c.rating)) },
+    { key: "credit", header: "Credit", width: 120, sortable: true, cell: (c) => <StatusLabel value={c.credit_status} options={CREDIT_STATUSES} />, csv: (c) => statusText(c.credit_status, CREDIT_STATUSES) },
     { key: "terms", header: "Terms", width: 100, sortable: true, cell: (c) => paymentTermsText(c.payment_terms_days), csv: (c) => paymentTermsText(c.payment_terms_days) },
   ];
 }

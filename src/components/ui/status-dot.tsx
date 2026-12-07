@@ -1,6 +1,6 @@
 import { cx } from "./cx";
 
-export type StatusTone = "ok" | "warn" | "bad" | "blue" | "teal" | "idle";
+export type StatusTone = "ok" | "warn" | "bad" | "blue" | "teal" | "violet" | "orange" | "pink" | "idle";
 
 const TONES: Record<StatusTone, string> = {
   ok: "bg-d-ok",
@@ -8,6 +8,9 @@ const TONES: Record<StatusTone, string> = {
   bad: "bg-d-bad",
   blue: "bg-d-blue",
   teal: "bg-d-teal",
+  violet: "bg-d-violet",
+  orange: "bg-d-orange",
+  pink: "bg-d-pink",
   idle: "bg-d-idle",
 };
 

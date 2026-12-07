@@ -41,7 +41,18 @@ export async function searchLoadCustomers(q: string): Promise<ComboOption[]> {
   const { data, error } = await supabase.rpc("search_load_customers", { p_org: s.organization.id, p_q: query });
   if (error) failed("customer search", error);
   // Active customers first (a potential or inactive one is marked and listed after them); search_load_customers returns each one's status.
-  const rows = (data ?? []) as { id: string; name: string; mc_number: string | null; status: Customer["status"] }[];
+  // 0049: with the credit, factoring, rating, limit and open amount for the warning under the field.
+  const rows = (data ?? []) as {
+    id: string;
+    name: string;
+    mc_number: string | null;
+    status: Customer["status"];
+    credit_status: string;
+    factoring_status: string;
+    rating: number | null;
+    credit_limit_cents: number | null;
+    open_cents: number;
+  }[];
   return activeFirst(rows).slice(0, PICKER_LIMIT).map(customerOption);
 }
 

@@ -101,3 +101,20 @@ describe("the phone's day view of the planner", () => {
     expect(dayAgenda(board, 4, WEEK.boundaries)[1].bars.map((x) => x.loadId)).toEqual(["3"]);
   });
 });
+
+describe("the day view and home time (colleague point 6)", () => {
+  it("names the home period on its days; a driver at home is not free", () => {
+    const board = buildBoard({
+      drivers: [driver("1", "Angela Ruiz")],
+      loads: [],
+      homes: [{ id: "h1", driver_id: "1", starts_on: "2026-11-17", ends_on: "2026-11-18", note: null }],
+      boundaries: WEEK.boundaries,
+      tz: TZ,
+      now: NOW,
+    });
+    expect(dayAgenda(board, 0, WEEK.boundaries)[0]).toMatchObject({ home: null, free: true });
+    expect(dayAgenda(board, 1, WEEK.boundaries)[0]).toMatchObject({ home: { id: "h1", label: "Home time 11/17–11/18" }, free: false });
+    expect(dayAgenda(board, 2, WEEK.boundaries)[0].home?.id).toBe("h1");
+    expect(dayAgenda(board, 3, WEEK.boundaries)[0].home).toBeNull();
+  });
+});

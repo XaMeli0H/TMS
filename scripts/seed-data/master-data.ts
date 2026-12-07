@@ -338,6 +338,8 @@ const DEMO_CUSTOMERS: SeedCustomer[] = [
   customer("Arrive Logistics", "prospect", 10, "Gabe Torrance", "Austin", "TX", undefined, "Rate confirmations requested for Chicago to Dallas lanes."),
   customer("Werner", "inactive", 11, "Jill Amesbury", "Omaha", "NE"),
   customer("Example Freight Brokers", "do_not_use", 12, "Vance Doyle", "Hammond", "IN", undefined, "Two unpaid invoices over 90 days. Do not book."),
+  // Point 9's warning: an invented broker, credit declined and rated 1, still bookable.
+  { ...customer("Redline Freight Partners", "active", 13, "Corey Valdane", "Gary", "IN", 60), credit_status: "declined", factoring_status: "pending", rating: "1" },
 ];
 
 const place = (

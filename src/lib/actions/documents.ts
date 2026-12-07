@@ -12,8 +12,10 @@ import { documentErrorCode } from "@/lib/documents/db-errors";
 import { documentPath, isDocumentPathFor } from "@/lib/documents/paths";
 import { fileDocument, readStoredObject, removeUnfiledObject, signDocumentUpload, sweepUnfiledObjects } from "@/lib/documents/storage";
 import { judgeStoredObject, planUpload } from "@/lib/documents/upload-plan";
+import { isIsoDate } from "@/lib/grid/url-state";
 import { isIsoInstant } from "@/lib/loads/status-machine";
 import { formValues, type FormState } from "@/lib/masterdata/form";
+import { notifyAfterAction } from "@/lib/notifications/server";
 import { isUuid } from "@/lib/shell/choices";
 import { createClient } from "@/lib/supabase/server";
 import type { LoadDocumentKind, LoadDocumentReviewStatus } from "@/types/database";
@@ -59,6 +61,13 @@ const text = (form: FormData, key: string): string => {
   return typeof v === "string" ? v.trim() : "";
 };
 
+/** A permit's `expires_on` (0049): "" clears it, else a real YYYY-MM-DD; false when malformed. */
+function expiryField(form: FormData): string | null | false {
+  const v = text(form, "expires_on");
+  if (v === "") return null;
+  return isIsoDate(v) ? v : false;
+}
+
 /** A database failure as the form's error: its stable code, or save_failed (logged). */
 function dbError(error: { code?: string; message: string }, what: string): string {
   const code = documentErrorCode(error);
@@ -93,6 +102,7 @@ export async function startDocumentUpload(form: FormData): Promise<StartUploadSt
   if (!isUuid(loadId)) return { error: "invalid_input" };
   const plan = planUpload({ kind: form.get("kind"), name: form.get("name"), size: form.get("size") });
   if (!plan.ok) return { fieldErrors: { [plan.field]: plan.code } };
+  if (plan.kind === "permit" && expiryField(form) === false) return { fieldErrors: { expires_on: "invalid_date" } };
   const organizationId = s.organization.id;
 
   const supabase = await createClient();
@@ -141,9 +151,63 @@ export async function confirmDocumentUpload(form: FormData): Promise<FormState> 
     // A path a document already names (conflict) keeps its object; anything else leaves an unfiled one.
     return code === "conflict" ? { error: code } : refuse({ error: code });
   }
-  const failed = await audited(organizationId, filed.id, "create", { load_id: loadId, kind: plan.kind, source: "office" });
+  // A permit's expiry (0049) is set right after filing; a failure leaves the permit filed without a date (set it on the card).
+  const expiresOn = plan.kind === "permit" ? expiryField(form) || null : null;
+  let expiryError: string | null = null;
+  if (expiresOn) {
+    const supabase = await createClient();
+    const { error } = await supabase.rpc("load_document_set_expiry", { p_org: organizationId, p_document_id: filed.id, p_expires_on: expiresOn });
+    // The permit is filed: a readable "upload done, date not saved", never a failed upload (it would be uploaded twice).
+    if (error) {
+      dbError(error, "set expiry");
+      expiryError = "permit_expiry_not_saved";
+    }
+  }
+  const failed = await audited(organizationId, filed.id, "create", {
+    load_id: loadId,
+    kind: plan.kind,
+    source: "office",
+    ...(expiresOn && !expiryError ? { expires_on: expiresOn } : {}),
+  });
+  await notifyAfterAction(organizationId, ["papers_complete"], { type: "load", id: loadId });
   revalidate(form.get("returnTo"));
-  return failed ? { error: failed } : {};
+  const problem = expiryError ?? failed;
+  return problem ? { error: problem } : {};
+}
+
+/**
+ * Sets or clears the expiry of a live permit (fields `id`, `expires_on`:
+ * YYYY-MM-DD or empty to clear). Loads edit; the database refuses any other
+ * kind. Audited on the load ('load', 'update'), as 0049 states.
+ */
+export async function setDocumentExpiry(_prev: FormState, form: FormData): Promise<FormState> {
+  const s = await assertModule("loads", "edit");
+  if (roomChanged(s, form)) return { error: "room_changed" };
+  const values = formValues(form);
+  const id = form.get("id");
+  if (!isUuid(id)) return { error: "invalid_input", values };
+  const expiresOn = expiryField(form);
+  if (expiresOn === false) return { fieldErrors: { expires_on: "invalid_date" }, values };
+  const organizationId = s.organization.id;
+  const documentId = id.toLowerCase();
+
+  const doc = await liveDocument(organizationId, documentId);
+  if (doc === "failed") return { error: "save_failed", values };
+  if (!doc) return { error: "not_found", values };
+  if (doc.kind !== "permit") return { error: "invalid_input", values };
+
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("load_document_set_expiry", { p_org: organizationId, p_document_id: documentId, p_expires_on: expiresOn });
+  if (error) return { error: dbError(error, "set expiry"), values };
+  let failed: string | null = null;
+  try {
+    await recordAuditEvent({ organizationId, entityType: "load", entityId: doc.load_id, action: "update", payload: { document_id: documentId, permit_expires_on: expiresOn } });
+  } catch (e) {
+    console.error(`[documents] document ${documentId}: expiry set but not audited:`, e instanceof Error ? e.message : e);
+    failed = "audit_failed";
+  }
+  revalidate(form.get("returnTo"));
+  return failed ? { error: failed, values } : {};
 }
 
 /** The document a review or removal names, read in the session's room (live only). */
@@ -214,6 +278,7 @@ export async function reviewDocument(_prev: FormState, form: FormData): Promise<
     to: decision,
     note: decision === "rejected" ? note : null,
   });
+  await notifyAfterAction(organizationId, ["papers_complete"], { type: "load", id: doc.load_id });
   revalidate(form.get("returnTo"));
   return failed ? { error: failed, values } : {};
 }
