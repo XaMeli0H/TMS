@@ -12,7 +12,9 @@
 // in it. An archived seeded row is not brought back: the step says it kept it
 // archived. A missing row is created. Equipment history is written only for a
 // driver who has none at all, so a second run, or a run after people assigned
-// and released units through the screens, adds nothing to it.
+// and released units through the screens, adds nothing to it. Trailers are
+// hooked to trucks (0054), not given to drivers: a truck's hook history is
+// written only when the truck has no hook row at all, by the same rule.
 //
 // Equipment history rows are inserted directly with the service key, with
 // explicit started_at / ended_at. assign_equipment() refuses a caller without
@@ -31,6 +33,7 @@ import { readAll } from "@/lib/supabase/paged";
 import { DEMO_ROOMS, type RoomKey } from "../seed-data/foundation";
 import {
   assignmentPeriods,
+  hookPeriods,
   DEMO_MASTER_DATA,
   fleetOptionKey,
   formFields,
@@ -292,6 +295,7 @@ export async function seedMasterData(
   );
 
   created += await seedAssignments(admin, organizationId, data, { trucks, trailers, drivers }, log);
+  created += await seedHooks(admin, organizationId, data, { trucks, trailers }, log);
 
   const customers = await run(
     { table: "customers", keyColumn: "name", label: "customer", alt: { column: "mc_number", norm: mcKey } },
@@ -418,6 +422,63 @@ async function seedAssignments(
     }
     created += rows.length;
     log.created(`${rows.length} equipment history row${rows.length === 1 ? "" : "s"} of ${driverNumber}`);
+  }
+  return created;
+}
+
+/**
+ * Trailer hooks for trucks that have none. A truck with any hook row (seeded
+ * before, or hooked through the screens) is left alone; a trailer someone
+ * hooked meanwhile (unique violation) leaves that truck's history alone, with a note.
+ */
+async function seedHooks(
+  admin: SupabaseClient,
+  organizationId: string,
+  data: SeedMasterData,
+  ids: Pick<MasterDataIds, "trucks" | "trailers">,
+  log: Log,
+): Promise<number> {
+  if (data.hooks.length === 0) return 0;
+  const truckIds = [...new Set(data.hooks.map((h) => ids.trucks[h.truckUnit]).filter(Boolean))];
+  if (truckIds.length === 0) return 0;
+  // Page by page: the hook history grows with every trailer change, past the 1000-row cap of one request.
+  const hooked = new Set(
+    (
+      await readAll<{ truck_id: string }>(
+        (from, to) =>
+          admin.from("truck_trailer_hooks").select("truck_id").eq("organization_id", organizationId).in("truck_id", truckIds).order("id").range(from, to) as unknown as PromiseLike<{
+            data: { truck_id: string }[] | null;
+            error: { message: string } | null;
+          }>,
+      )
+    ).map((r) => r.truck_id),
+  );
+
+  // One clock for all hooks: offsets of 0 are this moment, never later.
+  const periods = hookPeriods(data.hooks, new Date());
+  let created = 0;
+  for (const truckUnit of [...new Set(data.hooks.map((h) => h.truckUnit))]) {
+    const truckId = ids.trucks[truckUnit];
+    if (!truckId || hooked.has(truckId)) continue;
+    const rows = periods
+      .filter((p) => p.truckUnit === truckUnit)
+      .flatMap((p) => {
+        const trailerId = ids.trailers[p.trailerUnit];
+        if (!trailerId) return [];
+        return [{ organization_id: organizationId, truck_id: truckId, trailer_id: trailerId, started_at: p.startedAt.toISOString(), ended_at: p.endedAt?.toISOString() ?? null }];
+      });
+    if (rows.length === 0) continue;
+    const res = await admin.from("truck_trailer_hooks").insert(rows).select("id");
+    if (res.error) {
+      // 23505: a trailer (or truck) someone hooked meanwhile.
+      if (res.error.code === "23505") {
+        log.note(`left the trailer hooks of truck ${truckUnit} alone: a trailer is hooked elsewhere now`);
+        continue;
+      }
+      throw new Error(`trailer hooks of truck ${truckUnit}: ${res.error.message}`);
+    }
+    created += rows.length;
+    log.created(`${rows.length} trailer hook row${rows.length === 1 ? "" : "s"} of truck ${truckUnit}`);
   }
   return created;
 }

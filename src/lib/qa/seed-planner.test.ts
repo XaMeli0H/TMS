@@ -8,7 +8,7 @@
 import { HISTORY_LOADS } from "../../../scripts/seed-data/history";
 import { DEMO_LOADS, planRoom, type SeedFleet } from "../../../scripts/seed-data/loads";
 import { LIVE_LOADS } from "../../../scripts/seed-data/live";
-import { assignmentPeriods, DEMO_MASTER_DATA, type SeedMasterData } from "../../../scripts/seed-data/master-data";
+import { assignmentPeriods, hookPeriods, DEMO_MASTER_DATA, type SeedMasterData } from "../../../scripts/seed-data/master-data";
 import { daysToNextMonday, plannerHomeTime, plannerLoads } from "../../../scripts/seed-data/planner";
 import { loadsForRoom } from "../../../scripts/seed-steps/loads";
 import { zonedTimeToUtc } from "@/lib/format/datetime";
@@ -24,16 +24,18 @@ const TZ = "America/Chicago";
 /** The fleet of a room as its master data describes it, at `now` (as seed-loads.test.ts reads it). */
 function fleetOf(data: SeedMasterData, now: Date): SeedFleet {
   const periods = assignmentPeriods(data.assignments, now);
+  const hooks = hookPeriods(data.hooks, now);
   return {
     place: (name) => {
       const p = data.places.find((x) => x.name === name);
       return p ? { lat: Number(p.lat), lng: Number(p.lng), timezone: p.timezone || timezoneForState(p.state)! } : null;
     },
     unitsHeld: (driver, from, to) => {
-      const held = (type: "truck" | "trailer") =>
-        periods.find((p) => p.driverNumber === driver && p.assetType === type && p.startedAt <= from && (p.endedAt === null || p.endedAt >= to))?.unitNumber ?? null;
-      const truck = held("truck");
-      return truck ? { truck, trailer: held("trailer") } : null;
+      const truck =
+        periods.find((p) => p.driverNumber === driver && p.assetType === "truck" && p.startedAt <= from && (p.endedAt === null || p.endedAt >= to))?.unitNumber ?? null;
+      // The trailer is the one hooked to that truck over the whole period.
+      const trailer = truck ? (hooks.find((h) => h.truckUnit === truck && h.startedAt <= from && (h.endedAt === null || h.endedAt >= to))?.trailerUnit ?? null) : null;
+      return truck ? { truck, trailer } : null;
     },
   };
 }

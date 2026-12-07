@@ -84,13 +84,14 @@ async function roomRows(admin: SupabaseClient, table: string, columns: string, o
 
 /** The room as the planner sees it, read from the database: live places, and who held which unit when. */
 async function readFleet(admin: SupabaseClient, organizationId: string) {
-  const [places, drivers, trucks, trailers, customers, history] = await Promise.all([
+  const [places, drivers, trucks, trailers, customers, history, hooks] = await Promise.all([
     roomRows(admin, "places", "id, name, lat, lng, timezone, archived_at", organizationId),
     roomRows(admin, "drivers", "id, driver_number, archived_at", organizationId),
     roomRows(admin, "trucks", "id, unit_number, archived_at", organizationId),
     roomRows(admin, "trailers", "id, unit_number, archived_at", organizationId),
     roomRows(admin, "customers", "id, name, status, archived_at", organizationId),
     roomRows(admin, "equipment_assignments", "id, driver_id, asset_type, truck_id, trailer_id, started_at, ended_at", organizationId),
+    roomRows(admin, "truck_trailer_hooks", "id, truck_id, trailer_id, started_at, ended_at", organizationId),
   ]);
   const live = (rs: Row[]) => rs.filter((r) => r.archived_at === null);
   const byKey = (rs: Row[], key: string) => Object.fromEntries(live(rs).map((r) => [r[key] as string, r.id as string]));
@@ -111,19 +112,12 @@ async function readFleet(admin: SupabaseClient, organizationId: string) {
       return p ? { lat: p.lat === null ? null : Number(p.lat), lng: p.lng === null ? null : Number(p.lng), timezone: p.timezone as string } : null;
     },
     unitsHeld: (driver, from, to) => {
-      const held = (type: "truck" | "trailer") => {
-        const h = history.find(
-          (a) =>
-            driverNumber[a.driver_id as string] === driver &&
-            a.asset_type === type &&
-            Date.parse(a.started_at as string) <= from.getTime() &&
-            (a.ended_at === null || Date.parse(a.ended_at as string) >= to.getTime()),
-        );
-        if (!h) return null;
-        return type === "truck" ? truckUnit[h.truck_id as string] : trailerUnit[h.trailer_id as string];
-      };
-      const truck = held("truck");
-      return truck ? { truck, trailer: held("trailer") } : null;
+      const covers = (a: Row) => Date.parse(a.started_at as string) <= from.getTime() && (a.ended_at === null || Date.parse(a.ended_at as string) >= to.getTime());
+      const h = history.find((a) => driverNumber[a.driver_id as string] === driver && a.asset_type === "truck" && covers(a));
+      if (!h) return null;
+      // The trailer is the one hooked to that truck over the whole period.
+      const hook = hooks.find((x) => x.truck_id === h.truck_id && covers(x));
+      return { truck: truckUnit[h.truck_id as string], trailer: hook ? trailerUnit[hook.trailer_id as string] : null };
     },
   };
   return { fleet, ids };

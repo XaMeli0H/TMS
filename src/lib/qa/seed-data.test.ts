@@ -2,7 +2,7 @@
 // same form validation as the screens, and its equipment history is one the
 // database and the screens can live with: no unit or driver holds two things
 // at once, nothing ends in the future, nobody terminated holds equipment.
-import { DEMO_MASTER_DATA, OTHER_ROOM_MASTER_DATA, addDays, assignmentPeriods, fleetOptionKey, formFields, unitFormFields, type SeedMasterData } from "../../../scripts/seed-data/master-data";
+import { DEMO_MASTER_DATA, OTHER_ROOM_MASTER_DATA, addDays, assignmentPeriods, fleetOptionKey, hookPeriods, formFields, unitFormFields, type SeedMasterData } from "../../../scripts/seed-data/master-data";
 import { parseCustomerForm } from "@/lib/customers/form";
 import { parseDriverForm } from "@/lib/drivers/form";
 import { expiryTone } from "@/lib/masterdata/expiry";
@@ -142,24 +142,106 @@ describe("demo master data", () => {
       expect(r.endedAt?.getTime()).toBe(now.getTime());
     });
 
-    it("demo room: D-101 to D-109 hold trucks 1031 to 1039 and trailers 27721 to 27729, D-120 the co seat of 1031, plus four closed rows", () => {
+    it("demo room: D-101 to D-109 hold trucks 1031 to 1039, D-120 the co seat of 1031, plus two closed rows; no driver holds a trailer", () => {
+      for (const [room, data] of ROOMS) expect(data.assignments.filter((a) => a.assetType === "trailer"), `${room} room`).toEqual([]);
       const open = assignmentPeriods(d.assignments, now).filter((r) => r.endedAt === null);
-      const held = (type: "truck" | "trailer") =>
-        open
-          .filter((r) => r.assetType === type && r.seat !== "co")
-          .map((r) => `${r.driverNumber}:${r.unitNumber}`)
-          .sort();
-      expect(held("truck")).toEqual(Array.from({ length: 9 }, (_, i) => `D-10${i + 1}:${1031 + i}`));
-      expect(held("trailer")).toEqual(Array.from({ length: 9 }, (_, i) => `D-10${i + 1}:${27721 + i}`));
+      const held = open
+        .filter((r) => r.assetType === "truck" && r.seat !== "co")
+        .map((r) => `${r.driverNumber}:${r.unitNumber}`)
+        .sort();
+      expect(held).toEqual(Array.from({ length: 9 }, (_, i) => `D-10${i + 1}:${1031 + i}`));
       expect(open.filter((r) => r.seat === "co").map((r) => `${r.driverNumber}:${r.unitNumber}`)).toEqual(["D-120:1031"]);
       // A co seat sits next to another driver's primary seat that was open when it began.
       for (const c of open.filter((r) => r.seat === "co")) {
         const p = open.find((r) => r.assetType === "truck" && r.unitNumber === c.unitNumber && r.seat !== "co");
         expect(p && p.driverNumber !== c.driverNumber && p.startedAt <= c.startedAt, `${c.driverNumber} co seat of ${c.unitNumber}`).toBe(true);
       }
-      expect(d.assignments.filter((a) => a.endedDaysAgo !== null)).toHaveLength(4);
+      expect(d.assignments.filter((a) => a.endedDaysAgo !== null)).toHaveLength(2);
       // Truck 1040 is free: the end-to-end checks give it to a pre-hire driver.
       expect(open.some((r) => r.unitNumber === "1040")).toBe(false);
+    });
+  });
+
+  describe("trailer hooks", () => {
+    const now = new Date("2026-11-14T15:30:00Z");
+    const hooks = hookPeriods(d.hooks, now);
+    const open = hooks.filter((h) => h.endedAt === null);
+
+    it("demo room: trucks 1031 to 1039 pull trailers 27721 to 27729, the other room has none", () => {
+      expect(open.map((h) => `${h.truckUnit}:${h.trailerUnit}`).sort()).toEqual(Array.from({ length: 9 }, (_, i) => `${1031 + i}:${27721 + i}`));
+      expect(OTHER_ROOM_MASTER_DATA.hooks).toEqual([]);
+    });
+
+    it("no truck and no trailer has two open hooks", () => {
+      expect(new Set(open.map((h) => h.truckUnit)).size).toBe(open.length);
+      expect(new Set(open.map((h) => h.trailerUnit)).size).toBe(open.length);
+    });
+
+    it("every hook names units of the room, and closed hooks end after they start and not later than now", () => {
+      const trucks = new Set(d.trucks.map((t) => t.unit_number));
+      const trailers = new Set(d.trailers.map((t) => t.unit_number));
+      for (const h of hooks) {
+        expect(trucks.has(h.truckUnit), `truck ${h.truckUnit}`).toBe(true);
+        expect(trailers.has(h.trailerUnit), `trailer ${h.trailerUnit}`).toBe(true);
+        expect(h.startedAt.getTime()).toBeLessThanOrEqual(now.getTime());
+        if (h.endedAt) {
+          expect(h.endedAt.getTime(), `${h.truckUnit}/${h.trailerUnit}`).toBeGreaterThan(h.startedAt.getTime());
+          expect(h.endedAt.getTime(), `${h.truckUnit}/${h.trailerUnit} ends in the future`).toBeLessThanOrEqual(now.getTime());
+        }
+      }
+    });
+
+    // Half-open periods [start, end), an open hook runs on forever. The database guards only open hooks
+    // (one per truck, one per trailer), so closed history that overlaps would be saved as it is, and a load
+    // on such a day could get a different trailer in the database than in these tests.
+    const hookClashes = (hs: ReturnType<typeof hookPeriods>): string[] => {
+      const out: string[] = [];
+      const overlap = (a: (typeof hs)[number], b: (typeof hs)[number]) =>
+        a.startedAt.getTime() < (b.endedAt?.getTime() ?? Infinity) && b.startedAt.getTime() < (a.endedAt?.getTime() ?? Infinity);
+      for (let i = 0; i < hs.length; i++) {
+        for (let j = i + 1; j < hs.length; j++) {
+          const [a, b] = [hs[i], hs[j]];
+          if ((a.truckUnit === b.truckUnit || a.trailerUnit === b.trailerUnit) && overlap(a, b)) out.push(`${a.truckUnit}/${a.trailerUnit} × ${b.truckUnit}/${b.trailerUnit}`);
+        }
+      }
+      return out;
+    };
+
+    it("no truck and no trailer is in two hooks at once, closed history included", () => {
+      expect(hookClashes(hooks)).toEqual([]);
+    });
+
+    it("the overlap check catches closed history that runs into the next hook, on either side", () => {
+      const at = (truckUnit: string, trailerUnit: string, startedDaysAgo: number, endedDaysAgo: number | null) => ({ truckUnit, trailerUnit, startedDaysAgo, endedDaysAgo });
+      // 1033 pulls 27731 until 29 days ago, but 27723 from 30 days ago: one day with two trailers.
+      expect(hookClashes(hookPeriods([at("1033", "27731", 300, 29), at("1033", "27723", 30, null)], now))).toEqual(["1033/27731 × 1033/27723"]);
+      // One trailer on two trucks for a day.
+      expect(hookClashes(hookPeriods([at("1040", "27730", 400, 39), at("1041", "27730", 40, 10)], now))).toEqual(["1040/27730 × 1041/27730"]);
+      // Back to back is fine: the old hook ends the moment the new one starts.
+      expect(hookClashes(hookPeriods([at("1033", "27731", 300, 30), at("1033", "27723", 30, null)], now))).toEqual([]);
+    });
+
+    it("an open hook sits on a truck its driver holds, and starts after that truck period starts", () => {
+      const trucks = assignmentPeriods(d.assignments, now).filter((r) => r.assetType === "truck" && r.endedAt === null && r.seat !== "co");
+      for (const h of open) {
+        const driver = `D-10${Number(h.trailerUnit) - 27721 + 1}`;
+        const t = trucks.find((r) => r.unitNumber === h.truckUnit);
+        expect(t?.driverNumber, `truck ${h.truckUnit}`).toBe(driver);
+        expect(t!.startedAt.getTime()).toBeLessThan(h.startedAt.getTime());
+      }
+    });
+
+    it("leaves active truck 1040 without a trailer and four active trailers free, for hooking on the screens", () => {
+      // Pinned, not counted: 1040 is the truck e2e/master-data.spec.ts gives to D-110, and the free
+      // trailers are named by the e2e specs (27730 live, 27735 safety and phone).
+      const active = (xs: readonly { unit_number: string; status?: string }[]) => xs.filter((x) => x.status === "active").map((x) => x.unit_number);
+      expect(active(d.trucks).filter((u) => !open.some((h) => h.truckUnit === u))).toEqual(["1040"]);
+      expect(active(d.trailers).filter((u) => !open.some((h) => h.trailerUnit === u))).toEqual(["27730", "27731", "27735", "27736"]);
+    });
+
+    it("an offset of 0 days means now, not later", () => {
+      const [r] = hookPeriods([{ truckUnit: "1", trailerUnit: "2", startedDaysAgo: 3, endedDaysAgo: 0 }], now);
+      expect(r.endedAt?.getTime()).toBe(now.getTime());
     });
   });
 

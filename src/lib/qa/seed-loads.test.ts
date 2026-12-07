@@ -6,7 +6,7 @@
 // counts the end-to-end checks rely on hold.
 import { DEMO_ACCOUNTS } from "../../../scripts/seed-data/foundation";
 import { DEMO_LOADS, OTHER_ROOM_LOADS, planRoom, plannedMachine, type PlannedLoad, type SeedFleet, type SeedLoad } from "../../../scripts/seed-data/loads";
-import { addDays, assignmentPeriods, DEMO_MASTER_DATA, OTHER_ROOM_MASTER_DATA, type SeedMasterData } from "../../../scripts/seed-data/master-data";
+import { addDays, assignmentPeriods, hookPeriods, DEMO_MASTER_DATA, OTHER_ROOM_MASTER_DATA, type SeedMasterData } from "../../../scripts/seed-data/master-data";
 import { todayIn, zonedTimeToUtc } from "@/lib/format/datetime";
 import { ACTIVE_STATUSES } from "@/lib/loads/model";
 import { latestStamp, nextStep, stepTimeProblem } from "@/lib/loads/status-machine";
@@ -19,16 +19,18 @@ const DAY = 86_400_000;
 /** The fleet of a room as its master data describes it, at `now`. */
 function fleetOf(data: SeedMasterData, now: Date): SeedFleet {
   const periods = assignmentPeriods(data.assignments, now);
+  const hooks = hookPeriods(data.hooks, now);
   return {
     place: (name) => {
       const p = data.places.find((x) => x.name === name);
       return p ? { lat: Number(p.lat), lng: Number(p.lng), timezone: p.timezone || timezoneForState(p.state)! } : null;
     },
     unitsHeld: (driver, from, to) => {
-      const held = (type: "truck" | "trailer") =>
-        periods.find((p) => p.driverNumber === driver && p.assetType === type && p.startedAt <= from && (p.endedAt === null || p.endedAt >= to))?.unitNumber ?? null;
-      const truck = held("truck");
-      return truck ? { truck, trailer: held("trailer") } : null;
+      const truck =
+        periods.find((p) => p.driverNumber === driver && p.assetType === "truck" && p.startedAt <= from && (p.endedAt === null || p.endedAt >= to))?.unitNumber ?? null;
+      // The trailer is the one hooked to that truck over the whole period.
+      const trailer = truck ? (hooks.find((h) => h.truckUnit === truck && h.startedAt <= from && (h.endedAt === null || h.endedAt >= to))?.trailerUnit ?? null) : null;
+      return truck ? { truck, trailer } : null;
     },
   };
 }
@@ -190,6 +192,13 @@ describe.each(MOMENTS)("demo and other room plans on $today at $now", (moment) =
 
   it("numbers charges 1..n in the order they are listed", () => {
     for (const [, plans] of rooms) for (const p of plans) expect(p.charges.map((c) => c.sequence)).toEqual(p.charges.map((_, i) => i + 1));
+  });
+
+  it("gives a delivered load the trailer its truck pulled then: E1129044, D-112 on 1040 with 27730", () => {
+    for (const m of MOMENTS) {
+      const p = planDemo(m).find((x) => x.ref === "E1129044")!;
+      expect([p.status, p.driver, p.truck, p.trailer], `${m.today} ${m.now.toISOString()}`).toEqual(["delivered", "D-112", "1040", "27730"]);
+    }
   });
 
   it("gives each active driver one active load and their own truck and trailer; nobody terminated on the road", () => {

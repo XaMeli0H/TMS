@@ -49,7 +49,7 @@ export interface SeedLoad {
   /** A customer of the room's master data, by name. */
   customer: string;
   type: LoadType;
-  /** A driver number; null for a load without crew. Truck and trailer are the units the driver held at the time. */
+  /** A driver number; null for a load without crew. The truck is the one the driver held at the time; the trailer is the one hooked to that truck then. */
   driver: string | null;
   /** The team's second driver (dispatchers, 2026-11-30): a driver number, never the driver. */
   coDriver?: string;
@@ -244,7 +244,7 @@ export const SALES_REP_BY_CUSTOMER: Readonly<Record<string, string>> = {
 export interface SeedFleet {
   /** A place by name: coordinates and zone. */
   place(name: string): { lat: number | null; lng: number | null; timezone: string } | null;
-  /** The truck and trailer (unit numbers) `driver` held over the whole period, or null when no truck. */
+  /** The truck `driver` held over the whole period and the trailer hooked to that truck over it (unit numbers), or null when no truck. */
   unitsHeld(driver: string, from: Date, to: Date): { truck: string; trailer: string | null } | null;
 }
 

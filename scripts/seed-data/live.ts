@@ -118,6 +118,8 @@ export const LIVE_FLEET: SeedMasterData = {
     { driverNumber: "D-114", assetType: "truck", unitNumber: "1046", startedDaysAgo: 45, endedDaysAgo: null },
     { driverNumber: "D-115", assetType: "truck", unitNumber: "1047", startedDaysAgo: 30, endedDaysAgo: null },
   ],
+  // The live fleet has no trailers of its own: nothing to hook.
+  hooks: [],
   customers: [],
   places: [NASHVILLE],
 };

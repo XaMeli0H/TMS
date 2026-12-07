@@ -12,7 +12,7 @@ import { EXPENSES_BY_ROOM } from "../../../scripts/seed-data/expenses";
 import { DEMO_HISTORY_RUNS, DEMO_WINDOWS, HISTORY_FIRST_DAY, HISTORY_LOADS, HISTORY_WEEKS } from "../../../scripts/seed-data/history";
 import { LIVE_LOADS } from "../../../scripts/seed-data/live";
 import { DEMO_LOADS, OTHER_ROOM_LOADS, planRoom, type PlannedLoad, type SeedFleet } from "../../../scripts/seed-data/loads";
-import { addDays, assignmentPeriods, DEMO_MASTER_DATA, OTHER_ROOM_MASTER_DATA, type SeedMasterData } from "../../../scripts/seed-data/master-data";
+import { addDays, assignmentPeriods, hookPeriods, DEMO_MASTER_DATA, OTHER_ROOM_MASTER_DATA, type SeedMasterData } from "../../../scripts/seed-data/master-data";
 import { plannerLoads } from "../../../scripts/seed-data/planner";
 import { loadsForRoom, LOADS_BY_ROOM } from "../../../scripts/seed-steps/loads";
 import { todayIn, zonedTimeToUtc } from "@/lib/format/datetime";
@@ -27,16 +27,18 @@ const DAY = 86_400_000;
 /** The fleet of a room as its master data describes it, at `now` (as seed-loads.test.ts reads it). */
 function fleetOf(data: SeedMasterData, now: Date): SeedFleet {
   const periods = assignmentPeriods(data.assignments, now);
+  const hooks = hookPeriods(data.hooks, now);
   return {
     place: (name) => {
       const p = data.places.find((x) => x.name === name);
       return p ? { lat: Number(p.lat), lng: Number(p.lng), timezone: p.timezone || timezoneForState(p.state)! } : null;
     },
     unitsHeld: (driver, from, to) => {
-      const held = (type: "truck" | "trailer") =>
-        periods.find((p) => p.driverNumber === driver && p.assetType === type && p.startedAt <= from && (p.endedAt === null || p.endedAt >= to))?.unitNumber ?? null;
-      const truck = held("truck");
-      return truck ? { truck, trailer: held("trailer") } : null;
+      const truck =
+        periods.find((p) => p.driverNumber === driver && p.assetType === "truck" && p.startedAt <= from && (p.endedAt === null || p.endedAt >= to))?.unitNumber ?? null;
+      // The trailer is the one hooked to that truck over the whole period.
+      const trailer = truck ? (hooks.find((h) => h.truckUnit === truck && h.startedAt <= from && (h.endedAt === null || h.endedAt >= to))?.trailerUnit ?? null) : null;
+      return truck ? { truck, trailer } : null;
     },
   };
 }
@@ -165,6 +167,20 @@ describe.each(MOMENTS)("the demo history planned on $today at $now", ({ today, n
       if (off !== undefined) expect(a.to, `${a.ref} after ${a.driver} left`).toBeLessThan(Date.parse(zonedTimeToUtc(`${addDays(today, off)}T00:00`, TZ)!));
     }
     for (const p of mine) expect(p.truck, p.ref).toBe(DEMO_HISTORY_RUNS.find((r) => r.driver === p.driver && r.pickupDay === history.find((l) => l.ref === p.ref)!.stops[0].day)!.truck);
+  });
+
+  it("pulls the trailer hooked to the truck over the whole trip: 1033 had 27731 until 31 days ago, then 27723; 1041 had none", () => {
+    // The trip as the planner reads the units: from the first step after booking to the delivery.
+    const from = (p: (typeof demo)[number]) => Date.parse(p.events[1].occurredAt);
+    const to = (p: (typeof demo)[number]) => Date.parse(p.deliveredAt ?? p.events.at(-1)!.occurredAt);
+    const done = demo.filter((p) => p.status === "delivered");
+    const before = done.filter((p) => p.truck === "1033" && to(p) <= nowMs - 31 * DAY);
+    const after = done.filter((p) => p.truck === "1033" && from(p) >= nowMs - 30 * DAY);
+    const on1041 = done.filter((p) => p.truck === "1041");
+    expect([before.length > 0, after.length > 0, on1041.length > 0], "each case has loads").toEqual([true, true, true]);
+    for (const p of before) expect(p.trailer, p.ref).toBe("27731");
+    for (const p of after) expect(p.trailer, p.ref).toBe("27723");
+    for (const p of on1041) expect(p.trailer, p.ref).toBeNull();
   });
 
   it("books the other room's first load on the demo room's first booking day (equal first load numbers)", () => {

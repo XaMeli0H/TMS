@@ -65,6 +65,14 @@ export type SeedAssignment = {
   readonly seat?: "primary" | "co";
 };
 
+/** A trailer hooked to a truck from `startedDaysAgo` to `endedDaysAgo` (null: still hooked). 0 days ago is the seed's now. */
+export type SeedHook = {
+  readonly truckUnit: string;
+  readonly trailerUnit: string;
+  readonly startedDaysAgo: number;
+  readonly endedDaysAgo: number | null;
+};
+
 export type SeedMasterData = {
   /** Written before the units that name them. */
   readonly fleetOptions?: readonly SeedFleetOption[];
@@ -73,6 +81,8 @@ export type SeedMasterData = {
   readonly teams: readonly SeedTeam[];
   readonly drivers: readonly SeedDriver[];
   readonly assignments: readonly SeedAssignment[];
+  /** Which trailer is hooked to which truck (trailers belong to trucks, not to drivers). */
+  readonly hooks: readonly SeedHook[];
   readonly customers: readonly SeedCustomer[];
   readonly places: readonly SeedPlace[];
 };
@@ -133,6 +143,15 @@ export function assignmentPeriods(assignments: readonly SeedAssignment[], now: D
     ...a,
     startedAt: new Date(now.getTime() - a.startedDaysAgo * DAY_MS),
     endedAt: a.endedDaysAgo === null ? null : new Date(now.getTime() - a.endedDaysAgo * DAY_MS),
+  }));
+}
+
+/** The moments of each hook, counted back from `now` (offset 0 is `now` itself, never later). */
+export function hookPeriods(hooks: readonly SeedHook[], now: Date): (SeedHook & { startedAt: Date; endedAt: Date | null })[] {
+  return hooks.map((h) => ({
+    ...h,
+    startedAt: new Date(now.getTime() - h.startedDaysAgo * DAY_MS),
+    endedAt: h.endedDaysAgo === null ? null : new Date(now.getTime() - h.endedDaysAgo * DAY_MS),
   }));
 }
 
@@ -293,18 +312,21 @@ const DEMO_DRIVERS: SeedDriver[] = [
 ];
 
 const DEMO_ASSIGNMENTS: SeedAssignment[] = [
-  // Who holds what today: D-101..D-109 hold trucks 1031..1039 and trailers 27721..27729.
-  ...Array.from({ length: 9 }, (_, i): SeedAssignment[] => [
-    { driverNumber: `D-${101 + i}`, assetType: "truck", unitNumber: String(1031 + i), startedDaysAgo: 40 + 17 * i, endedDaysAgo: null },
-    { driverNumber: `D-${101 + i}`, assetType: "trailer", unitNumber: String(27721 + i), startedDaysAgo: 12 + 9 * i, endedDaysAgo: null },
-  ]).flat(),
-  // History: D-101 drove 1041 before it broke down; D-103 pulled 27731; D-112 held 1040 and 27730 until he left.
+  // Who holds what today: D-101..D-109 hold trucks 1031..1039. Drivers hold trucks only; trailers are hooked to trucks (DEMO_HOOKS).
+  ...Array.from({ length: 9 }, (_, i): SeedAssignment => ({ driverNumber: `D-${101 + i}`, assetType: "truck", unitNumber: String(1031 + i), startedDaysAgo: 40 + 17 * i, endedDaysAgo: null })),
+  // History: D-101 drove 1041 before it broke down; D-112 held 1040 until he left.
   { driverNumber: "D-101", assetType: "truck", unitNumber: "1041", startedDaysAgo: 700, endedDaysAgo: 41 },
-  { driverNumber: "D-103", assetType: "trailer", unitNumber: "27731", startedDaysAgo: 300, endedDaysAgo: 31 },
   { driverNumber: "D-112", assetType: "truck", unitNumber: "1040", startedDaysAgo: 400, endedDaysAgo: 40 },
-  { driverNumber: "D-112", assetType: "trailer", unitNumber: "27730", startedDaysAgo: 400, endedDaysAgo: 40 },
   // Dispatchers (2026-11-30): D-120 rides in the co seat of D-101's truck 1031.
   { driverNumber: "D-120", assetType: "truck", unitNumber: "1031", startedDaysAgo: 30, endedDaysAgo: null, seat: "co" },
+];
+
+const DEMO_HOOKS: SeedHook[] = [
+  // Today: trucks 1031..1039 pull trailers 27721..27729, each hooked after its driver took the truck, so loads keep the same trailers.
+  ...Array.from({ length: 9 }, (_, i): SeedHook => ({ truckUnit: String(1031 + i), trailerUnit: String(27721 + i), startedDaysAgo: 12 + 9 * i, endedDaysAgo: null })),
+  // History: truck 1033 pulled 27731 until 31 days ago; truck 1040 pulled 27730 until 40 days ago. Both trailers are free now.
+  { truckUnit: "1033", trailerUnit: "27731", startedDaysAgo: 300, endedDaysAgo: 31 },
+  { truckUnit: "1040", trailerUnit: "27730", startedDaysAgo: 400, endedDaysAgo: 40 },
 ];
 
 const customer = (name: string, status: string, n: number, contact: string, city: string, state: string, terms?: number, notes?: string): SeedCustomer => {
@@ -418,6 +440,7 @@ export const DEMO_MASTER_DATA: SeedMasterData = {
   teams: DEMO_TEAMS,
   drivers: DEMO_DRIVERS,
   assignments: DEMO_ASSIGNMENTS,
+  hooks: DEMO_HOOKS,
   customers: DEMO_CUSTOMERS,
   places: DEMO_PLACES,
 };
@@ -457,6 +480,7 @@ export const OTHER_ROOM_MASTER_DATA: SeedMasterData = {
     },
   ],
   assignments: [{ driverNumber: "D-101", assetType: "truck", unitNumber: "1041", startedDaysAgo: 90, endedDaysAgo: null }],
+  hooks: [],
   // One customer and two places for the other room's three loads (Phase 2), all invented.
   customers: [{ ...customer("Kestrel Lane Brokerage", "active", 40, "Ivy Marchetti", "Peoria", "IL"), email: "loads@kestrellane.test", billing_email: "ap@kestrellane.test" }],
   places: [

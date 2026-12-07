@@ -21,7 +21,7 @@ The second step (`scripts/seed-steps/master-data.ts`, data in `scripts/seed-data
 | Trailers `27721`–`27736` | 14 dry vans (53 ft), 1 reefer, 1 flatbed; 13 active, 1 needs repair, 1 inactive, 1 for sale |
 | Teams | Team North (manager: the dispatcher), Team South (manager: the owner) |
 | Drivers `D-101`–`D-112` | 9 active, `D-110` pre-hire, `D-111` suspended (CDL expired), `D-112` terminated; `D-104`'s medical card due within 30 days |
-| Equipment | `D-101`–`D-109` hold trucks `1031`–`1039` and trailers `27721`–`27729`; 4 earlier periods; truck `1040` is free |
+| Equipment | `D-101`–`D-109` hold trucks `1031`–`1039`; 2 earlier periods; truck `1040` is free. Drivers hold trucks only: trucks `1031`–`1039` pull trailers `27721`–`27729` (hooks); `1040` and the other trucks have none; `27730` and `27731` are free with hook history |
 | Customers | 12: 9 active, 1 potential, 1 inactive, 1 do not use (MC and DOT numbers are made up; the do-not-use one is "Example Freight Brokers") |
 | Places | 25 facilities across the US with coordinates and invented street addresses; El Paso is Mountain time; one banned |
 
@@ -36,7 +36,7 @@ The third step (`scripts/seed-steps/loads.ts`, data and plan in `scripts/seed-da
 | Demo Carrier | Content |
 | --- | --- |
 | Booked (8) | No crew yet, pickups over the next 1–5 days |
-| On the road (7) | One each for `D-101`–`D-107` with their own truck and trailer: assigned, en route to shipper, at shipper, loaded, two en route to receiver (one with five stops, past its second pickup), at receiver. `D-108` and `D-109` are free |
+| On the road (7) | One each for `D-101`–`D-107` with their own truck and the trailer hooked to it: assigned, en route to shipper, at shipper, loaded, two en route to receiver (one with five stops, past its second pickup), at receiver. `D-108` and `D-109` are free |
 | Delivered (12) | Billing not ready 4, missing paperwork 2, ready to bill 2, billed 2, paid 2; one hauled by `D-112` before he left; one with detention |
 | Cancelled (3) | Each with its reason in the history |
 
