@@ -65,6 +65,7 @@ function HeaderCell({ c, width, onResize, onResizeEnd }: { c: LayoutColumn; widt
   // The keyboard's width waiting to be saved (the arrows save once, after the presses stop).
   const keyed = useRef<{ th: HTMLElement; px: number } | null>(null);
   const keyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [waiting, setWaiting] = useState(false);
   const latest = useRef({ c, onResizeEnd });
   useEffect(() => {
     latest.current = { c, onResizeEnd };
@@ -72,6 +73,7 @@ function HeaderCell({ c, width, onResize, onResizeEnd }: { c: LayoutColumn; widt
   const flushKeyed = () => {
     if (keyTimer.current !== null) clearTimeout(keyTimer.current);
     keyTimer.current = null;
+    setWaiting(false);
     const k = keyed.current;
     keyed.current = null;
     if (k) latest.current.onResizeEnd(latest.current.c, k.th, k.px, setNow);
@@ -81,6 +83,21 @@ function HeaderCell({ c, width, onResize, onResizeEnd }: { c: LayoutColumn; widt
     flushRef.current = flushKeyed;
   });
   useEffect(() => () => flushRef.current(), []);
+  // A reload, a closed tab or a typed address unloads the page without unmounting the header or blurring the handle,
+  // so a waiting width is also sent when the page goes. Best effort only: the save is a server action fetch that the
+  // browser may cut off while the page unloads, and a save queued behind another server action never leaves at all.
+  // beforeunload comes while the old page still runs; pagehide is the last chance where beforeunload never comes.
+  // Listened to only while a width waits: a beforeunload listener can keep the page out of the back-forward cache.
+  useEffect(() => {
+    if (!waiting) return;
+    const leave = () => flushRef.current();
+    window.addEventListener("beforeunload", leave);
+    window.addEventListener("pagehide", leave);
+    return () => {
+      window.removeEventListener("beforeunload", leave);
+      window.removeEventListener("pagehide", leave);
+    };
+  }, [waiting]);
   const sorted = c.sorted;
   const right = c.align === "right";
 
@@ -108,6 +125,7 @@ function HeaderCell({ c, width, onResize, onResizeEnd }: { c: LayoutColumn; widt
     const next = onResize(c, th.current as HTMLElement, width(c, th.current) + (e.key === "ArrowRight" ? STEP : -STEP));
     setNow(next);
     keyed.current = { th: th.current as HTMLElement, px: next };
+    setWaiting(true);
     if (keyTimer.current !== null) clearTimeout(keyTimer.current);
     keyTimer.current = setTimeout(flushKeyed, KEY_SAVE_DELAY);
   };

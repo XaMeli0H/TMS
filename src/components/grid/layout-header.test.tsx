@@ -181,5 +181,23 @@ describe("LayoutHeader", () => {
       });
       expect(saveTablePrefs).toHaveBeenCalledTimes(1);
     });
+
+    // A reload, a closed tab or a typed address unloads the page without unmounting the header or blurring the
+    // handle: before the fix the waiting width died with its timer (the e2e reload 0.15 s after the last press).
+    it.each(["beforeunload", "pagehide"])("saves a pending width at once when the page goes away (%s), and only once", async (type) => {
+      mount();
+      fireEvent.keyDown(screen.getByRole("separator", { name: "Resize Status" }), { key: "ArrowRight" });
+      expect(saveTablePrefs).not.toHaveBeenCalled();
+      await act(async () => {
+        window.dispatchEvent(new Event(type));
+      });
+      expect(saveTablePrefs).toHaveBeenCalledTimes(1);
+      expect(saveTablePrefs).toHaveBeenCalledWith("fleet", { order: ["truck", "status", "hid", "driver"], hidden: ["hid"], widths: { status: 136 } });
+      await act(async () => {
+        window.dispatchEvent(new Event("pagehide"));
+        vi.advanceTimersByTime(1000);
+      });
+      expect(saveTablePrefs).toHaveBeenCalledTimes(1);
+    });
   });
 });
