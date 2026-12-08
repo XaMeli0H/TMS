@@ -477,3 +477,62 @@ export function usDate(iso: string): string {
   const [y, m, d] = iso.split("-");
   return `${m}/${d}/${y}`;
 }
+
+/**
+ * Chooses the option of a unit picker (trucks, trailers, drivers) whose text is
+ * `label` or starts with "<label> · " (the pickers append status notes and
+ * where the unit is: "27721 · on 1031", "Brian Kowalski · pre-hire").
+ */
+export async function pickUnit(select: Locator, label: string): Promise<void> {
+  const value = await select.locator("option").evaluateAll((os, l) => (os as HTMLOptionElement[]).find((o) => o.text === l || o.text.startsWith(`${l} · `))?.value ?? null, label);
+  expect(value, `${label} is offered`).not.toBeNull();
+  await select.selectOption(value!);
+}
+
+/** Opens the truck's or trailer's card (found by its unit number on the All tab) and returns the panel. */
+export async function openUnitCard(page: Page, kind: "truck" | "trailer", unit: string): Promise<Locator> {
+  await page.goto(`${kind === "truck" ? "/trucks" : "/trailers"}?tab=all&q=${encodeURIComponent(unit)}`);
+  const row = page.locator("tr[data-row]").filter({ hasText: unit });
+  await expect(row).toHaveCount(1);
+  await row.getByRole("link").first().click();
+  const panel = page.getByRole("complementary", { name: `${kind === "truck" ? "Truck" : "Trailer"} ${unit}` });
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
+/**
+ * In the open truck card: Hook trailer (or Change trailer), choose `trailerUnit`,
+ * tick "Take it from truck …" when asked to and offered, and Hook. Returns the
+ * dialog's alert text when the server refused, else null (the dialog closed).
+ */
+export async function hookTrailerOnTruckCard(page: Page, panel: Locator, truckUnit: string, trailerUnit: string, opts: { takeOver: boolean }): Promise<string | null> {
+  await panel.getByRole("link", { name: /^(Hook trailer|Change trailer)$/ }).click();
+  const dialog = page.getByRole("dialog", { name: `Hook trailer to ${truckUnit}` });
+  await expect(dialog).toBeVisible();
+  await pickUnit(dialog.getByLabel("Trailer", { exact: true }), trailerUnit);
+  const box = dialog.getByRole("checkbox", { name: /^Take it from truck / });
+  if (opts.takeOver && (await box.count()) > 0) await box.check();
+  await dialog.getByRole("button", { name: "Hook", exact: true }).click();
+  const refusal = dialog.getByRole("alert");
+  await expect(async () => {
+    expect((await dialog.count()) === 0 || (await refusal.count()) > 0).toBe(true);
+  }).toPass();
+  return (await dialog.count()) === 0 ? null : (await refusal.innerText()).trim();
+}
+
+/** Makes sure truck `truckUnit` pulls trailer `trailerUnit` (a take-over from another truck, a change from another trailer), through the truck's card. */
+export async function ensureHooked(page: Page, truckUnit: string, trailerUnit: string): Promise<void> {
+  const panel = await openUnitCard(page, "truck", truckUnit);
+  if ((await panel.getByRole("button", { name: `Unhook trailer ${trailerUnit}` }).count()) > 0) return;
+  expect(await hookTrailerOnTruckCard(page, panel, truckUnit, trailerUnit, { takeOver: true })).toBeNull();
+  await expect(panel.getByRole("button", { name: `Unhook trailer ${trailerUnit}` })).toBeVisible();
+}
+
+/** Makes sure truck `truckUnit` pulls no trailer, through the truck's card. */
+export async function ensureUnhooked(page: Page, truckUnit: string): Promise<void> {
+  const panel = await openUnitCard(page, "truck", truckUnit);
+  const unhook = panel.getByRole("button", { name: /^Unhook trailer / });
+  if ((await unhook.count()) === 0) return;
+  await unhook.click();
+  await expect(panel.getByText("No trailer hooked")).toBeVisible();
+}

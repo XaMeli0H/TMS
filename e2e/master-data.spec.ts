@@ -19,7 +19,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { DEMO_MASTER_DATA, OTHER_ROOM_MASTER_DATA } from "../scripts/seed-data/master-data";
 import { todayIn } from "../src/lib/format/datetime";
-import { alertWith, enterRoomAsPlatformAdmin, expectAccessibleBasics, expectRefused, HOMES, parseCsv, PROFILE, sidebarGroups, signIn, unique, USERS, watchPage } from "./helpers";
+import { alertWith, enterRoomAsPlatformAdmin, ensureHooked, expectAccessibleBasics, expectRefused, HOMES, parseCsv, pickUnit, PROFILE, sidebarGroups, signIn, unique, USERS, watchPage } from "./helpers";
 
 const TZ = "America/Chicago"; // Demo Carrier's zone (scripts/seed-data/foundation.ts)
 const SEEDED_TRUCKS = DEMO_MASTER_DATA.trucks.map((t) => t.unit_number);
@@ -80,18 +80,17 @@ async function driverCell(page: Page, number: string, column: "Truck" | "Trailer
 }
 
 /**
- * In the driver's open panel: Assign (or Change) `type`, choose `unit`, tick
+ * In the driver's open panel: Assign (or Change) the truck, choose `unit`, tick
  * "Take it from …" when asked to, and Assign. Returns the dialog's alert text
- * when the server refused, else null (the dialog closed).
+ * when the server refused, else null (the dialog closed). A driver's trailer is
+ * not assigned any more: it is the one hooked to the driver's truck (hooks are
+ * set on the truck card, see ensureHooked in helpers.ts and trailer-hooks.spec.ts).
  */
-async function assignUnit(page: Page, panel: Locator, type: "truck" | "trailer", unit: string, opts: { takeOver: boolean }): Promise<string | null> {
-  await panel.getByRole("link", { name: new RegExp(`^(Assign|Change) ${type}$`) }).click();
-  const dialog = page.getByRole("dialog", { name: new RegExp(`^Assign ${type} to `) });
+async function assignTruck(page: Page, panel: Locator, unit: string, opts: { takeOver: boolean }): Promise<string | null> {
+  await panel.getByRole("link", { name: /^(Assign|Change) truck$/ }).click();
+  const dialog = page.getByRole("dialog", { name: /^Assign truck to / });
   await expect(dialog).toBeVisible();
-  const select = dialog.getByLabel(type === "truck" ? "Truck" : "Trailer");
-  const value = await select.locator("option").evaluateAll((os, u) => (os as HTMLOptionElement[]).find((o) => o.text === u || o.text.startsWith(`${u} · `))?.value ?? null, unit);
-  expect(value, `${unit} is offered`).not.toBeNull();
-  await select.selectOption(value!);
+  await pickUnit(dialog.getByLabel("Truck", { exact: true }), unit);
   const box = dialog.getByRole("checkbox", { name: /^Take it from / });
   if (opts.takeOver && (await box.count()) > 0) await box.check();
   await dialog.getByRole("button", { name: "Assign" }).click();
@@ -102,29 +101,30 @@ async function assignUnit(page: Page, panel: Locator, type: "truck" | "trailer",
   return (await dialog.count()) === 0 ? null : (await refusal.innerText()).trim();
 }
 
-/** Gives `unit` to the seeded driver unless they hold it already (a take-over when someone else does). */
-async function ensureHolds(page: Page, number: string, type: "truck" | "trailer", unit: string): Promise<void> {
-  if ((await driverCell(page, number, type === "truck" ? "Truck" : "Trailer")) === unit) return;
+/** Gives truck `unit` to the seeded driver unless they hold it already (a take-over when someone else does). */
+async function ensureHolds(page: Page, number: string, unit: string): Promise<void> {
+  if ((await driverCell(page, number, "Truck")) === unit) return;
   const panel = await driverPanel(page, number);
-  expect(await assignUnit(page, panel, type, unit, { takeOver: true })).toBeNull();
-  expect(await driverCell(page, number, type === "truck" ? "Truck" : "Trailer")).toBe(unit);
+  expect(await assignTruck(page, panel, unit, { takeOver: true })).toBeNull();
+  expect(await driverCell(page, number, "Truck")).toBe(unit);
 }
 
-/** Releases whatever `number` holds (truck and trailer), through the driver's panel. */
+/** Releases the truck `number` holds, through the driver's panel (there is no trailer to release: it stays on the truck). */
 async function releaseAll(page: Page, number: string): Promise<void> {
-  for (const type of ["truck", "trailer"] as const) {
-    if ((await driverCell(page, number, type === "truck" ? "Truck" : "Trailer")) === "—") continue;
-    const panel = await driverPanel(page, number);
-    await panel.getByRole("button", { name: `Release ${type}` }).click();
-    await expect(panel.getByRole("button", { name: `Release ${type}` })).toHaveCount(0);
-  }
+  if ((await driverCell(page, number, "Truck")) === "—") return;
+  const panel = await driverPanel(page, number);
+  await panel.getByRole("button", { name: "Release truck" }).click();
+  await expect(panel.getByRole("button", { name: "Release truck" })).toHaveCount(0);
 }
 
-/** The seed's holders of the units these tests move: D-101 with 1031 and 27721, D-110 (pre-hire) with nothing, so 1040 is free. */
+/**
+ * The seed's holders of the units these tests move: D-101 with truck 1031 (which pulls 27721), D-110 (pre-hire)
+ * with nothing, so 1040 is free. The trailer is a hook on the truck now: it is put back through the truck's card.
+ */
 async function restoreHolders(page: Page): Promise<void> {
   await releaseAll(page, "D-110");
-  await ensureHolds(page, "D-101", "truck", "1031");
-  await ensureHolds(page, "D-101", "trailer", "27721");
+  await ensureHolds(page, "D-101", "1031");
+  await ensureHooked(page, "1031", "27721");
 }
 
 /**
@@ -167,12 +167,11 @@ async function setDriverStatus(page: Page, number: string, status: "Active" | "T
   await expect(dialog).toHaveCount(0);
 }
 
-/** Back to the seed's state: D-102 active with truck 1032 and trailer 27722. */
+/** Back to the seed's state: D-102 active with truck 1032 (the trailer 27722 stays hooked to the truck: nothing here touches a hook). */
 async function restoreD102(page: Page): Promise<void> {
   await page.goto(`/drivers?tab=all&q=D-102`);
   if ((await rows(page).filter({ hasText: "D-102" }).innerText()).includes("Terminated")) await setDriverStatus(page, "D-102", "Active");
-  await ensureHolds(page, "D-102", "truck", "1032");
-  await ensureHolds(page, "D-102", "trailer", "27722");
+  await ensureHolds(page, "D-102", "1032");
 }
 
 test.describe("the dispatcher (edit on the master-data modules)", () => {
@@ -372,17 +371,20 @@ test.describe("the dispatcher (edit on the master-data modules)", () => {
     for (const u of shown) expect(csv.slice(1).some((r) => r[0] === u)).toBe(true);
   });
 
-  test("drivers: D-101 shows truck and trailer; truck 1040 (held by nobody) goes to pre-hire D-110", async ({ page }) => {
+  test("drivers: D-101 shows truck and trailer (the one hooked to his truck); truck 1040 (held by nobody) goes to pre-hire D-110", async ({ page }) => {
     await signIn(page, "dispatch");
     // From the seed's state, whatever an earlier (failed) run left.
     await restoreHolders(page);
     try {
       expect(await driverCell(page, "D-101", "Truck")).toBe("1031");
+      // Read-only column: the trailer hooked to the driver's truck.
       expect(await driverCell(page, "D-101", "Trailer")).toBe("27721");
 
       const panel = await driverPanel(page, "D-110");
-      expect(await assignUnit(page, panel, "truck", "1040", { takeOver: false })).toBeNull();
+      expect(await assignTruck(page, panel, "1040", { takeOver: false })).toBeNull();
       expect(await driverCell(page, "D-110", "Truck")).toBe("1040");
+      // 1040 pulls no trailer, so the driver has none either.
+      expect(await driverCell(page, "D-110", "Trailer")).toBe("—");
 
       const again = await driverPanel(page, "D-110");
       await again.getByRole("button", { name: "Release truck" }).click();
@@ -400,7 +402,7 @@ test.describe("the dispatcher (edit on the master-data modules)", () => {
     await restoreHolders(page);
     try {
       const panel = await driverPanel(page, "D-110");
-      const refused = await assignUnit(page, panel, "truck", "1031", { takeOver: false });
+      const refused = await assignTruck(page, panel, "1031", { takeOver: false });
       expect(refused).toBe("This unit is with another driver. Confirm take over to move it.");
       const dialog = page.getByRole("dialog", { name: /^Assign truck to / });
       await dialog.getByRole("checkbox", { name: `Take it from ${driverName("D-101")}` }).check();
@@ -409,6 +411,9 @@ test.describe("the dispatcher (edit on the master-data modules)", () => {
 
       expect(await driverCell(page, "D-101", "Truck")).toBe("—");
       expect(await driverCell(page, "D-110", "Truck")).toBe("1031");
+      // The trailer stays on the truck: it moves with it from D-101 to D-110.
+      expect(await driverCell(page, "D-110", "Trailer")).toBe("27721");
+      expect(await driverCell(page, "D-101", "Trailer")).toBe("—");
       const truck = await openPanel(page, await rowOf(page, "/trucks", "1031"), "Truck 1031");
       const now = truck.getByRole("listitem").filter({ hasText: /^Driver/ });
       await expect(now).toContainText(driverName("D-110"));
