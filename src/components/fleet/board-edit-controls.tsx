@@ -1,8 +1,9 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useCallback, useState, useTransition } from "react";
 import { useRoomId } from "@/components/shell/room-scope";
+import { AnchoredPopover } from "@/components/ui/anchored-popover";
 import { errorCode } from "@/lib/actions/action-error";
 import { RowDragHandle } from "@/components/grid/sortable-rows";
 import { setBoardHidden } from "@/lib/actions/fleet-board";
@@ -34,21 +35,23 @@ function Eye({ off }: { off: boolean }) {
 
 /**
  * The first cell of a board row in edit mode: the drag handle, the eye and "Follow status". Each click saves at
- * once and refreshes the board; a refusal shows next to the row.
+ * once and refreshes the board; a refusal opens over the page under the button that was pressed (the table
+ * cell clips anything that leaves it).
  */
 export function BoardEditControls({ id, label, hidden, byHand, boardOrder }: Props) {
   const router = useRouter();
   const roomId = useRoomId();
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ text: string; at: HTMLElement } | null>(null);
   const [pending, start] = useTransition();
+  const dismiss = useCallback(() => setError(null), []);
 
-  const run = (action: () => Promise<void>) => {
+  const run = (at: HTMLElement, action: () => Promise<void>) => {
     setError(null);
     start(async () => {
       try {
         await action();
       } catch (e) {
-        setError(errorMessage(errorCode(e)));
+        setError({ text: errorMessage(errorCode(e)), at });
         return;
       }
       router.refresh();
@@ -56,23 +59,24 @@ export function BoardEditControls({ id, label, hidden, byHand, boardOrder }: Pro
   };
 
   return (
-    <span className="relative inline-flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
+    // The message stays inside this span in the DOM, so its clicks stop here too and never open the row.
+    <span className="inline-flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
       {boardOrder ? <RowDragHandle id={id} label={label ?? id} /> : null}
-      <button type="button" className={btn} disabled={pending} aria-pressed={hidden} aria-label={hidden ? "Show on board" : "Hide from board"} onClick={() => run(() => setBoardHidden(roomId, id, !hidden))}>
+      <button type="button" className={btn} disabled={pending} aria-pressed={hidden} aria-label={hidden ? "Show on board" : "Hide from board"} onClick={(e) => run(e.currentTarget, () => setBoardHidden(roomId, id, !hidden))}>
         <Eye off={hidden} />
       </button>
       {byHand ? (
-        <button type="button" className={btn} disabled={pending} onClick={() => run(() => setBoardHidden(roomId, id, null))}>
+        <button type="button" className={btn} disabled={pending} onClick={(e) => run(e.currentTarget, () => setBoardHidden(roomId, id, null))}>
           <span className="text-xs">Follow status</span>
         </button>
       ) : null}
       {error ? (
-        <span role="alert" className="absolute left-0 top-full z-20 mt-1 w-64 rounded-md border border-line bg-raised px-3 py-2 text-sm text-bad shadow-lg">
-          {error}{" "}
-          <button type="button" className="text-muted hover:text-text" onClick={() => setError(null)}>
+        <AnchoredPopover anchor={error.at} onClose={dismiss} role="alert" className="w-64 rounded-md border border-line bg-raised px-3 py-2 text-sm text-bad shadow-lg">
+          {error.text}{" "}
+          <button type="button" className="text-muted hover:text-text" onClick={dismiss}>
             Dismiss
           </button>
-        </span>
+        </AnchoredPopover>
       ) : null}
     </span>
   );

@@ -5,11 +5,23 @@
 // Reruns and neighbours. Every truck a test changes is one the test creates
 // itself (unique unit number) and archives again at its end, so no seeded truck
 // moves tabs and the other specs' counts stay the seed's.
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { signIn, unique } from "./helpers";
 
 const uniqueUnit = (prefix: string) => unique(prefix).toUpperCase().slice(0, 20);
 const rows = (page: Page) => page.locator("tr[data-row]");
+
+/**
+ * Clicks the point where the element is drawn, as a person does. Playwright's own click scrolls the element
+ * into view first, and that scrolls a clipping table cell (overflow: hidden) as well: a status menu cut off
+ * by its cell passed that click while on screen only a thin strip of it showed (production, 2026-12-08).
+ */
+async function clickAsDrawn(page: Page, target: Locator): Promise<void> {
+  await expect(target).toBeInViewport({ ratio: 1 });
+  const box = await target.boundingBox();
+  if (!box) throw new Error("The element has no box on the page");
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+}
 
 /** Creates an active truck through the New truck form and returns to the page's start. */
 async function createTruck(page: Page, unit: string): Promise<void> {
@@ -42,7 +54,7 @@ test.describe("status, board and fleet lists", () => {
       const row = rows(page).filter({ hasText: unit });
       await expect(row).toHaveCount(1);
       await row.getByRole("button", { name: /Active/ }).click();
-      await page.getByRole("menuitem", { name: "Inactive" }).click();
+      await clickAsDrawn(page, page.getByRole("menuitem", { name: "Inactive" }));
 
       await expect(page).toHaveURL(/[?&]tab=active/);
       await expect(page).toHaveURL(/[?&]moved=[0-9a-f-]{36}/);
@@ -63,7 +75,7 @@ test.describe("status, board and fleet lists", () => {
       await expect(rows(page)).toHaveCount(3);
       for (const u of units) await page.getByRole("checkbox", { name: `Select Truck ${u}` }).check();
       await page.getByRole("button", { name: /^Set status/ }).click();
-      await page.getByRole("menuitem", { name: "Out of service" }).click();
+      await clickAsDrawn(page, page.getByRole("menuitem", { name: "Out of service" }));
       await expect(page.getByRole("status").filter({ hasText: "3 trucks set to Out of service" })).toBeVisible();
     } finally {
       for (const u of units) await archiveTruck(page, u);

@@ -54,4 +54,20 @@ describe("BoardEditControls", () => {
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(refresh).not.toHaveBeenCalled();
   });
+
+  it("the refusal opens over the page, not inside the cell, and a press outside puts it away", async () => {
+    setBoardHidden.mockRejectedValue(new Error("x"));
+    render(
+      <>
+        <BoardEditControls {...base} />
+        <button type="button">Elsewhere</button>
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Hide from board" }));
+    expect((await screen.findByRole("alert")).className).toMatch(/(^| )fixed( |$)/);
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+    fireEvent.pointerDown(elsewhere);
+    fireEvent.mouseDown(elsewhere);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });

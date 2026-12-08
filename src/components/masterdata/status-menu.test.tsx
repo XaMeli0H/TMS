@@ -67,3 +67,86 @@ describe("StatusCell", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("Someone else changed this record");
   });
 });
+
+/** A person's press: the pointer goes down, then the mouse. */
+const press = (el: Element) => {
+  fireEvent.pointerDown(el);
+  fireEvent.mouseDown(el);
+};
+
+const fixed = /(^| )fixed( |$)/;
+
+describe("StatusCell popups over the page (production 2026-12-08: the cell cut the menu to a thin strip)", () => {
+  it("the menu opens as a fixed box over the page, not inside the cell", () => {
+    render(<StatusCell {...props} canEdit />);
+    fireEvent.click(screen.getByRole("button", { name: /Active/ }));
+    const menu = screen.getByRole("menu");
+    expect(menu.className).toMatch(fixed);
+    expect(menu.className).not.toMatch(/(^| )absolute( |$)/);
+  });
+
+  it("a choice in the menu does not reach the row under it", async () => {
+    setRecordStatus.mockResolvedValue({ ok: true, moved: { to: "inactive" } });
+    const row = vi.fn();
+    render(
+      <div onClick={row}>
+        <StatusCell {...props} canEdit />
+      </div>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Active/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Inactive" }));
+    await waitFor(() => expect(setRecordStatus).toHaveBeenCalled());
+    expect(row).not.toHaveBeenCalled();
+  });
+
+  it("a press outside closes the menu", () => {
+    render(
+      <>
+        <StatusCell {...props} canEdit />
+        <button type="button">Elsewhere</button>
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Active/ }));
+    press(screen.getByRole("button", { name: "Elsewhere" }));
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("Escape closes the menu and goes no further, so a card open beside the list stays open", () => {
+    const outer = vi.fn();
+    render(
+      <div onKeyDown={(e) => e.key === "Escape" && outer()}>
+        <StatusCell {...props} canEdit />
+      </div>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Active/ }));
+    fireEvent.keyDown(screen.getByRole("menuitem", { name: "Inactive" }), { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(outer).not.toHaveBeenCalled();
+  });
+
+  it("a refusal opens over the page too, and a press outside puts it away", async () => {
+    setRecordStatus.mockResolvedValue({ ok: false, error: "stale_record" });
+    render(
+      <>
+        <StatusCell {...props} canEdit />
+        <button type="button">Elsewhere</button>
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Active/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Inactive" }));
+    expect((await screen.findByRole("alert")).className).toMatch(fixed);
+    press(screen.getByRole("button", { name: "Elsewhere" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("opening the menu again puts an old refusal away", async () => {
+    setRecordStatus.mockResolvedValue({ ok: false, error: "stale_record" });
+    render(<StatusCell {...props} canEdit />);
+    fireEvent.click(screen.getByRole("button", { name: /Active/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Inactive" }));
+    await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("button", { name: /Active/ }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("menu")).toBeTruthy();
+  });
+});
