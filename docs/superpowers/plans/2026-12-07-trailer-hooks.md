@@ -119,6 +119,7 @@
 5. **The data move**, in one `do $$` block:
    - For each open `equipment_assignments` row with asset_type `trailer`: find the driver's open `truck` row with seat `primary`.
    - If one is found, insert a hook with the same `started_at`, unless the truck or the trailer already has one. If two trailers compete for one truck, the newer `started_at` wins.
+   - Changed in review (2026-12-08): either seat counts; the hook starts at `greatest(assignment start, seat start)`, and of two trailers for one truck the later hook start wins (then the later assignment start). The migration's move check pins both.
    - Set `ended_at = now()` on every such trailer row.
    - `raise notice 'trailer hooks: % moved, % freed'`.
 6. **`assign_equipment` copy.** Add the refusal from call 4 as its first check after the right check.

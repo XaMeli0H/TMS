@@ -637,10 +637,13 @@ revoke all on function public.audit_required_rights(text, text) from public, ano
 -- ── 6. The data move ───────────────────────────────────────────────────────
 -- An open trailer assignment becomes a hook on its driver's open truck (primary or co
 -- seat: a team's trailer may have been given to either driver), with the assignment's
--- start, author and note, when both units are live. Rows go newest start first and a row
--- whose truck or trailer is hooked already is skipped, so the newest wins: a team whose two
--- drivers each held a trailer keeps the newer one. (A driver holds at most one open truck
--- row and a trailer at most one open row, 0005 and 0042; the skip also guards the truck.)
+-- author and note, when both units are live. The hook starts when the trailer came to that
+-- truck: the later of the assignment's start and the driver's start on the truck, so the
+-- history never puts a trailer on a truck before its driver had it. Rows go latest hook
+-- start first (then latest assignment start) and a row whose truck or trailer is hooked
+-- already is skipped, so the trailer that came to the truck last wins: a team whose two
+-- drivers each held a trailer keeps that one. (A driver holds at most one open truck row
+-- and a trailer at most one open row, 0005 and 0042; the skip also guards the truck.)
 -- A trailer whose driver has no truck and a pair with an archived unit are freed. Then
 -- every open trailer assignment ends. The table lock (access exclusive, which the
 -- constraint after this block needs anyway) holds back the old app's readers and writers
@@ -660,7 +663,8 @@ declare
 begin
   moved := 0;
   for r in
-    select e.organization_id, p.truck_id, e.trailer_id, e.started_at, e.created_by, e.note
+    select e.organization_id, p.truck_id, e.trailer_id, greatest(e.started_at, p.started_at) as hook_started_at,
+           e.created_by, e.note
       from public.equipment_assignments e
       join public.equipment_assignments p
         on p.organization_id = e.organization_id and p.driver_id = e.driver_id
@@ -669,12 +673,12 @@ begin
       join public.trailers l on l.organization_id = e.organization_id and l.id = e.trailer_id and l.archived_at is null
      where e.asset_type = 'trailer' and e.ended_at is null
        and (p_org is null or e.organization_id = p_org)
-     order by e.started_at desc, e.id
+     order by greatest(e.started_at, p.started_at) desc, e.started_at desc, e.id
   loop
     if not exists (select 1 from public.truck_trailer_hooks h
                     where h.ended_at is null and (h.truck_id = r.truck_id or h.trailer_id = r.trailer_id)) then
       insert into public.truck_trailer_hooks (organization_id, truck_id, trailer_id, started_at, created_by, note)
-      values (r.organization_id, r.truck_id, r.trailer_id, r.started_at, r.created_by, r.note);
+      values (r.organization_id, r.truck_id, r.trailer_id, r.hook_started_at, r.created_by, r.note);
       moved := moved + 1;
     end if;
   end loop;
@@ -690,10 +694,11 @@ $$;
 -- The move checked on rows of its own, undone (P0099). The lock is taken outside the undone
 -- block (a rolled-back block gives its locks back) and holds to the commit. Trucks A, B, C;
 -- trailers X, Y, Z1, Z2, W. Driver 1 drives A alone and holds X (with a note); drivers 2
--- and 3 drive B, the co-driver 3 holds Y; drivers 4 and 5 drive C, 4 (primary) holds the
--- older Z1 and 5 (co) the newer Z2; driver 6 has no truck and holds W. Expected: X on A
--- with its start and note, Y on B, Z2 on C; Z1 and W free; no open trailer row; the five
--- truck rows untouched.
+-- and 3 drive B, the co-driver 3 was given Y a day before joining B; drivers 4 and 5 drive
+-- C, 4 (primary) holds Z1, and 5 (co) holds Z2, given before Z1, but joined C last; driver
+-- 6 has no truck and holds W. Expected: X on A with its start and note, Y on B from the day
+-- 3 joined it, Z2 on C from the day 5 joined it (it came to C last); Z1 and W free; no open
+-- trailer row; the five truck rows untouched.
 do $$
 declare
   v_org uuid;
@@ -732,12 +737,12 @@ begin
       (v_org, v_d[1], 'truck', v_a, null, 'primary', v_start - interval '30 days', null),
       (v_org, v_d[1], 'trailer', null, v_x, 'primary', v_start, 'Yard 4'),
       (v_org, v_d[2], 'truck', v_b, null, 'primary', v_start - interval '30 days', null),
-      (v_org, v_d[3], 'truck', v_b, null, 'co', v_start - interval '30 days', null),
+      (v_org, v_d[3], 'truck', v_b, null, 'co', v_start + interval '1 day', null),
       (v_org, v_d[3], 'trailer', null, v_y, 'primary', v_start, null),
       (v_org, v_d[4], 'truck', v_c, null, 'primary', v_start - interval '30 days', null),
       (v_org, v_d[4], 'trailer', null, v_z1, 'primary', v_start - interval '3 days', null),
-      (v_org, v_d[5], 'truck', v_c, null, 'co', v_start - interval '30 days', null),
-      (v_org, v_d[5], 'trailer', null, v_z2, 'primary', v_start, null),
+      (v_org, v_d[5], 'truck', v_c, null, 'co', v_start + interval '2 days', null),
+      (v_org, v_d[5], 'trailer', null, v_z2, 'primary', v_start - interval '10 days', null),
       (v_org, v_d[6], 'trailer', null, v_w, 'primary', v_start, null);
 
     select m.moved, m.ended into v_moved, v_ended from pg_temp.trailer_hooks_0054_move(v_org) m;
@@ -748,15 +753,18 @@ begin
                        where h.truck_id = v_a and h.trailer_id = v_x and h.ended_at is null
                          and h.started_at = v_start and h.note = 'Yard 4')
        or not exists (select 1 from public.truck_trailer_hooks h
-                       where h.truck_id = v_b and h.trailer_id = v_y and h.ended_at is null)
+                       where h.truck_id = v_b and h.trailer_id = v_y and h.ended_at is null
+                         and h.started_at = v_start + interval '1 day')
        or not exists (select 1 from public.truck_trailer_hooks h
-                       where h.truck_id = v_c and h.trailer_id = v_z2 and h.ended_at is null)
+                       where h.truck_id = v_c and h.trailer_id = v_z2 and h.ended_at is null
+                         and h.started_at = v_start + interval '2 days')
        or exists (select 1 from public.equipment_assignments e
                    where e.organization_id = v_org and e.asset_type = 'trailer' and e.ended_at is null)
        or (select count(*) from public.equipment_assignments e
             where e.organization_id = v_org and e.asset_type = 'truck' and e.ended_at is null) <> 5 then
       raise exception '0054 move check: moved %, ended %, hooks %', v_moved, v_ended,
-        (select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('truck', h.truck_id, 'trailer', h.trailer_id, 'open', h.ended_at is null))
+        (select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('truck', h.truck_id, 'trailer', h.trailer_id, 'open', h.ended_at is null,
+                                                                   'start', h.started_at))
            from public.truck_trailer_hooks h where h.organization_id = v_org);
     end if;
 

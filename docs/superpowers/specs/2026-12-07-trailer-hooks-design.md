@@ -38,6 +38,7 @@ The owner chose this model: **the trailer hooks to the truck**. The driver is as
    - Assigning a driver keeps `drivers:edit`, as today.
 3. **Migration of existing data.**
    - A driver's open trailer assignment becomes a hook on that driver's primary truck, with the same `started_at`. The old row is ended.
+   - Changed in review (2026-12-08): the driver's truck in either seat counts, since a team's trailer may have been given to either driver. The hook starts at the later of the assignment's start and the driver's start on that truck, so the history never shows a trailer on a truck before its driver had it. Of two trailers for one truck, the one that came to it last wins.
    - A driver with no truck: the trailer becomes free and shows in the free trailers list. The migration prints the count of such trailers.
 4. **The driver card** no longer gives out trailers. It shows the trailer of the driver's truck, read-only, with a link to the truck.
 5. **Readers move from the driver to the truck:**
