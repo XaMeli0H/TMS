@@ -1,10 +1,10 @@
 "use client";
 
-import { closestCenter, DndContext, KeyboardSensor, PointerSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
+import { closestCenter, DndContext, KeyboardSensor, PointerSensor, useDndContext, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useRouter } from "next/navigation";
-import { useState, useTransition, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useState, useTransition, type MouseEvent, type ReactNode } from "react";
 import { dndAccessibility } from "@/components/grid/dnd-accessibility";
 import { Button } from "@/components/ui/button";
 import { saveTablePrefs, saveTableSettings } from "@/lib/actions/table-prefs";
@@ -12,10 +12,17 @@ import { arrangeSections, toggleKey } from "@/lib/cards/sections";
 import { moveKey } from "@/lib/grid/layout";
 import type { ColumnPrefs } from "@/lib/grid/types";
 
+// Heading contract: a block's node renders its heading as an h3 inside a section (as DetailSection does).
+// Clicking that heading toggles the block. A block whose node renders no h3 is hidden by the wrapper.
 type Block = { key: string; title: string; node: ReactNode };
 
 const HEADING = "m-0 mb-1.5 text-label font-normal uppercase tracking-[.07em] text-muted";
 const ICON_BUTTON = "rounded-small p-0.5 text-muted hover:bg-hover hover:text-text";
+// An icon-only control is at least 44x44 on a phone (docs/mobile.md): the button grows to max-md:size-11 and
+// centres its icon. The block wrapper reserves room for the chevron in the heading row.
+const PHONE_TARGET = "max-md:grid max-md:size-11 max-md:place-items-center";
+const ROW_BUTTON = `${ICON_BUTTON} ${PHONE_TARGET}`;
+const CHEVRON_BUTTON = `${ICON_BUTTON} ${PHONE_TARGET}`;
 
 function Chevron({ open }: { open: boolean }) {
   return (
@@ -51,7 +58,7 @@ function LayoutRow({ block, hidden, onToggle }: { block: Block; hidden: boolean;
         {...listeners}
         data-drag-handle={block.key}
         aria-label={`Drag ${block.title}`}
-        className={`cursor-grab touch-none active:cursor-grabbing ${ICON_BUTTON}`}
+        className={`cursor-grab touch-none active:cursor-grabbing ${ROW_BUTTON}`}
       >
         <svg aria-hidden="true" viewBox="0 0 24 24" className="size-3" fill="currentColor">
           <circle cx="9" cy="6" r="1.8" />
@@ -64,10 +71,42 @@ function LayoutRow({ block, hidden, onToggle }: { block: Block; hidden: boolean;
       </button>
       <span className={`min-w-0 flex-1 truncate ${hidden ? "text-muted line-through" : "text-text"}`}>{block.title}</span>
       {block.node == null ? <span className="text-label text-muted">(empty here)</span> : null}
-      <button type="button" aria-label={`${hidden ? "Show" : "Hide"} ${block.title}`} onClick={onToggle} className={ICON_BUTTON}>
+      <button type="button" aria-label={`${hidden ? "Show" : "Hide"} ${block.title}`} onClick={onToggle} className={ROW_BUTTON}>
         <Eye off={hidden} />
       </button>
     </li>
+  );
+}
+
+// While a row is dragged, Escape only cancels the drag. The card's panel closes on Escape from a document
+// listener added at mount, so it runs before the one dnd-kit adds at drag start; this window capture listener
+// runs first and marks the key as handled, which the panel's listener respects. The drag state comes from
+// dnd-kit itself, so leaving layout mode mid-drag cannot leave it stuck.
+function EscapeGuard() {
+  const dragActive = useDndContext().active != null;
+  useEffect(() => {
+    if (!dragActive) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [dragActive]);
+  return null;
+}
+
+function LayoutActions({ pending, onDone, onReset }: { pending: boolean; onDone: () => void; onReset: () => void }) {
+  const dragActive = useDndContext().active != null;
+  const busy = pending || dragActive;
+  return (
+    <div className="flex gap-2">
+      <Button variant="primary" size="sm" onClick={onDone} disabled={busy}>
+        Done
+      </Button>
+      <Button size="sm" onClick={onReset} disabled={busy}>
+        Reset
+      </Button>
+    </div>
   );
 }
 
@@ -106,7 +145,8 @@ export function CardSections({ cardKey, blocks, prefs, collapsed }: { cardKey: s
     // A personal view preference: a failed save leaves the section as clicked, with no alert.
     saveTableSettings(cardKey, { collapsed: next }).catch(() => {});
   };
-  // Only the block's own heading toggles; a click inside a dialog portal bubbles in React but is not in this DOM subtree.
+  // Only an h3 inside this block's own DOM toggles it. Content rendered through a React portal elsewhere in the
+  // page bubbles the click here through React but is outside this DOM subtree, so it does not toggle.
   const onHeadingClick = (key: string) => (e: MouseEvent<HTMLElement>) => {
     const h = (e.target as Element).closest("h3");
     if (h && e.currentTarget.contains(h)) toggleFold(key);
@@ -148,7 +188,15 @@ export function CardSections({ cardKey, blocks, prefs, collapsed }: { cardKey: s
     const rows = draft.order.map((k) => byKey.get(k)).filter((b): b is Block => b !== undefined);
     return (
       <div className="flex flex-col gap-2">
-        <DndContext accessibility={dndAccessibility()} sensors={sensors} collisionDetection={closestCenter} onDragMove={({ active }) => keepFocus(String(active.id))} onDragEnd={onDragEnd}>
+        <DndContext
+          accessibility={dndAccessibility()}
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          onDragMove={({ active }) => keepFocus(String(active.id))}
+          onDragEnd={onDragEnd}
+          onDragCancel={({ active }) => keepFocus(String(active.id))}
+        >
+          <EscapeGuard />
           <SortableContext items={draft.order} strategy={verticalListSortingStrategy}>
             <ul className="m-0 flex list-none flex-col gap-1 p-0">
               {rows.map((b) => (
@@ -156,20 +204,13 @@ export function CardSections({ cardKey, blocks, prefs, collapsed }: { cardKey: s
               ))}
             </ul>
           </SortableContext>
+          {failed ? (
+            <p role="alert" className="m-0 text-bad">
+              Could not save the layout
+            </p>
+          ) : null}
+          <LayoutActions pending={pending} onDone={done} onReset={reset} />
         </DndContext>
-        {failed ? (
-          <p role="alert" className="m-0 text-bad">
-            Could not save the layout
-          </p>
-        ) : null}
-        <div className="flex gap-2">
-          <Button variant="primary" size="sm" onClick={done} disabled={pending}>
-            Done
-          </Button>
-          <Button size="sm" onClick={reset} disabled={pending}>
-            Reset
-          </Button>
-        </div>
       </div>
     );
   }
@@ -185,7 +226,9 @@ export function CardSections({ cardKey, blocks, prefs, collapsed }: { cardKey: s
         if (hidden || block.node == null) return null;
         const open = !folded.includes(block.key);
         return (
-          <div key={block.key} className="relative [&_h3]:cursor-pointer" onClick={onHeadingClick(block.key)}>
+          // A column with the panel's gap, for blocks of several sections; a block whose section renders
+          // nothing (no rights, no rows) has no heading and is hidden, chevron and all.
+          <div key={block.key} className="relative flex flex-col gap-[13px] [&:not(:has(h3))]:hidden [&_h3]:cursor-pointer max-md:[&_section>h3]:min-h-11 max-md:[&_section>h3]:content-center max-md:[&_section>h3]:pr-11" onClick={onHeadingClick(block.key)}>
             {open ? (
               block.node
             ) : (
@@ -201,7 +244,7 @@ export function CardSections({ cardKey, blocks, prefs, collapsed }: { cardKey: s
                 e.stopPropagation();
                 toggleFold(block.key);
               }}
-              className={`absolute right-0 top-0 ${ICON_BUTTON}`}
+              className={`absolute right-0 top-0 ${CHEVRON_BUTTON}`}
             >
               <Chevron open={open} />
             </button>

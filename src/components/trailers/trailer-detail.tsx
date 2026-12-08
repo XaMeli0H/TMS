@@ -9,7 +9,12 @@ import { FilesSection } from "@/components/files/files-section";
 import { ExpiryValue } from "@/components/masterdata/expiry-value";
 import type { DetailCtx, FormCtx } from "@/components/masterdata/master-list-page";
 import { StatusLabel } from "@/components/masterdata/status-label";
-import { UnitDriverSections } from "@/components/equipment/equipment-section";
+import { AssignDriverDialog } from "@/components/fleet/assign-driver-dialog";
+import { HookSection } from "@/components/fleet/hook-section";
+import { HookToTruckDialog } from "@/components/fleet/hook-to-truck-dialog";
+import { trailerCardHooks } from "@/lib/fleet/card-hooks";
+import { listDriverOptions, listTruckOptions } from "@/lib/fleet/hook-options";
+import { listHooks, openHookForTrailer } from "@/lib/fleet/hooks";
 import { UnitMaintenance } from "@/components/maintenance/unit-maintenance";
 import { DetailPanel } from "@/components/shell/detail-panel";
 import { buttonClass } from "@/components/ui/button";
@@ -43,11 +48,27 @@ const dash = (v: ReactNode) => (v === null || v === undefined || v === "" ? <spa
 
 /** The trailer's DetailPanel for `?id=`. Sections as the truck panel: Details, Compliance, Notes, Changes. */
 export async function renderTrailerDetail(id: string, c: DetailCtx): Promise<ReactNode> {
-  const [t, prefs, settings] = await Promise.all([loadTrailer(id, c.organizationId), loadTablePrefs(CARD_KEYS.trailer), loadTableSettings(CARD_KEYS.trailer)]);
+  const supabase = await createClient();
+  const [t, prefs, settings, current, history] = await Promise.all([
+    loadTrailer(id, c.organizationId),
+    loadTablePrefs(CARD_KEYS.trailer),
+    loadTableSettings(CARD_KEYS.trailer),
+    openHookForTrailer(supabase, c.organizationId, id),
+    listHooks(supabase, c.organizationId, { trailerId: id }, 10),
+  ]);
   if (!t) return null;
-  // Assign and Release belong to the drivers module: Release shows with drivers:edit, not this page's canEdit.
   const s = await requireModule("trailers", "view");
   const archived = t.archived_at !== null;
+  const rights = trailerCardHooks({ trucksEdit: hasModuleAccess(s, "trucks", "edit"), driversView: hasModuleAccess(s, "drivers", "view") }, archived, c.searchParams);
+  const hookedTo = current ? { truckId: current.truck_id, unitNumber: current.truck_unit ?? "" } : null;
+  let dialog: ReactNode = null;
+  if (rights.hookDialog) {
+    const options = await listTruckOptions(supabase, c.organizationId);
+    dialog = <HookToTruckDialog trailerId={t.id} trailerUnit={t.unit_number} hookedTo={hookedTo} options={options} closeHref={c.href({ hook: null })} />;
+  } else if (rights.assignDialog) {
+    const drivers = await listDriverOptions(supabase, c.organizationId);
+    dialog = <AssignDriverDialog mode="trailer" trailerId={t.id} trailerUnit={t.unit_number} hookedTo={hookedTo} drivers={drivers} closeHref={c.href({ assign: null })} />;
+  }
   const subtitle = [t.length_ft === null ? null : `${t.length_ft} ft`, equipmentTypeText(t.equipment_type, t.equipment_type_option?.label), [t.year, t.make].filter(Boolean).join(" ")]
     .filter(Boolean)
     .join(" · ");
@@ -84,20 +105,35 @@ export async function renderTrailerDetail(id: string, c: DetailCtx): Promise<Rea
     { key: "company-files", title: "Company files", node: (
         <RecordFiles session={s} link={{ type: "trailer", id: t.id }} />
     ) },
-    { key: "safety", title: "Safety papers", node: (
+    // A section behind a right the person lacks has no node: it leaves the card, and Customize shows it as "(empty here)".
+    { key: "safety", title: "Safety papers", node: hasModuleAccess(s, "safety", "view") ? (
         <SafetyPapers owner={{ type: "trailer", id: t.id, name: t.unit_number }} c={c} archived={archived} />
+    ) : null },
+    { key: "truck", title: "Truck", node: (
+        <DetailSection title="Truck">
+          <div className="flex flex-col gap-3">
+            <HookSection
+              side="trailer"
+              current={current}
+              history={history}
+              canEdit={rights.canHook}
+              canOpenTrucks={hasModuleAccess(s, "trucks", "view")}
+              canOpenTrailers={hasModuleAccess(s, "trailers", "view")}
+              hookHref={c.href({ hook: "truck", edit: null, new: null })}
+              returnTo={c.href({})}
+              tz={c.tz}
+            />
+            {rights.canAssignDriver ? (
+              <div>
+                <Link href={c.href({ assign: "driver", edit: null, new: null })} scroll={false} className={buttonClass("secondary", "sm")}>
+                  Assign driver
+                </Link>
+              </div>
+            ) : null}
+          </div>
+        </DetailSection>
     ) },
-    { key: "drivers", title: "Drivers", node: (
-        <UnitDriverSections
-          organizationId={c.organizationId}
-          type="trailer"
-          unitId={t.id}
-          tz={c.tz}
-          canRelease={hasModuleAccess(s, "drivers", "edit")}
-          canOpenDrivers={hasModuleAccess(s, "drivers", "view")}
-        />
-    ) },
-    { key: "maintenance", title: "Maintenance", node: (
+    { key: "maintenance", title: "Maintenance", node: hasModuleAccess(s, "maintenance", "view") ? (
         <UnitMaintenance
           organizationId={c.organizationId}
           type="trailer"
@@ -107,7 +143,7 @@ export async function renderTrailerDetail(id: string, c: DetailCtx): Promise<Rea
           canEdit={hasModuleAccess(s, "maintenance", "edit")}
           archived={archived}
         />
-    ) },
+    ) : null },
     { key: "notes", title: "Notes", node:
         t.notes ? (
           <DetailSection title="Notes">
@@ -120,6 +156,7 @@ export async function renderTrailerDetail(id: string, c: DetailCtx): Promise<Rea
     ) },
   ];
   return (
+    <>
     <DetailPanel
       key={t.id}
       title={
@@ -147,6 +184,8 @@ export async function renderTrailerDetail(id: string, c: DetailCtx): Promise<Rea
       {subtitle ? <p className="m-0 text-text2">{subtitle}</p> : null}
       <CardSections cardKey={CARD_KEYS.trailer} blocks={blocks} prefs={prefs} collapsed={settings.collapsed} />
     </DetailPanel>
+    {dialog}
+    </>
   );
 }
 

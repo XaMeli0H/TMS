@@ -8,7 +8,8 @@ vi.mock("@/lib/actions/table-prefs", () => ({ saveTablePrefs: vi.fn(), saveTable
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("@/lib/actions/drivers", () => ({ setDriverArchived: vi.fn() }));
 vi.mock("@/lib/auth/guards", () => ({ requireModule: vi.fn(async () => ({})) }));
-vi.mock("@/lib/auth/module-access", () => ({ hasModuleAccess: () => false }));
+const accessMock = vi.hoisted(() => ({ allow: new Set<string>() }));
+vi.mock("@/lib/auth/module-access", () => ({ hasModuleAccess: (_s: unknown, m: string, l: string) => accessMock.allow.has(`${m}:${l}`) }));
 vi.mock("@/lib/drivers/filters", () => ({ listTeamOptions: vi.fn() }));
 vi.mock("@/lib/masterdata/member-options", () => ({ listMemberOptions: vi.fn() }));
 vi.mock("@/lib/equipment/queries", () => ({ listAssignableAssets: vi.fn() }));
@@ -29,6 +30,28 @@ vi.mock("@/lib/supabase/server", () => ({
 import { renderDriverDetail } from "./driver-detail";
 
 const c = { organizationId: "o", canEdit: false, today: "2026-11-16", tz: "America/Chicago", displayTz: "America/Chicago", closeHref: "/drivers", href: () => "/drivers", searchParams: {} } as unknown as DetailCtx;
+
+describe("driver card: sections behind a right", () => {
+  const gated = ["Safety papers", "Pay"];
+  const driver = { id: "d1", first_name: "Ann", last_name: "Lee", driver_number: "D-1", driver_type: "company", status: "active", archived_at: null, notes: null };
+
+  it("leaves out Safety papers and Pay without their view rights", async () => {
+    row = driver;
+    render(<>{await renderDriverDetail("d1", c)}</>);
+    for (const title of gated) expect(screen.queryByRole("button", { name: `Collapse ${title}` })).toBeNull();
+  });
+
+  it("keeps them with the rights", async () => {
+    accessMock.allow = new Set(["safety:view", "payroll:view"]);
+    try {
+      row = driver;
+      render(<>{await renderDriverDetail("d1", c)}</>);
+      for (const title of gated) expect(screen.getByRole("button", { name: `Collapse ${title}` })).toBeInTheDocument();
+    } finally {
+      accessMock.allow = new Set();
+    }
+  });
+});
 
 describe("driver card: sections per person", () => {
   it("follows the saved order and leaves a hidden section out", async () => {

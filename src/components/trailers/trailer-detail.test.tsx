@@ -9,7 +9,10 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("@/lib/actions/trailers", () => ({ setTrailerArchived: vi.fn() }));
 vi.mock("@/lib/auth/guards", () => ({ requireModule: vi.fn(async () => ({})) }));
 let placesView = true;
-vi.mock("@/lib/auth/module-access", () => ({ hasModuleAccess: (_s: unknown, m: string) => (m === "places" ? placesView : false) }));
+const accessMock = vi.hoisted(() => ({ allow: new Set<string>() }));
+vi.mock("@/lib/auth/module-access", () => ({
+  hasModuleAccess: (_s: unknown, m: string, l: string) => (m === "places" ? placesView : accessMock.allow.has(`${m}:${l}`)),
+}));
 vi.mock("@/lib/fleet/queries", () => ({ roomFleetPickOptions: vi.fn() }));
 vi.mock("@/components/files/files-section", () => ({ FilesSection: () => null }));
 vi.mock("@/components/company-files/record-files", () => ({ RecordFiles: () => null }));
@@ -18,6 +21,11 @@ vi.mock("@/components/masterdata/archive-control", () => ({ ArchiveControl: () =
 vi.mock("@/components/equipment/equipment-section", () => ({ UnitDriverSections: () => <h3>Drivers</h3> }));
 vi.mock("@/components/maintenance/unit-maintenance", () => ({ UnitMaintenance: () => null }));
 vi.mock("@/components/safety/compliance-section", () => ({ SafetyPapers: () => null }));
+vi.mock("@/lib/fleet/hooks", () => ({ openHookForTrailer: async () => null, listHooks: async () => [] }));
+vi.mock("@/lib/fleet/hook-options", () => ({ listTruckOptions: async () => [], listDriverOptions: async () => [] }));
+vi.mock("@/components/fleet/hook-section", () => ({ HookSection: () => <p>Not hooked to a truck</p> }));
+vi.mock("@/components/fleet/hook-to-truck-dialog", () => ({ HookToTruckDialog: () => null }));
+vi.mock("@/components/fleet/assign-driver-dialog", () => ({ AssignDriverDialog: () => null }));
 vi.mock("./trailer-form", () => ({ TrailerForm: () => null }));
 vi.mock("@/components/shell/detail-panel", () => ({ DetailPanel: ({ children }: { children: React.ReactNode }) => <div>{children}</div> }));
 let row: Record<string, unknown> | null = null;
@@ -27,7 +35,7 @@ vi.mock("@/lib/supabase/server", () => ({
 
 import { renderTrailerDetail } from "./trailer-detail";
 
-const c = { organizationId: "o", canEdit: false, today: "2026-11-16", tz: "America/Chicago", displayTz: "America/Chicago", closeHref: "/trailers", href: () => "/trailers" } as unknown as DetailCtx;
+const c = { organizationId: "o", canEdit: false, today: "2026-11-16", tz: "America/Chicago", displayTz: "America/Chicago", closeHref: "/trailers", searchParams: {}, href: () => "/trailers" } as unknown as DetailCtx;
 const trailer = (o: Record<string, unknown>) => ({
   id: "r1", unit_number: "53012", status: "active", equipment_type: "dry_van", equipment_type_option: null, length_ft: 53, archived_at: null, ownership: "owned", ownership_option: null, notes: null, home_place: null, ...o,
 });
@@ -64,14 +72,35 @@ describe("trailer card: Home yard", () => {
   });
 });
 
+describe("trailer card: sections behind a right", () => {
+  const gated = ["Maintenance", "Safety papers"];
+
+  it("leaves out Maintenance and Safety papers without their view rights", async () => {
+    row = trailer({});
+    render(<>{await renderTrailerDetail("r1", c)}</>);
+    for (const title of gated) expect(screen.queryByRole("button", { name: `Collapse ${title}` })).toBeNull();
+  });
+
+  it("keeps them with the rights", async () => {
+    accessMock.allow = new Set(["maintenance:view", "safety:view"]);
+    try {
+      row = trailer({});
+      render(<>{await renderTrailerDetail("r1", c)}</>);
+      for (const title of gated) expect(screen.getByRole("button", { name: `Collapse ${title}` })).toBeInTheDocument();
+    } finally {
+      accessMock.allow = new Set();
+    }
+  });
+});
+
 describe("trailer card: sections per person", () => {
   it("follows the saved order and leaves a hidden section out", async () => {
-    prefsMock.prefs = { order: ["drivers", "details"], hidden: ["notes"], widths: {} };
+    prefsMock.prefs = { order: ["truck", "details"], hidden: ["notes"], widths: {} };
     try {
       row = trailer({ notes: "Some note" });
       const { container } = render(<>{await renderTrailerDetail("r1", c)}</>);
       const titles = within(container).getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
-      expect(titles.slice(0, 2)).toEqual(["Drivers", "Details"]);
+      expect(titles.slice(0, 2)).toEqual(["Truck", "Details"]);
       expect(titles).not.toContain("Notes");
     } finally {
       prefsMock.prefs = null;

@@ -510,16 +510,16 @@ describe("UnitCard", () => {
     expect(within(d).getByText(/Driving · as of Mon 11\/16 1:50 PM/)).toBeInTheDocument();
   });
 
-  it("the trailer: a link, the room's own type and the plate; No trailer assigned without one", () => {
+  it("the trailer: a link, the room's own type and the plate; No trailer hooked without one", () => {
     const { unmount } = show();
     const t = section("Trailer");
     expect(within(t).getByRole("link", { name: "53012" })).toHaveAttribute("href", "/trailers?id=R1");
     expect(within(t).getByText("Curtain side")).toBeInTheDocument();
     expect(within(t).getByText("TR53012 IL")).toBeInTheDocument();
-    expect(within(t).queryByText("No trailer assigned")).toBeNull();
+    expect(within(t).queryByText("No trailer hooked")).toBeNull();
     unmount();
     show({ extras: { ...extras, trailer: null } });
-    expect(within(section("Trailer")).getByText("No trailer assigned")).toBeInTheDocument();
+    expect(within(section("Trailer")).getByText("No trailer hooked")).toBeInTheDocument();
   });
 
   describe("the trailer lines", () => {

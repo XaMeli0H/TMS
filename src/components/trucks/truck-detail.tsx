@@ -1,5 +1,12 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { AssignDriverDialog } from "@/components/fleet/assign-driver-dialog";
+import { HookSection } from "@/components/fleet/hook-section";
+import { HookTrailerDialog } from "@/components/fleet/hook-trailer-dialog";
+import { truckCardHooks, type TruckCardHooks } from "@/lib/fleet/card-hooks";
+import { listDriverOptions, listTrailerOptions } from "@/lib/fleet/hook-options";
+import { listHooks, openHookForTruck, type HookRow } from "@/lib/fleet/hooks";
 import { CardSections } from "@/components/masterdata/card-sections";
 import { ArchiveControl } from "@/components/masterdata/archive-control";
 import { AuditFeed } from "@/components/masterdata/audit-feed";
@@ -42,13 +49,50 @@ async function loadTruck(id: string, organizationId: string): Promise<Truck | nu
 
 const dash = (v: ReactNode) => (v === null || v === undefined || v === "" ? <span className="text-muted">—</span> : v);
 
+/** The name of whoever holds the seat of the truck now, from the board view, or null. */
+async function seatHolderName(supabase: SupabaseClient, organizationId: string, truckId: string, seat: "primary" | "co"): Promise<string | null> {
+  const column = seat === "co" ? "co_driver_name" : "driver_name";
+  const { data, error } = await supabase.from("fleet_board").select(column).eq("organization_id", organizationId).eq("id", truckId).maybeSingle();
+  if (error) {
+    console.error("[trucks] seat holder read failed:", error.message);
+    throw new Error("seat holder load failed");
+  }
+  return ((data as Record<string, string | null> | null)?.[column] ?? null) || null;
+}
+
+/** The dialogs of `?hook=trailer` and `?assign=driver|co`; their data is read only when one is open. */
+async function hookDialogs(t: Truck, c: DetailCtx, supabase: SupabaseClient, rights: TruckCardHooks, current: HookRow | null): Promise<ReactNode> {
+  if (rights.hookDialog) {
+    const options = await listTrailerOptions(supabase, c.organizationId);
+    return <HookTrailerDialog truckId={t.id} truckUnit={t.unit_number} currentTrailerUnit={current?.trailer_unit ?? null} options={options} closeHref={c.href({ hook: null })} />;
+  }
+  if (rights.seat) {
+    const [drivers, holder] = await Promise.all([listDriverOptions(supabase, c.organizationId), seatHolderName(supabase, c.organizationId, t.id, rights.seat)]);
+    return <AssignDriverDialog mode="truck" truckId={t.id} truckUnit={t.unit_number} seat={rights.seat} seatHolderName={holder} drivers={drivers} closeHref={c.href({ assign: null })} />;
+  }
+  return null;
+}
+
 /** The truck's DetailPanel for `?id=`. */
 export async function renderTruckDetail(id: string, c: DetailCtx): Promise<ReactNode> {
-  const [t, prefs, settings] = await Promise.all([loadTruck(id, c.organizationId), loadTablePrefs(CARD_KEYS.truck), loadTableSettings(CARD_KEYS.truck)]);
+  const supabase = await createClient();
+  const [t, prefs, settings, current, history] = await Promise.all([
+    loadTruck(id, c.organizationId),
+    loadTablePrefs(CARD_KEYS.truck),
+    loadTableSettings(CARD_KEYS.truck),
+    openHookForTruck(supabase, c.organizationId, id),
+    listHooks(supabase, c.organizationId, { truckId: id }, 10),
+  ]);
   if (!t) return null;
   // Assign and Release belong to the drivers module: Release shows with drivers:edit, not this page's canEdit.
   const s = await requireModule("trucks", "view");
   const archived = t.archived_at !== null;
+  const rights = truckCardHooks(
+    { trucksEdit: hasModuleAccess(s, "trucks", "edit"), trailersView: hasModuleAccess(s, "trailers", "view"), driversEdit: hasModuleAccess(s, "drivers", "edit") },
+    archived,
+    c.searchParams,
+  );
+  const dialog = await hookDialogs(t, c, supabase, rights, current);
   const subtitle = [t.year, t.make, t.model].filter(Boolean).join(" ");
   const blocks: CardBlock[] = [
     { key: "details", title: "Details", node: (
@@ -84,9 +128,10 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
     { key: "company-files", title: "Company files", node: (
         <RecordFiles session={s} link={{ type: "truck", id: t.id }} />
     ) },
-    { key: "safety", title: "Safety papers", node: (
+    // A section behind a right the person lacks has no node: it leaves the card, and Customize shows it as "(empty here)".
+    { key: "safety", title: "Safety papers", node: hasModuleAccess(s, "safety", "view") ? (
         <SafetyPapers owner={{ type: "truck", id: t.id, name: t.unit_number }} c={c} archived={archived} />
-    ) },
+    ) : null },
     { key: "drivers", title: "Drivers", node: (
         <UnitDriverSections
           organizationId={c.organizationId}
@@ -95,9 +140,29 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
           tz={c.tz}
           canRelease={hasModuleAccess(s, "drivers", "edit")}
           canOpenDrivers={hasModuleAccess(s, "drivers", "view")}
+          assignHref={
+            rights.canAssignSeat
+              ? { primary: c.href({ assign: "driver", edit: null, new: null }), co: c.href({ assign: "co", edit: null, new: null }) }
+              : undefined
+          }
         />
     ) },
-    { key: "maintenance", title: "Maintenance", node: (
+    { key: "trailer", title: "Trailer", node: (
+        <DetailSection title="Trailer">
+          <HookSection
+            side="truck"
+            current={current}
+            history={history}
+            canEdit={rights.canHook}
+            canOpenTrucks={hasModuleAccess(s, "trucks", "view")}
+            canOpenTrailers={hasModuleAccess(s, "trailers", "view")}
+            hookHref={c.href({ hook: "trailer", edit: null, new: null })}
+            returnTo={c.href({})}
+            tz={c.tz}
+          />
+        </DetailSection>
+    ) },
+    { key: "maintenance", title: "Maintenance", node: hasModuleAccess(s, "maintenance", "view") ? (
         <UnitMaintenance
           organizationId={c.organizationId}
           type="truck"
@@ -107,10 +172,10 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
           canEdit={hasModuleAccess(s, "maintenance", "edit")}
           archived={archived}
         />
-    ) },
-    { key: "expenses", title: "Expenses", node: (
+    ) : null },
+    { key: "expenses", title: "Expenses", node: hasModuleAccess(s, "accounting", "view") ? (
         <TruckExpenses organizationId={c.organizationId} truckId={t.id} today={c.today} canView={hasModuleAccess(s, "accounting", "view")} />
-    ) },
+    ) : null },
     { key: "safety-notes", title: "Safety notes", node:
         t.safety_notes ? (
           <DetailSection title={TRUCK_FIELDS.safety_notes.label}>
@@ -132,6 +197,7 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
     ) },
   ];
   return (
+    <>
     <DetailPanel
       key={t.id}
       title={
@@ -159,6 +225,8 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
       {subtitle ? <p className="m-0 text-text2">{subtitle}</p> : null}
       <CardSections cardKey={CARD_KEYS.truck} blocks={blocks} prefs={prefs} collapsed={settings.collapsed} />
     </DetailPanel>
+    {dialog}
+    </>
   );
 }
 

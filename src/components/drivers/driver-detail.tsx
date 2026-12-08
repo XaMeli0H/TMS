@@ -27,9 +27,7 @@ import type { SessionContext } from "@/lib/auth/session";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import { CARD_KEYS, type CardBlock } from "@/lib/cards/sections";
 import { loadTablePrefs, loadTableSettings } from "@/lib/grid/prefs";
-import { isAssetType } from "@/lib/equipment/assignments";
 import { listAssignableAssets } from "@/lib/equipment/queries";
-import type { AssetType } from "@/types/database";
 import { DriverForm } from "./driver-form";
 import { memberReferenceName } from "@/lib/masterdata/references";
 import { SafetyPapers } from "@/components/safety/compliance-section"; // Safety (Phase 7)
@@ -88,9 +86,12 @@ function driverSections(d: DriverListRow, c: DetailCtx, equipment: EquipmentRigh
     },
     {
       // Safety (Phase 7): the driver's Safety papers and their dialog.
+      // A section behind a right the person lacks has no node: it leaves the card, and Customize shows it as "(empty here)".
       key: "safety-papers",
       title: "Safety papers",
-      node: <SafetyPapers owner={{ type: "driver", id: d.id, name: driverName(d) }} c={c} archived={d.archived_at !== null} />,
+      node: hasModuleAccess(equipment.session, "safety", "view") ? (
+        <SafetyPapers owner={{ type: "driver", id: d.id, name: driverName(d) }} c={c} archived={d.archived_at !== null} />
+      ) : null,
     },
     {
       // 0048: files of the Files section linked to the driver.
@@ -121,7 +122,9 @@ function driverSections(d: DriverListRow, c: DetailCtx, equipment: EquipmentRigh
       // Payroll (Phase 10): the driver's pay terms, waiting amounts, escrow balance and latest settlements, and their dialogs.
       key: "pay",
       title: "Pay",
-      node: <DriverPay driver={{ id: d.id, name: driverName(d) }} c={c} archived={d.archived_at !== null} />,
+      node: hasModuleAccess(equipment.session, "payroll", "view") ? (
+        <DriverPay driver={{ id: d.id, name: driverName(d) }} c={c} archived={d.archived_at !== null} />
+      ) : null,
     },
     {
       // Task 4: the current truck and trailer, and the closed assignments.
@@ -133,7 +136,9 @@ function driverSections(d: DriverListRow, c: DetailCtx, equipment: EquipmentRigh
           driverId={d.id}
           tz={c.tz}
           canRelease={equipment.canRelease}
-          assignHref={(type) => (equipment.canAssign(type) ? c.href({ assign: type, edit: null, new: null }) : null)}
+          assignTruckHref={equipment.canAssignTruck ? c.href({ assign: "truck", edit: null, new: null }) : null}
+          canOpenTrailers={hasModuleAccess(equipment.session, "trailers", "view")}
+          canOpenTrucks={hasModuleAccess(equipment.session, "trucks", "view")}
         />
       ),
     },
@@ -158,7 +163,7 @@ function driverSections(d: DriverListRow, c: DetailCtx, equipment: EquipmentRigh
 interface EquipmentRights {
   session: SessionContext;
   canRelease: boolean;
-  canAssign: (type: AssetType) => boolean;
+  canAssignTruck: boolean;
 }
 
 async function equipmentRights(d: DriverListRow): Promise<EquipmentRights> {
@@ -168,18 +173,17 @@ async function equipmentRights(d: DriverListRow): Promise<EquipmentRights> {
   return {
     session: s,
     canRelease: edit,
-    canAssign: (type) => edit && active && hasModuleAccess(s, type === "truck" ? "trucks" : "trailers", "view"),
+    canAssignTruck: edit && active && hasModuleAccess(s, "trucks", "view"),
   };
 }
 
-/** The assign dialog of `?assign=truck|trailer`, or null when the user may not assign that type to this driver. */
+/** The assign dialog of `?assign=truck`, or null for anything else or when the user may not assign a truck to this driver. */
 async function assignDialog(d: DriverListRow, c: DetailCtx, equipment: EquipmentRights): Promise<ReactNode> {
   const raw = c.searchParams.assign;
   const type = Array.isArray(raw) ? raw[0] : raw;
-  if (!isAssetType(type) || !equipment.canAssign(type)) return null;
-  const current = type === "truck" ? d.truck_id : d.trailer_id;
-  const options = (await listAssignableAssets(c.organizationId, type)).filter((o) => o.id !== current);
-  return <AssignDialog key={type} driverId={d.id} driverName={driverName(d)} type={type} options={options} closeHref={c.href({ assign: null })} />;
+  if (type !== "truck" || !equipment.canAssignTruck) return null;
+  const options = (await listAssignableAssets(c.organizationId)).filter((o) => o.id !== d.truck_id);
+  return <AssignDialog key={type} driverId={d.id} driverName={driverName(d)} options={options} closeHref={c.href({ assign: null })} />;
 }
 
 /** The driver's DetailPanel for `?id=`: Contact, License and medical, Employment, Equipment, Equipment history, Notes, Changes. */

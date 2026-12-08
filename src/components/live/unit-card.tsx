@@ -314,7 +314,7 @@ export function UnitCard(p: {
               {trailer.plate_number ? <span className="num text-muted">{[trailer.plate_number, trailer.plate_state].filter(Boolean).join(" ")}</span> : null}
             </div>
           ) : (
-            <p className="m-0 text-muted">No trailer assigned</p>
+            <p className="m-0 text-muted">No trailer hooked</p>
           )}
           {lines.length ? (
             <div className="mt-1.5 flex flex-col gap-0.5 text-secondary">
