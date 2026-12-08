@@ -138,7 +138,7 @@ describe("the hand-written forms post the room", () => {
   });
 
   it("the equipment assign dialog", () => {
-    inRoom(<AssignDialog driverId="d1" driverName="Ray Okafor" type="truck" options={[]} closeHref="/drivers" />);
+    inRoom(<AssignDialog driverId="d1" driverName="Ray Okafor" options={[]} closeHref="/drivers" />);
     expect(posted(screen.getByRole("button", { name: /assign/i }).closest("form"))).toBe(ROOM);
   });
 });
