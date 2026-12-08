@@ -204,7 +204,7 @@ describe("DataGrid layout edit and sortable rows", () => {
   const rows = [{ id: "a" }, { id: "b" }];
 
   it("draws the editable header and keeps every row in the sortable body", () => {
-    render(<DataGrid tableKey="t" pathname="/x" searchParams={{}} schema={schema} state={parseGridState({}, schema)} columns={cols} rows={rows} total={2} prefs={null} empty={null} layoutEdit sortableRows={{ roomId: "room-1" }} />);
+    render(<DataGrid tableKey="t" pathname="/x" searchParams={{}} schema={schema} state={parseGridState({}, schema)} columns={cols} rows={rows} total={2} prefs={null} empty={null} layoutEdit sortableRows={{ roomId: "room-1", labels: {} }} />);
     expect(screen.getByRole("separator", { name: "Resize Name" })).toBeInTheDocument();
     expect(document.querySelector("thead button[aria-label=\"Drag Note\"]")).not.toBeNull();
     expect(document.querySelectorAll("tbody tr[data-row-id]")).toHaveLength(2);
@@ -213,5 +213,15 @@ describe("DataGrid layout edit and sortable rows", () => {
   it("is the plain header and body without the props", () => {
     render(<DataGrid tableKey="t" pathname="/x" searchParams={{}} schema={schema} state={parseGridState({}, schema)} columns={cols} rows={rows} total={2} prefs={null} empty={null} />);
     expect(screen.queryByRole("separator")).toBeNull();
+  });
+
+  it("has no Rows per page select while rows are draggable", () => {
+    render(<DataGrid tableKey="t" pathname="/x" searchParams={{}} schema={schema} state={parseGridState({}, schema)} columns={cols} rows={rows} total={2} prefs={null} empty={null} sortableRows={{ roomId: "room-1", labels: {} }} />);
+    expect(screen.queryByRole("combobox", { name: "Rows per page" })).toBeNull();
+  });
+
+  it("has the Rows per page select without sortable rows", () => {
+    render(<DataGrid tableKey="t" pathname="/x" searchParams={{}} schema={schema} state={parseGridState({}, schema)} columns={cols} rows={rows} total={2} prefs={null} empty={null} />);
+    expect(screen.getByRole("combobox", { name: "Rows per page" })).toBeInTheDocument();
   });
 });

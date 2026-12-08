@@ -38,8 +38,10 @@ describe("FLEET_BOARD_LIST tabs", () => {
     const state = (q: Record<string, string>) => parseGridState(q, gridSchemaFor(FLEET_BOARD_LIST, []));
     expect(isBoardOrder(state({}))).toBe(true);
     expect(isBoardOrder(state({ sort: "truck" }))).toBe(false);
+    expect(isBoardOrder(state({ sort: "order" }))).toBe(true);
+    expect(isBoardOrder(state({ sort: "-order" }))).toBe(false);
   });
-  it("shows the order arrows only on the unfiltered All tab in board order", () => {
+  it("shows the drag handles only on the unfiltered All tab in board order", () => {
     const state = (q: Record<string, string>) => parseGridState(q, gridSchemaFor(FLEET_BOARD_LIST, []));
     expect(showsOrderControls(state({}))).toBe(true);
     expect(showsOrderControls(state({ tab: "all" }))).toBe(true);

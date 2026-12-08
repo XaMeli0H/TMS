@@ -38,7 +38,7 @@ export const FLEET_BOARD_LIST: ListSpec = {
 
 /** The board's own order (the room's positions, then unit): no column sort is asked for. */
 export function isBoardOrder(state: GridState): boolean {
-  return state.sort === null || state.sort.key === "order";
+  return state.sort === null || (state.sort.key === "order" && state.sort.dir === "asc");
 }
 
 function hasFilters({ filters }: GridState): boolean {
@@ -46,7 +46,7 @@ function hasFilters({ filters }: GridState): boolean {
 }
 
 /**
- * The order arrows move a unit among the visible units of the whole room, so they make sense only on the
+ * Dragging moves a unit among the visible units of the whole room, so it makes sense only on the
  * unfiltered "All" tab in board order: no other tab, search text or column filter.
  */
 export function showsOrderControls(state: GridState): boolean {

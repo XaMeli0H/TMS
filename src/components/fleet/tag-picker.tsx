@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { TagColorField } from "@/components/fleet/tag-color-field";
 import { TAG_FORM_INITIAL, TAG_FORM_REFUSAL, runTagAction, type TagFormState } from "@/components/fleet/tag-form";
 import { type TagView } from "@/components/fleet/tag-chips";
@@ -29,7 +29,9 @@ export function TagPicker({ truckId, unit, tags, selected }: Props) {
   const router = useRouter();
   const roomId = useRoomId();
   const button = useRef<HTMLButtonElement>(null);
-  const [pos, setPos] = useState<{ top: number; left: number; round: number } | null>(null);
+  const popover = useRef<HTMLDivElement>(null);
+  // The button's rectangle when the popover opened; the popover's own place is worked out from it once it has a height.
+  const [pos, setPos] = useState<{ top: number; bottom: number; left: number; round: number } | null>(null);
   const close = () => {
     setPos(null);
     button.current?.focus();
@@ -61,6 +63,46 @@ export function TagPicker({ truckId, unit, tags, selected }: Props) {
 
   // A save that went through after the popover opened closes it.
   const open = pos !== null && !(saved.ok && saved.round !== pos.round);
+  // Below the button, or above it when it would run off the bottom; always inside the window with 8px margins.
+  useLayoutEffect(() => {
+    const el = popover.current;
+    if (!open || !pos || !el) return;
+    const place = () => {
+      const rect = el.getBoundingClientRect();
+      const below = pos.bottom + 4;
+      let top = below + rect.height > window.innerHeight - 8 ? pos.top - 4 - rect.height : below;
+      top = Math.max(8, Math.min(top, window.innerHeight - 8 - rect.height));
+      el.style.top = `${top}px`;
+      el.style.left = `${Math.max(8, Math.min(pos.left, window.innerWidth - rect.width - 8))}px`;
+    };
+    place();
+    // The popover can grow after it opened (an error line, a new tag after the refresh).
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(place);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [open, pos]);
+  // Any scroll (captured, so the grid's own scroller counts; not while focus is inside) or a press outside closes it.
+  useEffect(() => {
+    if (!open) return;
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && popover.current?.contains(e.target)) return;
+      // A phone scrolls the page when a field takes focus: that must not close the popover under the keyboard.
+      if (document.activeElement && popover.current?.contains(document.activeElement)) return;
+      setPos(null);
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const t = e.target;
+      if (t instanceof Node && (popover.current?.contains(t) || button.current?.contains(t))) return;
+      setPos(null);
+    };
+    window.addEventListener("scroll", onScroll, { capture: true });
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      window.removeEventListener("scroll", onScroll, { capture: true });
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [open]);
   useEffect(() => {
     if (saved.ok || created.ok) router.refresh();
   }, [saved, created, router]);
@@ -77,16 +119,17 @@ export function TagPicker({ truckId, unit, tags, selected }: Props) {
         onClick={() => {
           if (open) return close();
           const r = button.current?.getBoundingClientRect();
-          setPos({ top: (r?.bottom ?? 0) + 4, left: Math.max(8, Math.min(r?.left ?? 0, window.innerWidth - 296)), round: saved.round });
+          setPos({ top: r?.top ?? 0, bottom: r?.bottom ?? 0, left: r?.left ?? 0, round: saved.round });
         }}
       >
         <span aria-hidden="true">+</span>
       </button>
       {open && pos ? (
         <div
+          ref={popover}
           role="dialog"
           aria-label={`Tags of ${unit}`}
-          style={{ top: pos.top, left: pos.left }}
+          style={{ top: pos.bottom + 4, left: pos.left }}
           className="fixed z-30 flex max-h-[70vh] w-72 flex-col gap-3 overflow-y-auto rounded-md border border-line bg-raised p-3 shadow-lg"
           onKeyDown={(e) => {
             if (e.key === "Escape") close();

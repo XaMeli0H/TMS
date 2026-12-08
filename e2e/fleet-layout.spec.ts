@@ -95,7 +95,18 @@ test.describe("fleet board: tags, row order, columns, height", () => {
       await page.goto(`/fleet?edit=1&q=${encodeURIComponent(unit)}`);
       await page.getByRole("button", { name: "Manage tags" }).click();
       const manage = page.getByRole("dialog", { name: "Manage tags" });
-      await manage.getByRole("group", { name: tag, exact: true }).getByRole("button", { name: "Archive" }).click();
+      const tagRow = manage.getByRole("group", { name: tag, exact: true });
+      const question = tagRow.getByText(`Archive ${tag}? It comes off every truck and cannot be restored.`);
+      // Escape on the question takes back only the question: the dialog and the tag stay.
+      await tagRow.getByRole("button", { name: "Archive" }).click();
+      await expect(question).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(question).toHaveCount(0);
+      await expect(manage).toBeVisible();
+      await expect(tagRow.getByRole("button", { name: "Archive" })).toBeFocused();
+      await tagRow.getByRole("button", { name: "Archive" }).click();
+      // Archiving asks first; the second Archive confirms.
+      await tagRow.getByRole("button", { name: "Archive" }).click();
       await expect(manage.getByRole("group", { name: tag, exact: true })).toHaveCount(0);
       await manage.getByRole("button", { name: "Close" }).click();
       await expect(rows(page).filter({ hasText: unit }).getByText(tag, { exact: true })).toHaveCount(0);

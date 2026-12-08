@@ -4,7 +4,7 @@ import { closestCenter, DndContext, KeyboardSensor, PointerSensor, useSensor, us
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useRouter } from "next/navigation";
-import { Children, isValidElement, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { Children, isValidElement, useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { dndAccessibility } from "@/components/grid/dnd-accessibility";
 import { errorCode } from "@/lib/actions/action-error";
 import { placeBoardUnit } from "@/lib/actions/fleet-board";
@@ -15,7 +15,8 @@ import { errorMessage } from "@/lib/errors/messages";
  * only reorders them on screen at once and tells the server where the truck was dropped. Each row's handle is a
  * RowDragHandle. Pointer and keyboard (Space, arrows, Space) both work.
  */
-export function SortableRows({ ids, roomId, children }: { ids: string[]; roomId: string; children: ReactNode }) {
+export function SortableRows({ ids, roomId, labels, children }: { ids: string[]; roomId: string; /** Row id to unit number, for the screen-reader text. */ labels: Record<string, string>; children: ReactNode }) {
+  const dndId = useId();
   const router = useRouter();
   const [order, setOrder] = useState(ids);
   const [seen, setSeen] = useState(ids);
@@ -44,14 +45,17 @@ export function SortableRows({ ids, roomId, children }: { ids: string[]; roomId:
       await placeBoardUnit(roomId, String(active.id), String(over.id), to > from);
     } catch (e) {
       setOrder(before);
-      setError(errorMessage(errorCode(e)));
+      const code = errorCode(e);
+      // The truck or its target is gone or no longer in this room: the screen is stale, so say so and reload it.
+      setError(code === "not_found" || code === "invalid_input" ? "The board changed and was reloaded." : errorMessage(code));
+      router.refresh();
       return;
     }
     router.refresh();
   };
 
   return (
-    <DndContext accessibility={dndAccessibility()} sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
+    <DndContext id={dndId} accessibility={dndAccessibility((id) => labels[String(id)] ?? "")} sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
       <SortableContext items={order} strategy={verticalListSortingStrategy}>
         <tbody>
           {order.map((id) => rows.get(id) ?? null)}

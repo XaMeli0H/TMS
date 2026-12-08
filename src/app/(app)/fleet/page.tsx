@@ -112,13 +112,14 @@ export default async function FleetPage({ searchParams }: { searchParams: Promis
               total={boardList.total}
               tabs={tabs}
               prefs={prefs}
-              pageSize={settings.pageSize}
+              // Dragging reads every row (above): the footer must not claim more pages.
+              pageSize={dragRows ? "all" : settings.pageSize}
               empty={empty}
               filters={filters}
               exportHref={exportHref("/fleet", schema, state)}
               rowHref={(r) => `/trucks?id=${r.id}`}
               layoutEdit={editing}
-              sortableRows={dragRows ? { roomId: organizationId } : undefined}
+              sortableRows={dragRows ? { roomId: organizationId, labels: Object.fromEntries(boardList.rows.map((r) => [r.id, r.unit_number])) } : undefined}
             />
           ) : null}
         </div>

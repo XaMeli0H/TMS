@@ -55,8 +55,15 @@ export async function setBoardHidden(roomId: string, truckId: string, hidden: bo
 export async function placeBoardUnit(roomId: string, truckId: string, targetId: string, after: boolean): Promise<void> {
   const s = await assertModule("trucks", "edit");
   assertRoom(s, roomId);
-  if (!isUuid(truckId) || !isUuid(targetId) || typeof after !== "boolean") throw new ActionError("invalid_input");
+  if (!isUuid(truckId) || !isUuid(targetId) || typeof after !== "boolean" || truckId === targetId) throw new ActionError("invalid_input");
   const supabase = await createClient();
+  // The rpc does not know the active room: both trucks must belong to it.
+  const owned = await supabase.from("trucks").select("id").in("id", [truckId, targetId]).eq("organization_id", s.organization.id);
+  if (owned.error) {
+    console.error("[fleet-board] truck read failed:", owned.error.code, owned.error.message);
+    throw new ActionError("save_failed");
+  }
+  if ((owned.data ?? []).length < 2) throw new ActionError("not_found");
   const { error } = await supabase.rpc("place_fleet_board_unit", { p_truck: truckId, p_target: targetId, p_after: after });
   if (error) {
     if (error.code === "P0002") throw new ActionError("not_found");

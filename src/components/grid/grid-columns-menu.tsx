@@ -4,7 +4,7 @@ import { closestCenter, DndContext, KeyboardSensor, PointerSensor, useSensor, us
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useId, useState, useTransition } from "react";
 import { dndAccessibility } from "@/components/grid/dnd-accessibility";
 import { Menu, MENU_ITEM } from "@/components/shell/menu";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -88,6 +88,7 @@ export function GridColumnsMenu({ tableKey, columns, defaults, widths }: { table
     const next = items.map((c) => (c.key === key && c.hideable ? { ...c, visible: !c.visible } : c));
     save(next, prefsOf(next));
   };
+  const dndId = useId();
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
   // The menu's own arrow keys move focus too: keep it on the grip while one is dragged.
   const keepFocus = (id: string) => document.querySelector<HTMLElement>(`[data-drag-handle="${id}"]`)?.focus();
@@ -107,7 +108,7 @@ export function GridColumnsMenu({ tableKey, columns, defaults, widths }: { table
 
   return (
     <Menu label="Columns" placement="down" align="end" triggerClassName="rounded-small px-1 text-muted hover:text-text" trigger={<span>Columns</span>}>
-      <DndContext accessibility={dndAccessibility()} sensors={sensors} collisionDetection={closestCenter} onDragMove={({ active }) => keepFocus(String(active.id))} onDragEnd={onDragEnd}>
+      <DndContext id={dndId} accessibility={dndAccessibility((id) => items.find((c) => c.key === id)?.header ?? "")} sensors={sensors} collisionDetection={closestCenter} onDragMove={({ active }) => keepFocus(String(active.id))} onDragEnd={onDragEnd}>
         <SortableContext items={items.map((c) => c.key)} strategy={verticalListSortingStrategy}>
           <ul className="m-0 flex list-none flex-col gap-px p-0">
             {items.map((c) => (

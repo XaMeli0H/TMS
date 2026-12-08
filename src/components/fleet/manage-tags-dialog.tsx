@@ -1,12 +1,13 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { TagColorField } from "@/components/fleet/tag-color-field";
 import { TAG_FORM_INITIAL, TAG_FORM_REFUSAL, runTagAction, type TagFormState } from "@/components/fleet/tag-form";
 import { type TagView } from "@/components/fleet/tag-chips";
 import { useRoomId } from "@/components/shell/room-scope";
-import { Button, buttonClass } from "@/components/ui/button";
+import { buttonClass } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { useFormAction } from "@/components/ui/use-form-action";
@@ -22,25 +23,91 @@ function TagRow({ tag }: { tag: TagView }) {
     TAG_FORM_REFUSAL,
   );
   const [archived, archive] = useFormAction<TagFormState, FormData>((prev) => runTagAction(prev, () => archiveTruckTag(roomId, tag.id)), TAG_FORM_INITIAL, TAG_FORM_REFUSAL);
+  const row = useRef<HTMLDivElement>(null);
+  const confirmForm = useRef<HTMLFormElement>(null);
+  const ghostArchive = useRef<HTMLButtonElement>(null);
+  const questionId = useId();
+  const [confirming, setConfirming] = useState(false);
+  // Which action answered last: its error is the one shown.
+  const [last, setLast] = useState<"update" | "archive">("update");
+  // Cancel and Escape put focus back on the row's own Archive button once it is shown again.
+  const restoreFocus = useRef(false);
   useEffect(() => {
-    if (updated.ok || archived.ok) router.refresh();
-  }, [updated, archived, router]);
-  const error = updated.error ?? archived.error;
+    if (updated.ok) router.refresh();
+  }, [updated, router]);
+  useEffect(() => {
+    if (!archived.ok) return;
+    // The row goes away with the refresh: focus moves to the dialog's heading first, not to the page.
+    const heading = row.current?.closest("dialog")?.querySelector<HTMLElement>("h2");
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus();
+    }
+    router.refresh();
+  }, [archived, router]);
+  useEffect(() => {
+    if (confirming) confirmForm.current?.querySelector<HTMLElement>('button[type="submit"]')?.focus();
+    else if (restoreFocus.current) {
+      restoreFocus.current = false;
+      ghostArchive.current?.focus();
+    }
+  }, [confirming]);
+  const cancelConfirm = () => {
+    restoreFocus.current = true;
+    setConfirming(false);
+  };
+  const error = last === "archive" ? archived.error : updated.error;
   return (
-    <div role="group" aria-label={tag.name} className="flex flex-col gap-1.5 border-b border-line2 pb-3">
+    <div
+      ref={row}
+      role="group"
+      aria-label={tag.name}
+      className="flex flex-col gap-1.5 border-b border-line2 pb-3"
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || !confirming) return;
+        // Only the question closes; the dialog stays until the next Escape.
+        e.preventDefault();
+        e.stopPropagation();
+        cancelConfirm();
+      }}
+    >
       <div className="flex flex-wrap items-center gap-2">
-        <form action={update} className="flex flex-1 flex-wrap items-center gap-2">
+        {confirming ? (
+          <form
+            ref={confirmForm}
+            action={(f) => {
+              setLast("archive");
+              archive(f);
+            }}
+            className="flex flex-wrap items-center gap-2"
+          >
+            <span id={questionId} className="text-secondary">{`Archive ${tag.name}? It comes off every truck and cannot be restored.`}</span>
+            <SubmitButton size="sm" variant="danger" describedBy={questionId}>
+              Archive
+            </SubmitButton>
+            <button type="button" className={buttonClass("ghost", "sm")} onClick={cancelConfirm}>
+              Cancel
+            </button>
+          </form>
+        ) : null}
+        {/* Stays mounted while the question is up, so a typed name survives Cancel. */}
+        <form
+          hidden={confirming}
+          action={(f) => {
+            setLast("update");
+            update(f);
+          }}
+          className={confirming ? "hidden" : "flex flex-1 flex-wrap items-center gap-2"}
+        >
           <Input name="name" aria-label={`Name of ${tag.name}`} defaultValue={tag.name} maxLength={TAG_NAME_MAX} autoComplete="off" className="min-w-32 flex-1" />
           <TagColorField defaultValue={tag.color} />
           <SubmitButton size="sm" variant="secondary">
             Save
           </SubmitButton>
         </form>
-        <form action={archive}>
-          <SubmitButton size="sm" variant="ghost">
-            Archive
-          </SubmitButton>
-        </form>
+        <button ref={ghostArchive} type="button" hidden={confirming} className={confirming ? "hidden" : buttonClass("ghost", "sm")} onClick={() => setConfirming(true)}>
+          Archive
+        </button>
       </div>
       {error ? (
         <p role="alert" className="m-0 text-secondary font-semibold text-bad">
@@ -59,19 +126,9 @@ export function ManageTagsDialog({ tags }: { tags: TagView[] }) {
       <button type="button" className={buttonClass("secondary")} onClick={() => setOpen(true)}>
         Manage tags
       </button>
-      {open ? (
-        <div className="fixed inset-0 z-40 flex items-start justify-center bg-bg/60 p-4 pt-[10vh]" onKeyDown={(e) => e.key === "Escape" && setOpen(false)}>
-          <div role="dialog" aria-modal="true" aria-label="Manage tags" className="flex max-h-[80vh] w-full max-w-xl flex-col gap-3 overflow-y-auto rounded-md border border-line bg-raised p-4 shadow-lg">
-            <h2 className="m-0 text-base font-semibold">Manage tags</h2>
-            {tags.length === 0 ? <p className="m-0 text-muted">No tags yet</p> : tags.map((t) => <TagRow key={t.id} tag={t} />)}
-            <div className="flex justify-end">
-              <Button type="button" variant="secondary" onClick={() => setOpen(false)}>
-                Close
-              </Button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      <Dialog open={open} title="Manage tags" width="lg" onClose={() => setOpen(false)}>
+        <div className="flex flex-col gap-3">{tags.length === 0 ? <p className="m-0 text-muted">No tags yet</p> : tags.map((t) => <TagRow key={t.id} tag={t} />)}</div>
+      </Dialog>
     </>
   );
 }

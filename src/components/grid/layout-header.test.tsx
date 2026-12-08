@@ -1,3 +1,4 @@
+import { renderToString } from "react-dom/server";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const refresh = vi.fn();
@@ -14,17 +15,20 @@ const cols: LayoutColumn[] = [
   { key: "driver", header: "Driver", sorted: null, width: 140 },
 ];
 
-function mount() {
-  return render(
+function tree(widths: Record<string, number> = {}) {
+  return (
     <table>
       <colgroup>
         <col />
         <col />
         <col />
       </colgroup>
-      <LayoutHeader tableKey="fleet" columns={cols} fullOrder={["truck", "status", "hid", "driver"]} hidden={["hid"]} widths={{}} />
-    </table>,
+      <LayoutHeader tableKey="fleet" columns={cols} fullOrder={["truck", "status", "hid", "driver"]} hidden={["hid"]} widths={widths} />
+    </table>
   );
+}
+function mount() {
+  return render(tree());
 }
 
 beforeEach(() => {
@@ -44,7 +48,9 @@ describe("LayoutHeader", () => {
 
   it("ArrowRight widens the column by 16px and saves the full prefs once", async () => {
     mount();
-    fireEvent.keyDown(screen.getByRole("separator", { name: "Resize Status" }), { key: "ArrowRight" });
+    const sep = screen.getByRole("separator", { name: "Resize Status" });
+    fireEvent.keyDown(sep, { key: "ArrowRight" });
+    fireEvent.blur(sep);
     await waitFor(() => expect(saveTablePrefs).toHaveBeenCalledTimes(1));
     expect(saveTablePrefs).toHaveBeenCalledWith("fleet", { order: ["truck", "status", "hid", "driver"], hidden: ["hid"], widths: { status: 136 } });
     await waitFor(() => expect(refresh).toHaveBeenCalled());
@@ -54,8 +60,118 @@ describe("LayoutHeader", () => {
     mount();
     const sep = screen.getByRole("separator", { name: "Resize Truck" });
     for (let i = 0; i < 10; i++) fireEvent.keyDown(sep, { key: "ArrowLeft" });
+    fireEvent.blur(sep);
     await act(async () => {});
     const last = saveTablePrefs.mock.calls.at(-1)?.[1] as { widths: Record<string, number> };
     expect(last.widths.truck).toBeGreaterThanOrEqual(40);
+  });
+
+  it("a failed save shows a visible alert with Dismiss and puts the column's width back", async () => {
+    saveTablePrefs.mockResolvedValue({ ok: false });
+    const { container } = mount();
+    const col = container.querySelectorAll("col")[1] as HTMLElement;
+    const sep = screen.getByRole("separator", { name: "Resize Status" });
+    fireEvent.keyDown(sep, { key: "ArrowRight" });
+    expect(col.style.width).toBe("136px");
+    expect(sep.getAttribute("aria-valuenow")).toBe("136");
+    fireEvent.blur(sep);
+    const alert = await screen.findByRole("alert");
+    expect(sep.getAttribute("aria-valuenow")).toBe("120");
+    expect(alert.textContent).toContain("Could not save column settings.");
+    expect(alert.className).toContain("text-bad");
+    expect(alert.className).not.toContain("sr-only");
+    expect(col.style.width).toBe("120px");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("the focusable separator reports its width and limits", () => {
+    mount();
+    const sep = screen.getByRole("separator", { name: "Resize Status" });
+    expect(sep.getAttribute("aria-valuenow")).toBe("120");
+    expect(sep.getAttribute("aria-valuemin")).toBe("40");
+    expect(sep.getAttribute("aria-valuemax")).toBe("1000");
+    fireEvent.keyDown(sep, { key: "ArrowRight" });
+    expect(sep.getAttribute("aria-valuenow")).toBe("136");
+  });
+
+  it("renders the same aria-describedby on the server twice", () => {
+    const describedBy = () => /aria-describedby="([^"]+)"/.exec(renderToString(tree()))?.[1];
+    const one = describedBy();
+    expect(one).toBeTruthy();
+    expect(one).toBe(describedBy());
+  });
+
+  it("announces a picked-up column by its header text", async () => {
+    mount();
+    const grip = screen.getByRole("button", { name: "Drag Status" });
+    act(() => grip.focus());
+    fireEvent.keyDown(grip, { code: "Space", key: " " });
+    await waitFor(() => expect(document.body.querySelector('[role="status"]')?.textContent).toMatch(/Status/));
+    expect(document.body.querySelector('[role="status"]')?.textContent).not.toContain("status is");
+  });
+
+  it("keeps a step that a stale refresh would have undone while a save is pending", async () => {
+    let release: (v: { ok: boolean }) => void = () => {};
+    saveTablePrefs.mockImplementation(() => new Promise((r) => (release = r)));
+    const { rerender } = mount();
+    const sep = () => screen.getByRole("separator", { name: "Resize Status" });
+    for (let i = 0; i < 3; i++) {
+      fireEvent.keyDown(sep(), { key: "ArrowRight" });
+      fireEvent.blur(sep());
+    }
+    // The first save's refresh lands with its width while the others are still on their way.
+    rerender(tree({ status: 136 }));
+    fireEvent.keyDown(sep(), { key: "ArrowRight" });
+    fireEvent.blur(sep());
+    const widths = saveTablePrefs.mock.calls.map((c) => (c[1] as { widths: Record<string, number> }).widths.status);
+    expect(widths).toEqual([136, 152, 168, 184]);
+    await act(async () => release({ ok: true }));
+  });
+
+  describe("keyboard resize saves once after the presses stop", () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it("updates the width on every press and saves once after the pause", async () => {
+      mount();
+      const sep = screen.getByRole("separator", { name: "Resize Status" });
+      for (let i = 0; i < 5; i++) fireEvent.keyDown(sep, { key: "ArrowRight" });
+      expect(sep.getAttribute("aria-valuenow")).toBe("200");
+      expect(saveTablePrefs).not.toHaveBeenCalled();
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(saveTablePrefs).not.toHaveBeenCalled();
+      await act(async () => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(saveTablePrefs).toHaveBeenCalledTimes(1);
+      expect(saveTablePrefs).toHaveBeenCalledWith("fleet", { order: ["truck", "status", "hid", "driver"], hidden: ["hid"], widths: { status: 200 } });
+    });
+
+    it("saves a pending width at once on blur, and only once", async () => {
+      mount();
+      const sep = screen.getByRole("separator", { name: "Resize Status" });
+      fireEvent.keyDown(sep, { key: "ArrowRight" });
+      fireEvent.keyDown(sep, { key: "ArrowRight" });
+      await act(async () => {
+        fireEvent.blur(sep);
+      });
+      expect(saveTablePrefs).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(saveTablePrefs).toHaveBeenCalledTimes(1);
+    });
+
+    it("saves a pending width when the header unmounts", async () => {
+      const { unmount } = mount();
+      fireEvent.keyDown(screen.getByRole("separator", { name: "Resize Status" }), { key: "ArrowRight" });
+      await act(async () => {
+        unmount();
+      });
+      expect(saveTablePrefs).toHaveBeenCalledTimes(1);
+    });
   });
 });

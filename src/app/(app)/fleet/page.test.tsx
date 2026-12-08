@@ -4,10 +4,14 @@ import { render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 const tagRows = vi.hoisted(() => ({ eqs: [] as [string, unknown][] }));
+const gridProps = vi.hoisted(() => ({ last: null as Record<string, unknown> | null }));
 
 vi.mock("next/link", () => ({ default: ({ href, children }: { href: string; children: ReactNode }) => <a href={href}>{children}</a> }));
 vi.mock("@/components/shell/top-bar", () => ({ TopBar: ({ title, action }: { title: string; action?: ReactNode }) => <header>{title}{action}</header> }));
-vi.mock("@/components/grid/data-grid", () => ({ DataGrid: ({ tableKey }: { tableKey: string }) => <div data-testid="grid">{tableKey}</div> }));
+vi.mock("@/components/grid/data-grid", () => ({ DataGrid: (p: { tableKey: string }) => {
+    gridProps.last = p as unknown as Record<string, unknown>;
+    return <div data-testid="grid">{p.tableKey}</div>;
+  } }));
 vi.mock("@/components/fleet/manage-tags-dialog", () => ({ ManageTagsDialog: () => <button type="button">Manage tags</button> }));
 vi.mock("@/lib/auth/guards", () => ({
   requireModule: vi.fn(async () => ({ organization: { id: "ORG", enabled_modules: ["trucks", "trailers", "drivers"] }, timezone: "America/Chicago", userId: "u1", isPlatformAdmin: false, member: { id: "m1" } })),
@@ -55,5 +59,17 @@ describe("FleetPage", () => {
     await renderPage({ edit: "1" });
     expect(screen.getByRole("link", { name: "Done" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Manage tags" })).toBeTruthy();
+  });
+
+  it("while rows are draggable the grid gets the all page size and the rows' unit numbers", async () => {
+    await renderPage({ edit: "1" });
+    expect(gridProps.last?.pageSize).toBe("all");
+    expect(gridProps.last?.sortableRows).toEqual({ roomId: "ORG", labels: { u1: "T-1" } });
+  });
+
+  it("keeps the saved page size when the rows are not draggable", async () => {
+    await renderPage();
+    expect(gridProps.last?.pageSize).toBe(50);
+    expect(gridProps.last?.sortableRows).toBeUndefined();
   });
 });

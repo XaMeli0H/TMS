@@ -6,7 +6,7 @@ const colorName = (c: TagColor) => c.charAt(0).toUpperCase() + c.slice(1);
 /** The nine tag colours as radio buttons named by colour; the form field is `color`. */
 export function TagColorField({ defaultValue }: { defaultValue: TagColor }) {
   return (
-    <div role="radiogroup" aria-label="Colour" className="flex flex-wrap gap-1.5">
+    <div role="radiogroup" aria-label="Color" className="flex flex-wrap gap-1.5">
       {TAG_COLORS.map((c) => (
         <label key={c} className="inline-flex cursor-pointer">
           <input type="radio" name="color" value={c} aria-label={colorName(c)} defaultChecked={c === defaultValue} className="peer sr-only" />

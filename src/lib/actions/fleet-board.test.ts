@@ -11,6 +11,9 @@ let insertError: { code: string; message: string } | null = null;
 const rpcs: { fn: string; args: unknown }[] = [];
 let truckRows: { id: string }[] = [];
 let rpcError: { code: string; message: string } | null = null;
+const inFilters: { col: string; ids: unknown[] }[] = [];
+const reads: { table: string; eqs: Record<string, unknown> }[] = [];
+let readError: { code: string; message: string } | null = null;
 const audit = vi.fn();
 const revalidate = vi.fn();
 
@@ -20,6 +23,12 @@ function builder(table: string) {
   let patch: Record<string, unknown> | null = null;
   const eqs: Record<string, unknown> = {};
   let insertRow: unknown = null;
+  let inIds: unknown[] | null = null;
+  b.in = (col: string, ids: unknown[]) => {
+    inIds = ids;
+    inFilters.push({ col, ids });
+    return b;
+  };
   for (const m of ["select", "eq", "maybeSingle"]) {
     b[m] = (...a: unknown[]) => {
       if (m === "eq") {
@@ -52,6 +61,11 @@ function builder(table: string) {
       return Promise.resolve({ data: updateRows.shift() ?? [], error: null }).then(ok);
     }
     order.push(`read:${table}`);
+    if (inIds) {
+      reads.push({ table, eqs });
+      if (readError) return Promise.resolve({ data: null, error: readError }).then(ok);
+      return Promise.resolve({ data: truckRows.filter((r) => inIds!.includes(r.id)), error: null }).then(ok);
+    }
     return Promise.resolve({ data: truckRows.find((r) => r.id === id) ?? null, error: null }).then(ok);
   };
   return b;
@@ -87,9 +101,12 @@ beforeEach(() => {
   updateRows = [[{ id: "L1" }]];
   insertError = null;
   rpcs.length = 0;
+  inFilters.length = 0;
+  reads.length = 0;
+  readError = null;
   audit.mockReset();
   revalidate.mockReset();
-  truckRows = [{ id: TRUCK }];
+  truckRows = [{ id: TRUCK }, { id: "88888888-8888-4888-8888-888888888888" }];
   rpcError = null;
 });
 
@@ -150,6 +167,35 @@ describe("placeBoardUnit", () => {
     expect(audit).toHaveBeenCalledTimes(1);
     expect(audit).toHaveBeenCalledWith({ organizationId: ROOM, entityType: "truck", entityId: TRUCK, action: "board_order", payload: { target: TARGET, after: true } });
     expect(revalidate).toHaveBeenCalledWith("/fleet");
+  });
+
+  it("reads both trucks filtered by the room before the rpc", async () => {
+    await placeBoardUnit(ROOM, TRUCK, TARGET, true);
+    expect(inFilters).toEqual([{ col: "id", ids: [TRUCK, TARGET] }]);
+    expect(reads[0].eqs).toEqual({ organization_id: ROOM });
+    expect(order.indexOf("read:trucks")).toBeLessThan(order.indexOf("rpc"));
+  });
+
+  it("refuses a truck of another room with not_found, no rpc and no audit", async () => {
+    truckRows = [{ id: TARGET }];
+    await expect(placeBoardUnit(ROOM, TRUCK, TARGET, true)).rejects.toMatchObject({ code: "not_found" });
+    expect(rpcs).toEqual([]);
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("refuses a target of another room with not_found, no rpc and no audit", async () => {
+    truckRows = [{ id: TRUCK }];
+    await expect(placeBoardUnit(ROOM, TRUCK, TARGET, false)).rejects.toMatchObject({ code: "not_found" });
+    expect(rpcs).toEqual([]);
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("turns a read error into save_failed and a self-drop into invalid_input", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    readError = { code: "XX000", message: "x" };
+    await expect(placeBoardUnit(ROOM, TRUCK, TARGET, true)).rejects.toMatchObject({ code: "save_failed" });
+    await expect(placeBoardUnit(ROOM, TRUCK, TRUCK, true)).rejects.toMatchObject({ code: "invalid_input" });
+    expect(rpcs).toEqual([]);
   });
 
   it("refuses crafted input without calling the database", async () => {

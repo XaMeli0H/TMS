@@ -1,3 +1,5 @@
+import { renderToString } from "react-dom/server";
+import { ActionError } from "@/lib/actions/action-error";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const refresh = vi.fn();
@@ -27,7 +29,7 @@ const tick = () =>
 function table(ids = ["a", "b", "c"]) {
   return (
     <table>
-      <SortableRows ids={ids} roomId="room-1">
+      <SortableRows ids={ids} roomId="room-1" labels={{ a: "1040", b: "1032", c: "1018" }}>
         {ids.map((id) => (
           <tr key={id} data-row-id={id}>
             <td>
@@ -66,7 +68,58 @@ describe("SortableRows", () => {
     await tick();
     fireEvent.keyDown(document, { code: "Space", key: " " });
     expect(await screen.findByRole("alert")).toBeTruthy();
-    expect(refresh).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalled();
     expect([...container.querySelectorAll("tr[data-row-id]")].map((r) => r.getAttribute("data-row-id"))).toEqual(["a", "b", "c"]);
+  });
+
+  async function dropFirstDown() {
+    const handle = screen.getByRole("button", { name: "Drag unit a" });
+    act(() => handle.focus());
+    fireEvent.keyDown(handle, { code: "Space", key: " " });
+    await tick();
+    fireEvent.keyDown(document, { code: "ArrowDown", key: "ArrowDown" });
+    await tick();
+    fireEvent.keyDown(document, { code: "Space", key: " " });
+  }
+
+  it("a drop on a truck that is gone says the board was reloaded and refreshes", async () => {
+    placeBoardUnit.mockRejectedValue(new ActionError("not_found"));
+    render(table());
+    await dropFirstDown();
+    expect((await screen.findByRole("alert")).textContent).toContain("The board changed and was reloaded.");
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("invalid_input says the same, any other refusal keeps its own sentence and still refreshes", async () => {
+    placeBoardUnit.mockRejectedValue(new ActionError("invalid_input"));
+    const first = render(table());
+    await dropFirstDown();
+    expect((await screen.findByRole("alert")).textContent).toContain("The board changed and was reloaded.");
+    first.unmount();
+    refresh.mockReset();
+    placeBoardUnit.mockRejectedValue(new ActionError("forbidden"));
+    render(table());
+    await dropFirstDown();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).not.toContain("The board changed");
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("announces a pick-up by the unit number, not the id", async () => {
+    render(table());
+    const handle = screen.getByRole("button", { name: "Drag unit a" });
+    act(() => handle.focus());
+    fireEvent.keyDown(handle, { code: "Space", key: " " });
+    await tick();
+    // The live region has moved on from "Picked up" to "is in its own place" by now; both name the unit.
+    await waitFor(() => expect(document.body.querySelector('[role="status"]')?.textContent).toMatch(/^1040 /));
+  });
+
+  it("renders the same aria-describedby on the server twice (the context has its own id)", () => {
+    const describedBy = () => /aria-describedby="([^"]+)"/.exec(renderToString(table()))?.[1];
+    const one = describedBy();
+    const two = describedBy();
+    expect(one).toBeTruthy();
+    expect(one).toBe(two);
   });
 });

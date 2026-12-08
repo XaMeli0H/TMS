@@ -60,7 +60,7 @@ export function DataGrid<Row extends { id: string }>(p: {
   /** The user's page size for this list (spec 2026-12-01, B3); the caller ran its query with the same size. */
   pageSize?: PageSize;
   /** Rows can be dragged to a new place (the Fleet board's edit mode, in the board's own order): the rows' first cells hold RowDragHandle, the drop goes to placeBoardUnit in this room. */
-  sortableRows?: { roomId: string };
+  sortableRows?: { roomId: string; labels: Record<string, string> };
   /** The header cells can be dragged and resized (the Fleet board's edit mode); each change is saved as the user's column prefs. */
   layoutEdit?: boolean;
 }) {
@@ -190,7 +190,7 @@ export function DataGrid<Row extends { id: string }>(p: {
           ) : (
             <GridHeader pathname={pathname} schema={schema} state={state} columns={visible} lead={sel ? <PageCheck ids={rowIds} /> : undefined} />
           )}
-          {p.sortableRows ? <SortableRows ids={rowIds} roomId={p.sortableRows.roomId}>{bodyRows}</SortableRows> : <tbody>{bodyRows}</tbody>}
+          {p.sortableRows ? <SortableRows ids={rowIds} roomId={p.sortableRows.roomId} labels={p.sortableRows.labels}>{bodyRows}</SortableRows> : <tbody>{bodyRows}</tbody>}
         </table>
       </GridKeyboard>
     );
@@ -232,7 +232,7 @@ export function DataGrid<Row extends { id: string }>(p: {
       </GridFilters>
       {sel ? <SelectionBar>{sel.bar}</SelectionBar> : null}
       {body}
-      <GridPagination pathname={pathname} schema={schema} state={state} total={total} rowCount={rows.length} pageSize={p.pageSize} tableKey={p.tableKey}>
+      <GridPagination pathname={pathname} schema={schema} state={state} total={total} rowCount={rows.length} pageSize={p.pageSize} tableKey={p.sortableRows ? undefined : p.tableKey}>
         {p.footer}
       </GridPagination>
     </div>
