@@ -157,12 +157,20 @@ test.describe("fleet board: tags, row order, columns, height", () => {
     try {
       const handle = page.getByRole("separator", { name: "Resize Status" });
       await handle.focus();
+      // The arrows save once, a moment after the last press: a reload before that save lands would drop the width.
+      // Only the save of the widths counts: another call of the page (the theme cookie) must not end the wait.
+      const saved = page.waitForResponse((r) =>
+        r.request().method() === "POST" &&
+        new URL(r.url()).pathname === "/fleet" &&
+        (r.request().postData() ?? "").includes('"widths"'),
+      );
       for (let i = 0; i < 3; i++) {
         await page.keyboard.press("ArrowRight");
         await page.waitForTimeout(150);
       }
       await expect.poll(() => colWidth(page, "Status")).toBeGreaterThan(start);
       const widened = await colWidth(page, "Status");
+      await saved;
 
       await expect.poll(async () => {
         await page.reload();
