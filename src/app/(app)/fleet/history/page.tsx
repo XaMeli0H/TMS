@@ -16,7 +16,7 @@ import type { FleetAssignmentHistoryRow } from "@/types/database";
 
 export const metadata: Metadata = { title: "Assignment history · TMS" };
 
-/** Who had which truck and trailer, every period, newest first. */
+/** Who had which truck and trailer, and (0056) which truck each trailer was hooked to: every period, newest first. */
 export default async function FleetHistoryPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const session = await requireModule("trucks", "view");
   const params = await searchParams;
@@ -54,7 +54,7 @@ export default async function FleetHistoryPage({ searchParams }: { searchParams:
           filters={filters}
           prefs={prefs}
           pageSize={settings.pageSize}
-          empty={<EmptyState title="No assignments yet" body="Assignments appear here once a driver is given a truck or trailer." />}
+          empty={<EmptyState title="No assignments yet" body="Periods appear here once a driver is given a truck or a trailer is hooked to one." />}
           exportHref={exportHref("/fleet/history", schema, state)}
           rowHref={(r) => (r.truck_id ? `/trucks?id=${r.truck_id}` : `/trailers?id=${r.trailer_id}`)}
         />

@@ -13,6 +13,13 @@ vi.mock("@/components/grid/data-grid", () => ({ DataGrid: (p: { tableKey: string
     return <div data-testid="grid">{p.tableKey}</div>;
   } }));
 vi.mock("@/components/fleet/manage-tags-dialog", () => ({ ManageTagsDialog: () => <button type="button">Manage tags</button> }));
+vi.mock("@/components/fleet/hook-trailer-dialog", () => ({
+  HookTrailerDialog: (p: { truckId: string; truckUnit: string; currentTrailerUnit: string | null; closeHref: string }) => (
+    <div data-testid="hook-dialog">{`${p.truckId}|${p.truckUnit}|${p.currentTrailerUnit}|${p.closeHref}`}</div>
+  ),
+}));
+vi.mock("@/lib/fleet/hooks", () => ({ openHookForTruck: vi.fn(async () => ({ trailer_unit: "TR-5" })) }));
+vi.mock("@/lib/fleet/hook-options", () => ({ listTrailerOptions: vi.fn(async () => []) }));
 vi.mock("@/lib/auth/guards", () => ({
   requireModule: vi.fn(async () => ({ organization: { id: "ORG", enabled_modules: ["trucks", "trailers", "drivers"] }, timezone: "America/Chicago", userId: "u1", isPlatformAdmin: false, member: { id: "m1" } })),
 }));
@@ -30,12 +37,16 @@ vi.mock("@/lib/supabase/server", () => ({
       tagRows.eqs.push([c, v]);
       return b;
     };
+    b.maybeSingle = async () => ({ data: { id: "t9", unit_number: "T-9" }, error: null });
     b.then = (ok: (r: unknown) => unknown) => Promise.resolve({ data: [{ id: "tg1", name: "Reefer", color: "blue" }], error: null }).then(ok);
     return { from: () => b };
   },
 }));
 
+import { openHookForTruck } from "@/lib/fleet/hooks";
 import FleetPage from "./page";
+
+const HOOK_TRUCK = "99999999-9999-4999-8999-999999999999";
 
 async function renderPage(params: Record<string, string> = {}) {
   render(await FleetPage({ searchParams: Promise.resolve(params) }));
@@ -65,6 +76,29 @@ describe("FleetPage", () => {
     await renderPage({ edit: "1" });
     expect(gridProps.last?.pageSize).toBe("all");
     expect(gridProps.last?.sortableRows).toEqual({ roomId: "ORG", labels: { u1: "T-1" } });
+  });
+
+  it("opens the hook dialog for ?hook_truck in edit mode, and only then", async () => {
+    tagRows.eqs.length = 0;
+    await renderPage({ edit: "1", hook_truck: HOOK_TRUCK });
+    expect(screen.getByTestId("hook-dialog").textContent).toBe("t9|T-9|TR-5|/fleet?edit=1");
+    expect(tagRows.eqs).toContainEqual(["id", HOOK_TRUCK]);
+    expect(typeof gridProps.last?.columns).toBe("object");
+  });
+
+  it("shows no hook dialog outside edit mode", async () => {
+    await renderPage({ hook_truck: HOOK_TRUCK });
+    expect(screen.queryByTestId("hook-dialog")).toBeNull();
+  });
+
+  // A hand-edited or cut link: the open-hook read would fail on a non-uuid and take the page down.
+  it("ignores a ?hook_truck that is not an id: no dialog and no read", async () => {
+    tagRows.eqs.length = 0;
+    vi.mocked(openHookForTruck).mockClear();
+    await renderPage({ edit: "1", hook_truck: "foo" });
+    expect(screen.queryByTestId("hook-dialog")).toBeNull();
+    expect(tagRows.eqs.map(([, v]) => v)).not.toContain("foo");
+    expect(openHookForTruck).not.toHaveBeenCalled();
   });
 
   it("keeps the saved page size when the rows are not draggable", async () => {

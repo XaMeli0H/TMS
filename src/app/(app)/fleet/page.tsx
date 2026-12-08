@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { DataGrid } from "@/components/grid/data-grid";
 import { fleetColumns, looseTrailerColumns } from "@/components/fleet/fleet-columns";
+import { HookTrailerDialog } from "@/components/fleet/hook-trailer-dialog";
 import { ManageTagsDialog } from "@/components/fleet/manage-tags-dialog";
 import { TopBar } from "@/components/shell/top-bar";
 import { buttonClass } from "@/components/ui/button";
@@ -9,9 +10,12 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import { FLEET_BOARD_LIST, FLEET_TRAILERS_LIST, showsOrderControls } from "@/lib/fleet/board";
+import { listTrailerOptions } from "@/lib/fleet/hook-options";
+import { openHookForTruck } from "@/lib/fleet/hooks";
 import { tagFilterDef, type TagColor } from "@/lib/fleet/tags";
 import { loadTablePrefs, loadTableSettings } from "@/lib/grid/prefs";
 import { parseGridState } from "@/lib/grid/url-state";
+import { isUuid } from "@/lib/shell/choices";
 import { withParams } from "@/lib/shell/params";
 import { createClient } from "@/lib/supabase/server";
 import { exportHref, gridSchemaFor, planList } from "@/lib/masterdata/list";
@@ -20,7 +24,7 @@ import type { FleetBoardRow, FleetUnattachedTrailerRow } from "@/types/database"
 
 export const metadata: Metadata = { title: "Fleet · TMS" };
 
-/** The fleet board: one row per truck with its driver, trailer and notes; the loose trailers on their own tab. Read-only: assignments are edited on the driver card. */
+/** The fleet board: one row per truck with its driver, trailer and notes; the loose trailers on their own tab. Truck seats are assigned on the driver and truck cards; in edit mode (trucks edit) a truck's trailer is hooked or changed here, in a dialog opened by ?hook_truck=<id>. */
 export default async function FleetPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const session = await requireModule("trucks", "view");
   const params = await searchParams;
@@ -28,7 +32,8 @@ export default async function FleetPage({ searchParams }: { searchParams: Promis
   const tz = session.timezone;
   const rights = { drivers: hasModuleAccess(session, "drivers"), trailers: hasModuleAccess(session, "trailers") };
   // The room's live tags: the Tag filter's options, the picker and the manage dialog (an archived tag is not among them).
-  const tagsRes = await (await createClient()).from("truck_tags").select("id, name, color").eq("organization_id", organizationId).is("archived_at", null).order("name").order("id").limit(500);
+  const supabase = await createClient();
+  const tagsRes = await supabase.from("truck_tags").select("id, name, color").eq("organization_id", organizationId).is("archived_at", null).order("name").order("id").limit(500);
   if (tagsRes.error) console.error("[fleet] tags read failed:", tagsRes.error.message);
   const tags = (tagsRes.data ?? []) as { id: string; name: string; color: TagColor }[];
   const filters = [tagFilterDef(tags)];
@@ -42,6 +47,19 @@ export default async function FleetPage({ searchParams }: { searchParams: Promis
   const editing = canEdit && !onTrailers && params.edit === "1";
   const dragRows = editing && showsOrderControls(state);
   const trailerState = parseGridState({}, gridSchemaFor(FLEET_TRAILERS_LIST, []));
+  // Hooking a trailer to a truck (trucks edit + trailers view): the "Change trailer" button opens a dialog via ?hook_truck=<id>.
+  const canHook = editing && rights.trailers;
+  // Only an id: a hand-edited or cut link would make the open-hook read fail and take the page down.
+  const hookTruckId = canHook && isUuid(params.hook_truck) ? params.hook_truck : null;
+  const hookDialog = hookTruckId
+    ? await Promise.all([
+        supabase.from("trucks").select("id, unit_number").eq("organization_id", organizationId).eq("id", hookTruckId).is("archived_at", null).maybeSingle(),
+        openHookForTruck(supabase, organizationId, hookTruckId),
+        listTrailerOptions(supabase, organizationId),
+      ])
+    : null;
+  const hookTruck = hookDialog?.[0].data ?? null;
+  if (hookDialog?.[0].error) console.error("[fleet] hook truck read failed:", hookDialog[0].error.message);
 
   const settings = await loadTableSettings(onTrailers ? "fleet_trailers" : "fleet");
   const [boardList, counts, prefs, looseTrailers, trailerCount] = await Promise.all([
@@ -92,7 +110,7 @@ export default async function FleetPage({ searchParams }: { searchParams: Promis
               searchParams={params}
               schema={schema}
               state={{ ...state, page: looseTrailers.page }}
-              columns={looseTrailerColumns({ drivers: rights.drivers, yards: hasModuleAccess(session, "places") })}
+              columns={looseTrailerColumns({ yards: hasModuleAccess(session, "places") })}
               rows={looseTrailers.rows}
               total={looseTrailers.total}
               tabs={tabs}
@@ -107,7 +125,7 @@ export default async function FleetPage({ searchParams }: { searchParams: Promis
               searchParams={params}
               schema={schema}
               state={{ ...state, page: boardList.page }}
-              columns={fleetColumns(rights, { edit: editing, boardOrder: showsOrderControls(state), tags: canEdit ? tags : [] })}
+              columns={fleetColumns(rights, { edit: editing, boardOrder: showsOrderControls(state), tags: canEdit ? tags : [], hookHref: canHook ? (id) => withParams("/fleet", params, { hook_truck: id }) : undefined })}
               rows={boardList.rows}
               total={boardList.total}
               tabs={tabs}
@@ -124,6 +142,15 @@ export default async function FleetPage({ searchParams }: { searchParams: Promis
           ) : null}
         </div>
       </div>
+      {hookDialog && hookTruck ? (
+        <HookTrailerDialog
+          truckId={hookTruck.id}
+          truckUnit={hookTruck.unit_number}
+          currentTrailerUnit={hookDialog[1]?.trailer_unit ?? null}
+          options={hookDialog[2]}
+          closeHref={withParams("/fleet", params, { hook_truck: null })}
+        />
+      ) : null}
     </>
   );
 }

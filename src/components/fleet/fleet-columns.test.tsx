@@ -1,6 +1,6 @@
 import { render } from "@testing-library/react";
 import type { FleetBoardRow } from "@/types/database";
-import { fleetColumns, historyColumns } from "./fleet-columns";
+import { fleetColumns, historyColumns, looseTrailerColumns } from "./fleet-columns";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("@/components/shell/room-scope", () => ({ useRoomId: () => "room-1" }));
@@ -91,16 +91,47 @@ describe("fleetColumns", () => {
     expect(cols.find((c) => c.key === "driver_type")!.csv!(row)).toBe("Owner-operator");
     expect(cols.find((c) => c.key === "trailer")!.csvColumns!.map((c) => c.csv(row))).toEqual(["T-88", "Dry van"]);
   });
+  it("adds a Change trailer or Hook trailer link to the Trailer cell only in edit mode with hookHref", () => {
+    const r = { drivers: false, trailers: true };
+    const hookHref = (id: string) => `/fleet?hook_truck=${id}`;
+    const cell = (opts: Parameters<typeof fleetColumns>[1], data: FleetBoardRow) => render(<>{fleetColumns(r, opts).find((c) => c.key === "trailer")!.cell(data)}</>).container;
+    const withTrailer = cell({ edit: true, hookHref }, row).querySelector('a[aria-label="Change trailer on truck 1041"]');
+    expect(withTrailer?.textContent).toBe("Change trailer");
+    expect(withTrailer?.getAttribute("href")).toBe("/fleet?hook_truck=t1");
+    const bare = { ...row, trailer_id: null, trailer_unit: null, trailer_equipment_type: null };
+    const without = cell({ edit: true, hookHref }, bare).querySelector('a[aria-label="Hook trailer on truck 1041"]');
+    expect(without?.textContent).toBe("Hook trailer");
+    expect(fleetColumns(r, { edit: true, hookHref }).find((c) => c.key === "trailer")!.link).toBe(false);
+    expect(cell({ edit: true }, row).textContent).toBe("T-88Dry van");
+    expect(cell({ hookHref }, row).textContent).toBe("T-88Dry van");
+    expect(fleetColumns(r, { hookHref }).find((c) => c.key === "trailer")!.link).toBeUndefined();
+    expect(fleetColumns(r, { edit: true, hookHref }).find((c) => c.key === "trailer")!.csvColumns!.map((c) => c.csv(row))).toEqual(["T-88", "Dry van"]);
+  });
+});
+
+describe("looseTrailerColumns", () => {
+  it("has no Driver column", () => {
+    expect(looseTrailerColumns({ yards: true }).map((c) => c.key)).toEqual(["unit", "yard", "type", "status", "ownership", "plate"]);
+  });
 });
 
 describe("historyColumns", () => {
   it("shows an open period as Now", () => {
-    const cols = historyColumns("America/Chicago", { drivers: true });
-    const open = { id: "a", organization_id: "o", started_at: "2026-03-03T15:00:00Z", ended_at: null, asset_type: "truck", truck_id: "t", trailer_id: null, unit_number: "1041", driver_id: "d", driver_name: "Pat Rivera", assigned_by_name: null, note: null, archived_at: null } as const;
+    const cols = historyColumns("America/Chicago", { drivers: true, trailers: true });
+    const open = { id: "a", organization_id: "o", started_at: "2026-03-03T15:00:00Z", ended_at: null, asset_type: "truck", truck_id: "t", trailer_id: null, unit_number: "1041", driver_id: "d", driver_name: "Pat Rivera", assigned_by_name: null, note: null, archived_at: null, hooked_truck_id: null, hooked_truck_unit: null } as const;
     expect(render(<>{cols.find((c) => c.key === "ended")!.cell(open)}</>).container.textContent).toBe("Now");
     expect(render(<>{cols.find((c) => c.key === "started")!.cell(open)}</>).container.textContent).toContain("9:00");
     expect(cols.find((c) => c.key === "started")!.csv!(open)).toBe("2026-03-03 09:00 -06:00");
     expect(cols.find((c) => c.key === "unit")!.pinned).toBe(true);
-    expect(historyColumns("America/Chicago", { drivers: false }).map((c) => c.key)).not.toContain("driver");
+    expect(historyColumns("America/Chicago", { drivers: false, trailers: true }).map((c) => c.key)).not.toContain("driver");
+  });
+
+  it("names the truck a trailer was hooked to, only for a reader of trailers", () => {
+    const hook = { id: "h", organization_id: "o", started_at: "2026-03-03T15:00:00Z", ended_at: null, asset_type: "trailer", truck_id: null, trailer_id: "r", unit_number: "53012", driver_id: null, driver_name: null, assigned_by_name: null, note: null, archived_at: null, hooked_truck_id: "t", hooked_truck_unit: "1041" } as const;
+    const truck = historyColumns("America/Chicago", { drivers: true, trailers: true }).find((c) => c.key === "hooked_truck");
+    expect(truck?.header).toBe("On truck");
+    expect(render(<>{truck!.cell(hook)}</>).container.textContent).toBe("1041");
+    expect(truck!.csv!(hook)).toBe("1041");
+    expect(historyColumns("America/Chicago", { drivers: true, trailers: false }).map((c) => c.key)).not.toContain("hooked_truck");
   });
 });

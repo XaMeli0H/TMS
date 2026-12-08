@@ -2,6 +2,7 @@ import Link from "next/link";
 import { BoardEditControls } from "@/components/fleet/board-edit-controls";
 import { TagChips } from "@/components/fleet/tag-chips";
 import { TagPicker } from "@/components/fleet/tag-picker";
+import { buttonClass } from "@/components/ui/button";
 import { StatusLabel, statusText } from "@/components/masterdata/status-label";
 import { driverTypeText } from "@/lib/drivers/model";
 import { formatCsvDateTime, formatDateTime } from "@/lib/format/datetime";
@@ -28,9 +29,15 @@ const link = "text-text underline-offset-2 hover:underline";
  * trailer columns trailers view. Sortable keys match FLEET_BOARD_LIST.sort. In edit mode a first
  * column holds the eye and the order buttons (`boardOrder`: no column sort is on, so the arrows are offered).
  * The Tags column shows the truck's tags; in edit mode (`tags`: the room's live tags) its cell also holds the picker.
+ * In edit mode with `hookHref` the Trailer cell adds a "Change trailer" (or "Hook trailer") link to the hook dialog.
  */
-export function fleetColumns(rights: FleetRights, opts: { edit?: boolean; boardOrder?: boolean; tags?: { id: string; name: string; color: TagColor }[] } = {}): ColumnDef<FleetBoardRow>[] {
+export function fleetColumns(
+  rights: FleetRights,
+  opts: { edit?: boolean; boardOrder?: boolean; tags?: { id: string; name: string; color: TagColor }[]; hookHref?: (truckId: string) => string } = {},
+): ColumnDef<FleetBoardRow>[] {
   const cols: ColumnDef<FleetBoardRow>[] = [];
+  // In edit mode the Trailer cell also holds a "Change trailer" button that opens the hook dialog.
+  const hookHref = opts.edit ? opts.hookHref : undefined;
   if (opts.edit) {
     cols.push({
       key: "board_edit",
@@ -126,17 +133,30 @@ export function fleetColumns(rights: FleetRights, opts: { edit?: boolean; boardO
         width: 150,
         sortable: true,
         phone: "secondary",
-        cell: (r) =>
-          r.trailer_id && r.trailer_unit ? (
-            <span title={[r.trailer_unit, trailerTypeText(r)].filter(Boolean).join(" · ")}>
-              <Link href={`/trailers?id=${r.trailer_id}`} className={link}>
-                {r.trailer_unit}
+        ...(hookHref ? { link: false as const } : {}),
+        cell: (r) => {
+          const current =
+            r.trailer_id && r.trailer_unit ? (
+              <span title={[r.trailer_unit, trailerTypeText(r)].filter(Boolean).join(" · ")}>
+                <Link href={`/trailers?id=${r.trailer_id}`} className={link}>
+                  {r.trailer_unit}
+                </Link>
+                {trailerTypeText(r) ? <span className="ml-1.5 text-muted">{trailerTypeText(r)}</span> : null}
+              </span>
+            ) : (
+              ""
+            );
+          if (!hookHref) return current;
+          const text = r.trailer_id ? "Change trailer" : "Hook trailer";
+          return (
+            <span className="inline-flex flex-wrap items-center gap-1.5">
+              {current}
+              <Link href={hookHref(r.id)} scroll={false} className={buttonClass("secondary", "sm")} aria-label={`${text} on truck ${r.unit_number}`}>
+                {text}
               </Link>
-              {trailerTypeText(r) ? <span className="ml-1.5 text-muted">{trailerTypeText(r)}</span> : null}
             </span>
-          ) : (
-            ""
-          ),
+          );
+        },
         csvColumns: [
           { header: "Trailer", csv: (r) => r.trailer_unit ?? "" },
           { header: "Trailer type", csv: trailerTypeText },
@@ -172,9 +192,10 @@ export function fleetColumns(rights: FleetRights, opts: { edit?: boolean; boardO
 
 /**
  * Columns of /fleet/history and its export; times are shown in the reader's zone, with the time
- * of day so two handovers on one day differ. No Driver column without drivers view.
+ * of day so two handovers on one day differ. No Driver column without drivers view; no On truck
+ * column without trailers view (the list then holds no trailer periods).
  */
-export function historyColumns(tz: string, rights: Pick<FleetRights, "drivers">): ColumnDef<FleetAssignmentHistoryRow>[] {
+export function historyColumns(tz: string, rights: Pick<FleetRights, "drivers" | "trailers">): ColumnDef<FleetAssignmentHistoryRow>[] {
   const cols: ColumnDef<FleetAssignmentHistoryRow>[] = [
     {
       key: "unit",
@@ -197,6 +218,8 @@ export function historyColumns(tz: string, rights: Pick<FleetRights, "drivers">)
     },
   ];
   if (rights.drivers) cols.push({ key: "driver", header: "Driver", width: 180, sortable: true, phone: "secondary", cell: (r) => r.driver_name ?? "", csv: (r) => r.driver_name ?? "" });
+  // 0056: a trailer's hook period names its truck here (a hook has no driver).
+  if (rights.trailers) cols.push({ key: "hooked_truck", header: "On truck", width: 110, phone: "secondary", cell: (r) => r.hooked_truck_unit ?? "", csv: (r) => r.hooked_truck_unit ?? "" });
   cols.push(
     { key: "started", header: "From", width: 150, sortable: true, phone: "secondary", cell: (r) => formatDateTime(r.started_at, tz), csv: (r) => formatCsvDateTime(r.started_at, tz) },
     {
@@ -216,9 +239,9 @@ export function historyColumns(tz: string, rights: Pick<FleetRights, "drivers">)
 
 /**
  * Columns of the "Trailers not on a truck" tab: the same facts as the block under the trucks.
- * No Yard column without Places view and no Driver column without drivers view.
+ * No Yard column without Places view. No Driver column: a loose trailer has no driver.
  */
-export function looseTrailerColumns(rights: Pick<FleetRights, "drivers"> & { yards: boolean }): ColumnDef<FleetUnattachedTrailerRow>[] {
+export function looseTrailerColumns(rights: { yards: boolean }): ColumnDef<FleetUnattachedTrailerRow>[] {
   const cols: ColumnDef<FleetUnattachedTrailerRow>[] = [
     {
       key: "unit",
@@ -244,22 +267,5 @@ export function looseTrailerColumns(rights: Pick<FleetRights, "drivers"> & { yar
     { key: "ownership", header: "Ownership", width: 130, phone: "hidden", cell: (r) => ownershipText(r.ownership, r.ownership_label), csv: (r) => ownershipText(r.ownership, r.ownership_label) },
     { key: "plate", header: "Plate", width: 120, phone: "hidden", cell: plate, csv: plate },
   );
-  if (rights.drivers) {
-    cols.push({
-      key: "driver",
-      header: "Driver",
-      width: 160,
-      phone: "secondary",
-      cell: (r) =>
-        r.driver_id && r.driver_name ? (
-          <Link href={`/drivers?id=${r.driver_id}`} className={link}>
-            {r.driver_name}
-          </Link>
-        ) : (
-          ""
-        ),
-      csv: (r) => r.driver_name ?? "",
-    });
-  }
   return cols;
 }
