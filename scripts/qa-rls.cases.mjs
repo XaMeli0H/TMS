@@ -4156,6 +4156,13 @@ async function trailerHooksCase(ctx) {
       denied(await db.rpc("hook_trailer", { p_organization_id: A, p_truck_id: t3, p_trailer_id: r3, p_note: "x".repeat(501) }), ["22023", "23514"]);
       if ((await openHooksOf(svc, "truck_id", t3)).length !== 0) throw new Error("hooked anyway");
     });
+    await check("a note of 500 characters between spaces is taken: the limit counts the trimmed note, stored without the spaces", async () => {
+      const id = eqMust(await db.rpc("hook_trailer", { p_organization_id: A, p_truck_id: t3, p_trailer_id: r3, p_note: ` ${"n".repeat(500)} ` }), "hook");
+      const { note } = eqMust(await svc.from(T).select("note").eq("id", id).single(), "hook note");
+      if (note !== "n".repeat(500)) throw new Error(`stored note: ${note === null ? "null" : `${note.length} characters`}`);
+      eqMust(await unhookRpc(db, A, id), "unhook");
+      if ((await openHooksOf(svc, "truck_id", t3)).length !== 0) throw new Error("still hooked");
+    });
     await check("trucks view or trailers view reads the room's hooks; no rights or loads only reads none", async () => {
       const open = eqMust(await hookRpc(db, A, t3, r3), "hook");
       rows(await u.viewerA.db.from(T).select("id").eq("organization_id", A).eq("id", open), 1);

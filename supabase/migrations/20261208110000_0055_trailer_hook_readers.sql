@@ -2,6 +2,12 @@
 -- Trailer rows of equipment_assignments are history only and are no longer read for the current trailer.
 -- Every changed line below is marked with "-- 0055:". Result columns keep names, types and order.
 
+begin;
+
+-- A busy view makes the file fail and roll back after 10 seconds of waiting for a lock,
+-- instead of queueing every app query behind it (docs/deployment.md: run it again later).
+set local lock_timeout = '10s';
+
 -- ── 1. fleet_board: the trailer comes from the truck's open hook ───────────
 
 create or replace view public.fleet_board with (security_invoker = true) as
@@ -383,3 +389,5 @@ left join public.truck_trailer_hooks eth -- 0055: the open hook of the driver's 
   on eth.organization_id = eat.organization_id and eth.truck_id = eat.truck_id and eth.ended_at is null -- 0055
 left join public.trailers tl
   on tl.organization_id = eth.organization_id and tl.id = eth.trailer_id; -- 0055
+
+commit;
