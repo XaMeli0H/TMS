@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm run lint)",
+      "Bash(npm run typecheck)",
+      "Bash(npm run test)",
+      "Bash(npm run db:status)",
+      "Bash(npx tsc --noEmit -p .)",
+      "mcp__outpost-preview__check_status",
+      "mcp__outpost-preview__local_status",
+      "mcp__outpost-decisions__decision_list",
+      "mcp__outpost-decisions__team_list",
+      "mcp__outpost-decisions__task_status",
+      "mcp__outpost-decisions__map_view",
+      "mcp__outpost-services__service_status",
+      "mcp__outpost-secrets__env_names",
+      "mcp__outpost-secrets__login_list"
+    ]
+  }
+}
