@@ -1817,6 +1817,24 @@ export type TruckTagLink = {
   updated_at: string;
 };
 
+/**
+ * A row of truck_trailer_hooks (0054): a trailer hooked to a truck. An open hook has no ended_at;
+ * a truck and a trailer each have at most one. Written only by hook_trailer, unhook_trailer and the
+ * archive triggers; closed rows are the history.
+ */
+export type TruckTrailerHook = {
+  id: string;
+  organization_id: string;
+  truck_id: string;
+  trailer_id: string;
+  started_at: string;
+  ended_at: string | null;
+  created_by: string | null;
+  note: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
 /** A row of fleet_board_layout (0045): the room's hand choice and order of one truck on the board. */
 export type FleetBoardLayout = {
   id: string;
@@ -1863,6 +1881,9 @@ export type FleetAssignmentHistoryRow = {
   assigned_by_name: string | null;
   note: string | null;
   archived_at: null;
+  /** 0056: on a trailer's hook period (asset_type trailer, no truck_id, no driver), the truck it was hooked to. */
+  hooked_truck_id: string | null;
+  hooked_truck_unit: string | null;
 };
 // ── end Fleet board ──
 

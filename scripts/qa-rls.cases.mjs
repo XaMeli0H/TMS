@@ -235,6 +235,9 @@ export const CASES = [
   { table: "equipment_assignments", module: "drivers", custom: equipmentRoomScopeCase, sweep: true },
   { table: "equipment_assignments", module: "drivers", custom: equipmentPeriodConstraintsCase, sweep: true },
   // ── end Phase 1 Task 4 ──
+  // ── Trailer hooks (0054): after the equipment cases, so sweep() empties the hooks (theirs too) before the units ──
+  { table: "truck_trailer_hooks", module: null, custom: trailerHooksCase, sweep: true },
+  // ── end Trailer hooks ──
 
   // ── Phase 3 Task 1: telematics (last: sweep() walks the cases in reverse, so positions and hours go before trucks and drivers) ──
   { table: "telematics_connections", module: "admin", custom: telematicsConnectionsCase, sweep: true },
@@ -3475,6 +3478,20 @@ const STABLE = ["asset_taken", "driver_inactive", "asset_archived", "not_found",
 const assignRpc = (db, org, driverId, type, assetId, takeOver = false) =>
   db.rpc("assign_equipment", { p_organization_id: org, p_driver_id: driverId, p_asset_type: type, p_asset_id: assetId, p_take_over: takeOver });
 const releaseRpc = (db, org, assignmentId) => db.rpc("release_equipment", { p_organization_id: org, p_assignment_id: assignmentId });
+// ── Trailer hooks (0054): a trailer hooks to a truck; hook_trailer returns the open hook's id ──
+const hookRpc = (db, org, truckId, trailerId, takeOver = false) =>
+  db.rpc("hook_trailer", { p_organization_id: org, p_truck_id: truckId, p_trailer_id: trailerId, p_take_over: takeOver });
+const unhookRpc = (db, org, hookId) => db.rpc("unhook_trailer", { p_organization_id: org, p_hook_id: hookId });
+/** Open hooks of a truck or a trailer, read with the service key. */
+const openHooksOf = async (svc, column, id) => eqMust(await svc.from("truck_trailer_hooks").select("id, truck_id, trailer_id").eq(column, id).is("ended_at", null), "open hooks");
+/** Success, or one of the hook functions' stable refusals: nothing else may reach a caller. */
+function hookOkOrStable(res) {
+  if (!res.error) return;
+  const { code, message } = res.error;
+  const stable = (code === "P0001" && ["trailer_taken", "asset_archived"].includes(message)) || (code === "P0002" && message === "not_found");
+  if (!stable) throw new Error(`unexpected error ${code} ${message}`);
+}
+// ── end Trailer hooks ──
 
 /** The refusal `code` with exactly `message` (the functions' stable codes travel in the message). */
 function refusedWith(expect, res, code, message) {
@@ -3640,11 +3657,14 @@ async function equipmentAssignmentsCase(ctx) {
   });
 
   // ── driver exit ──
-  await check("D2 holds T2 and trailer R2; terminating D2 closes both; assigning T2 → D2 then fails driver_inactive", async () => {
+  // 0054: the trailer hangs on the truck, not on the driver, so a driver's exit leaves it hooked.
+  await check("D2 holds T2 and T2 pulls R2; terminating D2 closes D2's row and R2 stays on T2; assigning T2 → D2 then fails driver_inactive", async () => {
     ok(await assignRpc(db, A, D2.id, "truck", t2.id));
-    ok(await assignRpc(db, A, D2.id, "trailer", r2.id));
+    ok(await hookRpc(db, A, t2.id, r2.id));
     eqMust(await db.from("drivers").update({ status: "terminated", terminated_on: "2026-11-14" }).eq("id", D2.id).eq("organization_id", A).select("id").single(), "terminate D2");
     if ((await openOf("driver_id", D2.id)).length !== 0) throw new Error("D2 still holds equipment");
+    const hooks = await openHooksOf(svc, "trailer_id", r2.id);
+    if (hooks.length !== 1 || hooks[0].truck_id !== t2.id) throw new Error(`the hook did not stay: ${JSON.stringify(hooks)}`);
     refusedWith(ctx.expect, await assignRpc(db, A, D2.id, "truck", t2.id), "P0001", "driver_inactive");
   });
   await check("a direct insert for a terminated driver fails driver_inactive", async () =>
@@ -3665,19 +3685,22 @@ async function equipmentAssignmentsCase(ctx) {
     if ((await read(res.data)).ended_at === null) throw new Error("still open");
     refusedWith(ctx.expect, await assignRpc(db, A, D5.id, "truck", t4.id), "P0001", "asset_archived");
   });
-  await check("archiving a held trailer closes its row", async () => {
-    const d = await eqFixture.driver(db, A);
-    const r = await eqFixture.trailer(db, A);
-    const res = await assignRpc(db, A, d.id, "trailer", r.id);
-    ok(res);
-    eqMust(await db.from("trailers").update({ archived_at: new Date().toISOString() }).eq("id", r.id).eq("organization_id", A).select("id").single(), "archive trailer");
-    if ((await read(res.data)).ended_at === null) throw new Error("still open");
+  await check("archiving a hooked trailer, or the truck pulling one, ends the hook (0054)", async () => {
+    for (const archived of ["trailers", "trucks"]) {
+      const t = await eqFixture.truck(db, A);
+      const r = await eqFixture.trailer(db, A);
+      const res = await hookRpc(db, A, t.id, r.id);
+      ok(res);
+      const id = archived === "trailers" ? r.id : t.id;
+      eqMust(await db.from(archived).update({ archived_at: new Date().toISOString() }).eq("id", id).eq("organization_id", A).select("id").single(), `archive ${archived}`);
+      if (eqMust(await svc.from("truck_trailer_hooks").select("ended_at").eq("id", res.data).single(), "hook").ended_at === null) throw new Error(`still open after archiving the ${archived}`);
+    }
   });
-  await check("an unknown asset type is invalid_input (22023); an unknown driver or unit is not_found", async () => {
+  await check("an unknown asset type is invalid_input (22023); a trailer is trailer_hooks_to_truck (22023, 0054); an unknown driver or unit is not_found", async () => {
     refusedWith(ctx.expect, await assignRpc(db, A, D5.id, "tractor", t1.id), "22023", "invalid_input");
     refusedWith(ctx.expect, await assignRpc(db, A, crypto.randomUUID(), "truck", t1.id), "P0001", "not_found");
     refusedWith(ctx.expect, await assignRpc(db, A, D5.id, "truck", crypto.randomUUID()), "P0001", "not_found");
-    refusedWith(ctx.expect, await assignRpc(db, A, D5.id, "trailer", t1.id), "P0001", "not_found");
+    refusedWith(ctx.expect, await assignRpc(db, A, D5.id, "trailer", r2.id), "22023", "trailer_hooks_to_truck");
   });
 
   // ── rights ──
@@ -3790,6 +3813,17 @@ async function equipmentConcurrencyCase(ctx) {
     }
   };
   const tally = (res) => res.map((r) => r.error?.message ?? "ok").join("+");
+  /** 0054: at most one open hook per truck and per trailer in the room. */
+  const hookRulesHold = async () => {
+    const open = eqMust(await svc.from("truck_trailer_hooks").select("truck_id, trailer_id").eq("organization_id", A).is("ended_at", null), "open hooks");
+    const seen = new Set();
+    for (const h of open) {
+      for (const key of [`t:${h.truck_id}`, `r:${h.trailer_id}`]) {
+        if (seen.has(key)) throw new Error(`two open hooks for ${key}`);
+        seen.add(key);
+      }
+    }
+  };
 
   await check("two concurrent assigns of two trucks to one driver: both succeed in turn, one open truck row, the other closed", async () => {
     for (let i = 0; i < ROUNDS; i++) {
@@ -3859,42 +3893,46 @@ async function equipmentConcurrencyCase(ctx) {
       await rulesHold();
     }
   });
-  await check("a take-over racing another take-over: both succeed in turn, exactly one open row (the later driver's), the first holder's closed", async () => {
+  // 0054: a trailer moves between trucks through hook_trailer's take-over.
+  await check("a hook take-over racing another take-over: both succeed in turn, exactly one open hook (the later truck's), the first one ended", async () => {
     for (let i = 0; i < ROUNDS; i++) {
-      const [d0, d1, d2] = [await eqFixture.driver(db, A), await eqFixture.driver(db, A), await eqFixture.driver(db, A)];
-      const t = await eqFixture.trailer(db, A);
-      const held = eqMust(await assignRpc(db, A, d0.id, "trailer", t.id), "assign");
-      const res = await Promise.all([assignRpc(db, A, d1.id, "trailer", t.id, true), assignRpc(db, A, d2.id, "trailer", t.id, true)]);
-      res.forEach(okOrStable);
-      if (res.some((r) => r.error)) throw new Error(`round ${i}: ${tally(res)}`);
-      const open = await openOf("trailer_id", t.id);
-      if (open.length !== 1 || ![d1.id, d2.id].includes(open[0].driver_id)) throw new Error(`round ${i}: ${JSON.stringify(open)}`);
-      if (eqMust(await svc.from(T).select("ended_at").eq("id", held).single(), "first holder").ended_at === null) throw new Error("first holder still open");
-      // The unit's history does not overlap: each row ends no later than the next one starts.
-      const history = eqMust(await svc.from(T).select("started_at, ended_at").eq("trailer_id", t.id).order("started_at").order("id"), "history");
+      const [t0, t1, t2] = [await eqFixture.truck(db, A), await eqFixture.truck(db, A), await eqFixture.truck(db, A)];
+      const r = await eqFixture.trailer(db, A);
+      const held = eqMust(await hookRpc(db, A, t0.id, r.id), "hook");
+      const res = await Promise.all([hookRpc(db, A, t1.id, r.id, true), hookRpc(db, A, t2.id, r.id, true)]);
+      res.forEach(hookOkOrStable);
+      if (res.some((x) => x.error)) throw new Error(`round ${i}: ${tally(res)}`);
+      const open = await openHooksOf(svc, "trailer_id", r.id);
+      if (open.length !== 1 || ![t1.id, t2.id].includes(open[0].truck_id)) throw new Error(`round ${i}: ${JSON.stringify(open)}`);
+      if (eqMust(await svc.from("truck_trailer_hooks").select("ended_at").eq("id", held).single(), "first hook").ended_at === null) throw new Error("first hook still open");
+      // The trailer's history does not overlap: each hook ends no later than the next one starts.
+      const history = eqMust(await svc.from("truck_trailer_hooks").select("started_at, ended_at").eq("trailer_id", r.id).order("started_at").order("id"), "history");
       for (let k = 0; k + 1 < history.length; k++) {
         if (history[k].ended_at === null || new Date(history[k].ended_at) > new Date(history[k + 1].started_at)) throw new Error(`round ${i}: overlap ${JSON.stringify(history)}`);
       }
-      await rulesHold();
+      await hookRulesHold();
     }
   });
-  await check("a driver exit racing an archive of the driver's unit and a take-over of the driver's trailer: nothing open, no deadlock", async () => {
+  await check("a driver exit racing an archive of the driver's truck and a take-over of the truck's trailer: nothing open on them, the trailer on the other truck, no deadlock", async () => {
     for (let i = 0; i < ROUNDS; i++) {
-      const [d, other] = [await eqFixture.driver(db, A), await eqFixture.driver(db, A)];
-      const [t, r] = [await eqFixture.truck(db, A), await eqFixture.trailer(db, A)];
+      const d = await eqFixture.driver(db, A);
+      const [t, other, r] = [await eqFixture.truck(db, A), await eqFixture.truck(db, A), await eqFixture.trailer(db, A)];
       eqMust(await assignRpc(db, A, d.id, "truck", t.id), "assign truck");
-      eqMust(await assignRpc(db, A, d.id, "trailer", r.id), "assign trailer");
+      eqMust(await hookRpc(db, A, t.id, r.id), "hook trailer");
       const [exit, arch, take] = await Promise.all([
         db.from("drivers").update({ status: "terminated", terminated_on: "2026-11-14" }).eq("id", d.id).eq("organization_id", A).select("id"),
         db.from("trucks").update({ archived_at: new Date().toISOString() }).eq("id", t.id).eq("organization_id", A).select("id"),
-        assignRpc(db, A, other.id, "trailer", r.id, true),
+        hookRpc(db, A, other.id, r.id, true),
       ]);
       eqMust(exit, "terminate");
       eqMust(arch, "archive");
-      okOrStable(take);
+      hookOkOrStable(take);
       if (take.error) throw new Error(`round ${i}: take-over ${take.error.message}`);
       if ((await openOf("driver_id", d.id)).length !== 0 || (await openOf("truck_id", t.id)).length !== 0) throw new Error(`round ${i}: rows left open`);
+      const hooks = await openHooksOf(svc, "trailer_id", r.id);
+      if ((await openHooksOf(svc, "truck_id", t.id)).length !== 0 || hooks.length !== 1 || hooks[0].truck_id !== other.id) throw new Error(`round ${i}: hooks ${JSON.stringify(hooks)}`);
       await rulesHold();
+      await hookRulesHold();
     }
   });
 }
@@ -3940,7 +3978,7 @@ async function equipmentRoomScopeCase(ctx) {
       ok(r);
       if (r.data.length !== 2) throw new Error(`expected 2, got ${r.data.length}`);
     });
-    // listAssignments({ truckId }) and listAssignableAssets("truck") of src/lib/equipment/queries.ts, bound to room A.
+    // listAssignments({ truckId }) and listAssignableAssets() of src/lib/equipment/queries.ts, bound to room A.
     await check("A's lists show nothing of B: history by B's truck or driver, the open rows, the assignable trucks, the labels", async () => {
       for (const [column, id] of [["truck_id", tB.id], ["driver_id", dB.id]]) {
         const r = await db.from(T).select("id").eq("organization_id", A).eq(column, id).order("started_at", { ascending: false }).order("id", { ascending: false }).limit(20);
@@ -4012,12 +4050,19 @@ async function equipmentPeriodConstraintsCase(ctx) {
     ok(await insert(row(await driver(), "truck", t, "02-01", null)));
     overlap(await insert(row(await driver(), "truck", t, "01-25", "02-05")), "equipment_assignments_truck_period_excl");
   });
-  await check("two overlapping periods of one trailer: 23P01 on equipment_assignments_trailer_period_excl; an open one overlapping too", async () => {
+  // 0054: no trailer row is open any more; the check comes before the exclusion, so an open
+  // trailer row is 23514 on equipment_assignments_trailer_closed even where it would overlap.
+  await check("two overlapping periods of one trailer: 23P01 on equipment_assignments_trailer_period_excl; an open trailer row: 23514 on equipment_assignments_trailer_closed (0054)", async () => {
     const r = await eqFixture.trailer(svc, A);
+    const openRefused = (res) => {
+      denied(res, ["23514"]);
+      if (!res.error.message.includes('"equipment_assignments_trailer_closed"')) throw new Error(`expected equipment_assignments_trailer_closed, got ${res.error.message}`);
+    };
     ok(await insert(row(await driver(), "trailer", r, "03-01", "03-10")));
     overlap(await insert(row(await driver(), "trailer", r, "03-09", "03-12")), "equipment_assignments_trailer_period_excl");
-    overlap(await insert(row(await driver(), "trailer", r, "03-02", null)), "equipment_assignments_trailer_period_excl");
-    ok(await insert(row(await driver(), "trailer", r, "03-10", null)));
+    openRefused(await insert(row(await driver(), "trailer", r, "03-02", null)));
+    openRefused(await insert(row(await driver(), "trailer", r, "03-10", null)));
+    ok(await insert(row(await driver(), "trailer", r, "03-10", "03-20")));
   });
   await check("one driver's two trucks with overlapping periods: 23P01 on equipment_assignments_driver_type_period_excl", async () => {
     const d = await driver();
@@ -4044,6 +4089,211 @@ async function equipmentPeriodConstraintsCase(ctx) {
   });
 }
 // ── end Phase 1 Task 4 ──
+
+// ── Trailer hooks (0054): truck_trailer_hooks ──────────────────────────────
+// Read by trucks or trailers viewers of its room; written only by hook_trailer and unhook_trailer
+// (trucks edit plus trailers view); a truck and a trailer each have at most one open hook.
+// As owner A unless stated; the case removes its own rows in its `finally`.
+async function trailerHooksCase(ctx) {
+  const { svc, anon, A, B, u, check } = ctx;
+  const { denied, ok, rows, none } = ctx.expect;
+  const T = "truck_trailer_hooks";
+  const db = u.ownerA.db;
+  const made = { trucks: [], trailers: [] };
+  const truck = async (org) => {
+    const t = await eqFixture.truck(svc, org);
+    made.trucks.push(t.id);
+    return t.id;
+  };
+  const trailer = async (org) => {
+    const r = await eqFixture.trailer(svc, org);
+    made.trailers.push(r.id);
+    return r.id;
+  };
+  const ended = async (id) => eqMust(await svc.from(T).select("ended_at").eq("id", id).single(), "hook").ended_at !== null;
+  try {
+    const [t1, t2, t3, r1, r2, r3] = [await truck(A), await truck(A), await truck(A), await trailer(A), await trailer(A), await trailer(A)];
+    const [tB, rB] = [await truck(B), await trailer(B)];
+    let first;
+
+    await check("an owner hooks a trailer; hooking the same pair again returns the same open hook", async () => {
+      first = eqMust(await hookRpc(db, A, t1, r1), "hook");
+      const again = eqMust(await hookRpc(db, A, t1, r1), "hook again");
+      if (again !== first) throw new Error(`a second hook ${again} for the same pair`);
+      const open = await openHooksOf(svc, "truck_id", t1);
+      if (open.length !== 1 || open[0].id !== first || open[0].trailer_id !== r1) throw new Error(JSON.stringify(open));
+      const row = eqMust(await svc.from(T).select("organization_id, created_by").eq("id", first).single(), "row");
+      if (row.organization_id !== A || row.created_by !== u.ownerA.id) throw new Error(JSON.stringify(row));
+    });
+    await check("a trailer on another truck is trailer_taken without take-over; with it the trailer moves and the old hook ends", async () => {
+      refusedWith(ctx.expect, await hookRpc(db, A, t2, r1), "P0001", "trailer_taken");
+      if (await ended(first)) throw new Error("the refusal ended the hook");
+      const moved = eqMust(await hookRpc(db, A, t2, r1, true), "take over");
+      if (!(await ended(first))) throw new Error("the old hook is still open");
+      const open = await openHooksOf(svc, "trailer_id", r1);
+      if (open.length !== 1 || open[0].id !== moved || open[0].truck_id !== t2) throw new Error(JSON.stringify(open));
+    });
+    await check("a new trailer on a truck ends the truck's old hook; unhook ends the new one; unhooking again is not_found", async () => {
+      const id = eqMust(await hookRpc(db, A, t2, r2), "change");
+      if ((await openHooksOf(svc, "trailer_id", r1)).length !== 0) throw new Error("r1 is still on t2");
+      ok(await unhookRpc(db, A, id));
+      if (!(await ended(id))) throw new Error("still open");
+      refusedWith(ctx.expect, await unhookRpc(db, A, id), "P0002", "not_found");
+      refusedWith(ctx.expect, await unhookRpc(db, A, crypto.randomUUID()), "P0002", "not_found");
+    });
+    await check("an unknown unit, a unit of another room or of the wrong kind is not_found; an archived trailer is asset_archived", async () => {
+      refusedWith(ctx.expect, await hookRpc(db, A, crypto.randomUUID(), r3), "P0002", "not_found");
+      refusedWith(ctx.expect, await hookRpc(db, A, t3, crypto.randomUUID()), "P0002", "not_found");
+      refusedWith(ctx.expect, await hookRpc(db, A, tB, r3), "P0002", "not_found");
+      refusedWith(ctx.expect, await hookRpc(db, A, t3, rB), "P0002", "not_found");
+      refusedWith(ctx.expect, await hookRpc(db, A, t3, t3), "P0002", "not_found");
+      const gone = await trailer(A);
+      eqMust(await svc.from("trailers").update({ archived_at: new Date().toISOString() }).eq("id", gone).select("id"), "archive");
+      refusedWith(ctx.expect, await hookRpc(db, A, t3, gone), "P0001", "asset_archived");
+      if ((await openHooksOf(svc, "truck_id", t3)).length !== 0) throw new Error("hooked anyway");
+    });
+    await check("a note longer than 500 characters is refused and nothing is hooked", async () => {
+      denied(await db.rpc("hook_trailer", { p_organization_id: A, p_truck_id: t3, p_trailer_id: r3, p_note: "x".repeat(501) }), ["22023", "23514"]);
+      if ((await openHooksOf(svc, "truck_id", t3)).length !== 0) throw new Error("hooked anyway");
+    });
+    await check("trucks view or trailers view reads the room's hooks; no rights or loads only reads none", async () => {
+      const open = eqMust(await hookRpc(db, A, t3, r3), "hook");
+      rows(await u.viewerA.db.from(T).select("id").eq("organization_id", A).eq("id", open), 1);
+      for (const access of [{ trucks: "view" }, { trailers: "view" }]) {
+        await setMemberAAccess(ctx, access);
+        rows(await u.memberA.db.from(T).select("id").eq("organization_id", A).eq("id", open), 1);
+      }
+      for (const access of [{}, { loads: "edit" }]) {
+        await setMemberAAccess(ctx, access);
+        rows(await u.memberA.db.from(T).select("id").eq("organization_id", A), 0);
+      }
+    });
+    await check("hooking and unhooking need trucks edit plus trailers view (42501 forbidden otherwise)", async () => {
+      const open = (await openHooksOf(svc, "truck_id", t3))[0];
+      for (const access of [{ trucks: "view", trailers: "view" }, { trucks: "edit" }, { trailers: "edit" }, { loads: "edit" }]) {
+        await setMemberAAccess(ctx, access);
+        refusedWith(ctx.expect, await hookRpc(u.memberA.db, A, t1, r2), "42501", "forbidden");
+        refusedWith(ctx.expect, await unhookRpc(u.memberA.db, A, open.id), "42501", "forbidden");
+      }
+      refusedWith(ctx.expect, await hookRpc(u.viewerA.db, A, t1, r2), "42501", "forbidden");
+      if (await ended(open.id)) throw new Error("ended by a reader");
+      await setMemberAAccess(ctx, { trucks: "edit", trailers: "view" });
+      const id = eqMust(await hookRpc(u.memberA.db, A, t1, r2), "hook as member");
+      ok(await unhookRpc(u.memberA.db, A, id));
+    });
+    await check("room B's owner reads none of room A's hooks, cannot hook in room A, and finds room A's units and hooks not_found in room B", async () => {
+      const open = (await openHooksOf(svc, "truck_id", t3))[0];
+      rows(await u.ownerB.db.from(T).select("id").eq("organization_id", A), 0);
+      refusedWith(ctx.expect, await hookRpc(u.ownerB.db, A, t1, r2), "42501", "forbidden");
+      refusedWith(ctx.expect, await unhookRpc(u.ownerB.db, A, open.id), "42501", "forbidden");
+      refusedWith(ctx.expect, await hookRpc(u.ownerB.db, B, tB, r2), "P0002", "not_found");
+      refusedWith(ctx.expect, await unhookRpc(u.ownerB.db, B, open.id), "P0002", "not_found");
+      if (await ended(open.id)) throw new Error("ended from room B");
+    });
+    await check("anon reads nothing and cannot call the functions", async () => {
+      none(await anon.from(T).select("id"));
+      denied(await hookRpc(anon, A, t1, r2));
+      denied(await unhookRpc(anon, A, crypto.randomUUID()));
+    });
+    await check("no client writes the table directly (42501)", async () => {
+      const open = (await openHooksOf(svc, "truck_id", t3))[0];
+      denied(await db.from(T).insert({ organization_id: A, truck_id: t1, trailer_id: r2 }));
+      denied(await db.from(T).update({ ended_at: new Date().toISOString() }).eq("id", open.id));
+      denied(await db.from(T).delete().eq("id", open.id));
+      if (await ended(open.id)) throw new Error("ended by a direct update");
+    });
+    await check("every open hook's truck and trailer are live and in the hook's room (the seed's too)", async () => {
+      const open = eqMust(await svc.from(T).select("organization_id, truck_id, trailer_id").is("ended_at", null).order("id").limit(1000), "open hooks");
+      if (open.length === 0) return;
+      const byId = async (table, ids) => new Map(eqMust(await svc.from(table).select("id, organization_id, archived_at").in("id", [...new Set(ids)]), table).map((x) => [x.id, x]));
+      const [trucks, trailers] = [await byId("trucks", open.map((h) => h.truck_id)), await byId("trailers", open.map((h) => h.trailer_id))];
+      for (const h of open) {
+        const [t, r] = [trucks.get(h.truck_id), trailers.get(h.trailer_id)];
+        if (!t || !r || t.archived_at || r.archived_at || t.organization_id !== h.organization_id || r.organization_id !== h.organization_id) throw new Error(`a broken hook: ${JSON.stringify(h)}`);
+      }
+    });
+    await trailerHookReadersChecks(ctx, made);
+  } finally {
+    await setMemberAAccess(ctx, {});
+    if (made.drivers?.length) await svc.from("equipment_assignments").delete().in("driver_id", made.drivers);
+    if (made.trucks.length) await svc.from(T).delete().in("truck_id", made.trucks);
+    if (made.trailers.length) await svc.from(T).delete().in("trailer_id", made.trailers);
+    if (made.trucks.length) await svc.from("trucks").delete().in("id", made.trucks);
+    if (made.trailers.length) await svc.from("trailers").delete().in("id", made.trailers);
+    if (made.drivers?.length) await svc.from("drivers").delete().in("id", made.drivers);
+  }
+}
+/** 0055: the five readers show the trailer of the truck's open hook, for both seats; unhooking clears it. */
+async function trailerHookReadersChecks(ctx, made) {
+  const { svc, A, u, check } = ctx;
+  const db = u.ownerA.db;
+  made.drivers = made.drivers ?? [];
+  const mk = async (table, push) => {
+    const f = await eqFixture[table](svc, A);
+    push.push(f.id);
+    return f.id;
+  };
+  const T = await mk("truck", made.trucks);
+  const X = await mk("trailer", made.trailers);
+  const Y = await mk("trailer", made.trailers);
+  const P = await mk("driver", made.drivers);
+  const C = await mk("driver", made.drivers);
+  const seat = async (driver, s) =>
+    ltOk(await db.rpc("assign_equipment", { p_organization_id: A, p_driver_id: driver, p_asset_type: "truck", p_asset_id: T, p_take_over: false, p_seat: s }), `${s} seat`);
+  await seat(P, "primary");
+  await seat(C, "co");
+  const pName = eqMust(await svc.from("drivers").select("first_name, last_name").eq("id", P).single(), "primary driver");
+  const hookId = eqMust(await hookRpc(db, A, T, X), "hook X");
+  const started = eqMust(await svc.from("truck_trailer_hooks").select("started_at").eq("id", hookId).single(), "hook").started_at;
+  const read = async (view, col, ids, cols) => ltOk(await db.from(view).select(cols).eq("organization_id", A).in(col, ids), view);
+  const options = async () => ltOk(await db.rpc("load_form_options", { p_org: A }), "load_form_options");
+  const pick = (list, id) => (list ?? []).find((x) => x.id === id);
+  const need = (cond, what) => {
+    if (!cond) throw new Error(what);
+  };
+
+  await check("fleet_board shows the hooked trailer on the truck's row", async () => {
+    const [row] = await read("fleet_board", "id", [T], "id, trailer_id");
+    need(row && row.trailer_id === X, JSON.stringify(row));
+  });
+  await check("fleet_unattached_trailers leaves out the hooked trailer, lists the free one with no driver", async () => {
+    const list = await read("fleet_unattached_trailers", "id", [X, Y], "id, driver_id");
+    need(!list.some((r) => r.id === X), `X listed: ${JSON.stringify(list)}`);
+    const y = list.find((r) => r.id === Y);
+    need(y && y.driver_id === null, JSON.stringify(list));
+  });
+  await check("driver_list gives both seats the hooked trailer and the hook's start", async () => {
+    const list = await read("driver_list", "id", [P, C], "id, trailer_id, trailer_since");
+    need(list.length === 2, JSON.stringify(list));
+    for (const r of list) need(r.trailer_id === X && new Date(r.trailer_since).getTime() === new Date(started).getTime(), `${JSON.stringify(r)} vs ${started}`);
+  });
+  await check("planner_driver_list gives both seats the hooked trailer", async () => {
+    const list = await read("planner_driver_list", "driver_id", [P, C], "driver_id, trailer_id");
+    need(list.length === 2, JSON.stringify(list));
+    for (const r of list) need(r.trailer_id === X, JSON.stringify(r));
+  });
+  await check("load_form_options puts the trailer on both drivers and the truck, and names the primary driver as its holder", async () => {
+    const o = await options();
+    for (const id of [P, C]) need(pick(o.drivers, id)?.trailer_id === X, `driver ${id}: ${JSON.stringify(pick(o.drivers, id))}`);
+    need(pick(o.trucks, T)?.trailer_id === X, JSON.stringify(pick(o.trucks, T)));
+    const holder = pick(o.trailers, X)?.holder_name;
+    need(holder === `${pName.first_name} ${pName.last_name}`, `holder ${holder}`);
+  });
+
+  ltOk(await unhookRpc(db, A, hookId), "unhook X");
+  await check("after unhooking, fleet_board shows no trailer and the trailer is unattached again", async () => {
+    const [row] = await read("fleet_board", "id", [T], "id, trailer_id");
+    need(row && row.trailer_id === null, JSON.stringify(row));
+    const list = await read("fleet_unattached_trailers", "id", [X], "id");
+    need(list.length === 1, JSON.stringify(list));
+  });
+  await check("after unhooking, driver_list has no trailer for either seat and load_form_options has none on the truck", async () => {
+    const list = await read("driver_list", "id", [P, C], "id, trailer_id");
+    need(list.length === 2 && list.every((r) => r.trailer_id === null), JSON.stringify(list));
+    need(pick((await options()).trucks, T)?.trailer_id == null, "truck still shows a trailer");
+  });
+}
+// ── end Trailer hooks ──
 
 // ── Phase 2 Task 3: what changes a load ────────────────────────────────────
 // The functions save_load, assign_load, advance_load, step_back_load,
@@ -8017,15 +8267,16 @@ async function fleetBoardCase(ctx) {
     made.trailers.push(attached, loose);
     const driver = must(await svc.from("drivers").insert({ organization_id: A, driver_number: "QA0040", first_name: "Quinn", last_name: "Fleet" }).select("id").single(), "driver").id;
     made.drivers.push(driver);
-    // A trailer held by a driver who has no truck is "not on a truck" too, with the driver's name.
-    const held = must(await svc.from("trailers").insert({ organization_id: A, unit_number: "QA0040H" }).select("id").single(), "held trailer").id;
+    // 0055: a trailer is on a truck only through an open hook; one whose hook has ended is "not on a truck" again,
+    // and a trailer not on a truck carries no driver.
+    const held = must(await svc.from("trailers").insert({ organization_id: A, unit_number: "QA0040H" }).select("id").single(), "unhooked trailer").id;
     made.trailers.push(held);
-    const driver2 = must(await svc.from("drivers").insert({ organization_id: A, driver_number: "QA0040B", first_name: "Robin", last_name: "Truckless" }).select("id").single(), "driver 2").id;
-    made.drivers.push(driver2);
+    const truck2 = must(await svc.from("trucks").insert({ organization_id: A, unit_number: "QA0040U" }).select("id").single(), "truck 2").id;
+    made.trucks.push(truck2);
+    must(await unhookRpc(u.ownerA.db, A, must(await hookRpc(u.ownerA.db, A, truck2, held), "hook")), "unhook");
+    must(await hookRpc(u.ownerA.db, A, truck, attached), "hook the attached trailer");
     made.assignments.push(
-      must(await svc.from("equipment_assignments").insert({ organization_id: A, driver_id: driver2, asset_type: "trailer", trailer_id: held }).select("id").single(), "held trailer assignment").id,
       must(await svc.from("equipment_assignments").insert({ organization_id: A, driver_id: driver, asset_type: "truck", truck_id: truck }).select("id").single(), "truck assignment").id,
-      must(await svc.from("equipment_assignments").insert({ organization_id: A, driver_id: driver, asset_type: "trailer", trailer_id: attached }).select("id").single(), "trailer assignment").id,
     );
     const otherTruck = must(await svc.from("trucks").insert({ organization_id: B, unit_number: "QA0040B" }).select("id").single(), "truck B").id;
     made.trucks.push(otherTruck);
@@ -8037,8 +8288,17 @@ async function fleetBoardCase(ctx) {
       if (b.driver_name !== "Quinn Fleet" || b.trailer_unit !== "QA0040T" || b.safety_notes !== "QA safety note" || !b.has_driver || !b.is_owner_operator) throw new Error(JSON.stringify(b));
       rows(await u.ownerA.db.from("fleet_board").select("id").eq("organization_id", A).eq("id", otherTruck), 0);
       const t = must(await u.ownerA.db.from("fleet_unattached_trailers").select("unit_number, driver_name").eq("organization_id", A).like("unit_number", "QA0040%").order("unit_number"), "unattached");
-      if (JSON.stringify(t) !== JSON.stringify([{ unit_number: "QA0040H", driver_name: "Robin Truckless" }, { unit_number: "QA0040L", driver_name: null }])) throw new Error(JSON.stringify(t));
-      rows(await u.ownerA.db.from("fleet_assignment_history").select("id").eq("organization_id", A).like("unit_number", "QA0040%"), 3);
+      if (JSON.stringify(t) !== JSON.stringify([{ unit_number: "QA0040H", driver_name: null }, { unit_number: "QA0040L", driver_name: null }])) throw new Error(JSON.stringify(t));
+      // 0056: the history has the truck's driver period and one row per hook: the trailer is the unit,
+      // the truck it was on is hooked_truck_unit, a hook has no driver, and an ended hook keeps its end.
+      const h = must(await u.ownerA.db.from("fleet_assignment_history").select("unit_number, asset_type, truck_id, driver_name, hooked_truck_unit, ended_at").eq("organization_id", A).like("unit_number", "QA0040%").order("unit_number"), "history");
+      const seen = h.map((r) => [r.unit_number, r.asset_type, r.truck_id === null, r.driver_name, r.hooked_truck_unit, r.ended_at === null]);
+      const want = [
+        ["QA0040", "truck", false, "Quinn Fleet", null, true],
+        ["QA0040H", "trailer", true, null, "QA0040U", false],
+        ["QA0040T", "trailer", true, null, "QA0040", true],
+      ];
+      if (JSON.stringify(seen) !== JSON.stringify(want)) throw new Error(JSON.stringify(h));
     });
     await check("room B's owner reads nothing of room A through any of the views", async () => {
       for (const v of views) rows(await u.ownerB.db.from(v).select("id").eq("organization_id", A), 0);
@@ -8056,6 +8316,9 @@ async function fleetBoardCase(ctx) {
       await setMemberAAccess(ctx, { trucks: "view" });
       const b = must(await u.memberA.db.from("fleet_board").select("driver_id, driver_name, trailer_unit").eq("organization_id", A).eq("id", truck).single(), "board row");
       if (b.driver_name !== null || b.driver_id !== null || b.trailer_unit !== null) throw new Error(JSON.stringify(b));
+      // 0056: a trucks reader gets the hook periods of the room's trucks without the trailer's unit (trailers view).
+      const kh = must(await u.memberA.db.from("fleet_assignment_history").select("unit_number, hooked_truck_unit").eq("organization_id", A).eq("asset_type", "trailer").like("hooked_truck_unit", "QA0040%").order("hooked_truck_unit"), "trucks reader history");
+      if (JSON.stringify(kh) !== JSON.stringify([{ unit_number: null, hooked_truck_unit: "QA0040" }, { unit_number: null, hooked_truck_unit: "QA0040U" }])) throw new Error(JSON.stringify(kh));
       await setMemberAAccess(ctx, { trucks: "view", drivers: "view" });
       const d = must(await u.memberA.db.from("fleet_board").select("driver_name").eq("organization_id", A).eq("id", truck).single(), "board row");
       if (d.driver_name !== "Quinn Fleet") throw new Error(JSON.stringify(d));
@@ -8063,14 +8326,18 @@ async function fleetBoardCase(ctx) {
     await check("trailers view alone reads the trailers not on a truck but no board row; the views are read-only", async () => {
       await setMemberAAccess(ctx, { trailers: "view" });
       rows(await u.memberA.db.from("fleet_board").select("id").eq("organization_id", A), 0);
-      // Truck assignments are invisible to a trailers-only reader, so the trailer of a driver with a truck reads as not on a truck too.
-      rows(await u.memberA.db.from("fleet_unattached_trailers").select("id").eq("organization_id", A).like("unit_number", "QA0040%"), 3);
+      // 0055: hooks are readable by trailers viewers, so the hooked trailer reads as on a truck: only H and L are not.
+      rows(await u.memberA.db.from("fleet_unattached_trailers").select("id").eq("organization_id", A).like("unit_number", "QA0040%"), 2);
+      // 0056: a trailers reader gets the hook periods with the trailer's unit; the truck's unit follows trucks view.
+      const th = must(await u.memberA.db.from("fleet_assignment_history").select("unit_number, hooked_truck_id, hooked_truck_unit").eq("organization_id", A).like("unit_number", "QA0040%").order("unit_number"), "trailers reader history");
+      if (JSON.stringify(th.map((r) => [r.unit_number, r.hooked_truck_id !== null, r.hooked_truck_unit])) !== JSON.stringify([["QA0040H", true, null], ["QA0040T", true, null]])) throw new Error(JSON.stringify(th));
       denied(await u.ownerA.db.from("fleet_board").update({ notes: "x" }).eq("id", truck), ["42501", "55000"]);
       denied(await u.ownerA.db.from("fleet_assignment_history").insert({ organization_id: A }), ["42501", "55000"]);
     });
   } finally {
     await setMemberAAccess(ctx, {});
     if (made.assignments.length) await svc.from("equipment_assignments").delete().in("id", made.assignments);
+    if (made.trucks.length) await svc.from("truck_trailer_hooks").delete().in("truck_id", made.trucks);
     if (made.drivers.length) await svc.from("drivers").delete().in("id", made.drivers);
     if (made.trucks.length) await svc.from("trucks").delete().in("id", made.trucks);
     const trailers = made.trailers.filter(Boolean);
@@ -8319,10 +8586,10 @@ async function truckSeatsCase(ctx) {
       const r = await seatRpc(third, truck, "primary");
       if (!r.error || r.error.message !== "asset_taken") throw new Error(JSON.stringify(r));
     });
-    await check("a trailer row in the co seat is refused (23514), by the function as invalid_input", async () => {
+    await check("a trailer row in the co seat is refused (23514); the function refuses every trailer (22023 trailer_hooks_to_truck, 0054)", async () => {
       denied(await svc.from("equipment_assignments").insert({ organization_id: A, driver_id: third, asset_type: "trailer", trailer_id: trailer, seat: "co" }), ["23514"]);
       const r = await u.ownerA.db.rpc("assign_equipment", { p_organization_id: A, p_driver_id: third, p_asset_type: "trailer", p_asset_id: trailer, p_seat: "co" });
-      if (!r.error || r.error.code !== "22023") throw new Error(JSON.stringify(r));
+      if (!r.error || r.error.code !== "22023" || r.error.message !== "trailer_hooks_to_truck") throw new Error(JSON.stringify(r));
     });
     await check("the seat of an open row cannot be changed by a client", async () => {
       const row = must(await svc.from("equipment_assignments").select("id").eq("truck_id", truck).eq("seat", "co").is("ended_at", null).single(), "co row");
