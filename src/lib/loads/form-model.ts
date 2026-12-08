@@ -270,12 +270,24 @@ export function withDriver(m: LoadFormModel, driverId: string, o: LoadFormOption
   return withTruck({ ...m, driver_id: driverId, co_driver_id: crew.coDriverId ?? "", trailer_id: d?.trailer_id ?? "" }, truckId, o);
 }
 
-/** 0042: a truck chosen by hand; an empty driver and co-driver become the truck's seats. */
+/**
+ * 0042: a truck chosen by hand; an empty driver and co-driver become the truck's seats.
+ * 0055: the trailer follows the truck: an empty trailer, or the one hooked to the truck chosen before,
+ * becomes the new truck's hooked trailer (none without a hook); a trailer picked by hand stays.
+ */
 export function withTruckByHand(m: LoadFormModel, truckId: string, o: LoadFormOptions): LoadFormModel {
   const crew = crewFromTruck({ driverId: m.driver_id || null, coDriverId: m.co_driver_id || null }, seatsOf(o, truckId));
   const driverId = crew.driverId ?? "";
   const coDriverId = crew.coDriverId === driverId ? "" : (crew.coDriverId ?? "");
-  return withTruck({ ...m, equipmentTouched: true, driver_id: driverId, co_driver_id: driverId === "" ? "" : coDriverId }, truckId, o);
+  const followsTruck = m.trailer_id === "" || m.trailer_id === hookedTrailerOf(o, m.truck_id);
+  const trailerId = followsTruck ? hookedTrailerOf(o, truckId) : m.trailer_id;
+  return withTruck({ ...m, equipmentTouched: true, driver_id: driverId, co_driver_id: driverId === "" ? "" : coDriverId, trailer_id: trailerId }, truckId, o);
+}
+
+/** 0055: the trailer on a truck's open hook; "" without one, for no truck, or in options written before 0055. */
+function hookedTrailerOf(o: LoadFormOptions, truckId: string): string {
+  const t = truckId === "" ? undefined : o.trucks.find((x) => x.id === truckId);
+  return t?.trailer_id ?? "";
 }
 
 /** 0042: a co-driver chosen by hand (a hand change, like a unit's); the driver cannot be their own co-driver. */

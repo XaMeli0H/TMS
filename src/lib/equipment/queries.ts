@@ -1,7 +1,7 @@
 import "server-only";
 import { createClient } from "@/lib/supabase/server";
 import { readAll } from "@/lib/supabase/paged";
-import type { AssetType, EquipmentAssignment } from "@/types/database";
+import type { EquipmentAssignment } from "@/types/database";
 
 // Reads of equipment assignments for the panels and the assign dialog, as the
 // signed-in user (RLS), each bound to the active room. A failed read throws a
@@ -63,28 +63,23 @@ export interface AssignableAsset {
   id: string;
   unit_number: string;
   holder: { driverId: string; name: string } | null;
-  /** The co-driver seat of a team truck (0042); null when open, always null for a trailer. */
+  /** The co-driver seat of a team truck (0042); null when open. */
   coHolder: { driverId: string; name: string } | null;
   status: string;
 }
 
-/** Live (non-archived) trucks or trailers of room `organizationId` by unit number, each with its current driver and its status. */
-export async function listAssignableAssets(organizationId: string, type: AssetType): Promise<AssignableAsset[]> {
+/** Live (non-archived) trucks of room `organizationId` by unit number, each with its current drivers and its status. A trailer is never assigned to a driver: it hooks to a truck. */
+export async function listAssignableAssets(organizationId: string): Promise<AssignableAsset[]> {
   const supabase = await createClient();
-  const units =
-    type === "truck"
-      ? await readAll<{ id: string; unit_number: string; status: string }>((from, to) =>
-          supabase.from("trucks").select("id, unit_number, status").eq("organization_id", organizationId).is("archived_at", null).order("unit_number").order("id").range(from, to),
-        )
-      : await readAll<{ id: string; unit_number: string; status: string }>((from, to) =>
-          supabase.from("trailers").select("id, unit_number, status").eq("organization_id", organizationId).is("archived_at", null).order("unit_number").order("id").range(from, to),
-        );
+  const units = await readAll<{ id: string; unit_number: string; status: string }>((from, to) =>
+    supabase.from("trucks").select("id, unit_number, status").eq("organization_id", organizationId).is("archived_at", null).order("unit_number").order("id").range(from, to),
+  );
   const open = await readAll<{ id: string; driver_id: string; truck_id: string | null; trailer_id: string | null; seat: string }>((from, to) =>
     supabase
       .from("equipment_assignments")
       .select("id, driver_id, truck_id, trailer_id, seat")
       .eq("organization_id", organizationId)
-      .eq("asset_type", type)
+      .eq("asset_type", "truck")
       .is("ended_at", null)
       .order("id")
       .range(from, to),
@@ -92,7 +87,7 @@ export async function listAssignableAssets(organizationId: string, type: AssetTy
   const labels = await assignmentLabels(organizationId, open.map((o) => o.id));
   // One map per seat (0042): a team truck has a primary holder and a co-driver.
   const holdersOf = (seat: string) =>
-    new Map(open.filter((o) => o.seat === seat).map((o) => [(type === "truck" ? o.truck_id : o.trailer_id) as string, { driverId: o.driver_id, name: labels.get(o.id)?.driver_name ?? "Driver" }]));
+    new Map(open.filter((o) => o.seat === seat).map((o) => [o.truck_id as string, { driverId: o.driver_id, name: labels.get(o.id)?.driver_name ?? "Driver" }]));
   const primary = holdersOf("primary");
   const co = holdersOf("co");
   return units.map((u) => ({ id: u.id, unit_number: u.unit_number, holder: primary.get(u.id) ?? null, coHolder: co.get(u.id) ?? null, status: u.status }));

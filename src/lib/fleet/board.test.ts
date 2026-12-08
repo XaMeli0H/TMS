@@ -84,6 +84,10 @@ describe("FLEET_HISTORY_LIST", () => {
     expect(or).toContain("unit_number.ilike");
     expect(or).toContain("driver_name.ilike");
   });
+  it("reads the truck a trailer was hooked to (0056) and finds a hook period by that truck's unit", () => {
+    expect(FLEET_HISTORY_LIST.select.split(", ")).toEqual(expect.arrayContaining(["hooked_truck_id", "hooked_truck_unit"]));
+    expect(plan({ q: "1041" }).or ?? "").toContain("hooked_truck_unit.ilike");
+  });
 });
 
 describe("history for a session without trailers view", () => {

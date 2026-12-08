@@ -31,6 +31,7 @@ import {
   routeKey,
   withStops,
   withTruck,
+  withTruckByHand,
   zoneLabel,
   type LoadFormModel,
 } from "./form-model";
@@ -459,5 +460,46 @@ describe("FCFS on a stop row (group 3, point 5)", () => {
     const stored = { ...detail, stops: detail.stops.map((s, i) => ({ ...s, fcfs: i === 1 })) };
     expect(initialLoadFormModel(o, stored).stops.map((s) => s.fcfs)).toEqual([false, true]);
     expect(initialLoadFormModel(o, null, { "stops.0.stop_type": "pickup", "stops.0.fcfs": "1", "stops.1.stop_type": "delivery" }).stops.map((s) => s.fcfs)).toEqual([true, false]);
+  });
+});
+
+describe("0055: the trailer follows the truck it is hooked to", () => {
+  // T1031 pulls R27721 and T1032 pulls R27722; a truck without trailer_id has no hook.
+  const hooked = { ...o, trucks: [{ ...o.trucks[0]!, trailer_id: "R27721" }, { ...o.trucks[1]!, trailer_id: "R27722" }] };
+
+  it("picking a truck brings the trailer hooked to it", () => {
+    const m = withTruckByHand(initialLoadFormModel(hooked, null), "T1032", hooked);
+    expect(m).toMatchObject({ truck_id: "T1032", trailer_id: "R27722", equipmentTouched: true });
+  });
+
+  it("changing the truck again swaps the trailer that came with the last one", () => {
+    let m = withTruckByHand(initialLoadFormModel(hooked, null), "T1031", hooked);
+    expect(m.trailer_id).toBe("R27721");
+    m = withTruckByHand(m, "T1032", hooked);
+    expect(m).toMatchObject({ truck_id: "T1032", trailer_id: "R27722" });
+  });
+
+  it("a trailer picked by hand stays when the truck changes", () => {
+    let m = withTruckByHand(initialLoadFormModel(hooked, null), "T1031", hooked);
+    m = { ...m, equipmentTouched: true, trailer_id: "R27722" }; // as the trailer field sets it
+    m = withTruckByHand(m, "T1032", hooked);
+    expect(m).toMatchObject({ truck_id: "T1032", trailer_id: "R27722" });
+    m = withTruckByHand({ ...m, trailer_id: "R27721" }, "T1031", { ...hooked, trucks: [hooked.trucks[0]!, { ...hooked.trucks[1]!, trailer_id: null }] });
+    expect(m.trailer_id).toBe("R27721");
+  });
+
+  it("a truck with no hook takes away the trailer that came with the last truck; clearing the truck clears it too", () => {
+    const noHook = { ...hooked, trucks: [hooked.trucks[0]!, { ...hooked.trucks[1]!, trailer_id: null }] };
+    let m = withTruckByHand(initialLoadFormModel(noHook, null), "T1031", noHook);
+    expect(m.trailer_id).toBe("R27721");
+    m = withTruckByHand(m, "T1032", noHook);
+    expect(m).toMatchObject({ truck_id: "T1032", trailer_id: "" });
+    m = withTruckByHand(withTruckByHand(m, "T1031", noHook), "", noHook);
+    expect(m).toMatchObject({ truck_id: "", trailer_id: "" });
+  });
+
+  it("the driver's trailer stays when the options predate 0055 (no trailer_id on trucks)", () => {
+    const m = withTruckByHand(withDriver(initialLoadFormModel(o, null), "D-101", o), "T1032", o);
+    expect(m).toMatchObject({ truck_id: "T1032", trailer_id: "R27721" });
   });
 });

@@ -53,10 +53,13 @@ export function showsOrderControls(state: GridState): boolean {
   return isBoardOrder(state) && (state.tab === null || state.tab === "all") && state.q.trim() === "" && !hasFilters(state);
 }
 
-/** Live trailers not on a truck (no open assignment, or held by a driver without a truck): the Fleet trailers tab. */
+/**
+ * Live trailers with no open hook on a truck (0055): the Fleet trailers tab. The view's driver columns
+ * are always empty since a trailer hooks to a truck, so they are not read.
+ */
 export const FLEET_TRAILERS_LIST: ListSpec = {
   source: "fleet_unattached_trailers",
-  select: "id, organization_id, unit_number, status, plate_number, plate_state, equipment_type, type_label, ownership, ownership_label, driver_id, driver_name, archived_at, home_place_id, home_yard_name",
+  select: "id, organization_id, unit_number, status, plate_number, plate_state, equipment_type, type_label, ownership, ownership_label, archived_at, home_place_id, home_yard_name",
   tabs: { all: { label: "All", archived: false } },
   defaultTab: "all",
   search: [],
@@ -65,13 +68,16 @@ export const FLEET_TRAILERS_LIST: ListSpec = {
   filters: {},
 };
 
-/** Every assignment period of a truck or trailer, newest first. */
+/**
+ * Every period of a truck or trailer, newest first: a driver's truck seat, a driver's trailer before 0054,
+ * and (0056) a trailer's hook on a truck. Searching a truck's unit also finds the trailers hooked to it.
+ */
 export const FLEET_HISTORY_LIST: ListSpec = {
   source: "fleet_assignment_history",
-  select: "id, organization_id, started_at, ended_at, asset_type, truck_id, trailer_id, unit_number, driver_id, driver_name, assigned_by_name, note, archived_at",
+  select: "id, organization_id, started_at, ended_at, asset_type, truck_id, trailer_id, unit_number, driver_id, driver_name, assigned_by_name, note, archived_at, hooked_truck_id, hooked_truck_unit",
   tabs: { all: { label: "All", archived: false } },
   defaultTab: "all",
-  search: ["unit_number", "driver_name"],
+  search: ["unit_number", "driver_name", "hooked_truck_unit"],
   searchPlaceholder: "Search history",
   searchHint: "Search by unit or driver. Press Enter to search.",
   sort: { started: "started_at", ended: "ended_at", unit: "unit_number", driver: "driver_name" },
