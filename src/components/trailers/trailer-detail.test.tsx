@@ -73,9 +73,10 @@ describe("trailer card: Home yard", () => {
 });
 
 describe("trailer card: sections behind a right", () => {
-  const gated = ["Maintenance", "Safety papers"];
+  // Company files: any folder's view right (safety or accounting); without one the block has nothing to show.
+  const gated = ["Maintenance", "Safety papers", "Company files"];
 
-  it("leaves out Maintenance and Safety papers without their view rights", async () => {
+  it("leaves out Maintenance, Safety papers and Company files without their view rights", async () => {
     row = trailer({});
     render(<>{await renderTrailerDetail("r1", c)}</>);
     for (const title of gated) expect(screen.queryByRole("button", { name: `Collapse ${title}` })).toBeNull();

@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { useFormAction } from "@/components/ui/use-form-action";
 import { archiveTruckTag, updateTruckTag } from "@/lib/actions/fleet-tags";
-import { TAG_NAME_MAX } from "@/lib/fleet/tags";
+import { isTagColor, TAG_NAME_MAX } from "@/lib/fleet/tags";
 
 function TagRow({ tag }: { tag: TagView }) {
   const router = useRouter();
@@ -23,6 +23,8 @@ function TagRow({ tag }: { tag: TagView }) {
     TAG_FORM_REFUSAL,
   );
   const [archived, archive] = useFormAction<TagFormState, FormData>((prev) => runTagAction(prev, () => archiveTruckTag(roomId, tag.id)), TAG_FORM_INITIAL, TAG_FORM_REFUSAL);
+  // A refused rename keeps its colour (React resets the form after the action).
+  const updatedColor = updated.values?.color;
   const row = useRef<HTMLDivElement>(null);
   const confirmForm = useRef<HTMLFormElement>(null);
   const ghostArchive = useRef<HTMLButtonElement>(null);
@@ -99,8 +101,8 @@ function TagRow({ tag }: { tag: TagView }) {
           }}
           className={confirming ? "hidden" : "flex flex-1 flex-wrap items-center gap-2"}
         >
-          <Input name="name" aria-label={`Name of ${tag.name}`} defaultValue={tag.name} maxLength={TAG_NAME_MAX} autoComplete="off" className="min-w-32 flex-1" />
-          <TagColorField defaultValue={tag.color} />
+          <Input name="name" aria-label={`Name of ${tag.name}`} defaultValue={updated.values?.name ?? tag.name} maxLength={TAG_NAME_MAX} autoComplete="off" className="min-w-32 flex-1" />
+          <TagColorField defaultValue={isTagColor(updatedColor) ? updatedColor : tag.color} />
           <SubmitButton size="sm" variant="secondary">
             Save
           </SubmitButton>

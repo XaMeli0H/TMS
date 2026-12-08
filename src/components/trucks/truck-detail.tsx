@@ -26,6 +26,7 @@ import { formatMiles } from "@/lib/format/distance";
 import { requireModule } from "@/lib/auth/guards";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import { CARD_KEYS, type CardBlock } from "@/lib/cards/sections";
+import { canSeeFiles } from "@/lib/company-files/access";
 import { loadTablePrefs, loadTableSettings } from "@/lib/grid/prefs";
 import { createClient } from "@/lib/supabase/server";
 import { TRUCK_LIST } from "@/lib/trucks/list";
@@ -125,9 +126,9 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
     { key: "files", title: "Files", node: (
         <FilesSection organizationId={c.organizationId} owner={{ type: "truck", id: t.id }} canEdit={c.canEdit && !archived} tz={c.displayTz} returnTo={c.href({})} />
     ) },
-    { key: "company-files", title: "Company files", node: (
+    { key: "company-files", title: "Company files", node: canSeeFiles(s) ? (
         <RecordFiles session={s} link={{ type: "truck", id: t.id }} />
-    ) },
+    ) : null },
     // A section behind a right the person lacks has no node: it leaves the card, and Customize shows it as "(empty here)".
     { key: "safety", title: "Safety papers", node: hasModuleAccess(s, "safety", "view") ? (
         <SafetyPapers owner={{ type: "truck", id: t.id, name: t.unit_number }} c={c} archived={archived} />

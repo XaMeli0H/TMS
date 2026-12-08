@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { useFormAction } from "@/components/ui/use-form-action";
 import { createTruckTag, setTruckTags } from "@/lib/actions/fleet-tags";
-import { parseTagName, TAG_NAME_MAX } from "@/lib/fleet/tags";
+import { isTagColor, parseTagName, TAG_NAME_MAX } from "@/lib/fleet/tags";
 
 interface Props {
   truckId: string;
@@ -60,6 +60,8 @@ export function TagPicker({ truckId, unit, tags, selected }: Props) {
     TAG_FORM_INITIAL,
     TAG_FORM_REFUSAL,
   );
+  // A refused new tag keeps its colour (React resets the form after the action).
+  const createdColor = created.values?.color;
 
   // A save that went through after the popover opened closes it.
   const open = pos !== null && !(saved.ok && saved.round !== pos.round);
@@ -139,7 +141,7 @@ export function TagPicker({ truckId, unit, tags, selected }: Props) {
             {tags.length === 0 ? <p className="m-0 text-muted">No tags yet</p> : null}
             {tags.map((t) => (
               <label key={t.id} className="flex items-center gap-2">
-                <input type="checkbox" name="tag" value={t.id} defaultChecked={selected.includes(t.id)} />
+                <input type="checkbox" name="tag" value={t.id} defaultChecked={(saved.values?.tags ?? selected).includes(t.id)} />
                 {t.name}
               </label>
             ))}
@@ -158,9 +160,9 @@ export function TagPicker({ truckId, unit, tags, selected }: Props) {
           <form action={create} className="flex flex-col gap-2 border-t border-line pt-3">
             <p className="m-0 font-medium text-text2">New tag</p>
             <Field label="Tag name" name={`tag-name-${truckId}`} error={created.error}>
-              <Input name="name" maxLength={TAG_NAME_MAX} autoComplete="off" />
+              <Input name="name" defaultValue={created.values?.name ?? ""} maxLength={TAG_NAME_MAX} autoComplete="off" />
             </Field>
-            <TagColorField defaultValue="blue" />
+            <TagColorField defaultValue={isTagColor(createdColor) ? createdColor : "blue"} />
             <div className="flex justify-end">
               <SubmitButton size="sm" variant="secondary">
                 Add tag

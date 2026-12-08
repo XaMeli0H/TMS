@@ -78,6 +78,37 @@ describe("TagPicker", () => {
     expect(await screen.findByRole("alert")).toBeTruthy();
   });
 
+  // React resets a form after its action: a failed answer carries what was posted, so the fields show it again.
+  it("keeps the typed name and colour when the new tag is refused", async () => {
+    createTruckTag.mockRejectedValue(new ActionError("tag_name_taken"));
+    open();
+    fireEvent.change(screen.getByLabelText("Tag name"), { target: { value: "Reefer" } });
+    fireEvent.click(screen.getByRole("radio", { name: "Pink" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add tag" }));
+    await screen.findByText("A tag with this name already exists.");
+    expect((screen.getByLabelText("Tag name") as HTMLInputElement).value).toBe("Reefer");
+    expect((screen.getByRole("radio", { name: "Pink" }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("keeps the ticks when a save is refused", async () => {
+    setTruckTags.mockRejectedValue(new ActionError("forbidden"));
+    open(["a", "b"]);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Local" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save tags" }));
+    await screen.findByRole("alert");
+    expect((screen.getByRole("checkbox", { name: "Reefer" }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("checkbox", { name: "Local" }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("keeps the ticks when a save fails", async () => {
+    setTruckTags.mockRejectedValue(new ActionError("save_failed"));
+    open(["a"]);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Local" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save tags" }));
+    await screen.findByRole("alert");
+    expect((screen.getByRole("checkbox", { name: "Local" }) as HTMLInputElement).checked).toBe(true);
+  });
+
   describe("position and closing", () => {
     const realRect = HTMLElement.prototype.getBoundingClientRect;
     const realHeight = window.innerHeight;

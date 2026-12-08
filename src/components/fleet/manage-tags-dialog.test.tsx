@@ -85,6 +85,20 @@ describe("ManageTagsDialog", () => {
     await waitFor(() => expect(updateTruckTag).toHaveBeenCalledWith("room-1", "a", "Cold", "green"));
   });
 
+  // React resets a form after its action: a failed answer carries what was posted, so the fields show it again.
+  it("keeps the typed name and colour when a rename is refused", async () => {
+    updateTruckTag.mockRejectedValue(new ActionError("tag_name_taken"));
+    render(<ManageTagsDialog tags={tags} />);
+    fireEvent.click(screen.getByRole("button", { name: "Manage tags" }));
+    const row = screen.getByRole("group", { name: "Reefer" });
+    fireEvent.change(within(row).getByLabelText("Name of Reefer"), { target: { value: "Local" } });
+    fireEvent.click(within(row).getByRole("radio", { name: "Green" }));
+    fireEvent.click(within(row).getByRole("button", { name: "Save" }));
+    await within(row).findByText("A tag with this name already exists.");
+    expect((within(row).getByLabelText("Name of Reefer") as HTMLInputElement).value).toBe("Local");
+    expect((within(row).getByRole("radio", { name: "Green" }) as HTMLInputElement).checked).toBe(true);
+  });
+
   it("closes with Close", () => {
     render(<ManageTagsDialog tags={tags} />);
     fireEvent.click(screen.getByRole("button", { name: "Manage tags" }));

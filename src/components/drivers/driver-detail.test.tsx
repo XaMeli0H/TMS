@@ -32,7 +32,8 @@ import { renderDriverDetail } from "./driver-detail";
 const c = { organizationId: "o", canEdit: false, today: "2026-11-16", tz: "America/Chicago", displayTz: "America/Chicago", closeHref: "/drivers", href: () => "/drivers", searchParams: {} } as unknown as DetailCtx;
 
 describe("driver card: sections behind a right", () => {
-  const gated = ["Safety papers", "Pay"];
+  // Company files: any folder's view right (safety or accounting); without one the block has nothing to show.
+  const gated = ["Safety papers", "Pay", "Company files"];
   const driver = { id: "d1", first_name: "Ann", last_name: "Lee", driver_number: "D-1", driver_type: "company", status: "active", archived_at: null, notes: null };
 
   it("leaves out Safety papers and Pay without their view rights", async () => {

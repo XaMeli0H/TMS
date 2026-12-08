@@ -113,9 +113,10 @@ describe("truck card: Assign links on empty seats", () => {
 });
 
 describe("truck card: sections behind a right", () => {
-  const gated = ["Maintenance", "Expenses", "Safety papers"];
+  // Company files: any folder's view right (safety or accounting); without one the block has nothing to show.
+  const gated = ["Maintenance", "Expenses", "Safety papers", "Company files"];
 
-  it("leaves out Maintenance, Expenses and Safety papers without their view rights", async () => {
+  it("leaves out Maintenance, Expenses, Safety papers and Company files without their view rights", async () => {
     row = truck({});
     render(<>{await renderTruckDetail("t1", c)}</>);
     for (const title of gated) expect(screen.queryByRole("button", { name: `Collapse ${title}` })).toBeNull();

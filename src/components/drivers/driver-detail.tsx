@@ -26,6 +26,7 @@ import { requireModule } from "@/lib/auth/guards";
 import type { SessionContext } from "@/lib/auth/session";
 import { hasModuleAccess } from "@/lib/auth/module-access";
 import { CARD_KEYS, type CardBlock } from "@/lib/cards/sections";
+import { canSeeFiles } from "@/lib/company-files/access";
 import { loadTablePrefs, loadTableSettings } from "@/lib/grid/prefs";
 import { listAssignableAssets } from "@/lib/equipment/queries";
 import { DriverForm } from "./driver-form";
@@ -94,10 +95,10 @@ function driverSections(d: DriverListRow, c: DetailCtx, equipment: EquipmentRigh
       ) : null,
     },
     {
-      // 0048: files of the Files section linked to the driver.
+      // 0048: files of the Files section linked to the driver. Without a folder right it leaves the card (shown as "(empty here)" in Customize).
       key: "company-files",
       title: "Company files",
-      node: <RecordFiles session={equipment.session} link={{ type: "driver", id: d.id }} />,
+      node: canSeeFiles(equipment.session) ? <RecordFiles session={equipment.session} link={{ type: "driver", id: d.id }} /> : null,
     },
     {
       key: "employment",
