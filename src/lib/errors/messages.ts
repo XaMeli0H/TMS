@@ -165,6 +165,11 @@ const MESSAGES: Record<string, string> = {
   assignment_conflict: "This driver's equipment changed at the same moment. Reload and try again.",
   seat_primary_required: "Assign the truck's driver first, then the co-driver.",
   // ── end Phase 1 Task 4 ──
+  // ── Trailer hooks (0054): a trailer hooks to a truck, not to a driver ──
+  trailer_taken: "This trailer is on another truck.",
+  driver_has_no_truck: "This driver has no truck.",
+  trailer_hooks_to_truck: "Trailers hook to trucks now.",
+  // ── end trailer hooks ──
   // ── Phase 2 Task 3: load functions and their database rules ──
   // crew_required, no_next_step, no_previous_step, billing_started, not_delivered, invalid_transition,
   // driver_inactive and asset_archived: defined above with the brief's wording.

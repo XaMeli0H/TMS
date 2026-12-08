@@ -47,6 +47,7 @@ vi.mock("@/lib/supabase/server", () => ({
   }),
 }));
 
+import { revalidatePath } from "next/cache";
 import { assignEquipment, releaseEquipment } from "./equipment";
 
 const form = (extra: Record<string, string> = {}) => {
@@ -97,11 +98,17 @@ describe("assignEquipment", () => {
     expect(audit).toHaveBeenCalledWith(expect.objectContaining({ payload: expect.objectContaining({ seat: "co" }) }));
   });
 
-  it("defaults to the primary seat, and a trailer is always primary", async () => {
+  it("defaults to the primary seat", async () => {
     await expect(assignEquipment({}, form())).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
     expect(rpc).toHaveBeenLastCalledWith("assign_equipment", expect.objectContaining({ p_seat: "primary" }));
-    await expect(assignEquipment({}, form({ asset_type: "trailer", seat: "co" }))).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
-    expect(rpc).toHaveBeenLastCalledWith("assign_equipment", expect.objectContaining({ p_asset_type: "trailer", p_seat: "primary" }));
+  });
+
+  it("refuses a trailer (it hooks to a truck now) before any read or call, keeping the values", async () => {
+    const res = await assignEquipment({}, form({ asset_type: "trailer", seat: "co" }));
+    expect(res).toMatchObject({ error: "trailer_hooks_to_truck", values: { asset_type: "trailer" } });
+    expect(rpc).not.toHaveBeenCalled();
+    expect(eqCalls).toHaveLength(0);
+    expect(audit).not.toHaveBeenCalled();
   });
 
   it("an unchanged re-assign (the driver already holds the unit) is not audited", async () => {
@@ -127,6 +134,23 @@ describe("assignEquipment", () => {
     expect(res.error).toBe(code);
     expect(res.values).toMatchObject({ asset_id: TRUCK, note: "Swap" });
     expect(audit).not.toHaveBeenCalled();
+  });
+
+  // A refusal about the data (taken, archived, gone meanwhile) means the page under the dialog is
+  // stale: refresh it, so the error comes with the current state. A refused user or a broken call does not.
+  it.each([
+    [{ code: "P0001", message: "asset_taken" }, true],
+    [{ code: "P0001", message: "not_found" }, true],
+    [{ code: "P0001", message: "asset_archived" }, true],
+    [{ code: "P0001", message: "driver_inactive" }, true],
+    [{ code: "P0001", message: "seat_primary_required" }, true],
+    [{ code: "42501", message: "forbidden" }, false],
+    [{ code: "XX000", message: "boom" }, false],
+  ])("refreshes the pages after %o: %s", async (error, fresh) => {
+    vi.mocked(revalidatePath).mockClear();
+    rpcResult = { data: null, error };
+    await assignEquipment({}, form());
+    expect(vi.mocked(revalidatePath).mock.calls.length > 0).toBe(fresh);
   });
 
   it("a failed read before the call ends as save_failed with the values, not a thrown Error", async () => {

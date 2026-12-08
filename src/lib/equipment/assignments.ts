@@ -1,5 +1,6 @@
 // Equipment assignments: the error codes of assign_equipment / release_equipment
 // and the period label of a history row. Pure (client components import it).
+import { safeNextPath } from "@/lib/auth/safe-next";
 import { formatDate } from "@/lib/format/datetime";
 import { parseForm, savedRecordHref, type FieldSpec } from "@/lib/masterdata/form";
 import type { AssetType } from "@/types/database";
@@ -8,7 +9,6 @@ import { SEATS } from "./seat";
 export type AssignmentErrorCode = "asset_taken" | "driver_inactive" | "asset_archived" | "not_found" | "assignment_conflict" | "seat_primary_required";
 
 export const ASSET_TYPES: readonly AssetType[] = ["truck", "trailer"];
-export const isAssetType = (v: unknown): v is AssetType => v === "truck" || v === "trailer";
 /** "truck" → "Truck". */
 export const assetTypeLabel = (t: AssetType): string => (t === "truck" ? "Truck" : "Trailer");
 
@@ -67,8 +67,30 @@ export function parseAssignForm(input: FormData | Record<string, string>) {
   return parseForm(input, ASSIGN_FORM_SCHEMA);
 }
 
-/** Where a successful assign goes: back to the list with the driver's panel open, the dialog closed (`assign` dropped). */
+/** The card pages a driver can be assigned from besides /drivers (trailer hooks, Task 4): they stay put. */
+const STAY_PATHS = new Set(["/trucks", "/trailers", "/fleet"]);
+/** The search params that open a dialog on a card or the Fleet board (`hook_truck`: the board's "Change trailer"). */
+const DIALOG_PARAMS = ["assign", "hook", "hook_truck"] as const;
+
+/**
+ * Where a dialog's form goes after it saved: the posted page (same origin only,
+ * else `fallback`) with the dialog params dropped, so the dialog closes and the
+ * person stays where they were.
+ */
+export function dialogClosedHref(returnTo: unknown, fallback: string): string {
+  const u = new URL(safeNextPath(returnTo, fallback), "https://tms.internal");
+  for (const k of DIALOG_PARAMS) u.searchParams.delete(k);
+  const q = u.searchParams.toString();
+  return q ? `${u.pathname}?${q}` : u.pathname;
+}
+
+/**
+ * Where a successful assign goes: back to the drivers list with the driver's
+ * panel open, the dialog closed (`assign` dropped); from a truck or trailer card
+ * or the Fleet board, back to that page with the dialog closed.
+ */
 export function assignedHref(returnTo: unknown, driverId: string): string {
+  if (STAY_PATHS.has(new URL(safeNextPath(returnTo, "/drivers"), "https://tms.internal").pathname)) return dialogClosedHref(returnTo, "/drivers");
   const href = savedRecordHref(returnTo, "/drivers", driverId);
   const u = new URL(href, "https://tms.internal");
   u.searchParams.delete("assign");

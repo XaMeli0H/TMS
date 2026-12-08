@@ -183,6 +183,9 @@ const ROOM_TABLES = new Set<string>([
   // ── Photo requests (0052) ──
   "truck_photo_requests",
   // ── end Photo requests ──
+  // ── Trailer hooks (0054) ──
+  "truck_trailer_hooks",
+  // ── end Trailer hooks ──
 ]);
 
 /** Database functions that act in one room: their room argument (p_org or p_organization_id) must be passed. Each module adds its own. */
@@ -413,6 +416,10 @@ const ROOM_FUNCTIONS = new Set<string>([
   "save_driver_home_time",
   "archive_driver_home_time",
   // ── end Home time ──
+  // ── Trailer hooks (0054) ──
+  "hook_trailer",
+  "unhook_trailer",
+  // ── end Trailer hooks ──
 ]);
 /** The parameter names a room function takes its room by. */
 const ROOM_PARAMS = new Set(["p_org", "p_organization_id"]);

@@ -99,6 +99,15 @@ describe("feedLines", () => {
     expect(feedLines({ action: "equipment_released", payload: { asset_type: "trailer", unit_number: "5301" } })).toEqual(["Released trailer 5301"]);
   });
 
+  it("states the trailer hooks (0054) with the trailer's unit and a take-over", () => {
+    expect(feedLines({ action: "trailer_hooked", payload: { truck_id: "t1", trailer_id: "r1", trailer_unit: "T-12", took_over_from_truck_id: null } })).toEqual(["Hooked trailer T-12"]);
+    expect(feedLines({ action: "trailer_hooked", payload: { trailer_unit: "T-12", took_over_from_truck_id: "t9" } })).toEqual(["Hooked trailer T-12 (taken from another truck)"]);
+    expect(feedLines({ action: "trailer_unhooked", payload: { trailer_unit: "T-12", hook_id: "h1" } })).toEqual(["Unhooked trailer T-12"]);
+    // A unit that is not in the unit-number form is left out, like the equipment lines.
+    expect(feedLines({ action: "trailer_hooked", payload: { trailer_unit: "T-12 and billing changed to Paid" } })).toEqual(["Hooked trailer"]);
+    expect(feedLines({ action: "trailer_unhooked", payload: {} })).toEqual(["Unhooked trailer"]);
+  });
+
   it("actual miles (0044): the typed values, or back to the odometer", () => {
     expect(feedLines({ action: "actual_miles", payload: { actual_loaded_mi: 1262.4, actual_empty_mi: null, actual_mi_manual: true } })).toEqual(["Set actual miles: loaded 1,262.4 mi, empty —"]);
     expect(feedLines({ action: "actual_miles", payload: { actual_loaded_mi: null, actual_empty_mi: null, actual_mi_manual: false } })).toEqual(["Returned actual miles to the odometer"]);
@@ -118,7 +127,7 @@ describe("feedLines", () => {
   });
 
   it("never prints a bare verb or a raw name for any action the app records", () => {
-    const actions = ["create", "update", "archive", "restore", "advance", "step_back", "cancel", "billing_status", "assign", "equipment_assigned", "equipment_released",
+    const actions = ["create", "update", "archive", "restore", "advance", "step_back", "cancel", "billing_status", "assign", "equipment_assigned", "equipment_released", "trailer_hooked", "trailer_unhooked",
       "member.invited", "member.joined", "member.updated", "member.activated", "member.deactivated", "member.link_issued", "member.link_shown", "organization.updated", "test", "sync", "close", "reopen", "actual_miles", "pending_add", "pending_approve", "pending_reject", "comment_add", "comment_edit", "comment_remove"];
     for (const action of actions) {
       for (const l of feedLines({ action, payload: {} }, LOAD_AUDIT_FIELDS)) {
@@ -130,7 +139,7 @@ describe("feedLines", () => {
 
   it("is total: any payload and any action give lines, never a throw", () => {
     const payloads = [null, undefined, 1, "x", [], [1, 2], {}, { changes: null }, { changes: "x" }, { changes: { status: null } }, { from: {}, to: [] }, { after: 5 }, { driver_id: 7 }, { note: { x: 1 } }];
-    for (const action of ["update", "advance", "step_back", "cancel", "billing_status", "assign", "equipment_assigned", "member.updated", "create", "x".repeat(50), "", null, 3]) {
+    for (const action of ["update", "advance", "step_back", "cancel", "billing_status", "assign", "equipment_assigned", "trailer_hooked", "trailer_unhooked", "member.updated", "create", "x".repeat(50), "", null, 3]) {
       for (const payload of payloads) {
         const lines = feedLines({ action, payload }, LOAD_AUDIT_FIELDS, names);
         expect(lines.length).toBeGreaterThan(0);

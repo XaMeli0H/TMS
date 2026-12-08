@@ -1,4 +1,4 @@
-import { assignedHref, assignmentErrorCode, parseAssignForm, periodLabel } from "./assignments";
+import { assignedHref, assignmentErrorCode, dialogClosedHref, parseAssignForm, periodLabel } from "./assignments";
 
 describe("assignmentErrorCode", () => {
   it("contract values", () => {
@@ -70,7 +70,26 @@ describe("assignedHref", () => {
   });
   it("never leaves /drivers for an outside or foreign path", () => {
     expect(assignedHref("https://evil.example/x", "d1")).toBe("/drivers?id=d1");
-    expect(assignedHref("/trucks?assign=truck", "d1")).toBe("/drivers?id=d1");
+    expect(assignedHref("/loads?assign=truck", "d1")).toBe("/drivers?id=d1");
+  });
+  it("from a truck or trailer card or the Fleet board, goes back there with the dialog closed (trailer hooks, Task 4)", () => {
+    expect(assignedHref("/trucks?tab=all&id=t1&assign=co", "d1")).toBe("/trucks?tab=all&id=t1");
+    expect(assignedHref("/trailers?id=r1&assign=driver", "d1")).toBe("/trailers?id=r1");
+    expect(assignedHref("/fleet?assign=driver&truck=t1", "d1")).toBe("/fleet?truck=t1");
+  });
+});
+
+describe("dialogClosedHref", () => {
+  it("keeps the page and its params, drops the dialog params", () => {
+    expect(dialogClosedHref("/trucks?tab=all&id=t1&hook=trailer", "/fleet")).toBe("/trucks?tab=all&id=t1");
+    expect(dialogClosedHref("/trailers?id=r1&assign=driver&hook=truck", "/fleet")).toBe("/trailers?id=r1");
+    expect(dialogClosedHref("/fleet?hook=trailer", "/fleet")).toBe("/fleet");
+    expect(dialogClosedHref("/fleet?edit=1&hook_truck=t1&page=2", "/fleet")).toBe("/fleet?edit=1&page=2");
+  });
+  it("falls back for a missing or outside path", () => {
+    expect(dialogClosedHref(undefined, "/fleet")).toBe("/fleet");
+    expect(dialogClosedHref("https://evil.example/x", "/fleet")).toBe("/fleet");
+    expect(dialogClosedHref("//evil.example/x", "/trucks")).toBe("/trucks");
   });
 });
 

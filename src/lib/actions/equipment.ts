@@ -48,7 +48,7 @@ async function unitNumber(supabase: SupabaseClient, organizationId: string, type
 }
 
 /**
- * Give a truck or trailer to a driver of the active room (form fields
+ * Give a truck to a driver (a trailer is refused: it hooks to a truck, see trailer-hooks.ts) of the active room (form fields
  * driver_id, asset_type, asset_id, take_over, note, returnTo). On success,
  * back to the driver's panel with the dialog closed.
  */
@@ -66,8 +66,9 @@ export async function assignEquipment(_prev: FormState, form: FormData): Promise
     note: string | null;
     seat: Seat | null;
   };
-  // A trailer row is always primary (migration 0042); a truck seat defaults to primary.
-  const seat: Seat = type === "truck" && postedSeat === "co" ? "co" : "primary";
+  // Trailers hook to trucks now (trailer_hooks), not to drivers.
+  if (type === "trailer") return { error: "trailer_hooks_to_truck", values };
+  const seat: Seat = postedSeat === "co" ? "co" : "primary";
   const organizationId = s.organization.id;
   const supabase = await createClient();
   const column = type === "truck" ? "truck_id" : "trailer_id";
@@ -101,7 +102,12 @@ export async function assignEquipment(_prev: FormState, form: FormData): Promise
   });
   if (error) {
     const code = assignmentErrorCode(error);
-    if (code) return { error: code, values };
+    // Every mapped code is a refusal about the data (taken, archived, gone meanwhile): the page under
+    // the dialog is stale, so it is refreshed and the error comes with the current state.
+    if (code) {
+      revalidate();
+      return { error: code, values };
+    }
     if (error.code === "42501") return { error: "forbidden", values };
     console.error("[equipment] assign failed:", error.code, error.message);
     return { error: "save_failed", values };

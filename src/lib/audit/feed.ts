@@ -429,6 +429,14 @@ function rowLines(e: { action: unknown; payload: unknown }, fields: FieldLabels,
       const taken = action === "equipment_assigned" && typeof p.took_over_from === "string" ? " (taken over from another driver)" : "";
       return [`${verb} ${kind}${unit}${taken}`];
     }
+    // A trailer hooked to or unhooked from a truck (0054, trailer-hooks.ts), on the truck's feed.
+    case "trailer_hooked":
+    case "trailer_unhooked": {
+      const unit = typeof p.trailer_unit === "string" && UNIT_NUMBER.test(p.trailer_unit) ? ` ${p.trailer_unit}` : "";
+      if (action === "trailer_unhooked") return [`Unhooked trailer${unit}`];
+      const taken = typeof p.took_over_from_truck_id === "string" ? " (taken from another truck)" : "";
+      return [`Hooked trailer${unit}${taken}`];
+    }
     default:
       return [ACTION_LINES.get(action) ?? humanizeAction(action)];
   }
