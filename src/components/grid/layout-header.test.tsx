@@ -46,6 +46,14 @@ describe("LayoutHeader", () => {
     expect(screen.getByRole("link", { name: "Status" }).getAttribute("href")).toBe("/fleet?sort=status");
   });
 
+  it("names each column header by its header text alone, not by its drag and resize controls", () => {
+    // A screen reader reads the column header's name with every cell of the column; the controls keep their own names.
+    mount();
+    expect(screen.getByRole("columnheader", { name: "Truck" })).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Status" })).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Driver" })).toBeTruthy();
+  });
+
   it("ArrowRight widens the column by 16px and saves the full prefs once", async () => {
     mount();
     const sep = screen.getByRole("separator", { name: "Resize Status" });

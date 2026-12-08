@@ -4,18 +4,22 @@ import { closestCenter, DndContext, KeyboardSensor, PointerSensor, useSensor, us
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useRouter } from "next/navigation";
-import { Children, isValidElement, useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { dndAccessibility } from "@/components/grid/dnd-accessibility";
 import { errorCode } from "@/lib/actions/action-error";
 import { placeBoardUnit } from "@/lib/actions/fleet-board";
 import { errorMessage } from "@/lib/errors/messages";
 
 /**
- * The board's body as a sortable list. The rows stay server-rendered (children, each keyed by its id); this layer
- * only reorders them on screen at once and tells the server where the truck was dropped. Each row's handle is a
- * RowDragHandle. Pointer and keyboard (Space, arrows, Space) both work.
+ * The board's body as a sortable list. The rows stay server-rendered (a record by row id); this layer only reorders
+ * them on screen at once and tells the server where the truck was dropped. Each row's handle is a RowDragHandle.
+ * Pointer and keyboard (Space, arrows, Space) both work.
+ *
+ * The rows come as a record, not as children found by their React key: the server sends a row that shares a prop
+ * with an earlier row (the tag list in each row's tag picker) as a lazy node, and Children.toArray gives a lazy node
+ * an index key, so such rows were lost.
  */
-export function SortableRows({ ids, roomId, labels, children }: { ids: string[]; roomId: string; /** Row id to unit number, for the screen-reader text. */ labels: Record<string, string>; children: ReactNode }) {
+export function SortableRows({ ids, rows, roomId, labels }: { ids: string[]; /** Each row's <tr> by the row id. */ rows: Record<string, ReactNode>; roomId: string; /** Row id to unit number, for the screen-reader text. */ labels: Record<string, string> }) {
   const dndId = useId();
   const router = useRouter();
   const [order, setOrder] = useState(ids);
@@ -27,11 +31,6 @@ export function SortableRows({ ids, roomId, labels, children }: { ids: string[];
     setOrder(ids);
   }
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
-
-  const rows = new Map<string, ReactElement>();
-  for (const child of Children.toArray(children)) {
-    if (isValidElement(child) && child.key != null) rows.set(String(child.key).replace(/^\.\$/, ""), child);
-  }
 
   const onDragEnd = async ({ active, over }: DragEndEvent) => {
     if (!over || active.id === over.id) return;
@@ -58,7 +57,9 @@ export function SortableRows({ ids, roomId, labels, children }: { ids: string[];
     <DndContext id={dndId} accessibility={dndAccessibility((id) => labels[String(id)] ?? "")} sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
       <SortableContext items={order} strategy={verticalListSortingStrategy}>
         <tbody>
-          {order.map((id) => rows.get(id) ?? null)}
+          {order.map((id) => (
+            <Fragment key={id}>{rows[id] ?? null}</Fragment>
+          ))}
           {error ? (
             <tr>
               <td colSpan={99} role="alert" className="px-[18px] py-2 text-sm text-bad">

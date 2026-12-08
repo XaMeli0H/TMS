@@ -1,3 +1,4 @@
+import type { ReactElement, ReactNode } from "react";
 import { renderToString } from "react-dom/server";
 import { ActionError } from "@/lib/actions/action-error";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -29,15 +30,21 @@ const tick = () =>
 function table(ids = ["a", "b", "c"]) {
   return (
     <table>
-      <SortableRows ids={ids} roomId="room-1" labels={{ a: "1040", b: "1032", c: "1018" }}>
-        {ids.map((id) => (
-          <tr key={id} data-row-id={id}>
-            <td>
-              <RowDragHandle id={id} label={`unit ${id}`} />
-            </td>
-          </tr>
-        ))}
-      </SortableRows>
+      <SortableRows
+        ids={ids}
+        roomId="room-1"
+        labels={{ a: "1040", b: "1032", c: "1018" }}
+        rows={Object.fromEntries(
+          ids.map((id) => [
+            id,
+            <tr key={id} data-row-id={id}>
+              <td>
+                <RowDragHandle id={id} label={`unit ${id}`} />
+              </td>
+            </tr>,
+          ]),
+        )}
+      />
     </table>
   );
 }
@@ -113,6 +120,31 @@ describe("SortableRows", () => {
     await tick();
     // The live region has moved on from "Picked up" to "is in its own place" by now; both name the unit.
     await waitFor(() => expect(document.body.querySelector('[role="status"]')?.textContent).toMatch(/^1040 /));
+  });
+
+  it("shows every row when the server sends rows as lazy nodes", () => {
+    // Flight sends a row that shares a prop with an earlier row (the Fleet board: the tag list in each row's tag
+    // picker) as a lazy node. A lazy node has no key, so the rows must not be looked up by their React key.
+    const lazy = (node: ReactElement): ReactNode => ({ $$typeof: Symbol.for("react.lazy"), _payload: node, _init: (n: ReactElement) => n }) as unknown as ReactNode;
+    const ids = ["a", "b", "c"];
+    const rows = Object.fromEntries(
+      ids.map((id) => [
+        id,
+        lazy(
+          <tr data-row-id={id}>
+            <td>
+              <RowDragHandle id={id} label={`unit ${id}`} />
+            </td>
+          </tr>,
+        ),
+      ]),
+    );
+    const { container } = render(
+      <table>
+        <SortableRows ids={ids} roomId="room-1" labels={{}} rows={rows} />
+      </table>,
+    );
+    expect([...container.querySelectorAll("tr[data-row-id]")].map((r) => r.getAttribute("data-row-id"))).toEqual(["a", "b", "c"]);
   });
 
   it("renders the same aria-describedby on the server twice (the context has its own id)", () => {

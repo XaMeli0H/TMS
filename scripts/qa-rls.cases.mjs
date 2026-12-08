@@ -4698,6 +4698,11 @@ async function loadWorkflowCase(ctx) {
       const unitAdded = [
         "in_repair", // Maintenance (Phase 8)
       ];
+      // Keys later phases add to the truck options only.
+      const truckAdded = [
+        "primary_driver_id", "co_driver_id",
+        "trailer_id", // Trailer hooks (0055): the truck's open hook; the load form takes it with the truck
+      ];
       const want = (base, more = []) => [...base.split(","), ...added, ...more].sort().join(",");
       if (o.drivers.find((x) => x.id === d)?.status !== "suspended" || o.trucks.find((x) => x.id === t)?.status !== "needs_repair" || o.trailers.find((x) => x.id === r)?.status !== "out_of_service") throw new Error("status missing");
       if (o.drivers.find((x) => x.id === fx.drivers[0])?.status !== "active") throw new Error("active driver");
@@ -4705,7 +4710,7 @@ async function loadWorkflowCase(ctx) {
       // Decision 11 (0027): repair_problem only on a unit with an open repair the caller may know of (unit_open_repair), never otherwise.
       const unitKeys = (x) => Object.keys(x).filter((k) => !(k === "repair_problem" && x.in_repair === true)).sort().join(",");
       if ([...o.trucks, ...o.trailers].some((x) => "repair_problem" in x && (x.in_repair !== true || typeof x.repair_problem !== "string"))) throw new Error("repair_problem without an open repair");
-      if (unitKeys(o.trucks[0]) !== want("busy,expired,holder_name,id,last_drop,status,unit_number", [...unitAdded, "primary_driver_id", "co_driver_id"])) throw new Error(`truck keys ${keys(o.trucks[0])}`);
+      if (unitKeys(o.trucks[0]) !== want("busy,expired,holder_name,id,last_drop,status,unit_number", [...unitAdded, ...truckAdded])) throw new Error(`truck keys ${keys(o.trucks[0])}`);
       if (unitKeys(o.trailers[0]) !== want("busy,expired,holder_name,id,status,unit_number", unitAdded)) throw new Error(`trailer keys ${keys(o.trailers[0])}`);
     } finally {
       await svc.from("drivers").delete().eq("id", d);

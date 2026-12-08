@@ -1,5 +1,5 @@
 import Link from "next/link";
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { buttonClass } from "@/components/ui/button";
 import { cx } from "@/components/ui/cx";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -77,7 +77,7 @@ export function DataGrid<Row extends { id: string }>(p: {
   const sel = p.selection;
   const rowIds = rows.map((r) => r.id);
 
-  let bodyRows: ReactNode = null;
+  let bodyRows: ReactElement[] = [];
   let body: ReactNode;
   if (total === 0) {
     body = filtered ? (
@@ -190,7 +190,11 @@ export function DataGrid<Row extends { id: string }>(p: {
           ) : (
             <GridHeader pathname={pathname} schema={schema} state={state} columns={visible} lead={sel ? <PageCheck ids={rowIds} /> : undefined} />
           )}
-          {p.sortableRows ? <SortableRows ids={rowIds} roomId={p.sortableRows.roomId} labels={p.sortableRows.labels}>{bodyRows}</SortableRows> : <tbody>{bodyRows}</tbody>}
+          {p.sortableRows ? (
+            <SortableRows ids={rowIds} rows={Object.fromEntries(rowIds.map((id, i) => [id, bodyRows[i]]))} roomId={p.sortableRows.roomId} labels={p.sortableRows.labels} />
+          ) : (
+            <tbody>{bodyRows}</tbody>
+          )}
         </table>
       </GridKeyboard>
     );

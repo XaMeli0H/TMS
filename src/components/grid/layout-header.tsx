@@ -122,6 +122,9 @@ function HeaderCell({ c, width, onResize, onResizeEnd }: { c: LayoutColumn; widt
         setNodeRef(el);
       }}
       scope="col"
+      // The header's name is its text alone: a screen reader reads it with every cell of the column, and the grip and
+      // the resize handle inside the cell keep their own names ("Drag Status", "Resize Status").
+      aria-label={c.header}
       aria-sort={sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : "none"}
       style={{ transform: CSS.Translate.toString(transform), transition }}
       className={cx(
