@@ -16,8 +16,8 @@ Order: decision 358 replaces the order by number (329) and the end-of-queue plac
 3. 3 + 5: the load form (search, duplicate, FCFS, rate confirmation) and partial loads in one trip. Built 2026-12-02 (migration 0046), checks green 2026-12-02; released 2026-12-02 (version 3.0).
 4. 8 + 12 + 7: charges, accounting, then reports (they use 4 and 8). Built 2026-12-02 (migration 0047), checks green 2026-12-02; released 2026-12-02 (version 3.0).
 5. 10 + 14 + 13: documents, folders, the load's comment thread. Built 2026-12-03 (migration 0048); e2e, qa:rls and unit tests green 2026-12-04; released 2026-12-04 (version 3.1).
-6. 9 + 11: brokers, then notifications. Built 2026-12-04 (migration 0049); migration 0050 for the permit expiry in the documents view; lint, typecheck, unit tests and build green, qa:rls green and e2e 173/174 on 2026-12-06 (one local Supabase glitch, accepted by the owner, decision 452); not released yet (version 3.2).
-7. 6 + 16: the dispatch board and the live unit card with Samsara. Built 2026-12-07 (migrations 0051 home time and driver board state, 0052 photo requests and the video library link); unit tests, lint and typecheck green; qa:rls and e2e to run; not released yet (version 3.2).
+6. 9 + 11: brokers, then notifications. Built 2026-12-04 (migration 0049); migration 0050 for the permit expiry in the documents view; lint, typecheck, unit tests and build green, qa:rls green and e2e 173/174 on 2026-12-06 (one local Supabase glitch, accepted by the owner, decision 452); released 2026-12-08 (version 3.2).
+7. 6 + 16: the dispatch board and the live unit card with Samsara. Built 2026-12-07 (migrations 0051 home time and driver board state, 0052 photo requests and the video library link); unit tests, lint and typecheck green; qa:rls and e2e run before the release (results in `docs/NIGHT.md`); released 2026-12-08 (version 3.2).
 
 Open decisions: none on 2026-12-02.
 
@@ -133,7 +133,7 @@ Status: built 2026-12-01, released 2026-12-02 in version 3.0 (migration 0044, sp
 
 Status: built 2026-12-02, released 2026-12-02 in version 3.0 (migration 0046, same spec). Select 2 to 5 loads with the same driver and truck on Loads and choose "Combine in trip". The trip panel keeps one order of stops over all its loads (Move up, Move down), the trip's gross, loaded and empty miles and RPM, and each load's share of the miles, split by its own route so no mile is counted twice. Loads can be added to or removed from the trip; actual miles from Samsara are split the same way when the last load is delivered.
 
-## 6. Dispatch board (Done, not released)
+## 6. Dispatch board (Done)
 
 - A real-time board of all trucks and their status.
 - Colour-coded statuses:
@@ -358,7 +358,7 @@ Missing:
 
 Status: built 2026-12-01 (migration 0045, spec `docs/superpowers/specs/2026-12-01-status-board-fleet-lists-design.md`; decisions 354, 355, 370, 371); released 2026-12-02 in version 3.0.
 
-## 16. Live map unit card: bigger photo and Samsara buttons (Done, not released)
+## 16. Live map unit card: bigger photo and Samsara buttons (Done)
 
 Queue: group 7 with 6 (decision 358).
 
@@ -385,6 +385,8 @@ Built 2026-12-07 (group 7, migration 0052):
 - "Request video" opens the room's Video Library link, pasted by an admin in Settings › Telematics (decision 456); without a link the button is hidden;
 - "Request new photo" (decision 454) asks Samsara's media retrieval for a road-facing image now; the card shows "Photo requested · N min", checks every 20 seconds for up to 10 minutes, and after 30 minutes says the truck may be offline. The Samsara token needs the Write Media Retrieval permission. Needs dispatch edit rights.
 - On the simulator the two Samsara links are hidden and "Request new photo" answers with the demo picture.
+
+Changed 2026-12-09, after the owner's note that the photo in the card was still small: the still is now as wide as the card (288×162 in the desktop card instead of 160×90; the full width of a phone sheet, at most 420px), with a corner mark showing that a click opens it full size. It goes out with version 3.3.
 
 ## 17. Changing a status jumps to another tab (Done)
 
