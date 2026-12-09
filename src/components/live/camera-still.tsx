@@ -6,6 +6,7 @@ import { useEffect, useState, useTransition, type ReactNode } from "react";
 import { DetailSection } from "@/components/masterdata/detail-blocks";
 import { useRoomId } from "@/components/shell/room-scope";
 import { Button, buttonClass } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
 import { errorCode } from "@/lib/actions/action-error";
 import { refreshTruckPhotoAction, requestTruckPhotoAction } from "@/lib/actions/truck-photo";
 import { errorMessage } from "@/lib/errors/messages";
@@ -34,11 +35,12 @@ export interface CameraPanelProps {
 }
 
 /**
- * The unit card's "Camera" section (colleague point 16): the last road camera still as a
- * 160×90 thumbnail that opens it full size, "Open Samsara" and "Request video" links, and
- * "Request new photo". A picture the image route refuses (its 404) or the browser cannot
- * show drops the thumbnail, never a broken image; the refusal is remembered for this address
- * only (a newer still's address carries its time). Without anything to show, no section.
+ * The unit card's "Camera" section (colleague point 16): the last road camera still as wide as
+ * the card (16:9, at most 420px on a wide phone sheet) with a corner mark, opening full size on
+ * a click; "Open Samsara" and "Request video" links, and "Request new photo". A picture the
+ * image route refuses (its 404) or the browser cannot show drops the picture, never a broken
+ * image; the refusal is remembered for this address only (a newer still's address carries its
+ * time). Without anything to show, no section.
  */
 export function CameraPanel(p: CameraPanelProps): ReactNode {
   const router = useRouter();
@@ -122,8 +124,16 @@ export function CameraPanel(p: CameraPanelProps): ReactNode {
       <div data-unit-still className="flex flex-col gap-2">
         {still ? (
           <>
-            <button type="button" aria-label="Show the road camera still full size" onClick={() => setOpen(true)} className="block w-fit cursor-zoom-in rounded-md">
-              {/* unoptimized: the image optimizer must never fetch the guarded route. */}
+            <button
+              type="button"
+              aria-label="Show the road camera still full size"
+              onClick={() => setOpen(true)}
+              className="relative block w-full max-w-[420px] cursor-zoom-in rounded-md"
+            >
+              {/*
+                unoptimized: the image optimizer must never fetch the guarded route.
+                width and height only give the 16:9 shape; the classes make the picture as wide as the card.
+              */}
               <Image
                 src={still.href}
                 alt="Road camera still"
@@ -132,8 +142,11 @@ export function CameraPanel(p: CameraPanelProps): ReactNode {
                 loading="eager"
                 unoptimized
                 onError={() => setFailed(still.href)}
-                className="block h-[90px] w-[160px] rounded-md border border-line object-cover"
+                className="block aspect-video h-auto w-full rounded-md border border-line object-cover"
               />
+              <span aria-hidden="true" className="absolute right-1.5 bottom-1.5 inline-flex size-6 items-center justify-center rounded-control border border-line bg-bg text-text2">
+                <Icon name="expand" className="size-3.5" />
+              </span>
             </button>
             <span className="num text-secondary text-muted">{still.caption}</span>
             <StillDialog open={open} href={still.href} caption={still.caption} onClose={() => setOpen(false)} />

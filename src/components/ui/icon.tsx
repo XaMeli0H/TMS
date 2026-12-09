@@ -1,7 +1,7 @@
 export type IconName =
   | "box" | "cal" | "pin" | "user" | "truck" | "trailer" | "building" | "flag" | "dollar" | "wallet" | "shield" | "wrench" | "chart" | "search" | "doc"
   | "chevron-left" | "chevron-right" | "chevron-down" | "x" | "plus" | "check" | "sun" | "moon" | "more" | "settings" | "users" | "logout" | "sidebar" | "upload"
-  | "menu" | "arrow-left" | "filter" | "download" | "camera" | "bell";
+  | "menu" | "arrow-left" | "filter" | "download" | "camera" | "bell" | "expand";
 
 // The first 16 are the paths of the approved mockup's <symbol> set (16x16 grid).
 const PATHS: Record<IconName, React.ReactNode> = {
@@ -105,6 +105,8 @@ const PATHS: Record<IconName, React.ReactNode> = {
   filter: <path d="M2 4h12M4.5 8h7M7 12h2" />,
   download: <path d="M8 2.5v8M5 7.5l3 3 3-3M2.5 10v3.5h11V10" />,
   bell: <path d="M4 11V7a4 4 0 0 1 8 0v4l1.5 1.5h-11zM6.5 14h3" />,
+  // The corner mark of a picture that opens full size (the Live map's camera still).
+  expand: <path d="M9.5 2.5h4v4M13.5 2.5L9 7M6.5 13.5h-4v-4M2.5 13.5L7 9" />,
 };
 
 export function Icon({ name, className }: { name: IconName; className?: string }) {
