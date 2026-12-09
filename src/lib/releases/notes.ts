@@ -20,6 +20,24 @@ export interface Release {
 /** Newest first. Edit on each release; src/lib/releases/notes.test.ts checks the list. */
 export const RELEASES: readonly Release[] = [
   {
+    id: "2026-12-08.1",
+    date: "2026-12-08",
+    title: "Version 3.3",
+    items: [
+      "On the Fleet board, give trucks tags with your own names and colours, and filter the board by tag.",
+      "In edit mode on the Fleet board, drag a row to change the order.",
+      "In edit mode, choose which columns the Fleet board shows, their order and width; only you see the change.",
+      "On a truck, trailer or driver card, hide, collapse and reorder the sections; only you see the change.",
+      "A trailer is now hooked to a truck, not to a driver; hook and unhook it on the truck or the trailer card.",
+      "Assign a driver or a co-driver right on the truck card.",
+      "A new load takes the trailer of the truck you pick.",
+      "On the Live map, the camera photo in the truck card is larger.",
+      "Changing a status right in a list row works again.",
+      "A menu item shows at once that its page is loading.",
+      "The Loads list opens a little faster.",
+    ],
+  },
+  {
     id: "2026-12-04.2",
     date: "2026-12-04",
     title: "Version 3.2",
