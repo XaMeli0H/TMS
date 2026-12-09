@@ -7,6 +7,7 @@ import { createClient } from "@/lib/supabase/server";
 import { UPLOAD_LINK_COLUMNS } from "@/lib/documents/link-rules";
 import type { LoadCharge, LoadPendingCharge, LoadDocumentView, LoadEventView, LoadInvoiceSummary, LoadListRow, LoadStopView, LoadUploadLink } from "@/types/database";
 import { appleMapsConfigured } from "@/lib/maps/apple-token";
+import { listMemberOptions } from "@/lib/masterdata/member-options";
 import { routeFor } from "./route-server";
 import type { RouteStop } from "./route";
 import { loadFilterDefs, urlInactiveDispatcherIds } from "./list";
@@ -224,13 +225,17 @@ async function inactiveDispatchers(organizationId: string, ids: readonly string[
 
 /**
  * The loads grid's filters of room `organizationId` (dispatchers, customers,
- * statuses, pickup dates); the page and its export share them. `urlDispatchers`
- * is the request's raw `f.dispatcher`: a former member it names (a Reports
- * row of a dispatcher deactivated since) is accepted by the filter and named
- * in its chip, but never offered in the menu.
+ * statuses, pickup dates); the page and its export share them. The Dispatcher
+ * menu is the room's active members by name (listMemberOptions): the people
+ * and names load_form_options gives the form, read without the form's
+ * drivers, trucks and trailers, which every view of the list used to pay for.
+ * `urlDispatchers` is the request's raw `f.dispatcher`: a former member it
+ * names (a Reports row of a dispatcher deactivated since) is accepted by the
+ * filter and named in its chip, but never offered in the menu.
  */
 export async function loadFilters(organizationId: string, urlDispatchers?: string | readonly string[]): Promise<FilterDef[]> {
-  const [options, customers] = await Promise.all([getLoadFormOptions(organizationId), getLoadFilterCustomers(organizationId)]);
-  const former = await inactiveDispatchers(organizationId, urlInactiveDispatcherIds(urlDispatchers, options.members.map((m) => m.id)));
-  return loadFilterDefs({ members: options.members, customers, inactiveDispatchers: former });
+  const [active, customers] = await Promise.all([listMemberOptions(organizationId), getLoadFilterCustomers(organizationId)]);
+  const members = active.map((m) => ({ id: m.value, name: m.label }));
+  const former = await inactiveDispatchers(organizationId, urlInactiveDispatcherIds(urlDispatchers, members.map((m) => m.id)));
+  return loadFilterDefs({ members, customers, inactiveDispatchers: former });
 }

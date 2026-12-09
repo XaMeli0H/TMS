@@ -57,25 +57,33 @@ export default async function LoadsPage({ searchParams }: { searchParams: Promis
   const accountingOff = accountingSwitchedOff(session);
   const list: ListSpec = withRoomTabs(LOAD_LIST, accountingOff);
 
-  // A former dispatcher in the URL (a Reports row) is accepted, never offered.
-  const filters = await loadFilters(organizationId, sp["f.dispatcher"]);
-  const schema = gridSchemaFor(list, filters);
-  const state = parseGridState(sp, schema);
-  const plan = planList(list, state, { tz: session.timezone });
-
-  const settings = await loadTableSettings("loads");
-  const [{ rows, total, page }, counts, prefs, members] = await Promise.all([
-    runList<LoadListGridRow>(organizationId, plan, { page: state.page, size: settings.pageSize }),
+  // The reads that wait for nothing start together. The rows wait for two of
+  // them: the filters shape the plan, the member's settings give the page size.
+  const listing = Promise.all([
+    // A former dispatcher in the URL (a Reports row) is accepted, never offered.
+    loadFilters(organizationId, sp["f.dispatcher"]),
+    loadTableSettings("loads"),
+  ]).then(async ([filters, settings]) => {
+    const schema = gridSchemaFor(list, filters);
+    const state = parseGridState(sp, schema);
+    const plan = planList(list, state, { tz: session.timezone });
+    const found = await runList<LoadListGridRow>(organizationId, plan, { page: state.page, size: settings.pageSize });
+    return { filters, settings, schema, state, plan, ...found };
+  });
+  const [{ filters, settings, schema, state, plan, rows, total, page }, counts, prefs, members] = await Promise.all([
+    listing,
     tabCounts(organizationId, list),
     loadTablePrefs("loads"),
     // Dispatchers Task 6: the "Change dispatcher" picker, for editors only.
     canEdit ? listDispatcherOptions(organizationId) : Promise.resolve([]),
   ]);
-  const totals = total > 0 ? await loadListTotals(organizationId, plan, total) : null;
-  // Phase 3: the ETA buffer of the visible page's active rows (one chunked read each for stops, positions, hours;
-  // none when the column is hidden; a failed read leaves the cells at "—").
   const now = new Date();
-  const estimates = await gridEstimates(organizationId, rows, now, prefs);
+  const [totals, estimates] = await Promise.all([
+    total > 0 ? loadListTotals(organizationId, plan, total) : Promise.resolve(null),
+    // Phase 3: the ETA buffer of the visible page's active rows (one chunked read each for stops, positions, hours;
+    // none when the column is hidden; a failed read leaves the cells at "—").
+    gridEstimates(organizationId, rows, now, prefs),
+  ]);
 
   // Shown to editors; opens the create dialog (`?new=1`, rendered by LoadDialogs).
   const newLoad = canEdit ? (

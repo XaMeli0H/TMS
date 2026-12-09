@@ -9,7 +9,9 @@ import { readAll } from "@/lib/supabase/paged";
 // Not shared with the team screen's loadTeam (src/lib/team/queries.ts): that
 // one adds emails and sign-in state from Auth through the service key
 // (teamDirectory) and is meant for room admins; this picker is read by anyone
-// with edit on drivers, through RLS only, and needs names alone.
+// with edit on drivers, through RLS only, and needs names alone. The loads
+// grid's Dispatcher filter offers the same list (loadFilters), to anyone who
+// may view loads.
 
 export interface MemberOption {
   value: string;
