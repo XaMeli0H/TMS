@@ -50,7 +50,7 @@ export function QboExport({ state, canEdit }: { state: AccountingState; canEdit:
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [done, setDone] = useState<Done | null>(null);
-  const [mark, markAction] = useFormAction<QboMarkState>(markInvoicesInQboFile, {}, REFUSAL);
+  const [mark, markAction, marking] = useFormAction<QboMarkState>(markInvoicesInQboFile, {}, REFUSAL);
   const filtered = state.qbo === "new";
   const onlyNew = filtered || !includeExported;
 
@@ -125,7 +125,13 @@ export function QboExport({ state, canEdit }: { state: AccountingState; canEdit:
             Include already exported
           </label>
         )}
-        {done && done.after > 0 ? (
+        {done && marking ? (
+          // Until the marks are saved, leaving the page would lose them: the
+          // next file would carry the same invoices again.
+          <span role="status" className="text-text2">
+            Marking the invoices as exported
+          </span>
+        ) : done && done.after > 0 ? (
           <>
             <span role="status" className="text-text2">
               File {done.part} of {done.parts} downloaded · {plural(done.after, "invoice", "invoices")} left

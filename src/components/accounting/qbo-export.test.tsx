@@ -60,6 +60,20 @@ describe("Export for QuickBooks", () => {
     expect(screen.getByText("File downloaded")).toBeInTheDocument();
   });
 
+  it("while the invoices of a file are being marked, it does not say downloaded yet and offers no Next file yet (leaving then would lose the marks)", async () => {
+    let finish: (v: { marked: number; round: number }) => void = () => {};
+    vi.mocked(markInvoicesInQboFile).mockImplementationOnce(() => new Promise((r) => (finish = r)));
+    fetchMock.mockResolvedValueOnce(csv({ "X-Qbo-Part": "1", "X-Qbo-Parts": "2", "X-Qbo-Invoices-After": "40", "X-Qbo-Invoice-Ids": "a,b" }));
+    show(true);
+    await press("Export for QuickBooks");
+    expect(screen.getByRole("status")).toHaveTextContent("Marking the invoices as exported");
+    expect(screen.queryByText(/downloaded/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Next file" })).not.toBeInTheDocument();
+    await act(async () => finish({ marked: 2, round: 1 }));
+    expect(screen.getByText("File 1 of 2 downloaded · 40 invoices left")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Next file" })).toBeEnabled();
+  });
+
   it("a view-only member downloads without marking; with Include already exported, Next file is the next part", async () => {
     fetchMock.mockResolvedValueOnce(csv({ "X-Qbo-Part": "1", "X-Qbo-Parts": "3", "X-Qbo-Invoices-After": "150", "X-Qbo-Invoice-Ids": "a" }));
     show(false);
