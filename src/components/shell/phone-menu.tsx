@@ -9,6 +9,7 @@ import { Icon } from "@/components/ui/icon";
 import { signOut } from "@/lib/actions/auth";
 import { activeNavKey, type NavGroup } from "@/lib/shell/nav";
 import type { ThemeChoice } from "@/lib/theme/theme";
+import { NavIcon } from "./nav-icon";
 import { RoomSwitcher, type RoomChoice } from "./room-switcher";
 import { ThemeToggle } from "./theme-toggle";
 
@@ -64,8 +65,14 @@ export function PhoneMenu({
               {g.items.map((item) => {
                 const on = item.key === active;
                 return (
-                  <Link key={item.key} href={item.href} aria-current={on ? "page" : undefined} className={cx(ROW, on && "font-semibold")}>
-                    <Icon name={item.icon} className="size-[18px] text-text2" />
+                  <Link
+                    key={item.key}
+                    href={item.href}
+                    aria-current={on ? "page" : undefined}
+                    // Tapped, its page on the way (NavIcon): the row keeps its pressed look.
+                    className={cx(ROW, "has-[[data-pending]]:bg-hover", on && "font-semibold")}
+                  >
+                    <NavIcon name={item.icon} className="size-[18px] text-text2" />
                     <span className="min-w-0 flex-1 truncate">{item.label}</span>
                     {item.count !== undefined ? <span className="num text-muted">{item.count}</span> : null}
                     <Icon name="chevron-right" className="text-muted" />

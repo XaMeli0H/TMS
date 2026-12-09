@@ -10,6 +10,7 @@ import { setNavMode } from "@/lib/actions/shell";
 import { errorMessage } from "@/lib/errors/messages";
 import { activeNavKey, navModeFor, type NavGroup } from "@/lib/shell/nav";
 import type { ThemeChoice } from "@/lib/theme/theme";
+import { NavIcon } from "./nav-icon";
 import { RoomSwitcher, type RoomChoice } from "./room-switcher";
 import { ThemeToggle } from "./theme-toggle";
 import { UserMenu } from "./user-menu";
@@ -125,10 +126,12 @@ export function Sidebar({
                   className={cx(
                     "flex items-center gap-2.5 whitespace-nowrap rounded-control px-2.5 py-1.5 text-text2 hover:bg-hover hover:text-text",
                     "group-data-[nav=rail]/nav:justify-center group-data-[nav=rail]/nav:px-0 group-data-[nav=rail]/nav:py-[9px]",
+                    // Clicked, its page on the way (NavIcon): the current item's background, also for a tap and the keyboard.
+                    "has-[[data-pending]]:bg-hover",
                     on && "bg-hover font-semibold text-text",
                   )}
                 >
-                  <Icon name={item.icon} />
+                  <NavIcon name={item.icon} />
                   <span className="group-data-[nav=rail]/nav:hidden">{item.label}</span>
                   {item.count !== undefined ? <span className="num ml-auto font-normal text-muted group-data-[nav=rail]/nav:hidden">{item.count}</span> : null}
                 </Link>

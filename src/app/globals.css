@@ -119,6 +119,9 @@
   dialog::backdrop { background: var(--bg); opacity: .6; }
 }
 
+/* The bar of a page on its way (shell/nav-icon.tsx): quick at first, then slower, never full. */
+@keyframes nav-progress { from { transform: scaleX(0); } 10% { transform: scaleX(.35); } 30% { transform: scaleX(.6); } 60% { transform: scaleX(.8); } to { transform: scaleX(.92); } }
+
 /* ── Phone (docs/mobile.md) ──────────────────────────────────────────────
    "Phone" is narrower than 48rem (768px, Tailwind's md); everything here is inside that range,
    so the desktop layout is untouched. Un-layered on purpose: these rules beat the grid's utility

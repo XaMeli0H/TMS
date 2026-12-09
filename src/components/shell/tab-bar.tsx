@@ -4,8 +4,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect } from "react";
 import { cx } from "@/components/ui/cx";
-import { Icon } from "@/components/ui/icon";
 import { activePhoneTab, MENU_HREF, phoneTabs, type NavGroup } from "@/lib/shell/nav";
+import { NavIcon } from "./nav-icon";
 import { markShellReady } from "./shell-history";
 
 /**
@@ -34,11 +34,13 @@ export function TabBar({ groups }: { groups: NavGroup[] }) {
             data-active={on || undefined}
             className={cx(
               "flex min-h-[54px] min-w-0 flex-1 flex-col items-center justify-center gap-[3px] px-0.5 pt-1.5 pb-1 text-[11px] leading-tight [-webkit-tap-highlight-color:transparent]",
+              // Tapped, its page on the way (NavIcon): lit like the active tab, without the bold label.
+              "has-[[data-pending]]:text-text",
               on ? "font-semibold text-text" : "text-muted active:text-text",
             )}
           >
-            <span className={cx("inline-flex h-7 w-12 items-center justify-center rounded-pill", on && "bg-hover")}>
-              <Icon name={t.icon} className="size-[18px]" />
+            <span className={cx("inline-flex h-7 w-12 items-center justify-center rounded-pill has-[[data-pending]]:bg-hover", on && "bg-hover")}>
+              <NavIcon name={t.icon} className="size-[18px]" />
             </span>
             <span className="max-w-full truncate">{t.label}</span>
           </Link>
