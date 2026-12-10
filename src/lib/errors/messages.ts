@@ -169,6 +169,8 @@ const MESSAGES: Record<string, string> = {
   trailer_taken: "This trailer is on another truck.",
   driver_has_no_truck: "This driver has no truck.",
   trailer_hooks_to_truck: "Trailers hook to trucks now.",
+  // 0057: the trailer or the truck is not as the dialog showed it; the page is refreshed under it.
+  hook_changed: "The trailer or the truck changed meanwhile. Check again and save.",
   // ── end trailer hooks ──
   // ── Phase 2 Task 3: load functions and their database rules ──
   // crew_required, no_next_step, no_previous_step, billing_started, not_delivered, invalid_transition,

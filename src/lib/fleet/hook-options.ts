@@ -86,7 +86,7 @@ export async function listDriverOptions(supabase: SupabaseClient, orgId: string)
     openHooks(supabase, orgId),
   ]);
   const truckOf = new Map(held.map((a) => [a.driver_id, a]));
-  const trailerUnitOf = new Map(hooks.map((h) => [h.truck_id, unit(h.trailers)]));
+  const trailerOf = new Map(hooks.map((h) => [h.truck_id, h]));
   return drivers.map((d) => {
     const a = truckOf.get(d.id);
     return {
@@ -95,7 +95,8 @@ export async function listDriverOptions(supabase: SupabaseClient, orgId: string)
       status: d.status,
       truckId: a ? a.truck_id : null,
       truckUnit: a ? unit(a.trucks) : null,
-      truckTrailerUnit: a ? (trailerUnitOf.get(a.truck_id) ?? null) : null,
+      truckTrailerUnit: a ? (unit(trailerOf.get(a.truck_id)?.trailers ?? null) ?? null) : null,
+      truckTrailerId: a ? (trailerOf.get(a.truck_id)?.trailer_id ?? null) : null,
     };
   });
 }

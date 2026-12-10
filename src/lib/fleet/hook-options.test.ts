@@ -104,9 +104,9 @@ describe("listDriverOptions", () => {
       truck_trailer_hooks: ok([{ truck_id: "k1", trailer_id: "tr1", trailers: { unit_number: "T-1" } }]),
     });
     expect(await listDriverOptions(supabase, ROOM)).toEqual([
-      { id: "d1", name: "Ann Lee", status: "active", truckId: "k1", truckUnit: "1041", truckTrailerUnit: "T-1" },
-      { id: "d2", name: "Bob Lee", status: "active", truckId: "k1", truckUnit: "1041", truckTrailerUnit: "T-1" },
-      { id: "d3", name: "Cy Moe", status: "on_leave", truckId: null, truckUnit: null, truckTrailerUnit: null },
+      { id: "d1", name: "Ann Lee", status: "active", truckId: "k1", truckUnit: "1041", truckTrailerUnit: "T-1", truckTrailerId: "tr1" },
+      { id: "d2", name: "Bob Lee", status: "active", truckId: "k1", truckUnit: "1041", truckTrailerUnit: "T-1", truckTrailerId: "tr1" },
+      { id: "d3", name: "Cy Moe", status: "on_leave", truckId: null, truckUnit: null, truckTrailerUnit: null, truckTrailerId: null },
     ]);
   });
 
@@ -115,7 +115,7 @@ describe("listDriverOptions", () => {
       drivers: ok([{ id: "d1", first_name: "Ann", last_name: "Lee", status: "active" }]),
       equipment_assignments: ok([{ driver_id: "d1", truck_id: "k1", seat: "primary", trucks: { unit_number: "1041" } }]),
     });
-    expect((await listDriverOptions(a.supabase, ROOM))[0]).toMatchObject({ truckUnit: "1041", truckTrailerUnit: null });
+    expect((await listDriverOptions(a.supabase, ROOM))[0]).toMatchObject({ truckUnit: "1041", truckTrailerUnit: null, truckTrailerId: null });
     const b = client({ drivers: lost });
     await expect(listDriverOptions(b.supabase, ROOM)).rejects.toThrow();
   });

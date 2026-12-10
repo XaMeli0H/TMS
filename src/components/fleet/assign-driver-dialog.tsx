@@ -30,6 +30,8 @@ export interface DriverOption {
   truckId?: string | null;
   /** The unit number of the trailer hooked to that truck now, or null. */
   truckTrailerUnit?: string | null;
+  /** The id of that trailer (sent as what the person saw, 0057). */
+  truckTrailerId?: string | null;
 }
 
 type Hooked = { truckId: string; unitNumber: string } | null;
@@ -77,6 +79,15 @@ function Fields({
     undefined;
   return (
     <>
+      {mode === "trailer" ? (
+        <>
+          {/* What this dialog shows (0057): a different truck, or a trailer moved meanwhile, is refused with hook_changed. */}
+          <input type="hidden" name="seen" value="1" />
+          <input type="hidden" name="seen_truck" value={picked?.truckId ?? ""} />
+          <input type="hidden" name="seen_trailer_truck" value={hookedTo?.truckId ?? ""} />
+          <input type="hidden" name="seen_truck_trailer" value={picked?.truckTrailerId ?? ""} />
+        </>
+      ) : null}
       <Field label="Driver" name="driver_id" error={f.error("driver_id")} hint={drivers.length === 0 ? "No drivers to assign." : undefined}>
         <Select name="driver_id" defaultValue={f.value("driver_id")} required aria-describedby={describedBy} onChange={(e) => setSelected(e.target.value)}>
           <option value="">Choose a driver</option>

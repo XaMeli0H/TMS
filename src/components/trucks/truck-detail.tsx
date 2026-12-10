@@ -65,7 +65,7 @@ async function seatHolderName(supabase: SupabaseClient, organizationId: string, 
 async function hookDialogs(t: Truck, c: DetailCtx, supabase: SupabaseClient, rights: TruckCardHooks, current: HookRow | null): Promise<ReactNode> {
   if (rights.hookDialog) {
     const options = await listTrailerOptions(supabase, c.organizationId);
-    return <HookTrailerDialog truckId={t.id} truckUnit={t.unit_number} currentTrailerUnit={current?.trailer_unit ?? null} options={options} closeHref={c.href({ hook: null })} />;
+    return <HookTrailerDialog truckId={t.id} truckUnit={t.unit_number} currentTrailerUnit={current?.trailer_unit ?? null} currentTrailerId={current?.trailer_id ?? null} options={options} closeHref={c.href({ hook: null })} />;
   }
   if (rights.seat) {
     const [drivers, holder] = await Promise.all([listDriverOptions(supabase, c.organizationId), seatHolderName(supabase, c.organizationId, t.id, rights.seat)]);

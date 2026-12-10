@@ -22,7 +22,9 @@ const options: TrailerOption[] = [
   { id: "r4", unit_number: "T-44", hookedTo: { truckId: "k1", unitNumber: "1041" } },
 ];
 
-const ui = (current: string | null = null) => <HookTrailerDialog truckId="k1" truckUnit="1041" currentTrailerUnit={current} options={options} closeHref="/trucks?id=k1" />;
+const ui = (current: string | null = null) => (
+  <HookTrailerDialog truckId="k1" truckUnit="1041" currentTrailerUnit={current} currentTrailerId={current ? "r4" : null} options={options} closeHref="/trucks?id=k1" />
+);
 const dlg = () => within(screen.getByRole("dialog"));
 
 beforeEach(() => vi.mocked(hookTrailer).mockClear());
@@ -60,7 +62,7 @@ describe("HookTrailerDialog", () => {
       { id: "r2", unit_number: "T-22", hookedTo: { truckId: "k2", unitNumber: "1050" } },
       { id: "r5", unit_number: "T-55", hookedTo: { truckId: "k5", unitNumber: "1080" } },
     ];
-    render(<HookTrailerDialog truckId="k1" truckUnit="1041" currentTrailerUnit={null} options={two} closeHref="/trucks?id=k1" />);
+    render(<HookTrailerDialog truckId="k1" truckUnit="1041" currentTrailerUnit={null} currentTrailerId={null} options={two} closeHref="/trucks?id=k1" />);
     fireEvent.change(dlg().getByRole("combobox", { name: "Trailer" }), { target: { value: "r2" } });
     fireEvent.click(dlg().getByLabelText("Take it from truck 1050"));
     fireEvent.change(dlg().getByRole("combobox", { name: "Trailer" }), { target: { value: "r5" } });
@@ -87,7 +89,7 @@ describe("HookTrailerDialog", () => {
       { id: "r5", unit_number: "T-55", hookedTo: { truckId: "k5", unitNumber: "1080" } },
     ];
     vi.mocked(hookTrailer).mockResolvedValueOnce({ error: "save_failed", values: { trailer_id: "r2", take_over: "on" } });
-    render(<HookTrailerDialog truckId="k1" truckUnit="1041" currentTrailerUnit={null} options={two} closeHref="/trucks?id=k1" />);
+    render(<HookTrailerDialog truckId="k1" truckUnit="1041" currentTrailerUnit={null} currentTrailerId={null} options={two} closeHref="/trucks?id=k1" />);
     fireEvent.change(dlg().getByRole("combobox", { name: "Trailer" }), { target: { value: "r2" } });
     fireEvent.click(dlg().getByLabelText("Take it from truck 1050"));
     fireEvent.click(dlg().getByRole("button", { name: "Hook" }));
@@ -108,6 +110,28 @@ describe("HookTrailerDialog", () => {
     expect(form.get("trailer_id")).toBe("r2");
     expect(form.get("take_over")).toBe("on");
     expect(form.get("returnTo")).toBe("/trucks?id=k1");
+    // What the dialog showed (0057): the picked trailer is on truck k2, this truck has none.
+    expect(form.get("seen")).toBe("1");
+    expect(form.get("seen_trailer_truck")).toBe("k2");
+    expect(form.get("seen_truck_trailer")).toBe("");
+  });
+
+  it("posts the trailer this truck has now as seen", async () => {
+    render(ui("T-44"));
+    fireEvent.change(dlg().getByRole("combobox", { name: "Trailer" }), { target: { value: "r3" } });
+    fireEvent.click(dlg().getByRole("button", { name: "Hook" }));
+    await waitFor(() => expect(hookTrailer).toHaveBeenCalledTimes(1));
+    const form = vi.mocked(hookTrailer).mock.calls[0][1] as FormData;
+    expect(form.get("seen_trailer_truck")).toBe("");
+    expect(form.get("seen_truck_trailer")).toBe("r4");
+  });
+
+  it("says that something changed when the database refuses a stale hook", async () => {
+    vi.mocked(hookTrailer).mockResolvedValueOnce({ error: "hook_changed", values: { trailer_id: "r3" } });
+    render(ui());
+    fireEvent.change(dlg().getByRole("combobox", { name: "Trailer" }), { target: { value: "r3" } });
+    fireEvent.click(dlg().getByRole("button", { name: "Hook" }));
+    expect((await dlg().findByRole("alert")).textContent).toBe("The trailer or the truck changed meanwhile. Check again and save.");
   });
 
   it("shows the action's error and keeps the posted values", async () => {

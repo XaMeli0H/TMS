@@ -147,6 +147,7 @@ export default async function FleetPage({ searchParams }: { searchParams: Promis
           truckId={hookTruck.id}
           truckUnit={hookTruck.unit_number}
           currentTrailerUnit={hookDialog[1]?.trailer_unit ?? null}
+          currentTrailerId={hookDialog[1]?.trailer_id ?? null}
           options={hookDialog[2]}
           closeHref={withParams("/fleet", params, { hook_truck: null })}
         />

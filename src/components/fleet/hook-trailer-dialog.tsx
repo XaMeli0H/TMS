@@ -36,7 +36,7 @@ function optionLabel(o: TrailerOption): string {
 }
 
 /** The trailer select, the take-over box (only for a trailer on another truck) and the note; remounted with the posted values after a failed submit. */
-function Fields({ state, options, currentTrailerUnit }: { state: FormState; options: TrailerOption[]; currentTrailerUnit: string | null }) {
+function Fields({ state, options, currentTrailerUnit, currentTrailerId }: { state: FormState; options: TrailerOption[]; currentTrailerUnit: string | null; currentTrailerId: string | null }) {
   const f = formHelpers(state);
   const [selected, setSelected] = useState(f.value("trailer_id"));
   const picked = options.find((o) => o.id === selected);
@@ -47,6 +47,10 @@ function Fields({ state, options, currentTrailerUnit }: { state: FormState; opti
     [f.error("trailer_id") ? "trailer_id-error" : null, options.length === 0 ? "trailer_id-hint" : null, currentTrailerUnit ? UNHOOK_HINT_ID : null].filter(Boolean).join(" ") || undefined;
   return (
     <>
+      {/* What this dialog shows (0057): the database refuses with hook_changed when either differs at save. */}
+      <input type="hidden" name="seen" value="1" />
+      <input type="hidden" name="seen_trailer_truck" value={picked?.hookedTo?.truckId ?? ""} />
+      <input type="hidden" name="seen_truck_trailer" value={currentTrailerId ?? ""} />
       <Field label="Trailer" name="trailer_id" error={f.error("trailer_id")} hint={options.length === 0 ? "No trailers to hook." : undefined}>
         <Select name="trailer_id" defaultValue={f.value("trailer_id")} required aria-describedby={describedBy} onChange={(e) => setSelected(e.target.value)}>
           <option value="">Choose a trailer</option>
@@ -71,12 +75,15 @@ export function HookTrailerDialog({
   truckId,
   truckUnit,
   currentTrailerUnit,
+  currentTrailerId,
   options,
   closeHref,
 }: {
   truckId: string;
   truckUnit: string;
   currentTrailerUnit: string | null;
+  /** The trailer on this truck now (null = none); sent as what the person saw. */
+  currentTrailerId: string | null;
   options: TrailerOption[];
   closeHref: string;
 }) {
@@ -96,7 +103,7 @@ export function HookTrailerDialog({
           </p>
         ) : null}
         <div key={JSON.stringify(state.values ?? null)} className="flex flex-col gap-3">
-          <Fields state={state} options={ordered} currentTrailerUnit={currentTrailerUnit} />
+          <Fields state={state} options={ordered} currentTrailerUnit={currentTrailerUnit} currentTrailerId={currentTrailerId} />
         </div>
         <div className={DIALOG_FOOTER}>
           <Link href={closeHref} scroll={false} className={buttonClass("secondary")}>

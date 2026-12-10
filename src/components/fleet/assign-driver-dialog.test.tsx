@@ -21,7 +21,7 @@ beforeAll(() => {
 const drivers: DriverOption[] = [
   { id: "d1", name: "Marcus Hill", truckUnit: null },
   { id: "d2", name: "Ana Ruiz", truckUnit: "1050", truckId: "k2", truckTrailerUnit: null },
-  { id: "d3", name: "Dana Ortiz", truckUnit: "1041", truckId: "k1", truckTrailerUnit: "T-55" },
+  { id: "d3", name: "Dana Ortiz", truckUnit: "1041", truckId: "k1", truckTrailerUnit: "T-55", truckTrailerId: "r5" },
 ];
 const dlg = () => within(screen.getByRole("dialog"));
 
@@ -166,6 +166,11 @@ describe("AssignDriverDialog, trailer mode", () => {
     expect(form.get("trailer_id")).toBe("r9");
     expect(form.get("take_over")).toBe("on");
     expect(form.get("returnTo")).toBe("/trailers?id=r9");
+    // What the dialog showed (0057): Dana's truck k1 with trailer r5, this trailer on k2.
+    expect(form.get("seen")).toBe("1");
+    expect(form.get("seen_truck")).toBe("k1");
+    expect(form.get("seen_trailer_truck")).toBe("k2");
+    expect(form.get("seen_truck_trailer")).toBe("r5");
     expect(assignEquipment).not.toHaveBeenCalled();
   });
 

@@ -34,7 +34,7 @@ const revalidate = () => {
  * Refusals about the data (hooked, archived, gone meanwhile): the page under the dialog is stale,
  * so it is refreshed and the error comes with the current state. A refused user or a broken call is not.
  */
-const STALE = new Set(["not_found", "trailer_taken", "asset_archived", "driver_has_no_truck"]);
+const STALE = new Set(["not_found", "trailer_taken", "asset_archived", "driver_has_no_truck", "hook_changed"]);
 function failed(error: string, values: Record<string, string>): FormState {
   if (STALE.has(error)) revalidate();
   return { error, values };
@@ -64,12 +64,33 @@ const str = (form: FormData, key: string): string => {
   return typeof v === "string" ? v : "";
 };
 
+/**
+ * What the dialog showed (0057): field `seen` = "1", then `seen_trailer_truck` (the truck the trailer
+ * was on) and `seen_truck_trailer` (the trailer the truck had), each an id or empty for none.
+ * null = the form sent nothing (the database does not check); undefined = a malformed id.
+ */
+type Seen = { trailerTruck: string | null; truckTrailer: string | null };
+function readSeen(form: FormData): Seen | null | undefined {
+  if (str(form, "seen") !== "1") return null;
+  const id = (key: string): string | null | undefined => {
+    const v = str(form, key);
+    if (v === "") return null;
+    return isUuid(v) ? v : undefined;
+  };
+  const trailerTruck = id("seen_trailer_truck");
+  const truckTrailer = id("seen_truck_trailer");
+  if (trailerTruck === undefined || truckTrailer === undefined) return undefined;
+  return { trailerTruck, truckTrailer };
+}
+
 function hookErrorCode(err: { code?: string; message: string }): string {
   if (err.code === "42501") return "forbidden";
   // P0002, or a bare raise (P0001) as release_equipment does; a hook already ended is gone for the user too.
   if (err.code === "P0002" || err.message === "not_found" || err.message === "already_closed") return "not_found";
   if (err.message === "trailer_taken") return "trailer_taken";
   if (err.message === "asset_archived") return "asset_archived";
+  // 0057: the trailer or the truck is not as the dialog showed it.
+  if (err.message === "hook_changed") return "hook_changed";
   // The function's own input checks (a missing id, a note over its limit), if the action's ever miss one.
   if (err.message === "invalid_input") return "invalid_input";
   // The open-hook index, if a race ever gets past the function's locks: someone else hooked the trailer.
@@ -90,7 +111,7 @@ async function trailerUnit(supabase: SupabaseClient, organizationId: string, tra
 }
 
 /** The shared tail: read the trailer's open hook, call hook_trailer, audit, revalidate. */
-async function doHook(form: FormData, organizationId: string, truckId: string, trailerId: string, takeOver: boolean, note: string | null, values: Record<string, string>): Promise<FormState> {
+async function doHook(form: FormData, organizationId: string, truckId: string, trailerId: string, takeOver: boolean, note: string | null, seen: Seen | null, values: Record<string, string>): Promise<FormState> {
   const supabase = await createClient();
   // Before the call, for the audit: the trailer's open hook. The same hook back means nothing
   // changed (not audited); a hook on another truck is the truck it was taken from.
@@ -107,6 +128,9 @@ async function doHook(form: FormData, organizationId: string, truckId: string, t
     p_trailer_id: trailerId,
     p_take_over: takeOver,
     p_note: note,
+    p_seen: seen !== null,
+    p_seen_trailer_truck: seen?.trailerTruck ?? null,
+    p_seen_truck_trailer: seen?.truckTrailer ?? null,
   });
   if (error) return failed(hookErrorCode(error), values);
   if (current?.id !== hookId) {
@@ -141,8 +165,9 @@ export async function hookTrailer(_prev: FormState, form: FormData): Promise<For
   const truckId = str(form, "truck_id");
   const trailerId = str(form, "trailer_id");
   const note = readNote(form);
-  if (!isUuid(truckId) || !isUuid(trailerId) || note === undefined) return { error: "invalid_input", values };
-  return doHook(form, s.organization.id, truckId, trailerId, form.get("take_over") === "on", note, values);
+  const seen = readSeen(form);
+  if (!isUuid(truckId) || !isUuid(trailerId) || note === undefined || seen === undefined) return { error: "invalid_input", values };
+  return doHook(form, s.organization.id, truckId, trailerId, form.get("take_over") === "on", note, seen, values);
 }
 
 /** End an open hook of the active room (fields hook_id, returnTo). */
@@ -194,7 +219,12 @@ export async function hookTrailerToDriver(_prev: FormState, form: FormData): Pro
   const driverId = str(form, "driver_id");
   const trailerId = str(form, "trailer_id");
   const note = readNote(form);
-  if (!isUuid(driverId) || !isUuid(trailerId) || note === undefined) return { error: "invalid_input", values };
+  const seen = readSeen(form);
+  // The driver's truck the dialog showed (empty = none): another truck now is a change the person did not see.
+  const seenTruck = str(form, "seen_truck");
+  if (!isUuid(driverId) || !isUuid(trailerId) || note === undefined || seen === undefined || (seenTruck !== "" && !isUuid(seenTruck))) {
+    return { error: "invalid_input", values };
+  }
   const organizationId = s.organization.id;
   const supabase = await createClient();
 
@@ -209,5 +239,6 @@ export async function hookTrailerToDriver(_prev: FormState, form: FormData): Pro
     throw e;
   }
   if (!truck?.truck_id) return failed("driver_has_no_truck", values);
-  return doHook(form, organizationId, truck.truck_id, trailerId, form.get("take_over") === "on", note, values);
+  if (seen && truck.truck_id !== seenTruck) return failed("hook_changed", values);
+  return doHook(form, organizationId, truck.truck_id, trailerId, form.get("take_over") === "on", note, seen, values);
 }

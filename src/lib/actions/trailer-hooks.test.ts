@@ -90,7 +90,7 @@ describe("hookTrailer", () => {
     // Without a posted page, back to the Fleet board.
     expect(await saved(hookTrailer({}, form({ take_over: "on", note: "  Swap  " })))).toBe("/fleet");
     expect(assertModule).toHaveBeenCalledWith("trucks", "edit");
-    expect(rpc).toHaveBeenCalledWith("hook_trailer", { p_organization_id: ROOM, p_truck_id: TRUCK, p_trailer_id: TRAILER, p_take_over: true, p_note: "Swap" });
+    expect(rpc).toHaveBeenCalledWith("hook_trailer", { p_organization_id: ROOM, p_truck_id: TRUCK, p_trailer_id: TRAILER, p_take_over: true, p_note: "Swap", p_seen: false, p_seen_trailer_truck: null, p_seen_truck_trailer: null });
     // The trailer's open hook (before the call) and its unit (after it), both in the session's room.
     expect(eqCalls).toEqual(expect.arrayContaining([["trailer_id", TRAILER], ["id", TRAILER]]));
     expect(orgFilters()).toEqual([ROOM, ROOM]);
@@ -297,7 +297,7 @@ describe("hookTrailerToDriver", () => {
     expect(eqCalls.map(([c]) => c)).not.toContain("seat");
     // The driver's truck, the trailer's open hook and the trailer's unit.
     expect(orgFilters()).toEqual([ROOM, ROOM, ROOM]);
-    expect(rpc).toHaveBeenCalledWith("hook_trailer", { p_organization_id: ROOM, p_truck_id: TRUCK, p_trailer_id: TRAILER, p_take_over: true, p_note: null });
+    expect(rpc).toHaveBeenCalledWith("hook_trailer", { p_organization_id: ROOM, p_truck_id: TRUCK, p_trailer_id: TRAILER, p_take_over: true, p_note: null, p_seen: false, p_seen_trailer_truck: null, p_seen_truck_trailer: null });
     expect(audit).toHaveBeenCalledWith(
       expect.objectContaining({ action: "trailer_hooked", entityId: TRUCK, payload: { truck_id: TRUCK, trailer_id: TRAILER, trailer_unit: null, took_over_from_truck_id: null } }),
     );
@@ -338,5 +338,45 @@ describe("hookTrailerToDriver", () => {
     await expect(hookTrailerToDriver({}, { get } as unknown as FormData)).rejects.toEqual(new ActionError("forbidden"));
     expect(get).not.toHaveBeenCalled();
     expect(from).not.toHaveBeenCalled();
+  });
+});
+
+describe("what the dialog showed (0057)", () => {
+  it("passes the seen trailer truck and truck trailer to hook_trailer; empty is none", async () => {
+    await saved(hookTrailer({}, form({ seen: "1", seen_trailer_truck: OTHER_TRUCK, seen_truck_trailer: "" })));
+    expect(rpc).toHaveBeenCalledWith("hook_trailer", expect.objectContaining({ p_seen: true, p_seen_trailer_truck: OTHER_TRUCK, p_seen_truck_trailer: null }));
+  });
+
+  it("without seen sends p_seen false and no seen ids (the database does not check)", async () => {
+    await saved(hookTrailer({}, form({ seen_trailer_truck: OTHER_TRUCK })));
+    expect(rpc).toHaveBeenCalledWith("hook_trailer", expect.objectContaining({ p_seen: false, p_seen_trailer_truck: null, p_seen_truck_trailer: null }));
+  });
+
+  it("a malformed seen id is invalid_input, with no call", async () => {
+    const res = await hookTrailer({}, form({ seen: "1", seen_trailer_truck: "x" }));
+    expect(res.error).toBe("invalid_input");
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("hook_changed from the database is a form error that refreshes the page, with no audit", async () => {
+    rpcResult = { data: null, error: { code: "P0001", message: "hook_changed" } };
+    const res = await hookTrailer({}, form({ seen: "1" }));
+    expect(res.error).toBe("hook_changed");
+    expect(audit).not.toHaveBeenCalled();
+    expect(revalidatePath).toHaveBeenCalledWith("/fleet");
+  });
+
+  it("a driver now on another truck than the dialog showed is hook_changed, with no call", async () => {
+    tableResults.equipment_assignments = [{ data: { truck_id: OTHER_TRUCK }, error: null }];
+    const res = await hookTrailerToDriver({}, driverForm({ seen: "1", seen_truck: TRUCK }));
+    expect(res.error).toBe("hook_changed");
+    expect(rpc).not.toHaveBeenCalled();
+    expect(revalidatePath).toHaveBeenCalled();
+  });
+
+  it("the driver's truck as shown: hooks with the seen values", async () => {
+    tableResults.equipment_assignments = [{ data: { truck_id: TRUCK }, error: null }];
+    await saved(hookTrailerToDriver({}, driverForm({ seen: "1", seen_truck: TRUCK, seen_truck_trailer: HOOK })));
+    expect(rpc).toHaveBeenCalledWith("hook_trailer", expect.objectContaining({ p_truck_id: TRUCK, p_seen: true, p_seen_trailer_truck: null, p_seen_truck_trailer: HOOK }));
   });
 });

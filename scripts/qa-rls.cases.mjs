@@ -3481,6 +3481,17 @@ const releaseRpc = (db, org, assignmentId) => db.rpc("release_equipment", { p_or
 // ── Trailer hooks (0054): a trailer hooks to a truck; hook_trailer returns the open hook's id ──
 const hookRpc = (db, org, truckId, trailerId, takeOver = false) =>
   db.rpc("hook_trailer", { p_organization_id: org, p_truck_id: truckId, p_trailer_id: trailerId, p_take_over: takeOver });
+/** 0057: the call carries what the person saw — the trailer's truck and the truck's trailer (null = none). */
+const seenHookRpc = (db, org, truckId, trailerId, takeOver, seenTrailerTruck, seenTruckTrailer) =>
+  db.rpc("hook_trailer", {
+    p_organization_id: org,
+    p_truck_id: truckId,
+    p_trailer_id: trailerId,
+    p_take_over: takeOver,
+    p_seen: true,
+    p_seen_trailer_truck: seenTrailerTruck,
+    p_seen_truck_trailer: seenTruckTrailer,
+  });
 const unhookRpc = (db, org, hookId) => db.rpc("unhook_trailer", { p_organization_id: org, p_hook_id: hookId });
 /** Open hooks of a truck or a trailer, read with the service key. */
 const openHooksOf = async (svc, column, id) => eqMust(await svc.from("truck_trailer_hooks").select("id, truck_id, trailer_id").eq(column, id).is("ended_at", null), "open hooks");
@@ -3488,7 +3499,7 @@ const openHooksOf = async (svc, column, id) => eqMust(await svc.from("truck_trai
 function hookOkOrStable(res) {
   if (!res.error) return;
   const { code, message } = res.error;
-  const stable = (code === "P0001" && ["trailer_taken", "asset_archived"].includes(message)) || (code === "P0002" && message === "not_found");
+  const stable = (code === "P0001" && ["trailer_taken", "asset_archived", "hook_changed"].includes(message)) || (code === "P0002" && message === "not_found");
   if (!stable) throw new Error(`unexpected error ${code} ${message}`);
 }
 // ── end Trailer hooks ──
@@ -3910,6 +3921,39 @@ async function equipmentConcurrencyCase(ctx) {
       for (let k = 0; k + 1 < history.length; k++) {
         if (history[k].ended_at === null || new Date(history[k].ended_at) > new Date(history[k + 1].started_at)) throw new Error(`round ${i}: overlap ${JSON.stringify(history)}`);
       }
+      await hookRulesHold();
+    }
+  });
+  // 0057: a hook made on what the person saw is refused when it is no longer so.
+  await check("a hook on stale data is refused with hook_changed and changes nothing; on current data it goes through", async () => {
+    const [t1, t2] = [await eqFixture.truck(db, A), await eqFixture.truck(db, A)];
+    const [x, y] = [await eqFixture.trailer(db, A), await eqFixture.trailer(db, A)];
+    const held = eqMust(await hookRpc(db, A, t1.id, x.id), "hook X to 1");
+    // Race 1: seen X free, it is on truck 1 now; a take-over to truck 2 must not take it.
+    refusedWith(ctx.expect, await seenHookRpc(db, A, t2.id, x.id, true, null, null), "P0001", "hook_changed");
+    // Race 2: seen truck 1 empty, X is on it now; hooking Y there must not unhook X.
+    refusedWith(ctx.expect, await seenHookRpc(db, A, t1.id, y.id, false, null, null), "P0001", "hook_changed");
+    const open = await openHooksOf(svc, "trailer_id", x.id);
+    if (open.length !== 1 || open[0].id !== held || (await openHooksOf(svc, "trailer_id", y.id)).length !== 0) throw new Error(`changed: ${JSON.stringify(open)}`);
+    // As it is: Y replaces X on truck 1, then truck 2 takes Y from truck 1.
+    eqMust(await seenHookRpc(db, A, t1.id, y.id, false, null, x.id), "hook Y seen right");
+    eqMust(await seenHookRpc(db, A, t2.id, y.id, true, t1.id, null), "take Y seen right");
+    const y2 = await openHooksOf(svc, "trailer_id", y.id);
+    if (y2.length !== 1 || y2[0].truck_id !== t2.id || (await openHooksOf(svc, "trailer_id", x.id)).length !== 0) throw new Error(`after: ${JSON.stringify(y2)}`);
+    await hookRulesHold();
+  });
+  await check("a take-over seen on a free trailer racing a plain hook of it: never takes it from the other truck", async () => {
+    for (let i = 0; i < ROUNDS; i++) {
+      const [t1, t2] = [await eqFixture.truck(db, A), await eqFixture.truck(db, A)];
+      const r = await eqFixture.trailer(db, A);
+      const [plain, seen] = await Promise.all([hookRpc(db, A, t1.id, r.id), seenHookRpc(db, A, t2.id, r.id, true, null, null)]);
+      hookOkOrStable(plain);
+      hookOkOrStable(seen);
+      const open = await openHooksOf(svc, "trailer_id", r.id);
+      if (open.length !== 1) throw new Error(`round ${i}: ${JSON.stringify(open)}`);
+      // The plain hook first: the seen take-over is refused. The seen one first: the plain one finds it taken.
+      const ok = (!plain.error && seen.error?.message === "hook_changed" && open[0].truck_id === t1.id) || (!seen.error && plain.error?.message === "trailer_taken" && open[0].truck_id === t2.id);
+      if (!ok) throw new Error(`round ${i}: ${tally([plain, seen])} open on ${open[0].truck_id === t1.id ? "1" : "2"}`);
       await hookRulesHold();
     }
   });

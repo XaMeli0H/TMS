@@ -44,6 +44,10 @@ function Fields({ state, options, hookedTo }: { state: FormState; options: Truck
     [f.error("truck_id") ? "truck_id-error" : null, options.length === 0 ? "truck_id-hint" : null, picked?.trailer ? UNHOOK_HINT_ID : null].filter(Boolean).join(" ") || undefined;
   return (
     <>
+      {/* What this dialog shows (0057): the database refuses with hook_changed when either differs at save. */}
+      <input type="hidden" name="seen" value="1" />
+      <input type="hidden" name="seen_trailer_truck" value={hookedTo?.truckId ?? ""} />
+      <input type="hidden" name="seen_truck_trailer" value={picked?.trailer?.id ?? ""} />
       <Field label="Truck" name="truck_id" error={f.error("truck_id")} hint={options.length === 0 ? "No trucks to hook to." : undefined}>
         <Select name="truck_id" defaultValue={f.value("truck_id")} required aria-describedby={describedBy} onChange={(e) => setSelected(e.target.value)}>
           <option value="">Choose a truck</option>

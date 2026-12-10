@@ -66,6 +66,20 @@ describe("HookToTruckDialog", () => {
     expect(form.get("truck_id")).toBe("k2");
     expect(form.get("take_over")).toBe("on");
     expect(form.get("returnTo")).toBe("/trailers?id=r9");
+    // What the dialog showed (0057): the trailer on 1041, truck k2 without a trailer.
+    expect(form.get("seen")).toBe("1");
+    expect(form.get("seen_trailer_truck")).toBe("k1");
+    expect(form.get("seen_truck_trailer")).toBe("");
+  });
+
+  it("posts the picked truck's trailer as seen", async () => {
+    render(ui());
+    fireEvent.change(dlg().getByRole("combobox", { name: "Truck" }), { target: { value: "k3" } });
+    fireEvent.click(dlg().getByRole("button", { name: "Hook" }));
+    await waitFor(() => expect(hookTrailer).toHaveBeenCalledTimes(1));
+    const form = vi.mocked(hookTrailer).mock.calls[0][1] as FormData;
+    expect(form.get("seen_trailer_truck")).toBe("");
+    expect(form.get("seen_truck_trailer")).toBe("r3");
   });
 
   it("shows the action's error and keeps the posted values", async () => {
