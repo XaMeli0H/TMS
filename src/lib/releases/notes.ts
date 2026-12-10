@@ -20,6 +20,17 @@ export interface Release {
 /** Newest first. Edit on each release; src/lib/releases/notes.test.ts checks the list. */
 export const RELEASES: readonly Release[] = [
   {
+    id: "2026-12-10.1",
+    date: "2026-12-10",
+    title: "Version 3.3.1",
+    items: [
+      "Hooking a trailer from a page that is out of date now asks again instead of taking the trailer from another truck.",
+      "The history says which truck a trailer was taken from and which trailer was unhooked.",
+      "The selected menu item stands out more.",
+      "On a phone, the row handle and the tag button on the Fleet board are easier to tap.",
+    ],
+  },
+  {
     id: "2026-12-08.1",
     date: "2026-12-08",
     title: "Version 3.3",
