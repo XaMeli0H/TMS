@@ -54,6 +54,7 @@ describe("SortableRows", () => {
     placeBoardUnit.mockResolvedValue(undefined);
     render(table());
     const handle = screen.getByRole("button", { name: "Drag unit a" });
+    expect(handle).toHaveClass("max-md:size-11"); // 44×44 on a phone (docs/mobile.md)
     act(() => handle.focus());
     fireEvent.keyDown(handle, { code: "Space", key: " " });
     await tick();

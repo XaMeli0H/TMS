@@ -117,7 +117,7 @@ export function TagPicker({ truckId, unit, tags, selected }: Props) {
         aria-label={`Edit tags of ${unit}`}
         aria-expanded={open}
         aria-haspopup="dialog"
-        className="inline-flex h-6 items-center rounded-sm px-1.5 text-secondary text-muted hover:bg-hover hover:text-text"
+        className="inline-flex h-6 items-center justify-center rounded-sm px-1.5 max-md:size-11 text-secondary text-muted hover:bg-hover hover:text-text"
         onClick={() => {
           if (open) return close();
           const r = button.current?.getBoundingClientRect();

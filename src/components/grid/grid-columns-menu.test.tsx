@@ -16,7 +16,7 @@ describe("GridColumnsMenu", () => {
     render(<GridColumnsMenu tableKey="fleet" columns={cols} defaults={cols} widths={{}} />);
     fireEvent.click(screen.getByText("Columns"));
     expect(screen.getByRole("button", { name: "Drag Status" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Drag Driver" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Drag Driver" })).toHaveClass("max-md:size-11"); // 44×44 on a phone
     expect(screen.queryByRole("button", { name: "Move Status up" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Move Status down" })).toBeNull();
     expect(screen.getByRole("button", { name: "Reset to default" })).toBeTruthy();

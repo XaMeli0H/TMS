@@ -34,7 +34,7 @@ function ColumnItem({ c, onToggle }: { c: ColumnChoice; onToggle: () => void }) 
           data-drag-handle={c.key}
           aria-label={`Drag ${c.header}`}
           onClick={(e) => e.stopPropagation()}
-          className="cursor-grab touch-none rounded-small p-0.5 text-muted hover:bg-hover hover:text-text active:cursor-grabbing"
+          className="inline-flex cursor-grab touch-none items-center justify-center rounded-small p-0.5 max-md:size-11 text-muted hover:bg-hover hover:text-text active:cursor-grabbing"
         >
           <svg aria-hidden="true" viewBox="0 0 24 24" className="size-3" fill="currentColor">
             <circle cx="9" cy="6" r="1.8" />

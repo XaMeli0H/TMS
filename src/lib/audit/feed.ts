@@ -434,8 +434,11 @@ function rowLines(e: { action: unknown; payload: unknown }, fields: FieldLabels,
     case "trailer_unhooked": {
       const unit = typeof p.trailer_unit === "string" && UNIT_NUMBER.test(p.trailer_unit) ? ` ${p.trailer_unit}` : "";
       if (action === "trailer_unhooked") return [`Unhooked trailer${unit}`];
-      const taken = typeof p.took_over_from_truck_id === "string" ? " (taken from another truck)" : "";
-      return [`Hooked trailer${unit}${taken}`];
+      const truckUnit = typeof p.took_over_from_truck_unit === "string" && UNIT_NUMBER.test(p.took_over_from_truck_unit) ? p.took_over_from_truck_unit : null;
+      const taken = typeof p.took_over_from_truck_id === "string" ? (truckUnit ? ` (taken from truck ${truckUnit})` : " (taken from another truck)") : "";
+      const offUnit = typeof p.replaced_trailer_unit === "string" && UNIT_NUMBER.test(p.replaced_trailer_unit) ? ` ${p.replaced_trailer_unit}` : "";
+      const replaced = typeof p.replaced_trailer_id === "string" ? `, trailer${offUnit} unhooked` : "";
+      return [`Hooked trailer${unit}${taken}${replaced}`];
     }
     default:
       return [ACTION_LINES.get(action) ?? humanizeAction(action)];

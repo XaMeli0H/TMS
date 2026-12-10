@@ -189,7 +189,7 @@ export function CardSections({ cardKey, blocks, prefs, collapsed }: { cardKey: s
     return (
       <div className="flex flex-col gap-2">
         <DndContext
-          accessibility={dndAccessibility()}
+          accessibility={dndAccessibility((id) => byKey.get(String(id))?.title ?? "")}
           sensors={sensors}
           collisionDetection={closestCenter}
           onDragMove={({ active }) => keepFocus(String(active.id))}

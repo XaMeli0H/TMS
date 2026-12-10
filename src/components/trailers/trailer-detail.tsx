@@ -49,6 +49,8 @@ const dash = (v: ReactNode) => (v === null || v === undefined || v === "" ? <spa
 
 /** The trailer's DetailPanel for `?id=`. Sections as the truck panel: Details, Compliance, Notes, Changes. */
 export async function renderTrailerDetail(id: string, c: DetailCtx): Promise<ReactNode> {
+  // The guard first, before any read (the page's own guard ran, but this renderer must not rely on it).
+  const s = await requireModule("trailers", "view");
   const supabase = await createClient();
   const [t, prefs, settings, current, history] = await Promise.all([
     loadTrailer(id, c.organizationId),
@@ -58,7 +60,6 @@ export async function renderTrailerDetail(id: string, c: DetailCtx): Promise<Rea
     listHooks(supabase, c.organizationId, { trailerId: id }, 10),
   ]);
   if (!t) return null;
-  const s = await requireModule("trailers", "view");
   const archived = t.archived_at !== null;
   const rights = trailerCardHooks({ trucksEdit: hasModuleAccess(s, "trucks", "edit"), driversView: hasModuleAccess(s, "drivers", "view") }, archived, c.searchParams);
   const hookedTo = current ? { truckId: current.truck_id, unitNumber: current.truck_unit ?? "" } : null;

@@ -162,6 +162,18 @@ describe("CardSections: layout mode", () => {
     expect(screen.getByRole("button", { name: "Reset" })).toBeEnabled();
   });
 
+  it("announces a keyboard pick-up by the section title, not its key", async () => {
+    render(<CardSections cardKey="card-truck" blocks={blocks} prefs={null} collapsed={[]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Customize" }));
+    const handle = screen.getByRole("button", { name: "Drag Details" });
+    act(() => handle.focus());
+    fireEvent.keyDown(handle, { code: "Space", key: " " });
+    await tick();
+    // "Picked up Details." or, a moment later, "Details is in its own place."; both name the section.
+    await waitFor(() => expect(document.body.querySelector('[role="status"]')?.textContent).toMatch(/Details/));
+    fireEvent.keyDown(document, { code: "Escape", key: "Escape" });
+  });
+
   describe("Escape and the card's panel", () => {
     // The detail panel closes on Escape from a document listener added at mount, before dnd-kit adds its own
     // at drag start; it leaves an Escape alone when it is defaultPrevented.

@@ -33,10 +33,17 @@ vi.mock("@/components/fleet/assign-driver-dialog", () => ({ AssignDriverDialog: 
 vi.mock("./truck-form", () => ({ TruckForm: () => null }));
 vi.mock("@/components/shell/detail-panel", () => ({ DetailPanel: ({ children }: { children: React.ReactNode }) => <div>{children}</div> }));
 let row: Record<string, unknown> | null = null;
+let reads = 0;
 vi.mock("@/lib/supabase/server", () => ({
-  createClient: async () => ({ from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: row, error: null }) }) }) }) }) }),
+  createClient: async () => ({
+    from: () => {
+      reads++;
+      return { select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: row, error: null }) }) }) }) };
+    },
+  }),
 }));
 
+import { requireModule } from "@/lib/auth/guards";
 import { renderTruckDetail } from "./truck-detail";
 
 const c = { organizationId: "o", canEdit: false, today: "2026-11-16", tz: "America/Chicago", displayTz: "America/Chicago", closeHref: "/trucks", searchParams: {}, href: () => "/trucks" } as unknown as DetailCtx;
@@ -146,5 +153,15 @@ describe("truck card: sections per person", () => {
     } finally {
       prefsMock.prefs = null;
     }
+  });
+});
+
+describe("the card's guard", () => {
+  it("runs before any read: a person without trucks view reads nothing", async () => {
+    reads = 0;
+    vi.mocked(requireModule).mockRejectedValueOnce(new Error("NEXT_REDIRECT"));
+    await expect(renderTruckDetail("t1", c)).rejects.toThrow("NEXT_REDIRECT");
+    expect(requireModule).toHaveBeenCalledWith("trucks", "view");
+    expect(reads).toBe(0);
   });
 });

@@ -76,6 +76,8 @@ async function hookDialogs(t: Truck, c: DetailCtx, supabase: SupabaseClient, rig
 
 /** The truck's DetailPanel for `?id=`. */
 export async function renderTruckDetail(id: string, c: DetailCtx): Promise<ReactNode> {
+  // The guard first, before any read (the page's own guard ran, but this renderer must not rely on it).
+  const s = await requireModule("trucks", "view");
   const supabase = await createClient();
   const [t, prefs, settings, current, history] = await Promise.all([
     loadTruck(id, c.organizationId),
@@ -86,7 +88,6 @@ export async function renderTruckDetail(id: string, c: DetailCtx): Promise<React
   ]);
   if (!t) return null;
   // Assign and Release belong to the drivers module: Release shows with drivers:edit, not this page's canEdit.
-  const s = await requireModule("trucks", "view");
   const archived = t.archived_at !== null;
   const rights = truckCardHooks(
     { trucksEdit: hasModuleAccess(s, "trucks", "edit"), trailersView: hasModuleAccess(s, "trailers", "view"), driversEdit: hasModuleAccess(s, "drivers", "edit") },

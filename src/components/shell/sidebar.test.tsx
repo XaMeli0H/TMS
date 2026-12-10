@@ -8,7 +8,10 @@ vi.mock("next/navigation", () => ({ unstable_rethrow: vi.fn(), usePathname: () =
 import { setNavMode, setTheme } from "@/lib/actions/shell";
 import { Sidebar } from "./sidebar";
 
-const groups: NavGroup[] = [{ key: "ops", label: "Operations", items: [{ key: "loads", label: "Loads", href: "/loads", icon: "box" }] }];
+const groups: NavGroup[] = [{ key: "ops", label: "Operations", items: [
+  { key: "loads", label: "Loads", href: "/loads", icon: "box" },
+  { key: "trucks", label: "Trucks", href: "/trucks", icon: "box" },
+] }];
 
 function setup(navMode: "full" | "rail" = "full") {
   return render(<Sidebar groups={groups} navMode={navMode} user={{ name: "Ann", email: "a@example.com" }} room={null} rooms={[]} />);
@@ -28,6 +31,19 @@ afterEach(() => {
   // @ts-expect-error jsdom has no matchMedia; remove the test's stub
   delete window.matchMedia;
   vi.clearAllMocks();
+});
+
+describe("Sidebar current item", () => {
+  it("gives the current item only the main text colour, the others only the secondary one", () => {
+    setup("full");
+    const current = screen.getByRole("link", { name: "Loads" });
+    const other = screen.getByRole("link", { name: "Trucks" });
+    expect(current).toHaveAttribute("aria-current", "page");
+    expect(current.className.split(/\s+/)).toContain("text-text");
+    expect(current.className.split(/\s+/)).not.toContain("text-text2");
+    expect(other.className.split(/\s+/)).toContain("text-text2");
+    expect(other.className.split(/\s+/)).not.toContain("text-text");
+  });
 });
 
 describe("Sidebar menu toggle", () => {

@@ -103,13 +103,16 @@ export async function setTruckTags(roomId: string, truckId: string, tagIds: stri
   const toRevive = wanted.filter((id) => existing.get(id) != null);
   const toArchive = [...existing].filter(([id, archivedAt]) => archivedAt == null && !wanted.includes(id)).map(([id]) => id);
 
+  // Saving the tags as they are changes nothing and leaves no empty "Tags" entry in the history.
+  if (toInsert.length === 0 && toRevive.length === 0 && toArchive.length === 0) return;
+
   if (toInsert.length > 0) {
-    const ins = await supabase.from("truck_tag_links").insert(toInsert.map((tag_id) => ({ organization_id: organizationId, truck_id: truckId, tag_id })));
-    if (ins.error) {
-      // 23505: another request inserted the same link first.
-      console.error("[fleet-tags] link insert failed:", ins.error.code, ins.error.message);
-      throw new ActionError("save_failed");
-    }
+    // Two people adding the same tag at once: the later insert skips the link the other one made (on conflict do
+    // nothing, which needs only the insert grant) instead of failing the whole save.
+    const ins = await supabase
+      .from("truck_tag_links")
+      .upsert(toInsert.map((tag_id) => ({ organization_id: organizationId, truck_id: truckId, tag_id })), { onConflict: "organization_id,truck_id,tag_id", ignoreDuplicates: true });
+    if (ins.error) return dbFail("link insert", ins.error);
   }
   if (toRevive.length > 0) {
     const rev = await supabase.from("truck_tag_links").update({ archived_at: null }).eq("organization_id", organizationId).eq("truck_id", truckId).in("tag_id", toRevive);

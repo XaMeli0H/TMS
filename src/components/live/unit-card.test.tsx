@@ -170,11 +170,15 @@ describe("UnitCard", () => {
       expect(within(section("Where")).queryByText(/^Road camera/)).toBeNull();
     });
 
-    it("the image has the fixed size, the alt text and an address carrying the picture's time; it opens the full picture in a dialog (Esc closes)", () => {
+    it("the image fills the card width (16:9, at most 420 wide), has the alt text and an address carrying the picture's time; it opens the full picture in a dialog (Esc closes)", () => {
       show({ extras: { ...extras, still: still() } });
       const img = within(camera()).getByRole("img", { name: "Road camera still" });
+      // width and height only give the 16:9 shape; the size on screen comes from the classes (jsdom has no layout).
       expect(img).toHaveAttribute("width", "160");
       expect(img).toHaveAttribute("height", "90");
+      expect(img.className.split(/\s+/)).toEqual(expect.arrayContaining(["w-full", "h-auto", "aspect-video"]));
+      const frame = within(camera()).getByRole("button", { name: "Show the road camera still full size" });
+      expect(frame.className.split(/\s+/)).toEqual(expect.arrayContaining(["w-full", "max-w-[420px]"]));
       expect(img).toHaveAttribute("loading", "eager");
       const href = "/live/still/T1?t=2026-11-16T17%3A55%3A00Z";
       // The route itself, never the image optimizer's /_next/image (unoptimized); next/image may make the address absolute.

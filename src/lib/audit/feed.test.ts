@@ -102,6 +102,10 @@ describe("feedLines", () => {
   it("states the trailer hooks (0054) with the trailer's unit and a take-over", () => {
     expect(feedLines({ action: "trailer_hooked", payload: { truck_id: "t1", trailer_id: "r1", trailer_unit: "T-12", took_over_from_truck_id: null } })).toEqual(["Hooked trailer T-12"]);
     expect(feedLines({ action: "trailer_hooked", payload: { trailer_unit: "T-12", took_over_from_truck_id: "t9" } })).toEqual(["Hooked trailer T-12 (taken from another truck)"]);
+    expect(feedLines({ action: "trailer_hooked", payload: { trailer_unit: "T-12", took_over_from_truck_id: "t9", took_over_from_truck_unit: "1031" } })).toEqual(["Hooked trailer T-12 (taken from truck 1031)"]);
+    expect(feedLines({ action: "trailer_hooked", payload: { trailer_unit: "T-12", replaced_trailer_id: "r7", replaced_trailer_unit: "27721" } })).toEqual(["Hooked trailer T-12, trailer 27721 unhooked"]);
+    expect(feedLines({ action: "trailer_hooked", payload: { trailer_unit: "T-12", replaced_trailer_id: "r7", replaced_trailer_unit: null } })).toEqual(["Hooked trailer T-12, trailer unhooked"]);
+    expect(feedLines({ action: "trailer_hooked", payload: { trailer_unit: "T-12", took_over_from_truck_id: "t9", took_over_from_truck_unit: "x; Paid", replaced_trailer_id: "r7", replaced_trailer_unit: "27721" } })).toEqual(["Hooked trailer T-12 (taken from another truck), trailer 27721 unhooked"]);
     expect(feedLines({ action: "trailer_unhooked", payload: { trailer_unit: "T-12", hook_id: "h1" } })).toEqual(["Unhooked trailer T-12"]);
     // A unit that is not in the unit-number form is left out, like the equipment lines.
     expect(feedLines({ action: "trailer_hooked", payload: { trailer_unit: "T-12 and billing changed to Paid" } })).toEqual(["Hooked trailer"]);

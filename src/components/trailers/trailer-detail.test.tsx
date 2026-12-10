@@ -29,10 +29,17 @@ vi.mock("@/components/fleet/assign-driver-dialog", () => ({ AssignDriverDialog: 
 vi.mock("./trailer-form", () => ({ TrailerForm: () => null }));
 vi.mock("@/components/shell/detail-panel", () => ({ DetailPanel: ({ children }: { children: React.ReactNode }) => <div>{children}</div> }));
 let row: Record<string, unknown> | null = null;
+let reads = 0;
 vi.mock("@/lib/supabase/server", () => ({
-  createClient: async () => ({ from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: row, error: null }) }) }) }) }) }),
+  createClient: async () => ({
+    from: () => {
+      reads++;
+      return { select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: row, error: null }) }) }) }) };
+    },
+  }),
 }));
 
+import { requireModule } from "@/lib/auth/guards";
 import { renderTrailerDetail } from "./trailer-detail";
 
 const c = { organizationId: "o", canEdit: false, today: "2026-11-16", tz: "America/Chicago", displayTz: "America/Chicago", closeHref: "/trailers", searchParams: {}, href: () => "/trailers" } as unknown as DetailCtx;
@@ -106,5 +113,15 @@ describe("trailer card: sections per person", () => {
     } finally {
       prefsMock.prefs = null;
     }
+  });
+});
+
+describe("the card's guard", () => {
+  it("runs before any read: a person without trailers view reads nothing", async () => {
+    reads = 0;
+    vi.mocked(requireModule).mockRejectedValueOnce(new Error("NEXT_REDIRECT"));
+    await expect(renderTrailerDetail("r1", c)).rejects.toThrow("NEXT_REDIRECT");
+    expect(requireModule).toHaveBeenCalledWith("trailers", "view");
+    expect(reads).toBe(0);
   });
 });

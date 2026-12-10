@@ -10,6 +10,7 @@ const TRUCK = "44444444-4444-4444-8444-444444444444";
 const TRAILER = "55555555-5555-4555-8555-555555555555";
 const HOOK = "66666666-6666-4666-8666-666666666666";
 const OTHER_TRUCK = "77777777-7777-4777-8777-777777777777";
+const OLD_TRAILER = "99999999-9999-4999-8999-999999999999";
 const orgFilters = () => eqCalls.filter(([c]) => c === "organization_id").map(([, v]) => v);
 
 type Result = { data: unknown; error: { code?: string; message: string } | null };
@@ -84,22 +85,35 @@ beforeEach(() => {
 });
 
 describe("hookTrailer", () => {
-  it("calls hook_trailer with the session's room, audits the unit and the truck it was taken from, and revalidates", async () => {
-    tableResults.truck_trailer_hooks = [{ data: { id: "old-hook", truck_id: OTHER_TRUCK }, error: null }];
-    tableResults.trailers = [{ data: { unit_number: "T-12" }, error: null }];
+  it("calls hook_trailer with the session's room, audits the unit, the truck it was taken from and the trailer that came off, and revalidates", async () => {
+    // The trailer's open hook (on another truck), then the truck's open hook (with another trailer).
+    tableResults.truck_trailer_hooks = [
+      { data: { id: "old-hook", truck_id: OTHER_TRUCK }, error: null },
+      { data: { trailer_id: OLD_TRAILER }, error: null },
+    ];
+    tableResults.trailers = [{ data: { unit_number: "T-12" }, error: null }, { data: { unit_number: "T-07" }, error: null }];
+    tableResults.trucks = [{ data: { unit_number: "1031" }, error: null }];
     // Without a posted page, back to the Fleet board.
     expect(await saved(hookTrailer({}, form({ take_over: "on", note: "  Swap  " })))).toBe("/fleet");
     expect(assertModule).toHaveBeenCalledWith("trucks", "edit");
     expect(rpc).toHaveBeenCalledWith("hook_trailer", { p_organization_id: ROOM, p_truck_id: TRUCK, p_trailer_id: TRAILER, p_take_over: true, p_note: "Swap", p_seen: false, p_seen_trailer_truck: null, p_seen_truck_trailer: null });
-    // The trailer's open hook (before the call) and its unit (after it), both in the session's room.
-    expect(eqCalls).toEqual(expect.arrayContaining([["trailer_id", TRAILER], ["id", TRAILER]]));
-    expect(orgFilters()).toEqual([ROOM, ROOM]);
+    // The trailer's and the truck's open hooks (before the call) and the three units (after it), all in the session's room.
+    expect(eqCalls).toEqual(expect.arrayContaining([["trailer_id", TRAILER], ["truck_id", TRUCK], ["id", TRAILER], ["id", OTHER_TRUCK], ["id", OLD_TRAILER]]));
+    expect(orgFilters()).toEqual([ROOM, ROOM, ROOM, ROOM, ROOM]);
     expect(audit).toHaveBeenCalledWith({
       organizationId: ROOM,
       entityType: "truck",
       entityId: TRUCK,
       action: "trailer_hooked",
-      payload: { truck_id: TRUCK, trailer_id: TRAILER, trailer_unit: "T-12", took_over_from_truck_id: OTHER_TRUCK },
+      payload: {
+        truck_id: TRUCK,
+        trailer_id: TRAILER,
+        trailer_unit: "T-12",
+        took_over_from_truck_id: OTHER_TRUCK,
+        took_over_from_truck_unit: "1031",
+        replaced_trailer_id: OLD_TRAILER,
+        replaced_trailer_unit: "T-07",
+      },
     });
     expect(revalidatePath.mock.calls.map((c) => c[0])).toEqual(expect.arrayContaining(["/fleet", "/trucks", "/trailers"]));
   });
@@ -116,7 +130,7 @@ describe("hookTrailer", () => {
   it("records no take-over when the trailer was free, even with the box ticked", async () => {
     tableResults.trailers = [{ data: { unit_number: "T-12" }, error: null }];
     await saved(hookTrailer({}, form({ take_over: "on" })));
-    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ payload: { truck_id: TRUCK, trailer_id: TRAILER, trailer_unit: "T-12", took_over_from_truck_id: null } }));
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ payload: { truck_id: TRUCK, trailer_id: TRAILER, trailer_unit: "T-12", took_over_from_truck_id: null, took_over_from_truck_unit: null, replaced_trailer_id: null, replaced_trailer_unit: null } }));
   });
 
   it("a failed hook read before the call is save_failed, with no call and no audit", async () => {
@@ -157,6 +171,8 @@ describe("hookTrailer", () => {
     [{ code: "P0001", message: "asset_archived" }, "asset_archived"],
     // The open-hook index, if a race ever gets past the function's locks.
     [{ code: "23505", message: 'duplicate key value violates unique constraint "truck_trailer_hooks_trailer_open_key"' }, "trailer_taken"],
+    // The truck got another trailer meanwhile: check again, not a bare save_failed.
+    [{ code: "23505", message: 'duplicate key value violates unique constraint "truck_trailer_hooks_truck_open_key"' }, "hook_changed"],
     // The function's own input checks (a missing id, a note over its limit), if the action's ever miss one.
     [{ code: "22023", message: "invalid_input" }, "invalid_input"],
     [{ code: "XX000", message: "relation secret_table is broken" }, "save_failed"],
@@ -295,11 +311,11 @@ describe("hookTrailerToDriver", () => {
     expect(eqCalls).toEqual(expect.arrayContaining([["driver_id", DRIVER], ["asset_type", "truck"]]));
     // A co-driver rides the truck too: one open truck row per driver, in either seat (0005).
     expect(eqCalls.map(([c]) => c)).not.toContain("seat");
-    // The driver's truck, the trailer's open hook and the trailer's unit.
-    expect(orgFilters()).toEqual([ROOM, ROOM, ROOM]);
+    // The driver's truck, the trailer's and the truck's open hooks, and the trailer's unit.
+    expect(orgFilters()).toEqual([ROOM, ROOM, ROOM, ROOM]);
     expect(rpc).toHaveBeenCalledWith("hook_trailer", { p_organization_id: ROOM, p_truck_id: TRUCK, p_trailer_id: TRAILER, p_take_over: true, p_note: null, p_seen: false, p_seen_trailer_truck: null, p_seen_truck_trailer: null });
     expect(audit).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "trailer_hooked", entityId: TRUCK, payload: { truck_id: TRUCK, trailer_id: TRAILER, trailer_unit: null, took_over_from_truck_id: null } }),
+      expect.objectContaining({ action: "trailer_hooked", entityId: TRUCK, payload: { truck_id: TRUCK, trailer_id: TRAILER, trailer_unit: null, took_over_from_truck_id: null, took_over_from_truck_unit: null, replaced_trailer_id: null, replaced_trailer_unit: null } }),
     );
   });
 

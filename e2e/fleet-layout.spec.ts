@@ -6,7 +6,7 @@
 // The column test resets the Fleet columns to the default at its end. One worker runs
 // the specs in turn, so nothing here is seen by another spec.
 import { expect, test, type Page } from "@playwright/test";
-import { signIn, unique } from "./helpers";
+import { pressInDrag, signIn, unique } from "./helpers";
 
 const rows = (page: Page) => page.locator("tr[data-row]");
 
@@ -41,13 +41,9 @@ async function boardOrder(page: Page): Promise<string[]> {
 async function keyboardMove(page: Page, unit: string, key: "ArrowDown" | "ArrowUp", times: number): Promise<void> {
   const handle = page.getByRole("button", { name: `Drag ${unit}`, exact: true });
   await handle.focus();
-  await page.keyboard.press("Space");
-  for (let i = 0; i < times; i++) {
-    await page.waitForTimeout(150);
-    await page.keyboard.press(key);
-  }
-  await page.waitForTimeout(150);
-  await page.keyboard.press("Space");
+  await pressInDrag(page, "Space");
+  for (let i = 0; i < times; i++) await pressInDrag(page, key);
+  await pressInDrag(page, "Space");
 }
 
 /** The width in px of a header's <col>, matched by the header's position (the colgroup may have a leading column). */
@@ -164,12 +160,14 @@ test.describe("fleet board: tags, row order, columns, height", () => {
         new URL(r.url()).pathname === "/fleet" &&
         (r.request().postData() ?? "").includes('"widths"'),
       );
+      // Each press widens the column at once: wait for that width before the next press.
+      let widened = start;
       for (let i = 0; i < 3; i++) {
+        const before = widened;
         await page.keyboard.press("ArrowRight");
-        await page.waitForTimeout(150);
+        await expect.poll(() => colWidth(page, "Status")).toBeGreaterThan(before);
+        widened = await colWidth(page, "Status");
       }
-      await expect.poll(() => colWidth(page, "Status")).toBeGreaterThan(start);
-      const widened = await colWidth(page, "Status");
       await saved;
 
       await expect.poll(async () => {

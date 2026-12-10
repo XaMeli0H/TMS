@@ -124,11 +124,12 @@ export function Sidebar({
                   title={rail ? item.label : undefined}
                   aria-label={rail ? item.label : undefined}
                   className={cx(
-                    "flex items-center gap-2.5 whitespace-nowrap rounded-control px-2.5 py-1.5 text-text2 hover:bg-hover hover:text-text",
+                    "flex items-center gap-2.5 whitespace-nowrap rounded-control px-2.5 py-1.5 hover:bg-hover hover:text-text",
                     "group-data-[nav=rail]/nav:justify-center group-data-[nav=rail]/nav:px-0 group-data-[nav=rail]/nav:py-[9px]",
                     // Clicked, its page on the way (NavIcon): the current item's background, also for a tap and the keyboard.
                     "has-[[data-pending]]:bg-hover",
-                    on && "bg-hover font-semibold text-text",
+                    // One text colour per state: with both text-text2 and text-text on the element, the stylesheet order decides, not this list.
+                    on ? "bg-hover font-semibold text-text" : "text-text2",
                   )}
                 >
                   <NavIcon name={item.icon} />

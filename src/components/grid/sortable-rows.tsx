@@ -103,7 +103,7 @@ export function RowDragHandle({ id, label }: { id: string; label: string }) {
       {...listeners}
       aria-label={`Drag ${label}`}
       onClick={(e) => e.stopPropagation()}
-      className="inline-flex h-7 min-w-7 cursor-grab touch-none items-center justify-center rounded-sm px-1.5 text-muted hover:bg-hover hover:text-text active:cursor-grabbing"
+      className="inline-flex h-7 min-w-7 cursor-grab touch-none items-center justify-center rounded-sm px-1.5 max-md:size-11 text-muted hover:bg-hover hover:text-text active:cursor-grabbing"
     >
       <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
         <circle cx="9" cy="6" r="1.6" />

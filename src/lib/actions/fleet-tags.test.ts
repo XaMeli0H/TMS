@@ -7,7 +7,7 @@ const TAG_C = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 
 type Result = { data: unknown; error: { code: string; message: string } | null };
 const calls: string[] = [];
-const inserts: { table: string; row: unknown }[] = [];
+const inserts: { table: string; row: unknown; options?: unknown }[] = [];
 const updates: { table: string; patch: Record<string, unknown>; eqs: Record<string, unknown>; ins: Record<string, unknown> }[] = [];
 let deleted = false;
 let forbidden = false;
@@ -37,6 +37,11 @@ function builder(table: string) {
   b.insert = (row: unknown) => {
     mode = "insert";
     inserts.push({ table, row });
+    return b;
+  };
+  b.upsert = (row: unknown, options: unknown) => {
+    mode = "insert";
+    inserts.push({ table, row, options });
     return b;
   };
   b.update = (p: Record<string, unknown>) => {
@@ -172,7 +177,10 @@ describe("setTruckTags", () => {
       { tag_id: TAG_C, archived_at: null },
     ];
     await setTruckTags(ROOM, TRUCK, [TAG_A, TAG_B, TAG_A]);
-    expect(inserts).toEqual([{ table: "truck_tag_links", row: [{ organization_id: ROOM, truck_id: TRUCK, tag_id: TAG_A }] }]);
+    // on conflict do nothing: a link another person added a moment ago is skipped, not a failed save.
+    expect(inserts).toEqual([
+      { table: "truck_tag_links", row: [{ organization_id: ROOM, truck_id: TRUCK, tag_id: TAG_A }], options: { onConflict: "organization_id,truck_id,tag_id", ignoreDuplicates: true } },
+    ]);
     expect(updates).toHaveLength(2);
     expect(updates[0]).toMatchObject({ patch: { archived_at: null }, ins: { tag_id: [TAG_B] }, eqs: { organization_id: ROOM, truck_id: TRUCK } });
     expect(Object.keys(updates[1].patch)).toEqual(["archived_at"]);
@@ -203,9 +211,18 @@ describe("setTruckTags", () => {
     await expect(setTruckTags(ROOM, TRUCK, [TAG_A])).rejects.toMatchObject({ code: "not_found" });
   });
 
-  it("maps an insert race (23505) to save_failed", async () => {
-    insertResult = { data: null, error: { code: "23505", message: "dup" } };
+  it("maps a failed link insert to save_failed without an audit entry", async () => {
+    insertResult = { data: null, error: { code: "42501", message: "denied" } };
     await expect(setTruckTags(ROOM, TRUCK, [TAG_A])).rejects.toMatchObject({ code: "save_failed" });
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("saving the same tags again writes nothing and leaves no history entry", async () => {
+    liveTags = [{ id: TAG_A }];
+    linkRows = [{ tag_id: TAG_A, archived_at: null }];
+    await setTruckTags(ROOM, TRUCK, [TAG_A]);
+    expect(inserts).toEqual([]);
+    expect(updates).toEqual([]);
     expect(audit).not.toHaveBeenCalled();
   });
 

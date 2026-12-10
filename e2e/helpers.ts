@@ -536,3 +536,18 @@ export async function ensureUnhooked(page: Page, truckUnit: string): Promise<voi
   await unhook.click();
   await expect(panel.getByText("No trailer hooked")).toBeVisible();
 }
+
+/** What the drag-and-drop live regions say right now (dnd-kit renders one per sortable list). */
+function dndAnnouncements(page: Page): Promise<string> {
+  return page.locator('[id^="DndLiveRegion-"]').allTextContents().then((t) => t.join("|"));
+}
+
+/**
+ * Presses a key during a keyboard drag and waits until the drag has heard it: the live region
+ * announces every pick-up, move and drop, so a changed announcement means the key was handled.
+ */
+export async function pressInDrag(page: Page, key: string): Promise<void> {
+  const before = await dndAnnouncements(page);
+  await page.keyboard.press(key);
+  await expect.poll(() => dndAnnouncements(page)).not.toBe(before);
+}

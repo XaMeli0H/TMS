@@ -6,7 +6,7 @@
 // everything in a `finally`: Details is expanded again, the layout is reset, and the default state is
 // asserted. It works on the seeded truck 1031 and changes nothing on the truck itself.
 import { expect, test, type Page } from "@playwright/test";
-import { signIn } from "./helpers";
+import { pressInDrag, signIn } from "./helpers";
 
 const UNIT = "1031";
 
@@ -47,13 +47,9 @@ async function layoutOrder(page: Page): Promise<string[]> {
 async function keyboardMove(page: Page, title: string, key: "ArrowDown" | "ArrowUp", times: number): Promise<void> {
   const handle = panelOf(page).getByRole("button", { name: `Drag ${title}`, exact: true });
   await handle.focus();
-  await page.keyboard.press("Space");
-  for (let i = 0; i < times; i++) {
-    await page.waitForTimeout(150);
-    await page.keyboard.press(key);
-  }
-  await page.waitForTimeout(150);
-  await page.keyboard.press("Space");
+  await pressInDrag(page, "Space");
+  for (let i = 0; i < times; i++) await pressInDrag(page, key);
+  await pressInDrag(page, "Space");
 }
 
 test.describe("card sections: the truck card", () => {

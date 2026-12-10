@@ -21,6 +21,7 @@ import { createClient } from "@/lib/supabase/server";
 const ENTITY = "truck";
 const NOTE_MAX = 500;
 const TRAILER_OPEN_KEY = "truck_trailer_hooks_trailer_open_key";
+const TRUCK_OPEN_KEY = "truck_trailer_hooks_truck_open_key";
 /** Where a saved form goes: the posted page with the dialog closed. */
 const done = (form: FormData): never => redirect(dialogClosedHref(form.get("returnTo"), "/fleet"));
 const revalidate = () => {
@@ -95,14 +96,21 @@ function hookErrorCode(err: { code?: string; message: string }): string {
   if (err.message === "invalid_input") return "invalid_input";
   // The open-hook index, if a race ever gets past the function's locks: someone else hooked the trailer.
   if (err.code === "23505" && err.message.includes(`"${TRAILER_OPEN_KEY}"`)) return "trailer_taken";
+  // The same for the truck: it got another trailer meanwhile (hook_trailer unhooks the old one first, so only a
+  // race past the locks gets here); the person checks again, as for hook_changed.
+  if (err.code === "23505" && err.message.includes(`"${TRUCK_OPEN_KEY}"`)) return "hook_changed";
   console.error("[trailer-hooks] rpc failed:", err.code, err.message);
   return "save_failed";
 }
 
-/** The trailer's unit number for the audit line. A failed read is logged and gives null: the hook is written. */
-async function trailerUnit(supabase: SupabaseClient, organizationId: string, trailerId: string): Promise<string | null> {
+/** A trailer's or truck's unit number for the audit line. A failed read is logged and gives null: the hook is written. */
+async function trailerUnit(supabase: SupabaseClient, organizationId: string, id: string, table: "trailers" | "trucks" = "trailers"): Promise<string | null> {
   try {
-    const row = await readOne<{ unit_number: string }>("unit read", supabase.from("trailers").select("unit_number").eq("organization_id", organizationId).eq("id", trailerId).maybeSingle());
+    // Literal table names, so the room-scope scanner can see each read.
+    const query = table === "trucks"
+      ? supabase.from("trucks").select("unit_number").eq("organization_id", organizationId).eq("id", id).maybeSingle()
+      : supabase.from("trailers").select("unit_number").eq("organization_id", organizationId).eq("id", id).maybeSingle();
+    const row = await readOne<{ unit_number: string }>("unit read", query);
     return row?.unit_number ?? null;
   } catch (e) {
     if (e instanceof ReadFailed) return null;
@@ -113,11 +121,16 @@ async function trailerUnit(supabase: SupabaseClient, organizationId: string, tra
 /** The shared tail: read the trailer's open hook, call hook_trailer, audit, revalidate. */
 async function doHook(form: FormData, organizationId: string, truckId: string, trailerId: string, takeOver: boolean, note: string | null, seen: Seen | null, values: Record<string, string>): Promise<FormState> {
   const supabase = await createClient();
-  // Before the call, for the audit: the trailer's open hook. The same hook back means nothing
-  // changed (not audited); a hook on another truck is the truck it was taken from.
+  // Before the call, for the audit: the trailer's open hook and the truck's. The same hook back means nothing
+  // changed (not audited); the trailer's hook on another truck is the truck it was taken from; the truck's hook
+  // with another trailer is the trailer that comes off.
   let current: { id: string; truck_id: string } | null;
+  let onTruck: { trailer_id: string } | null;
   try {
-    current = await readOne("trailer hook read", supabase.from("truck_trailer_hooks").select("id, truck_id").eq("organization_id", organizationId).eq("trailer_id", trailerId).is("ended_at", null).maybeSingle());
+    [current, onTruck] = await Promise.all([
+      readOne<{ id: string; truck_id: string }>("trailer hook read", supabase.from("truck_trailer_hooks").select("id, truck_id").eq("organization_id", organizationId).eq("trailer_id", trailerId).is("ended_at", null).maybeSingle()),
+      readOne<{ trailer_id: string }>("truck hook read", supabase.from("truck_trailer_hooks").select("trailer_id").eq("organization_id", organizationId).eq("truck_id", truckId).is("ended_at", null).maybeSingle()),
+    ]);
   } catch (e) {
     if (e instanceof ReadFailed) return { error: "save_failed", values };
     throw e;
@@ -134,7 +147,14 @@ async function doHook(form: FormData, organizationId: string, truckId: string, t
   });
   if (error) return failed(hookErrorCode(error), values);
   if (current?.id !== hookId) {
+    const takenFrom = current && current.truck_id !== truckId ? current.truck_id : null;
+    const replaced = onTruck && onTruck.trailer_id !== trailerId ? onTruck.trailer_id : null;
     try {
+      const [unit, takenFromUnit, replacedUnit] = await Promise.all([
+        trailerUnit(supabase, organizationId, trailerId),
+        takenFrom ? trailerUnit(supabase, organizationId, takenFrom, "trucks") : null,
+        replaced ? trailerUnit(supabase, organizationId, replaced) : null,
+      ]);
       await recordAuditEvent({
         organizationId,
         entityType: ENTITY,
@@ -143,8 +163,11 @@ async function doHook(form: FormData, organizationId: string, truckId: string, t
         payload: {
           truck_id: truckId,
           trailer_id: trailerId,
-          trailer_unit: await trailerUnit(supabase, organizationId, trailerId),
-          took_over_from_truck_id: current && current.truck_id !== truckId ? current.truck_id : null,
+          trailer_unit: unit,
+          took_over_from_truck_id: takenFrom,
+          took_over_from_truck_unit: takenFromUnit,
+          replaced_trailer_id: replaced,
+          replaced_trailer_unit: replacedUnit,
         },
       });
     } catch (e) {

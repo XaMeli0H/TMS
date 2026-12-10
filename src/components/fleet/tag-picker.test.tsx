@@ -18,6 +18,11 @@ const tags = [
   { id: "b", name: "Local", color: "red" as const },
 ];
 
+it("the + button is 44×44 on a phone", () => {
+  render(<TagPicker truckId="t1" unit="1041" tags={tags} selected={[]} />);
+  expect(screen.getByRole("button", { name: "Edit tags of 1041" })).toHaveClass("max-md:size-11");
+});
+
 function open(selected = ["a", "b"]) {
   render(<TagPicker truckId="t1" unit="1041" tags={tags} selected={selected} />);
   fireEvent.click(screen.getByRole("button", { name: "Edit tags of 1041" }));
