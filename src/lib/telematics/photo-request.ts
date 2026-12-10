@@ -118,6 +118,8 @@ export async function requestTruckPhoto(organizationId: string, truckId: string,
     if (error) return { ok: false, code: error.code === "23505" ? "already_requested" : "unavailable" };
     return { ok: true };
   } catch (e) {
+    // The kind and the HTTP status only: an error message may quote a header or a link.
+    console.error(`[photo] request failed: ${e instanceof TelematicsError ? `${e.kind}${e.status === null ? "" : `_${e.status}`}` : "unknown"}`);
     return { ok: false, code: codeOf(e) };
   }
 }

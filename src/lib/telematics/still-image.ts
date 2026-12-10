@@ -21,6 +21,44 @@ export function isSamsaraHost(link: string): boolean {
   return h === "samsara.com" || h.endsWith(".samsara.com");
 }
 
+/** How many redirects the still fetch follows before it gives up. */
+export const STILL_MAX_REDIRECTS = 3;
+
+const PRIVATE_NAME = /(^|\.)(localhost|local|internal|lan|home|corp|test|invalid|example)$/;
+
+/**
+ * A redirect hop may leave samsara.com (its media moved behind a storage host), so the rule there is:
+ * https on the default port, no credentials, a public DNS name. No IP literal, no one-label or private name.
+ */
+export function isPublicHttps(link: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(link);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "https:" || u.port !== "" || u.username !== "" || u.password !== "") return false;
+  const h = u.hostname.toLowerCase();
+  // An IPv6 literal has brackets; an IPv4 one (in any spelling the URL parser accepts) ends in a number.
+  if (h.startsWith("[") || !/^[a-z0-9.-]+$/.test(h)) return false;
+  const labels = h.split(".");
+  if (labels.length < 2 || labels.some((l) => l === "")) return false;
+  if (!/^[a-z][a-z0-9-]*$/.test(labels[labels.length - 1])) return false;
+  return !PRIVATE_NAME.test(h);
+}
+
+/** Where a redirect answer points, resolved against the asking link; null when it names nothing fetchable. */
+export function redirectTarget(from: string, location: string | null): string | null {
+  if (!location) return null;
+  let next: string;
+  try {
+    next = new URL(location, from).href;
+  } catch {
+    return null;
+  }
+  return isPublicHttps(next) ? next : null;
+}
+
 const startsWith = (b: Uint8Array, sig: number[]) => b.length >= sig.length && sig.every((x, i) => b[i] === x);
 
 /** The image type the first bytes show (JPEG, PNG, GIF, WebP), or null. */

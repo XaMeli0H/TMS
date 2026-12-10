@@ -1,5 +1,5 @@
 // The still route: Live map viewers only, the active room's row only, Samsara's link read server-side and never sent on;
-// the bytes are streamed under a 10 s timeout, no redirects, an image type and 5 MB. Anything else is a plain 404.
+// the bytes are streamed under a 10 s timeout, an image type and 5 MB; a redirect is followed by hand to a public https name. Anything else is a plain 404.
 const ROOM = "11111111-1111-4111-8111-111111111111";
 const TRUCK = "22222222-2222-4222-8222-222222222222";
 const LINK = "https://s3.samsara.com/still.jpg?sig=SECRET-LINK-PART";
@@ -66,7 +66,7 @@ describe("GET /live/still/[truckId]", () => {
     expect((await res.arrayBuffer()).byteLength).toBe(10);
     const [url, init] = upstream.mock.calls[0];
     expect(url).toBe(LINK);
-    expect(init.redirect).toBe("error");
+    expect(init.redirect).toBe("manual");
     expect(init.signal).toBeInstanceOf(AbortSignal);
     for (const [k, v] of res.headers) expect(`${k}: ${v}`).not.toContain("SECRET-LINK-PART");
   });
@@ -135,6 +135,46 @@ describe("GET /live/still/[truckId]", () => {
     expect((await call(TRUCK)).status).toBe(200);
     expect(JSON.stringify(log.mock.calls)).not.toContain("SECRET-LINK-PART");
     expect(JSON.stringify(log.mock.calls)).not.toContain("samsara");
+    log.mockRestore();
+  });
+
+  it("follows Samsara's redirect to where the image is stored, by hand and with the same checks", async () => {
+    const STORE = "https://media-store.example-cdn.com/a/still.jpg?sig=SECRET-STORE-PART";
+    const to = (location: string) => () => Promise.resolve(new Response(null, { status: 302, headers: { location } }));
+    upstream.mockImplementationOnce(to(STORE));
+    const res = await call(TRUCK);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("image/jpeg");
+    expect(upstream.mock.calls.map((c) => c[0])).toEqual([LINK, STORE]);
+    expect(upstream.mock.calls.every((c) => c[1].redirect === "manual")).toBe(true);
+    // One timeout covers the whole chain.
+    expect(upstream.mock.calls[1][1].signal).toBe(upstream.mock.calls[0][1].signal);
+    for (const [k, v] of res.headers) expect(`${k}: ${v}`).not.toContain("SECRET-STORE-PART");
+
+    // A relative hop stays on the asking host.
+    upstream.mockReset();
+    upstream.mockImplementation(image());
+    upstream.mockImplementationOnce(to("/moved/still.jpg"));
+    expect((await call(TRUCK)).status).toBe(200);
+    expect(upstream.mock.calls[1][0]).toBe("https://s3.samsara.com/moved/still.jpg");
+  });
+
+  it("refuses a redirect to a non-public address, one without a target, and a chain past three hops", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const to = (location?: string) => () => Promise.resolve(new Response(null, { status: 302, headers: location ? { location } : {} }));
+    for (const bad of ["http://media-store.example-cdn.com/a.jpg", "https://169.254.169.254/latest", "https://localhost/a.jpg", "https://[::1]/a.jpg", "https://db.internal/a.jpg", "https://media-store.example-cdn.com:8443/a.jpg", "https://u:p@media-store.example-cdn.com/a.jpg", undefined]) {
+      upstream.mockReset();
+      upstream.mockImplementation(to(bad));
+      expect((await call(TRUCK)).status).toBe(404);
+      expect(upstream).toHaveBeenCalledTimes(1);
+    }
+    upstream.mockReset();
+    upstream.mockImplementation(to("https://media-store.example-cdn.com/again.jpg?sig=SECRET-STORE-PART"));
+    expect((await call(TRUCK)).status).toBe(404);
+    expect(upstream).toHaveBeenCalledTimes(4);
+    expect(log.mock.calls.map((c) => c.join(" "))).toEqual([...Array(8).fill("[stills] still not served: redirect_host"), "[stills] still not served: redirect_loop"]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain("SECRET");
+    expect(JSON.stringify(log.mock.calls)).not.toContain("example-cdn");
     log.mockRestore();
   });
 
