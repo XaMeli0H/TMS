@@ -86,6 +86,8 @@ const load = (o: Partial<SnapLoad> = {}): SnapLoad => ({
   status: "delivered",
   billing_status: "ready_to_bill",
   dispatcher_member_id: "m1",
+  driver_id: "d1",
+  truck_id: "t1",
   booked_at: later(-48 * 60).toISOString(),
   delivered_at: later(-60).toISOString(),
   stops: [],

@@ -26,6 +26,8 @@ const loadOf = (o: Partial<SnapLoad> = {}): SnapLoad => ({
   status: "assigned",
   billing_status: "not_ready",
   dispatcher_member_id: "m1",
+  driver_id: "d1",
+  truck_id: "t1",
   booked_at: min(-30),
   delivered_at: null,
   stops: [stopOf()],

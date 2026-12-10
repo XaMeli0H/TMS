@@ -334,9 +334,10 @@ describe("enterRoom", () => {
   it("sets the active-room cookie and goes to the room's home", async () => {
     await expect(enterRoom(ROOM)).rejects.toMatchObject({ message: "NEXT_REDIRECT" });
     expect(setCookie).toHaveBeenCalledWith(ROOM);
-    // The room's home is the first built module with a page that this room has switched on
-    // (the settings page while there is none: the fixture room has only "loads" on).
-    const home = MODULES.find((m) => m.built && m.href !== null && room.enabled_modules.includes(m.key))?.href ?? "/settings/profile";
+    // The room's home is the home screen when a built module with a group on it is switched on (the fixture
+    // room has "loads" on), else the first built module with a page, else the settings page.
+    const on = MODULES.filter((m) => m.built && room.enabled_modules.includes(m.key));
+    const home = on.some((m) => ["loads", "accounting", "safety", "maintenance"].includes(m.key)) ? "/home" : (on.find((m) => m.href !== null)?.href ?? "/settings/profile");
     expect(redirect).toHaveBeenCalledWith(home);
   });
 

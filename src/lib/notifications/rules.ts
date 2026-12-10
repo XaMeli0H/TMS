@@ -48,6 +48,9 @@ export type SnapLoad = {
   status: LoadStatus;
   billing_status: BillingStatus;
   dispatcher_member_id: string | null;
+  /** The crew, for the home screen's "pickup without a driver or truck" (the notices do not read it). */
+  driver_id: string | null;
+  truck_id: string | null;
   /** See `bookedAt`. */
   booked_at: string;
   delivered_at: string | null;

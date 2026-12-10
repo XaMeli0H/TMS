@@ -3,13 +3,14 @@ import { canSeeFiles } from "@/lib/company-files/access";
 import { canSeeDocumentQueue } from "@/lib/documents/queue-access";
 import type { IconName } from "@/components/ui/icon";
 import { hasModuleAccess } from "@/lib/auth/module-access";
+import { hasAttention, HOME_HREF } from "@/lib/home/access";
 import type { SessionContext } from "@/lib/auth/session";
 import { importSectionsFor } from "@/lib/imports/sections";
 import { MODULES, type ModuleDef, type ModuleKey } from "@/lib/rights/modules";
 import { parseNavMode } from "./choices";
 
 export interface NavItem {
-  key: ModuleKey | "platform" | "platform-settings" | "settings" | "documents" | "planner" | "import" | "fleet" | "files";
+  key: ModuleKey | "home" | "platform" | "platform-settings" | "settings" | "documents" | "planner" | "import" | "fleet" | "files";
   label: string;
   href: string;
   icon: IconName;
@@ -42,12 +43,16 @@ const FLEET_ITEM: NavItem = { key: "fleet", label: "Fleet", href: "/fleet", icon
 /** Files (group 5): last in Back office, for whoever may view Safety or Accounting (canSeeFiles; its page asks the same). */
 const FILES_ITEM: NavItem = { key: "files", label: "Files", href: "/files", icon: "doc" };
 
+/** The home screen "What needs attention today" (colleague point 13): first in the menu, for whoever has a group on it (hasAttention; its page asks the same). */
+const HOME_ITEM: NavItem = { key: "home", label: "Home", href: HOME_HREF, icon: "home" };
+
 /** Phase 12: Import, in the Settings group after Settings, for a session that may import at least one section (edit on trucks, trailers, drivers, customers, places, or loads for the load history). */
 const IMPORT_ITEM: NavItem = { key: "import", label: "Import", href: "/import", icon: "upload" };
 
 /**
  * Only modules that are built, enabled in the active room and accessible to
- * the session; no placeholder items (spec 5.3). Under Loads, "Unconfirmed
+ * the session; no placeholder items (spec 5.3). First of all, "Home" for whoever
+ * has a group on the home screen (hasAttention). Under Loads, "Unconfirmed
  * uploads" for a session with accounting view or loads edit too (canSeeDocumentQueue; its page asks the same);
  * under Live map, "Planner" (Phase 9: the same dispatch module and right).
  * A "Platform" group for platform admins; "Settings" always, last, with
@@ -60,6 +65,7 @@ export function navFor(s: SessionContext, modules: readonly ModuleDef[] = MODULE
     room !== null && m.built && m.href !== null && room.enabled_modules.includes(m.key) && hasModuleAccess(s, m.key, "view");
 
   const groups: NavGroup[] = [];
+  if (room !== null && hasAttention((k) => modules.some((m) => m.key === k && m.built) && hasModuleAccess(s, k, "view"))) groups.push({ key: "home", label: "Today", items: [HOME_ITEM] });
   for (const g of MODULE_GROUPS) {
     const items = modules
       .filter((m) => m.group === g.key)

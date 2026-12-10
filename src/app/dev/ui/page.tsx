@@ -22,7 +22,7 @@ import { GridDemo } from "./grid-demo";
 
 const ICONS: IconName[] = [
   "box", "cal", "pin", "user", "truck", "trailer", "building", "flag", "dollar", "wallet", "shield", "wrench", "chart", "search", "doc",
-  "chevron-left", "chevron-right", "chevron-down", "x", "plus", "check", "sun", "moon", "more", "settings", "users", "logout",
+  "chevron-left", "chevron-right", "chevron-down", "x", "plus", "check", "sun", "moon", "more", "settings", "users", "logout", "home",
 ];
 
 function Block({ title, children }: { title: string; children: React.ReactNode }) {

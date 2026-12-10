@@ -84,8 +84,12 @@ async function readLoads(admin: Admin, org: string, now: Date, loadId: string | 
   return [...open, ...delivered];
 }
 
-/** One room as the rules see it. `loadId` narrows the loads (and what hangs off them) to one; `etas` lets the sweep ask Apple for road times. */
-export async function readRoomSnapshot(admin: Admin, org: string, now: Date, o: { loadId?: string | null; etas?: boolean } = {}): Promise<RoomSnapshot> {
+/**
+ * One room as the rules see it. `loadId` narrows the loads (and what hangs off them) to one; `etas` lets the sweep ask Apple for road times.
+ * `companyFiles: false` leaves out company_files, which only the service key reads: the home screen passes it with the
+ * signed-in person's own client, so row security decides what that person's snapshot holds (owner decision 714).
+ */
+export async function readRoomSnapshot(admin: Admin, org: string, now: Date, o: { loadId?: string | null; etas?: boolean; companyFiles?: boolean } = {}): Promise<RoomSnapshot> {
   const loadId = o.loadId ?? null;
   const room = must(await admin.from("organizations").select("timezone").eq("id", org).single<{ timezone: string }>());
   const tz = room.timezone;
@@ -95,7 +99,8 @@ export async function readRoomSnapshot(admin: Admin, org: string, now: Date, o: 
   const loads = await readLoads(admin, org, now, loadId);
   const ids = loads.map((l) => l.id);
 
-  const stops = await readIn<StopRow>(ids, (part, from, to) =>
+  // Independent reads go out together: the home screen waits for this snapshot on every open.
+  const stopsRead = readIn<StopRow>(ids, (part, from, to) =>
     admin
       .from("load_stops")
       .select("id, load_id, sequence, stop_type, appointment_start, appointment_end, arrived_at, fcfs, place:places!load_stops_place_fk(city, state, lat, lng, timezone)")
@@ -105,20 +110,21 @@ export async function readRoomSnapshot(admin: Admin, org: string, now: Date, o: 
       .order("sequence")
       .range(from, to),
   );
-  const docs = await readIn<DocRow>(ids, (part, from, to) =>
+  const docsRead = readIn<DocRow>(ids, (part, from, to) =>
     admin.from("load_documents").select("id, load_id, kind, review_status, archived_at, expires_on").eq("organization_id", org).is("archived_at", null).in("load_id", part).order("id").range(from, to),
   );
-  const events = await readIn<{ load_id: string; field: string; to_status: string; occurred_at: string; id: string }>(ids, (part, from, to) =>
+  const eventsRead = readIn<{ load_id: string; field: string; to_status: string; occurred_at: string; id: string }>(ids, (part, from, to) =>
     admin.from("load_status_events").select("id, load_id, field, to_status, occurred_at").eq("organization_id", org).eq("field", "status").eq("to_status", "booked").in("load_id", part).order("id").range(from, to),
   );
   const truckIds = [...new Set(loads.map((l) => l.truck_id).filter((x): x is string => x !== null))];
-  const positions = await readIn<{ id: string; truck_id: string; lat: number; lng: number; located_at: string }>(truckIds, (part, from, to) =>
+  const positionsRead = readIn<{ id: string; truck_id: string; lat: number; lng: number; located_at: string }>(truckIds, (part, from, to) =>
     admin.from("truck_positions").select("id, truck_id, lat, lng, located_at").eq("organization_id", org).in("truck_id", part).order("id").range(from, to),
   );
-  const charges = await readAll<{ id: string; load_id: string; created_at: string }>((from, to) => {
+  const chargesRead = readAll<{ id: string; load_id: string; created_at: string }>((from, to) => {
     const q = admin.from("load_pending_charges").select("id, load_id, created_at").eq("organization_id", org).eq("status", "pending");
     return (loadId === null ? q : q.eq("load_id", loadId)).order("id").range(from, to);
   });
+  const [stops, docs, events, positions, charges] = await Promise.all([stopsRead, docsRead, eventsRead, positionsRead, chargesRead]);
 
   const group = <T extends { load_id: string }>(rows: readonly T[]) => {
     const m = new Map<string, T[]>();
@@ -161,6 +167,8 @@ export async function readRoomSnapshot(admin: Admin, org: string, now: Date, o: 
       status: l.status,
       billing_status: l.billing_status,
       dispatcher_member_id: l.dispatcher_member_id,
+      driver_id: l.driver_id,
+      truck_id: l.truck_id,
       booked_at: bookedAt(l, eventsBy.get(l.id) ?? []),
       delivered_at: l.delivered_at,
       stops: snapStops,
@@ -190,7 +198,7 @@ export async function readRoomSnapshot(admin: Admin, org: string, now: Date, o: 
     if (current) drivers.push({ id: driverId, load_id: current.l.id, next_available_at: current.at, open_loads: own.length });
   }
 
-  const expiring = loadId === null ? await readExpiring(admin, org, horizon, docs, loads) : permitsOnly(docs, loads, horizon);
+  const expiring = loadId === null ? await readExpiring(admin, org, horizon, docs, loads, o.companyFiles !== false) : permitsOnly(docs, loads, horizon);
   return { tz, loads: snapLoads, charges, drivers, expiring };
 }
 
@@ -201,8 +209,10 @@ function permitsOnly(docs: readonly DocRow[], loads: readonly LoadRow[], horizon
     .map((d) => ({ type: "permit", id: d.id, label: DOCUMENT_KIND_LABELS.permit, expires_on: d.expires_on!, module: "safety", href: `/loads?id=${d.load_id}`, load_id: d.load_id }));
 }
 
-async function readExpiring(admin: Admin, org: string, horizon: string, docs: readonly DocRow[], loads: readonly LoadRow[]): Promise<SnapExpiry[]> {
-  const files = await readAll<{ id: string; folder_key: CompanyFolderKey; expires_on: string }>((from, to) =>
+async function readExpiring(admin: Admin, org: string, horizon: string, docs: readonly DocRow[], loads: readonly LoadRow[], withCompanyFiles: boolean): Promise<SnapExpiry[]> {
+  const files = !withCompanyFiles
+    ? []
+    : await readAll<{ id: string; folder_key: CompanyFolderKey; expires_on: string }>((from, to) =>
     admin.from("company_files").select("id, folder_key, expires_on").eq("organization_id", org).is("archived_at", null).not("expires_on", "is", null).lte("expires_on", horizon).order("id").range(from, to),
   );
   const items = await readAll<{ id: string; kind: string; owner_type: ComplianceOwnerType; driver_id: string | null; truck_id: string | null; trailer_id: string | null; expires_on: string }>((from, to) =>

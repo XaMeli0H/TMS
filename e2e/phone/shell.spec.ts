@@ -91,6 +91,7 @@ test("phone: no main page scrolls sideways", async ({ page }) => {
   test.slow();
   await signIn(page, "owner");
   const routes = [
+    "/home",
     "/loads",
     "/loads/documents",
     "/live",

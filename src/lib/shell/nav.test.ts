@@ -67,13 +67,13 @@ describe("navFor", () => {
     // trucks: built and enabled but not granted; dispatch: granted but not built;
     // customers: built but not enabled in the room; drivers and loads: shown.
     const s = session({ member: member({ loads: "view", dispatch: "edit", drivers: "view" }) });
-    expect(keys(navFor(s, CATALOGUE))).toEqual(["loads", "drivers", "settings"]);
+    expect(keys(navFor(s, CATALOGUE))).toEqual(["home", "loads", "drivers", "settings"]);
   });
 
   it("does not show a module the room has not enabled, even to a platform admin or an owner", () => {
     expect(keys(navFor(session({ isPlatformAdmin: true }), CATALOGUE))).not.toContain("customers");
     // An owner may edit drivers and trucks, so Import follows Settings (Phase 12); loads edit gives Unconfirmed uploads (decision 14).
-    expect(keys(navFor(session({ member: member({}, { is_owner: true }) }), CATALOGUE))).toEqual(["loads", "documents", "fleet", "drivers", "trucks", "settings", "import"]);
+    expect(keys(navFor(session({ member: member({}, { is_owner: true }) }), CATALOGUE))).toEqual(["home", "loads", "documents", "fleet", "drivers", "trucks", "settings", "import"]);
   });
 
   it("puts Import after Settings for edit on at least one importable section, and only then (Phase 12)", () => {
@@ -97,12 +97,22 @@ describe("navFor", () => {
 
   it("keeps catalogue order inside named groups and drops empty groups", () => {
     const groups = navFor(session(), CATALOGUE);
-    expect(groups.map((g) => g.label)).toEqual(["Operations", "Fleet", "Settings"]);
-    expect(groups[1].items.map((i) => [i.label, i.href, i.icon])).toEqual([
+    expect(groups.map((g) => g.label)).toEqual(["Today", "Operations", "Fleet", "Settings"]);
+    expect(groups[2].items.map((i) => [i.label, i.href, i.icon])).toEqual([
       ["Fleet", "/fleet", "users"],
       ["Drivers", "/drivers", "user"],
       ["Trucks", "/trucks", "truck"],
     ]);
+  });
+
+  it("puts Home first for whoever has a group on the home screen, and only them (colleague point 13)", () => {
+    const groups = navFor(session(), CATALOGUE);
+    expect(groups[0]).toEqual({ key: "home", label: "Today", items: [{ key: "home", label: "Home", href: "/home", icon: "home" }] });
+    expect(activeNavKey(groups, "/home")).toBe("home");
+    // Drivers and trucks have no group there; neither has Loads while it is not built, or with no room.
+    expect(keys(navFor(session({ member: member({ drivers: "view", trucks: "view" }) }), CATALOGUE))).not.toContain("home");
+    expect(keys(navFor(session(), CATALOGUE.map((m) => (m.key === "loads" ? { ...m, built: false } : m))))).not.toContain("home");
+    expect(keys(navFor(session({ isPlatformAdmin: true, organization: null, member: null, memberships: [] }), CATALOGUE))).not.toContain("home");
   });
 
   it("puts Fleet first in the Fleet group for whoever sees trucks, and only them", () => {
@@ -123,7 +133,7 @@ describe("navFor", () => {
   it("puts Planner right under Live map, for exactly the people who see Live map (Phase 9)", () => {
     const built = CATALOGUE.map((m) => (m.key === "dispatch" ? { ...m, built: true } : m));
     const groups = navFor(session(), built);
-    expect(groups[0].items.map((i) => [i.key, i.label, i.href, i.icon])).toEqual([
+    expect(groups[1].items.map((i) => [i.key, i.label, i.href, i.icon])).toEqual([
       ["loads", "Loads", "/loads", "box"],
       ["dispatch", "Live map", "/live", "pin"],
       ["planner", "Planner", "/planner", "cal"],
@@ -202,7 +212,7 @@ describe("Unconfirmed uploads (Phase 4, task 6)", () => {
 
   it("sits right under Loads for loads and accounting viewers", () => {
     const groups = navFor(withRoom(["loads", "drivers", "accounting"], { loads: "view", accounting: "view", drivers: "view" }), CATALOGUE);
-    expect(groups[0].items.map((i) => [i.key, i.label, i.href])).toEqual([
+    expect(groups[1].items.map((i) => [i.key, i.label, i.href])).toEqual([
       ["loads", "Loads", "/loads"],
       ["documents", "Unconfirmed uploads", "/loads/documents"],
     ]);

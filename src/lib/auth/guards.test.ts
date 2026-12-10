@@ -75,17 +75,23 @@ describe("deniedPath", () => {
   const withLoadsBuilt = MODULES.map((m) => ({ ...m, built: m.key === "loads" }));
 
   it("a view-only user refused edit on their home module goes to the profile, not back to it", () => {
-    expect(homePath(s(), withLoadsBuilt)).toBe("/loads");
-    expect(deniedPath(s(), "loads", withLoadsBuilt)).toBe("/settings/profile");
+    // Trucks has no group on the home screen, so this person starts on Trucks itself.
+    const trucksRoom: Organization = { ...room, enabled_modules: ["trucks"] };
+    const trucksOnly = s({ organization: trucksRoom, member: { ...me, module_access: { trucks: "view" } } });
+    const withTrucksBuilt = MODULES.map((m) => ({ ...m, built: m.key === "trucks" }));
+    expect(homePath(trucksOnly, withTrucksBuilt)).toBe("/trucks");
+    expect(deniedPath(trucksOnly, "trucks", withTrucksBuilt)).toBe("/settings/profile");
   });
 
-  it("refused another module: home", () => {
-    expect(deniedPath(s(), "trucks", withLoadsBuilt)).toBe("/loads");
+  it("refused a module, their own or another: the home screen for whoever has a group on it", () => {
+    expect(homePath(s(), withLoadsBuilt)).toBe("/home");
+    expect(deniedPath(s(), "loads", withLoadsBuilt)).toBe("/home");
+    expect(deniedPath(s(), "trucks", withLoadsBuilt)).toBe("/home");
   });
 
-  it("a platform admin refused a switched-off module goes to the room's first switched-on module", () => {
+  it("a platform admin refused a switched-off module goes where the room starts: the home screen with Loads on", () => {
     const pa = s({ isPlatformAdmin: true, member: null, memberships: [] });
-    expect(deniedPath(pa, "trucks", withLoadsBuilt)).toBe("/loads");
+    expect(deniedPath(pa, "trucks", withLoadsBuilt)).toBe("/home");
   });
 
   it("no room: /no-room", () => {

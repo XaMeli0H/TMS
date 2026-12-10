@@ -547,7 +547,14 @@ function dndAnnouncements(page: Page): Promise<string> {
  * announces every pick-up, move and drop, so a changed announcement means the key was handled.
  */
 export async function pressInDrag(page: Page, key: string): Promise<void> {
+  // Right after a pick-up the region moves on by itself from "Picked up X." to "X is in its own place.":
+  // that change is not an answer to the next key, so it is waited out first (briefly; it may never come).
+  await expect.poll(() => dndAnnouncements(page), { timeout: 2_000 }).not.toMatch(/Picked up [^|]*\.$/).catch(() => {});
   const before = await dndAnnouncements(page);
-  await page.keyboard.press(key);
-  await expect.poll(() => dndAnnouncements(page)).not.toBe(before);
+  // The drag starts listening for keys a moment after the pick-up. A key pressed in that gap is lost
+  // (nothing is announced), so an unheard key is pressed again; a heard one is never repeated.
+  await expect(async () => {
+    await page.keyboard.press(key);
+    await expect.poll(() => dndAnnouncements(page), { timeout: 2_000 }).not.toBe(before);
+  }).toPass({ timeout: 15_000 });
 }

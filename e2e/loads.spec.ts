@@ -316,6 +316,8 @@ test.describe("the dispatcher (edit on loads)", () => {
     const health = watchPage(page);
     await signIn(page, "dispatch");
     await expect(page).toHaveURL(HOMES.dispatch);
+    // People land on Home since colleague point 13; Loads is one click away in the menu.
+    await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Loads", exact: true }).click();
     await expect(page.getByRole("heading", { level: 1, name: "Loads" })).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Loads", exact: true })).toBeVisible();
     await expect(rows(page).first()).toBeVisible();
@@ -859,6 +861,8 @@ test("accounting (loads view only) sees loads and cards but no New load, Edit, U
   const health = watchPage(page);
   await signIn(page, "accounting");
   await expect(page).toHaveURL(HOMES.accounting);
+  // People land on Home since colleague point 13; Loads is one click away in the menu.
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Loads", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Loads" })).toBeVisible();
   await expect(rows(page).first()).toBeVisible();
   await expect(page.getByRole("link", { name: "New load", includeHidden: true })).toHaveCount(0);

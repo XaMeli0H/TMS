@@ -44,24 +44,26 @@ import {
 // purpose, and someone confirms the new landing. Confirmed for Phase 3 (the
 // live map, module "dispatch", built after Loads in catalogue order): no
 // seeded account's landing changes; only a member with dispatch and without
-// loads lands on /live.
+// loads lands on /live. Confirmed for the home screen (colleague point 13):
+// whoever has a group on it (Loads, Accounting, Safety or Maintenance) lands
+// on /home, and their menu starts with the "Today" group.
 test("landing pages of the seeded accounts and accounting's menu are the ones decided for this phase", () => {
   expect(HOMES).toEqual({
-    owner: "/loads",
-    dispatch: "/loads",
-    accounting: "/loads",
-    billing: "/loads",
+    owner: "/home",
+    dispatch: "/home",
+    accounting: "/home",
+    billing: "/home",
     nomodules: "/settings/profile",
     platform: "/platform/rooms",
-    otherOwner: "/loads",
+    otherOwner: "/home",
   });
   // Phase 5: Accounting is built; both see it under Back office (accounting@ has view on it since Phase 5).
-  expect(menuFor(standingOf("accounting"))).toEqual(["Operations", "Company", "Back office", "Settings"]);
-  expect(menuFor(standingOf("billing"))).toEqual(["Operations", "Back office", "Settings"]);
+  expect(menuFor(standingOf("accounting"))).toEqual(["Today", "Operations", "Company", "Back office", "Settings"]);
+  expect(menuFor(standingOf("billing"))).toEqual(["Today", "Operations", "Back office", "Settings"]);
   // The View-on-Loads invitee of the invite path below.
-  expect(homeFor(memberStanding({ loads: "view" }))).toBe("/loads");
+  expect(homeFor(memberStanding({ loads: "view" }))).toBe("/home");
   expect(homeFor(memberStanding({ dispatch: "view" }))).toBe("/live");
-  expect(homeFor(memberStanding({ dispatch: "view", loads: "view" }))).toBe("/loads");
+  expect(homeFor(memberStanding({ dispatch: "view", loads: "view" }))).toBe("/home");
 });
 
 test.describe("an ordinary employee (the dispatcher)", () => {
@@ -71,7 +73,7 @@ test.describe("an ordinary employee (the dispatcher)", () => {
     await expect(page).toHaveURL(HOMES.dispatch);
     expect(HOMES.dispatch).not.toBe(PROFILE);
     // His home module's own heading (pinned with the landing literals below), not just any page.
-    await expect(page.getByRole("heading", { level: 1, name: "Loads" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Home" })).toBeVisible();
     // The menu lists only built modules he may view: his fleet and company modules and Settings, never Platform.
     const groups = await sidebarGroups(page);
     expect(groups).toEqual(menuFor(standingOf("dispatch")));
@@ -177,7 +179,7 @@ test.describe("accessibility and robustness smoke", () => {
     await expect(page.getByRole("button", { name: "Sign in" })).toBeFocused();
     await page.keyboard.press("Enter");
     await page.waitForURL(HOMES.dispatch);
-    await expect(page.getByRole("heading", { level: 1, name: "Loads" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Home" })).toBeVisible();
     health.expectClean();
   });
 
@@ -518,9 +520,10 @@ test.describe("platform admin", () => {
     await panel.getByRole("button", { name: "Save" }).click();
     await expect(panel.getByRole("status")).toHaveText("Saved");
 
-    // The room's first switched-on module is now the live map (pinned here as a literal, and by the app's own rule).
+    // Loads is off, yet Accounting, Safety and Maintenance still have groups on the home screen, so that is
+    // where the room starts (pinned here as a literal, and by the app's own rule).
     const standing = { platformAdmin: true, enabledModules: DEFAULT_ENABLED_MODULES.filter((k) => k !== "loads"), member: null };
-    expect(homeFor(standing)).toBe("/live");
+    expect(homeFor(standing)).toBe("/home");
     await panel.getByRole("button", { name: "Enter room" }).click();
     await page.waitForURL(homeFor(standing));
     await expect(page.locator('summary[aria-label^="Account: "]')).toHaveAttribute("aria-label", `Account: ${USERS.platform.name} · ${room}`);
@@ -528,8 +531,8 @@ test.describe("platform admin", () => {
     await expect(nav.getByRole("link", { name: "Live map" })).toBeVisible();
     await expect(nav.locator('a[href^="/loads"]')).toHaveCount(0);
     expect(await sidebarGroups(page)).toEqual(menuFor(standing));
-    await expectRefused(page, "/loads", { redirectTo: "/live" });
-    await expectRefused(page, "/loads?new=1", { redirectTo: "/live" });
+    await expectRefused(page, "/loads", { redirectTo: "/home" });
+    await expectRefused(page, "/loads?new=1", { redirectTo: "/home" });
   });
 
   test("Reset access on a member of two rooms: the old password stops working; the new link sets a new one", async ({ page, browser }) => {

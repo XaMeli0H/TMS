@@ -85,9 +85,20 @@ describe("homePath (Review Focus 1)", () => {
     expect(homePath(s, built(["loads", "trucks"]))).toBe("/trucks");
   });
 
-  it("a platform admin inside a room he is not a member of lands on the first built module", () => {
+  it("a platform admin inside a room he is not a member of lands on the home screen when the room has a module with a group on it", () => {
     const s = sessionWith({ memberships: [], isPlatformAdmin: true, organization: org("b"), member: null });
-    expect(homePath(s, built(["loads"]))).toBe("/loads");
+    expect(homePath(s, built(["loads"]))).toBe("/home");
+    expect(homePath(s, built(["trucks"]))).toBe("/trucks");
+  });
+
+  it("colleague point 13: whoever has a group on the home screen starts there", () => {
+    const at = (enabled: ModuleKey[], access: ModuleAccess) => homePath(sessionWith({ memberships: [{ organization: org("a", enabled), member: member("a", access) }], isPlatformAdmin: false }));
+    for (const m of ["loads", "accounting", "safety", "maintenance"] as const) expect(at([m, "trucks"], { [m]: "view", trucks: "view" })).toBe("/home");
+    // Dispatch, drivers and trucks have no group of their own: the first module, as before.
+    expect(at(["dispatch", "drivers", "trucks"], { dispatch: "view", drivers: "view", trucks: "view" })).toBe("/live");
+    // A module the room has switched off, or one not granted, gives no home screen.
+    expect(at(["trucks"], { loads: "view", trucks: "view" })).toBe("/trucks");
+    expect(at(["loads", "trucks"], { trucks: "view" })).toBe("/trucks");
   });
 });
 
