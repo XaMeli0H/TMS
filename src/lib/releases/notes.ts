@@ -20,6 +20,17 @@ export interface Release {
 /** Newest first. Edit on each release; src/lib/releases/notes.test.ts checks the list. */
 export const RELEASES: readonly Release[] = [
   {
+    id: "2026-12-10.2",
+    date: "2026-12-10",
+    title: "Version 3.4.0",
+    items: [
+      "Home is the new first page after sign-in: what needs attention today, in groups with counts.",
+      "Each group lists its top items and opens the load, invoice or repair in one click.",
+      "You see only the groups for the sections you can open.",
+      "Camera photos on the truck card load again.",
+    ],
+  },
+  {
     id: "2026-12-10.1",
     date: "2026-12-10",
     title: "Version 3.3.1",
