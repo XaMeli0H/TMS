@@ -51,6 +51,7 @@ const DRIVER_ROUTES: Record<string, string> = {
 /** API routes for signed-in users: each starts with a guard (rule 1) instead of the cron secret. */
 const SESSION_API_ROUTES: Record<string, string> = {
   "src/app/api/maps/token/route.ts": "the MapKit JS token for the live map: requireModule for dispatch first, as the page",
+  "src/app/api/platform/speed/route.ts": "the speed check in Platform settings: requirePlatform first, as the platform pages",
 };
 
 /** True when the file's only export is `export const POST = <handler>;`. */

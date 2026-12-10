@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { AnthropicKeyForm } from "@/components/platform/anthropic-key-form";
+import { SpeedCheck } from "@/components/platform/speed-check";
 import { TopBar } from "@/components/shell/top-bar";
 import { requirePlatform } from "@/lib/auth/guards";
 import { rateConUsage } from "@/lib/platform/rate-con-usage";
@@ -11,7 +12,7 @@ const TH = "border-b border-line px-2 py-1.5 text-left text-label font-normal up
 const TD = "border-b border-line2 px-2 py-1.5 align-top";
 const n = (v: number) => v.toLocaleString("en-US");
 
-/** Platform settings: the Anthropic key every room's rate confirmation reads use, and how much they read. */
+/** Platform settings: the Anthropic key every room's rate confirmation reads use, how much they read, and the speed check. */
 export default async function PlatformSettingsPage() {
   await requirePlatform({ page: true });
   const [isSet, usage] = await Promise.all([anthropicKeyConfigured(), rateConUsage(30)]);
@@ -48,6 +49,7 @@ export default async function PlatformSettingsPage() {
               </table>
             )}
           </section>
+          <SpeedCheck />
         </div>
       </div>
     </>
