@@ -39,7 +39,7 @@ export function TabBar({ groups }: { groups: NavGroup[] }) {
               on ? "font-semibold text-text" : "text-muted active:text-text",
             )}
           >
-            <span className={cx("inline-flex h-7 w-12 items-center justify-center rounded-pill has-[[data-pending]]:bg-hover", on && "bg-hover")}>
+            <span className={cx("inline-flex h-7 w-12 items-center justify-center rounded-pill transition-colors duration-100 has-[[data-pending]]:bg-hover", on && "bg-hover")}>
               <NavIcon name={t.icon} className="size-[18px]" />
             </span>
             <span className="max-w-full truncate">{t.label}</span>

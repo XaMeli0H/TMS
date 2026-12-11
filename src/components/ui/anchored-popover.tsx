@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { cx } from "./cx";
+import { FADE_IN } from "./motion";
 
 type Rect = { top: number; bottom: number; left: number };
 type Size = { width: number; height: number };
@@ -98,7 +99,7 @@ export function AnchoredPopover(p: {
       aria-label={p.label}
       style={pos ? { top: pos.top, left: pos.left } : { visibility: "hidden" }}
       // A table cell's nowrap and alignment reach the popup through the DOM: a message wraps, text starts left.
-      className={cx("fixed z-50 m-0 whitespace-normal text-left", p.className)}
+      className={cx("fixed z-50 m-0 whitespace-normal text-left", FADE_IN, p.className)}
     >
       {p.children}
     </div>

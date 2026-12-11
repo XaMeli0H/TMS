@@ -5,6 +5,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { cx } from "@/components/ui/cx";
 import { Icon } from "@/components/ui/icon";
+import { PANEL_IN } from "@/components/ui/motion";
 import { safeNextPath } from "@/lib/auth/safe-next";
 import { errorMessage } from "@/lib/errors/messages";
 import { withParams } from "@/lib/shell/params";
@@ -75,6 +76,7 @@ export function DetailPanel({
       data-detail-sheet={sheet ? "" : undefined}
       className={cx(
         "flex w-[320px] min-h-0 flex-none flex-col gap-[13px] overflow-y-auto border-l border-line px-4 py-3.5 max-md:absolute max-md:w-auto max-md:overscroll-contain max-md:border-l-0 max-md:bg-bg max-md:pt-0 max-md:pb-4",
+        PANEL_IN,
         sheet ? "max-md:inset-x-0 max-md:bottom-0 max-md:z-30 max-md:h-[45%] max-md:rounded-t-[14px] max-md:border-t max-md:shadow-pop" : "max-md:inset-0 max-md:z-20",
       )}
     >

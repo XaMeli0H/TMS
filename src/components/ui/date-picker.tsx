@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { useDisplayZone } from "@/components/shell/room-scope";
 import { todayIn } from "@/lib/format/datetime";
 import { cx } from "./cx";
+import { FADE_IN } from "./motion";
 import { Dialog } from "./dialog";
 import { Icon } from "./icon";
 import { useIsPhone } from "./phone-sheet";
@@ -122,7 +123,7 @@ function Popover({ anchor, onClose, children }: { anchor: HTMLElement | null; on
       role="dialog"
       aria-label="Choose a date"
       style={pos ? { top: pos.top, left: pos.left } : { visibility: "hidden" }}
-      className="fixed z-50 m-0 w-72 rounded-control border border-line bg-raised p-2 text-text shadow-pop"
+      className={cx("fixed z-50 m-0 w-72 rounded-control border border-line bg-raised p-2 text-text shadow-pop", FADE_IN)}
     >
       {children}
     </div>

@@ -122,7 +122,18 @@
 /* The bar of a page on its way (shell/nav-icon.tsx): quick at first, then slower, never full. */
 @keyframes nav-progress { from { transform: scaleX(0); } 10% { transform: scaleX(.35); } 30% { transform: scaleX(.6); } 60% { transform: scaleX(.8); } to { transform: scaleX(.92); } }
 
-/* ── Phone (docs/mobile.md) ──────────────────────────────────────────────
+/* Motion (src/components/ui/motion.ts): short enter animations, used only behind motion-safe, so the system's
+   "reduce motion" turns every one of them off. A frame names only where it starts; it ends at the element's own style. */
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes pop-in { from { opacity: 0; transform: translateY(6px) scale(.985); } }
+@keyframes panel-in { from { opacity: 0; transform: translateX(12px); } }
+@media (prefers-reduced-motion: no-preference) {
+  dialog[open]:modal::backdrop { animation: fade-in 160ms ease-out; }
+  /* The window itself rises in on a computer; the phone sheet keeps its own slide (dialog.tsx). */
+  @media (min-width: 48rem) { dialog[open]:modal { animation: pop-in 160ms ease-out; } }
+}
+
+/* ── Phone (docs/mobile.md)──────────────────────────────────────────────
    "Phone" is narrower than 48rem (768px, Tailwind's md); everything here is inside that range,
    so the desktop layout is untouched. Un-layered on purpose: these rules beat the grid's utility
    classes (Tailwind's utilities live in a cascade layer). */

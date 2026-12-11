@@ -4,6 +4,7 @@ import Link from "next/link";
 import { unstable_rethrow, usePathname } from "next/navigation";
 import { useEffect, useOptimistic, useState, useTransition } from "react";
 import { cx } from "@/components/ui/cx";
+import { COLOR_EASE } from "@/components/ui/motion";
 import { Icon } from "@/components/ui/icon";
 import { errorCode } from "@/lib/actions/action-error";
 import { setNavMode } from "@/lib/actions/shell";
@@ -87,6 +88,8 @@ export function Sidebar({
         // Phone: no sidebar; the tab bar and the Menu page take its place (docs/mobile.md).
         "group/nav flex flex-col gap-px overflow-hidden border-r border-line bg-panel px-2 py-3 max-md:hidden",
         rail ? "w-[56px]" : "w-[192px]",
+        // The menu folds and unfolds, the page beside it follows.
+        "motion-safe:transition-[width] motion-safe:duration-200 motion-safe:ease-out",
       )}
     >
       <div className="flex items-center justify-between pb-2 pl-2.5 group-data-[nav=rail]/nav:justify-center group-data-[nav=rail]/nav:pl-0">
@@ -125,6 +128,7 @@ export function Sidebar({
                   aria-label={rail ? item.label : undefined}
                   className={cx(
                     "flex items-center gap-2.5 whitespace-nowrap rounded-control px-2.5 py-1.5 hover:bg-hover hover:text-text",
+                    COLOR_EASE,
                     "group-data-[nav=rail]/nav:justify-center group-data-[nav=rail]/nav:px-0 group-data-[nav=rail]/nav:py-[9px]",
                     // Clicked, its page on the way (NavIcon): the current item's background, also for a tap and the keyboard.
                     "has-[[data-pending]]:bg-hover",

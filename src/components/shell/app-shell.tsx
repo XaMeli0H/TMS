@@ -4,6 +4,7 @@ import type { SessionContext } from "@/lib/auth/session";
 import { navWithCounts } from "@/lib/shell/nav-counts";
 import { createClient } from "@/lib/supabase/server";
 import type { RoomChoice } from "./room-switcher";
+import { PageMotion } from "./page-motion";
 import { Sidebar } from "./sidebar";
 import { TabBar } from "./tab-bar";
 
@@ -60,6 +61,7 @@ export async function AppShell({ session, navMode, navCookie, children }: { sess
         {children}
       </main>
       <TabBar groups={groups} />
+      <PageMotion />
     </div>
   );
 }

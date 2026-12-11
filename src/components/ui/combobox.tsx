@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Fragment, useCallback, useEffect, useId, useInsertionEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { filterOptions, normalizePickerQuery, PICKER_LIMIT, PICKER_MIN_CHARS } from "@/lib/loads/pickers";
 import { cx } from "./cx";
+import { FADE_IN } from "./motion";
 import { Field } from "./field";
 import { Icon } from "./icon";
 import { FIELD_CLASS } from "./input";
@@ -587,7 +588,7 @@ function ComboControl(
         data-testid="combobox-popup"
         hidden={!open}
         style={place}
-        className="fixed z-50 overflow-auto rounded-control border border-line bg-raised py-1 text-text shadow-pop"
+        className={cx("fixed z-50 overflow-auto rounded-control border border-line bg-raised py-1 text-text shadow-pop", FADE_IN)}
         // Pressing inside the popup (an option, its scrollbar) must not blur the field before the click lands.
         onMouseDown={(e) => e.preventDefault()}
       >

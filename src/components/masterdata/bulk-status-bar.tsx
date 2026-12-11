@@ -6,6 +6,7 @@ import { useGridSelection } from "@/components/grid/grid-selection";
 import { StatusLabel } from "@/components/masterdata/status-label";
 import { useRoomId } from "@/components/shell/room-scope";
 import { Button } from "@/components/ui/button";
+import { FADE_IN } from "@/components/ui/motion";
 import { setStatusMany } from "@/lib/actions/record-status";
 import { errorMessage } from "@/lib/errors/messages";
 import type { StatusOption } from "@/lib/masterdata/list";
@@ -69,7 +70,7 @@ export function BulkStatusBar({ entity, options }: { entity: "trucks" | "trailer
         </Button>
       ) : null}
       {open && ids.length > 0 ? (
-        <ul role="menu" className="absolute left-0 top-full z-20 mt-1 min-w-40 rounded-md border border-line bg-raised py-1 shadow-lg">
+        <ul role="menu" className={`absolute left-0 top-full z-20 mt-1 min-w-40 rounded-md border border-line bg-raised py-1 shadow-lg ${FADE_IN}`}>
           {options.map((o) => (
             <li key={o.value} role="none">
               <button type="button" role="menuitem" onClick={() => choose(o.value)} className="flex w-full items-center px-3 py-1.5 text-left hover:bg-hover">

@@ -6,6 +6,7 @@ import { createContext, useContext, useEffect, useId, useRef, useState, type Com
 import { safeNextPath } from "@/lib/auth/safe-next";
 import { buttonClass } from "./button";
 import { cx } from "./cx";
+import { FADE_IN, POP_IN } from "./motion";
 import { ancestorsOf, focusFallback, focusIsLost } from "./focus-return";
 import { Icon } from "./icon";
 
@@ -335,8 +336,8 @@ export function Dialog({
       {/* The question's containing block is the dialog itself: a modal <dialog> is position: fixed in the
           top layer (an open non-modal one is position: absolute), so no layout class is added to it (fix round 1). */}
       {asking ? (
-        <div className="absolute inset-0 flex items-center justify-center bg-raised/80 p-4 max-md:z-20 max-md:items-end max-md:pb-[max(16px,env(safe-area-inset-bottom))]">
-          <div role="alertdialog" aria-modal="true" aria-labelledby={questionId} className="w-full max-w-sm rounded-panel border border-line bg-raised p-4 shadow-pop max-md:max-w-none">
+        <div className={cx("absolute inset-0 flex items-center justify-center bg-raised/80 p-4 max-md:z-20 max-md:items-end max-md:pb-[max(16px,env(safe-area-inset-bottom))]", FADE_IN)}>
+          <div role="alertdialog" aria-modal="true" aria-labelledby={questionId} className={cx("w-full max-w-sm rounded-panel border border-line bg-raised p-4 shadow-pop max-md:max-w-none", POP_IN)}>
             <p id={questionId} className="m-0 font-semibold">
               {question}
             </p>
