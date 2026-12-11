@@ -20,6 +20,16 @@ export interface Release {
 /** Newest first. Edit on each release; src/lib/releases/notes.test.ts checks the list. */
 export const RELEASES: readonly Release[] = [
   {
+    id: "2026-12-11.1",
+    date: "2026-12-11",
+    title: "Version 3.4.1",
+    items: [
+      "Pages, record cards, windows and menus now open with a short, smooth motion.",
+      "The side menu folds and unfolds smoothly.",
+      "If your device is set to reduce motion, nothing moves.",
+    ],
+  },
+  {
     id: "2026-12-10.2",
     date: "2026-12-10",
     title: "Version 3.4.0",
