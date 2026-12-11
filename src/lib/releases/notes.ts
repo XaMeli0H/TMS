@@ -20,6 +20,15 @@ export interface Release {
 /** Newest first. Edit on each release; src/lib/releases/notes.test.ts checks the list. */
 export const RELEASES: readonly Release[] = [
   {
+    id: "2026-12-11.2",
+    date: "2026-12-11",
+    title: "Version 3.4.2",
+    items: [
+      "Request new photo now picks the photo up by its own request, so it is no longer missed.",
+      "If Samsara has no photo to give, the truck card says why and the button is free right away.",
+    ],
+  },
+  {
     id: "2026-12-11.1",
     date: "2026-12-11",
     title: "Version 3.4.1",
