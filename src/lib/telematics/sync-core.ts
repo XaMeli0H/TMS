@@ -25,6 +25,7 @@ import { createDriver } from "./driver";
 import { fillRecentActualMiles } from "./odometer";
 import { errorCodeOf, TelematicsError } from "./errors";
 import { matchTrucks } from "./match";
+import { readRetrievedStills, type OpenRetrieval } from "./photo-retrieval";
 import { matchTrailers, type TrailerMatch } from "./trailer-match";
 import { getRoomSecret, TOKEN_SECRET } from "./secret-store";
 import { clockRows, positionRows, rotateRooms, syncErrorText, stillRows, trailerPositionRows, vitalRows, type ClockRejects, type PositionRejects, type StillRejects, type TrailerPositionRejects, type VitalRejects } from "./sync-plan";
@@ -225,23 +226,50 @@ function finishedCode(outcome: "done" | "stale" | "failed", code: TelematicsErro
  * trailer points → write → camera stills → write → finish. The vitals, trailer and still steps are best effort: whatever fails in them is reported as
  * a code in `vitalsSkipped` / `trailersSkipped` / `stillsSkipped` and never fails the run. Never throws; whatever fails after the claim, the claim is released by finish.
  */
-/** The open photo requests of the matched trucks, by vehicle id: the time each was asked. Undefined when none. */
-async function openPhotoRequests(admin: SupabaseClient, org: string, matched: readonly { truckId: string; externalId: string }[]): Promise<Record<string, string> | undefined> {
+/**
+ * The open photo requests of the matched trucks: by vehicle id, the time each was asked (`since`), and
+ * the ones that carry the provider's request id (`byId`). Undefined when none.
+ */
+async function openPhotoRequests(
+  admin: SupabaseClient,
+  org: string,
+  matched: readonly { truckId: string; externalId: string }[],
+): Promise<{ since: Record<string, string>; byId: OpenRetrieval[] } | undefined> {
   const { data, error } = await admin
     .from("truck_photo_requests")
-    .select("truck_id, requested_at")
+    .select("truck_id, requested_at, retrieval_id")
     .eq("organization_id", org)
     .is("fulfilled_at", null)
     .order("requested_at")
     .limit(PHOTO_REQUESTS_MAX);
   if (error) throw new SyncStepError("photo_requests");
   const vehicleOf = new Map(matched.map((m) => [m.truckId, m.externalId]));
-  const out: Record<string, string> = {};
-  for (const r of (data ?? []) as { truck_id: string; requested_at: string }[]) {
+  const since: Record<string, string> = {};
+  const byId: OpenRetrieval[] = [];
+  for (const r of (data ?? []) as { truck_id: string; requested_at: string; retrieval_id?: string | null }[]) {
     const v = vehicleOf.get(r.truck_id);
-    if (v !== undefined) out[v] = r.requested_at;
+    if (v === undefined) continue;
+    since[v] = r.requested_at;
+    if (r.retrieval_id) byId.push({ vehicleId: v, retrievalId: r.retrieval_id, requestedAt: r.requested_at });
   }
-  return Object.keys(out).length > 0 ? out : undefined;
+  return Object.keys(since).length > 0 ? { since, byId } : undefined;
+}
+
+/**
+ * Of the stills read by request id, the trucks whose stored still is older, or absent: the ones
+ * that get a new image. Read before the write. The others' requests stay open for the card's
+ * check, which tells the dispatcher that the camera had nothing newer. A failed read names no
+ * truck (those requests wait for the next run) and never costs the run its stills.
+ */
+async function trucksGettingNewer(admin: SupabaseClient, org: string, rows: readonly { truck_id: string; taken_at: string }[]): Promise<string[]> {
+  const { data, error } = await admin
+    .from("truck_camera_stills")
+    .select("truck_id, taken_at")
+    .eq("organization_id", org)
+    .in("truck_id", rows.map((r) => r.truck_id));
+  if (error) return [];
+  const stored = new Map(((data ?? []) as { truck_id: string; taken_at: string }[]).map((r) => [r.truck_id, Date.parse(r.taken_at)]));
+  return rows.filter((r) => !((stored.get(r.truck_id) ?? Number.NEGATIVE_INFINITY) >= Date.parse(r.taken_at))).map((r) => r.truck_id);
 }
 
 /** Closes the open requests of the trucks that got a requested still in this run. */
@@ -454,14 +482,25 @@ export async function runRoomSync(
           const vehicleIds = [...new Set(matched.map((m) => m.externalId))];
           // Open photo requests (0052) of the linked trucks: their time tells the read which new
           // images were asked for; a requested still written now closes its truck's request.
-          const requestedSince = vehicleIds.length > 0 ? await openPhotoRequests(admin, org, matched) : undefined;
-          const read = vehicleIds.length > 0 ? await driver.getCameraStills({ vehicleIds, deadline, ...(requestedSince ? { requestedSince } : {}) }) : [];
+          const open = vehicleIds.length > 0 ? await openPhotoRequests(admin, org, matched) : undefined;
+          const requestedSince = open?.since;
+          const listed = vehicleIds.length > 0 ? await driver.getCameraStills({ vehicleIds, deadline, ...(requestedSince ? { requestedSince } : {}) }) : [];
+          // The requests' own ids too: the provider's closest frame may be older than the request, and
+          // then the list never shows it as the asked one. Such an image closes its truck's request
+          // when it is newer than the still the truck has; otherwise the request is left to the card.
+          const retrieved = open ? await readRetrievedStills(driver, open.byId, { now: now(), deadline, minRemainingMs: VITALS_MIN_REMAINING_MS }) : [];
+          const read = retrieved.length > 0 ? [...listed, ...retrieved] : listed;
+          const byIdRows = retrieved.length > 0 ? stillRows(retrieved, matched, now()).rows : [];
+          const newer = byIdRows.length > 0 ? await trucksGettingNewer(admin, org, byIdRows) : [];
           if (read.length > 0) {
             const plannedStills = stillRows(read, matched, now());
             result.rejectedStills = plannedStills.rejected;
             result.stills = await rpcCount(admin, "upsert_truck_camera_stills", org, plannedStills.rows);
-            const answered = plannedStills.rows.filter((r) => r.kind === "requested").map((r) => r.truck_id);
-            if (requestedSince && answered.length > 0) await fulfilPhotoRequests(admin, org, answered, now());
+            // From the list: a requested image (it was taken after the request). By id: only a newer one.
+            const listedRows = retrieved.length > 0 ? stillRows(listed, matched, now()).rows : plannedStills.rows;
+            const answered = new Set(listedRows.filter((r) => r.kind === "requested").map((r) => r.truck_id));
+            for (const id of newer) answered.add(id);
+            if (requestedSince && answered.size > 0) await fulfilPhotoRequests(admin, org, [...answered], now());
           }
         } catch (e) {
           result.stillsSkipped = e instanceof TelematicsIncomplete ? "budget" : errorCodeOf(e);

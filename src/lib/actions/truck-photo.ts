@@ -29,12 +29,17 @@ export async function requestTruckPhotoAction(roomId: string, truckId: string): 
   return { ok: true };
 }
 
-/** Checks the truck's open request; "fulfilled" means the card can show the new still. */
+/**
+ * Checks the truck's open request; "fulfilled" means the card can show the new still, "no_footage" and
+ * "upload_failed" that the provider refused, "no_newer" that its image is not newer than the still shown: the
+ * request is closed (the card says why, the button is free).
+ */
 export async function refreshTruckPhotoAction(roomId: string, truckId: string): Promise<{ state: PhotoRefresh }> {
   const s = await assertModule("dispatch", "edit");
   assertRoom(s, roomId);
   if (!isUuid(truckId)) throw new ActionError("not_found");
   const state = await refreshTruckPhoto(s.organization.id, truckId);
-  if (state === "fulfilled") revalidatePath("/live");
+  // Whatever closed the request changes what the card reads.
+  if (state !== "pending" && state !== "stale") revalidatePath("/live");
   return { state };
 }

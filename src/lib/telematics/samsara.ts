@@ -29,6 +29,8 @@ import { samsaraBaseUrl } from "./hosts";
 import { FUTURE_TOLERANCE_MS, metersToMiles, msToMinutes, normalizeHeading } from "./units";
 import { TelematicsIncomplete, type OdometerReading } from "./types";
 import type {
+  CameraRefusal,
+  CameraRetrieval,
   CapabilityState,
   DutyStatus,
   EngineState,
@@ -72,6 +74,8 @@ const CAMERA_WINDOW_MS = 23 * 3_600_000;
  * (inputs=a&inputs=b: a comma list here is refused with a 400). The allow-list below stays as the second layer.
  */
 const CAMERA_FILTERS = { inputs: ["dashcamRoadFacing"], mediaTypes: ["image"], triggerReasons: ["tripStartStill", "tripEndStill"] };
+/** One retrieval names one image; a longer answer is not read past this. */
+const RETRIEVAL_ITEMS = 20;
 const STILL_KIND: Record<string, TelematicsCameraStill["kind"]> = { tripStartStill: "trip_start", tripEndStill: "trip_end" };
 const CLOCKS_PATH = "/fleet/hos/clocks";
 /** The feed takes at most 3 types. */
@@ -732,6 +736,39 @@ export function createSamsaraDriver(
     return { retrievalId: id };
   }
 
+  /**
+   * One request of requestCameraStill, read by its own id (the same read scope as the media list).
+   * Samsara uploads the closest frame it has, so the image's time may be earlier than the request:
+   * the id, not the time, says it is the asked one. Only this vehicle's road-facing image counts.
+   * An available image with a link is the answer; otherwise it is pending while anything is pending
+   * or nothing readable is listed, and refused once every item is final without an image.
+   */
+  async function getCameraRetrieval(opts: { retrievalId: string; vehicleId: string; deadline?: Deadline }): Promise<CameraRetrieval> {
+    const { body } = await request(CAMERA_RETRIEVAL_PATH, { retrievalId: opts.retrievalId }, budget(opts.deadline));
+    const media = obj(obj(body).data).media;
+    let pending = false;
+    let refusal: CameraRefusal | null = null;
+    let best: { at: number; still: TelematicsCameraStill } | null = null;
+    for (const raw of Array.isArray(media) ? media.slice(0, RETRIEVAL_ITEMS) : []) {
+      const m = obj(raw);
+      if (idOf(m.vehicleId) !== opts.vehicleId || m.input !== "dashcamRoadFacing" || m.mediaType !== "image") continue;
+      if (m.status === "available") {
+        const at = timeOf(m.startTime);
+        const urlInfo = obj(m.urlInfo);
+        const url = str(urlInfo.url);
+        const expires = timeOf(urlInfo.urlExpiryTime);
+        // Available without a readable time or link: not usable yet, asked again later.
+        if (at === null || url === null || expires === null) pending = true;
+        else if (!best || at > best.at) best = { at, still: { externalId: opts.vehicleId, kind: "requested", takenAt: new Date(at).toISOString(), url, urlExpiresAt: new Date(expires).toISOString() } };
+      } else if (m.status === "failed") refusal = "upload_failed";
+      else if (m.status === "invalid" || m.status === "unavailable") refusal ??= "no_footage";
+      else pending = true;
+    }
+    if (best) return { state: "available", still: best.still };
+    if (pending || refusal === null) return { state: "pending" };
+    return { state: "refused", reason: refusal };
+  }
+
   /** The vehicle's odometer readings in the window, OBD and GPS, in miles (unreadable times and values dropped). */
   async function getOdometerHistory(opts: { vehicleId: string; start: string; end: string; deadline?: Deadline }): Promise<OdometerReading[]> {
     if (opts.vehicleId === "" || opts.vehicleId.includes(",")) return [];
@@ -786,5 +823,5 @@ export function createSamsaraDriver(
     return { vehicles, gps, hos };
   }
 
-  return { listVehicles, getPositions, getHosClocks, getVitals, listTrailers, getTrailerPositions, getCameraStills, requestCameraStill, getOdometerHistory, checkCapabilities };
+  return { listVehicles, getPositions, getHosClocks, getVitals, listTrailers, getTrailerPositions, getCameraStills, requestCameraStill, getCameraRetrieval, getOdometerHistory, checkCapabilities };
 }

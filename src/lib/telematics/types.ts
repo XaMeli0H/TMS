@@ -111,6 +111,17 @@ export interface TelematicsCameraStill {
 }
 
 /**
+ * What the provider says about one requested image. "refused" is final: "no_footage" when the camera
+ * has nothing for that moment (it was not recording), "upload_failed" when the image could not be
+ * brought in from the camera.
+ */
+export type CameraRetrieval =
+  | { state: "available"; still: TelematicsCameraStill }
+  | { state: "pending" }
+  | { state: "refused"; reason: CameraRefusal };
+export type CameraRefusal = "no_footage" | "upload_failed";
+
+/**
  * Thrown by listTrailers, getTrailerPositions and getCameraStills when the read stopped before
  * the provider's last page (the run's deadline or the page cap): a partial
  * list must never be linked or shown as the whole. Still an "unavailable" error
@@ -156,6 +167,12 @@ export interface TelematicsDriver {
    * Absent when the provider cannot. A token without the camera scope throws "licence".
    */
   requestCameraStill?(opts: { vehicleId: string; at: string; deadline?: Deadline }): Promise<{ retrievalId: string }>;
+  /**
+   * The state of one request made by requestCameraStill, read by its own id: the image (kind "requested",
+   * whatever time the provider's closest frame carries), still waiting, or the provider's refusal.
+   * Absent when the provider answers requests only through getCameraStills (the simulator).
+   */
+  getCameraRetrieval?(opts: { retrievalId: string; vehicleId: string; deadline?: Deadline }): Promise<CameraRetrieval>;
   /** 0044: the vehicle's odometer readings between `start` and `end` (ISO), OBD and GPS, in miles. Absent when the provider has no odometer history. Throws TelematicsIncomplete when the read stopped early. */
   getOdometerHistory?(opts: { vehicleId: string; start: string; end: string; deadline?: Deadline }): Promise<OdometerReading[]>;
   checkCapabilities(opts?: { deadline?: Deadline }): Promise<CapabilityReport>;

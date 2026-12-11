@@ -40,7 +40,9 @@ export interface CameraPanelProps {
  * a click; "Open Samsara" and "Request video" links, and "Request new photo". A picture the
  * image route refuses (its 404) or the browser cannot show drops the picture, never a broken
  * image; the refusal is remembered for this address only (a newer still's address carries its
- * time). Without anything to show, no section.
+ * time). A request the provider refused, or answered with nothing newer than the still shown,
+ * shows the reason and frees the button. Without anything
+ * to show, no section.
  */
 export function CameraPanel(p: CameraPanelProps): ReactNode {
   const router = useRouter();
@@ -50,6 +52,10 @@ export function CameraPanel(p: CameraPanelProps): ReactNode {
   // What this card asked for itself, until the server's reading (it was drawn with `base`) moves on.
   const [local, setLocal] = useState<{ at: string; base: string | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The provider refused a request: the reason (a message code) stays until the next press, and the server's
+  // reading it was about (`dropped`) no longer counts as waiting, so the button is free at once.
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const [dropped, setDropped] = useState<string | null>(null);
   const [pending, start] = useTransition();
   // The card's clock: the server's "now" moved on by the time spent on the page.
   const [openedAt] = useState(() => Date.now());
@@ -59,7 +65,8 @@ export function CameraPanel(p: CameraPanelProps): ReactNode {
   // Once the server's reading moves on from `base`, it is the truth (the request shows up, or the photo
   // came in and no request is open), so this card's own record is dropped.
   if (local && local.base !== p.requestedAt) setLocal(null);
-  const requestedAt = local && local.base === p.requestedAt ? local.at : p.requestedAt;
+  const serverAt = p.requestedAt !== null && p.requestedAt === dropped ? null : p.requestedAt;
+  const requestedAt = local && local.base === p.requestedAt ? local.at : serverAt;
   const ageMin = requestedAt ? Math.max(0, Math.floor((nowMs - Date.parse(requestedAt)) / 60000)) : null;
   const waiting = ageMin !== null && ageMin < STALE_MIN;
   const stale = ageMin !== null && !waiting;
@@ -88,6 +95,12 @@ export function CameraPanel(p: CameraPanelProps): ReactNode {
           setLocal(null);
           router.refresh();
         }
+        if (r.state === "no_footage" || r.state === "upload_failed" || r.state === "no_newer") {
+          setRefusal(`photo_${r.state}`);
+          setDropped(p.requestedAt);
+          setLocal(null);
+          router.refresh();
+        }
       } catch {
         // A failed check is tried again on the next beat.
       }
@@ -96,7 +109,7 @@ export function CameraPanel(p: CameraPanelProps): ReactNode {
       stopped = true;
       clearInterval(id);
     };
-  }, [polling, requestedAt, roomId, p.truckId, router]);
+  }, [polling, requestedAt, p.requestedAt, roomId, p.truckId, router]);
 
   const still = p.still && failed !== p.still.href ? p.still : null;
   const links = p.samsara;
@@ -104,6 +117,7 @@ export function CameraPanel(p: CameraPanelProps): ReactNode {
 
   function request() {
     setError(null);
+    setRefusal(null);
     start(async () => {
       try {
         const r = await requestTruckPhotoAction(roomId, p.truckId);
@@ -173,6 +187,11 @@ export function CameraPanel(p: CameraPanelProps): ReactNode {
         ) : null}
         {waiting ? <span className="num text-secondary text-muted">{`Photo requested · ${ageMin} min`}</span> : null}
         {stale ? <span className="text-secondary text-warn">No photo yet. The truck may be offline.</span> : null}
+        {refusal ? (
+          <p role="status" className="m-0 text-secondary text-warn">
+            {errorMessage(refusal)}
+          </p>
+        ) : null}
         {error ? (
           <p role="alert" className="m-0 text-secondary font-semibold text-bad">
             {error}
